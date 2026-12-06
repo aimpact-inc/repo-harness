@@ -138,7 +138,7 @@ describe("create-project-dirs scaffold parity", () => {
 
       const gitignore = readFileSync(join(scaffolded, ".gitignore"), "utf-8");
       expect(gitignore).toContain("# BEGIN: repo-harness generated-runtime");
-      expect(gitignore).toContain(".claude/.codegraph-state/");
+      expect(gitignore).not.toContain(".claude/.codegraph-state/");
       // The checks cache rules live in the user-level runtime-state block, not the tracked block.
       const runtimeState = readFileSync(join(ROOT, "assets/templates/runtime-state.gitignore"), "utf-8");
       expect(runtimeState).toContain(".ai/harness/checks/*.latest.json");
@@ -150,7 +150,7 @@ describe("create-project-dirs scaffold parity", () => {
       expect(gitignore).toContain(".codex/*");
       expect(gitignore).not.toContain("!.codex/hooks.json");
       expect(gitignore).toContain("_ref/");
-      expect(gitignore).toContain(".codegraph/");
+      expect(gitignore).not.toContain(".codegraph/");
       expect(gitignore).toContain("_ops/");
       expect(gitignore).not.toContain("_ops/secrets/");
       expect(gitignore).not.toContain("!_ops/env/.env.example");

@@ -19,7 +19,7 @@ import {
   type ArchVerifyCheckV1,
 } from '../../src/core/architecture/arch-verify';
 import { ARCH_VERIFY_BASE_INVALID, archVerify, runArchVerifyCommand } from '../../src/cli/commands/arch-verify';
-import { indexPackageLocalCodeGraph, resolveCompatibleNodeRuntime } from '../../src/effects/architecture/archctx-provider';
+import { resolveCompatibleNodeRuntime, runArchctxIndexSeed } from '../../src/effects/architecture/archctx-provider';
 import { ARCHCTX_REQUIRED_VERSION } from '../../src/core/architecture/projection';
 import type { ArchitectureProjectionPolicy, RunArchctxProcess } from '../../src/core/architecture/contracts';
 import { fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository } from '../helpers/module-repository';
@@ -44,10 +44,14 @@ function validRepository(proven = true): string {
     users: [{ description: 'Developer.', id: 'developer' }],
   }));
   fixtureWrite(root, 'src/module/read.ts', proven ? "import { project } from './core';\nexport const read = () => project();\n" : 'export const read = () => 1;\n');
-  // The index is local state that no commit carries.
-  writeFileSync(join(root, '.gitignore'), '.codegraph/\n');
   fixtureCommit(root);
   return root;
+}
+
+function isolatedVerifyEnv(): NodeJS.ProcessEnv {
+  const stateDir = mkdtempSync(join(tmpdir(), 'rh-verify-state-'));
+  roots.push(stateDir);
+  return { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir };
 }
 
 const realRunner = (calls: string[][]): RunArchctxProcess => (binary, args, options) => {
@@ -89,7 +93,7 @@ function debtReport(items: number): Record<string, unknown> {
   return redigest(body);
 }
 
-/** A `line-out-of-range` finding, the one kind that needs no CodeGraph symbol read. */
+/** A `line-out-of-range` finding, the one kind that needs no code-facts symbol read. */
 const anchorFinding = (index: number) => ({
   kind: 'line-out-of-range' as const,
   origin: { kind: 'document' as const, path: `docs/modules/${index}.md`, line: 3 },
@@ -355,10 +359,11 @@ describe('rh arch verify: one verdict', () => {
 describe('rh arch verify in a repository', () => {
   test('one real composite verify runs passing nested checks and gives exit 0', () => {
     const root = validRepository();
-    indexPackageLocalCodeGraph(root, { policy });
+    const env = isolatedVerifyEnv();
+    runArchctxIndexSeed(root, { policy, env });
     const head = fixtureGit(root, ['rev-parse', 'HEAD']);
     const calls: string[][] = [];
-    const result = runArchVerifyCommand(root, { base: 'HEAD', json: true }, { policy, run: realRunner(calls) });
+    const result = runArchVerifyCommand(root, { base: 'HEAD', json: true }, { policy, env, run: realRunner(calls) });
     if (!result.ok) throw new Error(result.error);
     const report = JSON.parse(result.document);
     expect(calls).toEqual([['verify', '--base', head, '--json']]);
@@ -396,17 +401,19 @@ describe('rh arch verify in a repository', () => {
     // The source declares the selector but never calls its sink, so the P2 proof fails.
     // The four findings include one unproven selector and three capability diagnostics (selector-evidence-unmatched).
     const root = validRepository(false);
-    indexPackageLocalCodeGraph(root, { policy });
-    const result = runArchVerifyCommand(root, { base: 'HEAD', json: false }, { policy });
+    const env = isolatedVerifyEnv();
+    runArchctxIndexSeed(root, { policy, env });
+    const result = runArchVerifyCommand(root, { base: 'HEAD', json: false }, { policy, env });
     if (!result.ok) throw new Error(result.error);
     expect(result.document).toContain('flows  findings  4');
     expect(result.document.trimEnd().split('\n').at(-1)).toBe('verdict  findings');
     expect(result.exitCode).toBe(1);
   }, 120_000);
 
-  test('without a CodeGraph index the code-fact checks are unavailable and the other checks decide', () => {
+  test('without a seeded code-facts index the code-fact checks are unavailable and the other checks decide', () => {
     const root = validRepository();
-    const result = runArchVerifyCommand(root, { base: 'HEAD', json: true }, { policy });
+    const env = isolatedVerifyEnv();
+    const result = runArchVerifyCommand(root, { base: 'HEAD', json: true }, { policy, env });
     if (!result.ok) throw new Error(result.error);
     const report = JSON.parse(result.document) as { verdict: string; checks: ArchVerifyCheckV1[] };
     const byId = new Map(report.checks.map((entry) => [entry.id, entry]));
@@ -434,7 +441,7 @@ describe('rh arch verify in a repository', () => {
     const root = validRepository();
     const run: RunArchctxProcess = () => ({
       status: 1, signal: null, stderr: '',
-      stdout: JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: false, requestId: 'probe', error: { code: 'AC_CODE_FACTS_UNAVAILABLE', message: 'no index', severity: 'error', retryable: true, action: 'codegraph-init', details: {} } }),
+      stdout: JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: false, requestId: 'probe', error: { code: 'AC_CODE_FACTS_UNAVAILABLE', message: 'no index', severity: 'error', retryable: true, action: 'rebuild-code-facts', details: {} } }),
     });
     const base = execFileSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
     const result = archVerify(root, base, base, true, { run });

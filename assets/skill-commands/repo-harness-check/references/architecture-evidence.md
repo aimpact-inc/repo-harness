@@ -72,7 +72,7 @@ The prompt then has a STALE CITATIONS section.
 Run `rh arch projection render-check --json`. It reads the
 per-target output decisions from the managed provider.
 `renderEquivalent: null` means the check could not cover all targets; it is not
-a clean result. The command exits 1 for false or null. It needs CodeGraph facts.
+a clean result. The command exits 1 for false or null. It needs built-in code facts.
 Use `rh arch projection status --json` for provider readiness.
 Agents fix model debt and human prose in their feature PR. The upstream rolling
 writer publishes generated files. Do not run apply to refresh a feature PR.
@@ -102,7 +102,7 @@ coverage) and `rh arch refactor show <id> --json`.
 | --- | --- |
 | `recommended` | Show the findings and their evidence to the user, or schedule a bounded refactor task in the normal plan and pull request flow. |
 | `no_action` | Schedule nothing. |
-| `proof_required` | Read `coverage` and the message. Missing code facts: run `codegraph init` (or `rh arch index seed --json` in a linked worktree). `code-facts-import-limit`: run again with a larger `--import-node-limit <n>` and pass the same value to `decide`, `verify` and `resolve`. |
+| `proof_required` | Read `coverage` and the message. Missing code facts: run `rh arch index seed --json`. `code-facts-import-limit`: run again with a larger `--import-node-limit <n>` and pass the same value to `decide`, `verify` and `resolve`. |
 | `unavailable` | Read `code`, `action` and `message`. A missing model or provider means schedule nothing. A code with an `action` has a fix: do it first. |
 
 Record only a decision that the user made:

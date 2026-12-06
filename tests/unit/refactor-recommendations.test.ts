@@ -151,6 +151,7 @@ test('withholds findings with proof_required on code-facts-import-limit or incom
   expect(limited).toMatchObject({ status: 'proof_required', findings: [], importNodeLimit: 100 });
   expect(limited.message).toContain('limit 100');
   expect(limited.message).toContain('`rh arch refactor recommendations --import-node-limit <n>`');
+  expect(limited.message).not.toContain('rh arch index seed --json');
   expect(limited.message).not.toContain('codegraph init');
 
   const partial = observeRefactorRecommendations(f.repo, {
@@ -164,7 +165,7 @@ test('withholds findings with proof_required on code-facts-import-limit or incom
     findings: [],
     coverage: { imports: 'unavailable', gitHistory: 'shallow', reasonCodes: ['code-facts-missing'] },
   });
-  expect(partial.message).toContain('codegraph init');
+  expect(partial.message).toContain('rh arch index seed --json');
 });
 
 test('preserves provider errors, timeouts, and missing-model unavailable states', () => {

@@ -226,7 +226,7 @@ in-process against the checkout YAML, with no background service. Standalone
 `rh arch validate` validates the same checkout YAML directly.
 
 `rh arch projection slice --base <ref>` prints the changed architecture slice
-from a clean checkout with a current CodeGraph index. It links to the document
+from a clean checkout with a current code-facts index. It links to the document
 at the resolved base SHA or marks it absent at base.
 
 ### Refactor recommendations
@@ -525,4 +525,3 @@ dependencies.
 | Waza by [TW93](https://x.com/HiTw93), including `think`, `hunt`, `check`, and `health` | Daily planning, bug hunts, verification, health checks, and Codex-first skill sync | Installed through the skills CLI into host skill roots |
 | `mermaid` | Authoring and readability review for Mermaid architecture and system-flow source | Runtime-referenced review skill, not vendored into generated repos and never an HTML artifact generator |
 | [herdr](https://herdr.dev/) (`hc`, herdr-core) | Required peer-terminal runtime: notification dispatch, peer collaboration, and hosting the persistent acceptance reviewer | Externally installed `hc` binary, pinned in the package file `src/core/terminal/herdr-core-pin.json` (`min_version` floor and checksum-verified CI release asset); replaces the retired tmux runtime |
-| CodeGraph (`@colbymchenry/codegraph`) | Symbol-aware navigation, impact tracing, and readiness checks for this self-host repo | Dev dependency in this repo; generated repos stay global-MCP-first unless policy opts in |

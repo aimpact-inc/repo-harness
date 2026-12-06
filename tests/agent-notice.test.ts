@@ -611,15 +611,15 @@ describe('AgentNotice', () => {
     expect(collectAgentNotice(root, () => ownership, { env, run: killed }).content).toContain('notice unavailable (error)');
   });
 
-  test('#850: a CodeGraph index that is not ready is a setup state', () => {
+  test('#850: a code-facts index that is not ready is a setup state', () => {
     const root = fixture();
     const catalog = ERROR_CATALOG.AC_CODE_FACTS_NOT_READY;
-    const error = { ...catalog, message: 'code facts are not ready', reasonCode: 'code-facts-not-ready', action: 'codegraph-index' };
+    const error = { ...catalog, message: 'code facts are not ready', reasonCode: 'code-facts-not-ready' };
     const notice = collectAgentNotice(root, () => noticeOwnership(root), {
       env: noticeEnv(root),
       run: () => ({ status: 1, signal: null, stdout: JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: false, requestId: 'checkpoint', error }), stderr: '' }),
     });
-    expect(notice.content).toBe(`[Architecture] inactive: AC_CODE_FACTS_NOT_READY, action codegraph-index. Run: ${STATUS}`);
+    expect(notice.content).toBe(`[Architecture] inactive: AC_CODE_FACTS_NOT_READY, action rebuild-code-facts. Run: ${STATUS}`);
     expect(notice.diagnostics).toBeUndefined();
   });
 
@@ -822,7 +822,7 @@ describe('AgentNotice', () => {
     expect(collectAgentNotice(root, broken, { env: noticeEnv(root), run: noCheckpoint }).diagnostics).toBe(failed.diagnostics);
   });
 
-  test('SessionStart prepare strips inherited ARCHCONTEXT_LOCAL_STORE_PATH and ARCHCONTEXT_STATE_DIR so unrelated SQLite and user files stay untouched', () => {
+  test('SessionStart prepare and checkpoint strip inherited ARCHCONTEXT_LOCAL_STORE_PATH, ARCHCONTEXT_STATE_DIR, and ARCHCONTEXT_CODE_FACTS_STORE_PATH so unrelated SQLite and user files stay untouched', () => {
     const root = fixture();
     const scratch = mkdtempSync(join(tmpdir(), 'agent-notice-store-guard-'));
     roots.push(scratch);
@@ -848,16 +848,16 @@ describe('AgentNotice', () => {
     const plainBytesBefore = readFileSync(plainUserFile);
     const plainEntriesBefore = readdirSync(plainTargetDir).sort();
 
-    // Put repo on an issue branch so SessionStart triggers prepareArchitectureTask against real pinned archctx@0.18.6.
+    // Put repo on an issue branch so SessionStart triggers prepareArchitectureTask against real pinned archctx@0.19.1.
     fixtureGit(root, ['checkout', '-q', '-b', 'feat/3388-store-guard']);
     fixtureWrite(root, '.archcontext/product.yaml', 'schemaVersion: archcontext.product/v1\nid: prod.notice\nname: Notice\n');
     const ownership = () => noticeOwnership(root);
     const baseEnv = noticeEnv(root);
 
-    // Run real pinned archctx@0.18.6 prepare via SessionStart with both inherited overrides.
+    // Run real pinned archctx@0.19.1 prepare via SessionStart with all three inherited overrides.
     collectAgentNotice(root, ownership, {
       consumerRoot: packageRoot,
-      env: { ...baseEnv, ARCHCONTEXT_LOCAL_STORE_PATH: unrelatedSqlitePath, ARCHCONTEXT_STATE_DIR: stateOverrideDir },
+      env: { ...baseEnv, ARCHCONTEXT_LOCAL_STORE_PATH: unrelatedSqlitePath, ARCHCONTEXT_STATE_DIR: stateOverrideDir, ARCHCONTEXT_CODE_FACTS_STORE_PATH: unrelatedSqlitePath },
     }, 'session-start');
     expect(readFileSync(unrelatedSqlitePath).equals(sqliteBytesBefore)).toBe(true);
     expect(readdirSync(sqliteTargetDir).sort()).toEqual(sqliteEntriesBefore);
@@ -865,19 +865,19 @@ describe('AgentNotice', () => {
 
     collectAgentNotice(root, ownership, {
       consumerRoot: packageRoot,
-      env: { ...baseEnv, ARCHCONTEXT_LOCAL_STORE_PATH: plainUserFile, ARCHCONTEXT_STATE_DIR: stateOverrideDir },
+      env: { ...baseEnv, ARCHCONTEXT_LOCAL_STORE_PATH: plainUserFile, ARCHCONTEXT_STATE_DIR: stateOverrideDir, ARCHCONTEXT_CODE_FACTS_STORE_PATH: plainUserFile },
     }, 'session-start');
     expect(readFileSync(plainUserFile).equals(plainBytesBefore)).toBe(true);
     expect(readdirSync(plainTargetDir).sort()).toEqual(plainEntriesBefore);
     expect(readdirSync(stateOverrideDir)).toEqual([]);
 
-    // Also verify checkpointArchitectureDebt strips both env vars before invoking archctx.
+    // Also verify checkpointArchitectureDebt strips all three env vars before invoking archctx.
     const seenEnvs: NodeJS.ProcessEnv[] = [];
     fixtureWrite(root, 'src/module/read.ts', 'export const touched = 1;\n');
     try {
       checkpointArchitectureDebt(root, noticeOwnership(root), {
         consumerRoot: packageRoot,
-        env: { ...baseEnv, ARCHCONTEXT_LOCAL_STORE_PATH: unrelatedSqlitePath, ARCHCONTEXT_STATE_DIR: stateOverrideDir },
+        env: { ...baseEnv, ARCHCONTEXT_LOCAL_STORE_PATH: unrelatedSqlitePath, ARCHCONTEXT_STATE_DIR: stateOverrideDir, ARCHCONTEXT_CODE_FACTS_STORE_PATH: unrelatedSqlitePath },
         run: (_bin, _args, opts) => {
           seenEnvs.push({ ...opts.env });
           return { status: 1, signal: null, stdout: '', stderr: 'stop' };
@@ -887,5 +887,6 @@ describe('AgentNotice', () => {
     expect(seenEnvs).toHaveLength(1);
     expect(seenEnvs[0]!.ARCHCONTEXT_LOCAL_STORE_PATH).toBeUndefined();
     expect(seenEnvs[0]!.ARCHCONTEXT_STATE_DIR).toBeUndefined();
+    expect(seenEnvs[0]!.ARCHCONTEXT_CODE_FACTS_STORE_PATH).toBeUndefined();
   });
 });

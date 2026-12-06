@@ -78,15 +78,14 @@
     "build:oar-review-host": "bun build src/effects/review-runner/task-oar-host.ts --target=node --format=esm --packages=external --outfile=dist/oar-review-host.js"
   },
   "devDependencies": {
-    "@colbymchenry/codegraph": "1.6.4",
     "bun-types": "1.4.4",
     "typescript": "^7.0.2"
   },
   "dependencies": {
     "@botiverse/oar": "0.140.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "archctx": "0.18.6",
-    "archctx-contracts": "0.18.6",
+    "archctx": "0.19.1",
+    "archctx-contracts": "0.19.1",
     "commander": "^15.1.0",
     "mdast-util-from-markdown": "2.1.0"
   }

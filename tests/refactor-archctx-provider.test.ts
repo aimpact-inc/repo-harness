@@ -2,14 +2,13 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { digestJson, errorEnvelope, serializeRefactorDecision, type RefactorDecisionV1, type RefactorScanFindingV2, type RefactorScanV2, type RefactorVerifyV2 } from "archctx-contracts";
 import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ARCHCTX_REQUIRED_VERSION } from "../src/core/architecture/projection";
 import { RefactorProviderError } from "../src/core/refactor/provider-contract";
 import { formatRefactorDecide, formatRefactorVerify, resolveDecisionCommitRoot } from "../src/cli/commands/refactor";
-import { resolveCompatibleNodeRuntime } from "../src/effects/architecture/archctx-provider";
+import { resolveCompatibleNodeRuntime, runArchctxIndexSeed } from "../src/effects/architecture/archctx-provider";
 import { recordPluginSelection } from "./helpers/install-ownership";
 import {
   assertNoCaseAliasedKillListTargets,
@@ -24,21 +23,6 @@ import { observeRefactorRecommendations } from "../src/effects/refactor/recommen
 
 const REPO_ROOT = join(import.meta.dir, "..");
 const RUNTIME_GITIGNORE = readFileSync(join(REPO_ROOT, "assets/templates/runtime.gitignore"), "utf8");
-const CODEGRAPH_PACKAGE_PATH = createRequire(import.meta.url).resolve("@colbymchenry/codegraph/package.json");
-const CODEGRAPH_SHIM = (() => {
-  const pkg = JSON.parse(readFileSync(CODEGRAPH_PACKAGE_PATH, "utf8")) as { bin: { codegraph: string } };
-  return resolve(dirname(CODEGRAPH_PACKAGE_PATH), pkg.bin.codegraph);
-})();
-const CODEGRAPH_PLATFORM_BIN = (() => {
-  if (process.platform === "win32") return null;
-  try {
-    return createRequire(CODEGRAPH_PACKAGE_PATH).resolve(
-      `@colbymchenry/codegraph-${process.platform}-${process.arch}/bin/codegraph`,
-    );
-  } catch {
-    return null;
-  }
-})();
 
 function formatSubprocessFailure(label: string, result: SpawnSyncReturns<string>): string {
   const reason = result.error
@@ -345,48 +329,46 @@ describe("refactor v2 archctx provider", () => {
   test("reports killed subprocesses explicitly instead of a bare exit null", () => {
     const killed: SpawnSyncReturns<string> = {
       pid: 12345,
-      output: [null, "Syncing CodeGraph\n", ""],
-      stdout: "Syncing CodeGraph\n",
+      output: [null, "Seeding code facts\n", ""],
+      stdout: "Seeding code facts\n",
       stderr: "",
       status: null,
       signal: "SIGKILL",
     };
-    const msg = formatSubprocessFailure("codegraph sync .", killed);
-    expect(msg).toContain("codegraph sync . was killed (signal SIGKILL, exit null)");
-    expect(msg).toContain("Syncing CodeGraph");
+    const msg = formatSubprocessFailure("archctx index seed", killed);
+    expect(msg).toContain("archctx index seed was killed (signal SIGKILL, exit null)");
+    expect(msg).toContain("Seeding code facts");
 
     const unknownSignal: SpawnSyncReturns<string> = { ...killed, signal: null };
-    expect(formatSubprocessFailure("codegraph sync .", unknownSignal)).toContain(
-      "codegraph sync . was killed (signal unknown, exit null)",
+    expect(formatSubprocessFailure("archctx index seed", unknownSignal)).toContain(
+      "archctx index seed was killed (signal unknown, exit null)",
     );
 
     const spawnErr: SpawnSyncReturns<string> = { ...killed, signal: null, error: new Error("ENOENT") };
-    expect(formatSubprocessFailure("codegraph sync .", spawnErr)).toContain(
-      "codegraph sync . failed to spawn (ENOENT)",
+    expect(formatSubprocessFailure("archctx index seed", spawnErr)).toContain(
+      "archctx index seed failed to spawn (ENOENT)",
     );
   });
 });
 
-describe("real archctx 0.18.6 pure-Git refactor lifecycle (end-to-end)", () => {
+describe("real archctx 0.19.1 pure-Git refactor lifecycle (end-to-end)", () => {
   function runGit(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv): string {
     return execFileSync("git", [...args], { cwd, env, encoding: "utf8" }).trim();
   }
 
-  function runCodeGraph(cwd: string, args: readonly string[], env: NodeJS.ProcessEnv): void {
-    const cgEnv = { ...env, CODEGRAPH_NO_DOWNLOAD: "1", CODEGRAPH_TELEMETRY: "0" };
-    const result = CODEGRAPH_PLATFORM_BIN
-      ? spawnSync(CODEGRAPH_PLATFORM_BIN, [...args], { cwd, env: cgEnv, encoding: "utf8" })
-      : spawnSync(resolveCompatibleNodeRuntime(env), [CODEGRAPH_SHIM, ...args], { cwd, env: cgEnv, encoding: "utf8" });
-    if (result.error || result.signal !== null || result.status !== 0) {
-      throw new Error(formatSubprocessFailure(`codegraph ${args.join(" ")}`, result));
-    }
+  function seedCodeFacts(cwd: string, env: NodeJS.ProcessEnv): void {
+    runArchctxIndexSeed(cwd, { consumerRoot: REPO_ROOT, env });
   }
 
   function createIsolatedEnv(base: string): { home: string; env: NodeJS.ProcessEnv } {
     const home = join(base, "home");
     const stateDir = join(base, "archctx-state");
-    mkdirSync(home, { recursive: true });
-    mkdirSync(stateDir, { recursive: true });
+    mkdirSync(join(home, ".repo-harness"), { recursive: true });
+    writeFileSync(
+      join(home, ".repo-harness/config.json"),
+      JSON.stringify({ architecture: { projection_provider: "archctx", projection_apply: "manual" } }),
+    );
+    mkdirSync(stateDir, { recursive: true, mode: 0o700 });
     const nodeBin = resolveCompatibleNodeRuntime(process.env);
     return {
       home,
@@ -446,7 +428,7 @@ describe("real archctx 0.18.6 pure-Git refactor lifecycle (end-to-end)", () => {
     writeFileSync(abs, content);
   }
 
-  test("reports proof_required before CodeGraph indexing", () => {
+  test("reports proof_required before built-in code-facts indexing", () => {
     const base = scratchDir("refactor-v2-unindexed-");
     const repoRoot = join(base, "repo");
     const { env } = createIsolatedEnv(base);
@@ -459,7 +441,7 @@ describe("real archctx 0.18.6 pure-Git refactor lifecycle (end-to-end)", () => {
     expect(unindexed.schemaVersion).toBe("repo-harness.refactor-recommendations/v3");
     expect(unindexed.status).toBe("proof_required");
     expect(unindexed.coverage?.imports).not.toBe("complete");
-    expect(unindexed.message).toContain("codegraph init");
+    expect(unindexed.message).toContain("rh arch index seed --json");
   });
 
   test("executes scan -> decide accept -> git track -> verify (unresolved & stale) -> fix -> sync -> verify (resolved) -> resolve -> shallow clean-clone check", () => {
@@ -477,15 +459,16 @@ describe("real archctx 0.18.6 pure-Git refactor lifecycle (end-to-end)", () => {
     runGit(repoRoot, ["add", "."], env);
     runGit(repoRoot, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Initial cycle fixture"], env);
 
-    // 1. Index with real package-local CodeGraph.
-    runCodeGraph(repoRoot, ["init", "-y", "."], env);
+    // 1. Seed built-in code facts under ARCHCONTEXT_STATE_DIR with zero worktree writes.
+    seedCodeFacts(repoRoot, env);
+    expect(existsSync(join(repoRoot, ".codegraph"))).toBe(false);
 
     // 2. Low import-node-limit triggers code-facts-import-limit proof_required with actionable guidance.
     const limited = observeRefactorRecommendations(repoRoot, { env, importNodeLimit: 1 });
     expect(limited.status).toBe("proof_required");
     expect(limited.coverage?.reasonCodes).toContain("code-facts-import-limit");
     expect(limited.message).toContain("--import-node-limit");
-    expect(limited.message).not.toContain("codegraph init");
+    expect(limited.message).not.toContain("rh arch index seed");
 
     // 3. Full scan discovers the real component-cycle finding; show returns the open finding before a decision exists.
     const scanned = observeRefactorRecommendations(repoRoot, { env });
@@ -579,7 +562,7 @@ describe("real archctx 0.18.6 pure-Git refactor lifecycle (end-to-end)", () => {
     expect(readFileSync(join(repoRoot, noncanonicalRelPath), "utf8")).toBe(noncanonicalBody);
     unlinkSync(join(repoRoot, noncanonicalRelPath));
 
-    // 7. Apply fix and commit WITHOUT syncing CodeGraph -> verify reports stale index.
+    // 7. Apply fix and commit WITHOUT refreshing code facts -> verify reports stale index.
     unlinkSync(join(repoRoot, "src/beta/legacy.ts"));
     writeRepoFile(repoRoot, "src/beta/index.ts", "export const betaValue = () => 2;\n");
     runGit(repoRoot, ["add", "-A"], env);
@@ -589,8 +572,8 @@ describe("real archctx 0.18.6 pure-Git refactor lifecycle (end-to-end)", () => {
     expect(stale.disposition).toBe("stale");
     expect(stale.blockingReasons).toContain("after-index-stale");
 
-    // 8. Sync CodeGraph -> verify reports resolved with attested resolutionDigest.
-    runCodeGraph(repoRoot, ["sync", "."], env);
+    // 8. Refresh built-in code facts -> verify reports resolved with attested resolutionDigest.
+    seedCodeFacts(repoRoot, env);
     const verified = runRefactorVerify(repoRoot, { recommendationId: recId }, { consumerRoot: REPO_ROOT, env });
     expect(verified.disposition).toBe("resolved");
     expect(verified.blockingReasons).toEqual([]);
@@ -610,7 +593,8 @@ describe("real archctx 0.18.6 pure-Git refactor lifecycle (end-to-end)", () => {
 
     // 10. Shallow clean clone proves pure-Git verification without prior state and surfaces shallow gitHistory coverage.
     runGit(base, ["clone", "--depth=1", `file://${repoRoot}`, shallowClone], env);
-    runCodeGraph(shallowClone, ["init", "-y", "."], env);
+    seedCodeFacts(shallowClone, env);
+    expect(existsSync(join(shallowClone, ".codegraph"))).toBe(false);
     const shallowScan = observeRefactorRecommendations(shallowClone, { env });
     expect(shallowScan.status).toBe("no_action");
     expect(shallowScan.coverage?.imports).toBe("complete");
@@ -670,7 +654,7 @@ describe("real archctx 0.18.6 pure-Git refactor lifecycle (end-to-end)", () => {
     const legacyRetire = makeLegacyProposal("retire-via-reject");
     runGit(repoRoot, ["add", legacyUpgrade.relPath, legacyRetire.relPath], env);
     runGit(repoRoot, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Add 0.17.1 legacy proposals"], env);
-    runCodeGraph(repoRoot, ["init", "-y", "."], env);
+    seedCodeFacts(repoRoot, env);
 
     const legacyStale = runRefactorVerify(repoRoot, { recommendationId: legacyUpgrade.recId }, { consumerRoot: REPO_ROOT, env });
     expect(legacyStale.disposition).toBe("stale");
@@ -797,7 +781,7 @@ describe("real archctx 0.18.6 pure-Git refactor lifecycle (end-to-end)", () => {
     unlinkSync(join(repoRoot, "src/beta/legacy-retire.ts"));
     runGit(repoRoot, ["add", "-A"], env);
     runGit(repoRoot, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "Remove legacy-retire file and commit upgraded decision"], env);
-    runCodeGraph(repoRoot, ["sync", "."], env);
+    seedCodeFacts(repoRoot, env);
     const upgradedVerified = runRefactorVerify(repoRoot, { recommendationId: legacyUpgrade.recId }, { consumerRoot: REPO_ROOT, env });
     expect(upgradedVerified.disposition).toBe("resolved");
     const upgradedResolved = resolveRecommendation(repoRoot, {

@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { PROJECTION_REQUEST_SCHEMA_VERSION, type ProjectionRequestV1 } from 'archctx-contracts';
 import { assertNoDaemonArtifacts, cleanRoomEnvironment, finishCleanRoom } from './lib/axr5-clean-room-runtime';
 import { ARCHCTX_REQUIRED_VERSION, summarizeArchitectureRender } from '../src/core/architecture/projection';
-import { archctxCapabilities, architectureProjectionRequest, indexPackageLocalCodeGraph, readArchitectureProjectionSnapshot, resolveCompatibleNodeRuntime, runArchitectureProjection } from '../src/effects/architecture/archctx-provider';
+import { archctxCapabilities, architectureProjectionRequest, readArchitectureProjectionSnapshot, resolveCompatibleNodeRuntime, runArchctxIndexSeed, runArchitectureProjection } from '../src/effects/architecture/archctx-provider';
 import { applyArchitectureProjection } from '../src/effects/architecture/projection-apply';
 
 const VERSION = ARCHCTX_REQUIRED_VERSION;
@@ -44,7 +44,6 @@ try {
   ], checkout).stdout) as Record<string, any>;
   if (release.ok !== true || release.package?.version !== VERSION) throw new Error(`archctx pack failed: ${JSON.stringify(release.failures ?? release)}`);
   const archctxTarball = join(artifacts, String(release.artifact.tarball));
-  const codeGraphPlatform = installedPlatformPackage('@colbymchenry', 'codegraph');
   const jiebaPlatform = installedPlatformPackage('@node-rs', 'jieba');
   const koffiPlatform = installedPlatformPackage('@koromix', 'koffi');
 
@@ -55,8 +54,7 @@ try {
       archctx: `file:${archctxTarball}`,
       'archctx-contracts': `file:${contracts.tarball}`,
       '@sinclair/typebox': `file:${installedPackagePath('@sinclair', 'typebox')}`,
-      '@colbymchenry/codegraph': `file:${installedPackagePath('@colbymchenry', 'codegraph')}`,
-      [codeGraphPlatform.name]: `file:${codeGraphPlatform.path}`,
+      '@vscode/tree-sitter-wasm': `file:${installedPackagePath('@vscode', 'tree-sitter-wasm')}`,
       '@node-rs/jieba': `file:${installedPackagePath('@node-rs', 'jieba')}`,
       [jiebaPlatform.name]: `file:${jiebaPlatform.path}`,
       koffi: `file:${realpathSync(join(repoRoot, 'node_modules', 'koffi'))}`,
@@ -203,7 +201,7 @@ try {
     && !helpProbe.data.commands.includes('daemon');
   if (!daemonCommandAbsent) throw new Error('clean-room archctx still advertises retired daemon command');
 
-  indexPackageLocalCodeGraph(fixtureRepo, { consumerRoot: consumer, env: runtimeEnv });
+  runArchctxIndexSeed(fixtureRepo, { consumerRoot: consumer, env: runtimeEnv });
   const validateProbe = JSON.parse(run(nodeBin, [installedBinary, 'validate', '--json'], fixtureRepo, runtimeEnv).stdout) as { ok?: boolean; data?: { valid?: boolean; diagnostics?: unknown[] } };
   if (validateProbe.ok !== true || validateProbe.data?.valid !== true) {
     throw new Error(`clean-room fixture model invalid: ${JSON.stringify(validateProbe.data?.diagnostics ?? validateProbe)}`);
@@ -221,7 +219,7 @@ try {
   };
   const projection = runArchitectureProjection(request, fixtureRepo, providerOpts);
   // Without a ready index archctx reads no import edge, and the condition-object exports case does not run.
-  if (projection.outputSnapshot.generatedFrom.codeGraphStatus !== 'ready') throw new Error('clean-room projection did not read a ready CodeGraph index');
+  if (projection.outputSnapshot.generatedFrom.codeGraphStatus !== 'ready') throw new Error('clean-room projection did not read a ready code-facts index');
 
   const firstApply = applyArchitectureProjection(fixtureRepo, { ...providerOpts, changedPaths: ['src/projection-fixture/index.ts'] });
   if (firstApply.status !== 'applied') throw new Error(`clean-room projection apply returned unexpected status: ${firstApply.status} (${JSON.stringify(firstApply.humanActions)})`);
@@ -263,7 +261,7 @@ try {
         worktreeDigestMatched: projection.inputSnapshot.worktreeDigest === expected.worktreeDigest,
         rendererVersion: projection.outputSnapshot.rendererVersion,
         layoutVersion: projection.outputSnapshot.layoutVersion,
-        codeGraph: projection.outputSnapshot.generatedFrom,
+        codeFacts: projection.outputSnapshot.generatedFrom,
       },
       fixedPoint: {
         applyStatus: firstApply.status,

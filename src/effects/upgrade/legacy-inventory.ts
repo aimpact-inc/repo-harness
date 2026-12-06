@@ -653,6 +653,8 @@ export const RETIRED_RUNTIME_IGNORE_RULES: readonly string[] = [
   '.claude/.plan-state/',
   'tasks/current.md',
   'tasks/.current.md.tmp.*',
+  '.codegraph/',
+  '.claude/.codegraph-state/',
 ];
 
 /** A link counts as one file; it is never followed. */

@@ -25,8 +25,6 @@ _ref/
 !.archcontext/policies/
 !.archcontext/practices/
 !.archcontext/projections/
-.codegraph/
-.claude/.codegraph-state/
 
 # Local operations state
 _ops/

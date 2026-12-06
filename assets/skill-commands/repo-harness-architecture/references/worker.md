@@ -5,7 +5,7 @@ Worker reference. Use only within the assigned architecture scope.
 ## Protocol
 
 1. Confirm the target repo path and architecture scope. Run every archctx command as `rh arch <command>` in the target repo. Do not run a bare archctx from PATH: a PATH copy can have another version and can print a help envelope with `"ok": true`.
-   Projection diagnostics need CodeGraph code facts. In a linked worktree when the primary checkout has a CodeGraph index, run `rh arch index seed --json` (or `codegraph init -y .` for a new standalone index); when `.codegraph/` exists, run `codegraph sync .`.
+   Projection diagnostics need built-in code facts. Run `rh arch index seed --json` to populate or refresh the code-facts index under ArchContext state without writing to the worktree.
 2. Inspect the committed architecture entry for the projection profile (`docs/architecture/index.md`, or the capability pages under `docs/architecture/modules/` for `repo-harness/v1`) and `.archcontext/model/nodes/`. For a coverage or registration scope, follow the coverage procedure below.
 3. When the scope maps to repo code or config, resolve the capability with:
    - `rh capability resolve match --repo <repo> --path <path> --format json`
@@ -49,7 +49,7 @@ of the rolling PR accepts the proven major changes in it.
   missing, line numbers out of range, symbols that are missing and lines that
   moved. Fix the citations in your scope. Report the others.
 - Flow selectors: `rh arch flows check --json`. It checks the flow
-  selectors in seconds. Use its reported proof failures to repair the model in scope. It needs CodeGraph code facts.
+  selectors in seconds. Use its reported proof failures to repair the model in scope. It needs built-in code facts.
   Add `--no-sync` to check against an existing index through a private snapshot.
   It does not modify the index. It fails closed with `AC_CODE_FACTS_UNAVAILABLE`
   when the index is missing, stale or partial.
@@ -62,7 +62,7 @@ capability is required. Hooks do not observe coverage, decide responsibilities o
 write nodes.
 
 1. Read the existing semantic architecture docs and trace the relevant entrypoints,
-   dependencies, ownership and verification in source. Use CodeGraph when indexed.
+   dependencies, ownership and verification in source. Use `rh arch` queries when the code-facts index is seeded.
    Compare `rh capability resolve list --format json` and
    `rh capability resolve match --path <source-path> --format json`.
    Package layout is inventory evidence; it does not establish semantic boundaries.
@@ -125,7 +125,7 @@ write nodes.
 - Before a `plan` that writes a node file, read `preview.ownershipDelta`: the files
   that become owned, contested or unowned, or change owner.
 - A flow step is proven only with a relation for the exact step, a source symbol that is
-  unique in its file, and a direct CodeGraph `calls` edge from source to sink.
+  unique in its file, and a direct `calls` edge from source to sink in the code-facts index.
 - A relation to another capability can change its generated page. Leave that
   output to the rolling writer (`rh arch projection publish`
   after merge). Workers commit only their model and human prose.
@@ -148,7 +148,7 @@ Use this flow when `rh arch projection status --json` returns a `next` step.
 Then the repository has no complete ArchContext model, and `apply.enabled` is
 `false`. Do the flow in one branch. Commit the result in one pull request.
 
-1. Run `codegraph init -y .`.
+1. Run `rh arch index seed --json`.
 2. While `.ai/harness/policy.json#context.capability_source` is `registry`, export
    the registry:
    `rh capability resolve export --format archcontext-nodes-v2`.

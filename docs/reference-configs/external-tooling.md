@@ -104,7 +104,7 @@ starts no package install.
 
 `rh update` is a reconciliation command, not a best-effort package
 install. It verifies the installed package's exact `archctx` and
-`archctx-contracts` dependencies, package-local CodeGraph, compatible ArchContext
+`archctx-contracts` dependencies, pinned `@vscode/tree-sitter-wasm` grammar package, compatible ArchContext
 Node runtime, and capability handshake. A stale Bun global dependency tree is
 reported with explicit remove/install recovery commands; update does not remove
 a working CLI before a replacement is known-good. Mutable third-party
@@ -1170,7 +1170,8 @@ root. Inspect
 `rh arch projection publish status` with that same state dir;
 another state dir reports an empty state. For initial setup, run `once`. If
 the archctx result reports missing code facts, read `data.worktreePath` from
-`status`, run `codegraph init -y <worktreePath>`, then run `once` again. Initialize only that
+`status`, run `rh arch index seed --json` in that worktree with the same
+`ARCHCONTEXT_STATE_DIR`, then run `once` again. Seed only that
 writer-owned worktree. Do not index other workspaces.
 Inspect facts again if archctx reports a stale index after the base moves; the
 command does not invent a repair.
@@ -1263,25 +1264,22 @@ The id marker dedupes the notice across sessions. Claude also gets a one-sentenc
 `systemMessage` from the same notice. Codex gets no human line.
 
 Manual projection apply remains available for explicitly authorized adoption
-and repair. It is not a feature-PR freshness step. `archctx@0.18.6` runs every
+and repair. It is not a feature-PR freshness step. `archctx@0.19.1` runs every
 command in-process with no background service and no projection replay.
 `rh arch projection apply --json` returns its result directly; verify zero drift
 with `rh arch projection check --json` (or `rh arch sync --check --json`).
 repo-harness keeps no second candidate, receipt or approval store.
 
 Managed install and update verify the exact pinned `archctx` and
-`archctx-contracts` package versions, package-local CodeGraph, compatible Node
+`archctx-contracts` package versions, pinned `@vscode/tree-sitter-wasm` grammar package, compatible Node
 runtime and `capabilities --json` handshake. ArchContext runs in-process, so
 install, update and worktree cleanup manage no background service.
 
-Worktree CodeGraph bootstrap runs `rh arch index seed --timeout-ms <ms> --json`.
-In a primary checkout with an existing `.codegraph/codegraph.db`, it refreshes
-the shared base index without initializing a missing primary index. In a linked
-worktree, it seeds from that shared base and falls back to package-local
-CodeGraph init only when `index seed` returns `AC_CODE_FACTS_UNAVAILABLE`
-(`index-missing` or `index-base-building`) on an absent or empty `.codegraph`
-directory. An occupied, symlinked or `AC_CODE_FACTS_NOT_READY` `.codegraph`
-directory fails closed without overwriting files.
+Built-in code-facts indexing runs `rh arch index seed --json` (with an optional
+`--timeout-ms <ms>`). `archctx@0.19.1` builds and stores `code-facts.sqlite`
+under `ARCHCONTEXT_STATE_DIR` (or the default ArchContext state root) with zero
+worktree files written. Worktree creation writes no worktree-local index
+directory.
 
 The runtime snapshot excludes `.ai/harness/**`, so concurrent harness receipts
 and traces cannot invalidate a provider snapshot.
@@ -1378,11 +1376,11 @@ semantics. The retired `archcontext-boundaries-v1` format is rejected.
 
 ## Refactor recommendations
 
-repo-harness supplies pure-Git refactor evidence on demand through `archctx@0.18.6`
+repo-harness supplies pure-Git refactor evidence on demand through `archctx@0.19.1`
 in-process commands (`scan`, `decide`, `verify`). No hook scans for it and no
 setting enables it. The Bot reads the evidence and decides whether to schedule
 work or ask the user. Incomplete import coverage returns `proof_required` with a
-`codegraph init` hint (or a `--import-node-limit` hint on
+`rh arch index seed --json` hint (or a `--import-node-limit` hint on
 `code-facts-import-limit`). The read commands never create an index, model, plan
 or code edit.
 
