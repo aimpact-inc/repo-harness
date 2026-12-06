@@ -2645,6 +2645,9 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
   );
   expect(runPlan(scopeFailPr, scopeFailBoard, page(validJoint))).toMatchObject({ action: 'start' });
 
+  const cloudJoint = { ...validJoint, performed_via_github_app: { slug: 'claude' } };
+  expect(runPlan(scopeFailPr, scopeFailBoard, page(cloudJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+
   const nonWriteJoint: BoardCommentV1 = { ...validJoint, author_association: 'CONTRIBUTOR' };
   expect(runPlan(scopeFailPr, scopeFailBoard, page(nonWriteJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 

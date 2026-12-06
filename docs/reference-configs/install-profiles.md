@@ -168,8 +168,14 @@ Hand off these GraphQL-dependent operations to the local Mac host:
 - `rh board merge` for live merges, including `--all`.
 - `rh publication merge` for live merges.
 - `rh board post disposition`, which checks the PR target with `gh pr view`.
-- `rh review publish` above round 5 when `--owner-record` points to a comment
-  on an issue the PR closes.
+
+GitHub REST exposes Development sidebar connection history. The full closing
+issue set, including links from PR body keywords, requires GitHub GraphQL.
+On the cloud profile, `rh publication merge` stops before any GitHub write.
+Above round 5, `rh review publish` accepts an owner record on the PR or on an
+issue with a verified active Development sidebar connection. When REST
+cannot prove that connection, run the step on the local host or connect to
+that host through Remote Control.
 
 ## Update
 

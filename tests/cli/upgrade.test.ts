@@ -1615,12 +1615,12 @@ describe('legacy sibling worktree cleanup', () => {
     expect(readFileSync(join(dirty, 'scratch.txt'), 'utf8')).toBe('uncommitted\n');
   }));
 
-  test('the local merge proof throws on unknown merge-library output instead of reading it as unmerged', () => legacyWorktreeSandbox((f) => {
+  test('the local merge proof throws when Git cannot resolve the head commit', () => legacyWorktreeSandbox((f) => {
     const merged = f.worktree(join(f.projects, 'merged'), 'feat/merged', true);
     const target = f.git(f.main, 'rev-parse', 'refs/remotes/origin/main');
     expect(localMergeMode(f.main, f.git(merged, 'rev-parse', 'HEAD'), target, {})).toBe('ancestor');
-    // The library skips an empty branch argument, so its output names no mode.
     expect(() => localMergeMode(f.main, '', target, {})).toThrow('cleanup merge is unproven');
+    expect(() => localMergeMode(f.main, 'refs/heads/missing', target, {})).toThrow('cleanup merge is unproven');
   }));
 
   test('a sibling inside the managed root is left to the sweep', () => legacyWorktreeSandbox((f) => {

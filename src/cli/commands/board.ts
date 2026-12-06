@@ -22,6 +22,12 @@ import {
 } from '../../effects/board/advisor-timer';
 import { extractTriageManifestPaths, filterReadyStandaloneCandidates, type StandaloneEvaluatedCandidateV1, type StandaloneIntakeScanResultV1 } from '../../core/board/autopilot-tick-delivery';
 import { readAutopilotQuotaAuthority } from '../../effects/board/attention-autopilot';
+import {
+  createScheduledCapacitySnapshotRunner,
+  type ScheduledCapacitySnapshotOutcome,
+  type ScheduledCapacitySnapshotRunnerOptions,
+} from '../../effects/board/capacity';
+import { CapacityError } from '../../core/board/capacity';
 import { readQuotaReport } from '../../effects/board/quota';
 import type { QuotaReport } from '../../core/board/quota';
 import { readSeatsConfiguration } from '../../effects/board/seats-configuration';
@@ -1066,6 +1072,35 @@ export function buildAdvisorTimerOwnerDigestRunner(input: Omit<ScheduledOwnerDig
   });
 }
 
+/** Build the resident advisor-timer hourly capacity snapshot runner (#3976). */
+export function buildAdvisorTimerCapacitySnapshotRunner(
+  input: ScheduledCapacitySnapshotRunnerOptions = {},
+): (at: Date) => Promise<ScheduledCapacitySnapshotOutcome> {
+  return createScheduledCapacitySnapshotRunner({
+    ...input,
+    env: input.env ?? process.env,
+  });
+}
+
+/** Non-fatal resident wrapper for the hourly capacity snapshot tick inside `watchAdvisorTimer` (#3976). */
+export async function runAdvisorTimerCapacitySnapshotSafely(
+  runner: (at: Date) => Promise<ScheduledCapacitySnapshotOutcome>,
+  at: Date,
+  writeStderr: (text: string) => void = text => { process.stderr.write(text); },
+): Promise<ScheduledCapacitySnapshotOutcome | null> {
+  try {
+    return await runner(at);
+  } catch (error) {
+    writeStderr(`${JSON.stringify({
+      ok: false,
+      warning: 'capacity_snapshot_failed',
+      ...(error instanceof CapacityError ? { code: error.code } : {}),
+      message: error instanceof Error ? error.message : String(error),
+    })}\n`);
+    return null;
+  }
+}
+
 /**
  * Build observed ready/blocked/capacity context for `rh board post advisor-plan` (#3833)
  * from the repository's live parents, sub-issues, standalone open issues, seats, quota, and terminals.
@@ -1390,6 +1425,9 @@ async function watchAdvisorTimer(
       is_notify_configured: isOwnerNotifyConfigured,
       times: digestTimes,
     });
+    const runCapacitySnapshot = buildAdvisorTimerCapacitySnapshotRunner({
+      env: process.env,
+    });
     for (;;) {
       await runAdvisorTimerCycle({
         repository_id: config.repository_id,
@@ -1399,6 +1437,7 @@ async function watchAdvisorTimer(
         run_owner_digest: runOwnerDigest,
         subscribeIssueEvents: config.subscribe_issue_events,
       });
+      await runAdvisorTimerCapacitySnapshotSafely(runCapacitySnapshot, new Date());
     }
   } catch (error) {
     if (error instanceof OwnerInboxError) {

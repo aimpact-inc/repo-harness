@@ -1,7 +1,8 @@
 import { spawnSync } from 'child_process';
+import type { ClosingIssueReference } from '../../core/publication/closing-references';
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { readRestReviewThreads } from '../publication/merge-readiness-reviews';
-import { readClosingIssueReferences, type ProviderJsonValue } from '../publication/merge-readiness-transport';
+import { CLOUD_CLOSING_REFERENCES_LIMIT, readClosingIssueReferences, readSidebarIssueReferences, type ProviderJsonValue } from '../publication/merge-readiness-transport';
 import {
   acceptanceReviewRound,
   patchRightLines,
@@ -499,15 +500,16 @@ export function checkConfirmedThreads(
 
 /**
  * Round above the hard stop needs the owner's decision comment on this PR or
- * on an issue GitHub links for closing. On other bases GitHub ignores closing
- * keywords, so require a manual link.
+ * on an issue GitHub links for closing. The cloud can prove a Development
+ * sidebar connection. On other bases the local path requests manual links.
  */
 export function checkOwnerRecord(
   ownerRecord: string | undefined,
   round: number,
   pr: PullRequestHead,
   prNumber: number,
-  run?: ReviewPublishGhRunner,
+  profile: InstallProfile,
+  run: ReviewPublishGhRunner,
 ): void {
   if (round <= HARD_STOP_ROUND) {
     if (ownerRecord !== undefined) throw new ReviewPublishError('review_receipt_invalid', '--owner-record applies only to a round above ' + HARD_STOP_ROUND, 2);
@@ -521,18 +523,25 @@ export function checkOwnerRecord(
   if (match !== null && match[1] === pr.slug) {
     if (match[2] === 'pull') {
       onThisTarget = Number(match[3]) === prNumber;
-    } else if (run !== undefined) {
+    } else {
       try {
         if (pr.base === null) throw new Error('GitHub returned no base and default branch for the PR');
-        const linked = readClosingIssueReferences(
-          args => ghValue(run, [...args, '--hostname', 'github.com']),
-          { repository: pr.slug, number: prNumber, head: pr.headSha, base: pr.base.sha, manualOnly: !pr.base.isDefault },
-          message => { throw new Error(message); },
-        );
+        const read = (args: readonly string[]) => ghValue(run, [...args, '--hostname', 'github.com']);
+        const selection = { repository: pr.slug, number: prNumber, head: pr.headSha, base: pr.base.sha };
+        const invalid = (message: string): never => { throw new Error(message); };
+        const matchesIssue = (ref: ClosingIssueReference) =>
+          ref.repository.toLowerCase() === pr.slug.toLowerCase() && ref.number === Number(match[3]);
+        if (profile === 'cloud') {
+          if (readSidebarIssueReferences(read, selection, invalid).some(matchesIssue)) return;
+          throw new Error('GitHub REST did not prove an active Development sidebar connection for the owner-record issue.');
+        }
+        const linked = readClosingIssueReferences(read, { ...selection, manualOnly: !pr.base.isDefault }, invalid);
         if (linked.has_next_page) throw new Error('GitHub closing issues were not exhaustively observed');
-        onThisTarget = linked.references.some(ref => ref.repository.toLowerCase() === pr.slug.toLowerCase() && ref.number === Number(match[3]));
+        onThisTarget = linked.references.some(matchesIssue);
       } catch (error) {
-        throw new ReviewPublishError('review_publish_provider_unavailable', errorMessage(error), 1);
+        const message = errorMessage(error);
+        throw new ReviewPublishError('review_publish_provider_unavailable',
+          profile === 'cloud' ? `${message} ${CLOUD_CLOSING_REFERENCES_LIMIT}` : message, 1);
       }
     }
   }

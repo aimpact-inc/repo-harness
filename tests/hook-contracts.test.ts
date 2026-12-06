@@ -1,6 +1,7 @@
 import { ROUTES, routesForHost } from '../src/cli/hook/route-registry';
-import { antigravityEnvironment, antigravityHookMatcher } from '../src/cli/hook/host-adapter';
+import { antigravityEnvironment, antigravityHookMatcher, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { getHandlerForRoute } from '../src/cli/hook/handler-registry';
+import { isRepoHarnessManagedHookCommand } from '../src/core/adoption/managed-hook-config';
 import { describe, test, expect } from "bun:test";
 import { readFileSync, existsSync } from "fs";
 import { join } from "path";
@@ -99,6 +100,17 @@ describe("Hook contracts", () => {
     expect(antigravityEnvironment({
       ...allowed, HOOK_REPO_ROOT: '/other', HC_SCOPE: 'nope', HERDR_ENV: '1', REPO_HARNESS_DEBUG: '1', AMBIENT_SECRET: 'fake',
     })).toEqual(allowed);
+  });
+
+  test('Antigravity renders a managed CMD hook with quoted Windows paths and keeps its POSIX command', () => {
+    const bun = 'C:\\Bun Home\\bun.exe';
+    const entry = 'C:\\User Tools\\hook-entry.js';
+    const command = renderAntigravityHookCommand(bun, entry, 'PreToolUse', 'bash', 'win32');
+    expect(command).toBe(String.raw`>NUL echo repo-harness-managed-hook-v1 & set "HOOK_HOST=antigravity" && "${bun}" --no-env-file --config=\\.\nul "${entry}" PreToolUse --route bash`);
+    expect(isRepoHarnessManagedHookCommand(command)).toBe(true);
+    expect(renderAntigravityHookCommand('/bun home/bun', '/user tools/hook-entry.js', 'PreToolUse', 'bash', 'darwin')).toBe(
+      "HOOK_HOST=antigravity exec '/bun home/bun' --no-env-file --config='/dev/null' '/user tools/hook-entry.js' PreToolUse --route bash",
+    );
   });
 
 });

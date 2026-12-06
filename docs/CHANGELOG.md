@@ -2,6 +2,29 @@
 
 All notable changes to this skill are documented here.
 
+## [0.39.2] - 2026-12-05
+
+### Added
+
+- `rh capacity show` and `rh capacity publish`: an hourly `repo-harness.capacity.v1` snapshot of local seats, quota states and free worker slots, written to one issue of a configured private GitHub repository and read from local or cloud hosts. Publish refuses a repository that is not private and writes only allowlisted fields; a Herdr space appears only when `capacity.allowed_spaces` lists it. A snapshot older than 2 hours reads as `unknown`. The advisor timer publishes it hourly (#3976).
+
+### Changed
+
+- Worktree cleanup, sweep and `rh worktrees ship --merge-mode` use one merge proof (ancestor, absorbed or unmerged). A proof that git cannot finish keeps the worktree instead of reporting it unmerged (#3953).
+- Standalone auto-intake takes an issue only when GitHub reports write access for its author and for each account that applied its current labels; an issue created from Claude Cloud also needs the `rh:run-local` label. An open `Seat: cloud` claim keeps dispatch and intake off that issue until a claim status closes it (#3974).
+- Each rh command declares where it runs (`local`, `cloud` or `both`). On the `cloud` install profile a `local` command fails with `remote_only`, and `rh commands --json` and `rh doctor --json` list each command's environment. This replaces the fixed remote-only list and also marks `review collect`, `worktrees runtime`, `worktrees notify-merged`, `operator serve` and `operator capture` as local (#3975).
+
+### Fixed
+
+- On Windows, worktree cleanup checks the owner and access list of each path before it moves or removes it, keeps full NTFS file IDs, and removes only the Git registration that its cleanup receipt names. A worktree without a receipt is kept (#3937).
+- On Windows, task sessions, review runners and runtime closeout read process trees and command lines without `ps` or `/`-split paths, and reject a reused parent process ID by its creation time (#3954).
+- The coordinator board shows boundary questions that a Claude Cloud session posts. Cloud comments still carry no claim, hold, release or decision authority (#4018).
+- `rh update` from `0.38.5` to `0.39.1` failed on a host whose skill links rh made in older releases: an unrecorded package link under `~/.codex/skills`, `~/.claude/skills` or `~/.gemini/config/skills` was "not declared by the host-config gate", and a recorded link that was moved and restored was "another file-system entry". rh now records an unrecorded link that points at the package source of its skill name, and refreshes the record of a restored link whose target equals the recorded target. A link to another target, a regular file and a directory stay refused. An unrecorded skill entry is never retired (#4023).
+
+### Upgrade
+
+- A host that stayed on `0.38.5` because `rh update` to `0.39.0` or `0.39.1` refused its skill links can run `rh update` to `0.39.2` with no manual step. Do not move the links aside first (#4023).
+
 ## [0.39.1] - 2026-12-05
 
 ### Added

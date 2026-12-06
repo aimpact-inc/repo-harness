@@ -24,7 +24,7 @@ import { assertTerminalHostCommand, bindTerminalApplicationHost, collectTaskResu
 import { assertTaskBinding, cancelTaskAgent, closeTaskAgent, validateHerdrCoreEndpoint } from '../terminal/runtime-closeout';
 import { releaseClosedWorktreeMarker } from '../state/coordination-worktree-topology';
 import { taskBindingSha256 } from '../terminal/task-session-admission';
-import { readSessionArtifact, writeSessionArtifact } from '../terminal/task-session-io';
+import { readSessionArtifact, sessionOutboxDirectory, writeSessionArtifact } from '../terminal/task-session-io';
 import { commitPrePromptInbox, preparePrePromptInbox } from './task-pre-prompt-inbox';
 import { oarObservationFile, readOarObservation } from '../terminal/task-runtime-observation';
 
@@ -143,6 +143,17 @@ export function reviewSessionOptions(kind: ReviewRuntimeId, output: string, runt
     appendSystemPrompt: `${fleet.body}\nReview communication exception: writing the final JSON once to this request's exact result_ref is the only authorized mutation. No temporary file, rename, other edits or permission workarounds. This is communication, not production editing.` };
 }
 
+export function reviewOutputDirectory(
+  reviewerRepo: string,
+  primaryRoot: string,
+  task: string,
+  role: string,
+  ports: { readonly platform?: NodeJS.Platform; readonly sessionDirectory?: typeof taskSessionDirectory } = {},
+): string {
+  const sessionDir = (ports.sessionDirectory ?? taskSessionDirectory)(primaryRoot, task, role);
+  return sessionOutboxDirectory(reviewerRepo, sessionDir, ports.platform);
+}
+
 /** The one reviewer runner. An hc or app-terminal launch is an option of each session, not a second implementation. */
 export const taskReviewRunner: ReviewerRunner<TaskPaneBinding, HerdrCoreEndpoint, TaskSessionAuthority> = {
   validateEndpoint: validateHerdrCoreEndpoint,
@@ -155,8 +166,7 @@ export const taskReviewRunner: ReviewerRunner<TaskPaneBinding, HerdrCoreEndpoint
   installation: probeReviewInstallation,
   sessionOptions: reviewSessionOptions,
   requestDirectory: taskSessionDirectory,
-  outputDirectory: (reviewerRepo, primaryRoot, task, role) =>
-    join(reviewerRepo, '.ai/harness/runs/task-agent-outbox', taskSessionDirectory(primaryRoot, task, role).split('/').pop()!),
+  outputDirectory: (reviewerRepo, primaryRoot, task, role) => reviewOutputDirectory(reviewerRepo, primaryRoot, task, role),
   owner: boundOwner,
   author: boundAuthor,
   start: startTaskApplicationHost,

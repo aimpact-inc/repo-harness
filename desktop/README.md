@@ -6,7 +6,7 @@ Native desktop app for the repo-harness Operator console, built with NSH v0.8.1 
 
 1. Reads the login shell environment once through `$SHELL -ilc` with a UUID marker and `/usr/bin/env -0`. A Finder or Dock launch has only the system PATH, so the `rh` CLI and its tools come from this environment.
 2. Spawns `rh operator serve --port 0 --exit-on-stdin-close` with the captured environment and parses the single-line JSON handshake (`{"url":"http://127.0.0.1:<port>","write_token":"...","protocol":4}`).
-3. Verifies `GET /healthz` (`ok: true`, `service: "repo-harness-operator"`, `protocol: 4`, `version`). An older server reports `protocol_unsupported` and instructs the user to run `rh update`.
+3. Verifies `GET /healthz` (`ok: true`, `service: "repo-harness-operator"`, `protocol: 4`, `version`). The console opens only for Operator Protocol 4. A Protocol 3 server prints a URL in place of the startup JSON, so the app refuses it at startup and instructs the user to run `rh update`.
 4. Keeps `write_token` in Rust memory (`ext/repo-harness-native/src/state.rs`). TSX reads JSON APIs directly from `127.0.0.1` (`nsh.json` restricts network capability to loopback and `openUrl` to `http`/`https`) and sends writes through `OperatorHost.postWrite`, which injects `X-Repo-Harness-Write-Token`.
 5. Publishes host transitions (`starting`, `ready`, `error`, `serve_exited`, `stopped`) through a monotonic status sequence and `OperatorHost.waitStatus(after_seq)`.
 6. Closes the managed server cleanly when quitting (`Application.on("quit")`, component cleanup, `libc::atexit`, and `--exit-on-stdin-close` on crashes or `SIGKILL`).

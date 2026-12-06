@@ -1,6 +1,7 @@
 import { dlopen, FFIType, toArrayBuffer, type Pointer } from 'bun:ffi';
-import { closeSync, constants, fsyncSync, fstatSync, openSync, realpathSync, type Stats } from 'node:fs';
+import { closeSync, constants, fsyncSync, fstatSync, linkSync, openSync, readdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { openWindowsCleanupPath, removeWindowsCleanupPath, windowsCleanupStat, type CleanupStat, type WindowsCleanupPath } from '../git/windows-cleanup-path';
 
 export class UnsupportedCleanupPath extends Error {}
 export class CleanupDirectoryTooLarge extends Error {}
@@ -47,8 +48,39 @@ const cName = (name: string) => {
 const closeOnExec = process.platform === 'darwin' ? 0x01000000 : 0x00080000;
 const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK | closeOnExec;
 
+export type CleanupHandle = number | { readonly windows: WindowsCleanupPath; readonly file?: number };
+export function closeCleanup(handle: CleanupHandle): void {
+  if (typeof handle === 'number') return closeSync(handle);
+  try { if (handle.file !== undefined) closeSync(handle.file); } finally { handle.windows.close(); }
+}
+export function statCleanup(handle: CleanupHandle): CleanupStat {
+  return typeof handle === 'number' ? fstatSync(handle) : handle.file === undefined ? handle.windows.stat : windowsCleanupStat(handle.file);
+}
+export function cleanupFileDescriptor(handle: CleanupHandle): number {
+  if (typeof handle === 'number') return handle;
+  if (handle.file === undefined) throw new Error('cleanup file required');
+  return handle.file;
+}
+export function syncCleanupDirectory(handle: CleanupHandle): void {
+  if (typeof handle === 'number') fsyncSync(handle);
+}
+export function assertCleanupPrivate(handle: CleanupHandle, file = false): void {
+  const stat = statCleanup(handle);
+  if (!(file ? stat.isFile() : stat.isDirectory())) throw new Error('cleanup archive path unsafe');
+  if (typeof handle !== 'number') { handle.windows.owner(true); return; }
+  if (stat.uid !== process.getuid?.() || (stat.mode & (file ? 0o777 : 0o077)) !== (file ? 0o600 : 0)) throw new Error('cleanup archive path unsafe');
+}
+
 /** Opens each absolute-path segment without following links, including ancestors of the target. */
-export function openCleanupDirectory(path: string): number {
+export function openCleanupDirectory(path: string): CleanupHandle {
+  if (process.platform === 'win32') {
+    const windows = openWindowsCleanupPath(path);
+    try {
+      windows.owner();
+      if (!windows.stat.isDirectory()) throw new Error('cleanup root is not a directory');
+      return { windows };
+    } catch (error) { windows.close(); throw error; }
+  }
   if (!path.startsWith('/') || path.includes('\0')) throw new Error('cleanup root invalid');
   const api = native();
   let fd = openSync('/', flags | constants.O_DIRECTORY);
@@ -61,7 +93,12 @@ export function openCleanupDirectory(path: string): number {
     return fd;
   } catch (error) { closeSync(fd); throw error; }
 }
-export function cleanupDirectoryNames(fd: number, limit = 20_000): string[] {
+export function cleanupDirectoryNames(fd: CleanupHandle, limit = 20_000): string[] {
+  if (typeof fd !== 'number') {
+    const names = readdirSync(fd.windows.path);
+    if (names.length > limit) throw new CleanupDirectoryTooLarge();
+    return names.sort();
+  }
   const api = native(), duplicate = api.dup(fd);
   if (duplicate < 0) throw new Error('cleanup directory dup failed');
   const dir = api.fdopendir(duplicate);
@@ -93,8 +130,19 @@ export function cleanupDirectoryNames(fd: number, limit = 20_000): string[] {
   } finally { api.closedir(dir); }
   return names.sort();
 }
-export interface CleanupOpenedFile { readonly fd: number; readonly stat: Stats; readonly link: Buffer | null }
-export function openCleanupChild(parent: number, name: string): CleanupOpenedFile {
+export interface CleanupOpenedFile { readonly fd: CleanupHandle; readonly stat: CleanupStat; readonly link: Buffer | null }
+export function openCleanupChild(parent: CleanupHandle, name: string): CleanupOpenedFile {
+  if (typeof parent !== 'number') {
+    const windows = parent.windows.child(name);
+    try {
+      windows.owner();
+      const stat = windows.stat;
+      if (stat.isDirectory()) return { fd: { windows }, stat, link: null };
+      if (!stat.isFile()) throw new UnsupportedCleanupPath('cleanup path is not a regular file');
+      const file = openSync(windows.path, constants.O_RDONLY);
+      return { fd: { windows, file }, stat, link: null };
+    } catch (error) { windows.close(); throw error; }
+  }
   const api = native(), encoded = cName(name);
   let fd = api.openat(parent, encoded, flags, 0);
   if (fd >= 0) {
@@ -115,16 +163,31 @@ export function openCleanupChild(parent: number, name: string): CleanupOpenedFil
 }
 
 /** Archive writers only create children of an already held private directory. */
-export function ensureCleanupPrivateDirectory(parent: number, name: string): number {
+export function ensureCleanupPrivateDirectory(parent: CleanupHandle, name: string): CleanupHandle {
+  if (typeof parent !== 'number') {
+    try { parent.windows.createDirectory(name); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+    const child = openCleanupChild(parent, name);
+    try { assertCleanupPrivate(child.fd); return child.fd; }
+    catch (error) { closeCleanup(child.fd); throw error; }
+  }
   const api = native(); api.mkdirat(parent, cName(name), 0o700);
   const child = openCleanupChild(parent, name);
   if (!child.stat.isDirectory() || child.stat.uid !== process.getuid?.() || (child.stat.mode & 0o077) !== 0) {
-    closeSync(child.fd); throw new Error('cleanup archive directory unsafe');
+    closeCleanup(child.fd); throw new Error('cleanup archive directory unsafe');
   }
-  try { fsyncSync(child.fd); fsyncSync(parent); return child.fd; }
-  catch (error) { closeSync(child.fd); throw error; }
+  try { syncCleanupDirectory(child.fd); fsyncSync(parent); return child.fd; }
+  catch (error) { closeCleanup(child.fd); throw error; }
 }
-export function createCleanupPrivateFile(parent: number, name: string): number {
+export function createCleanupPrivateFile(parent: CleanupHandle, name: string): CleanupHandle {
+  if (typeof parent !== 'number') {
+    parent.windows.owner(true);
+    const windows = parent.windows.createFile(name);
+    try {
+      windows.owner(true);
+      return { windows, file: openSync(windows.path, constants.O_WRONLY) };
+    } catch (error) { windows.close(); throw error; }
+  }
   // Apple arm64 passes variadic arguments on the stack, so Bun's fixed FFI openat cannot pass a creation mode.
   // fs.openSync passes the mode itself. The path can resolve elsewhere, so the created file must be the held
   // directory's child before any write; publication links only from the held descriptor.
@@ -132,16 +195,33 @@ export function createCleanupPrivateFile(parent: number, name: string): number {
   const fd = openSync(join(realpathSync(`/dev/fd/${parent}`), name), constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | closeOnExec, 0o600);
   try {
     const child = openCleanupChild(parent, name), created = fstatSync(fd);
-    closeSync(child.fd);
+    closeCleanup(child.fd);
     if (child.link !== null || child.stat.dev !== created.dev || child.stat.ino !== created.ino) throw new Error('cleanup archive create left the held directory');
     return fd;
   } catch (error) { closeSync(fd); throw error; }
 }
 /** Hard-link publication never replaces an existing archive artifact. */
-export function publishCleanupPrivateFile(parent: number, temporary: string, name: string): boolean {
+export function publishCleanupPrivateFile(parent: CleanupHandle, temporary: string, name: string): boolean {
+  if (typeof parent !== 'number') {
+    const source = parent.windows.child(temporary);
+    try {
+      source.owner(true);
+      if (!source.stat.isFile() || /[\\/:\0]|[. ]$/u.test(name) || !name) throw new Error('cleanup archive file unsafe');
+      linkSync(source.path, join(parent.windows.path, name));
+      return true;
+    } catch (error) { if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false; throw error; }
+    finally { source.close(); }
+  }
   return native().linkat(parent, cName(temporary), parent, cName(name), 0) === 0;
 }
 /** Only the unpublished random temporary name created by this operation may be passed. */
-export function unlinkCleanupTemporary(parent: number, name: string): void {
-  if (!/^\.partial-[a-f0-9-]{36}$/u.test(name) || native().unlinkat(parent, cName(name), 0) !== 0) throw new Error('cleanup archive temporary removal failed');
+export function unlinkCleanupTemporary(parent: CleanupHandle, name: string): void {
+  if (!/^\.partial-[a-f0-9-]{36}$/u.test(name)) throw new Error('cleanup archive temporary name invalid');
+  if (typeof parent !== 'number') {
+    const path = join(parent.windows.path, name), source = parent.windows.child(name);
+    let stat;
+    try { source.owner(true); stat = source.stat; } finally { source.close(); }
+    if (!stat.isFile()) throw new Error('cleanup archive temporary removal failed');
+    removeWindowsCleanupPath(path, stat);
+  } else if (native().unlinkat(parent, cName(name), 0) !== 0) throw new Error('cleanup archive temporary removal failed');
 }

@@ -2,10 +2,10 @@ import { assertSessionDirectory, classicRecordRetired, taskSessionDirectory, sam
   type CreatedTerminal, type HerdrTaskAgentSpec, type HerdrTaskBinding, type ObjectOwnership, type StartIntent,
   type TaskPaneBinding, type TerminalStartIntent, type TerminalTaskBinding } from './task-session-record';
 import { observeTaskSessionAdmission, taskBindingSha256 } from './task-session-admission';
-import { ensureSessionDirectory, nextSessionRound, processIdentity, readSessionArtifact, writeSessionArtifact, writeSessionBytes } from './task-session-io';
+import { ensureSessionDirectory, nextSessionRound, processIdentity, readSessionArtifact, sessionDirectoryParts, writeSessionArtifact, writeSessionBytes } from './task-session-io';
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'fs';
 import { randomUUID } from 'crypto';
-import { isAbsolute, join, relative } from 'path';
+import { isAbsolute, join, posix, win32 } from 'path';
 import type { TaskSessionAuthority } from '../admission/admission-source';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import type { ProcessProof, TaskPrePromptInbox, TaskRequest, TaskResult, TaskSessionAdmission, TerminalHostSpec } from '../../core/review/runner-port';
@@ -253,6 +253,17 @@ export async function collectTaskResult(repoRoot: string, task: string, role: st
     return result;
   });
 }
+export function isSafeContextRef(executionRoot: string, contextRef: string, contextPath: string, platform: NodeJS.Platform = process.platform): boolean {
+  const { isAbsolute: isPlatformAbsolute } = platform === 'win32' ? win32 : posix;
+  if (isPlatformAbsolute(contextRef)) return false;
+  try {
+    sessionDirectoryParts(executionRoot, contextPath, platform);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function sendTaskRequest(repoRoot: string, task: string, role: string, contextRef: string, contextPolicy: 'repeatable' | 'changed_only', applicationDelivery: (request: TaskRequest) => Promise<void>,
   /** The internal publication hook between request-<round>.json and started-<round>.json; review writes deadline-<round>.json here. Never accepted from CLI or PM input. */
   publicationBoundary?: (request: TaskRequest) => Promise<void>, guard?: () => void, taskAuthority?: TaskSessionAuthority,
@@ -270,7 +281,7 @@ export async function sendTaskRequest(repoRoot: string, task: string, role: stri
     assertTaskBinding(binding);
     if (existsSync(join(dir, 'closed.json'))) throw new Error('task_agent_session_closed');
     const contextPath = realpathSync(join(repository.execution_root, contextRef));
-    if (isAbsolute(contextRef) || relative(repository.execution_root, contextPath).split('/').includes('..') || !lstatSync(contextPath).isFile()) throw new Error('task_agent_context_ref_unsafe');
+    if (!isSafeContextRef(repository.execution_root, contextRef, contextPath) || !lstatSync(contextPath).isFile()) throw new Error('task_agent_context_ref_unsafe');
     const bytes = readFileSync(contextPath);
     if (bytes.length > 10 * 1024 * 1024) throw new Error('task_agent_context_too_large');
     const content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);

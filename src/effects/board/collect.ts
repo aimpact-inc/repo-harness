@@ -17,6 +17,7 @@ import { decodeRestCheckRun, decodeRestHeadCommit, decodeRestPullRequest, decode
 import { normalizeCapabilityPath } from '../../core/capabilities/registry';
 import type { PullRequestReadinessV2, PullRequestSelectionV2 } from '../../core/publication/merge-readiness';
 import { gitExecFile, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
+import { ISSUE_TIMELINE_PAGE_SIZE, readIssueTimelinePages } from '../github/command';
 import { collectPullRequestMergeReadiness } from '../publication/merge-readiness';
 import { readAutopilotStateIfGitRepo } from './autopilot-store';
 import { decodeDailyRun, decodeRequiredContexts, readExternalBlockers, readExternalBlockersAsync } from './collect-github';
@@ -658,23 +659,21 @@ async function readBlockedByAsync(gh: LeafGhAsync, repository: string, number: n
   return blockedBy;
 }
 
-/** REST timeline pages carry comment bodies alongside cross-references. Keep one page in the subprocess buffer. */
 function readTimelinePullRequests(input: GhInput, repository: string, number: number): {
   readonly numbers: readonly number[];
   readonly meta: readonly BoardPullRequestCandidateMetaV1[];
 } {
   const candidates = new Map<number, BoardPullRequestCandidateMetaV1>();
   const path = `repos/${repository}/issues/${number}/timeline`;
-  for (let page = 1; ; page++) {
-    const endpoint = `${path}?per_page=${ISSUE_COMMENT_PAGE_SIZE}&page=${page}`;
-    const rows = readGhJson(input, ['api', '--hostname', 'github.com', endpoint]);
-    if (!Array.isArray(rows)) throw new BoardSourceError(`${path} has no timeline event list`);
+  for (const rows of readIssueTimelinePages(
+    endpoint => readGhJson(input, ['api', '--hostname', 'github.com', endpoint]),
+    path,
+    message => { throw new BoardSourceError(message); },
+  )) {
     for (const entry of decodeRestPrCandidateMeta(rows, repository)) mergePrCandidateMeta(candidates, entry);
-    if (rows.length < ISSUE_COMMENT_PAGE_SIZE) {
-      const numbers = [...candidates.keys()].sort((left, right) => left - right);
-      return { numbers, meta: numbers.map(candidate => candidates.get(candidate)!) };
-    }
   }
+  const numbers = [...candidates.keys()].sort((left, right) => left - right);
+  return { numbers, meta: numbers.map(candidate => candidates.get(candidate)!) };
 }
 
 async function readTimelinePullRequestsAsync(gh: LeafGhAsync, repository: string, number: number): Promise<{
@@ -684,11 +683,11 @@ async function readTimelinePullRequestsAsync(gh: LeafGhAsync, repository: string
   const candidates = new Map<number, BoardPullRequestCandidateMetaV1>();
   const path = `repos/${repository}/issues/${number}/timeline`;
   for (let page = 1; ; page++) {
-    const endpoint = `${path}?per_page=${ISSUE_COMMENT_PAGE_SIZE}&page=${page}`;
+    const endpoint = `${path}?per_page=${ISSUE_TIMELINE_PAGE_SIZE}&page=${page}`;
     const rows = await readGhJsonWith(gh, ['api', '--hostname', 'github.com', endpoint]);
     if (!Array.isArray(rows)) throw new BoardSourceError(`${path} has no timeline event list`);
     for (const entry of decodeRestPrCandidateMeta(rows, repository)) mergePrCandidateMeta(candidates, entry);
-    if (rows.length < ISSUE_COMMENT_PAGE_SIZE) {
+    if (rows.length < ISSUE_TIMELINE_PAGE_SIZE) {
       const numbers = [...candidates.keys()].sort((left, right) => left - right);
       return { numbers, meta: numbers.map(candidate => candidates.get(candidate)!) };
     }

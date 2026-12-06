@@ -361,9 +361,12 @@ esac
     try {
       if (profile === 'custom') f.env.PI_CODING_AGENT_DIR = '~/pi-agent';
       setupPi(f, 'exit 2');
+      // The single-request default profile waits for slow discovery before opening a terminal.
       writeFileSync(join(f.bin, 'herdr-app'), `#!/bin/sh
 case "$1" in
-  ls) printf '%s\\n' '{"spaces":[{"id":"sp2","name":"Remote","machine":"remote","active":true,"tabs":[]},{"id":"sp1","name":"Local","machine":null,"active":false,"tabs":[]}]}' ;;
+  ls)
+    ${profile === 'default' ? '/bin/sleep 1.2' : ':'}
+    printf '%s\\n' '{"spaces":[{"id":"sp2","name":"Remote","machine":"remote","active":true,"tabs":[]},{"id":"sp1","name":"Local","machine":null,"active":false,"tabs":[]}]}' ;;
   do) [ "$2" = tab.new ] || exit 2; printf '%s' "$3" > "$HOME/placement"; printf '%s\\n' '{"terminal":"t1"}' ;;
   *) exit 2 ;;
 esac
@@ -1752,6 +1755,11 @@ test('operator serve admits explicit native capture snapshots without Herdr or p
     expect(handshake.protocol).toBe(4);
     expect(handshake.write_token.length).toBeGreaterThanOrEqual(32);
     const url = handshake.url;
+    const health = await fetch(`${url}/healthz`);
+    expect(health.status).toBe(200);
+    expect(await health.json()).toEqual({
+      ok: true, service: 'repo-harness-operator', protocol: handshake.protocol, version: PACKAGE_VERSION,
+    });
     const response = await fetch(`${url}/api/v1/runtime/status`); expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ projection_version: 'repo-harness.runtime-overlay.v7', status: 'ready',
       badges: [], native_sources: [{ source_id: 'cli-source', provider: 'pi', freshness: 'fresh',

@@ -354,7 +354,7 @@ function acpRuntimeStatus(home: string, env: NodeJS.ProcessEnv): AntigravityAcpS
 }
 
 function acpLocalHerdrSpaces(env: NodeJS.ProcessEnv) {
-  const options = { env, timeoutMs: 1_000 };
+  const options = { env };
   try {
     hcVersion(options);
     return herdrAppList(options).spaces.filter(space => space.machine === null);

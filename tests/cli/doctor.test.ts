@@ -412,9 +412,11 @@ test.skipIf(process.platform === 'win32')('doctor reports matching-but-unmanaged
     const ledgerBytesBefore = Buffer.from(`${JSON.stringify(ledger, null, 2)}\n`, 'utf8');
     fs.writeFileSync(ledgerPath, ledgerBytesBefore);
 
-    const report = run('doctor', '--json');
-    const { checks } = JSON.parse(report.stdout) as ReturnType<typeof runDoctor>;
-    const skills = checks.find((check) => check.id === 'antigravity-skills');
+    const doctorSkills = () => {
+      const { checks } = JSON.parse(run('doctor', '--json').stdout) as ReturnType<typeof runDoctor>;
+      return checks.find((check) => check.id === 'antigravity-skills');
+    };
+    const skills = doctorSkills();
     expect(skills?.status).not.toBe('ok');
     expect(skills?.status).toBe('warn');
     expect(skills?.detail).toContain('matching-but-unmanaged');
@@ -424,10 +426,13 @@ test.skipIf(process.platform === 'win32')('doctor reports matching-but-unmanaged
     expect(fs.readFileSync(ledgerPath)).toEqual(ledgerBytesBefore);
     expect(fs.readlinkSync(checkSkill)).toBe(linkTargetBefore);
 
-    // Confirm rh update refuses to manage the same unrecorded symlink.
     const update = run('update', '--target', 'antigravity');
-    expect(update.status).not.toBe(0);
-    expect(update.stdout + update.stderr).toContain('rh has no record of it');
+    expect(update.status, update.stdout + update.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(ledgerPath, 'utf8')).paths[skillKey]).toMatchObject({
+      owner: 'core', host: 'antigravity', kind: 'created', committed: { type: 'symlink', target: linkTargetBefore },
+    });
+    expect(fs.readlinkSync(checkSkill)).toBe(linkTargetBefore);
+    expect(doctorSkills()?.status).toBe('ok');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

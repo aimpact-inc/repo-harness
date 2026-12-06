@@ -3,7 +3,7 @@ import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdir
 import { dirname, join, resolve } from 'node:path';
 import { architecturePort, isArchitectureUnavailable, type CodegraphPort } from '../../core/architecture/contracts';
 import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
-import { collectBoard, type BoardCollectInput, BoardCollectError, readRepositoryId, runGh, runGhText } from './collect';
+import { collectBoard, type BoardCollectInput, BoardCollectError, readIssueComments, readRepositoryId, runGh, runGhText } from './collect';
 import { isPathInside } from '../path-containment';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import {
@@ -216,13 +216,6 @@ function reviewGhText(input: ReviewGhInput, args: readonly string[], stdin?: str
     throw new BoardCollectError(`gh ${args.slice(0, 2).join(' ')} failed: ${(result.stderr || result.error?.message || '').trim().slice(0, 300)}`);
   }
   return result.stdout.trim();
-}
-
-/** Every comment of one pull request: `--paginate` returns the whole thread, so the page is never truncated. */
-function readComments(input: ReviewGhInput, pr: number): BoardCommentPageV1 {
-  const pages = JSON.parse(reviewGhText(input, ['api', '--hostname', 'github.com', '--paginate', '--slurp', `repos/{owner}/{repo}/issues/${pr}/comments?per_page=100`])) as
-    { html_url: string; created_at: string; author_association: string; body: string }[][];
-  return { truncated: false, comments: pages.flat().map(({ html_url, created_at, author_association, body }) => ({ url: html_url, created_at, author_association, body })) };
 }
 
 export const OPEN_REVIEW_THREADS_PAGE_CAP = 20;
@@ -1024,7 +1017,7 @@ async function runReviewLocked(
     throw new BoardCollectError(`#${input.pr} is not a pull request of #${input.parent}`);
   }
   const open = board.pull_requests.filter(pr => (input.pr === undefined || pr.number === input.pr) && reviewGateSkip(board, pr) === null);
-  const comments = new Map(open.map(pr => [pr.number, readComments(input, pr.number)]));
+  const comments = new Map(open.map(pr => [pr.number, readIssueComments(input, '{owner}/{repo}', pr.number)]));
   const configuration = readSeatsConfiguration(env);
   const { seats, enabled_runtimes } = configuration;
   const probes = open.length === 0 ? [] : (input.ports?.probeSeatPool ?? collectSeatPoolProbes)(env, enabled_runtimes.includes(seatHostId('agy')));

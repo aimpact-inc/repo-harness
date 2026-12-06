@@ -133,6 +133,9 @@ try {
       console.log(JSON.stringify(result));
       if (result.status === 'cleanup_pending') process.exitCode = 1;
     }
+  } else if (action === 'local-merge-mode') {
+    const { previewHeadMergeMode } = await import(pathToFileURL(join(packageRoot, 'src/effects/state/coordination-worktree-topology.ts')).href) as typeof import('../src/effects/state/coordination-worktree-topology');
+    console.log(previewHeadMergeMode(value('--repo'), value('--target')));
   } else if (action === 'prove-cleanup-branch') {
     const { proveCloseoutBranch } = await import(pathToFileURL(join(packageRoot, 'src/effects/state/coordination-worktree-topology.ts')).href) as typeof import('../src/effects/state/coordination-worktree-topology');
     const { mode, merge_commit_sha } = proveCloseoutBranch(value('--repo'), value('--branch'), value('--head'), {

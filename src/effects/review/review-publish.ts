@@ -289,7 +289,7 @@ function publishReceiptInternal(
     throw new ReviewPublishError('review_subject_stale',
       'review receipt subject ' + receipt.subject_sha + ' is not the PR head ' + pr.headSha + '; nothing was posted', 2);
   }
-  checkOwnerRecord(input.ownerRecord, receipt.round, pr, input.prNumber, run);
+  checkOwnerRecord(input.ownerRecord, receipt.round, pr, input.prNumber, profile, run);
   if (rejectLiveAutoCollect) {
     let binding: { readonly seatTerminal: string; readonly watcherTerminal: string } | null;
     try {

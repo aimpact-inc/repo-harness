@@ -44,7 +44,6 @@ source:
     - scripts/select-agent-context-blocks.sh
     - scripts/sync-reference-configs.ts
     - scripts/contract-worktree-runtime.ts
-    - scripts/worktree-merge-lib.sh
     - scripts/cutover-closure.ts
     - scripts/new-spec.sh
     - scripts/summarize-failures.sh

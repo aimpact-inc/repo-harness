@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, lstatSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { legacySections } from '../../scripts/check-released-managed-values';
 import { tmpdir } from 'os';
-import { delimiter, dirname, join } from 'path';
+import { delimiter, dirname, join, relative } from 'path';
 import { spawnSync } from 'child_process';
 import { PassThrough, Writable } from 'stream';
 import { createHash } from 'crypto';
@@ -20,7 +20,7 @@ import { registerArchitecturePlugin, resolveOptionalRuntimeDeps, runTransactiona
 import { bunStubPath, copyPackageRuntimeFixture, writeBunWrapper, writeShellExecutableFixture } from '../helpers/repo-fixture';
 import { ARCHCONTEXT_NODE_RANGE, ARCHITECTURE_DOCS_RENDERER_VERSION } from 'archctx-contracts';
 import { dependencies, devDependencies } from '../../package.json';
-import { installStateFixturePath, recordInstallOwnership, recordPluginSelection, RETIRED_CLI_LINES, seedGlobalPackageFixture, seedPathRecords } from '../helpers/install-ownership';
+import { installStateFixturePath, recordInstallOwnership, recordPluginSelection, RETIRED_CLI_LINES, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { writeFakeHc } from '../helpers/fake-hc';
 import wazaRules from '../../src/core/skill-surface/waza-shared-rules.json';
 import { syncWazaSharedRules } from "../../src/cli/installer/waza-rules";
@@ -29,9 +29,12 @@ import { applyGlobalContextRefresh, GLOBAL_RULES_EDITED, GLOBAL_RULES_END, inspe
 import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION } from '../../src/cli/installer/pi-package';
 import { CandidateRequestProtocolRetiredError, STAGED_SKILLS_HANDOFF_ENV, assertReceiptSelection, encodeCandidateRequest, parseCandidateReceipt, parseCandidateRequest, type CandidateReconciliationRequest } from '../../src/cli/commands/candidate-reconciliation';
 import type { PluginId } from '../../src/core/skill-surface/plugin-manifest';
+import { loadSkillSurfaceCatalog } from '../../src/core/skill-surface/bundled-catalog';
+import { facadesForSelection } from '../../src/core/skill-surface/catalog';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
 import { hostConfigPaths } from '../../src/effects/host-config/store';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
+import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const runtimeHome = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-runtime-home-')));
@@ -674,6 +677,86 @@ test.skipIf(process.platform === 'win32')('opted-out runtime update refreshes th
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test.skipIf(process.platform === 'win32')('runtime update adopts legacy package links across Codex, Claude and Antigravity', () => {
+  withTempHome('rh-update-package-links', home => {
+    const bin = join(home, 'probe-bin');
+    mkdirSync(bin);
+    writeFakeHc(bin);
+    const env = {
+      ...sanitizedChildEnv(home), PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+      REPO_HARNESS_BUN_EXECUTABLE: process.execPath,
+      REPO_HARNESS_HOME: join(home, '.repo-harness'),
+    };
+    const packageRoot = seedGlobalPackageFixture(env);
+    const plugins: readonly PluginId[] = [];
+    recordPluginSelection(env, plugins);
+    const catalog = loadSkillSurfaceCatalog();
+    const selected = new Set(facadesForSelection(catalog, plugins));
+    const roots = {
+      codex: join(home, '.codex/skills'),
+      claude: join(home, '.claude/skills'),
+      antigravity: join(home, '.gemini/config/skills'),
+    };
+    const restored = join(roots.antigravity, 'repo-harness-check');
+    // The legacy set includes links outside the current core-only selection.
+    const legacy = (['codex', 'antigravity'] as const).flatMap(host => catalog.packages.flatMap(pkg => {
+      if ((pkg.kind !== 'facade' && pkg.kind !== 'provider-skill') || pkg.source === null || !pkg.hosts.includes(host)) return [];
+      const path = join(roots[host], pkg.name);
+      return path === restored ? [] : [{ path, target: join(packageRoot, pkg.source), adopt: selected.has(pkg.name) }];
+    }));
+    expect(legacy).toHaveLength(34);
+    const routerLinks = Object.values(roots).map(root => ({ path: join(root, catalog.router), target: packageRoot, adopt: true }));
+    const unrecorded = [...legacy, ...routerLinks];
+    for (const { path, target } of unrecorded) {
+      mkdirSync(dirname(path), { recursive: true });
+      expect(existsSync(join(target, 'SKILL.md'))).toBe(true);
+      symlinkSync(relative(dirname(path), target), path);
+    }
+
+    const restoredSource = join(packageRoot, catalog.packages.find(pkg => pkg.name === 'repo-harness-check')!.source!);
+    const stagedLinks = ['think', 'check', 'health', 'hunt', 'mermaid'].map(name => {
+      const target = join(home, '.agents/skills', name);
+      mkdirSync(target, { recursive: true });
+      writeFileSync(join(target, 'SKILL.md'), `# ${name}\n`);
+      return { path: join(roots.antigravity, name), target };
+    });
+    const staleLinks = [{ path: restored, target: restoredSource }, ...stagedLinks];
+    openHostConfigGate({ env }).writePaths(staleLinks.map(({ path, target }) => ({
+      path, owner: 'core', entry: { type: 'symlink', target },
+    })));
+    const restoredIdentities = staleLinks.map(({ path, target }, index) => {
+      renameSync(path, join(home, `parked-link-${index}`));
+      symlinkSync(target, path);
+      return observeEntryIdentity(path)!;
+    });
+    const before = readPathRecords(env);
+    expect(unrecorded.every(({ path }) => before[path] === undefined)).toBe(true);
+    for (const [index, { path }] of staleLinks.entries()) {
+      expect(before[path]?.identity).toBeDefined();
+      expect(before[path]?.identity).not.toBe(restoredIdentities[index]);
+    }
+
+    const updated = runTransactionalRuntimeRefresh({
+      sourceRoot: packageRoot, cwd: home, plugins, env, updateMode: true, installCli: false, codegraph: false,
+    });
+    expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
+    for (const step of ['sync repo-harness skill runtime', 'refresh Antigravity runtime', 'project staged Antigravity skills']) {
+      expect(updated.steps.find(entry => entry.step === step)).toMatchObject({ status: 'ok' });
+    }
+    expect(updated.steps.some(step => 'refused_path' in step)).toBe(false);
+    const after = readPathRecords(env);
+    for (const { path, target, adopt } of unrecorded) {
+      expect(readlinkSync(path)).toBe(adopt ? target : relative(dirname(path), target));
+      expect(after[path]?.identity).toBe(adopt ? observeEntryIdentity(path)! : undefined);
+    }
+    for (const [index, { path, target }] of staleLinks.entries()) {
+      expect(after[path]?.identity).toBe(restoredIdentities[index]);
+      expect(observeEntryIdentity(path)).toBe(restoredIdentities[index]);
+      expect(readlinkSync(path)).toBe(target);
+    }
+  });
+}, 60_000);
 
 function setObsidianSkillIntegrity(root: string, name: string, integrity: string | null): void {
   const manifestPath = join(root, 'assets', 'skill-commands', 'manifest.json');

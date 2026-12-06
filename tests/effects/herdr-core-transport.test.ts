@@ -55,10 +55,30 @@ async function asyncFailure(call: () => Promise<unknown>): Promise<HerdrCoreErro
     (error: unknown) => { expect(error).toBeInstanceOf(HerdrCoreError); return error as HerdrCoreError; });
 }
 
-test('win32 child counts use one process snapshot without spawning ps', () => {
+test('win32 child counts use one process snapshot without spawning ps and ignore stale parent PIDs', () => {
+  const startTimes = new Map<number, string | null>([
+    [10, 'win32:100'],
+    [12, 'win32:200'],
+    [13, 'win32:250'],
+    [14, 'win32:300'],
+    [15, 'win32:50'],  // started before reused parent 10 -> stale th32ParentProcessID
+    [16, 'win32:150'], // parent 99 exited (absent from snapshot) -> stale
+    [20, null],        // exited between snapshot and start-time probe -> stale
+    [21, 'win32:400'],
+  ]);
   const ports = boardHostPorts({}, {
     platform: 'win32',
-    windowsProcessParents: () => [{ pid: 12, ppid: 10 }, { pid: 13, ppid: 10 }, { pid: 14, ppid: 12 }],
+    windowsProcessParents: () => [
+      { pid: 10, ppid: 1 },
+      { pid: 12, ppid: 10 },
+      { pid: 13, ppid: 10 },
+      { pid: 14, ppid: 12 },
+      { pid: 15, ppid: 10 },
+      { pid: 16, ppid: 99 },
+      { pid: 20, ppid: 1 },
+      { pid: 21, ppid: 20 },
+    ],
+    windowsStartTime: pid => startTimes.get(pid) ?? null,
     spawnProcess: () => { throw new Error('unexpected ps'); },
   });
   expect(ports.childProcessCounts()).toEqual({
@@ -66,6 +86,11 @@ test('win32 child counts use one process snapshot without spawning ps', () => {
   });
   expect(boardHostPorts({}, { platform: 'win32', windowsProcessParents: () => null }).childProcessCounts())
     .toEqual({ status: 'unavailable', reason: 'windows_process_table_unavailable' });
+  expect(boardHostPorts({}, {
+    platform: 'win32',
+    openWindowsKernel32: () => { throw new Error('dlopen kernel32.dll failed'); },
+    spawnProcess: () => { throw new Error('unexpected ps'); },
+  }).childProcessCounts()).toEqual({ status: 'unavailable', reason: 'windows_process_table_unavailable' });
 });
 
 test('POSIX child counts retain the ps command and its unavailable result', () => {

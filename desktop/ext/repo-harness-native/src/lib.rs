@@ -25,7 +25,7 @@ pub struct OperatorHost;
 #[module]
 impl OperatorHost {
     /// Starts (or restarts) `rh operator serve` using the user's login shell
-    /// environment and Protocol 4 handshake.
+    /// environment and the build's Operator Protocol.
     pub async fn start() -> HostStatus {
         server::start_host().await
     }

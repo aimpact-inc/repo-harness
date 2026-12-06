@@ -978,8 +978,8 @@ function syncWriterGitConfig(sourceRepoDir: string, commonDir: string, writerRep
 }
 
 type NormalizedRemoteTarget =
-  | { readonly kind: 'github'; readonly canonical: string; readonly display: string }
-  | { readonly kind: 'local'; readonly canonical: string; readonly display: string };
+  | { readonly kind: 'github'; readonly canonical: string }
+  | { readonly kind: 'local'; readonly canonical: string };
 
 const SCP_REMOTE_PATTERN = /^(?:[^@/\s]+@)?([A-Za-z0-9.-]+):([^/\s?#][^?\s#]*)$/;
 const DEFAULT_SCHEME_PORTS: Readonly<Record<string, string>> = {
@@ -996,7 +996,7 @@ function canonicalizeGithubRepoPath(host: string, rawPath: string, port = ''): N
   if (segments.length !== 2) return null;
   const hostWithPort = port ? `${host.toLowerCase()}:${port}` : host.toLowerCase();
   const normalized = `${hostWithPort}/${segments[0]!.toLowerCase()}/${segments[1]!.toLowerCase()}`;
-  return { kind: 'github', canonical: normalized, display: normalized };
+  return { kind: 'github', canonical: normalized };
 }
 
 function normalizeRemoteTarget(rawUrl: string, relativeBase: string | null): NormalizedRemoteTarget | null {
@@ -1022,7 +1022,7 @@ function normalizeRemoteTarget(rawUrl: string, relativeBase: string | null): Nor
       return null;
     }
     const canonical = tryRealpath(localPath);
-    return canonical === null ? null : { kind: 'local', canonical, display: canonical };
+    return canonical === null ? null : { kind: 'local', canonical };
   }
   if (!trimmed.startsWith('./') && !trimmed.startsWith('../') && !trimmed.startsWith('/') && !/^[A-Za-z]:[/\\]/.test(trimmed)) {
     const scpMatch = SCP_REMOTE_PATTERN.exec(trimmed);
@@ -1038,61 +1038,7 @@ function normalizeRemoteTarget(rawUrl: string, relativeBase: string | null): Nor
       : resolve(relativeBase, trimmed);
   if (targetPath === null) return null;
   const canonical = tryRealpath(targetPath);
-  return canonical === null ? null : { kind: 'local', canonical, display: canonical };
-}
-
-/**
- * Verify that `origin`'s push target (`git remote get-url --push --all origin` in `writerRepoDir`,
- * or in the provisioned isolated writer repository when `stateDir` is set) identifies the same
- * repository as `releaseRemoteName` in `releaseRepoDir` before invoking `archctx` release
- * publication, failing closed without exposing embedded URL userinfo or credentials.
- */
-export function assertReleaseProjectionTargetMatches(
-  releaseRepoDir: string,
-  releaseRemoteName: string,
-  writerRepoDir: string = releaseRepoDir,
-  stateDir?: string,
-): void {
-  const canonicalReleaseRepo = realpathSync(releaseRepoDir);
-  const releaseCommonDir = tryResolveGitCommonDir(canonicalReleaseRepo);
-  const releaseRelativeBase = releaseCommonDir === null
-    ? canonicalReleaseRepo
-    : resolveRelativeRemoteBase(canonicalReleaseRepo, releaseCommonDir);
-  const releaseUrls = tryReadRemoteUrls(canonicalReleaseRepo, releaseRemoteName, false);
-  if (releaseUrls === null || releaseUrls.length === 0) {
-    throw new Error(`release remote ${releaseRemoteName} has no fetch URL configured`);
-  }
-  const releaseTarget = normalizeRemoteTarget(releaseUrls[0]!, releaseRelativeBase);
-  if (releaseTarget === null) {
-    throw new Error(`release remote ${releaseRemoteName} URL could not be normalized (credentials redacted)`);
-  }
-
-  const canonicalWriterRepo = realpathSync(writerRepoDir);
-  const effectiveWriterRepo = stateDir && stateDir.length > 0
-    ? ensureIsolatedWriterRepository(stateDir, canonicalWriterRepo)
-    : canonicalWriterRepo;
-  const writerCommonDir = tryResolveGitCommonDir(effectiveWriterRepo);
-  let writerRelativeBase = writerCommonDir === null
-    ? effectiveWriterRepo
-    : resolveRelativeRemoteBase(effectiveWriterRepo, writerCommonDir);
-  if (writerRelativeBase === null && releaseCommonDir !== null && writerCommonDir === releaseCommonDir) {
-    writerRelativeBase = releaseRelativeBase;
-  }
-  const writerPushUrls = tryReadRemoteUrls(effectiveWriterRepo, WRITER_DEFAULT_REMOTE, true);
-  if (writerPushUrls === null || writerPushUrls.length === 0) {
-    throw new Error(`projection writer remote ${WRITER_DEFAULT_REMOTE} has no push URL configured`);
-  }
-  for (const rawPushUrl of writerPushUrls) {
-    const pushTarget = normalizeRemoteTarget(rawPushUrl, writerRelativeBase);
-    if (pushTarget === null) {
-      throw new Error(`projection writer ${WRITER_DEFAULT_REMOTE} push URL could not be normalized (credentials redacted)`);
-    }
-    if (pushTarget.kind !== releaseTarget.kind || pushTarget.canonical !== releaseTarget.canonical) {
-      throw new Error(
-        `projection writer ${WRITER_DEFAULT_REMOTE} push target (${pushTarget.display}) does not match release remote ${releaseRemoteName} (${releaseTarget.display})`,
-      );
-    }
-  }
+  return canonical === null ? null : { kind: 'local', canonical };
 }
 
 /**
@@ -1392,29 +1338,8 @@ function buildRecordedVerifiedState(
   };
 }
 
-export interface ReleaseProjectionPublishInspectionInput {
-  readonly exitCode: number;
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly expectedBaseSha: string;
-  readonly preStatusExitCode?: number;
-  readonly preStatusStdout: string;
-  readonly stateDir: string;
-  readonly cliRoot: string;
-  readonly repoRoot?: string;
-}
-
-export interface ReleaseProjectionPublishInspectionResult {
-  readonly complete: boolean;
-  readonly needsCodegraph: boolean;
-  readonly result: string;
-  readonly baseSha: string;
-  readonly summary: string;
-}
-
 function publishOutcomeNeedsCodeGraphRecovery(
   outcome: WriterPublishOutcome,
-  stderr = '',
   summary?: ProjectionPublishEnvelopeSummary,
 ): boolean {
   if (typeof outcome === 'number') return false;
@@ -1431,82 +1356,7 @@ function publishOutcomeNeedsCodeGraphRecovery(
     return true;
   }
   if (outcome.exitCode === 0) return false;
-  const combined = stderr ? `${outcome.stdout}\n${stderr}` : outcome.stdout;
-  return /AC_CODE_FACTS_UNAVAILABLE|AC_CODE_FACTS_NOT_READY|codegraph init/i.test(combined);
-}
-
-/**
- * Inspect `rh arch projection publish once --base-sha <sha>` output using the same envelope,
- * pre-status coverage, and verified-publish SSOT logic as `runArchitectureWriter`, recording
- * verified state when the outcome is proven complete for `expectedBaseSha`.
- */
-export async function inspectReleaseProjectionPublish(
-  input: ReleaseProjectionPublishInspectionInput,
-): Promise<ReleaseProjectionPublishInspectionResult> {
-  const envelopeSummary = summarizeProjectionPublishEnvelope(input.stdout);
-  const needsCodegraph = publishOutcomeNeedsCodeGraphRecovery(
-    { exitCode: input.exitCode, stdout: input.stdout },
-    input.stderr,
-    envelopeSummary,
-  );
-
-  const verifiedPath = projectionVerifiedPublishStatePath(input.stateDir, input.repoRoot ?? input.cliRoot);
-  let stateError = '';
-  let verifiedState = defaultProjectionVerifiedPublishState();
-  try {
-    verifiedState = readProjectionVerifiedPublishState(verifiedPath);
-  } catch (error) {
-    stateError = error instanceof Error ? error.message : String(error);
-  }
-
-  const preStatusExitCode = input.preStatusExitCode ?? (input.preStatusStdout.trim().length > 0 ? 0 : 1);
-  const evaluation: VerifiedPublishEvaluation = stateError
-    ? { verified: false, baseShaMismatch: false, actualBaseSha: envelopeSummary.baseSha, result: null, baseSha: null, publishedCommit: null }
-    : await verifyPublishOutcome(
-        { exitCode: input.exitCode, stdout: input.stdout },
-        { exitCode: preStatusExitCode, stdout: input.preStatusStdout },
-        verifiedState,
-        { expectedBaseSha: input.expectedBaseSha },
-      );
-
-  if (!stateError && input.exitCode === 0 && evaluation.verified) {
-    const nextVerifiedState = buildRecordedVerifiedState(evaluation, new Date());
-    if (nextVerifiedState) {
-      try {
-        writeProjectionVerifiedPublishState(verifiedPath, nextVerifiedState);
-      } catch (error) {
-        stateError = error instanceof Error ? error.message : String(error);
-      }
-    }
-  }
-
-  const complete = !stateError && input.exitCode === 0 && evaluation.verified;
-  const actualBaseSha = evaluation.actualBaseSha ?? envelopeSummary.baseSha ?? '';
-  const summary = complete
-    ? 'ok'
-    : stateError
-      ? stateError
-      : input.exitCode !== 0
-        ? `exit ${input.exitCode}${envelopeSummary.errorCode ? ` (${envelopeSummary.errorCode})` : ''}`
-        : !envelopeSummary.valid || !envelopeSummary.ok
-          ? 'invalid or failed JSON envelope'
-          : envelopeSummary.hasError
-            ? `error=${envelopeSummary.errorCode ?? 'non-null'}`
-            : evaluation.baseShaMismatch
-              ? `baseSha mismatch (expected ${input.expectedBaseSha}, got ${actualBaseSha || 'none'})`
-              : envelopeSummary.result === 'published' || envelopeSummary.result === 'up-to-date'
-                ? `${envelopeSummary.result} with projectionStatus=${envelopeSummary.projectionStatus ?? 'null'}`
-                : envelopeSummary.result === 'already-processed'
-                  ? `already-processed without verified complete coverage for ${input.expectedBaseSha}`
-                  : `result=${envelopeSummary.result || 'unknown'}`;
-
-  return {
-    complete,
-    needsCodegraph,
-    result: envelopeSummary.result,
-    baseSha: actualBaseSha,
-    summary,
-  };
+  return /AC_CODE_FACTS_UNAVAILABLE|AC_CODE_FACTS_NOT_READY|codegraph init/i.test(outcome.stdout);
 }
 
 export interface RecoverReleaseCodeGraphInput {
@@ -1942,7 +1792,7 @@ async function publishOnceWithCodeGraphRecovery<T extends WriterPublishOutcome>(
     && baseSha !== null
     && statusShowsAppliedPartialForBase(preStatusOutcome.stdout, baseSha)
     && envelope?.result === 'already-processed';
-  if (!publishOutcomeNeedsCodeGraphRecovery(outcome, '', envelope ?? undefined) && !partialReplay) {
+  if (!publishOutcomeNeedsCodeGraphRecovery(outcome, envelope ?? undefined) && !partialReplay) {
     return { outcome, preStatusOutcome };
   }
   const recovered = await invokeRecover(baseSha);

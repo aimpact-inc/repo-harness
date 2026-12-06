@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isRecord } from '../../core/evidence/is-record';
 import type { RequiredCheckTestExecutionV1 } from '../../core/evidence/test-execution-evidence';
-import type { LinkedClosingReferences } from '../../core/publication/closing-references';
+import type { ClosingIssueReference, LinkedClosingReferences } from '../../core/publication/closing-references';
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
+import { readIssueTimelinePages } from '../github/command';
 import { readRecordedInstallProfile } from '../host-config/install-state';
 import { readTestExecutionEvidence } from './test-execution-evidence';
 
@@ -238,18 +239,66 @@ export function createProviderReader(input: ProviderTransportInput, fail: Readin
 }
 
 const REPOSITORY_SLUG = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
+export const CLOUD_CLOSING_REFERENCES_LIMIT = 'GitHub REST cannot establish the full closing issue set on the cloud profile. '
+  + 'Run this step on the local host or through Remote Control.';
 const CLOSING_ISSUES_QUERY = 'query($owner:String!,$name:String!,$number:Int!,$manualOnly:Boolean!,$endCursor:String)'
   + '{repository(owner:$owner,name:$name){nameWithOwner pullRequest(number:$number){number headRefOid baseRefOid'
   + ' closingIssuesReferences(first:100,after:$endCursor,userLinkedOnly:$manualOnly)'
   + '{pageInfo{hasNextPage endCursor} nodes{number repository{nameWithOwner}}}}}}';
 
-/** GitHub supplies the current closing links, including active Development-sidebar links. */
+interface ClosingIssueSelection {
+  readonly repository: string;
+  readonly number: number;
+  readonly head: string;
+  readonly base: string;
+  readonly manualOnly?: boolean;
+}
+
+/** Read the current Development sidebar connections from the PR timeline. */
+export function readSidebarIssueReferences(
+  read: (args: readonly string[]) => unknown,
+  selection: Pick<ClosingIssueSelection, 'repository' | 'number' | 'head' | 'base'>,
+  invalid: (message: string) => never,
+): readonly ClosingIssueReference[] {
+  const path = `repos/${selection.repository}`;
+  const pr = read(['api', `${path}/pulls/${selection.number}`]);
+  const base = isRecord(pr) && isRecord(pr.base) ? pr.base : null;
+  if (!isRecord(pr) || pr.number !== selection.number || !isRecord(pr.head) || pr.head.sha !== selection.head
+    || base === null || base.sha !== selection.base
+    || !isRecord(base.repo) || typeof base.repo.full_name !== 'string'
+    || base.repo.full_name.toLowerCase() !== selection.repository.toLowerCase()) {
+    invalid('provider closing issues do not match the selected PR');
+  }
+
+  const timelineEvents = 'if type == "array" then map(if type != "object" then . '
+    + 'elif .event == "connected" or .event == "disconnected" then '
+    + '{event, subject: {number: .subject.number, repository: {full_name: .subject.repository.full_name}}} '
+    + 'else {event} end) else . end';
+  const readTimeline = (endpoint: string) => read(['api', endpoint, '--jq', timelineEvents]);
+  const active = new Map<string, ClosingIssueReference>();
+  for (const rows of readIssueTimelinePages(readTimeline, `${path}/issues/${selection.number}/timeline`, invalid)) {
+    for (const row of rows) {
+      if (!isRecord(row) || typeof row.event !== 'string' || !row.event) invalid('provider closing issue timeline event is invalid');
+      if (row.event !== 'connected' && row.event !== 'disconnected') continue;
+      const subject = row.subject;
+      const repository = isRecord(subject) && isRecord(subject.repository) ? subject.repository.full_name : null;
+      const number = isRecord(subject) ? subject.number : null;
+      if (typeof repository !== 'string' || !REPOSITORY_SLUG.test(repository)
+        || typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1) {
+        invalid(`provider closing issue timeline ${row.event} event is missing its subject repository or issue number`);
+      }
+      const key = `${repository.toLowerCase()}#${number}`;
+      if (row.event === 'connected') active.set(key, { repository, number });
+      else active.delete(key);
+    }
+  }
+  return [...active.values()];
+}
+
+/** Read GitHub's authoritative closing links on the local profile. */
 export function readClosingIssueReferences(
   read: (args: readonly string[]) => unknown,
-  selection: {
-    readonly repository: string; readonly number: number; readonly head: string;
-    readonly base: string; readonly manualOnly?: boolean;
-  },
+  selection: ClosingIssueSelection,
   invalid: (message: string) => never,
 ): LinkedClosingReferences {
   const [owner, name] = selection.repository.split('/');

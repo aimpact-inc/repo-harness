@@ -22,6 +22,7 @@ import {
 } from '../../core/publication/acceptance-merge-policy';
 import { checkClosingReferences } from '../../core/publication/closing-references';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
+import { readRecordedInstallProfile } from '../host-config/install-state';
 import type { MergeReadinessBlockerV1 } from '../../core/publication/merge-readiness';
 import {
   MergeReadinessError,
@@ -29,7 +30,7 @@ import {
   validatePullRequestSelection,
   type PullRequestReadinessInput,
 } from './merge-readiness';
-import { readClosingIssueReferences, validSha } from './merge-readiness-transport';
+import { CLOUD_CLOSING_REFERENCES_LIMIT, readClosingIssueReferences, validSha } from './merge-readiness-transport';
 
 export { PUBLICATION_POLICY_PATH };
 
@@ -563,6 +564,9 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
       pr_number: input.pr_number, expected_head_sha: input.expected_head_sha, expected_base_sha: input.expected_base_sha });
   } catch (error) {
     throw new Refusal('invalid_selection', error instanceof Error ? error.message : String(error));
+  }
+  if (readRecordedInstallProfile(input.env) === 'cloud') {
+    throw new Refusal('closing_references_incomplete', CLOUD_CLOSING_REFERENCES_LIMIT);
   }
   assertSameRepositoryTarget(readMergeTarget(input));
   const defaultBranch = readDefaultBranch(input);

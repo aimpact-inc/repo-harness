@@ -1,7 +1,8 @@
+import { dlopen, FFIType, ptr, type Pointer } from 'bun:ffi';
 import { assertProcessProof, assertSessionDirectory, assertCreated, classicRecordRetired, taskSessionDirectory, TASK_SESSIONS_PATH, sameSessionData, readStartIntent, readTaskAgent, readTaskBinding, readWorkspaceBinding, workspaceDirectory, processProofAlive,
   type CreatedTerminal, type HerdrCoreEndpoint, type HerdrTaskBinding, type StartIntent, type TaskPaneBinding, type TaskWorkspaceBinding } from './task-session-record';
 import { taskBindingSha256 } from './task-session-admission';
-import { ensureSessionDirectory, readSessionArtifact, writeSessionArtifact } from './task-session-io';
+import { ensureSessionDirectory, readSessionArtifact, sessionOutboxDirectory, writeSessionArtifact, type SessionProcessPorts } from './task-session-io';
 import { constants, closeSync, existsSync, fsyncSync, openSync, readdirSync, realpathSync, renameSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { randomUUID } from 'crypto';
@@ -52,13 +53,143 @@ function readBoundTerminal(binding: HerdrTaskBinding): HcTerminal | null {
     || !sameSessionData(ownLabels(terminal.labels), sessionLabels(binding, binding.ownership.intent_id))) throw new Error('task_agent_terminal_identity_lost');
   return terminal;
 }
-export function assertTerminalProcess(provider: ProcessProof, command: readonly string[]): void {
-  assertProcessProof(provider);
+export interface TerminalProcessPorts extends SessionProcessPorts {
+  readonly windowsCommandLine?: (pid: number) => string | null;
+}
+
+const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const STILL_ACTIVE = 259;
+const PROCESS_COMMAND_LINE_INFORMATION = 60;
+const STATUS_SUCCESS = 0;
+const STATUS_BUFFER_OVERFLOW = 0x80000005;
+const STATUS_INFO_LENGTH_MISMATCH = 0xc0000004;
+const STATUS_BUFFER_TOO_SMALL = 0xc0000023;
+const MAX_COMMAND_LINE_BUFFER_BYTES = 131_072;
+
+/** Reads a live Windows process command line via NtQueryInformationProcess(ProcessCommandLineInformation). */
+function readWindowsProcessCommandLine(pid: number): string | null {
+  let kernel32: { symbols: {
+    OpenProcess(access: number, inheritHandle: number, pid: number): Pointer | null;
+    GetExitCodeProcess(handle: Pointer, exitCode: Pointer): number;
+    CloseHandle(handle: Pointer): number;
+  }; close(): void } | undefined;
+  let ntdll: { symbols: {
+    NtQueryInformationProcess(handle: Pointer, infoClass: number, buffer: Pointer | null, length: number, needed: Pointer): number;
+  }; close(): void } | undefined;
+  try {
+    kernel32 = dlopen('kernel32.dll', {
+      OpenProcess: { args: [FFIType.u32, FFIType.i32, FFIType.u32], returns: FFIType.ptr },
+      GetExitCodeProcess: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+      CloseHandle: { args: [FFIType.ptr], returns: FFIType.i32 },
+    }) as unknown as typeof kernel32;
+    ntdll = dlopen('ntdll.dll', {
+      NtQueryInformationProcess: { args: [FFIType.ptr, FFIType.u32, FFIType.ptr, FFIType.u32, FFIType.ptr], returns: FFIType.u32 },
+    }) as unknown as typeof ntdll;
+  } catch {
+    ntdll?.close();
+    kernel32?.close();
+    return null;
+  }
+  try {
+    const handle = kernel32!.symbols.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+    if (handle === null) return null;
+    try {
+      const exitCode = new Uint32Array(1);
+      if (kernel32!.symbols.GetExitCodeProcess(handle, ptr(exitCode)) === 0 || exitCode[0] !== STILL_ACTIVE) return null;
+      const needed = new Uint32Array(1);
+      const sizeStatus = ntdll!.symbols.NtQueryInformationProcess(handle, PROCESS_COMMAND_LINE_INFORMATION, null, 0, ptr(needed));
+      if (sizeStatus !== STATUS_INFO_LENGTH_MISMATCH && sizeStatus !== STATUS_BUFFER_TOO_SMALL && sizeStatus !== STATUS_BUFFER_OVERFLOW) {
+        return null;
+      }
+      if (needed[0]! < 16 || needed[0]! > MAX_COMMAND_LINE_BUFFER_BYTES) return null;
+      // Explicit ArrayBuffer prevents relocation of the self-referential UNICODE_STRING.Buffer pointer.
+      const buffer = new Uint8Array(new ArrayBuffer(needed[0]!));
+      const base = ptr(buffer);
+      if (ntdll!.symbols.NtQueryInformationProcess(handle, PROCESS_COMMAND_LINE_INFORMATION, base, buffer.byteLength, ptr(needed)) !== STATUS_SUCCESS) {
+        return null;
+      }
+      const view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+      const byteLength = view.getUint16(0, true);
+      if (byteLength === 0) return '';
+      const strAddr = view.getBigUint64(8, true);
+      const offset = Number(strAddr - BigInt(base));
+      if (!Number.isSafeInteger(offset) || byteLength % 2 !== 0 || offset < 16 || offset + byteLength > buffer.byteLength) return null;
+      return Buffer.from(buffer.buffer, buffer.byteOffset + offset, byteLength).toString('utf16le');
+    } finally { kernel32!.symbols.CloseHandle(handle); }
+  } finally {
+    ntdll?.close();
+    kernel32?.close();
+  }
+}
+
+/** Splits a Windows process command line using CommandLineToArgvW quoting rules. */
+function parseWindowsCommandLine(line: string): string[] {
+  const args: string[] = [];
+  let index = 0;
+  const len = line.length;
+  while (index < len && (line[index] === ' ' || line[index] === '\t')) index++;
+  if (index >= len) return args;
+  let first = '';
+  let inQuotes = false;
+  while (index < len) {
+    const ch = line[index]!;
+    if (!inQuotes && (ch === ' ' || ch === '\t')) break;
+    if (ch === '"') inQuotes = !inQuotes;
+    else first += ch;
+    index++;
+  }
+  args.push(first);
+  while (index < len) {
+    while (index < len && (line[index] === ' ' || line[index] === '\t')) index++;
+    if (index >= len) break;
+    let arg = '';
+    inQuotes = false;
+    while (index < len) {
+      const ch = line[index]!;
+      if (!inQuotes && (ch === ' ' || ch === '\t')) break;
+      if (ch === '\\') {
+        let slashes = 0;
+        while (index < len && line[index] === '\\') { slashes++; index++; }
+        if (index < len && line[index] === '"') {
+          arg += '\\'.repeat(Math.floor(slashes / 2));
+          if (slashes % 2 === 1) arg += '"';
+          else if (inQuotes && line[index + 1] === '"') { arg += '"'; index++; }
+          else inQuotes = !inQuotes;
+          index++;
+        } else {
+          arg += '\\'.repeat(slashes);
+        }
+      } else if (ch === '"') {
+        if (inQuotes && line[index + 1] === '"') { arg += '"'; index += 2; }
+        else { inQuotes = !inQuotes; index++; }
+      } else {
+        arg += ch;
+        index++;
+      }
+    }
+    args.push(arg);
+  }
+  return args;
+}
+
+function sameWindowsCommandLine(line: string, command: readonly string[]): boolean {
+  const parsed = parseWindowsCommandLine(line);
+  return parsed.length === command.length && parsed.every((arg, index) => arg === command[index]);
+}
+
+export function assertTerminalProcess(provider: ProcessProof, command: readonly string[], ports: TerminalProcessPorts = {}): void {
+  assertProcessProof(provider, ports);
+  if ((ports.platform ?? process.platform) === 'win32') {
+    const line = (ports.windowsCommandLine ?? readWindowsProcessCommandLine)(provider.pid);
+    if (line === null || !sameWindowsCommandLine(line, command)) throw new Error('task_agent_terminal_host_command_mismatch');
+    return;
+  }
+  const execFile: NonNullable<SessionProcessPorts['execFile']> = ports.execFile ?? execFileSync;
   // A UTF-8 locale keeps darwin ps from escaping non-ASCII argv bytes.
-  const args = execFileSync('ps', ['-ww', '-p', String(provider.pid), '-o', 'args='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'en_US.UTF-8' } }).trim();
+  const args = execFile('ps', ['-ww', '-p', String(provider.pid), '-o', 'args='], { encoding: 'utf8', env: { ...process.env, LC_ALL: 'en_US.UTF-8' } }).trim();
   if (args !== command.join(' ')) throw new Error('task_agent_terminal_host_command_mismatch');
 }
-export function assertTaskBinding(binding: TaskPaneBinding, allowExitedProvider = false): void {
+export function assertTaskBinding(binding: TaskPaneBinding, allowExitedProvider = false, ports: TerminalProcessPorts = {}): void {
   if (binding.protocol !== 2) throw new Error('task_agent_binding_invalid');
   if (binding.task_admission) {
     const identity = binding.task_admission.identity;
@@ -68,14 +199,14 @@ export function assertTaskBinding(binding: TaskPaneBinding, allowExitedProvider 
   }
   if (binding.runtime === 'terminal') {
     assertCreated(binding.ownership);
-    if (processProofAlive(binding.provider)) assertTerminalProcess(binding.provider, binding.command);
+    if (processProofAlive(binding.provider, ports)) assertTerminalProcess(binding.provider, binding.command, ports);
     else if (!allowExitedProvider) throw new Error('task_agent_provider_exited');
     return;
   }
   if (binding.runtime !== 'herdr-core') throw new Error('task_agent_binding_invalid');
   // Read the terminal before the process: an exit between the two reads is an exit, never a lost identity.
   const terminal = readBoundTerminal(binding);
-  if (!processProofAlive(binding.provider)) {
+  if (!processProofAlive(binding.provider, ports)) {
     if (!allowExitedProvider) throw new Error('task_agent_provider_exited');
     return;
   }
@@ -118,8 +249,8 @@ export async function registerTaskWorktree(repoRoot: string, endpoint: HerdrCore
   });
 }
 
-export function requestOutbox(binding: TaskPaneBinding, dir: string): string {
-  return join(binding.execution_root, '.ai/harness/runs/task-agent-outbox', dir.split('/').pop()!);
+export function requestOutbox(binding: TaskPaneBinding, dir: string, platform: NodeJS.Platform = process.platform): string {
+  return sessionOutboxDirectory(binding.execution_root, dir, platform);
 }
 function assertTaskRequest(root: string, dir: string, request: TaskRequest): { binding: TaskPaneBinding; outbox: string } {
   const { binding, dir: expectedDir } = readTaskAgent(root, request.task, request.role);
