@@ -10,7 +10,7 @@ import { decodePlanBlock } from '../src/core/board/plan-block';
 import { decodeTriageManifest, DEFAULT_MAX_PARALLEL_WRITERS, planTriageApply, TRIAGE_MANIFEST_SCHEMA_VERSION, TriageApplyValidationError } from '../src/core/board/triage-apply';
 import { startAutopilot } from '../src/effects/board/autopilot-store';
 import { gitHubTriageApplyPorts, runTriageApply, type TriageApplyPorts } from '../src/effects/board/triage-apply';
-import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-core';
+import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 
 const COORDINATOR = 'https://github.com/aimpact-inc/repo-harness/issues/3343#issuecomment-1';

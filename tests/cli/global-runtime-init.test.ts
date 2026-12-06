@@ -22,9 +22,7 @@ import { ARCHCONTEXT_NODE_RANGE, ARCHITECTURE_DOCS_RENDERER_VERSION } from 'arch
 import { dependencies, devDependencies } from '../../package.json';
 import { installStateFixturePath, recordInstallOwnership, recordPluginSelection, RETIRED_CLI_LINES, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { writeFakeHc } from '../helpers/fake-hc';
-import wazaRules from '../../src/core/skill-surface/waza-shared-rules.json';
-import { syncWazaSharedRules } from "../../src/cli/installer/waza-rules";
-import { beginInstallHostTransaction, installProfileHostMutationPaths, installProfileTransactionPaths, installStateStatus, readInstallState, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
+import { beginInstallHostTransaction, installProfileHostMutationPaths, installProfileTransactionPaths, installStateStatus, readInstallState, RETIRED_WAZA_RULE_FILES, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
 import { applyGlobalContextRefresh, GLOBAL_RULES_EDITED, GLOBAL_RULES_END, inspectGlobalContext, preflightGlobalContextRefresh, renderGlobalRulesBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
 import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION } from '../../src/cli/installer/pi-package';
 import { CandidateRequestProtocolRetiredError, STAGED_SKILLS_HANDOFF_ENV, assertReceiptSelection, encodeCandidateRequest, parseCandidateReceipt, parseCandidateRequest, type CandidateReconciliationRequest } from '../../src/cli/commands/candidate-reconciliation';
@@ -599,7 +597,7 @@ function sanitizedChildEnv(home: string): NodeJS.ProcessEnv {
 function setupFakeSource(root: string): void {
   mkdirSync(join(root, 'scripts'), { recursive: true });
   mkdirSync(join(root, 'assets', 'skills', 'repo-harness-cross-review'), { recursive: true });
-  // installWazaSkills()/installMermaidSkill()/syncCrossReviewSkills() now read
+  // installMermaidSkill()/syncCrossReviewSkills() now read
   // sourceRoot's skill-surface manifest (see loadSkillSurfaceCatalog in
   // global-runtime.ts); a real copy keeps this synthetic package tree
   // loadable exactly like the real repo.
@@ -620,15 +618,13 @@ function setupFakeSource(root: string): void {
   );
 }
 
-function seedAntigravityStagedWaza(home: string): void {
-  for (const name of ['think', 'hunt', 'check', 'health']) {
-    const skill = join(home, '.agents', 'skills', name);
-    mkdirSync(skill, { recursive: true });
-    writeFileSync(join(skill, 'SKILL.md'), `# ${name}\n`);
-  }
+function seedAntigravityStagedMermaid(home: string): void {
+  const skill = join(home, '.agents', 'skills', 'mermaid');
+  mkdirSync(skill, { recursive: true });
+  writeFileSync(join(skill, 'SKILL.md'), '# mermaid\n');
 }
 
-test.skipIf(process.platform === 'win32')('opted-out runtime update refreshes the recorded Antigravity adapter and skips staged Waza links', () => {
+test.skipIf(process.platform === 'win32')('opted-out runtime update refreshes the recorded Antigravity adapter and skips staged Mermaid links', () => {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-antigravity-update-')));
   try {
     const home = join(tmp, 'home');
@@ -641,7 +637,7 @@ test.skipIf(process.platform === 'win32')('opted-out runtime update refreshes th
     setupFakeSource(source);
     seedGlobalPackageFixture(env);
     recordPluginSelection(env, [], []);
-    seedAntigravityStagedWaza(home);
+    seedAntigravityStagedMermaid(home);
 
     const options = { sourceRoot: source, cwd: tmp, target: 'both' as const, plugins: [], installCli: false, env };
     const gemini = join(home, '.gemini');
@@ -662,9 +658,8 @@ test.skipIf(process.platform === 'win32')('opted-out runtime update refreshes th
     });
     expect(installed.status, installed.stdout + installed.stderr).toBe(0);
     const hooks = join(gemini, 'config', 'hooks.json');
-    const skill = join(gemini, 'config', 'skills', 'think');
-    expect(readlinkSync(skill)).toBe(join(home, '.agents', 'skills', 'think'));
-    rmSync(skill);
+    const skill = join(gemini, 'config', 'skills', 'mermaid');
+    expect(lstatSync(skill, { throwIfNoEntry: false })).toBeUndefined();
     const movedEnv = { ...env, BUN_INSTALL: join(home, 'moved-bun') };
     const packageRoot = seedGlobalPackageFixture(movedEnv, { mutable: true });
     const updated = runGlobalRuntimeSetup({ ...options, updateMode: true, env: movedEnv, externalSkills: false });
@@ -672,7 +667,7 @@ test.skipIf(process.platform === 'win32')('opted-out runtime update refreshes th
     expect(updated.steps.find(step => step.step === 'refresh Antigravity runtime')).toMatchObject({ status: 'ok' });
     expect(readFileSync(hooks, 'utf8')).toContain(join(packageRoot, 'dist/hook-entry.js'));
     expect(lstatSync(skill, { throwIfNoEntry: false })).toBeUndefined();
-    expect(readFileSync(join(home, '.agents', 'skills', 'think', 'SKILL.md'), 'utf8')).toBe('# think\n');
+    expect(readFileSync(join(home, '.agents', 'skills', 'mermaid', 'SKILL.md'), 'utf8')).toBe('# mermaid\n');
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
@@ -715,7 +710,7 @@ test.skipIf(process.platform === 'win32')('runtime update adopts legacy package 
     }
 
     const restoredSource = join(packageRoot, catalog.packages.find(pkg => pkg.name === 'repo-harness-check')!.source!);
-    const stagedLinks = ['think', 'check', 'health', 'hunt', 'mermaid'].map(name => {
+    const stagedLinks = ['mermaid'].map(name => {
       const target = join(home, '.agents/skills', name);
       mkdirSync(target, { recursive: true });
       writeFileSync(join(target, 'SKILL.md'), `# ${name}\n`);
@@ -1232,7 +1227,7 @@ describe('install command global runtime bootstrap', () => {
     }
   }, 30_000);
 
-  test('installs CLI, hooks, Waza, and CodeGraph without setup-plugins.sh', () => {
+  test('installs CLI, hooks, and Mermaid without Waza or setup-plugins.sh', () => {
     registerArchitecturePlugin();
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-global-init-'));
     const source = join(tmp, 'node_modules', 'repo-harness');
@@ -1254,27 +1249,16 @@ describe('install command global runtime bootstrap', () => {
       mkdirSync(globalDist, { recursive: true });
       copyFileSync(join(ROOT, 'dist', 'hook-entry.js'), join(globalDist, 'hook-entry.js'));
       writeReadyOfficialCodexPluginCli(tmp, fakeBin, home);
-      mkdirSync(join(home, '.agents', 'rules'), { recursive: true });
-      writeFileSync(join(home, '.agents', 'rules', 'anti-patterns.md'), 'anti\n');
-      writeFileSync(join(home, '.agents', 'rules', 'chinese.md'), 'zh\n');
-      writeFileSync(join(home, '.agents', 'rules', 'durable-context.md'), 'durable\n');
-      writeFileSync(join(home, '.agents', 'rules', 'english.md'), 'en\n');
       writeFakeCodegraph(tmp, fakeBin, codegraphLog);
-      // A lock entry with no staged skill and no record, as a killed rh call leaves it (D4b).
-      writeFileSync(join(home, '.agents', '.skill-lock.json'), `${JSON.stringify({ skills: { mermaid: { source: 'BfdCampos/dotfiles' } } }, null, 2)}\n`);
-      writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${bunLog}"\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n`);
-      // The install/init provider-driven external-skills bootstrap invokes
-      // `bunx skills add ...` directly. The CodeGraph MCP configure step shells
-      // out to the real scripts/check-agent-tooling.sh, whose Waza status probe
-      // resolves the `skills` binary from PATH instead of going through bunx, so
-      // that one is stubbed separately below.
       writeFakeSkillsCli(tmp, fakeBin);
-      // The fake Skills CLI writes the staged skills and its lock entries, and a lock key that no declaration names.
+      // The fake Skills CLI writes the staged mermaid skill, its lock entry, and an extra unattributed key.
+      writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nprintf '%s\\n' "$*" >> "${bunLog}"\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n`);
       writeExecutable(tmp, join(fakeBin, 'bunx'), [`#!${process.execPath}`,
         "const fs = require('fs'); const path = require('path'); const args = process.argv.slice(2);",
         `fs.appendFileSync(${JSON.stringify(bunxLog)}, args.join(' ') + '\\n');`,
         "if (args[0] === 'skills@1.9.0' && args[1] === 'add') {",
         "  const lock = path.join(process.env.HOME, '.agents', '.skill-lock.json');",
+        "  fs.mkdirSync(path.dirname(lock), { recursive: true });",
         "  const data = fs.existsSync(lock) ? JSON.parse(fs.readFileSync(lock, 'utf8')) : { skills: {} };",
         "  data.version = 3;",
         "  for (const name of args.slice(args.indexOf('-s') + 1, args.indexOf('-y'))) {",
@@ -1306,10 +1290,11 @@ describe('install command global runtime bootstrap', () => {
         'sync runtime',
       );
       expect(existsSync(join(home, '.codex', 'hooks.json'))).toBe(true);
-      expect(readFileSync(bunxLog, 'utf-8')).toContain(
-        'skills@1.9.0 add tw93/Waza -g -a codex -s think hunt check health -y',
-      );
-      expect(readFileSync(join(home, '.codex', 'rules', 'anti-patterns.md'), 'utf-8')).toBe('anti\n');
+      expect(readFileSync(bunxLog, 'utf-8')).not.toContain('tw93/Waza');
+      expect(existsSync(join(home, '.codex', 'rules'))).toBe(false);
+      expect(existsSync(join(home, '.agents', 'rules'))).toBe(false);
+      expect(result.steps.find((step) => step.step === 'configure Waza skills')).toBeUndefined();
+      expect(result.steps.find((step) => step.step === 'sync Waza shared rules')).toBeUndefined();
       expect(readFileSync(bunxLog, 'utf-8')).toContain(
         'skills@1.9.0 add BfdCampos/dotfiles -g -a codex -s mermaid -y',
       );
@@ -1320,15 +1305,17 @@ describe('install command global runtime bootstrap', () => {
       // rh stores no vault configuration: the seats migration writes the file, and it carries no brainRoot.
       expect(JSON.parse(readFileSync(join(home, '.repo-harness', 'config.json'), 'utf-8'))).not.toHaveProperty('brainRoot');
       expect(existsSync(codegraphLog)).toBe(false);
-      // The Skills CLI owns only the staged skills and their lock entries; the lock key outside them is reported.
+      // The Skills CLI owns only the staged mermaid skill and its lock entry; the lock key outside them is reported.
       const lock = join(home, '.agents', '.skill-lock.json');
       const ledger = JSON.parse(readFileSync(join(home, '.repo-harness', 'config', 'ledger.json'), 'utf-8'));
-      const staged = ['think', 'hunt', 'check', 'health', 'mermaid'];
-      expect(staged.map((skill) => ledger.paths[pathRecordKey({ HOME: home }, join(home, '.agents', 'skills', skill))]?.host)).toEqual(staged.map(() => 'staged'));
+      expect(ledger.paths[pathRecordKey({ HOME: home }, join(home, '.agents', 'skills', 'mermaid'))]?.host).toBe('staged');
+      for (const wazaSkill of ['think', 'hunt', 'check', 'health']) {
+        expect(existsSync(join(home, '.agents', 'skills', wazaSkill))).toBe(false);
+        expect(ledger.paths[pathRecordKey({ HOME: home }, join(home, '.agents', 'skills', wazaSkill))]).toBeUndefined();
+      }
       expect(ledger.fragments.filter((fragment: { file: string }) => fragment.file === realpathSync(lock)).map((fragment: { selector: string }) => fragment.selector))
-        .toEqual(['think', 'hunt', 'check', 'health'].map((skill) => `skills.${skill}`));
-      expect(result.steps.find((step) => step.step === 'configure Mermaid skill')?.detail).toContain(`kept unowned lock entry skills.mermaid in ${lock}`);
-      expect(result.steps.find((step) => step.step === 'configure Waza skills')?.detail).toContain(`host_config_unattributed_diff: ${realpathSync(lock)} sha256:`);
+        .toEqual(['skills.mermaid']);
+      expect(result.steps.find((step) => step.step === 'configure Mermaid skill')?.detail).toContain(`host_config_unattributed_diff: ${realpathSync(lock)} sha256:`);
       expect(readFileSync(join(home, '.codex', 'config.toml'), 'utf-8')).not.toContain('[mcp_servers.codegraph]');
       expect(readFileSync(bunxLog, 'utf-8')).not.toContain('skills ls -g --json');
     } finally {
@@ -1506,7 +1493,7 @@ exit 0
     }
   }, 15_000);
 
-  test('update mode reconciles mandatory dependencies and refreshes explicitly selected Waza, Mermaid, and CodeGraph', () => {
+  test('update mode reconciles mandatory dependencies, retires target-scoped Waza rules, and refreshes explicitly selected Mermaid', () => {
     registerArchitecturePlugin();
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-managed-update-'));
     const source = join(tmp, 'source');
@@ -1530,14 +1517,14 @@ exit 0
       }
       mkdirSync(join(home, '.agents', 'rules'), { recursive: true });
       mkdirSync(join(home, '.codex', 'rules'), { recursive: true });
-      for (const rule of ['anti-patterns.md', 'chinese.md', 'durable-context.md', 'english.md']) {
+      for (const rule of RETIRED_WAZA_RULE_FILES) {
         writeFileSync(join(home, '.agents', 'rules', rule), '# stale rule\n');
         writeFileSync(join(home, '.codex', 'rules', rule), '# stale rule\n');
       }
-      const stagingRules = wazaRules.files.map((rule) => join(home, '.agents', 'rules', rule));
+      const stagingRules = RETIRED_WAZA_RULE_FILES.map((rule) => join(home, '.agents', 'rules', rule));
       recordInstallOwnership([], { HOME: home });
-      recordInstallOwnership([...stagingRules, ...wazaRules.files.map(rule => join(home, '.codex/rules', rule))], { HOME: home });
-      // The staged skills are rh's: an update refreshes them through the Skills CLI.
+      recordInstallOwnership([...stagingRules, ...RETIRED_WAZA_RULE_FILES.map(rule => join(home, '.codex/rules', rule))], { HOME: home });
+      // The staged skills are rh's: an update refreshes Mermaid through the Skills CLI and preserves staged Waza skills.
       seedPathRecords({ HOME: home }, { ...readPathRecords({ HOME: home }), ...Object.fromEntries(['think', 'hunt', 'check', 'health', 'mermaid'].map((skill) => [
         pathRecordKey({ HOME: home }, join(home, '.agents', 'skills', skill)),
         { owner: 'core', host: 'staged', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'directory', sha256: singleFileManagedTreeHash(`# stale ${skill}\n`) } },
@@ -1642,12 +1629,14 @@ if [[ -n "$output" ]]; then printf '# refreshed rule\\n' > "$output"; else print
       writeExecutable(tmp, join(fakeBin, 'bun'), '#!/bin/bash\nif [[ "${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
       expect(update({ plugins: FULL_PLUGINS }).steps.find(step => step.step === 'verify managed runtime dependencies')?.detail).toContain('RH_ARCHCTX_BIN_READBACK');
       writeShellExecutableFixture(tmp, join(fakeBin, 'bun'), bunScript);
-      expect(readFileSync(bunxLog, 'utf-8')).toContain('skills@1.9.0 add tw93/Waza -g -a codex -s think hunt check health -y');
+      expect(readFileSync(bunxLog, 'utf-8')).not.toContain('tw93/Waza');
       expect(readFileSync(bunxLog, 'utf-8')).toContain('skills@1.9.0 add BfdCampos/dotfiles -g -a codex -s mermaid -y');
       expect(readFileSync(bunLog, 'utf-8')).not.toContain('@colbymchenry/codegraph');
       expect(result.steps.find((step) => step.step === 'ensure CodeGraph CLI')).toBeUndefined();
-      expect(readFileSync(join(home, '.codex', 'rules', 'chinese.md'), 'utf-8')).toBe('# refreshed rule\n');
-      expect(readFileSync(join(home, '.agents', 'rules', 'chinese.md'), 'utf-8')).toBe('# refreshed rule\n');
+      // Target is codex: Codex Waza rules are retired while staged ~/.agents/rules stay outside codex scope.
+      expect(existsSync(join(home, '.codex', 'rules', 'chinese.md'))).toBe(false);
+      expect(readFileSync(join(home, '.agents', 'rules', 'chinese.md'), 'utf-8')).toBe('# stale rule\n');
+      expect(readFileSync(join(home, '.agents', 'skills', 'think', 'SKILL.md'), 'utf-8')).toBe('# stale think\n');
 
       rmSync(bunLog);
       const withoutArchitecture = update({ plugins: FULL_PLUGINS.filter(id => id !== 'architecture') });
@@ -2351,7 +2340,8 @@ exit 0
       });
 
       expect(result.exitCode).toBe(0);
-      expect(result.steps.find((step) => step.step === 'configure Waza skills')?.status).toBe('skipped');
+      expect(result.steps.find((step) => step.step === 'configure Waza skills')).toBeUndefined();
+      expect(result.steps.find((step) => step.step === 'configure Mermaid skill')?.status).toBe('skipped');
       expect(result.steps.find(step => step.step === 'cross-review skill repo-harness-herdr-portal')).toMatchObject({
         status: 'skipped', detail: expect.stringContaining(`rh has no record of it, so rh does not replace it: ${portal}`),
       });
@@ -2420,9 +2410,9 @@ exit 0
         status: 'skipped',
         detail: 'cross-review and peer-runtime plugins not selected',
       });
-      expect(readFileSync(bunxLog, 'utf-8')).toContain('skills@1.9.0 add tw93/Waza -g -a codex -s think hunt check health -y');
+      expect(readFileSync(bunxLog, 'utf-8')).not.toContain('tw93/Waza');
       expect(readFileSync(bunxLog, 'utf-8')).toContain('skills@1.9.0 add BfdCampos/dotfiles -g -a codex -s mermaid -y');
-      expect(realpathSync(join(home, '.claude', 'skills', 'think'))).toBe(realpathSync(join(home, '.agents', 'skills', 'think')));
+      expect(existsSync(join(home, '.claude', 'skills', 'think'))).toBe(false);
       expect(existsSync(join(home, '.claude', 'skills', 'mermaid', 'SKILL.md'))).toBe(true);
       expect(realpathSync(join(home, '.codex', 'skills', 'mermaid'))).toBe(realpathSync(join(home, '.agents', 'skills', 'mermaid')));
       expect(lstatSync(join(home, '.codex', 'skills', 'mermaid')).isSymbolicLink()).toBe(true);
@@ -2445,12 +2435,10 @@ exit 0
       const source = join(tmp, 'source');
       copyPackageRuntimeFixture(ROOT, source);
       setupCheckoutFixture(home, source);
-      for (const skill of ['think', 'hunt', 'check', 'health', 'mermaid']) {
-        mkdirSync(join(home, '.agents', 'skills', skill), { recursive: true });
-        writeFileSync(join(home, '.agents', 'skills', skill, 'SKILL.md'), `# ${skill}\n`);
-      }
-      mkdirSync(join(home, '.codex', 'skills', 'think'), { recursive: true });
-      writeFileSync(join(home, '.codex', 'skills', 'think', 'SKILL.md'), '# think\n');
+      mkdirSync(join(home, '.agents', 'skills', 'mermaid'), { recursive: true });
+      writeFileSync(join(home, '.agents', 'skills', 'mermaid', 'SKILL.md'), '# mermaid\n');
+      mkdirSync(join(home, '.codex', 'skills', 'mermaid'), { recursive: true });
+      writeFileSync(join(home, '.codex', 'skills', 'mermaid', 'SKILL.md'), '# mermaid\n');
       writeExecutable(tmp, join(fakeBin, 'bun'), '#!/bin/bash\nif [[ "${1:-}" == "--version" ]]; then echo 1.4.0; exit 0; fi\nexit 0\n');
 
       const result = runGlobalRuntimeSetup({
@@ -2466,11 +2454,10 @@ exit 0
       });
 
       expect(result.exitCode).toBe(1);
-      expect(result.steps.find(({ step }) => step === 'configure Waza skills')).toMatchObject({
+      expect(result.steps.find(({ step }) => step === 'configure Mermaid skill')).toMatchObject({
         status: 'failed',
         detail: expect.stringContaining('refusing to refresh unowned host skill'),
       });
-      expect(existsSync(join(home, '.claude', 'skills', 'think'))).toBe(false);
       expect(existsSync(join(home, '.claude', 'skills', 'mermaid'))).toBe(false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -3069,12 +3056,12 @@ exit 0
   test.skipIf(process.platform === 'win32').each([
     { name: 'released parent to current candidate', releasedParent: true },
     { name: 'current parent to released candidate', releasedCandidate: true },
-    { name: 'default update restores the staged Waza link', restores: true },
-    { name: 'mismatched transaction ID skips staged Waza links', mismatch: true },
-    { name: 'explicit opt-out skips staged Waza links', optOut: true },
-    { name: 'no skill sync skips staged Waza links', noSyncSkill: true },
+    { name: 'default update restores the staged Mermaid link', restores: true },
+    { name: 'mismatched transaction ID skips staged Mermaid links', mismatch: true },
+    { name: 'explicit opt-out skips staged Mermaid links', optOut: true },
+    { name: 'no skill sync skips staged Mermaid links', noSyncSkill: true },
   ])('$name', ({ releasedParent, releasedCandidate, restores, mismatch, optOut, noSyncSkill }) => {
-    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-staged-waza-update-')));
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-staged-mermaid-update-')));
     try {
       const home = join(tmp, 'home');
       const bin = join(tmp, 'bin');
@@ -3101,7 +3088,7 @@ exit 0
       }
       installCandidateRuntimeFixture(home, version, releasedCandidate ? released : ROOT);
       recordPluginSelection(env, [], []);
-      seedAntigravityStagedWaza(home);
+      seedAntigravityStagedMermaid(home);
       mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
       writeExecutable(tmp, join(home, '.bun', 'bin', 'rh'), '#!/bin/sh\n');
       const providerLog = join(tmp, 'provider.log');
@@ -3127,10 +3114,9 @@ exit 0
       const run = (cli: string, args: string[]) => spawnSync(process.execPath, ['--no-env-file', cli, ...args], { cwd: tmp, env, encoding: 'utf8' });
       const install = run(CLI, ['install', '--target', 'antigravity']);
       expect(install.status, install.stdout + install.stderr).toBe(0);
-      const link = join(home, '.gemini', 'config', 'skills', 'think');
-      const staged = join(home, '.agents', 'skills', 'think');
-      expect(readlinkSync(link)).toBe(staged);
-      rmSync(link);
+      const link = join(home, '.gemini', 'config', 'skills', 'mermaid');
+      const staged = join(home, '.agents', 'skills', 'mermaid');
+      expect(lstatSync(link, { throwIfNoEntry: false })).toBeUndefined();
 
       const parent = releasedParent ? join(released, 'src', 'cli', 'index.ts') : CLI;
       const update = run(parent, [
@@ -3413,7 +3399,9 @@ exit 0
       expect(res.stdout).not.toContain('[plugins] skipped peer-runtime:');
       expect(existsSync(join(home, '.codex', 'skills', 'repo-harness-herdr-portal'))).toBe(false);
       expect(res.stdout).toContain('install repo-harness CLI');
-      expect(readFileSync(bunxLog, 'utf-8')).toContain('skills@1.9.0 add tw93/Waza');
+      expect(readFileSync(bunxLog, 'utf-8')).toContain('skills@1.9.0 add BfdCampos/dotfiles');
+      expect(readFileSync(bunxLog, 'utf-8')).not.toContain('tw93/Waza');
+      expect(existsSync(join(home, '.codex', 'rules'))).toBe(false);
       expect(existsSync(codegraphLog)).toBe(false);
       expect(JSON.parse(readFileSync(join(home, '.repo-harness', 'install-state.json'), 'utf-8')).plugins.map(({ id }: { id: string }) => id)).toEqual(codexPlugins);
     } finally {
@@ -3537,265 +3525,45 @@ test('a fleet failure after the CLI install restores the predecessor hoisted arc
   } finally { rmSync(tmp, { recursive: true, force: true }); }
 });
 
-describe('Waza shared rule refresh', () => {
-  /** The ledger's path records, keyed as the product keys a host path. */
-  const recordsOf = (env: NodeJS.ProcessEnv) => Object.entries(readPathRecords(env)).filter(([key]) => wazaRules.files.some(rule => key.endsWith('/rules/' + rule)));
-  const keysOf = (env: NodeJS.ProcessEnv, paths: readonly string[]) => paths.map(path => pathRecordKey(env, path)).sort();
-  const staleRecords = (env: NodeJS.ProcessEnv) => recordsOf(env).filter(([key, record]) => !pathRecordIsCurrent(key, record)).map(([key]) => key);
-  /** The state and ledger bytes: the ownership records live in the ledger. */
-  const storedBytes = (env: NodeJS.ProcessEnv) => [installStateFixturePath(env), hostConfigPaths(env).ledger].map(path => existsSync(path) ? readFileSync(path) : null);
-  function withRules(body: (fixture: {
-    home: string; upstream: string; fakeBin: string; env: NodeJS.ProcessEnv;
-    paths: string[]; run: (refresh?: boolean, target?: 'both' | 'claude' | 'codex') => ReturnType<typeof syncWazaSharedRules>;
-    setup: (refresh?: boolean) => ReturnType<typeof runGlobalRuntimeSetup>;
-  }) => void): void {
-    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-waza-refresh-'));
-    const home = join(tmp, 'home');
-    const upstream = join(tmp, 'upstream');
-    const fakeBin = join(tmp, 'bin');
-    const paths: string[] = [];
-    try {
-      mkdirSync(fakeBin, { recursive: true });
-      writeFakeHc(fakeBin);
-      mkdirSync(upstream, { recursive: true });
-      for (const root of ['.agents', '.claude', '.codex']) {
-        mkdirSync(join(home, root, 'rules'), { recursive: true });
-        for (const rule of wazaRules.files) {
-          const path = join(home, root, 'rules', rule);
-          writeFileSync(path, `# old ${rule}\n`);
-          paths.push(path);
-        }
-      }
-      for (const rule of wazaRules.files) writeFileSync(join(upstream, rule), `# new ${rule}\npassword=example\n`);
-      for (const skill of ['think', 'hunt', 'check', 'health', 'mermaid']) {
-        mkdirSync(join(home, '.agents', 'skills', skill), { recursive: true });
-        writeFileSync(join(home, '.agents', 'skills', skill, 'SKILL.md'), `# ${skill}\n`);
-      }
-      recordInstallOwnership([], { HOME: home });
-      recordInstallOwnership(paths, { HOME: home });
-      writeExecutable(tmp, join(fakeBin, 'bun'), '#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo 1.4.0; fi\n');
-      // Skills CLI does not write shared rules.
-      writeExecutable(tmp, join(fakeBin, 'bunx'), '#!/bin/bash\nexit 0\n');
-      writeFakeSkillsCli(tmp, fakeBin);
-      writeExecutable(tmp, join(fakeBin, 'curl'), `#!/bin/bash
-set -euo pipefail
-output=''
-url=''
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --output) output="$2"; shift ;;
-    https://*) url="$1" ;;
-  esac
-  shift
-done
-printf '%s\\n' "$url" >> "$HOME/fetch.log"
-case "$url" in
-  ${wazaRules.rawBaseUrl}/rules/*) source="$WAZA_FIXTURE_UPSTREAM/\${url##*/}" ;;
-  ${wazaRules.rawBaseUrl}/skills/*/SKILL.md) skill="\${url%/SKILL.md}"; source="$HOME/.agents/skills/\${skill##*/}/SKILL.md" ;;
-  *) echo 'unexpected URL' >&2; exit 2 ;;
-esac
-if [[ -f "$WAZA_FIXTURE_UPSTREAM/fail-\${url##*/}" ]]; then echo 'fixture HTTP 503' >&2; exit 22; fi
-if [[ -n "$output" ]]; then cat "$source" > "$output"; else cat "$source"; fi
-`);
-      const env = { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), WAZA_FIXTURE_UPSTREAM: upstream,
-        PATH: `${fakeBin}:${process.env.PATH ?? ''}`, REPO_HARNESS_BUN_EXECUTABLE: join(fakeBin, 'bun') };
-      body({ home, upstream, fakeBin, env, paths,
-        run: (refresh = true, target = 'both') => syncWazaSharedRules(home, target === 'both' ? ['claude', 'codex'] : [target], env, refresh),
-        setup: (refresh = false) => runGlobalRuntimeSetup({
-        sourceRoot: ROOT, cwd: tmp, env, target: 'both', plugins: [],
-        installCli: false, syncSkill: false, hostAdapters: false,
-        externalSkills: true, updateMode: refresh,
-      }) });
-    } finally {
-      rmSync(tmp, { recursive: true, force: true });
-    }
-  }
-
-  test.each(['both', 'codex'] as const)('refresh keeps current receipts and leaves unselected files alone: %s', target => {
-    withRules(({ home, upstream, env, paths, run }) => {
-      const unselected = paths.filter(path => target === 'codex' && path.includes('/.claude/'));
-      const before = unselected.map(path => ({ bytes: readFileSync(path), record: ownedPath(env, path), ino: lstatSync(path).ino }));
-      expect(run(true, target).status).toBe('ok');
-      expect(unselected.map(path => ({ bytes: readFileSync(path), record: ownedPath(env, path), ino: lstatSync(path).ino }))).toEqual(before);
-      expect(staleRecords(env)).toEqual([]);
-      for (const path of paths.filter(path => !unselected.includes(path))) expect(readFileSync(path)).toEqual(readFileSync(join(upstream, path.split('/').at(-1)!)));
-      writeFileSync(join(upstream, 'english.md'), '# next English\n');
-      expect(run(true, target).status).toBe('ok');
-      expect(readFileSync(join(home, '.codex/rules/english.md'), 'utf8')).toBe('# next English\n');
-      expect(unselected.map(path => ({ bytes: readFileSync(path), record: ownedPath(env, path), ino: lstatSync(path).ino }))).toEqual(before);
-    });
-  });
-
-  test.each(['both', 'codex'] as const)('a stale receipt refuses even when the bytes match upstream: %s', target => {
-    withRules(({ upstream, env, paths, run }) => {
-      for (const path of paths) writeFileSync(path, readFileSync(join(upstream, path.split('/').at(-1)!)));
-      const before = paths.map(path => readFileSync(path)), records = storedBytes(env);
-      expect(run(true, target).status).toBe('failed');
-      expect(paths.map(path => readFileSync(path))).toEqual(before);
-      expect(storedBytes(env)).toEqual(records);
-    });
-  });
-
-  test('new rules are recorded by the gate without an install state', () => {
-    withRules(({ home, upstream, env, paths, run }) => {
-      for (const path of paths) rmSync(path);
-      recordInstallOwnership([], env); rmSync(installStateFixturePath(env));
-      expect(run().status).toBe('ok');
-      expect(recordsOf(env).map(([key]) => key).sort()).toEqual(keysOf(env, paths));
-      expect(readInstallState(env)).toBeNull();
-      writeFileSync(join(upstream, 'english.md'), '# next English\n');
-      expect(run().status).toBe('ok');
-      expect(staleRecords(env)).toEqual([]);
-      expect(readFileSync(join(home, '.agents/rules/english.md'), 'utf8')).toBe('# next English\n');
-    });
-  });
-
-  test('a fresh setup records its rules before the selection commit', () => {
-    withRules(({ home, env, paths, setup }) => {
-      for (const root of ['.agents', '.claude', '.codex']) rmSync(join(home, root, 'rules'), { recursive: true });
-      rmSync(installStateFixturePath(env));
-      const runtime = setup(false);
-      expect(runtime.exitCode, runtime.stderr).toBe(0);
-      expect(runtime.steps.find(({ step }) => step === 'sync Waza shared rules')).toMatchObject({ status: 'ok' });
-      expect(recordsOf(env).map(([key]) => key).sort()).toEqual(keysOf(env, paths));
-      expect(staleRecords(env)).toEqual([]);
-      expect(readInstallState(env)).toBeNull();
-    });
-  });
-
-  for (const upstreamState of ['stale', 'current'] as const) for (const evidence of ['matching', 'mismatched', 'no hosts', 'one host', 'unselected host', 'binary'] as const) {
-    test('unrecorded rules stay unrecorded: ' + upstreamState + ', ' + evidence, () => {
-      withRules(({ home, upstream, env, paths, run }) => {
-        recordInstallOwnership([], env);
-        if (upstreamState === 'current') for (const rule of wazaRules.files) copyFileSync(join(home, '.agents/rules', rule), join(upstream, rule));
-        if (evidence === 'mismatched') writeFileSync(join(home, '.codex/rules/english.md'), '# user host edit\n');
-        if (evidence === 'no hosts' || evidence === 'one host') for (const rule of wazaRules.files) rmSync(join(home, '.claude/rules', rule));
-        if (evidence === 'no hosts' || evidence === 'unselected host') for (const rule of wazaRules.files) rmSync(join(home, '.codex/rules', rule));
-        if (evidence === 'binary') for (const root of ['.agents', '.claude', '.codex']) writeFileSync(join(home, root, 'rules/english.md'), Buffer.from([35, 32, root === '.codex' ? 129 : 128, 10]));
-        const snapshot = () => paths.map(path => existsSync(path) ? readFileSync(path) : null);
-        const before = snapshot(), state = storedBytes(env);
-        const result = run(true, evidence === 'unselected host' ? 'codex' : 'both');
-        expect(result.status).toBe('failed');
-        expect(result.detail).toContain('rh has no record of it');
-        expect(result.detail).toContain('Move the rule to a backup directory. If it is a staging rule, move any existing host copies of the same rule there too.');
-        expect(snapshot()).toEqual(before);
-        expect(storedBytes(env)).toEqual(state);
-        expect(recordsOf(env)).toHaveLength(0);
-      });
-    });
-  }
-
-  test('a targeted refresh keeps an edited unselected host and refuses it when selected', () => {
-    withRules(({ home, env, paths, run }) => {
-      const edited = join(home, '.claude/rules/english.md'); writeFileSync(edited, '# user edit\n');
-      expect(run(true, 'codex').status).toBe('ok');
-      expect(readFileSync(edited, 'utf8')).toBe('# user edit\n');
-      expect(pathRecordIsCurrent(pathRecordKey(env, edited), ownedPath(env, edited)!)).toBe(false);
-      const before = paths.map(path => readFileSync(path)), state = storedBytes(env);
-      expect(run(true, 'claude').status).toBe('failed');
-      expect(paths.map(path => readFileSync(path))).toEqual(before);
-      expect(storedBytes(env)).toEqual(state);
-    });
-  });
-
-  for (const failure of ['fetch', 'empty', 'staging edit', 'host edit'] as const) {
-    test(failure + ' leaves every rule and receipt unchanged', () => {
-      withRules(({ home, upstream, env, paths, run }) => {
-        if (failure === 'fetch') writeFileSync(join(upstream, 'fail-english.md'), 'fail');
-        if (failure === 'empty') writeFileSync(join(upstream, 'english.md'), '');
-        if (failure === 'staging edit') writeFileSync(join(home, '.agents/rules/english.md'), '# user staging edit\n');
-        if (failure === 'host edit') writeFileSync(join(home, '.codex/rules/english.md'), '# user host edit\n');
-        const before = paths.map(path => readFileSync(path)), state = storedBytes(env);
-        const result = run();
-        expect(result.status).toBe('failed');
-        expect(result.detail).toContain(failure === 'fetch' ? 'fixture HTTP 503' : failure === 'empty' ? 'empty response' : 'it changed since rh wrote it');
-        expect(paths.map(path => readFileSync(path))).toEqual(before);
-        expect(storedBytes(env)).toEqual(state);
-      });
-    });
-  }
-
-  test('a non-directory staging rules path fails without changing host rules or receipts', () => {
-    withRules(({ home, env, paths, run }) => {
-      const staging = join(home, '.agents/rules');
-      const hosts = paths.filter(path => !path.startsWith(staging + '/'));
-      const before = hosts.map(path => readFileSync(path)), state = storedBytes(env);
-      rmSync(staging, { recursive: true }); writeFileSync(staging, 'user file\n');
-      const result = run();
-      expect(result.status).toBe('failed');
-      expect(result.detail).toContain(staging);
-      expect(readFileSync(staging, 'utf8')).toBe('user file\n');
-      expect(hosts.map(path => readFileSync(path))).toEqual(before);
-      expect(storedBytes(env)).toEqual(state);
-    });
-  });
-
-  test('non-update sync uses current ownership and never fetches staging content', () => {
-    withRules(({ home, env, paths, run }) => {
-      const before = paths.map(path => readFileSync(path)), state = storedBytes(env);
-      expect(run(false).status).toBe('ok');
-      expect(existsSync(join(home, 'fetch.log'))).toBe(false);
-      expect(paths.map(path => readFileSync(path))).toEqual(before);
-      expect(storedBytes(env)).toEqual(state);
-    });
-  });
-
-  test('a current host can advance from owned staging during non-update sync', () => {
-    withRules(({ home, run }) => {
-      expect(run(true, 'codex').status).toBe('ok');
-      expect(run(false, 'claude').status).toBe('ok');
-      expect(readFileSync(join(home, '.claude/rules/english.md'))).toEqual(readFileSync(join(home, '.agents/rules/english.md')));
-    });
-  });
-});
-
-describe('Codex Waza projection', () => {
+describe('Codex Mermaid projection', () => {
   for (const mode of ['relative', 'absolute', 'missing', 'unknown-directory'] as const) {
-    test(`Waza projection handles ${mode} paths without user-content deletion`, () => {
-      const tmp = mkdtempSync('/tmp/rh-waza-projection-');
+    test(`Mermaid projection handles ${mode} paths without user-content deletion`, () => {
+      const tmp = mkdtempSync('/tmp/rh-mermaid-projection-');
       const home = join(tmp, 'home');
       const bin = join(tmp, 'bin');
       try {
         mkdirSync(bin, { recursive: true });
         writeFakeHc(bin);
-        for (const name of ['think', 'hunt', 'check', 'health', 'mermaid']) {
-          const stage = join(home, '.agents/skills', name);
-          mkdirSync(stage, { recursive: true });
-          writeFileSync(join(stage, 'SKILL.md'), `---\nname: ${name}\n---\n# ${name}\n`);
-          const dest = join(home, '.codex/skills', name);
-          mkdirSync(dirname(dest), { recursive: true });
-          if (mode === 'relative') symlinkSync(`../../.agents/skills/${name}`, dest);
-          if (mode === 'absolute') symlinkSync(stage, dest);
-        }
-        const think = join(home, '.codex/skills/think');
+        const stage = join(home, '.agents/skills/mermaid');
+        mkdirSync(stage, { recursive: true });
+        writeFileSync(join(stage, 'SKILL.md'), '---\nname: mermaid\n---\n# mermaid\n');
+        const dest = join(home, '.codex/skills/mermaid');
+        mkdirSync(dirname(dest), { recursive: true });
+        if (mode === 'relative') symlinkSync('../../.agents/skills/mermaid', dest);
+        if (mode === 'absolute') symlinkSync(stage, dest);
         if (mode === 'unknown-directory') {
-          mkdirSync(think); writeFileSync(join(think, 'SKILL.md'), 'user instructions\n');
+          mkdirSync(dest); writeFileSync(join(dest, 'SKILL.md'), 'user instructions\n');
         }
-        // Only the runtime version probe is external. All skill bytes are staged.
-        // The core agent fleet helper runs its stdin script on the real Bun.
+        // Only the runtime version probe is external. Mermaid bytes are staged.
         writeExecutable(tmp, join(bin, 'bun'), `#!/bin/bash\nif [[ "$1" == "--version" ]]; then echo 1.4.0; exit 0; fi\nif [[ "$1" == "-" ]]; then exec "${process.execPath}" "$@"; fi\nexit 9\n`);
         writeExecutable(tmp, join(bin, 'bunx'), '#!/bin/bash\nexit 9\n');
-        writeExecutable(tmp, join(bin, 'curl'), '#!/bin/bash\nwhile [[ $# -gt 0 ]]; do if [[ "$1" == --output ]]; then out="$2"; shift; fi; shift; done\nprintf "# rule\\n" > "$out"\n');
         const env = { ...sanitizedChildEnv(home), HOME: home, BUN_INSTALL: join(home, '.bun'), PATH: `${bin}:${process.env.PATH ?? ''}` };
         const result = runGlobalRuntimeSetup({ sourceRoot: ROOT, cwd: tmp, target: 'codex', plugins: [],
           installCli: false, syncSkill: false, hostAdapters: false, externalSkills: true, env });
-        const waza = result.steps.find(step => step.step === 'configure Waza skills');
-        expect(waza?.status).toBe(mode === 'missing' ? 'ok' : 'failed');
+        const mermaid = result.steps.find(step => step.step === 'configure Mermaid skill');
+        expect(mermaid?.status).toBe(mode === 'missing' ? 'ok' : 'failed');
         if (mode !== 'missing') {
           expect(result.exitCode).toBe(1);
-          expect(waza?.detail).toContain('refusing to refresh unowned host skill');
-          expect(waza?.detail).toContain('then run: rh install --target codex');
+          expect(mermaid?.detail).toContain('refusing to refresh unowned host skill');
+          expect(mermaid?.detail).toContain('then run: rh install --target codex');
           if (mode === 'unknown-directory') {
-            expect(lstatSync(think).isDirectory()).toBe(true);
-            expect(readFileSync(join(think, 'SKILL.md'), 'utf8')).toBe('user instructions\n');
-          } else expect(readlinkSync(think)).toBe(mode === 'relative' ? '../../.agents/skills/think' : join(home, '.agents/skills/think'));
+            expect(lstatSync(dest).isDirectory()).toBe(true);
+            expect(readFileSync(join(dest, 'SKILL.md'), 'utf8')).toBe('user instructions\n');
+          } else expect(readlinkSync(dest)).toBe(mode === 'relative' ? '../../.agents/skills/mermaid' : stage);
         } else {
           expect(result.exitCode, result.stderr).toBe(0);
-          for (const name of ['think', 'hunt', 'check', 'health']) {
-            const dest = join(home, '.codex/skills', name);
-            expect(lstatSync(dest).isSymbolicLink()).toBe(true);
-            expect(readlinkSync(dest)).toBe(join(home, '.agents/skills', name));
-          }
+          expect(lstatSync(dest).isSymbolicLink()).toBe(true);
+          expect(readlinkSync(dest)).toBe(stage);
         }
       } finally { rmSync(tmp, { recursive: true, force: true }); }
     });

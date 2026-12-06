@@ -8,7 +8,8 @@ import {
 } from '../../core/board/seat-reset';
 import { seatHostId, type SeatRuntime } from '../../core/board/seats-settings';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
-import { HerdrCoreError, RH_LABEL, hcGet, hcKeys, hcList, hcSend, hcWait, type HcLabels, type HcTerminal, type HcWaitResult, type HerdrCoreOptions } from '../terminal/herdr-core';
+import { HerdrCoreError, hcGet, hcKeys, hcList, hcSend, hcWait, type HcTerminal, type HcWaitResult, type HerdrCoreOptions } from '../terminal/herdr-core';
+import { RH_LABEL, type HcLabels } from '../terminal/herdr-labels';
 import { readNotifyConfig } from '../terminal/notify-read';
 import {
   confirmSeatResetAck, handoffProblem, newResetSession, readRequest, readSeatSession, seatResetEventCount, seatResetRequestState,

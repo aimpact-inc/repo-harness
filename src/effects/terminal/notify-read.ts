@@ -9,7 +9,8 @@ import { parseEnv } from 'node:util';
 import { NOTIFY_CHANNEL_SECRET_KEYS, type NotifyChannelSecretKey } from '../../core/decision/notify-secret-keys';
 import { EMPTY_RELAY_DELIVERIES, decodeRelayDeliveries, type RelayDeliveriesV1 } from '../../core/decision/notify-relay-record';
 import { repoHarnessHome } from '../repo-harness-home.ts';
-import { RH_NOTIFY_RELAY, type HcLabels, type HcTerminalSummary } from './herdr-core.ts';
+import type { HcTerminalSummary } from './herdr-core.ts';
+import { RH_NOTIFY_RELAY, type HcLabels } from './herdr-labels.ts';
 
 export const NOTIFY_INSTALL_RECORD_KIND = 'notify_relay_install';
 const RECORD_KEYS = ['kind', 'labels', 'name', 'protocol'] as const;

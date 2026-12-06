@@ -588,16 +588,78 @@ function observeDirectoryIdentities(directories: readonly string[]): Record<stri
   return identities;
 }
 
+const REMOVED_DIRECTORIES_FILE = 'host-config-removed-directories.json';
+const RELEASED_PATH_CLAIMS_FILE = 'host-config-released-path-claims.json';
+
+function readTransactionPathSet(transaction: string, fileName: string): Set<string> {
+  const path = join(transaction, fileName);
+  const { observation, bytes } = observeFile(path);
+  if (!observation.existed) return new Set();
+  if (bytes === null) throw new HostConfigError('host_config_invalid_state', `invalid transaction path marker: ${path}`);
+  let parsed: unknown;
+  try { parsed = JSON.parse(bytes.toString('utf8')); } catch {
+    throw new HostConfigError('host_config_invalid_state', `invalid transaction path marker: ${path}`);
+  }
+  if (!Array.isArray(parsed) || !parsed.every((entry): entry is string => typeof entry === 'string' && isAbsolute(entry))) {
+    throw new HostConfigError('host_config_invalid_state', `invalid transaction path marker: ${path}`);
+  }
+  return new Set(parsed);
+}
+
+function appendTransactionPathSet(transaction: string, fileName: string, pathsToAdd: readonly string[]): void {
+  if (pathsToAdd.length === 0) return;
+  const recorded = readTransactionPathSet(transaction, fileName);
+  let changed = false;
+  for (const entry of pathsToAdd) {
+    if (!recorded.has(entry)) {
+      recorded.add(entry);
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  mkdirSync(transaction, { recursive: true, mode: 0o700 });
+  const marker = join(transaction, fileName);
+  publishFileByRename(marker, Buffer.from(JSON.stringify([...recorded])), `${marker}.${randomUUID()}.tmp`);
+}
+
+/** Record ledger-only path claim releases in the active transaction so rollback restores their snapshot claims without writing disk. */
+export function recordReleasedPathClaims(transaction: string, keys: readonly string[]): void {
+  appendTransactionPathSet(transaction, RELEASED_PATH_CLAIMS_FILE, keys);
+}
+
 function cleanupCreatedDirectories(
   paths: HostConfigPaths,
   state: HostConfigLedger,
   attempted: readonly string[],
   antigravity?: AntigravityGuardedPaths,
+  transaction?: string,
 ): void {
   const requireIdentity = antigravity ? isAntigravityAgentContainerDir : undefined;
-  const kept = removeCreatedDirectories(attempted, { identities: state.directory_identities, requireIdentity });
-  const nextDirectories = state.directories.filter((directory) => !attempted.includes(directory) || kept.includes(directory));
-  writeLedger(paths, withDirectoryIdentities(state, nextDirectories, state.directory_identities ?? {}));
+  const sorted = [...new Set(attempted)].sort((a, b) => b.length - a.length);
+  const resolved = new Set<string>();
+  const persist = () => {
+    const nextDirectories = state.directories.filter((directory) => !resolved.has(directory));
+    writeLedger(paths, withDirectoryIdentities(state, nextDirectories, state.directory_identities ?? {}));
+  };
+  try {
+    for (const directory of sorted) {
+      const existed = lstatSync(directory, { throwIfNoEntry: false }) !== undefined;
+      const kept = removeCreatedDirectories([directory], { identities: state.directory_identities, requireIdentity });
+      if (kept.length === 0) {
+        resolved.add(directory);
+        // Record each successful removal immediately so rollback still recreates it if a later rmdir throws.
+        if (transaction && existed && !lstatSync(directory, { throwIfNoEntry: false })) {
+          appendTransactionPathSet(transaction, REMOVED_DIRECTORIES_FILE, [directory]);
+        }
+      }
+    }
+  } catch (error) {
+    if (resolved.size > 0) {
+      try { persist(); } catch { /* Transaction marker already recorded removed directories for rollback. */ }
+    }
+    throw error;
+  }
+  persist();
 }
 
 function withDirectoryIdentities(
@@ -1927,7 +1989,7 @@ function revertWholePaths(paths: HostConfigPaths, only: readonly string[], optio
       // Rollback needs the original parent for the restored agent file.
       && !(options.transaction && isAntigravityAgentContainerDir(directory))))
     && dropped.some((key) => isPathInside(directory, key)));
-  cleanupCreatedDirectories(paths, state, attempted, antigravity);
+  cleanupCreatedDirectories(paths, state, attempted, antigravity, options.transaction);
   return report;
 }
 
@@ -2393,13 +2455,22 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
     if (created && all.some((entry) => fragmentFormat(fileFormat, entry.selector)?.empty(content) === true)) removeTarget(path, current);
     else if (content !== decode(bytes, path)) replaceTarget(path, Buffer.from(content, 'utf8'), current);
   }
-  const pathRecords = rollbackWholePaths(paths, before, now, transaction, unresolved, releasedMaterial, options.stage);
+  const restoredDirectories = new Set<string>();
+  const removedDirectories = readTransactionPathSet(transaction, REMOVED_DIRECTORIES_FILE);
+  const releasedPathClaims = readTransactionPathSet(transaction, RELEASED_PATH_CLAIMS_FILE);
+  const pathRecords = rollbackWholePaths(paths, before, now, transaction, unresolved, releasedMaterial, removedDirectories, releasedPathClaims, restoredDirectories, options.stage);
   const addedDirs = now.directories.filter((directory) => !before.directories.includes(directory));
   const kept = removeCreatedDirectories(addedDirs, {
     identities: now.directory_identities,
     requireIdentity: isAntigravityAgentContainerDir,
   });
   const nextIdentities: Record<string, string> = { ...(before.directory_identities ?? {}) };
+  for (const directory of restoredDirectories) {
+    if (before.directory_identities?.[directory] !== undefined) {
+      const identity = observeEntryIdentity(directory);
+      if (identity !== null) nextIdentities[directory] = identity;
+    }
+  }
   for (const directory of kept) {
     const identity = now.directory_identities?.[directory];
     if (identity !== undefined) nextIdentities[directory] = identity;
@@ -2433,13 +2504,36 @@ function withoutIdentities(ledger: HostConfigLedger): HostConfigLedger {
 }
 
 /**
+ * Recreate missing parent directories for a path that rollback is restoring,
+ * strictly when every missing ancestor was recorded in `before.directories`
+ * and was removed during this transaction (dropped from `now.directories` or
+ * recorded in `removedDirectories` before a later directory cleanup failed).
+ */
+function restoreRemovedParentDirectories(
+  paths: HostConfigPaths,
+  path: string,
+  before: HostConfigLedger,
+  now: HostConfigLedger,
+  removedDirectories: ReadonlySet<string>,
+  restoredDirectories: Set<string>,
+): void {
+  const missing = missingDirectories(path as HostPath);
+  if (!missing.length) return;
+  if (!missing.every((directory) => before.directories.includes(directory)
+    && (!now.directories.includes(directory) || removedDirectories.has(directory)))) return;
+  if (hostPathKey(paths, path) !== path) return;
+  createDirectories(missing);
+  for (const directory of missing) restoredDirectories.add(directory);
+}
+
+/**
  * The path records after a rollback. A path that the transaction wrote goes
  * back to its entry before the transaction: out when it was absent, the user
  * file from the vault when the transaction replaced one, and the transaction's
  * preimage when it refreshed or removed rh's entry. An entry that is no longer
  * what the transaction recorded stays with that record, and is returned.
  */
-function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, now: HostConfigLedger, transaction: string, unresolved: string[], releasedMaterial: Set<Sha256>, stage?: (target: string) => string): Record<string, PathRecord> {
+function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, now: HostConfigLedger, transaction: string, unresolved: string[], releasedMaterial: Set<Sha256>, removedDirectories: ReadonlySet<string>, releasedPathClaims: ReadonlySet<string>, restoredDirectories: Set<string>, stage?: (target: string) => string): Record<string, PathRecord> {
   const records: Record<string, PathRecord> = { ...before.paths };
   for (const key of new Set([...Object.keys(before.paths), ...Object.keys(now.paths)])) {
     const old = before.paths[key];
@@ -2462,7 +2556,9 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
         const original = old ?? retirement.record;
         const restored = rollbackLanded(key, retirement)
           ?? (current && pathRecordIsCurrent(key, current) ? current : undefined)
-          ?? (preimage && retirementLanded(key, retirement) ? rollbackRetiredPath(paths, key, retirement, transaction) : undefined);
+          ?? (preimage && retirementLanded(key, retirement)
+            ? (restoreRemovedParentDirectories(paths, key, before, now, removedDirectories, restoredDirectories), rollbackRetiredPath(paths, key, retirement, transaction))
+            : undefined);
         records[key] = restored ?? original;
         if (!restored && !pathRecordIsCurrent(key, original)) unresolved.push(key);
       }
@@ -2486,6 +2582,8 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
     // A claim or release of a file that the user keeps changes no entry.
     if (current?.kind === 'user_managed' || (!current && old?.kind === 'user_managed')) continue;
     if (!current) {
+      // A ledger-only path release recorded by this transaction restores its snapshot claim without writing disk.
+      if (!preimage && releasedPathClaims.has(key)) continue;
       // Retirement can release a created claim after an edit, without a preimage or a write to the file.
       if (!preimage && old!.kind === 'created' && !pathRecordIsCurrent(key, old!)) {
         delete records[key];
@@ -2495,6 +2593,9 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
       // A revert in this transaction took the record out: the entry is gone, or it is the user file that came back from the vault.
       const reverted = entry === null || (old!.kind === 'replaced' && entry.type === 'file' && entry.sha256 === old!.backup);
       if (reverted && preimage) {
+        if (!lstatSync(`${preimagePath(transaction, at)}.absent`, { throwIfNoEntry: false })) {
+          restoreRemovedParentDirectories(paths, at, before, now, removedDirectories, restoredDirectories);
+        }
         restorePreimage(transaction, at, stage?.(at));
         records[key] = restoredRecord(old!, at);
       }

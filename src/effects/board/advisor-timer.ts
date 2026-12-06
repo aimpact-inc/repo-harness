@@ -92,15 +92,14 @@ import {
   type ExclusiveDirectoryLockHandle,
 } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
+import { attentionHostPorts } from '../terminal/herdr-board-ports';
 import {
   HerdrCoreError,
-  RH_LABEL,
-  attentionHostPorts,
   hcEvents,
   type HcEventStream,
-  type HcLabels,
   type HcStreamItem,
 } from '../terminal/herdr-core';
+import { RH_LABEL, type HcLabels } from '../terminal/herdr-labels';
 import {
   checkAdvisorTimerSchedule,
   deliverAutopilotTick,

@@ -13,7 +13,9 @@ import { terminateProcessGroup } from '../process-group-termination';
 import type { BoardWorkerAnswer, BoardWorkerQuery, GitHubRateLimit } from './board-observer-worker';
 import { executionChildEnvironment } from './execution-collector';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
-import { boardSeatTerminals, hcEvents, hcListAsync, HerdrCoreError, RH_LABEL, type HcEventStream, type HcLabels, type HcListTerminal, type HcStreamItem } from '../terminal/herdr-core';
+import { boardSeatTerminals } from '../terminal/herdr-board-ports';
+import { hcEvents, hcListAsync, HerdrCoreError, type HcEventStream, type HcListTerminal, type HcStreamItem } from '../terminal/herdr-core';
+import { RH_LABEL, type HcLabels } from '../terminal/herdr-labels';
 import { readHcSnapshot, type HcSnapshot } from './herdr-runtime-transport';
 import { replaceObservation, startObservationLoop, type ObservationCycleResult } from '../observation-loop';
 

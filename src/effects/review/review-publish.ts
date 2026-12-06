@@ -19,7 +19,8 @@ import { errorMessage } from '../../core/evidence/error-message';
 import { readRecordedInstallProfile } from '../host-config/install-state';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
-import { hcGet, hcList, HerdrCoreError, RH_ATTENTION_SERVICE_LABELS, RH_LABEL, type HcTerminal } from '../terminal/herdr-core';
+import { hcGet, hcList, HerdrCoreError, type HcTerminal } from '../terminal/herdr-core';
+import { RH_ATTENTION_SERVICE_LABELS, RH_LABEL } from '../terminal/herdr-labels';
 import {
   ReviewPublishError,
   createGhRunner,

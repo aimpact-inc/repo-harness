@@ -23,12 +23,11 @@ import { sha256Hex } from "../../core/evidence/sha256";
 import { tmpdir, userInfo } from "os";
 import { basename, delimiter, dirname, join, relative, resolve, sep, win32 } from "path";
 import { fileURLToPath } from "url";
-import { syncWazaSharedRules } from "../installer/waza-rules";
 import { applyGlobalContextRefresh, GLOBAL_RULES_BEGIN, GLOBAL_RULES_END, globalContextPath, globalRuntimeContextHosts, preflightGlobalContextRefresh, type GlobalContextRefreshPlan, type ReportLanguageFlag } from "../installer/global-context";
 import { CLI_NAME, namesRetiredCli, RETIRED_CLI_NAME } from "../../core/skill-surface/cli-name";
 import { shellQuote } from "../../core/shell-quote";
 import { syncCrossReviewSkills } from "./init";
-import { antigravitySourceRoot, hasRecordedAntigravityState } from "../installer/targets/antigravity";
+import { hasRecordedAntigravityState } from "../installer/targets/antigravity";
 import { runInstall, type InstallCommandOptions, type InstallCommandResult, type InstallTargetSpec } from "./install";
 import type { OverrideSelection } from "../../core/host-config/override";
 import { jsonFragment } from "../../core/host-config/json-fragment";
@@ -39,13 +38,16 @@ import { leftoverCheckWarning } from "./upgrade";
 import { skillTreeSha256 } from "../../effects/skill-tree-integrity";
 import {
   formatRetiredCodegraphHostConfigEntry,
+  formatRetiredWazaHostSurfaceEntry,
   ownerForInstallPath,
   withHostConfigTransaction,
   migrateRuntimeHostConfig,
   recoverRetiredAgentFleet,
+  recoverRetiredWazaRules,
   requireInstallState,
   retireAgentFleet,
   retireCodegraphHostConfig,
+  retireWazaHostSurfaces,
 } from "../installer/install-profile";
 import {
   enabledPlugins,
@@ -165,7 +167,7 @@ function loadSkillSurfaceCatalog(sourceRoot: string): SkillSurfaceCatalog {
   return resolution.catalog;
 }
 
-/** Groups external catalog packages by provider for the managed Waza/Mermaid refresh path. */
+/** Groups external catalog packages by provider for the managed Mermaid refresh path. */
 function externalSkillGroupsFromCatalog(catalog: SkillSurfaceCatalog): ReadonlyMap<string, readonly string[]> {
   const groups = new Map<string, string[]>();
   for (const pkg of catalog.packages) {
@@ -1204,8 +1206,6 @@ function installAgentFleet(sourceRoot: string, bunExecutable: string, env: NodeJ
   );
 }
 
-const WAZA_RULES_STEP = "sync Waza shared rules";
-
 /** True when the installed candidate process ran the host writes and committed its own install state. */
 export function reconciledByCandidate(result: Pick<GlobalRuntimeResult, 'steps'>): boolean {
   return result.steps.some((step) => step.step === CANDIDATE_RECONCILE_STEP);
@@ -1214,7 +1214,6 @@ export function reconciledByCandidate(result: Pick<GlobalRuntimeResult, 'steps'>
 
 
 function externalSkillStepName(provider: string): string {
-  if (provider === "tw93/Waza") return "configure Waza skills";
   if (provider === "BfdCampos/dotfiles") return "configure Mermaid skill";
   if (provider.startsWith("kepano/obsidian-skills#")) return "configure Obsidian companion Skills";
   return `configure external skills ${provider}`;
@@ -1411,23 +1410,6 @@ function installExternalSkillGroup(
 
 type StagedSkillTarget = InstallTargetSpec | 'antigravity';
 
-function installWazaSkills(sourceRoot: string, target: StagedSkillTarget, piSelected: boolean, env?: NodeJS.ProcessEnv, refresh = false, transaction?: string): GlobalRuntimeStep {
-  const wazaSkills = externalSkillGroupsFromCatalog(loadSkillSurfaceCatalog(sourceRoot)).get("tw93/Waza") ?? [];
-  const skillsRoot = stagedSkillRoot(homeDir(env));
-  const selected = refresh ? wazaSkills : wazaSkills.filter((skill) => !existsSync(join(skillsRoot, skill, 'SKILL.md')));
-  const preflight = preflightStagedSkillProjection(wazaSkills, target, piSelected, env, 'configure Waza skills');
-  if (preflight) return preflight;
-  let notes: readonly string[] = [];
-  if (selected.length > 0) {
-    const added = addStagedSkills(sourceRoot, "tw93/Waza", selected, env, transaction, "configure Waza skills");
-    if (added.step.status === 'failed') {
-      return withStepName(added.step, "configure Waza skills", `target=${target}; selected=${selected.join(',')}`);
-    }
-    notes = added.notes;
-  }
-  return withNotes(projectStagedSkills(wazaSkills, target, piSelected, env, 'configure Waza skills', transaction), notes);
-}
-
 /** Pi follows the plugin selection. Antigravity follows explicit installation or its ledger. */
 function stagedProjectionRoots(home: string, target: StagedSkillTarget, piSelected: boolean, env: NodeJS.ProcessEnv): string[] {
   const hosts = target === 'antigravity' ? [] : hostIds(target);
@@ -1581,6 +1563,20 @@ function retireCodegraphHostConfigStep(env: NodeJS.ProcessEnv, transaction: stri
     const entries = retireCodegraphHostConfig(env, transaction, target);
     if (!entries.length) return null;
     const detail = entries.map(formatRetiredCodegraphHostConfigEntry).join('; ');
+    return { step, status: 'ok', detail };
+  } catch (error) {
+    return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export const RETIRED_WAZA_HOST_SURFACES_STEP = 'retire Waza host surfaces';
+
+function retireWazaHostSurfacesStep(env: NodeJS.ProcessEnv, transaction: string, target: InstallTargetSpec): GlobalRuntimeStep | null {
+  const step = RETIRED_WAZA_HOST_SURFACES_STEP;
+  try {
+    const entries = retireWazaHostSurfaces(env, transaction, target);
+    if (!entries.length) return null;
+    const detail = entries.map(formatRetiredWazaHostSurfaceEntry).join('; ');
     return { step, status: 'ok', detail };
   } catch (error) {
     return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
@@ -1775,20 +1771,16 @@ class AntigravityRuntimeInstallFailure extends Error {
 export function installAntigravityRuntime(
   env: NodeJS.ProcessEnv,
   runtimeLock: RuntimeTransactionContext,
-  options: Pick<InstallCommandOptions, 'reportLanguage' | 'syncSkill' | 'hooks' | 'updateMode'> & { externalSkills?: boolean },
+  options: Pick<InstallCommandOptions, 'reportLanguage' | 'syncSkill' | 'hooks' | 'updateMode'>,
 ): InstallCommandResult {
   try {
     return withHostConfigTransaction(env, undefined, (transaction) => {
       const target = 'antigravity';
-      const { externalSkills, ...adapterOptions } = options;
-      const result = runInstall({ target, location: 'global', transaction, ...adapterOptions });
+      const result = runInstall({ target, location: 'global', transaction, ...options });
       if (result.exitCode !== 0) throw new AntigravityRuntimeInstallFailure(result);
       const herdr = configureRequiredHerdrSkill(target, env, transaction);
-      const steps = herdr.status === 'ok' && externalSkills !== false
-        ? [herdr, installWazaSkills(antigravitySourceRoot(env), target, false, env, false, transaction)]
-        : [herdr];
-      for (const step of steps) result.lines.push(`[${target}] ${step.status}: ${step.step}${step.detail ? ` (${step.detail})` : ''}`);
-      if (steps.some(step => step.status === 'failed')) throw new AntigravityRuntimeInstallFailure({ exitCode: 1, lines: result.lines });
+      result.lines.push(`[${target}] ${herdr.status}: ${herdr.step}${herdr.detail ? ` (${herdr.detail})` : ''}`);
+      if (herdr.status === 'failed') throw new AntigravityRuntimeInstallFailure({ exitCode: 1, lines: result.lines });
       return result;
     }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger] });
   } catch (error) {
@@ -1810,7 +1802,7 @@ function projectAvailableAntigravitySkills(sourceRoot: string, env: NodeJS.Proce
   const step = 'project staged Antigravity skills';
   const staged = stagedSkillRoot(homeDir(env));
   const skills = loadSkillSurfaceCatalog(sourceRoot).packages
-    .filter(pkg => pkg.kind === 'external' && !pkg.explicitOnly && pkg.hosts.includes('antigravity'))
+    .filter(pkg => pkg.kind === 'external' && !pkg.explicitOnly && pkg.provider !== 'tw93/Waza' && pkg.hosts.includes('antigravity'))
     .map(pkg => pkg.name)
     .filter(name => existsSync(join(staged, name, 'SKILL.md')));
   if (skills.length === 0) return { step, status: 'skipped', detail: 'no staged external skills' };
@@ -1833,6 +1825,7 @@ export function runGlobalRuntimeSetup(opts: GlobalRuntimeOptions = {}): GlobalRu
       return result;
     }, () => {
       recoverRetiredAgentFleet(env);
+      recoverRetiredWazaRules(env);
       if (opts.hostAdapters !== false) migrateRuntimeHostConfig(env);
     });
   } catch (error) {
@@ -1969,6 +1962,16 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
   if (opts.hostAdapters !== false) steps.push(installHostAdapters(target, env, opts.overrides));
   else steps.push({ step: "install host adapters", status: "skipped", detail: "disabled" });
 
+  // One-shot migration strictly in `rh update`: remove unchanged rh-recorded Waza rule files
+  // and release Waza skill/lock ledger ownership before Antigravity refresh projects skills.
+  if (updateMode && opts.transaction !== undefined && steps.every((step) => step.status !== "failed")) {
+    const retirement = retireWazaHostSurfacesStep(env, opts.transaction, target);
+    if (retirement) {
+      steps.push(retirement);
+      if (retirement.status === "failed") return finalizeRuntimeResult(steps);
+    }
+  }
+
   const refreshAntigravity = updateMode && target === 'both' && hasRecordedAntigravityState(env, false);
   if (refreshAntigravity) {
     const antigravity = refreshAntigravityRuntime(env, opts);
@@ -1985,18 +1988,10 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
 
   const refreshExternalSkills = opts.externalSkills === true;
   if (refreshExternalSkills) {
-    const waza = installWazaSkills(sourceRoot, target, piSelected, env, updateMode, opts.transaction);
-    steps.push(waza);
-    if (waza.status === "failed") return finalizeRuntimeResult(steps);
-    steps.push(waza.status === "ok"
-      ? { step: WAZA_RULES_STEP, ...syncWazaSharedRules(homeDir(env), hostIds(target), env, updateMode ? true : 'missing', opts.transaction) }
-      : { step: WAZA_RULES_STEP, status: "skipped", detail: "Waza install failed" });
-    if (steps.at(-1)?.status === "failed") return finalizeRuntimeResult(steps);
     const mermaid = installMermaidSkill(sourceRoot, target, piSelected, env, updateMode, opts.transaction);
     steps.push(mermaid);
     if (mermaid.status === "failed") return finalizeRuntimeResult(steps);
   } else {
-    steps.push({ step: "configure Waza skills", status: "skipped", detail: "disabled" });
     steps.push({ step: "configure Mermaid skill", status: "skipped", detail: "disabled" });
     if (refreshAntigravity && opts.syncSkill !== false && opts.externalSkills === undefined) {
       const projection = projectAvailableAntigravitySkills(sourceRoot, env, opts.transaction);

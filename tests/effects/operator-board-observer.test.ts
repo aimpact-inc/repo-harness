@@ -10,7 +10,8 @@ import { BOARD_FACTS_DEADLINE_MS, BOARD_LEASE_MS, BOARD_SEATS_DEBOUNCE_MS, start
 import { answerBoardWorkerRequest, type BoardWorkerRequest } from '../../src/effects/operator/board-observer-worker';
 import { createKeyedSources } from '../../src/effects/board/keyed-sources';
 import { startOperatorServer } from '../../src/effects/operator/server';
-import { HerdrCoreError, RH_LABEL, type HcStreamItem, type HcTerminal } from '../../src/effects/terminal/herdr-core';
+import { HerdrCoreError, type HcStreamItem, type HcTerminal } from '../../src/effects/terminal/herdr-core';
+import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
 import { decodeBoardSeats } from '../../src/core/board/parents';
 import { decodeBoard } from '../../src/core/board/board';
 import board from '../fixtures/board/board-1474.json';

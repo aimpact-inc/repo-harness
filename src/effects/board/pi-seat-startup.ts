@@ -6,7 +6,8 @@ import {
   type PiSeatExpectedLabels,
   type PiSeatStartupResult,
 } from '../../core/board/pi-seat-startup';
-import { HERDR_CORE_TIMEOUT_MS, HerdrCoreError, RH_LABEL, hcGet, hcRead, type HcReadResult, type HcTerminal, type HerdrCoreOptions } from '../terminal/herdr-core';
+import { HERDR_CORE_TIMEOUT_MS, HerdrCoreError, hcGet, hcRead, type HcReadResult, type HcTerminal, type HerdrCoreOptions } from '../terminal/herdr-core';
+import { RH_LABEL } from '../terminal/herdr-labels';
 
 export interface PiSeatStartupOptions {
   readonly env?: NodeJS.ProcessEnv;

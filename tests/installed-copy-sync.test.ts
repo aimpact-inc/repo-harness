@@ -82,10 +82,9 @@ test('a child without HOME refuses account writes before starting a transaction'
       "const { mutateGlobalConfiguration } = await import(root + '/src/effects/configuration/global-configuration.ts');",
       "const { runGlobalRuntimeSetup } = await import(root + '/src/cli/commands/global-runtime.ts');",
       "const { runInstall } = await import(root + '/src/cli/commands/install.ts');",
-      "const { syncWazaSharedRules } = await import(root + '/src/cli/installer/waza-rules.ts');",
       "const { configureRequiredHerdrSkill } = await import(root + '/src/cli/commands/herdr-skill.ts');",
       "const failures = [];",
-      "for (const run of [() => globalRuntimeScope(env), () => syncInstalledSkillCopies(root, env), () => openHostConfigGate({ env }), () => mutateGlobalConfiguration(env, () => ({ config: {}, value: null })), () => runGlobalRuntimeSetup({ sourceRoot: root, env, plugins: [] }), () => { const result = runInstall({ target: 'both', location: 'global' }); if (result.exitCode === 1) throw new Error(result.lines.join('; ')); }, () => { const result = syncWazaSharedRules(env.HOME_TRAP, ['claude'], env, true); if (result.status === 'failed') throw new Error(result.detail); }, () => { const result = configureRequiredHerdrSkill('both', env); if (result.status === 'failed') throw new Error(result.detail); }]) {",
+      "for (const run of [() => globalRuntimeScope(env), () => syncInstalledSkillCopies(root, env), () => openHostConfigGate({ env }), () => mutateGlobalConfiguration(env, () => ({ config: {}, value: null })), () => runGlobalRuntimeSetup({ sourceRoot: root, env, plugins: [] }), () => { const result = runInstall({ target: 'both', location: 'global' }); if (result.exitCode === 1) throw new Error(result.lines.join('; ')); }, () => { const result = configureRequiredHerdrSkill('both', env); if (result.status === 'failed') throw new Error(result.detail); }]) {",
       "  try { run(); failures.push('did not refuse'); } catch (error) { failures.push(error.message); }",
       "}",
       "console.log(JSON.stringify(failures));",
@@ -103,8 +102,8 @@ test('a child without HOME refuses account writes before starting a transaction'
     expect(fleet.status, fleet.stderr).toBe(1);
     refusals.push(fleet.stderr.trim());
     expect(refusals.slice(0, 5)).toEqual(Array(5).fill('HOME is required and must be an absolute path'));
-    expect(refusals).toHaveLength(9);
-    expect(refusals.slice(6)).toEqual(Array(3).fill('HOME is required and must be an absolute path'));
+    expect(refusals).toHaveLength(8);
+    expect(refusals.slice(6)).toEqual(Array(2).fill('HOME is required and must be an absolute path'));
     expect(refusals[5]).toContain('HOME is required and must be an absolute path');
     expect(readdirSync(trap)).toEqual([]);
     expect(existsSync(env.BUN_INSTALL!)).toBe(false);

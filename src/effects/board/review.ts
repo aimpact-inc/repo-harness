@@ -35,10 +35,11 @@ import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type Seat
 import { modelFamily } from '../../core/review/model-family';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import {
-  HERDR_APP_NOT_SENT, HerdrCoreError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, resolveRepositorySpace,
+  HERDR_APP_NOT_SENT, buildHerdrSeatPlacement, executeHerdrSeatPlacement, resolveRepositorySpace,
   prepareSplitArgv, recordPendingTabPlacement, withPendingTabPlacements,
   type HerdrAppSpace, type HerdrSeatPlacement,
-} from '../terminal/herdr-core';
+} from '../terminal/herdr-app';
+import { HerdrCoreError } from '../terminal/herdr-core';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, prepareAgyReviewStartup, waitForAgyReviewBinding, type AgyReviewBinding } from './agy-review-session';
 import { acquireExclusiveDirectoryLock, ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';

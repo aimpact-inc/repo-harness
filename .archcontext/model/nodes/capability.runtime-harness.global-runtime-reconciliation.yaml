@@ -9,7 +9,7 @@ responsibilities:
   - Install the release-matched Herdr skill for the selected hosts.
   - "Install and read back the exact repo-harness version, and the archctx closure through the architecture setup port when the plugin is selected."
   - "Select a trusted Node runtime for a version range: the package engines range for helpers, the archctx range for the plugin."
-  - "Refresh mutable Waza and Mermaid skills only when explicitly requested."
+  - "Refresh mutable Mermaid skills only when explicitly requested."
   - Fail closed before later host mutations when the runtime cannot be reconciled.
   - "Own the CLI composition root, the doctor and setup check diagnostics and the retired-surface upgrade."
   - "Own the doctor checks for Pi version, resolver capability, package registration and skill projection."

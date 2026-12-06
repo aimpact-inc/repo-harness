@@ -41,7 +41,7 @@ import { attentionWatchDoctorCheck } from '../effects/board/attention-watch';
 import { readLocalRepositoryId } from '../effects/board/collect';
 import { isOwnerNotifyConfigured } from '../effects/board/owner-inbox';
 import { githubRemoteRepository } from '../core/board/source';
-import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-core';
+import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-board-ports';
 import { buildFleetCommand } from './commands/fleet';
 import { buildBotsCommand } from './commands/bots';
 import { buildOperatorCommand } from './commands/operator';
@@ -64,7 +64,7 @@ import { TASK_INBOX_V2_RELATIVE_PATH } from '../core/fleet/task-inbox-layout';
 import { formatSecurityScan, runSecurityScan } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
-import { formatRetiredCodegraphHostConfigEntry, installStateStatus, previewCodegraphHostConfigRetirement, readInstallState, retireCodegraphHostConfig, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
+import { formatRetiredCodegraphHostConfigEntry, formatRetiredWazaHostSurfaceEntry, installStateStatus, previewCodegraphHostConfigRetirement, previewWazaHostConfigRetirement, readInstallState, retireCodegraphHostConfig, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
 import { runAdoptionPlan } from './commands/adoption-plan';
@@ -134,17 +134,19 @@ function runTargetedAntigravityUpdate(
   migrateInstallState(env);
   const retirement = planAntigravitySeatAgentUpdate('antigravity', env, false);
   try {
-    const { adapters, cleanup, codegraph } = withHostConfigTransaction(env, undefined, transaction => {
+    const { adapters, cleanup, codegraph, waza } = withHostConfigTransaction(env, undefined, transaction => {
       const cleanup = retirement && applyAntigravitySeatAgentRetirement(retirement, env, transaction);
       const codegraph = retireCodegraph ? retireCodegraphHostConfig(env, transaction, 'antigravity') : [];
+      const waza = retireWazaHostSurfaces(env, transaction, 'antigravity');
       const adapters = runAdapters(transaction);
       if (adapters.exitCode !== 0) throw new TargetedAdapterFailure(adapters);
-      return { adapters, cleanup, codegraph };
+      return { adapters, cleanup, codegraph, waza };
     }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger] });
     cleanup?.();
     const retirementLines = formatHostConfigPreview({ items: antigravitySeatAgentUpdateItems(retirement), unplanned: [], notListed: [] });
     const codegraphLines = codegraph.map((entry) => `[antigravity] ${formatRetiredCodegraphHostConfigEntry(entry)}`);
-    return { exitCode: 0, lines: [...adapters.lines, ...retirementLines, ...codegraphLines] };
+    const wazaLines = waza.map((entry) => `[antigravity] ${formatRetiredWazaHostSurfaceEntry(entry)}`);
+    return { exitCode: 0, lines: [...adapters.lines, ...retirementLines, ...codegraphLines, ...wazaLines] };
   } catch (error) {
     if (error instanceof TargetedAdapterFailure) return error.result;
     throw error;
@@ -174,7 +176,7 @@ export function buildProgram(): Command {
     .option('--no-cli', 'Skip installing the repo-harness CLI globally')
     .option('--no-sync-skill', 'Skip refreshing repo-harness skill aliases under host skill roots')
     .option('--no-hooks', 'Skip global hook adapter installation during full runtime install')
-    .option('--no-external-skills', 'Skip mutable third-party Waza and Mermaid skill bootstrap')
+    .option('--no-external-skills', 'Skip mutable third-party Mermaid skill bootstrap')
     .option('--with-obsidian-skills', 'Explicitly install the pinned obsidian-markdown and obsidian-cli companion Skills')
     .option('--report-language <language>', `Reporting language for Global Working Rules that record none: ${REPORT_LANGUAGE_FLAG_VALUES.join('|')}`)
     .option('--override <path#selector>', OVERRIDE_HELP, collectOption, [])
@@ -186,7 +188,7 @@ export function buildProgram(): Command {
       // Adapter-only installs validate the install-state protocol under the runtime lock.
       const installAdapters = (adapterOptions: Pick<InstallCommandOptions, 'reportLanguage' | 'syncSkill' | 'hooks' | 'updateMode'> = {}) =>
         withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock => {
-          const installAntigravity = () => installAntigravityRuntime(env, runtimeLock, { ...adapterOptions, externalSkills: rawOpts.externalSkills });
+          const installAntigravity = () => installAntigravityRuntime(env, runtimeLock, adapterOptions);
           migrateInstallState(env);
           readInstallState(env);
           return target === 'antigravity' ? installAntigravity() : runInstall({ target, location: location ?? 'global' });
@@ -318,9 +320,9 @@ export function buildProgram(): Command {
     .option('--no-cli', 'Skip installing the repo-harness CLI globally')
     .option('--no-sync-skill', 'Skip refreshing repo-harness skill aliases under host skill roots')
     .option('--no-hooks', 'Skip global hook adapter installation')
-    .option('--with-external-skills', 'Also refresh mutable third-party Waza and Mermaid providers')
+    .option('--with-external-skills', 'Also refresh mutable third-party Mermaid provider')
     .option('--with-obsidian-skills', 'Explicitly install or verify the pinned obsidian-markdown and obsidian-cli companion Skills')
-    .option('--no-external-skills', 'Do not refresh third-party Waza and Mermaid providers (default)')
+    .option('--no-external-skills', 'Do not refresh third-party Mermaid provider (default)')
     .option('--report-language <language>', `Reporting language for Global Working Rules that record none: ${REPORT_LANGUAGE_FLAG_VALUES.join('|')}`)
     .option('--override <path#selector>', OVERRIDE_HELP, collectOption, [])
     .option('--dry-run', 'Print the local host-config plan; start no package install')
@@ -355,10 +357,11 @@ export function buildProgram(): Command {
           const codegraph = adapterOptions.hooks
             ? previewCodegraphHostConfigRetirement(env, target)
             : { items: [], unplanned: [] };
+          const waza = previewWazaHostConfigRetirement(env, target);
           const hostConfig = {
             ...adapters,
-            items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement), ...codegraph.items],
-            unplanned: [...adapters.unplanned, ...codegraph.unplanned],
+            items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement), ...codegraph.items, ...waza.items],
+            unplanned: [...adapters.unplanned, ...codegraph.unplanned, ...waza.unplanned],
           };
           if (rawOpts.json) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
           else for (const line of formatHostConfigPreview(hostConfig)) console.log(line);
@@ -390,10 +393,11 @@ export function buildProgram(): Command {
         const codegraph = hostAdapters === null
           ? { items: [], unplanned: [] }
           : previewCodegraphHostConfigRetirement(process.env, target);
+        const waza = previewWazaHostConfigRetirement(process.env, target);
         const hostConfig = {
           ...adapters,
-          items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement), ...codegraph.items],
-          unplanned: [...adapters.unplanned, ...codegraph.unplanned],
+          items: [...adapters.items, ...antigravitySeatAgentUpdateItems(retirement), ...codegraph.items, ...waza.items],
+          unplanned: [...adapters.unplanned, ...codegraph.unplanned, ...waza.unplanned],
         };
         if (rawOpts.json === true) console.log(JSON.stringify({ host_config: hostConfig, candidate_changes: 'unavailable' }, null, 2));
         else {

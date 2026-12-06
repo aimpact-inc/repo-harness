@@ -29,7 +29,8 @@ import {
   type RelayDeliveriesV1,
 } from '../../core/decision/notify-relay-record';
 import { collectDenylistSecretValues } from '../evidence/secret-env';
-import { RH_LABEL, RH_NOTIFY_LABELS, hcEvents, type HcEventStream, type HcLabels, type HcStreamItem } from './herdr-core';
+import { hcEvents, type HcEventStream, type HcStreamItem } from './herdr-core';
+import { RH_LABEL, RH_NOTIFY_LABELS, type HcLabels } from './herdr-labels';
 import { writePrivateFile } from './herdr-notify-install';
 import { NOTIFY_DONE_KEYS, NotifyConfigError, notifyDeliveriesPath, readNotifyConfig, readRelayDeliveries, type NotifyConfig } from './notify-read';
 import { clearOsc7577Resume, currentProcessOsc7577Argv, registerOsc7577Resume, withoutOsc7577Token, type Osc7577Stdout } from './osc7577';
