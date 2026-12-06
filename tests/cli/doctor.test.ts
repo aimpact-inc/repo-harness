@@ -1,7 +1,7 @@
 import { buildProgram, CLI_PORTS } from '../../src/cli/index';
 import { localOnlyCommandPaths } from '../../src/cli/installer/command-environment';
 import { registerArchitecturePlugin } from '../../src/cli/runtime-transaction';
-import { ownerForInstallPath, versions } from '../../src/cli/installer/install-profile';
+import { installStateStatus, ownerForInstallPath, readInstallState, retireWazaHostSurfaces, versions } from '../../src/cli/installer/install-profile';
 import { installSelectionCommand, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { hashManagedTree } from '../../src/effects/managed-tree';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
@@ -129,13 +129,8 @@ function setupFakeEnvironment(prefix: string) {
   return { root, home, fakeBin };
 }
 
-function seedAntigravitySkillInputs(home: string, bin: string): void {
+function seedAntigravitySkillInputs(_home: string, bin: string): void {
   writeFakeHc(bin);
-  for (const skill of ['think', 'hunt', 'check', 'health']) {
-    const staged = path.join(home, '.agents', 'skills', skill);
-    fs.mkdirSync(staged, { recursive: true });
-    fs.writeFileSync(path.join(staged, 'SKILL.md'), `# ${skill} fixture\n`);
-  }
 }
 
 test.skipIf(process.platform === 'win32')('doctor measures agy on PATH with a version-only probe', () => {
@@ -1426,7 +1421,7 @@ describe('doctor skill projection', () => {
       expect(result.detail).toContain(`${f.destination}: ${state}`);
       expect(result.detail).toMatch(DEFAULT_FIX_LINE);
       expect(result.detail).toContain(path.join(home, '.claude/skills/repo-harness-cross-review') + ': missing');
-      expect(result.detail).toContain(path.join(home, '.codex/skills/think') + ': missing');
+      expect(result.detail).not.toContain(path.join(home, '.codex/skills/think'));
       if (state === 'stale copy') expect(fs.readFileSync(path.join(f.destination, 'SKILL.md'), 'utf8')).toBe('user change\n');
       if (state === 'dangling link') expect(fs.readlinkSync(f.destination)).toBe(path.join(home, 'missing'));
     }));
@@ -1462,12 +1457,6 @@ describe('doctor skill projection', () => {
       { state: 'stale copy', name: crossReview, setup: p => { fs.cpSync(p.source, p.destination, { recursive: true }); fs.writeFileSync(path.join(p.destination, 'SKILL.md'), 'x\n'); } },
       { state: 'invalid path type', name: crossReview, setup: p => fs.writeFileSync(p.destination, 'f\n') },
       { state: 'missing', name: crossReview, setup: () => {} },
-      // A staged Waza skill: a real directory that matches its staging source but has no recorded owner.
-      { state: 'unowned real directory', name: 'think', setup: p => {
-        fs.mkdirSync(p.source, { recursive: true });
-        fs.writeFileSync(path.join(p.source, 'SKILL.md'), '# think\n');
-        fs.cpSync(p.source, p.destination, { recursive: true });
-      } },
       // The link is fine; the recorded ledger entry has the wrong type, so only the ledger line differs.
       { state: 'ok link', name: crossReview, ledger: true, setup: p => {
         fs.symlinkSync(p.source, p.destination);
@@ -1636,23 +1625,49 @@ describe('doctor skill projection', () => {
     expect(checkSkillProjection('codex', f.env).detail).toContain(`${f.destination}: ok link -> ${f.source}; ledger drift`);
   }));
 
-  test('reports changed owned links and unknown Waza directories; accepts relative staging links', () => withTempHome('repo-harness-doctor', home => {
+  test('treats user-managed third-party skills as outside skill projection and reports clean ledger ownership after release', () => withTempHome('repo-harness-doctor', home => {
     const f = seed(home);
+    const packageRoot = path.join(home, '.bun/install/global/node_modules/repo-harness');
+    const catalog = parseSkillSurfaceCatalog(fs.readFileSync(path.join(packageRoot, 'assets/skill-commands/manifest.json'), 'utf8'),
+      { declared: true });
+    if (catalog.status !== 'valid') throw new Error('fixture catalog invalid');
+    const codexProjections = expectedSkillProjections(catalog.catalog, packageRoot, home, FULL_PLUGINS, f.env)
+      .filter(projection => projection.host === 'codex');
+    expect(codexProjections.some(projection => ['think', 'hunt', 'check', 'health'].includes(projection.name))).toBe(false);
+
+    for (const projection of codexProjections) {
+      if (!fs.existsSync(path.join(projection.source, 'SKILL.md'))) {
+        fs.mkdirSync(projection.source, { recursive: true });
+        fs.writeFileSync(path.join(projection.source, 'SKILL.md'), `# ${projection.name}\n`);
+      }
+      fs.mkdirSync(path.dirname(projection.destination), { recursive: true });
+      fs.symlinkSync(projection.source, projection.destination);
+    }
     const staging = path.join(home, '.agents/skills/think');
     fs.mkdirSync(staging, { recursive: true });
-    fs.writeFileSync(path.join(staging, 'SKILL.md'), '# think\n');
-    const dest = path.join(home, '.codex/skills/think');
-    fs.symlinkSync('../../.agents/skills/think', dest);
-    expect(checkSkillProjection('codex', f.env).detail).toContain(`${dest}: ok link -> ${staging}`);
-    fs.rmSync(dest, { recursive: true, force: true });
-    fs.cpSync(staging, dest, { recursive: true });
+    fs.writeFileSync(path.join(staging, 'SKILL.md'), '# user think skill\n');
+    const userSkillLink = path.join(home, '.codex/skills/think');
+    fs.symlinkSync(staging, userSkillLink);
+    seedRecordedInstall(f.env, FULL_PLUGINS, 'all', [
+      ...codexProjections.map(projection => ({
+        path: projection.destination,
+        owner: ownerForInstallPath(projection.destination, f.env)!,
+        committed: { type: 'symlink' as const, target: projection.source },
+      })),
+      { path: userSkillLink, owner: 'core', committed: { type: 'symlink' as const, target: staging } },
+    ]);
+
+    const tx = path.join(home, 'tx-retire-doctor');
+    fs.mkdirSync(tx, { recursive: true });
+    expect(retireWazaHostSurfaces(f.env, tx, 'codex')).toEqual([{ path: userSkillLink, action: 'released' }]);
+    expect(fs.readlinkSync(userSkillLink)).toBe(staging);
+
     const result = checkSkillProjection('codex', f.env);
-    expect(result.detail).toContain(`${dest}: unowned real directory; expected ${staging}; preserve or move ${dest}`);
-    expect(result.detail).toMatch(DEFAULT_FIX_LINE);
-    expect(fs.lstatSync(dest).isDirectory()).toBe(true);
-    fs.writeFileSync(path.join(dest, 'SKILL.md'), 'private instructions\n');
-    expect(checkSkillProjection('codex', f.env).detail).toContain(`${dest}: stale copy`);
-    expect(fs.readFileSync(path.join(dest, 'SKILL.md'), 'utf8')).toBe('private instructions\n');
+    expect(result.skills!.length).toBe(codexProjections.length);
+    expect(result.skills!.every(row => row.ok)).toBe(true);
+    expect(result.detail).toContain('"surface_drift":[]');
+    expect(result.detail).not.toContain(userSkillLink);
+    expect(installStateStatus(readInstallState(f.env)!, f.env).ownership_unsupported).toEqual([]);
   }));
 
   test('runDoctor includes the check and filters projection hosts by target', () => withTempHome('repo-harness-doctor', home => {

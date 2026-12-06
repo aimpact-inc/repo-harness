@@ -2393,13 +2393,20 @@ export function rollbackHostConfigTransaction(paths: HostConfigPaths, snapshot: 
     if (created && all.some((entry) => fragmentFormat(fileFormat, entry.selector)?.empty(content) === true)) removeTarget(path, current);
     else if (content !== decode(bytes, path)) replaceTarget(path, Buffer.from(content, 'utf8'), current);
   }
-  const pathRecords = rollbackWholePaths(paths, before, now, transaction, unresolved, releasedMaterial, options.stage);
+  const restoredDirectories = new Set<string>();
+  const pathRecords = rollbackWholePaths(paths, before, now, transaction, unresolved, releasedMaterial, restoredDirectories, options.stage);
   const addedDirs = now.directories.filter((directory) => !before.directories.includes(directory));
   const kept = removeCreatedDirectories(addedDirs, {
     identities: now.directory_identities,
     requireIdentity: isAntigravityAgentContainerDir,
   });
   const nextIdentities: Record<string, string> = { ...(before.directory_identities ?? {}) };
+  for (const directory of restoredDirectories) {
+    if (before.directory_identities?.[directory] !== undefined) {
+      const identity = observeEntryIdentity(directory);
+      if (identity !== null) nextIdentities[directory] = identity;
+    }
+  }
   for (const directory of kept) {
     const identity = now.directory_identities?.[directory];
     if (identity !== undefined) nextIdentities[directory] = identity;
@@ -2433,13 +2440,34 @@ function withoutIdentities(ledger: HostConfigLedger): HostConfigLedger {
 }
 
 /**
+ * Recreate missing parent directories for a path that rollback is restoring,
+ * strictly when every missing ancestor was recorded in `before.directories`
+ * and removed from `now.directories` (for example by `revertWholePaths`
+ * directory cleanup before transaction commit).
+ */
+function restoreRemovedParentDirectories(
+  paths: HostConfigPaths,
+  path: string,
+  before: HostConfigLedger,
+  now: HostConfigLedger,
+  restoredDirectories: Set<string>,
+): void {
+  const missing = missingDirectories(path as HostPath);
+  if (!missing.length) return;
+  if (!missing.every((directory) => before.directories.includes(directory) && !now.directories.includes(directory))) return;
+  if (hostPathKey(paths, path) !== path) return;
+  createDirectories(missing);
+  for (const directory of missing) restoredDirectories.add(directory);
+}
+
+/**
  * The path records after a rollback. A path that the transaction wrote goes
  * back to its entry before the transaction: out when it was absent, the user
  * file from the vault when the transaction replaced one, and the transaction's
  * preimage when it refreshed or removed rh's entry. An entry that is no longer
  * what the transaction recorded stays with that record, and is returned.
  */
-function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, now: HostConfigLedger, transaction: string, unresolved: string[], releasedMaterial: Set<Sha256>, stage?: (target: string) => string): Record<string, PathRecord> {
+function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, now: HostConfigLedger, transaction: string, unresolved: string[], releasedMaterial: Set<Sha256>, restoredDirectories: Set<string>, stage?: (target: string) => string): Record<string, PathRecord> {
   const records: Record<string, PathRecord> = { ...before.paths };
   for (const key of new Set([...Object.keys(before.paths), ...Object.keys(now.paths)])) {
     const old = before.paths[key];
@@ -2462,7 +2490,9 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
         const original = old ?? retirement.record;
         const restored = rollbackLanded(key, retirement)
           ?? (current && pathRecordIsCurrent(key, current) ? current : undefined)
-          ?? (preimage && retirementLanded(key, retirement) ? rollbackRetiredPath(paths, key, retirement, transaction) : undefined);
+          ?? (preimage && retirementLanded(key, retirement)
+            ? (restoreRemovedParentDirectories(paths, key, before, now, restoredDirectories), rollbackRetiredPath(paths, key, retirement, transaction))
+            : undefined);
         records[key] = restored ?? original;
         if (!restored && !pathRecordIsCurrent(key, original)) unresolved.push(key);
       }
@@ -2495,6 +2525,9 @@ function rollbackWholePaths(paths: HostConfigPaths, before: HostConfigLedger, no
       // A revert in this transaction took the record out: the entry is gone, or it is the user file that came back from the vault.
       const reverted = entry === null || (old!.kind === 'replaced' && entry.type === 'file' && entry.sha256 === old!.backup);
       if (reverted && preimage) {
+        if (!lstatSync(`${preimagePath(transaction, at)}.absent`, { throwIfNoEntry: false })) {
+          restoreRemovedParentDirectories(paths, at, before, now, restoredDirectories);
+        }
         restorePreimage(transaction, at, stage?.(at));
         records[key] = restoredRecord(old!, at);
       }

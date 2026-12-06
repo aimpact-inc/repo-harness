@@ -103,7 +103,7 @@ export async function resolveOptionalRuntimeDeps(
   const rl = createInterface({ input, output, terminal: false });
   try {
     if (cmd?.getOptionValueSource('externalSkills') !== 'cli') {
-      const answer = (await rl.question('Install external skills (Waza, Mermaid, cross-review)? [y/N]: ')).trim().toLowerCase();
+      const answer = (await rl.question('Install external skills (Mermaid, cross-review)? [y/N]: ')).trim().toLowerCase();
       output.write('\n');
       externalSkills = answer === 'y' || answer === 'yes';
     }
@@ -371,7 +371,7 @@ export async function runGlobalRuntimeBootstrap(
     process.exit(0);
   }
   const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true && rawOpts.json !== true;
-  // Waza and Mermaid are core and fetched by default.
+  // Mermaid is core and fetched by default.
   const selectedDefaults = {
     externalSkills: cmd?.getOptionValueSource('externalSkills') === 'cli'
       ? rawOpts.externalSkills !== false

@@ -1836,3 +1836,61 @@ test.skipIf(process.platform === 'win32')('Antigravity MCP revert inside a file 
   expect(f.ledger().files[path]).toBeDefined();
   expect(gate.recorded(path)).toMatchObject([{ owner: 'architecture', selector: 'mcpServers.codegraph' }]);
 });
+
+test('rollbackWholePaths recreates rh-created parent directories removed by retire revert without creating unowned parents', () => {
+  const f = fixture();
+  const env = { HOME: f.home };
+  const paths = hostConfigPaths(env);
+  const rulesDir = join(f.home, '.claude', 'rules');
+  const ruleFile = join(rulesDir, 'anti-patterns.md');
+  const content = Buffer.from('# anti-patterns\n', 'utf8');
+  const gate = f.gate();
+
+  // Create the rule file when `.claude/rules` does not yet exist so `rulesDir` is recorded in `ledger.directories`.
+  mkdirSync(join(f.home, '.claude'), { recursive: true });
+  gate.writePaths([{ path: ruleFile, owner: 'core', entry: { type: 'file', bytes: content } }]);
+  expect(f.ledger().directories).toContain(rulesDir);
+
+  const beforeLedger = readFileSync(paths.ledger);
+  const tx1 = join(f.home, 'tx-retire-rollback');
+  mkdirSync(tx1, { recursive: true });
+
+  // Retire-revert deletes the file and rmdirs the newly emptied rh-created `rulesDir`.
+  const retired = withHostConfigFileTransaction(tx1, () => gate.revertPaths([ruleFile], { transaction: tx1, retire: true }));
+  expect(retired).toEqual([{ path: ruleFile, action: 'removed' }]);
+  expect(existsSync(ruleFile)).toBe(false);
+  expect(existsSync(rulesDir)).toBe(false);
+  expect(f.ledger().directories).not.toContain(rulesDir);
+
+  // Rollback recreates `rulesDir`, restores the file byte-for-byte, and refreshes the restored file's live identity.
+  const rollback = rollbackHostConfigTransaction(paths, beforeLedger, tx1);
+  expect(rollback.unresolved).toEqual([]);
+  expect(readFileSync(ruleFile)).toEqual(content);
+  expect(f.ledger().directories).toContain(rulesDir);
+  expect(f.ledger().directory_identities?.[rulesDir]).toBeUndefined();
+  expect(f.ledger().paths[ruleFile]?.identity).toBe(observeEntryIdentity(ruleFile));
+
+  // A subsequent retirement after rollback again removes both the restored file and the recreated `rulesDir`.
+  const tx2 = join(f.home, 'tx-retire-second');
+  mkdirSync(tx2, { recursive: true });
+  const retiredAgain = withHostConfigFileTransaction(tx2, () => gate.revertPaths([ruleFile], { transaction: tx2, retire: true }));
+  expect(retiredAgain).toEqual([{ path: ruleFile, action: 'removed' }]);
+  expect(existsSync(ruleFile)).toBe(false);
+  expect(existsSync(rulesDir)).toBe(false);
+
+  // Negative: when the parent directory was user-owned (absent from `before.directories`) and vanished externally,
+  // rollback refuses to recreate the unowned directory instead of silently synthesizing it.
+  const unownedDir = join(f.home, '.codex', 'rules');
+  const unownedFile = join(unownedDir, 'english.md');
+  mkdirSync(unownedDir, { recursive: true });
+  gate.writePaths([{ path: unownedFile, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# english\n') } }]);
+  expect(f.ledger().directories).not.toContain(unownedDir);
+  const beforeUnownedLedger = readFileSync(paths.ledger);
+  const tx3 = join(f.home, 'tx-unowned-dir');
+  mkdirSync(tx3, { recursive: true });
+  withHostConfigFileTransaction(tx3, () => gate.revertPaths([unownedFile], { transaction: tx3, retire: true }));
+  expect(existsSync(unownedDir)).toBe(true);
+  rmSync(unownedDir, { recursive: true, force: true });
+  expect(() => rollbackHostConfigTransaction(paths, beforeUnownedLedger, tx3)).toThrow();
+  expect(existsSync(unownedDir)).toBe(false);
+});

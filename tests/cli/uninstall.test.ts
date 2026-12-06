@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { retireCodegraphHostConfig, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
+import { retireCodegraphHostConfig, retireWazaHostSurfaces, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
 import { beforeAll, test, expect } from 'bun:test';
 import { installStateFixturePath, recordLegacyInstallOwnership, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { runInstall } from '../../src/cli/commands/install';
@@ -11,7 +11,7 @@ import { CLAUDE_ROOT_CONFIG_BACKUP, CODEGRAPH_MCP_SELECTOR } from '../../src/cor
 import type { PathCommitted } from '../../src/core/host-config/types';
 import { pathRecordHost, pathRecordKey } from '../../src/effects/host-config/path-records';
 import { hashManagedTree } from '../../src/effects/managed-tree';
-import { appendFileSync, chmodSync, copyFileSync, cpSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync, existsSync, readdirSync, symlinkSync, lstatSync } from 'fs';
+import { appendFileSync, chmodSync, copyFileSync, cpSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync, existsSync, readdirSync, symlinkSync, lstatSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join, relative } from 'path';
 import { spawnSync } from 'child_process';
@@ -1187,5 +1187,40 @@ test.skipIf(process.platform === 'win32')('unreadable ~/.gemini (chmod u-x) does
     } finally {
       chmodSync(geminiDir, 0o700);
     }
+  });
+});
+
+test('uninstall after rh update Waza retirement succeeds while leaving released user Waza skills and .skill-lock.json untouched', () => {
+  fixture((home, env) => {
+    const rule = join(home, '.codex', 'rules', 'anti-patterns.md');
+    const stagedThink = join(home, '.agents', 'skills', 'think');
+    const codexThink = join(home, '.codex', 'skills', 'think');
+    const lockPath = join(home, '.agents', '.skill-lock.json');
+    const src = join(home, 'waza-src', 'think');
+    put(home, 'waza-src/think/SKILL.md', '# think\n');
+    const gate = openHostConfigGate({ env });
+    gate.writePaths([
+      { path: rule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti\n') } },
+      { path: stagedThink, owner: 'core', entry: { type: 'directory', source: src } },
+      { path: codexThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
+    ]);
+    put(home, '.agents/.skill-lock.json', `${JSON.stringify({ version: 3, skills: { 'user-skill': { source: 'user/repo' } } }, null, 2)}\n`);
+    gate.delegate([{ path: lockPath, owner: 'core', selectors: ['skills.think'] }], () => {
+      const data = JSON.parse(readFileSync(lockPath, 'utf8'));
+      data.skills.think = { source: 'tw93/Waza' };
+      writeFileSync(lockPath, `${JSON.stringify(data, null, 2)}\n`);
+    });
+    const lockBefore = readFileSync(lockPath);
+
+    const tx = join(home, 'tx-waza-retire');
+    mkdirSync(tx, { recursive: true });
+    retireWazaHostSurfaces(env, tx, 'both');
+    expect(existsSync(rule)).toBe(false);
+
+    const uninstalled = runUserUninstall({ target: 'both', env });
+    expect(uninstalled.exitCode, uninstalled.lines.join('\n')).toBe(0);
+    expect(existsSync(join(stagedThink, 'SKILL.md'))).toBe(true);
+    expect(readlinkSync(codexThink)).toBe(stagedThink);
+    expect(readFileSync(lockPath)).toEqual(lockBefore);
   });
 });

@@ -213,11 +213,3 @@ source:
             - id: sink.hook-adapters.uninstall
               path: "src/cli/installer/uninstall.ts"
               symbol: "runUserUninstallLocked"
-    - id: entrypoint.hook-adapters.waza-rules
-      path: "src/cli/installer/waza-rules.ts"
-      symbols:
-        - name: "syncWazaSharedRules"
-          sinks:
-            - id: sink.hook-adapters.waza-rules
-              path: "src/cli/installer/waza-rules.ts"
-              symbol: "fetchRules"

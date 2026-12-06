@@ -5,7 +5,7 @@ import { hostConfigPaths, migrateLedgerSchema, projectedLedgerPaths, repositoryL
 import { partitionPathRecords, pathRecordHost, pathRecordIsCurrent, pathRecordKey, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
 import { adoptedIdentity } from '../../effects/host-config/whole-path';
 import { migrateCodexConfigRecords } from './codex-config-migration';
-import { agentFleetTargetPaths, fleetReceiptPath, isHistoricalRetiredAgentRecord, isLegacyOwnershipSurface, isRetiredLegacyCodegraphSurface, recoverRetiredAgentFleet, retiredAgentFleetTargets, retiredAgentRecordCheck, validPiPackage, writeState, type InstallState } from './install-profile';
+import { agentFleetTargetPaths, fleetReceiptPath, isHistoricalRetiredAgentRecord, isLegacyOwnershipSurface, isRetiredLegacyCodegraphSurface, recoverRetiredAgentFleet, recoverRetiredWazaRules, retiredAgentFleetTargets, retiredAgentRecordCheck, validPiPackage, writeState, type InstallState } from './install-profile';
 import { enabledPlugins, installProfileStatePath, InstallStateError, invalidOwnership, parseProtocol3InstallState, parseProtocol4InstallState, readRawInstallState, type Protocol3Snapshot, type RecordedInstallSnapshot } from '../../effects/host-config/install-state';
 import { adoptPiPackage, piPackageEntryPresent } from './pi-package';
 import { migrateJsonConfigRecords } from './json-config-migration';
@@ -92,6 +92,7 @@ export function migrateInstallState(env: NodeJS.ProcessEnv, parentTransaction?: 
   // The ledger gains its `paths` map before any gate or path-record write reads it; each repository ledger moves with it.
   migrateLedgerSchema(hostConfigPaths(env), isHistoricalRetiredAgentRecord);
   recoverRetiredAgentFleet(env, parentTransaction);
+  recoverRetiredWazaRules(env, parentTransaction);
   for (const ledger of repositoryLedgers(env)) migrateLedgerSchema(ledger);
   if (parseProtocol3InstallState(readRawInstallState(env), installProfileStatePath(env)) !== null) {
     // The section records of the host files leave with the manifest, so their migrations read it first.

@@ -33,7 +33,8 @@ import { globalRuntimeScope, runtimeTransactionRoot } from '../../src/effects/lo
 import { antigravityMcpConfigPath, openHostConfigGate, planPathRevertEntry } from '../../src/effects/host-config/gate';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
-import { RETIRED_CODEGRAPH_HOST_CONFIG_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
+import { RETIRED_CODEGRAPH_HOST_CONFIG_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
+import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../../src/effects/host-skill-roots';
 import { pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
 import { hostConfigPaths, projectedLedgerPaths, readLedger, vaultPath, writeLedger } from '../../src/effects/host-config/store';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
@@ -1810,6 +1811,131 @@ function checkpoint(step: string) {
       }));
       const captured = JSON.parse(readFileSync(capturedPath, 'utf8'));
       expect(captured.codegraph).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('candidate-bound rh update retires Waza rules, forwards kept_edited stderr notices, releases skills/.skill-lock.json byte-identically, and rolls back cleanly on later failure', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-waza-retire-')));
+    const home = join(root, 'home');
+    const repo = join(root, 'repo');
+    const candidate = fixtureCandidate(root);
+    const bunInstall = join(home, '.bun');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: home,
+      BUN_INSTALL: bunInstall,
+      PATH: `${fakeHcBin}:${process.env.PATH ?? ''}`,
+    };
+    try {
+      mkdirSync(repo, { recursive: true });
+      writeCoreOnlyInstallState(home);
+
+      // Keep `~/.claude/rules` absent before gate write so rollback exercises recreating an rh-created directory.
+      mkdirSync(join(home, '.claude'), { recursive: true });
+      mkdirSync(join(home, '.codex'), { recursive: true });
+      const claudeRule = join(home, '.claude', 'rules', 'anti-patterns.md');
+      const codexRule = join(home, '.codex', 'rules', 'english.md');
+      const editedCodexRule = join(home, '.codex', 'rules', 'chinese.md');
+      const unrecordedRule = join(home, '.agents', 'rules', 'durable-context.md');
+      const gate = openHostConfigGate({ env });
+      gate.writePaths([
+        { path: claudeRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# anti\n') } },
+        { path: codexRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# en\n') } },
+        { path: editedCodexRule, owner: 'core', entry: { type: 'file', bytes: Buffer.from('# zh\n') } },
+      ]);
+      mkdirSync(join(home, '.agents', 'rules'), { recursive: true });
+      writeFileSync(unrecordedRule, '# unrecorded durable-context\n');
+
+      const stagedThink = join(stagedSkillRoot(home), 'think');
+      const thinkSrc = join(root, 'think-src');
+      mkdirSync(thinkSrc, { recursive: true });
+      writeFileSync(join(thinkSrc, 'SKILL.md'), '# think\n');
+      const claudeThink = join(hostSkillRoot(home, 'claude', env), 'think');
+      const agyThink = join(antigravitySkillRoot(home), 'think');
+      gate.writePaths([
+        { path: stagedThink, owner: 'core', entry: { type: 'directory', source: thinkSrc } },
+        { path: claudeThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
+        { path: agyThink, owner: 'core', entry: { type: 'symlink', target: stagedThink } },
+      ]);
+      const lockPath = providerSkillLock(home, env).path;
+      mkdirSync(join(home, '.agents'), { recursive: true });
+      writeFileSync(lockPath, `${JSON.stringify({ version: 3, skills: { 'user-custom': { source: 'user/repo' } } }, null, 2)}\n`);
+      gate.delegate([{ path: lockPath, owner: 'core', selectors: ['skills.think', 'skills.mermaid'] }], () => {
+        const data = JSON.parse(readFileSync(lockPath, 'utf8'));
+        data.skills.think = { source: 'tw93/Waza' };
+        data.skills.mermaid = { source: 'BfdCampos/dotfiles' };
+        writeFileSync(lockPath, `${JSON.stringify(data, null, 2)}\n`);
+      });
+
+      const runReconcile = (extra: { pathPrefix?: string } = {}) => {
+        const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger, installStateFixturePath(env)], env);
+        const parentToken = createHash('sha256').update(randomUUID()).digest('hex');
+        const request: CandidateReconciliationRequest = {
+          protocol: 3,
+          transaction_id: sha256Prefixed(tx.backup_root),
+          transaction_backup_root: tx.backup_root,
+          parent_token: parentToken,
+          candidate,
+          cwd: repo,
+          target: 'both',
+          sync_skill: false,
+          host_adapters: true,
+          external_skills: false,
+          obsidian_skills: false,
+        };
+        const run = runCandidateChild(request, {
+          ...env,
+          ...(extra.pathPrefix ? { PATH: `${extra.pathPrefix}:${env.PATH}` } : {}),
+        });
+        if (run.status === 0) commitInstallHostTransaction(tx);
+        else rollbackInstallHostTransaction(tx);
+        return run;
+      };
+
+      // Failure AFTER RETIRED_WAZA_HOST_SURFACES_STEP rolls back deleted rules (including recreated ~/.claude/rules) and ledger claims.
+      const failBin = join(root, 'fail-hc');
+      mkdirSync(failBin, { recursive: true });
+      writeShellExecutableFixture(root, join(failBin, 'hc'), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hc ${HC_MIN_VERSION}"; exit 0; fi\necho "injected post-waza-retirement failure" >&2\nexit 1\n`);
+      const lockBefore = readFileSync(lockPath);
+      const claudeRuleBefore = readFileSync(claudeRule);
+      const codexRuleBefore = readFileSync(codexRule);
+      const failed = runReconcile({ pathPrefix: failBin });
+      expect(failed.status).not.toBe(0);
+      expect(readFileSync(claudeRule)).toEqual(claudeRuleBefore);
+      expect(readFileSync(codexRule)).toEqual(codexRuleBefore);
+      expect(readFileSync(lockPath)).toEqual(lockBefore);
+      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeRule)]).toBeDefined();
+      expect(readLedger(hostConfigPaths(env)).paths[pathRecordKey(env, claudeThink)]).toBeDefined();
+      expect(readLedger(hostConfigPaths(env)).fragments.map((fragment) => fragment.selector).sort()).toEqual(['skills.mermaid', 'skills.think']);
+
+      // User edits chinese.md before the succeeding candidate update; retirement preserves it and forwards kept_edited on stderr.
+      writeFileSync(editedCodexRule, '# user edited chinese\n');
+
+      // Successful candidate reconciliation retires unchanged rules, forwards kept_edited notice on stderr, and releases skills/.skill-lock.json.
+      const first = runReconcile();
+      expect(first.status, `${first.stderr}\n${first.stdout}`).toBe(0);
+      expect(first.stderr).toContain(`[runtime] ok: ${RETIRED_WAZA_HOST_SURFACES_STEP}`);
+      expect(first.stderr).toContain(`kept_edited ${pathRecordKey(env, editedCodexRule)}`);
+      expect(existsSync(claudeRule)).toBe(false);
+      expect(existsSync(codexRule)).toBe(false);
+      expect(readFileSync(editedCodexRule, 'utf8')).toBe('# user edited chinese\n');
+      expect(readFileSync(unrecordedRule, 'utf8')).toBe('# unrecorded durable-context\n');
+      expect(readFileSync(lockPath)).toEqual(lockBefore);
+      expect(existsSync(join(stagedThink, 'SKILL.md'))).toBe(true);
+      expect(lstatSync(claudeThink).isSymbolicLink()).toBe(true);
+      expect(lstatSync(agyThink).isSymbolicLink()).toBe(true);
+      const afterLedger = readLedger(hostConfigPaths(env));
+      expect(afterLedger.paths[pathRecordKey(env, stagedThink)]).toBeUndefined();
+      expect(afterLedger.paths[pathRecordKey(env, claudeThink)]).toBeUndefined();
+      expect(afterLedger.paths[pathRecordKey(env, agyThink)]).toBeUndefined();
+      expect(afterLedger.fragments.filter((fragment) => fragment.file === realpathSync(lockPath)).map((fragment) => fragment.selector)).toEqual(['skills.mermaid']);
+
+      // Second reconciliation is an idempotent no-op.
+      const second = runReconcile();
+      expect(second.status, `${second.stderr}\n${second.stdout}`).toBe(0);
+      expect(second.stderr).not.toContain(RETIRED_WAZA_HOST_SURFACES_STEP);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

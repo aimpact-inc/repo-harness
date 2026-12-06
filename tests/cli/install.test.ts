@@ -28,12 +28,6 @@ function antigravityCli(home: string, args: readonly string[], bunInstall = path
   const bin = path.join(home, 'probe-bin');
   fs.mkdirSync(bin, { recursive: true });
   if (!fs.existsSync(path.join(bin, 'hc'))) writeFakeHc(bin);
-  for (const skill of ['think', 'hunt', 'check', 'health']) {
-    const staged = path.join(home, '.agents', 'skills', skill);
-    if (fs.existsSync(staged)) continue;
-    fs.mkdirSync(staged, { recursive: true });
-    fs.writeFileSync(path.join(staged, 'SKILL.md'), `# ${skill} fixture\n`);
-  }
   return spawnSync(process.execPath, ['--no-env-file', '--config=/dev/null', CLI, ...args], {
     cwd: home, env: { HOME: home, PATH: bin, BUN_INSTALL: bunInstall, TMPDIR: home }, encoding: 'utf8',
   });
@@ -163,7 +157,7 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
     expect(fs.lstatSync(path.join(skillsDir, 'repo-harness-seat-handoff')).isSymbolicLink()).toBe(true);
     expect(fs.readFileSync(path.join(skillsDir, 'herdr', 'SKILL.md'), 'utf8')).toContain('hc manual (herdr-core)');
     for (const skill of ['think', 'hunt', 'check', 'health']) {
-      expect(fs.readlinkSync(path.join(skillsDir, skill))).toBe(path.join(home, '.agents', 'skills', skill));
+      expect(fs.lstatSync(path.join(skillsDir, skill), { throwIfNoEntry: false })).toBeUndefined();
     }
 
     // Unrelated flags and invalid --report-language are rejected.
@@ -190,23 +184,54 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
   });
 }, 30_000);
 
-test.skipIf(process.platform === 'win32')('Antigravity rolls back a new install when a Waza destination belongs to the user', () => {
-  withTempHome('rh-antigravity-waza-collision', (home) => {
+test.skipIf(process.platform === 'win32')('Antigravity fresh install leaves user-owned Waza skills untouched and rh update --target antigravity releases recorded Waza skill ownership without deleting links', () => {
+  withTempHome('rh-antigravity-waza-release', (home) => {
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_INSTALL: path.join(home, '.bun') };
     const config = path.join(home, '.gemini', 'config');
     const skills = path.join(config, 'skills');
-    const think = path.join(skills, 'think');
-    fs.mkdirSync(think, { recursive: true });
-    fs.writeFileSync(path.join(think, 'SKILL.md'), '# User skill\n');
+    const userThink = path.join(skills, 'think');
+    fs.mkdirSync(userThink, { recursive: true });
+    fs.writeFileSync(path.join(userThink, 'SKILL.md'), '# User think skill\n');
 
+    // Fresh install succeeds without colliding with or modifying user-managed Waza skills.
     const install = antigravityCli(home, ['install', '--target', 'antigravity']);
-    expect(install.status, install.stdout + install.stderr).toBe(1);
-    expect(install.stdout + install.stderr).toContain(think);
-    expect(fs.readFileSync(path.join(think, 'SKILL.md'), 'utf8')).toBe('# User skill\n');
-    expect(fs.readdirSync(skills)).toEqual(['think']);
-    expect(fs.existsSync(path.join(config, 'hooks.json'))).toBe(false);
-    expect(fs.existsSync(path.join(config, 'AGENTS.md'))).toBe(false);
+    expect(install.status, install.stdout + install.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(userThink, 'SKILL.md'), 'utf8')).toBe('# User think skill\n');
+    expect(fs.existsSync(path.join(config, 'hooks.json'))).toBe(true);
+    expect(fs.existsSync(path.join(config, 'AGENTS.md'))).toBe(true);
+    expect(fs.readFileSync(path.join(skills, 'herdr', 'SKILL.md'), 'utf8')).toContain('hc manual (herdr-core)');
+    for (const skill of ['hunt', 'check', 'health']) {
+      expect(fs.lstatSync(path.join(skills, skill), { throwIfNoEntry: false })).toBeUndefined();
+    }
+
+    // Seed rh-recorded Antigravity Waza skill symlinks, preview with --dry-run, then release via rh update --target antigravity.
+    const stagedHunt = path.join(home, '.agents', 'skills', 'hunt');
+    fs.mkdirSync(stagedHunt, { recursive: true });
+    fs.writeFileSync(path.join(stagedHunt, 'SKILL.md'), '# Staged hunt\n');
+    const agyHunt = path.join(skills, 'hunt');
+    openHostConfigGate({ env }).writePaths([{ path: agyHunt, owner: 'core', entry: { type: 'symlink', target: stagedHunt } }]);
+    expect(readLedger(hostConfigPaths(env)).paths[agyHunt]).toBeDefined();
+
+    const dryRun = antigravityCli(home, ['update', '--target', 'antigravity', '--dry-run', '--json']);
+    expect(dryRun.status, dryRun.stdout + dryRun.stderr).toBe(0);
+    const preview = JSON.parse(dryRun.stdout).host_config;
+    expect(preview.items).toContainEqual({ path: agyHunt, selector: 'waza-skill', action: 'record' });
+    expect(readLedger(hostConfigPaths(env)).paths[agyHunt]).toBeDefined();
+
+    const update = antigravityCli(home, ['update', '--target', 'antigravity']);
+    expect(update.status, update.stdout + update.stderr).toBe(0);
+    expect(update.stdout).toContain(`[antigravity] released ${agyHunt}`);
+    expect(readLedger(hostConfigPaths(env)).paths[agyHunt]).toBeUndefined();
+    expect(fs.readlinkSync(agyHunt)).toBe(stagedHunt);
+    expect(fs.readFileSync(path.join(stagedHunt, 'SKILL.md'), 'utf8')).toBe('# Staged hunt\n');
+
+    // Second update is a no-op for Waza and keeps the user's symlink intact.
+    const second = antigravityCli(home, ['update', '--target', 'antigravity']);
+    expect(second.status, second.stdout + second.stderr).toBe(0);
+    expect(second.stdout).not.toContain(`released ${agyHunt}`);
+    expect(fs.readlinkSync(agyHunt)).toBe(stagedHunt);
   });
-});
+}, 30_000);
 
 test.skipIf(process.platform === 'win32')('Antigravity retires the old owned portal link and uninstalls new skill projections', () => {
   withTempHome('rh-antigravity-retire-skill', (home) => {
@@ -225,7 +250,6 @@ test.skipIf(process.platform === 'win32')('Antigravity retires the old owned por
     expect(update.status, update.stdout + update.stderr).toBe(0);
     expect(fs.existsSync(portal)).toBe(false);
     expect(fs.existsSync(strategy)).toBe(true);
-    expect(fs.existsSync(path.join(skills, 'think'))).toBe(true);
     expect(fs.existsSync(path.join(portalSource, 'SKILL.md'))).toBe(true);
 
     // The user recreated the link with the same target. Its identity is new.
@@ -238,10 +262,9 @@ test.skipIf(process.platform === 'win32')('Antigravity retires the old owned por
     const uninstall = antigravityCli(home, ['uninstall', ...target]);
     expect(uninstall.status, uninstall.stdout + uninstall.stderr).toBe(1);
     expect(uninstall.stdout).toContain(`[unresolved] ${portal}`);
-    for (const name of ['herdr', 'think', 'hunt', 'check', 'health', 'repo-harness-strategy']) {
+    for (const name of ['herdr', 'repo-harness-strategy']) {
       expect(fs.lstatSync(path.join(skills, name), { throwIfNoEntry: false })).toBeUndefined();
     }
-    expect(fs.existsSync(path.join(home, '.agents', 'skills', 'think', 'SKILL.md'))).toBe(true);
     expect(fs.readlinkSync(portal)).toBe(portalSource);
   });
 });
