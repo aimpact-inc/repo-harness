@@ -1,8 +1,9 @@
+import { createHash } from 'node:crypto';
 import {
-  chmodSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync,
+  chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import {
   SeatSandboxError,
@@ -42,10 +43,7 @@ const SANDBOX_SCRUB_KEYS: readonly string[] = [...NOTIFY_SECRET_KEYS, 'OSC7577_T
 const SANDBOX_SCRUB_KEY_SET: ReadonlySet<string> = new Set(SANDBOX_SCRUB_KEYS);
 const SANDBOX_SCRUB_KEY_UPPER_SET: ReadonlySet<string> = new Set(SANDBOX_SCRUB_KEYS.map(key => key.toUpperCase()));
 
-const DISCOVERY_MAX_DEPTH = 3;
-const DISCOVERY_MAX_ENTRIES = 2_000;
-const DISCOVERY_SKIP_DIRS: ReadonlySet<string> = new Set(['.git', 'node_modules', 'dist', '.next', 'target']);
-
+const DEFAULT_LINUX_MAX_SCAN_ENTRIES = 100_000;
 const ENV_CREDENTIAL_PATTERN = /^\.env(?:$|[._-]|rc$)/iu;
 const ENV_TEMPLATE_PATTERN = /\.(?:example|sample|template)$/iu;
 const JSON_CREDENTIAL_PATTERN = /^(?:auth\.json|.*credentials.*\.json|secrets\.json|token\.json)$/iu;
@@ -60,13 +58,15 @@ export interface ResolveSeatSandboxInput {
   readonly managedWorktreeRoot?: string | null;
   readonly extraWritableDirs?: readonly string[];
   readonly platform?: string;
+  /** Maximum entries to inspect during Linux credential discovery before failing closed (defaults to 100,000). */
+  readonly maxScanEntries?: number;
 }
 
 export interface PrepareSeatSandboxLaunchInput extends ResolveSeatSandboxInput {
   readonly commandArgv: readonly string[];
   /** Directory where macOS Seatbelt `.sb` policy files are written (required on `darwin`). */
   readonly policyDir?: string;
-  /** Filename for the generated `.sb` policy inside `policyDir` (defaults to `seat-<host>.sb`). */
+  /** Optional explicit `.sb` filename inside `policyDir` (defaults to content-addressed `seat-<host>-<scope>-<sha256>.sb`). */
   readonly policyFileName?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly sandboxExecBin?: string;
@@ -105,6 +105,11 @@ export function scrubSandboxEnv(env: NodeJS.ProcessEnv, platform: string = proce
 function isCredentialFileName(name: string): boolean {
   if (ENV_CREDENTIAL_PATTERN.test(name) && !ENV_TEMPLATE_PATTERN.test(name)) return true;
   return JSON_CREDENTIAL_PATTERN.test(name);
+}
+
+function isPathInside(candidate: string, root: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
 }
 
 /**
@@ -179,54 +184,185 @@ export function discoverSshPublicKeys(sshDir: string): readonly string[] {
 }
 
 /**
- * Bounded shallow scan (depth <= 3, entries <= 2000, no symlink traversal) for
- * existing credential files to mask with `/dev/null` under Linux `bwrap`.
+ * Full-depth fail-closed Linux credential discovery across mounted workspace roots.
+ *
+ * Unlike a bounded best-effort scan, this walks all non-`.git` subdirectories at
+ * arbitrary depth and throws `seat_sandbox_linux_scan_incomplete` if any
+ * directory cannot be read, a directory symlink escapes the scanned roots, or
+ * the entry budget (`maxEntries`) is exceeded — never returning a partially
+ * masked sandbox.
  */
 export function discoverLinuxMaskedCredentialFiles(
   roots: readonly string[],
-  extraFiles: readonly string[] = [],
+  options: { readonly maxEntries?: number } = {},
 ): readonly string[] {
-  const found = new Set<string>();
-  let visited = 0;
+  const maxEntries = options.maxEntries ?? DEFAULT_LINUX_MAX_SCAN_ENTRIES;
+  if (!Number.isSafeInteger(maxEntries) || maxEntries < 1) {
+    throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', 'maxEntries must be a positive safe integer.');
+  }
 
-  const walk = (dir: string, depth: number): void => {
-    if (depth > DISCOVERY_MAX_DEPTH || visited >= DISCOVERY_MAX_ENTRIES) return;
+  const found = new Set<string>();
+  const canonicalRoots: string[] = [];
+  for (const root of roots) {
+    const stat = lstatSync(root, { throwIfNoEntry: false });
+    if (stat === undefined) continue;
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Scan root is not a regular directory: ${root}`);
+    }
+    canonicalRoots.push(realpathSync(root));
+  }
+
+  let visited = 0;
+  const walk = (dir: string): void => {
     let entries;
     try {
       const stat = lstatSync(dir);
-      if (stat.isSymbolicLink() || !stat.isDirectory()) return;
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Expected regular directory during scan: ${dir}`);
+      }
       entries = readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return;
+    } catch (error) {
+      if (error instanceof SeatSandboxError) throw error;
+      throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Failed to scan directory ${dir}: ${(error as Error).message}`);
     }
+
     for (const entry of entries) {
-      if (visited >= DISCOVERY_MAX_ENTRIES) return;
       visited += 1;
-      if (entry.isSymbolicLink()) continue;
+      if (visited > maxEntries) {
+        throw new SeatSandboxError(
+          'seat_sandbox_linux_scan_incomplete',
+          `Linux credential scan exceeded ${maxEntries} entries under ${canonicalRoots.join(', ')}; refusing incomplete mask.`,
+        );
+      }
       const fullPath = join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        let target: string;
+        try {
+          target = realpathSync(fullPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+          throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Could not resolve symlink ${fullPath}: ${(error as Error).message}`);
+        }
+        let targetStat;
+        try {
+          targetStat = lstatSync(target);
+        } catch (error) {
+          throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Could not stat symlink target ${target}: ${(error as Error).message}`);
+        }
+        if (targetStat.isDirectory()) {
+          if (!canonicalRoots.some(root => isPathInside(target, root))) {
+            throw new SeatSandboxError(
+              'seat_sandbox_linux_scan_incomplete',
+              `Directory symlink ${fullPath} escapes scanned roots (${target}); refusing incomplete mask.`,
+            );
+          }
+          continue;
+        }
+        if (isCredentialFileName(entry.name) || isCredentialFileName(basename(target))) {
+          found.add(fullPath);
+        }
+        continue;
+      }
       if (entry.isDirectory()) {
-        if (DISCOVERY_SKIP_DIRS.has(entry.name)) continue;
-        walk(fullPath, depth + 1);
+        if (entry.name === '.git') continue;
+        walk(fullPath);
       } else if (entry.isFile() && isCredentialFileName(entry.name)) {
         found.add(fullPath);
       }
     }
   };
 
-  for (const root of roots) {
-    walk(root, 0);
-  }
-  for (const candidate of extraFiles) {
-    try {
-      const stat = lstatSync(candidate);
-      if (!stat.isSymbolicLink() && stat.isFile()) {
-        found.add(realpathSync(candidate));
-      }
-    } catch {
-      // Absent files need no /dev/null bind mask.
-    }
+  for (const root of canonicalRoots) {
+    walk(root);
   }
   return Object.freeze([...found].sort());
+}
+
+/**
+ * Create and validate every writable directory and literal state file beneath
+ * `profile.homeDir` (plus any missing `tmpDir`/`extraWritableDirs`) before
+ * passing strict `--bind` mounts to Linux `bwrap`. Rejects symlinks on every
+ * created/traversed segment so no bind target can escape into another path.
+ */
+function ensureDirectoryChain(anchor: string, targetDir: string): void {
+  if (!isPathInside(targetDir, anchor)) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', `Writable directory ${targetDir} is outside anchor ${anchor}.`);
+  }
+  const rel = relative(anchor, targetDir);
+  const parts = rel === '' ? [] : rel.split(sep).filter(Boolean);
+  let cursor = anchor;
+  for (const part of parts) {
+    cursor = join(cursor, part);
+    const existing = lstatSync(cursor, { throwIfNoEntry: false });
+    if (existing !== undefined) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Permitted host state path is not a regular directory: ${cursor}`);
+      }
+      continue;
+    }
+    try {
+      mkdirSync(cursor, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw new SeatSandboxError('seat_sandbox_invalid_path', `Failed to create writable directory ${cursor}: ${(error as Error).message}`);
+      }
+      const stat = lstatSync(cursor);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Permitted host state path is not a regular directory: ${cursor}`);
+      }
+    }
+  }
+}
+
+export function prepareLinuxWritablePaths(profile: SeatSandboxProfileV1): void {
+  for (const dir of profile.requiredWritableDirs) {
+    const existing = lstatSync(dir, { throwIfNoEntry: false });
+    if (existing !== undefined) {
+      if (existing.isSymbolicLink() || !existing.isDirectory()) {
+        throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Required writable root is not a regular directory: ${dir}`);
+      }
+      continue;
+    }
+    if (isPathInside(dir, profile.homeDir)) {
+      ensureDirectoryChain(profile.homeDir, dir);
+    } else if (isPathInside(dir, profile.tmpDir)) {
+      ensureDirectoryChain(profile.tmpDir, dir);
+    } else {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const stat = lstatSync(dir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Required writable root is not a regular directory: ${dir}`);
+      }
+    }
+  }
+
+  for (const dir of profile.hostWritableDirs) {
+    ensureDirectoryChain(profile.homeDir, dir);
+  }
+
+  for (const file of profile.writableLiteralFiles) {
+    ensureDirectoryChain(profile.homeDir, dirname(file));
+    const existing = lstatSync(file, { throwIfNoEntry: false });
+    if (existing !== undefined) {
+      if (existing.isSymbolicLink() || !existing.isFile()) {
+        throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Permitted host state file is not a regular file: ${file}`);
+      }
+      continue;
+    }
+    const seed = file.endsWith('.json') ? '{}\n' : '';
+    try {
+      writeFileSync(file, seed, { flag: 'wx', mode: 0o600 });
+      chmodSync(file, 0o600);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw new SeatSandboxError('seat_sandbox_invalid_path', `Failed to initialize writable host state file ${file}: ${(error as Error).message}`);
+      }
+      const stat = lstatSync(file);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Permitted host state file is not a regular file: ${file}`);
+      }
+    }
+  }
 }
 
 /** Canonicalize host paths and construct the validated `SeatSandboxProfileV1`. */
@@ -248,8 +384,10 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   let discoveredMaskedFiles: readonly string[] = [];
   if (platform === 'linux') {
     discoveredSshPublicKeys = discoverSshPublicKeys(join(homeDir, '.ssh'));
-    const scanRoots = [repoRoot, managedWorktreeRoot].filter((dir): dir is string => dir !== null);
-    discoveredMaskedFiles = discoverLinuxMaskedCredentialFiles(scanRoots);
+    const scanRoots = input.editScope === 'workspace'
+      ? [repoRoot, managedWorktreeRoot, ...extraWritableDirs].filter((dir): dir is string => dir !== null)
+      : [...extraWritableDirs];
+    discoveredMaskedFiles = discoverLinuxMaskedCredentialFiles(scanRoots, { maxEntries: input.maxScanEntries });
   }
 
   return buildSeatSandboxProfile({
@@ -283,29 +421,60 @@ function ensureOwnedPolicyDir(policyDir: string): string {
   return realpathSync(canonicalParent);
 }
 
-function writePolicyFileAtomically(policyDir: string, fileName: string, content: string): string {
+function assertExistingPolicyMatches(target: string, expectedContent: string): void {
+  const stat = lstatSync(target);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Policy path is not a regular file: ${target}`);
+  }
+  if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+    throw new SeatSandboxError('seat_sandbox_policy_write_failed', `Existing policy file is not owned by the current user: ${target}`);
+  }
+  if ((stat.mode & 0o777) !== 0o400) {
+    throw new SeatSandboxError('seat_sandbox_policy_write_failed', `Existing policy file does not have immutable 0400 mode: ${target}`);
+  }
+  if (readFileSync(target, 'utf8') !== expectedContent) {
+    throw new SeatSandboxError('seat_sandbox_policy_write_failed', `Policy file already exists with different content (refusing overwrite): ${target}`);
+  }
+}
+
+/**
+ * Write an immutable owner-read-only (`0400`) Seatbelt policy file.
+ * Reuses an existing file only if it is a regular non-symlink owned by the
+ * current user with exact byte-identical content; never overwrites an earlier
+ * launch's policy file.
+ */
+function writeImmutablePolicyFile(policyDir: string, fileName: string, content: string): string {
   if (!/^[A-Za-z0-9._-]+\.sb$/u.test(fileName)) {
     throw new SeatSandboxError('seat_sandbox_invalid_path', `policyFileName must match /^[A-Za-z0-9._-]+\\.sb$/: ${fileName}`);
   }
   const dir = ensureOwnedPolicyDir(policyDir);
   const target = join(dir, fileName);
   const existing = lstatSync(target, { throwIfNoEntry: false });
-  if (existing !== undefined && (existing.isSymbolicLink() || !existing.isFile())) {
-    throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Policy path is not a regular file: ${target}`);
+  if (existing !== undefined) {
+    assertExistingPolicyMatches(target, content);
+    return target;
   }
-  const tempPath = join(dir, `.${fileName}.${process.pid}.${Date.now()}.tmp`);
+
+  const tempPath = join(dir, `.${fileName}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2, 10)}.tmp`);
   try {
-    writeFileSync(tempPath, content, { flag: 'wx', mode: 0o600 });
-    chmodSync(tempPath, 0o600);
-    renameSync(tempPath, target);
+    writeFileSync(tempPath, content, { flag: 'wx', mode: 0o400 });
+    chmodSync(tempPath, 0o400);
+    try {
+      linkSync(tempPath, target);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+        assertExistingPolicyMatches(target, content);
+        return target;
+      }
+      throw error;
+    }
   } catch (error) {
+    if (error instanceof SeatSandboxError) throw error;
+    throw new SeatSandboxError('seat_sandbox_policy_write_failed', `Failed to write immutable Seatbelt policy: ${(error as Error).message}`);
+  } finally {
     try { unlinkSync(tempPath); } catch { /* ignore cleanup error */ }
-    throw new SeatSandboxError('seat_sandbox_policy_write_failed', `Failed to write Seatbelt policy: ${(error as Error).message}`);
   }
-  const finalStat = lstatSync(target);
-  if (finalStat.isSymbolicLink() || !finalStat.isFile() || (finalStat.mode & 0o777) !== 0o600) {
-    throw new SeatSandboxError('seat_sandbox_policy_write_failed', `Seatbelt policy file failed final ownership/mode check: ${target}`);
-  }
+  assertExistingPolicyMatches(target, content);
   return target;
 }
 
@@ -332,9 +501,10 @@ export function prepareSeatSandboxLaunch(input: PrepareSeatSandboxLaunchInput): 
 
   if (platform === 'darwin') {
     const policyText = renderSeatbeltProfile(profile);
+    const digest = createHash('sha256').update(policyText).digest('hex').slice(0, 16);
     const policyDir = input.policyDir ?? join(profile.tmpDir, 'repo-harness-sandbox-policies');
-    const policyFileName = input.policyFileName ?? `seat-${profile.host}-${profile.editScope}.sb`;
-    const policyPath = writePolicyFileAtomically(policyDir, policyFileName, policyText);
+    const policyFileName = input.policyFileName ?? `seat-${profile.host}-${profile.editScope}-${digest}.sb`;
+    const policyPath = writeImmutablePolicyFile(policyDir, policyFileName, policyText);
     const sandboxExec = input.sandboxExecBin ?? DEFAULT_SANDBOX_EXEC;
     return {
       platform: 'darwin',
@@ -346,6 +516,7 @@ export function prepareSeatSandboxLaunch(input: PrepareSeatSandboxLaunchInput): 
     };
   }
 
+  prepareLinuxWritablePaths(profile);
   return {
     platform: 'linux',
     profile,

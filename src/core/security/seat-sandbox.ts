@@ -25,6 +25,7 @@ export type SeatSandboxErrorCode =
   | 'seat_sandbox_invalid_scope'
   | 'seat_sandbox_invalid_argv'
   | 'seat_sandbox_symlink_rejected'
+  | 'seat_sandbox_linux_scan_incomplete'
   | 'seat_sandbox_policy_write_failed';
 
 export class SeatSandboxError extends Error {
@@ -61,14 +62,16 @@ export interface SeatSandboxProfileV1 {
   readonly tmpDir: string;
   readonly repoRoot: string | null;
   readonly managedWorktreeRoot: string | null;
-  /** Required workspace/temp/extra writable roots (must exist on Linux `--bind`). */
+  /** Required workspace/temp/extra writable roots. */
   readonly requiredWritableDirs: readonly string[];
-  /** Optional host runtime state & AGENT_OUTPUT directories (created lazily by host CLIs). */
+  /** Permitted host runtime state & AGENT_OUTPUT directories (created and validated on Linux before binding). */
   readonly hostWritableDirs: readonly string[];
   /** All writable directories (`requiredWritableDirs` + `hostWritableDirs`), deduplicated. */
   readonly writableDirs: readonly string[];
-  /** Specific writable host state files outside writable directories. */
+  /** Specific writable host state files outside writable directories (prepared and validated on Linux before binding). */
   readonly writableLiteralFiles: readonly string[];
+  /** Read-only config files/directories inside `homeDir` that the active host needs mounted on Linux. */
+  readonly hostReadOnlyPaths: readonly string[];
   /** Config/hook/skill directories always write-denied even if below a writable ancestor. */
   readonly protectedWriteDirs: readonly string[];
   /** Config/auth files always write-denied even if below a writable ancestor. */
@@ -119,16 +122,16 @@ export interface SeatLandlockRulesetV1 {
 const HOST_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_HOSTS);
 const SCOPE_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_EDIT_SCOPES);
 
-const CODEX_SQLITE_BASENAMES = [
-  'state_5',
-  'logs_1',
-  'logs_2',
-  'goals_1',
-  'memories_1',
-  'queue_1',
-  'thread_history_1',
-] as const;
-const SQLITE_SUFFIXES = ['', '-shm', '-wal', '-journal'] as const;
+const LINUX_SYSTEM_READONLY_ROOTS: readonly string[] = [
+  '/bin',
+  '/etc',
+  '/lib',
+  '/lib64',
+  '/opt',
+  '/sbin',
+  '/usr',
+  '/var',
+];
 
 const HOST_AUTH_RELATIVE: Readonly<Record<SeatSandboxHost, readonly string[]>> = {
   claude: ['.claude/.credentials.json'],
@@ -149,7 +152,10 @@ const HOST_WRITABLE_DIRS_RELATIVE: Readonly<Record<SeatSandboxHost, readonly str
     '.claude/ide',
     '.claude/cache',
   ],
+  // Codex initializes SQLite DBs (+ WAL/SHM/journal sidecars), models_cache.json, and installation_id
+  // directly under ~/.codex; config.toml, auth.json, and skills remain write-protected below.
   codex: [
+    '.codex',
     '.codex/memories',
     '.codex/sessions',
     '.codex/tmp',
@@ -173,17 +179,36 @@ const HOST_WRITABLE_DIRS_RELATIVE: Readonly<Record<SeatSandboxHost, readonly str
 };
 
 const HOST_WRITABLE_FILES_RELATIVE: Readonly<Record<SeatSandboxHost, readonly string[]>> = {
-  claude: [
-    '.claude.json',
-    '.claude.json.backup',
-  ],
-  codex: [
-    '.codex/installation_id',
-    '.codex/models_cache.json',
-    ...CODEX_SQLITE_BASENAMES.flatMap(name => SQLITE_SUFFIXES.map(suffix => `.codex/${name}.sqlite${suffix}`)),
-  ],
+  claude: ['.claude.json'],
+  codex: [],
   pi: [],
   antigravity: [],
+};
+
+const HOST_READONLY_PATHS_RELATIVE: Readonly<Record<SeatSandboxHost, readonly string[]>> = {
+  claude: [
+    '.gitconfig',
+    '.claude/settings.json',
+    '.claude/settings.local.json',
+    '.claude/hooks',
+    '.claude/skills',
+  ],
+  codex: [
+    '.gitconfig',
+    '.codex/config.toml',
+    '.codex/skills',
+    '.agents/skills',
+  ],
+  pi: [
+    '.gitconfig',
+    '.pi/agent/settings.json',
+    '.pi/agent/models.json',
+  ],
+  antigravity: [
+    '.gitconfig',
+    '.gemini/config',
+    '.agents/skills',
+  ],
 };
 
 const PROTECTED_WRITE_DIRS_RELATIVE: readonly string[] = [
@@ -240,6 +265,10 @@ function isUnderOrEqual(path: string, dir: string): boolean {
   return path === dir || path.startsWith(`${dir}/`);
 }
 
+function isStrictlyUnder(path: string, dir: string): boolean {
+  return path.startsWith(`${dir}/`);
+}
+
 /** Validate inputs and build the single canonical OS sandbox profile for one seat launch. */
 export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSandboxProfileV1 {
   if (!HOST_SET.has(input.host)) {
@@ -284,6 +313,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
 
   const hostWritableDirs = dedupe(HOST_WRITABLE_DIRS_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
   const writableLiteralFiles = dedupe(HOST_WRITABLE_FILES_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
+  const hostReadOnlyPaths = dedupe(HOST_READONLY_PATHS_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
   const requiredWritableDirs = dedupe(requiredWritable);
   const writableDirs = dedupe([...requiredWritableDirs, ...hostWritableDirs]);
 
@@ -315,6 +345,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     hostWritableDirs,
     writableDirs,
     writableLiteralFiles,
+    hostReadOnlyPaths,
     protectedWriteDirs,
     protectedWriteFiles,
     allowedAuthFiles,
@@ -338,8 +369,9 @@ function sbplString(value: string): string {
  * Uses `file-read-data` (not `file-read*`) for I1 credential denies so metadata
  * lookups (`ls -la ~/.ssh`, `git status -- .env`) keep working while reading
  * any byte of a credential store fails closed with `EPERM`. Separate regex
- * predicates avoid `$` inside parentheses, which macOS `sandbox-exec` rejects.
- * `com.apple.SecurityServer` Mach IPC stays open so TLS/HTTPS keeps working.
+ * predicates avoid `$` inside parentheses and `[._-]`, which macOS
+ * `sandbox-exec` miscompiles. `com.apple.SecurityServer` Mach IPC stays open
+ * so TLS/HTTPS keeps working.
  */
 export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
   const allowWritePredicates: string[] = [
@@ -405,10 +437,13 @@ function assertCommandArgv(commandArgv: readonly string[]): void {
 /**
  * Build the Linux `bwrap` argv from a validated `SeatSandboxProfileV1`.
  *
- * Mounts `/` read-only, re-binds allowed roots writable, re-binds protected
- * paths read-only when nested inside a writable root, overlays `~/.ssh` with a
- * tmpfs containing only discovered `id_*.pub` keys, and masks discovered
- * credential files and other hosts' auth files with `/dev/null`.
+ * Mounts `/` read-only and overlays the entire `homeDir` with `--tmpfs` so
+ * unmounted home files (`~/.env`, `~/.ssh/id_*`, other hosts' auth stores,
+ * user files) are inaccessible by construction. Re-binds only the active
+ * host's read-only auth/config, `~/.ssh/id_*.pub`, and pre-created writable
+ * directories/files with strict `--bind`, then overlays protected config paths
+ * inside writable directories read-only and masks discovered credential files
+ * with `/dev/null`.
  */
 export function buildBwrapArgv(
   profile: SeatSandboxProfileV1,
@@ -427,27 +462,15 @@ export function buildBwrapArgv(
     '--dev', '/dev',
     '--proc', '/proc',
     '--die-with-parent',
+    // Hide the entire host HOME by construction; only explicit allowlisted entries are re-bound below.
+    '--tmpfs', profile.homeDir,
   ];
 
-  for (const dir of profile.requiredWritableDirs) {
-    args.push('--bind', dir, dir);
+  for (const authFile of profile.allowedAuthFiles) {
+    args.push('--ro-bind-try', authFile, authFile);
   }
-  for (const dir of profile.hostWritableDirs) {
-    args.push('--bind-try', dir, dir);
-  }
-  for (const file of profile.writableLiteralFiles) {
-    args.push('--bind-try', file, file);
-  }
-
-  for (const dir of profile.protectedWriteDirs) {
-    if (profile.writableDirs.some(writable => isUnderOrEqual(dir, writable))) {
-      args.push('--ro-bind-try', dir, dir);
-    }
-  }
-  for (const file of profile.protectedWriteFiles) {
-    if (profile.writableDirs.some(writable => isUnderOrEqual(file, writable))) {
-      args.push('--ro-bind-try', file, file);
-    }
+  for (const roPath of profile.hostReadOnlyPaths) {
+    args.push('--ro-bind-try', roPath, roPath);
   }
 
   args.push('--tmpfs', profile.sshDir);
@@ -455,14 +478,38 @@ export function buildBwrapArgv(
     args.push('--ro-bind-try', pubKey, pubKey);
   }
 
-  for (const deniedAuth of profile.deniedAuthFiles) {
-    args.push('--ro-bind-try', '/dev/null', deniedAuth);
+  // Collapse redundant nested writable dirs (e.g. ~/.codex/sessions when ~/.codex is already bound).
+  const topWritableDirs = profile.writableDirs.filter(
+    dir => !profile.writableDirs.some(other => other !== dir && isStrictlyUnder(dir, other)),
+  );
+  for (const dir of topWritableDirs) {
+    args.push('--bind', dir, dir);
   }
-  const deniedAuthSet = new Set(profile.deniedAuthFiles);
-  for (const maskedFile of profile.maskedReadFiles) {
-    if (!deniedAuthSet.has(maskedFile)) {
-      args.push('--ro-bind-try', '/dev/null', maskedFile);
+  for (const file of profile.writableLiteralFiles) {
+    if (!topWritableDirs.some(dir => isUnderOrEqual(file, dir))) {
+      args.push('--bind', file, file);
     }
+  }
+
+  // Re-bind protected config/auth paths inside writable roots as read-only (e.g. ~/.codex/config.toml).
+  for (const dir of profile.protectedWriteDirs) {
+    if (topWritableDirs.some(writable => isUnderOrEqual(dir, writable))) {
+      args.push('--ro-bind-try', dir, dir);
+    }
+  }
+  for (const file of profile.protectedWriteFiles) {
+    if (topWritableDirs.some(writable => isUnderOrEqual(file, writable))) {
+      args.push('--ro-bind-try', file, file);
+    }
+  }
+
+  for (const deniedAuth of profile.deniedAuthFiles) {
+    if (topWritableDirs.some(writable => isUnderOrEqual(deniedAuth, writable))) {
+      args.push('--ro-bind-try', '/dev/null', deniedAuth);
+    }
+  }
+  for (const maskedFile of profile.maskedReadFiles) {
+    args.push('--ro-bind', '/dev/null', maskedFile);
   }
 
   args.push('--', ...commandArgv);
@@ -472,17 +519,23 @@ export function buildBwrapArgv(
 /**
  * Project a structured Linux Landlock ABI >= 3 ruleset descriptor from the
  * same `SeatSandboxProfileV1` so Linux Landlock enforcement shares one policy
- * authority with Seatbelt and `bwrap`.
+ * authority with Seatbelt and `bwrap`. Excludes `homeDir` from `readOnlyPaths`
+ * so unmounted `$HOME` credential files remain inaccessible.
  */
 export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandlockRulesetV1 {
   return Object.freeze({
     protocol: SEAT_SANDBOX_PROTOCOL,
     minAbi: 3 as const,
     handledAccessFs: Object.freeze([...LANDLOCK_FS_ACCESS_FLAGS]),
-    readOnlyPaths: Object.freeze(['/']),
+    readOnlyPaths: dedupe([
+      ...LINUX_SYSTEM_READONLY_ROOTS,
+      ...profile.allowedAuthFiles,
+      ...profile.hostReadOnlyPaths,
+      ...profile.sshPublicKeys,
+    ]),
     readWritePaths: dedupe([...profile.writableDirs, ...profile.writableLiteralFiles]),
     protectedWritePaths: dedupe([...profile.protectedWriteDirs, ...profile.protectedWriteFiles]),
-    deniedReadPaths: dedupe([profile.sshDir, ...profile.deniedAuthFiles, ...profile.maskedReadFiles]),
+    deniedReadPaths: dedupe([profile.homeDir, profile.sshDir, ...profile.deniedAuthFiles, ...profile.maskedReadFiles]),
     allowedAuthPaths: profile.allowedAuthFiles,
   });
 }

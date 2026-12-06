@@ -1,14 +1,13 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import {
-  chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   LANDLOCK_FS_ACCESS_FLAGS,
   SeatSandboxError,
-  type SeatSandboxErrorCode,
   buildBwrapArgv,
   buildLandlockRuleset,
   buildSeatSandboxProfile,
@@ -17,6 +16,7 @@ import {
   renderSeatbeltProfile,
   resolveSeatSandboxProfile,
   scrubSandboxEnv,
+  type SeatSandboxErrorCode,
 } from '../../src/effects/runtime/seat-sandbox';
 
 function expectSandboxError(fn: () => unknown, code: SeatSandboxErrorCode): void {
@@ -73,7 +73,7 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     );
   });
 
-  test('derives Seatbelt, Linux bwrap, and Landlock projections from one profile source', () => {
+  test('derives Seatbelt, Linux bwrap (--tmpfs HOME + strict --bind), and Landlock projections from one profile source', () => {
     const profile = buildSeatSandboxProfile({
       host: 'codex',
       editScope: 'workspace',
@@ -91,7 +91,6 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       '/home/dev/.pi/agent/auth.json',
       '/home/dev/.gemini/antigravity-cli/antigravity-oauth-token',
     ]);
-    // Active host auth is never masked by discoveredMaskedFiles; non-.ssh pub keys are filtered out.
     expect(profile.maskedReadFiles).toEqual(['/work/repo/.env']);
     expect(profile.sshPublicKeys).toEqual(['/home/dev/.ssh/id_ed25519.pub']);
 
@@ -103,18 +102,22 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     expect(sbpl).not.toContain('com.apple.SecurityServer');
 
     const bwrap = buildBwrapArgv(profile, ['/usr/bin/codex', '--full-auto']);
-    expect(bwrap.slice(0, 8)).toEqual(['bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc']);
-    expect(bwrap).toContain('--tmpfs');
-    expect(bwrap).toContain('/home/dev/.ssh');
+    expect(bwrap.slice(0, 11)).toEqual([
+      'bwrap', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--die-with-parent', '--tmpfs', '/home/dev',
+    ]);
+    expect(bwrap).not.toContain('--bind-try');
+    expect(bwrap).toContain('--bind');
+    expect(bwrap).toContain('/home/dev/.codex');
     expect(bwrap).toContain('/work/repo/.env');
-    expect(bwrap).toContain('/home/dev/.claude/.credentials.json');
     expect(bwrap.slice(-3)).toEqual(['--', '/usr/bin/codex', '--full-auto']);
 
     const landlock = buildLandlockRuleset(profile);
     expect(landlock.minAbi).toBe(3);
     expect(landlock.handledAccessFs).toEqual(LANDLOCK_FS_ACCESS_FLAGS);
+    expect(landlock.readOnlyPaths).not.toContain('/');
+    expect(landlock.readOnlyPaths).toContain('/home/dev/.codex/auth.json');
     expect(landlock.readWritePaths).toContain('/work/repo');
-    expect(landlock.allowedAuthPaths).toEqual(['/home/dev/.codex/auth.json']);
+    expect(landlock.deniedReadPaths).toContain('/home/dev');
     expect(landlock.deniedReadPaths).toContain('/work/repo/.env');
   });
 
@@ -147,28 +150,49 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     expect(env.WEBHOOK_KEY).toBe('secret');
   });
 
-  test('resolveSeatSandboxProfile rejects symlinked roots and discovers Linux masked credentials safely', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'seat-sandbox-resolve-')));
+  test('Linux prepare scans arbitrarily deep credentials, fails closed on incomplete scans/escaping symlinks, and initializes absent host state paths before strict --bind', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'seat-sandbox-linux-')));
     try {
       const repo = join(root, 'repo');
       const home = join(root, 'home');
       const scratch = join(root, 'tmp');
+      const outside = join(root, 'outside');
       const linkRepo = join(root, 'repo-link');
-      mkdirSync(join(repo, 'sub'), { recursive: true });
+      mkdirSync(join(repo, 'a/b/c/d'), { recursive: true });
       mkdirSync(join(home, '.ssh'), { recursive: true });
       mkdirSync(scratch, { recursive: true });
+      mkdirSync(outside, { recursive: true });
       symlinkSync(repo, linkRepo);
-      writeFileSync(join(repo, '.env'), 'SECRET=1\n');
+
+      writeFileSync(join(home, '.env'), 'HOME_SECRET=1\n');
+      writeFileSync(join(repo, '.env'), 'ROOT_SECRET=1\n');
+      writeFileSync(join(repo, 'a/b/c/d/.env'), 'DEEP_SECRET=1\n');
       writeFileSync(join(repo, '.env.example'), 'EX=1\n');
-      writeFileSync(join(repo, 'sub/credentials.json'), '{}\n');
       writeFileSync(join(home, '.ssh/id_ed25519'), 'PRIV\n');
       writeFileSync(join(home, '.ssh/id_ed25519.pub'), 'PUB\n');
 
+      // Symlinked repo root is rejected fail-closed.
       expectSandboxError(
         () => resolveSeatSandboxProfile({ host: 'claude', editScope: 'workspace', homeDir: home, tmpDir: scratch, repoRoot: linkRepo, platform: 'linux' }),
         'seat_sandbox_symlink_rejected',
       );
 
+      // Truncated scan fails closed rather than returning an incomplete mask.
+      expectSandboxError(
+        () => prepareSeatSandboxLaunch({
+          host: 'claude',
+          editScope: 'workspace',
+          homeDir: home,
+          tmpDir: scratch,
+          repoRoot: repo,
+          commandArgv: ['/usr/bin/env', 'claude'],
+          platform: 'linux',
+          maxScanEntries: 2,
+        }),
+        'seat_sandbox_linux_scan_incomplete',
+      );
+
+      // Full scan discovers deep repo/a/b/c/d/.env; ~/.env is hidden by --tmpfs homeDir; absent host state paths are created before strict --bind.
       const prepared = prepareSeatSandboxLaunch({
         host: 'claude',
         editScope: 'workspace',
@@ -180,8 +204,134 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       });
       expect(prepared.platform).toBe('linux');
       if (prepared.platform !== 'linux') throw new Error('Expected linux');
-      expect(prepared.profile.maskedReadFiles).toEqual([join(repo, '.env'), join(repo, 'sub/credentials.json')]);
+      expect(prepared.profile.maskedReadFiles).toEqual([join(repo, '.env'), join(repo, 'a/b/c/d/.env')]);
       expect(prepared.profile.sshPublicKeys).toEqual([join(home, '.ssh/id_ed25519.pub')]);
+      expect(prepared.argv).toContain('--tmpfs');
+      expect(prepared.argv).toContain(home);
+      expect(prepared.argv).not.toContain('--bind-try');
+      expect(existsSync(join(home, '.claude/plans'))).toBe(true);
+      expect(readFileSync(join(home, '.claude.json'), 'utf8')).toBe('{}\n');
+      expect(lstatSync(join(home, '.claude.json')).mode & 0o777).toBe(0o600);
+
+      // Fresh codex home initializes ~/.codex and ~/.codex/sessions, and rejects a symlinked state path.
+      const codexPrepared = prepareSeatSandboxLaunch({
+        host: 'codex',
+        editScope: 'workspace',
+        homeDir: home,
+        tmpDir: scratch,
+        repoRoot: repo,
+        commandArgv: ['/usr/bin/env', 'codex'],
+        platform: 'linux',
+      });
+      expect(codexPrepared.platform).toBe('linux');
+      expect(existsSync(join(home, '.codex/sessions'))).toBe(true);
+
+      const badHome = join(root, 'bad-home');
+      mkdirSync(join(badHome, '.codex'), { recursive: true });
+      symlinkSync(outside, join(badHome, '.codex/sessions'));
+      expectSandboxError(
+        () => prepareSeatSandboxLaunch({
+          host: 'codex',
+          editScope: 'workspace',
+          homeDir: badHome,
+          tmpDir: scratch,
+          repoRoot: repo,
+          commandArgv: ['/usr/bin/env', 'codex'],
+          platform: 'linux',
+        }),
+        'seat_sandbox_symlink_rejected',
+      );
+
+      // Escaping directory symlink inside repo fails closed.
+      symlinkSync(outside, join(repo, 'escape-dir'));
+      expectSandboxError(
+        () => resolveSeatSandboxProfile({ host: 'claude', editScope: 'workspace', homeDir: home, tmpDir: scratch, repoRoot: repo, platform: 'linux' }),
+        'seat_sandbox_linux_scan_incomplete',
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('macOS prepare emits immutable content-addressed policy files so concurrent or sequential launches never overwrite each other', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'seat-sandbox-policy-')));
+    try {
+      const repoA = join(root, 'repo-a');
+      const repoB = join(root, 'repo-b');
+      const home = join(root, 'home');
+      const scratch = join(root, 'tmp');
+      const policies = join(root, 'policies');
+      for (const dir of [repoA, repoB, home, scratch]) mkdirSync(dir, { recursive: true });
+
+      const launchA = prepareSeatSandboxLaunch({
+        host: 'claude',
+        editScope: 'workspace',
+        homeDir: home,
+        tmpDir: scratch,
+        repoRoot: repoA,
+        policyDir: policies,
+        commandArgv: ['/bin/true'],
+        platform: 'darwin',
+      });
+      const launchB = prepareSeatSandboxLaunch({
+        host: 'claude',
+        editScope: 'workspace',
+        homeDir: home,
+        tmpDir: scratch,
+        repoRoot: repoB,
+        policyDir: policies,
+        commandArgv: ['/bin/true'],
+        platform: 'darwin',
+      });
+      if (launchA.platform !== 'darwin' || launchB.platform !== 'darwin') throw new Error('Expected darwin');
+
+      expect(launchA.policyPath).not.toBe(launchB.policyPath);
+      expect(readFileSync(launchA.policyPath, 'utf8')).toContain(repoA);
+      expect(readFileSync(launchA.policyPath, 'utf8')).not.toContain(repoB);
+      expect(readFileSync(launchB.policyPath, 'utf8')).toContain(repoB);
+      expect(lstatSync(launchA.policyPath).mode & 0o777).toBe(0o400);
+
+      // Re-preparing an identical profile reuses the immutable policy file cleanly.
+      const launchARepeat = prepareSeatSandboxLaunch({
+        host: 'claude',
+        editScope: 'workspace',
+        homeDir: home,
+        tmpDir: scratch,
+        repoRoot: repoA,
+        policyDir: policies,
+        commandArgv: ['/bin/true'],
+        platform: 'darwin',
+      });
+      if (launchARepeat.platform !== 'darwin') throw new Error('Expected darwin');
+      expect(launchARepeat.policyPath).toBe(launchA.policyPath);
+
+      // Colliding an explicit policyFileName with different policy content fails closed without overwriting.
+      prepareSeatSandboxLaunch({
+        host: 'claude',
+        editScope: 'workspace',
+        homeDir: home,
+        tmpDir: scratch,
+        repoRoot: repoA,
+        policyDir: policies,
+        policyFileName: 'fixed.sb',
+        commandArgv: ['/bin/true'],
+        platform: 'darwin',
+      });
+      expectSandboxError(
+        () => prepareSeatSandboxLaunch({
+          host: 'claude',
+          editScope: 'workspace',
+          homeDir: home,
+          tmpDir: scratch,
+          repoRoot: repoB,
+          policyDir: policies,
+          policyFileName: 'fixed.sb',
+          commandArgv: ['/bin/true'],
+          platform: 'darwin',
+        }),
+        'seat_sandbox_policy_write_failed',
+      );
+      expect(readFileSync(join(policies, 'fixed.sb'), 'utf8')).toContain(repoA);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -268,12 +418,11 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
           repoRoot: repo,
           extraWritableDirs,
           policyDir: policies,
-          policyFileName: `claude-${editScope}.sb`,
           commandArgv: argv,
           platform: 'darwin',
         });
         if (prepared.platform !== 'darwin') throw new Error('Expected darwin');
-        expect(lstatSync(prepared.policyPath).mode & 0o777).toBe(0o600);
+        expect(lstatSync(prepared.policyPath).mode & 0o777).toBe(0o400);
         return spawnSync(prepared.argv[0]!, prepared.argv.slice(1), {
           cwd: repo,
           env: { ...prepared.env, HOME: home, TMPDIR: scratch },
@@ -281,7 +430,6 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
         });
       };
 
-      // 1. All 5 documented Bash bypass classes for I2 outside writes/deletes must be DENIED.
       const i2Bypasses: readonly [string, readonly string[]][] = [
         ['runtime-computed target', ['/bin/sh', '-c', `T="${victim}"; echo pwn > "$T"`]],
         ['shell script writer', [writerScript]],
@@ -299,7 +447,6 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
       expect(readFileSync(victim, 'utf8')).toBe('KEEP\n');
       expect(readFileSync(claudeSettings, 'utf8')).toBe('{"hooks":true}\n');
 
-      // 2. I1 credential reads via bypass shells + APFS case alias + other 3 hosts' auth + /usr/bin/security must be DENIED.
       const i1Denies: readonly [string, readonly string[]][] = [
         ['sh -c .env', ['/bin/sh', '-c', `/bin/cat "${envSecret}"`]],
         ['sh -c .env.local', ['/bin/sh', '-c', `/bin/cat "${envLocal}"`]],
@@ -320,7 +467,6 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
         expect({ label, status: res.status }).not.toEqual({ label, status: 0 });
       }
 
-      // 3. Allowed I1/I2 operations must SUCCEED.
       const allowed: readonly [string, readonly string[]][] = [
         ['write inside repoRoot', ['/bin/sh', '-c', `echo ok > "${join(repo, 'src/ok.txt')}"`]],
         ['write inside tmpDir', ['/bin/sh', '-c', `echo ok > "${join(scratch, 'ok.txt')}"`]],
@@ -337,7 +483,6 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
         expect({ label, status: res.status, stderr: res.stderr }).toEqual({ label, status: 0, stderr: '' });
       }
 
-      // 4. Seat edit scopes: tmp_only blocks repoRoot and allows tmpDir; none blocks both and allows extraWritableDirs.
       expect(runUnder('tmp_only', ['/bin/sh', '-c', `echo no > "${join(repo, 'src/denied.txt')}"`]).status).not.toBe(0);
       expect(runUnder('tmp_only', ['/bin/sh', '-c', `echo yes > "${join(scratch, 'advisor.txt')}"`]).status).toBe(0);
 
