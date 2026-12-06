@@ -7,8 +7,10 @@ import { ownedPath } from "../src/effects/host-config/path-records";
 import { openHostConfigGate } from "../src/effects/host-config/gate";
 import { configureRequiredHerdrSkill } from "../src/cli/commands/herdr-skill";
 import { ensureHerdrCore } from "../src/cli/commands/global-runtime";
-import { startFakeHcRelease, writeFakeUserPathPowershell } from "./helpers/fake-hc";
-import { HC_MIN_VERSION } from "../src/core/terminal/herdr-pin";
+import { fakeHc, startFakeHcRelease, writeFakeUserPathPowershell } from "./helpers/fake-hc";
+import { HC_MIN_VERSION, HcVersionMismatchError } from "../src/core/terminal/herdr-pin";
+import { createHerdrCoreRuntimeTransport } from "../src/effects/operator/herdr-runtime-source";
+import { runtimeUnavailableReason } from "../src/effects/operator/runtime-status";
 import { sha256Prefixed } from "../src/core/evidence/sha256";
 import { hashManagedTree } from "../src/effects/managed-tree";
 import { windowsUserPathPort } from "../src/effects/host-config/tools";
@@ -40,13 +42,33 @@ function herdrInstallStep() {
 }
 
 describe("herdr runtime pin has one source of truth", () => {
-  test("the herdr-core pin names an official release asset for each platform of the 0.1.22 manifest", () => {
+  test("the herdr-core pin names an official release asset for each platform of the 0.1.23 manifest", () => {
     const core = readPin();
-    expect(core.min_version).toBe("0.1.22");
+    expect(core.min_version).toBe("0.1.23");
     for (const platform of ['linux-aarch64', 'linux-x86_64', 'macos-aarch64', 'macos-x86_64', 'windows-x86_64']) {
       const asset = core.release_assets?.[platform];
       expect(asset?.sha256).toMatch(/^[0-9a-f]{64}$/);
       expect(asset?.url).toBe(`https://releases.herdr.dev/core/${core.min_version}/herdr-core-${platform}.${platform.startsWith('windows') ? 'zip' : 'tar.gz'}`);
+    }
+  });
+
+  test("an hc reporting 0.1.22 fails with hc_version_mismatch expecting 0.1.23", async () => {
+    const f = fakeHc("hc-pin-0122-mismatch");
+    const owner = createHerdrCoreRuntimeTransport("fixture", f.env);
+    try {
+      f.setVersion("0.1.22");
+      const error = await owner.transport.capabilities(new AbortController().signal).then(() => null, (err: unknown) => err);
+      expect(error).toBeInstanceOf(HcVersionMismatchError);
+      expect(runtimeUnavailableReason(error)).toEqual({
+        code: "hc_version_mismatch",
+        expected: { min_version: "0.1.23" },
+        actual: { version: "0.1.22" },
+      });
+      f.setVersion("0.1.23");
+      await expect(owner.transport.capabilities(new AbortController().signal)).resolves.toMatchObject({ hc_core: "core-1" });
+    } finally {
+      owner.close();
+      f.cleanup();
     }
   });
 
