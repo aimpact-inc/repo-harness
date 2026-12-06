@@ -213,13 +213,24 @@ const hasWriteAccess = (entry: Record<string, unknown>): boolean =>
   typeof entry.author_association === 'string' && WRITE_ACCESS.has(entry.author_association);
 
 /**
+ * Normalize a receipt model string to match `parseAcceptanceRecord`'s `row.model`
+ * (`null` when absent, blank, or `'unobserved'`; trimmed otherwise).
+ */
+export function reviewRecordModel(actualModel: string | null): string | null {
+  if (actualModel === null) return null;
+  const trimmed = actualModel.trim();
+  return trimmed === '' || trimmed === 'unobserved' ? null : trimmed;
+}
+
+/**
  * The URL of this reviewer's acceptance claim already on the PR for this
- * subject and round, or null. A High round has two reviews of one subject
- * (`acceptor.md` section 2.2), so both agent and seat partition the claim
- * identity: another seat with another agent posts its own claim. A claim of
- * the same agent or seat, subject and round with other fields (tier, agent,
- * seat) is a conflict: a second claim would be ambiguous and an overwrite is
- * not allowed.
+ * subject, round, seat and agent, or null. A dual round has two reviews of one
+ * subject (`acceptor.md` section 2.2), including `gatekeeper` and
+ * `gatekeeper-light` which both publish with `Seat: gatekeeper`, so `(round,
+ * subject, seat, agent)` partitions the claim identity: another agent or seat
+ * posts its own claim. A claim of the same `(round, subject, seat, agent)` with
+ * other fields (tier, owner record) is a conflict: a second claim would be
+ * ambiguous and an overwrite is not allowed.
  */
 export function findExistingClaim(
   comments: readonly Record<string, unknown>[],
@@ -239,7 +250,7 @@ export function findExistingClaim(
     const normalized = normalizeNewlines(comment.body);
     if (!normalized.startsWith('repo-harness acceptance claim\n')) return false;
     const lines = normalized.split('\n');
-    return lines.includes(roundLine) && lines.includes(subjectLine) && (lines.includes(agentLine) || lines.includes(seatLine));
+    return lines.includes(roundLine) && lines.includes(subjectLine) && lines.includes(seatLine) && lines.includes(agentLine);
   });
   const conflict = claims.find((comment) => normalizeNewlines(comment.body as string).trimEnd() !== normalizedBody.trimEnd());
   if (conflict !== undefined) {
@@ -258,8 +269,9 @@ export interface ExistingAcceptanceRecord {
 
 /**
  * The first write-access acceptance record already on the PR for this seat,
- * round, subject SHA and verdict, or null. A record for the same seat, round
- * and subject SHA with a different verdict fails closed as a conflict.
+ * reviewer identity, round, subject SHA and verdict, or null. A record for the
+ * same seat, reviewer identity, round and subject SHA with a different verdict
+ * fails closed as a conflict.
  */
 export function findExistingRecord(
   comments: readonly Record<string, unknown>[],
@@ -279,6 +291,7 @@ export function findExistingRecord(
     if (id !== null && (claimSeat === 'gatekeeper' || claimSeat === 'reviewer')) claimSeats.set(id, claimSeat);
   }
   const matchingClaimId = matchingClaimUrl === null ? null : commentId(matchingClaimUrl);
+  const expectedModel = reviewRecordModel(receipt.reviewer.actual_model);
   let matched: ExistingAcceptanceRecord | null = null;
   for (const comment of comments) {
     if (!hasWriteAccess(comment) || typeof comment.body !== 'string' || typeof comment.html_url !== 'string') continue;
@@ -294,12 +307,14 @@ export function findExistingRecord(
     if (rows === null) continue;
     for (const row of rows) {
       if (row.round !== receipt.round || row.subject_sha !== receipt.subject_sha) continue;
+      const matchesClaim = matchingClaimId !== null && row.claim === matchingClaimId;
       const rowSeat = row.seat
-        ?? (row.claim === null ? null : claimSeats.get(row.claim) ?? (matchingClaimId !== null && row.claim === matchingClaimId ? seat : null));
+        ?? (row.claim === null ? null : claimSeats.get(row.claim) ?? (matchesClaim ? seat : null));
       if (rowSeat !== seat) continue;
+      if (!matchesClaim && (row.harness !== receipt.reviewer.harness || row.model !== expectedModel)) continue;
       if (row.verdict !== receipt.verdict) {
         throw new ReviewPublishError('review_publish_conflict',
-          'the PR already has an acceptance record for ' + seat + ' subject ' + receipt.subject_sha + ' round ' + receipt.round
+          'the PR already has an acceptance record for ' + seat + ' (' + reviewerIdentity(receipt) + ') subject ' + receipt.subject_sha + ' round ' + receipt.round
           + ' with verdict ' + row.verdict + '; nothing was posted: ' + comment.html_url, 2);
       }
       if (row.claim === null) continue;

@@ -8,6 +8,9 @@ import { dirname, join } from 'node:path';
 import { taskReviewRunner } from '../../src/effects/review-runner/task-review-runner';
 import { buildReviewCommand, pullRequestSelectionFromOptions } from '../../src/cli/commands/review';
 import { renderAcceptanceClaim, renderAcceptanceRecord, validateReviewPublishReceipt } from '../../src/core/review/review-publish';
+import { claimedRows } from '../../src/core/board/review-acceptance-predicates';
+import { acceptance, reviewRecords, secondReview } from '../../src/core/board/review-rules';
+import { parseAcceptanceRecord, type BoardCommentV1, type BoardPullRequestReadV1 } from '../../src/core/board/source';
 import { parseReceipt, publishReview } from '../../src/effects/review/review-publish';
 import { AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, agyReviewSource, recordAgyReviewSession } from '../../src/effects/board/agy-review-session';
 import { readAntigravityTranscriptBytes, withAntigravityTranscript } from '../../src/effects/board/antigravity-transcript';
@@ -1281,6 +1284,150 @@ test('publish is idempotent for the same receipt, rejects conflicting verdicts, 
   expect(newHeadOut.review_url).not.toBe(firstOut.review_url);
   expect(newHeadOut.record_url).not.toBe(firstOut.record_url);
   expect(postCounts(fixture)).toEqual({ claims: 3, reviews: 3, records: 3 });
+});
+
+test('collect posts distinct rows for gatekeeper and gatekeeper-light on the same round and head, stays idempotent per receipt, and meets the dual board merge bar (#4038)', async () => {
+  const fixture = seatFixture(null);
+  fixture.gh.setScenario(publishScenario({ stateful: true }));
+  mkdirSync(fixture.directory, { recursive: true });
+  const gkLaunch = `${seatPacket('gatekeeper', PUBLISH_HEAD, 2)}\nReview launch: 11111111-a7d6-4f41-9e02-7d8825f7dbb0`;
+  const lightLaunch = `${seatPacket('gatekeeper-light', PUBLISH_HEAD, 2)}\nReview launch: 22222222-a7d6-4f41-9e02-7d8825f7dbb0`;
+  const gkPass = publishReceipt({
+    round: 2,
+    reviewer: { harness: 'pi', actual_model: 'codex/gpt-6.2-sol' },
+    verdict: 'PASS',
+    model_relation: 'different-family',
+    summary: 'Gatekeeper passed.',
+    findings: [],
+  });
+  const lightPass = publishReceipt({
+    round: 2,
+    reviewer: { harness: 'pi', actual_model: 'group/deepseek-v4.1-flash' },
+    verdict: 'PASS',
+    model_relation: 'different-family',
+    summary: 'Light gatekeeper passed.',
+    findings: [],
+  });
+  const session = (prompt: string, receipt: unknown) => [
+    JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: prompt }] } }),
+    JSON.stringify({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: receiptBlock(receipt) }] } }),
+  ].join('\n') + '\n';
+  writeFileSync(join(fixture.directory, 'gk.jsonl'), session(gkLaunch, gkPass));
+  writeFileSync(join(fixture.directory, 'light.jsonl'), session(lightLaunch, lightPass));
+
+  const collectSeat = (seat: 'gatekeeper' | 'gatekeeper-light', launch: string) =>
+    runCollect(fixture, undefined, seat, { pr: String(PUBLISH_PR), status: 'done', argv: [...piLaunchArgv().slice(0, -1), launch] });
+
+  const first = await collectSeat('gatekeeper', gkLaunch);
+  expect(first.status, first.stdout + first.stderr).toBe(0);
+  const firstOut = JSON.parse(first.stdout);
+  expect(postCounts(fixture)).toEqual({ claims: 1, reviews: 1, records: 1 });
+
+  const second = await collectSeat('gatekeeper-light', lightLaunch);
+  expect(second.status, second.stdout + second.stderr).toBe(0);
+  const secondOut = JSON.parse(second.stdout);
+  expect(secondOut.claim_url).not.toBe(firstOut.claim_url);
+  expect(secondOut.review_url).not.toBe(firstOut.review_url);
+  expect(secondOut.record_url).not.toBe(firstOut.record_url);
+  expect(postCounts(fixture)).toEqual({ claims: 2, reviews: 2, records: 2 });
+
+  // Re-collecting the same receipt from either seat stays idempotent and returns that seat's own URLs.
+  const lightRepeat = await collectSeat('gatekeeper-light', lightLaunch);
+  expect(lightRepeat.status, lightRepeat.stdout + lightRepeat.stderr).toBe(0);
+  expect(JSON.parse(lightRepeat.stdout)).toMatchObject({
+    ok: true, claim_url: secondOut.claim_url, review_url: secondOut.review_url, record_url: secondOut.record_url,
+  });
+  const gkRepeat = await collectSeat('gatekeeper', gkLaunch);
+  expect(gkRepeat.status, gkRepeat.stdout + gkRepeat.stderr).toBe(0);
+  expect(JSON.parse(gkRepeat.stdout)).toMatchObject({
+    ok: true, claim_url: firstOut.claim_url, review_url: firstOut.review_url, record_url: firstOut.record_url,
+  });
+  expect(postCounts(fixture)).toEqual({ claims: 2, reviews: 2, records: 2 });
+
+  // Both posted comments parse cleanly and satisfy the board dual-review merge bar as two distinct claimed rows.
+  const persistedComments: BoardCommentV1[] = readFileSync(join(fixture.root, 'fake-gh-state.jsonl'), 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as { kind: string; value: { html_url: string; body: string; author_association: string } })
+    .filter((entry) => entry.kind === 'comment')
+    .map((entry, index) => ({
+      url: entry.value.html_url,
+      created_at: `2026-12-06T05:00:0${index}Z`,
+      author_association: entry.value.author_association,
+      body: entry.value.body,
+    }));
+  const records = persistedComments.filter((comment) => comment.body.startsWith('repo-harness acceptance record\n'));
+  expect(records).toHaveLength(2);
+  const parsedRows = records.flatMap((record) => parseAcceptanceRecord(record) ?? []);
+  expect(parsedRows).toHaveLength(2);
+  expect(parsedRows.map((row) => row.model)).toEqual(['codex/gpt-6.2-sol', 'group/deepseek-v4.1-flash']);
+  const prRead = { state: 'open', head_sha: PUBLISH_HEAD, comments: { truncated: false, comments: persistedComments } } as unknown as BoardPullRequestReadV1;
+  const claimed = claimedRows(prRead, parsedRows);
+  expect(claimed).toHaveLength(2);
+  expect(new Set(claimed.map((row) => row.claim)).size).toBe(2);
+  expect(acceptance(prRead, { status: 'success', completed_at: '2026-12-06T05:00:00Z', contexts: [] }, ['high'], 'dual')).toMatchObject({
+    status: 'accepted',
+    via: 'record',
+  });
+  expect(secondReview(prRead, 'dual')).toBe('not_required');
+  expect(reviewRecords(prRead)).toMatchObject({
+    status: 'observed',
+    head: { gatekeeper: true, reviewer: false },
+  });
+});
+
+test('collect posts distinct rows without conflict when gatekeeper and gatekeeper-light disagree on verdict, and still rejects a verdict conflict from the same seat (#4038)', async () => {
+  const fixture = seatFixture(null);
+  fixture.gh.setScenario(publishScenario({ stateful: true }));
+  mkdirSync(fixture.directory, { recursive: true });
+  const gkLaunch = `${seatPacket('gatekeeper', PUBLISH_HEAD, 2)}\nReview launch: 33333333-a7d6-4f41-9e02-7d8825f7dbb0`;
+  const lightLaunch = `${seatPacket('gatekeeper-light', PUBLISH_HEAD, 2)}\nReview launch: 44444444-a7d6-4f41-9e02-7d8825f7dbb0`;
+  const gkFail = publishReceipt({
+    round: 2,
+    reviewer: { harness: 'pi', actual_model: 'codex/gpt-6.2-sol' },
+    verdict: 'FAIL',
+    model_relation: 'different-family',
+  });
+  const lightPass = publishReceipt({
+    round: 2,
+    reviewer: { harness: 'pi', actual_model: 'group/deepseek-v4.1-flash' },
+    verdict: 'PASS',
+    model_relation: 'different-family',
+    summary: 'Light gatekeeper passed.',
+    findings: [],
+  });
+  const session = (prompt: string, receipt: unknown) => [
+    JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: prompt }] } }),
+    JSON.stringify({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: receiptBlock(receipt) }] } }),
+  ].join('\n') + '\n';
+  writeFileSync(join(fixture.directory, 'gk.jsonl'), session(gkLaunch, gkFail));
+  writeFileSync(join(fixture.directory, 'light.jsonl'), session(lightLaunch, lightPass));
+
+  const collectSeat = (seat: 'gatekeeper' | 'gatekeeper-light', launch: string) =>
+    runCollect(fixture, undefined, seat, { pr: String(PUBLISH_PR), status: 'done', argv: [...piLaunchArgv().slice(0, -1), launch] });
+
+  const first = await collectSeat('gatekeeper', gkLaunch);
+  expect(first.status, first.stdout + first.stderr).toBe(0);
+  const firstOut = JSON.parse(first.stdout);
+
+  const second = await collectSeat('gatekeeper-light', lightLaunch);
+  expect(second.status, second.stdout + second.stderr).toBe(0);
+  const secondOut = JSON.parse(second.stdout);
+  expect(secondOut.claim_url).not.toBe(firstOut.claim_url);
+  expect(secondOut.review_url).not.toBe(firstOut.review_url);
+  expect(secondOut.record_url).not.toBe(firstOut.record_url);
+  expect(postCounts(fixture)).toEqual({ claims: 2, reviews: 2, records: 2 });
+
+  // A conflicting verdict for the same reviewer identity still fails closed without posting.
+  const conflict = await runPublish(fixture, 'gatekeeper', publishReceipt({
+    round: 2,
+    reviewer: { harness: 'pi', actual_model: 'group/deepseek-v4.1-flash' },
+    verdict: 'FAIL',
+    model_relation: 'different-family',
+  }));
+  expect(conflict.status).toBe(2);
+  expect(JSON.parse(conflict.stdout)).toMatchObject({ ok: false, error: 'review_publish_conflict', posted: [] });
+  expect(postCounts(fixture)).toEqual({ claims: 2, reviews: 2, records: 2 });
 });
 
 test('retry after review succeeds and record fails posts only the missing record', async () => {
