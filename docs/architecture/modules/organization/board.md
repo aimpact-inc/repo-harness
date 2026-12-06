@@ -1,9 +1,9 @@
 # organization/board 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:497aa45eea88b8cb7be74b2a698c743e7f6341918d4fc67eb5f914e0abf21d15" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:59bdc6f314018e26d42c21548d459e7e04a92be9913437e5d1c92c9c77b82d52" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.board`(kind `capability`)
-> **Matched Prefixes**:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
+> **Matched Prefixes**:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
 > **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
@@ -37,7 +37,7 @@ flowchart LR
 
 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- |
-| `entrypoint.board.command` | `src/cli/commands/board.ts#buildBoardCommand` | `sink.board.collect` → `src/effects/board/collect.ts#collectBoard`、`sink.board.attention` → `src/core/board/attention.ts#evaluateBoardAttention` |
+| `entrypoint.board.command` | `src/cli/commands/board.ts#buildBoardCommand` | `sink.board.collect` → `src/effects/board/collect.ts#collectBoardAsync`、`sink.board.attention` → `src/core/board/attention.ts#evaluateBoardAttention` |
 
 組件入口:
 
@@ -46,7 +46,7 @@ flowchart LR
 ### 1.3 規模信號
 
 - 規模量級:`100–200` 個文件 / `20k–50k` 行
-- 匹配前綴:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
+- 匹配前綴:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
 - 排除前綴:`src/effects/board/agy-review-session.ts`、`src/effects/board/antigravity-transcript.ts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
@@ -92,9 +92,9 @@ flowchart LR
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
-| `component.board.assets-layer` | Board (assets) | `2–5` 個文件 / `20–50` 行 | 未宣告 |
+| `component.board.assets-layer` | Board (assets) | `2–5` 個文件 / `50–100` 行 | 未宣告 |
 | `component.board.cli` | Board (cli) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.board.core` | Board (core) | `50–100` 個文件 / `10k–20k` 行 | 未宣告 |
+| `component.board.core` | Board (core) | `50–100` 個文件 / `20k–50k` 行 | 未宣告 |
 | `component.board.effects` | Board (effects) | `20–50` 個文件 / `10k–20k` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
