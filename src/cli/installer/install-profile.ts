@@ -12,7 +12,7 @@ import { namingTomlFile } from '../../core/host-config/toml-fragment';
 import { migrateCodexConfigRecords, planCodexConfigMigration } from './codex-config-migration';
 import { migrateJsonConfigRecords, planJsonConfigMigration } from './json-config-migration';
 import { antigravityDirMatches, pathRecordIsCurrent, pathRecordKey, pathRecordsDigest, readPathRecords, readPathRecordSet, registerSupportedPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
-import { HostConfigError, type FileRecord, type FragmentRecord, type HostPath, type PathCommitted, type PathRecord, type PathRecordHost, type PathRecordKind, type RetiredMaterial, type Sha256 } from '../../core/host-config/types';
+import { fragmentHasOwnershipProof, HostConfigError, type FileRecord, type FragmentRecord, type HostPath, type PathCommitted, type PathRecord, type PathRecordHost, type PathRecordKind, type RetiredMaterial, type Sha256 } from '../../core/host-config/types';
 import type { TargetId } from './types';
 import { globalContextBackupEligible, globalContextPath } from './global-context';
 import { acquireRuntimeTransactionLock, assertRuntimeTransactionContext, globalRuntimeScope, runtimeTransactionLockRelativePath, runtimeTransactionRoot, withRuntimeTransactionContext, type RuntimeTransactionContext, type RuntimeTransactionLock, type RuntimeTransactionScope } from '../../effects/locking/runtime-transaction-lock';
@@ -1153,24 +1153,34 @@ function retirementPreviewItems(
   return [];
 }
 
-/** Revert Claude adapters by recorded fragment, without adopting entries from the live file. */
-export function retireClaudeHookAdapters(env: NodeJS.ProcessEnv, preview = false) {
-  const path = join(requireHome(env), '.claude', 'settings.json');
-  const gate = openHostConfigGate({ env, preview });
-  const own = gate.recorded(path).filter(({ owner, selector }) =>
-    owner === 'core' && (selector.startsWith('hooks.') || selector === 'statusLine'));
-  const entries = gate.revert([path], { owner: 'core', selectors: own.map(entry => entry.selector), requireJsonObject: true });
-  return { entries, items: entries.flatMap(entry => retirementPreviewItems(entry, own)) };
+function isOwnedClaudeAdapter(record: FragmentRecord): boolean {
+  return record.owner === 'core' && (record.selector.startsWith('hooks.') || record.selector === 'statusLine')
+    && fragmentHasOwnershipProof(record);
 }
 
-function previewAdoptedArchitectureRevert(
+/** Revert Claude adapters with a gate write or historical record as proof of ownership. */
+export function retireClaudeHookAdapters(env: NodeJS.ProcessEnv, preview = false) {
+  const path = join(requireHome(env), '.claude', 'settings.json');
+  const migrationOptions = { adoptHooks: 'historical' } as const;
+  if (!preview) migrateJsonConfigRecords(env, [path], migrationOptions);
+  const gate = openHostConfigGate({ env, preview });
+  const own = gate.recorded(path).filter(isOwnedClaudeAdapter);
+  const entries = gate.revert([path], { owner: 'core', selectors: own.map(entry => entry.selector), requireJsonObject: true });
+  const items = entries.flatMap(entry => retirementPreviewItems(entry, own));
+  const adoption = preview ? planJsonConfigMigration(env, [path], migrationOptions)?.files[0]?.adoption : undefined;
+  if (adoption) items.push(...previewAdoptedRetirement(env, path, adoption, isOwnedClaudeAdapter));
+  return { entries, items };
+}
+
+function previewAdoptedRetirement(
   env: NodeJS.ProcessEnv,
   path: string,
   adopted: HostConfigAdoption,
+  select: (fragment: FragmentRecord) => boolean,
 ): CodegraphRetirementPreviewItem[] {
   const resolved = resolveHostPath(hostConfigPaths(env), path);
   const all: FragmentRecord[] = adopted.fragments.map((fragment) => ({ file: resolved, ...fragment }));
-  const own = all.filter((fragment) => fragment.owner === 'architecture');
+  const own = all.filter(select);
   if (!own.length) return [];
   const { observation, bytes } = observeFile(resolved);
   const requestedPresent = lstatSync(resolve(path), { throwIfNoEntry: false }) !== undefined;
@@ -1221,7 +1231,7 @@ export function previewCodegraphHostConfigRetirement(
         }
       } else {
         const migration = planCodexConfigMigration(env);
-        if (migration?.adoption) items.push(...previewAdoptedArchitectureRevert(env, codexPath, migration.adoption));
+        if (migration?.adoption) items.push(...previewAdoptedRetirement(env, codexPath, migration.adoption, fragment => fragment.owner === 'architecture'));
       }
     } catch (error) {
       unplanned.push({ target: 'codex', reason: error instanceof Error ? error.message : String(error) });
@@ -1244,7 +1254,7 @@ export function previewCodegraphHostConfigRetirement(
       if (unrecordedClaude.length) {
         const migration = planJsonConfigMigration(env, unrecordedClaude, { adoptHooks: false });
         for (const file of migration?.files ?? []) {
-          items.push(...previewAdoptedArchitectureRevert(env, file.path, file.adoption));
+          items.push(...previewAdoptedRetirement(env, file.path, file.adoption, fragment => fragment.owner === 'architecture'));
         }
       }
     } catch (error) {

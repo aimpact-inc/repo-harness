@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, rmSync } from 'node:f
 import { join } from 'node:path';
 import { sha256Prefixed } from '../../core/evidence/sha256';
 import { fileFormatOf, fragmentFormat } from '../../core/host-config/registry';
-import { HostConfigError, type FileFormat, type FileRecord, type FragmentRecord, type HostConfigLedger, type Sha256 } from '../../core/host-config/types';
+import { fragmentHasOwnershipProof, HostConfigError, type FileFormat, type FileRecord, type FragmentRecord, type HostConfigLedger, type Sha256 } from '../../core/host-config/types';
 import { globalRuntimeScope, runtimeTransactionRoot } from '../locking/runtime-transaction-lock';
 import { pathRecordIsCurrent } from './path-records';
 import {
@@ -141,17 +141,8 @@ export interface FragmentDiff {
   readonly state: FragmentStatus['state'];
   readonly rh: Sha256 | null;
   readonly current: Sha256 | null;
-  /** With `showValues` only: rh's text when the ledger proves rh wrote what the file holds, else `userValue`; null when the file holds no text there. */
+  /** With `showValues` only: rh's text when the ledger proves ownership of what the file holds, else `userValue`; null when the file holds no text there. */
   readonly value?: string | null;
-}
-
-/**
- * The ledger proves that rh wrote the text: the file holds the recorded text,
- * and the record is not a migration's adopted text (`preimage` equal to it),
- * which an earlier rh version or the user may have written.
- */
-function provedRhText(record: FragmentRecord, text: string): boolean {
-  return record.inserted !== '' && text === record.inserted && record.preimage !== record.inserted;
 }
 
 export function configDiff(env: NodeJS.ProcessEnv, target: string, options: { readonly showValues?: boolean } = {}): { readonly path: string; readonly fragments: readonly FragmentDiff[] } {
@@ -167,7 +158,7 @@ export function configDiff(env: NodeJS.ProcessEnv, target: string, options: { re
     const diff = { owner: entry.owner, selector: entry.selector, kind: entry.kind, state: fragmentState(text, entry),
       rh: entry.inserted === '' ? null : hash(entry.inserted), current: typeof text === 'string' ? hash(text) : null };
     if (!options.showValues) return diff;
-    return { ...diff, value: typeof text !== 'string' ? null : provedRhText(entry, text) ? text : userValue(text) };
+    return { ...diff, value: typeof text !== 'string' ? null : text === entry.inserted && fragmentHasOwnershipProof(entry) ? text : userValue(text) };
   });
   return { path, fragments };
 }

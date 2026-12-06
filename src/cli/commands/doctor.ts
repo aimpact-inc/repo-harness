@@ -8,6 +8,7 @@
 
 import { bunGlobalPackageRoot, expectedSkillProjections, skillLinkMatches, type SkillProjection } from '../installer/skill-projection';
 import { defaultPluginSelection, installStateStatus, readInstallState, type InstallState } from '../installer/install-profile';
+import { openHostConfigGate } from '../../effects/host-config/gate';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../../effects/host-config/install-state';
 import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
@@ -392,13 +393,26 @@ function checkCliUpdate(target: DoctorTarget): DoctorCheckResult {
   return { id, describe, status: 'ok', detail: `current=${CLI_VERSION}; latest=${latest.version}` };
 }
 
-function checkTargetInstall(target: (typeof ALL_TARGETS)[number], cloud: boolean): DoctorCheckResult {
+function checkTargetInstall(target: (typeof ALL_TARGETS)[number], cloud: boolean, securityReport: SecurityScanReport): DoctorCheckResult {
   const id = `${target.id}-adapter`;
   const describe = `${target.displayName} global adapter`;
   const inactive = { id, describe, status: 'na' as const, detail: 'The cloud profile installs no hook adapters.' };
   if (cloud && target.id === 'claude') return inactive;
   const det = target.detect('global');
-  if (cloud && !det.alreadyConfigured) return inactive;
+  if (cloud && !det.alreadyConfigured) {
+    const diagnostic = securityReport.findings.find(finding => finding.filePath === det.configPath && finding.ruleId === 'invalid-json');
+    if (diagnostic) {
+      try {
+        const recorded = openHostConfigGate().recorded(diagnostic.filePath);
+        if (recorded.some(entry => entry.owner === 'core' && entry.selector.startsWith('hooks.'))) {
+          return { id, describe, status: 'fail', detail: `${diagnostic.filePath}: ${diagnostic.summary}` };
+        }
+      } catch (error) {
+        return { id, describe, status: 'fail', detail: (error as Error).message };
+      }
+    }
+    return inactive;
+  }
   if (!det.installed) {
     return {
       id,
@@ -784,7 +798,7 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
   checks.push(checkCliUpdate(target));
   for (const target of ALL_TARGETS) {
     if (target.supportsLocation('global')) {
-      checks.push(checkTargetInstall(target, cloud));
+      checks.push(checkTargetInstall(target, cloud, securityReport));
     }
   }
   checks.push(checkCodexTrustState(), ...checkAntigravityHooks(process.env, cloud), checkAntigravityGlobalRules(), checkAntigravitySkills());

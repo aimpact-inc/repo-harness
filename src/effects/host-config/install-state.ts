@@ -265,11 +265,18 @@ export interface LegacyManifestSurface {
   readonly path: string;
   readonly managed_marker: string | null;
   readonly content_hash: string | null;
+  readonly coreManagedFile: boolean;
 }
 
 function legacySurfaces(manifest: readonly unknown[]): LegacyManifestSurface[] {
   return manifest.flatMap((raw) => isRecord(raw) && typeof raw.path === 'string'
-    ? [{ path: raw.path, managed_marker: typeof raw.managed_marker === 'string' ? raw.managed_marker : null, content_hash: typeof raw.content_hash === 'string' ? raw.content_hash : null }]
+    ? [{
+      path: raw.path,
+      managed_marker: typeof raw.managed_marker === 'string' ? raw.managed_marker : null,
+      content_hash: typeof raw.content_hash === 'string' ? raw.content_hash : null,
+      coreManagedFile: raw.owner === 'core' && raw.type === 'managed-file' && raw.symlink_target === null
+        && raw.authority === 'repo-harness-install-transaction' && raw.removal === 'managed-surfaces-only',
+    }]
     : []);
 }
 

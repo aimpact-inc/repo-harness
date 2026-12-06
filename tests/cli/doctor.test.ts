@@ -5,6 +5,8 @@ import { installStateStatus, ownerForInstallPath, readInstallState, retireWazaHo
 import { installSelectionCommand, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { hashManagedTree } from '../../src/effects/managed-tree';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
+import { jsonFragment } from '../../src/core/host-config/json-fragment';
+import { openHostConfigGate } from '../../src/effects/host-config/gate';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
@@ -26,6 +28,7 @@ import {
   runDoctor,
   type CheckStatus,
   type DoctorPorts,
+  type DoctorReport,
 } from '../../src/cli/commands/doctor';
 import { advisorTimerLogPath, appendAdvisorTimerLog } from '../../src/effects/board/advisor-timer-log';
 import { resolveSeatRuntimeCommand } from '../../src/effects/board/seats-configuration';
@@ -1274,12 +1277,13 @@ describe('doctor install profile', () => {
         fs.writeFileSync(statePath, JSON.stringify({ protocol: 5, ...versions(['architecture', 'product']), selection: ['architecture', 'product'], profile,
           transaction_id: 'doctor-profile', applied_at: '2026-12-01T00:00:00.000Z', previous: null }));
       };
+      const readReport = (): DoctorReport => JSON.parse(spawnSync('bun', [path.join(root, 'src/cli/index.ts'), 'doctor', '--json'], { cwd: envRoot.root, encoding: 'utf-8', env }).stdout);
       const rows = () => {
-        const report = JSON.parse(spawnSync('bun', [path.join(root, 'src/cli/index.ts'), 'doctor', '--json'], { cwd: envRoot.root, encoding: 'utf-8', env }).stdout);
+        const report = readReport();
         return Object.fromEntries(report.checks
-          .filter((entry: { id: string }) => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher', 'board-advisor-timer',
+          .filter(entry => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher', 'board-advisor-timer',
             'claude-adapter', 'codex-adapter', 'antigravity-native-activation', 'antigravity-direct-command'].includes(entry.id))
-          .map((entry: { id: string; status: string; remote_only?: string[] }) => [entry.id, entry.id === 'install-profile' ? [entry.status, entry.remote_only ?? null] : entry.status]));
+          .map(entry => [entry.id, entry.id === 'install-profile' ? [entry.status, entry.remote_only ?? null] : entry.status]));
       };
       write('cloud');
       expect(rows()).toEqual({
@@ -1290,11 +1294,19 @@ describe('doctor install profile', () => {
       seedGlobalPackageFixture(env);
       const codexHooks = path.join(envRoot.home, '.codex', 'hooks.json');
       fs.mkdirSync(path.dirname(codexHooks), { recursive: true });
-      const hooks = JSON.stringify({ hooks: buildManagedHooks('codex', env) });
-      fs.writeFileSync(codexHooks, hooks);
+      const { Stop, ...hooks } = buildManagedHooks('codex', env);
+      fs.writeFileSync(codexHooks, JSON.stringify({ hooks }));
+      openHostConfigGate({ env }).apply([{ path: codexHooks, fragments: [
+        { owner: 'core', selector: 'hooks.Stop[default]', kind: 'add', strategy: jsonFragment, value: Stop![0] },
+      ] }]);
+      const installed = fs.readFileSync(codexHooks, 'utf8');
       expect(rows()).toMatchObject({ 'claude-adapter': 'na', 'codex-adapter': 'ok' });
       expect(installStateStatus(readInstallState(env)!, env).probes.core?.evidence).toContain(codexHooks);
-      expect(fs.readFileSync(codexHooks, 'utf8')).toBe(hooks);
+      expect(fs.readFileSync(codexHooks, 'utf8')).toBe(installed);
+      fs.writeFileSync(codexHooks, '{ malformed');
+      expect(readReport().checks.find(check => check.id === 'codex-adapter')).toMatchObject({
+        status: 'fail', detail: expect.stringContaining(`${codexHooks}: Could not parse JSON`),
+      });
       // Only the read-only tool inventory asks hc for its version; no check reads seats or timers.
       const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf-8').split('\n').filter(Boolean) : [];
       expect(calls.filter(call => call !== '--version')).toEqual([]);

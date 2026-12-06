@@ -228,6 +228,7 @@ export interface AdoptedFragment {
   readonly kind: FragmentRecord['kind'];
   readonly inserted: string;
   readonly preimage?: string;
+  readonly historical_ownership?: FragmentRecord['historical_ownership'];
 }
 
 /**
@@ -870,7 +871,8 @@ function fileFragments(plan: FilePlan, recorded: readonly FragmentRecord[]): Fra
       const container = previous?.created ?? created;
       return { file: plan.file, owner, selector, kind: previous?.kind ?? kind, inserted: text, ...(container ? { created: container } : {}),
         ...(previous?.separator !== undefined ? { separator: previous.separator } : {}),
-        ...(previous?.preimage !== undefined ? { preimage: previous.preimage } : {}) };
+        ...(previous?.preimage !== undefined ? { preimage: previous.preimage } : {}),
+        ...(previous?.historical_ownership !== undefined ? { historical_ownership: previous.historical_ownership } : {}) };
     }),
   ];
 }

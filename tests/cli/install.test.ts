@@ -7,6 +7,7 @@ import { spawnSync, type SpawnSyncReturns } from 'child_process';
 import { previewHostConfig, resolveOverrides, runInstall, runUninstall } from '../../src/cli/commands/install';
 import { NO_OVERRIDES } from '../../src/core/host-config/override';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
+import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { routesForHost } from '../../src/cli/hook/route-registry';
 import { CLAUDE_STATUS_LINE_PIPE, claudeTarget } from '../../src/cli/installer/targets/claude';
 import type { Location } from '../../src/cli/installer/types';
@@ -19,7 +20,7 @@ import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { antigravityHookCommands, checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
 import { isRepoHarnessManagedHookCommand, MANAGED_TAG } from '../../src/core/adoption/managed-hook-config';
 import { planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
-import { buildAntigravityHooks, buildHookCommand, buildManagedHooks, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
+import { buildAntigravityHooks, buildHookCommand, buildManagedHooks, canonicalManagedHookProjection, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
 
 const ROOT = path.join(import.meta.dir, '..', '..');
@@ -1430,7 +1431,61 @@ describe('cloud hook adapters', () => {
     expect(openHostConfigGate({ env }).recorded(settings)).toEqual([]);
   }));
 
-  test('cloud previews show intact hook removal alongside a kept edited status line', () => withProfileHome((env, rh) => {
+  test('cloud switch preserves released Claude entries adopted during a Codex-only install', () => withProfileHome((env, rh) => {
+    const settings = path.join(env.HOME!, '.claude', 'settings.json');
+    const hook = { type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' };
+    const statusLine = { type: 'command', command: `: ${MANAGED_TAG}; exec repo-harness-hook statusline` };
+    const original = `${JSON.stringify({ hooks: { Stop: [{ hooks: [hook] }] }, statusLine }, null, 2)}\n`;
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(settings, original);
+
+    const local = rh('install', '--target', 'codex', '--profile', 'local', '--no-cli', '--no-plugins', '--no-external-skills');
+    expect(local.status, local.stdout + local.stderr).toBe(0);
+    expect(openHostConfigGate({ env }).recorded(settings).map(({ selector, inserted, preimage }) => [selector, inserted === preimage]))
+      .toEqual([['hooks.Stop[default]', true], ['statusLine', true]]);
+
+    const cloud = rh(...installArgs, 'cloud');
+    expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
+    expect(fs.readFileSync(settings, 'utf8')).toBe(original);
+  }));
+
+  test('cloud switch retires manifest-proven Claude hooks and a receipt-proven status line', () => withProfileHome((env, rh) => {
+    const settings = path.join(env.HOME!, '.claude', 'settings.json');
+    const stop = { hooks: [{ type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' }] };
+    const user = { hooks: [{ type: 'command', command: 'echo user hook' }] };
+    const statusLine = { type: 'command', command: `: ${MANAGED_TAG}; exec repo-harness-hook statusline` };
+    const hooks = { Stop: [stop, user] };
+    const original = `${JSON.stringify({ theme: 'dark', hooks, statusLine }, null, 2)}\n`;
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(settings, original);
+    recordLegacyInstallOwnership([], env);
+    const statePath = installStateFixturePath(env);
+    const legacy = JSON.parse(fs.readFileSync(statePath, 'utf8'));
+    legacy.ownership_manifest.push({
+      owner: 'core', path: settings, type: 'managed-file', authority: 'repo-harness-install-transaction',
+      removal: 'managed-surfaces-only', symlink_target: null, managed_marker: MANAGED_TAG,
+      content_hash: sha256Prefixed(JSON.stringify(canonicalManagedHookProjection(hooks))),
+    });
+    fs.writeFileSync(statePath, JSON.stringify(legacy));
+    fs.writeFileSync(path.join(path.dirname(statePath), 'configuration-restore.json'), JSON.stringify({
+      protocol: 1, changes: [{ path: settings, selector: 'statusLine', before: null, installed: JSON.stringify(statusLine), active: true }],
+    }));
+
+    const preview = rh(...installArgs, 'cloud', '--dry-run', '--json');
+    expect(preview.status, preview.stdout + preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout).host_config.items).toEqual(expect.arrayContaining([
+      { path: settings, selector: 'hooks.Stop[default]', action: 'remove' },
+      { path: settings, selector: 'statusLine', action: 'remove' },
+    ]));
+    expect(fs.readFileSync(settings, 'utf8')).toBe(original);
+
+    const cloud = rh(...installArgs, 'cloud');
+    expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
+    expect(JSON.parse(fs.readFileSync(settings, 'utf8'))).toEqual({ theme: 'dark', hooks: { Stop: [user] } });
+    expect(JSON.parse(fs.readFileSync(statePath, 'utf8'))).toMatchObject({ protocol: 5, profile: 'cloud' });
+  }));
+
+  test('cloud previews and apply report intact hook removal alongside a kept edited status line', () => withProfileHome((env, rh) => {
     const settings = path.join(env.HOME!, '.claude', 'settings.json');
     const stop = 'hooks.Stop[default]';
     const gate = openHostConfigGate({ env });
@@ -1453,6 +1508,14 @@ describe('cloud hook adapters', () => {
       ]));
     }
     expect(fs.readFileSync(settings, 'utf8')).toBe(before);
+    const update = runTransactionalRuntimeRefresh({
+      target: 'claude', env, cwd: env.HOME, updateMode: true, installCli: false, syncSkill: false, externalSkills: false,
+    });
+    expect(update.exitCode, update.stdout + update.stderr).toBe(0);
+    const retirement = update.steps.find(step => step.step === 'retire Claude hook adapters');
+    expect(retirement?.detail).toContain(`reverted entries: ${stop}`);
+    expect(retirement?.detail).toContain('kept user entries: statusLine');
+    expect(JSON.parse(fs.readFileSync(settings, 'utf8'))).toEqual({ statusLine: { type: 'command', command: 'echo custom status' } });
   }));
 
   test('Antigravity install dry-run refuses the cloud profile', () => withProfileHome((env, rh) => {

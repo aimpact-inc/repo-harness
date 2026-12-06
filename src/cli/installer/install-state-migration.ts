@@ -104,7 +104,10 @@ export function migrateInstallState(env: NodeJS.ProcessEnv, parentTransaction?: 
   if (parseProtocol3InstallState(readRawInstallState(env), installProfileStatePath(env)) !== null) {
     // The section records of the host files leave with the manifest, so their migrations read it first.
     migrateCodexConfigRecords(env);
-    migrateJsonConfigRecords(env, profile === 'cloud' ? [join(requireHome(env), '.claude.json')] : undefined);
+    if (profile === 'cloud') {
+      const home = requireHome(env);
+      migrateJsonConfigRecords(env, [join(home, '.claude.json'), join(home, '.claude', 'settings.json')], { adoptHooks: 'historical' });
+    } else migrateJsonConfigRecords(env);
   }
   const plan = planInstallStateMigration(env);
   if (plan === null) return;

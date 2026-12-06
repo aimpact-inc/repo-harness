@@ -1870,8 +1870,11 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     const step = 'retire Claude hook adapters';
     try {
       const { entries } = retireClaudeHookAdapters(env);
-      if (entries.length) steps.push({ step, status: 'ok', detail: entries.map(({ path, action, kept }) =>
-        `${action} ${path}${kept?.length ? `; kept user entries: ${kept.join(', ')}` : ''}`).join('; ') });
+      if (entries.length) steps.push({ step, status: 'ok', detail: entries.map(({ path, action, changed, kept }) => [
+        `${action} ${path}`,
+        ...(changed?.length ? [`reverted entries: ${changed.join(', ')}`] : []),
+        ...(kept?.length ? [`kept user entries: ${kept.join(', ')}`] : []),
+      ].join('; ')).join('; ') });
     } catch (error) {
       steps.push({ step, status: 'failed', detail: (error as Error).message });
       return finalizeRuntimeResult(steps);

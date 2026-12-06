@@ -107,6 +107,13 @@ export interface FragmentRecord {
   readonly created?: string;
   /** For a fragment that the one-shot migration adopted: its text when adopted, kept across refreshes so that a refreshed value stays recoverable. */
   readonly preimage?: string;
+  /** Historical record that independently proved ownership of the adopted preimage. */
+  readonly historical_ownership?: 'manifest' | 'receipt';
+}
+
+/** The recorded text comes from a gate write or a historically proved adoption. */
+export function fragmentHasOwnershipProof(record: FragmentRecord): boolean {
+  return record.inserted !== '' && (record.preimage !== record.inserted || record.historical_ownership !== undefined);
 }
 
 /**
