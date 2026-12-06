@@ -730,7 +730,7 @@ export async function applySeatsSettings(
         if (candidate !== null && candidate.model !== null && !seatModelShapeValid(candidate.runtime, candidate.model)) {
           throw new SeatsConfigurationError('seat_model_invalid', `The model at ${seatConfigField(id, 'model')} is not valid for ${candidate.runtime}.`);
         }
-        next = decodeSeatsSection(withSeatConfig(previous, id, candidate), true);
+        next = decodeSeatsSection(withSeatConfig(config.seats === undefined ? requested : previous, id, candidate), true);
       } else {
         next = decodeSeatsSection(requested);
       }

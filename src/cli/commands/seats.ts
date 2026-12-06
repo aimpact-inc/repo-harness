@@ -38,7 +38,7 @@ import { recordLifecycleEvents } from '../../effects/board/lifecycle-index';
 import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/planner-consult';
 import { runCouncilConsult } from '../../effects/board/planner-consult';
 import { formatSeatPool, unavailableDefaultSeatReason } from '../../core/board/seat-pool';
-import { applySeatsSettings, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-configuration';
+import { applySeatsSettings, readSeatsConfiguration, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-configuration';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect';
 import { withSeatLine } from '../../core/board/seat-line';
@@ -258,7 +258,7 @@ export async function addCustomSeat(
   if (!isCustomWorkerSeatId(rawId)) {
     throw new SeatsConfigurationError('seat_id_invalid', 'Custom seat id must match ^worker-[a-z0-9][a-z0-9-]{0,30}$ and cannot be a built-in seat.');
   }
-  const { revision, base_seats } = readSeatsConfigurationForEditing(env);
+  const { revision, base_seats } = readSeatsConfiguration(env);
   if (getSeatConfig(base_seats, rawId) !== null) {
     throw new SeatsConfigurationError('seat_already_exists', `Custom seat ${rawId} already exists. Use rh seats set ${rawId} to change it.`);
   }
@@ -307,7 +307,8 @@ export async function setSeat(
   if (!hasChange) {
     throw new SeatsConfigurationError('config_invalid', 'Specify at least one field to update (--runtime, --model, --effort, --tools, --fleet, or --advisor-model).');
   }
-  const { revision, base_seats } = readSeatsConfigurationForEditing(env);
+  const editing = readSeatsConfigurationForEditing(env);
+  const { revision, base_seats } = editing.has_stored_seats ? editing : readSeatsConfiguration(env);
   const before = getSeatConfig(base_seats, rawId);
   if (!isBuiltinSeatId(rawId) && before === null) {
     throw new SeatsConfigurationError('seat_not_found', `Custom seat ${rawId} does not exist. Use rh seats add ${rawId} to create it.`);
@@ -385,7 +386,8 @@ export async function removeCustomSeat(
   if (!isCustomWorkerSeatId(rawId)) {
     throw new SeatsConfigurationError('seat_id_invalid', 'Custom seat id must match ^worker-[a-z0-9][a-z0-9-]{0,30}$ and cannot be a built-in seat.');
   }
-  const { revision, base_seats } = readSeatsConfigurationForEditing(env);
+  const editing = readSeatsConfigurationForEditing(env);
+  const { revision, base_seats } = editing.has_stored_seats ? editing : readSeatsConfiguration(env);
   const before = getSeatConfig(base_seats, rawId);
   if (before === null) {
     throw new SeatsConfigurationError('seat_not_found', `Custom seat ${rawId} is not configured.`);

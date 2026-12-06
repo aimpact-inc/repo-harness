@@ -1,7 +1,7 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { createHmac } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { devNull, tmpdir } from 'node:os';
 import { delimiter, dirname, join, relative } from 'node:path';
 import { Command } from 'commander';
@@ -3649,6 +3649,112 @@ test('multi-parent emitCapacityReadyIfEligible keeps standalone workshop intake 
   expect(mixedNotice?.text).toContain('[rh-notice] capacity-ready #3810');
   expect(mixedNotice?.text).toContain('standalone=#3861');
   expect(mixedNotice?.text).toContain('workshop batch via orch-adv dual sign-off');
+});
+
+test.skipIf(process.platform === 'win32')('live watch advisor tick resolves seats and quota once across advisor check, standalone intake, and multiple active parents (#4031)', async () => {
+  const repo = createTempGitRepo('rh-autopilot-single-probe-');
+  const bin = mkdtempSync(join(tmpdir(), 'rh-autopilot-single-probe-bin-'));
+  const ghCallsPath = join(bin, 'gh-calls.jsonl');
+  const previousGhBin = process.env.REPO_HARNESS_GH_BIN;
+  try {
+    const fakeGh = join(bin, 'gh');
+    writeFileSync(fakeGh, `#!${process.execPath}
+require('node:fs').appendFileSync(${JSON.stringify(ghCallsPath)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+process.stderr.write('offline fixture\\n');
+process.exit(1);
+`, { mode: 0o755 });
+    process.env.REPO_HARNESS_GH_BIN = fakeGh;
+
+    const sent: Array<{ readonly terminal: string; readonly text: string }> = [];
+    const host = {
+      ...fakeTimerHost(sent),
+      ownTerminal: () => ({ status: 'observed' as const, address: 't-timer', state: 'live' as const, repository: '1186405141' }),
+    };
+    expect(advisorTimerTerminalRepository(host)).toBe(1186405141);
+
+    let clock = Date.parse('2026-12-03T10:00:00.000Z');
+    startAutopilot({ repo_root: repo, source: AUTOPILOT_LOCAL_AUTHORITY, cadence_minutes: 60, now: new Date(clock) });
+    let workers = 5;
+    let readSeatsCalls = 0;
+    let readQuotaCalls = 0;
+
+    const tick = advisorTimerTicker({
+      repository_id: 1186405141,
+      repo_root: repo,
+      host,
+      ports: {
+        readState: () => readAutopilotState(repo),
+        recordTick: now => recordAutopilotAdvisorTick({ repo_root: repo, now }),
+        readParents: () => {
+          const base = fakeParents([3799, 3810], clock);
+          return {
+            ...base,
+            open_issues: [
+              ...(base.open_issues ?? []),
+              {
+                number: 3861,
+                title: 'Standalone #3861',
+                url: 'https://github.com/aimpact-inc/repo-harness/issues/3861',
+                created_at: new Date(clock).toISOString(),
+                updated_at: new Date(clock).toISOString(),
+                parent_number: null,
+                sub_issues: { total: 0, completed: 0 },
+                labels: ['tier:low', 'route:simple_fast'],
+                blocker_count: 0,
+                author_login: 'owner',
+              },
+            ],
+          };
+        },
+        readBoardSnapshot: () => ({
+          issues: [{ number: 3861, updated_at: new Date(clock).toISOString() }],
+          pull_requests: [],
+          plans: [],
+          complete: true,
+        }),
+        readOrchestratorSpace: () => 'sp1',
+        reconcileAttentionWatch: () => ({ address: 'w1', started: false }),
+        readSeats: () => {
+          readSeatsCalls += 1;
+          return readSeats();
+        },
+        readQuota: () => {
+          readQuotaCalls += 1;
+          return healthyQuotaReport(clock);
+        },
+        seatTerminals: () => ({
+          status: 'observed',
+          terminals: [
+            fakeAdvisorTerminal('t10', 'idle', 'advisor'),
+            fakeAdvisorTerminal('t61s', 'idle', 'orchestrator'),
+            ...Array.from({ length: workers }, (_, i) => fakeAdvisorTerminal(`tw-${i}`, 'working', 'worker')),
+          ],
+        }),
+        isAdvisorInReset: () => false,
+      },
+    });
+
+    await tick(new Date(clock));
+    workers = 4;
+    clock += 60 * 60_000;
+    readSeatsCalls = 0;
+    readQuotaCalls = 0;
+    rmSync(ghCallsPath, { force: true });
+
+    await tick(new Date(clock), 'worker_changed');
+
+    const ghCalls = existsSync(ghCallsPath)
+      ? readFileSync(ghCallsPath, 'utf8').trim().split('\n').filter(Boolean)
+      : [];
+    // Standalone intake plus both active parents ran, yet seats and quota were resolved once for the whole tick.
+    expect(ghCalls.length).toBeGreaterThanOrEqual(3);
+    expect(readSeatsCalls).toBe(1);
+    expect(readQuotaCalls).toBe(1);
+  } finally {
+    if (previousGhBin === undefined) delete process.env.REPO_HARNESS_GH_BIN;
+    else process.env.REPO_HARNESS_GH_BIN = previousGhBin;
+    rmSync(bin, { recursive: true, force: true });
+  }
 });
 
 const standbyRepo = 'aimpact-inc/repo-harness';

@@ -1105,7 +1105,7 @@ process.exit(1);
     const signedOut = f.run();
     expect(signedOut.status, signedOut.stderr).toBe(0);
     const signedOutRow = decodeSeatPool(JSON.parse(signedOut.stdout)).seats.find(entry => entry.seat === 'worker');
-    expect(signedOutRow?.excluded).toContainEqual(expect.objectContaining({ model: 'zai/glm-5.3-flash', status: 'signed_out', hint: 'Run pi auth login.' }));
+    expect(signedOutRow?.excluded).toContainEqual(expect.objectContaining({ model: 'zai/glm-5.3-flash', status: 'signed_out', hint: 'Set ZAI_API_KEY for Pi.' }));
 
     writePiFixture(f.bin, 'process.exit(2);\n');
     const unknown = f.run();

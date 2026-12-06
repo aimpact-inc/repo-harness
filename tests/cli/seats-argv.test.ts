@@ -4829,4 +4829,103 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  test.skipIf(process.platform === "win32")("rh seats add and set on unsaved seats preserve detected advisor and worker-neon routes instead of writing the static preset (#4031)", () => {
+    const home = mkdtempSync(join(tmpdir(), "seats-add-detected-"));
+    const bin = join(home, "bin");
+    try {
+      mkdirSync(bin, { recursive: true });
+      const gitBin = Bun.which("git");
+      if (gitBin !== null) symlinkSync(gitBin, join(bin, "git"));
+      const acpPackageDir = join(home, ".pi", "packages", "pi-antigravity-acp-provider");
+      mkdirSync(acpPackageDir, { recursive: true });
+      writeFileSync(join(acpPackageDir, "package.json"), JSON.stringify({ name: "pi-antigravity-acp-provider", version: "0.4.0" }));
+      mkdirSync(join(home, ".pi", "agent"), { recursive: true });
+      writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ shellPath: stubShell(home, "good-shell", GOOD_PROBE_OUTPUT) }));
+      writeFileSync(join(bin, "claude"), `#!${process.execPath}
+const args = process.argv.slice(2).join(' ');
+if (args === '--version') { console.log('99.0.0 (Claude Code)'); process.exit(0); }
+if (args === 'auth status --json') { console.log(JSON.stringify({ loggedIn: true })); process.exit(0); }
+if (!args.startsWith('-p --input-format stream-json')) process.exit(9);
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.request?.subtype === 'list_models') {
+    console.log(JSON.stringify({ type: 'control_response', response: { request_id: msg.request_id, subtype: 'success', response: { models: [{ value: 'opus' }, { value: 'sonnet' }] } } }));
+  }
+});
+`, { mode: 0o755 });
+      writeFileSync(join(bin, "codex"), `#!${process.execPath}
+const args = process.argv.slice(2).join(' ');
+if (args === 'app-server --help') { console.log('Usage: codex app-server'); process.exit(0); }
+if (args === '--version') { console.log('codex-cli 99.0.0'); process.exit(0); }
+if (args === 'login status') { console.error('Logged in using ChatGPT'); process.exit(0); }
+require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.method === 'initialize') console.log(JSON.stringify({ id: msg.id, result: {} }));
+  if (msg.method === 'model/list') console.log(JSON.stringify({ id: msg.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } }));
+  if (msg.method === 'config/read') console.log(JSON.stringify({ id: msg.id, result: { config: { model: 'gpt-6.2-sol' } } }));
+});
+`, { mode: 0o755 });
+      writeFileSync(join(bin, "pi"), `#!${process.execPath}
+const args = process.argv.slice(2).join(' ');
+if (args === 'list') {
+  console.log(${JSON.stringify(`User packages:\n  npm:pi-antigravity-acp-provider@0.4.0\n    ${acpPackageDir}`)});
+  process.exit(0);
+}
+if (args === 'auth check --provider zai --json --no-refresh') {
+  console.log(JSON.stringify({ status: 'not_ready', provider: 'zai', reason: 'credentials_not_configured' }));
+  process.exit(1);
+}
+process.exit(0);
+`, { mode: 0o755 });
+      const configPath = join(home, ".repo-harness", "config.json");
+      const writeUnsavedConfig = () => {
+        mkdirSync(dirname(configPath), { recursive: true });
+        writeFileSync(configPath, JSON.stringify({
+          agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { docs: [], review: [] }, default_docs: null },
+        }));
+      };
+      writeUnsavedConfig();
+
+      withRepository(home, "rh", cwd => {
+        const runIsolated = (args: string[]) => {
+          const { CLAUDE_CONFIG_DIR: _c, PI_CODING_AGENT_DIR: _p, OAR_ANTIGRAVITY_BIN: _a, ...base } = process.env;
+          return spawnSync(process.execPath, [CLI, "seats", ...args], {
+            cwd,
+            env: {
+              ...base,
+              HOME: home,
+              REPO_HARNESS_HOME: join(home, ".repo-harness"),
+              BUN_INSTALL: join(home, ".bun"),
+              PATH: bin,
+            },
+            encoding: "utf8",
+          });
+        };
+
+        // 1) `rh seats add` on unsaved Seats preserves detected Claude advisor and Pi worker-neon (never saves unavailable agy).
+        const added = runIsolated(["add", "worker-extra", "--runtime", "claude", "--model", "opus", "--json"]);
+        expect(added.status, added.stderr).toBe(0);
+        const afterAdd = JSON.parse(readFileSync(configPath, "utf8")).seats;
+        expect(afterAdd.advisor).toMatchObject({ runtime: "claude", model: "opus" });
+        expect(afterAdd["worker-neon"]).toMatchObject({ runtime: "pi", model: "antigravity-acp/gemini-4-neon" });
+        expect(afterAdd.custom["worker-extra"]).toMatchObject({ runtime: "claude", model: "opus" });
+
+        const advisorArgv = runIsolated(["argv", "advisor", "--json"]);
+        expect(advisorArgv.status, advisorArgv.stderr).toBe(0);
+        expect(JSON.parse(advisorArgv.stdout)).toMatchObject({ source: "seats", runtime: "claude" });
+
+        // 2) `rh seats set` on unsaved Seats also seeds from detected routes rather than the static preset.
+        writeUnsavedConfig();
+        const updated = runIsolated(["set", "worker", "--runtime", "claude", "--model", "opus", "--json"]);
+        expect(updated.status, updated.stderr).toBe(0);
+        const afterSet = JSON.parse(readFileSync(configPath, "utf8")).seats;
+        expect(afterSet.worker).toMatchObject({ runtime: "claude", model: "opus" });
+        expect(afterSet.advisor).toMatchObject({ runtime: "claude", model: "opus" });
+        expect(afterSet["worker-neon"]).toMatchObject({ runtime: "pi", model: "antigravity-acp/gemini-4-neon" });
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
 });
