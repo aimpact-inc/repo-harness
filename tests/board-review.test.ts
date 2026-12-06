@@ -4,8 +4,9 @@ import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, r
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { extractOpenReviewPublishThreads, parseReviewPacket, planReview, renderReviewInputDocument, reviewGateSkip, reviewInputRelativePath, reviewPacket, type ReviewDecisionV1, type ReviewOpenThreadsStateV1, type ReviewSeat } from '../src/core/board/review';
-import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, syncWorktreeCodeGraph, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
+import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, runReview, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
 import { recordPluginSelection } from './helpers/install-ownership';
+import { shellQuote } from '../src/core/shell-quote';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION } from '../src/effects/board/agy-review-session';
 import { emptySeatPoolProbe, type SeatPoolProbe } from '../src/core/board/seat-pool';
@@ -192,7 +193,6 @@ function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: 
     comments, tabs,
     worktree: () => ({ path: '/tmp/w' }),
     comment: (_pr, body) => { comments.push(body); return `https://example.test/c${comments.length}`; },
-    syncCodeGraph: () => ({ status: 'ready' }),
     writeReviewInputFile: () => '/tmp/w/.repo-harness/review-input/1-1.md',
     resolveSpace: () => ({ id: 's', tabs: [] }),
     seatTerminals: () => [],
@@ -1278,11 +1278,11 @@ test('extractOpenReviewPublishThreads and delta reviewPacket split PRRT_ (local)
   expect(cloudExtracted).toEqual([
     { id: '101', round: 1, finding: 'P1 cloud-id-on-local', url: 'https://github.com/o/r/pull/1#discussion_r101' },
   ]);
-  const cloudPacket = reviewPacket(deltaDecision, deltaStart, 'codex', { status: 'observed', threads: cloudExtracted }, undefined, 'cloud');
+  const cloudPacket = reviewPacket(deltaDecision, deltaStart, 'codex', { status: 'observed', threads: cloudExtracted }, 'cloud');
   expect(cloudPacket).toContain('Open review-publish threads eligible for confirmed_fixed (copy the numeric root comment IDs below):');
   expect(cloudPacket).toContain('- 101 | P1 cloud-id-on-local (round 1) | https://github.com/o/r/pull/1#discussion_r101');
   expect(cloudPacket).toContain('<root comment IDs of earlier-round threads whose fixes you confirmed at this head, or use []>');
-  const cloudUnavailable = reviewPacket(deltaDecision, deltaStart, 'codex', { status: 'unavailable', reason: 'gh api failed' }, undefined, 'cloud');
+  const cloudUnavailable = reviewPacket(deltaDecision, deltaStart, 'codex', { status: 'unavailable', reason: 'gh api failed' }, 'cloud');
   expect(cloudUnavailable).toContain(
     'Open review-publish threads eligible for confirmed_fixed: unavailable (gh api failed); inspect open review-publish threads on PR #42 before setting confirmed_fixed.',
   );
@@ -1608,7 +1608,6 @@ test('executeReview writes offline review-input packet into real linked worktree
     const p = ports({
       worktree: () => ({ path: ignoredCase.worktree }),
       writeReviewInputFile: undefined,
-      syncCodeGraph: () => ({ status: 'unavailable', reason: 'Authorization: Bearer cg-secret' }),
       pullRequests: new Map([[1, pr(1, { closes: [10], required_check: { status: 'success', completed_at: '2026-12-03T12:00:00Z', contexts: [{ name: 'Required / CI', status: 'success' }] } })]]),
       readIssueBody: () => ({ status: 'unavailable', issue: 10, reason: 'gh issue read timeout' }),
       readPullRequestBody: () => ({ status: 'observed', text: 'Closes #10\ndemo_secret_token=secret-value-123' }),
@@ -1616,15 +1615,14 @@ test('executeReview writes offline review-input packet into real linked worktree
     const res = await executeReview(plan([pr(1, { closes: [10] })]), context, p);
     expect(res.started).toHaveLength(1);
     expect(p.comments[0]).toContain('\nRound: 1\n');
+    expect(existsSync(join(ignoredCase.worktree, '.codegraph'))).toBe(false);
     const writtenPath = join(ignoredCase.worktree, reviewInputRelativePath(1, 1));
     expect(existsSync(writtenPath)).toBe(true);
     const content = readFileSync(writtenPath, 'utf8');
     expect(content).toContain('unavailable: gh issue read timeout');
     expect(content).toContain('demo_secret_token=[REDACTED]');
     expect(content).not.toContain('secret-value-123');
-    expect(content).toContain('codegraph: unavailable');
-    expect(content).not.toContain('Authorization:');
-    expect(content).not.toContain('cg-secret');
+    expect(content).not.toMatch(/codegraph:/iu);
     expect(content).toContain('Required / CI: success');
     // Re-running refreshes a valid harness-owned packet cleanly, while local user edits refuse overwrite.
     expect(() => ensureWorktreeReviewInputFile(ignoredCase.worktree, 1, 1, `${content}`)).not.toThrow();
@@ -1637,8 +1635,7 @@ test('executeReview writes offline review-input packet into real linked worktree
 
     const packet = (p.tabs[0]!.argv as string[]).at(-1)!;
     expect(packet).toContain('Read .repo-harness/review-input/1-1.md first (online fallback: gh pr view 1 --comments)');
-    expect(packet).toContain('codegraph: unavailable');
-    expect(packet).not.toContain('Authorization:');
+    expect(packet).not.toMatch(/codegraph:/iu);
     gitIn(ignoredCase.primary, 'worktree', 'remove', '--force', ignoredCase.worktree);
     expect(existsSync(excludeFile) ? readFileSync(excludeFile, 'utf8') : null).toBe(excludeBefore);
   } finally {
@@ -1807,8 +1804,8 @@ test('executeReview writes offline review-input packet into real linked worktree
   }
 });
 
-test('review-input writer and guarded CodeGraph sync refuse symlinks escaping worktree and degrade gracefully on sync failure (#3861)', () => {
-  const base = mkdtempSync(join(tmpdir(), 'rh-cg-symlink-'));
+test('review-input writer refuses symlinks escaping worktree and production worktree start + runReview create no .codegraph directory or codegraph packet lines (#3861, #4056)', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'rh-review-prep-'));
   try {
     const wt = join(base, 'wt');
     const outside = join(base, 'outside');
@@ -1817,32 +1814,123 @@ test('review-input writer and guarded CodeGraph sync refuse symlinks escaping wo
     symlinkSync(outside, join(wt, '.repo-harness'));
     expect(() => ensureWorktreeReviewInputFile(wt, 1, 1, 'x')).toThrow('unsafe review-input path');
 
-    const cgWt = join(base, 'cg-wt');
-    mkdirSync(cgWt, { recursive: true });
-    symlinkSync(outside, join(cgWt, '.codegraph'));
-    let calledPort = false;
-    const symlinkRes = syncWorktreeCodeGraph(cgWt, {
-      port: {
-        syncWorktreeIndex: () => {
-          calledPort = true;
-          return { status: 'ready' };
-        },
-      },
-    });
-    expect(calledPort).toBe(false);
-    expect(symlinkRes.status).toBe('unavailable');
+    // Production `rh worktrees start` + `rh board review` preparation path (`runReview`) on a real Git primary
+    // containing `.codegraph/` and `.codegraph-wsl/` creates zero `.codegraph/` directory in the task/review
+    // checkout and emits zero `codegraph:` lines in the review-input document or launched review packet (#4056).
+    const gitEnv = withoutRepositorySelectingGitEnv();
+    const gitIn = (cwd: string, ...args: readonly string[]) => {
+      const res = spawnSync('git', ['-C', cwd, ...args], { env: gitEnv, encoding: 'utf8' });
+      expect(res.status, res.stderr).toBe(0);
+      return res.stdout.trim();
+    };
+    const primary = join(base, 'primary');
+    const origin = join(base, 'origin.git');
+    const reviewWt = join(base, 'review-wt');
+    const fakeHome = join(base, 'home');
+    mkdirSync(primary, { recursive: true });
+    mkdirSync(fakeHome, { recursive: true });
+    gitIn(primary, 'init', '-b', 'main');
+    writeFileSync(join(primary, '.gitignore'), '.ai/\n.repo-harness/\n.codegraph/\n.codegraph-wsl/\n', 'utf8');
+    writeFileSync(join(primary, 'index.ts'), 'export const value = 1;\n', 'utf8');
+    gitIn(primary, 'add', '.');
+    gitIn(primary, '-c', 'user.email=test@example.com', '-c', 'user.name=Test', 'commit', '-m', 'init');
+    gitIn(base, 'init', '--bare', '-b', 'main', origin);
+    gitIn(primary, 'remote', 'add', 'origin', origin);
+    gitIn(primary, 'push', '-u', 'origin', 'main');
 
-    const okWt = join(base, 'ok-wt');
-    mkdirSync(join(okWt, 'scripts'), { recursive: true });
-    writeFileSync(join(okWt, 'scripts', 'ensure-codegraph.sh'), '#!/bin/sh\nexit 99\n', 'utf8');
-    const failRes = syncWorktreeCodeGraph(okWt, {
-      port: { syncWorktreeIndex: () => ({ status: 'unavailable', reason: 'codegraph unavailable' }) },
+    const primaryDbBytes = Buffer.from('SQLite format 3\0primary-review-codegraph\n');
+    mkdirSync(join(primary, '.codegraph'), { recursive: true });
+    writeFileSync(join(primary, '.codegraph/codegraph.db'), primaryDbBytes);
+    mkdirSync(join(primary, '.codegraph-wsl'), { recursive: true });
+    writeFileSync(join(primary, '.codegraph-wsl/marker.txt'), 'wsl-primary\n');
+
+    const runEnv: NodeJS.ProcessEnv = { ...process.env, HOME: fakeHome, REPO_HARNESS_HOME: fakeHome };
+    recordPluginSelection(runEnv);
+    if (process.platform !== 'win32') {
+      const repoRoot = join(import.meta.dir, '..');
+      const ghStub = join(base, 'gh');
+      writeFileSync(
+        ghStub,
+        `#!/bin/sh\nprintf '%s\\n' ${shellQuote(JSON.stringify({ number: 10, title: 'Review prep', state: 'OPEN', url: 'https://github.com/example/repo/issues/10' }))}\n`,
+        { mode: 0o755 },
+      );
+      const started = spawnSync(
+        process.execPath,
+        [
+          '--preload', join(repoRoot, 'tests/helpers/protected-helper-host.ts'),
+          join(repoRoot, 'src/cli/index.ts'), 'worktrees', 'start', '--issue', '10', '--branch', 'feat/1', '--path', reviewWt, '--json',
+        ],
+        { cwd: primary, env: { ...runEnv, PROTECTED_HELPER_TEST_GH: ghStub, PROTECTED_HELPER_TEST_HOME: fakeHome }, encoding: 'utf8' },
+      );
+      expect(started.status, `${started.stderr}\n${started.stdout}`).toBe(0);
+    } else {
+      gitIn(primary, 'worktree', 'add', '-b', 'feat/1', reviewWt, 'HEAD');
+    }
+    const headSha = gitIn(reviewWt, 'rev-parse', 'HEAD');
+
+    const placed: HerdrSeatPlacement[] = [];
+    const mediumPr = pr(1, {
+      head_ref: 'feat/1',
+      head_sha: headSha,
+      base_ref: 'main',
+      base_sha: headSha,
+      tier: 'medium',
+      dual_review: false,
+      writer_family: 'anthropic',
+      closes: [10],
+      required_check: { status: 'success', completed_at: '2026-12-06T00:00:00Z', contexts: [{ name: 'Required / CI', status: 'success' }] },
     });
-    expect(failRes).toEqual({ status: 'unavailable', reason: 'codegraph unavailable' });
-    const readyRes = syncWorktreeCodeGraph(okWt, {
-      port: { syncWorktreeIndex: () => ({ status: 'ready' }) },
-    });
-    expect(readyRes).toEqual({ status: 'ready' });
+    const result = await withReviewLock('4056', async (lock) => runReview({
+      repo_root: primary,
+      parent: 1,
+      dry_run: false,
+      env: runEnv,
+      locked_board: { board: board([mediumPr]), lock },
+      host: {
+        hcVersion: () => ({ status: 'observed', version: '0.1.23' }),
+        seatTerminals: () => ({ status: 'observed', terminals: [] }),
+        closeoutTerminals: () => ({ status: 'observed', terminals: [] }),
+        advisorSend: () => ({ status: 'unavailable', reason: 'unused' }),
+        seatRead: () => ({ status: 'unavailable', reason: 'unused' }),
+        childProcessCounts: () => ({ status: 'observed', counts: new Map() }),
+        closeTerminal: () => ({ status: 'closed' }),
+      },
+      gh_runner: args => {
+        if (args.some(arg => arg.startsWith('repos/{owner}/{repo}/issues/1/comments?'))) return { status: 0, stdout: '[]' };
+        if (args.includes('repos/{owner}/{repo}/pulls/1')) return { status: 0, stdout: JSON.stringify({ body: 'Closes #10' }) };
+        if (args.includes('repos/{owner}/{repo}/issues/10')) return { status: 0, stdout: JSON.stringify({ title: 'Issue 10', body: '## Goal\nVerify clean review prep.' }) };
+        if (args[0] === 'pr' && args[1] === 'comment' && args[2] === '1') return { status: 0, stdout: 'https://example.test/m1\n' };
+        throw new Error(`unexpected gh args: ${args.join(' ')}`);
+      },
+      launch: async (_seat, _labels, _cwd, route) => {
+        if (route.id === null) throw new Error('expected an available review route');
+        return { argv: [route.seat.runtime], tab: 'review', runtime: route.seat.runtime };
+      },
+      ports: {
+        probeSeatPool: () => [
+          { ...emptySeatPoolProbe('codex', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
+          { ...emptySeatPoolProbe('claude', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
+        ],
+        resolveSpace: () => ({ id: 's1', tabs: [] }),
+        placePane: placement => { placed.push(placement); },
+      },
+    }), runEnv);
+
+    expect(result).not.toBeNull();
+    expect(result!.refused).toEqual([]);
+    expect(result!.started).toHaveLength(1);
+    expect(existsSync(join(reviewWt, '.codegraph'))).toBe(false);
+    expect(existsSync(join(reviewWt, '.codegraph-wsl'))).toBe(false);
+    expect(readFileSync(join(primary, '.codegraph/codegraph.db')).equals(primaryDbBytes)).toBe(true);
+    const reviewInput = readFileSync(join(reviewWt, reviewInputRelativePath(1, 1)), 'utf8');
+    expect(reviewInput).not.toMatch(/codegraph:/iu);
+    expect(placed).toHaveLength(1);
+    const launchedArgv = placed[0]!.command === 'tab.new' ? placed[0]!.args.argv as readonly string[] : placed[0]!.argv;
+    const launchedPacket = launchedArgv.at(-1)!;
+    expect(launchedPacket).toContain('Read .repo-harness/review-input/1-1.md first');
+    expect(launchedPacket).not.toMatch(/codegraph:/iu);
+    expect(gitIn(reviewWt, 'status', '--porcelain')).toBe('');
+    expect(gitIn(primary, 'status', '--porcelain')).toBe('');
   } finally {
     rmSync(base, { recursive: true, force: true });
   }

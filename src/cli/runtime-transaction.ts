@@ -21,7 +21,6 @@ import { publishCandidateReconciliationCapability } from './commands/candidate-r
 import { sha256Prefixed } from '../core/evidence/sha256';
 import { windowsProtectedHelperConfigPath } from '../effects/runtime/protected-helper-platform';
 import { providerSkillLock } from '../effects/host-skill-roots';
-import type { AntigravityMcpUndo } from '../effects/host-config/gate';
 import { withHostConfigFileTransaction } from '../effects/host-config/transaction-files';
 import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, planSkillSync, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
 import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPluginLine } from './installer/selection-lines';
@@ -58,7 +57,6 @@ export interface GlobalRuntimeCommandOptions {
   hooks?: string | false;
   externalSkills?: boolean;
   withObsidianSkills?: boolean;
-  codegraph?: boolean;
   reportLanguage?: string;
   json?: boolean;
   /** `--plugins a,b` gives a string; `--no-plugins` gives false; neither gives undefined. */
@@ -82,24 +80,23 @@ export interface ResolveOptionalRuntimeDepsOptions {
 }
 
 /**
- * Resolve the two user-selectable optional dependencies (external skills,
- * CodeGraph) for the `init`/`install` global runtime bootstrap.
+ * Resolve the user-selectable optional dependency (external skills) for the
+ * `install` global runtime bootstrap.
  *
- * Non-interactive (non-TTY, or `--json`): mutable external skills are opt-in;
- * CodeGraph follows the command's explicit/default option value.
+ * Non-interactive (non-TTY, or `--json`): mutable external skills follow the
+ * command's explicit/default option value.
  *
- * Interactive: for each item not explicitly passed on the CLI (i.e. its
- * option value source isn't `'cli'`), prompt; Enter/`y` keeps the command's
- * configured default, `n` skips it. Explicit flags are honored without prompting.
+ * Interactive: when not explicitly passed on the CLI (i.e. its option value
+ * source isn't `'cli'`), prompt; Enter/`n` skips it, `y` installs it. Explicit
+ * flags are honored without prompting.
  */
 export async function resolveOptionalRuntimeDeps(
   rawOpts: GlobalRuntimeCommandOptions,
   cmd: OptionSourceLookup | undefined,
   opts: ResolveOptionalRuntimeDepsOptions,
-): Promise<{ externalSkills: boolean; codegraph: boolean }> {
+): Promise<{ externalSkills: boolean }> {
   let externalSkills = rawOpts.externalSkills === true;
-  let codegraph = rawOpts.codegraph === true;
-  if (!opts.interactive) return { externalSkills, codegraph };
+  if (!opts.interactive) return { externalSkills };
 
   const input = opts.input ?? process.stdin;
   const output = opts.output ?? process.stdout;
@@ -110,15 +107,10 @@ export async function resolveOptionalRuntimeDeps(
       output.write('\n');
       externalSkills = answer === 'y' || answer === 'yes';
     }
-    if (cmd?.getOptionValueSource('codegraph') !== 'cli') {
-      const answer = (await rl.question('Install CodeGraph CLI and configure its MCP server? [y/N]: ')).trim().toLowerCase();
-      output.write('\n');
-      codegraph = answer === 'y' || answer === 'yes';
-    }
   } finally {
     rl.close();
   }
-  return { externalSkills, codegraph };
+  return { externalSkills };
 }
 
 /** A selection on its way into a host transaction: its kind, the setup set (`run`) and the recorded set (`record`). */
@@ -142,12 +134,11 @@ export function runTransactionalSelectionProjection(
     migrateInstallState(transactionEnv);
     if (options.hostAdapters !== false) migrateRuntimeHostConfig(transactionEnv);
     const transaction = beginInstallHostTransaction(runtimeHostMutationPaths(transactionEnv), transactionEnv, { runtimeLock: lock });
-    let antigravityMcpRevert: AntigravityMcpUndo | undefined;
-    const rollback = (cause: unknown) => rollbackRuntimeTransaction(transaction, cause, antigravityMcpRevert);
+    const rollback = (cause: unknown) => rollbackRuntimeTransaction(transaction, cause);
     let result: GlobalRuntimeResult;
     try {
       withHostConfigFileTransaction(transaction.backup_root, () => {
-        prepareInstallSelectionSwitch(selected.record, transactionEnv, transaction.backup_root, undo => { antigravityMcpRevert = undo; });
+        prepareInstallSelectionSwitch(selected.record, transactionEnv, transaction.backup_root);
       });
       if (plugins.includes('architecture')) registerArchitecturePlugin();
       result = runGlobalRuntimeSetup({ ...options, plugins, runtimeLock: lock, transaction: transaction.backup_root });
@@ -184,10 +175,9 @@ function restoreTransactionBytes(transaction: ReturnType<typeof beginInstallHost
 }
 
 /** The ledger rollback also takes out a Pi package entry that the transaction recorded. */
-function rollbackRuntimeTransaction(transaction: ReturnType<typeof beginInstallHostTransaction>, cause: unknown,
-  antigravityMcpRevert?: AntigravityMcpUndo): void {
+function rollbackRuntimeTransaction(transaction: ReturnType<typeof beginInstallHostTransaction>, cause: unknown): void {
   const failures: unknown[] = [];
-  try { rollbackInstallHostTransaction(transaction, { antigravityMcpUndo: antigravityMcpRevert }); } catch (error) { failures.push(error); }
+  try { rollbackInstallHostTransaction(transaction); } catch (error) { failures.push(error); }
   if (failures.length) {
     const errors = [cause, ...failures];
     throw new AggregateError(errors, `runtime transaction failed and compensation was incomplete: ${errors.map(error => error instanceof Error ? error.message : String(error)).join('; ')}`);
@@ -381,21 +371,16 @@ export async function runGlobalRuntimeBootstrap(
     process.exit(0);
   }
   const interactive = process.stdin.isTTY === true && process.stdout.isTTY === true && rawOpts.json !== true;
-  // Waza and Mermaid are core and fetched by default; CodeGraph follows the architecture plugin.
-  const defaults = { externalSkills: true, codegraph: plugins.includes('architecture') };
+  // Waza and Mermaid are core and fetched by default.
   const selectedDefaults = {
     externalSkills: cmd?.getOptionValueSource('externalSkills') === 'cli'
       ? rawOpts.externalSkills !== false
-      : defaults.externalSkills,
-    codegraph: cmd?.getOptionValueSource('codegraph') === 'cli'
-      ? rawOpts.codegraph !== false && defaults.codegraph
-      : defaults.codegraph,
+      : true,
   };
-  const { externalSkills, codegraph } = interactive
+  const { externalSkills } = interactive
     ? await resolveOptionalRuntimeDeps({
         ...rawOpts,
         externalSkills: selectedDefaults.externalSkills,
-        codegraph: selectedDefaults.codegraph,
       }, cmd, { interactive })
     : selectedDefaults;
   const transaction = runTransactionalSelectionProjection({ selection, run: plugins, record }, {
@@ -406,7 +391,6 @@ export async function runGlobalRuntimeBootstrap(
     hostAdapters: rawOpts.hooks !== false,
     externalSkills,
     obsidianSkills: rawOpts.withObsidianSkills === true,
-    codegraph,
     reportLanguage: rawOpts.reportLanguage === undefined ? undefined : parseReportLanguageFlag(rawOpts.reportLanguage),
     overrides,
   }, (transaction, result) => (

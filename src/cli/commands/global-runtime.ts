@@ -38,12 +38,14 @@ import { gitChildEnv } from "../../effects/git/runner";
 import { leftoverCheckWarning } from "./upgrade";
 import { skillTreeSha256 } from "../../effects/skill-tree-integrity";
 import {
+  formatRetiredCodegraphHostConfigEntry,
   ownerForInstallPath,
   withHostConfigTransaction,
   migrateRuntimeHostConfig,
   recoverRetiredAgentFleet,
   requireInstallState,
   retireAgentFleet,
+  retireCodegraphHostConfig,
 } from "../installer/install-profile";
 import {
   enabledPlugins,
@@ -97,7 +99,6 @@ export interface GlobalRuntimeOptions {
   hostAdapters?: boolean;
   externalSkills?: boolean;
   obsidianSkills?: boolean;
-  codegraph?: boolean;
   /** The plugin selection to project. Omitted, the recorded selection of the install state. */
   plugins?: readonly PluginId[];
   /** The host profile to project. Omitted, the recorded profile of the install state, or `local` with no state. */
@@ -942,7 +943,8 @@ function reconcileWithInstalledCandidate(
     host_adapters: opts.hostAdapters !== false,
     external_skills: opts.externalSkills === true,
     obsidian_skills: opts.obsidianSkills === true,
-    codegraph: opts.codegraph ?? true,
+    // Protocol 3 candidates (0.39.0..0.39.2) require boolean `codegraph`; disable on pinned rollback.
+    codegraph: false,
     report_language: opts.reportLanguage,
     ...(opts.overrides?.length ? { overrides: opts.overrides } : {}),
   };
@@ -1571,47 +1573,18 @@ export function configureProtectedHelperPlatform(
   }
 }
 
-function ensureCodegraphCli(cwd: string, bunExecutable: string, codegraphVersion: string, env?: NodeJS.ProcessEnv, refresh = false): GlobalRuntimeStep {
-  const codegraphPackage = `@colbymchenry/codegraph@${codegraphVersion}`;
-  const check = runProcess("codegraph", ["--version"], cwd, env);
-  if (!refresh && check.status === "ok") return withStepName(check, "ensure CodeGraph CLI", "present");
-  const install = runProcess(bunExecutable, ["add", "-g", codegraphPackage], cwd, env);
-  if (install.status !== "ok") return withStepName(install, "ensure CodeGraph CLI", codegraphPackage);
-  const recheck = runProcess("codegraph", ["--version"], cwd, env);
-  if (recheck.status === "ok") {
-    if (refresh) {
-      let installedVersion: unknown = null;
-      try {
-        const globalPackageRoot = bunGlobalPackageRoot(env);
-        const codegraphRoot = globalPackageRoot === null
-          ? null
-          : findInstalledPackageRoot(globalPackageRoot, "@colbymchenry/codegraph");
-        installedVersion = codegraphRoot === null ? null : readPackageManifest(codegraphRoot).version;
-      } catch (error) {
-        return {
-          ...recheck,
-          step: "ensure CodeGraph CLI",
-          status: "failed",
-          detail: `CodeGraph package readback failed: ${error instanceof Error ? error.message : String(error)}`,
-        };
-      }
-      if (installedVersion !== codegraphVersion) {
-        return {
-          ...recheck,
-          step: "ensure CodeGraph CLI",
-          status: "failed",
-          detail: `CodeGraph readback mismatch: expected ${codegraphVersion}, got ${String(installedVersion)}`,
-        };
-      }
-    }
-    return withStepName(recheck, "ensure CodeGraph CLI", refresh ? `updated=${codegraphVersion}` : "installed");
+export const RETIRED_CODEGRAPH_HOST_CONFIG_STEP = 'retire CodeGraph host configuration';
+
+function retireCodegraphHostConfigStep(env: NodeJS.ProcessEnv, transaction: string, target: InstallTargetSpec): GlobalRuntimeStep | null {
+  const step = RETIRED_CODEGRAPH_HOST_CONFIG_STEP;
+  try {
+    const entries = retireCodegraphHostConfig(env, transaction, target);
+    if (!entries.length) return null;
+    const detail = entries.map(formatRetiredCodegraphHostConfigEntry).join('; ');
+    return { step, status: 'ok', detail };
+  } catch (error) {
+    return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
   }
-  return {
-    ...recheck,
-    step: "ensure CodeGraph CLI",
-    status: "failed",
-    detail: `${codegraphPackage} installed, but codegraph is not on PATH`,
-  };
 }
 
 export const HERDR_CORE_STEP = "ensure herdr-core (hc)";
@@ -2085,24 +2058,13 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     steps.push({ step: "cross-review skills", status: "skipped", detail: "cross-review and peer-runtime plugins not selected" });
   }
 
-  // CodeGraph follows the architecture plugin; `codegraph` only allows it.
-  if (!plugins.includes('architecture')) {
-    steps.push({ step: "ensure CodeGraph CLI", status: "skipped", detail: "architecture plugin not selected" });
-    steps.push({ step: "configure CodeGraph MCP", status: "skipped", detail: "architecture plugin not selected" });
-  } else if (opts.codegraph ?? updateMode) {
-    const setup = architecturePort('setup');
-    const codegraphPort = architecturePort('codegraph');
-    const ensure = isArchitectureUnavailable(setup)
-      ? { step: "ensure CodeGraph CLI", status: "failed" as const, detail: setup.message }
-      : isArchitectureUnavailable(codegraphPort)
-        ? { step: "ensure CodeGraph CLI", status: "failed" as const, detail: codegraphPort.message }
-        : ensureCodegraphCli(cwd, bunExecutable, setup.codegraphVersion, env, updateMode);
-    steps.push(ensure);
-    if (ensure.status === "ok" && !isArchitectureUnavailable(codegraphPort)) steps.push(codegraphPort.configureMcp(cwd, target, env));
-    else steps.push({ step: "configure CodeGraph MCP", status: "skipped", detail: "CodeGraph CLI install failed" });
-  } else {
-    steps.push({ step: "ensure CodeGraph CLI", status: "skipped", detail: "disabled" });
-    steps.push({ step: "configure CodeGraph MCP", status: "skipped", detail: "disabled" });
+  // One-shot migration strictly in `rh update`: remove unchanged rh-recorded CodeGraph host entries for the selected target inside the file transaction.
+  if (updateMode && opts.hostAdapters !== false && opts.transaction !== undefined && steps.every((step) => step.status !== "failed")) {
+    const retirement = retireCodegraphHostConfigStep(env, opts.transaction, target);
+    if (retirement) {
+      steps.push(retirement);
+      if (retirement.status === "failed") return finalizeRuntimeResult(steps);
+    }
   }
 
   if (profile === 'cloud') {

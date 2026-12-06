@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { architecturePort, isArchitectureUnavailable, type CodegraphPort } from '../../core/architecture/contracts';
 import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
 import { collectBoard, type BoardCollectInput, BoardCollectError, readIssueComments, readRepositoryId, runGh, runGhText } from './collect';
 import { isPathInside } from '../path-containment';
@@ -19,7 +18,6 @@ import {
   REVIEW_LAUNCH_LINE,
   REVIEW_START_HEADER,
   REVIEW_START_STATUS_HEADER,
-  type ReviewCodeGraphStateV1,
   type ReviewDecisionV1,
   type ReviewIssueReadV1,
   type ReviewOpenThreadsStateV1,
@@ -96,7 +94,6 @@ export type ReviewPortOverrides = Partial<Pick<
   | 'openReviewThreads'
   | 'readPullRequestBody'
   | 'readIssueBody'
-  | 'syncCodeGraph'
   | 'writeReviewInputFile'
   | 'resolveSpace'
   | 'placePane'
@@ -146,8 +143,6 @@ export interface ReviewPorts {
   readonly readPullRequestBody?: (pr: number) => ReviewTextReadV1;
   /** Read a closed issue title and body for the offline review input file. */
   readonly readIssueBody?: (issue: number) => ReviewIssueReadV1;
-  /** Guarded CodeGraph sync hook run in the PR worktree before launching review seats. */
-  readonly syncCodeGraph?: (worktreePath: string) => ReviewCodeGraphStateV1;
   /** Write `.repo-harness/review-input/<pr>-<round>.md` safely into the worktree and return its absolute path. */
   readonly writeReviewInputFile?: (worktreePath: string, pr: number, round: number, content: string) => string;
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
@@ -428,7 +423,6 @@ function worktreeAt(input: Pick<ReviewInput, 'repo_root'>, headRef: string, head
   return head.stdout.trim() === headSha ? { path } : { refusal: `the worktree of ${headRef} is at ${head.stdout.trim()}, not at the PR head ${headSha}` };
 }
 
-const CODEGRAPH_SYNC_TIMEOUT_MS = 30_000;
 const REVIEW_INPUT_IGNORE_ENTRY = '.repo-harness/review-input/';
 
 export function readGhPullRequestBody(input: ReviewGhInput, pr: number): ReviewTextReadV1 {
@@ -642,47 +636,6 @@ export function ensureWorktreeReviewInputFile(worktreePath: string, pr: number, 
   }
 }
 
-function assertSafeWorktreeCodeGraphTarget(realRoot: string, env: NodeJS.ProcessEnv = process.env): void {
-  const configuredDir = env.CODEGRAPH_DIR;
-  if (configuredDir !== undefined && configuredDir !== '.codegraph') {
-    throw new BoardCollectError(`CodeGraph resolves ${configuredDir} instead of .codegraph; refusing unchecked destination`);
-  }
-  const cgDir = join(realRoot, '.codegraph');
-  const dirStat = lstatSync(cgDir, { throwIfNoEntry: false });
-  if (dirStat === undefined) return;
-  if (dirStat.isSymbolicLink() || !dirStat.isDirectory() || !isPathInside(realRoot, realpathSync.native(cgDir))) {
-    throw new BoardCollectError('CodeGraph destination .codegraph must be a regular directory inside the worktree');
-  }
-  for (const childName of ['codegraph.db', '.gitignore'] as const) {
-    const childPath = join(cgDir, childName);
-    const childStat = lstatSync(childPath, { throwIfNoEntry: false });
-    if (childStat !== undefined && (childStat.isSymbolicLink() || !childStat.isFile() || !isPathInside(realRoot, realpathSync.native(childPath)))) {
-      throw new BoardCollectError(`CodeGraph destination .codegraph/${childName} must be a regular file inside the worktree`);
-    }
-  }
-}
-
-/**
- * Run guarded CodeGraph sync in `<worktree>` via the registered trusted `codegraph` architecture port
- * (never executing checkout-local scripts). Degrades cleanly to `{ status: 'unavailable', reason }`.
- */
-export function syncWorktreeCodeGraph(
-  worktreePath: string,
-  options?: { readonly port?: Pick<CodegraphPort, 'syncWorktreeIndex'>; readonly env?: NodeJS.ProcessEnv },
-): ReviewCodeGraphStateV1 {
-  try {
-    const realRoot = realpathSync.native(worktreePath);
-    assertSafeWorktreeCodeGraphTarget(realRoot, options?.env);
-    const port = options?.port ?? architecturePort('codegraph');
-    if (isArchitectureUnavailable(port)) {
-      return { status: 'unavailable', reason: port.code };
-    }
-    return port.syncWorktreeIndex(realRoot, { env: options?.env, timeoutMs: CODEGRAPH_SYNC_TIMEOUT_MS });
-  } catch (error) {
-    return { status: 'unavailable', reason: errorMessage(error).slice(0, 240) };
-  }
-}
-
 function markerBody(decision: StartDecision, start: ReviewSeatStartV1): string {
   const reading = start.delta_from === null
     ? 'full review'
@@ -725,9 +678,6 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
     const openThreads = decision.seats.some(seat => seat.delta_from !== null) && ports.openReviewThreads !== undefined
       ? ports.openReviewThreads(decision.pr, decision.round)
       : undefined;
-    const codegraph = ports.syncCodeGraph
-      ? ports.syncCodeGraph(worktree.path)
-      : syncWorktreeCodeGraph(worktree.path);
     const prBoard = ports.pullRequests?.get(decision.pr);
     const baseRef = decision.base_ref ?? prBoard?.base_ref;
     const baseSha = decision.base_sha ?? prBoard?.base_sha;
@@ -752,7 +702,6 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       open_threads: openThreads,
       required_check: prBoard?.required_check,
       draft_fast_check: prBoard?.draft_fast_check,
-      codegraph,
     });
     try {
       (ports.writeReviewInputFile ?? ensureWorktreeReviewInputFile)(worktree.path, decision.pr, decision.round, reviewInputDoc);
@@ -775,7 +724,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       const launchLabels = native === undefined ? labels : { ...labels, agyReview: native };
       const { runtime, argv, tab } = await ports.launch(start.seat, launchLabels, worktree.path,
         context.routes === undefined ? context.gatekeeper : route, context.probes);
-      const packet = reviewPacket(decisionWithBase, start, runtime, openThreads, codegraph, context.profile);
+      const packet = reviewPacket(decisionWithBase, start, runtime, openThreads, context.profile);
       if (runtime === 'agy') {
         if (native === undefined) throw new BoardCollectError('The review launch returned agy for a seat planned on another runtime.');
         const { launchId, startup } = native;
@@ -1046,7 +995,6 @@ async function runReviewLocked(
         openReviewThreads: (pr, beforeRound) => readOpenReviewThreadsForProfile(pr, beforeRound, profile, args => reviewGhText(input, args)),
         readPullRequestBody: pr => readGhPullRequestBody(input, pr),
         readIssueBody: issue => readGhIssueBody(input, issue),
-        syncCodeGraph: worktreePath => syncWorktreeCodeGraph(worktreePath),
         resolveSpace: folder => resolveRepositorySpace(folder, { env }),
         placePane: placement => executeHerdrSeatPlacement(placement),
         agy: { hc: Bun.which('hc'), env },

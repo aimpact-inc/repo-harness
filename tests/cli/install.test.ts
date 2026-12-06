@@ -16,7 +16,6 @@ import { supportedPathRecord } from '../../src/cli/installer/install-profile';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
 import { observeEntryIdentity } from '../../src/effects/host-config/whole-path';
 import { antigravityHookCommands, checkAntigravitySkills, hasRecordedAntigravityState } from '../../src/cli/installer/targets/antigravity';
-import { configureAntigravityCodegraphStep } from '../../src/cli/tools/codegraph';
 import { isRepoHarnessManagedHookCommand } from '../../src/core/adoption/managed-hook-config';
 import { planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
 import { buildAntigravityHooks, buildHookCommand, buildManagedHooks, compareManagedHookProjection, hookSelector, managedStatusLine } from '../../src/cli/installer/managed-entries';
@@ -270,10 +269,9 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
     expect(isSupported(agentFile, { ...recordedAgent, owner: 'peer-runtime' })).toBe(false);
     expect(isSupported(agentFile, { ...recordedAgent, committed: { type: 'symlink', target: agentDir } })).toBe(false);
 
-    // Agent records alone must not trigger Antigravity opt-in, CodeGraph MCP setup, or false antigravity-skills doctor failures.
+    // Agent records alone must not trigger Antigravity opt-in or false antigravity-skills doctor failures.
     expect(hasRecordedAntigravityState(env, false)).toBe(false);
     expect(hasRecordedAntigravityState(env, true)).toBe(false);
-    expect(configureAntigravityCodegraphStep(home, env)).toBeUndefined();
     expect(checkAntigravitySkills(env)).toMatchObject({ id: 'antigravity-skills', status: 'na' });
     const targeted = ['update', '--target', 'antigravity', '--no-cli'];
     const defaultUpdate = ['update', '--no-cli', '--no-hooks'];
@@ -1311,7 +1309,6 @@ describe('install command (Phase 1B)', () => {
           '--no-cli',
           '--no-sync-skill',
           '--no-external-skills',
-          '--no-codegraph',
         ],
         {
           cwd: ROOT,
@@ -1335,6 +1332,9 @@ describe('install native Codex delegation authority', () => {
         env: { ...process.env, HOME: home },
         encoding: 'utf-8',
       });
+      expect(help.status).toBe(0);
+      expect(help.stdout).not.toContain('--configure-codegraph');
+      expect(help.stdout).not.toContain('--no-codegraph');
       expect(help.status).toBe(0);
       expect(help.stdout).not.toContain('--delegation-mode');
 

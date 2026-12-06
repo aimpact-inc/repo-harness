@@ -6,8 +6,7 @@
  * baking host-specific paths into core code. Adding a new host =
  * one new file in targets/ + one entry in registry.ts.
  *
- * Modeled after _ref/codegraph/src/installer/targets/types.ts:15,51-62
- * but scoped to hook-runtime installation (Codex hooks.json + Claude
+ * Scoped to hook-runtime installation (Codex hooks.json + Claude
  * settings.json), not MCP server registration.
  */
 

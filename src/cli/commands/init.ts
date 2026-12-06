@@ -89,12 +89,10 @@ export interface InitCommandOptions {
   sourceRoot?: string;
   apply?: boolean;
   verify?: boolean;
-  codegraph?: boolean;
-  syncCodegraph?: boolean;
   target?: InstallTargetSpec;
   mode?: AdoptionMode;
   env?: NodeJS.ProcessEnv;
-  /** The recorded plugins. CodeGraph and the architecture readiness follow `architecture`. */
+  /** The recorded plugins. Architecture readiness follows `architecture`. */
   plugins: readonly PluginId[];
   /** The recorded install profile. The cloud profile has no Herdr skill. Absent: local. */
   profile?: InstallProfile;
@@ -117,9 +115,6 @@ export interface InitCommandResult {
   steps: InitStep[];
   lines: string[];
 }
-
-/** The CodeGraph index step; this name also labels its skipped row. */
-const CODEGRAPH_INDEX_STEP = "ensure codegraph index";
 
 function runProcess(command: string, args: string[], cwd: string, env?: NodeJS.ProcessEnv): InitStep {
   const result = runBoundedProcess(command, args, { cwd, env });
@@ -298,8 +293,6 @@ export function runInit(
   const commandEnv = opts.env;
   const apply = opts.apply !== false;
   const verify = opts.verify !== false;
-  const codegraph = opts.codegraph !== false;
-  const syncCodegraph = opts.syncCodegraph === true;
   const target = opts.target ?? "both";
   const mode = opts.mode ?? "standard";
   const architecture = opts.plugins.includes('architecture');
@@ -345,20 +338,6 @@ export function runInit(
       step: "register repo harness repo",
       status: "skipped",
       detail: apply ? "repo harness did not apply cleanly or registry effect was unavailable" : "dry-run",
-    });
-  }
-
-  if (codegraph && apply && architecture) {
-    const codegraphPort = architecturePort('codegraph');
-    if (isArchitectureUnavailable(codegraphPort)) steps.push({ step: CODEGRAPH_INDEX_STEP, status: "failed", detail: codegraphPort.message });
-    else steps.push(...codegraphPort.indexSteps({ repoRoot, sync: syncCodegraph, env: commandEnv, target }));
-  } else if (codegraph && apply) {
-    steps.push({ step: CODEGRAPH_INDEX_STEP, status: "skipped", detail: "architecture plugin not selected" });
-  } else {
-    steps.push({
-      step: CODEGRAPH_INDEX_STEP,
-      status: "skipped",
-      detail: codegraph ? "dry-run" : "disabled",
     });
   }
 

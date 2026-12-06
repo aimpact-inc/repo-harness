@@ -8,7 +8,7 @@ import { HostConfigError, type FragmentEdit, type HostConfigStrategy, type TextR
  * an edit inserts or removes text at a position, in the file's own indent,
  * and the bytes outside it stay.
  *
- * Selectors: a member path (`statusLine`, `mcpServers.codegraph`), or a
+ * Selectors: a member path (`statusLine`), or a
  * member path to an array plus one element in brackets. `[<text>]` is the
  * string element with that value; in a `hooks.<Event>` array, `[<routeId>]`
  * is the hook entry whose one command is rh's managed command of that route.
