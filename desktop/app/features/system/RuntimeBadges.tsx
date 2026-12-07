@@ -6,7 +6,8 @@ import {
   type RuntimeOverlay,
 } from "@rh/core/operator/runtime-status";
 import { formatRelativeAge, t } from "../../i18n";
-import { CommandLine, RhBadge, RhCard } from "../../legacy-ui";
+import { Alert, AlertDescription, AlertTitle, Badge, Card, CardHeader, CardTitle } from "../../ui";
+import { CommandLine } from "../tools/ToolsPage";
 
 export const HC_RESTART_COMMAND = "hc server restart";
 export const hcRepairCommands = (min: string) =>
@@ -35,63 +36,54 @@ export function RuntimeBadges(props: RuntimeBadgesProps) {
   const now = () => props.now ?? Date.now();
 
   return (
-    <RhCard class="gap-3">
-      <View class="flex-row flex-wrap items-center justify-between gap-2">
-        <Text class="text-[15px] font-semibold text-strong">{t("runtimeNative.heading")}</Text>
-        <RhBadge
-          tone={failed() ? "danger" : overlay().status === "unavailable" ? "warning" : "ok"}
-          label={t(
+    <Card size="sm">
+      <CardHeader class="flex-row flex-wrap items-center justify-between gap-2">
+        <CardTitle>{t("runtimeNative.heading")}</CardTitle>
+        <Badge variant={failed() ? "danger" : overlay().status === "unavailable" ? "warning" : "success"}>
+          {t(
             failed()
               ? "runtimeObservation.refreshFailed"
               : overlay().status === "unavailable"
                 ? "runtimeObservation.unavailable"
                 : "runtimeObservation.readOnly",
           )}
-        />
-      </View>
+        </Badge>
+      </CardHeader>
 
-      <Text class="text-[12px] text-muted-foreground">{t("runtimeNative.boundary")}</Text>
+      <Text class="text-xs text-muted-foreground">{t("runtimeNative.boundary")}</Text>
 
       <If when={overlay().reason?.code === "hc_version_mismatch"}>
         {() => {
           const reason = overlay().reason;
           if (!reason || reason.code !== "hc_version_mismatch") return null;
           return (
-            <View class="gap-2 rounded-md border border-border bg-recessed p-3">
-              <Text class="text-[13px] text-foreground">
+            <Alert variant="warning">
+              <AlertTitle>
                 {t("runtimeObservation.reason.hc_version_mismatch", {
                   version: reason.actual.version,
                   min: reason.expected.min_version,
                 })}
-              </Text>
-              <For fallback={null} cmds={hcRepairCommands(reason.expected.min_version)} />
-            </View>
+              </AlertTitle>
+              <AlertDescription>
+                <View class="gap-1.5 pt-1">
+                  <Each of={hcRepairCommands(reason.expected.min_version)} key={(cmd) => cmd}>
+                    {(cmd) => <CommandLine command={cmd()} />}
+                  </Each>
+                </View>
+              </AlertDescription>
+            </Alert>
           );
         }}
       </If>
 
       <View class="flex-row flex-wrap items-center gap-3">
-        <Text class="text-[12px] text-muted-foreground">
+        <Text class="text-xs text-muted-foreground">
           {t("runtimeObservation.unclaimed", { count: overlay().unclaimed })}
         </Text>
         <If when={overlay().observed_at}>
-          {(at) => (
-            <Text class="text-[12px] text-muted-foreground">
-              {formatRelativeAge(at(), now())}
-            </Text>
-          )}
+          {(at) => <Text class="text-xs text-muted-foreground">{formatRelativeAge(at(), now())}</Text>}
         </If>
       </View>
-    </RhCard>
-  );
-}
-
-function For(props: { readonly cmds: readonly string[]; readonly fallback: null }) {
-  return (
-    <View class="gap-1.5">
-      <Each of={props.cmds} key={(cmd) => cmd}>
-        {(cmd) => <CommandLine command={cmd()} />}
-      </Each>
-    </View>
+    </Card>
   );
 }

@@ -26,17 +26,11 @@ export const LEGACY_SCREENS = [
   "app/features/architecture/ArchitectureTopology.tsx",
   "app/features/architecture/ArchitectureWorkspace.tsx",
   "app/features/architecture/ModuleGraph.tsx",
-  "app/features/cli/CliPage.tsx",
   "app/features/docs/DocsMarkdown.tsx",
   "app/features/docs/DocsPage.tsx",
   "app/features/rules/RulesCandidateDrawer.tsx",
   "app/features/rules/RulesPage.tsx",
-  "app/features/settings/SettingsPage.tsx",
   "app/features/setup/SetupPages.tsx",
-  "app/features/system/NotifyStatusCard.tsx",
-  "app/features/system/RuntimeBadges.tsx",
-  "app/features/system/SystemPage.tsx",
-  "app/features/tools/ToolsPage.tsx",
 ];
 
 const NSH_BASE_IMPORT = new RegExp(
