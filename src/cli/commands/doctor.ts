@@ -9,15 +9,12 @@
 import { bunGlobalPackageRoot, expectedSkillProjections, skillLinkMatches, type SkillProjection } from '../installer/skill-projection';
 import { defaultPluginSelection, installStateStatus, readInstallState, type InstallState } from '../installer/install-profile';
 import {
-  antigravityGlobalRulesHostPath,
-  antigravityHostPath,
-  antigravityMcpConfigHostPath,
   openHostConfigGate,
 } from '../../effects/host-config/gate';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
-import { hostConfigPaths, readLedger, resolveHostPath, type HostConfigPaths } from '../../effects/host-config/store';
-import { CODEGRAPH_RETIREMENT_HOSTS, type CodegraphRetirementHost, type HostConfigLedger } from '../../core/host-config/types';
-import { isPathInside } from '../../effects/path-containment';
+import { hostConfigPaths, readLedger } from '../../effects/host-config/store';
+import { formatCodegraphRecoveryAction } from '../installer/configuration-ownership';
+import { inspectHostCodegraphRetirement } from '../installer/install-state-migration';
 import { requireHome } from '../../effects/repo-harness-home';
 import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../../effects/host-config/install-state';
 import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
@@ -845,55 +842,9 @@ export function decorateAdvisorTimerDoctorCheck(
 }
 
 /**
- * Hosts covered by this install from the host-config ledger and path records,
- * intersected with doctor's target argument. Never probes the filesystem to
- * guess whether a host is installed.
- */
-function recordedCodegraphRetirementHosts(
-  env: NodeJS.ProcessEnv,
-  paths: HostConfigPaths,
-  ledger: HostConfigLedger,
-  target: DoctorTarget,
-): CodegraphRetirementHost[] {
-  const allowed: readonly CodegraphRetirementHost[] = target === 'both' ? CODEGRAPH_RETIREMENT_HOSTS : [target];
-  const recordedFiles = new Set<string>([
-    ...Object.keys(ledger.files),
-    ...ledger.fragments.map((fragment) => fragment.file),
-  ]);
-  const hasPathHost = (host: CodegraphRetirementHost) => Object.values(ledger.paths).some((record) => record.host === host);
-  const hasAnyFile = (candidates: readonly string[]) => candidates.some((file) => recordedFiles.has(file));
-  const hasFileUnder = (root: string) => [...recordedFiles].some((file) => isPathInside(root, file));
-  return allowed.filter((host) => {
-    if (hasPathHost(host)) return true;
-    if (recordedFiles.size === 0) return false;
-    const home = requireHome(env);
-    if (host === 'codex') {
-      const codexFiles = [
-        path.join(home, '.codex', 'config.toml'),
-        path.join(home, '.codex', 'hooks.json'),
-        path.join(home, '.codex', 'AGENTS.md'),
-      ].map((file) => resolveHostPath(paths, file));
-      return hasAnyFile(codexFiles) || hasFileUnder(resolveHostPath(paths, path.join(home, '.codex')));
-    }
-    if (host === 'claude') {
-      const claudeFiles = [
-        path.join(home, '.claude', 'settings.json'),
-        path.join(home, '.claude.json'),
-        path.join(home, '.claude', 'CLAUDE.md'),
-      ].map((file) => resolveHostPath(paths, file));
-      return hasAnyFile(claudeFiles) || hasFileUnder(resolveHostPath(paths, path.join(home, '.claude')));
-    }
-    return hasAnyFile([
-      antigravityHostPath(env, paths),
-      antigravityGlobalRulesHostPath(env, paths),
-      antigravityMcpConfigHostPath(env, paths),
-    ]);
-  });
-}
-
-/**
- * Report installed hosts missing a durable CodeGraph host-config retirement
- * marker in the host-config ledger. Skipped on the cloud profile (returns null).
+ * Report installed hosts failing the per-host CodeGraph retirement gate
+ * (missing marker or still holding an intact/uninspectable rh-recorded
+ * CodeGraph entry). Skipped on the cloud profile (returns null).
  */
 export function checkCodegraphRetirement(
   env: NodeJS.ProcessEnv = process.env,
@@ -906,23 +857,25 @@ export function checkCodegraphRetirement(
     if (installed?.profile === 'cloud') return null;
     const paths = hostConfigPaths(env);
     const ledger = readLedger(paths);
-    const hosts = recordedCodegraphRetirementHosts(env, paths, ledger, target);
+    const { hosts, issues, recoveryHints } = inspectHostCodegraphRetirement(env, paths, ledger, target);
     if (hosts.length === 0) {
       return installed === null
         ? { id, describe, status: 'na', detail: 'no install state; run: rh install' }
         : { id, describe, status: 'na', detail: 'no installed hosts in scope' };
     }
-    const retired = ledger.codegraph_retired;
-    const missing = hosts.filter((host) => retired?.[host] === undefined);
-    if (missing.length > 0) {
-      const remedy = installed !== null
-        ? 'run: rh update'
-        : missing.length === 1 && missing[0] === 'antigravity'
-          ? 'run: rh update --target antigravity'
-          : 'run: rh install, then rh update';
-      return { id, describe, status: 'warn', detail: `missing retirement marker for: ${missing.join(', ')}; ${remedy}` };
+    if (issues.length > 0) {
+      const failingHosts = [...new Set(issues.map((issue) => issue.host))];
+      const missing = issues.filter((issue) => issue.reason === 'missing_marker').map((issue) => issue.host);
+      const other = issues.filter((issue) => issue.reason !== 'missing_marker').map((issue) => issue.detail);
+      const parts = [
+        ...(missing.length > 0 ? [`missing retirement marker for: ${missing.join(', ')}`] : []),
+        ...other,
+      ];
+      const remedy = formatCodegraphRecoveryAction(failingHosts, installed !== null, recoveryHints);
+      return { id, describe, status: 'warn', detail: `${parts.join('; ')}; ${remedy}` };
     }
-    const recorded = hosts.map((host) => `${host} (${retired![host]!.release})`).join(', ');
+    const retired = ledger.codegraph_retired!;
+    const recorded = hosts.map((host) => `${host} (${retired[host]!.release})`).join(', ');
     return { id, describe, status: 'ok', detail: `recorded for ${recorded}` };
   } catch (error) {
     return { id, describe, status: 'fail', detail: error instanceof Error ? error.message : String(error) };

@@ -1,26 +1,31 @@
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
-import { sha256Prefixed } from '../../core/evidence/sha256';
 import { CODEX_CONFIG_FRAGMENTS, codexConfigFragment, isCodexConfigSelector, namingTomlFile, tomlFragment, type CodexConfigSelector } from '../../core/host-config/toml-fragment';
 import { HostConfigError, type FragmentRecord } from '../../core/host-config/types';
 import { openHostConfigGate, planAdoptedRevert, type HostConfigAdoption, type HostConfigRevertEntry } from '../../effects/host-config/gate';
-import { configurationReceiptPath, hostConfigurationRoot, readRawConfigurationReceipt, saveConfigurationReceipt, type ConfigurationReceipt } from './configuration-ownership';
-import { CODEGRAPH_CONFIG_MARKER } from './install-profile';
-import { readLegacyManifest, type LegacyManifestSurface } from '../../effects/host-config/install-state';
+import { installProfileStatePath } from '../../effects/host-config/install-state';
+import { codegraphRetirementGateError, configurationReceiptPath, hostConfigurationRoot, readRawConfigurationReceipt, saveConfigurationReceipt, type ConfigurationReceipt } from './configuration-ownership';
 
 /**
  * One-shot migration of `~/.codex/config.toml` into the host-config ledger.
- * Earlier rh versions recorded its fragments in `configuration-restore.json`
- * and the CodeGraph table in the install-state ownership manifest. Each such
- * record becomes a fragment record of one adopted file; the file's backup is
- * the current file with every intact rh fragment set back to its old text, the
- * state that the old receipt uninstall restored. Then the old records go.
+ * Earlier rh versions recorded its fragments in `configuration-restore.json`.
+ * Each such record becomes a fragment record of one adopted file; the file's
+ * backup is the current file with every intact rh fragment set back to its old
+ * text, the state that the old receipt uninstall restored. Then the old
+ * records go.
  */
 export interface CodexConfigMigration {
   readonly path: string;
   /** Null when no old record is still active: only the old records go. */
   readonly adoption: HostConfigAdoption | null;
   readonly receipt: ConfigurationReceipt | null;
+  /** Active legacy CodeGraph receipt entries preserved when `allowUnmigratedCodegraph` is enabled (uninstall). */
+  readonly unmigratedCodegraph?: readonly { readonly path: string; readonly selector: string; readonly host: 'codex' }[];
+}
+
+export interface CodexConfigMigrationOptions {
+  /** Preserve active legacy CodeGraph receipt entries as unresolved instead of throwing (for uninstall). */
+  readonly allowUnmigratedCodegraph?: boolean;
 }
 
 interface OldFragment {
@@ -50,51 +55,45 @@ export function splitCodexReceiptEntries(raw: any, path: string): { entries: any
 }
 
 /** The receipt's TOML entries; every other entry stays for the JSON reader to validate. */
-function receiptFragments(raw: any, path: string, receiptPath: string): { fragments: OldFragment[]; rest: ConfigurationReceipt | null } {
-  if (raw === null || !Array.isArray(raw?.changes)) return { fragments: [], rest: null };
+function receiptFragments(
+  raw: any,
+  path: string,
+  receiptPath: string,
+  hasInstallState: boolean,
+  options: CodexConfigMigrationOptions,
+): { fragments: OldFragment[]; rest: ConfigurationReceipt | null; unmigratedCodegraph: { path: string; selector: string; host: 'codex' }[] } {
+  if (raw === null || !Array.isArray(raw?.changes)) return { fragments: [], rest: null, unmigratedCodegraph: [] };
   const pending = Array.isArray(raw.pending?.before) ? raw.pending.before.filter((entry: any) => entry?.path === path) : [];
   if (pending.length) {
     const selectors = pending.map((entry: any) => String(entry.selector)).join(', ');
     throw invalid(`interrupted Codex configuration change (${selectors}) in ${path}. Restore each fragment in that file from its value in the "pending" block of ${receiptPath}, then remove those entries from the block`);
   }
   const { entries, rest } = splitCodexReceiptEntries(raw, path);
-  if (!entries.length) return { fragments: [], rest: null };
+  if (!entries.length) return { fragments: [], rest: null, unmigratedCodegraph: [] };
   const fragments: OldFragment[] = [];
+  const kept: any[] = [];
+  const unmigratedCodegraph: { path: string; selector: string; host: 'codex' }[] = [];
   for (const entry of entries) {
+    if (typeof entry.selector === 'string' && entry.selector.startsWith('mcp_servers.') && entry.selector !== 'mcp_servers.repo_harness') {
+      if (typeof entry.active !== 'boolean') throw invalid(`invalid Codex configuration receipt entry: ${receiptPath}`);
+      if (entry.active) {
+        if (options.allowUnmigratedCodegraph) {
+          kept.push(entry);
+          unmigratedCodegraph.push({ path, selector: entry.selector, host: 'codex' });
+          continue;
+        }
+        throw codegraphRetirementGateError(['codex'], `unmigrated CodeGraph receipt (${entry.selector} in ${path})`, receiptPath, hasInstallState);
+      }
+      continue;
+    }
     if (!isCodexConfigSelector(entry.selector) || typeof entry.active !== 'boolean'
       || !isFragmentText(entry.before, entry.selector) || !isFragmentText(entry.installed, entry.selector)) throw invalid(`invalid Codex configuration receipt entry: ${receiptPath}`);
     if (entry.active) fragments.push({ selector: entry.selector, before: entry.before, installed: entry.installed });
   }
-  return { fragments, rest };
-}
-
-function isTomlProjection(path: string) {
-  return (surface: LegacyManifestSurface) => surface.path === path && surface.managed_marker === CODEGRAPH_CONFIG_MARKER;
-}
-
-/** The hash that the old manifest recorded: the table's lines with LF ends, trimmed. */
-function projectionHash(fragment: string): string {
-  return sha256Prefixed(fragment.split(/\r?\n/).join('\n').trim());
-}
-
-/**
- * The protocol 3 manifest's CodeGraph tables of this file, as receipt-shaped
- * fragments with no text before rh. The state migration that runs next drops
- * the manifest; it converts no section record.
- */
-function manifestFragments(manifest: ReturnType<typeof readLegacyManifest>, path: string, content: string): { fragments: OldFragment[]; changed: boolean; present: boolean } {
-  const surfaces = manifest?.current.filter(isTomlProjection(path)) ?? [];
-  const previous = manifest?.previous.filter(isTomlProjection(path)) ?? [];
-  if (!surfaces.length && !previous.length) return { fragments: [], changed: false, present: false };
-  const current = codexConfigFragment(content, 'mcp_servers.codegraph');
-  const intact = current !== null && surfaces.some((surface) => surface.content_hash === projectionHash(current));
-  return {
-    // The trimmed manifest hash proves the table, but not its leading line break.
-    fragments: intact ? [{ selector: 'mcp_servers.codegraph', before: null, installed: current.replace(/^\r?\n/, '') }] : [],
-    // A recorded table that the user changed keeps the file out of a revert, as the old uninstall preserved it.
-    changed: surfaces.length > 0 && current !== null && !intact,
-    present: true,
-  };
+  const nextRest = kept.length === entries.length
+    ? null
+    : { ...rest, changes: [...rest.changes, ...kept] };
+  return { fragments, rest: nextRest, unmigratedCodegraph };
 }
 
 function setFragment(content: string, selector: CodexConfigSelector, text: string | null): string {
@@ -102,43 +101,37 @@ function setFragment(content: string, selector: CodexConfigSelector, text: strin
   return content.slice(0, edit.at) + edit.inserted + content.slice(edit.at + edit.removed.length);
 }
 
-function adoption(content: string, fragments: readonly OldFragment[], manifestChanged: boolean): HostConfigAdoption | null {
-  if (!fragments.length && !manifestChanged) return null;
+function adoption(content: string, fragments: readonly OldFragment[]): HostConfigAdoption | null {
+  if (!fragments.length) return null;
   let backup = content;
-  let externalChange = manifestChanged;
+  let externalChange = false;
   const adopted: Omit<FragmentRecord, 'file'>[] = [];
   for (const fragment of fragments) {
     const current = codexConfigFragment(content, fragment.selector);
-    let inserted = fragment.installed ?? '';
-    let separator: FragmentRecord['separator'];
+    const inserted = fragment.installed ?? '';
     if (current === fragment.installed) backup = setFragment(backup, fragment.selector, fragment.before);
-    else if (inserted !== '' && (current === `\n${inserted}` || current === `\r\n${inserted}`) && backup.endsWith(inserted)) {
-      // The receipt proves the table bytes, but not the preceding line break.
-      // Record the full span for the gate's intact check and keep the break on removal.
-      backup = backup.slice(0, -inserted.length) + (fragment.before ?? '');
-      separator = current.startsWith('\r\n') ? '\r\n' : '\n';
-      inserted = current;
-    } else externalChange = true;
-    adopted.push({ owner: CODEX_CONFIG_FRAGMENTS[fragment.selector], selector: fragment.selector, kind: fragment.before === null ? 'add' : 'override', inserted, ...(separator !== undefined ? { separator } : {}) });
+    else externalChange = true;
+    adopted.push({ owner: CODEX_CONFIG_FRAGMENTS[fragment.selector], selector: fragment.selector, kind: fragment.before === null ? 'add' : 'override', inserted });
   }
-  // A whitespace-only backup still holds user bytes when the separator is unproven.
-  const keepBackup = backup.trim() !== '' || adopted.some((fragment) => fragment.separator !== undefined);
+  const keepBackup = backup.trim() !== '';
   return { backup: keepBackup ? Buffer.from(backup, 'utf8') : null, fragments: adopted, externalChange };
 }
 
 /** Plan the migration without writing; null when no old record names the file. */
-export function planCodexConfigMigration(env: NodeJS.ProcessEnv): CodexConfigMigration | null {
+export function planCodexConfigMigration(env: NodeJS.ProcessEnv, options: CodexConfigMigrationOptions = {}): CodexConfigMigration | null {
   const home = hostConfigurationRoot(env);
   const path = join(home, '.codex', 'config.toml');
-  const receipt = receiptFragments(readRawConfigurationReceipt(home), path, configurationReceiptPath(home));
+  const receipt = receiptFragments(readRawConfigurationReceipt(home), path, configurationReceiptPath(home), existsSync(installProfileStatePath(env)), options);
   const content = existsSync(path) ? readFileSync(path, 'utf8') : '';
   // The file's own spelling errors name the file.
   try {
-    const manifest = manifestFragments(readLegacyManifest(env), path, content);
-    if (!receipt.rest && !manifest.present) return null;
-    // A receipt entry for the CodeGraph table is the older and more exact record of it.
-    const fromManifest = manifest.fragments.filter((fragment) => !receipt.fragments.some((entry) => entry.selector === fragment.selector));
-    return { path, adoption: adoption(content, [...receipt.fragments, ...fromManifest], manifest.changed), receipt: receipt.rest };
+    if (!receipt.rest && receipt.unmigratedCodegraph.length === 0) return null;
+    return {
+      path,
+      adoption: adoption(content, receipt.fragments),
+      receipt: receipt.rest,
+      ...(receipt.unmigratedCodegraph.length ? { unmigratedCodegraph: receipt.unmigratedCodegraph } : {}),
+    };
   } catch (error) {
     if (!(error instanceof HostConfigError)) throw namingTomlFile(path, error);
     throw new HostConfigError(error.code, `${path}: ${error.message}`, { cause: error });
@@ -146,8 +139,8 @@ export function planCodexConfigMigration(env: NodeJS.ProcessEnv): CodexConfigMig
 }
 
 /** Run the migration once: the ledger records come first, then the old records go. A later run finds none. */
-export function migrateCodexConfigRecords(env: NodeJS.ProcessEnv): void {
-  const migration = planCodexConfigMigration(env);
+export function migrateCodexConfigRecords(env: NodeJS.ProcessEnv, options: CodexConfigMigrationOptions = {}): void {
+  const migration = planCodexConfigMigration(env, options);
   if (!migration) return;
   if (migration.adoption) openHostConfigGate({ env }).adopt(migration.path, migration.adoption);
   const home = hostConfigurationRoot(env);

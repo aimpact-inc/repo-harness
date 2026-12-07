@@ -9,6 +9,8 @@ export interface TextareaProps {
   defaultValue?: string;
   placeholder?: string;
   invalid?: boolean;
+  /** The mono family, for text an agent reads back verbatim (a prompt, a command). */
+  mono?: boolean;
   disabled?: boolean;
   readonly?: boolean;
   autoFocus?: boolean;
@@ -54,7 +56,7 @@ export function TextareaBase(props: TextareaProps & { frame: string }) {
       onKeyPress={props.onKeyPress}
       onFocus={props.onFocus}
       onBlur={props.onBlur}
-      class={cn(props.frame, fieldText(), props.class)}
+      class={cn(props.frame, fieldText(), props.mono && "font-mono", props.class)}
     />
   );
 }

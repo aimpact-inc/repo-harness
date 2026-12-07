@@ -368,7 +368,7 @@ exec "${Bun.which("git")!}" "$@"
       expect(plan.stdout).toContain("Settle npm first: a continued run first runs bash scripts/release-owner-steps.sh wait <package> <version> for each package whose publish step has no mark, and only then reads the states of steps 1 and 2.");
       expect(plan.stdout).toContain(`Done state: a package of ${planVersion} is on npm. Step 1 passed on ${third} before the first publish, so a continued run skips it and runs only: cd ${worktree}`);
       expect(plan.stdout).toContain(`3. bash scripts/release-owner-steps.sh wait repo-harness ${planVersion} && bash scripts/release-owner-steps.sh check published ${planVersion}`);
-      expect(plan.stdout).toContain(`4. git tag -a v${planVersion} ${third}`);
+      expect(plan.stdout).toContain(`4. RELEASE_REMOTE=origin bash ${realpathSync(repo)}/scripts/release-owner-steps.sh tag ${planVersion} ${third}`);
       expect(plan.stdout).toContain(`5. bash scripts/release-owner-steps.sh notes ${planVersion} ${third} > ${worktree}.notes.md && gh release create v${planVersion}`);
       expect(plan.stdout).toContain(`6. bash scripts/release-owner-steps.sh check tagged ${planVersion} ${third}`);
       // #3830: release prep records managed values from the prepared commit, so plan omits any post-tag record PR step.
@@ -613,6 +613,8 @@ print(json.dumps({
       runReleaseFromFile: (filePath: string, env?: Record<string, string>) => ReleaseRunResult;
       runReleaseTty: (reply: string | null, env?: Record<string, string>) => ReleaseRunResult;
       runPrintedPublishStep: () => ReleaseRunResult;
+      readPrintedStep: (step: number) => string;
+      runShellCommand: (command: string, env?: Record<string, string>, cwd?: string) => ReleaseRunResult;
       readCalls: () => string[];
     }) => void,
     pinnedScript?: string,
@@ -626,7 +628,10 @@ print(json.dumps({
     try {
       const calls = join(dir, "calls");
       writeFileSync(calls, "");
-      const gitBin = writeReleaseFixtureGit(dir);
+      const gitBin = writeReleaseFixtureGit(
+        dir,
+        '[[ -n "$FAIL_PUSH" && "$1" == "push" ]] && { echo "SIMULATED_PUSH_FAIL" >&2; exit 1; }',
+      );
       const git = (...args: string[]) => {
         const result = spawnSync(gitBin, args, { cwd: repo, encoding: "utf8", env: { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" } });
         expect(result.status).toBe(0);
@@ -738,6 +743,16 @@ print(json.dumps({
         expect(driver.status).toBe(0);
         return JSON.parse(driver.stdout) as ReleaseRunResult;
       };
+      const readPrintedStep = (step: number): string => {
+        const env = baseEnv();
+        const plan = spawnSync("bash", [releaseScript, "plan", version], { cwd: repo, encoding: "utf8", env });
+        expect(plan.status).toBe(0);
+        const command = new RegExp(`^${step}\\. (.+)$`, "m").exec(plan.stdout)?.[1];
+        if (!command) throw new Error(`Release plan has no step ${step}`);
+        return command;
+      };
+      const runShellCommand = (command: string, env: Record<string, string> = {}, cwd = repo): ReleaseRunResult =>
+        spawnSync("bash", ["-c", command], { cwd, encoding: "utf8", env: baseEnv(env) });
       const runPrintedPublishStep = (): ReleaseRunResult => {
         const env = baseEnv();
         const plan = spawnSync("bash", [releaseScript, "plan", version], { cwd: repo, encoding: "utf8", env });
@@ -748,7 +763,7 @@ print(json.dumps({
       };
       const readCalls = () => readFileSync(calls, "utf8").trim().split("\n").filter(Boolean);
 
-      fn({ dir, repo, version, sha, priorSha, worktree, calls, git, runReleasePiped, runReleaseFromFile, runReleaseTty, runPrintedPublishStep, readCalls });
+      fn({ dir, repo, version, sha, priorSha, worktree, calls, git, runReleasePiped, runReleaseFromFile, runReleaseTty, runPrintedPublishStep, readPrintedStep, runShellCommand, readCalls });
     } finally {
       if (existsSync(worktree) && existsSync(repo)) {
         const gitEnv = { ...process.env, HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null" };
@@ -913,6 +928,68 @@ print(json.dumps({
       ]);
       expect(git("tag", "-l", `v${version}`)).toBe("");
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+    });
+  });
+
+  test("release owner tag step skips creation and retries only the push when local tag resolves to the bound SHA (#4127)", () => {
+    withReleaseRunFixture(9, ({ version, sha, git, readPrintedStep, runShellCommand }) => {
+      const step4 = readPrintedStep(4);
+
+      const firstAttempt = runShellCommand(step4, { FAIL_PUSH: "1" });
+      expect(firstAttempt.status).toBe(1);
+      expect(firstAttempt.stderr).toContain("SIMULATED_PUSH_FAIL");
+      expect(git("rev-parse", `refs/tags/v${version}^{commit}`)).toBe(sha);
+      const tagObjectSha = git("rev-parse", `refs/tags/v${version}`);
+      expect(tagObjectSha).not.toBe(sha);
+      expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+
+      const replay = runShellCommand(step4);
+      expect(replay.status).toBe(0);
+      expect(git("rev-parse", `refs/tags/v${version}`)).toBe(tagObjectSha);
+      expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe(`${tagObjectSha}\trefs/tags/v${version}`);
+      expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
+    });
+  });
+
+  test("release owner tag step fails closed without pushing when local tag resolves to another SHA (#4127)", () => {
+    withReleaseRunFixture(10, ({ version, sha, priorSha, git, readPrintedStep, runShellCommand }) => {
+      const step4 = readPrintedStep(4);
+      git("tag", "-a", `v${version}`, priorSha, "-m", "wrong release commit");
+
+      const replay = runShellCommand(step4);
+      expect(replay.status).toBe(1);
+      expect(replay.stderr).toContain(priorSha);
+      expect(replay.stderr).toContain(sha);
+      expect(replay.stderr).toContain(`git tag -d v${version}`);
+      expect(git("rev-parse", `refs/tags/v${version}^{commit}`)).toBe(priorSha);
+      expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+
+      git("tag", "-d", `v${version}`);
+      const treeSha = git("rev-parse", `${priorSha}^{tree}`);
+      git("tag", "-a", `v${version}`, treeSha, "-m", "annotated non-commit tag");
+      const tagObjectSha = git("rev-parse", `refs/tags/v${version}`);
+      expect(tagObjectSha).not.toBe(treeSha);
+
+      const nonCommitReplay = runShellCommand(step4);
+      expect(nonCommitReplay.status).toBe(1);
+      expect(nonCommitReplay.stderr).toContain(`non-commit object ${treeSha}`);
+      expect(nonCommitReplay.stderr).not.toContain(tagObjectSha);
+      expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+    });
+  });
+
+  test("release owner tag step pushes using the release worktree git config, not the launcher checkout's (#4127)", () => {
+    withReleaseRunFixture(11, ({ dir, version, sha, worktree, git, readPrintedStep, runShellCommand }) => {
+      git("init", "-q", "--bare", join(dir, "fork.git"));
+      git("config", "extensions.worktreeConfig", "true");
+      git("worktree", "add", "-q", "--detach", worktree, sha);
+      git("config", "--worktree", "remote.origin.pushurl", releaseForkUrl);
+
+      const step4 = readPrintedStep(4);
+      const tagged = runShellCommand(step4, {}, worktree);
+      expect(tagged.status).toBe(0);
+      expect(git("ls-remote", "--tags", join(dir, "remote.git"), `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
+      expect(git("ls-remote", "--tags", join(dir, "fork.git"), `refs/tags/v${version}`)).toBe("");
     });
   });
 

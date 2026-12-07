@@ -30,10 +30,6 @@ export const LEGACY_SCREENS = [
   "app/features/board/OfficeAdvisorDialog.tsx",
   "app/features/board/OfficeSetupChecklist.tsx",
   "app/features/board/TaskDrawer.tsx",
-  "app/features/docs/DocsMarkdown.tsx",
-  "app/features/docs/DocsPage.tsx",
-  "app/features/rules/RulesCandidateDrawer.tsx",
-  "app/features/rules/RulesPage.tsx",
 ];
 
 const NSH_BASE_IMPORT = new RegExp(

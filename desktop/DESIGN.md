@@ -95,6 +95,25 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Other buttons (Antigravity ACP link) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Status marks, count and route badges | Instant re-render | Identical |
 
+### Rules and docs motion inventory (`app/features/rules/`: `RulesPage`, `RulesCandidateDrawer`; `app/features/docs/`: `DocsPage`, `DocsMarkdown`)
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Candidates / Ledger switch | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
+| Candidate row hover and press | `Item` (`outline`) `onPress`: `motion.color` wash on `bg-accent/50` | `motion-reduce:transition-none` |
+| Evidence list disclosure | Instant re-render of the rows; the chevron swaps `chevron-right` / `chevron-down` | Identical |
+| Candidate drawer open and close | `Sheet` on `ModalLayer`: the layer fades (`dialogAnimation()`) | No fade (`animation="none"`) |
+| Action switch in the drawer | `Button` `selected`: `motion.color` to `bg-accent`; instant swap of the action body | `motion-reduce:transition-none` |
+| Route pick | `RadioGroupItem` `motion.color` hover wash; the dot appears in place | `motion-reduce:transition-none` |
+| Submit and reconcile | `Button` `loading`: a `Spinner` before the label while the write runs | The spinner stops turning |
+| Copy (prompt, Mermaid, diagram source) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
+| Write result, ledger and refusal notices | `Alert` appears in place, no motion | Identical |
+| Docs tree folder toggle | `Button` (`ghost`) `motion.color`; the chevron swaps and the children appear in place | `motion-reduce:transition-none` |
+| Docs file pick | `Button` (`ghost`) `selected`: `motion.color` to `bg-accent`; instant swap of the preview | `motion-reduce:transition-none` |
+| Reads in flight (rules, docs tree, docs file) | `Spinner` (`animate-spin` on `loader-circle`) | The spinner stops turning |
+| Mermaid and diagram images | Instant swap from the status text to the image; the diagram check re-polls every 5 s with no motion | Identical |
+| Theme switch in the docs preview | Mermaid redraws in the new appearance; instant swap | Identical |
+
 ### Seats motion inventory (`app/features/board/SeatsPage.tsx`, #4110 batch b2b)
 
 | State change | Tool and tokens | Reduced motion |

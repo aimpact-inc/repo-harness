@@ -322,6 +322,11 @@ describe('Pi package and skill installation', () => {
   test('failed refresh rolls back ledger-only hook changes and keeps user formatting', () => fixture(f => {
     const claude = join(f.home, '.claude/settings.json');
     applyManagedHooks(claude, 'claude', [], f.env);
+    const markerTx = join(f.root, 'tx-claude-marker');
+    mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      openHostConfigGate({ env: f.env }).recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+    });
     const paths = hostConfigPaths(f.env);
     const ledger = readFileSync(paths.ledger);
     const document = JSON.parse(readFileSync(claude, 'utf8'));
@@ -358,6 +363,13 @@ describe('Pi package and skill installation', () => {
       openHostConfigGate({ env: f.env }).writePaths([{ path: dirname(skill), owner: 'core', entry: { type: 'directory', source } }], { transaction });
     };
     writeSkill('# original skill\n');
+    const markerTx = join(f.root, 'tx-pi-refresh-markers');
+    mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      const gate = openHostConfigGate({ env: f.env });
+      gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+    });
     const env = { ...f.env, PI_FIXTURE_FAIL_REMOVE: '1' };
     const result = runTransactionalRuntimeRefresh({ env }, ({ transaction }) => {
       expect(installPiPackage(f.source, true, env).created).toBe(true);
@@ -441,6 +453,11 @@ describe('Pi package and skill installation', () => {
     const claude = join(f.home, '.claude/settings.json');
     const originalCodex = '{"theme":"missing snapshot fixture"}\n';
     writeOwnedHostFile(f.env, codex, originalCodex);
+    const markerTx = join(f.root, 'tx-rollback-error-marker');
+    mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      openHostConfigGate({ env: f.env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+    });
     f.write(claude, '{"theme":"original claude"}\n');
     const env = { ...f.env, PI_FIXTURE_FAIL_REMOVE: '1' };
     let backupRoot = '';

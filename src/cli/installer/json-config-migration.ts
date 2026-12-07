@@ -8,30 +8,27 @@ import {
   isRepoHarnessManagedHookCommand,
   retiredHookCommands,
 } from '../../core/adoption/managed-hook-config';
-import { CLAUDE_ROOT_CONFIG_BACKUP, CODEGRAPH_MCP_SELECTOR, LEGACY_CODEGRAPH_ALLOWED_TOOLS_SELECTOR, claudeFragmentOwner } from '../../core/host-config/claude-config';
+import { CLAUDE_ROOT_CONFIG_BACKUP, claudeFragmentOwner } from '../../core/host-config/claude-config';
 import { jsonFragment, jsonFragmentValue, managedHookSelectors, removeJsonFragment } from '../../core/host-config/json-fragment';
 import { HostConfigError, type FragmentEdit } from '../../core/host-config/types';
 import { openHostConfigGate, planFileRevert, resolveUserConfigFile, type AdoptedFragment, type HostConfigAdoption, type HostConfigRevertEntry } from '../../effects/host-config/gate';
 import { hostConfigPaths, readProjectedLedger } from '../../effects/host-config/store';
-import { configurationReceiptPath, hostConfigurationRoot, readRawConfigurationReceipt, saveConfigurationReceipt, type ConfigurationReceipt } from './configuration-ownership';
+import { codegraphRetirementGateError, configurationReceiptPath, hostConfigurationRoot, readRawConfigurationReceipt, saveConfigurationReceipt, type ConfigurationReceipt } from './configuration-ownership';
 import { sha256Prefixed } from '../../core/evidence/sha256';
-import { CODEGRAPH_CONFIG_MARKER } from './install-profile';
-import { readLegacyManifest, type LegacyManifestSurface } from '../../effects/host-config/install-state';
+import { installProfileStatePath, readLegacyManifest } from '../../effects/host-config/install-state';
 import { canonicalManagedHookProjection, type HookHost } from './managed-entries';
 
 /**
  * One-shot migration of the JSON host files into the host-config ledger.
- * Earlier rh versions tagged their hook entries and status line, recorded the
- * CodeGraph fragments in `configuration-restore.json`, and recorded the files
- * in the install-state ownership manifest. Each intact rh fragment becomes a
- * fragment record of one adopted file; the backup is the file with those
- * fragments set back to their text before rh, the state that the old
- * uninstall left. The migration records only what it can prove: a receipt
- * fragment whose value equals its `installed`, a CodeGraph projection whose
- * manifest hash matches, a tagged hook entry with exactly the old writer's
- * shape and a command that a release wrote (and the manifest hash when one
- * exists), and a status line whose text is exactly a rendering that a release
- * wrote. Each one
+ * Earlier rh versions tagged their hook entries and status line, and recorded
+ * the files in `configuration-restore.json` and the install-state ownership
+ * manifest. Each intact rh fragment becomes a fragment record of one adopted
+ * file; the backup is the file with those fragments set back to their text
+ * before rh, the state that the old uninstall left. The migration records only
+ * what it can prove: a receipt fragment whose value equals its `installed`, a
+ * tagged hook entry with exactly the old writer's shape and a command that a
+ * release wrote (and the manifest hash when one exists), and a status line
+ * whose text is exactly a rendering that a release wrote. Each one
  * keeps its adopted text as `preimage`. Any other fragment is still recorded,
  * with no text: it stays and is reported, and rh does not refresh it. No
  * container and no file is recorded as created; only a later gate write
@@ -41,6 +38,8 @@ import { canonicalManagedHookProjection, type HookHost } from './managed-entries
 export interface JsonConfigMigration {
   readonly files: readonly { readonly path: string; readonly adoption: HostConfigAdoption }[];
   readonly receipt: ConfigurationReceipt | null;
+  /** Active legacy CodeGraph receipt entries preserved when `allowUnmigratedCodegraph` is enabled (uninstall). */
+  readonly unmigratedCodegraph?: readonly { readonly path: string; readonly selector: string; readonly host: 'claude' }[];
 }
 
 /** An rh fragment of the old records: `before` undefined when rh added it; `installed` undefined when its text is not known to be rh's. */
@@ -51,14 +50,11 @@ interface OldFragment {
   readonly historical_ownership?: AdoptedFragment['historical_ownership'];
 }
 
-interface JsonConfigMigrationOptions {
+export interface JsonConfigMigrationOptions {
   readonly adoptHooks?: false | 'receipt-only';
+  /** Preserve active legacy CodeGraph receipt entries as unresolved instead of throwing (for uninstall). */
+  readonly allowUnmigratedCodegraph?: boolean;
 }
-
-const OLD_SELECTORS: Readonly<Record<string, string>> = {
-  'mcpServers.codegraph': CODEGRAPH_MCP_SELECTOR,
-  'allowedTools.codegraph': LEGACY_CODEGRAPH_ALLOWED_TOOLS_SELECTOR,
-};
 
 function invalid(message: string): HostConfigError {
   return new HostConfigError('host_config_invalid_state', message);
@@ -82,9 +78,10 @@ function claudeHookReceiptSelector(host: HookHost | undefined, selector: unknown
 
 /** The receipt's JSON entries per file; every other entry stays for its own reader. */
 function receiptFragments(raw: any, paths: ReturnType<typeof jsonPaths>, receiptPath: string,
-  options: JsonConfigMigrationOptions): { byPath: Map<string, OldFragment[]>; rest: ConfigurationReceipt | null } {
+  options: JsonConfigMigrationOptions, hasInstallState: boolean): { byPath: Map<string, OldFragment[]>; rest: ConfigurationReceipt | null; unmigratedCodegraph: { path: string; selector: string; host: 'claude' }[] } {
   const byPath = new Map<string, OldFragment[]>();
-  if (raw === null) return { byPath, rest: null };
+  const unmigratedCodegraph: { path: string; selector: string; host: 'claude' }[] = [];
+  if (raw === null) return { byPath, rest: null, unmigratedCodegraph };
   if (raw?.protocol !== 1 || !Array.isArray(raw.changes)) throw invalid(`invalid configuration receipt: ${receiptPath}`);
   const selected = (entry: any) => paths.all.includes(entry?.path)
     && (options.adoptHooks !== false || !claudeHookReceiptSelector(paths.hooks.get(entry.path), entry.selector));
@@ -94,55 +91,40 @@ function receiptFragments(raw: any, paths: ReturnType<typeof jsonPaths>, receipt
     throw invalid(`interrupted configuration change (${named}). Restore each fragment from its value in the "pending" block of ${receiptPath}, then remove those entries from the block`);
   }
   const entries = raw.changes.filter(selected);
-  if (!entries.length) return { byPath, rest: null };
+  if (!entries.length) return { byPath, rest: null, unmigratedCodegraph };
+  const kept: any[] = [];
   for (const entry of entries) {
+    if (typeof entry.selector === 'string' && (entry.selector.startsWith('mcpServers.') || entry.selector.startsWith('allowedTools.'))) {
+      if (typeof entry.active !== 'boolean') throw invalid(`invalid configuration receipt entry: ${receiptPath}`);
+      if (entry.active) {
+        if (options.allowUnmigratedCodegraph) {
+          kept.push(entry);
+          unmigratedCodegraph.push({ path: entry.path, selector: entry.selector, host: 'claude' });
+          continue;
+        }
+        throw codegraphRetirementGateError(['claude'], `unmigrated CodeGraph receipt (${entry.selector} in ${entry.path})`, receiptPath, hasInstallState);
+      }
+      continue;
+    }
     const hook = claudeHookReceiptSelector(paths.hooks.get(entry.path), entry.selector) ? entry.selector as string : undefined;
-    const selector = hook ?? OLD_SELECTORS[entry.selector];
-    if (!selector || typeof entry.active !== 'boolean') throw invalid(`invalid configuration receipt entry: ${receiptPath}`);
+    if (!hook || typeof entry.active !== 'boolean') throw invalid(`invalid configuration receipt entry: ${receiptPath}`);
     if (!entry.active || entry.installed === null) continue;
     const list = byPath.get(entry.path) ?? [];
     const installed = parseOld(entry.installed, receiptPath);
-    if (hook && !(hook === 'statusLine' ? isReleasedStatusLine(installed) : isReleasedHookEntry(hook, installed, 'claude'))) {
+    if (!(hook === 'statusLine' ? isReleasedStatusLine(installed) : isReleasedHookEntry(hook, installed, 'claude'))) {
       throw invalid(`invalid Claude hook receipt entry: ${receiptPath}`);
     }
-    if (list.some(fragment => fragment.selector === selector)) throw invalid(`duplicate configuration receipt entry: ${receiptPath}`);
-    list.push({ selector, before: parseOld(entry.before, receiptPath), installed, ...(hook ? { historical_ownership: 'receipt' } : {}) });
+    if (list.some(fragment => fragment.selector === hook)) throw invalid(`duplicate configuration receipt entry: ${receiptPath}`);
+    list.push({ selector: hook, before: parseOld(entry.before, receiptPath), installed, historical_ownership: 'receipt' });
     byPath.set(entry.path, list);
   }
-  return { byPath, rest: { ...raw, changes: raw.changes.filter((entry: any) => !entries.includes(entry)) } };
-}
-
-/** The hash that the old manifest recorded for a file's CodeGraph server and its codegraph `allowedTools` entries. */
-function codegraphProjection(path: string): string | null {
-  try {
-    const parsed = JSON.parse(readFileSync(path, 'utf-8')) as { mcpServers?: Record<string, unknown>; allowedTools?: unknown[] };
-    const server = parsed.mcpServers?.codegraph;
-    const allowedTools = Array.isArray(parsed.allowedTools)
-      ? parsed.allowedTools.filter((entry) => typeof entry === 'string' && entry.toLowerCase().includes('codegraph'))
-      : [];
-    if (server === undefined && allowedTools.length === 0) return null;
-    return sha256Prefixed(JSON.stringify({ server, allowedTools }));
-  } catch {
-    return null;
-  }
+  const rest = kept.length === entries.length
+    ? null
+    : { ...raw, changes: [...raw.changes.filter((entry: any) => !entries.includes(entry)), ...kept] };
+  return { byPath, rest, unmigratedCodegraph };
 }
 
 type LegacyManifest = ReturnType<typeof readLegacyManifest>;
-
-/** The protocol 3 manifest's CodeGraph projection of a file, as added fragments while its hash still matches. */
-function manifestFragments(manifest: LegacyManifest, path: string, content: string): { fragments: OldFragment[]; changed: boolean } {
-  const surfaces = manifest?.current.filter((surface: LegacyManifestSurface) => surface.path === path && surface.managed_marker === CODEGRAPH_CONFIG_MARKER) ?? [];
-  if (!surfaces.length) return { fragments: [], changed: false };
-  const current = existsSync(path) ? codegraphProjection(path) : null;
-  if (current === null) return { fragments: [], changed: false };
-  const intact = surfaces.some((surface) => surface.content_hash === current);
-  const fragments: OldFragment[] = [];
-  for (const selector of [CODEGRAPH_MCP_SELECTOR, LEGACY_CODEGRAPH_ALLOWED_TOOLS_SELECTOR]) {
-    const value = jsonFragmentValue(content, selector);
-    if (value !== undefined) fragments.push({ selector, before: undefined, installed: intact ? value : undefined });
-  }
-  return { fragments, changed: !intact };
-}
 
 const ONLY = (value: object, keys: readonly string[]): boolean => Object.keys(value).every((key) => keys.includes(key));
 const isObjectValue = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -344,7 +326,7 @@ function adoption(path: string, content: string, fragments: readonly OldFragment
 export function planJsonConfigMigration(env: NodeJS.ProcessEnv, only?: readonly string[], options: JsonConfigMigrationOptions = {}): JsonConfigMigration | null {
   const home = hostConfigurationRoot(env);
   const paths = jsonPaths(home, only);
-  const receipt = receiptFragments(readRawConfigurationReceipt(home), paths, configurationReceiptPath(home), options);
+  const receipt = receiptFragments(readRawConfigurationReceipt(home), paths, configurationReceiptPath(home), options, existsSync(installProfileStatePath(env)));
   const manifest = readLegacyManifest(env);
   // A planner writes nothing, so a dry run before the ledger schema move can use it.
   const ledgerPaths = hostConfigPaths(env);
@@ -353,16 +335,19 @@ export function planJsonConfigMigration(env: NodeJS.ProcessEnv, only?: readonly 
   for (const path of paths.all) {
     if (ledger.files[resolveUserConfigFile(env, path, ledgerPaths)]) continue;
     const content = existsSync(path) ? readFileSync(path, 'utf8') : '';
-    const projection = manifestFragments(manifest, path, content);
     const fromReceipt = receipt.byPath.get(path) ?? [];
     // A receipt entry is the older and more exact record of its fragment.
     const hooks = options.adoptHooks === undefined ? taggedFragments(manifest, path, content, paths.hooks.get(path)) : [];
-    const old = [...fromReceipt, ...[...projection.fragments, ...hooks].filter(fragment => !fromReceipt.some(entry => entry.selector === fragment.selector))];
-    const adopted = adoption(path, content, old, projection.changed, paths.root);
+    const old = [...fromReceipt, ...hooks.filter(fragment => !fromReceipt.some(entry => entry.selector === fragment.selector))];
+    const adopted = adoption(path, content, old, false, paths.root);
     if (adopted) files.push({ path, adoption: adopted });
   }
-  if (!files.length && !receipt.rest) return null;
-  return { files, receipt: receipt.rest };
+  if (!files.length && !receipt.rest && receipt.unmigratedCodegraph.length === 0) return null;
+  return {
+    files,
+    receipt: receipt.rest,
+    ...(receipt.unmigratedCodegraph.length ? { unmigratedCodegraph: receipt.unmigratedCodegraph } : {}),
+  };
 }
 
 /** Run the migration once: the ledger records come first, then the old records go. A later run finds none. */
