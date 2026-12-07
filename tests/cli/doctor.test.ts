@@ -18,7 +18,9 @@ import {
   checkAdvisorTimerLogStall,
   checkAgyHost,
   checkCodexCliVersion,
+  checkMagpie,
   checkRetiredPiExtension,
+  checkSeats,
   checkSkillProjection,
   clearRegisteredChecks,
   decorateAdvisorTimerDoctorCheck,
@@ -659,7 +661,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 
   test.each([
     { name: 'unreadable config.json', config: 'directory', detail: 'Cannot determine magpie use' },
-    { name: 'invalid seats section', config: 'invalid', detail: 'Cannot determine magpie use' },
+    { name: 'invalid seats section', config: 'invalid', detail: 'seats_config_invalid' },
     { name: 'explicit magpie seat with a closed gateway', config: 'seat', binary: true, detail: 'Start the magpie gateway' },
     { name: 'explicit magpie seat without a magpie binary', config: 'seat', binary: false, detail: 'Add the magpie CLI to PATH' },
     { name: 'live gateway without a magpie binary', config: 'seat', binary: false, gatewayLive: true, detail: 'Add the magpie CLI to PATH' },
@@ -694,8 +696,60 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(check).toMatchObject({ id: 'magpie', status: 'warn' });
       expect(check.detail).toContain(detail);
       expect(check.detail).toContain('https://usemagpie.ai');
+      if (config === 'invalid') {
+        expect(check.detail).toContain('seats check');
+        expect(check.detail).not.toContain('Cannot determine');
+      }
     } finally {
       if (gatewayLive) await server.stop(true);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('doctor seats check fails with key path and repair command on a Claude-through-Magpie route, and magpie check points to it (#4112)', () => {
+    const fixture = setupFakeEnvironment('repo-harness-doctor-seats-4112');
+    const { root, home, fakeBin } = fixture;
+    const configPath = path.join(home, '.repo-harness', 'config.json');
+    try {
+      const env = { HOME: home, PATH: fakeBin };
+      expect(checkSeats(env)).toMatchObject({ id: 'seats', status: 'na' });
+
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      fs.writeFileSync(configPath, JSON.stringify({ seats: DEFAULT_SEATS_CONFIG }));
+      expect(checkSeats(env)).toMatchObject({ id: 'seats', status: 'ok' });
+
+      const refusedSeats = {
+        ...DEFAULT_SEATS_CONFIG,
+        orchestrator: {
+          ...DEFAULT_SEATS_CONFIG.orchestrator,
+          runtime: 'pi' as const,
+          model: 'magpie/auto/claude-opus-5-5',
+        },
+      };
+      fs.writeFileSync(configPath, JSON.stringify({ seats: refusedSeats }));
+
+      const seatsResult = checkSeats(env);
+      expect(seatsResult).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(seatsResult.detail).toContain('seats_config_invalid');
+      expect(seatsResult.detail).toContain('seats.orchestrator.model');
+      expect(seatsResult.detail).toContain('rh seats set orchestrator --runtime <runtime> --model <model>');
+
+      const magpieResult = checkMagpie(1, env);
+      expect(magpieResult).toMatchObject({ id: 'magpie', status: 'warn' });
+      expect(magpieResult.detail).toContain('seats_config_invalid');
+      expect(magpieResult.detail).toContain('seats.orchestrator.model');
+      expect(magpieResult.detail).toContain('seats check');
+      expect(magpieResult.detail).not.toContain('Cannot determine');
+
+      withEnv(env, () => {
+        const report = runDoctor(CLI_PORTS.doctor, root, 'claude');
+        expect(report.checks.find(entry => entry.id === 'seats')).toEqual(seatsResult);
+        const reportMagpie = report.checks.find(entry => entry.id === 'magpie');
+        expect(reportMagpie?.status).toBe('warn');
+        expect(reportMagpie?.detail).toContain('seats_config_invalid');
+        expect(reportMagpie?.detail).not.toContain('Cannot determine');
+      });
+    } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
@@ -756,6 +810,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids).toContain('cli-on-path');
       expect(ids).toContain('cli-version');
       expect(ids).toContain('codex-cli-version');
+      expect(ids).toContain('seats');
       expect(ids.filter(id => id === 'magpie')).toHaveLength(1);
       expect(ids).toContain('cli-update');
       expect(ids).toContain('codex-adapter');

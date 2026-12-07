@@ -7,10 +7,12 @@ export const RETIRED_AGY_PI_PROVIDER = 'magpie/agy-cli';
 export class SeatsConfigMigrationRequiredError extends Error {
   readonly code = 'seats_config_migration_required';
   readonly next_action = SEATS_CONFIG_UPDATE_ACTION;
+  readonly field: string | null;
   constructor(field?: string) {
     super(field === undefined
       ? `The stored seats section needs a one-shot migration. Run ${SEATS_CONFIG_UPDATE_ACTION}.`
       : `The stored route at ${field} needs a one-shot migration. Run ${SEATS_CONFIG_UPDATE_ACTION}.`);
+    this.field = field ?? null;
   }
 }
 

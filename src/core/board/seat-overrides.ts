@@ -2,13 +2,15 @@
 // beside `seats`. Base catalog routes stay in `seats`; active overrides overlay runtime, model and effort
 // in the single seat resolver without widening tool or fleet authority.
 import { isRecord } from '../evidence/is-record';
-import { mapLegacyAgySeatModels, requireCurrentAgyRoute } from './seats-settings-migration';
+import { CLI_NAME } from '../skill-surface/cli-name';
+import { mapLegacyAgySeatModels, requireCurrentAgyRoute, SeatsConfigMigrationRequiredError } from './seats-settings-migration';
 import {
   AGY_ADVISOR_ALLOWED_SEAT_TOOLS,
   AGY_WORKER_SEAT_TOOLS,
   AgySeatSettingsError,
   SEAT_IDS,
   SEAT_RUNTIMES,
+  SeatsDecodeError,
   agyEffortValid,
   agySeatTools,
   decodeSeatsConfig,
@@ -129,6 +131,85 @@ export function seatOverridesInvalidMessage(error: unknown): string {
 export function effectiveSeatsInvalidMessage(error: unknown): string {
   if (error instanceof SeatOverrideValidationError) return error.message;
   return error instanceof SeatOverridesDecodeError ? seatOverridesInvalidMessage(error) : seatsConfigInvalidMessage(error);
+}
+
+export interface EffectiveSeatsDecodeFailure {
+  readonly code: string;
+  readonly field: string | null;
+  readonly seat: SeatId | null;
+  readonly message: string;
+  readonly repair_command: string;
+}
+
+function seatIdFromConfigField(field: string | null): SeatId | null {
+  if (field === null) return null;
+  const parts = field.split('.');
+  if (parts[0] === 'seats') {
+    if (parts[1] === 'custom' && parts[2] !== undefined && isCustomWorkerSeatId(parts[2])) return parts[2];
+    if (parts[1] !== undefined && isBuiltinSeatId(parts[1])) return parts[1];
+    return null;
+  }
+  if (parts[0] === 'seat_overrides' && parts[1] !== undefined && isValidSeatId(parts[1])) return parts[1];
+  return null;
+}
+
+function seatRepairCommand(field: string | null, seat: SeatId | null): string {
+  if (field?.startsWith('seat_overrides.')) {
+    return seat === null
+      ? 'Fix the seat_overrides section in ~/.repo-harness/config.json'
+      : `Revoke the ${seat} override in Settings or remove ${field} from ~/.repo-harness/config.json`;
+  }
+  if (seat !== null) {
+    return `${CLI_NAME} seats set ${seat} --runtime <runtime> --model <model>`;
+  }
+  return `Fix ${field ?? 'the seats section'} in ~/.repo-harness/config.json`;
+}
+
+/**
+ * Describe a refusal thrown by `decodeEffectiveSeats` without creating a second parser.
+ * Returns `null` when `error` is not a seats or seat_overrides decode error.
+ */
+export function describeEffectiveSeatsFailure(error: unknown): EffectiveSeatsDecodeFailure | null {
+  if (error instanceof SeatsConfigMigrationRequiredError) {
+    return {
+      code: error.code,
+      field: error.field,
+      seat: seatIdFromConfigField(error.field),
+      message: error.message,
+      repair_command: error.next_action,
+    };
+  }
+  if (error instanceof SeatsDecodeError) {
+    const seat = seatIdFromConfigField(error.field);
+    return {
+      code: error.code,
+      field: error.field,
+      seat,
+      message: seatsConfigInvalidMessage(error),
+      repair_command: seatRepairCommand(error.field, seat),
+    };
+  }
+  if (error instanceof SeatOverridesDecodeError) {
+    const seat = seatIdFromConfigField(error.field);
+    return {
+      code: error.code,
+      field: error.field,
+      seat,
+      message: seatOverridesInvalidMessage(error),
+      repair_command: seatRepairCommand(error.field, seat),
+    };
+  }
+  if (error instanceof SeatOverrideValidationError) {
+    const seat = seatIdFromConfigField(error.field);
+    return {
+      code: error.code,
+      field: error.field,
+      seat,
+      message: error.message,
+      repair_command: seatRepairCommand(error.field, seat),
+    };
+  }
+  return null;
 }
 
 function invalid(code: string, field: string | null = null): never {

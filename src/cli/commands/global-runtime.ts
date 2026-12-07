@@ -13,7 +13,8 @@ import { revertItem } from '../installer/uninstall';
 import { realPathOrResolved } from '../../effects/path-identity';
 import { pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { architecturePort, isArchitectureUnavailable } from '../../core/architecture/contracts';
-import { globalConfigurationWriter, mutateGlobalConfiguration } from '../../effects/configuration/global-configuration';
+import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../core/board/seat-overrides';
+import { globalConfigurationWriter, mutateGlobalConfiguration, readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { migrateSeatsConfiguration } from '../../effects/board/seats-migration';
 import { chmodSync, closeSync, constants, cpSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "fs";
 import { syncDirectoryDurably, writeAllSync } from '../../effects/atomic-append';
@@ -1765,6 +1766,43 @@ function withPlugin(plugins: readonly PluginId[], id: PluginId): readonly Plugin
   return [...new Set([...plugins, id])].sort() as PluginId[];
 }
 
+export const VERIFY_SEATS_CONFIG_STEP = 'verify seats configuration';
+
+/**
+ * Decode the stored seats section with this release's strict schema after migrations run.
+ * Never rewrites `~/.repo-harness/config.json`; refuses to commit an update whose seats
+ * section this release will reject at launch, naming the refused key and repair command.
+ */
+function verifySeatsConfiguration(env: NodeJS.ProcessEnv): GlobalRuntimeStep {
+  const step = VERIFY_SEATS_CONFIG_STEP;
+  let config: Record<string, unknown>;
+  try {
+    ({ config } = readGlobalConfiguration(env));
+  } catch (error) {
+    return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
+  }
+  if (config.seats === undefined && config.seat_overrides === undefined) {
+    return { step, status: 'skipped', detail: 'No stored seats configuration.' };
+  }
+  try {
+    decodeEffectiveSeats(config);
+    return { step, status: 'ok', detail: 'Stored seats configuration is valid for this release.' };
+  } catch (error) {
+    const failure = describeEffectiveSeatsFailure(error);
+    if (failure === null) {
+      return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
+    }
+    const repair = failure.code === 'seats_config_migration_required'
+      ? ''
+      : ` Repair: ${failure.repair_command}, then rerun ${CLI_NAME} update.`;
+    return {
+      step,
+      status: 'failed',
+      detail: `${failure.code}: ${failure.message}${repair}`,
+    };
+  }
+}
+
 /** Update removes the retired `brainRoot` key once. That key is the only member it edits; every other byte stays. */
 export function removeBrainRootConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: RuntimeTransactionContext, beforeWrite?: (path: string, text: string) => void): boolean {
   return mutateGlobalConfiguration(env, config => (Object.hasOwn(config, 'brainRoot')
@@ -1976,6 +2014,12 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     steps.push({ step: "install repo-harness CLI", status: "skipped", detail: "disabled" });
     if (updateMode && opts.installSpec) steps.push(reconcileManagedRuntime(cwd, bunExecutable, env, opts.installSpec, plugins, true));
     if (updateMode && steps.some((step) => step.status === "failed")) return finalizeRuntimeResult(steps);
+  }
+
+  if (updateMode) {
+    const seatsCheck = verifySeatsConfiguration(env);
+    steps.push(seatsCheck);
+    if (seatsCheck.status === 'failed') return finalizeRuntimeResult(steps);
   }
 
   const architectureConfiguration = configureArchitectureProjection(env, plugins, opts.runtimeLock);

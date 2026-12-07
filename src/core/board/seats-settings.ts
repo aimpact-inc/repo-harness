@@ -537,8 +537,8 @@ export interface SeatsSettingsResultV1 {
 }
 
 /** A decoder refusal. `field` names the seat field, never its value, so a report cannot carry a secret (#3244). */
-class SeatsDecodeError extends Error {
-  constructor(code: string, readonly field: string | null) {
+export class SeatsDecodeError extends Error {
+  constructor(readonly code: string, readonly field: string | null) {
     super(field === null ? code : `${code}: ${field}`);
   }
 }
@@ -546,7 +546,7 @@ class SeatsDecodeError extends Error {
 type AgySeatErrorCode = 'seat_model_invalid' | 'seat_effort_invalid' | 'seat_tool_not_allowed' | 'seat_fleet_not_allowed';
 
 export class AgySeatSettingsError extends SeatsDecodeError {
-  constructor(readonly code: AgySeatErrorCode, id: SeatId, field: string) {
+  constructor(override readonly code: AgySeatErrorCode, id: SeatId, field: string) {
     super(code, seatConfigField(id, field));
   }
 }
