@@ -2,7 +2,7 @@ import { isRecord } from '../../core/evidence/is-record';
 import type { PathRecord } from '../../core/host-config/types';
 import { SHA256_PREFIXED_PATTERN } from '../../core/evidence/sha256-pattern';
 import { sha256Prefixed } from '../../core/evidence/sha256';
-import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync } from 'fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, realpathSync } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { hashManagedTree, installedCopyTreeOptions, OWNER_MARKER } from '../managed-tree';
 import { isRepoHarnessLegacyTypedHookCommand, isRepoHarnessManagedHookCommand, retiredHookCommands } from '../../core/adoption/managed-hook-config';
@@ -737,12 +737,71 @@ function directoryHasOtherEntries(directory: string, ownName: string): boolean {
   }
 }
 
+function isPathWithin(root: string, candidate: string): boolean {
+  const rel = relative(root, candidate);
+  return rel === '' || (!rel.startsWith(`..${sep}`) && rel !== '..' && !isAbsolute(rel));
+}
+
+function tryRealpath(path: string): string | null {
+  try { return realpathSync(path); } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '') || inaccessible(error)) return null;
+    throw error;
+  }
+}
+
+/**
+ * True when a retired path lies under a live package skill path whose entry is
+ * a symlink resolving to a directory inside the current package root.
+ */
+function isUnderLivePackageSkillLink(
+  homeRoot: string,
+  contractPath: string,
+  livePaths: ReadonlySet<string>,
+  realPackageRoot: string | null,
+): boolean {
+  if (!realPackageRoot) return false;
+  let prefix: string | undefined;
+  for (const live of livePaths) {
+    if (contractPath.startsWith(`${live}/`)) {
+      prefix = live;
+      break;
+    }
+  }
+  if (!prefix) return false;
+  const linkPath = resolve(homeRoot, prefix);
+  if (!isLegacyPathSafe(homeRoot, linkPath, true)) return false;
+  try {
+    if (!stat(linkPath)?.isSymbolicLink()) return false;
+    const target = resolve(dirname(linkPath), readlinkSync(linkPath));
+    const realTarget = tryRealpath(target);
+    return realTarget !== null && isPathWithin(realPackageRoot, realTarget) && Boolean(stat(realTarget)?.isDirectory());
+  } catch (error) {
+    if (inaccessible(error)) return false;
+    throw error;
+  }
+}
+
+/**
+ * Fail closed when an entry exists behind an unsafe ancestor or cannot be
+ * inspected; omit absent paths (`ENOENT` / `ENOTDIR`) so no leftover row is
+ * reported when nothing exists there.
+ */
+function unsafeLegacyPathHasEntry(path: string): boolean {
+  try {
+    return stat(path) !== null;
+  } catch (error) {
+    if (inaccessible(error)) return true;
+    throw error;
+  }
+}
+
 /** Read-only inventory. Shipped retirement records define candidates and ownership proof. */
 export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: LeftoverItem[] } {
   const actions = actionsOf();
   const owned = options.installOwnership();
   const packages = options.scope === 'project' ? [] : currentCatalogPackages(options.packageRoot);
   const livePaths = new Set(packages.flatMap((pkg) => ['.claude', '.codex', '.agents'].map((host) => `${host}/skills/${pkg.name}`)));
+  const realPackageRoot = options.scope === 'project' ? null : tryRealpath(resolve(options.packageRoot));
   const hookAction = actions.find((action) => action.surface === 'hook-entry');
   const hookRetirement = `${hookAction?.retiredBy ?? ''} ${hookAction?.id ?? 'retired-host-hook-templates'}`.trim();
   const items = new Map<string, LeftoverItem>();
@@ -761,10 +820,13 @@ export function planLegacyLeftovers(options: LegacyInventoryOptions): { items: L
     for (const contractPath of action.paths ?? []) {
       if (contractPath.includes('*') || (location === 'global' && livePaths.has(contractPath))) continue;
       if (isAbsolute(contractPath) || contractPath.includes('\\') || contractPath.split('/').includes('..')) throw new Error(`unsafe legacy inventory path: ${contractPath}`);
+      if (location === 'global' && isUnderLivePackageSkillLink(root, contractPath, livePaths, realPackageRoot)) continue;
       const path = resolve(root, contractPath);
       const base = { location, path, retiredBy: `${action.retiredBy ?? ''} ${action.id ?? 'retired-asset'}`.trim() };
       if (!isLegacyPathSafe(root, path)) {
-        add({ ...base, surface: action.surface ?? 'file', ownership: 'unowned', proof: null, action: 'report', reason: 'Path has a protected symlink, a non-directory ancestor or an entry that rh cannot inspect.' });
+        if (unsafeLegacyPathHasEntry(path)) {
+          add({ ...base, surface: action.surface ?? 'file', ownership: 'unowned', proof: null, action: 'report', reason: 'Path has a protected symlink, a non-directory ancestor or an entry that rh cannot inspect.' });
+        }
         continue;
       }
       const snapshot = legacyPathSnapshot(path);

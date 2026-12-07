@@ -736,8 +736,45 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     put(join(external, 'prompt-guard.sh'), readUpgradeFixture('upgrade-v0.10-project', projectHook).toString('utf8'));
     mkdirSync(join(opts.cwd, '.ai')); symlinkSync(external, join(opts.cwd, '.ai/hooks'));
     const before = tree(external);
-    expect(runUpgrade({ ...opts, scope: 'project', apply: true }).removedPaths).toEqual([]);
+    const result = runUpgrade({ ...opts, scope: 'project', apply: true });
+    expect(result.removedPaths).toEqual([]);
+    expect(result.items.filter((item) => item.path === join(opts.cwd, projectHook))).toEqual([expect.objectContaining({
+      ownership: 'unowned', proof: null, action: 'report',
+    })]);
+    expect(result.items.some((item) => item.path === join(opts.cwd, '.ai/hooks/anti-simplification.sh'))).toBe(false);
     expect(tree(external)).toEqual(before);
+  }, false));
+
+  test('retired paths behind a live package skill link produce no row while real and external entries stay reported', () => sandbox((opts) => {
+    const packageSkill = join(opts.packageRoot, 'assets/skills/repo-harness-cross-review');
+    const claudeSkill = join(opts.home, '.claude/skills/repo-harness-cross-review');
+    const codexSkill = join(opts.home, '.codex/skills/repo-harness-cross-review');
+    mkdirSync(dirname(claudeSkill), { recursive: true });
+    mkdirSync(dirname(codexSkill), { recursive: true });
+    symlinkSync(packageSkill, claudeSkill);
+    symlinkSync(packageSkill, codexSkill);
+    expect(runUpgrade({ ...opts, scope: 'global' }).items).toEqual([]);
+
+    // A real directory at the same skill path with a real retired reference still reports that path.
+    rmSync(claudeSkill);
+    const realRetired = join(claudeSkill, 'references/claude-mode.md');
+    put(realRetired, '# retired reference\n');
+    const withReal = runUpgrade({ ...opts, scope: 'global' });
+    expect(withReal.items.filter((item) => item.path === realRetired)).toHaveLength(1);
+    expect(withReal.items.some((item) => item.path === join(claudeSkill, 'references/codex-plugin-mode.md'))).toBe(false);
+
+    // An external symlinked skill directory reports only entries that exist behind it and never removes them.
+    rmSync(codexSkill);
+    const externalSkill = join(opts.home, 'external-cross-review');
+    put(join(externalSkill, 'references/claude-mode.md'), '# external reference\n');
+    symlinkSync(externalSkill, codexSkill);
+    const externalBefore = tree(externalSkill);
+    const withExternal = runUpgrade({ ...opts, scope: 'global', apply: true });
+    expect(withExternal.items.filter((item) => item.path === join(codexSkill, 'references/claude-mode.md'))).toEqual([expect.objectContaining({
+      ownership: 'unowned', proof: null, action: 'report',
+    })]);
+    expect(withExternal.items.some((item) => item.path === join(codexSkill, 'references/codex-plugin-mode.md'))).toBe(false);
+    expect(tree(externalSkill)).toEqual(externalBefore);
   }, false));
 
   test('current global typed adapters stay while a released legacy hook is removed', () => sandbox((opts) => {
