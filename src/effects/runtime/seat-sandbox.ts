@@ -4,11 +4,12 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
+import { piAgentDir } from '../pi-agent-dir';
 import {
   SEAT_SANDBOX_ENV,
   SEAT_SANDBOX_POLICY_ENV,
   SEAT_SANDBOX_SBPL_HEADER,
+  SEAT_SANDBOX_SCRUB_ENV_KEYS,
   SeatSandboxError,
   buildBwrapArgv,
   buildLandlockRuleset,
@@ -29,6 +30,7 @@ export {
   SEAT_SANDBOX_POLICY_ENV,
   SEAT_SANDBOX_PROTOCOL,
   SEAT_SANDBOX_SBPL_HEADER,
+  SEAT_SANDBOX_SCRUB_ENV_KEYS,
   SeatSandboxError,
   buildBwrapArgv,
   buildLandlockRuleset,
@@ -45,9 +47,8 @@ export {
 } from '../../core/security/seat-sandbox';
 
 const DEFAULT_SANDBOX_EXEC = '/usr/bin/sandbox-exec';
-const SANDBOX_SCRUB_KEYS: readonly string[] = [...NOTIFY_SECRET_KEYS, 'OSC7577_TOKEN'];
-const SANDBOX_SCRUB_KEY_SET: ReadonlySet<string> = new Set(SANDBOX_SCRUB_KEYS);
-const SANDBOX_SCRUB_KEY_UPPER_SET: ReadonlySet<string> = new Set(SANDBOX_SCRUB_KEYS.map(key => key.toUpperCase()));
+const SANDBOX_SCRUB_KEY_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_SCRUB_ENV_KEYS);
+const SANDBOX_SCRUB_KEY_UPPER_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_SCRUB_ENV_KEYS.map(key => key.toUpperCase()));
 
 const DEFAULT_LINUX_MAX_SCAN_ENTRIES = 100_000;
 const ENV_CREDENTIAL_PATTERN = /^\.env(?:$|[._-]|rc$)/iu;
@@ -67,6 +68,7 @@ export interface ResolveSeatSandboxInput {
   readonly extraReadOnlyPaths?: readonly string[];
   readonly runtimeSocketPaths?: readonly string[];
   readonly repoHarnessHomeDir?: string | null;
+  readonly hostConfigDir?: string | null;
   readonly platform?: string;
   /** Maximum entries to inspect during Linux credential discovery before failing closed (defaults to 100,000). */
   readonly maxScanEntries?: number;
@@ -375,7 +377,17 @@ export function prepareLinuxWritablePaths(profile: SeatSandboxProfileV1): void {
   }
 
   for (const dir of profile.hostWritableDirs) {
-    ensureDirectoryChain(profile.homeDir, dir);
+    if (isPathInside(dir, profile.homeDir)) {
+      ensureDirectoryChain(profile.homeDir, dir);
+    } else if (isPathInside(dir, profile.tmpDir)) {
+      ensureDirectoryChain(profile.tmpDir, dir);
+    } else {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const stat = lstatSync(dir);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) {
+        throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Permitted host state path is not a regular directory: ${dir}`);
+      }
+    }
   }
 
   for (const file of profile.writableLiteralFiles) {
@@ -695,40 +707,65 @@ export function discoverLinuxGhConfigReadOnlyPath(homeDir: string, env: NodeJS.P
   return isAllowedPath(canonical) ? canonical : null;
 }
 
-const CLAUDE_CONFIG_READONLY_RELATIVES: readonly string[] = [
-  'agents',
-  'settings.json',
-  'settings.local.json',
-  'hooks',
-  'skills',
-  'rules',
-  'CLAUDE.md',
-  'plugins/installed_plugins.json',
-  'plugins/known_marketplaces.json',
-];
+const HOST_OWN_DOTDIR: Readonly<Record<SeatSandboxHost, string>> = {
+  claude: '.claude',
+  codex: '.codex',
+  pi: '.pi',
+  antigravity: '.gemini',
+};
 
 /**
- * Discover existing non-symlink read-only configuration/agent paths inside an explicit
- * `CLAUDE_CONFIG_DIR` override on Linux (default `~/.claude` is already covered by core profile).
+ * Resolve an active host configuration directory override (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+ * or `PI_CODING_AGENT_DIR`) relative to `homeDir`, returning `null` when unset or equal to
+ * the host's default path and failing closed on root, `$HOME`, or forbidden secret roots.
  */
-export function discoverLinuxClaudeConfigReadOnlyPaths(homeDir: string, env: NodeJS.ProcessEnv): readonly string[] {
-  const raw = env.CLAUDE_CONFIG_DIR;
-  if (!raw || !isAbsolute(raw) || raw.includes('\0') || raw.includes('\n') || raw.includes('\r')) return [];
+export function resolveHostConfigDirOverride(
+  host: SeatSandboxHost,
+  homeDir: string,
+  env: NodeJS.ProcessEnv,
+): string | null {
   const canonicalHome = resolveCanonicalSandboxPath(homeDir, 'homeDir');
-  const normalized = resolve(raw);
-  if (normalized === '/' || normalized === canonicalHome || normalized === join(canonicalHome, '.claude')) return [];
-  const rootStat = lstatSync(normalized, { throwIfNoEntry: false });
-  if (rootStat === undefined || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
-  const canonicalRoot = realpathSync(normalized);
-  if (canonicalRoot === '/' || canonicalRoot === canonicalHome || canonicalRoot === join(canonicalHome, '.claude')) return [];
-  const found: string[] = [];
-  for (const rel of CLAUDE_CONFIG_READONLY_RELATIVES) {
-    const candidate = join(canonicalRoot, rel);
-    const stat = lstatSync(candidate, { throwIfNoEntry: false });
-    if (stat === undefined || stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) continue;
-    found.push(realpathSync(candidate));
+  let raw: string | undefined;
+  let defaultDir: string;
+  if (host === 'pi') {
+    if (!env.PI_CODING_AGENT_DIR) return null;
+    try {
+      raw = piAgentDir(canonicalHome, env);
+    } catch (error) {
+      throw new SeatSandboxError('seat_sandbox_invalid_path', (error as Error).message);
+    }
+    defaultDir = join(canonicalHome, '.pi', 'agent');
+  } else if (host === 'codex') {
+    if (!env.CODEX_HOME) return null;
+    raw = env.CODEX_HOME === '~'
+      ? canonicalHome
+      : env.CODEX_HOME.startsWith('~/')
+        ? join(canonicalHome, env.CODEX_HOME.slice(2))
+        : env.CODEX_HOME;
+    defaultDir = join(canonicalHome, '.codex');
+  } else if (host === 'claude') {
+    if (!env.CLAUDE_CONFIG_DIR) return null;
+    raw = env.CLAUDE_CONFIG_DIR;
+    defaultDir = join(canonicalHome, '.claude');
+  } else {
+    return null;
   }
-  return Object.freeze(found.sort());
+
+  if (!isAbsolute(raw) || raw.includes('\0') || raw.includes('\n') || raw.includes('\r')) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', `${host} config directory override must be an absolute path without control characters.`);
+  }
+  const normalized = resolve(raw);
+  if (normalized === defaultDir) return null;
+  if (normalized === '/' || normalized === canonicalHome) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', `${host} config directory override cannot be '/' or HOME.`);
+  }
+  if (isPathInside(normalized, canonicalHome)) {
+    const top = relative(canonicalHome, normalized).split(sep)[0] ?? '';
+    if (top.length === 0 || LINUX_EXEC_HARD_FORBIDDEN_TOP.has(top) || (LINUX_HOST_DOTDIRS.has(top) && top !== HOST_OWN_DOTDIR[host])) {
+      throw new SeatSandboxError('seat_sandbox_invalid_path', `${host} config directory override targets forbidden home path: ${normalized}`);
+    }
+  }
+  return normalized;
 }
 
 /**
@@ -850,6 +887,9 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   const repoHarnessHomeDir = input.repoHarnessHomeDir == null
     ? null
     : resolveCanonicalSandboxPath(input.repoHarnessHomeDir, 'repoHarnessHomeDir', { mustExist: false });
+  const hostConfigDir = input.hostConfigDir == null
+    ? null
+    : resolveCanonicalSandboxPath(input.hostConfigDir, 'hostConfigDir', { mustExist: false, rejectSymlink: true });
   const resolvedRhHome = repoHarnessHomeDir ?? join(homeDir, '.repo-harness');
 
   let systemTmpDir = '/tmp';
@@ -875,6 +915,7 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
       const mountedPaths = [
         homeDir,
         repoRoot,
+        hostConfigDir,
         tmpDir !== systemTmpDir ? tmpDir : null,
         ...extraWritableDirs.filter(dir => dir !== systemTmpDir),
         ...extraReadOnlyPaths,
@@ -910,6 +951,7 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     extraReadOnlyPaths,
     runtimeSocketPaths,
     repoHarnessHomeDir: resolvedRhHome,
+    hostConfigDir,
     hiddenOverlayDirs,
     discoveredSshPublicKeys,
     discoveredMaskedFiles,

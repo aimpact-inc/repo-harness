@@ -27,7 +27,6 @@ import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
 import {
   SeatSandboxError,
-  discoverLinuxClaudeConfigReadOnlyPaths,
   discoverLinuxGhConfigReadOnlyPath,
   discoverLinuxHerdrSocketPath,
   discoverLinuxHomeReadOnlyPaths,
@@ -36,6 +35,7 @@ import {
   prepareSeatSandboxWrapper,
   repoHarnessSandboxWritableDirs,
   resolveCanonicalSandboxPath,
+  resolveHostConfigDirOverride,
   type SeatSandboxEditScope,
   type SeatSandboxHost,
 } from '../../effects/runtime/seat-sandbox';
@@ -232,16 +232,13 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       ...(advisorTriageDir === null ? [] : [advisorTriageDir]),
       ...(extraWritableDirs ?? []),
     ];
+    const hostConfigDir = resolveHostConfigDirOverride(host, canonicalHome, env);
     const linuxGhConfigDir = platform === 'linux' ? discoverLinuxGhConfigReadOnlyPath(canonicalHome, env) : null;
     const linuxHerdrSocket = platform === 'linux' ? discoverLinuxHerdrSocketPath(canonicalHome, env) : null;
-    const linuxClaudeConfigPaths = platform === 'linux' && effective.runtime === 'claude'
-      ? discoverLinuxClaudeConfigReadOnlyPaths(canonicalHome, env)
-      : [];
     const linuxPiRolePaths = platform === 'linux' && piRoleDirectory !== undefined ? [piRoleDirectory] : [];
     const protectedDirs = [
       ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
       ...(linuxGhConfigDir === null ? [] : [linuxGhConfigDir]),
-      ...linuxClaudeConfigPaths,
       ...linuxPiRolePaths,
     ];
     const extraProtectedWriteDirs = protectedDirs.length > 0 ? protectedDirs : undefined;
@@ -251,7 +248,6 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
           executables: [effective.runtime, ...(agy ? [agy.executable] : []), process.execPath],
         }),
         ...(linuxGhConfigDir === null ? [] : [linuxGhConfigDir]),
-        ...linuxClaudeConfigPaths,
         ...linuxPiRolePaths,
         ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
       ]
@@ -270,6 +266,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       extraReadOnlyPaths,
       runtimeSocketPaths: linuxHerdrSocket === null ? undefined : [linuxHerdrSocket],
       repoHarnessHomeDir: rhHomeDir,
+      hostConfigDir,
       platform,
       env,
       dryRun: !prepareFleet,

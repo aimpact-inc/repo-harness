@@ -15,7 +15,6 @@ import {
   buildBwrapArgv,
   buildLandlockRuleset,
   buildSeatSandboxProfile,
-  discoverLinuxClaudeConfigReadOnlyPaths,
   discoverLinuxGhConfigReadOnlyPath,
   discoverLinuxHerdrSocketPath,
   discoverLinuxHomeReadOnlyPaths,
@@ -26,6 +25,7 @@ import {
   prepareSeatSandboxWrapper,
   renderSeatbeltProfile,
   repoHarnessSandboxWritableDirs,
+  resolveHostConfigDirOverride,
   resolveSeatSandboxProfile,
   scrubSandboxEnv,
   type SeatSandboxErrorCode,
@@ -671,20 +671,106 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, { GH_CONFIG_DIR: dryLinuxHome })).toBeNull();
 
       const customClaudeDir = join(dryLinuxHome, 'custom-claude');
+      const customPiDir = join(dryLinuxHome, 'pi-work');
+      const customCodexDir = join(dryLinuxHome, 'codex-work');
       const linkClaudeDir = join(dryLinuxHome, 'link-claude');
       mkdirSync(join(customClaudeDir, 'agents'), { recursive: true });
       mkdirSync(join(customClaudeDir, 'plugins'), { recursive: true });
+      mkdirSync(join(customPiDir, 'extensions'), { recursive: true });
+      mkdirSync(customCodexDir, { recursive: true });
       writeFileSync(join(customClaudeDir, 'settings.json'), '{}\n');
       writeFileSync(join(customClaudeDir, 'plugins', 'installed_plugins.json'), '{}\n');
       symlinkSync(customClaudeDir, linkClaudeDir);
-      expect(discoverLinuxClaudeConfigReadOnlyPaths(dryLinuxHome, {})).toEqual([]);
-      expect(discoverLinuxClaudeConfigReadOnlyPaths(dryLinuxHome, { CLAUDE_CONFIG_DIR: join(dryLinuxHome, '.claude') })).toEqual([]);
-      expect(discoverLinuxClaudeConfigReadOnlyPaths(dryLinuxHome, { CLAUDE_CONFIG_DIR: linkClaudeDir })).toEqual([]);
-      expect(discoverLinuxClaudeConfigReadOnlyPaths(dryLinuxHome, { CLAUDE_CONFIG_DIR: customClaudeDir })).toEqual([
-        join(customClaudeDir, 'agents'),
-        join(customClaudeDir, 'plugins', 'installed_plugins.json'),
-        join(customClaudeDir, 'settings.json'),
-      ]);
+      expect(resolveHostConfigDirOverride('claude', dryLinuxHome, {})).toBeNull();
+      expect(resolveHostConfigDirOverride('claude', dryLinuxHome, { CLAUDE_CONFIG_DIR: join(dryLinuxHome, '.claude') })).toBeNull();
+      expect(resolveHostConfigDirOverride('claude', dryLinuxHome, { CLAUDE_CONFIG_DIR: customClaudeDir })).toBe(customClaudeDir);
+      expect(resolveHostConfigDirOverride('pi', dryLinuxHome, { PI_CODING_AGENT_DIR: '~/pi-work' })).toBe(customPiDir);
+      expect(resolveHostConfigDirOverride('codex', dryLinuxHome, { CODEX_HOME: '~/codex-work' })).toBe(customCodexDir);
+      expectSandboxError(
+        () => resolveHostConfigDirOverride('pi', dryLinuxHome, { PI_CODING_AGENT_DIR: dryLinuxHome }),
+        'seat_sandbox_invalid_path',
+      );
+      expectSandboxError(
+        () => resolveHostConfigDirOverride('pi', dryLinuxHome, { PI_CODING_AGENT_DIR: join(dryLinuxHome, '.ssh') }),
+        'seat_sandbox_invalid_path',
+      );
+      expectSandboxError(
+        () => resolveHostConfigDirOverride('pi', dryLinuxHome, { PI_CODING_AGENT_DIR: join(dryLinuxHome, '.codex') }),
+        'seat_sandbox_invalid_path',
+      );
+      expectSandboxError(
+        () => resolveSeatSandboxProfile({
+          host: 'claude',
+          editScope: 'tmp_only',
+          homeDir: dryLinuxHome,
+          tmpDir: scratch,
+          hostConfigDir: linkClaudeDir,
+          platform: 'linux',
+        }),
+        'seat_sandbox_symlink_rejected',
+      );
+
+      // Core hostConfigDir override applies writable state, auth allow, read-only config, and write protection uniformly for pi, codex, and claude.
+      const piOverrideProfile = buildSeatSandboxProfile({
+        host: 'pi',
+        editScope: 'tmp_only',
+        homeDir: '/home/dev',
+        tmpDir: '/tmp/seat-tmp',
+        hostConfigDir: '/home/dev/pi-work',
+      });
+      expect(piOverrideProfile.allowedAuthFiles).toEqual(['/home/dev/pi-work/auth.json']);
+      expect(piOverrideProfile.hostWritableDirs).toContain('/home/dev/pi-work');
+      expect(piOverrideProfile.hostWritableDirs).not.toContain('/home/dev/.pi/agent');
+      expect(piOverrideProfile.hostReadOnlyPaths).toEqual(expect.arrayContaining([
+        '/home/dev/.pi/packages',
+        '/home/dev/pi-work/extensions',
+        '/home/dev/pi-work/settings.json',
+        '/home/dev/pi-work/models.json',
+      ]));
+      expect(piOverrideProfile.protectedWriteDirs).toContain('/home/dev/pi-work/extensions');
+      expect(piOverrideProfile.protectedWriteFiles).toEqual(expect.arrayContaining([
+        '/home/dev/pi-work/settings.json',
+        '/home/dev/pi-work/models.json',
+        '/home/dev/pi-work/auth.json',
+      ]));
+      expect(renderSeatbeltProfile(piOverrideProfile)).toContain('(literal "/home/dev/pi-work/auth.json")');
+      const piOverrideBwrap = buildBwrapArgv(piOverrideProfile, ['/usr/bin/pi']);
+      const piBindIdx = piOverrideBwrap.findIndex((arg, i) => arg === '--bind' && piOverrideBwrap[i + 1] === '/home/dev/pi-work');
+      const piSettingsRoIdx = piOverrideBwrap.lastIndexOf('/home/dev/pi-work/settings.json');
+      expect(piBindIdx).toBeGreaterThan(-1);
+      expect(piSettingsRoIdx).toBeGreaterThan(piBindIdx);
+      expect(piOverrideBwrap[piSettingsRoIdx - 2]).toBe('--ro-bind-try');
+
+      const codexOverrideProfile = buildSeatSandboxProfile({
+        host: 'codex',
+        editScope: 'tmp_only',
+        homeDir: '/home/dev',
+        tmpDir: '/tmp/seat-tmp',
+        hostConfigDir: '/home/dev/codex-work',
+      });
+      expect(codexOverrideProfile.allowedAuthFiles).toEqual(['/home/dev/codex-work/auth.json']);
+      expect(codexOverrideProfile.hostWritableDirs).toContain('/home/dev/codex-work');
+      expect(codexOverrideProfile.protectedWriteFiles).toEqual(expect.arrayContaining([
+        '/home/dev/codex-work/config.toml',
+        '/home/dev/codex-work/hooks.json',
+        '/home/dev/codex-work/auth.json',
+      ]));
+
+      const claudeOverrideProfile = buildSeatSandboxProfile({
+        host: 'claude',
+        editScope: 'tmp_only',
+        homeDir: '/home/dev',
+        tmpDir: '/tmp/seat-tmp',
+        hostConfigDir: '/home/dev/claude-work',
+      });
+      expect(claudeOverrideProfile.allowedAuthFiles).toEqual(['/home/dev/claude-work/.credentials.json']);
+      expect(claudeOverrideProfile.hostWritableDirs).toContain('/home/dev/claude-work/sessions');
+      expect(claudeOverrideProfile.hostReadOnlyPaths).toEqual(expect.arrayContaining([
+        '/home/dev/claude-work/agents',
+        '/home/dev/claude-work/settings.json',
+        '/home/dev/claude-work/plugins/installed_plugins.json',
+      ]));
+
       expect(discoverOptionalHostWritableDirs('pi', dryLinuxHome, 'linux')).toEqual([join(dryLinuxHome, '.pi-lens')]);
       const rhDirs = repoHarnessSandboxWritableDirs(join(dryLinuxHome, '.repo-harness'));
       expect(rhDirs).toContain(join(dryLinuxHome, '.repo-harness/seats'));

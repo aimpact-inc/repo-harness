@@ -159,7 +159,9 @@ const EXPECTED_CODEX_RO_SANDBOX = IS_DARWIN ? "danger-full-access" : "read-only"
 const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT",
   "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
   "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS", "-u", "PI_ANTIGRAVITY_BINDING_IDLE_MS",
-  "-u", "AGY_CLI_DISABLE_AUTO_UPDATE", "-u", "ANTHROPIC_BASE_URL", "-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY"];
+  "-u", "AGY_CLI_DISABLE_AUTO_UPDATE", "-u", "ANTHROPIC_BASE_URL", "-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY",
+  "-u", "WEBHOOK_URL", "-u", "WEBHOOK_KEY", "-u", "SLACK_WEBHOOK_URL", "-u", "DISCORD_WEBHOOK_URL",
+  "-u", "TELEGRAM_BOT_TOKEN", "-u", "TELEGRAM_CHAT_ID", "-u", "CLOUDFLARE_ACCOUNT_ID", "-u", "CLOUDFLARE_API_TOKEN", "-u", "OSC7577_TOKEN"];
 const ACP_IDLE_ASSIGNMENT = "PI_ANTIGRAVITY_BINDING_IDLE_MS=1800000";
 /** Every native `agy` launch pins its own switch, so an exported `false` cannot leave the background updater running (#3705). */
 const AGY_NO_AUTO_UPDATE = "AGY_CLI_DISABLE_AUTO_UPDATE=true";
@@ -5341,6 +5343,7 @@ process.exit(0);
       const {
         PI_CODING_AGENT_DIR: _piDir,
         CLAUDE_CONFIG_DIR: _claudeDir,
+        CODEX_HOME: _codexHome,
         GH_CONFIG_DIR: _ghDir,
         XDG_CONFIG_HOME: _xdgConfig,
         REPO_HARNESS_WORKTREE_ROOT: _wtRoot,
@@ -5530,6 +5533,54 @@ process.exit(0);
             expect(linuxWithExecAndSock.launch.argv.some((arg, i) => arg === "--bind" && linuxWithExecAndSock.launch.argv[i + 1] === hcSocketPath)).toBe(true);
             expect(linuxWithExecAndSock.launch.argv.some((arg, i) => arg === "--bind" && linuxWithExecAndSock.launch.argv[i + 1] === sockDir)).toBe(false);
           }
+
+          // Executing the generated env prefix unsets inherited notify credentials and OSC7577_TOKEN even across terminal-mediated launches.
+          if (process.platform !== "win32") {
+            const cmdIdx = darwinWorker.agentArgv.indexOf("codex");
+            expect(cmdIdx).toBeGreaterThan(0);
+            const envPrefix = darwinWorker.agentArgv.slice(0, cmdIdx);
+            const probe = spawnSync(envPrefix[0]!, [
+              ...envPrefix.slice(1),
+              "/bin/sh", "-c", 'printf "%s|%s|%s" "$TELEGRAM_BOT_TOKEN" "$WEBHOOK_KEY" "$OSC7577_TOKEN"',
+            ], {
+              env: { ...env, TELEGRAM_BOT_TOKEN: "tg-sentinel", WEBHOOK_KEY: "wh-sentinel", OSC7577_TOKEN: "osc-sentinel" },
+              encoding: "utf8",
+            });
+            expect(probe.status, probe.stderr).toBe(0);
+            expect(probe.stdout).toBe("||");
+          }
+
+          // PI_CODING_AGENT_DIR and CLAUDE_CONFIG_DIR overrides are preserved on Linux seats with proper read-only/writable splits.
+          const piWork = join(home, "pi-work");
+          mkdirSync(join(piWork, "extensions"), { recursive: true });
+          writeFileSync(join(piWork, "settings.json"), JSON.stringify({ shellPath: stubShell(home, "good-shell-pi-work", GOOD_PROBE_OUTPUT) }));
+          writeFileSync(join(piWork, "auth.json"), "{}\n");
+          const linuxPiOverride = await effectiveSeatLaunch("advisor", {}, { ...env, PI_CODING_AGENT_DIR: piWork }, homeRepo, {
+            platform: "linux", prepareFleet: false, providerUnavailable,
+          });
+          const realPiWork = realpathSync(piWork);
+          expect(linuxPiOverride.launch.argv.some((arg, i) => arg === "--bind" && linuxPiOverride.launch.argv[i + 1] === realPiWork)).toBe(true);
+          expect(linuxPiOverride.launch.argv).toContain(join(realPiWork, "auth.json"));
+          expect(linuxPiOverride.launch.argv).toContain(join(realPiWork, "settings.json"));
+          expect(linuxPiOverride.launch.argv).toContain(join(realPiWork, "extensions"));
+          expect(linuxPiOverride.launch.argv).not.toContain(join(realpathSync(home), ".pi", "agent"));
+
+          const claudeWork = join(home, "claude-work");
+          const dedicatedWtRoot = join(root, "wt-root");
+          mkdirSync(join(claudeWork, "agents"), { recursive: true });
+          mkdirSync(dedicatedWtRoot, { recursive: true });
+          writeFileSync(join(claudeWork, "settings.json"), "{}\n");
+          const linuxClaudeOverride = await effectiveSeatLaunch("orchestrator", {}, {
+            ...env,
+            CLAUDE_CONFIG_DIR: claudeWork,
+            REPO_HARNESS_WORKTREE_ROOT: dedicatedWtRoot,
+          }, homeRepo, {
+            platform: "linux", prepareFleet: false, providerUnavailable,
+          });
+          const realClaudeWork = realpathSync(claudeWork);
+          expect(linuxClaudeOverride.launch.argv).toContain(join(realClaudeWork, "agents"));
+          expect(linuxClaudeOverride.launch.argv).toContain(join(realClaudeWork, "settings.json"));
+          expect(linuxClaudeOverride.launch.argv.some((arg, i) => arg === "--bind" && linuxClaudeOverride.launch.argv[i + 1] === join(realClaudeWork, "sessions"))).toBe(true);
         } finally {
           if (sockServer !== null) {
             await new Promise<void>(resolveClose => sockServer!.close(() => resolveClose()));

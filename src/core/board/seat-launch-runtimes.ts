@@ -2,7 +2,7 @@ import { isCouncilSeat, isReviewSeat, seatTakesFleet, type LaunchSeatId, type Se
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
 import { isPiAntigravityAcpModel, PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS } from './antigravity-acp-models';
-import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV } from '../security/seat-sandbox';
+import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_SANDBOX_SCRUB_ENV_KEYS } from '../security/seat-sandbox';
 import type { SeatLaunchV1, SeatLimitLevel, SeatLimitV1 } from './seat-launch';
 
 type SeatGroup = Exclude<SeatTool, 'read'>;
@@ -121,6 +121,7 @@ export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: str
     SEAT_TOOLS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV,
     piExtraAgentDirsEnv, PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, AGY_DISABLE_AUTO_UPDATE_ENV,
     ...NATIVE_ROUTE_UNSET_ENV,
+    ...SEAT_SANDBOX_SCRUB_ENV_KEYS,
   ];
   for (const name of extraUnset) {
     if (!unsets.includes(name)) unsets.push(name);

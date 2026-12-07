@@ -8,10 +8,14 @@
  * remains the active guard there.
  */
 
+import { NOTIFY_SECRET_KEYS } from '../decision/notify-secret-keys';
+
 export const SEAT_SANDBOX_PROTOCOL = 1 as const;
 export const SEAT_SANDBOX_ENV = 'REPO_HARNESS_SEAT_SANDBOX' as const;
 export const SEAT_SANDBOX_POLICY_ENV = 'REPO_HARNESS_SEAT_SANDBOX_POLICY' as const;
 export const SEAT_SANDBOX_SBPL_HEADER = '; repo-harness-seat-sandbox-v1' as const;
+/** Secret env vars always scrubbed from seat environments and launch `env -u` prefixes. */
+export const SEAT_SANDBOX_SCRUB_ENV_KEYS: readonly string[] = Object.freeze([...NOTIFY_SECRET_KEYS, 'OSC7577_TOKEN']);
 
 export const SEAT_SANDBOX_HOSTS = ['claude', 'codex', 'pi', 'antigravity'] as const;
 export type SeatSandboxHost = (typeof SEAT_SANDBOX_HOSTS)[number];
@@ -57,6 +61,8 @@ export interface SeatSandboxProfileInput {
   readonly extraReadOnlyPaths?: readonly string[];
   /** Optional canonical repo-harness home directory (defaults to `<homeDir>/.repo-harness`); used to deny `<rhHome>/herdr/notify.env`. */
   readonly repoHarnessHomeDir?: string | null;
+  /** Optional canonical active host config directory override (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`). */
+  readonly hostConfigDir?: string | null;
   /** Optional canonical OS shared temp root (defaults to `'/tmp'`); isolated with `--tmpfs` on Linux unless explicitly shared. */
   readonly systemTmpDir?: string | null;
   /** Existing foreign directories overlaid with `--tmpfs` on Linux when host `systemTmpDir` is shared. */
@@ -364,6 +370,12 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   const repoHarnessHomeDir = input.repoHarnessHomeDir == null
     ? joinHome(homeDir, '.repo-harness')
     : assertCanonicalPosixPath(input.repoHarnessHomeDir, 'repoHarnessHomeDir', { forbidRoot: true });
+  const hostConfigDir = input.hostConfigDir == null
+    ? null
+    : assertCanonicalPosixPath(input.hostConfigDir, 'hostConfigDir', { forbidRoot: true });
+  if (hostConfigDir !== null && hostConfigDir === homeDir) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', 'hostConfigDir cannot be equal to homeDir.');
+  }
   const systemTmpDir = input.systemTmpDir == null
     ? '/tmp'
     : assertCanonicalPosixPath(input.systemTmpDir, 'systemTmpDir', { forbidRoot: true });
@@ -398,10 +410,55 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   ];
   const repoHarnessReadOnlyDirs = [`${repoHarnessHomeDir}/bots`];
 
-  const hostWritableDirs = dedupe(HOST_WRITABLE_DIRS_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
+  const overrideHostWritableDirs: string[] = [];
+  const overrideHostReadOnlyPaths: string[] = [];
+  const overrideProtectedWriteDirs: string[] = [];
+  const overrideProtectedWriteFiles: string[] = [];
+  let activeAuthFiles: readonly string[] = HOST_AUTH_RELATIVE[input.host].map(rel => joinHome(homeDir, rel));
+
+  if (hostConfigDir !== null && input.host === 'claude') {
+    activeAuthFiles = [`${hostConfigDir}/.credentials.json`];
+    overrideHostWritableDirs.push(
+      'projects', 'plans', 'todos', 'debug', 'statsig', 'shell-snapshots',
+      'session-env', 'sessions', 'plugins/cache', 'plugins/store', 'ide', 'cache',
+    );
+    overrideHostReadOnlyPaths.push(
+      'CLAUDE.md', 'settings.json', 'settings.local.json', 'agents', 'hooks', 'rules', 'skills',
+      'plugins/installed_plugins.json', 'plugins/known_marketplaces.json',
+    );
+    overrideProtectedWriteDirs.push('agents', 'hooks', 'rules', 'skills');
+    overrideProtectedWriteFiles.push('CLAUDE.md', 'settings.json', 'settings.local.json', 'plugins/installed_plugins.json', '.credentials.json');
+  } else if (hostConfigDir !== null && input.host === 'codex') {
+    activeAuthFiles = [`${hostConfigDir}/auth.json`];
+    overrideHostWritableDirs.push('', 'memories', 'sessions', 'tmp', '.tmp', 'thread-writer-locks', 'log');
+    overrideHostReadOnlyPaths.push('AGENTS.md', 'config.toml', 'hooks.json', 'agents', 'packages', 'skills');
+    overrideProtectedWriteDirs.push('agents', 'packages', 'skills');
+    overrideProtectedWriteFiles.push('AGENTS.md', 'config.toml', 'hooks.json', 'auth.json');
+  } else if (hostConfigDir !== null && input.host === 'pi') {
+    activeAuthFiles = [`${hostConfigDir}/auth.json`];
+    overrideHostWritableDirs.push('', 'sessions', 'cache', 'logs');
+    overrideHostReadOnlyPaths.push('extensions', 'settings.json', 'models.json');
+    overrideProtectedWriteDirs.push('extensions');
+    overrideProtectedWriteFiles.push('settings.json', 'models.json', 'auth.json');
+  }
+
+  const joinConfigDir = (rel: string): string => (rel === '' ? hostConfigDir! : `${hostConfigDir!}/${rel}`);
+  const useOverrideConfig = hostConfigDir !== null && input.host !== 'antigravity';
+  const hostWritableDirs = dedupe(
+    useOverrideConfig
+      ? overrideHostWritableDirs.map(joinConfigDir)
+      : HOST_WRITABLE_DIRS_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)),
+  );
   const writableLiteralFiles = dedupe(HOST_WRITABLE_FILES_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
+  const baseReadOnlyForOverride = input.host === 'codex'
+    ? [joinHome(homeDir, '.gitconfig'), joinHome(homeDir, '.agents/skills')]
+    : input.host === 'pi'
+      ? [joinHome(homeDir, '.gitconfig'), joinHome(homeDir, '.pi/packages')]
+      : [joinHome(homeDir, '.gitconfig')];
   const hostReadOnlyPaths = dedupe([
-    ...HOST_READONLY_PATHS_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)),
+    ...(useOverrideConfig
+      ? [...baseReadOnlyForOverride, ...overrideHostReadOnlyPaths.map(joinConfigDir)]
+      : HOST_READONLY_PATHS_RELATIVE[input.host].map(rel => joinHome(homeDir, rel))),
     ...repoHarnessReadOnlyFiles,
     ...repoHarnessReadOnlyDirs,
   ]);
@@ -410,16 +467,18 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
 
   const protectedWriteDirs = dedupe([
     ...PROTECTED_WRITE_DIRS_RELATIVE.map(rel => joinHome(homeDir, rel)),
+    ...(useOverrideConfig ? overrideProtectedWriteDirs.map(joinConfigDir) : []),
     ...repoHarnessReadOnlyDirs,
     ...(input.editScope !== 'workspace' && repoRoot !== null ? [repoRoot] : []),
     ...extraProtectedWriteDirs,
   ]);
   const protectedWriteFiles = dedupe([
     ...PROTECTED_WRITE_FILES_RELATIVE.map(rel => joinHome(homeDir, rel)),
+    ...(useOverrideConfig ? overrideProtectedWriteFiles.map(joinConfigDir) : []),
     ...repoHarnessReadOnlyFiles,
   ]);
 
-  const allowedAuthFiles = dedupe(HOST_AUTH_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
+  const allowedAuthFiles = dedupe(activeAuthFiles);
   const allowedAuthSet = new Set(allowedAuthFiles);
   const deniedAuthFiles = dedupe(
     SEAT_SANDBOX_HOSTS
