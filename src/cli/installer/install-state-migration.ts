@@ -428,7 +428,8 @@ export function inspectHostCodegraphRetirement(
   const danglingLinkPaths: string[] = [];
   for (const host of hosts) {
     const hostFragments = ledger.fragments.filter((fragment) => codegraphFragmentHost(fragment, env, paths, home) === host);
-    if (!options.allowMissingMarker && ledger.codegraph_retired?.[host] === undefined) {
+    const waiveMissingMarker = options.allowMissingMarker === true && hostFragments.length === 0;
+    if (!waiveMissingMarker && ledger.codegraph_retired?.[host] === undefined) {
       issues.push({
         host,
         reason: 'missing_marker',

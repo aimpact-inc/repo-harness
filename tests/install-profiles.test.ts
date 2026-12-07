@@ -2258,13 +2258,33 @@ describe('install selection', () => {
       expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*0\.40\.2/);
       expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).not.toThrow();
       expect(existsSync(hostConfigPaths(env).ledger)).toBe(false);
-      // Even on cloud profile, an intact rh-recorded CodeGraph fragment still fails closed.
+      // Even on cloud profile, a recorded CodeGraph fragment disables the missing-marker waiver and fails closed.
       const claudeJson = join(home, '.claude.json');
       writePath(claudeJson, '{"numStartups":1}\n');
       openHostConfigGate({ env }).apply([
         { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
       ]);
-      expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).toThrow(/for host \(claude\).*intact rh-recorded CodeGraph entry.*0\.40\.2/);
+      expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).toThrow(/for host \(claude\).*missing retirement marker codegraph_retired\.claude.*0\.40\.2/);
+    });
+
+    // Cloud-profile install with a recorded Codex CodeGraph fragment and absent ~/.codex/config.toml fails closed before any write.
+    withHome((env) => {
+      const home = env.HOME!;
+      const codexConfig = join(home, '.codex', 'config.toml');
+      seedCodexCodegraph(env, codexConfig, '[mcp_servers.codegraph]\ncommand = "codegraph"\n');
+      rmSync(codexConfig);
+      const ledgerPath = hostConfigPaths(env).ledger;
+      const ledgerBefore = readFileSync(ledgerPath);
+      const result = spawnSync(process.execPath, [CLI, 'install', '--target', 'claude', '--profile', 'cloud', '--no-cli'], {
+        cwd: ROOT,
+        env,
+        encoding: 'utf8',
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(/for host \(codex\).*missing retirement marker codegraph_retired\.codex.*rh config restore .*0\.40\.2/);
+      expect(readFileSync(ledgerPath)).toEqual(ledgerBefore);
+      expect(existsSync(installProfileStatePath(env))).toBe(false);
+      expect(existsSync(join(home, '.claude'))).toBe(false);
     });
 
     // 5. Partial adapter commit marks the committed fresh host and leaves an uncommitted host unmarked.
