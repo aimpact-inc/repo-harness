@@ -678,6 +678,124 @@ if [[ -x /bin/bash ]] && /bin/bash -c '(( BASH_VERSINFO[0] < 4 ))'; then
   fi
 fi
 
+# Controlled host fixture for `seats argv worker --json` isolation probes (#4101):
+# native-first routing refuses when no agent host is detected (#4041), so the
+# installed-tarball success probe uses an isolated HOME and PATH stub bin with
+# fake Pi+Magpie, herdr-app, and hc executables, never touching the real HOME.
+SEATS_FIXTURE_ROOT="$TMP_DIR/seats-host-fixture"
+SEATS_FIXTURE_HELPER="$TMP_DIR/seats-host-fixture.mjs"
+cat >"$SEATS_FIXTURE_HELPER" <<'JS_EOF'
+import { copyFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const GOOD_PROBE_OUTPUT = 'RESULT[a smile :)\nthen a span `echo INJECTED-BY-BACKTICK`]\n';
+
+export function createSeatsHostFixture(rootDir, repo) {
+  const home = join(rootDir, 'home');
+  const bin = join(rootDir, 'bin');
+  const registry = join(rootDir, 'registry');
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(registry, { recursive: true });
+  mkdirSync(join(home, '.repo-harness'), { recursive: true });
+  mkdirSync(join(home, '.pi', 'agent', 'extensions'), { recursive: true });
+  mkdirSync(join(home, '.bun', 'install', 'global', 'node_modules', 'repo-harness', 'src', 'pi'), { recursive: true });
+
+  const gitBin = Bun.which('git');
+  if (gitBin !== null) {
+    const gitLink = join(bin, 'git');
+    rmSync(gitLink, { force: true });
+    symlinkSync(gitBin, gitLink);
+  }
+  const goodShell = join(home, 'good-shell');
+  writeFileSync(goodShell, `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(GOOD_PROBE_OUTPUT)});\n`, { mode: 0o755 });
+  writeFileSync(join(home, '.pi', 'agent', 'settings.json'), JSON.stringify({ shellPath: goodShell }));
+  writeFileSync(join(home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
+  writeFileSync(join(home, '.bun', 'install', 'global', 'node_modules', 'repo-harness', 'src', 'pi', 'extension.ts'), '');
+
+  writeFileSync(join(bin, 'pi'), `#!${process.execPath}
+const args = process.argv.slice(2).join(' ');
+if (args === 'list') {
+  console.log('No packages installed.');
+  process.exit(0);
+}
+if (args === 'auth check --provider zai --json --no-refresh') {
+  console.log(JSON.stringify({ status: 'not_ready', provider: 'zai', reason: 'credentials_not_configured' }));
+  process.exit(1);
+}
+process.exit(0);
+`, { mode: 0o755 });
+  writeFileSync(join(bin, 'herdr-app'), `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === 'ls') {
+  console.log(JSON.stringify({ spaces: [{ id: 'sp1', name: 'work', folder: ${JSON.stringify(repo)}, tabs: [] }] }));
+  process.exit(0);
+}
+console.log(JSON.stringify({ tab: 'tb1', pane: 'pn1', terminal: 't1', space: 'sp1' }));
+`, { mode: 0o755 });
+  writeFileSync(join(bin, 'hc'), `#!${process.execPath}
+console.log(JSON.stringify({ terminals: [] }));
+`, { mode: 0o755 });
+
+  return {
+    envFor(baseEnv, statePath) {
+      copyFileSync(statePath, join(home, '.repo-harness', 'install-state.json'));
+      const {
+        CLAUDE_CONFIG_DIR: _c,
+        PI_CODING_AGENT_DIR: _p,
+        USERPROFILE: _u,
+        ZAI_API_KEY: _z,
+        OAR_CLAUDE_BIN: _oc,
+        OAR_CODEX_BIN: _ox,
+        OAR_ANTIGRAVITY_BIN: _oa,
+        ...cleanBase
+      } = baseEnv;
+      return {
+        ...cleanBase,
+        HOME: home,
+        REPO_HARNESS_HOME: registry,
+        BUN_INSTALL: join(home, '.bun'),
+        PATH: bin,
+        ...(gitBin === null ? {} : { REPO_HARNESS_GIT_BIN: gitBin }),
+      };
+    },
+  };
+}
+
+export function boundedErrorCode(stderr) {
+  for (const line of String(stderr ?? '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      const raw = typeof parsed?.error === 'string' ? parsed.error : parsed?.error?.code;
+      if (typeof raw === 'string' && raw.length > 0) {
+        return raw.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64);
+      }
+    } catch {}
+  }
+  return 'unknown';
+}
+
+export function assertSeatsWorkerRoute(stdout, fail, label) {
+  let parsed = null;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    fail(`${label} did not print valid JSON`);
+  }
+  if (
+    parsed?.source !== 'defaults'
+    || parsed?.runtime !== 'pi'
+    || !Array.isArray(parsed?.argv)
+    || !parsed.argv.includes('magpie')
+  ) {
+    const source = typeof parsed?.source === 'string' ? parsed.source.slice(0, 32) : null;
+    const runtime = typeof parsed?.runtime === 'string' ? parsed.runtime.slice(0, 32) : null;
+    fail(`${label} resolved unexpected route (${JSON.stringify({ source, runtime })})`);
+  }
+}
+JS_EOF
+
 # The selection gates the Operator code in the installed package. The owner
 # paths are the model nodes of capability.runtime-harness.operator; the command
 # shells are in the CLI root. The state is selection [] from the MCP step.
@@ -686,23 +804,26 @@ OPERATOR_LOAD_PROBE="$TMP_DIR/operator-load-probe.ts"
 cat >"$OPERATOR_LOAD_PROBE" <<JS_EOF
 process.on("exit", () => process.stderr.write(\`operator-modules:\${Object.keys(require.cache).filter((path) => /$OPERATOR_OWNED/.test(path)).length}\n\`));
 JS_EOF
-bun - "$INSTALLED_ROOT" "$SMOKE_HOME" "$TARGET_REPO" "$OPERATOR_LOAD_PROBE" "$OPERATOR_OWNED" <<'JS_EOF'
-const [, , installedRoot, home, repo, probe, owned] = process.argv;
+bun - "$INSTALLED_ROOT" "$SMOKE_HOME" "$TARGET_REPO" "$OPERATOR_LOAD_PROBE" "$OPERATOR_OWNED" "$SEATS_FIXTURE_ROOT" "$SEATS_FIXTURE_HELPER" <<'JS_EOF'
+const [, , installedRoot, home, repo, probe, owned, seatsFixtureRoot, seatsFixtureHelper] = process.argv;
 const { readFileSync, writeFileSync } = await import('node:fs');
 const { join } = await import('node:path');
+const { assertSeatsWorkerRoute, boundedErrorCode, createSeatsHostFixture } = await import(seatsFixtureHelper);
 const fail = (message) => {
   console.error(`[tarball-smoke] ERROR: ${message}`);
   process.exit(1);
 };
 const env = { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0', HOOK_HOST: 'claude' };
 const loadedIn = (stderr) => Number(/operator-modules:(\d+)/.exec(stderr)?.[1]);
-const run = (entry, args, stdin = 'ignore') => {
-  const result = Bun.spawnSync([process.execPath, '--preload', probe, `${installedRoot}/${entry}`, ...args], { cwd: repo, stdin, env });
+const run = (entry, args, stdin = 'ignore', customEnv = env) => {
+  const result = Bun.spawnSync([process.execPath, '--preload', probe, `${installedRoot}/${entry}`, ...args], { cwd: repo, stdin, env: customEnv });
   const stderr = result.stderr.toString();
   return { status: result.exitCode, stdout: result.stdout.toString(), stderr, loaded: loadedIn(stderr) };
 };
 const cli = (...args) => run('src/cli/index.ts', args);
 const hook = (event, route, payload) => run('src/cli/hook-entry.ts', [event, '--route', route], new TextEncoder().encode(JSON.stringify({ session_id: 'tarball-smoke', hook_event_name: event, cwd: repo, ...payload })));
+const statePath = join(home, '.repo-harness', 'install-state.json');
+const seatsFixture = createSeatsHostFixture(seatsFixtureRoot, repo);
 
 const serve = ['operator', 'serve', '--host', '127.0.0.1', '--port', '0'];
 const refused = cli(...serve);
@@ -712,15 +833,23 @@ if (refused.status !== 1 || refused.stdout !== '' || refused.loaded !== 0) {
 if (!refused.stderr.includes('install_plugin_unavailable: ') || !refused.stderr.includes('run: rh install --plugins operator\n')) {
   fail(`operator serve with selection [] did not print the code and the repair: ${refused.stderr}`);
 }
+const seatsWorker = run('src/cli/index.ts', ['seats', 'argv', 'worker', '--json'], 'ignore', seatsFixture.envFor(env, statePath));
+if (seatsWorker.status !== 0 || seatsWorker.loaded !== 0) {
+  const suffix = seatsWorker.status !== 0 ? ` (error: ${boundedErrorCode(seatsWorker.stderr)})` : '';
+  fail(`seats argv worker --json with selection [] returned ${seatsWorker.status}${suffix} and loaded ${seatsWorker.loaded} Operator modules`);
+}
+assertSeatsWorkerRoute(seatsWorker.stdout, fail, 'seats argv worker --json with selection []');
 const core = [
   ['status --json', cli('status', '--json')],
-  ['seats argv worker --json', cli('seats', 'argv', 'worker', '--json')],
   ['quota --json', cli('quota', '--json')],
   ['hook PreToolUse edit', hook('PreToolUse', 'edit', { tool_name: 'Write', tool_input: { file_path: `${repo}/notes.txt`, content: 'x' } })],
   ['hook Stop default', hook('Stop', 'default', { stop_hook_active: false })],
 ];
 for (const [name, result] of core) {
-  if (result.status !== 0 || result.loaded !== 0) fail(`${name} with selection [] returned ${result.status} and loaded ${result.loaded} Operator modules`);
+  if (result.status !== 0 || result.loaded !== 0) {
+    const suffix = result.status !== 0 ? ` (error: ${boundedErrorCode(result.stderr)})` : '';
+    fail(`${name} with selection [] returned ${result.status}${suffix} and loaded ${result.loaded} Operator modules`);
+  }
 }
 // The hook bin is one bundle, so require.cache cannot count inside it. Its module comments can.
 const bundleModules = readFileSync(`${installedRoot}/dist/hook-entry.js`, 'utf8').split('\n').filter((line) => line.startsWith('// src/'));
@@ -729,7 +858,6 @@ const ownedPath = new RegExp(owned);
 const bundled = bundleModules.filter((line) => ownedPath.test(`/${line.slice(3)}`));
 if (bundled.length !== 0) fail(`dist/hook-entry.js bundles Operator modules: ${bundled.join(', ')}`);
 
-const statePath = join(home, '.repo-harness', 'install-state.json');
 const state = JSON.parse(readFileSync(statePath, 'utf8'));
 const { PLUGIN_IDS } = await import(`${installedRoot}/src/core/skill-surface/plugin-manifest.ts`);
 writeFileSync(statePath, JSON.stringify({ ...state, plugins: PLUGIN_IDS.map((id) => ({ id, version: state.core.version })), selection: 'all' }));
@@ -765,18 +893,20 @@ PEER_LOAD_PROBE="$TMP_DIR/peer-load-probe.ts"
 cat >"$PEER_LOAD_PROBE" <<JS_EOF
 process.on("exit", () => process.stderr.write(\`peer-modules:\${Object.keys(require.cache).filter((path) => /$PEER_OWNED/.test(path)).length}\n\`));
 JS_EOF
-bun - "$INSTALLED_ROOT" "$SMOKE_HOME" "$TARGET_REPO" "$PEER_LOAD_PROBE" "$PEER_OWNED" <<'JS_EOF'
-const [, , installedRoot, home, repo, probe, owned] = process.argv;
+bun - "$INSTALLED_ROOT" "$SMOKE_HOME" "$TARGET_REPO" "$PEER_LOAD_PROBE" "$PEER_OWNED" "$SEATS_FIXTURE_ROOT" "$SEATS_FIXTURE_HELPER" <<'JS_EOF'
+const [, , installedRoot, home, repo, probe, owned, seatsFixtureRoot, seatsFixtureHelper] = process.argv;
 const { readFileSync, writeFileSync } = await import('node:fs');
 const { join } = await import('node:path');
+const { assertSeatsWorkerRoute, boundedErrorCode, createSeatsHostFixture } = await import(seatsFixtureHelper);
 const fail = (message) => { console.error(`[tarball-smoke] ERROR: ${message}`); process.exit(1); };
 const env = { ...process.env, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0', HOOK_HOST: 'claude' };
-const run = (entry, args, stdin = 'ignore', host = 'claude') => {
-  const result = Bun.spawnSync([process.execPath, '--preload', probe, `${installedRoot}/${entry}`, ...args], { cwd: repo, stdin, env: { ...env, HOOK_HOST: host } });
+const run = (entry, args, stdin = 'ignore', host = 'claude', customEnv = env) => {
+  const result = Bun.spawnSync([process.execPath, '--preload', probe, `${installedRoot}/${entry}`, ...args], { cwd: repo, stdin, env: { ...customEnv, HOOK_HOST: host } });
   const stderr = result.stderr.toString();
   return { status: result.exitCode, stdout: result.stdout.toString(), stderr, loaded: Number(/peer-modules:(\d+)/.exec(stderr)?.[1]) };
 };
 const cli = (...args) => run('src/cli/index.ts', args);
+const seatsFixture = createSeatsHostFixture(seatsFixtureRoot, repo);
 // The preceding Operator proof left an all selection. No notify config exists.
 const selected = cli('herdr', 'notify', 'start');
 if (!(selected.loaded > 0) || selected.stderr.includes('install_plugin_unavailable: ')) fail(`selected notify did not load its body: ${selected.stderr}`);
@@ -791,9 +921,14 @@ for (const args of [['review', 'status', ...selectors], ['herdr', 'notify', 'sta
     fail(`${args.join(' ')} did not refuse before loading: ${JSON.stringify(result)}`);
   }
 }
+const seatsWorker = run('src/cli/index.ts', ['seats', 'argv', 'worker', '--json'], 'ignore', 'claude', seatsFixture.envFor(env, statePath));
+if (seatsWorker.status !== 0 || seatsWorker.loaded !== 0) {
+  const suffix = seatsWorker.status !== 0 ? ` (error: ${boundedErrorCode(seatsWorker.stderr)})` : '';
+  fail(`seats argv worker --json with selection [] returned ${seatsWorker.status}${suffix} and loaded ${seatsWorker.loaded} peer-runtime modules`);
+}
+assertSeatsWorkerRoute(seatsWorker.stdout, fail, 'seats argv worker --json with selection []');
 const core = [
   ['status', cli('status', '--json')], ['doctor', cli('doctor', '--json')],
-  ['seats', cli('seats', 'argv', 'worker', '--json')],
   ['worktree runtime cleanup', run('scripts/contract-worktree-runtime.ts', ['cleanup', '--repo', repo, '--worktree', repo])],
 ];
 const { ROUTES } = await import(`${installedRoot}/src/cli/hook/route-registry.ts`);
