@@ -2,9 +2,9 @@
 // - the Lucide icons in assets/icons stay byte-equal to the pinned lucide-static devDependency;
 // - screens (app/shell, app/features, app/desktop, app/components) compose the kit only: no `nsh/base` control
 //   (window chrome `TitleBar` excepted), no import of app/legacy-ui, no arbitrary `-[…]` / `[prop:value]` class, no
-//   raw hex or rgb() color literal, and no component of a screen still in LEGACY_SCREENS rendered as JSX.
-// The rules read TSX syntax nodes (TypeScript's parser, `typescript/unstable`): import declarations, class attribute
-// values and string literals, so comments, JSX text and types are never read as code or classes.
+//   raw hex or rgb() color literal, and no value import that reaches legacy code (see `legacyTaint`).
+// The rules read TSX syntax nodes (TypeScript's parser, `typescript/unstable`), so comments, JSX text, regular
+// expressions and types are never read as code or classes.
 // LEGACY_SCREENS lists the screens still on app/legacy-ui; it may only shrink. A listed screen that passes fails the
 // check until it leaves the list. `--sync-icons` refreshes the icon copies instead of checking them.
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -50,22 +50,36 @@ export const LEGACY_SCREENS = [
   "app/features/system/SystemPage.tsx",
   "app/features/tests/TestsPage.tsx",
   "app/features/tools/ToolsPage.tsx",
-  "app/features/worktrees/CleanupPlanReview.tsx",
-  "app/features/worktrees/WorktreesPage.tsx",
-  "app/features/worktrees/worktrees-api.ts",
 ];
 
-// The shell files that mount whole pages. Each page leaves LEGACY_SCREENS in its own slice, so mounting a listed page
-// is no legacy control here; inside a feature, a listed component keeps its parent on the list.
+// The shell files that mount whole pages. Each page leaves LEGACY_SCREENS in its own slice, so a host that imports a
+// listed page holds no legacy control of its own; the direct rules still apply to it.
 const PAGE_HOSTS = ["app/shell/RepoHarnessApp.tsx", "app/shell/WorkspaceHost.tsx"];
+
+// The kit is a clean boundary: it composes `nsh/base` by design, and no legacy taint passes through it.
+const KIT_DIR = "app/ui/";
+const LEGACY_UI = /(?:^|\/)legacy-ui(?:\/|$)/;
 
 // One class token: an arbitrary value (`w-[42px]`, `font-['Fira_Code']`, `data-[open]:p-1`) or a standalone arbitrary
 // property (`[width:42px]`, `hover:[--gap:8px]`).
 const ARBITRARY_CLASS = /[a-z0-9]-\[[^\]]+\]|(?:^|:)\[[a-z-][a-z0-9-]*:[^\]]+\]/;
 
 const HEX_LITERAL = /^#[0-9a-fA-F]{3,8}$/;
-// A complete rgb()/rgba() value with at least one component: signed, `none`, `/ alpha` and relative (`from …`) forms.
-const RGB_COLOR = /\brgba?\(\s*[^()\s][^()]*\)/i;
+
+/** A complete rgb()/rgba() value: balanced parentheses (`calc()`, `var()`, `from hsl(…)` inside) and a non-empty body. */
+function hasRgbColor(text) {
+  for (const match of text.matchAll(/\brgba?\(/gi)) {
+    let depth = 1;
+    let i = match.index + match[0].length;
+    while (i < text.length && depth > 0) {
+      if (text[i] === "(") depth++;
+      if (text[i] === ")") depth--;
+      i++;
+    }
+    if (depth === 0 && text.slice(match.index + match[0].length, i - 1).trim().length > 0) return true;
+  }
+  return false;
+}
 
 // A template's `${}` stands for one value, so `w-[${width}px]` reads as the class `w-[0px]`.
 const TEMPLATE_HOLE = "0";
@@ -74,62 +88,98 @@ function templateText(node) {
   return [node.head.text, ...node.templateSpans.map((span) => TEMPLATE_HOLE + span.literal.text)].join("");
 }
 
-function isClassAttribute(name) {
+function isClassName(name) {
   return name === "class" || name.endsWith("Class");
 }
 
-function jsxTagRoot(tag) {
-  let node = tag;
-  while (node.kind === SyntaxKind.PropertyAccessExpression) node = node.expression;
-  return node.kind === SyntaxKind.Identifier ? node.text : null;
+function staticSpecifier(node) {
+  return node?.kind === SyntaxKind.StringLiteral || node?.kind === SyntaxKind.NoSubstitutionTemplateLiteral
+    ? node.text
+    : null;
+}
+
+function propertyName(node) {
+  return node.kind === SyntaxKind.Identifier || node.kind === SyntaxKind.StringLiteral ? node.text : null;
 }
 
 /** What the rules read from one source file's syntax tree. */
 function sourceFacts(sourceFile) {
   const imports = [];
   const strings = [];
+  // Every value a name takes in the file (declarations and assignments, in any scope): a class read through a name
+  // resolves to all of them, so a same-name binding elsewhere can only add classes, never hide one.
+  const bindings = new Map();
+  const imported = new Map();
   const classRoots = [];
-  const tags = new Set();
-  const declarations = new Map();
+  const components = new Set();
+  const elements = [];
+  const bind = (name, node) => bindings.set(name, [...(bindings.get(name) ?? []), node]);
   const visit = (node) => {
     switch (node.kind) {
       case SyntaxKind.ImportDeclaration: {
         const clause = node.importClause;
         const named = clause?.namedBindings?.kind === SyntaxKind.NamedImports ? clause.namedBindings.elements : [];
-        imports.push({
-          specifier: node.moduleSpecifier.text,
+        const specifier = node.moduleSpecifier.text;
+        const entry = {
+          specifier,
           kind: "import",
+          typeOnly: Boolean(clause?.isTypeOnly) || (clause !== undefined && !clause.name && named.length > 0 && named.every((n) => n.isTypeOnly)),
           defaultName: clause?.name?.text ?? null,
           namespaceName: clause?.namedBindings?.kind === SyntaxKind.NamespaceImport ? clause.namedBindings.name.text : null,
-          named: named.map((entry) => ({ imported: (entry.propertyName ?? entry.name).text, local: entry.name.text })),
+          named: named.map((n) => ({ imported: (n.propertyName ?? n.name).text, local: n.name.text })),
           sideEffect: clause === undefined,
-        });
+        };
+        imports.push(entry);
+        if (entry.defaultName) imported.set(entry.defaultName, { specifier, name: "default" });
+        for (const n of entry.named) imported.set(n.local, { specifier, name: n.imported });
         return;
       }
       case SyntaxKind.ExportDeclaration:
-        if (node.moduleSpecifier) imports.push({ specifier: node.moduleSpecifier.text, kind: "export", named: [] });
+        if (node.moduleSpecifier) {
+          const elements = node.exportClause?.kind === SyntaxKind.NamedExports ? node.exportClause.elements : [];
+          imports.push({
+            specifier: node.moduleSpecifier.text,
+            kind: "export",
+            typeOnly: Boolean(node.isTypeOnly) || (elements.length > 0 && elements.every((n) => n.isTypeOnly)),
+            named: elements.map((n) => ({ imported: (n.propertyName ?? n.name).text, local: n.name.text })),
+          });
+        }
         return;
       case SyntaxKind.CallExpression: {
         const callee = node.expression;
-        const [first] = node.arguments;
         const dynamic = callee.kind === SyntaxKind.ImportKeyword || (callee.kind === SyntaxKind.Identifier && callee.text === "require");
-        if (dynamic && first?.kind === SyntaxKind.StringLiteral) imports.push({ specifier: first.text, kind: "dynamic", named: [] });
+        const specifier = dynamic ? staticSpecifier(node.arguments[0]) : null;
+        if (specifier !== null) imports.push({ specifier, kind: "dynamic", typeOnly: false, named: [] });
         break;
       }
       case SyntaxKind.VariableDeclaration:
-        if (node.name.kind === SyntaxKind.Identifier && node.initializer) declarations.set(node.name.text, node.initializer);
-        break;
-      case SyntaxKind.JsxOpeningElement:
-      case SyntaxKind.JsxSelfClosingElement: {
-        const root = jsxTagRoot(node.tagName);
-        if (root) tags.add(root);
-        break;
-      }
-      case SyntaxKind.JsxAttribute:
-        if (node.name.kind === SyntaxKind.Identifier && isClassAttribute(node.name.text) && node.initializer) {
-          classRoots.push(node.initializer);
+        if (node.name.kind === SyntaxKind.Identifier && node.initializer) {
+          bind(node.name.text, node.initializer);
+          const init = node.initializer.kind;
+          if (init === SyntaxKind.ArrowFunction || init === SyntaxKind.FunctionExpression) components.add(node.name.text);
         }
         break;
+      case SyntaxKind.FunctionDeclaration:
+        if (node.name) components.add(node.name.text);
+        break;
+      case SyntaxKind.BinaryExpression:
+        if (node.operatorToken.kind === SyntaxKind.EqualsToken && node.left.kind === SyntaxKind.Identifier) bind(node.left.text, node.right);
+        break;
+      case SyntaxKind.JsxOpeningElement:
+      case SyntaxKind.JsxSelfClosingElement:
+        elements.push(node);
+        break;
+      case SyntaxKind.JsxAttribute:
+        if (node.name.kind === SyntaxKind.Identifier && isClassName(node.name.text) && node.initializer) classRoots.push(node.initializer);
+        break;
+      case SyntaxKind.JsxSpreadAttribute:
+        classRoots.push(node.expression);
+        break;
+      case SyntaxKind.PropertyAssignment: {
+        const name = propertyName(node.name);
+        if (name !== null && isClassName(name)) classRoots.push(node.initializer);
+        break;
+      }
       case SyntaxKind.StringLiteral:
       case SyntaxKind.NoSubstitutionTemplateLiteral:
         strings.push(node.text);
@@ -141,32 +191,54 @@ function sourceFacts(sourceFile) {
     node.forEachChild(visit);
   };
   visit(sourceFile);
+  // A component of this file may pass any prop to a class (`<Box tone="w-[1px]" />` → `class={props.tone}`), so every
+  // attribute of a local component is read as a class.
+  for (const element of elements) {
+    if (element.tagName.kind !== SyntaxKind.Identifier || !components.has(element.tagName.text)) continue;
+    for (const attribute of element.attributes.properties) {
+      if (attribute.kind === SyntaxKind.JsxAttribute && attribute.initializer) classRoots.push(attribute.initializer);
+    }
+  }
+  return { imports, strings, bindings, imported, classRoots };
+}
 
-  // A class value's texts: its literals and templates, and the same-file constants it names (`class={VARIANT[v]}`).
-  const classes = [];
-  const followed = new Set();
-  const collect = (node) => {
-    if (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral) {
-      classes.push(node.text);
-      return;
-    }
-    if (node.kind === SyntaxKind.TemplateExpression) {
-      classes.push(templateText(node));
-      for (const span of node.templateSpans) collect(span.expression);
-      return;
-    }
-    if (node.kind === SyntaxKind.Identifier) {
-      const initializer = declarations.get(node.text);
-      if (initializer && !followed.has(node.text)) {
-        followed.add(node.text);
-        collect(initializer);
+/** Class texts of every file: its class roots, following names to all their values here and in imported files. */
+function resolveClasses(facts, known) {
+  const classes = new Map([...facts.keys()].map((file) => [file, []]));
+  for (const [file, own] of facts) {
+    const out = classes.get(file);
+    const followed = new Set();
+    const followName = (at, name) => {
+      const key = `${at}\0${name}`;
+      if (followed.has(key)) return;
+      followed.add(key);
+      const here = facts.get(at);
+      for (const value of here.bindings.get(name) ?? []) collect(at, value);
+      const source = here.imported.get(name);
+      const target = source && resolveModule(at, source.specifier, known);
+      if (target && facts.has(target)) followName(target, source.name);
+      for (const entry of here.imports) {
+        if (entry.kind !== "export") continue;
+        const match = entry.named.find((n) => n.local === name);
+        const from = resolveModule(at, entry.specifier, known);
+        if (from && facts.has(from) && (match || entry.named.length === 0)) followName(from, match ? match.imported : name);
       }
-      return;
-    }
-    node.forEachChild(collect);
-  };
-  classRoots.forEach(collect);
-  return { imports, strings, classes, tags };
+    };
+    const collect = (at, node) => {
+      if (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral) {
+        out.push(node.text);
+        return;
+      }
+      if (node.kind === SyntaxKind.TemplateExpression) out.push(templateText(node));
+      if (node.kind === SyntaxKind.Identifier) {
+        followName(at, node.text);
+        return;
+      }
+      node.forEachChild((child) => collect(at, child));
+    };
+    for (const root of own.classRoots) collect(file, root);
+  }
+  return classes;
 }
 
 /**
@@ -212,71 +284,107 @@ function importsDisallowedNshBase({ imports }) {
 
 const RULES = [
   { name: "imports a control from nsh/base", test: importsDisallowedNshBase },
-  {
-    name: "imports app/legacy-ui",
-    test: ({ imports }) => imports.some((entry) => /(?:^|\/)legacy-ui(?:\/|$)/.test(entry.specifier)),
-  },
+  { name: "imports app/legacy-ui", test: ({ imports }) => imports.some((entry) => LEGACY_UI.test(entry.specifier)) },
   {
     name: "writes an arbitrary [...] class",
     test: ({ classes }) => classes.some((text) => text.split(/\s+/).some((token) => ARBITRARY_CLASS.test(token))),
   },
   {
     name: "writes a hex or rgb() color literal",
-    test: ({ strings }) => strings.some((text) => HEX_LITERAL.test(text) || RGB_COLOR.test(text)),
+    test: ({ strings }) => strings.some((text) => HEX_LITERAL.test(text) || hasRgbColor(text)),
   },
 ];
 
-function fileViolations(facts) {
-  return RULES.filter((rule) => rule.test(facts)).map((rule) => rule.name);
+function fileViolations(facts, classes) {
+  return RULES.filter((rule) => rule.test({ ...facts, classes })).map((rule) => rule.name);
 }
 
 /** The single-file rules a screen source breaks. */
 export async function ruleViolations(src) {
-  const facts = await parseSources({ "app/screen.tsx": src });
-  return fileViolations(facts.get("app/screen.tsx"));
+  const file = "app/screen.tsx";
+  const facts = await parseSources({ [file]: src });
+  return fileViolations(facts.get(file), resolveClasses(facts, new Set([file])).get(file));
 }
 
-function resolveScreen(from, specifier, known) {
+function resolveModule(from, specifier, known) {
   if (!specifier.startsWith(".")) return null;
   const target = posix.normalize(posix.join(posix.dirname(from), specifier));
   return ["", ".tsx", ".ts", "/index.tsx", "/index.ts"].map((ext) => target + ext).find((path) => known.has(path)) ?? null;
 }
 
-/** The JSX it renders from a screen still in `legacy`: `renders ArchitectureModules from …`. */
-function legacyRenders(file, facts, legacy, known) {
-  if (PAGE_HOSTS.includes(file)) return [];
-  return facts.imports.flatMap((entry) => {
-    const target = resolveScreen(file, entry.specifier, known);
-    if (!target || !legacy.includes(target) || entry.kind !== "import") return [];
-    const locals = [entry.defaultName, entry.namespaceName, ...entry.named.map((name) => name.local)].filter(Boolean);
-    const rendered = locals.filter((name) => facts.tags.has(name));
-    return rendered.length > 0 ? [`renders ${rendered.join(", ")} from ${target}, still in LEGACY_SCREENS`] : [];
+/**
+ * Legacy taint: a module that value-imports app/legacy-ui or a listed screen (static, `import()` or `require()`), or
+ * imports, re-exports or `export *`s from a tainted module, over relative imports. Type-only imports carry no code.
+ * The kit stops it. Returns module → the import chain that taints it.
+ */
+function legacyTaint(facts, legacy, known) {
+  const edges = new Map();
+  for (const [file, own] of facts) {
+    if (file.startsWith(KIT_DIR)) continue;
+    edges.set(file, own.imports.filter((entry) => !entry.typeOnly).flatMap((entry) => {
+      if (LEGACY_UI.test(entry.specifier)) return [{ legacyUi: true }];
+      const target = resolveModule(file, entry.specifier, known);
+      return target && !target.startsWith(KIT_DIR) ? [{ target }] : [];
+    }));
+  }
+  const chains = new Map();
+  for (const [file, out] of edges) {
+    if (out.some((edge) => edge.legacyUi)) chains.set(file, ["app/legacy-ui"]);
+    else {
+      const listed = out.find((edge) => legacy.includes(edge.target));
+      if (listed) chains.set(file, [`${listed.target} (in LEGACY_SCREENS)`]);
+    }
+  }
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const [file, out] of edges) {
+      if (chains.has(file)) continue;
+      const via = out.find((edge) => edge.target && chains.has(edge.target));
+      if (via) {
+        chains.set(file, [via.target, ...chains.get(via.target)]);
+        grew = true;
+      }
+    }
+  }
+  return chains;
+}
+
+function moduleFiles(dir) {
+  return readdirSync(join(ROOT, dir)).flatMap((name) => {
+    const path = posix.join(dir, name);
+    if (statSync(join(ROOT, path)).isDirectory()) return moduleFiles(path);
+    return /\.tsx?$/.test(name) && !/\.test\.tsx?$|\.d\.ts$/.test(name) ? [path] : [];
   });
 }
 
-function screens(dir) {
-  return readdirSync(join(ROOT, dir)).flatMap((name) => {
-    const path = posix.join(dir, name);
-    if (statSync(join(ROOT, path)).isDirectory()) return screens(path);
-    return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [path] : [];
-  });
+function isScreen(file) {
+  return SCREEN_DIRS.some((dir) => file.startsWith(`${dir}/`));
 }
 
 export function listScreenFiles() {
-  return SCREEN_DIRS.flatMap(screens).sort();
+  return moduleFiles("app").filter(isScreen).sort();
 }
 
-function readScreens() {
-  return Object.fromEntries(listScreenFiles().map((file) => [file, readFileSync(join(ROOT, file), "utf8")]));
+// The app's modules the taint can pass through: all but tests, the kit and app/legacy-ui (whose imports are rules).
+function readModules() {
+  const files = moduleFiles("app").filter((file) => !file.startsWith(KIT_DIR) && !LEGACY_UI.test(file));
+  return Object.fromEntries(files.map((file) => [file, readFileSync(join(ROOT, file), "utf8")]));
 }
 
-/** The layering failures of the screens (path → source; default: the desktop tree) against a LEGACY_SCREENS list. */
-export async function layeringFailures(sources = readScreens(), legacy = LEGACY_SCREENS) {
-  const facts = await parseSources(sources);
+/**
+ * The layering failures of the screens among `sources` (path → source; default: the app's modules) against a
+ * LEGACY_SCREENS list. A screen off the list fails a direct rule or the legacy taint; a listed screen that passes both
+ * must leave the list.
+ */
+export async function layeringFailures(sources = readModules(), legacy = LEGACY_SCREENS) {
   const known = new Set(Object.keys(sources));
+  const facts = await parseSources(sources);
+  const classes = resolveClasses(facts, known);
+  const taint = legacyTaint(facts, legacy, known);
   const failures = [];
-  for (const file of [...known].sort()) {
-    const broken = [...fileViolations(facts.get(file)), ...legacyRenders(file, facts.get(file), legacy, known)];
+  for (const file of [...known].filter(isScreen).sort()) {
+    const broken = fileViolations(facts.get(file), classes.get(file));
+    if (taint.has(file) && !PAGE_HOSTS.includes(file)) broken.push(`imports legacy code: ${[file, ...taint.get(file)].join(" → ")}`);
     const listed = legacy.includes(file);
     if (broken.length > 0 && !listed) failures.push(`${file}: ${broken.join("; ")} (compose app/ui instead)`);
     if (broken.length === 0 && listed) failures.push(`${file}: on the kit now; remove it from LEGACY_SCREENS`);

@@ -1,5 +1,4 @@
-import { computed, Scroll, signal, Text, token, View } from "nsh";
-import { AlertDialog } from "nsh/base";
+import { Clipboard, computed, Scroll, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import {
   WORKTREE_CLEANUP_MAX_IDS,
@@ -11,12 +10,34 @@ import type {
   WorktreesSnapshot,
 } from "@rh/core/public-projections/worktrees";
 import { ageWords } from "../../api/reads";
-import { showNativeActionFailure } from "../../shell/RepoHarnessApp";
+import { showNativeActionFailure } from "../../shell/native-action-failure";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { toneColors } from "../../theme/tokens";
-import { CommandLine, RhBadge, RhButton, RhCard, RhCheckbox, RhEmptyState, RhErrorBanner, RhKeyValue, RhSectionHeader, RhSpinner, RhStatusDot, type SemanticTone } from "../../legacy-ui";
-import { CleanupPlanReview } from "./CleanupPlanReview";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardAction,
+  CardHeader,
+  CardTitle,
+  Checkbox,
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Icon,
+  ProgressSegments,
+  Separator,
+  showAlertDialog,
+  Spinner,
+  type BadgeVariant,
+} from "../../ui";
+import { CleanupPlanReview, KeyValue } from "./CleanupPlanReview";
 import {
   allWorktrees,
   cleanupCommand,
@@ -45,11 +66,70 @@ export type WorktreeCleanupState =
   | { readonly kind: "unreachable" }
   | { readonly kind: "unreadable" };
 
-const OUTCOME_TONE: Readonly<Record<WorktreeCleanupItem["outcome"], SemanticTone>> = {
-  removed: "ok",
+const OUTCOME_BADGE: Readonly<Record<WorktreeCleanupItem["outcome"], BadgeVariant>> = {
+  removed: "success",
   skipped: "warning",
   failed: "danger",
 };
+
+/** A shell command on a muted well, with a button that copies it. */
+function CommandLine(props: { readonly command: string; readonly class?: string }) {
+  const status = signal<"idle" | "copied" | "failed">("idle");
+  const copy = () => {
+    const settle = (next: "copied" | "failed") => {
+      status.set(next);
+      setTimeout(() => status.set("idle"), 1800);
+    };
+    void Clipboard.writeText(props.command)
+      .then((res) => settle(res === "failed" ? "failed" : "copied"))
+      .catch(() => settle("failed"));
+  };
+  return (
+    <Card variant="muted" size="xs" class={`flex-row items-center justify-between ${props.class ?? ""}`}>
+      <View class="flex-row items-baseline gap-2 flex-1 min-w-0">
+        <Text class="text-xs text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+          $
+        </Text>
+        <Text class="text-xs text-strong flex-1 min-w-0" style={{ fontFamily: FONT_MONO }}>
+          {props.command}
+        </Text>
+      </View>
+      <Button size="xs" variant="ghost" onPress={copy}>
+        <Icon name={status() === "copied" ? "check" : "copy"} />
+        {status() === "copied"
+          ? t("copy.copied")
+          : status() === "failed"
+            ? t("copy.failed")
+            : t("copy.idle")}
+      </Button>
+    </Card>
+  );
+}
+
+function EmptyNotice(props: {
+  readonly title: string;
+  readonly body: string;
+  readonly command?: string;
+}) {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <Icon name="git-branch" class="text-muted-foreground" />
+        </EmptyMedia>
+        <EmptyTitle>{props.title}</EmptyTitle>
+        <EmptyDescription>{props.body}</EmptyDescription>
+      </EmptyHeader>
+      <If when={props.command}>
+        {(command) => (
+          <EmptyContent>
+            <CommandLine command={command()} class="w-full" />
+          </EmptyContent>
+        )}
+      </If>
+    </Empty>
+  );
+}
 
 function sizeWords(tree: WorktreeView, now: number): string {
   if (tree.size_bytes !== null) return formatBytes(tree.size_bytes);
@@ -91,27 +171,14 @@ function DiskBar(props: { readonly worktrees: readonly WorktreeView[] }) {
       <If
         when={measured() > 0}
         else={
-          <Text class="text-[12px] text-muted-foreground">
+          <Text class="text-xs text-muted-foreground">
             {t("worktrees.repository.unmeasured")}
           </Text>
         }
       >
-        <View class="flex-row h-2 w-full rounded-full overflow-hidden bg-recessed">
-          {JUDGMENTS.map((j) => {
-            const bytes = () => totals()[j].bytes;
-            const pct = () => (measured() > 0 ? (bytes() / measured()) * 100 : 0);
-            return (
-              <If when={bytes() > 0}>
-                <View
-                  style={{
-                    width: `${pct()}%`,
-                    backgroundColor: toneColors(JUDGMENT_TONE[j]).fg,
-                  }}
-                />
-              </If>
-            );
-          })}
-        </View>
+        <ProgressSegments
+          segments={JUDGMENTS.map((j) => ({ value: totals()[j].bytes, variant: JUDGMENT_TONE[j] }))}
+        />
       </If>
 
       <View class="flex-row flex-wrap items-center gap-4">
@@ -120,12 +187,11 @@ function DiskBar(props: { readonly worktrees: readonly WorktreeView[] }) {
           const count = () => total().measured + total().unknown;
           return (
             <View class="flex-row items-center gap-1.5">
-              <RhStatusDot tone={JUDGMENT_TONE[j]} />
-              <Text class="text-[13px] text-foreground">
+              <Badge variant={JUDGMENT_TONE[j]}>
                 {`${t(`worktrees.judgment.${j}`)} ${count()}`}
-              </Text>
+              </Badge>
               <If when={count() > 0}>
-                <Text class="text-[12px] text-muted-foreground">
+                <Text class="text-xs text-muted-foreground">
                   {`· ${spaceWords(total())}`}
                 </Text>
               </If>
@@ -134,6 +200,19 @@ function DiskBar(props: { readonly worktrees: readonly WorktreeView[] }) {
         })}
       </View>
     </View>
+  );
+}
+
+function DisclosureButton(props: {
+  readonly open: boolean;
+  readonly label: string;
+  readonly onToggle: () => void;
+}) {
+  return (
+    <Button size="sm" variant="ghost" expanded={props.open} onPress={props.onToggle}>
+      <Icon name={props.open ? "chevron-down" : "chevron-right"} class="text-muted-foreground" />
+      {props.label}
+    </Button>
   );
 }
 
@@ -176,9 +255,9 @@ function WorktreeRow(props: {
   };
 
   return (
-    <View class="px-4 py-3 flex-row items-start gap-3">
+    <View class="py-3 flex-row items-start gap-3">
       <View class="pt-0.5 shrink-0">
-        <RhCheckbox
+        <Checkbox
           testID={`select-worktree-${props.tree.id}`}
           checked={props.selectable && props.checked}
           disabled={!props.selectable || props.locked}
@@ -190,34 +269,31 @@ function WorktreeRow(props: {
       <View class="flex-1 min-w-0 gap-1.5">
         <View class="flex-row flex-wrap items-center justify-between gap-2">
           <View class="flex-row flex-wrap items-center gap-2 flex-1 min-w-0">
-            <View class="flex-row items-center gap-1.5">
-              <RhStatusDot tone={JUDGMENT_TONE[props.tree.judgment]} />
-              <Text class="text-[13px] font-medium text-strong">
-                {t(`worktrees.judgment.${props.tree.judgment}`)}
-              </Text>
-            </View>
-            <Text class="text-[14px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
+            <Badge variant={JUDGMENT_TONE[props.tree.judgment]}>
+              {t(`worktrees.judgment.${props.tree.judgment}`)}
+            </Badge>
+            <Text class="text-sm font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
               {props.tree.directory}
             </Text>
-            <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+            <Text class="text-xs text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
               {props.tree.branch ?? t("worktrees.noBranch")}
             </Text>
           </View>
-          <Text class="text-[13px] text-foreground shrink-0" style={{ fontFamily: FONT_MONO }}>
+          <Text class="text-sm text-foreground shrink-0" style={{ fontFamily: FONT_MONO }}>
             {sizeWords(props.tree, now())}
           </Text>
         </View>
 
         <View class="flex-row flex-wrap items-center gap-2">
-          <Text class="text-[12px] text-muted-foreground">
+          <Text class="text-xs text-muted-foreground">
             {t(`worktrees.source.${props.tree.source}`)}
           </Text>
-          <Text class="text-[12px] text-muted-foreground">
+          <Text class="text-xs text-muted-foreground">
             {`· ${t(`worktrees.merge.${props.tree.merge}`)}`}
           </Text>
           <If when={props.tree.process_count === null || (props.tree.process_count ?? 0) > 0}>
             <Text
-              class={`text-[13px] ${
+              class={`text-sm ${
                 props.tree.process_count === null ? "text-muted-foreground" : "text-warning-text"
               }`}
             >
@@ -234,113 +310,117 @@ function WorktreeRow(props: {
           <View class="flex-row flex-wrap gap-1.5">
             <Each of={props.tree.reasons} key={(r) => r}>
               {(reason) => (
-                <RhBadge tone="neutral" label={t(`worktrees.reason.${reason()}`)} />
+                <Badge variant="secondary">{t(`worktrees.reason.${reason()}`)}</Badge>
               )}
             </Each>
           </View>
         </If>
 
-        <Text class="text-[13px] text-foreground">
+        <Text class="text-sm text-foreground">
           {`${t("worktrees.loss")}: ${lossWords(props.tree)}`}
         </Text>
 
         <If when={props.removed}>
-          <Text class="text-[13px] font-medium text-success-text">
+          <Text class="text-sm font-medium text-success-text">
             {t("worktrees.removedPending")}
           </Text>
         </If>
 
         <View class="flex-row flex-wrap items-center gap-2 pt-0.5">
           <If when={canOpen()}>
-            <RhButton
+            <Button
               testID={`open-worktree-terminal-${props.tree.id}`}
               size="sm"
-              variant="secondary"
-              icon="square-terminal"
-              busy={opening() === "terminal"}
-              label={t("worktrees.open.terminal")}
+              variant="outline"
+              loading={opening() === "terminal"}
               onPress={() => {
                 void openTarget("terminal");
               }}
-            />
-            <RhButton
+            >
+              <If when={opening() !== "terminal"}>
+                <Icon name="square-terminal" />
+              </If>
+              {t("worktrees.open.terminal")}
+            </Button>
+            <Button
               testID={`open-worktree-editor-${props.tree.id}`}
               size="sm"
-              variant="secondary"
-              icon="external-link"
-              busy={opening() === "editor"}
-              label={t("worktrees.open.editor")}
+              variant="outline"
+              loading={opening() === "editor"}
               onPress={() => {
                 void openTarget("editor");
               }}
-            />
+            >
+              <If when={opening() !== "editor"}>
+                <Icon name="external-link" />
+              </If>
+              {t("worktrees.open.editor")}
+            </Button>
           </If>
 
           <If
             when={props.tree.record}
             else={
-              <Text class="text-[12px] text-muted-foreground">
+              <Text class="text-xs text-muted-foreground">
                 {t("worktrees.record.none")}
               </Text>
             }
           >
             {(rec) => (
-              <RhButton
-                size="sm"
-                variant="ghost"
-                label={`${showRecord() ? "▾" : "▸"} ${t("worktrees.record")} · ${rec().purpose}`}
-                onPress={() => showRecord.set(!showRecord())}
+              <DisclosureButton
+                open={showRecord()}
+                label={`${t("worktrees.record")} · ${rec().purpose}`}
+                onToggle={() => showRecord.set(!showRecord())}
               />
             )}
           </If>
 
           <If when={digest()}>
-            <RhButton
-              size="sm"
-              variant="ghost"
-              label={`${showCli() ? "▾" : "▸"} ${t("worktrees.command")}`}
-              onPress={() => showCli.set(!showCli())}
+            <DisclosureButton
+              open={showCli()}
+              label={t("worktrees.command")}
+              onToggle={() => showCli.set(!showCli())}
             />
           </If>
         </View>
 
         <If when={showRecord() && props.tree.record !== null}>
-          <View class="rounded-md bg-recessed px-3 py-2 gap-1">
-            <RhKeyValue
+          <Card variant="muted" size="xs">
+            <KeyValue
               label={t("worktrees.record.creator")}
               value={t(`worktrees.source.${props.tree.record!.creator}`)}
             />
-            <RhKeyValue
+            <KeyValue
               label={t("worktrees.record.purpose")}
               value={props.tree.record!.purpose}
             />
             <If when={props.tree.record!.task_id}>
-              {(tid) => <RhKeyValue label={t("worktrees.record.task")} mono value={tid()} />}
+              {(tid) => <KeyValue label={t("worktrees.record.task")} mono value={tid()} />}
             </If>
             <If when={props.tree.record!.pull_request !== null}>
-              <RhKeyValue
+              <KeyValue
                 label={t("worktrees.record.pullRequest")}
                 mono
                 value={`#${props.tree.record!.pull_request!}`}
               />
             </If>
-            <RhKeyValue
+            <KeyValue
               label={t("worktrees.record.created")}
               value={ageWords(props.tree.record!.created_at, now())}
             />
-            <RhKeyValue
+            <KeyValue
               label={t("worktrees.record.state")}
               value={t(`worktrees.record.state.${props.tree.record!.end_state}`)}
             />
             <If when={props.tree.record!.ended_at}>
               {(ended) => (
-                <RhKeyValue
+                <KeyValue
                   label={t("worktrees.record.ended")}
                   value={ageWords(ended(), now())}
                 />
               )}
             </If>
-          </View>
+          </Card>
         </If>
 
         <If when={showCli() && digest() !== null}>
@@ -365,20 +445,19 @@ function WorktreeGroup(props: {
   readonly onTogglePlan: (id: string, on: boolean) => void;
 }) {
   return (
-    <RhCard class="p-0 overflow-hidden">
-      <View class="px-4 py-3 border-b border-hairline gap-2">
-        <RhSectionHeader
-          title={props.title}
-          right={
-            <If when={props.status === "ready"}>
-              <RhBadge tone="neutral" mono label={String(props.worktrees.length)} />
-            </If>
-          }
-        />
-        <If when={props.status === "ready" && props.worktrees.length > 0}>
-          <DiskBar worktrees={props.worktrees} />
+    <Card size="sm">
+      <CardHeader>
+        <CardTitle>{props.title}</CardTitle>
+        <If when={props.status === "ready"}>
+          <CardAction>
+            <Badge variant="secondary">{String(props.worktrees.length)}</Badge>
+          </CardAction>
         </If>
-      </View>
+      </CardHeader>
+      <If when={props.status === "ready" && props.worktrees.length > 0}>
+        <DiskBar worktrees={props.worktrees} />
+      </If>
+      <Separator />
 
       <If
         when={props.status === "unavailable"}
@@ -412,17 +491,17 @@ function WorktreeGroup(props: {
               </View>
             }
           >
-            <Text class="px-4 py-3 text-[14px] text-muted-foreground">
+            <Text class="py-3 text-sm text-muted-foreground">
               {t("worktrees.repository.empty")}
             </Text>
           </If>
         }
       >
-        <Text class="px-4 py-3 text-[14px] text-danger-text">
+        <Text class="py-3 text-sm text-danger-text">
           {t("worktrees.repository.unavailable")}
         </Text>
       </If>
-    </RhCard>
+    </Card>
   );
 }
 
@@ -517,7 +596,7 @@ export function WorktreesPage(props: WorktreesPageProps) {
     if (running() || rows.length === 0 || rows.length > WORKTREE_CLEANUP_MAX_IDS) return;
 
     const confirmLabel = t("worktrees.clean", { count: rows.length });
-    const answer = await AlertDialog.show({
+    const answer = await showAlertDialog({
       title: confirmLabel,
       description: rows.map((r) => r.directory).join("\n"),
       actions: [
@@ -555,42 +634,36 @@ export function WorktreesPage(props: WorktreesPageProps) {
         when={reviewing()}
         else={
           <View class="gap-5">
-            <View class="border-b border-hairline pb-4 flex-row items-center justify-between gap-3">
-              <Text
-                class="text-[20px] font-semibold text-strong"
-                style={{ fontFamily: FONT_DISPLAY }}
-              >
-                {t("worktrees.title")}
-              </Text>
-              <If when={props.refreshFailed}>
-                <RhBadge tone="warning" label={t("rail.status.refreshFailed")} />
-              </If>
+            <View class="gap-4">
+              <View class="flex-row items-center justify-between gap-3">
+                <Text class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+                  {t("worktrees.title")}
+                </Text>
+                <If when={props.refreshFailed}>
+                  <Badge variant="warning">{t("rail.status.refreshFailed")}</Badge>
+                </If>
+              </View>
+              <Separator />
             </View>
 
             <If
               when={!props.loading || readySnapshot() !== null}
-              else={
-                <RhSpinner label={t("freshness.worktrees.loading")} />
-              }
+              else={<Spinner label={t("freshness.worktrees.loading")} />}
             >
               <If
                 when={!props.unreachable || readySnapshot() !== null}
                 else={
-                  <View class="gap-3">
-                    <RhEmptyState
-                      icon="git-branch"
-                      title={t("board.unreachable.title")}
-                      body={t("board.unreachable.body")}
-                    />
-                    <CommandLine command="rh operator serve" class="max-w-md self-center" />
-                  </View>
+                  <EmptyNotice
+                    title={t("board.unreachable.title")}
+                    body={t("board.unreachable.body")}
+                    command="rh operator serve"
+                  />
                 }
               >
                 <If
                   when={readySnapshot()}
                   else={
-                    <RhEmptyState
-                      icon="git-branch"
+                    <EmptyNotice
                       title={t("worktrees.pending.title")}
                       body={t("worktrees.pending.body")}
                     />
@@ -604,19 +677,16 @@ export function WorktreesPage(props: WorktreesPageProps) {
                       <If
                         when={!emptyAll()}
                         else={
-                          <View class="gap-3">
-                            <RhEmptyState
-                              icon="git-branch"
-                              title={t("board.noRepositories.title")}
-                              body={t("board.noRepositories.body")}
-                            />
-                            <CommandLine command="rh init --dry-run" class="max-w-md self-center" />
-                          </View>
+                          <EmptyNotice
+                            title={t("board.noRepositories.title")}
+                            body={t("board.noRepositories.body")}
+                            command="rh init --dry-run"
+                          />
                         }
                       >
                         <View class="gap-4">
                           <View class="flex-row flex-wrap items-center justify-between gap-3">
-                            <Text class="text-[14px] text-foreground">
+                            <Text class="text-sm text-foreground">
                               <Text class="font-semibold text-strong">
                                 {t("worktrees.reclaimable")}
                               </Text>
@@ -627,50 +697,51 @@ export function WorktreesPage(props: WorktreesPageProps) {
                             </Text>
                             <View class="flex-row flex-wrap items-center gap-2">
                               <If when={planIds().length > 0}>
-                                <RhButton
+                                <Button
                                   testID="open-plan-review"
-                                  variant="secondary"
+                                  size="sm"
+                                  variant="outline"
                                   disabled={
                                     running() || planSelected().length === 0 || planOverLimit()
                                   }
-                                  label={t("worktrees.plan.open")}
                                   onPress={() => reviewing.set(planSelected())}
-                                />
+                                >
+                                  {t("worktrees.plan.open")}
+                                </Button>
                               </If>
                               <If when={greenSelectable().length > 0}>
-                                <RhButton
+                                <Button
                                   testID="clean-worktrees-button"
-                                  variant="primary"
-                                  busy={running()}
-                                  disabled={running() || cleanCount() === 0 || overLimit()}
-                                  label={
-                                    running()
-                                      ? t("worktrees.cleaning", { count: cleanCount() })
-                                      : t("worktrees.clean", { count: cleanCount() })
-                                  }
+                                  size="sm"
+                                  loading={running()}
+                                  disabled={cleanCount() === 0 || overLimit()}
                                   onPress={() => {
                                     void submitClean();
                                   }}
-                                />
+                                >
+                                  {running()
+                                    ? t("worktrees.cleaning", { count: cleanCount() })
+                                    : t("worktrees.clean", { count: cleanCount() })}
+                                </Button>
                               </If>
                             </View>
                           </View>
 
                           <If when={overLimit()}>
-                            <Text class="text-[14px] text-warning-text">
+                            <Text class="text-sm text-warning-text">
                               {t("worktrees.cleanLimit", { max: WORKTREE_CLEANUP_MAX_IDS })}
                             </Text>
                           </If>
                           <If when={planOverLimit()}>
-                            <Text class="text-[14px] text-warning-text">
+                            <Text class="text-sm text-warning-text">
                               {t("worktrees.plan.limit", { max: WORKTREE_CLEANUP_MAX_IDS })}
                             </Text>
                           </If>
 
                           <If when={cleanedResult()}>
                             {(res) => (
-                              <RhCard class="gap-2">
-                                <Text class="text-[14px] font-medium text-strong">
+                              <Card size="sm">
+                                <Text class="text-sm font-medium text-strong">
                                   {(["removed", "skipped", "failed"] as const)
                                     .map((o) => {
                                       const c = res().items.filter((i) => i.outcome === o).length;
@@ -682,19 +753,18 @@ export function WorktreesPage(props: WorktreesPageProps) {
                                 <Each of={res().items} key={(i) => i.id}>
                                   {(item) => (
                                     <View class="flex-row flex-wrap items-center gap-2">
-                                      <RhStatusDot tone={OUTCOME_TONE[item().outcome]} />
-                                      <Text class="text-[13px] font-medium text-strong">
+                                      <Badge variant={OUTCOME_BADGE[item().outcome]}>
                                         {t(`worktrees.outcome.${item().outcome}`)}
-                                      </Text>
+                                      </Badge>
                                       <Text
-                                        class="text-[13px] text-foreground"
+                                        class="text-sm text-foreground"
                                         style={{ fontFamily: FONT_MONO }}
                                       >
                                         {item().directory}
                                       </Text>
                                       <If when={item().reason}>
                                         {(reason) => (
-                                          <Text class="text-[12px] text-muted-foreground">
+                                          <Text class="text-xs text-muted-foreground">
                                             {`· ${t(`worktrees.reason.${reason()}`)}`}
                                           </Text>
                                         )}
@@ -702,7 +772,7 @@ export function WorktreesPage(props: WorktreesPageProps) {
                                     </View>
                                   )}
                                 </Each>
-                              </RhCard>
+                              </Card>
                             )}
                           </If>
 
@@ -710,52 +780,49 @@ export function WorktreesPage(props: WorktreesPageProps) {
                             {(err) => {
                               const text = () => refusalText(err());
                               return (
-                                <RhErrorBanner
-                                  title={`${t("worktrees.refused.title")} · ${err().code}`}
-                                  detail={`${
-                                    !text().localized ? `${t("worktrees.serverText")} ` : ""
-                                  }${text().message} ${text().next_action}`.trim()}
-                                  action={
-                                    <RhButton
-                                      size="sm"
-                                      variant="secondary"
-                                      label={t("worktrees.reselect")}
-                                      onPress={reselect}
-                                    />
-                                  }
-                                />
+                                <Alert live variant="destructive">
+                                  <AlertTitle>{`${t("worktrees.refused.title")} · ${err().code}`}</AlertTitle>
+                                  <AlertDescription>
+                                    {`${
+                                      !text().localized ? `${t("worktrees.serverText")} ` : ""
+                                    }${text().message} ${text().next_action}`.trim()}
+                                  </AlertDescription>
+                                  <View class="flex-row pt-2">
+                                    <Button size="sm" variant="outline" onPress={reselect}>
+                                      {t("worktrees.reselect")}
+                                    </Button>
+                                  </View>
+                                </Alert>
                               );
                             }}
                           </If>
 
                           <If when={cleanupState().kind === "unreachable" || cleanupState().kind === "unreadable" || cleanupState().kind === "reload_required"}>
-                            <RhErrorBanner
-                              title={t("worktrees.refused.title")}
-                              tone={cleanupState().kind === "unreadable" ? "warning" : "danger"}
-                              detail={
-                                cleanupState().kind === "reload_required"
+                            <Alert
+                              live
+                              variant={cleanupState().kind === "unreadable" ? "warning" : "destructive"}
+                            >
+                              <AlertTitle>{t("worktrees.refused.title")}</AlertTitle>
+                              <AlertDescription>
+                                {cleanupState().kind === "reload_required"
                                   ? "Host updated — reload before retrying."
                                   : cleanupState().kind === "unreadable"
                                     ? t("worktrees.unreadable")
-                                    : t("worktrees.unreachable")
-                              }
-                              action={
-                                <RhButton
-                                  size="sm"
-                                  variant="secondary"
-                                  label={t("worktrees.reselect")}
-                                  onPress={reselect}
-                                />
-                              }
-                            />
+                                    : t("worktrees.unreachable")}
+                              </AlertDescription>
+                              <View class="flex-row pt-2">
+                                <Button size="sm" variant="outline" onPress={reselect}>
+                                  {t("worktrees.reselect")}
+                                </Button>
+                              </View>
+                            </Alert>
                           </If>
 
                           <If when={snap().status === "partial"}>
-                            <RhErrorBanner
-                              tone="warning"
-                              title={t("worktrees.partial.title")}
-                              detail={t("worktrees.partial.body")}
-                            />
+                            <Alert variant="warning">
+                              <AlertTitle>{t("worktrees.partial.title")}</AlertTitle>
+                              <AlertDescription>{t("worktrees.partial.body")}</AlertDescription>
+                            </Alert>
                           </If>
 
                           <Each of={snap().repositories} key={(r) => r.repository_id}>

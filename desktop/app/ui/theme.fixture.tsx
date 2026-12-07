@@ -10,6 +10,7 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  ProgressSegments,
   Sidebar,
   SidebarGroup,
   SidebarGroupLabel,
@@ -95,7 +96,18 @@ mount(() => (
       <Badge testID="badge-destructive" variant="destructive">Destructive</Badge>
       <Badge testID="badge-success" variant="success">Success</Badge>
       <Badge testID="badge-warning" variant="warning">Warning</Badge>
+      <Badge testID="badge-danger" variant="danger">Danger</Badge>
     </View>
+
+    <ProgressSegments
+      testID="segments"
+      class="w-40"
+      segments={[
+        { value: 3, variant: "success" },
+        { value: 0, variant: "warning" },
+        { value: 1, variant: "danger" },
+      ]}
+    />
 
     <Tabs value={tab()} onValueChange={(next) => tab.set(next)}>
       <TabsList testID="tabs" accessibilityLabel="Tabs">

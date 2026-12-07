@@ -93,6 +93,7 @@ function statusPairs(scheme: "light" | "dark"): readonly Pair[] {
     ["danger-text", "card"],
     ["success-text", "success/15", "card"],
     ["warning-text", "warning/15", "card"],
+    ["danger-text", "destructive/15", "card"],
     ["white", scheme === "light" ? "destructive" : "destructive/60", "card"],
   ];
 }
@@ -108,8 +109,8 @@ const MARK_PAIRS: readonly Pair[] = [
 
 /**
  * Paper & Ink's own trade-off: the `warning` fill (`#D9870A`, the design system's amber) is 2.65:1 on the light page and
- * 2.83:1 on a card, under the 3:1 a mark needs. The kit itself uses `warning` only as a `/15` tint; legacy status dots
- * draw it as a mark. Held at a 2.6:1 floor so an override cannot push it further down; the value is the design system's.
+ * 2.83:1 on a card, under the 3:1 a mark needs. The kit uses `warning` as a `/15` tint and as a `ProgressSegments` run
+ * beside its words; legacy status dots draw it as a mark. Held at a 2.6:1 floor so an override cannot push it further down; the value is the design system's.
  */
 const PAPER_INK_TRADE_OFF_PAIRS: readonly Pair[] = [
   ["warning", "background"],
@@ -247,6 +248,15 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(fill("badge-destructive")).toBe(LIGHT_TOKENS.destructive);
     expect(text("badge-success", "Success")).toBe(LIGHT_TOKENS["success-text"]);
     expect(text("badge-warning", "Warning")).toBe(LIGHT_TOKENS["warning-text"]);
+    expect(text("badge-danger", "Danger")).toBe(LIGHT_TOKENS["danger-text"]);
+
+    // ProgressSegments: each run in its status fill, as wide as its share; an empty run draws nothing.
+    expect(fill("segments")).toBe(LIGHT_TOKENS.muted);
+    expect(fill("segments-success")).toBe(LIGHT_TOKENS.success);
+    expect(fill("segments-danger")).toBe(LIGHT_TOKENS.destructive);
+    expect(app.shows("id:segments-warning")).toBe(false);
+    expect(app.layout("id:segments-success")?.width).toBe(120);
+    expect(app.layout("id:segments-danger")?.width).toBe(40);
 
     expect(fill("card")).toBe(LIGHT_TOKENS.card);
     expect(text("alert-destructive", "Alert Title")).toBe(LIGHT_TOKENS["danger-text"]);
