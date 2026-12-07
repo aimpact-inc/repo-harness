@@ -27,6 +27,7 @@ import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
 import {
   SeatSandboxError,
+  discoverLinuxClaudeConfigReadOnlyPaths,
   discoverLinuxGhConfigReadOnlyPath,
   discoverLinuxHomeReadOnlyPaths,
   discoverOptionalHostWritableDirs,
@@ -215,9 +216,10 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     }
     const needsWritableGitCommonDir = editScope === 'workspace' || id === 'orchestrator' || id === 'advisor';
     const posixTmp = canonicalPosixTmp();
-    const managedWorktreeRoot = env.REPO_HARNESS_WORKTREE_ROOT && env.REPO_HARNESS_WORKTREE_ROOT.length > 0
+    const explicitWorktreeRoot = env.REPO_HARNESS_WORKTREE_ROOT && env.REPO_HARNESS_WORKTREE_ROOT.length > 0
       ? env.REPO_HARNESS_WORKTREE_ROOT
-      : posixTmp;
+      : null;
+    const managedWorktreeRoot = explicitWorktreeRoot ?? posixTmp;
     const advisorTriageDir = id === 'advisor' && posixTmp !== null && posixTmp !== canonicalTmp
       ? join(posixTmp, 'rh-triage')
       : null;
@@ -230,15 +232,23 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       ...(extraWritableDirs ?? []),
     ];
     const linuxGhConfigDir = platform === 'linux' ? discoverLinuxGhConfigReadOnlyPath(canonicalHome, env) : null;
+    const linuxClaudeConfigPaths = platform === 'linux' && effective.runtime === 'claude'
+      ? discoverLinuxClaudeConfigReadOnlyPaths(canonicalHome, env)
+      : [];
+    const linuxPiRolePaths = platform === 'linux' && piRoleDirectory !== undefined ? [piRoleDirectory] : [];
     const protectedDirs = [
       ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
       ...(linuxGhConfigDir === null ? [] : [linuxGhConfigDir]),
+      ...linuxClaudeConfigPaths,
+      ...linuxPiRolePaths,
     ];
     const extraProtectedWriteDirs = protectedDirs.length > 0 ? protectedDirs : undefined;
     const extraReadOnlyPaths = platform === 'linux'
       ? [
         ...discoverLinuxHomeReadOnlyPaths(canonicalHome, env),
         ...(linuxGhConfigDir === null ? [] : [linuxGhConfigDir]),
+        ...linuxClaudeConfigPaths,
+        ...linuxPiRolePaths,
         ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
       ]
       : undefined;
@@ -248,7 +258,9 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       homeDir: canonicalHome,
       tmpDir: canonicalTmp,
       repoRoot: cwd,
-      managedWorktreeRoot: editScope === 'workspace' ? managedWorktreeRoot : null,
+      managedWorktreeRoot: editScope === 'workspace'
+        ? (platform === 'linux' ? explicitWorktreeRoot : managedWorktreeRoot)
+        : null,
       extraWritableDirs: seatExtraWritableDirs,
       extraProtectedWriteDirs,
       extraReadOnlyPaths,

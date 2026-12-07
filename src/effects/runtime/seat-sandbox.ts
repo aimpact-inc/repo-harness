@@ -349,6 +349,7 @@ function ensureDirectoryChain(anchor: string, targetDir: string): void {
 
 export function prepareLinuxWritablePaths(profile: SeatSandboxProfileV1): void {
   for (const dir of profile.requiredWritableDirs) {
+    if (!profile.sharedHostTmp && dir === profile.systemTmpDir) continue;
     const existing = lstatSync(dir, { throwIfNoEntry: false });
     if (existing !== undefined) {
       if (existing.isSymbolicLink() || !existing.isDirectory()) {
@@ -513,6 +514,135 @@ export function discoverLinuxGhConfigReadOnlyPath(homeDir: string, env: NodeJS.P
   return isAllowedPath(canonical) ? canonical : null;
 }
 
+const CLAUDE_CONFIG_READONLY_RELATIVES: readonly string[] = [
+  'agents',
+  'settings.json',
+  'settings.local.json',
+  'hooks',
+  'skills',
+  'rules',
+  'CLAUDE.md',
+  'plugins/installed_plugins.json',
+  'plugins/known_marketplaces.json',
+];
+
+/**
+ * Discover existing non-symlink read-only configuration/agent paths inside an explicit
+ * `CLAUDE_CONFIG_DIR` override on Linux (default `~/.claude` is already covered by core profile).
+ */
+export function discoverLinuxClaudeConfigReadOnlyPaths(homeDir: string, env: NodeJS.ProcessEnv): readonly string[] {
+  const raw = env.CLAUDE_CONFIG_DIR;
+  if (!raw || !isAbsolute(raw) || raw.includes('\0') || raw.includes('\n') || raw.includes('\r')) return [];
+  const canonicalHome = resolveCanonicalSandboxPath(homeDir, 'homeDir');
+  const normalized = resolve(raw);
+  if (normalized === '/' || normalized === canonicalHome || normalized === join(canonicalHome, '.claude')) return [];
+  const rootStat = lstatSync(normalized, { throwIfNoEntry: false });
+  if (rootStat === undefined || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
+  const canonicalRoot = realpathSync(normalized);
+  if (canonicalRoot === '/' || canonicalRoot === canonicalHome || canonicalRoot === join(canonicalHome, '.claude')) return [];
+  const found: string[] = [];
+  for (const rel of CLAUDE_CONFIG_READONLY_RELATIVES) {
+    const candidate = join(canonicalRoot, rel);
+    const stat = lstatSync(candidate, { throwIfNoEntry: false });
+    if (stat === undefined || stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) continue;
+    found.push(realpathSync(candidate));
+  }
+  return Object.freeze(found.sort());
+}
+
+/**
+ * Inspect host shared `/tmp` on Linux when an explicit shared worktree root (`orchestrator`)
+ * binds it writable: scan matching-repo worktrees fail-closed, mask top-level credential files,
+ * and overlay foreign directories (such as `/tmp/other-repo-wt-task`) with `--tmpfs` while
+ * skipping unreadable directories owned by other UIDs (e.g. root-owned `systemd-private-*`).
+ */
+function inspectLinuxSharedTmp(
+  systemTmpDir: string,
+  options: {
+    readonly repoRoot: string | null;
+    readonly mountedPaths: readonly string[];
+  },
+): {
+  readonly scanRoots: readonly string[];
+  readonly maskedFiles: readonly string[];
+  readonly hiddenOverlayDirs: readonly string[];
+} {
+  let entries;
+  try {
+    entries = readdirSync(systemTmpDir, { withFileTypes: true });
+  } catch (error) {
+    throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Failed to scan shared temp root ${systemTmpDir}: ${(error as Error).message}`);
+  }
+
+  const repoWorktreePrefixes: string[] = [];
+  if (options.repoRoot !== null) {
+    const base = basename(options.repoRoot);
+    repoWorktreePrefixes.push(`${base}-wt-`);
+    const wtIdx = base.indexOf('-wt-');
+    if (wtIdx > 0) {
+      repoWorktreePrefixes.push(`${base.slice(0, wtIdx)}-wt-`);
+    }
+  }
+
+  const currentUid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const scanRoots: string[] = [];
+  const maskedFiles: string[] = [];
+  const hiddenOverlayDirs: string[] = [];
+
+  for (const entry of entries) {
+    const fullPath = join(systemTmpDir, entry.name);
+    const stat = lstatSync(fullPath, { throwIfNoEntry: false });
+    if (stat === undefined) continue;
+
+    if (stat.isSymbolicLink()) {
+      let target: string;
+      try {
+        target = realpathSync(fullPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Could not resolve symlink ${fullPath}: ${(error as Error).message}`);
+      }
+      const targetStat = lstatSync(target, { throwIfNoEntry: false });
+      if (targetStat !== undefined && targetStat.isFile() && (isCredentialFileName(entry.name) || isCredentialFileName(basename(target)))) {
+        maskedFiles.push(fullPath);
+      }
+      continue;
+    }
+
+    if (stat.isFile()) {
+      if (isCredentialFileName(entry.name)) {
+        maskedFiles.push(fullPath);
+      }
+      continue;
+    }
+
+    if (!stat.isDirectory()) continue;
+
+    if (options.mountedPaths.some(mounted => mounted === fullPath || isPathInside(mounted, fullPath))) {
+      continue;
+    }
+    if (repoWorktreePrefixes.some(prefix => entry.name.startsWith(prefix))) {
+      scanRoots.push(fullPath);
+      continue;
+    }
+    if (currentUid !== null && stat.uid !== currentUid) {
+      try {
+        readdirSync(fullPath);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'EACCES' || code === 'EPERM' || code === 'ENOENT') continue;
+      }
+    }
+    hiddenOverlayDirs.push(fullPath);
+  }
+
+  return {
+    scanRoots: Object.freeze(scanRoots.sort()),
+    maskedFiles: Object.freeze(maskedFiles.sort()),
+    hiddenOverlayDirs: Object.freeze(hiddenOverlayDirs.sort()),
+  };
+}
+
 /** Canonicalize host paths and construct the validated `SeatSandboxProfileV1`. */
 export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatSandboxProfileV1 {
   const platform = input.platform ?? process.platform;
@@ -538,28 +668,49 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     : resolveCanonicalSandboxPath(input.repoHarnessHomeDir, 'repoHarnessHomeDir', { mustExist: false });
   const resolvedRhHome = repoHarnessHomeDir ?? join(homeDir, '.repo-harness');
 
+  let systemTmpDir = '/tmp';
   let discoveredSshPublicKeys: readonly string[] = [];
   let discoveredMaskedFiles: readonly string[] = [];
+  let hiddenOverlayDirs: readonly string[] = [];
   if (platform === 'linux') {
     discoveredSshPublicKeys = discoverSshPublicKeys(join(homeDir, '.ssh'));
-    let systemTmp: string | null = null;
     try {
-      systemTmp = realpathSync('/tmp');
+      systemTmpDir = realpathSync('/tmp');
     } catch {
-      systemTmp = null;
+      systemTmpDir = '/tmp';
     }
-    const isUnscannableSharedRoot = (dir: string): boolean =>
-      dir === tmpDir || dir === '/tmp' || (systemTmp !== null && dir === systemTmp) || basename(dir) === '.git';
+    const sharedHostTmp = managedWorktreeRoot === systemTmpDir || extraWritableDirs.includes(systemTmpDir);
+    const isUnscannableRoot = (dir: string): boolean =>
+      dir === tmpDir || dir === '/tmp' || dir === systemTmpDir || basename(dir) === '.git';
     const rawScanRoots = input.editScope === 'workspace'
       ? [repoRoot, managedWorktreeRoot, ...extraWritableDirs].filter((dir): dir is string => dir !== null)
       : [repoRoot, ...extraWritableDirs].filter((dir): dir is string => dir !== null);
-    const scanRoots = [...new Set(rawScanRoots.filter(dir => !isUnscannableSharedRoot(dir)))];
-    const scanned = [...discoverLinuxMaskedCredentialFiles(scanRoots, { maxEntries: input.maxScanEntries })];
+    const scanRoots = [...new Set(rawScanRoots.filter(dir => !isUnscannableRoot(dir)))];
+    let sharedTmpMaskedFiles: readonly string[] = [];
+    if (sharedHostTmp) {
+      const mountedPaths = [
+        homeDir,
+        repoRoot,
+        tmpDir !== systemTmpDir ? tmpDir : null,
+        ...extraWritableDirs.filter(dir => dir !== systemTmpDir),
+        ...extraReadOnlyPaths,
+      ].filter((dir): dir is string => dir !== null);
+      const sharedTmp = inspectLinuxSharedTmp(systemTmpDir, { repoRoot, mountedPaths });
+      for (const dir of sharedTmp.scanRoots) {
+        if (!scanRoots.includes(dir)) scanRoots.push(dir);
+      }
+      sharedTmpMaskedFiles = sharedTmp.maskedFiles;
+      hiddenOverlayDirs = sharedTmp.hiddenOverlayDirs;
+    }
+    const scanned = [
+      ...discoverLinuxMaskedCredentialFiles(scanRoots, { maxEntries: input.maxScanEntries }),
+      ...sharedTmpMaskedFiles,
+    ];
     const notifyEnv = join(resolvedRhHome, 'herdr/notify.env');
     if (lstatSync(notifyEnv, { throwIfNoEntry: false }) !== undefined && !scanned.includes(notifyEnv)) {
       scanned.push(notifyEnv);
     }
-    discoveredMaskedFiles = Object.freeze(scanned.sort());
+    discoveredMaskedFiles = Object.freeze([...new Set(scanned)].sort());
   }
 
   return buildSeatSandboxProfile({
@@ -567,12 +718,14 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     editScope: input.editScope,
     homeDir,
     tmpDir,
+    systemTmpDir,
     repoRoot,
     managedWorktreeRoot,
     extraWritableDirs,
     extraProtectedWriteDirs,
     extraReadOnlyPaths,
     repoHarnessHomeDir: resolvedRhHome,
+    hiddenOverlayDirs,
     discoveredSshPublicKeys,
     discoveredMaskedFiles,
   });

@@ -14,6 +14,7 @@ import {
   buildBwrapArgv,
   buildLandlockRuleset,
   buildSeatSandboxProfile,
+  discoverLinuxClaudeConfigReadOnlyPaths,
   discoverLinuxGhConfigReadOnlyPath,
   discoverLinuxHomeReadOnlyPaths,
   discoverOptionalHostWritableDirs,
@@ -177,13 +178,26 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     ]));
     expect(customRhProfile.deniedNotifyEnvFiles).toEqual(['/home/dev/.custom-rh/herdr/notify.env']);
 
-    // Host runtime state directories include live-verified macOS/Linux runtime dirs while keeping auth/config write-protected.
+    // Host runtime state directories include live-verified macOS/Linux runtime dirs while keeping fleet/hooks/auth/config read-only and write-protected.
     const claudeProfile = buildSeatSandboxProfile({ host: 'claude', editScope: 'tmp_only', homeDir: '/home/dev', tmpDir: '/tmp/seat-tmp' });
     expect(claudeProfile.hostWritableDirs).toContain('/home/dev/.claude/sessions');
     expect(claudeProfile.hostWritableDirs).toContain('/home/dev/.claude/plugins/cache');
     expect(claudeProfile.hostWritableDirs).toContain('/home/dev/.claude/plugins/store');
+    expect(claudeProfile.hostReadOnlyPaths).toEqual(expect.arrayContaining([
+      '/home/dev/.claude/agents',
+      '/home/dev/.claude/CLAUDE.md',
+      '/home/dev/.claude/rules',
+      '/home/dev/.claude/plugins/installed_plugins.json',
+    ]));
+    expect(claudeProfile.protectedWriteDirs).toEqual(expect.arrayContaining(['/home/dev/.claude/agents', '/home/dev/.claude/rules']));
+    expect(claudeProfile.protectedWriteFiles).toEqual(expect.arrayContaining(['/home/dev/.claude/CLAUDE.md', '/home/dev/.claude/plugins/installed_plugins.json']));
+    expect(profile.hostReadOnlyPaths).toEqual(expect.arrayContaining(['/home/dev/.codex/agents', '/home/dev/.codex/hooks.json', '/home/dev/.codex/AGENTS.md']));
+    expect(profile.protectedWriteDirs).toContain('/home/dev/.codex/agents');
+    expect(profile.protectedWriteFiles).toEqual(expect.arrayContaining(['/home/dev/.codex/hooks.json', '/home/dev/.codex/AGENTS.md']));
     const piProfile = buildSeatSandboxProfile({ host: 'pi', editScope: 'tmp_only', homeDir: '/home/dev', tmpDir: '/tmp/seat-tmp' });
     expect(piProfile.hostWritableDirs).toContain('/home/dev/.pi/agent');
+    expect(piProfile.hostReadOnlyPaths).toEqual(expect.arrayContaining(['/home/dev/.pi/packages', '/home/dev/.pi/agent/extensions']));
+    expect(piProfile.protectedWriteDirs).toEqual(expect.arrayContaining(['/home/dev/.pi/packages', '/home/dev/.pi/agent/extensions']));
     expect(piProfile.protectedWriteFiles).toContain('/home/dev/.pi/agent/settings.json');
     const agyProfile = buildSeatSandboxProfile({ host: 'antigravity', editScope: 'tmp_only', homeDir: '/home/dev', tmpDir: '/tmp/seat-tmp' });
     expect(agyProfile.hostWritableDirs).toContain('/home/dev/.gemini/antigravity-cli');
@@ -211,15 +225,17 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     });
     expect(noneScope.requiredWritableDirs).toEqual(['/tmp/seat-tmp/handoff']);
 
-    // Read-only seats protect repoRoot and extraProtectedWriteDirs even under a writable tmpDir, while re-allowing <repoRoot>/.git when required.
+    // Read-only seats isolate host /tmp via --tmpfs /tmp on Linux (never binding host /tmp) while Seatbelt denies repoRoot and extraProtectedWriteDirs.
     const roUnderTmp = buildSeatSandboxProfile({
       host: 'codex',
       editScope: 'tmp_only',
       homeDir: '/home/dev',
       tmpDir: '/tmp',
       repoRoot: '/tmp/repo-wt-1',
+      extraReadOnlyPaths: ['/tmp/repo/.git'],
       extraProtectedWriteDirs: ['/tmp/repo/.git'],
     });
+    expect(roUnderTmp.sharedHostTmp).toBe(false);
     expect(roUnderTmp.protectedWriteDirs).toContain('/tmp/repo-wt-1');
     expect(roUnderTmp.protectedWriteDirs).toContain('/tmp/repo/.git');
     const roSbpl = renderSeatbeltProfile(roUnderTmp);
@@ -227,25 +243,33 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     expect(roSbpl.slice(roSbpl.indexOf('(deny file-write*\n'))).toContain('(subpath "/tmp/repo-wt-1")');
     expect(roSbpl.slice(roSbpl.indexOf('(deny file-write*\n'))).toContain('(subpath "/tmp/repo/.git")');
     const roBwrap = buildBwrapArgv(roUnderTmp, ['/usr/bin/codex']);
-    const tmpBindIdx = roBwrap.indexOf('--bind');
-    expect(roBwrap.slice(tmpBindIdx)).toEqual(expect.arrayContaining(['--ro-bind-try', '/tmp/repo-wt-1', '/tmp/repo/.git']));
+    const roTmpfsTmpIdx = roBwrap.indexOf('/tmp');
+    expect(roTmpfsTmpIdx).toBeGreaterThan(0);
+    expect(roBwrap[roTmpfsTmpIdx - 1]).toBe('--tmpfs');
+    expect(roBwrap.some((arg, i) => arg === '--bind' && roBwrap[i + 1] === '/tmp')).toBe(false);
+    expect(roBwrap.indexOf('/tmp/repo-wt-1')).toBeGreaterThan(roTmpfsTmpIdx);
+    expect(roBwrap[roBwrap.indexOf('/tmp/repo-wt-1') - 1]).toBe('--ro-bind-try');
 
+    // When a read-only checkout sits under a bound writable ancestor (e.g. dedicated tmpDir), bwrap re-binds repoRoot read-only after --bind and re-allows <repoRoot>/.git.
     const orchUnderTmp = buildSeatSandboxProfile({
       host: 'claude',
       editScope: 'tmp_only',
       homeDir: '/home/dev',
-      tmpDir: '/tmp',
-      repoRoot: '/tmp/repo-main',
-      extraWritableDirs: ['/tmp/repo-main/.git'],
+      tmpDir: '/tmp/seat-tmp',
+      repoRoot: '/tmp/seat-tmp/repo-main',
+      extraWritableDirs: ['/tmp/seat-tmp/repo-main/.git'],
     });
     const orchSbpl = renderSeatbeltProfile(orchUnderTmp);
     const orchDenyIdx = orchSbpl.indexOf('(deny file-write*\n');
     const orchReallowIdx = orchSbpl.indexOf('(allow file-write*\n', orchDenyIdx);
     expect(orchReallowIdx).toBeGreaterThan(orchDenyIdx);
-    expect(orchSbpl.slice(orchReallowIdx, orchSbpl.indexOf('(deny file-read-data'))).toContain('(subpath "/tmp/repo-main/.git")');
+    expect(orchSbpl.slice(orchReallowIdx, orchSbpl.indexOf('(deny file-read-data'))).toContain('(subpath "/tmp/seat-tmp/repo-main/.git")');
     const orchBwrap = buildBwrapArgv(orchUnderTmp, ['/usr/bin/claude']);
-    const orchRoRepoIdx = orchBwrap.lastIndexOf('/tmp/repo-main');
-    const orchRwGitIdx = orchBwrap.lastIndexOf('/tmp/repo-main/.git');
+    const orchBindTmpIdx = orchBwrap.indexOf('/tmp/seat-tmp');
+    const orchRoRepoIdx = orchBwrap.lastIndexOf('/tmp/seat-tmp/repo-main');
+    const orchRwGitIdx = orchBwrap.lastIndexOf('/tmp/seat-tmp/repo-main/.git');
+    expect(orchRoRepoIdx).toBeGreaterThan(orchBindTmpIdx);
+    expect(orchBwrap[orchRoRepoIdx - 2]).toBe('--ro-bind-try');
     expect(orchRwGitIdx).toBeGreaterThan(orchRoRepoIdx);
     expect(orchBwrap[orchRwGitIdx - 2]).toBe('--bind');
 
@@ -344,21 +368,50 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       expect(prepared.profile.maskedReadFiles).toEqual([join(repo, '.env'), join(repo, 'a/b/c/d/.env')]);
       expect(prepared.profile.sshPublicKeys).toEqual([join(home, '.ssh/id_ed25519.pub')]);
 
-      // Shared OS /tmp and .git directories are excluded from Linux scanRoots while repoRoot credentials are still discovered.
+      // Shared OS /tmp hides foreign worktrees via --tmpfs overlays while scanning matching-repo worktrees and skipping .git.
       const fakeGitDir = join(root, '.git');
       mkdirSync(fakeGitDir, { recursive: true });
       writeFileSync(join(fakeGitDir, '.env'), 'IGNORED_IN_GIT\n');
-      const withSharedTmp = resolveSeatSandboxProfile({
-        host: 'claude',
-        editScope: 'workspace',
-        homeDir: home,
-        tmpDir: scratch,
-        repoRoot: repo,
-        managedWorktreeRoot: realpathSync('/tmp'),
-        extraWritableDirs: [fakeGitDir],
-        platform: 'linux',
-      });
-      expect(withSharedTmp.maskedReadFiles).toEqual([join(repo, '.env'), join(repo, 'a/b/c/d/.env')]);
+      const systemTmp = realpathSync('/tmp');
+      const matchingTmpWt = join(systemTmp, `repo-wt-sandbox-test-${process.pid}-${Date.now()}`);
+      const foreignTmpWt = join(systemTmp, `other-repo-wt-sandbox-test-${process.pid}-${Date.now()}`);
+      mkdirSync(matchingTmpWt, { recursive: true });
+      mkdirSync(foreignTmpWt, { recursive: true });
+      writeFileSync(join(matchingTmpWt, '.env'), 'MATCHING_WT_SECRET=1\n');
+      writeFileSync(join(foreignTmpWt, '.env'), 'FOREIGN_WT_SECRET=1\n');
+      try {
+        const withSharedTmp = resolveSeatSandboxProfile({
+          host: 'claude',
+          editScope: 'workspace',
+          homeDir: home,
+          tmpDir: scratch,
+          repoRoot: repo,
+          managedWorktreeRoot: systemTmp,
+          extraWritableDirs: [fakeGitDir],
+          platform: 'linux',
+        });
+        expect(withSharedTmp.sharedHostTmp).toBe(true);
+        expect(withSharedTmp.maskedReadFiles).toEqual([
+          join(repo, '.env'),
+          join(repo, 'a/b/c/d/.env'),
+          join(matchingTmpWt, '.env'),
+        ].sort());
+        expect(withSharedTmp.hiddenOverlayDirs).toContain(foreignTmpWt);
+        const sharedBwrap = buildBwrapArgv(withSharedTmp, ['/usr/bin/env', 'claude']);
+        const bindSysTmpIdx = sharedBwrap.findIndex((arg, i) => arg === '--bind' && sharedBwrap[i + 1] === systemTmp);
+        const hideForeignIdx = sharedBwrap.findIndex((arg, i) => arg === '--tmpfs' && sharedBwrap[i + 1] === foreignTmpWt);
+        expect(bindSysTmpIdx).toBeGreaterThan(-1);
+        expect(hideForeignIdx).toBeGreaterThan(bindSysTmpIdx);
+        expect(buildLandlockRuleset(withSharedTmp).deniedReadPaths).toContain(foreignTmpWt);
+
+        // Without shared /tmp, host /tmp is isolated by --tmpfs and never bound.
+        expect(prepared.profile.sharedHostTmp).toBe(false);
+        expect(prepared.argv.some((arg, i) => arg === '--tmpfs' && prepared.argv[i + 1] === systemTmp)).toBe(true);
+        expect(prepared.argv.some((arg, i) => arg === '--bind' && prepared.argv[i + 1] === systemTmp)).toBe(false);
+      } finally {
+        rmSync(matchingTmpWt, { recursive: true, force: true });
+        rmSync(foreignTmpWt, { recursive: true, force: true });
+      }
 
       // Linux tmp_only seats still scan read-only checkouts under $HOME so .env files stay masked while the checkout is mounted read-only.
       const homeRoRepo = join(home, 'projects/ro-repo');
@@ -547,6 +600,22 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, { GH_CONFIG_DIR: symlinkGhDir })).toBeNull();
       expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, { GH_CONFIG_DIR: join(dryLinuxHome, '.ssh') })).toBeNull();
       expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, { GH_CONFIG_DIR: dryLinuxHome })).toBeNull();
+
+      const customClaudeDir = join(dryLinuxHome, 'custom-claude');
+      const linkClaudeDir = join(dryLinuxHome, 'link-claude');
+      mkdirSync(join(customClaudeDir, 'agents'), { recursive: true });
+      mkdirSync(join(customClaudeDir, 'plugins'), { recursive: true });
+      writeFileSync(join(customClaudeDir, 'settings.json'), '{}\n');
+      writeFileSync(join(customClaudeDir, 'plugins', 'installed_plugins.json'), '{}\n');
+      symlinkSync(customClaudeDir, linkClaudeDir);
+      expect(discoverLinuxClaudeConfigReadOnlyPaths(dryLinuxHome, {})).toEqual([]);
+      expect(discoverLinuxClaudeConfigReadOnlyPaths(dryLinuxHome, { CLAUDE_CONFIG_DIR: join(dryLinuxHome, '.claude') })).toEqual([]);
+      expect(discoverLinuxClaudeConfigReadOnlyPaths(dryLinuxHome, { CLAUDE_CONFIG_DIR: linkClaudeDir })).toEqual([]);
+      expect(discoverLinuxClaudeConfigReadOnlyPaths(dryLinuxHome, { CLAUDE_CONFIG_DIR: customClaudeDir })).toEqual([
+        join(customClaudeDir, 'agents'),
+        join(customClaudeDir, 'plugins', 'installed_plugins.json'),
+        join(customClaudeDir, 'settings.json'),
+      ]);
       expect(discoverOptionalHostWritableDirs('pi', dryLinuxHome, 'linux')).toEqual([join(dryLinuxHome, '.pi-lens')]);
       const rhDirs = repoHarnessSandboxWritableDirs(join(dryLinuxHome, '.repo-harness'));
       expect(rhDirs).toContain(join(dryLinuxHome, '.repo-harness/seats'));

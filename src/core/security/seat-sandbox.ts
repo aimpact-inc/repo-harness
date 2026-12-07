@@ -57,6 +57,10 @@ export interface SeatSandboxProfileInput {
   readonly extraReadOnlyPaths?: readonly string[];
   /** Optional canonical repo-harness home directory (defaults to `<homeDir>/.repo-harness`); used to deny `<rhHome>/herdr/notify.env`. */
   readonly repoHarnessHomeDir?: string | null;
+  /** Optional canonical OS shared temp root (defaults to `'/tmp'`); isolated with `--tmpfs` on Linux unless explicitly shared. */
+  readonly systemTmpDir?: string | null;
+  /** Existing foreign directories overlaid with `--tmpfs` on Linux when host `systemTmpDir` is shared. */
+  readonly hiddenOverlayDirs?: readonly string[];
   /** Existing non-template credential files discovered for Linux `bwrap --ro-bind /dev/null` masks. */
   readonly discoveredMaskedFiles?: readonly string[];
   /** Existing `~/.ssh/id_*.pub` files discovered for Linux `bwrap` re-bind inside `--tmpfs ~/.ssh`. */
@@ -69,6 +73,8 @@ export interface SeatSandboxProfileV1 {
   readonly editScope: SeatSandboxEditScope;
   readonly homeDir: string;
   readonly tmpDir: string;
+  readonly systemTmpDir: string;
+  readonly sharedHostTmp: boolean;
   readonly repoRoot: string | null;
   readonly managedWorktreeRoot: string | null;
   /** Required workspace/temp/extra writable roots. */
@@ -98,6 +104,8 @@ export interface SeatSandboxProfileV1 {
   readonly deniedKeychainFiles: readonly string[];
   /** Existing credential files masked with `/dev/null` under Linux `bwrap`. */
   readonly maskedReadFiles: readonly string[];
+  /** Foreign directories overlaid with `--tmpfs` under Linux `bwrap` when host `systemTmpDir` is shared. */
+  readonly hiddenOverlayDirs: readonly string[];
   readonly sshDir: string;
   readonly sshPublicKeys: readonly string[];
   /**
@@ -216,19 +224,29 @@ const HOST_WRITABLE_FILES_RELATIVE: Readonly<Record<SeatSandboxHost, readonly st
 const HOST_READONLY_PATHS_RELATIVE: Readonly<Record<SeatSandboxHost, readonly string[]>> = {
   claude: [
     '.gitconfig',
+    '.claude/CLAUDE.md',
     '.claude/settings.json',
     '.claude/settings.local.json',
+    '.claude/agents',
     '.claude/hooks',
+    '.claude/rules',
     '.claude/skills',
+    '.claude/plugins/installed_plugins.json',
+    '.claude/plugins/known_marketplaces.json',
   ],
   codex: [
     '.gitconfig',
+    '.codex/AGENTS.md',
     '.codex/config.toml',
+    '.codex/hooks.json',
+    '.codex/agents',
     '.codex/skills',
     '.agents/skills',
   ],
   pi: [
     '.gitconfig',
+    '.pi/packages',
+    '.pi/agent/extensions',
     '.pi/agent/settings.json',
     '.pi/agent/models.json',
   ],
@@ -241,16 +259,25 @@ const HOST_READONLY_PATHS_RELATIVE: Readonly<Record<SeatSandboxHost, readonly st
 
 const PROTECTED_WRITE_DIRS_RELATIVE: readonly string[] = [
   '.gemini/config',
+  '.claude/agents',
   '.claude/hooks',
+  '.claude/rules',
   '.claude/skills',
+  '.codex/agents',
   '.codex/skills',
+  '.pi/packages',
+  '.pi/agent/extensions',
   '.agents/skills',
 ];
 
 const PROTECTED_WRITE_FILES_RELATIVE: readonly string[] = [
+  '.claude/CLAUDE.md',
   '.claude/settings.json',
   '.claude/settings.local.json',
+  '.claude/plugins/installed_plugins.json',
+  '.codex/AGENTS.md',
   '.codex/config.toml',
+  '.codex/hooks.json',
   '.pi/agent/settings.json',
   '.pi/agent/models.json',
   '.pi/agent/auth.json',
@@ -331,6 +358,13 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   const repoHarnessHomeDir = input.repoHarnessHomeDir == null
     ? joinHome(homeDir, '.repo-harness')
     : assertCanonicalPosixPath(input.repoHarnessHomeDir, 'repoHarnessHomeDir', { forbidRoot: true });
+  const systemTmpDir = input.systemTmpDir == null
+    ? '/tmp'
+    : assertCanonicalPosixPath(input.systemTmpDir, 'systemTmpDir', { forbidRoot: true });
+  const hiddenOverlayDirs = dedupe((input.hiddenOverlayDirs ?? []).map((dir, index) =>
+    assertCanonicalPosixPath(dir, `hiddenOverlayDirs[${index}]`, { forbidRoot: true }),
+  ));
+  const sharedHostTmp = managedWorktreeRoot === systemTmpDir || extraWritableDirs.includes(systemTmpDir);
   const discoveredMaskedFiles = (input.discoveredMaskedFiles ?? []).map((file, index) =>
     assertCanonicalPosixPath(file, `discoveredMaskedFiles[${index}]`, { forbidRoot: true }),
   );
@@ -396,6 +430,8 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     editScope: input.editScope,
     homeDir,
     tmpDir,
+    systemTmpDir,
+    sharedHostTmp,
     repoRoot,
     managedWorktreeRoot,
     requiredWritableDirs,
@@ -412,6 +448,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     deniedKeychainDirs: Object.freeze([]),
     deniedKeychainFiles: Object.freeze(['/Library/Keychains/System.keychain']),
     maskedReadFiles,
+    hiddenOverlayDirs,
     sshDir,
     sshPublicKeys,
     allowMacOsKeychainRead: true as const,
@@ -540,9 +577,17 @@ export function buildBwrapArgv(
     '--dev', '/dev',
     '--proc', '/proc',
     '--die-with-parent',
-    // Hide the entire host HOME by construction; only explicit allowlisted entries are re-bound below.
-    '--tmpfs', profile.homeDir,
   ];
+  const isolateSystemTmp = !profile.sharedHostTmp;
+  const homeInsideSystemTmp = isUnderOrEqual(profile.homeDir, profile.systemTmpDir);
+  if (isolateSystemTmp && homeInsideSystemTmp) {
+    args.push('--tmpfs', profile.systemTmpDir);
+  }
+  // Hide the entire host HOME by construction; only explicit allowlisted entries are re-bound below.
+  args.push('--tmpfs', profile.homeDir);
+  if (isolateSystemTmp && !homeInsideSystemTmp) {
+    args.push('--tmpfs', profile.systemTmpDir);
+  }
 
   for (const authFile of profile.allowedAuthFiles) {
     args.push('--ro-bind-try', authFile, authFile);
@@ -563,8 +608,12 @@ export function buildBwrapArgv(
   }
 
   // Collapse redundant nested writable dirs (e.g. ~/.codex/sessions when ~/.codex is already bound).
-  const topWritableDirs = profile.writableDirs.filter(
-    dir => !profile.writableDirs.some(other => other !== dir && isStrictlyUnder(dir, other)),
+  // When systemTmpDir is isolated via --tmpfs, skip binding host systemTmpDir so only explicitly allowed subpaths are mounted.
+  const bindableWritableDirs = isolateSystemTmp
+    ? profile.writableDirs.filter(dir => dir !== profile.systemTmpDir)
+    : profile.writableDirs;
+  const topWritableDirs = bindableWritableDirs.filter(
+    dir => !bindableWritableDirs.some(other => other !== dir && isStrictlyUnder(dir, other)),
   );
   for (const dir of topWritableDirs) {
     args.push('--bind', dir, dir);
@@ -590,6 +639,10 @@ export function buildBwrapArgv(
     if (topWritableDirs.some(writable => isUnderOrEqual(file, writable))) {
       args.push('--ro-bind-try', file, file);
     }
+  }
+
+  for (const hiddenDir of profile.hiddenOverlayDirs) {
+    args.push('--tmpfs', hiddenDir);
   }
 
   for (const deniedAuth of profile.deniedAuthFiles) {
@@ -634,6 +687,7 @@ export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandloc
     deniedReadPaths: dedupe([
       profile.homeDir,
       profile.sshDir,
+      ...profile.hiddenOverlayDirs,
       ...profile.deniedAuthFiles,
       ...profile.deniedNotifyEnvFiles,
       ...profile.maskedReadFiles,
