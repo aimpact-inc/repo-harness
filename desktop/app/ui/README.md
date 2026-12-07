@@ -53,7 +53,7 @@ Names follow shadcn/ui. Files are kebab-case as in a shadcn/ui project (`button.
 | Badge | `Badge` | `View` | + `success`, `warning` (kit extension) |
 | Card | `Card`, `CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, `CardFooter` | `View` | + `size` `sm` / `xs` and `variant` `muted` / `warning` for dense panels |
 | Alert | `Alert`, `AlertTitle`, `AlertDescription` | `View` | + `success`, `warning`; `live` announces it |
-| Input, Textarea, Label | `Input`, `Textarea`, `Label` | `nsh/base` `Input` | `invalid` draws the destructive ring |
+| Input, Textarea, Label | `Input`, `Textarea`, `Label` | `nsh/base` `Input` | `invalid` draws the destructive ring; `mono` on `Textarea` sets the mono family (kit extension) |
 | Field | `Field`, `FieldLabel`, `FieldDescription`, `FieldError`, `FieldSet`, `FieldLegend`, `FieldGroup`, `FieldContent` | `View` | `FieldError` renders only with text, as `role="alert"` |
 | Input Group | `InputGroup`, `InputGroupTextarea`, `InputGroupAddon`, `InputGroupButton` | `View` + `nsh/base` `Input` | the chat composer (`rounded-2xl`, round Send / Stop) |
 | Select | `Select` | `nsh/base` `Select` | takes `items` (see Deviations) |
@@ -72,6 +72,7 @@ Names follow shadcn/ui. Files are kebab-case as in a shadcn/ui project (`button.
 | Progress, Spinner, Skeleton | `Progress`, `Spinner`, `Skeleton` | `nsh/base` `Progress` | + `label` on `Progress` and `Spinner` (kit extension) |
 | Avatar, Kbd, Separator | `Avatar`, `Kbd`, `Separator` | `nsh/base` `Avatar` | `Avatar` takes `name` for its initials |
 | Resizable, Scroll Area | `ResizablePanelGroup`, `ResizablePanel`, `ScrollArea`, `scrollbarTheme` | `nsh/base` | |
+| (none) | `Markdown` | `nsh/base` `TextView` | kit extension: selectable CommonMark, links reported to `onLinkPress`, a Copy action on code blocks, custom fenced blocks through `renderCustom` |
 | (lucide-react) | `Icon` | `Image` template | `name` is the Lucide name; color follows the control's text (`Foreground` context) unless a `text-*` class is given |
 
 ## Deviations from shadcn/ui, and why
