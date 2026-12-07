@@ -112,6 +112,25 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Clean confirmation | `showAlertDialog`: the platform's own sheet | The platform's |
 | Disk bar, judgment and outcome badges, cleanup results, refusal alerts | Instant re-render on the next snapshot or answer; a refusal `Alert` is `live` (announced) | Identical |
 | List and plan review swap (Review plan, Back) | Instant swap inside the page's `Scroll` | Identical |
+
+### Home, Repositories, Tests, Bots and Antigravity ACP motion inventory (#4110 b7)
+
+Screens: `app/features/home/HomePage.tsx`, `app/features/repositories/RepositoriesPage.tsx` and `LanguageControls.tsx`, `app/features/tests/TestsPage.tsx`, `app/features/bots/BotsPage.tsx`, `app/features/antigravity-acp/AntigravityAcpPage.tsx`.
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Row and card buttons (Board, workspace shortcuts, Show more / Show less, System, Details, Recheck, Install, Log in, Save, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Recheck, Install / Repair, Log in and the two Save buttons while their request runs | `Button` `loading`: a `Spinner` before the label, the button disabled | The spinner stops turning |
+| First read of a page or a card (Home, Tests, Bots, Slack reviews, ACP) | `Spinner` with its label | The spinner stops turning |
+| Repository row hover and press | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/50`, `active:bg-accent`) | `motion-reduce:transition-none` |
+| Stale repositories disclosure | `Collapsible` height reveal; the row's chevron swaps (`chevron-right` / `chevron-down`) | No reveal; the chevron swaps |
+| Show more / Show less (waiting, continue, repository lists) | The list grows or shrinks in the same layout pass | Identical |
+| Failed-case details (Tests) and review text (Bots) | `Button` with `expanded`; the chevron swaps; the panel appears in the same layout pass | Identical |
+| Documentation language and test status filter | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
+| Permission mode and tool activity choice (ACP) | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
+| External links (PR, issue, package) | `Button` `link`: `hover:opacity-80` with `motion.color` | `motion-reduce:transition-none` |
+| Status marks, counts, badges, alerts, the Home mascot | Instant re-render on the next snapshot or answer; a write refusal `Alert` is `live` (announced) | Identical |
+| Saving / Saved words (documentation language), saved words (ACP) | Instant text swap | Identical |
 | Copy feedback (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap | Identical |
 
 ### System, agent settings, CLI and tools motion inventory (`app/features/system/`, `settings/`, `cli/`, `tools/`, #4110 b6)

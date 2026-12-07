@@ -1,5 +1,4 @@
 import { computed, effect, signal, Text, View, Scroll } from "nsh";
-import type { SelectItem } from "nsh/base";
 import { OperatorHost } from "repo-harness-native";
 import type {
   AntigravityAcpPermissionMode,
@@ -7,8 +6,25 @@ import type {
   AntigravityAcpToolActivityMode,
 } from "@rh/core/operator/antigravity-acp";
 import { t } from "../../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhErrorBanner, RhKeyValue, RhSectionHeader, RhSelect, RhSpinner, RhStatusDot, type SemanticTone } from "../../legacy-ui";
+import { FONT_DISPLAY } from "../../theme/fonts";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  CardTitle,
+  Icon,
+  Select,
+  Separator,
+  Spinner,
+  type SelectOption,
+} from "../../ui";
+import { CommandLine } from "../../components/CommandLine";
+import { ExternalLink } from "../../components/ExternalLink";
+import { StatusMark, type StatusTone } from "../../components/StatusMark";
 import {
   ACP_RETRY_SAME_REQUEST,
   fetchAntigravityAcpStatus,
@@ -30,10 +46,10 @@ const TOOL_ACTIVITY_MODES = [
   "off",
 ] as const satisfies readonly AntigravityAcpToolActivityMode[];
 
-const AUTH_TONE: Readonly<Record<AntigravityAcpStatusV1["auth"]["status"], SemanticTone>> = {
-  authenticated: "ok",
+const AUTH_TONE: Readonly<Record<AntigravityAcpStatusV1["auth"]["status"], StatusTone>> = {
+  authenticated: "success",
   unauthenticated: "warning",
-  unknown: "unknown",
+  unknown: "muted",
 };
 
 function AcpWriteFeedback(props: {
@@ -70,19 +86,26 @@ function AcpWriteFeedback(props: {
   return (
     <View>
       <If when={errorDetail()}>
-        {(err) => <RhErrorBanner title={err().title} detail={err().detail} />}
+        {(err) => (
+          <Alert variant="destructive" live>
+            <AlertTitle>{err().title}</AlertTitle>
+            <If when={err().detail}>
+              {(detail) => <AlertDescription>{detail()}</AlertDescription>}
+            </If>
+          </Alert>
+        )}
       </If>
       <If when={okMessage()}>
         {(msg) => (
           <If
             when={typeof msg() === "string"}
             else={
-              <RhErrorBanner
-                title={(msg() as { failed: string }).failed}
-              />
+              <Alert variant="destructive" live>
+                <AlertTitle>{(msg() as { failed: string }).failed}</AlertTitle>
+              </Alert>
             }
           >
-            <Text class="text-[13px] font-medium text-success-text">{msg() as string}</Text>
+            <Text class="text-sm font-medium text-success-text">{msg() as string}</Text>
           </If>
         )}
       </If>
@@ -191,38 +214,47 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
 
   return (
     <Scroll testID="antigravity-acp-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <View class="border-b border-hairline pb-4 flex-row items-center justify-between gap-3">
-        <Text
-          class="text-[20px] font-semibold text-strong"
-          style={{ fontFamily: FONT_DISPLAY }}
-        >
-          {t("nav.antigravity-acp")}
-        </Text>
-        <RhButton
-          testID="acp-recheck"
-          size="sm"
-          variant="secondary"
-          icon="refresh-cw"
-          busy={reading()}
-          disabled={reading() || writePending()}
-          label={t("acp.recheck")}
-          onPress={() => recheckTick.update((n) => n + 1)}
-        />
+      <View class="gap-4">
+        <View class="flex-row items-center justify-between gap-3">
+          <Text
+            role="header"
+            class="text-xl font-semibold text-strong"
+            style={{ fontFamily: FONT_DISPLAY }}
+          >
+            {t("nav.antigravity-acp")}
+          </Text>
+          <Button
+            testID="acp-recheck"
+            size="sm"
+            variant="outline"
+            loading={reading()}
+            disabled={writePending()}
+            onPress={() => recheckTick.update((n) => n + 1)}
+          >
+            <If when={!reading()}>
+              <Icon name="refresh-cw" />
+            </If>
+            {t("acp.recheck")}
+          </Button>
+        </View>
+        <Separator />
       </View>
 
       <If when={reloadRequired()}>
-        <RhErrorBanner
-          title={t("write.reload.title")}
-          detail={t("write.reload.body")}
-        />
+        <Alert variant="destructive" live>
+          <AlertTitle>{t("write.reload.title")}</AlertTitle>
+          <AlertDescription>{t("write.reload.body")}</AlertDescription>
+        </Alert>
       </If>
 
       <If when={readError()}>
         {(err) => (
-          <RhErrorBanner
-            title={t(`acp.read.${err()}`)}
-            detail={status() ? t("acp.read.previous") : undefined}
-          />
+          <Alert variant="destructive">
+            <AlertTitle>{t(`acp.read.${err()}`)}</AlertTitle>
+            <If when={status()}>
+              <AlertDescription>{t("acp.read.previous")}</AlertDescription>
+            </If>
+          </Alert>
         )}
       </If>
 
@@ -232,15 +264,17 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
           <If
             when={reading()}
             else={
-              <RhButton
-                variant="secondary"
-                icon="refresh-cw"
-                label={t("acp.recheck")}
+              <Button
+                variant="outline"
+                class="self-start"
                 onPress={() => recheckTick.update((n) => n + 1)}
-              />
+              >
+                <Icon name="refresh-cw" />
+                {t("acp.recheck")}
+              </Button>
             }
           >
-            <RhSpinner label={t("acp.read.loading")} />
+            <Spinner label={t("acp.read.loading")} />
           </If>
         }
       >
@@ -252,7 +286,7 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
             writePending() && writeState()?.operation === "login";
           const configuredPerm = () =>
             PERMISSION_MODES.find((m) => m === s().permission_mode.configured);
-          const permItems: readonly SelectItem[] = PERMISSION_MODES.map((m) => ({
+          const permItems: SelectOption[] = PERMISSION_MODES.map((m) => ({
             value: m,
             title:
               m === s().permission_mode.recommended
@@ -263,7 +297,7 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
             const c = s().tool_activity.configured;
             return c !== "absent" && c !== "unreadable" && c !== "unrecognized" ? c : null;
           };
-          const activityItems: readonly SelectItem[] = TOOL_ACTIVITY_MODES.map((m) => {
+          const activityItems: SelectOption[] = TOOL_ACTIVITY_MODES.map((m) => {
             const label = t(`acp.toolActivity.mode.${m}`);
             return {
               value: m,
@@ -280,95 +314,102 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
           return (
             <View class="gap-4">
               <View class="flex-row flex-wrap gap-4">
-                <RhCard class="flex-1 min-w-80 gap-3">
-                  <RhSectionHeader title={t("acp.plugin.title")} />
+                <Card size="sm" class="flex-1 min-w-80 gap-3">
+                  <CardHeader>
+                    <CardTitle>{t("acp.plugin.title")}</CardTitle>
+                  </CardHeader>
                   <ExternalLink href={s().package_url} label={t("acp.plugin.package")} />
                   <View class="gap-1.5">
                     <View class="flex-row items-center gap-2">
-                      <Text class="text-[12px] text-muted-foreground w-32">
+                      <Text class="text-xs text-muted-foreground w-32">
                         {t("acp.plugin.pi")}
                       </Text>
-                      <RhStatusDot tone={s().pi.installed ? "ok" : "warning"} />
-                      <Text class="text-[14px] text-foreground">
+                      <StatusMark tone={s().pi.installed ? "success" : "warning"} />
+                      <Text class="text-sm text-foreground">
                         {s().pi.version ?? t(s().pi.installed ? "acp.installed" : "acp.missing")}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-2">
-                      <Text class="text-[12px] text-muted-foreground w-32">
+                      <Text class="text-xs text-muted-foreground w-32">
                         {t("acp.plugin.installedVersion")}
                       </Text>
-                      <RhStatusDot tone={pkg().pin_matches ? "ok" : "warning"} />
-                      <Text class="text-[14px] text-foreground">
+                      <StatusMark tone={pkg().pin_matches ? "success" : "warning"} />
+                      <Text class="text-sm text-foreground">
                         {pkg().version ??
                           t(pkg().installed ? "acp.unknownVersion" : "acp.missing")}
                       </Text>
                     </View>
-                    <RhKeyValue
-                      label={t("acp.plugin.pinnedVersion")}
-                      mono
-                      value={pkg().pinned_version}
-                    />
+                    <View class="flex-row items-center gap-2">
+                      <Text class="text-xs text-muted-foreground w-32">
+                        {t("acp.plugin.pinnedVersion")}
+                      </Text>
+                      <Text class="font-mono text-sm text-strong">{pkg().pinned_version}</Text>
+                    </View>
                   </View>
                   <View class="flex-row flex-wrap items-center gap-2">
-                    <RhButton
+                    <Button
                       testID="acp-install-btn"
                       size="sm"
-                      variant="primary"
-                      busy={installing()}
+                      loading={installing()}
                       disabled={!s().pi.installed || locked()}
-                      label={t(
+                      onPress={() => {
+                        void submit({ operation: "install" });
+                      }}
+                    >
+                      {t(
                         pkg().configured || pkg().installed
                           ? "acp.plugin.repair"
                           : "acp.plugin.install",
                       )}
-                      onPress={() => {
-                        void submit({ operation: "install" });
-                      }}
-                    />
+                    </Button>
                     <If when={!s().pi.installed}>
-                      <Text class="text-[12px] text-muted-foreground">
+                      <Text class="text-xs text-muted-foreground">
                         {t("acp.plugin.piRequired")}
                       </Text>
                     </If>
                   </View>
                   <AcpWriteFeedback operation="install" writeState={writeState()} />
                   <CommandLine command={s().login.commands.install} />
-                </RhCard>
+                </Card>
 
-                <RhCard class="flex-1 min-w-80 gap-3">
-                  <RhSectionHeader title={t("acp.login.title")} />
+                <Card size="sm" class="flex-1 min-w-80 gap-3">
+                  <CardHeader>
+                    <CardTitle>{t("acp.login.title")}</CardTitle>
+                  </CardHeader>
                   <View class="flex-row items-center gap-2">
-                    <RhStatusDot tone={AUTH_TONE[s().auth.status]} />
-                    <Text class="text-[14px] font-medium text-strong">
+                    <StatusMark tone={AUTH_TONE[s().auth.status]} />
+                    <Text class="text-sm font-medium text-strong">
                       {t(`acp.auth.${s().auth.status}`)}
                     </Text>
                   </View>
                   <If when={s().auth.detail}>
-                    {(d) => <Text class="text-[12px] text-muted-foreground">{d()}</Text>}
+                    {(d) => <Text class="text-xs text-muted-foreground">{d()}</Text>}
                   </If>
                   <If when={s().auth.models.length > 0}>
                     <View class="flex-row flex-wrap gap-1.5">
                       <Each of={s().auth.models} key={(m) => m}>
-                        {(m) => <RhBadge tone="neutral" mono label={m()} />}
+                        {(m) => <Badge variant="secondary">{m()}</Badge>}
                       </Each>
                     </View>
                   </If>
                   <View class="flex-row flex-wrap items-center gap-2">
-                    <RhButton
+                    <Button
                       testID="acp-login-btn"
                       size="sm"
-                      variant="primary"
-                      icon="square-terminal"
-                      busy={loggingIn()}
+                      loading={loggingIn()}
                       disabled={!s().pi.installed || !pkg().installed || locked()}
-                      label={t("acp.login.trigger")}
                       onPress={() => {
                         void submit({ operation: "login" });
                       }}
-                    />
+                    >
+                      <If when={!loggingIn()}>
+                        <Icon name="square-terminal" />
+                      </If>
+                      {t("acp.login.trigger")}
+                    </Button>
                   </View>
                   <If when={!s().login.herdr_available}>
-                    <Text class="text-[12px] text-muted-foreground">
+                    <Text class="text-xs text-muted-foreground">
                       {t("acp.login.herdrUnavailable")}
                     </Text>
                   </If>
@@ -378,36 +419,38 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
                       {(cmd) => <CommandLine command={cmd()} />}
                     </Each>
                   </View>
-                </RhCard>
+                </Card>
               </View>
 
               <View class="flex-row flex-wrap gap-4">
-                <RhCard class="flex-1 min-w-80 gap-3">
-                  <RhSectionHeader title={t("acp.permission.title")} />
+                <Card size="sm" class="flex-1 min-w-80 gap-3">
+                  <CardHeader>
+                    <CardTitle>{t("acp.permission.title")}</CardTitle>
+                  </CardHeader>
                   <View class="flex-row items-center gap-2">
-                    <RhSelect
+                    <Select
                       testID="acp-permission-select"
+                      size="sm"
                       items={permItems}
                       value={permDraft() ?? configuredPerm() ?? null}
                       disabled={locked()}
                       class="w-64"
                       accessibilityLabel={t("acp.permission.title")}
-                      onChange={(val) => {
+                      onValueChange={(val) => {
                         const found = PERMISSION_MODES.find((m) => m === val) ?? null;
                         permDraft.set(found);
                       }}
                     />
-                    <RhButton
+                    <Button
                       testID="acp-permission-save"
                       size="sm"
-                      variant="secondary"
-                      busy={writePending() && writeState()?.operation === "permissions"}
+                      variant="outline"
+                      loading={writePending() && writeState()?.operation === "permissions"}
                       disabled={
                         locked() ||
                         permDraft() === null ||
                         permDraft() === s().permission_mode.configured
                       }
-                      label={t("acp.permission.save")}
                       onPress={() => {
                         const mode = permDraft();
                         if (!mode) return;
@@ -415,10 +458,12 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
                           if (ok) permDraft.set(null);
                         });
                       }}
-                    />
+                    >
+                      {t("acp.permission.save")}
+                    </Button>
                   </View>
                   <If when={s().permission_mode.effective !== s().permission_mode.configured}>
-                    <Text class="text-[12px] text-muted-foreground">
+                    <Text class="text-xs text-muted-foreground">
                       {t("acp.permission.effective", {
                         mode:
                           s().permission_mode.effective === "unknown"
@@ -428,40 +473,43 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
                     </Text>
                   </If>
                   <If when={s().permission_mode.configured !== s().permission_mode.recommended}>
-                    <RhErrorBanner
-                      tone="warning"
-                      title={t(
-                        s().permission_mode.configured === "unreadable"
-                          ? "acp.permission.unreadable"
-                          : "acp.permission.warning",
-                      )}
-                    />
+                    <Alert variant="warning">
+                      <AlertTitle>
+                        {t(
+                          s().permission_mode.configured === "unreadable"
+                            ? "acp.permission.unreadable"
+                            : "acp.permission.warning",
+                        )}
+                      </AlertTitle>
+                    </Alert>
                   </If>
                   <AcpWriteFeedback operation="permissions" writeState={writeState()} />
-                </RhCard>
+                </Card>
 
-                <RhCard class="flex-1 min-w-80 gap-3">
-                  <RhSectionHeader title={t("acp.toolActivity.title")} />
+                <Card size="sm" class="flex-1 min-w-80 gap-3">
+                  <CardHeader>
+                    <CardTitle>{t("acp.toolActivity.title")}</CardTitle>
+                  </CardHeader>
                   <View class="flex-row items-center gap-2">
-                    <RhSelect
+                    <Select
                       testID="acp-tool-activity-select"
+                      size="sm"
                       items={activityItems}
                       value={activityDraft() ?? configuredActivity()}
                       disabled={locked()}
                       class="w-64"
                       accessibilityLabel={t("acp.toolActivity.title")}
-                      onChange={(val) => {
+                      onValueChange={(val) => {
                         const found = TOOL_ACTIVITY_MODES.find((m) => m === val) ?? null;
                         activityDraft.set(found);
                       }}
                     />
-                    <RhButton
+                    <Button
                       testID="acp-tool-activity-save"
                       size="sm"
-                      variant="secondary"
-                      busy={writePending() && writeState()?.operation === "tool_activity"}
+                      variant="outline"
+                      loading={writePending() && writeState()?.operation === "tool_activity"}
                       disabled={locked() || activityDraft() === null}
-                      label={t("acp.toolActivity.save")}
                       onPress={() => {
                         const mode = activityDraft();
                         if (!mode) return;
@@ -469,7 +517,9 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
                           if (ok) activityDraft.set(null);
                         });
                       }}
-                    />
+                    >
+                      {t("acp.toolActivity.save")}
+                    </Button>
                   </View>
                   <If
                     when={
@@ -478,41 +528,45 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
                         s().tool_activity.effective !== activityDraft())
                     }
                   >
-                    <Text class="text-[12px] text-muted-foreground">
+                    <Text class="text-xs text-muted-foreground">
                       {t("acp.toolActivity.effective", {
                         mode: t(`acp.toolActivity.mode.${s().tool_activity.effective}`),
                       })}
                     </Text>
                   </If>
                   <If when={s().tool_activity.configured === "unreadable"}>
-                    <RhErrorBanner tone="warning" title={t("acp.toolActivity.unreadable")} />
+                    <Alert variant="warning">
+                      <AlertTitle>{t("acp.toolActivity.unreadable")}</AlertTitle>
+                    </Alert>
                   </If>
-                  <Text class="text-[12px] text-muted-foreground">
+                  <Text class="text-xs text-muted-foreground">
                     {t("acp.toolActivity.scope", {
                       command: "/antigravity-acp tool-activity <mode>",
                     })}
                   </Text>
                   <AcpWriteFeedback operation="tool_activity" writeState={writeState()} />
-                </RhCard>
+                </Card>
               </View>
 
-              <RhCard class="gap-2.5">
-                <RhSectionHeader title={t("acp.runtime.title")} />
+              <Card size="sm" class="gap-2.5">
+                <CardHeader>
+                    <CardTitle>{t("acp.runtime.title")}</CardTitle>
+                  </CardHeader>
                 <View class="flex-row flex-wrap items-center gap-3">
-                  <Text class="text-[14px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="font-mono text-sm font-medium text-strong">
                     {t("acp.runtime.binary")}
                   </Text>
-                  <RhStatusDot tone={s().acp_runtime.installed ? "ok" : "warning"} />
-                  <Text class="text-[14px] text-foreground">
+                  <StatusMark tone={s().acp_runtime.installed ? "success" : "warning"} />
+                  <Text class="text-sm text-foreground">
                     {s().acp_runtime.version ??
                       t(s().acp_runtime.installed ? "acp.unknownVersion" : "acp.missing")}
                   </Text>
-                  <Text class="text-[12px] text-muted-foreground">
+                  <Text class="text-xs text-muted-foreground">
                     {t(`acp.runtime.source.${s().acp_runtime.source}`)}
                   </Text>
                 </View>
-                <RhBadge tone="neutral" label={t("acp.runtime.quota")} />
-              </RhCard>
+                <Badge variant="secondary">{t("acp.runtime.quota")}</Badge>
+              </Card>
             </View>
           );
         }}

@@ -1,5 +1,4 @@
-import { computed, Scroll, signal, Text, token, View } from "nsh";
-import { Button } from "nsh/base";
+import { computed, Scroll, signal, Text, View } from "nsh";
 import type { DevActivitySnapshotV2, DevActivitySourceHealth } from "@rh/core/dev-activity/types";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import {
@@ -11,19 +10,38 @@ import {
 } from "../../api/reads";
 import type { WorkspaceLocation } from "../../api/location";
 import { t } from "../../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { CommandLine, RhBadge, RhButton, RhCard, RhEmptyState, RhSectionHeader, RhStatusDot, type SemanticTone } from "../../legacy-ui";
-import { Icon } from "../../ui";
+import { FONT_DISPLAY } from "../../theme/fonts";
+import {
+  Badge,
+  Button,
+  Card,
+  Collapsible,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Icon,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemSeparator,
+  ItemTitle,
+} from "../../ui";
+import { CommandLine } from "../../components/CommandLine";
 import { Mascot } from "../../components/Mascot";
+import { StatusMark, type StatusTone } from "../../components/StatusMark";
 import { DocumentationLanguageControl } from "./LanguageControls";
 
 const FIRST_ROWS = 6;
 
-const SOURCE_TONE: Readonly<Record<DevActivitySourceHealth["status"], SemanticTone>> = {
-  ok: "ok",
+const SOURCE_TONE: Readonly<Record<DevActivitySourceHealth["status"], StatusTone>> = {
+  ok: "success",
   stale: "warning",
-  unavailable: "danger",
-  not_configured: "unknown",
+  unavailable: "destructive",
+  not_configured: "muted",
 };
 
 export interface RepositoriesPageProps {
@@ -48,29 +66,37 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
 
   return (
     <Scroll testID="repositories-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <RhSectionHeader
-        title={t("nav.repositories")}
-        right={<RhBadge tone="neutral" mono label={String(props.repositories.length)} />}
-      />
+      <View class="flex-row items-center justify-between gap-3">
+        <Text role="header" class="flex-1 text-base font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+          {t("nav.repositories")}
+        </Text>
+        <Badge variant="secondary">{String(props.repositories.length)}</Badge>
+      </View>
 
       <If when={props.error}>
-        <Text class="text-[13px] text-warning-text">{t("freshness.repositories.refreshFailed")}</Text>
+        <Text class="text-sm text-warning-text">{t("freshness.repositories.refreshFailed")}</Text>
       </If>
 
       <If
         when={props.repositories.length > 0 || props.staleCount > 0}
         else={
           <View class="gap-3">
-            <RhEmptyState
-              icon="folder-git-2"
-              title={t("board.noRepositories.title")}
-              body={t("board.noRepositories.body")}
-            />
-            <CommandLine command="rh init --dry-run" class="max-w-md self-center" />
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Icon name="folder-git-2" class="size-5 text-muted-foreground" />
+                </EmptyMedia>
+                <EmptyTitle>{t("board.noRepositories.title")}</EmptyTitle>
+                <EmptyDescription>{t("board.noRepositories.body")}</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+            <View class="w-full max-w-md self-center">
+              <CommandLine command="rh init --dry-run" />
+            </View>
           </View>
         }
       >
-        <RhCard class="p-0 overflow-hidden gap-0">
+        <Card size="xs" class="gap-0">
           <Each of={shown()} key={(repo) => repo.repository_id}>
             {(repo) => {
               const id = () => repo().repository_id;
@@ -87,9 +113,10 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
               };
 
               return (
-                <View class="px-4 py-3.5 gap-2">
+                <View class="gap-2 py-1">
                   <View class="flex-row flex-wrap items-center justify-between gap-3">
-                    <Button
+                    <Item
+                      size="sm"
                       testID={`repo-open-${id()}`}
                       onPress={() =>
                         props.onSelectRepo(id(), {
@@ -98,28 +125,26 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                           item: `office/${id()}`,
                         })
                       }
-                      class="flex-row items-center gap-3 flex-1 min-w-0 hover:opacity-85"
+                      class="flex-1 min-w-0"
                     >
-                      <View class="w-8 h-8 rounded-md bg-recessed items-center justify-center shrink-0">
-                        <Text class="text-[15px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+                      <ItemMedia variant="icon">
+                        <Text class="text-base font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
                           {repo().display_name.slice(0, 1).toUpperCase()}
                         </Text>
-                      </View>
-                      <View class="flex-1 min-w-0 gap-0.5">
-                        <Text class="text-[14px] font-medium text-strong">
-                          {registeredLabel(props.repositories, id())}
-                        </Text>
-                        <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+                      </ItemMedia>
+                      <ItemContent class="gap-0.5">
+                        <ItemTitle>{registeredLabel(props.repositories, id())}</ItemTitle>
+                        <ItemDescription class="line-clamp-1 font-mono text-xs">
                           {collected()?.github ?? t("repositories.noRemote")}
-                        </Text>
-                      </View>
-                    </Button>
+                        </ItemDescription>
+                      </ItemContent>
+                    </Item>
 
-                    <View class="flex-row flex-wrap items-center gap-3 shrink-0">
+                    <View class="flex-row flex-wrap items-center gap-3 shrink-0 pr-4">
                       <If
                         when={collected()}
                         else={
-                          <Text class="text-[12px] text-muted-foreground">
+                          <Text class="text-xs text-muted-foreground">
                             {t("repositories.notCollected")}
                           </Text>
                         }
@@ -129,8 +154,8 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                             <Each of={col().sources} key={(s) => s.kind}>
                               {(src) => (
                                 <View class="flex-row items-center gap-1">
-                                  <RhStatusDot tone={SOURCE_TONE[src().status]} />
-                                  <Text class="text-[11px] text-foreground">
+                                  <StatusMark tone={SOURCE_TONE[src().status]} />
+                                  <Text class="text-xs text-foreground">
                                     {t(`source.kind.${src().kind}`)}
                                   </Text>
                                 </View>
@@ -139,10 +164,10 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                             <If when={props.devActivity}>
                               {(snap) => (
                                 <View class="flex-row items-center gap-2">
-                                  <Text class="text-[11px] text-muted-foreground">
+                                  <Text class="text-xs text-muted-foreground">
                                     {t("repositories.worktrees", { count: worktreeCount(snap().items, id()) })}
                                   </Text>
-                                  <Text class="text-[11px] text-muted-foreground">
+                                  <Text class="text-xs text-muted-foreground">
                                     {t("repositories.openPulls", { count: openPullRequests(snap().items, id()) })}
                                   </Text>
                                 </View>
@@ -152,14 +177,13 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                         )}
                       </If>
 
-                      <RhBadge
-                        tone={repo().access_mode === "read_only" ? "neutral" : "accent"}
-                        label={t(`repo.accessMode.${repo().access_mode}`)}
-                      />
+                      <Badge variant={repo().access_mode === "read_only" ? "secondary" : "outline"}>
+                        {t(`repo.accessMode.${repo().access_mode}`)}
+                      </Badge>
 
                       <If when={observed()}>
                         {(at) => (
-                          <Text class="text-[11px] text-muted-foreground">
+                          <Text class="text-xs text-muted-foreground">
                             {ageWords(at(), now())}
                           </Text>
                         )}
@@ -167,12 +191,11 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                     </View>
                   </View>
 
-                  <View class="flex-row flex-wrap items-center gap-1.5 pl-11">
+                  <View class="flex-row flex-wrap items-center gap-1.5 pl-12">
                     {(["board", "worktrees", "docs", "architecture", "tests", "rules"] as const).map((ws) => (
-                      <RhButton
+                      <Button
                         size="sm"
                         variant="ghost"
-                        label={t(`nav.${ws}`)}
                         onPress={() =>
                           props.onSelectRepo(id(), {
                             workspace: ws,
@@ -180,65 +203,65 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                             item: ws === "board" ? `office/${id()}` : null,
                           })
                         }
-                      />
+                      >
+                        {t(`nav.${ws}`)}
+                      </Button>
                     ))}
                   </View>
 
-                  <View class="pl-11">
+                  <View class="pl-14 pb-2">
                     <DocumentationLanguageControl
                       origin={props.origin}
                       repositoryId={id()}
                       refreshTick={props.refreshTick}
                     />
                   </View>
+                  <ItemSeparator />
                 </View>
               );
             }}
           </Each>
 
           <If when={hiddenCount() > 0}>
-            <Button
-              onPress={() => expanded.set(!expanded())}
-              class="px-4 py-2.5 hover:bg-fill-hover"
-            >
-              <Text class="text-[12px] text-muted-foreground">
-                {expanded()
-                  ? t("repositories.fewer", { count: FIRST_ROWS })
-                  : t("repositories.more", { count: hiddenCount() })}
-              </Text>
+            <Button variant="ghost" size="sm" class="self-start my-1" onPress={() => expanded.set(!expanded())}>
+              {expanded()
+                ? t("repositories.fewer", { count: FIRST_ROWS })
+                : t("repositories.more", { count: hiddenCount() })}
             </Button>
           </If>
 
           <If when={props.staleCount > 0}>
-            <View class="bg-recessed px-4 py-3 gap-2">
-              <Button
-                onPress={() => staleOpen.set(!staleOpen())}
-                class="flex-row items-center justify-between gap-3"
-              >
-                <View class="flex-row items-center gap-3 flex-1 min-w-0">
-                  <Mascot name="buddy-sleep" size={32} />
-                  <View class="flex-1 min-w-0">
-                    <Text class="text-[14px] font-medium text-strong">
-                      {t("repositories.stale", { count: props.staleCount })}
-                    </Text>
-                    <Text class="text-[12px] text-muted-foreground">
-                      {t("repositories.staleReason")}
-                    </Text>
-                  </View>
-                </View>
-                <Icon name={staleOpen() ? "chevron-down" : "chevron-right"} class="size-3.5 text-muted-foreground" />
-              </Button>
-              <If when={staleOpen()}>
-                <View class="gap-2 pl-11">
-                  <Text class="text-[12px] text-muted-foreground">{t("repositories.staleBody")}</Text>
-                  <CommandLine command="rh fleet prune" />
-                  <Text class="text-[13px] text-danger-text">{t("repositories.staleApply")}</Text>
-                  <CommandLine command="rh fleet prune --apply --expected-revision <digest>" />
-                </View>
-              </If>
-            </View>
+            <Collapsible
+              open={staleOpen()}
+              class="gap-2"
+              trigger={
+                <Item
+                  size="sm"
+                  variant="muted"
+                  onPress={() => staleOpen.set(!staleOpen())}
+                >
+                  <ItemMedia>
+                    <Mascot name="buddy-sleep" size={32} />
+                  </ItemMedia>
+                  <ItemContent class="gap-0.5">
+                    <ItemTitle>{t("repositories.stale", { count: props.staleCount })}</ItemTitle>
+                    <ItemDescription class="text-xs">{t("repositories.staleReason")}</ItemDescription>
+                  </ItemContent>
+                  <ItemActions>
+                    <Icon name={staleOpen() ? "chevron-down" : "chevron-right"} class="size-3.5 text-muted-foreground" />
+                  </ItemActions>
+                </Item>
+              }
+            >
+              <View class="gap-2 pl-14 pr-4 pb-2">
+                <Text class="text-xs text-muted-foreground">{t("repositories.staleBody")}</Text>
+                <CommandLine command="rh fleet prune" />
+                <Text class="text-sm text-danger-text">{t("repositories.staleApply")}</Text>
+                <CommandLine command="rh fleet prune --apply --expected-revision <digest>" />
+              </View>
+            </Collapsible>
           </If>
-        </RhCard>
+        </Card>
       </If>
     </Scroll>
   );
