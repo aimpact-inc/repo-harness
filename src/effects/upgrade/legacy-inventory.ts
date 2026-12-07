@@ -743,8 +743,8 @@ function isPathWithin(root: string, candidate: string): boolean {
 }
 
 function tryRealpath(path: string): string | null {
-  try { return realpathSync(path); } catch (error) {
-    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '') || inaccessible(error)) return null;
+  try { return realpathSync.native(path); } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ENAMETOOLONG'].includes((error as NodeJS.ErrnoException).code ?? '') || inaccessible(error)) return null;
     throw error;
   }
 }
@@ -772,8 +772,7 @@ function isUnderLivePackageSkillLink(
   if (!isLegacyPathSafe(homeRoot, linkPath, true)) return false;
   try {
     if (!stat(linkPath)?.isSymbolicLink()) return false;
-    const target = resolve(dirname(linkPath), readlinkSync(linkPath));
-    const realTarget = tryRealpath(target);
+    const realTarget = tryRealpath(linkPath);
     return realTarget !== null && isPathWithin(realPackageRoot, realTarget) && Boolean(stat(realTarget)?.isDirectory());
   } catch (error) {
     if (inaccessible(error)) return false;
@@ -789,9 +788,8 @@ function isUnderLivePackageSkillLink(
 function unsafeLegacyPathHasEntry(path: string): boolean {
   try {
     return stat(path) !== null;
-  } catch (error) {
-    if (inaccessible(error)) return true;
-    throw error;
+  } catch {
+    return true;
   }
 }
 

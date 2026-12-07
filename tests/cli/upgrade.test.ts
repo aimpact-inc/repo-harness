@@ -777,6 +777,58 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     expect(tree(externalSkill)).toEqual(externalBefore);
   }, false));
 
+  test('an unresolvable symlink target reports the retired path without aborting upgrade', () => sandbox((opts) => {
+    mkdirSync(join(opts.cwd, '.ai'));
+    symlinkSync('0'.repeat(256), join(opts.cwd, '.ai/hooks'));
+    const preview = runUpgrade({ ...opts, scope: 'project' });
+    expect(preview.error).toBeUndefined();
+    expect(preview.items.filter((item) => item.path === join(opts.cwd, projectHook))).toEqual([expect.objectContaining({
+      ownership: 'unowned', proof: null, action: 'report',
+    })]);
+    const applied = runUpgrade({ ...opts, scope: 'project', apply: true });
+    expect(applied.exitCode, applied.error).toBe(0);
+    expect(applied.removedPaths).toEqual([]);
+
+    const codexSkill = join(opts.home, '.codex/skills/repo-harness-cross-review');
+    mkdirSync(dirname(codexSkill), { recursive: true });
+    symlinkSync('0'.repeat(256), codexSkill);
+    const globalPreview = runUpgrade({ ...opts, scope: 'global' });
+    expect(globalPreview.error).toBeUndefined();
+    expect(globalPreview.items.filter((item) => item.path === join(codexSkill, 'references/claude-mode.md'))).toEqual([expect.objectContaining({
+      ownership: 'unowned', proof: null, action: 'report',
+    })]);
+  }, false));
+
+  test('a skill symlink that traverses through a package alias to an external directory still reports external leftovers', () => sandbox((opts) => {
+    const fakePackage = join(dirname(opts.home), 'fake-package');
+    cpSync(join(ROOT, 'assets/skill-commands/manifest.json'), join(fakePackage, 'assets/skill-commands/manifest.json'));
+    cpSync(join(ROOT, 'package.json'), join(fakePackage, 'package.json'));
+    put(join(fakePackage, 'assets/skills/repo-harness-cross-review/SKILL.md'), '# package skill\n');
+
+    const externalRoot = join(dirname(opts.home), 'external-root');
+    const externalNested = join(externalRoot, 'nested');
+    mkdirSync(externalNested, { recursive: true });
+    const externalSkill = join(externalRoot, 'assets/skills/repo-harness-cross-review');
+    put(join(externalSkill, 'references/claude-mode.md'), '# external retired reference\n');
+
+    symlinkSync(externalNested, join(fakePackage, 'alias'));
+    const codexSkill = join(opts.home, '.codex/skills/repo-harness-cross-review');
+    mkdirSync(dirname(codexSkill), { recursive: true });
+    // Raw path with '..' after a symlink: lexical resolve collapses alias/.. into fakePackage,
+    // while OS resolution follows alias -> externalRoot/nested and then '..' -> externalRoot.
+    symlinkSync(`${fakePackage}/alias/../assets/skills/repo-harness-cross-review`, codexSkill);
+
+    const externalBefore = tree(externalSkill);
+    const plan = planLegacyLeftovers({
+      scope: 'global', cwd: opts.cwd, home: opts.home, packageRoot: fakePackage, installOwnership: ownership(opts),
+    });
+    expect(plan.items.filter((item) => item.path === join(codexSkill, 'references/claude-mode.md'))).toEqual([expect.objectContaining({
+      ownership: 'unowned', proof: null, action: 'report',
+    })]);
+    expect(plan.items.some((item) => item.path === join(codexSkill, 'references/codex-plugin-mode.md'))).toBe(false);
+    expect(tree(externalSkill)).toEqual(externalBefore);
+  }, false));
+
   test('current global typed adapters stay while a released legacy hook is removed', () => sandbox((opts) => {
     const path = join(opts.home, '.codex/hooks.json');
     const current = ': repo-harness-managed-hook-v1; repo-harness-hook SessionStart --route context';
