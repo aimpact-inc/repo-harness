@@ -320,8 +320,6 @@ function renderPrdFromIdeaBody(args: Record<string, unknown>): string {
   return [
     `# ${title}`,
     '',
-    '> **Status**: Draft',
-    '',
     '## Idea',
     '',
     idea || 'TBD: summarize the originating idea.',

@@ -1,11 +1,15 @@
 # Product Mode: PRD
 
-Use to generate an upper-layer PRD under `docs/prds/`. The PRD is product
-intent and implementation guidance; it is not a Sprint backlog and does not
-start task execution. The GitHub issue and PR own task identity, claim, status
-and dependencies. When an existing issue is named, read its current state,
-assignees, all comments and linked PRs before preparing the PRD. Preserve its
-active claim and scope. Run the shared preflight in `../SKILL.md` first, then
+Use to generate an upper-layer PRD under `docs/prds/`. PRDs
+(`docs/prds/*.prd.md`) and Design Briefs (`docs/prds/DESIGN-*.md`) are
+point-in-time intake artifacts bound to their baseline commit and parent
+issue. They capture product intent and implementation guidance; they are not
+a Sprint backlog and do not start task execution. Omit any prose `Status`
+field from PRDs and Design Briefs. GitHub issues and PRs own task identity,
+approval, claim, execution state, and dependencies. `docs/spec.md`,
+`interfaces/`, and `docs/adr/` own durable post-delivery truth. When an
+existing issue is named, read its current state, assignees, all comments and
+linked PRs before preparing the PRD. Preserve its active claim and scope. Run the shared preflight in `../SKILL.md` first, then
 also read the PRD template: the repository's own `docs/prds/prd.template.md`
 when present, otherwise the file that `rh docs path prd.template`
 prints. Activate `$geju` before
@@ -24,7 +28,7 @@ Codex.
 6. Prepare a Claude prompt that includes the product idea, repo path, relevant `docs/spec.md` excerpt, PRD template path/content, selected tier, output language, evidence rules, non-goals, target filename, the `$geju` framing, and the prior-art/negative-scenario decisions from steps 4-5. Tell Claude to apply that framing and return complete PRD Markdown only, not implementation code.
 7. Prefer Claude for PRD drafting: if `command -v claude` succeeds, run `claude -p --model opus "$(<prompt-file>)"` or an equivalent safely quoted prompt invocation. Capture stdout as the PRD draft. The current agent still owns writing the file, fixing validation failures, and reporting the result.
 8. Use Codex fallback only when Claude CLI is missing, exits non-zero, returns an unusable PRD, or the user explicitly asks for Codex. Reuse the same `$geju` framing and prompt, and disclose the fallback reason in the final response.
-9. Write a new `docs/prds/<YYYYMMDD>-<HHMM>-<slug>.prd.md`. Fill every core section; include optional sections only when tier or user request requires them, or when the prior-art trigger rule (step 4) makes `## Adjacent Patterns` required. Read `.ai/harness/policy.json#documentation.language` before writing prose: section headings, field keys, and technical terms stay English, and body prose follows that language, where `follow-user` means the language the user is currently writing in.
+9. Write a new `docs/prds/<YYYYMMDD>-<HHMM>-<slug>.prd.md`. Bind the document to its baseline commit and parent issue, and omit any prose `Status` field (GitHub issues and PRs own approval and execution state; `docs/spec.md`, `interfaces/`, and `docs/adr/` own durable post-delivery truth). Fill every core section; include optional sections only when tier or user request requires them, or when the prior-art trigger rule (step 4) makes `## Adjacent Patterns` required. Read `.ai/harness/policy.json#documentation.language` before writing prose: section headings, field keys, and technical terms stay English, and body prose follows that language, where `follow-user` means the language the user is currently writing in.
 10. Use evidence rules: do not invent competitor facts, API behavior, platform limits, model capabilities, package sizes, or current market facts. Mark unverifiable details as `[UNKNOWN]` or `[UNVERIFIED]`. Keep a decision ledger: record every reversible engineering judgment the agent adopted on the user's behalf as an `[ASSUMED]` row in `## Known Unknowns` (Item = the adopted default with a one-line why; Resolution Path = confirm or veto during PRD review), so asking fewer questions never degrades into silent deciding.
 11. Apply five canonical-term disciplines while drafting and reviewing the draft: challenge user or PRD terms against `docs/spec.md` `## Canonical Terms` and flag conflicts (for example, "spec defines X as A, this usage means B — which is correct?"); sharpen fuzzy or overloaded words into one canonical term before writing the section that depends on them; stress-test concept boundaries with concrete edge scenarios; cross-reference claimed behavior against existing code and cite the paths; record each newly resolved term inline into `docs/spec.md` `## Canonical Terms` as a one-line glossary entry, never implementation detail.
 12. Inline response should include only the AI Quick-Read Card, the PRD file path, whether Claude or Codex fallback drafted the PRD, and the one-sentence `$geju` thesis; do not paste the full document.

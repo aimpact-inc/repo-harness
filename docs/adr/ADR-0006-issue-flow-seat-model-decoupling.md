@@ -1,7 +1,6 @@
 ---
 schemaVersion: archcontext.adr/v1
 title: Decouple issue-flow seat roles, Magpie-vs-native model catalog, sub-agent topology, and pre-dispatch bundling
-status: accepted
 decidedAt: 2026-11-20
 appliesTo:
   - capability.organization.board

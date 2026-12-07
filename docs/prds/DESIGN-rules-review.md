@@ -1,6 +1,6 @@
 # Design Brief: Rules workspace of the operator console
 
-> **Status**: Draft. Approval is a `Joint decision (orchestrator + advisor)` comment on [#2884](https://github.com/aimpact-inc/repo-harness/issues/2884) (gap review F10). #2886 and #2890 start after that comment.
+> **Approval**: `Joint decision (orchestrator + advisor)` comment on [#2884](https://github.com/aimpact-inc/repo-harness/issues/2884) (gap review F10). #2886 and #2890 start after that comment.
 > **Slug**: rules-review
 > **Owner**: Ancienttwo
 > **Date**: 2026-11-16

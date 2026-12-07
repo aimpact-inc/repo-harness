@@ -300,7 +300,12 @@ Board rules:
    files or `docs/plans/`. A durable decision, one that an agent could
    violate after the issue closes, goes into `docs/adr/` as an
    `archcontext.adr/v1` file that links the originating issue decision.
-   Capability docs and the map link the ADR and do not restate it.
+   `docs/adr/` files omit `status`; presence on `main` proves the decision
+   is in force, while unaccepted proposals stay in the issue or open PR.
+   Supersede an ADR by rewriting the active contract in place or replacing
+   the file (`git rm` the superseded ADR) and noting the retired option
+   briefly under `Retired Options`. Do not stack amendments over obsolete
+   text. Capability docs and the map link the ADR and do not restate it.
    `docs/plans/` is banned.
 8. **Stop on an uncertain read or post.** When a board read fails, or you
    cannot confirm that a comment was delivered, stop and report the failure.

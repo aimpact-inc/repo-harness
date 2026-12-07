@@ -1,6 +1,5 @@
 # PRD: repo-harness 控制台 UIUX 方案
 
-> **Status**: Draft
 > **Slug**: operator-console-uiux
 > **Created**: 2026-10-26 23:10
 > **Updated**: 2026-11-04

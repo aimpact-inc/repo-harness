@@ -78,8 +78,8 @@ When the repository has `agents/fleet/known-gaps.md`, read the row for the
 PR's producer and run its named checks in addition to the tier's review.
 The table rules govern how the row combines with the review.
 
-When a PR modifies `.archcontext/**`, `docs/architecture/**`, or carries
-`tier:high` cross-module boundary changes, read
+When a PR modifies `.archcontext/**`, `docs/architecture/**`, `docs/adr/**`,
+or carries `tier:high` cross-module boundary changes, read
 `rh arch verify --base <base-sha> --json` (never run `archctx` from `PATH`;
 never synthesize a pass):
 
@@ -92,6 +92,12 @@ never synthesize a pass):
   summary, never a clean pass.
 - `error`: blocks acceptance (`FAIL` or stop before publishing `PASS`) until
   the check runs cleanly.
+
+When a PR changes a capability's contract or UI rules, check `docs/adr/`
+records targeting that capability (`appliesTo`). Confirm they retain no
+superseded clauses or conflicting rules: replace obsolete clauses in place
+or delete superseded ADR files rather than tagging dead text with
+`Superseded by`.
 
 When an issue in the PR carries `Refactor IDs:` (`recommendation.<hex>`) or the
 diff resolves an entry in `.archcontext/refactor-decisions/`, run

@@ -35,7 +35,6 @@ EOF_TEMPLATE_RESEARCH
 PI_TEMPLATE_SPEC=$(cat <<'EOF_TEMPLATE_SPEC'
 # Product Spec: {{PROJECT_NAME}}
 
-> **Status**: Draft
 > **Last Updated**: {{TIMESTAMP}}
 > **Owner**: Planner
 

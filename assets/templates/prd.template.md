@@ -1,6 +1,5 @@
 # PRD: {{PRD_TITLE}}
 
-> **Status**: Draft
 > **Slug**: {{PRD_SLUG}}
 > **Created**: {{TIMESTAMP}}
 > **Updated**: {{TIMESTAMP}}

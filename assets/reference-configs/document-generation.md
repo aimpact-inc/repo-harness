@@ -25,6 +25,7 @@ Create these only when the agent has concrete repo evidence or the user asks:
 
 - Do not create empty business docs as placeholders.
 - Do not create root `specs/`; use `docs/spec.md` for stable product intent, `interfaces/` for machine-consumed runtime boundaries, and tests for executable behavior.
+- Omit prose `status` fields from repository docs (`docs/spec.md`, `docs/adr/`, `docs/prds/`). Presence on `HEAD` marks `docs/spec.md` and `docs/adr/` active. GitHub issues and PRs own approval and workflow state. Replace or delete superseded ADR text and record dropped choices briefly under `Retired Options`; never stack amendments over retired clauses.
 - Do not duplicate workflow rules already indexed in `docs/reference-configs/`.
 - Prefer short docs that name sources, owners, and verification commands.
 - Write human-facing documents (`docs/`, `docs/prds/`, design briefs) in the language set by `.ai/harness/policy.json#documentation.language`; keep section headers, field keys, and technical terms in English. Agent-facing artifacts stay English.

@@ -413,7 +413,7 @@ describe('architecture map', () => {
   test('the worker maps a committed model with git line counts and its decisions, and imports fail closed without a CodeGraph index', () => {
     const root = realpathSync(moduleRepository());
     try {
-      fixtureWrite(root, 'docs/adr/ADR-0001-committed-reads.md', `---\nschemaVersion: archcontext.adr/v1\ntitle: Read committed modules\nstatus: accepted\nappliesTo:\n  - ${MODULE_ID}\n---\n\n# ADR-0001\n`);
+      fixtureWrite(root, 'docs/adr/ADR-0001-committed-reads.md', `---\nschemaVersion: archcontext.adr/v1\ntitle: Read committed modules\ndecidedAt: 2026-10-27\nappliesTo:\n  - ${MODULE_ID}\n---\n\n# ADR-0001\n`);
       fixtureCommit(root);
       const commit = fixtureGit(root, ['rev-parse', 'HEAD']).trim();
       expect(readCommitLineCounts(root, commit)?.get('src/module/read.ts')).toBe(1);
@@ -434,7 +434,7 @@ describe('architecture map', () => {
       expect(map.sizes).toEqual({ state: 'ok', nodes: [{ id: MODULE_ID, files: 2, lines: 2 }] });
       expect(map.dependencies.state).toBe('unavailable');
       // The decisions come from the same `export native` as the model; the fixture declares no ordered layers.
-      expect(map.layers.decisions).toEqual({ state: 'ok', items: [{ id: 'ADR-0001-committed-reads', title: 'Read committed modules', status: 'accepted', decided_at: null,
+      expect(map.layers.decisions).toEqual({ state: 'ok', items: [{ id: 'ADR-0001-committed-reads', title: 'Read committed modules', status: null, decided_at: '2026-10-27',
         applies_to: [MODULE_ID], supersedes: [], path: 'docs/adr/ADR-0001-committed-reads.md' }] });
       expect(map.layers.violations.layer_direction).toEqual({ state: 'unavailable', reason: 'model_layers_undeclared' });
       expect(map.layer_order).toEqual({ state: 'unavailable', reason: 'model_layers_undeclared' });

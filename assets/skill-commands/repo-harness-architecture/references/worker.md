@@ -160,7 +160,12 @@ Then the repository has no complete ArchContext model, and `apply.enabled` is
    (`projection.instructions: false`) because repo-harness owns those surfaces.
    It writes `.archcontext/manifest.yaml`, `.archcontext/product.yaml` and one
    sample node `capability.architecture.context`. The sample node has no
-   `responsibilities` or `extensions`, so repo-harness cannot read it.
+   `responsibilities` or `extensions`, so repo-harness cannot read it. When
+   the repository tracks decisions in `docs/adr/`, bind
+   `.archcontext/manifest.yaml` `content.decisions` to `docs/adr` through
+   `rh arch manifest plan --id <id> --decisions docs/adr` and `rh arch apply`
+   with `--approved` and `--expected-worktree-digest` so `decisions`
+   projections never stay empty.
 4. Write one ChangeSet. Create one node file per exported node at
    `.archcontext/model/nodes/<id>.yaml`. JSON text is valid YAML, so the body can
    be the exported node. Delete the sample node with the hash from

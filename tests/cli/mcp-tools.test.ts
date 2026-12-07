@@ -519,7 +519,7 @@ describe('mcp tools', () => {
       });
       expect(prd.path).toBe('docs/prds/20260101-0000-goal-chain.prd.md');
       const prdContent = readFileSync(join(repoRoot, prd.path), 'utf-8');
-      expect(prdContent).toContain('> **Status**: Draft');
+      expect(prdContent).not.toContain('> **Status**:');
       expect(prdContent).toContain('## Workflow Contract');
       expect(prdContent).not.toContain('checklist Sprint');
 

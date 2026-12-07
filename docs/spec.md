@@ -2,8 +2,6 @@
 
 Campaign execution moved to the existing [repo-harness](../SKILL.md), [repo-harness-product](../assets/skills/repo-harness-product/SKILL.md), and [repo-harness-check](../assets/skill-commands/repo-harness-check/SKILL.md) Bot skills on 2026-10-04. They dispatch and collect work through Herdr/OAR.
 
-
-> **Status**: Approved
 > **Owner**: repo-harness maintainers
 
 ## Global Architecture Projection

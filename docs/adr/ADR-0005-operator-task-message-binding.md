@@ -1,7 +1,6 @@
 ---
 schemaVersion: archcontext.adr/v1
 title: The operator console sends no task inbox message to a rules task seat
-status: accepted
 decidedAt: 2026-11-16
 appliesTo:
   - capability.organization.task-fleet

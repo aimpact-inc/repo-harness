@@ -76,10 +76,10 @@ every other decision by the rules below and the root life-cycle rules
 | Verification result | CI checks on the PR head |
 | Research findings and runtime evidence | `docs/researches/` only. `docs/verification/` holds release-check records only (E5 exception) |
 | Acceptance claim, findings, verdict | PR review threads and acceptance comments |
-| Durable architecture decisions | `docs/adr/` only: `archcontext.adr/v1` files that link the originating issue decision. Capability docs and archimap link the ADR and do not restate it |
+| Durable architecture decisions | `docs/adr/` only: in-force `archcontext.adr/v1` files with no `status` field, linking the originating issue decision. Capability docs and archimap link the ADR and do not restate it |
 | Repeated mistakes | `tasks/lessons.md` |
 
-One-time decisions live in issue decision comments. Durable decisions live in `docs/adr/`. `docs/plans/` is banned. A decision is durable when an agent could violate the rule after the issue closes.
+One-time decisions live in issue decision comments. Durable decisions live in `docs/adr/`. `docs/plans/` is banned. A decision is durable when an agent could violate the rule after the issue closes. `docs/adr/` holds only in-force `archcontext.adr/v1` decisions and carries no `status` field. Presence on `main` proves the decision is active; unaccepted proposals stay in the issue or open PR. When a new decision changes or retires an ADR, rewrite the active contract in place or replace the file (`git rm` the superseded ADR). Record dropped approaches briefly under `Retired Options`. Never append an `Amendment` that leaves retired clauses in the file.
 
 The owner gives an instruction one time, in either the orchestrator's pane or the advisor's pane:
 

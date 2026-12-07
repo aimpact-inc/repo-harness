@@ -149,11 +149,13 @@ describe("canonical adoption plan", () => {
     const repo = tempRepo();
     try {
       const sources: Record<string, string> = {
-        "docs/prds/prd.template.md": readFileSync(join(ROOT, "assets/templates/prd.template.md"), "utf8"),
+        // Released template bytes included `> **Status**: Draft` (and before 0.33.0, `repo-harness docs show`).
+        "docs/prds/prd.template.md": readFileSync(join(ROOT, "assets/templates/prd.template.md"), "utf8").replace("> **Slug**:", "> **Status**: Draft\n> **Slug**:"),
         ".claude/templates/research.template.md": readFileSync(join(ROOT, "assets/templates/research.template.md"), "utf8"),
-        ".claude/templates/spec.template.md": readFileSync(join(ROOT, "assets/templates/spec.template.md"), "utf8"),
-        // The released bytes: before 0.33.0 the template named the `repo-harness` command.
-        ".claude/templates/design-brief.template.md": readFileSync(join(ROOT, "assets/templates/design-brief.template.md"), "utf8").replace("`rh docs show", "`repo-harness docs show"),
+        ".claude/templates/spec.template.md": readFileSync(join(ROOT, "assets/templates/spec.template.md"), "utf8").replace("> **Last Updated**:", "> **Status**: Draft\n> **Last Updated**:"),
+        ".claude/templates/design-brief.template.md": readFileSync(join(ROOT, "assets/templates/design-brief.template.md"), "utf8")
+          .replace("> **Slug**:", "> **Status**: Draft\n> **Slug**:")
+          .replace("`rh docs show", "`repo-harness docs show"),
         ".ai/hooks/README.md": "# Workflow Helpers\n\nHost events use the user-level `repo-harness-hook` typed runtime. Operator helpers run from the installed package: use `repo-harness run <helper>`. Init preserves legacy files under `.ai/hooks/lib/`. Run `repo-harness doctor` for migration guidance.\n",
       };
       for (const [path, content] of Object.entries(sources)) {

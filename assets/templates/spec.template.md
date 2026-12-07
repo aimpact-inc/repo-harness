@@ -1,6 +1,5 @@
 # Product Spec: {{PROJECT_NAME}}
 
-> **Status**: Draft
 > **Last Updated**: {{TIMESTAMP}}
 > **Owner**: Planner
 

@@ -1,6 +1,5 @@
 # Design Brief: operator 控制台 UI/UX 改版
 
-> **Status**: Confirmed（2026-10-27）
 > **Slug**: operator-console-uiux
 > **Owner**: Ancienttwo
 > **Date**: 2026-10-27

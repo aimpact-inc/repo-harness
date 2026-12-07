@@ -1,6 +1,5 @@
 # PRD: Ledger enforcement and the test-budget CI loop
 
-> **Status**: Draft
 > **Slug**: ledger-enforcement-test-budget
 > **Created**: 2026-11-16 03:23
 > **Updated**: 2026-11-16 03:23

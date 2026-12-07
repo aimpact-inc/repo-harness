@@ -31,7 +31,12 @@ board. Comment shapes are in `templates.md`. Claim-role and board rules are in
 4. Read the files that the issue names, and the module entry in the
    architecture map when the issue cites one. Confirm that they exist at
    the current main. If the issue's "current state" no longer matches main,
-   post a `boundary question` before you code.
+   post a `boundary question` before you code. Check `docs/adr/` records
+   for the target module too. If an existing ADR conflicts with the issue's
+   `Do`, `docs/spec.md`, or current `main` code and lies outside `Module
+   and files` or `Delete in this PR`, post a `boundary question` before you
+   code. Never blend conflicting contracts or make an unauthorized drive-by
+   edit.
 
 ## 2. Claim
 

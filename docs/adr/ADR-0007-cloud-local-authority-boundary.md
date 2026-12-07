@@ -1,7 +1,6 @@
 ---
 schemaVersion: archcontext.adr/v1
 title: GitHub is the sole collaboration authority; local task state commits one-way at explicit checkpoints
-status: accepted
 decidedAt: 2026-11-23
 appliesTo:
   - capability.organization.board

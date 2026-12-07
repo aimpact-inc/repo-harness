@@ -116,7 +116,7 @@ flowchart LR
 ## Boundaries
 - Do not change: <files, modules, public contracts>
 - Invariants: <what must stay true>
-- Delete in this PR: <old functions, flags, routes, files>
+- Delete in this PR: <old functions, flags, routes, files, superseded docs/adr/ADR-*.md files or clauses>
 - Compatibility: none. <old thing> is removed, not aliased.
 - PR slots: <only when split in advance: PR-1a <scope>, PR-1b <scope>>
 - Early start: <allowed against <contract>, the PR stays draft until its blockers merge | not allowed>

@@ -1,7 +1,6 @@
 ---
 schemaVersion: archcontext.adr/v1
 title: Operator health protocol for desktop integration
-status: accepted
 decidedAt: 2026-11-06
 appliesTo:
   - capability.runtime-harness.operator
