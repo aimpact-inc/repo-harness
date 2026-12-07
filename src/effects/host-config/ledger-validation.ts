@@ -72,8 +72,28 @@ export function validDirectoryIdentities(value: Record<string, unknown>): boolea
     && Object.entries(value.directory_identities).every(([directory, identity]) => isAbsolute(directory) && isEntryIdentity(identity));
 }
 
-const ISO_8601_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const ISO_8601_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|([+-])(\d{2}):(\d{2}))$/;
 const CODEGRAPH_RETIREMENT_HOST_SET: ReadonlySet<string> = new Set(CODEGRAPH_RETIREMENT_HOSTS);
+
+function daysInMonth(year: number, month: number): number {
+  if (month === 2) return (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)) ? 29 : 28;
+  return month === 4 || month === 6 || month === 9 || month === 11 ? 30 : 31;
+}
+
+function validIso8601Timestamp(value: string): boolean {
+  const match = ISO_8601_TIMESTAMP.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth(year, month)) return false;
+  if (hour > 23 || minute > 59 || second > 59) return false;
+  if (match[7] !== undefined && (Number(match[8]) > 23 || Number(match[9]) > 59)) return false;
+  return !Number.isNaN(Date.parse(value));
+}
 
 export function isCodegraphRetirementHost(value: unknown): value is CodegraphRetirementHost {
   return isText(value) && CODEGRAPH_RETIREMENT_HOST_SET.has(value);
@@ -84,7 +104,7 @@ export function validCodegraphRetiredMarker(host: string, value: unknown): boole
   if (Object.keys(value).sort().join(',') !== 'at,host,release') return false;
   return value.host === host
     && isText(value.release) && value.release.trim() !== ''
-    && isText(value.at) && ISO_8601_TIMESTAMP.test(value.at) && !Number.isNaN(Date.parse(value.at));
+    && isText(value.at) && validIso8601Timestamp(value.at);
 }
 
 export function validCodegraphRetired(value: Record<string, unknown>): boolean {

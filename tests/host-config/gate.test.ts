@@ -1958,6 +1958,8 @@ test('codegraph_retired ledger decoder rejects malformed markers and gate writes
 
   const base = { protocol: 5, files: {}, fragments: [], directories: [], paths: {}, retired: [], recovery: [], tools: {} };
   expect(parse({ ...base, codegraph_retired: { codex: validMarker } }).codegraph_retired).toEqual({ codex: validMarker });
+  expect(parse({ ...base, codegraph_retired: { codex: { ...validMarker, at: '2024-02-29T00:00:00.000Z' } } }).codegraph_retired?.codex?.at).toBe('2024-02-29T00:00:00.000Z');
+  expect(parse({ ...base, codegraph_retired: { codex: { ...validMarker, at: '2026-12-07T10:20:00+01:00' } } }).codegraph_retired?.codex?.at).toBe('2026-12-07T10:20:00+01:00');
   for (const bad of [
     null,
     'codex',
@@ -1968,6 +1970,11 @@ test('codegraph_retired ledger decoder rejects malformed markers and gate writes
     { codex: { host: 'codex', release: '', at: '2026-12-07T10:20:00.000Z' } },
     { codex: { host: 'codex', release: '0.40.1', at: 'not-a-timestamp' } },
     { codex: { host: 'codex', release: '0.40.1', at: '2026-12-07' } },
+    { codex: { host: 'codex', release: '0.40.1', at: '2026-02-30T00:00:00.000Z' } },
+    { codex: { host: 'codex', release: '0.40.1', at: '2026-04-31T12:00:00+01:00' } },
+    { codex: { host: 'codex', release: '0.40.1', at: '2026-02-29T00:00:00.000Z' } },
+    { codex: { host: 'codex', release: '0.40.1', at: '2026-12-07T24:00:00.000Z' } },
+    { codex: { host: 'codex', release: '0.40.1', at: '2026-12-07T10:20:00+25:00' } },
     { codex: { ...validMarker, extra: true } },
     { codex: { host: 'codex', release: '0.40.1' } },
   ]) {
@@ -2018,4 +2025,17 @@ test('codegraph_retired ledger decoder rejects malformed markers and gate writes
   expect(f.ledger().codegraph_retired).toEqual({ codex: validMarker });
   expect(collectRetired(env, { now: new Date(Date.now() + 31 * 24 * 60 * 60 * 1000) }).deleted).toHaveLength(1);
   expect(f.ledger().codegraph_retired).toEqual({ codex: validMarker });
+
+  // Refused lookup (malformed JSON) exposes `uninspected`; a real user edit omits it.
+  const cfg = join(f.home, '.claude.json');
+  writeFileSync(cfg, '{"numStartups":1}\n');
+  f.gate().apply([{ path: cfg, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] }]);
+  writeFileSync(cfg, '{"numStartups":1,"mcpServers":{"codegraph":{"command":"/custom"}}}\n');
+  expect(f.gate().revert([cfg], { owner: 'architecture' })).toEqual([
+    { path: cfg, action: 'kept_edited', kept: ['mcpServers.codegraph'] },
+  ]);
+  writeFileSync(cfg, '{malformed-json');
+  expect(f.gate().revert([cfg], { owner: 'architecture' })).toEqual([
+    { path: cfg, action: 'kept_edited', kept: ['mcpServers.codegraph'], uninspected: ['mcpServers.codegraph'] },
+  ]);
 });

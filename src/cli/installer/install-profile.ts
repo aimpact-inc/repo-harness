@@ -1168,8 +1168,15 @@ export function retireClaudeHookAdapters(env: NodeJS.ProcessEnv, preview = false
   const entries = gate.revert([path], { owner: 'core', selectors: own.map(entry => entry.selector), requireJsonObject: true });
   const items = entries.flatMap(entry => retirementPreviewItems(entry, own));
   const adoption = preview ? planJsonConfigMigration(env, [path], migrationOptions)?.files[0]?.adoption : undefined;
-  if (adoption) items.push(...previewAdoptedRetirement(env, path, adoption, isOwnedClaudeAdapter));
+  if (adoption) {
+    const adopted = previewAdoptedRetirement(env, path, adoption, isOwnedClaudeAdapter);
+    if (adopted) items.push(...adopted.items);
+  }
   return { entries, items };
+}
+
+function retirementCompleted(entry: HostConfigRevertEntry): boolean {
+  return entry.action !== 'failed' && !entry.uninspected?.length;
 }
 
 function previewAdoptedRetirement(
@@ -1177,11 +1184,11 @@ function previewAdoptedRetirement(
   path: string,
   adopted: HostConfigAdoption,
   select: (fragment: FragmentRecord) => boolean,
-): CodegraphRetirementPreviewItem[] {
+): { readonly entry: HostConfigRevertEntry; readonly items: readonly CodegraphRetirementPreviewItem[] } | null {
   const resolved = resolveHostPath(hostConfigPaths(env), path);
   const all: FragmentRecord[] = adopted.fragments.map((fragment) => ({ file: resolved, ...fragment }));
   const own = all.filter(select);
-  if (!own.length) return [];
+  if (!own.length) return null;
   const { observation, bytes } = observeFile(resolved);
   const requestedPresent = lstatSync(resolve(path), { throwIfNoEntry: false }) !== undefined;
   const plan = planFileRevert({
@@ -1198,7 +1205,7 @@ function previewAdoptedRetirement(
     all,
     filtered: true,
   });
-  return retirementPreviewItems(plan.entry, own);
+  return { entry: plan.entry, items: retirementPreviewItems(plan.entry, own) };
 }
 
 /**
@@ -1228,7 +1235,7 @@ export function previewCodegraphHostConfigRetirement(
       if (own.length) {
         try {
           for (const entry of gate.revert([codexPath], { owner: 'architecture' })) {
-            if (entry.action === 'failed') completed = false;
+            if (!retirementCompleted(entry)) completed = false;
             items.push(...retirementPreviewItems(entry, own));
           }
         } catch (error) {
@@ -1239,7 +1246,13 @@ export function previewCodegraphHostConfigRetirement(
         }
       } else {
         const migration = planCodexConfigMigration(env);
-        if (migration?.adoption) items.push(...previewAdoptedRetirement(env, codexPath, migration.adoption, fragment => fragment.owner === 'architecture'));
+        if (migration?.adoption) {
+          const adopted = previewAdoptedRetirement(env, codexPath, migration.adoption, fragment => fragment.owner === 'architecture');
+          if (adopted) {
+            if (!retirementCompleted(adopted.entry)) completed = false;
+            items.push(...adopted.items);
+          }
+        }
       }
       if (completed) previewMarker('codex');
     } catch (error) {
@@ -1255,7 +1268,7 @@ export function previewCodegraphHostConfigRetirement(
         const own = gate.recorded(path).filter((fragment) => fragment.owner === 'architecture');
         if (own.length) {
           for (const entry of gate.revert([path], { owner: 'architecture' })) {
-            if (entry.action === 'failed') completed = false;
+            if (!retirementCompleted(entry)) completed = false;
             items.push(...retirementPreviewItems(entry, own));
           }
         } else {
@@ -1265,7 +1278,11 @@ export function previewCodegraphHostConfigRetirement(
       if (unrecordedClaude.length) {
         const migration = planJsonConfigMigration(env, unrecordedClaude, { adoptHooks: false });
         for (const file of migration?.files ?? []) {
-          items.push(...previewAdoptedRetirement(env, file.path, file.adoption, fragment => fragment.owner === 'architecture'));
+          const adopted = previewAdoptedRetirement(env, file.path, file.adoption, fragment => fragment.owner === 'architecture');
+          if (adopted) {
+            if (!retirementCompleted(adopted.entry)) completed = false;
+            items.push(...adopted.items);
+          }
         }
       }
       if (completed) previewMarker('claude');
@@ -1282,7 +1299,7 @@ export function previewCodegraphHostConfigRetirement(
         const own = gate.recorded(mcp).filter((fragment) => fragment.owner === 'architecture');
         if (own.length) {
           for (const entry of gate.revert([mcp], { owner: 'architecture' })) {
-            if (entry.action === 'failed') completed = false;
+            if (!retirementCompleted(entry)) completed = false;
             items.push(...retirementPreviewItems(entry, own));
           }
         }
@@ -1344,7 +1361,7 @@ export function retireCodegraphHostConfig(
       }
       if (entries !== null) {
         pushEntries(entries);
-        if (entries.every((entry) => entry.action !== 'failed')) {
+        if (entries.every(retirementCompleted)) {
           gate.recordCodegraphRetired('codex', PACKAGE_VERSION);
         }
       }
@@ -1357,7 +1374,7 @@ export function retireCodegraphHostConfig(
         claudeEntries.push(...gate.revert([path], { owner: 'architecture' }));
       }
       pushEntries(claudeEntries);
-      if (claudeEntries.every((entry) => entry.action !== 'failed')) {
+      if (claudeEntries.every(retirementCompleted)) {
         gate.recordCodegraphRetired('claude', PACKAGE_VERSION);
       }
     }
@@ -1369,7 +1386,7 @@ export function retireCodegraphHostConfig(
         antigravityEntries = gate.revert([mcp], { owner: 'architecture' });
         pushEntries(antigravityEntries);
       }
-      if (antigravityEntries.every((entry) => entry.action !== 'failed')) {
+      if (antigravityEntries.every(retirementCompleted)) {
         gate.recordCodegraphRetired('antigravity', PACKAGE_VERSION);
       }
     }

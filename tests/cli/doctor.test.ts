@@ -1408,13 +1408,42 @@ describe('doctor command (Phase 1C)', () => {
     }
   }, 15000);
 
-  test('codegraph-retirement check warns on missing hosts, passes when all hosts are marked, and fails closed on malformed markers', () => {
+  test('codegraph-retirement check skips cloud profile, avoids rh update with no install state, scopes to installed hosts and target, and fails closed on malformed markers', () => {
     withTempHome('repo-harness-doctor-cg-marker', (home) => {
       const env = { HOME: home };
+
+      // No install state: no hosts, status na, and never tells the user to run rh update.
+      const noState = checkCodegraphRetirement(env);
+      expect(noState).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'na',
+        detail: 'no install state; run: rh install',
+      });
+      expect(noState?.detail).not.toContain('rh update');
+
+      // Cloud profile: check is skipped completely (no row).
+      recordPluginSelection(env, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
+      expect(checkCodegraphRetirement(env)).toBeNull();
+      withEnv({ HOME: home, REPO_HARNESS_HOME: path.join(home, '.repo-harness') }, () => {
+        const cloudReport = runDoctor(CLI_PORTS.doctor, home);
+        expect(cloudReport.checks.filter((entry) => entry.id.startsWith('codegraph'))).toEqual([]);
+      });
+
+      // Single-host local install (codex only in ledger path records; ~/.claude on disk is ignored without ledger records).
+      fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+      const codexSkill = path.join(home, '.codex', 'skills', 'repo-harness-product');
+      seedRecordedInstall(env, ['product'], ['product'], [
+        { path: codexSkill, owner: 'product', committed: { type: 'symlink', target: '/pkg/product' } },
+      ]);
       expect(checkCodegraphRetirement(env)).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
-        detail: 'missing retirement marker for: codex, claude, antigravity; run: rh update',
+        detail: 'missing retirement marker for: codex; run: rh update',
+      });
+      expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'na',
+        detail: 'no installed hosts in scope',
       });
 
       const tx = path.join(home, 'tx-marker');
@@ -1422,6 +1451,20 @@ describe('doctor command (Phase 1C)', () => {
       withHostConfigFileTransaction(tx, () => {
         openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.1', { at: '2026-12-07T10:20:00.000Z' });
       });
+      expect(checkCodegraphRetirement(env)).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'ok',
+        detail: 'recorded for codex (0.40.1)',
+      });
+
+      // Multi-host install (codex + claude + antigravity recorded) warns on unmarked hosts and passes once all are marked.
+      const claudeSkill = path.join(home, '.claude', 'skills', 'repo-harness-product');
+      const agySkill = path.join(home, '.gemini', 'config', 'skills', 'repo-harness-product');
+      seedRecordedInstall(env, ['product'], ['product'], [
+        { path: codexSkill, owner: 'product', committed: { type: 'symlink', target: '/pkg/product' } },
+        { path: claudeSkill, owner: 'product', committed: { type: 'symlink', target: '/pkg/product' } },
+        { path: agySkill, owner: 'product', committed: { type: 'symlink', target: '/pkg/product' } },
+      ]);
       expect(checkCodegraphRetirement(env)).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
@@ -1437,6 +1480,11 @@ describe('doctor command (Phase 1C)', () => {
         id: 'codegraph-retirement',
         status: 'ok',
         detail: 'recorded for codex (0.40.1), claude (0.40.1), antigravity (0.40.1)',
+      });
+      expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'ok',
+        detail: 'recorded for claude (0.40.1)',
       });
 
       const ledgerPath = hostConfigPaths(env).ledger;

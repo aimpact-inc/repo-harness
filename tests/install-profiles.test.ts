@@ -27,6 +27,7 @@ import {
   migrateRuntimeHostConfig,
   planInstallSelection,
   prepareInstallSelectionSwitch,
+  previewCodegraphHostConfigRetirement,
   previewWazaHostConfigRetirement,
   readInstallState,
   recoverRetiredWazaRules,
@@ -2057,7 +2058,10 @@ describe('install selection', () => {
         expect(markers?.antigravity?.host).toBe('antigravity');
       } else {
         expect(keptEntries[0]!.kept).toEqual(['mcpServers.codegraph']);
-        expect(Object.keys(markers ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
+        // Unparseable JSON leaves claude unmarked while codex and antigravity still record their markers.
+        expect(markers?.claude).toBeUndefined();
+        expect(markers?.codex?.host).toBe('codex');
+        expect(markers?.antigravity?.host).toBe('antigravity');
       }
       expect(JSON.stringify(entries)).not.toContain('sk-FAKE');
       expect(readFileSync(kept, 'utf-8')).toBe(text);
@@ -2329,6 +2333,86 @@ describe('install selection', () => {
     expect(afterFull?.codex).toEqual(afterCodex?.codex);
     expect(Object.keys(afterFull ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
   }));
+
+  test('refused selector lookups suppress codegraph_retired in both preview and apply while real user edits still record the marker', () => {
+    const markerSelectors = (env: NodeJS.ProcessEnv, target: 'codex' | 'claude' | 'antigravity' | 'both' = 'both') =>
+      previewCodegraphHostConfigRetirement(env, target).items
+        .filter((item) => item.selector.startsWith('codegraph_retired.'))
+        .map((item) => item.selector);
+
+    // Malformed ~/.claude.json, malformed Antigravity mcp_config.json, and valid Codex TOML with unisolatable CodeGraph table.
+    withHome((env) => {
+      const home = env.HOME!;
+      const codexConfig = join(home, '.codex', 'config.toml');
+      const claudeJson = join(home, '.claude.json');
+      const antigravityMcp = antigravityMcpConfigPath(env);
+      writePath(codexConfig, 'model = "user"\n');
+      writePath(claudeJson, '{"numStartups":1}\n');
+      writePath(antigravityMcp, '{"mcpServers":{}}\n');
+      openHostConfigGate({ env }).apply([
+        { path: codexConfig, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "codegraph"\n' }] },
+        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
+        { path: antigravityMcp, fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
+      ]);
+      writeFileSync(codexConfig, 'model = "user"\nmcp_servers = { codegraph = { command = "codegraph" } }\n');
+      writeFileSync(claudeJson, '{malformed-claude-json');
+      writeFileSync(antigravityMcp, '{malformed-antigravity-json');
+
+      expect(markerSelectors(env, 'both')).toEqual([]);
+      const tx = join(home, 'tx-refused');
+      mkdirSync(tx, { recursive: true });
+      const entries = retireCodegraphHostConfig(env, tx, 'both');
+      expect(entries.map((entry) => [entry.path, entry.action])).toEqual([
+        [codexConfig, 'kept_edited'],
+        [claudeJson, 'kept_edited'],
+        [antigravityMcp, 'kept_edited'],
+      ]);
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toBeUndefined();
+    });
+
+    // Malformed ~/.claude/settings.json and ambiguous repeated permissions.allow / allowedTools entries suppress claude marker.
+    for (const [label, brokenSettings] of [
+      ['malformed', '{malformed-settings-json'],
+      ['ambiguous', '{"permissions":{"allow":["Bash(ls)","mcp__codegraph__*","mcp__codegraph__*"]}}\n'],
+    ] as const) {
+      withHome((env) => {
+        const home = env.HOME!;
+        const claudeSettings = join(home, '.claude', 'settings.json');
+        writePath(claudeSettings, '{"permissions":{"allow":["Bash(ls)"]}}\n');
+        openHostConfigGate({ env }).apply([
+          { path: claudeSettings, fragments: [{ owner: 'architecture', selector: 'permissions.allow[mcp__codegraph__*]', kind: 'add', strategy: jsonFragment, value: 'mcp__codegraph__*' }] },
+        ]);
+        writeFileSync(claudeSettings, brokenSettings);
+
+        expect(markerSelectors(env, 'claude'), label).toEqual([]);
+        const tx = join(home, `tx-claude-${label}`);
+        mkdirSync(tx, { recursive: true });
+        expect(retireCodegraphHostConfig(env, tx, 'claude')).toEqual([
+          { path: claudeSettings, action: 'kept_edited', kept: ['permissions.allow[mcp__codegraph__*]'] },
+        ]);
+        expect(readLedger(hostConfigPaths(env)).codegraph_retired?.claude).toBeUndefined();
+      });
+    }
+
+    // Real kept_edited (valid file whose recorded value the user edited) still previews and writes the marker.
+    withHome((env) => {
+      const home = env.HOME!;
+      const claudeJson = join(home, '.claude.json');
+      writePath(claudeJson, '{"numStartups":1}\n');
+      openHostConfigGate({ env }).apply([
+        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
+      ]);
+      writeFileSync(claudeJson, '{"numStartups":1,"mcpServers":{"codegraph":{"command":"/custom/codegraph"}}}\n');
+
+      expect(markerSelectors(env, 'claude')).toEqual(['codegraph_retired.claude']);
+      const tx = join(home, 'tx-real-edited');
+      mkdirSync(tx, { recursive: true });
+      expect(retireCodegraphHostConfig(env, tx, 'claude')).toEqual([
+        { path: claudeJson, action: 'kept_edited', kept: ['mcpServers.codegraph'] },
+      ]);
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired?.claude?.host).toBe('claude');
+    });
+  });
 
   test('migrating a 0.34.0-shaped protocol 3 manifest discards retired ~/.bun/bin/codegraph and @colbymchenry/codegraph records without touching user files', () => withHome((env) => {
     const home = env.HOME!;

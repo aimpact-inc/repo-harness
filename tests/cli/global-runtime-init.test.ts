@@ -1376,20 +1376,14 @@ describe('install command global runtime bootstrap', () => {
       }
       expect(existsSync(join(home, '.claude', 'skills', 'herdr'))).toBe(false);
 
-      // Doctor reads the recorded cloud profile and emits only the retirement marker check (no CodeGraph readiness/index/MCP rows).
+      // Doctor reads the recorded cloud profile and emits no CodeGraph check rows.
       const statePath = installStateFixturePath(env);
       mkdirSync(dirname(statePath), { recursive: true });
       writeFileSync(statePath, JSON.stringify({ protocol: 5, ...versions(['architecture', 'product']), selection: ['architecture', 'product'], profile: 'cloud',
         transaction_id: 'cloud-codegraph', applied_at: '2026-12-04T00:00:00.000Z', previous: null }));
       const doctor = spawnSync('bun', [join(ROOT, 'src/cli/index.ts'), 'doctor', '--json'], { cwd: repo, encoding: 'utf-8', env: { ...env, PATH: `${dirname(process.execPath)}:${env.PATH}` } });
       const checks: { id: string; status: string; detail: string }[] = JSON.parse(doctor.stdout).checks;
-      expect(checks.filter((entry) => entry.id.includes('codegraph'))).toEqual([
-        expect.objectContaining({
-          id: 'codegraph-retirement',
-          status: 'warn',
-          detail: 'missing retirement marker for: codex, claude, antigravity; run: rh update',
-        }),
-      ]);
+      expect(checks.filter((entry) => entry.id.startsWith('codegraph'))).toEqual([]);
       const hcCalls = existsSync(hcLog) ? readFileSync(hcLog, 'utf-8').trim().split('\n') : [];
       expect(hcCalls.filter((call) => call !== '--version')).toEqual([]);
     } finally {

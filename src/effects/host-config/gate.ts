@@ -208,6 +208,8 @@ export interface HostConfigRevertEntry {
   readonly action: 'removed' | 'restored' | 'text_removed' | 'released' | 'already_absent' | 'kept_edited' | 'failed';
   /** The selectors of the fragments that stay in a kept file. */
   readonly kept?: readonly string[];
+  /** The selectors whose lookup was refused or unreadable during revert (unparseable file, ambiguous entry, unsupported spelling). */
+  readonly uninspected?: readonly string[];
   /** The selectors whose text changes in a file that also keeps edited fragments. */
   readonly changed?: readonly string[];
   /** The vault copy of the file that rh replaced, when a kept record has one: the user's way back. */
@@ -2014,6 +2016,7 @@ interface FragmentRevert {
   readonly content: string;
   readonly removed: readonly FragmentRecord[];
   readonly kept: readonly string[];
+  readonly uninspected: readonly string[];
   readonly changed: readonly string[];
   /** Records that went with no edit, since their text was already at the inverse: the user changed the file there. */
   readonly atInverse: number;
@@ -2033,21 +2036,27 @@ interface FragmentRevert {
 function revertFragments(fileFormat: FileFormat | undefined, content: string, records: readonly FragmentRecord[], all: readonly FragmentRecord[], backup: string | null): FragmentRevert {
   const removed: FragmentRecord[] = [];
   const kept: string[] = [];
+  const uninspected: string[] = [];
   const changed: string[] = [];
   let atInverse = 0;
   let restored = false;
   for (const record of records) {
     const format = fragmentFormat(fileFormat, record.selector);
-    // A file that the strategy can no longer read keeps every fragment.
+    // A file that the strategy can no longer read keeps every fragment and marks the selector uninspected.
     const located = format ? locatedText(format, content, record.selector) : undefined;
-    if (format && located !== undefined && isInverse(format, record, located, backup)) {
+    if (!format || located === undefined) {
+      kept.push(record.selector);
+      uninspected.push(record.selector);
+      continue;
+    }
+    if (isInverse(format, record, located, backup)) {
       // The text is already what the revert would leave: only the record goes.
       removed.push(record);
       atInverse += 1;
       continue;
     }
-    const intact = format !== null && record.inserted !== '' && located === record.inserted;
-    if (!format || !intact || (record.kind !== 'add' && backup === null)) {
+    const intact = record.inserted !== '' && located === record.inserted;
+    if (!intact || (record.kind !== 'add' && backup === null)) {
       kept.push(record.selector);
       continue;
     }
@@ -2057,7 +2066,7 @@ function revertFragments(fileFormat: FileFormat | undefined, content: string, re
     removed.push(record);
     restored ||= record.kind !== 'add';
   }
-  return { content, removed, kept, changed, atInverse, restored };
+  return { content, removed, kept, uninspected, changed, atInverse, restored };
 }
 
 /**
@@ -2152,9 +2161,12 @@ function planRevertWrite(input: FileRevertInput): FileRevertPlan {
   const remaining = all.filter((entry) => !removed.has(entry));
   const textChanged = result.content !== original;
   const content = Buffer.from(result.content, 'utf8');
-  const withKept = (action: HostConfigRevertEntry['action']): HostConfigRevertEntry => result.kept.length
-    ? { path, action, kept: result.kept, ...(textChanged ? { changed: result.changed } : {}) }
-    : { path, action };
+  const withKept = (action: HostConfigRevertEntry['action']): HostConfigRevertEntry => ({
+    path,
+    action,
+    ...(result.kept.length ? { kept: result.kept, ...(textChanged ? { changed: result.changed } : {}) } : {}),
+    ...(result.uninspected.length ? { uninspected: result.uninspected } : {}),
+  });
   if (input.preserveContainer && !remaining.length) {
     return { entry: withKept(textChanged ? 'text_removed' : 'released'), write: textChanged ? { kind: 'replace', content, restores: false } : null, record: 'drop', removed: result.removed };
   }
