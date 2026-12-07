@@ -749,6 +749,26 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         expect(reportMagpie?.detail).toContain('seats_config_invalid');
         expect(reportMagpie?.detail).not.toContain('Cannot determine');
       });
+
+      fs.writeFileSync(configPath, JSON.stringify({
+        seats: DEFAULT_SEATS_CONFIG,
+        seat_overrides: {
+          orchestrator: {
+            runtime: 'pi',
+            model: 'magpie/auto/claude-opus-5-5',
+            effort: 'high',
+            authorized_at: '2026-12-07T00:00:00.000Z',
+            instruction: 'Use Magpie Claude for orchestrator',
+          },
+        },
+      }));
+      const overrideResult = checkSeats(env);
+      expect(overrideResult).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(overrideResult.detail).toContain('seat_overrides_invalid');
+      expect(overrideResult.detail).toContain('seat_overrides.orchestrator.model');
+      expect(overrideResult.detail).toContain(
+        'Revoke the orchestrator override in Settings or remove seat_overrides.orchestrator from ~/.repo-harness/config.json',
+      );
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

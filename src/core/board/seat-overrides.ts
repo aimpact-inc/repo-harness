@@ -157,7 +157,7 @@ function seatRepairCommand(field: string | null, seat: SeatId | null): string {
   if (field?.startsWith('seat_overrides.')) {
     return seat === null
       ? 'Fix the seat_overrides section in ~/.repo-harness/config.json'
-      : `Revoke the ${seat} override in Settings or remove ${field} from ~/.repo-harness/config.json`;
+      : `Revoke the ${seat} override in Settings or remove seat_overrides.${seat} from ~/.repo-harness/config.json`;
   }
   if (seat !== null) {
     return `${CLI_NAME} seats set ${seat} --runtime <runtime> --model <model>`;
