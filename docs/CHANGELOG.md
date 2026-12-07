@@ -15,9 +15,9 @@ All notable changes to this skill are documented here.
 
 ### Upgrade
 
-- Run `rh update` on each host after installing `0.40.2` to record the durable `codegraph_retired` host-config marker (#4122).
-- Run `rh upgrade --apply` in adopted repositories to refresh unmodified root `AGENTS.md` and `CLAUDE.md` with the in-force ADR lifecycle and conflict-precedence rules; user-edited root files remain preserved (#4124).
-- Run `rh rules check AdrContract --base origin/main --all` in adopted repositories to audit `docs/adr/` files for missing `archcontext.adr/v1` frontmatter, invalid `appliesTo` node IDs, prose `status` fields, or stacked `## Amendment` sections (#4125).
+- Run `rh update` on each host after installing `0.40.2` to record the durable `codegraph_retired` host-config marker, then run `rh doctor` and confirm `codegraph-retirement` reports `recorded for <host> (0.40.2)`. If `rh doctor` warns `missing retirement marker for: <host>`, fix the entry reported by `rh update` and run `rh update` again (#4122).
+- Run `rh upgrade --scope project --apply` in adopted repositories to refresh unmodified root `AGENTS.md` and `CLAUDE.md` with the in-force ADR lifecycle and conflict-precedence rules; user-edited root files remain preserved (#4124).
+- Run `rh rules check AdrContract --base HEAD --all` in full clones of adopted repositories (shallow clones are rejected) to audit `docs/adr/` files for missing `archcontext.adr/v1` frontmatter, invalid `appliesTo` node IDs, prose `status` fields, or stacked `## Amendment` sections (#4125).
 
 ## [0.40.1] - 2026-12-07
 

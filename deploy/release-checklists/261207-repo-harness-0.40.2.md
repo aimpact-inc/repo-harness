@@ -16,13 +16,13 @@
 
 ## Upgrade
 
-- Run `rh update` once on each host after installing `0.40.2` to record the durable `codegraph_retired` host-config marker (#4122). [0.40.2 upgrade instructions](../../docs/CHANGELOG.md#0402---2026-12-07)
-- Run `rh upgrade --apply` in adopted repositories to refresh unmodified root `AGENTS.md` and `CLAUDE.md` with the new ADR authority and conflict-precedence rules (#4124).
-- Run `rh rules check AdrContract --base origin/main --all` in adopted repositories to surface missing `archcontext.adr/v1` frontmatter, unknown `appliesTo` node IDs, prose `status` fields, or stacked `## Amendment` sections (#4125).
+- Run `rh update` on each host after installing `0.40.2` to record the durable `codegraph_retired` host-config marker, then run `rh doctor` and confirm `codegraph-retirement` reports `recorded for <host> (0.40.2)`. If `rh doctor` warns `missing retirement marker for: <host>`, fix the entry reported by `rh update` and run `rh update` again (#4122). [0.40.2 upgrade instructions](../../docs/CHANGELOG.md#0402---2026-12-07)
+- Run `rh upgrade --scope project --apply` in adopted repositories to refresh unmodified root `AGENTS.md` and `CLAUDE.md` with the in-force ADR lifecycle and conflict-precedence rules; user-edited root files remain preserved (#4124).
+- Run `rh rules check AdrContract --base HEAD --all` in full clones of adopted repositories (shallow clones are rejected) to audit `docs/adr/` files for missing `archcontext.adr/v1` frontmatter, invalid `appliesTo` node IDs, prose `status` fields, or stacked `## Amendment` sections (#4125).
 
 ## Acceptance environment
 
-- Upgrade rehearsal workflow (`gh workflow run probe.yml --ref chore/release-0.40.2 -f lane=release-rehearsal -f runner=ubuntu-latest`): dispatched on this prep branch; see PR # body / Actions run for `[rehearsal] OK: 0.40.1 -> 0.40.2` and `TARBALL SERVED repo-harness 0.40.2`.
+- Upgrade rehearsal workflow (`gh workflow run probe.yml --ref chore/release-0.40.2 -f lane=release-rehearsal -f runner=ubuntu-latest`): passed on `chore/release-0.40.2` at `c99bfc43c` ([run 47825702506](https://github.com/aimpact-inc/repo-harness/actions/runs/47825702506)) with `[rehearsal] OK: 0.40.1 -> 0.40.2` and `TARBALL SERVED repo-harness 0.40.2`.
 - Consumer architecture smoke: covered by `tests/hook-runtime.test.ts` ("a registry consumer without code facts or a projection manifest gets one architecture line (#850)").
 
 ## Verification
@@ -50,21 +50,16 @@ Local checks ran on 2026-12-07 on macOS arm64 in `/tmp/repo-harness-wt-release-p
 After the prep PR merges, on the owner's host in the repo-harness checkout:
 
 ```
-git fetch origin
-RELEASE_REMOTE=origin bash scripts/release-owner-steps.sh run 0.40.2
-rh update
+git fetch origin && RELEASE_REMOTE=origin bash scripts/release-owner-steps.sh run 0.40.2
 ```
 
-`run` finds the release commit (the squash commit of the prep PR), asks for confirmation, prepares the pinned release worktree, installs frozen dependencies, runs the guard, publishes with npm web auth, tags the commit, creates the GitHub Release and verifies them. If `run` stops, the plain path is, with `<release commit>` the squash commit of the prep PR:
+`run` resolves the latest release commit on `origin/main` (the prep PR squash commit or any later same-version amendment), prints the numbered plan bound to that SHA, asks for confirmation, and runs steps 1–6 (worktree setup, `guard`, `npm publish --auth-type=web`, `wait` and `check published`, tag push, GitHub Release, and `check tagged`).
 
-```
-git worktree add /tmp/repo-harness-wt-release-0.40.2 <release commit>
-cd /tmp/repo-harness-wt-release-0.40.2 && bun install --frozen-lockfile
-npm publish --auth-type=web
-git tag -a v0.40.2 <release commit> -m "repo-harness 0.40.2" && git push origin v0.40.2
-bash scripts/release-owner-steps.sh notes 0.40.2 <release commit> > /tmp/notes-0.40.2.md
-gh release create v0.40.2 --repo aimpact-inc/repo-harness --verify-tag --title "repo-harness 0.40.2" --notes-file /tmp/notes-0.40.2.md
-```
+If `run` stops before step 6 passes, follow the continuation rules printed at the top of that saved run plan (or `RELEASE_REMOTE=origin bash scripts/release-owner-steps.sh plan 0.40.2` before publish) instead of pasting unguarded commands or hard-coding the original squash SHA:
+
+- Before `repo-harness@0.40.2` is on npm, if a newer same-version amendment supersedes the bound SHA or `/tmp/repo-harness-wt-release-0.40.2` is at another SHA, remove the stale worktree and regenerate the plan with `git fetch origin && RELEASE_REMOTE=origin bash scripts/release-owner-steps.sh plan 0.40.2` (or rerun `run 0.40.2`).
+- Once a publish step may have run, keep the saved plan and its bound SHA (`plan` refuses after publish or tagging): run `bash scripts/release-owner-steps.sh wait repo-harness 0.40.2` first to settle npm, skip steps already done, and run each remaining `&&`-chained step from that plan one at a time, stopping at the first failure.
+- Advance to the post-release update (step 7 of the printed plan: `bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2`) only after step 6 (`bash scripts/release-owner-steps.sh check tagged 0.40.2 <bound-sha>`) passes.
 
 ## Rollback
 
