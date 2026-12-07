@@ -41,6 +41,22 @@ describe("desktop check-ui layering gate", () => {
     expect(checkUi.ruleViolations(`const c = 'rgba(10, 20, 30, 0.5)';`)).toContain("writes a hex or rgb() color literal");
   });
 
+  test("rejects nsh/base and legacy-ui imports written without whitespace", () => {
+    expect(checkUi.ruleViolations(`import{Button}from "nsh/base";`)).toContain("imports a control from nsh/base");
+    expect(checkUi.ruleViolations(`import{RhButton}from"../legacy-ui";`)).toContain("imports app/legacy-ui");
+    expect(checkUi.ruleViolations(`import{TitleBar}from"nsh/base";`)).toEqual([]);
+  });
+
+  test("rejects an arbitrary value with quotes inside the class string", () => {
+    expect(checkUi.ruleViolations(`<Text class="font-['Fira_Code'] text-sm" />`)).toContain("writes an arbitrary [...] class");
+  });
+
+  test("passes tuple types and colors named in comments", () => {
+    expect(
+      checkUi.ruleViolations(`type Size = [width:number];\n// tinted like rgb(10, 20, 30)\n/* rgba(0, 0, 0, 0.5) */`),
+    ).toEqual([]);
+  });
+
   test("lists screen paths with forward slashes and passes on the desktop tree", () => {
     const files = checkUi.listScreenFiles();
     expect(files.length).toBeGreaterThanOrEqual(checkUi.LEGACY_SCREENS.length);

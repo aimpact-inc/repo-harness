@@ -275,6 +275,24 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(fill("card")).toBe(DARK_TOKENS.card);
   });
 
+  test("keeps a selected default and destructive button on the accent fill under the pointer", async () => {
+    const app = await open("./theme.fixture.tsx", { ...OPEN, colorScheme: "light" });
+    for (const scheme of ["light", "dark"] as const) {
+      await app.setColorScheme(scheme);
+      const tokens = scheme === "light" ? LIGHT_TOKENS : DARK_TOKENS;
+      for (const [id, label] of [
+        ["btn-default-selected", "Selected Default"],
+        ["btn-destructive-selected", "Selected Destructive"],
+      ] as const) {
+        await app.hover(`id:${id}`);
+        const fill = app.viewStyle(`id:${id}`)?.backgroundColor;
+        const textColor = app.spanStyle(`id:${id} >> text:${label}`).color;
+        const ratio = contrastColors(textColor, fill, app.viewStyle("id:theme-root")?.backgroundColor, `hovered ${id}`);
+        expect({ scheme, id, fill, ratio: ratio >= 4.5 }).toEqual({ scheme, id, fill: tokens.accent, ratio: true });
+      }
+    }
+  });
+
   test("keeps CJK typed into Input intact on Windows (byok-sdk ADR-052 D4)", async () => {
     const windows = await open("./theme.fixture.tsx", { ...OPEN, platform: "windows", colorScheme: "light" });
     await windows.type("id:cjk-input", "你好世界");
