@@ -1,8 +1,7 @@
-import { Clipboard, signal, Text, View, token } from "nsh";
+import { Clipboard, signal, Text, View } from "nsh";
 import type { HostStatus } from "repo-harness-native";
 import { t } from "../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../theme/fonts";
-import { RhBadge, RhButton, RhCard } from "../legacy-ui";
+import { Badge, Button, Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle, Icon } from "../ui";
 import { BrandMark } from "../components/BrandMark";
 
 export interface StartupErrorViewProps {
@@ -40,72 +39,47 @@ export function StartupErrorView(props: StartupErrorViewProps) {
   };
 
   return (
-    <View testID="startup-error-view" class="flex-1 bg-background items-center justify-center p-8">
-      <RhCard class="w-full max-w-xl gap-4 p-6">
+    <View testID="startup-error-view" class="flex-1 items-center justify-center p-8">
+      <Card class="w-full max-w-xl">
         <View class="flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-3 flex-1 min-w-0">
             <BrandMark />
-            <View class="flex-1 min-w-0 gap-0.5">
-              <Text
-                class="text-[18px] font-semibold text-strong"
-                style={{ fontFamily: FONT_DISPLAY }}
-              >
-                {t("desktop.startupFailedTitle")}
-              </Text>
-              <Text class="text-[12px] text-muted-foreground">
-                {t("desktop.startupFailedSubtitle")}
-              </Text>
-            </View>
+            <CardHeader class="flex-1 min-w-0">
+              <CardTitle>{t("desktop.startupFailedTitle")}</CardTitle>
+              <CardDescription>{t("desktop.startupFailedSubtitle")}</CardDescription>
+            </CardHeader>
           </View>
-          <RhBadge
-            class="shrink-0"
-            tone="danger"
-            mono
-            label={props.status.errorCode ?? "unknown_error"}
-          />
+          <Badge variant="destructive">{props.status.errorCode ?? "unknown_error"}</Badge>
         </View>
 
-        <View class="rounded-md border border-border bg-recessed p-3.5 gap-1.5">
-          <Text class="text-[13px] font-semibold text-strong">
-            {t("desktop.nextActionLabel")}
-          </Text>
-          <Text class="text-[14px] text-foreground">
-            {props.status.nextAction ?? ""}
-          </Text>
-        </View>
+        <CardContent>
+          <Card variant="muted" size="xs">
+            <Text class="text-sm font-medium text-strong">{t("desktop.nextActionLabel")}</Text>
+            <Text class="text-sm text-foreground">{props.status.nextAction ?? ""}</Text>
+          </Card>
 
-        <If when={props.status.detail}>
-          {(detail) => (
-            <View class="rounded-md bg-terminal p-3 gap-1">
-              <Text
-                class="text-[11px] font-medium"
-                style={{ color: token("terminal-foreground"), fontFamily: FONT_MONO }}
-              >
-                {detail()}
-              </Text>
-            </View>
-          )}
-        </If>
+          <If when={props.status.detail}>
+            {(detail) => (
+              <Card variant="muted" size="xs">
+                <Text class="font-mono text-xs text-foreground">{detail()}</Text>
+              </Card>
+            )}
+          </If>
+        </CardContent>
 
-        <View class="flex-row items-center justify-end gap-2.5 pt-1">
-          <RhButton
-            testID="startup-copy-diagnostics"
-            variant="outline"
-            icon={copied() ? "check" : "copy"}
-            label={copied() ? t("desktop.copied") : t("desktop.copyDiagnostics")}
-            onPress={handleCopy}
-          />
-          <RhButton
-            testID="startup-retry"
-            variant="primary"
-            icon="refresh-cw"
-            busy={retrying()}
-            disabled={retrying()}
-            label={t("desktop.retry")}
-            onPress={handleRetry}
-          />
-        </View>
-      </RhCard>
+        <CardFooter class="justify-end">
+          <Button testID="startup-copy-diagnostics" variant="outline" size="sm" onPress={handleCopy}>
+            <Icon name={copied() ? "check" : "copy"} />
+            {copied() ? t("desktop.copied") : t("desktop.copyDiagnostics")}
+          </Button>
+          <Button testID="startup-retry" size="sm" loading={retrying()} onPress={handleRetry}>
+            <If when={!retrying()}>
+              <Icon name="refresh-cw" />
+            </If>
+            {t("desktop.retry")}
+          </Button>
+        </CardFooter>
+      </Card>
     </View>
   );
 }

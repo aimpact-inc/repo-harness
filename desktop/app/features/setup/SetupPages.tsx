@@ -1,4 +1,4 @@
-import { computed, effect, Scroll, signal, Text, View, type Accessor, type JSX } from "nsh";
+import { Clipboard, computed, effect, Scroll, signal, Text, View, type Accessor, type JSX } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import type { WorkspaceLocation } from "../../api/location";
 import {
@@ -30,9 +30,34 @@ import {
   type SetupSnapshotV2,
 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { CommandLine, RhBadge, RhButton, RhCard, RhEmptyState, RhErrorBanner, RhSectionHeader, RhSpinner, RhStatusDot, RhTabs, type SemanticTone } from "../../legacy-ui";
-import type { IconName } from "../../ui";
+import { FONT_DISPLAY } from "../../theme/fonts";
+import type { SemanticTone } from "../../theme/tokens";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+  Collapsible,
+  CollapsibleTrigger,
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Icon,
+  Separator,
+  Spinner,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  type IconName,
+} from "../../ui";
 import { createQuotaController, type QuotaController } from "../board/quota-api";
 import {
   createSeatOverridesController,
@@ -158,43 +183,121 @@ function hostTone(facts: SetupHostFacts): SemanticTone {
   return facts.adapter_check === null ? "neutral" : CHECK_TONE[facts.adapter_check];
 }
 
+// A status mark is a Lucide icon in the status's text step, so it holds 4.5:1 beside its words.
+const TONE_MARK: Readonly<Record<SemanticTone, { readonly icon: IconName; readonly class: string }>> = {
+  ok: { icon: "circle-check", class: "text-success-text" },
+  warning: { icon: "triangle-alert", class: "text-warning-text" },
+  danger: { icon: "circle-x", class: "text-danger-text" },
+  neutral: { icon: "minus", class: "text-muted-foreground" },
+  unknown: { icon: "circle-alert", class: "text-muted-foreground" },
+  info: { icon: "info", class: "text-info-text" },
+  codex: { icon: "info", class: "text-info-text" },
+  accent: { icon: "info", class: "text-brand-text" },
+  claude: { icon: "info", class: "text-brand-text" },
+};
+
+function StatusMark(props: { readonly tone: SemanticTone }) {
+  return <Icon name={TONE_MARK[props.tone].icon} class={`size-3.5 ${TONE_MARK[props.tone].class}`} />;
+}
+
+/** A list row under a hairline rule. */
+function Row(props: { readonly class?: string; readonly children?: JSX.Element }) {
+  return (
+    <View>
+      <Separator />
+      <View class={props.class}>{props.children}</View>
+    </View>
+  );
+}
+
+function SectionHeading(props: {
+  readonly title: string;
+  readonly subtitle?: string;
+  readonly right?: JSX.Element;
+}) {
+  return (
+    <CardHeader class="flex-row items-center justify-between gap-3">
+      <View class="flex-1 min-w-0 gap-1.5">
+        <CardTitle>{props.title}</CardTitle>
+        <If when={props.subtitle}>{(sub) => <CardDescription>{sub()}</CardDescription>}</If>
+      </View>
+      {props.right}
+    </CardHeader>
+  );
+}
+
+/** A shell command on one `muted` line, `$`-prompted in the mono face, with its copy button. */
+function CommandLine(props: { readonly command: string }) {
+  const status = signal<"idle" | "copied" | "failed">("idle");
+  const settle = (next: "copied" | "failed") => {
+    status.set(next);
+    setTimeout(() => status.set("idle"), 1800);
+  };
+  const copy = () => {
+    void Clipboard.writeText(props.command).then(
+      (res) => settle(res === "failed" ? "failed" : "copied"),
+      () => settle("failed"),
+    );
+  };
+  return (
+    <Card variant="muted" size="xs" class="flex-row items-center justify-between gap-2 py-1 pl-3 pr-1">
+      <Text class="font-mono text-xs text-muted-foreground">$</Text>
+      <Text class="min-w-0 flex-1 font-mono text-xs text-foreground">{props.command}</Text>
+      <Button variant="ghost" size="sm" onPress={copy}>
+        <Icon name={status() === "copied" ? "check" : "copy"} />
+        {status() === "copied"
+          ? t("copy.copied")
+          : status() === "failed"
+            ? t("copy.failed")
+            : t("copy.idle")}
+      </Button>
+    </Card>
+  );
+}
+
 function CheckRow(props: { readonly check: SetupCheck }) {
   const open = signal(false);
   return (
-    <View class="px-3 py-2 border-b border-hairline gap-1.5">
-      <View class="flex-row flex-wrap items-center justify-between gap-2">
-        <View class="flex-row items-center gap-2 flex-1 min-w-0">
-          <RhStatusDot tone={CHECK_TONE[props.check.status]} />
-          <Text class="text-[14px] font-medium text-strong">{props.check.title}</Text>
-          <Text class="text-[12px] text-muted-foreground">
-            {t(`setup.check.status.${props.check.status}`)}
-          </Text>
-        </View>
-        <RhButton
-          size="sm"
-          variant="ghost"
-          label={`${open() ? "▾" : "▸"} ${t("setup.check.details")}`}
-          onPress={() => open.set(!open())}
-        />
-      </View>
-      <If
-        when={props.check.command}
-        else={
-          <Text class="text-[12px] text-muted-foreground pl-4">
-            {t("setup.check.noCommand")}
-          </Text>
+    <Row class="px-3 py-2">
+      <Collapsible
+        open={open()}
+        class="gap-1.5"
+        trigger={
+          <View class="gap-1.5">
+            <View class="flex-row flex-wrap items-center justify-between gap-2">
+              <View class="flex-row items-center gap-2 flex-1 min-w-0">
+                <StatusMark tone={CHECK_TONE[props.check.status]} />
+                <Text class="text-sm font-medium text-strong">{props.check.title}</Text>
+                <Text class="text-xs text-muted-foreground">
+                  {t(`setup.check.status.${props.check.status}`)}
+                </Text>
+              </View>
+              <CollapsibleTrigger open={open()} onOpenChange={(next) => open.set(next)}>
+                {t("setup.check.details")}
+              </CollapsibleTrigger>
+            </View>
+            <If
+              when={props.check.command}
+              else={
+                <Text class="text-xs text-muted-foreground pl-6">{t("setup.check.noCommand")}</Text>
+              }
+            >
+              {(cmd) => (
+                <View class="pl-6">
+                  <CommandLine command={cmd()} />
+                </View>
+              )}
+            </If>
+          </View>
         }
       >
-        {(cmd) => <CommandLine command={cmd()} class="ml-4" />}
-      </If>
-      <If when={open()}>
-        <View class="ml-4 rounded-md bg-recessed p-2.5">
-          <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
-            {props.check.detail}
-          </Text>
+        <View class="pl-6">
+          <Card variant="muted" size="xs">
+            <Text class="font-mono text-sm text-foreground">{props.check.detail}</Text>
+          </Card>
         </View>
-      </If>
-    </View>
+      </Collapsible>
+    </Row>
   );
 }
 
@@ -218,56 +321,63 @@ function SetupFrame(props: {
   return (
     <Scroll
       testID={`setup-page-${props.page}`}
-      class="flex-1 bg-background"
+      class="flex-1"
       contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl"
     >
-      <View class="border-b border-hairline pb-4">
-        <Text class="text-[20px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+      <View class="gap-4">
+        <Text class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
           {t(`nav.${props.page}`)}
         </Text>
+        <Separator />
       </View>
 
       <If when={props.loading && readySnapshot() === null}>
-        <RhSpinner label={t("setup.pending.title")} />
+        <Spinner label={t("setup.pending.title")} />
       </If>
 
       <If when={!props.loading && props.failedReason && readySnapshot() === null}>
-        <View class="gap-3">
-          <RhEmptyState
-            icon={SETUP_PAGE_ICON[props.page]}
-            title={t("setup.failed.title")}
-            body={t("setup.failed.body", {
-              reason: t(`setup.reason.${props.failedReason!}` as OperatorMessageKey),
-            })}
-          />
-          <CommandLine command={SETUP_CHECK_COMMAND} class="max-w-md self-center" />
-        </View>
+        <Empty>
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <Icon name={SETUP_PAGE_ICON[props.page]} class="size-5 text-muted-foreground" />
+            </EmptyMedia>
+            <EmptyTitle>{t("setup.failed.title")}</EmptyTitle>
+            <EmptyDescription>
+              {t("setup.failed.body", {
+                reason: t(`setup.reason.${props.failedReason!}` as OperatorMessageKey),
+              })}
+            </EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent>
+            <View class="w-full">
+              <CommandLine command={SETUP_CHECK_COMMAND} />
+            </View>
+          </EmptyContent>
+        </Empty>
       </If>
 
       <If when={readySnapshot()?.status === "stale" && readySnapshot()?.reason}>
-        <RhErrorBanner
-          tone="warning"
-          title={
-            age()
-              ? t("setup.stale.title", { age: age()! })
-              : t("setup.stale.titleUnknown")
-          }
-          detail={t("setup.stale.body", {
-            reason: t(`setup.reason.${readySnapshot()!.reason!}` as OperatorMessageKey),
-          })}
-        />
+        <Alert variant="warning">
+          <AlertTitle>
+            {age() ? t("setup.stale.title", { age: age()! }) : t("setup.stale.titleUnknown")}
+          </AlertTitle>
+          <AlertDescription>
+            {t("setup.stale.body", {
+              reason: t(`setup.reason.${readySnapshot()!.reason!}` as OperatorMessageKey),
+            })}
+          </AlertDescription>
+        </Alert>
       </If>
 
       <If when={readySnapshot()?.status !== "stale" && props.refreshFailed}>
-        <RhErrorBanner
-          tone="warning"
-          title={t("setup.refreshFailed.title")}
-          detail={
-            age()
+        <Alert variant="warning">
+          <AlertTitle>{t("setup.refreshFailed.title")}</AlertTitle>
+          <AlertDescription>
+            {age()
               ? t("setup.refreshFailed.body", { age: age()! })
-              : t("setup.refreshFailed.bodyUnknown")
-          }
-        />
+              : t("setup.refreshFailed.bodyUnknown")}
+          </AlertDescription>
+        </Alert>
       </If>
 
       {props.children(readySnapshot)}
@@ -332,40 +442,45 @@ function ReportingLanguageCard(props: {
   };
 
   return (
-    <RhCard class="gap-3">
-      <RhSectionHeader
+    <Card size="sm">
+      <SectionHeading
         title={t("language.report.title")}
-        right={
-          <RhBadge
-            tone="neutral"
-            mono
-            label={sharedPreset() ?? t("language.option.unknown")}
-          />
-        }
+        right={<Badge variant="secondary">{sharedPreset() ?? t("language.option.unknown")}</Badge>}
       />
-      <RhTabs<ReportingPreset>
-        items={REPORTING_PRESETS.map((p) => ({ id: p, label: t(`language.option.${p}`) }))}
-        selected={
+      <Tabs
+        value={
           sharedPreset() === "follow" || sharedPreset() === "zh-CN" || sharedPreset() === "en"
             ? (sharedPreset() as ReportingPreset)
             : "follow"
         }
-        onSelect={(preset) => {
-          void savePreset(preset);
+        onValueChange={(value) => {
+          const preset = REPORTING_PRESETS.find((p) => p === value);
+          if (preset) void savePreset(preset);
         }}
-      />
+      >
+        <TabsList accessibilityLabel={t("language.report.title")}>
+          <Each of={REPORTING_PRESETS} key={(p) => p}>
+            {(p) => <TabsTrigger value={p()}>{t(`language.option.${p()}`)}</TabsTrigger>}
+          </Each>
+        </TabsList>
+      </Tabs>
       <If when={saveState() === "saved"}>
-        <Text class="text-[13px] font-medium text-success-text">{t("language.saved")}</Text>
+        <Text class="text-sm font-medium text-success-text">{t("language.saved")}</Text>
       </If>
       <If when={errorText()}>
-        {(err) => <RhErrorBanner title={t("settings.refused.title")} detail={err()} />}
+        {(err) => (
+          <Alert variant="destructive">
+            <AlertTitle>{t("settings.refused.title")}</AlertTitle>
+            <AlertDescription>{err()}</AlertDescription>
+          </Alert>
+        )}
       </If>
       <If when={hosts()}>
         {(list) => (
           <View class="gap-1">
             <Each of={list()} key={(h) => h.host}>
               {(h) => (
-                <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+                <Text class="font-mono text-xs text-muted-foreground">
                   {`${h().host} · ${t(
                     h().preset === null ? "language.option.unknown" : `language.option.${h().preset!}`,
                   )} · ${h().state}`}
@@ -375,7 +490,7 @@ function ReportingLanguageCard(props: {
           </View>
         )}
       </If>
-    </RhCard>
+    </Card>
   );
 }
 
@@ -391,8 +506,8 @@ function QuotaSectionCard(props: { readonly quota: QuotaController }) {
   });
 
   return (
-    <RhCard class="gap-3">
-      <RhSectionHeader
+    <Card size="sm">
+      <SectionHeading
         title={t("setup.quota.title")}
         subtitle={
           readyReport()
@@ -400,21 +515,23 @@ function QuotaSectionCard(props: { readonly quota: QuotaController }) {
             : undefined
         }
         right={
-          <RhButton
+          <Button
             testID="quota-refresh-btn"
             size="sm"
             variant="secondary"
-            icon="refresh-cw"
-            busy={props.quota.reading()}
-            disabled={props.quota.reading()}
-            label={t("setup.quota.refresh")}
+            loading={props.quota.reading()}
             onPress={props.quota.refresh}
-          />
+          >
+            <If when={!props.quota.reading()}>
+              <Icon name="refresh-cw" />
+            </If>
+            {t("setup.quota.refresh")}
+          </Button>
         }
       />
 
       <If when={props.quota.view().kind === "loading"}>
-        <RhSpinner label={t("setup.quota.reading")} />
+        <Spinner label={t("setup.quota.reading")} />
       </If>
 
       <If when={unavailReason()}>
@@ -426,25 +543,25 @@ function QuotaSectionCard(props: { readonly quota: QuotaController }) {
           <If
             when={report().accounts.length > 0}
             else={
-              <Text class="text-[14px] text-muted-foreground">{t("setup.quota.empty")}</Text>
+              <Text class="text-sm text-muted-foreground">{t("setup.quota.empty")}</Text>
             }
           >
-            <View class="border-t border-hairline">
+            <View>
               <Each of={report().accounts} key={(a) => a.account}>
                 {(account) => (
-                  <View class="px-3 py-3 border-b border-hairline gap-2">
+                  <Row class="px-3 py-3 gap-2">
                     <View class="flex-row flex-wrap items-center justify-between gap-2">
                       <View class="flex-row items-center gap-2">
-                        <Text class="text-[14px] font-medium text-strong">
+                        <Text class="text-sm font-medium text-strong">
                           {t(`setup.quota.account.${account().account}`)}
                         </Text>
-                        <RhStatusDot tone={QUOTA_TONE[account().state]} />
-                        <Text class="text-[13px] font-medium text-foreground">
+                        <StatusMark tone={QUOTA_TONE[account().state]} />
+                        <Text class="text-sm font-medium text-foreground">
                           {t(`setup.quota.state.${account().state}`)}
                         </Text>
                       </View>
                       <If when={account().observed_at !== null}>
-                        <Text class="text-[12px] text-muted-foreground">
+                        <Text class="text-xs text-muted-foreground">
                           {t("setup.quota.observed", {
                             age: ageWords(account().observed_at!, now()),
                           })}
@@ -452,19 +569,19 @@ function QuotaSectionCard(props: { readonly quota: QuotaController }) {
                       </If>
                     </View>
                     <If when={account().reason !== null}>
-                      <Text class="text-[12px] text-muted-foreground">{account().reason!}</Text>
+                      <Text class="text-xs text-muted-foreground">{account().reason!}</Text>
                     </If>
                     <Each of={account().windows} key={(w) => w.window}>
                       {(win) => <QuotaWindow window={win()} />}
                     </Each>
-                  </View>
+                  </Row>
                 )}
               </Each>
             </View>
           </If>
         )}
       </If>
-    </RhCard>
+    </Card>
   );
 }
 
@@ -542,10 +659,10 @@ export function AgentsPage(props: AgentsPageProps) {
           <View class="gap-5">
             <If when={snap()}>
               {(s) => (
-                <RhCard class="gap-3">
+                <Card size="sm">
                   <View class="flex-row flex-wrap items-center gap-2.5">
-                    <RhStatusDot tone={checkTone()} />
-                    <Text class="text-[15px] font-semibold text-strong">
+                    <StatusMark tone={checkTone()} />
+                    <Text class="text-base font-semibold text-strong">
                       {checks().length === 0
                         ? t("setup.agents.clear")
                         : checks().length === 1
@@ -554,7 +671,7 @@ export function AgentsPage(props: AgentsPageProps) {
                     </Text>
                     <If when={s().summary}>
                       {(sum) => (
-                        <Text class="text-[12px] text-muted-foreground">
+                        <Text class="text-xs text-muted-foreground">
                           {t("setup.agents.summary", {
                             ok: sum().ok,
                             warn: sum().warn,
@@ -567,61 +684,58 @@ export function AgentsPage(props: AgentsPageProps) {
                     </If>
                   </View>
                   <If when={checks().length > 0}>
-                    <View class="border-t border-hairline">
+                    <View>
                       <Each of={shownChecks()} key={(c) => c.id}>
                         {(check) => <CheckRow check={check()} />}
                       </Each>
                     </View>
                   </If>
                   <If when={checks().length > CHECK_PREVIEW}>
-                    <RhButton
+                    <Button
                       size="sm"
                       variant="ghost"
                       class="self-start"
-                      label={
-                        expandedChecks()
-                          ? t("setup.agents.less")
-                          : t("setup.agents.more", { count: checks().length - CHECK_PREVIEW })
-                      }
                       onPress={() => expandedChecks.set(!expandedChecks())}
-                    />
+                    >
+                      {expandedChecks()
+                        ? t("setup.agents.less")
+                        : t("setup.agents.more", { count: checks().length - CHECK_PREVIEW })}
+                    </Button>
                   </If>
-                </RhCard>
+                </Card>
               )}
             </If>
 
-            <RhButton
+            <Button
               size="sm"
               variant="outline"
-              icon="orbit"
               class="self-start"
-              label={t("acp.agents.link")}
               onPress={() =>
                 props.onOpen({ workspace: "antigravity-acp", module: null, item: null })
               }
-            />
+            >
+              <Icon name="orbit" />
+              {t("acp.agents.link")}
+            </Button>
 
-            <RhCard class="gap-4">
-              <RhSectionHeader title={t("setup.hosts.title")} />
+            <Card size="sm">
+              <SectionHeading title={t("setup.hosts.title")} />
               <If when={snap()}>
                 {(s) => (
-                  <View class="border-t border-hairline">
+                  <View>
                     <Each of={s().hosts} key={(h) => h.host}>
                       {(facts) => {
                         const repair = () => hostCommand(s().checks, facts().host);
                         return (
-                          <View class="px-3 py-3 border-b border-hairline gap-2">
+                          <Row class="px-3 py-3 gap-2">
                             <View class="flex-row flex-wrap items-center justify-between gap-2">
                               <View class="flex-row items-center gap-2">
-                                <Text class="text-[15px] font-semibold text-strong">
+                                <Text class="text-base font-semibold text-strong">
                                   {hostName(facts().host)}
                                 </Text>
                                 <If when={facts().cli_version}>
                                   {(v) => (
-                                    <Text
-                                      class="text-[12px] text-muted-foreground"
-                                      style={{ fontFamily: FONT_MONO }}
-                                    >
+                                    <Text class="font-mono text-xs text-muted-foreground">
                                       {t("setup.host.version", { version: v() })}
                                     </Text>
                                   )}
@@ -630,13 +744,13 @@ export function AgentsPage(props: AgentsPageProps) {
                               <HostRuntimeControls form={agentsForm} id={facts().host} />
                             </View>
                             <View class="flex-row items-center gap-2">
-                              <RhStatusDot tone={hostTone(facts())} />
-                              <Text class="text-[14px] text-foreground">{sentenceText(facts())}</Text>
+                              <StatusMark tone={hostTone(facts())} />
+                              <Text class="text-sm text-foreground">{sentenceText(facts())}</Text>
                             </View>
                             <If when={repair()?.command}>
                               {(cmd) => <CommandLine command={cmd()} />}
                             </If>
-                          </View>
+                          </Row>
                         );
                       }}
                     </Each>
@@ -647,7 +761,7 @@ export function AgentsPage(props: AgentsPageProps) {
                 form={agentsForm}
                 hostRows={snap() ? snap()!.hosts.map((f) => f.host) : []}
               />
-            </RhCard>
+            </Card>
 
             <ReportingLanguageCard
               origin={props.origin}
@@ -657,32 +771,29 @@ export function AgentsPage(props: AgentsPageProps) {
 
             <If when={snap()}>
               {(s) => (
-                <RhCard class="gap-3">
-                  <RhSectionHeader
+                <Card size="sm">
+                  <SectionHeading
                     title={t("setup.fleet.title")}
-                    right={<RhBadge tone="neutral" mono label={String(s().fleet.length)} />}
+                    right={<Badge variant="secondary">{String(s().fleet.length)}</Badge>}
                   />
                   <If
                     when={s().fleet.length > 0}
                     else={
-                      <Text class="text-[14px] text-muted-foreground">
+                      <Text class="text-sm text-muted-foreground">
                         {t("setup.fleet.empty")}
                       </Text>
                     }
                   >
-                    <View class="border-t border-hairline">
+                    <View>
                       <Each of={s().fleet} key={(r) => r.name}>
                         {(role) => (
-                          <View class="px-3 py-2.5 border-b border-hairline gap-1.5">
+                          <Row class="px-3 py-2.5 gap-1.5">
                             <View class="flex-row flex-wrap items-center justify-between gap-2">
                               <View class="flex-row items-center gap-2">
-                                <Text
-                                  class="text-[14px] font-medium text-strong"
-                                  style={{ fontFamily: FONT_MONO }}
-                                >
+                                <Text class="font-mono text-sm font-medium text-strong">
                                   {role().name}
                                 </Text>
-                                <Text class="text-[12px] text-muted-foreground">
+                                <Text class="text-xs text-muted-foreground">
                                   {`${role().model ?? t("setup.unknown")} · ${
                                     role().effort ?? t("setup.unknown")
                                   }`}
@@ -693,7 +804,7 @@ export function AgentsPage(props: AgentsPageProps) {
                                   const st = () => role().hosts[h];
                                   return (
                                     <View class="flex-row items-center gap-1">
-                                      <RhStatusDot
+                                      <StatusMark
                                         tone={
                                           st() === null
                                             ? "neutral"
@@ -702,7 +813,7 @@ export function AgentsPage(props: AgentsPageProps) {
                                               : "warning"
                                         }
                                       />
-                                      <Text class="text-[11px] text-muted-foreground">
+                                      <Text class="text-xs text-muted-foreground">
                                         {`${hostName(h)}: ${t(
                                           st() === null
                                             ? "setup.fleet.notReported"
@@ -714,15 +825,15 @@ export function AgentsPage(props: AgentsPageProps) {
                                 })}
                               </View>
                             </View>
-                            <Text class="text-[12px] text-muted-foreground">
+                            <Text class="text-xs text-muted-foreground">
                               {role().description ?? t("setup.fleet.noDescription")}
                             </Text>
-                          </View>
+                          </Row>
                         )}
                       </Each>
                     </View>
                   </If>
-                </RhCard>
+                </Card>
               )}
             </If>
 
@@ -784,15 +895,15 @@ export function SkillsPage(props: SkillsPageProps) {
 
               return (
                 <View class="gap-4">
-                  <RhCard class="gap-3">
-                    <RhSectionHeader
+                  <Card size="sm">
+                    <SectionHeading
                       title={t("setup.skills.title")}
                       right={
                         <View class="flex-row items-center gap-2">
-                          <RhBadge tone="neutral" mono label={String(skills().length)} />
+                          <Badge variant="secondary">{String(skills().length)}</Badge>
                           <If when={skills().length > 0}>
-                            <RhStatusDot tone={abnormal() > 0 ? "warning" : "ok"} />
-                            <Text class="text-[12px] text-muted-foreground">
+                            <StatusMark tone={abnormal() > 0 ? "warning" : "ok"} />
+                            <Text class="text-xs text-muted-foreground">
                               {abnormal() === 0
                                 ? t("setup.skills.allOk")
                                 : t("setup.skills.abnormal", { count: abnormal() })}
@@ -804,7 +915,7 @@ export function SkillsPage(props: SkillsPageProps) {
 
                     <If when={projection()}>
                       {(proj) => (
-                        <View class="border-t border-hairline">
+                        <View>
                           <CheckRow check={proj()} />
                         </View>
                       )}
@@ -812,7 +923,7 @@ export function SkillsPage(props: SkillsPageProps) {
 
                     <If when={abnormal() > 0 && s().install_selection !== null}>
                       <View class="gap-1.5">
-                        <Text class="text-[14px] text-foreground">
+                        <Text class="text-sm text-foreground">
                           {t("setup.skills.repair", {
                             selection:
                               s().install_selection === "all"
@@ -829,7 +940,7 @@ export function SkillsPage(props: SkillsPageProps) {
                     <If
                       when={skills().length > 0}
                       else={
-                        <Text class="text-[14px] text-muted-foreground">
+                        <Text class="text-sm text-muted-foreground">
                           {t("setup.skills.empty")}
                         </Text>
                       }
@@ -841,22 +952,19 @@ export function SkillsPage(props: SkillsPageProps) {
                         >
                           {(group) => (
                             <View class="gap-1.5">
-                              <Text class="text-[13px] font-semibold text-strong">
+                              <Text class="text-sm font-semibold text-strong">
                                 {t(
                                   group().tier === null
                                     ? "setup.skills.unknownTier"
                                     : `skills.tier.${group().tier!}`,
                                 )}
                               </Text>
-                              <View class="border-t border-hairline">
+                              <View>
                                 <Each of={group().rows} key={(sk) => sk.name}>
                                   {(skill) => (
-                                    <View class="px-3 py-2.5 border-b border-hairline gap-1.5">
+                                    <Row class="px-3 py-2.5 gap-1.5">
                                       <View class="flex-row flex-wrap items-center justify-between gap-2">
-                                        <Text
-                                          class="text-[14px] font-medium text-strong"
-                                          style={{ fontFamily: FONT_MONO }}
-                                        >
+                                        <Text class="font-mono text-sm font-medium text-strong">
                                           {skill().name}
                                         </Text>
                                         <View class="flex-row flex-wrap items-center gap-3">
@@ -865,8 +973,8 @@ export function SkillsPage(props: SkillsPageProps) {
                                             const info = () => SKILL_CELL[c()];
                                             return (
                                               <View class="flex-row items-center gap-1">
-                                                <RhStatusDot tone={info().tone} />
-                                                <Text class="text-[11px] text-muted-foreground">
+                                                <StatusMark tone={info().tone} />
+                                                <Text class="text-xs text-muted-foreground">
                                                   {`${hostName(h)}: ${t(info().key)}`}
                                                 </Text>
                                               </View>
@@ -874,10 +982,10 @@ export function SkillsPage(props: SkillsPageProps) {
                                           })}
                                         </View>
                                       </View>
-                                      <Text class="text-[12px] text-muted-foreground">
+                                      <Text class="text-xs text-muted-foreground">
                                         {skill().summary ?? t("setup.skills.noSummary")}
                                       </Text>
-                                    </View>
+                                    </Row>
                                   )}
                                 </Each>
                               </View>
@@ -886,47 +994,42 @@ export function SkillsPage(props: SkillsPageProps) {
                         </Each>
                       </View>
                     </If>
-                  </RhCard>
+                  </Card>
 
-                  <RhCard class="gap-3">
-                    <RhSectionHeader
+                  <Card size="sm">
+                    <SectionHeading
                       title={t("setup.skills.other")}
                       right={
-                        <RhBadge
-                          tone="neutral"
-                          mono
-                          label={String(
+                        <Badge variant="secondary">
+                          {String(
                             s().skill_roots.reduce(
                               (sum, r) => sum + (r.other_skills?.length ?? 0),
                               0,
                             ),
                           )}
-                        />
+                        </Badge>
                       }
                     />
                     <If
                       when={s().skill_roots.length > 0}
                       else={
-                        <Text class="text-[14px] text-muted-foreground">
+                        <Text class="text-sm text-muted-foreground">
                           {t("setup.skills.otherUnknown")}
                         </Text>
                       }
                     >
                       <View class="gap-3">
-                        <Text class="text-[12px] text-muted-foreground">
+                        <Text class="text-xs text-muted-foreground">
                           {t("setup.skills.otherNote")}
                         </Text>
                         <Each of={s().skill_roots} key={(r) => r.host}>
                           {(root) => (
                             <View class="gap-1.5">
                               <View class="flex-row flex-wrap items-center gap-2">
-                                <Text class="text-[13px] font-semibold text-strong">
+                                <Text class="text-sm font-semibold text-strong">
                                   {hostName(root().host)}
                                 </Text>
-                                <Text
-                                  class="text-[12px] text-muted-foreground"
-                                  style={{ fontFamily: FONT_MONO }}
-                                >
+                                <Text class="font-mono text-xs text-muted-foreground">
                                   {root().root}
                                 </Text>
                               </View>
@@ -936,7 +1039,7 @@ export function SkillsPage(props: SkillsPageProps) {
                                   root().other_skills!.length > 0
                                 }
                                 else={
-                                  <Text class="text-[12px] text-muted-foreground">
+                                  <Text class="text-xs text-muted-foreground">
                                     {t(
                                       root().other_skills === null
                                         ? "setup.skills.rootMissing"
@@ -945,26 +1048,20 @@ export function SkillsPage(props: SkillsPageProps) {
                                   </Text>
                                 }
                               >
-                                <View class="border-t border-hairline">
+                                <View>
                                   <Each
                                     of={root().other_skills ?? []}
                                     key={(name) => name}
                                   >
                                     {(name) => (
-                                      <View class="px-3 py-2 border-b border-hairline flex-row flex-wrap items-center gap-3">
-                                        <Text
-                                          class="text-[14px] text-strong w-52"
-                                          style={{ fontFamily: FONT_MONO }}
-                                        >
+                                      <Row class="px-3 py-2 flex-row flex-wrap items-center gap-3">
+                                        <Text class="font-mono text-sm text-strong w-52">
                                           {name()}
                                         </Text>
-                                        <Text
-                                          class="text-[12px] text-muted-foreground"
-                                          style={{ fontFamily: FONT_MONO }}
-                                        >
+                                        <Text class="font-mono text-xs text-muted-foreground">
                                           {`${root().root}/${name()}`}
                                         </Text>
-                                      </View>
+                                      </Row>
                                     )}
                                   </Each>
                                 </View>
@@ -974,7 +1071,7 @@ export function SkillsPage(props: SkillsPageProps) {
                         </Each>
                       </View>
                     </If>
-                  </RhCard>
+                  </Card>
                 </View>
               );
             }}
@@ -1007,18 +1104,18 @@ export function HooksPage(props: HooksPageProps) {
         <If when={snap()}>
           {(s) => (
             <View class="gap-4">
-              <RhCard class="gap-3">
-                <RhSectionHeader title={t("setup.hooks.managed")} />
-                <View class="border-t border-hairline">
+              <Card size="sm">
+                <SectionHeading title={t("setup.hooks.managed")} />
+                <View>
                   <Each of={s().hosts} key={(h) => h.host}>
                     {(facts) => (
-                      <View class="px-3 py-2.5 border-b border-hairline gap-1">
+                      <Row class="px-3 py-2.5 gap-1">
                         <View class="flex-row flex-wrap items-center gap-2">
-                          <Text class="text-[14px] font-medium text-strong w-40">
+                          <Text class="text-sm font-medium text-strong w-40">
                             {hostName(facts().host)}
                           </Text>
-                          <RhStatusDot tone={hostTone(facts())} />
-                          <Text class="text-[14px] text-foreground">
+                          <StatusMark tone={hostTone(facts())} />
+                          <Text class="text-sm text-foreground">
                             {sentenceText(facts())}
                           </Text>
                         </View>
@@ -1029,41 +1126,38 @@ export function HooksPage(props: HooksPageProps) {
                               key={(m) => `${m.event}:${m.route_id ?? ""}:${m.kind}`}
                             >
                               {(m) => (
-                                <Text
-                                  class="text-[12px] text-muted-foreground"
-                                  style={{ fontFamily: FONT_MONO }}
-                                >
+                                <Text class="font-mono text-xs text-muted-foreground">
                                   {mismatchText(m())}
                                 </Text>
                               )}
                             </Each>
                           </View>
                         </If>
-                      </View>
+                      </Row>
                     )}
                   </Each>
                 </View>
-              </RhCard>
+              </Card>
 
-              <RhCard class="gap-3">
-                <RhSectionHeader title={t("setup.hooks.usage")} />
+              <Card size="sm">
+                <SectionHeading title={t("setup.hooks.usage")} />
                 <If
                   when={s().hook_usage}
                   else={
-                    <Text class="text-[14px] text-muted-foreground">
+                    <Text class="text-sm text-muted-foreground">
                       {t("setup.hooks.usageUnknown")}
                     </Text>
                   }
                 >
                   {(usage) => (
                     <View class="gap-3">
-                      <Text class="text-[12px] text-muted-foreground">
+                      <Text class="text-xs text-muted-foreground">
                         {t("setup.hooks.usageScope", { hours: usage().window_hours })}
                       </Text>
                       <If
                         when={usage().routes.length > 0}
                         else={
-                          <Text class="text-[14px] text-muted-foreground">
+                          <Text class="text-sm text-muted-foreground">
                             {t("setup.hooks.noCalls")}
                           </Text>
                         }
@@ -1074,14 +1168,11 @@ export function HooksPage(props: HooksPageProps) {
                             key={(r) => `${r.host}:${r.event}:${r.route_id}`}
                           >
                             {(row) => (
-                              <View class="flex-row flex-wrap items-center justify-between gap-2 py-1 border-b border-hairline">
-                                <Text
-                                  class="text-[13px] text-strong"
-                                  style={{ fontFamily: FONT_MONO }}
-                                >
+                              <Row class="flex-row flex-wrap items-center justify-between gap-2 py-1">
+                                <Text class="font-mono text-sm text-strong">
                                   {`${row().event}.${row().route_id} · ${hostName(row().host)}`}
                                 </Text>
-                                <Text class="text-[12px] text-muted-foreground">
+                                <Text class="text-xs text-muted-foreground">
                                   {t(
                                     row().calls === 1
                                       ? "setup.hooks.countsOne"
@@ -1089,19 +1180,19 @@ export function HooksPage(props: HooksPageProps) {
                                     { calls: row().calls, blocked: row().blocked },
                                   )}
                                 </Text>
-                              </View>
+                              </Row>
                             )}
                           </Each>
                         </View>
                       </If>
 
-                      <Text class="text-[14px] font-medium text-strong">
+                      <Text class="text-sm font-medium text-strong">
                         {t("setup.hooks.denials")}
                       </Text>
                       <If
                         when={usage().recent_denials.length > 0}
                         else={
-                          <Text class="text-[14px] text-muted-foreground">
+                          <Text class="text-sm text-muted-foreground">
                             {t("setup.hooks.noDenials")}
                           </Text>
                         }
@@ -1112,14 +1203,14 @@ export function HooksPage(props: HooksPageProps) {
                             key={(d) => `${d.at}:${d.guard}`}
                           >
                             {(denial) => (
-                              <View class="py-1.5 border-b border-hairline gap-0.5">
-                                <Text class="text-[11px] text-muted-foreground">
+                              <Row class="py-1.5 gap-0.5">
+                                <Text class="text-xs text-muted-foreground">
                                   {`${denial().at} · ${denial().guard}`}
                                 </Text>
-                                <Text class="text-[13px] text-foreground">
+                                <Text class="text-sm text-foreground">
                                   {denial().reason}
                                 </Text>
-                              </View>
+                              </Row>
                             )}
                           </Each>
                         </View>
@@ -1127,25 +1218,21 @@ export function HooksPage(props: HooksPageProps) {
                     </View>
                   )}
                 </If>
-              </RhCard>
+              </Card>
 
-              <RhCard class="gap-3">
-                <RhSectionHeader
+              <Card size="sm">
+                <SectionHeading
                   title={t("setup.hooks.routes")}
                   right={
-                    <RhBadge
-                      tone="neutral"
-                      mono
-                      label={String(
-                        s().hooks.reduce((sum, ev) => sum + ev.routes.length, 0),
-                      )}
-                    />
+                    <Badge variant="secondary">
+                      {String(s().hooks.reduce((sum, ev) => sum + ev.routes.length, 0))}
+                    </Badge>
                   }
                 />
                 <If
                   when={s().hooks.length > 0}
                   else={
-                    <Text class="text-[14px] text-muted-foreground">
+                    <Text class="text-sm text-muted-foreground">
                       {t("setup.hooks.empty")}
                     </Text>
                   }
@@ -1155,48 +1242,37 @@ export function HooksPage(props: HooksPageProps) {
                       {(event) => (
                         <View class="gap-1.5">
                           <View class="flex-row items-center gap-2">
-                            <Text
-                              class="text-[13px] font-semibold text-strong"
-                              style={{ fontFamily: FONT_MONO }}
-                            >
+                            <Text class="font-mono text-sm font-semibold text-strong">
                               {event().event}
                             </Text>
-                            <RhBadge
-                              tone="neutral"
-                              mono
-                              label={String(event().routes.length)}
-                            />
+                            <Badge variant="secondary">{String(event().routes.length)}</Badge>
                           </View>
-                          <View class="border-t border-hairline">
+                          <View>
                             <Each of={event().routes} key={(r) => r.route_id}>
                               {(route) => (
-                                <View class="px-3 py-2 border-b border-hairline gap-1">
+                                <Row class="px-3 py-2 gap-1">
                                   <View class="flex-row flex-wrap items-center justify-between gap-2">
-                                    <Text
-                                      class="text-[14px] text-strong"
-                                      style={{ fontFamily: FONT_MONO }}
-                                    >
+                                    <Text class="font-mono text-sm text-strong">
                                       {route().route_id}
                                     </Text>
                                     <View class="flex-row flex-wrap items-center gap-2.5">
                                       {SETUP_HOSTS.map((h) => (
-                                        <RhBadge
-                                          tone={
-                                            route().hosts.includes(h) ? "ok" : "neutral"
-                                          }
-                                          label={`${hostName(h)}: ${t(
+                                        <Badge
+                                          variant={route().hosts.includes(h) ? "success" : "secondary"}
+                                        >
+                                          {`${hostName(h)}: ${t(
                                             route().hosts.includes(h)
                                               ? "setup.hooks.supported"
                                               : "setup.hooks.unsupported",
                                           )}`}
-                                        />
+                                        </Badge>
                                       ))}
                                     </View>
                                   </View>
-                                  <Text class="text-[12px] text-muted-foreground">
+                                  <Text class="text-xs text-muted-foreground">
                                     {route().matcher ?? t("setup.hooks.allTools")}
                                   </Text>
-                                </View>
+                                </Row>
                               )}
                             </Each>
                           </View>
@@ -1205,7 +1281,7 @@ export function HooksPage(props: HooksPageProps) {
                     </Each>
                   </View>
                 </If>
-              </RhCard>
+              </Card>
             </View>
           )}
         </If>
