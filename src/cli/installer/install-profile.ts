@@ -12,7 +12,7 @@ import { namingTomlFile } from '../../core/host-config/toml-fragment';
 import { migrateCodexConfigRecords, planCodexConfigMigration } from './codex-config-migration';
 import { migrateJsonConfigRecords, planJsonConfigMigration } from './json-config-migration';
 import { antigravityDirMatches, pathRecordIsCurrent, pathRecordKey, pathRecordsDigest, readPathRecords, readPathRecordSet, registerSupportedPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
-import { HostConfigError, type FileRecord, type FragmentRecord, type HostPath, type PathCommitted, type PathRecord, type PathRecordHost, type PathRecordKind, type RetiredMaterial, type Sha256 } from '../../core/host-config/types';
+import { fragmentHasOwnershipProof, HostConfigError, type FileRecord, type FragmentRecord, type HostPath, type PathCommitted, type PathRecord, type PathRecordHost, type PathRecordKind, type RetiredMaterial, type Sha256 } from '../../core/host-config/types';
 import type { TargetId } from './types';
 import { globalContextBackupEligible, globalContextPath } from './global-context';
 import { acquireRuntimeTransactionLock, assertRuntimeTransactionContext, globalRuntimeScope, runtimeTransactionLockRelativePath, runtimeTransactionRoot, withRuntimeTransactionContext, type RuntimeTransactionContext, type RuntimeTransactionLock, type RuntimeTransactionScope } from '../../effects/locking/runtime-transaction-lock';
@@ -1135,7 +1135,10 @@ function retirementPreviewItems(
   const keptSet = new Set(entry.kept ?? []);
   if (entry.action === 'kept_edited') {
     const selectors = keptSet.size ? [...keptSet] : own.map((fragment) => fragment.selector);
-    return selectors.map((selector) => ({ path: entry.path, selector, action: 'host_config_user_value_kept' as const }));
+    return [
+      ...selectors.map((selector) => ({ path: entry.path, selector, action: 'host_config_user_value_kept' as const })),
+      ...(entry.changed ?? []).map((selector) => ({ path: entry.path, selector, action: 'remove' as const })),
+    ];
   }
   if (entry.action === 'text_removed' || entry.action === 'removed') {
     return own.map((fragment) => ({
@@ -1150,14 +1153,34 @@ function retirementPreviewItems(
   return [];
 }
 
-function previewAdoptedArchitectureRevert(
+function isOwnedClaudeAdapter(record: FragmentRecord): boolean {
+  return record.owner === 'core' && (record.selector.startsWith('hooks.') || record.selector === 'statusLine')
+    && fragmentHasOwnershipProof(record);
+}
+
+/** Revert Claude adapters with a gate write or an exact configuration receipt as proof of ownership. */
+export function retireClaudeHookAdapters(env: NodeJS.ProcessEnv, preview = false) {
+  const path = join(requireHome(env), '.claude', 'settings.json');
+  const migrationOptions = { adoptHooks: 'receipt-only' } as const;
+  if (!preview) migrateJsonConfigRecords(env, [path], migrationOptions);
+  const gate = openHostConfigGate({ env, preview });
+  const own = gate.recorded(path).filter(isOwnedClaudeAdapter);
+  const entries = gate.revert([path], { owner: 'core', selectors: own.map(entry => entry.selector), requireJsonObject: true });
+  const items = entries.flatMap(entry => retirementPreviewItems(entry, own));
+  const adoption = preview ? planJsonConfigMigration(env, [path], migrationOptions)?.files[0]?.adoption : undefined;
+  if (adoption) items.push(...previewAdoptedRetirement(env, path, adoption, isOwnedClaudeAdapter));
+  return { entries, items };
+}
+
+function previewAdoptedRetirement(
   env: NodeJS.ProcessEnv,
   path: string,
   adopted: HostConfigAdoption,
+  select: (fragment: FragmentRecord) => boolean,
 ): CodegraphRetirementPreviewItem[] {
   const resolved = resolveHostPath(hostConfigPaths(env), path);
   const all: FragmentRecord[] = adopted.fragments.map((fragment) => ({ file: resolved, ...fragment }));
-  const own = all.filter((fragment) => fragment.owner === 'architecture');
+  const own = all.filter(select);
   if (!own.length) return [];
   const { observation, bytes } = observeFile(resolved);
   const requestedPresent = lstatSync(resolve(path), { throwIfNoEntry: false }) !== undefined;
@@ -1208,7 +1231,7 @@ export function previewCodegraphHostConfigRetirement(
         }
       } else {
         const migration = planCodexConfigMigration(env);
-        if (migration?.adoption) items.push(...previewAdoptedArchitectureRevert(env, codexPath, migration.adoption));
+        if (migration?.adoption) items.push(...previewAdoptedRetirement(env, codexPath, migration.adoption, fragment => fragment.owner === 'architecture'));
       }
     } catch (error) {
       unplanned.push({ target: 'codex', reason: error instanceof Error ? error.message : String(error) });
@@ -1229,9 +1252,9 @@ export function previewCodegraphHostConfigRetirement(
         }
       }
       if (unrecordedClaude.length) {
-        const migration = planJsonConfigMigration(env, unrecordedClaude);
+        const migration = planJsonConfigMigration(env, unrecordedClaude, { adoptHooks: false });
         for (const file of migration?.files ?? []) {
-          items.push(...previewAdoptedArchitectureRevert(env, file.path, file.adoption));
+          items.push(...previewAdoptedRetirement(env, file.path, file.adoption, fragment => fragment.owner === 'architecture'));
         }
       }
     } catch (error) {
@@ -1308,7 +1331,7 @@ export function retireCodegraphHostConfig(
     }
 
     if (claudePaths.length) {
-      migrateJsonConfigRecords(env, claudePaths);
+      migrateJsonConfigRecords(env, claudePaths, { adoptHooks: false });
       for (const path of claudePaths) {
         pushEntries(gate.revert([path], { owner: 'architecture' }));
       }
@@ -1592,9 +1615,11 @@ export function prepareInstallSelectionSwitch(
   plugins: readonly PluginId[],
   env: NodeJS.ProcessEnv,
   transaction: string,
+  profile: InstallProfile,
 ): readonly string[] {
   migrateCodexConfigRecords(env);
-  migrateJsonConfigRecords(env);
+  // Cloud hook retirement uses only ownership already in the ledger.
+  migrateJsonConfigRecords(env, profile === 'cloud' ? [join(requireHome(env), '.claude.json')] : undefined);
   if (!readInstallState(env)) return [];
   return removeRetiredOwnedSurfaces(plugins, env, transaction);
 }
@@ -1799,7 +1824,8 @@ function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: 
   const adapters = ([
     { path: join(home, '.codex', 'hooks.json'), host: 'codex' },
     { path: join(home, '.claude', 'settings.json'), host: 'claude' },
-  ] as const).filter(({ path, host }) => existsSync(path) && adapterHasRequiredProjection(path, host, env)).map(({ path }) => path);
+  ] as const).filter(({ path, host }) =>
+    (profile === 'local' || host === 'codex') && existsSync(path) && adapterHasRequiredProjection(path, host, env)).map(({ path }) => path);
   const fleet = completeAgentFleetEvidence(home);
   const coreFacades = ownedProbeSkills(catalog, 'core', profile).filter(pkg => pkg.kind === 'facade');
   return probe({
@@ -1808,7 +1834,7 @@ function probeCore(env: NodeJS.ProcessEnv, catalog: SkillSurfaceCatalog, hosts: 
     // The mutation guard is an in-process handler bundled in the canonical copy.
     'guards': allOrNone(home, hosts, ['src/cli/hook/mutation-guard.ts', 'scripts/contract-worktree.sh'], env),
     'handoff': canonicalEvidence(home, hosts, ['references/handoff.md'], env),
-    'host-adapters': adapters,
+    ...(profile === 'local' || adapters.length > 0 ? { 'host-adapters': adapters } : {}),
     'workflow': canonicalEvidence(home, hosts, ['src/core/workflow/profile.ts'], env),
     'core-skills': completeHostSkillSetEvidence(home, hosts, coreFacades, env, refused),
     'agent-fleet': fleet,

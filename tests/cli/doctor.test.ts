@@ -5,6 +5,8 @@ import { installStateStatus, ownerForInstallPath, readInstallState, retireWazaHo
 import { installSelectionCommand, type PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { hashManagedTree } from '../../src/effects/managed-tree';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
+import { jsonFragment } from '../../src/core/host-config/json-fragment';
+import { openHostConfigGate } from '../../src/effects/host-config/gate';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test';
 import * as fs from 'fs';
@@ -26,6 +28,7 @@ import {
   runDoctor,
   type CheckStatus,
   type DoctorPorts,
+  type DoctorReport,
 } from '../../src/cli/commands/doctor';
 import { advisorTimerLogPath, appendAdvisorTimerLog } from '../../src/effects/board/advisor-timer-log';
 import { resolveSeatRuntimeCommand } from '../../src/effects/board/seats-configuration';
@@ -1260,29 +1263,67 @@ describe('doctor command (Phase 1C)', () => {
 });
 
 describe('doctor install profile', () => {
-  test('the cloud profile lists its remote-only commands and reports the Herdr and magpie checks without probing them', () => {
+  test('cloud doctor identifies a retained legacy Claude hook and its file', () => withTempHome('repo-harness-doctor-cloud-hooks', home => {
+    const env = { HOME: home, BUN_INSTALL: path.join(home, '.bun'), REPO_HARNESS_HOME: path.join(home, '.repo-harness') };
+    recordPluginSelection(env, [], [], 'cloud');
+    const settings = path.join(home, '.claude', 'settings.json');
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(settings, JSON.stringify({ hooks: { Stop: [{ hooks: [
+      { type: 'command', command: 'echo user hook' },
+      { type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' },
+    ] }] } }));
+
+    withEnv(env, () => {
+      expect(runDoctor(CLI_PORTS.doctor, home, 'claude').checks.find(check => check.id === 'claude-adapter')).toMatchObject({
+        status: 'warn',
+        detail: `Repo-harness hook entries are present in ${settings} (hooks["Stop"][0].hooks[1]). No targeted rh removal command is available.`,
+      });
+    });
+  }));
+
+  test('the cloud profile reports a retained Codex adapter and skips checks for absent adapters, Herdr, and magpie', () => {
     const envRoot = setupFakeEnvironment('repo-harness-doctor-profile');
     const log = path.join(envRoot.root, 'hc.log');
     try {
       writePathCommand(envRoot.root, envRoot.fakeBin, 'hc', `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexit 1\n`, `@echo %* >> "${log}"\r\n@exit /b 1\r\n`);
       const root = path.join(import.meta.dir, '..', '..');
-      const env = { ...process.env, HOME: envRoot.home, REPO_HARNESS_HOME: path.join(envRoot.home, '.repo-harness'), PATH: `${envRoot.fakeBin}${path.delimiter}${process.env.PATH ?? ''}` };
+      const env = { ...process.env, HOME: envRoot.home, BUN_INSTALL: path.join(envRoot.home, '.bun'),
+        REPO_HARNESS_HOME: path.join(envRoot.home, '.repo-harness'), PATH: `${envRoot.fakeBin}${path.delimiter}${process.env.PATH ?? ''}` };
       const statePath = installStateFixturePath(env);
       const write = (profile: string) => {
         fs.mkdirSync(path.dirname(statePath), { recursive: true });
         fs.writeFileSync(statePath, JSON.stringify({ protocol: 5, ...versions(['architecture', 'product']), selection: ['architecture', 'product'], profile,
           transaction_id: 'doctor-profile', applied_at: '2026-12-01T00:00:00.000Z', previous: null }));
       };
+      const readReport = (): DoctorReport => JSON.parse(spawnSync('bun', [path.join(root, 'src/cli/index.ts'), 'doctor', '--json'], { cwd: envRoot.root, encoding: 'utf-8', env }).stdout);
       const rows = () => {
-        const report = JSON.parse(spawnSync('bun', [path.join(root, 'src/cli/index.ts'), 'doctor', '--json'], { cwd: envRoot.root, encoding: 'utf-8', env }).stdout);
+        const report = readReport();
         return Object.fromEntries(report.checks
-          .filter((entry: { id: string }) => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher', 'board-advisor-timer'].includes(entry.id))
-          .map((entry: { id: string; status: string; remote_only?: string[] }) => [entry.id, entry.id === 'install-profile' ? [entry.status, entry.remote_only ?? null] : entry.status]));
+          .filter(entry => ['install-profile', 'magpie', 'herdr-notify-relay', 'board-attention-watcher', 'board-advisor-timer',
+            'claude-adapter', 'codex-adapter', 'antigravity-native-activation', 'antigravity-direct-command'].includes(entry.id))
+          .map(entry => [entry.id, entry.id === 'install-profile' ? [entry.status, entry.remote_only ?? null] : entry.status]));
       };
       write('cloud');
       expect(rows()).toEqual({
         'install-profile': ['ok', localOnlyCommandPaths(buildProgram())],
         magpie: 'na', 'herdr-notify-relay': 'na', 'board-attention-watcher': 'na', 'board-advisor-timer': 'na',
+        'claude-adapter': 'na', 'codex-adapter': 'na', 'antigravity-native-activation': 'na', 'antigravity-direct-command': 'na',
+      });
+      seedGlobalPackageFixture(env);
+      const codexHooks = path.join(envRoot.home, '.codex', 'hooks.json');
+      fs.mkdirSync(path.dirname(codexHooks), { recursive: true });
+      const { Stop, ...hooks } = buildManagedHooks('codex', env);
+      fs.writeFileSync(codexHooks, JSON.stringify({ hooks }));
+      openHostConfigGate({ env }).apply([{ path: codexHooks, fragments: [
+        { owner: 'core', selector: 'hooks.Stop[default]', kind: 'add', strategy: jsonFragment, value: Stop![0] },
+      ] }]);
+      const installed = fs.readFileSync(codexHooks, 'utf8');
+      expect(rows()).toMatchObject({ 'claude-adapter': 'na', 'codex-adapter': 'ok' });
+      expect(installStateStatus(readInstallState(env)!, env).probes.core?.evidence).toContain(codexHooks);
+      expect(fs.readFileSync(codexHooks, 'utf8')).toBe(installed);
+      fs.writeFileSync(codexHooks, '{ malformed');
+      expect(readReport().checks.find(check => check.id === 'codex-adapter')).toMatchObject({
+        status: 'fail', detail: expect.stringContaining(`${codexHooks}: Could not parse JSON`),
       });
       // Only the read-only tool inventory asks hc for its version; no check reads seats or timers.
       const calls = fs.existsSync(log) ? fs.readFileSync(log, 'utf-8').split('\n').filter(Boolean) : [];

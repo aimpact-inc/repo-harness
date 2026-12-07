@@ -8,6 +8,7 @@
 
 import { bunGlobalPackageRoot, expectedSkillProjections, skillLinkMatches, type SkillProjection } from '../installer/skill-projection';
 import { defaultPluginSelection, installStateStatus, readInstallState, type InstallState } from '../installer/install-profile';
+import { openHostConfigGate } from '../../effects/host-config/gate';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../../effects/host-config/install-state';
 import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
@@ -23,7 +24,9 @@ import { piAgentDir } from '../../effects/pi-agent-dir';
 import { agyProbeEnv } from '../../effects/board/seats-catalog';
 
 import * as fs from 'fs';
+import { isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
 import { parseJsonText } from '../../core/evidence/file-syntax';
+import { isRecord } from '../../core/evidence/is-record';
 import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
@@ -392,10 +395,54 @@ function checkCliUpdate(target: DoctorTarget): DoctorCheckResult {
   return { id, describe, status: 'ok', detail: `current=${CLI_VERSION}; latest=${latest.version}` };
 }
 
-function checkTargetInstall(target: (typeof ALL_TARGETS)[number]): DoctorCheckResult {
-  const det = target.detect('global');
+function checkCloudClaudeHooks(file: string | undefined, inactive: DoctorCheckResult): DoctorCheckResult {
+  if (!file || !fs.existsSync(file)) return inactive;
+  try {
+    const settings = parseJsonText(fs.readFileSync(file, 'utf8'), file);
+    if (!isRecord(settings)) return { ...inactive, status: 'fail', detail: `${file}: the file is not a JSON object` };
+    const entries: string[] = [];
+    for (const [event, blocks] of Object.entries(isRecord(settings.hooks) ? settings.hooks : {})) {
+      if (!Array.isArray(blocks)) continue;
+      for (const [blockIndex, block] of blocks.entries()) {
+        if (!isRecord(block) || !Array.isArray(block.hooks)) continue;
+        for (const [index, hook] of block.hooks.entries()) {
+          if (isRecord(hook) && isRepoHarnessManagedHookCommand(hook.command)) {
+            entries.push(`hooks[${JSON.stringify(event)}][${blockIndex}].hooks[${index}]`);
+          }
+        }
+      }
+    }
+    if (isRecord(settings.statusLine) && isRepoHarnessManagedHookCommand(settings.statusLine.command)) entries.push('statusLine');
+    if (!entries.length) return inactive;
+    return {
+      ...inactive, status: 'warn',
+      detail: `Repo-harness hook entries are present in ${file} (${entries.join(', ')}). No targeted rh removal command is available.`,
+    };
+  } catch (error) {
+    return { ...inactive, status: 'fail', detail: (error as Error).message };
+  }
+}
+
+function checkTargetInstall(target: (typeof ALL_TARGETS)[number], cloud: boolean, securityReport: SecurityScanReport): DoctorCheckResult {
   const id = `${target.id}-adapter`;
   const describe = `${target.displayName} global adapter`;
+  const inactive = { id, describe, status: 'na' as const, detail: 'The cloud profile installs no hook adapters.' };
+  const det = target.detect('global');
+  if (cloud && target.id === 'claude') return checkCloudClaudeHooks(det.configPath, inactive);
+  if (cloud && !det.alreadyConfigured) {
+    const diagnostic = securityReport.findings.find(finding => finding.filePath === det.configPath && finding.ruleId === 'invalid-json');
+    if (diagnostic) {
+      try {
+        const recorded = openHostConfigGate().recorded(diagnostic.filePath);
+        if (recorded.some(entry => entry.owner === 'core' && entry.selector.startsWith('hooks.'))) {
+          return { id, describe, status: 'fail', detail: `${diagnostic.filePath}: ${diagnostic.summary}` };
+        }
+      } catch (error) {
+        return { id, describe, status: 'fail', detail: (error as Error).message };
+      }
+    }
+    return inactive;
+  }
   if (!det.installed) {
     return {
       id,
@@ -415,9 +462,10 @@ function checkTargetInstall(target: (typeof ALL_TARGETS)[number]): DoctorCheckRe
   const projection = inspectManagedProjection(det.configPath, target.id);
   if (projection.error) return { id, describe, status: 'fail', detail: projection.error };
   if (projection.status === 'drift') {
+    const reinstall = `rh install --target ${target.id} ${cloud ? '--profile local' : '--location global'}`;
     return {
       id, describe, status: 'warn',
-      detail: `projection mismatch: ${projection.mismatches.map(formatManagedHookProjectionMismatch).join('; ')}. Reinstall hooks: rh install --target ${target.id} --location global. Replace hook-lib path callers with rh run <helper>.`,
+      detail: `projection mismatch: ${projection.mismatches.map(formatManagedHookProjectionMismatch).join('; ')}. Reinstall hooks: ${reinstall}. Replace hook-lib path callers with rh run <helper>.`,
     };
   }
   return { id, describe, status: 'ok', detail: `installed at ${det.configPath}` };
@@ -780,10 +828,10 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
   checks.push(checkCliUpdate(target));
   for (const target of ALL_TARGETS) {
     if (target.supportsLocation('global')) {
-      checks.push(checkTargetInstall(target));
+      checks.push(checkTargetInstall(target, cloud, securityReport));
     }
   }
-  checks.push(checkCodexTrustState(), ...checkAntigravityHooks(), checkAntigravityGlobalRules(), checkAntigravitySkills());
+  checks.push(checkCodexTrustState(), ...checkAntigravityHooks(process.env, cloud), checkAntigravityGlobalRules(), checkAntigravitySkills());
   checks.push(...checkArchitectureProjectionSelection(process.env));
   checks.push(checkSecurityConfig(securityReport));
   checks.push(checkTypedHookRoutes(cwd));

@@ -44,6 +44,8 @@ function validFragment(value: unknown): boolean {
   return isObject(value) && isText(value.file) && isText(value.owner) && isText(value.selector)
     && ['add', 'refresh', 'override'].includes(value.kind as string) && isText(value.inserted) && validCreated(value.selector, value.created)
     && (value.preimage === undefined || isText(value.preimage))
+    && (value.historical_ownership === undefined || (value.historical_ownership === 'receipt'
+      && isText(value.preimage) && value.preimage !== '' && value.inserted !== ''))
     && (value.separator === undefined || value.separator === '\n' || value.separator === '\r\n');
 }
 

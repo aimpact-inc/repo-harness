@@ -10,7 +10,7 @@ import { existsSync, lstatSync } from 'fs';
 import { createInterface } from 'readline/promises';
 import { assertOverridesCarried, formatHostConfigPreview, previewHostConfig, resolveOverrides } from './commands/install';
 import { planPiPackage } from './installer/pi-package';
-import { migrateRuntimeHostConfig } from './installer/install-profile';
+import { migrateRuntimeHostConfig, retireClaudeHookAdapters } from './installer/install-profile';
 import { installStatePendingMigration, migrateInstallState, planInstallStateMigration } from './installer/install-state-migration';
 import { requireHome } from '../effects/repo-harness-home';
 import { parsePluginList, selectionLabel, type PluginId, type PluginSelection } from '../core/skill-surface/plugin-manifest';
@@ -129,18 +129,20 @@ export function runTransactionalSelectionProjection(
   // An invalid XDG_STATE_HOME must fail before the lock creates transaction state.
   providerSkillLock(transactionEnv.HOME!, transactionEnv);
   return withRuntimeTransactionLock(globalRuntimeScope(transactionEnv), (lock) => {
+    const profile = options.profile ?? installStateForPlanning(transactionEnv)?.profile ?? 'local';
+    if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The one-shot state migration commits on its own before the snapshot, so a rollback keeps it.
-    migrateInstallState(transactionEnv);
-    if (options.hostAdapters !== false) migrateRuntimeHostConfig(transactionEnv);
+    migrateInstallState(transactionEnv, undefined, profile);
+    if (profile === 'local' && options.hostAdapters !== false) migrateRuntimeHostConfig(transactionEnv);
     const transaction = beginInstallHostTransaction(runtimeHostMutationPaths(transactionEnv), transactionEnv, { runtimeLock: lock });
     const rollback = (cause: unknown) => rollbackRuntimeTransaction(transaction, cause);
     let result: GlobalRuntimeResult;
     try {
       withHostConfigFileTransaction(transaction.backup_root, () => {
-        prepareInstallSelectionSwitch(selected.record, transactionEnv, transaction.backup_root);
+        prepareInstallSelectionSwitch(selected.record, transactionEnv, transaction.backup_root, profile);
       });
       if (plugins.includes('architecture')) registerArchitecturePlugin();
-      result = runGlobalRuntimeSetup({ ...options, plugins, runtimeLock: lock, transaction: transaction.backup_root });
+      result = runGlobalRuntimeSetup({ ...options, profile, plugins, runtimeLock: lock, transaction: transaction.backup_root });
     } catch (error) {
       rollback(error);
       throw error;
@@ -192,11 +194,9 @@ function runtimeHostTransactionEnv(env: NodeJS.ProcessEnv | undefined): NodeJS.P
   };
 }
 
-/** The one-shot state migration under the runtime lock, for an entry point that reads the state before its transaction. */
-export function migrateInstallStateLocked(env: NodeJS.ProcessEnv): void {
-  // An invalid XDG_STATE_HOME must fail before the lock creates transaction state.
-  providerSkillLock(requireHome(env), env);
-  withRuntimeTransactionLock(globalRuntimeScope(env), () => migrateInstallState(env));
+/** Read the state as the migration would leave it, before the transaction makes any writes. */
+export function installStateForPlanning(env: NodeJS.ProcessEnv): InstallState | null {
+  return (installStatePendingMigration(env) ? planInstallStateMigration(env)?.state : undefined) ?? readInstallState(env);
 }
 
 function runtimeHostMutationPaths(env: NodeJS.ProcessEnv): readonly string[] {
@@ -234,8 +234,10 @@ export function runTransactionalRuntimeRefresh(
   // An invalid XDG_STATE_HOME must fail before the lock creates transaction state.
   providerSkillLock(transactionEnv.HOME!, transactionEnv);
   return withRuntimeTransactionLock(globalRuntimeScope(transactionEnv), (lock) => {
+    const profile = options.profile ?? installStateForPlanning(transactionEnv)?.profile ?? 'local';
+    if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The one-shot state migration commits on its own before the snapshot, so a rollback keeps it.
-    migrateInstallState(transactionEnv);
+    migrateInstallState(transactionEnv, undefined, profile);
     let plugins: readonly PluginId[];
     // Null when the caller passes its own plugin set; then the recorded state does not change.
     let recordedSelection: { readonly state: InstallState; readonly resolved: SelectionResolution } | null = null;
@@ -250,7 +252,7 @@ export function runTransactionalRuntimeRefresh(
     }
     assertArchitecturePolicySelection(options.cwd ?? process.cwd(), plugins, transactionEnv);
     preflight?.(transactionEnv, plugins);
-    if (options.hostAdapters !== false) migrateRuntimeHostConfig(transactionEnv);
+    if (profile === 'local' && options.hostAdapters !== false) migrateRuntimeHostConfig(transactionEnv);
     if (plugins.includes('architecture')) registerArchitecturePlugin();
     const retirement = options.updateMode ? planAntigravitySeatAgentUpdate(options.target ?? 'both', transactionEnv, false) : undefined;
     const transaction = beginInstallHostTransaction(runtimeHostMutationPaths(transactionEnv), transactionEnv, { runtimeLock: lock });
@@ -259,7 +261,7 @@ export function runTransactionalRuntimeRefresh(
     try {
       cleanup = retirement && applyAntigravitySeatAgentRetirement(retirement, transactionEnv, transaction.backup_root);
       result = withHostConfigFileTransaction(transaction.backup_root, () =>
-        setup({ ...options, plugins, runtimeLock: lock, transaction: transaction.backup_root, candidateHandoff: candidateHandoffContext(transaction, lock), mcpLocalConfigCheck }));
+        setup({ ...options, profile, plugins, runtimeLock: lock, transaction: transaction.backup_root, candidateHandoff: candidateHandoffContext(transaction, lock), mcpLocalConfigCheck }));
     } catch (error) {
       rollbackRuntimeTransaction(transaction, error);
       throw error;
@@ -334,15 +336,13 @@ export async function runGlobalRuntimeBootstrap(
   cmd?: OptionSourceLookup,
 ): Promise<never> {
   const target = assertTarget(rawOpts.target, 'install');
-  const hostAdapters = rawOpts.hooks === false ? null : target;
+  const current = installStateForPlanning(process.env);
+  const profile = rawOpts.profile === undefined ? current?.profile ?? 'local' : parseInstallProfile(rawOpts.profile);
+  const hostAdapters = profile === 'cloud' || rawOpts.hooks === false ? null : target;
   const overrides = resolveOverrides(rawOpts.override ?? [], process.env);
   assertOverridesCarried(hostAdapters, overrides, process.env);
-  if (rawOpts.dryRun !== true) migrateInstallStateLocked(process.env);
-  // A dry run on a protocol 3 state plans with the migration's projection and writes nothing.
-  const projected = rawOpts.dryRun === true && installStatePendingMigration(process.env) ? planInstallStateMigration(process.env) : null;
-  const current = projected?.state ?? readInstallState();
-  const profile = rawOpts.profile === undefined ? current?.profile ?? 'local' : parseInstallProfile(rawOpts.profile);
   const selection = installSelection(profile, target, rawOpts.plugins);
+  const cloudRetirement = profile === 'cloud' ? retireClaudeHookAdapters(process.env, true) : undefined;
   const resolved = resolveRecordedSelection({ selection, plugins: current?.plugins ?? [] }, target);
   const { run: plugins, record } = resolved;
   assertArchitecturePolicySelection(process.cwd(), plugins);
@@ -354,7 +354,10 @@ export async function runGlobalRuntimeBootstrap(
   if (rawOpts.dryRun === true) {
     const removedDanglingSkillLinks = rawOpts.syncSkill === false ? [] : planSkillSync(plugins, process.env, undefined, undefined, profile).retired
       .filter(path => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() && !existsSync(path));
-    const hostConfig = previewHostConfig(hostAdapters, overrides, process.env);
+    const adapters = previewHostConfig(hostAdapters, overrides, process.env);
+    const hostConfig = cloudRetirement
+      ? { ...adapters, items: cloudRetirement.items }
+      : adapters;
     if (rawOpts.json === true) console.log(JSON.stringify({ ...plan, profile, removedDanglingSkillLinks, host_config: hostConfig }, null, 2));
     else {
       console.log(`[profile] ${profile}`);

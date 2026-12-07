@@ -269,10 +269,14 @@ function probeAntigravityGuard(command: string): boolean {
   }
 }
 
-export function checkAntigravityHooks(env: NodeJS.ProcessEnv = process.env): readonly [AntigravityCheck, AntigravityCheck] {
+export function checkAntigravityHooks(env: NodeJS.ProcessEnv = process.env, cloud = false): readonly [AntigravityCheck, AntigravityCheck] {
   const native = { id: 'antigravity-native-activation', describe: 'Antigravity on-disk hook activation' };
   const shell = process.platform === 'win32' ? 'Windows command' : 'Bash';
   const direct = { id: 'antigravity-direct-command', describe: `Antigravity direct ${shell} guard` };
+  if (cloud) {
+    const detail = 'The cloud profile installs no hook adapters.';
+    return [{ ...native, status: 'na', detail }, { ...direct, status: 'na', detail }];
+  }
   const live = 'Live-session reload is unverified.';
   let member: unknown;
   try { member = readAntigravityHooks(env).value; }

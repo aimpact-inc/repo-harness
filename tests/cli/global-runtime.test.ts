@@ -805,6 +805,29 @@ describe('one-shot CodeGraph host-config retirement in rh update', () => {
     });
   }, 60_000);
 
+  test('cloud update previews and retires recorded CodeGraph entries with adapters off', () => {
+    withCodegraphHome(({ root, env, codexConfig, claudeJson, claudeSettings, antigravityMcp }) => {
+      recordPluginSelection(env, ['architecture'], ['architecture'], 'cloud');
+      const paths = [codexConfig, claudeJson, claudeSettings, antigravityMcp];
+      const cli = join(import.meta.dir, '../../src/cli/index.ts');
+      const preview = (extra: string[]) => {
+        const result = spawnSync(process.execPath, [cli, 'update', '--dry-run', '--json', ...extra], { cwd: root, env, encoding: 'utf8' });
+        expect(result.status, result.stdout + result.stderr).toBe(0);
+        return JSON.parse(result.stdout).host_config.items.filter(({ selector }: { selector: string }) => selector.includes('codegraph'));
+      };
+      expect(preview([]).map(({ path, action }: { path: string; action: string }) => [path, action]))
+        .toEqual(paths.map(path => [path, 'remove']));
+      expect(preview(['--no-hooks'])).toEqual([]);
+
+      const updated = runGlobalRuntimeSetup({
+        cwd: root, env, plugins: ['architecture'], updateMode: true, installCli: false, syncSkill: false, externalSkills: false,
+      });
+      expect(updated.exitCode, updated.stdout + updated.stderr).toBe(0);
+      expect(updated.steps.find(step => step.step === 'install host adapters')?.status).toBe('skipped');
+      expect(readLedger(hostConfigPaths(env)).fragments.filter(fragment => fragment.owner === 'architecture')).toEqual([]);
+    });
+  }, 60_000);
+
   test('rh update --dry-run previews ledger-gated CodeGraph retirements per --target (including --target antigravity) without writing', () => {
     const cli = join(import.meta.dir, '../../src/cli/index.ts');
     withCodegraphHome(({ root, env, codexConfig, claudeJson, claudeSettings, antigravityMcp }) => {
