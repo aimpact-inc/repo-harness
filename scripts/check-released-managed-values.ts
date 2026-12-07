@@ -834,7 +834,9 @@ export async function buildReleasedManagedValues(repoRoot: string, refs?: readon
   const packageScripts = new Map<string, Set<string>>();
   const referenceConfigs = new Map<string, Set<string>>();
   const gitignoreBlocks = new Set<string>();
-  const retiredSections = new Map<string, { readonly rules: readonly string[]; readonly bases: Set<string> }>();
+  // One section per header and rule list: a release that adds a retired rule keeps the earlier
+  // releases' sections, and each base block pairs only with the rules of its own release.
+  const retiredSections = new Map<string, { readonly header: string; readonly rules: readonly string[]; readonly bases: Set<string> }>();
   const userExcludesBlocks = new Set<string>();
   const rulesBlocks = new Set<string>();
   const customRulesBlocks = new Set<string>();
@@ -870,12 +872,10 @@ export async function buildReleasedManagedValues(repoRoot: string, refs?: readon
       const ts = tsGitignore(tree);
       for (const block of ts?.blocks ?? []) gitignoreBlocks.add(blockFingerprint(block));
       if (ts?.retired) {
-        const section = retiredSections.get(ts.retired.header) ?? { rules: ts.retired.rules, bases: new Set<string>() };
-        if (JSON.stringify(section.rules) !== JSON.stringify(ts.retired.rules)) {
-          throw new Error(`${tag}: the retired rules under "${ts.retired.header}" changed; record the rules per header and release`);
-        }
+        const key = JSON.stringify([ts.retired.header, ts.retired.rules]);
+        const section = retiredSections.get(key) ?? { header: ts.retired.header, rules: ts.retired.rules, bases: new Set<string>() };
         for (const block of ts.blocks) section.bases.add(blockFingerprint(block));
-        retiredSections.set(ts.retired.header, section);
+        retiredSections.set(key, section);
       }
       if (ts?.userExcludesBlock) userExcludesBlocks.add(blockFingerprint(ts.userExcludesBlock));
 
@@ -899,9 +899,9 @@ export async function buildReleasedManagedValues(repoRoot: string, refs?: readon
     referenceConfigs: record(referenceConfigs),
     projectGitignoreBlock: {
       blocks: sorted(gitignoreBlocks),
-      retiredSections: [...retiredSections.keys()].sort().map((header) => {
-        const section = retiredSections.get(header)!;
-        return { header, rules: section.rules, bases: sorted(section.bases) };
+      retiredSections: [...retiredSections.keys()].sort().map((key) => {
+        const section = retiredSections.get(key)!;
+        return { header: section.header, rules: section.rules, bases: sorted(section.bases) };
       }),
     },
     userExcludesBlock: { blocks: sorted(userExcludesBlocks) },

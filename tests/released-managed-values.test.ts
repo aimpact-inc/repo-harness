@@ -34,6 +34,20 @@ describe("released managed values", () => {
     ]);
   }, 60_000);
 
+  test("a release that adds a retired rule under the same header keeps one section per rule list", async () => {
+    // v0.39.2 and HEAD use the same header; HEAD adds the CodeGraph rules (#4059).
+    const built = await buildReleasedManagedValues(REPO_ROOT, ["v0.39.2", "HEAD"]);
+    const sections = built.projectGitignoreBlock.retiredSections;
+    expect(sections.map((section) => section.header)).toEqual([
+      "# Retired runtime state that still exists; rh upgrade lists these files",
+      "# Retired runtime state that still exists; rh upgrade lists these files",
+    ]);
+    const [withCodegraph, without] = sections[0]!.rules.includes(".codegraph/") ? [sections[0]!, sections[1]!] : [sections[1]!, sections[0]!];
+    expect(without.rules).not.toContain(".codegraph/");
+    expect(withCodegraph.rules).toEqual([...without.rules, ".codegraph/", ".claude/.codegraph-state/"]);
+    for (const section of sections) expect(section.bases.length).toBeGreaterThan(0);
+  }, 60_000);
+
   test("a missing or malformed released values file fails closed", () => {
     const dir = tmpWorkspace("released-values-file");
     try {
