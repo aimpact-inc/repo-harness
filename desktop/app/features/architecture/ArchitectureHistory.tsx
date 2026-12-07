@@ -365,13 +365,13 @@ function MilestoneChips(props: {
   return (
     <View class="flex-row flex-wrap gap-1">
       <If when={delta.added.length > 0}>
-        <Badge variant="success">{`+${delta.added.length}`}</Badge>
+        <Badge variant="outline">{`+${delta.added.length}`}</Badge>
       </If>
       <If when={delta.removed.length > 0}>
         <Badge variant="destructive">{`−${delta.removed.length}`}</Badge>
       </If>
       <If when={delta.renamed.length > 0}>
-        <Badge variant="warning">{`~${delta.renamed.length}`}</Badge>
+        <Badge variant="outline">{`~${delta.renamed.length}`}</Badge>
       </If>
       <If when={inside > 0}>
         <Badge variant="outline">{`•${inside}`}</Badge>
@@ -385,7 +385,7 @@ function MilestoneChips(props: {
         </Badge>
       </If>
       <If when={props.skipped !== null && props.skipped > 0}>
-        <Badge variant="warning">
+        <Badge variant="outline">
           {t("architecture.history.chip.gap", {
             count: props.skipped!,
             rev: short(delta.baseRev),

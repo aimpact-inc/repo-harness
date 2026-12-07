@@ -1,4 +1,4 @@
-import { Clipboard, openUrl, signal, Text, View, type JSX } from "nsh";
+import { Text, View, type JSX } from "nsh";
 import {
   ARCHITECTURE_VIOLATION_READS,
   architectureViolationCommand,
@@ -8,8 +8,10 @@ import {
   type ArchitectureMapV1,
   type ArchitectureViolationsLayerV1,
 } from "@rh/core/operator/architecture-map";
+import { CommandLine } from "../../components/CommandLine";
+import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { Alert, AlertDescription, Badge, Button, Card, Icon } from "../../ui";
+import { Alert, AlertDescription, Badge, Button, Card } from "../../ui";
 import { impactLines, impactTargets, type MapLayerId } from "./architecture-map-layers";
 
 /** Zoom of the first view: a 13 px title shows at 11 px. */
@@ -111,56 +113,8 @@ export function Note(props: {
 
 export type ViolationPart = keyof ArchitectureViolationsLayerV1;
 
-/** A pull request (or any page) opened in the browser, drawn as the kit's link button. */
-export function PullRequestLink(props: { readonly href: string; readonly label: string }) {
-  return (
-    <Button
-      variant="link"
-      size="xs"
-      class="self-start px-0"
-      accessibilityLabel={props.label}
-      onPress={() => {
-        void openUrl(props.href).catch(() => {});
-      }}
-    >
-      {props.label}
-      <Icon name="external-link" class="size-3" />
-    </Button>
-  );
-}
-
-/** The CLI read that reports a violation part, with a button that copies it. */
 export function FixCommand(props: { readonly part: ViolationPart }) {
-  const command = () => architectureViolationCommand(props.part);
-  const status = signal<"idle" | "copied" | "failed">("idle");
-  const settle = (next: "copied" | "failed") => {
-    status.set(next);
-    setTimeout(() => status.set("idle"), 1800);
-  };
-  return (
-    <Card variant="muted" size="xs" class="flex-row items-center justify-between gap-2">
-      <View class="flex-row items-baseline gap-2 flex-1 min-w-0">
-        <Text class="font-mono text-xs text-muted-foreground">$</Text>
-        <Text class="font-mono text-xs text-strong flex-1 min-w-0">{command()}</Text>
-      </View>
-      <Button
-        variant="ghost"
-        size="sm"
-        onPress={() => {
-          void Clipboard.writeText(command())
-            .then((res) => settle(res === "failed" ? "failed" : "copied"))
-            .catch(() => settle("failed"));
-        }}
-      >
-        <Icon name={status() === "copied" ? "check" : "copy"} />
-        {status() === "copied"
-          ? t("copy.copied")
-          : status() === "failed"
-            ? t("copy.failed")
-            : t("architecture.inspector.command")}
-      </Button>
-    </Card>
-  );
+  return <CommandLine command={architectureViolationCommand(props.part)} copyLabel={t("architecture.inspector.command")} />;
 }
 
 export function nodeSize(
@@ -452,7 +406,7 @@ function RelatedPullRequests(props: {
           <Each of={related()} key={(item) => String(item.pr.number)}>
             {(item) => (
               <View class="gap-0.5">
-                <PullRequestLink href={item().pr.url} label={`#${item().pr.number} ${item().pr.title}`} />
+                <ExternalLink href={item().pr.url} label={`#${item().pr.number} ${item().pr.title}`} />
                 <Text class="text-xs text-muted-foreground">{item().text}</Text>
               </View>
             )}

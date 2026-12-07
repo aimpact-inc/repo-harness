@@ -6,10 +6,11 @@ import type {
   ArchitectureMapV1,
   ArchitecturePullRequestImpactV1,
 } from "@rh/core/operator/architecture-map";
+import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Alert, AlertDescription, AlertTitle, Button, Card, Select, Separator, Spinner, type SelectOption } from "../../ui";
 import { ArchitectureLayers } from "./ArchitectureLayers";
-import { counted, Gap, Note, PullRequestLink } from "./ArchitectureMapParts";
+import { counted, Gap, Note } from "./ArchitectureMapParts";
 import { ArchitectureModules } from "./ArchitectureModules";
 import { ArchitectureSequence, SequenceLensTools } from "./ArchitectureSequence";
 import { ArchitectureTopology, TopologyLensTools } from "./ArchitectureTopology";
@@ -423,7 +424,7 @@ function LayerSummary(props: {
         <If when={chosen}>
           {(pr) => (
             <View class="gap-1.5">
-              <PullRequestLink href={pr().url} label={`#${pr().number} ${pr().title}`} />
+              <ExternalLink href={pr().url} label={`#${pr().number} ${pr().title}`} />
               <If when={pr().head_sha !== null}>
                 <Text class="font-mono text-xs text-muted-foreground">
                   {pr().head_sha!.slice(0, 12)}

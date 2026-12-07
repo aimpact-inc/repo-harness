@@ -21,7 +21,6 @@ const SCREEN_DIRS = ["app/shell", "app/features", "app/desktop", "app/components
 
 export const LEGACY_SCREENS = [
   "app/desktop/StartupErrorView.tsx",
-  "app/features/architecture/ArchitectureMap.tsx",
   "app/features/board/BoardOffice.tsx",
   "app/features/board/BoardPage.tsx",
   "app/features/board/OfficeAdvisorDialog.tsx",

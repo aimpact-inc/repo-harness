@@ -25,7 +25,6 @@ import {
   Badge,
   Button,
   Card,
-  CardAction,
   CardContent,
   CardHeader,
   CardTitle,
@@ -284,11 +283,11 @@ function ModuleList(props: {
         <Each of={domainEntries()} key={([domain]) => domain}>
           {(entry) => (
             <Card size="sm">
-              <CardHeader>
-                <CardTitle>{entry()[0]}</CardTitle>
-                <CardAction>
-                  <Badge variant="secondary">{String(entry()[1].length)}</Badge>
-                </CardAction>
+              <CardHeader class="flex-row items-start justify-between gap-2">
+                <View class="min-w-0 flex-1">
+                  <CardTitle>{entry()[0]}</CardTitle>
+                </View>
+                <Badge variant="secondary">{String(entry()[1].length)}</Badge>
               </CardHeader>
               <CardContent class="gap-2">
                 <Each of={entry()[1]} key={(m) => m.id}>
