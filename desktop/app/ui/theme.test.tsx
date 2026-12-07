@@ -217,6 +217,15 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
             "selected outline button",
           ),
         },
+        {
+          pair: "Button(link, selected)",
+          ratio: contrastColors(
+            app.spanStyle("id:btn-link-selected >> text:Selected Link").color,
+            app.viewStyle("id:btn-link-selected")?.backgroundColor,
+            pageBg,
+            "selected link button",
+          ),
+        },
       ];
       const renderedFailures = renderedPairs
         .filter((entry) => entry.ratio < 4.5)
@@ -243,6 +252,7 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(fill("btn-destructive-selected")).toBe(LIGHT_TOKENS.accent);
     expect(text("btn-destructive-selected", "Selected Destructive")).toBe(LIGHT_TOKENS["accent-foreground"]);
     expect(fill("btn-outline-selected")).toBe(LIGHT_TOKENS.accent);
+    expect(fill("btn-link-selected")).toBe(LIGHT_TOKENS.accent);
     expect(fill("btn-link")).toBeNull();
     expect(text("btn-link", "Link")).toBe(LIGHT_TOKENS.link);
     expect(fill("sidebar")).toBe(LIGHT_TOKENS.sidebar);
@@ -282,6 +292,8 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(fill("btn-destructive-selected")).toBe(DARK_TOKENS.input);
     expect(text("btn-destructive-selected", "Selected Destructive")).toBe(DARK_TOKENS["accent-foreground"]);
     expect(fill("btn-outline-selected")).toBe(DARK_TOKENS.input);
+    expect(fill("btn-link-selected")).toBe(DARK_TOKENS.accent);
+    expect(text("btn-link-selected", "Selected Link")).toBe(DARK_TOKENS.link);
     expect(text("btn-link", "Link")).toBe(DARK_TOKENS.link);
     expect(fill("card")).toBe(DARK_TOKENS.card);
   });

@@ -68,7 +68,6 @@ import {
   Item,
   ItemActions,
   ItemContent,
-  ItemDescription,
   ItemHeader,
   ItemMedia,
   ItemTitle,
@@ -312,7 +311,7 @@ function SeatHeader(props: {
       </ItemMedia>
       <ItemContent class="gap-0.5">
         <ItemTitle>{t(`seats.${props.seat}.title`)}</ItemTitle>
-        <ItemDescription class="text-xs">{t(`seats.${props.seat}.duty`)}</ItemDescription>
+        <Text class="text-xs text-muted-foreground">{t(`seats.${props.seat}.duty`)}</Text>
       </ItemContent>
       <ItemActions>
         <If when={props.overridden}>
@@ -901,7 +900,7 @@ function SeatCard(props: {
                                 </If>
                               </ItemTitle>
                               <If when={detail() !== ""}>
-                                <ItemDescription class="text-xs">{detail()}</ItemDescription>
+                                <Text class="text-xs text-muted-foreground">{detail()}</Text>
                               </If>
                             </ItemContent>
                             <ItemActions>

@@ -84,7 +84,8 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Tab layout pane, seat picker, runtime, model, advisor, effort, explorer and credit-mode choices | `Button` `outline` `sm` with `selected` (`selected:bg-accent`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Tab layout pane buttons (the seat picker) | `Button` `outline` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Runtime, model, advisor, effort, explorer and credit-mode choices | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Picking another seat | Instant swap of the seat card's content | Identical |
 | Tool, fleet role and configured-seat switches | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
 | Model, instruction, threshold and Pi model fields | `Input` field frame `motion.color` and the focus ring | No transition |

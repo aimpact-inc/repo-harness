@@ -104,7 +104,8 @@ NSH has no DOM, no `asChild` and no CSS cascade, so a few shapes differ. Each ke
   `text-success-text`, `text-warning-text` and `text-danger-text`.
 - **A selected `Button` in dark takes `input`.** shadcn/ui writes `selected:bg-accent` for both appearances. Paper &
   Ink's dark `accent` equals its `secondary` fill and is within a few steps of the outline's `input/30`, so a selected
-  button there would look unselected; `theme.test.tsx` holds the fill and its text contrast.
+  button there would look unselected. A selected `link` keeps `accent`: its `link` text on `input` is below `4.5:1`.
+  `theme.test.tsx` holds the fills and their text contrast.
 - **`Card` is `rounded-lg`** (`12` pt), Paper & Ink's card radius; shadcn/ui's `rounded-xl` would be `18` pt here.
 - **Text children follow their signals.** byok-sdk's kit reads a component's children once, so `<Badge>{ready() ? "Ready" : "Loading"}</Badge>`
   kept its first words. Every component here renders its children in a binding (`() => renderContent(...)`), as
