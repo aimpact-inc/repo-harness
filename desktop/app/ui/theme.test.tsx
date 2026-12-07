@@ -79,9 +79,10 @@ const BODY_PAIRS: readonly Pair[] = [
 ];
 
 /**
- * Status text, 4.5:1. Paper & Ink keeps a fill step (`success`, `warning`, `destructive`) and a text step
- * (`success-text`, `warning-text`, `danger-text`) per status; the kit writes status words in the text step: on the page,
- * on a card and on the badges' own `/15` tint. White sits on the filled destructive button and badge.
+ * Status text, 4.5:1. Paper & Ink keeps a fill step (`success`, `warning`, `destructive`, `info`) and a text step
+ * (`success-text`, `warning-text`, `danger-text`, `info-text`) per status; the kit writes status words and `StatusIcon`
+ * marks in the text step: on the page, on a card and on the badges' own `/15` tint. `StatusIcon` `accent` draws in
+ * `brand-text`. White sits on the filled destructive button and badge.
  */
 function statusPairs(scheme: "light" | "dark"): readonly Pair[] {
   return [
@@ -93,6 +94,11 @@ function statusPairs(scheme: "light" | "dark"): readonly Pair[] {
     ["danger-text", "card"],
     ["success-text", "success/15", "card"],
     ["warning-text", "warning/15", "card"],
+    ["info-text", "background"],
+    ["info-text", "card"],
+    ["info-text", "info/15", "card"],
+    ["brand-text", "background"],
+    ["brand-text", "card"],
     ["white", scheme === "light" ? "destructive" : "destructive/60", "card"],
   ];
 }
@@ -234,6 +240,8 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(fill("btn-destructive-selected")).toBe(LIGHT_TOKENS.accent);
     expect(text("btn-destructive-selected", "Selected Destructive")).toBe(LIGHT_TOKENS["accent-foreground"]);
     expect(fill("btn-link")).toBeNull();
+    // `overlay` marks its selection with a ring only: the picture under the hit area stays visible.
+    expect(fill("btn-overlay-selected")).toBeNull();
     expect(text("btn-link", "Link")).toBe(LIGHT_TOKENS.link);
     expect(fill("sidebar")).toBe(LIGHT_TOKENS.sidebar);
     expect(text("sidebar", "Section")).toBe(LIGHT_TOKENS["muted-foreground"]);
@@ -247,6 +255,7 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(fill("badge-destructive")).toBe(LIGHT_TOKENS.destructive);
     expect(text("badge-success", "Success")).toBe(LIGHT_TOKENS["success-text"]);
     expect(text("badge-warning", "Warning")).toBe(LIGHT_TOKENS["warning-text"]);
+    expect(text("badge-info", "Info")).toBe(LIGHT_TOKENS["info-text"]);
 
     expect(fill("card")).toBe(LIGHT_TOKENS.card);
     expect(text("alert-destructive", "Alert Title")).toBe(LIGHT_TOKENS["danger-text"]);

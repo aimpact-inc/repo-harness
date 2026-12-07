@@ -3,7 +3,11 @@ import { Button as BaseButton } from "nsh/base";
 import { Spinner } from "./spinner";
 import { cn, focusRing, Foreground, motion, renderContent } from "./utils";
 
-export type ButtonVariant = "default" | "destructive" | "outline" | "secondary" | "ghost" | "link";
+/**
+ * shadcn/ui's variants, plus `overlay` (kit extension): a transparent hit area over a picture (a pixel scene). It draws
+ * only a ring (`ring/50` on hover, `primary` while selected) and no fill, so the picture under it stays visible.
+ */
+export type ButtonVariant = "default" | "destructive" | "outline" | "secondary" | "ghost" | "link" | "overlay";
 export type ButtonSize = "default" | "xs" | "sm" | "lg" | "icon" | "icon-xs" | "icon-sm" | "icon-lg";
 
 // shadcn/ui new-york v4 `buttonVariants`, split into the box (the `nsh/base` Button) and its label's color, since a
@@ -17,6 +21,7 @@ const VARIANT_BOX: Readonly<Record<ButtonVariant, string>> = {
   secondary: "bg-secondary shadow-xs hover:bg-secondary/80",
   ghost: "hover:bg-accent dark:hover:bg-accent/50",
   link: "hover:opacity-80",
+  overlay: "border-2 hover:border-ring/50 selected:border-primary",
 };
 
 const VARIANT_TEXT: Readonly<Record<ButtonVariant, string>> = {
@@ -26,6 +31,7 @@ const VARIANT_TEXT: Readonly<Record<ButtonVariant, string>> = {
   secondary: "text-secondary-foreground",
   ghost: "text-foreground",
   link: "text-link underline",
+  overlay: "text-foreground",
 };
 
 const SIZE_BOX: Readonly<Record<ButtonSize, string>> = {
@@ -45,12 +51,13 @@ export function buttonVariants(options: { variant?: ButtonVariant; size?: Button
   const size = options.size ?? "default";
   return cn(
     "flex-row shrink-0 items-center justify-center rounded-md border border-transparent",
-    variant === "link" ? "" : motion.press,
+    variant === "link" || variant === "overlay" ? "" : motion.press,
     motion.color,
     focusRing,
     SIZE_BOX[size],
     VARIANT_BOX[variant],
-    "selected:bg-accent dark:selected:bg-accent disabled:opacity-50",
+    variant === "overlay" ? "" : "selected:bg-accent dark:selected:bg-accent",
+    "disabled:opacity-50",
   );
 }
 

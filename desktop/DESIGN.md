@@ -79,3 +79,24 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Header and footer buttons | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Refresh | `Button` `loading`: a `Spinner` replaces the icon while the reads run | The spinner stops turning |
 | Language and theme switch | Instant re-render of the copy and tokens | Identical |
+
+### Board motion inventory (`app/features/board/`: `BoardPage`, `BoardOffice`, `TaskDrawer`, `OfficeAdvisorDialog`, `OfficeSetupChecklist`)
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Office / List / Seats switch, board stage tabs | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
+| Parent, finding and in-flight row hover and press | `Item` `onPress`: `motion.color` wash on `bg-accent/50` | `motion-reduce:transition-none` |
+| Repository select | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
+| Show more in flight, shipped today disclosure | Instant re-render of the rows; the chevron swaps `chevron-right` / `chevron-down` | Identical |
+| Reads in flight (parents, board, advisor transcript, sending) | `Spinner` (`animate-spin` on `loader-circle`) | The spinner stops turning |
+| Task drawer open and close | `Sheet` on `ModalLayer`: the layer fades (`dialogAnimation()`) | No fade (`animation="none"`) |
+| Prev / Next in the drawer | Instant swap of the drawer content | Identical |
+| Copy (branch, SHA, command) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
+| Office overview mini rooms and boss portrait | `PixelSceneCanvas` frames on a 400 ms clock | Frame pinned to `0`: the scenes stand still |
+| Office room scene, sprites and boss effects | `PixelSceneCanvas` frames on a 250 ms clock; `sceneEffect` plays the boss command | Frame pinned to `0`; `sceneEffect` gets `still` and draws its end state |
+| Repository card hover and press | `Item` (`outline`, `warning` while it waits on the user) `motion.color` | `motion-reduce:transition-none` |
+| Scene hit area hover, focus and pick | `Button` `overlay`: `motion.color` on the ring (`ring/50` hover, `primary` selected); no fill, no press scale | `motion-reduce:transition-none` |
+| Boss command buttons, legend, chat, crumb | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Legend, boss confirmation and advisor chat dialogs | `Dialog` on `ModalLayer`: the layer fades | No fade |
+| Boss and advisor notices, sent receipt | `Alert` appears in place, no motion | Identical |
+| Seat meter | `Progress`: instant value change | Identical |

@@ -1,12 +1,13 @@
 import { View, type JSX } from "nsh";
+import { Icon, type IconName } from "./icon";
 import { cn, Foreground, renderContent } from "./utils";
 
 /**
  * shadcn/ui's badge variants (`ghost`: no fill and no inset, muted, for a status that needs nothing from the user), plus
- * `success` and `warning` (the kit's status tones, on the theme's `success` / `warning` tokens). A status pill always
- * pairs its color with words, and a glyph or icon where it can.
+ * `success`, `warning` and `info` (the kit's status tones, on the theme's `success` / `warning` / `info` tokens). A
+ * status pill always pairs its color with words, and a glyph or icon where it can.
  */
-export type BadgeVariant = "default" | "secondary" | "destructive" | "outline" | "ghost" | "success" | "warning";
+export type BadgeVariant = "default" | "secondary" | "destructive" | "outline" | "ghost" | "success" | "warning" | "info";
 
 const VARIANT_BOX: Readonly<Record<BadgeVariant, string>> = {
   default: "border-transparent bg-primary",
@@ -16,6 +17,7 @@ const VARIANT_BOX: Readonly<Record<BadgeVariant, string>> = {
   ghost: "border-transparent px-0",
   success: "border-transparent bg-success/15",
   warning: "border-transparent bg-warning/15",
+  info: "border-transparent bg-info/15",
 };
 
 const VARIANT_TEXT: Readonly<Record<BadgeVariant, string>> = {
@@ -26,6 +28,7 @@ const VARIANT_TEXT: Readonly<Record<BadgeVariant, string>> = {
   ghost: "text-muted-foreground",
   success: "text-success-text",
   warning: "text-warning-text",
+  info: "text-info-text",
 };
 
 export interface BadgeProps {
@@ -59,6 +62,43 @@ export function Badge(props: BadgeProps) {
       <Foreground.Provider value={cn("size-3", VARIANT_TEXT[variant()])}>
         {() => renderContent(props.children, cn("text-xs font-medium leading-snug", VARIANT_TEXT[variant()]))}
       </Foreground.Provider>
+    </View>
+  );
+}
+
+/**
+ * A status mark (kit extension): a Lucide icon in the status's text step, so it holds `4.5:1` where a filled dot would
+ * not (the `warning` fill is under `3:1`). `success`, `warning`, `destructive` and `info` are the badge tones; `accent`
+ * asks for the user (brand text); `muted` is a settled or idle state; `unknown` is a state not read, a dashed ring.
+ */
+export type StatusTone = "success" | "warning" | "destructive" | "info" | "accent" | "muted" | "unknown";
+
+const STATUS_MARK: Readonly<Record<StatusTone, { readonly icon: IconName; readonly color: string }>> = {
+  success: { icon: "circle-check", color: "text-success-text" },
+  warning: { icon: "triangle-alert", color: "text-warning-text" },
+  destructive: { icon: "circle-x", color: "text-danger-text" },
+  info: { icon: "circle-dot", color: "text-info-text" },
+  accent: { icon: "circle-alert", color: "text-brand-text" },
+  muted: { icon: "circle", color: "text-muted-foreground" },
+  unknown: { icon: "circle-dashed", color: "text-muted-foreground" },
+};
+
+export interface StatusIconProps {
+  tone: StatusTone;
+  /** Read by screen readers; without one the mark is decorative, its words beside it. */
+  accessibilityLabel?: string;
+  testID?: string;
+}
+
+/** A status mark beside its words, never alone: `size-3.5`, the tone's icon in the tone's text step. */
+export function StatusIcon(props: StatusIconProps) {
+  return (
+    <View testID={props.testID} class="shrink-0">
+      <Icon
+        name={STATUS_MARK[props.tone].icon}
+        class={cn("size-3.5", STATUS_MARK[props.tone].color)}
+        accessibilityLabel={props.accessibilityLabel}
+      />
     </View>
   );
 }

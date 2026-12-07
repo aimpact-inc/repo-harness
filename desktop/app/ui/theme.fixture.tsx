@@ -56,6 +56,8 @@ const SNAPSHOT_TOKENS = [
   "warning",
   "warning-text",
   "danger-text",
+  "info",
+  "info-text",
   "rh-accent",
   "brand-text",
   "rh-accent-tint",
@@ -84,6 +86,7 @@ mount(() => (
       <Button testID="btn-default-selected" selected>Selected Default</Button>
       <Button testID="btn-destructive-selected" variant="destructive" selected>Selected Destructive</Button>
       <Button testID="btn-link" variant="link">Link</Button>
+      <Button testID="btn-overlay-selected" variant="overlay" selected>Overlay</Button>
       <Button testID="btn-sm" size="sm">Small</Button>
       <Button testID="btn-lg" size="lg">Large</Button>
     </View>
@@ -95,6 +98,7 @@ mount(() => (
       <Badge testID="badge-destructive" variant="destructive">Destructive</Badge>
       <Badge testID="badge-success" variant="success">Success</Badge>
       <Badge testID="badge-warning" variant="warning">Warning</Badge>
+      <Badge testID="badge-info" variant="info">Info</Badge>
     </View>
 
     <Tabs value={tab()} onValueChange={(next) => tab.set(next)}>

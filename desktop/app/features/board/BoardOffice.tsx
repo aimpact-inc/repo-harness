@@ -1,5 +1,4 @@
-import { computed, effect, reduceMotion, signal, Text, token, View, type Accessor } from "nsh";
-import { Button, Dialog } from "nsh/base";
+import { computed, effect, reduceMotion, signal, Text, View, type Accessor, type ViewRef } from "nsh";
 import {
   boardHomeLocation,
   boardLocation,
@@ -23,9 +22,28 @@ import {
   type DeskState,
 } from "@rh/core/board/desk";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { CopyButton, RhBadge, RhButton, RhCard, RhErrorBanner, RhKeyValue, RhSectionHeader, RhStatusDot, type SemanticTone } from "../../legacy-ui";
-import { Icon } from "../../ui";
+import { FONT_DISPLAY } from "../../theme/fonts";
+import { CommandLine } from "../../components/CommandLine";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  CardTitle,
+  Dialog,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Item,
+  Progress,
+  Skeleton,
+  StatusIcon,
+  type BadgeVariant,
+  type StatusTone,
+} from "../../ui";
 import { OfficeAdvisorDialog, type AdvisorMessageWriter, type AdvisorTranscriptRead, type AdvisorTranscriptReader } from "./OfficeAdvisorDialog";
 import { OfficeSetupChecklist, officeSetupRows, officeToolingFails, type OfficeSetupReads } from "./OfficeSetupChecklist";
 import { BossIconCanvas, PixelSceneCanvas } from "./PixelSceneCanvas";
@@ -122,49 +140,35 @@ const deskStateName = (desk: OfficeDesk) =>
 function LegendDialog(props: { readonly open: boolean; readonly onClose: () => void }) {
   return (
     <Dialog
+      testID="office-legend-dialog"
       open={props.open}
-      onOpenChange={(e) => {
-        if (!e.open) props.onClose();
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
       }}
-      accessibilityLabel={t("board.office.legend.title")}
-      animation="fade"
-      backdropClass="bg-contrast/40 items-center justify-center p-4"
-      class="w-full max-w-2xl rounded-xl border border-border bg-card shadow-lg flex-col overflow-hidden"
+      class="max-w-2xl"
     >
-      <View testID="office-legend-dialog" class="flex-col max-h-full" style={{ maxHeight: 620 }}>
-        <View class="px-5 py-4 border-b border-border flex-row items-center justify-between gap-3">
-          <Text class="text-[18px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-            {t("board.office.legend.title")}
-          </Text>
-          <Button
-            testID="office-legend-close"
-            accessibilityLabel={t("board.office.legend.close")}
-            onPress={props.onClose}
-            class="w-7 h-7 rounded-sm items-center justify-center hover:bg-fill-hover"
-          >
-            <Icon name="x" class="size-4 text-muted-foreground" />
-          </Button>
-        </View>
-        <View class="p-5 flex-row flex-wrap gap-3">
-          {DESK_STATES.map((state) => {
-            const vignette = deskVignette(state, sceneAgent("claude-code"), 0);
-            return (
-              <RhCard class="w-48 p-3 gap-1.5 bg-recessed">
-                <PixelSceneCanvas
-                  width={vignette.width}
-                  height={vignette.height}
-                  displayWidth={160}
-                  displayHeight={92}
-                  paths={() => vignette.paths}
-                />
-                <Text class="text-[14px] font-medium text-strong">{stateName(state)}</Text>
-                <Text class="text-[11px] text-muted-foreground">
-                  {t(`board.office.state.${state}.rule` as OperatorMessageKey)}
-                </Text>
-              </RhCard>
-            );
-          })}
-        </View>
+      <DialogHeader>
+        <DialogTitle>{t("board.office.legend.title")}</DialogTitle>
+      </DialogHeader>
+      <View class="flex-row flex-wrap gap-3">
+        {DESK_STATES.map((state) => {
+          const vignette = deskVignette(state, sceneAgent("claude-code"), 0);
+          return (
+            <Card variant="muted" size="xs" class="w-48 gap-1.5">
+              <PixelSceneCanvas
+                width={vignette.width}
+                height={vignette.height}
+                displayWidth={160}
+                displayHeight={92}
+                paths={() => vignette.paths}
+              />
+              <Text class="text-sm font-medium text-foreground">{stateName(state)}</Text>
+              <Text class="text-xs text-muted-foreground">
+                {t(`board.office.state.${state}.rule` as OperatorMessageKey)}
+              </Text>
+            </Card>
+          );
+        })}
       </View>
     </Dialog>
   );
@@ -178,31 +182,22 @@ const SCENE_TONE_COLOR: Readonly<Record<SceneTone, string>> = {
   subtle: "text-muted-foreground",
 };
 
-const STAT_TONE: Readonly<Record<"info" | "warn" | "danger" | "accent" | "subtle" | "ok", SemanticTone>> = {
-  info: "info",
-  warn: "warning",
-  danger: "danger",
-  accent: "accent",
-  subtle: "neutral",
-  ok: "ok",
-};
-
 function OfficeStats(props: { readonly totals: OfficeTotals }) {
   const entries = () => [
-    { key: "rooms", tone: "neutral" as const, label: t("board.office.total.rooms", { count: props.totals.rooms }) },
-    { key: "workers", tone: "info" as const, label: t("board.office.total.workers", { count: props.totals.workers }) },
-    { key: "queue", tone: "warning" as const, label: t("board.office.total.queue", { count: props.totals.queue }) },
-    { key: "ci", tone: "danger" as const, label: t("board.office.total.ci", { count: props.totals.ci_failures }) },
-    { key: "needs-you", tone: "accent" as const, label: t("board.office.total.needsYou", { count: props.totals.needs_you }) },
+    { key: "rooms", variant: "secondary" as const, label: t("board.office.total.rooms", { count: props.totals.rooms }) },
+    { key: "workers", variant: "info" as const, label: t("board.office.total.workers", { count: props.totals.workers }) },
+    { key: "queue", variant: "warning" as const, label: t("board.office.total.queue", { count: props.totals.queue }) },
+    { key: "ci", variant: "destructive" as const, label: t("board.office.total.ci", { count: props.totals.ci_failures }) },
+    { key: "needs-you", variant: "default" as const, label: t("board.office.total.needsYou", { count: props.totals.needs_you }) },
     ...(props.totals.unread > 0
-      ? [{ key: "unread", tone: "neutral" as const, label: t("board.office.total.unread", { count: props.totals.unread }) }]
+      ? [{ key: "unread", variant: "secondary" as const, label: t("board.office.total.unread", { count: props.totals.unread }) }]
       : []),
   ];
 
   return (
     <View class="flex-row flex-wrap items-center gap-1.5">
       <Each of={entries()} key={(e) => e.key}>
-        {(entry) => <RhBadge tone={entry().tone} mono label={entry().label} />}
+        {(entry) => <Badge variant={entry().variant}>{entry().label}</Badge>}
       </Each>
     </View>
   );
@@ -210,11 +205,11 @@ function OfficeStats(props: { readonly totals: OfficeTotals }) {
 
 function cardChips(
   { room, lit, board }: OfficeCard,
-): readonly (readonly [string, SemanticTone, string])[] {
-  if (!lit) return [["idle", "neutral", t("board.office.idle")]];
+): readonly (readonly [string, BadgeVariant, string])[] {
+  if (!lit) return [["idle", "secondary", t("board.office.idle")]];
   const workers = room.desks.length;
-  const seats = ["workers", "neutral", t("board.office.card.workers", { count: workers })] as const;
-  if (board.status === "not_read") return [seats, ["not-read", "neutral", t("board.office.card.notRead")]];
+  const seats = ["workers", "secondary", t("board.office.card.workers", { count: workers })] as const;
+  if (board.status === "not_read") return [seats, ["not-read", "secondary", t("board.office.card.notRead")]];
   if (board.status === "unavailable") {
     return [seats, ["unavailable", "warning", t("board.office.card.boardUnavailable", { reason: board.reason })]];
   }
@@ -225,13 +220,13 @@ function cardChips(
   const stalled = room.desks.filter((d) => d.state === "no_claim_status").length;
   return [
     ...(board.needs_you > 0
-      ? [["needs-you", "accent", t("board.office.card.needsYou", { count: board.needs_you })] as const]
+      ? [["needs-you", "default", t("board.office.card.needsYou", { count: board.needs_you })] as const]
       : []),
     room.plan.status === "none"
-      ? (["workers", "neutral", t("board.office.meter.noPlan", { count: workers })] as const)
+      ? (["workers", "secondary", t("board.office.meter.noPlan", { count: workers })] as const)
       : ([
           "workers",
-          full ? "warning" : "neutral",
+          full ? "warning" : "secondary",
           t(full ? "board.office.card.full" : "board.office.card.limit", {
             count: busy,
             limit: room.limit,
@@ -239,7 +234,7 @@ function cardChips(
         ] as const),
     ...(queue > 0 ? [["queue", "warning", t("board.office.card.queue", { count: queue })] as const] : []),
     ...(board.ci_failures > 0
-      ? [["ci", "danger", t("board.office.card.ci", { count: board.ci_failures })] as const]
+      ? [["ci", "destructive", t("board.office.card.ci", { count: board.ci_failures })] as const]
       : []),
     ...(stalled > 0
       ? [["stalled", "warning", t("board.office.card.stalled", { count: stalled })] as const]
@@ -251,7 +246,7 @@ function MiniRoom(props: { readonly card: OfficeCard; readonly frame: number }) 
   const idle = () => !props.card.lit;
   const shown = () => (idle() ? 0 : props.frame);
   return (
-    <View class="self-center rounded-md overflow-hidden border-2 border-border">
+    <Card variant="muted" size="xs" class="self-center gap-0 overflow-hidden p-0">
       <PixelSceneCanvas
         width={112}
         height={72}
@@ -276,7 +271,7 @@ function MiniRoom(props: { readonly card: OfficeCard; readonly frame: number }) 
           );
         }}
       />
-    </View>
+    </Card>
   );
 }
 
@@ -292,24 +287,27 @@ function RepositoryCard(props: {
     <If
       when={props.view.kind === "ready" && props.card !== null}
       else={
-        <RhCard testID={`office-card-${props.repository.id}`} class="w-64 p-3 gap-2.5">
-          <View class="w-[224px] h-[144px] self-center rounded-md bg-recessed border border-hairline" />
+        <Card testID={`office-card-${props.repository.id}`} size="xs" class="w-64 gap-2.5">
+          <If
+            when={props.view.kind === "loading"}
+            else={<Card variant="muted" class="h-36 w-56 self-center p-0" />}
+          >
+            <Skeleton class="h-36 w-56 self-center" />
+          </If>
           <View class="flex-row items-baseline gap-2">
-            <Text class="text-[15px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
-              {props.repository.label}
-            </Text>
+            <Text class="font-mono text-base font-semibold text-foreground">{props.repository.label}</Text>
             <If when={props.view.kind === "loading"}>
-              <Text class="text-[12px] text-muted-foreground">{t("board.office.card.loading")}</Text>
+              <Text class="text-xs text-muted-foreground">{t("board.office.card.loading")}</Text>
             </If>
           </View>
           <If when={props.view.kind === "failed"}>
-            <Text class="text-[13px] text-danger-text">
+            <Text class="text-sm text-danger-text">
               {t(
                 `board.reason.${(props.view as Extract<OfficeRepositoryView, { kind: "failed" }>).reason}` as OperatorMessageKey,
               )}
             </Text>
           </If>
-        </RhCard>
+        </Card>
       }
     >
       {() => {
@@ -330,21 +328,18 @@ function RepositoryCard(props: {
         const chips = () => cardChips(c());
 
         return (
-          <Button
+          <Item
             testID={`office-card-${props.repository.id}`}
+            variant={waiting() ? "warning" : "outline"}
             onPress={() => props.onOpen(boardRoomLocation(props.repository.id))}
-            class={`w-64 rounded-xl border bg-card p-3 gap-2.5 hover:border-primary ${
-              waiting() ? "border-2 border-primary" : "border-border"
-            }`}
+            class="w-64 flex-col items-stretch gap-2.5 p-3"
           >
             <MiniRoom card={c()} frame={props.frame} />
             <View class="flex-row flex-wrap items-baseline gap-2">
-              <Text class="text-[15px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
-                {props.repository.label}
-              </Text>
-              <Text class="text-[12px] text-muted-foreground">{parentLabel()}</Text>
+              <Text class="font-mono text-base font-semibold text-foreground">{props.repository.label}</Text>
+              <Text class="text-xs text-muted-foreground">{parentLabel()}</Text>
               <If when={c().board.status === "observed"}>
-                <Text class="text-[11px] text-muted-foreground">
+                <Text class="text-xs text-muted-foreground">
                   {ageWords(
                     (c().board as Extract<OfficeCard["board"], { status: "observed" }>).observed_at,
                     props.now,
@@ -353,7 +348,7 @@ function RepositoryCard(props: {
               </If>
             </View>
             <If when={c().parents.kind === "failed"}>
-              <Text class="text-[13px] text-danger-text">
+              <Text class="text-sm text-danger-text">
                 {t(
                   `board.reason.${(c().parents as Extract<OfficeCard["parents"], { kind: "failed" }>).reason}` as OperatorMessageKey,
                 )}
@@ -361,10 +356,10 @@ function RepositoryCard(props: {
             </If>
             <View class="flex-row flex-wrap gap-1">
               <Each of={chips()} key={([k]) => k}>
-                {(chip) => <RhBadge tone={chip()[1]} mono label={chip()[2]} />}
+                {(chip) => <Badge variant={chip()[1]}>{chip()[2]}</Badge>}
               </Each>
             </View>
-          </Button>
+          </Item>
         );
       }}
     </If>
@@ -416,7 +411,7 @@ export function BoardOfficeOverview(props: BoardOfficeOverviewProps) {
     <View testID="board-office-overview" class="gap-5">
       <View class="flex-row flex-wrap items-center justify-between gap-3">
         <View class="flex-row items-center gap-3">
-          <View class="rounded-lg border-2 border-primary bg-rh-accent-tint p-1.5">
+          <Card variant="muted" size="xs" class="p-1.5">
             <PixelSceneCanvas
               width={16}
               height={22}
@@ -424,9 +419,9 @@ export function BoardOfficeOverview(props: BoardOfficeOverviewProps) {
               displayHeight={44}
               paths={() => bossPortrait("calm", frame() % 12 === 0 ? 1 : 0)}
             />
-          </View>
+          </Card>
           <View class="gap-1">
-            <Text class="text-[18px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+            <Text class="text-lg font-semibold text-foreground" style={{ fontFamily: FONT_DISPLAY }}>
               {t("board.office.layout.office")}
             </Text>
             <If when={props.repositories.length > 0}>
@@ -435,13 +430,9 @@ export function BoardOfficeOverview(props: BoardOfficeOverviewProps) {
           </View>
         </View>
 
-        <RhButton
-          testID="office-legend-open"
-          size="sm"
-          variant="outline"
-          label={t("board.office.legend.open")}
-          onPress={() => legendOpen.set(true)}
-        />
+        <Button testID="office-legend-open" size="sm" variant="outline" onPress={() => legendOpen.set(true)}>
+          {t("board.office.legend.open")}
+        </Button>
       </View>
 
       <If when={props.repositories.length > 0}>
@@ -481,6 +472,16 @@ const BOSS_SPRITE: Readonly<Record<AdvisorBossCommand, BossPose>> = {
 const cooldownMinutes = (cmd: AdvisorBossCommand) =>
   ADVISOR_BOSS_COMMAND_TABLE[cmd].cooldown_seconds / 60;
 
+/** A label and its value on one row, for the boss confirmation and the detail panel. */
+function KeyValueRow(props: { readonly label: string; readonly value: string }) {
+  return (
+    <View class="flex-row items-baseline justify-between gap-4 py-1">
+      <Text class="text-sm text-muted-foreground">{props.label}</Text>
+      <Text class="shrink text-sm text-foreground">{props.value}</Text>
+    </View>
+  );
+}
+
 function BossConfirmDialog(props: {
   readonly command: AdvisorBossCommand | null;
   readonly parent: number | null;
@@ -488,19 +489,16 @@ function BossConfirmDialog(props: {
   readonly onCancel: () => void;
   readonly onConfirm: (cmd: AdvisorBossCommand) => void;
 }) {
+  let cancelButton: ViewRef | undefined;
   return (
     <Dialog
       open={props.command !== null && props.parent !== null}
       role="alertdialog"
-      onOpenChange={(e) => {
-        if (!e.open) props.onCancel();
+      showCloseButton={false}
+      initialFocusRef={() => cancelButton}
+      onOpenChange={(open) => {
+        if (!open) props.onCancel();
       }}
-      accessibilityLabel={
-        props.command ? t(`board.office.boss.${props.command}.full`) : t("board.office.boss.cancel")
-      }
-      animation="fade"
-      backdropClass="bg-contrast/45 items-center justify-center p-4"
-      class="w-full max-w-lg rounded-xl border border-border bg-card shadow-lg flex-col p-5 gap-4"
     >
       <If when={props.command !== null && props.parent !== null}>
         {() => {
@@ -520,7 +518,7 @@ function BossConfirmDialog(props: {
 
           return (
             <View testID={`boss-confirm-${cmd()}`} class="gap-4">
-              <View class="flex-row items-center gap-3">
+              <DialogHeader class="flex-row items-center gap-3">
                 <PixelSceneCanvas
                   width={16}
                   height={22}
@@ -528,34 +526,30 @@ function BossConfirmDialog(props: {
                   displayHeight={58}
                   paths={() => bossPortrait(BOSS_SPRITE[cmd()], props.frame >> 1)}
                 />
-                <Text class="text-[18px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-                  {t(`board.office.boss.${cmd()}.full`)}
-                </Text>
-              </View>
-              <Text class="text-[14px] text-foreground" style={{ fontFamily: FONT_MONO }}>
-                {advisorBossCommandText(cmd(), p())}
-              </Text>
-              <View class="gap-1.5 rounded-lg border border-hairline bg-recessed p-3">
+                <DialogTitle>{t(`board.office.boss.${cmd()}.full`)}</DialogTitle>
+              </DialogHeader>
+              <Text class="font-mono text-sm text-foreground">{advisorBossCommandText(cmd(), p())}</Text>
+              <Card variant="muted" size="xs" class="gap-0">
                 <Each of={rows()} key={([term]) => term}>
-                  {(row) => <RhKeyValue label={row()[0]} value={row()[1]} />}
+                  {(row) => <KeyValueRow label={row()[0]} value={row()[1]} />}
                 </Each>
-              </View>
-              <View class="flex-row items-center justify-end gap-2">
-                <RhButton
+              </Card>
+              <DialogFooter>
+                <Button
                   testID="boss-confirm-cancel"
                   size="sm"
                   variant="outline"
-                  label={t("board.office.boss.cancel")}
+                  ref={(node) => {
+                    cancelButton = node;
+                  }}
                   onPress={props.onCancel}
-                />
-                <RhButton
-                  testID="boss-confirm-send"
-                  size="sm"
-                  variant="primary"
-                  label={t(`board.office.boss.${cmd()}.ok`)}
-                  onPress={() => props.onConfirm(cmd())}
-                />
-              </View>
+                >
+                  {t("board.office.boss.cancel")}
+                </Button>
+                <Button testID="boss-confirm-send" size="sm" onPress={() => props.onConfirm(cmd())}>
+                  {t(`board.office.boss.${cmd()}.ok`)}
+                </Button>
+              </DialogFooter>
             </View>
           );
         }}
@@ -591,11 +585,7 @@ function SeatMeter(props: { readonly room: OfficeRoom; readonly idle: boolean })
   const full = () =>
     planned() &&
     (count() >= props.room.limit || props.room.live_workers >= ISSUE_FLOW_LIVE_WORKER_LIMIT);
-  const slots = () =>
-    Array.from(
-      { length: Math.max(ISSUE_FLOW_WORKER_LIMIT, props.room.limit, count()) },
-      (_, idx) => idx,
-    );
+  const capacity = () => Math.max(ISSUE_FLOW_WORKER_LIMIT, props.room.limit, count());
   const text = () =>
     props.idle
       ? "—"
@@ -608,27 +598,13 @@ function SeatMeter(props: { readonly room: OfficeRoom; readonly idle: boolean })
 
   return (
     <View class="flex-row items-center gap-2">
-      <View class="flex-row items-center gap-0.5">
-        <Each of={slots()} key={(idx) => String(idx)}>
-          {(idx) => (
-            <View
-              class={`w-2 h-3 rounded-[2px] ${
-                idx() < count()
-                  ? "bg-info"
-                  : idx() < props.room.limit
-                    ? "border border-muted-foreground"
-                    : "border border-border"
-              }`}
-            />
-          )}
-        </Each>
-      </View>
-      <Text
-        class={`text-[13px] ${full() ? "text-warning-text" : "text-foreground"}`}
-        style={{ fontFamily: FONT_MONO }}
-      >
-        {text()}
-      </Text>
+      <Progress
+        class="w-24"
+        value={props.idle ? 0 : Math.round((count() / capacity()) * 100)}
+        valueText={text()}
+        accessibilityLabel={text()}
+      />
+      <Text class={`font-mono text-sm ${full() ? "text-warning-text" : "text-foreground"}`}>{text()}</Text>
     </View>
   );
 }
@@ -815,11 +791,11 @@ function panelView(
   };
 }
 
-const FEED_TONE: Readonly<Record<OfficeFeedEvent["kind"], SemanticTone>> = {
-  plan: "neutral",
-  ci_failed: "danger",
+const FEED_TONE: Readonly<Record<OfficeFeedEvent["kind"], StatusTone>> = {
+  plan: "muted",
+  ci_failed: "destructive",
   queued: "warning",
-  accepted: "ok",
+  accepted: "success",
 };
 
 function feedText(event: OfficeFeedEvent): string {
@@ -999,43 +975,37 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
   return (
     <View testID="board-office-room" class="gap-4">
       <View class="flex-row items-center gap-2">
-        <RhButton
+        <Button
           testID="office-crumb-home"
           size="sm"
           variant="ghost"
-          label={t("board.office.crumb")}
           onPress={() => props.onOpen(boardHomeLocation("office"))}
-        />
-        <Text class="text-[12px] text-muted-foreground">/</Text>
-        <Text class="text-[14px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
-          {repoShort()}
-        </Text>
-        <RhBadge
-          tone="neutral"
-          mono
-          label={
-            props.parent === null
-              ? t("board.office.parent.none")
-              : t("board.office.parent", { number: props.parent })
-          }
-        />
+        >
+          {t("board.office.crumb")}
+        </Button>
+        <Text class="text-xs text-muted-foreground">/</Text>
+        <Text class="font-mono text-sm font-medium text-foreground">{repoShort()}</Text>
+        <Badge variant="secondary">
+          {props.parent === null
+            ? t("board.office.parent.none")
+            : t("board.office.parent", { number: props.parent })}
+        </Badge>
         <If
           when={props.reading}
           else={
             <If
               when={props.room.plan.status === "observed"}
               else={
-                <RhBadge
-                  tone={props.parent === null ? "neutral" : "warning"}
-                  label={idle() ? t("board.office.idle") : t("board.office.plan.none")}
-                />
+                <Badge variant={props.parent === null ? "secondary" : "warning"}>
+                  {idle() ? t("board.office.idle") : t("board.office.plan.none")}
+                </Badge>
               }
             >
-              <RhBadge tone="ok" mono label={planText()} />
+              <Badge variant="success">{planText()}</Badge>
             </If>
           }
         >
-          <RhBadge tone="neutral" label={t("board.office.board.reading")} />
+          <Badge variant="secondary">{t("board.office.board.reading")}</Badge>
         </If>
       </View>
 
@@ -1057,25 +1027,20 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
               return (
                 <Button
                   testID={`office-boss-${cmd}`}
+                  size="sm"
+                  variant="outline"
                   disabled={locked()}
                   onPress={() => confirmCmd.set(cmd)}
-                  class="flex-row items-center gap-1.5 rounded-lg border border-border bg-card px-2.5 py-1.5 hover:bg-fill-hover disabled:opacity-50"
                 >
                   <BossIconCanvas command={cmd} night={night()} />
-                  <Text class="text-[13px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
-                    {label()}
-                  </Text>
+                  {label()}
                 </Button>
               );
             })}
           </If>
-          <RhButton
-            testID="office-legend-open"
-            size="sm"
-            variant="outline"
-            label={t("board.office.legend.open")}
-            onPress={() => legendOpen.set(true)}
-          />
+          <Button testID="office-legend-open" size="sm" variant="outline" onPress={() => legendOpen.set(true)}>
+            {t("board.office.legend.open")}
+          </Button>
         </View>
       </View>
 
@@ -1084,126 +1049,118 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
           <If
             when={notice().state === "reload_required"}
             else={
-              <RhErrorBanner
-                tone="warning"
-                title={bossNoticeText(
-                  notice() as Exclude<BossNotice, { readonly state: "reload_required" }>,
-                  Math.max((boss.cooldowns()[notice().command] ?? 0) - now(), 0),
-                )}
-              />
+              <Alert variant="warning" live>
+                <AlertTitle>
+                  {bossNoticeText(
+                    notice() as Exclude<BossNotice, { readonly state: "reload_required" }>,
+                    Math.max((boss.cooldowns()[notice().command] ?? 0) - now(), 0),
+                  )}
+                </AlertTitle>
+              </Alert>
             }
           >
-            <RhErrorBanner
-              tone="warning"
-              title={t("write.reload.title")}
-              detail={t("write.reload.body")}
-            />
+            <Alert variant="warning" live>
+              <AlertTitle>{t("write.reload.title")}</AlertTitle>
+              <AlertDescription>{t("write.reload.body")}</AlertDescription>
+            </Alert>
           </If>
         )}
       </If>
 
       <View class="flex-row flex-wrap items-start gap-4">
         <View
-          class="rounded-xl border-2 border-border overflow-hidden bg-recessed shrink-0 relative"
+          class="shrink-0"
           style={{
             width: scene().width * ROOM_SCALE,
             height: scene().height * ROOM_SCALE,
           }}
         >
-          <PixelSceneCanvas
-            testID="office-room-canvas"
-            width={scene().width}
-            height={scene().height}
-            displayWidth={scene().width * ROOM_SCALE}
-            displayHeight={scene().height * ROOM_SCALE}
-            night={night}
-            paths={() => scene().paths}
-          />
+          <Card variant="muted" class="relative flex-1 gap-0 overflow-hidden p-0">
+            <PixelSceneCanvas
+              testID="office-room-canvas"
+              width={scene().width}
+              height={scene().height}
+              displayWidth={scene().width * ROOM_SCALE}
+              displayHeight={scene().height * ROOM_SCALE}
+              night={night}
+              paths={() => scene().paths}
+            />
 
-          <Each of={scene().labels} key={(lbl) => `${lbl.x}:${lbl.y}:${lbl.kind}`}>
-            {(lbl) => {
-              const w = () => lbl().width;
-              return (
+            <Each of={scene().labels} key={(lbl) => `${lbl.x}:${lbl.y}:${lbl.kind}`}>
+              {(lbl) => {
+                const w = () => lbl().width;
+                return (
+                  <View
+                    class="pointer-events-none absolute px-1"
+                    style={{
+                      left: lbl().x * ROOM_SCALE,
+                      top: lbl().y * ROOM_SCALE,
+                      ...(w() !== undefined ? { width: w()! * ROOM_SCALE } : {}),
+                    }}
+                  >
+                    <Text class="font-mono text-xs font-semibold text-strong">{lbl().text}</Text>
+                  </View>
+                );
+              }}
+            </Each>
+
+            <Each of={scene().deskLabels} key={(lbl) => `${lbl.x}:${lbl.y}`}>
+              {(lbl) => (
                 <View
-                  class="absolute pointer-events-none px-1"
+                  class={`pointer-events-none absolute flex-row items-center gap-1 ${lbl().dim ? "opacity-50" : ""}`}
                   style={{
                     left: lbl().x * ROOM_SCALE,
                     top: lbl().y * ROOM_SCALE,
-                    ...(w() !== undefined ? { width: w()! * ROOM_SCALE } : {}),
                   }}
                 >
-                  <Text class="text-[11px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
-                    {lbl().text}
-                  </Text>
+                  <Text class="font-mono text-xs font-semibold text-strong">{lbl().number}</Text>
+                  <Text class={`font-mono text-xs ${SCENE_TONE_COLOR[lbl().tone]}`}>{lbl().text}</Text>
                 </View>
-              );
-            }}
-          </Each>
+              )}
+            </Each>
 
-          <Each of={scene().deskLabels} key={(lbl) => `${lbl.x}:${lbl.y}`}>
-            {(lbl) => (
-              <View
-                class={`absolute pointer-events-none flex-row items-center gap-1 ${
-                  lbl().dim ? "opacity-50" : ""
-                }`}
-                style={{
-                  left: lbl().x * ROOM_SCALE,
-                  top: lbl().y * ROOM_SCALE,
-                }}
-              >
-                <Text class="text-[11px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
-                  {lbl().number}
-                </Text>
-                <Text
-                  class={`text-[11px] ${SCENE_TONE_COLOR[lbl().tone]}`}
-                  style={{ fontFamily: FONT_MONO }}
+            <Each of={scene().hits} key={(h) => `${h.key}:${h.x}:${h.y}`}>
+              {(hit) => (
+                <View
+                  class="absolute"
+                  style={{
+                    left: hit().x * ROOM_SCALE,
+                    top: hit().y * ROOM_SCALE,
+                    width: hit().width * ROOM_SCALE,
+                    height: hit().height * ROOM_SCALE,
+                  }}
                 >
-                  {lbl().text}
-                </Text>
-              </View>
-            )}
-          </Each>
+                  <Button
+                    testID={`office-hit-${hit().key}`}
+                    variant="overlay"
+                    size="icon"
+                    selected={selected() === hit().key}
+                    accessibilityLabel={hit().key}
+                    onPress={() => pick(hit().key)}
+                    class="size-full"
+                  />
+                </View>
+              )}
+            </Each>
 
-          <Each of={scene().hits} key={(h) => `${h.key}:${h.x}:${h.y}`}>
-            {(hit) => (
-              <Button
-                testID={`office-hit-${hit().key}`}
-                accessibilityLabel={hit().key}
-                onPress={() => pick(hit().key)}
-                class={`absolute rounded-md ${
-                  selected() === hit().key ? "border-2 border-primary" : "border border-transparent"
-                }`}
-                style={{
-                  left: hit().x * ROOM_SCALE,
-                  top: hit().y * ROOM_SCALE,
-                  width: hit().width * ROOM_SCALE,
-                  height: hit().height * ROOM_SCALE,
-                }}
-              />
-            )}
-          </Each>
-
-          <Each of={scene().tags} key={(tg) => `${tg.x}:${tg.y}:${tg.tone}`}>
-            {(tg) => (
-              <View
-                class={`absolute pointer-events-none rounded px-1.5 py-0.5 ${
-                  tg().tone === "mine" ? "bg-warning-tint" : "bg-card border border-border"
-                }`}
-                style={{
-                  left: tg().x * ROOM_SCALE,
-                  top: tg().y * ROOM_SCALE,
-                }}
-              >
-                <Text class="text-[11px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
-                  {tg().text}
-                </Text>
-              </View>
-            )}
-          </Each>
+            <Each of={scene().tags} key={(tg) => `${tg.x}:${tg.y}:${tg.tone}`}>
+              {(tg) => (
+                <View
+                  class="pointer-events-none absolute"
+                  style={{
+                    left: tg().x * ROOM_SCALE,
+                    top: tg().y * ROOM_SCALE,
+                  }}
+                >
+                  <Badge variant={tg().tone === "mine" ? "warning" : "outline"}>{tg().text}</Badge>
+                </View>
+              )}
+            </Each>
+          </Card>
         </View>
 
-        <View class="flex-1 min-w-[260px] gap-4">
-          <RhCard testID="office-detail-panel" class="p-4 gap-3">
+        <View class="min-w-64 flex-1 gap-4">
+          <Card testID="office-detail-panel" size="sm" class="gap-3">
             <View class="flex-row items-center gap-3">
               <If when={view().portrait}>
                 {(p) => (
@@ -1217,45 +1174,34 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
                   />
                 )}
               </If>
-              <View class="flex-1 min-w-0 gap-0.5">
-                <Text
-                  class="text-[11px] font-semibold text-muted-foreground"
-                  style={{ fontFamily: FONT_MONO }}
-                >
-                  {view().eyebrow}
-                </Text>
+              <View class="min-w-0 flex-1 gap-0.5">
+                <Text class="font-mono text-xs font-semibold text-muted-foreground">{view().eyebrow}</Text>
                 <If
                   when={view().issue !== null}
-                  else={
-                    <Text class="text-[15px] font-semibold text-strong">{view().title}</Text>
-                  }
+                  else={<Text class="text-base font-semibold text-foreground">{view().title}</Text>}
                 >
                   <Button
                     testID="office-panel-open-issue"
+                    variant="link"
+                    class="h-auto self-start px-0"
                     onPress={() => openIssue(view().issue!)}
-                    class="self-start"
                   >
-                    <Text class="text-[15px] font-semibold text-primary">{view().title}</Text>
+                    {view().title}
                   </Button>
                 </If>
-                <Text class="text-[12px] text-muted-foreground">{view().sub}</Text>
+                <Text class="text-xs text-muted-foreground">{view().sub}</Text>
               </View>
             </View>
 
-            <View class="gap-1.5">
+            <View class="gap-0">
               <Each of={view().rows} key={([term]) => term}>
                 {(row) => (
-                  <If
-                    when={row()[2]}
-                    else={<RhKeyValue label={row()[0]} value={row()[1]} />}
-                  >
+                  <If when={row()[2]} else={<KeyValueRow label={row()[0]} value={row()[1]} />}>
                     {(pickKey) => (
                       <View class="flex-row items-center justify-between gap-2">
-                        <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-                          {row()[0]}
-                        </Text>
-                        <Button onPress={() => picked.set(pickKey())}>
-                          <Text class="text-[13px] text-primary">{row()[1]}</Text>
+                        <Text class="font-mono text-xs text-muted-foreground">{row()[0]}</Text>
+                        <Button variant="link" size="xs" class="px-0" onPress={() => picked.set(pickKey())}>
+                          {row()[1]}
                         </Button>
                       </View>
                     )}
@@ -1266,41 +1212,28 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
 
             <If
               when={view().command}
-              else={
-                <Text class="text-[12px] text-muted-foreground">
-                  {t("board.office.panel.noBranch")}
-                </Text>
-              }
+              else={<Text class="text-xs text-muted-foreground">{t("board.office.panel.noBranch")}</Text>}
             >
-              {(cmd) => (
-                <View class="flex-row items-center justify-between gap-2 rounded-md border border-hairline bg-recessed px-2.5 py-1.5">
-                  <Text class="flex-1 min-w-0 text-[13px] text-strong truncate" style={{ fontFamily: FONT_MONO }}>
-                    {`$ ${cmd()}`}
-                  </Text>
-                  <CopyButton label={t("copy.commandLabel")} value={cmd()} />
-                </View>
-              )}
+              {(cmd) => <CommandLine command={cmd()} copyLabel={t("copy.commandLabel")} />}
             </If>
 
             <If when={canChat() && selected() === "advisor"}>
-              <RhButton
-                testID="office-advisor-chat"
-                size="sm"
-                variant="primary"
-                label={t("board.office.advisor.chat")}
-                onPress={() => chatOpen.set(true)}
-              />
+              <Button testID="office-advisor-chat" size="sm" class="self-start" onPress={() => chatOpen.set(true)}>
+                {t("board.office.advisor.chat")}
+              </Button>
             </If>
-          </RhCard>
+          </Card>
 
-          <RhCard class="p-4 gap-2">
-            <RhSectionHeader title={t("board.office.feed")} />
+          <Card size="sm" class="gap-2">
+            <CardHeader>
+              <CardTitle>{t("board.office.feed")}</CardTitle>
+            </CardHeader>
             <If
               when={props.room.feed.length > 0}
               else={
                 <View class="flex-row items-center gap-2">
-                  <RhStatusDot tone="neutral" />
-                  <Text class="text-[12px] text-muted-foreground">
+                  <StatusIcon tone="muted" />
+                  <Text class="text-xs text-muted-foreground">
                     {props.reading
                       ? t("board.office.board.reading")
                       : !lit()
@@ -1318,13 +1251,13 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
               >
                 {(ev) => (
                   <View class="flex-row items-center gap-2">
-                    <RhStatusDot tone={FEED_TONE[ev().kind]} />
-                    <Text class="text-[13px] text-foreground">{feedText(ev())}</Text>
+                    <StatusIcon tone={FEED_TONE[ev().kind]} />
+                    <Text class="text-sm text-foreground">{feedText(ev())}</Text>
                   </View>
                 )}
               </Each>
             </If>
-          </RhCard>
+          </Card>
         </View>
       </View>
 

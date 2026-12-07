@@ -1,5 +1,4 @@
-import { effect, Scroll, signal, Text, token, View } from "nsh";
-import { Button, Dialog } from "nsh/base";
+import { effect, Scroll, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { getJson } from "../../api/client";
 import { postDecodedWrite, type OperatorApiErrorV1, type OperatorWriteAnswer, type OperatorWriteFailure } from "../../api/write-result";
@@ -14,9 +13,21 @@ import {
 } from "@rh/core/board/advisor-seat";
 import { advisorTurnState } from "@rh/core/board/advisor-turn-state";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { RhBadge, RhButton, RhCard, RhErrorBanner, RhInput, RhSpinner, type SemanticTone } from "../../legacy-ui";
-import { Icon } from "../../ui";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  Dialog,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  Spinner,
+  type BadgeVariant,
+} from "../../ui";
 import { PixelSceneCanvas } from "./PixelSceneCanvas";
 import { agentPortrait, stageOutfit } from "./office-scene";
 import { sceneAgent } from "./office-sprites";
@@ -110,10 +121,10 @@ function sendNoticeText(
   return `${refusalText(failure.error)} ${t("board.office.advisor.notice.notSent")}`;
 }
 
-const TURN_TONE: Readonly<Record<ReturnType<typeof advisorTurnState>, SemanticTone>> = {
-  over: "ok",
+const TURN_BADGE: Readonly<Record<ReturnType<typeof advisorTurnState>, BadgeVariant>> = {
+  over: "success",
   running: "info",
-  unknown: "unknown",
+  unknown: "outline",
 };
 
 export interface OfficeAdvisorDialogProps {
@@ -212,83 +223,65 @@ export function OfficeAdvisorDialog(props: OfficeAdvisorDialogProps) {
 
   return (
     <Dialog
+      testID="advisor-dialog"
       open={props.open}
-      onOpenChange={(e) => {
-        if (!e.open) handleClose();
+      dismissible={!sending()}
+      onOpenChange={(open) => {
+        if (!open) handleClose();
       }}
-      accessibilityLabel={t("board.office.lead.advisor")}
-      animation="fade"
-      backdropClass="bg-contrast/45 items-center justify-center p-4"
-      class="w-full max-w-2xl rounded-xl border border-border bg-card shadow-lg flex-col overflow-hidden"
+      class="max-w-2xl"
     >
-      <View testID="advisor-dialog" class="flex-col max-h-full" style={{ maxHeight: 620 }}>
-        <View class="px-5 py-4 border-b border-border flex-row items-center gap-3">
-          <PixelSceneCanvas
-            width={26}
-            height={26}
-            displayWidth={44}
-            displayHeight={44}
-            paths={() => agentPortrait(sceneAgent(props.agentRaw), stageOutfit("advisor"), 1)}
-          />
-          <View class="flex-1 min-w-0 gap-0.5">
-            <Text class="text-[18px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-              {t("board.office.lead.advisor")}
-            </Text>
-            <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-              {seat() === null
-                ? props.agentLabel
-                : t("board.office.advisor.seat", {
-                    terminal: seat()!.terminal,
-                    agent: props.agentLabel,
-                    status: seat()!.status ?? t("board.office.panel.none"),
-                    turn: seat()!.turn,
-                  })}
-            </Text>
-          </View>
-          <If when={turn()}>
-            {(st) => (
-              <RhBadge
-                tone={TURN_TONE[st()]}
-                label={t(`board.office.advisor.turn.${st()}` as OperatorMessageKey)}
-              />
-            )}
-          </If>
-          <Button
-            testID="advisor-dialog-close"
-            accessibilityLabel={t("board.office.advisor.close")}
-            disabled={sending()}
-            onPress={handleClose}
-            class="w-7 h-7 rounded-sm items-center justify-center hover:bg-fill-hover"
-          >
-            <Icon name="x" class="size-4 text-muted-foreground" />
-          </Button>
+      <DialogHeader class="flex-row items-center gap-3">
+        <PixelSceneCanvas
+          width={26}
+          height={26}
+          displayWidth={44}
+          displayHeight={44}
+          paths={() => agentPortrait(sceneAgent(props.agentRaw), stageOutfit("advisor"), 1)}
+        />
+        <View class="min-w-0 flex-1 gap-0.5">
+          <DialogTitle>{t("board.office.lead.advisor")}</DialogTitle>
+          <Text class="font-mono text-xs text-muted-foreground">
+            {seat() === null
+              ? props.agentLabel
+              : t("board.office.advisor.seat", {
+                  terminal: seat()!.terminal,
+                  agent: props.agentLabel,
+                  status: seat()!.status ?? t("board.office.panel.none"),
+                  turn: seat()!.turn,
+                })}
+          </Text>
         </View>
+        <If when={turn()}>
+          {(st) => (
+            <Badge variant={TURN_BADGE[st()]}>
+              {t(`board.office.advisor.turn.${st()}` as OperatorMessageKey)}
+            </Badge>
+          )}
+        </If>
+      </DialogHeader>
 
-        <Scroll class="flex-1 bg-recessed" contentClass="p-4 gap-3 min-h-[200px]">
+      <Card variant="muted" size="xs" class="min-h-48 max-h-96 p-0">
+        <Scroll class="flex-1" contentClass="gap-3 p-4">
           <If
             when={transcript()}
             else={
-              <View class="flex-row items-center gap-2 py-4">
-                <RhSpinner />
-                <Text class="text-[14px] text-muted-foreground">
-                  {t(sending() ? "board.office.advisor.sending" : "board.office.advisor.loading")}
-                </Text>
-              </View>
+              <Spinner
+                label={t(sending() ? "board.office.advisor.sending" : "board.office.advisor.loading")}
+              />
             }
           >
             {(tr) => (
               <If
                 when={tr().state === "ok"}
                 else={
-                  <RhCard class="p-3.5 bg-card">
-                    <Text class="text-[14px] text-foreground">
-                      {tr().state === "refused"
-                        ? refusalText(
-                            (tr() as Extract<AdvisorTranscriptRead, { state: "refused" }>).error,
-                          )
-                        : t(`board.office.advisor.read.${tr().state}` as OperatorMessageKey)}
-                    </Text>
-                  </RhCard>
+                  <Text class="text-sm text-foreground">
+                    {tr().state === "refused"
+                      ? refusalText(
+                          (tr() as Extract<AdvisorTranscriptRead, { state: "refused" }>).error,
+                        )
+                      : t(`board.office.advisor.read.${tr().state}` as OperatorMessageKey)}
+                  </Text>
                 }
               >
                 {() => {
@@ -297,29 +290,23 @@ export function OfficeAdvisorDialog(props: OfficeAdvisorDialogProps) {
                   return (
                     <View class="gap-2.5">
                       <If when={!ok().complete}>
-                        <RhErrorBanner
-                          tone="warning"
-                          title={
-                            ok().why === null
+                        <Alert variant="warning">
+                          <AlertTitle>
+                            {ok().why === null
                               ? t("board.office.advisor.incomplete")
-                              : `${t("board.office.advisor.incomplete")} ${ok().why}`
-                          }
-                        />
+                              : `${t("board.office.advisor.incomplete")} ${ok().why}`}
+                          </AlertTitle>
+                        </Alert>
                       </If>
                       <If
                         when={ok().lines.length > 0}
                         else={
-                          <Text class="text-[14px] text-muted-foreground">
+                          <Text class="text-sm text-muted-foreground">
                             {t("board.office.advisor.empty")}
                           </Text>
                         }
                       >
-                        <Text
-                          class="text-[13px] text-foreground"
-                          style={{ fontFamily: FONT_MONO }}
-                        >
-                          {ok().lines.join("\n")}
-                        </Text>
+                        <Text class="font-mono text-sm text-foreground">{ok().lines.join("\n")}</Text>
                       </If>
                     </View>
                   );
@@ -328,62 +315,51 @@ export function OfficeAdvisorDialog(props: OfficeAdvisorDialogProps) {
             )}
           </If>
         </Scroll>
+      </Card>
 
-        <If when={sent()}>
-          {(s) => (
-            <View class="px-5 py-2 border-t border-hairline bg-success-tint">
-              <Text class="text-[13px] text-success-text">
-                {t("board.office.advisor.sent", { terminal: s().terminal, turn: s().turn })}
-              </Text>
-            </View>
-          )}
-        </If>
+      <If when={sent()}>
+        {(s) => (
+          <Alert variant="success" live>
+            <AlertTitle>{t("board.office.advisor.sent", { terminal: s().terminal, turn: s().turn })}</AlertTitle>
+          </Alert>
+        )}
+      </If>
 
-        <If when={failure()}>
-          {(fail) => (
-            <View class="px-5 py-2 border-t border-hairline">
-              <If
-                when={fail().state === "reload_required"}
-                else={
-                  <RhErrorBanner
-                    tone="danger"
-                    title={sendNoticeText(
-                      fail() as Exclude<OperatorWriteFailure, { state: "reload_required" }>,
-                    )}
-                  />
-                }
-              >
-                <RhErrorBanner
-                  tone="warning"
-                  title={t("write.reload.title")}
-                  detail={t("write.reload.body")}
-                />
-              </If>
-            </View>
-          )}
-        </If>
+      <If when={failure()}>
+        {(fail) => (
+          <If
+            when={fail().state === "reload_required"}
+            else={
+              <Alert variant="destructive" live>
+                <AlertTitle>
+                  {sendNoticeText(fail() as Exclude<OperatorWriteFailure, { state: "reload_required" }>)}
+                </AlertTitle>
+              </Alert>
+            }
+          >
+            <Alert variant="warning" live>
+              <AlertTitle>{t("write.reload.title")}</AlertTitle>
+              <AlertDescription>{t("write.reload.body")}</AlertDescription>
+            </Alert>
+          </If>
+        )}
+      </If>
 
-        <View class="px-5 py-3.5 border-t border-border bg-card flex-row items-center gap-2.5">
-          <RhInput
-            testID="advisor-dialog-input"
-            value={draft()}
-            placeholder={t("board.office.advisor.field")}
-            accessibilityLabel={t("board.office.advisor.field")}
-            disabled={sending()}
-            onChangeText={(txt) => draft.set(txt)}
-            onSubmitEditing={submit}
-            class="flex-1"
-          />
-          <RhButton
-            testID="advisor-dialog-send"
-            size="sm"
-            variant="primary"
-            disabled={locked()}
-            label={t(sending() ? "board.office.advisor.sending" : "board.office.advisor.send")}
-            onPress={submit}
-          />
-        </View>
-      </View>
+      <DialogFooter>
+        <Input
+          testID="advisor-dialog-input"
+          value={draft()}
+          placeholder={t("board.office.advisor.field")}
+          accessibilityLabel={t("board.office.advisor.field")}
+          disabled={sending()}
+          onChange={(e) => draft.set(e.value)}
+          onSubmit={submit}
+          class="flex-1"
+        />
+        <Button testID="advisor-dialog-send" size="sm" disabled={locked()} onPress={submit}>
+          {t(sending() ? "board.office.advisor.sending" : "board.office.advisor.send")}
+        </Button>
+      </DialogFooter>
     </Dialog>
   );
 }

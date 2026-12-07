@@ -1,13 +1,15 @@
 import { Text, View, type JSX } from "nsh";
 import { cn, focusRing, motion, renderContent } from "./utils";
 
-export type ItemVariant = "default" | "outline" | "muted";
+/** shadcn/ui's variants, plus `warning` (kit extension, as on `Card`): outlined in `warning`, a row that waits on the user. */
+export type ItemVariant = "default" | "outline" | "muted" | "warning";
 export type ItemSize = "default" | "sm";
 
 const VARIANT_CLASSES: Readonly<Record<ItemVariant, string>> = {
   default: "border-transparent bg-transparent",
   outline: "border-border",
   muted: "border-transparent bg-muted/50",
+  warning: "border-warning/60",
 };
 
 export interface ItemProps {

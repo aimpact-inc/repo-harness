@@ -918,7 +918,11 @@ describe("Batch 3C headless native views", () => {
     await app.press("id:boss-confirm-send");
     expect(app.shows("id:boss-confirm-rage")).toBe(false);
 
+    // Picking the advisor opens the chat; the dialog is modal, so the panel's chat button is reached after closing it.
     await app.press("id:office-hit-advisor");
+    expect(app.shows("id:advisor-dialog")).toBe(true);
+    await app.press("id:advisor-dialog-close");
+    expect(app.shows("id:advisor-dialog")).toBe(false);
     await app.press("id:office-advisor-chat");
     expect(app.shows("id:advisor-dialog")).toBe(true);
     expect(app.texts().join(" ")).toContain("Ready for review.");

@@ -7,7 +7,10 @@ import chevronDownSvg from "../../assets/icons/chevron-down.svg";
 import chevronRightSvg from "../../assets/icons/chevron-right.svg";
 import circleAlertSvg from "../../assets/icons/circle-alert.svg";
 import circleCheckSvg from "../../assets/icons/circle-check.svg";
+import circleDashedSvg from "../../assets/icons/circle-dashed.svg";
+import circleDotSvg from "../../assets/icons/circle-dot.svg";
 import circleXSvg from "../../assets/icons/circle-x.svg";
+import circleSvg from "../../assets/icons/circle.svg";
 import copySvg from "../../assets/icons/copy.svg";
 import cpuSvg from "../../assets/icons/cpu.svg";
 import externalLinkSvg from "../../assets/icons/external-link.svg";
@@ -47,8 +50,11 @@ export type IconName =
   | "check"
   | "chevron-down"
   | "chevron-right"
+  | "circle"
   | "circle-alert"
   | "circle-check"
+  | "circle-dashed"
+  | "circle-dot"
   | "circle-x"
   | "copy"
   | "cpu"
@@ -85,8 +91,11 @@ const ICONS: Readonly<Record<IconName, ImageAsset>> = {
   "check": checkSvg,
   "chevron-down": chevronDownSvg,
   "chevron-right": chevronRightSvg,
+  "circle": circleSvg,
   "circle-alert": circleAlertSvg,
   "circle-check": circleCheckSvg,
+  "circle-dashed": circleDashedSvg,
+  "circle-dot": circleDotSvg,
   "circle-x": circleXSvg,
   "copy": copySvg,
   "cpu": cpuSvg,

@@ -9,7 +9,8 @@ import {
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { CommandLine, RhCard, RhSectionHeader, RhStatusDot, type SemanticTone } from "../../legacy-ui";
+import { CommandLine } from "../../components/CommandLine";
+import { Card, CardDescription, CardHeader, CardTitle, Separator, StatusIcon, type StatusTone } from "../../ui";
 import { hcRepairCommands, HC_RESTART_COMMAND } from "../system/RuntimeBadges";
 import type { OfficeCard, OfficeRepositoryView } from "./office-model";
 import { ARGV } from "./SeatsPage";
@@ -54,13 +55,13 @@ const SEAT_ARGV_COMMAND = ARGV.advisor
 export const SEAT_LABEL_COMMAND =
   "hc label <t> repo-harness.repository=<id> repo-harness.seat=<seat>";
 
-const STATE_TONE: Readonly<Record<OfficeSetupState, SemanticTone>> = {
-  ok: "ok",
+const STATE_TONE: Readonly<Record<OfficeSetupState, StatusTone>> = {
+  ok: "success",
   partial: "warning",
   missing: "warning",
-  failed: "danger",
+  failed: "destructive",
   unknown: "unknown",
-  optional: "neutral",
+  optional: "muted",
 };
 
 const githubSource = (repository: { readonly sources: readonly DevActivitySourceHealth[] }) =>
@@ -367,28 +368,29 @@ export function officeSetupRows(
 
 export function OfficeSetupChecklist(props: { readonly rows: readonly OfficeSetupRow[] }) {
   return (
-    <RhCard testID="office-setup-checklist" class="gap-3">
-      <RhSectionHeader
-        title={t("board.office.setup.title")}
-        subtitle={t("board.office.setup.body")}
-      />
+    <Card testID="office-setup-checklist" size="sm">
+      <CardHeader>
+        <CardTitle>{t("board.office.setup.title")}</CardTitle>
+        <CardDescription>{t("board.office.setup.body")}</CardDescription>
+      </CardHeader>
       <View>
         <Each of={props.rows} key={(r) => r.id}>
           {(row) => (
-            <View class="border-t border-hairline py-4 gap-2.5">
-              <View class="flex-row flex-wrap items-center justify-between gap-2">
-                <Text class="text-[14px] font-medium text-strong">
+            <View class="gap-2.5">
+              <Separator />
+              <View class="flex-row flex-wrap items-center justify-between gap-2 pt-1.5">
+                <Text class="text-sm font-medium text-foreground">
                   {t(`board.office.setup.row.${row().id}`)}
                 </Text>
                 <View class="flex-row items-center gap-1.5">
-                  <RhStatusDot tone={STATE_TONE[row().state]} />
-                  <Text class="text-[12px] text-muted-foreground">
+                  <StatusIcon tone={STATE_TONE[row().state]} />
+                  <Text class="text-xs text-muted-foreground">
                     {t(`board.office.setup.state.${row().state}`)}
                   </Text>
                 </View>
               </View>
-              <Text class="text-[13px] text-foreground">{row().detail}</Text>
-              <View class="gap-1.5">
+              <Text class="text-sm text-foreground">{row().detail}</Text>
+              <View class="gap-1.5 pb-4">
                 <Each of={row().commands} key={(c) => c}>
                   {(cmd) => <CommandLine command={cmd()} />}
                 </Each>
@@ -397,6 +399,6 @@ export function OfficeSetupChecklist(props: { readonly rows: readonly OfficeSetu
           )}
         </Each>
       </View>
-    </RhCard>
+    </Card>
   );
 }

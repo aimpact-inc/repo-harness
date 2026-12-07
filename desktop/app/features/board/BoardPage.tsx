@@ -1,5 +1,4 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import { Button, type SelectItem } from "nsh/base";
 import {
   boardHomeLocation,
   boardLayout,
@@ -30,8 +29,39 @@ import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhEmptyState, RhErrorBanner, RhInput, RhSectionHeader, RhSelect, RhSpinner, RhStatusDot, RhTabs, type SemanticTone } from "../../legacy-ui";
+import { FONT_DISPLAY } from "../../theme/fonts";
+import { CommandLine } from "../../components/CommandLine";
+import { ExternalLink } from "../../components/ExternalLink";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Icon,
+  Input,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemSeparator,
+  ItemTitle,
+  Select,
+  Spinner,
+  StatusIcon,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  type BadgeVariant,
+  type StatusTone,
+} from "../../ui";
 import { createAgentsSettingsForm } from "../settings/settings-api";
 import { fetchBotAccess } from "../bots/bots-api";
 import {
@@ -80,12 +110,34 @@ import { TaskDrawer } from "./TaskDrawer";
 const INFLIGHT_PREVIEW = 4;
 type BoardTab = "all" | "attention" | Exclude<BoardStage, "closed">;
 
-const STAGE_TONE: Readonly<Record<BoardStage, SemanticTone>> = {
+const STAGE_TONE: Readonly<Record<BoardStage, StatusTone>> = {
   building: "info",
   verifying: "warning",
-  ready: "ok",
-  closed: "neutral",
+  ready: "success",
+  closed: "muted",
 };
+
+const STAGE_BADGE: Readonly<Record<BoardStage, BadgeVariant>> = {
+  building: "info",
+  verifying: "warning",
+  ready: "success",
+  closed: "secondary",
+};
+
+/** A centered empty or failed state of the board, with the board's icon. */
+function BoardEmpty(props: { readonly title: string; readonly body: string }) {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <Icon name="square-kanban" class="size-5 text-muted-foreground" />
+        </EmptyMedia>
+        <EmptyTitle>{props.title}</EmptyTitle>
+        <EmptyDescription>{props.body}</EmptyDescription>
+      </EmptyHeader>
+    </Empty>
+  );
+}
 
 function pullRequestLabel(pr: BoardPullRequestV1 | null): string {
   if (pr === null) return t("board.pr.none");
@@ -103,12 +155,11 @@ function rowTime(item: BoardItemV1, pr: BoardPullRequestV1 | null): string | nul
 /** One source banner for a seats read that ended `unavailable`: the parents stay readable without seats. */
 function SeatsUnavailableBanner(props: { readonly reason: BoardParentsReason }) {
   return (
-    <RhErrorBanner
-      tone="warning"
-      title={t("board.seats.unavailable.title")}
-      detail={t(`board.reason.${props.reason}` as OperatorMessageKey)}
-      action={<CommandLine command={SKILL_UPDATE_COMMAND} />}
-    />
+    <Alert variant="warning">
+      <AlertTitle>{t("board.seats.unavailable.title")}</AlertTitle>
+      <AlertDescription>{t(`board.reason.${props.reason}` as OperatorMessageKey)}</AlertDescription>
+      <CommandLine command={SKILL_UPDATE_COMMAND} />
+    </Alert>
   );
 }
 
@@ -411,24 +462,20 @@ export function BoardPage(props: BoardPageProps) {
 
   return (
     <Scroll testID="board-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <View class="flex-row flex-wrap items-center justify-between gap-3 border-b border-hairline pb-4">
-        <View class="flex-row items-center gap-3">
-          <Text
-            class="text-[20px] font-semibold text-strong"
-            style={{ fontFamily: FONT_DISPLAY }}
-          >
+      <View class="gap-4">
+        <View class="flex-row flex-wrap items-center gap-3">
+          <Text class="text-xl font-semibold text-foreground" style={{ fontFamily: FONT_DISPLAY }}>
             {t("nav.board")}
           </Text>
-          <RhTabs<"office" | "list" | "seats">
-            items={[
-              { id: "office", label: t("board.office.layout.office") },
-              { id: "list", label: t("board.office.layout.list") },
-              { id: "seats", label: t("seats.title") },
-            ]}
-            selected={modeTab()}
-            onSelect={handleModeSwitch}
-          />
+          <Tabs value={modeTab()} onValueChange={(next) => handleModeSwitch(next as "office" | "list" | "seats")}>
+            <TabsList>
+              <TabsTrigger value="office">{t("board.office.layout.office")}</TabsTrigger>
+              <TabsTrigger value="list">{t("board.office.layout.list")}</TabsTrigger>
+              <TabsTrigger value="seats">{t("seats.title")}</TabsTrigger>
+            </TabsList>
+          </Tabs>
         </View>
+        <ItemSeparator />
       </View>
 
       <If when={isSeatsSubpage()}>
@@ -587,28 +634,23 @@ export function BoardPage(props: BoardPageProps) {
       <If when={!isSeatsSubpage() && layout() === "list" && place() === null}>
         <View class="gap-4">
           <View class="flex-row flex-wrap items-center justify-between gap-3">
-            <Text class="text-[18px] font-semibold text-strong">
-              {t("board.subject.title")}
-            </Text>
+            <Text class="text-lg font-semibold text-foreground">{t("board.subject.title")}</Text>
             <View class="flex-row flex-wrap items-center gap-2">
-              <RhSelect
+              <Select
                 class="w-56"
-                items={repoOptions().map<SelectItem>((r) => ({
-                  value: r.id,
-                  title: r.label,
-                }))}
+                items={repoOptions().map((r) => ({ value: r.id, title: r.label }))}
                 value={listRepository()}
                 accessibilityLabel={t("board.subject.repository")}
-                onChange={(v) => {
+                onValueChange={(v) => {
                   if (v) props.onSelectRepo(v);
                 }}
               />
-              <RhInput
+              <Input
                 testID="board-parents-filter"
                 class="w-60"
                 value={parentQuery()}
                 placeholder={t("board.parents.filterPlaceholder")}
-                onChangeText={(txt) => parentQuery.set(txt)}
+                onChange={(e) => parentQuery.set(e.value)}
               />
             </View>
           </View>
@@ -616,123 +658,93 @@ export function BoardPage(props: BoardPageProps) {
           <If
             when={listRepository()}
             else={
-              <RhEmptyState
-                icon="square-kanban"
-                title={t("board.parents.noRepository.title")}
-                body={t("board.parents.noRepository.body")}
-              />
+              <BoardEmpty title={t("board.parents.noRepository.title")} body={t("board.parents.noRepository.body")} />
             }
           >
-            <If
-              when={curParents() && curSeats()}
-              else={<RhSpinner label={t("board.parents.loading.title")} />}
-            >
+            <If when={curParents() && curSeats()} else={<Spinner label={t("board.parents.loading.title")} />}>
               <If
                 when={curParents()!.state === "ok"}
                 else={
-                  <RhEmptyState
-                    icon="square-kanban"
+                  <BoardEmpty
                     title={t("board.parents.failed.title")}
                     body={t(
                       `board.reason.${
-                        (curParents() as Extract<BoardParentsRead, { state: "unavailable" }>)
-                          .reason
+                        (curParents() as Extract<BoardParentsRead, { state: "unavailable" }>).reason
                       }` as OperatorMessageKey,
                     )}
                   />
                 }
               >
-                <If
-                  when={curSeats()!.state !== "pending"}
-                  else={<RhSpinner label={t("board.loading.title")} />}
-                >
+                <If when={curSeats()!.state !== "pending"} else={<Spinner label={t("board.loading.title")} />}>
                   <View class="gap-4">
                     <If when={seatsUnavailable()}>
                       {(reason) => <SeatsUnavailableBanner reason={reason()} />}
                     </If>
                     <If
-                      when={
-                        (curParents() as Extract<BoardParentsRead, { state: "ok" }>).list
-                          .parents.length > 0
-                      }
-                      else={
-                        <RhEmptyState
-                          icon="square-kanban"
-                          title={t("board.parents.empty.title")}
-                          body={t("board.parents.empty.body")}
-                        />
-                      }
+                      when={(curParents() as Extract<BoardParentsRead, { state: "ok" }>).list.parents.length > 0}
+                      else={<BoardEmpty title={t("board.parents.empty.title")} body={t("board.parents.empty.body")} />}
                     >
                       <If
                         when={joinedParents().length > 0}
                         else={
-                          <RhEmptyState
-                            icon="square-kanban"
+                          <BoardEmpty
                             title={t("board.parents.noMatch.title")}
-                            body={t("board.parents.noMatch.body", {
-                              query: parentQuery().trim(),
-                            })}
+                            body={t("board.parents.noMatch.body", { query: parentQuery().trim() })}
                           />
                         }
                       >
-                        <RhCard class="p-0 overflow-hidden gap-0">
+                        <Card size="xs" class="gap-0 overflow-hidden p-0">
                           <Each of={joinedParents()} key={(p) => p.number}>
-                            {(p) => (
-                              <Button
-                                testID={`board-parent-row-${p().number}`}
-                                onPress={() =>
-                                  props.onOpen(
-                                    boardLocation({
-                                      repository_id: listRepository()!,
-                                      parent: p().number,
-                                      issue: null,
-                                      layout: "list",
-                                    }),
-                                  )
-                                }
-                                class="px-4 py-3 border-b border-hairline flex-row flex-wrap items-center justify-between gap-3 hover:bg-fill-hover"
-                              >
-                                <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                                  <RhStatusDot
-                                    tone={
-                                      p().seats === null
-                                        ? "unknown"
-                                        : p().seats! > 0
-                                          ? "info"
-                                          : "neutral"
-                                    }
-                                  />
-                                  <Text
-                                    class="text-[12px] text-muted-foreground shrink-0"
-                                    style={{ fontFamily: FONT_MONO }}
-                                  >
-                                    {`#${p().number}`}
-                                  </Text>
-                                  <Text class="text-[14px] font-medium text-strong flex-1 min-w-0">
-                                    {p().title}
-                                  </Text>
-                                </View>
-                                <View class="flex-row items-center gap-4 shrink-0">
-                                  <Text class="text-[13px] text-foreground">
-                                    {`${p().sub_issues.completed}/${p().sub_issues.total}`}
-                                  </Text>
-                                  <If when={p().seats !== null}>
-                                    <Text class="text-[12px] text-muted-foreground">
-                                      {p().seats === 0
-                                        ? t("board.parents.seatsNone")
-                                        : p().seats === 1
-                                          ? t("board.parents.seatsOne")
-                                          : t("board.parents.seats", { count: p().seats! })}
+                            {(p, idx) => (
+                              <View>
+                                <If when={idx() > 0}>
+                                  <ItemSeparator />
+                                </If>
+                                <Item
+                                  testID={`board-parent-row-${p().number}`}
+                                  size="sm"
+                                  onPress={() =>
+                                    props.onOpen(
+                                      boardLocation({
+                                        repository_id: listRepository()!,
+                                        parent: p().number,
+                                        issue: null,
+                                        layout: "list",
+                                      }),
+                                    )
+                                  }
+                                >
+                                  <ItemMedia>
+                                    <StatusIcon
+                                      tone={p().seats === null ? "unknown" : p().seats! > 0 ? "info" : "muted"}
+                                    />
+                                  </ItemMedia>
+                                  <ItemContent class="flex-row items-center gap-2.5">
+                                    <Text class="shrink-0 font-mono text-xs text-muted-foreground">
+                                      {`#${p().number}`}
                                     </Text>
-                                  </If>
-                                  <Text class="text-[12px] text-muted-foreground">
-                                    {ageWords(p().updated_at, now())}
-                                  </Text>
-                                </View>
-                              </Button>
+                                    <ItemTitle>{p().title}</ItemTitle>
+                                  </ItemContent>
+                                  <ItemActions>
+                                    <Text class="text-sm text-foreground">
+                                      {`${p().sub_issues.completed}/${p().sub_issues.total}`}
+                                    </Text>
+                                    <If when={p().seats !== null}>
+                                      <Text class="text-xs text-muted-foreground">
+                                        {p().seats === 0
+                                          ? t("board.parents.seatsNone")
+                                          : p().seats === 1
+                                            ? t("board.parents.seatsOne")
+                                            : t("board.parents.seats", { count: p().seats! })}
+                                      </Text>
+                                    </If>
+                                    <Text class="text-xs text-muted-foreground">{ageWords(p().updated_at, now())}</Text>
+                                  </ItemActions>
+                                </Item>
+                              </View>
                             )}
                           </Each>
-                        </RhCard>
+                        </Card>
                       </If>
                     </If>
                   </View>
@@ -752,14 +764,9 @@ export function BoardPage(props: BoardPageProps) {
                 (props.initialBoard && props.initialBoard.state === "unavailable") ||
                 (boardRead() && boardRead()!.read.state === "unavailable")
               }
-              else={
-                <RhSpinner
-                  label={t("board.loading.parentBody", { number: place()!.parent })}
-                />
-              }
+              else={<Spinner label={t("board.loading.parentBody", { number: place()!.parent })} />}
             >
-              <RhEmptyState
-                icon="square-kanban"
+              <BoardEmpty
                 title={t("board.failed.title", { number: place()!.parent })}
                 body={t(
                   `board.reason.${
@@ -838,57 +845,53 @@ export function BoardPage(props: BoardPageProps) {
               <View class="gap-4">
                 <View class="flex-row flex-wrap items-center justify-between gap-3">
                   <View class="flex-row flex-wrap items-center gap-2">
-                    <Text class="text-[18px] font-semibold text-strong">
+                    <Text class="text-lg font-semibold text-foreground">
                       {t("board.parent", { number: b().parent.number })}
                     </Text>
                     <ExternalLink href={b().parent.url} label={b().parent.title} />
-                    <Text class="text-[12px] text-muted-foreground">{b().repository}</Text>
+                    <Text class="text-xs text-muted-foreground">{b().repository}</Text>
                   </View>
-                  <RhButton
-                    size="sm"
-                    variant="ghost"
-                    label={t("board.subject.title")}
-                    onPress={() => props.onOpen(boardHomeLocation("list"))}
-                  />
+                  <Button size="sm" variant="ghost" onPress={() => props.onOpen(boardHomeLocation("list"))}>
+                    {t("board.subject.title")}
+                  </Button>
                 </View>
 
                 <View class="flex-row flex-wrap items-center justify-between gap-3">
-                  <RhTabs<BoardTab>
-                    items={[
-                      { id: "all", label: `${t("board.tab.all")} (${openItems().length})` },
-                      {
-                        id: "attention",
-                        label: `${t("board.tab.attention")} (${att().findings.length})`,
-                      },
-                      ...BOARD_STAGES.map((st) => ({
-                        id: st,
-                        label: `${t(`board.stage.${st}` as OperatorMessageKey)} (${
-                          openItems().filter((it) => itemStage(b(), it) === st).length
-                        })`,
-                      })),
-                    ]}
-                    selected={boardTab()}
-                    onSelect={(next) => {
-                      boardTab.set(next);
+                  <Tabs
+                    value={boardTab()}
+                    onValueChange={(next) => {
+                      boardTab.set(next as BoardTab);
                       inflightExpanded.set(false);
                     }}
-                  />
-                  <RhInput
+                  >
+                    <TabsList>
+                      <TabsTrigger value="all">{`${t("board.tab.all")} (${openItems().length})`}</TabsTrigger>
+                      <TabsTrigger value="attention">
+                        {`${t("board.tab.attention")} (${att().findings.length})`}
+                      </TabsTrigger>
+                      {BOARD_STAGES.map((st) => (
+                        <TabsTrigger value={st}>
+                          {`${t(`board.stage.${st}` as OperatorMessageKey)} (${
+                            openItems().filter((it) => itemStage(b(), it) === st).length
+                          })`}
+                        </TabsTrigger>
+                      ))}
+                    </TabsList>
+                  </Tabs>
+                  <Input
                     testID="board-search-input"
                     class="w-64"
                     value={boardQuery()}
                     placeholder={t("board.searchPlaceholder")}
-                    onChangeText={(txt) => boardQuery.set(txt)}
+                    onChange={(e) => boardQuery.set(e.value)}
                   />
                 </View>
 
                 <If when={findings().length > 0}>
-                  <RhCard class="p-0 overflow-hidden gap-0">
-                    <View class="px-4 py-3 border-b border-hairline flex-row items-center justify-between">
-                      <Text class="text-[15px] font-semibold text-strong">
-                        {t("board.attention.title")}
-                      </Text>
-                      <RhBadge tone="warning" mono label={String(findings().length)} />
+                  <Card size="xs" class="gap-0 overflow-hidden p-0">
+                    <View class="flex-row items-center justify-between px-4 py-3">
+                      <Text class="text-base font-semibold text-foreground">{t("board.attention.title")}</Text>
+                      <Badge variant="warning">{String(findings().length)}</Badge>
                     </View>
                     <Each of={findings()} key={(f, i) => `${f.rule}:${i}`}>
                       {(f) => {
@@ -897,62 +900,58 @@ export function BoardPage(props: BoardPageProps) {
                           b().pull_requests.find((e) => f().pull_requests.includes(e.number)) ??
                           (it() ? primaryPullRequest(b(), it()!) : null);
                         return (
-                          <Button
-                            testID={it() ? `board-finding-${it()!.number}` : undefined}
-                            disabled={!it()}
-                            onPress={() => {
-                              if (it()) {
-                                props.onOpen(boardLocation({ ...p(), issue: it()!.number }));
-                              }
-                            }}
-                            class="px-4 py-3 border-b border-hairline flex-row flex-wrap items-center justify-between gap-3 hover:bg-fill-hover"
-                          >
-                            <View class="flex-row items-start gap-2.5 flex-1 min-w-0">
-                              <RhStatusDot
-                                tone={f().route === "orchestrator" ? "accent" : "warning"}
-                              />
-                              <View class="flex-1 min-w-0 gap-0.5">
-                                <Text class="text-[14px] font-medium text-strong">
-                                  {it() ? it()!.title : f().message}
-                                </Text>
-                                <Text class="text-[12px] text-muted-foreground">
+                          <View>
+                            <ItemSeparator />
+                            <Item
+                              testID={it() ? `board-finding-${it()!.number}` : undefined}
+                              size="sm"
+                              disabled={!it()}
+                              onPress={() => {
+                                if (it()) {
+                                  props.onOpen(boardLocation({ ...p(), issue: it()!.number }));
+                                }
+                              }}
+                            >
+                              <ItemMedia>
+                                <StatusIcon tone={f().route === "orchestrator" ? "accent" : "warning"} />
+                              </ItemMedia>
+                              <ItemContent>
+                                <ItemTitle>{it() ? it()!.title : f().message}</ItemTitle>
+                                <ItemDescription class="text-xs">
                                   {it() ? f().message : pullRequestLabel(pr())}
-                                </Text>
-                              </View>
-                            </View>
-                            <View class="flex-row items-center gap-2 shrink-0">
-                              <RhBadge tone="accent" label={t(`board.rule.${f().rule}`)} />
-                              <If when={pr()}>
-                                {(pull) => (
-                                  <RhBadge
-                                    tone={
-                                      pull().required_check.status === "success"
-                                        ? "ok"
-                                        : pull().required_check.status === "failure"
-                                          ? "danger"
-                                          : "neutral"
-                                    }
-                                    label={t(
-                                      `board.check.${pull().required_check.status}` as OperatorMessageKey,
-                                    )}
-                                  />
-                                )}
-                              </If>
-                            </View>
-                          </Button>
+                                </ItemDescription>
+                              </ItemContent>
+                              <ItemActions>
+                                <Badge>{t(`board.rule.${f().rule}`)}</Badge>
+                                <If when={pr()}>
+                                  {(pull) => (
+                                    <Badge
+                                      variant={
+                                        pull().required_check.status === "success"
+                                          ? "success"
+                                          : pull().required_check.status === "failure"
+                                            ? "destructive"
+                                            : "secondary"
+                                      }
+                                    >
+                                      {t(`board.check.${pull().required_check.status}` as OperatorMessageKey)}
+                                    </Badge>
+                                  )}
+                                </If>
+                              </ItemActions>
+                            </Item>
+                          </View>
                         );
                       }}
                     </Each>
-                  </RhCard>
+                  </Card>
                 </If>
 
                 <If when={inflight().length > 0}>
-                  <RhCard class="p-0 overflow-hidden gap-0">
-                    <View class="px-4 py-3 border-b border-hairline flex-row items-center justify-between">
-                      <Text class="text-[15px] font-semibold text-strong">
-                        {t("board.inflight.title")}
-                      </Text>
-                      <RhBadge tone="neutral" mono label={String(inflight().length)} />
+                  <Card size="xs" class="gap-0 overflow-hidden p-0">
+                    <View class="flex-row items-center justify-between px-4 py-3">
+                      <Text class="text-base font-semibold text-foreground">{t("board.inflight.title")}</Text>
+                      <Badge variant="secondary">{String(inflight().length)}</Badge>
                     </View>
                     <Each of={shownInflight()} key={(it) => it.number}>
                       {(it) => {
@@ -961,100 +960,95 @@ export function BoardPage(props: BoardPageProps) {
                         const term = () => itemTerminals(b(), it())[0] ?? null;
                         const at = () => rowTime(it(), pr());
                         return (
-                          <Button
-                            testID={`board-item-row-${it().number}`}
-                            onPress={() =>
-                              props.onOpen(boardLocation({ ...p(), issue: it().number }))
-                            }
-                            class="px-4 py-3 border-b border-hairline flex-row flex-wrap items-center justify-between gap-3 hover:bg-fill-hover"
-                          >
-                            <View class="flex-row items-start gap-2.5 flex-1 min-w-0">
-                              <RhStatusDot tone={STAGE_TONE[st()]} />
-                              <View class="flex-1 min-w-0 gap-0.5">
-                                <Text class="text-[14px] font-medium text-strong">
-                                  {it().title}
-                                </Text>
-                                <Text class="text-[11px] text-muted-foreground">
+                          <View>
+                            <ItemSeparator />
+                            <Item
+                              testID={`board-item-row-${it().number}`}
+                              size="sm"
+                              onPress={() => props.onOpen(boardLocation({ ...p(), issue: it().number }))}
+                            >
+                              <ItemMedia>
+                                <StatusIcon tone={STAGE_TONE[st()]} />
+                              </ItemMedia>
+                              <ItemContent>
+                                <ItemTitle>{it().title}</ItemTitle>
+                                <ItemDescription class="text-xs">
                                   {`${b().repository}#${it().number} · ${pullRequestLabel(pr())}`}
+                                </ItemDescription>
+                              </ItemContent>
+                              <ItemActions>
+                                <Badge variant={STAGE_BADGE[st()]}>
+                                  {t(`board.stage.${st()}` as OperatorMessageKey)}
+                                </Badge>
+                                <Text class="text-xs text-muted-foreground">
+                                  {term() ? term()!.name ?? term()!.seat : t("board.seat.none")}
                                 </Text>
-                              </View>
-                            </View>
-                            <View class="flex-row items-center gap-3 shrink-0">
-                              <RhBadge
-                                tone={STAGE_TONE[st()]}
-                                label={t(`board.stage.${st()}` as OperatorMessageKey)}
-                              />
-                              <Text class="text-[12px] text-muted-foreground">
-                                {term() ? term()!.name ?? term()!.seat : t("board.seat.none")}
-                              </Text>
-                              <If when={at()}>
-                                {(tm) => (
-                                  <Text class="text-[12px] text-muted-foreground">
-                                    {ageWords(tm(), now())}
-                                  </Text>
-                                )}
-                              </If>
-                            </View>
-                          </Button>
+                                <If when={at()}>
+                                  {(tm) => <Text class="text-xs text-muted-foreground">{ageWords(tm(), now())}</Text>}
+                                </If>
+                              </ItemActions>
+                            </Item>
+                          </View>
                         );
                       }}
                     </Each>
                     <If when={inflight().length > INFLIGHT_PREVIEW}>
-                      <RhButton
+                      <ItemSeparator />
+                      <Button
                         size="sm"
                         variant="ghost"
-                        class="self-stretch rounded-none border-t border-hairline"
-                        label={
-                          inflightExpanded()
-                            ? t("board.inflight.less", { count: INFLIGHT_PREVIEW })
-                            : t("board.inflight.more", {
-                                count: inflight().length - INFLIGHT_PREVIEW,
-                              })
-                        }
+                        class="self-stretch"
                         onPress={() => inflightExpanded.set(!inflightExpanded())}
-                      />
+                      >
+                        {inflightExpanded()
+                          ? t("board.inflight.less", { count: INFLIGHT_PREVIEW })
+                          : t("board.inflight.more", { count: inflight().length - INFLIGHT_PREVIEW })}
+                      </Button>
                     </If>
-                  </RhCard>
+                  </Card>
                 </If>
 
-                <If
-                  when={findings().length === 0 && inflight().length === 0}
-                >
-                  <RhEmptyState
-                    icon="square-kanban"
-                    title={t("board.empty.title")}
-                    body={t("board.empty.parentBody")}
-                  />
+                <If when={findings().length === 0 && inflight().length === 0}>
+                  <BoardEmpty title={t("board.empty.title")} body={t("board.empty.parentBody")} />
                 </If>
 
                 <If when={shipped().length > 0}>
                   <View class="gap-2">
-                    <RhButton
+                    <Button
                       size="sm"
                       variant="ghost"
                       class="self-start"
-                      label={`${shippedOpen() ? "▾" : "▸"} ${t("board.shipped", {
-                        count: shipped().length,
-                      })}`}
+                      expanded={shippedOpen()}
                       onPress={() => shippedOpen.set(!shippedOpen())}
-                    />
+                    >
+                      <Icon name={shippedOpen() ? "chevron-down" : "chevron-right"} />
+                      {t("board.shipped", { count: shipped().length })}
+                    </Button>
                     <If when={shippedOpen()}>
-                      <RhCard class="p-0 overflow-hidden gap-0">
+                      <Card size="xs" class="gap-0 overflow-hidden p-0">
                         <Each of={shipped()} key={(pr) => pr.number}>
-                          {(pr) => (
-                            <View class="px-4 py-2.5 border-b border-hairline flex-row items-center justify-between gap-3">
-                              <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                                <RhStatusDot tone="neutral" />
-                                <Text class="text-[14px] text-foreground flex-1 min-w-0">
-                                  {b().items.find((it) => pr().closes.includes(it.number))
-                                    ?.title ?? pr().head_ref}
-                                </Text>
-                              </View>
-                              <ExternalLink href={pr().url} label={`#${pr().number}`} />
+                          {(pr, idx) => (
+                            <View>
+                              <If when={idx() > 0}>
+                                <ItemSeparator />
+                              </If>
+                              <Item size="sm">
+                                <ItemMedia>
+                                  <StatusIcon tone="muted" />
+                                </ItemMedia>
+                                <ItemContent>
+                                  <ItemTitle>
+                                    {b().items.find((it) => pr().closes.includes(it.number))?.title ?? pr().head_ref}
+                                  </ItemTitle>
+                                </ItemContent>
+                                <ItemActions>
+                                  <ExternalLink href={pr().url} label={`#${pr().number}`} />
+                                </ItemActions>
+                              </Item>
                             </View>
                           )}
                         </Each>
-                      </RhCard>
+                      </Card>
                     </If>
                   </View>
                 </If>
