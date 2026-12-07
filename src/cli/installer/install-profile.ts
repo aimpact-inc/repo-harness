@@ -1089,6 +1089,7 @@ export interface RetiredCodegraphHostConfigEntry {
   readonly path: string;
   readonly action: HostConfigRevertEntry['action'];
   readonly kept?: readonly string[];
+  readonly uninspected?: readonly string[];
   readonly detail?: string;
 }
 
@@ -1105,9 +1106,18 @@ export interface CodegraphRetirementPreview {
 
 export function formatRetiredCodegraphHostConfigEntry(entry: RetiredCodegraphHostConfigEntry): string {
   if (entry.action === 'kept_edited') {
+    if (entry.detail) {
+      const kept = entry.kept?.length ? ` (${entry.kept.join(', ')})` : '';
+      return `kept_edited ${entry.path}${kept}: ${entry.detail}`;
+    }
+    if (entry.uninspected?.length) {
+      return `kept_edited ${entry.path}: rh could not inspect ${entry.uninspected.join(', ')}; fix the file and run rh update`;
+    }
     const kept = entry.kept?.length ? ` (${entry.kept.join(', ')})` : '';
-    const note = entry.detail ? `: ${entry.detail}` : ': rh kept user-edited CodeGraph bytes untouched';
-    return `kept_edited ${entry.path}${kept}${note}`;
+    return `kept_edited ${entry.path}${kept}: rh kept user-edited CodeGraph bytes untouched`;
+  }
+  if (entry.action === 'failed') {
+    return `failed ${entry.path}: revert could not verify baseline; no bytes changed and the marker was not recorded`;
   }
   return `${entry.action} ${entry.path}`;
 }
@@ -1337,6 +1347,7 @@ export function retireCodegraphHostConfig(
           path: entry.path,
           action: entry.action,
           ...(entry.kept ? { kept: entry.kept } : {}),
+          ...(entry.uninspected ? { uninspected: entry.uninspected } : {}),
         });
       }
     };

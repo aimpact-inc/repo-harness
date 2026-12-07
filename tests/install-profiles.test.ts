@@ -18,6 +18,7 @@ import {
   commitInstallHostTransaction,
   effectiveSkillRoots,
   executableCandidatePaths,
+  formatRetiredCodegraphHostConfigEntry,
   formatRetiredWazaHostSurfaceEntry,
   ownerForInstallPath,
   installProfileHostMutationPaths,
@@ -2163,9 +2164,11 @@ describe('install selection', () => {
       rmSync(antigravityMcp);
       const absentEntries = retireCodegraphHostConfig(env, tx);
       expect(absentEntries).toEqual([
-        { path: claudeJson, action: 'kept_edited', kept: ['mcpServers.codegraph'] },
+        { path: claudeJson, action: 'kept_edited', kept: ['mcpServers.codegraph'], uninspected: ['mcpServers.codegraph'] },
         { path: antigravityMcp, action: 'already_absent' },
       ]);
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired?.claude).toBeUndefined();
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired?.antigravity?.host).toBe('antigravity');
       expect(existsSync(claudeJson)).toBe(false);
       expect(existsSync(antigravityMcp)).toBe(false);
     });
@@ -2387,12 +2390,67 @@ describe('install selection', () => {
         expect(markerSelectors(env, 'claude'), label).toEqual([]);
         const tx = join(home, `tx-claude-${label}`);
         mkdirSync(tx, { recursive: true });
-        expect(retireCodegraphHostConfig(env, tx, 'claude')).toEqual([
-          { path: claudeSettings, action: 'kept_edited', kept: ['permissions.allow[mcp__codegraph__*]'] },
+        const claudeEntries = retireCodegraphHostConfig(env, tx, 'claude');
+        expect(claudeEntries).toEqual([
+          { path: claudeSettings, action: 'kept_edited', kept: ['permissions.allow[mcp__codegraph__*]'], uninspected: ['permissions.allow[mcp__codegraph__*]'] },
         ]);
+        expect(formatRetiredCodegraphHostConfigEntry(claudeEntries[0]!)).toBe(
+          `kept_edited ${claudeSettings}: rh could not inspect permissions.allow[mcp__codegraph__*]; fix the file and run rh update`,
+        );
         expect(readLedger(hostConfigPaths(env)).codegraph_retired?.claude).toBeUndefined();
       });
     }
+
+    // Dangling ~/.claude.json symlink (target moved aside) gives no claude marker in preview or apply.
+    withHome((env) => {
+      const home = env.HOME!;
+      const claudeJson = join(home, '.claude.json');
+      const targetFile = join(home, 'dotfiles', 'claude.json');
+      writePath(targetFile, '{"numStartups":1}\n');
+      symlinkSync(targetFile, claudeJson);
+      openHostConfigGate({ env }).apply([
+        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
+      ]);
+      rmSync(targetFile);
+
+      expect(markerSelectors(env, 'claude')).toEqual([]);
+      const tx = join(home, 'tx-claude-dangling');
+      mkdirSync(tx, { recursive: true });
+      const danglingEntries = retireCodegraphHostConfig(env, tx, 'claude');
+      expect(danglingEntries).toEqual([
+        { path: targetFile, action: 'kept_edited', kept: ['mcpServers.codegraph'], uninspected: ['mcpServers.codegraph'] },
+      ]);
+      expect(formatRetiredCodegraphHostConfigEntry(danglingEntries[0]!)).toBe(
+        `kept_edited ${targetFile}: rh could not inspect mcpServers.codegraph; fix the file and run rh update`,
+      );
+      expect(formatRetiredCodegraphHostConfigEntry({ path: targetFile, action: 'failed' })).toContain('marker was not recorded');
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired?.claude).toBeUndefined();
+    });
+
+    // Filtered missing files (~/.codex/config.toml and ~/.claude/settings.json) give no marker in preview or apply.
+    withHome((env) => {
+      const home = env.HOME!;
+      const codexConfig = join(home, '.codex', 'config.toml');
+      const claudeSettings = join(home, '.claude', 'settings.json');
+      writePath(codexConfig, 'model = "user"\n');
+      writePath(claudeSettings, '{"permissions":{"allow":["Bash(ls)"]}}\n');
+      openHostConfigGate({ env }).apply([
+        { path: codexConfig, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "codegraph"\n' }] },
+        { path: claudeSettings, fragments: [{ owner: 'architecture', selector: 'permissions.allow[mcp__codegraph__*]', kind: 'add', strategy: jsonFragment, value: 'mcp__codegraph__*' }] },
+      ]);
+      rmSync(codexConfig);
+      rmSync(claudeSettings);
+
+      expect(markerSelectors(env, 'both')).toEqual(['codegraph_retired.antigravity']);
+      const tx = join(home, 'tx-filtered-missing');
+      mkdirSync(tx, { recursive: true });
+      const missingEntries = retireCodegraphHostConfig(env, tx, 'both');
+      expect(missingEntries).toEqual([
+        { path: codexConfig, action: 'kept_edited', kept: ['mcp_servers.codegraph'], uninspected: ['mcp_servers.codegraph'] },
+        { path: claudeSettings, action: 'kept_edited', kept: ['permissions.allow[mcp__codegraph__*]'], uninspected: ['permissions.allow[mcp__codegraph__*]'] },
+      ]);
+      expect(Object.keys(readLedger(hostConfigPaths(env)).codegraph_retired ?? {})).toEqual(['antigravity']);
+    });
 
     // Real kept_edited (valid file whose recorded value the user edited) still previews and writes the marker.
     withHome((env) => {

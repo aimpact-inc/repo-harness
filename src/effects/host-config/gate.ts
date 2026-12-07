@@ -2142,8 +2142,15 @@ function backupIsBaseline(input: FileRevertInput): boolean {
 function planRevertWrite(input: FileRevertInput): FileRevertPlan {
   const { path, kind, own, all, filtered } = input;
   const format = input.format ?? fileFormatOf(path);
+  const selectors = own.map((entry) => entry.selector);
+  const uninspectedEntry = (): HostConfigRevertEntry => ({
+    path,
+    action: 'kept_edited',
+    kept: selectors,
+    ...(selectors.length ? { uninspected: selectors } : {}),
+  });
   // A dangling link is still there, so the file is not absent: it and its records stay.
-  if (!input.existed && input.requestedPresent) return { entry: { path, action: 'kept_edited', kept: own.map((entry) => entry.selector) }, write: null, record: 'keep', removed: [] };
+  if (!input.existed && input.requestedPresent) return { entry: uninspectedEntry(), write: null, record: 'keep', removed: [] };
   if (!input.existed && (!filtered || input.preserveContainer)) {
     return { entry: { path, action: 'already_absent' }, write: null, record: own.length === all.length ? 'drop' : 'keep', removed: own };
   }
@@ -2154,7 +2161,7 @@ function planRevertWrite(input: FileRevertInput): FileRevertPlan {
     // The file is exactly what rh last wrote over its backup: with only `add` fragments, the backup is the file without rh's bytes.
     return { entry: { path, action: 'text_removed' }, write: { kind: 'replace', content: backup, restores: all.some((record) => record.kind !== 'add') }, record: 'drop', removed: all };
   }
-  if (!input.existed || input.bytes === null) return { entry: { path, action: 'kept_edited', kept: own.map((entry) => entry.selector) }, write: null, record: 'keep', removed: [] };
+  if (!input.existed || input.bytes === null) return { entry: uninspectedEntry(), write: null, record: 'keep', removed: [] };
   const original = decode(input.bytes, path);
   const result = revertFragments(format, original, own, all, input.hasBackup ? decode(input.backup(), path) : null);
   const removed = new Set(result.removed);

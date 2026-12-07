@@ -906,17 +906,21 @@ export function checkCodegraphRetirement(
     if (installed?.profile === 'cloud') return null;
     const paths = hostConfigPaths(env);
     const ledger = readLedger(paths);
-    if (installed === null) {
-      return { id, describe, status: 'na', detail: 'no install state; run: rh install' };
-    }
     const hosts = recordedCodegraphRetirementHosts(env, paths, ledger, target);
     if (hosts.length === 0) {
-      return { id, describe, status: 'na', detail: 'no installed hosts in scope' };
+      return installed === null
+        ? { id, describe, status: 'na', detail: 'no install state; run: rh install' }
+        : { id, describe, status: 'na', detail: 'no installed hosts in scope' };
     }
     const retired = ledger.codegraph_retired;
     const missing = hosts.filter((host) => retired?.[host] === undefined);
     if (missing.length > 0) {
-      return { id, describe, status: 'warn', detail: `missing retirement marker for: ${missing.join(', ')}; run: rh update` };
+      const remedy = installed !== null
+        ? 'run: rh update'
+        : missing.length === 1 && missing[0] === 'antigravity'
+          ? 'run: rh update --target antigravity'
+          : 'run: rh install, then rh update';
+      return { id, describe, status: 'warn', detail: `missing retirement marker for: ${missing.join(', ')}; ${remedy}` };
     }
     const recorded = hosts.map((host) => `${host} (${retired![host]!.release})`).join(', ');
     return { id, describe, status: 'ok', detail: `recorded for ${recorded}` };

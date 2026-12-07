@@ -445,7 +445,7 @@ test('a linked config whose target has no extension reverts by the format record
   // The link stays when its target goes, so the file is not absent: the records stay for a later revert.
   f.gate().apply([{ path: config, backup: 'overrides-only', fragments: [statusLine] }]);
   rmSync(target);
-  expect(f.gate().revert([config])).toEqual([{ path: target, action: 'kept_edited', kept: ['statusLine'] }]);
+  expect(f.gate().revert([config])).toEqual([{ path: target, action: 'kept_edited', kept: ['statusLine'], uninspected: ['statusLine'] }]);
   expect(f.gate().recorded(config).map((entry) => entry.selector)).toEqual(['statusLine']);
 });
 

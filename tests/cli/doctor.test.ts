@@ -1412,7 +1412,7 @@ describe('doctor command (Phase 1C)', () => {
     withTempHome('repo-harness-doctor-cg-marker', (home) => {
       const env = { HOME: home };
 
-      // No install state: no hosts, status na, and never tells the user to run rh update.
+      // No install state and no ledger hosts: status na, and never tells the user to run rh update.
       const noState = checkCodegraphRetirement(env);
       expect(noState).toMatchObject({
         id: 'codegraph-retirement',
@@ -1420,6 +1420,26 @@ describe('doctor command (Phase 1C)', () => {
         detail: 'no install state; run: rh install',
       });
       expect(noState?.detail).not.toContain('rh update');
+
+      // Adapter-only install without global install-state.json still checks ledger-recorded hosts with a working command.
+      const agyOnlySkill = path.join(home, '.gemini', 'config', 'skills', 'repo-harness-product');
+      seedPathRecords(env, {
+        [pathRecordKey(env, agyOnlySkill)]: { owner: 'product', host: 'antigravity', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
+      });
+      expect(checkCodegraphRetirement(env)).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'warn',
+        detail: 'missing retirement marker for: antigravity; run: rh update --target antigravity',
+      });
+      const codexOnlySkill = path.join(home, '.codex', 'skills', 'repo-harness-product');
+      seedPathRecords(env, {
+        [pathRecordKey(env, codexOnlySkill)]: { owner: 'product', host: 'codex', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
+      });
+      expect(checkCodegraphRetirement(env)).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'warn',
+        detail: 'missing retirement marker for: codex; run: rh install, then rh update',
+      });
 
       // Cloud profile: check is skipped completely (no row).
       recordPluginSelection(env, ['architecture', 'product'], ['architecture', 'product'], 'cloud');
