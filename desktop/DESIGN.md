@@ -164,3 +164,24 @@ Covers `ArchitectureWorkspace`, `ArchitectureHistory`, `ArchitectureLayers`, `Ar
 | Review prompt text show and hide | Instant mount and unmount | Identical |
 | Copy command or prompt text | `CopyButton`: instant swap to `check` and "Copied" (or "Copy failed"), back after 1.8 s | Identical |
 | Layer size bars | `Progress` at a fixed value, no animation | Identical |
+
+### System, agent settings, CLI and tools motion inventory (`app/features/system/`, `settings/`, `cli/`, `tools/`, #4110 b6)
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Reporting language choice (System) and kind filter (Tools) | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; `TabsTrigger` labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
+| Theme and UI language buttons (System), Discard, Reload | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Theme and UI language switch | Instant re-render of the copy and tokens | Identical |
+| Docs and review use toggles on a runtime row | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Runtime enable switch | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
+| Default docs runtime choice | `RadioGroupItem` `motion.color` hover wash; the dot appears in place | `motion-reduce:transition-none` |
+| Save agent settings | `Button` `loading`: a `Spinner` before the label while the write runs; the label says `Saving…` | The spinner stops turning |
+| Agent settings, notify relay and CLI inventory loading | `Spinner` with its label | The spinner stops turning |
+| Collector, language, runtime, notify and CLI badges; saved words; refusal, stale and version-mismatch alerts | Instant re-render on the next snapshot or answer | Identical |
+| CLI uninstall disclosure | `Button` `ghost` with `expanded`; the chevron swaps (`chevron-right` / `chevron-down`); the steps appear in the same layout pass | Identical |
+| Tool row hover and press | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/50`, `active:bg-accent`) | `motion-reduce:transition-none` |
+| Tool search field | `Input` field frame `motion.color` and the focus ring | No transition |
+| Search and filter results | Instant re-render of the groups | Identical |
+| Tool detail open and close | `Sheet` on `ModalLayer`: the layer fades (`dialogAnimation()`) | No fade (`animation="none"`) |
+| External links (upstream, docs, GitHub repository) | `Button` `link`: `hover:opacity-80`, which snaps (`motion.color` animates colors, not opacity) | Identical |
+| Copy feedback on a command line (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap; the copy `Button` keeps `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
