@@ -30,7 +30,6 @@ const INHERIT_ONLY_ACE = 0x08;
 const INHERITED_ACE = 0x10;
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
-const ERROR_ACCESS_DENIED = 5;
 
 export interface WindowsAclRule {
   readonly sid: string;
@@ -99,9 +98,12 @@ export function formatWindowsSidBytes(bytes: Uint8Array): string {
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, expectedLength);
   const authority = view.getUint16(2, false) * 0x1_0000_0000 + view.getUint32(4, false);
-  const parts: number[] = [revision, authority];
+  const formattedAuthority = authority >= 0x1_0000_0000
+    ? `0x${authority.toString(16).padStart(12, '0')}`
+    : String(authority);
+  const parts: string[] = [String(revision), formattedAuthority];
   for (let offset = 8; offset < expectedLength; offset += 4) {
-    parts.push(view.getUint32(offset, true));
+    parts.push(String(view.getUint32(offset, true)));
   }
   return `S-${parts.join('-')}`;
 }
@@ -148,11 +150,14 @@ function namespacedPath(path: string): Buffer {
 }
 
 function readSidFromPointer(windows: WindowsPrivateAclApi, sidPtr: Pointer, maxBytes?: number): string {
-  if (!sidPtr || !Number.isSafeInteger(sidPtr) || !windows.IsValidSid(sidPtr)) {
+  if (!sidPtr || !Number.isSafeInteger(sidPtr)) {
     throw new WindowsPrivateAclInvalidError('Windows security descriptor SID is invalid.');
   }
   if (maxBytes !== undefined && maxBytes < 8) {
     throw new WindowsPrivateAclInvalidError('Windows ACE SID is truncated.');
+  }
+  if (!windows.IsValidSid(sidPtr)) {
+    throw new WindowsPrivateAclInvalidError('Windows security descriptor SID is invalid.');
   }
   const head = new Uint8Array(toArrayBuffer(sidPtr, 0, 2));
   const subAuthorityCount = head[1]!;
@@ -217,6 +222,7 @@ export function stagePrivateWindowsFile(path: string): void {
         const aceOut = new BigUint64Array(1);
         if (!windows.GetAce(daclPtr, 0, ptr(aceOut))) throw new Error('Could not create a private Windows notify file.');
         const acePtr = outputPointer(aceOut);
+        if (!acePtr || !Number.isSafeInteger(acePtr)) throw new Error('Could not create a private Windows notify file.');
         const header = new DataView(toArrayBuffer(acePtr, 0, 8));
         const aceType = header.getUint8(0);
         const aceFlags = header.getUint8(1);
@@ -240,10 +246,15 @@ export function stagePrivateWindowsFile(path: string): void {
   }
 }
 
+export interface ReadPrivateWindowsAclDeps {
+  readonly api?: { readonly [K in keyof WindowsPrivateAclApi]?: (...args: Parameters<WindowsPrivateAclApi[K]>) => ReturnType<WindowsPrivateAclApi[K]> };
+  readonly user?: { readonly bytes: Buffer; readonly sid: string };
+}
+
 /** Read the current-user SID, owner SID, and DACL rules of a regular Windows file in-process. */
-export function readPrivateWindowsAcl(path: string): WindowsAclSnapshot {
-  const windows = api();
-  const user = currentUser();
+export function readPrivateWindowsAcl(path: string, deps?: ReadPrivateWindowsAclDeps): WindowsAclSnapshot {
+  const windows = (deps?.api ?? api()) as WindowsPrivateAclApi;
+  const user = deps?.user ?? currentUser();
   const filePath = namespacedPath(path);
   const handle = Number(windows.CreateFileW(
     ptr(filePath),
@@ -259,15 +270,14 @@ export function readPrivateWindowsAcl(path: string): WindowsAclSnapshot {
     if (code === ERROR_FILE_NOT_FOUND || code === ERROR_PATH_NOT_FOUND) {
       throw Object.assign(new Error(`Windows ACL file not found (${code})`), { code: 'ENOENT' });
     }
-    if (code === ERROR_ACCESS_DENIED) {
-      throw new WindowsPrivateAclInvalidError(`Windows ACL access denied (${code})`);
-    }
     throw new Error(`Windows ACL CreateFileW failed (${code})`);
   }
   try {
     const tagInfo = new Uint32Array(2);
-    if (!windows.GetFileInformationByHandleEx(handle, FILE_ATTRIBUTE_TAG_INFO, ptr(tagInfo), 8)
-      || (tagInfo[0]! & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) !== 0) {
+    if (!windows.GetFileInformationByHandleEx(handle, FILE_ATTRIBUTE_TAG_INFO, ptr(tagInfo), 8)) {
+      throw new Error(`Windows ACL GetFileInformationByHandleEx failed (${windows.GetLastError()})`);
+    }
+    if ((tagInfo[0]! & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) !== 0) {
       throw new WindowsPrivateAclInvalidError('Windows ACL target is not a regular file.');
     }
     const ownerOut = new BigUint64Array(1);

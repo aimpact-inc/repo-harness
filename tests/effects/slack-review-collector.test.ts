@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { toArrayBuffer, type Pointer } from 'bun:ffi';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBot } from '../../src/effects/bot-registry';
-import { formatWindowsSidBytes, WindowsPrivateAclInvalidError } from '../../src/effects/git/windows-private-acl';
+import { formatWindowsSidBytes, readPrivateWindowsAcl, WindowsPrivateAclInvalidError } from '../../src/effects/git/windows-private-acl';
 import { readSlackReviewThreads, readWindowsAcl, SLACK_REPLY_LIMIT, startSlackReviewCollector } from '../../src/effects/operator/slack-review-collector';
 import { startOperatorServer } from '../../src/effects/operator/server';
 import { writePrivateFile } from '../../src/effects/terminal/herdr-notify-install';
@@ -187,7 +188,47 @@ describe('Dot review collector', () => {
       env, fetch, platform: 'win32', readAcl: async () => { throw new WindowsPrivateAclInvalidError('no DACL'); },
     })).rejects.toThrow('slack_config_invalid');
     expect(calls).toHaveLength(0);
-    // Binary SID formatting handles well-known and unsigned 32-bit sub-authorities and rejects truncated input.
+    // Probe classification: CreateFileW ACCESS_DENIED and failed GetFileInformationByHandleEx are operational
+    // (`slack_unavailable`), while an established reparse-point file-type violation is `slack_config_invalid`.
+    const invalidJsonEnv = home({ config: { broken: true }, mode: 0o644 });
+    const fakeUser = { bytes: Buffer.alloc(12), sid: current };
+    let closedHandles = 0;
+    await expect(readSlackReviewThreads({
+      env: invalidJsonEnv, fetch, platform: 'win32',
+      readAcl: async (path) => JSON.stringify(readPrivateWindowsAcl(path, {
+        user: fakeUser,
+        api: { CreateFileW: () => -1 as unknown as Pointer, GetLastError: () => 5 },
+      })),
+    })).rejects.toThrow('slack_unavailable');
+    await expect(readSlackReviewThreads({
+      env: invalidJsonEnv, fetch, platform: 'win32',
+      readAcl: async (path) => JSON.stringify(readPrivateWindowsAcl(path, {
+        user: fakeUser,
+        api: {
+          CreateFileW: () => 4 as unknown as Pointer,
+          GetFileInformationByHandleEx: () => 0,
+          GetLastError: () => 87,
+          CloseHandle: () => { closedHandles += 1; return 1; },
+        },
+      })),
+    })).rejects.toThrow('slack_unavailable');
+    await expect(readSlackReviewThreads({
+      env, fetch, platform: 'win32',
+      readAcl: async (path) => JSON.stringify(readPrivateWindowsAcl(path, {
+        user: fakeUser,
+        api: {
+          CreateFileW: () => 4 as unknown as Pointer,
+          GetFileInformationByHandleEx: (_h, _cls, outPtr) => {
+            new DataView(toArrayBuffer(outPtr as Pointer, 0, 8)).setUint32(0, 0x0400, true);
+            return 1;
+          },
+          CloseHandle: () => { closedHandles += 1; return 1; },
+        },
+      })),
+    })).rejects.toThrow('slack_config_invalid');
+    expect(closedHandles).toBe(2);
+    expect(calls).toHaveLength(0);
+    // Binary SID formatting: decimal below 2^32 and for sub-authorities; 0x + 12 hex digits at/above 2^32 (MS-DTYP).
     const sid = (authority: number, subAuthorities: readonly number[]) => {
       const buf = Buffer.alloc(8 + subAuthorities.length * 4);
       buf[0] = 1;
@@ -197,6 +238,8 @@ describe('Dot review collector', () => {
       return buf;
     };
     expect(formatWindowsSidBytes(sid(1, [0]))).toBe('S-1-1-0');
+    expect(formatWindowsSidBytes(sid(0xffff_ffff, [1]))).toBe('S-1-4294967295-1');
+    expect(formatWindowsSidBytes(sid(0x1_0000_0000, [1]))).toBe('S-1-0x000100000000-1');
     expect(formatWindowsSidBytes(sid(5, [21, 100, 200, 3_000_000_000, 1001]))).toBe('S-1-5-21-100-200-3000000000-1001');
     expect(() => formatWindowsSidBytes(new Uint8Array([1, 1, 0, 0, 0, 0, 0, 5]))).toThrow(WindowsPrivateAclInvalidError);
     expect(await collect(ownerOnly)).toEqual({ threads: [], truncated: false });
