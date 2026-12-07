@@ -26,6 +26,16 @@ import {
   type RuleLedgerReadV1,
   type RuleStatusV1,
 } from '../../core/ci/rule-candidates';
+import {
+  ADR_CONTRACT_RESULT_SCHEMA,
+  adrContractError,
+  describeAdrContract,
+  evaluateAdrContract,
+  extractArchNodeId,
+  renderAdrContractSummary,
+  type AdrContractBound,
+  type AdrContractResult,
+} from '../../core/ci/adr-contract';
 import { RULES } from '../../core/ci/rules';
 import {
   DEFAULT_PROMPT_ROUTE, RULES_PROMOTE_KIND, RulesPromoteError,
@@ -153,6 +163,151 @@ export function runTestBudgetCheck(input: TestBudgetCheckInput): { result: TestB
   }
 }
 
+const ADR_DIR = 'docs/adr';
+const ARCH_MANIFEST_PATH = '.archcontext/manifest.yaml';
+const ARCH_NODES_DIR = '.archcontext/model/nodes';
+
+const isAdrPath = (path: string): boolean => path.startsWith(`${ADR_DIR}/`) && path.endsWith('.md');
+const isArchNodeYamlPath = (path: string): boolean =>
+  path.startsWith(`${ARCH_NODES_DIR}/`)
+  && path.endsWith('.yaml')
+  && !path.slice(`${ARCH_NODES_DIR}/`.length).includes('/');
+
+function readTreeFiles(
+  repoRoot: string,
+  rev: string,
+  prefix: string,
+  match: (path: string) => boolean,
+  code: string,
+): Map<string, string> {
+  const files = new Map<string, string>();
+  const listed = git(repoRoot, ['ls-tree', '-r', '-z', rev, '--', prefix], code);
+  for (const record of listed.split('\0')) {
+    if (record === '') continue;
+    const tab = record.indexOf('\t');
+    if (tab < 0) continue;
+    const meta = record.slice(0, tab).split(' ');
+    const filePath = record.slice(tab + 1);
+    if (meta[1] !== 'blob' || !match(filePath)) continue;
+    files.set(filePath, git(repoRoot, ['cat-file', 'blob', meta[2]!], code));
+  }
+  return files;
+}
+
+function readTreeFile(repoRoot: string, rev: string, filePath: string, code: string): string | null {
+  const listed = git(repoRoot, ['ls-tree', '-z', rev, '--', filePath], code);
+  if (listed === '') return null;
+  const record = listed.split('\0')[0]!;
+  const tab = record.indexOf('\t');
+  if (tab < 0) return null;
+  const meta = record.slice(0, tab).split(' ');
+  if (meta[1] !== 'blob') return null;
+  return git(repoRoot, ['cat-file', 'blob', meta[2]!], code);
+}
+
+function readWorkingFile(repoRoot: string, relPath: string, code: string): string {
+  try {
+    return readFileSync(resolve(repoRoot, relPath), 'utf8');
+  } catch (error) {
+    throw new CheckError(code, `failed to read ${relPath}: ${(error as Error).message.split('\n')[0]}`);
+  }
+}
+
+function collectKnownNodeIds(nodeTexts: ReadonlyMap<string, string>): ReadonlySet<string> | null {
+  if (nodeTexts.size === 0) return null;
+  const ids = new Set<string>();
+  for (const text of nodeTexts.values()) {
+    const id = extractArchNodeId(text);
+    if (id !== null) ids.add(id);
+  }
+  return ids;
+}
+
+/**
+ * Run `AdrContract` against a git commit (`head`) or the candidate working tree
+ * (when `head` is omitted). The diff starts at the merge-base of `base` and the
+ * target head.
+ */
+export function runAdrContractCheck(input: {
+  readonly cwd: string;
+  readonly base: string;
+  readonly head?: string;
+  readonly all?: boolean;
+}): { result: AdrContractResult; lines: string[] } {
+  const bound: { -readonly [Key in keyof AdrContractBound]: AdrContractBound[Key] } = {
+    head_sha: null,
+    diff_start: null,
+  };
+  try {
+    const repoRoot = git(input.cwd, ['rev-parse', '--show-toplevel'], 'repository_unavailable').trim();
+    const base = commit(repoRoot, input.base, 'base_unavailable');
+    const headCommit = commit(repoRoot, input.head ?? 'HEAD', 'head_unavailable');
+    bound.head_sha = headCommit;
+    if (git(repoRoot, ['rev-parse', '--is-shallow-repository'], 'diff_unavailable').trim() !== 'false') {
+      throw new CheckError('diff_unavailable', 'the clone is shallow; the merge-base needs the full history');
+    }
+    bound.diff_start = git(repoRoot, ['merge-base', base, headCommit], 'merge_base_unavailable').trim();
+    const baseAdrs = readTreeFiles(repoRoot, bound.diff_start, ADR_DIR, isAdrPath, 'adr_unreadable');
+
+    let headAdrs: Map<string, string>;
+    let manifestText: string | null;
+    let nodeTexts: Map<string, string>;
+    let changedPaths: Set<string>;
+
+    if (input.head !== undefined) {
+      headAdrs = readTreeFiles(repoRoot, headCommit, ADR_DIR, isAdrPath, 'adr_unreadable');
+      manifestText = readTreeFile(repoRoot, headCommit, ARCH_MANIFEST_PATH, 'manifest_unreadable');
+      nodeTexts = readTreeFiles(repoRoot, headCommit, ARCH_NODES_DIR, isArchNodeYamlPath, 'nodes_unreadable');
+      changedPaths = new Set(
+        git(repoRoot, ['diff', '--no-ext-diff', '--no-relative', '-M', '--name-only', '-z', bound.diff_start, headCommit, '--'], 'diff_unavailable')
+          .split('\0')
+          .filter(Boolean),
+      );
+    } else {
+      const listed = git(
+        repoRoot,
+        ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ADR_DIR, ARCH_MANIFEST_PATH, ARCH_NODES_DIR],
+        'adr_unreadable',
+      ).split('\0').filter((path) => path !== '' && existsSync(resolve(repoRoot, path)));
+      headAdrs = new Map<string, string>();
+      nodeTexts = new Map<string, string>();
+      manifestText = null;
+      for (const path of listed) {
+        if (isAdrPath(path)) headAdrs.set(path, readWorkingFile(repoRoot, path, 'adr_unreadable'));
+        else if (path === ARCH_MANIFEST_PATH) manifestText = readWorkingFile(repoRoot, path, 'manifest_unreadable');
+        else if (isArchNodeYamlPath(path)) nodeTexts.set(path, readWorkingFile(repoRoot, path, 'nodes_unreadable'));
+      }
+      changedPaths = new Set(
+        git(repoRoot, ['diff', '--no-ext-diff', '--no-relative', '-M', '--name-only', '-z', bound.diff_start, '--'], 'diff_unavailable')
+          .split('\0')
+          .filter(Boolean),
+      );
+      const untracked = git(
+        repoRoot,
+        ['ls-files', '-z', '--others', '--exclude-standard', '--', ADR_DIR, ARCH_MANIFEST_PATH],
+        'diff_unavailable',
+      ).split('\0').filter((path) => path !== '' && existsSync(resolve(repoRoot, path)));
+      for (const path of untracked) changedPaths.add(path);
+    }
+
+    const result = evaluateAdrContract({
+      head_sha: bound.head_sha,
+      diff_start: bound.diff_start,
+      head_adrs: headAdrs,
+      base_adrs: baseAdrs,
+      changed_paths: changedPaths,
+      manifest_text: manifestText,
+      known_node_ids: collectKnownNodeIds(nodeTexts),
+      enforce_all: input.all,
+    });
+    return { result, lines: describeAdrContract(result) };
+  } catch (error) {
+    if (!(error instanceof CheckError)) throw error;
+    const result = adrContractError(bound, error.code, error.message);
+    return { result, lines: describeAdrContract(result) };
+  }
+}
+
 /** A refusal of `rh rules status`: the code is stable, the message names the failed read. */
 export class RulesStatusError extends Error {
   constructor(readonly code: string, message: string) {
@@ -271,7 +426,8 @@ export function runRulesStatus(input: { target: string }): RuleStatusV1 {
 
 interface RulesCheckOptions {
   base: string;
-  head: string;
+  head?: string;
+  all?: boolean;
   githubAnnotation?: boolean;
   githubSummary?: string;
 }
@@ -330,24 +486,40 @@ export function buildRulesCommand(host: BoardHostPortsV1): Command {
   const rules = declareCommandEnvironment(new Command('rules'), 'both').description('Run a repository rule check');
   rules
     .command('check')
-    .description('Check one rule and print its result document; a rule result never fails the command')
-    .argument('<rule>', `rule id (${RULES.TestBudget.id})`)
+    .description('Check one rule and print its result document')
+    .argument('<rule>', `rule id (${RULES.TestBudget.id}, ${RULES.AdrContract.id})`)
     .requiredOption('--base <rev>', 'base commit: the policy source and one side of the merge-base')
-    .requiredOption('--head <rev>', 'PR head commit')
-    .option('--github-annotation', `also print the result as a GitHub Actions notice titled ${TEST_BUDGET_RESULT_SCHEMA}`)
+    .option('--head <rev>', 'PR head commit (required for TestBudget; defaults to working tree for AdrContract)')
+    .option('--all', 'grade carried base findings in untouched docs/adr/ files as violations (AdrContract)')
+    .option('--github-annotation', 'also print the result as a GitHub Actions notice titled with the result schema')
     .option('--github-summary <path>', 'also append the human summary as Markdown to this file ($GITHUB_STEP_SUMMARY in a job)')
     .action((rule: string, options: RulesCheckOptions) => {
-      if (rule !== RULES.TestBudget.id) {
-        process.stderr.write(`unknown rule id: ${rule}\n`);
-        process.exitCode = 2;
+      if (rule === RULES.TestBudget.id) {
+        if (!options.head) {
+          process.stderr.write("error: required option '--head <rev>' not specified\n");
+          process.exitCode = 2;
+          return;
+        }
+        const { result, lines } = runTestBudgetCheck({ cwd: process.cwd(), base: options.base, head: options.head });
+        const document = JSON.stringify(result);
+        process.stdout.write(`${document}\n`);
+        if (options.githubAnnotation) process.stdout.write(`${githubNoticeCommand(TEST_BUDGET_RESULT_SCHEMA, document)}\n`);
+        if (options.githubSummary) appendFileSync(options.githubSummary, renderTestBudgetSummary(result));
+        process.stderr.write(`${lines.join('\n')}\n`);
         return;
       }
-      const { result, lines } = runTestBudgetCheck({ cwd: process.cwd(), base: options.base, head: options.head });
-      const document = JSON.stringify(result);
-      process.stdout.write(`${document}\n`);
-      if (options.githubAnnotation) process.stdout.write(`${githubNoticeCommand(TEST_BUDGET_RESULT_SCHEMA, document)}\n`);
-      if (options.githubSummary) appendFileSync(options.githubSummary, renderTestBudgetSummary(result));
-      process.stderr.write(`${lines.join('\n')}\n`);
+      if (rule === RULES.AdrContract.id) {
+        const { result, lines } = runAdrContractCheck({ cwd: process.cwd(), base: options.base, head: options.head, all: options.all });
+        const document = JSON.stringify(result);
+        process.stdout.write(`${document}\n`);
+        if (options.githubAnnotation) process.stdout.write(`${githubNoticeCommand(ADR_CONTRACT_RESULT_SCHEMA, document)}\n`);
+        if (options.githubSummary) appendFileSync(options.githubSummary, renderAdrContractSummary(result));
+        process.stderr.write(`${lines.join('\n')}\n`);
+        process.exitCode = result.state === 'violation' ? 1 : result.state === 'error' ? 2 : 0;
+        return;
+      }
+      process.stderr.write(`unknown rule id: ${rule}\n`);
+      process.exitCode = 2;
     });
   rules
     .command('status')

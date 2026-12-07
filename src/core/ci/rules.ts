@@ -35,7 +35,14 @@ export const RULES = {
     repair: 'Change each named tasks/lessons.md entry as its finding states. The Lessons Retro section of '
       + 'docs/reference-configs/agentic-development-flow.md is the contract for the fields and the Seen count.',
   },
+  AdrContract: {
+    id: 'AdrContract',
+    parameters: {},
+    repair: 'Keep only in-force archcontext.adr/v1 records under docs/adr/ with title, decidedAt and non-empty appliesTo; '
+      + 'remove prose status fields, temporal rollout labels and stacked ## Amendment sections, and git rm superseded ADR files.',
+  },
 } as const satisfies {
   readonly TestBudget: RuleEntry<keyof TestBudgetParameters>;
   readonly LedgerEnforcement: RuleEntry<never>;
+  readonly AdrContract: RuleEntry<never>;
 };

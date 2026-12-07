@@ -11,6 +11,12 @@ export function documentationOnly(paths: readonly string[]): boolean {
   return paths.length > 0 && paths.every(isDocumentationPath);
 }
 
+/** Architecture decision records under docs/adr/ stay documentation for CI selection, but hold a Medium review-tier floor. */
+export function isArchitectureDecisionPath(path: string): boolean {
+  if (path.split('/').some(part => !part || part === '.' || part === '..')) return false;
+  return path.startsWith('docs/adr/');
+}
+
 const PROJECTION_MANIFEST = 'docs/architecture/.projection-manifest.json';
 const PROJECTION_DIRECTORY = 'docs/architecture/';
 

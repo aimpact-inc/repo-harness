@@ -2,8 +2,10 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
-import { runTestBudgetCheck } from '../src/cli/commands/rules';
+import { runAdrContractCheck, runTestBudgetCheck } from '../src/cli/commands/rules';
 import { readReviewScopeLineLimit } from '../src/core/board/hazards';
+import { ADR_CONTRACT_RESULT_SCHEMA, renderAdrContractSummary } from '../src/core/ci/adr-contract';
+import { RULES } from '../src/core/ci/rules';
 import { isScopeProductPath, renderTestBudgetSummary, sumScopeProductAdditions, TEST_BUDGET_IMPLEMENTATION_VERSION } from '../src/core/ci/test-budget';
 import { decodeWorkflowPolicy } from '../src/core/workflow/policy-schema';
 import { tmpWorkspace } from './helpers/repo-fixture';
@@ -259,5 +261,226 @@ describe('board review scope product-path classification and scope_line_limit po
     ]) {
       expect(readReviewScopeLineLimit(decodeWorkflowPolicy(invalid)).status).toBe('invalid');
     }
+  });
+});
+
+describe('AdrContract evaluation and CLI gate', () => {
+  const VALID_MANIFEST = [
+    'schemaVersion: "archcontext.manifest/v1"',
+    'content:',
+    '  decisions: "docs/adr"',
+    '  generated: ".archcontext/generated"',
+    '',
+  ].join('\n');
+
+  const VALID_NODE = [
+    'schemaVersion: archcontext.node/v2',
+    'id: capability.demo',
+    'kind: capability',
+    'name: Demo',
+    '',
+  ].join('\n');
+
+  const VALID_ADR = [
+    '---',
+    'schemaVersion: archcontext.adr/v1',
+    'title: Keep only in-force ADR contracts',
+    'decidedAt: 2026-12-07',
+    'appliesTo:',
+    '  - capability.demo',
+    '---',
+    '',
+    '# ADR-0001: Keep only in-force ADR contracts',
+    '',
+    '## Decision',
+    '',
+    'Only active contracts live under `docs/adr/`.',
+    '',
+    '```markdown',
+    '- Status: ok inside fenced example',
+    '## Amendment inside fenced example',
+    '```',
+    '',
+  ].join('\n');
+
+  function adrRepo(initialFiles: Record<string, string>): { repo: string; base: string } {
+    const repo = tmpWorkspace('adr-contract');
+    workspaces.push(repo);
+    git(repo, 'init', '-q', '-b', 'main');
+    git(repo, 'config', 'user.email', 'test@example.com');
+    git(repo, 'config', 'user.name', 'test');
+    const base = commit(repo, { 'src/app.ts': 'export const ok = true;\n', ...initialFiles });
+    git(repo, 'checkout', '-q', '-b', 'pr');
+    return { repo, base };
+  }
+
+  function runCli(repo: string, args: string[]) {
+    return spawnSync('bun', [join(ROOT, 'src/cli/index.ts'), 'rules', 'check', ...args], { cwd: repo, encoding: 'utf8' });
+  }
+
+  test('clean in-force ADR passes in both --head and working-tree modes (and skips when no ADRs exist)', () => {
+    const empty = adrRepo({});
+    expect(runAdrContractCheck({ cwd: empty.repo, base: empty.base }).result.state).toBe('skipped');
+    expect(runCli(empty.repo, ['AdrContract', '--base', empty.base]).status).toBe(0);
+
+    const { repo, base } = adrRepo({
+      '.archcontext/manifest.yaml': VALID_MANIFEST,
+      '.archcontext/model/nodes/capability.demo.yaml': VALID_NODE,
+    });
+    // Working-tree untracked new ADR passes before commit.
+    write(repo, { 'docs/adr/ADR-0001-demo.md': VALID_ADR });
+    const wtRun = runCli(repo, ['AdrContract', '--base', base]);
+    expect(wtRun.status).toBe(0);
+    expect(JSON.parse(wtRun.stdout.trim())).toMatchObject({
+      schema: ADR_CONTRACT_RESULT_SCHEMA,
+      state: 'pass',
+      checked_files: 1,
+      findings: [],
+      carried: [],
+      error: null,
+    });
+    expect(wtRun.stderr).toContain('[adr] AdrContract: pass.');
+
+    // Committed ADR with explicit --head, --github-annotation and --github-summary passes.
+    const head = commit(repo, { 'docs/adr/ADR-0001-demo.md': VALID_ADR });
+    const summaryFile = join(repo, '..', `${repo.split('/').pop()}-adr-summary.md`);
+    workspaces.push(summaryFile);
+    writeFileSync(summaryFile, '');
+    const headRun = runCli(repo, [
+      'AdrContract', '--base', base, '--head', head,
+      '--github-annotation', '--github-summary', summaryFile,
+    ]);
+    expect(headRun.status).toBe(0);
+    const [doc, notice] = headRun.stdout.trimEnd().split('\n');
+    const parsed = JSON.parse(doc!);
+    expect(parsed).toMatchObject({ state: 'pass', checked_files: 1, findings: [], carried: [] });
+    expect(notice!.startsWith(`::notice title=${ADR_CONTRACT_RESULT_SCHEMA}::`)).toBe(true);
+    expect(readFileSync(summaryFile, 'utf8')).toBe(renderAdrContractSummary(parsed));
+  });
+
+  test('changed violating ADRs and unbound manifest fail closed with exit 1 while ignoring fenced examples', () => {
+    const { repo, base } = adrRepo({
+      '.archcontext/manifest.yaml': 'schemaVersion: "archcontext.manifest/v1"\ncontent:\n  generated: ".archcontext/generated"\n',
+      '.archcontext/model/nodes/capability.demo.yaml': VALID_NODE,
+      'docs/adr/ADR-0001-old.md': VALID_ADR,
+    });
+    const badAdr = [
+      '---',
+      'schemaVersion: archcontext.adr/v1',
+      'title: Violating ADR',
+      'status: proposed',
+      'date: 2026-12-07',
+      'appliesTo: [capability.demo, capability.unknown]',
+      'supersedes: [ADR-0001]',
+      '---',
+      '',
+      '# ADR-0002: Violating ADR',
+      '',
+      '- Status: Accepted',
+      '状态：实施中',
+      '',
+      '```markdown',
+      '- Status: ok',
+      '状态：示例',
+      '## Amendment inside fence',
+      '```',
+      '',
+      '## Amendment (2026-12-07)',
+      '',
+      'Stacked amendment text.',
+      '',
+    ].join('\n');
+    const head = commit(repo, { 'docs/adr/ADR-0002-bad.md': badAdr });
+    const run = runCli(repo, ['AdrContract', '--base', base, '--head', head]);
+    expect(run.status).toBe(1);
+    const result = JSON.parse(run.stdout.trim());
+    expect(result.state).toBe('violation');
+    expect(result.carried).toEqual([]);
+    const byField = (field: string) => result.findings.filter((f: { field: string }) => f.field === field);
+    expect(byField('status')).toHaveLength(1);
+    expect(byField('date')).toHaveLength(1);
+    expect(byField('appliesTo')).toHaveLength(1);
+    expect(byField('appliesTo')[0].problem).toContain('capability.unknown');
+    expect(byField('supersedes')).toHaveLength(1);
+    expect(byField('supersedes')[0].problem).toContain('ADR-0001-old.md');
+    // Only the two top-level prose status lines match; the two inside ```markdown are skipped.
+    expect(byField('Status')).toHaveLength(2);
+    expect(byField('Amendment')).toHaveLength(1);
+    expect(byField('content.decisions')).toHaveLength(1);
+    expect(byField('content.decisions')[0].path).toBe('.archcontext/manifest.yaml');
+    expect(run.stderr).toContain('[adr] AdrContract: violation.');
+    expect(run.stderr).toContain(RULES.AdrContract.repair!);
+  });
+
+  test('untouched base ADR defects are carried on unrelated PRs, and fail with --all or when modified', () => {
+    const legacyAdr = [
+      '---',
+      'schemaVersion: archcontext.adr/v1',
+      'title: Legacy ADR',
+      'status: accepted',
+      'decidedAt: 2026-11-01',
+      'appliesTo:',
+      '  - capability.demo',
+      '---',
+      '',
+      '# ADR-0001: Legacy ADR',
+      '',
+    ].join('\n');
+    const { repo, base } = adrRepo({
+      '.archcontext/manifest.yaml': VALID_MANIFEST,
+      '.archcontext/model/nodes/capability.demo.yaml': VALID_NODE,
+      'docs/adr/ADR-0001-legacy.md': legacyAdr,
+    });
+    const unrelatedHead = commit(repo, { 'src/app.ts': 'export const ok = 2;\n' });
+
+    const carriedRun = runCli(repo, ['AdrContract', '--base', base, '--head', unrelatedHead]);
+    expect(carriedRun.status).toBe(0);
+    const carriedResult = JSON.parse(carriedRun.stdout.trim());
+    expect(carriedResult.state).toBe('pass');
+    expect(carriedResult.findings).toEqual([]);
+    expect(carriedResult.carried).toHaveLength(1);
+    expect(carriedResult.carried[0]).toMatchObject({ path: 'docs/adr/ADR-0001-legacy.md', field: 'status' });
+
+    const allRun = runCli(repo, ['AdrContract', '--base', base, '--head', unrelatedHead, '--all']);
+    expect(allRun.status).toBe(1);
+    const allResult = JSON.parse(allRun.stdout.trim());
+    expect(allResult.state).toBe('violation');
+    expect(allResult.findings).toHaveLength(1);
+    expect(allResult.carried).toEqual([]);
+
+    // Touching the legacy ADR without removing status turns the carried defect into a blocking violation.
+    const touchedHead = commit(repo, { 'docs/adr/ADR-0001-legacy.md': `${legacyAdr}\nExtra note.\n` });
+    const touchedRun = runCli(repo, ['AdrContract', '--base', base, '--head', touchedHead]);
+    expect(touchedRun.status).toBe(1);
+    expect(JSON.parse(touchedRun.stdout.trim())).toMatchObject({
+      state: 'violation',
+      carried: [],
+    });
+  });
+
+  test('invalid base ref, missing merge-base and TestBudget without --head exit 2', () => {
+    const { repo, base } = adrRepo({ 'docs/adr/ADR-0001-demo.md': VALID_ADR });
+
+    const badBase = runCli(repo, ['AdrContract', '--base', 'no-such-ref']);
+    expect(badBase.status).toBe(2);
+    expect(JSON.parse(badBase.stdout.trim())).toMatchObject({
+      state: 'error',
+      error: { code: 'base_unavailable' },
+    });
+
+    git(repo, 'checkout', '-q', '--orphan', 'unrelated-adr');
+    const orphanHead = commit(repo, { 'src/app.ts': 'export const orphan = true;\n', 'docs/adr/ADR-0001-demo.md': VALID_ADR });
+    expect(orphanHead).not.toBe(base);
+    const noMergeBase = runCli(repo, ['AdrContract', '--base', base, '--head', orphanHead]);
+    expect(noMergeBase.status).toBe(2);
+    expect(JSON.parse(noMergeBase.stdout.trim())).toMatchObject({
+      state: 'error',
+      bound: { head_sha: orphanHead, diff_start: null },
+      error: { code: 'merge_base_unavailable' },
+    });
+
+    const missingHead = runCli(repo, ['TestBudget', '--base', base]);
+    expect(missingHead.status).toBe(2);
+    expect(missingHead.stderr).toContain("required option '--head <rev>' not specified");
   });
 });

@@ -1,5 +1,5 @@
 import { PROJECTION_WRITER_DEFAULT_BRANCH } from 'archctx-contracts';
-import { documentationOnly } from '../ci/documentation-path';
+import { documentationOnly, isArchitectureDecisionPath } from '../ci/documentation-path';
 import { modelFamily } from '../review/model-family';
 import { AUTOPILOT_OWNER_PARK_PATHS, matchedOwnerParkPaths, type AutopilotMergeGateV1 } from './autopilot';
 import { pathHighHits, pathHighTierHits, pathInvariantHits } from './hazards';
@@ -679,7 +679,7 @@ export function reviewRule(read: Pick<BoardPullRequestReadV1, 'state'>, tier: Bo
 /** The Low bound of a fix in added plus deleted lines outside `tests/` (`agentic-development-flow.md`, Review by risk). */
 const LOW_FIX_MAX_LINES = 50;
 
-/** Docs only, tests only and the projection pull request are Low at any size; every other change is a fix that the size bound applies to. */
+/** Docs only (outside `docs/adr/`, which holds a Medium floor in `effectiveTier`), tests only and the projection pull request are Low at any size; every other change is a fix that the size bound applies to. */
 function sizeExempt(read: BoardPullRequestReadV1, files: readonly string[]): boolean {
   return read.head_ref === PROJECTION_WRITER_DEFAULT_BRANCH || documentationOnly(files) || files.every(path => path.startsWith('tests/'));
 }
@@ -772,12 +772,12 @@ function blockingReview(read: BoardPullRequestReadV1): boolean {
 /**
  * The one effective tier of a pull request. High, whatever the labels say: a changed path, or the source of a renamed path, on the
  * I1/I2 High-list signals, on a path-visible change hazard (`.github/**`, except a file that the workflow edit allowlist cleared) or
- * on an I3 glob, or incomplete evidence (`observedPaths`). Any other High-list hit, an auto-pilot owner-park path, or a cleared
- * workflow edit, sets at least Medium; R3 and R5 name the labels to fix. Otherwise null unless every linked issue (the parent
- * excluded) is on the board with a tier label. Then the diff sets the floor and a `tier:high` label raises it (#3887): docs only,
- * tests only, the projection pull request, or a fix of at most 50 changed lines outside `tests/` is Low; a fix of unknown size is
- * Medium, and so is an open pull request with a blocking review (`blockingReview`). The tier selects the Low skip; `dualReview`
- * selects two reviews.
+ * on an I3 glob, or incomplete evidence (`observedPaths`). A path under `docs/adr/` (`isArchitectureDecisionPath`), any other
+ * High-list hit, an auto-pilot owner-park path, or a cleared workflow edit, sets at least Medium; R3 and R5 name the labels to fix.
+ * Otherwise null unless every linked issue (the parent excluded) is on the board with a tier label. Then the diff sets the floor
+ * and a `tier:high` label raises it (#3887): docs only (outside `docs/adr/`), tests only, the projection pull request, or a fix of
+ * at most 50 changed lines outside `tests/` is Low; a fix of unknown size is Medium, and so is an open pull request with a blocking
+ * review (`blockingReview`). The tier selects the Low skip; `dualReview` selects two reviews.
  */
 export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly number[], refs: readonly number[], parent: BoardParentReadV1, tiers: ReadonlyMap<number, BoardTier | null>, evidence: BoardReviewEvidenceV1): BoardTier | null {
   const observed = observedPaths(read, evidence);
@@ -788,7 +788,7 @@ export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly num
   const known = linked.map(number => tiers.get(number) ?? null);
   if (linked.length === 0 || known.includes(null)) return null;
   if (known.includes('high')) return 'high';
-  if (pathHighHits(paths).length > 0 || diff.cleared_paths.length > 0 || matchedOwnerParkPaths(paths, [...AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain, ...AUTOPILOT_OWNER_PARK_PATHS.deployment_request]).length > 0) return 'medium';
+  if (paths.some(isArchitectureDecisionPath) || pathHighHits(paths).length > 0 || diff.cleared_paths.length > 0 || matchedOwnerParkPaths(paths, [...AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain, ...AUTOPILOT_OWNER_PARK_PATHS.deployment_request]).length > 0) return 'medium';
   if (blockingReview(read)) return 'medium';
   return sizeExempt(read, paths) || (read.non_test_changed_lines !== null && read.non_test_changed_lines <= LOW_FIX_MAX_LINES) ? 'low' : 'medium';
 }
