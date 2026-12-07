@@ -16,7 +16,7 @@ import {
   rollbackHostConfigTransaction,
   type HostConfigFileChange,
 } from '../../src/effects/host-config/gate';
-import { configDiff, configStatus } from '../../src/effects/host-config/inspect';
+import { collectRetired, configDiff, configStatus } from '../../src/effects/host-config/inspect';
 import { pathRecordHost } from '../../src/effects/host-config/path-records';
 import { openRepositoryGate, repositoryConfigPaths, repositoryExcludePath } from '../../src/effects/host-config/repository';
 import {
@@ -1947,4 +1947,75 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('rollbackW
   } finally {
     chmodSync(codexRoot, 0o700);
   }
+});
+
+test('codegraph_retired ledger decoder rejects malformed markers and gate writes/rollbacks/config commands handle valid markers', () => {
+  const f = fixture();
+  const env = { HOME: f.home };
+  const paths = hostConfigPaths(env);
+  const validMarker = { host: 'codex', release: '0.40.1', at: '2026-12-07T10:20:00.000Z' } as const;
+  const parse = (raw: unknown) => parseLedger(Buffer.from(JSON.stringify(raw)), 'fixture');
+
+  const base = { protocol: 5, files: {}, fragments: [], directories: [], paths: {}, retired: [], recovery: [], tools: {} };
+  expect(parse({ ...base, codegraph_retired: { codex: validMarker } }).codegraph_retired).toEqual({ codex: validMarker });
+  for (const bad of [
+    null,
+    'codex',
+    [],
+    { pi: { host: 'pi', release: '0.40.1', at: '2026-12-07T10:20:00.000Z' } },
+    { codex: null },
+    { codex: { host: 'claude', release: '0.40.1', at: '2026-12-07T10:20:00.000Z' } },
+    { codex: { host: 'codex', release: '', at: '2026-12-07T10:20:00.000Z' } },
+    { codex: { host: 'codex', release: '0.40.1', at: 'not-a-timestamp' } },
+    { codex: { host: 'codex', release: '0.40.1', at: '2026-12-07' } },
+    { codex: { ...validMarker, extra: true } },
+    { codex: { host: 'codex', release: '0.40.1' } },
+  ]) {
+    expect(() => parse({ ...base, codegraph_retired: bad }), JSON.stringify(bad)).toThrow('the ledger has an invalid shape');
+  }
+  // An older protocol ledger cannot smuggle a codegraph_retired key.
+  expect(() => parse({ ...base, protocol: 4, codegraph_retired: { codex: validMarker } })).toThrow('the ledger is protocol 4');
+  mkdirSync(f.root, { recursive: true });
+  writeFileSync(join(f.root, 'ledger.json'), JSON.stringify({ ...base, protocol: 4, codegraph_retired: { codex: validMarker } }));
+  expect(() => migrateLedgerSchema(paths)).toThrow('the protocol 4 ledger has an invalid shape');
+  rmSync(join(f.root, 'ledger.json'));
+
+  // Writing outside an active file transaction or through a preview gate fails closed.
+  expect(() => f.gate().recordCodegraphRetired('codex', '0.40.1')).toThrow('requires an active host-config file transaction');
+  expect(() => openHostConfigGate({ env, preview: true }).recordCodegraphRetired('codex', '0.40.1')).toThrow('a preview gate writes nothing');
+
+  // Fresh home (no prior ledger): write inside transaction, then roll back -> ledger removed cleanly.
+  const txFresh = join(f.home, 'tx-fresh-marker');
+  mkdirSync(txFresh, { recursive: true });
+  expect(withHostConfigFileTransaction(txFresh, () =>
+    f.gate().recordCodegraphRetired('codex', '0.40.1', { at: '2026-12-07T10:20:00.000Z' }),
+  )).toBe(true);
+  expect(f.ledger().codegraph_retired).toEqual({ codex: validMarker });
+  expect(rollbackHostConfigTransaction(paths, null, txFresh).unresolved).toEqual([]);
+  expect(existsSync(paths.ledger)).toBe(false);
+
+  // Existing ledger: write is idempotent, rollback removes only the new marker, and config status/restore/gc keep working with it.
+  f.gate().apply([f.change(f.a, 'on')]);
+  const beforeSnapshot = readFileSync(paths.ledger);
+  const txExisting = join(f.home, 'tx-existing-marker');
+  mkdirSync(txExisting, { recursive: true });
+  expect(withHostConfigFileTransaction(txExisting, () => {
+    const first = f.gate().recordCodegraphRetired('codex', '0.40.1', { at: '2026-12-07T10:20:00.000Z' });
+    const second = f.gate().recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-08T00:00:00.000Z' });
+    return [first, second];
+  })).toEqual([true, false]);
+  expect(f.ledger().codegraph_retired).toEqual({ codex: validMarker });
+  expect(rollbackHostConfigTransaction(paths, beforeSnapshot, txExisting).unresolved).toEqual([]);
+  expect(f.ledger().codegraph_retired).toBeUndefined();
+
+  // Commit marker, then run config status, gate revert (config restore), and collectRetired (config gc): all succeed and preserve the marker.
+  const txCommit = join(f.home, 'tx-commit-marker');
+  mkdirSync(txCommit, { recursive: true });
+  withHostConfigFileTransaction(txCommit, () => f.gate().recordCodegraphRetired('codex', '0.40.1', { at: '2026-12-07T10:20:00.000Z' }));
+  expect(configStatus(env).files).toHaveLength(1);
+  expect(f.gate().revert([f.a])).toEqual([{ path: f.a, action: 'text_removed', baseline: 'proved' }]);
+  expect(readFileSync(f.a, 'utf8')).toBe('keep=1\n');
+  expect(f.ledger().codegraph_retired).toEqual({ codex: validMarker });
+  expect(collectRetired(env, { now: new Date(Date.now() + 31 * 24 * 60 * 60 * 1000) }).deleted).toHaveLength(1);
+  expect(f.ledger().codegraph_retired).toEqual({ codex: validMarker });
 });

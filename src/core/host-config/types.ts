@@ -179,6 +179,18 @@ export interface RecoveryCopy {
   readonly at: string;
 }
 
+/** Hosts covered by the one-shot CodeGraph host-config retirement (#4057, #4122). */
+export const CODEGRAPH_RETIREMENT_HOSTS = ['codex', 'claude', 'antigravity'] as const;
+export type CodegraphRetirementHost = (typeof CODEGRAPH_RETIREMENT_HOSTS)[number];
+
+/** Durable per-host proof that the one-shot CodeGraph host-config retirement ran. */
+export interface CodegraphRetiredMarker {
+  readonly host: CodegraphRetirementHost;
+  readonly release: string;
+  /** ISO 8601 time when the retirement finished for this host. */
+  readonly at: string;
+}
+
 /** The shared tools that rh installs outside the host roots: they serve both hosts. */
 export type ToolId = 'herdr-core' | 'bun';
 
@@ -258,6 +270,8 @@ export interface HostConfigLedger {
   readonly recovery: readonly RecoveryCopy[];
   /** No key of a tool path is also a key of `files` or `paths`; the gate refuses a write to it. */
   readonly tools: Readonly<Partial<Record<ToolId, ToolRecord>>>;
+  /** Durable per-host markers proving the one-shot CodeGraph retirement ran (#4122); omitted when absent. */
+  readonly codegraph_retired?: Readonly<Partial<Record<CodegraphRetirementHost, CodegraphRetiredMarker>>>;
 }
 
 export const EMPTY_LEDGER: HostConfigLedger = { protocol: HOST_CONFIG_LEDGER_PROTOCOL, files: {}, fragments: [], directories: [], paths: {}, retired: [], recovery: [], tools: {} };

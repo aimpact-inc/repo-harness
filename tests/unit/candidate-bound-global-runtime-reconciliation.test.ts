@@ -1714,8 +1714,9 @@ function checkpoint(step: string) {
       expect(readFileSync(claudeSettings)).toEqual(beforeClaudeSettings);
       expect(readFileSync(antigravityMcp)).toEqual(beforeAntigravity);
       expect(readFileSync(hostConfigPaths(env).ledger)).toEqual(beforeLedger);
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toBeUndefined();
 
-      // Predecessor 0.39.2-style request carrying `codegraph: true` removes all 4 entries and surfaces stderr notice.
+      // Predecessor 0.39.2-style request carrying `codegraph: true` removes all 4 entries, writes markers, and surfaces stderr notice.
       const first = runReconcile({ includeLegacyCodegraphFlag: true });
       expect(first.status, `${first.stderr}\n${first.stdout}`).toBe(0);
       expect(first.stderr).toContain(`[runtime] ok: ${RETIRED_CODEGRAPH_HOST_CONFIG_STEP}`);
@@ -1726,13 +1727,16 @@ function checkpoint(step: string) {
       expect(readFileSync(claudeJson, 'utf8')).toBe(claudeJsonUser);
       expect(JSON.parse(readFileSync(claudeSettings, 'utf8')).permissions.allow).toEqual(['Bash(ls)']);
       expect(readFileSync(antigravityMcp, 'utf8')).toBe(antigravityUser);
-      expect(readLedger(hostConfigPaths(env)).fragments.filter((fragment) => fragment.owner === 'architecture')).toEqual([]);
-      expect(readLedger(hostConfigPaths(env)).files[antigravityMcp]).toBeUndefined();
+      const afterFirst = readLedger(hostConfigPaths(env));
+      expect(afterFirst.fragments.filter((fragment) => fragment.owner === 'architecture')).toEqual([]);
+      expect(afterFirst.files[antigravityMcp]).toBeUndefined();
+      expect(Object.keys(afterFirst.codegraph_retired ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
 
-      // Second reconciliation (without `codegraph` field) is an idempotent no-op.
+      // Second reconciliation (without `codegraph` field) is an idempotent no-op and preserves markers.
       const second = runReconcile({ includeLegacyCodegraphFlag: false });
       expect(second.status, `${second.stderr}\n${second.stdout}`).toBe(0);
       expect(second.stderr).not.toContain(RETIRED_CODEGRAPH_HOST_CONFIG_STEP);
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toEqual(afterFirst.codegraph_retired);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

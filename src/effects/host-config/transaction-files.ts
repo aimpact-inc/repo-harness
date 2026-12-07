@@ -21,6 +21,10 @@ export function withHostConfigFileTransaction<T>(root: string, run: () => T): T 
   return transactionFiles.run(root, run);
 }
 
+export function activeHostConfigFileTransaction(): string | undefined {
+  return transactionFiles.getStore();
+}
+
 function snapshotsPath(root: string): string {
   return join(root, 'host-config-files.json');
 }

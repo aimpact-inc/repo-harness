@@ -10,6 +10,8 @@ import { bunGlobalPackageRoot, expectedSkillProjections, skillLinkMatches, type 
 import { defaultPluginSelection, installStateStatus, readInstallState, type InstallState } from '../installer/install-profile';
 import { openHostConfigGate } from '../../effects/host-config/gate';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
+import { hostConfigPaths, readLedger } from '../../effects/host-config/store';
+import { CODEGRAPH_RETIREMENT_HOSTS } from '../../core/host-config/types';
 import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../../effects/host-config/install-state';
 import { REMOTE_ONLY_GUIDANCE } from '../installer/command-environment';
 import { installSelectionCommand, type PluginId, type PluginSelection } from '../../core/skill-surface/plugin-manifest';
@@ -835,6 +837,23 @@ export function decorateAdvisorTimerDoctorCheck(
   };
 }
 
+/** Report hosts missing a durable CodeGraph host-config retirement marker in the host-config ledger. */
+export function checkCodegraphRetirement(env: NodeJS.ProcessEnv = process.env): DoctorCheckResult {
+  const id = 'codegraph-retirement';
+  const describe = 'CodeGraph host-config retirement markers';
+  try {
+    const retired = readLedger(hostConfigPaths(env)).codegraph_retired;
+    const missing = CODEGRAPH_RETIREMENT_HOSTS.filter((host) => retired?.[host] === undefined);
+    if (missing.length > 0) {
+      return { id, describe, status: 'warn', detail: `missing retirement marker for: ${missing.join(', ')}; run: rh update` };
+    }
+    const recorded = CODEGRAPH_RETIREMENT_HOSTS.map((host) => `${host} (${retired![host]!.release})`).join(', ');
+    return { id, describe, status: 'ok', detail: `recorded for ${recorded}` };
+  } catch (error) {
+    return { id, describe, status: 'fail', detail: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /** The recorded install profile, and on the cloud profile the commands that fail closed there. */
 function checkInstallProfile(env: NodeJS.ProcessEnv, localOnlyCommands: () => readonly string[]): DoctorCheckResult & { profile: InstallProfile | null } {
   const id = 'install-profile';
@@ -876,6 +895,7 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
     }
   }
   checks.push(checkCodexTrustState(), ...checkAntigravityHooks(process.env, cloud), checkAntigravityGlobalRules(), checkAntigravitySkills());
+  checks.push(checkCodegraphRetirement(process.env));
   checks.push(...checkArchitectureProjectionSelection(process.env));
   checks.push(checkSecurityConfig(securityReport));
   checks.push(checkTypedHookRoutes(cwd));

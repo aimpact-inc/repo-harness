@@ -12,7 +12,7 @@ import { namingTomlFile } from '../../core/host-config/toml-fragment';
 import { migrateCodexConfigRecords, planCodexConfigMigration } from './codex-config-migration';
 import { migrateJsonConfigRecords, planJsonConfigMigration } from './json-config-migration';
 import { antigravityDirMatches, pathRecordIsCurrent, pathRecordKey, pathRecordsDigest, readPathRecords, readPathRecordSet, registerSupportedPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
-import { fragmentHasOwnershipProof, HostConfigError, type FileRecord, type FragmentRecord, type HostPath, type PathCommitted, type PathRecord, type PathRecordHost, type PathRecordKind, type RetiredMaterial, type Sha256 } from '../../core/host-config/types';
+import { fragmentHasOwnershipProof, HostConfigError, type CodegraphRetirementHost, type FileRecord, type FragmentRecord, type HostPath, type PathCommitted, type PathRecord, type PathRecordHost, type PathRecordKind, type RetiredMaterial, type Sha256 } from '../../core/host-config/types';
 import type { TargetId } from './types';
 import { globalContextBackupEligible, globalContextPath } from './global-context';
 import { acquireRuntimeTransactionLock, assertRuntimeTransactionContext, globalRuntimeScope, runtimeTransactionLockRelativePath, runtimeTransactionRoot, withRuntimeTransactionContext, type RuntimeTransactionContext, type RuntimeTransactionLock, type RuntimeTransactionScope } from '../../effects/locking/runtime-transaction-lock';
@@ -1215,17 +1215,25 @@ export function previewCodegraphHostConfigRetirement(
   const gate = openHostConfigGate({ env, preview: true });
   const items: CodegraphRetirementPreviewItem[] = [];
   const unplanned: { target: TargetId; reason: string }[] = [];
+  const previewMarker = (host: CodegraphRetirementHost): void => {
+    if (readProjectedLedger(ledgerPaths).codegraph_retired?.[host] === undefined) {
+      items.push({ path: ledgerPaths.ledger, selector: `codegraph_retired.${host}`, action: 'record' });
+    }
+  };
 
   if (codexPath !== null) {
     try {
       const own = gate.recorded(codexPath).filter((fragment) => fragment.owner === 'architecture');
+      let completed = true;
       if (own.length) {
         try {
           for (const entry of gate.revert([codexPath], { owner: 'architecture' })) {
+            if (entry.action === 'failed') completed = false;
             items.push(...retirementPreviewItems(entry, own));
           }
         } catch (error) {
           if (!(error instanceof FileSyntaxError && error.syntax === 'TOML')) throw error;
+          completed = false;
           const resolved = resolveHostPath(ledgerPaths, codexPath);
           items.push(...own.map((fragment) => ({ path: resolved, selector: fragment.selector, action: 'host_config_user_value_kept' as const })));
         }
@@ -1233,6 +1241,7 @@ export function previewCodegraphHostConfigRetirement(
         const migration = planCodexConfigMigration(env);
         if (migration?.adoption) items.push(...previewAdoptedRetirement(env, codexPath, migration.adoption, fragment => fragment.owner === 'architecture'));
       }
+      if (completed) previewMarker('codex');
     } catch (error) {
       unplanned.push({ target: 'codex', reason: error instanceof Error ? error.message : String(error) });
     }
@@ -1241,10 +1250,12 @@ export function previewCodegraphHostConfigRetirement(
   if (claudePaths.length) {
     try {
       const unrecordedClaude: string[] = [];
+      let completed = true;
       for (const path of claudePaths) {
         const own = gate.recorded(path).filter((fragment) => fragment.owner === 'architecture');
         if (own.length) {
           for (const entry of gate.revert([path], { owner: 'architecture' })) {
+            if (entry.action === 'failed') completed = false;
             items.push(...retirementPreviewItems(entry, own));
           }
         } else {
@@ -1257,6 +1268,7 @@ export function previewCodegraphHostConfigRetirement(
           items.push(...previewAdoptedRetirement(env, file.path, file.adoption, fragment => fragment.owner === 'architecture'));
         }
       }
+      if (completed) previewMarker('claude');
     } catch (error) {
       unplanned.push({ target: 'claude', reason: error instanceof Error ? error.message : String(error) });
     }
@@ -1265,14 +1277,17 @@ export function previewCodegraphHostConfigRetirement(
   if (includeAntigravity) {
     try {
       const mcp = antigravityMcpConfigHostPath(env, ledgerPaths);
+      let completed = true;
       if (readProjectedLedger(ledgerPaths).files[mcp]) {
         const own = gate.recorded(mcp).filter((fragment) => fragment.owner === 'architecture');
         if (own.length) {
           for (const entry of gate.revert([mcp], { owner: 'architecture' })) {
+            if (entry.action === 'failed') completed = false;
             items.push(...retirementPreviewItems(entry, own));
           }
         }
       }
+      if (completed) previewMarker('antigravity');
     } catch (error) {
       unplanned.push({ target: 'antigravity', reason: error instanceof Error ? error.message : String(error) });
     }
@@ -1327,20 +1342,35 @@ export function retireCodegraphHostConfig(
           detail: (namingTomlFile(codexPath, error) as Error).message,
         });
       }
-      if (entries !== null) pushEntries(entries);
+      if (entries !== null) {
+        pushEntries(entries);
+        if (entries.every((entry) => entry.action !== 'failed')) {
+          gate.recordCodegraphRetired('codex', PACKAGE_VERSION);
+        }
+      }
     }
 
     if (claudePaths.length) {
       migrateJsonConfigRecords(env, claudePaths, { adoptHooks: false });
+      const claudeEntries: HostConfigRevertEntry[] = [];
       for (const path of claudePaths) {
-        pushEntries(gate.revert([path], { owner: 'architecture' }));
+        claudeEntries.push(...gate.revert([path], { owner: 'architecture' }));
+      }
+      pushEntries(claudeEntries);
+      if (claudeEntries.every((entry) => entry.action !== 'failed')) {
+        gate.recordCodegraphRetired('claude', PACKAGE_VERSION);
       }
     }
 
     if (includeAntigravity) {
       const mcp = antigravityMcpConfigHostPath(env, ledgerPaths);
+      let antigravityEntries: readonly HostConfigRevertEntry[] = [];
       if (readLedger(ledgerPaths).files[mcp]) {
-        pushEntries(gate.revert([mcp], { owner: 'architecture' }));
+        antigravityEntries = gate.revert([mcp], { owner: 'architecture' });
+        pushEntries(antigravityEntries);
+      }
+      if (antigravityEntries.every((entry) => entry.action !== 'failed')) {
+        gate.recordCodegraphRetired('antigravity', PACKAGE_VERSION);
       }
     }
 

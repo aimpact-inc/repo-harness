@@ -20,7 +20,7 @@ import { ensureSelfIgnoringDirectory } from '../self-ignoring-directory';
 import { globalConfigurationPath } from '../configuration/global-configuration';
 import { isPathInside } from '../path-containment';
 import {
-  isObject, isSha, isText, PATH_RECORD_HOSTS, validBaseline, validDirectoryIdentities,
+  isObject, isSha, isText, PATH_RECORD_HOSTS, validBaseline, validCodegraphRetired, validDirectoryIdentities,
   validPathCommitted, validRetirement, validTextRecords, validUserPathEntry,
 } from './ledger-validation';
 
@@ -247,7 +247,7 @@ function validTools(value: Record<string, unknown>): boolean {
 
 /** A valid ledger of an older protocol in the current shape, records as they are; null for any other value. */
 function olderLedger(value: unknown): HostConfigLedger | null {
-  if (!isObject(value) || !validTextRecords(value)) return null;
+  if (!isObject(value) || 'codegraph_retired' in value || !validTextRecords(value)) return null;
   if (value.protocol === 4) {
     return validPathRecords(value) && validRetirement(value) && validTools(value)
       ? { ...(value as unknown as HostConfigLedger), protocol: HOST_CONFIG_LEDGER_PROTOCOL } : null;
@@ -296,7 +296,7 @@ export function parseLedger(bytes: Buffer, label: string): HostConfigLedger {
   const retired = isObject(value) && typeof value.protocol === 'number' ? RETIRED_PROTOCOLS[value.protocol] : undefined;
   if (retired) throw invalidState(`the ledger is protocol ${String((value as Record<string, unknown>).protocol)}, ${retired}; run: rh update (${label})`);
   const valid = isObject(value) && value.protocol === HOST_CONFIG_LEDGER_PROTOCOL && validTextRecords(value) && validDirectoryIdentities(value)
-    && validPathRecords(value) && validRetirement(value) && validTools(value);
+    && validPathRecords(value) && validRetirement(value) && validTools(value) && validCodegraphRetired(value);
   if (!valid) throw invalidState(`the ledger has an invalid shape: ${label}`);
   return value as unknown as HostConfigLedger;
 }

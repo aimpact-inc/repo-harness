@@ -17,6 +17,7 @@ import { execFileSync, execSync, spawnSync } from 'child_process';
 import {
   checkAdvisorTimerLogStall,
   checkAgyHost,
+  checkCodegraphRetirement,
   checkCodexCliVersion,
   checkMagpie,
   checkRetiredPiExtension,
@@ -41,6 +42,7 @@ import { installStateFixturePath, recordPluginSelection, seedGlobalPackageFixtur
 import type { PathCommitted } from '../../src/core/host-config/types';
 import { pathRecordHost, pathRecordKey } from '../../src/effects/host-config/path-records';
 import { hostConfigPaths } from '../../src/effects/host-config/store';
+import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 
 /** A protocol 5 state and one `created` path record per entry, as an install leaves them. */
 function seedRecordedInstall(env: NodeJS.ProcessEnv, plugins: readonly PluginId[], selection: 'all' | readonly PluginId[],
@@ -906,7 +908,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids).toContain('codex-adapter');
       expect(ids).toContain('claude-adapter');
       expect(ids).toContain('codex-trust-state');
-      expect(ids.filter((id) => id.includes('codegraph'))).toEqual([]);
+      expect(ids.filter((id) => id.includes('codegraph'))).toEqual(['codegraph-retirement']);
       expect(ids).toContain('security-config');
       expect(ids).toContain('typed-hook-routes');
       expect(ids).toContain('board-attention-watcher');
@@ -1357,7 +1359,7 @@ describe('doctor command (Phase 1C)', () => {
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
-  test.skipIf(process.platform === 'win32')('CLI doctor emits zero codegraph check rows and never probes codegraph', () => {
+  test.skipIf(process.platform === 'win32')('CLI doctor emits only the codegraph-retirement marker row and never probes codegraph', () => {
     const envRoot = setupFakeEnvironment('repo-harness-doctor-no-codegraph');
     const logFile = path.join(envRoot.root, 'tool.log');
     try {
@@ -1379,23 +1381,23 @@ describe('doctor command (Phase 1C)', () => {
       for (const id of ['typed-hook-routes', 'capability-registry']) {
         expect(outside.find((entry: { id: string }) => entry.id === id)).toMatchObject({ status: 'na', detail: 'not in a git repository' });
       }
-      expect(outside.filter((entry: { id: string }) => entry.id.includes('codegraph'))).toEqual([]);
+      expect(outside.filter((entry: { id: string }) => entry.id.includes('codegraph')).map((entry: { id: string }) => entry.id)).toEqual(['codegraph-retirement']);
 
       execSync('git init', { cwd: envRoot.root, stdio: 'ignore' });
       const res = doctor();
       expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
       const report = JSON.parse(res.stdout);
-      expect(report.checks.filter((entry: { id: string }) => entry.id.includes('codegraph'))).toEqual([]);
+      expect(report.checks.filter((entry: { id: string }) => entry.id.includes('codegraph')).map((entry: { id: string }) => entry.id)).toEqual(['codegraph-retirement']);
       expect(res.stdout).not.toContain('rh arch codegraph');
       expect(fs.existsSync(logFile)).toBe(false);
 
-      // A selection without architecture emits architecture-projection=na and still zero codegraph rows.
+      // A selection without architecture emits architecture-projection=na and still only the marker row.
       const statePath = installStateFixturePath(env);
       fs.mkdirSync(path.dirname(statePath), { recursive: true });
       fs.writeFileSync(statePath, JSON.stringify({ protocol: 5, ...versions(['product']), selection: ['product'], transaction_id: 'doctor',
         applied_at: '2026-11-01T00:00:00.000Z', previous: null }));
       const unselectedReport = JSON.parse(doctor().stdout);
-      expect(unselectedReport.checks.filter((entry: { id: string }) => entry.id.includes('codegraph'))).toEqual([]);
+      expect(unselectedReport.checks.filter((entry: { id: string }) => entry.id.includes('codegraph')).map((entry: { id: string }) => entry.id)).toEqual(['codegraph-retirement']);
       expect(unselectedReport.checks.find((entry: { id: string }) => entry.id === 'architecture-projection')).toMatchObject({
         status: 'na',
         detail: expect.stringContaining('the architecture plugin is not selected; run: rh install --plugins architecture,product'),
@@ -1405,6 +1407,49 @@ describe('doctor command (Phase 1C)', () => {
       fs.rmSync(envRoot.root, { recursive: true, force: true });
     }
   }, 15000);
+
+  test('codegraph-retirement check warns on missing hosts, passes when all hosts are marked, and fails closed on malformed markers', () => {
+    withTempHome('repo-harness-doctor-cg-marker', (home) => {
+      const env = { HOME: home };
+      expect(checkCodegraphRetirement(env)).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'warn',
+        detail: 'missing retirement marker for: codex, claude, antigravity; run: rh update',
+      });
+
+      const tx = path.join(home, 'tx-marker');
+      fs.mkdirSync(tx, { recursive: true });
+      withHostConfigFileTransaction(tx, () => {
+        openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.1', { at: '2026-12-07T10:20:00.000Z' });
+      });
+      expect(checkCodegraphRetirement(env)).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'warn',
+        detail: 'missing retirement marker for: claude, antigravity; run: rh update',
+      });
+
+      withHostConfigFileTransaction(tx, () => {
+        const gate = openHostConfigGate({ env });
+        gate.recordCodegraphRetired('claude', '0.40.1', { at: '2026-12-07T10:20:01.000Z' });
+        gate.recordCodegraphRetired('antigravity', '0.40.1', { at: '2026-12-07T10:20:02.000Z' });
+      });
+      expect(checkCodegraphRetirement(env)).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'ok',
+        detail: 'recorded for codex (0.40.1), claude (0.40.1), antigravity (0.40.1)',
+      });
+
+      const ledgerPath = hostConfigPaths(env).ledger;
+      const malformed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
+      malformed.codegraph_retired.codex = { host: 'claude', release: '0.40.1', at: '2026-12-07T10:20:00.000Z' };
+      fs.writeFileSync(ledgerPath, JSON.stringify(malformed));
+      expect(checkCodegraphRetirement(env)).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'fail',
+        detail: expect.stringContaining('the ledger has an invalid shape'),
+      });
+    });
+  });
 });
 
 describe('doctor install profile', () => {

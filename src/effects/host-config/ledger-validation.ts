@@ -1,5 +1,5 @@
 import { isAbsolute } from 'node:path';
-import type { Sha256 } from '../../core/host-config/types';
+import { CODEGRAPH_RETIREMENT_HOSTS, type CodegraphRetirementHost, type Sha256 } from '../../core/host-config/types';
 import { isEntryIdentity } from './whole-path';
 
 export const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -70,4 +70,25 @@ export function validDirectoryIdentities(value: Record<string, unknown>): boolea
   if (value.directory_identities === undefined) return true;
   return isObject(value.directory_identities)
     && Object.entries(value.directory_identities).every(([directory, identity]) => isAbsolute(directory) && isEntryIdentity(identity));
+}
+
+const ISO_8601_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const CODEGRAPH_RETIREMENT_HOST_SET: ReadonlySet<string> = new Set(CODEGRAPH_RETIREMENT_HOSTS);
+
+export function isCodegraphRetirementHost(value: unknown): value is CodegraphRetirementHost {
+  return isText(value) && CODEGRAPH_RETIREMENT_HOST_SET.has(value);
+}
+
+export function validCodegraphRetiredMarker(host: string, value: unknown): boolean {
+  if (!isCodegraphRetirementHost(host) || !isObject(value)) return false;
+  if (Object.keys(value).sort().join(',') !== 'at,host,release') return false;
+  return value.host === host
+    && isText(value.release) && value.release.trim() !== ''
+    && isText(value.at) && ISO_8601_TIMESTAMP.test(value.at) && !Number.isNaN(Date.parse(value.at));
+}
+
+export function validCodegraphRetired(value: Record<string, unknown>): boolean {
+  if (value.codegraph_retired === undefined) return true;
+  return isObject(value.codegraph_retired)
+    && Object.entries(value.codegraph_retired).every(([host, entry]) => validCodegraphRetiredMarker(host, entry));
 }

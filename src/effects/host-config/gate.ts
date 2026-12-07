@@ -17,6 +17,8 @@ import {
   expectedFromCommitted,
   sameExpected,
   type ExpectedFile,
+  type CodegraphRetiredMarker,
+  type CodegraphRetirementHost,
   type FileBaseline,
   type FileCommitted,
   type FileFormat,
@@ -91,7 +93,8 @@ import {
   type PathEntry,
 } from './whole-path';
 import { locatedText, observeDeclaredFragments, settleDelegatedFragments, type HostConfigFragmentDeclaration, type HostConfigUnattributedDiff } from './delegated';
-import { restoreHostConfigFiles, snapshotHostConfigWrite } from './transaction-files';
+import { validCodegraphRetiredMarker } from './ledger-validation';
+import { activeHostConfigFileTransaction, restoreHostConfigFiles, snapshotHostConfigWrite } from './transaction-files';
 
 export interface HostConfigFileChange {
   readonly path: string;
@@ -383,6 +386,13 @@ export interface HostConfigGate {
    * copy, recorded before the write; GC never deletes it.
    */
   removeEditedBlock(path: string, options?: { readonly dryRun?: boolean }): HostConfigBlockRemoval;
+  /**
+   * Record durable per-host proof in the ledger that the one-shot CodeGraph
+   * host-config retirement ran for `host` in `release`. Requires an active
+   * host-config file transaction so rollback leaves no marker. Returns `true`
+   * when written and `false` when the host already carries a marker.
+   */
+  recordCodegraphRetired(host: CodegraphRetirementHost, release: string, options?: { readonly at?: string }): boolean;
 }
 
 const UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -2691,6 +2701,32 @@ function refusePreview(): never {
   throw new HostConfigError('host_config_invalid_state', 'a preview gate writes nothing');
 }
 
+function recordCodegraphRetired(
+  paths: HostConfigPaths,
+  host: CodegraphRetirementHost,
+  release: string,
+  options: { readonly at?: string } = {},
+): boolean {
+  if (activeHostConfigFileTransaction() === undefined) {
+    throw new HostConfigError('host_config_invalid_state', 'recording a CodeGraph retirement marker requires an active host-config file transaction');
+  }
+  const marker: CodegraphRetiredMarker = { host, release, at: options.at ?? new Date().toISOString() };
+  if (!validCodegraphRetiredMarker(host, marker)) {
+    throw new HostConfigError('host_config_invalid_state', `invalid CodeGraph retirement marker for host ${String(host)}`);
+  }
+  const ledger = readLedger(paths);
+  if (ledger.codegraph_retired?.[host] !== undefined) return false;
+  ensurePrivateDirectory(paths.root);
+  writeLedger(paths, {
+    ...ledger,
+    codegraph_retired: {
+      ...(ledger.codegraph_retired ?? {}),
+      [host]: marker,
+    },
+  });
+  return true;
+}
+
 export function openHostConfigGate(options: HostConfigGateOptions = {}): HostConfigGate {
   const env = options.env ?? process.env;
   const paths = hostConfigPaths(env);
@@ -2715,6 +2751,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
       keepUserPaths: refusePreview, adoptReplacedPath: refusePreview, adopt: refusePreview, removeUnrecordedText: refusePreview,
       revert: (only, revertOptions) => revertFiles(paths, only, { ...revertOptions, dryRun: true }, read, user),
       removeEditedBlock: (path) => removeEditedBlock(paths, path, true, read, resolveFile),
+      recordCodegraphRetired: refusePreview,
       recorded,
     };
   }
@@ -2741,6 +2778,7 @@ export function openHostConfigGate(options: HostConfigGateOptions = {}): HostCon
     removeUnrecordedText: (path, expectedSha256, removals) => removeUnrecordedText(paths, path, expectedSha256, removals),
     recorded,
     removeEditedBlock: (path, removeOptions) => removeEditedBlock(paths, path, removeOptions?.dryRun === true, read, resolveFile),
+    recordCodegraphRetired: (host, release, recordOptions) => recordCodegraphRetired(paths, host, release, recordOptions),
   };
 }
 

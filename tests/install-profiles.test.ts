@@ -69,7 +69,7 @@ import { copyUpgradeFixture } from './helpers/upgrade-fixtures';
 import { writeFakeHc } from './helpers/fake-hc';
 import { writeBunWrapper, writeShellExecutableFixture } from './helpers/repo-fixture';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
-import { AntigravityHooksPathError, antigravityMcpConfigPath, openHostConfigGate } from '../src/effects/host-config/gate';
+import { AntigravityHooksPathError, antigravityMcpConfigPath, openHostConfigGate, rollbackHostConfigTransaction } from '../src/effects/host-config/gate';
 import { observeEntryIdentity, observePathEntry } from '../src/effects/host-config/whole-path';
 import { hostConfigPaths, readLedger, writeLedger } from '../src/effects/host-config/store';
 import { ownedPath, pathRecordHost, pathRecordIsCurrent, pathRecordKey, readPathRecords, readPathRecordSet, writePathRecords } from '../src/effects/host-config/path-records';
@@ -2048,10 +2048,16 @@ describe('install selection', () => {
       const keptEntries = entries.filter((entry) => entry.action === 'kept_edited');
       expect(keptEntries).toHaveLength(1);
       expect(keptEntries[0]!.path).toBe(kept);
+      const markers = readLedger(hostConfigPaths(env)).codegraph_retired;
       if (broken === 'toml') {
         expect(keptEntries[0]!.detail).toMatch(new RegExp(`^${escape(config)}: the file is not valid TOML\\. Fix the TOML in that file, then run the command again$`));
+        // Unparseable TOML leaves codex unmarked while claude and antigravity still record their markers.
+        expect(markers?.codex).toBeUndefined();
+        expect(markers?.claude?.host).toBe('claude');
+        expect(markers?.antigravity?.host).toBe('antigravity');
       } else {
         expect(keptEntries[0]!.kept).toEqual(['mcpServers.codegraph']);
+        expect(Object.keys(markers ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
       }
       expect(JSON.stringify(entries)).not.toContain('sk-FAKE');
       expect(readFileSync(kept, 'utf-8')).toBe(text);
@@ -2108,23 +2114,28 @@ describe('install selection', () => {
       expect(readFileSync(claudeJson, 'utf8')).toBe(claudeJsonUser);
       expect(readFileSync(claudeSettings, 'utf8')).toBe(claudeSettingsUser);
       expect(readFileSync(antigravityMcp, 'utf8')).toBe(antigravityUser);
-      // Rollback restores all 4 files (including Antigravity mcp_config.json) and the ledger.
+      expect(Object.keys(readLedger(hostConfigPaths(env)).codegraph_retired ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
+      // Rollback restores all 4 files (including Antigravity mcp_config.json) and the ledger (leaving no retirement markers).
       rollbackInstallHostTransaction(tx);
       expect(readFileSync(codexConfig, 'utf8')).toContain('[mcp_servers.codegraph]');
       expect(JSON.parse(readFileSync(claudeJson, 'utf8')).mcpServers.codegraph).toBeDefined();
       expect(JSON.parse(readFileSync(claudeSettings, 'utf8')).permissions.allow).toContain('mcp__codegraph__*');
       expect(JSON.parse(readFileSync(antigravityMcp, 'utf8')).mcpServers.codegraph).toBeDefined();
       expect(readLedger(hostConfigPaths(env)).files[antigravityMcp]).toBeDefined();
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toBeUndefined();
 
-      // Committed retirement removes all 4 entries and leaves user codegraph binaries untouched; second call is a no-op.
+      // Committed retirement removes all 4 entries, writes markers for all 3 hosts, and leaves user codegraph binaries untouched; second call is a no-op.
       const tx2 = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
       expect(retireCodegraphHostConfig(env, tx2.backup_root).every((entry) => entry.action === 'text_removed')).toBe(true);
       commitInstallHostTransaction(tx2);
+      const committedMarkers = readLedger(hostConfigPaths(env)).codegraph_retired;
+      expect(Object.keys(committedMarkers ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
       expect(readFileSync(userCodegraphBin, 'utf8')).toBe('#!/bin/sh\necho user-codegraph\n');
       expect(readFileSync(userCodegraphPkg, 'utf8')).toBe('{"name":"@colbymchenry/codegraph"}\n');
       const tx3 = join(home, 'tx-idempotent');
       mkdirSync(tx3, { recursive: true });
       expect(retireCodegraphHostConfig(env, tx3)).toEqual([]);
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toEqual(committedMarkers);
     });
 
     // I2 5-state matrix: absent, edited, recreated-same-bytes (unrecorded), restored-from-backup, replaced-by-link.
@@ -2215,6 +2226,7 @@ describe('install selection', () => {
       writePath(claudeSettings, unrecordedSettings);
       writePath(antigravityMcp, unrecordedAntigravity);
       expect(retireCodegraphHostConfig(env, tx)).toEqual([]);
+      expect(Object.keys(readLedger(hostConfigPaths(env)).codegraph_retired ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
       expect(readFileSync(codexConfig, 'utf8')).toBe(unrecordedCodex);
       expect(readFileSync(claudeJson, 'utf8')).toBe(unrecordedClaudeJson);
       expect(readFileSync(claudeSettings, 'utf8')).toBe(unrecordedSettings);
@@ -2287,6 +2299,35 @@ describe('install selection', () => {
     writeFileSync(join(tx, 'host-config-files.json'), '{corrupt-snapshot-json');
     expect(() => retireCodegraphHostConfig(env, tx, 'codex')).toThrow(SyntaxError);
     expect(readFileSync(codexConfig, 'utf8')).toContain('[mcp_servers.codegraph]');
+    expect(readLedger(hostConfigPaths(env)).codegraph_retired).toBeUndefined();
+  }));
+
+  test('retireCodegraphHostConfig scopes markers by target, marks hosts with no CodeGraph record, and clears markers on transaction rollback', () => withHome((env) => {
+    const home = env.HOME!;
+    const paths = hostConfigPaths(env);
+    const tx1 = join(home, 'tx-codex');
+    mkdirSync(tx1, { recursive: true });
+    expect(retireCodegraphHostConfig(env, tx1, 'codex')).toEqual([]);
+    const afterCodex = readLedger(paths).codegraph_retired;
+    expect(Object.keys(afterCodex ?? {})).toEqual(['codex']);
+    expect(afterCodex?.codex?.host).toBe('codex');
+
+    // Rollback of a subsequent full retirement restores the codex-only ledger snapshot without claude/antigravity markers.
+    const snapshotBeforeFull = readFileSync(paths.ledger);
+    const txRollback = join(home, 'tx-full-rollback');
+    mkdirSync(txRollback, { recursive: true });
+    expect(retireCodegraphHostConfig(env, txRollback, 'both')).toEqual([]);
+    expect(Object.keys(readLedger(paths).codegraph_retired ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
+    expect(rollbackHostConfigTransaction(paths, snapshotBeforeFull, txRollback).unresolved).toEqual([]);
+    expect(readLedger(paths).codegraph_retired).toEqual(afterCodex);
+
+    // Committed full retirement fills claude and antigravity while preserving the existing codex marker.
+    const txFull = join(home, 'tx-full-commit');
+    mkdirSync(txFull, { recursive: true });
+    expect(retireCodegraphHostConfig(env, txFull, 'both')).toEqual([]);
+    const afterFull = readLedger(paths).codegraph_retired;
+    expect(afterFull?.codex).toEqual(afterCodex?.codex);
+    expect(Object.keys(afterFull ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
   }));
 
   test('migrating a 0.34.0-shaped protocol 3 manifest discards retired ~/.bun/bin/codegraph and @colbymchenry/codegraph records without touching user files', () => withHome((env) => {
