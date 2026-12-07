@@ -783,15 +783,19 @@ export function assertSeatsWorkerRoute(stdout, fail, label) {
   } catch {
     fail(`${label} did not print valid JSON`);
   }
+  const argv = Array.isArray(parsed?.argv) ? parsed.argv : [];
+  const piIndex = argv.indexOf('pi');
+  const providerIndex = piIndex >= 0 ? argv.indexOf('--provider', piIndex + 1) : -1;
+  const provider = providerIndex >= 0 ? argv[providerIndex + 1] : null;
   if (
     parsed?.source !== 'defaults'
     || parsed?.runtime !== 'pi'
-    || !Array.isArray(parsed?.argv)
-    || !parsed.argv.includes('magpie')
+    || provider !== 'magpie'
   ) {
     const source = typeof parsed?.source === 'string' ? parsed.source.slice(0, 32) : null;
     const runtime = typeof parsed?.runtime === 'string' ? parsed.runtime.slice(0, 32) : null;
-    fail(`${label} resolved unexpected route (${JSON.stringify({ source, runtime })})`);
+    const shownProvider = typeof provider === 'string' ? provider.slice(0, 32) : null;
+    fail(`${label} resolved unexpected route (${JSON.stringify({ source, runtime, provider: shownProvider })})`);
   }
 }
 JS_EOF
