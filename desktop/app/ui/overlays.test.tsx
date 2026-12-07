@@ -60,6 +60,14 @@ describe("the kit's overlays for screen readers (byok-sdk#2516, Windows 150 % ru
     expect(select?.name).toBe("Fruit");
   });
 
+  test("an uncontrolled Select's trigger shows the option picked last", async () => {
+    const app = await open("./overlays.fixture.tsx", OPEN);
+    expect(app.shows("id:free-select >> text:Red")).toBe(true);
+    await app.press("id:free-select");
+    await app.press("role:option[Green]");
+    await app.waitFor("id:free-select >> text:Green");
+  });
+
   test("a DropdownMenuSub's row is a menu item named by its label, and opens its items", async () => {
     const app = await open("./overlays.fixture.tsx", OPEN);
     await app.press("id:open-menu");

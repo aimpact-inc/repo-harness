@@ -32,8 +32,10 @@ export interface SelectProps {
 export function Select(props: SelectProps) {
   const shown = signal(false);
   trackOverlay(() => shown());
+  // An uncontrolled Select (no `value`) keeps its own choice, so the trigger shows what was picked last.
+  const picked = signal<string | null>(props.defaultValue ?? null);
   const title = () => {
-    const current = props.value ?? props.defaultValue;
+    const current = props.value !== undefined ? props.value : picked();
     return props.items.find((item) => item.value === current)?.title;
   };
   return (
@@ -45,7 +47,10 @@ export function Select(props: SelectProps) {
       disabled={Boolean(props.disabled)}
       accessibilityLabel={props.accessibilityLabel}
       offset={4}
-      onChange={(e) => props.onValueChange?.(e.value)}
+      onChange={(e) => {
+        if (props.value === undefined) picked.set(e.value);
+        props.onValueChange?.(e.value);
+      }}
       onOpenChange={(e) => shown.set(e.open)}
       trigger={
         // The trigger is the combobox screen readers and UI Automation see, so it carries the `testID` (its AutomationId

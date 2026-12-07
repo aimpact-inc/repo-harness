@@ -15,8 +15,8 @@ import {
 } from "./index";
 
 /**
- * The kit's overlays for the screen-reader test (overlays.test.tsx): a `Dialog`, a `Sheet`, a `Select` and a
- * `DropdownMenu` with submenus, each opened from a button. It imports the kit only.
+ * The kit's overlays for the screen-reader test (overlays.test.tsx): a `Dialog`, a `Sheet`, a controlled and an
+ * uncontrolled `Select`, and a `DropdownMenu` with submenus, each opened from a button. It imports the kit only.
  */
 const dialogOpen = signal(false);
 const sheetOpen = signal(false);
@@ -36,6 +36,15 @@ mount(() => (
       ]}
       value={choice()}
       onValueChange={(next) => choice.set(next)}
+    />
+    <Select
+      testID="free-select"
+      accessibilityLabel="Color"
+      items={[
+        { value: "r", title: "Red" },
+        { value: "g", title: "Green" },
+      ]}
+      defaultValue="r"
     />
     <DropdownMenu
       testID="demo-menu"
