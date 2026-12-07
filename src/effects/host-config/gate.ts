@@ -163,9 +163,8 @@ export interface HostConfigPathWrite {
   readonly expected?: Sha256;
   /**
    * Exact bytes (`sha256:...`) of an unrecorded regular file that a prior rh release
-   * or the current render wrote: the gate adopts it as `created` with an unknown
-   * baseline only while no record names the path, it is not a symlink, and its bytes
-   * still hash to this digest.
+   * wrote: the gate adopts it as `created` with an unknown baseline only while no
+   * record names the path, it is not a symlink, and its bytes still hash to this digest.
    */
   readonly adopt?: Sha256;
 }

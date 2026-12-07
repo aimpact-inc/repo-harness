@@ -286,18 +286,9 @@ function compareAndWrite(target, acceptedHash) {
   const matchesCurrent = existing.equals(Buffer.from(content));
   const existingHash = sha256(existing);
 
-  if (matchesCurrent) {
-    if (!owned && regular) {
-      try { writeAgent(targetPath, content, { adopt: existingHash }); } catch (error) {
-        if (error?.code !== "host_config_replacement_refused") throw error;
-        return `refused (${error.message})`;
-      }
-      return "up-to-date";
-    }
-    if (!force || current) return "up-to-date";
-  }
+  if (matchesCurrent && (!force || current)) return "up-to-date";
 
-  if (!owned && regular && isReleasedFleetFile(`${host}/${file}`, existing)) {
+  if (!owned && !matchesCurrent && regular && isReleasedFleetFile(`${host}/${file}`, existing)) {
     try { writeAgent(targetPath, content, { adopt: existingHash }); } catch (error) {
       if (error?.code !== "host_config_replacement_refused") throw error;
       return `refused (${error.message})`;

@@ -1002,7 +1002,7 @@ describe("install-agent-fleet", () => {
     }
   }, 30_000);
 
-  test("unrecorded 0.39.2 renders refresh to current sources and write six core path records without vault copies", () => {
+  test("unrecorded 0.39.2 renders refresh changed explorer files with core path records and leave unchanged up-to-date targets unrecorded", () => {
     const { root, home } = setupFakeHome("install-agent-fleet-unrecorded-released");
     try {
       const claudeDir = join(home, ".claude/agents");
@@ -1029,8 +1029,10 @@ describe("install-agent-fleet", () => {
       expect(res.stdout).toContain("[fleet] claude/harness-evaluator.md: up-to-date");
       expect(res.stdout).toContain("[fleet] codex/harness-evaluator.toml: up-to-date");
 
+      // Only the 2 changed explorer targets (v0.39.2 -> current) are adopted and recorded;
+      // the 4 unchanged up-to-date targets stay unrecorded (#3266).
       const records = readPathRecords({ HOME: home });
-      expect(Object.keys(records)).toHaveLength(6);
+      expect(Object.keys(records)).toHaveLength(2);
       for (const agent of AGENTS) {
         const claudeTarget = join(claudeDir, `${agent}.md`);
         const codexTarget = join(codexDir, `${agent}.toml`);
@@ -1038,10 +1040,14 @@ describe("install-agent-fleet", () => {
         expect(readFileSync(codexTarget, "utf-8")).toBe(readFileSync(join(GOLDEN_CODEX_DIR, `${agent}.toml`), "utf-8"));
         for (const target of [claudeTarget, codexTarget]) {
           const key = pathRecordKey({ HOME: home }, target);
-          const record = records[key];
-          expect(record).toMatchObject({ owner: "core", kind: "created", baseline: { state: "unknown" } });
-          expect(record?.identity).toBeDefined();
-          expect(pathRecordIsCurrent(key, record!)).toBe(true);
+          if (agent === "explorer") {
+            const record = records[key];
+            expect(record).toMatchObject({ owner: "core", kind: "created", baseline: { state: "unknown" } });
+            expect(record?.identity).toBeDefined();
+            expect(pathRecordIsCurrent(key, record!)).toBe(true);
+          } else {
+            expect(records[key]).toBeUndefined();
+          }
         }
       }
       expect(existsSync(join(home, ".repo-harness/config/vault"))).toBe(false);
@@ -1052,6 +1058,7 @@ describe("install-agent-fleet", () => {
         expect(rerun.stdout).toContain(`[fleet] claude/${agent}.md: up-to-date`);
         expect(rerun.stdout).toContain(`[fleet] codex/${agent}.toml: up-to-date`);
       }
+      expect(Object.keys(readPathRecords({ HOME: home }))).toHaveLength(2);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
