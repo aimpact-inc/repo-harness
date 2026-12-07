@@ -614,7 +614,7 @@ print(json.dumps({
       runReleaseTty: (reply: string | null, env?: Record<string, string>) => ReleaseRunResult;
       runPrintedPublishStep: () => ReleaseRunResult;
       readPrintedStep: (step: number) => string;
-      runShellCommand: (command: string, env?: Record<string, string>) => ReleaseRunResult;
+      runShellCommand: (command: string, env?: Record<string, string>, cwd?: string) => ReleaseRunResult;
       readCalls: () => string[];
     }) => void,
     pinnedScript?: string,
@@ -751,8 +751,8 @@ print(json.dumps({
         if (!command) throw new Error(`Release plan has no step ${step}`);
         return command;
       };
-      const runShellCommand = (command: string, env: Record<string, string> = {}): ReleaseRunResult =>
-        spawnSync("bash", ["-c", command], { cwd: repo, encoding: "utf8", env: baseEnv(env) });
+      const runShellCommand = (command: string, env: Record<string, string> = {}, cwd = repo): ReleaseRunResult =>
+        spawnSync("bash", ["-c", command], { cwd, encoding: "utf8", env: baseEnv(env) });
       const runPrintedPublishStep = (): ReleaseRunResult => {
         const env = baseEnv();
         const plan = spawnSync("bash", [releaseScript, "plan", version], { cwd: repo, encoding: "utf8", env });
@@ -963,6 +963,33 @@ print(json.dumps({
       expect(replay.stderr).toContain(`git tag -d v${version}`);
       expect(git("rev-parse", `refs/tags/v${version}^{commit}`)).toBe(priorSha);
       expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+
+      git("tag", "-d", `v${version}`);
+      const treeSha = git("rev-parse", `${priorSha}^{tree}`);
+      git("tag", "-a", `v${version}`, treeSha, "-m", "annotated non-commit tag");
+      const tagObjectSha = git("rev-parse", `refs/tags/v${version}`);
+      expect(tagObjectSha).not.toBe(treeSha);
+
+      const nonCommitReplay = runShellCommand(step4);
+      expect(nonCommitReplay.status).toBe(1);
+      expect(nonCommitReplay.stderr).toContain(`non-commit object ${treeSha}`);
+      expect(nonCommitReplay.stderr).not.toContain(tagObjectSha);
+      expect(git("ls-remote", "--tags", "origin", `refs/tags/v${version}`)).toBe("");
+    });
+  });
+
+  test("release owner tag step pushes using the release worktree git config, not the launcher checkout's (#4127)", () => {
+    withReleaseRunFixture(11, ({ dir, version, sha, worktree, git, readPrintedStep, runShellCommand }) => {
+      git("init", "-q", "--bare", join(dir, "fork.git"));
+      git("config", "extensions.worktreeConfig", "true");
+      git("worktree", "add", "-q", "--detach", worktree, sha);
+      git("config", "--worktree", "remote.origin.pushurl", releaseForkUrl);
+
+      const step4 = readPrintedStep(4);
+      const tagged = runShellCommand(step4, {}, worktree);
+      expect(tagged.status).toBe(0);
+      expect(git("ls-remote", "--tags", join(dir, "remote.git"), `refs/tags/v${version}^{}`)).toBe(`${sha}\trefs/tags/v${version}^{}`);
+      expect(git("ls-remote", "--tags", join(dir, "fork.git"), `refs/tags/v${version}`)).toBe("");
     });
   });
 

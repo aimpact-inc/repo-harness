@@ -359,11 +359,12 @@ resolve_expected_release_commit() {
   echo "$sha"
 }
 
-# Create annotated tag v<version> at <sha> and push it to $REMOTE.
+# Create annotated tag v<version> at <sha> and push it to $REMOTE from the caller's checkout.
 # On replay, if the local tag already peels to <sha>, skip creation and retry only the push.
 # If the local tag resolves to another SHA, fail closed before any push with both SHAs and a recovery command.
 tag_release() {
-  local version="$1" expected_sha="$2" sha core_name local_tag_rc tag_commit_rc tag_sha raw_sha recovery_remote recovery_script
+  local version="$1" expected_sha="$2" sha core_name local_tag_rc tag_commit_rc tag_sha peeled_sha recovery_remote recovery_script
+  cd "$CALLER_DIR" || fail "unable to enter ${CALLER_DIR}."
   sha="$(git rev-parse -q --verify "${expected_sha}^{commit}" || true)"
   [[ -n "$sha" ]] || fail "expected release commit ${expected_sha} does not exist."
   package_at_version "$version" "$sha" || fail "package.json at $sha is not version ${version}."
@@ -382,10 +383,10 @@ tag_release() {
       printf -v recovery_script '%q' "$ROOT/scripts/release-owner-steps.sh"
       fail "local tag v${version} resolves to ${tag_sha}, not bound release commit ${sha}; refusing to push. Delete the wrong local tag and rerun: git tag -d v${version} && RELEASE_REMOTE=${recovery_remote} bash ${recovery_script} tag ${version} ${sha}"
     elif [[ "$tag_commit_rc" == 1 ]]; then
-      raw_sha="$(git rev-parse -q --verify "refs/tags/v${version}")" || fail "git rev-parse of tag v${version} failed."
+      peeled_sha="$(git rev-parse -q --verify "refs/tags/v${version}^{}")" || fail "git rev-parse of tag v${version}^{} failed."
       printf -v recovery_remote '%q' "$REMOTE"
       printf -v recovery_script '%q' "$ROOT/scripts/release-owner-steps.sh"
-      fail "local tag v${version} resolves to non-commit object ${raw_sha}, not bound release commit ${sha}; refusing to push. Delete the wrong local tag and rerun: git tag -d v${version} && RELEASE_REMOTE=${recovery_remote} bash ${recovery_script} tag ${version} ${sha}"
+      fail "local tag v${version} resolves to non-commit object ${peeled_sha}, not bound release commit ${sha}; refusing to push. Delete the wrong local tag and rerun: git tag -d v${version} && RELEASE_REMOTE=${recovery_remote} bash ${recovery_script} tag ${version} ${sha}"
     else
       fail "git rev-parse of tag v${version}^{commit} failed."
     fi
