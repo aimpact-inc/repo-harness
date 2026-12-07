@@ -61,7 +61,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 - `Icon` draws a Lucide SVG as a template image tinted like the text beside it. The carrot mark is a brand image (`app/components/BrandMark`), not an icon.
 - Status never rests on color alone: an icon or dot sits beside its words.
 - Lists inside a card are rows separated by `hairline` rules, not nested bordered sub-cards.
-- Every screen composes the kit only. A look the kit lacks becomes a kit variant first. `scripts/check-ui.mjs` refuses an `app/legacy-ui` import, so the earlier `Rh*` components cannot come back.
+- Every screen composes the kit only. A look the kit lacks becomes a kit variant first. `scripts/check-ui.mjs` fails a screen that imports `app/legacy-ui` or reaches it through the app modules it imports (the walk stops at the kit).
 
 ## 5. Motion & Reduced Motion Policy
 
@@ -181,6 +181,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Clean confirmation | `showAlertDialog`: the platform's own sheet | The platform's |
 | Disk bar, judgment and outcome badges, cleanup results, refusal alerts | Instant re-render on the next snapshot or answer; a refusal `Alert` is `live` (announced) | Identical |
 | List and plan review swap (Review plan, Back) | Instant swap inside the page's `Scroll` | Identical |
+| Copy feedback on a command line (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap (`copy` → `check`) | Identical |
 
 ### Home, Repositories, Tests, Bots and Antigravity ACP motion inventory (#4110 b7)
 
@@ -231,10 +232,11 @@ Covers `ArchitectureWorkspace`, `ArchitectureHistory`, `ArchitectureLayers`, `Ar
 | Docs and review use toggles on a runtime row | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Runtime enable switch | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
 | Default docs runtime choice | `RadioGroupItem` `motion.color` hover wash; the dot appears in place | `motion-reduce:transition-none` |
+| Save agent settings, idle | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Save agent settings | `Button` `loading`: a `Spinner` before the label while the write runs; the label says `Saving…` | The spinner stops turning |
 | Agent settings, notify relay and CLI inventory loading | `Spinner` with its label | The spinner stops turning |
 | Collector, language, runtime, notify and CLI badges; saved words; refusal, stale and version-mismatch alerts | Instant re-render on the next snapshot or answer | Identical |
-| CLI uninstall disclosure | `Button` `ghost` with `expanded`; the chevron swaps (`chevron-right` / `chevron-down`); the steps appear in the same layout pass | Identical |
+| CLI uninstall disclosure | `Button` `ghost` with `expanded`: `motion.press` and `motion.color`; the chevron swaps (`chevron-right` / `chevron-down`); the steps appear in the same layout pass | Scale clamps to `1`, no transition; the swap stays |
 | Tool row hover and press | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
 | Tool search field | `Input` field frame `motion.color` and the focus ring | No transition |
 | Search and filter results | Instant re-render of the groups | Identical |

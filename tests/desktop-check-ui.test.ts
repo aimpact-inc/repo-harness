@@ -144,6 +144,25 @@ describe("desktop check-ui layering gate", () => {
       ]);
     });
 
+    test("reads a class a component forwards through a render helper, a default or an assignment to its props", async () => {
+      expect(await checkUi.ruleViolations(`const render = (tone: string) => <View class={tone} />;\nfunction Box(props: { tone: string }) { return render(props.tone); }\nconst a = <Box tone="w-[1px]" />;`)).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(`const render = ({ tone }: { tone: string }) => <View class={tone} />;\nfunction Box(props: { tone: string }) { return render({ tone: props.tone }); }\nconst a = <Box tone="w-[1px]" />;`)).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(`function Box({ alt, tone = alt }: { alt?: string; tone?: string }) { return <View class={tone} />; }\nconst a = <Box alt="w-[1px]" />;`)).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(`function Box({ alt }: { alt?: string }) { const { tone = alt } = {} as { tone?: string }; return <View class={tone} />; }\nconst a = <Box alt="w-[1px]" />;`)).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(`function Box(props: { tone?: string }) { props = { tone: "w-[1px]" }; return <View class={props.tone} />; }\nconst a = <Box />;`)).toContain(arbitrary);
+    });
+
+    test("keeps a catch variable, a static block var and a var over a parameter in their own scopes", async () => {
+      expect(await checkUi.ruleViolations(`let cls = "p-2";\nfunction f() { try {} catch (cls) {} cls = "w-[1px]"; }\nconst a = <View class={cls} />;`)).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(`let cls = "p-2";\nfunction f() { class K { static { var cls = "p-1"; } } cls = "w-[1px]"; }\nconst a = <View class={cls} />;`)).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(`function Box(props: { tone: string }) { var props: { tone: string }; return <View class={props.tone} />; }\nconst a = <Box tone="w-[1px]" />;`)).toContain(arbitrary);
+    });
+
+    test("reads only the part of a literal initializer a destructured name selects", async () => {
+      expect(await checkUi.ruleViolations(`const { cls } = { cls: "p-2", label: "v2-[build-id]" };\nconst a = <View class={cls} />;`)).toEqual([]);
+      expect(await checkUi.ruleViolations(`const [cls] = ["p-2", "v2-[build-id]"];\nconst a = <View class={cls} />;`)).toEqual([]);
+    });
+
     test("reads the binding each class name sees", async () => {
       const outer = `const cls = "w-[42px]";\nconst A = () => <View class={cls} />;\nfunction B() { const cls = "p-2"; return <View class={cls} />; }`;
       const siblings = `function A() { const cls = "w-[42px]"; return <View class={cls} />; }\nfunction B() { const cls = "p-2"; return <View class={cls} />; }`;

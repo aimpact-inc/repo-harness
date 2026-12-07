@@ -95,11 +95,50 @@ function scopeOf(node) {
   return at;
 }
 
-/** The scope a `var` binds in: the enclosing function or the file. */
+/** The scope a `var` binds in: the enclosing function, class static block or file. */
 function functionScopeOf(node) {
   let at = scopeOf(node);
-  while (at && at.kind !== SyntaxKind.SourceFile && !FUNCTION_KINDS.has(at.kind)) at = scopeOf(at);
+  const varScope = (kind) => kind === SyntaxKind.SourceFile || kind === SyntaxKind.ClassStaticBlockDeclaration || FUNCTION_KINDS.has(kind);
+  while (at && !varScope(at.kind)) at = scopeOf(at);
   return at;
+}
+
+const WRAPPER_KINDS = new Set([
+  SyntaxKind.ParenthesizedExpression,
+  SyntaxKind.AsExpression,
+  SyntaxKind.SatisfiesExpression,
+  SyntaxKind.NonNullExpression,
+]);
+
+/**
+ * The values one destructured element takes from `init` when the initializer says which: the named property of an
+ * object literal, or the element at its index of an array literal (`[]` when it has none). Null when it cannot say
+ * (a spread, a rest element, a computed key, or any other initializer): the element may take any part of it.
+ */
+function pickElement(pattern, element, init) {
+  let source = init;
+  while (WRAPPER_KINDS.has(source.kind)) source = source.expression;
+  if (element.dotDotDotToken) return null;
+  if (pattern.kind === SyntaxKind.ObjectBindingPattern && source.kind === SyntaxKind.ObjectLiteralExpression) {
+    const key = propertyName(element.propertyName ?? element.name);
+    if (key === null) return null;
+    const picked = [];
+    for (const property of source.properties) {
+      if (property.kind === SyntaxKind.ShorthandPropertyAssignment && property.name.text === key) picked.push(property.name);
+      else if (property.kind === SyntaxKind.PropertyAssignment && propertyName(property.name) === key) picked.push(property.initializer);
+      else if (property.kind !== SyntaxKind.PropertyAssignment && property.kind !== SyntaxKind.ShorthandPropertyAssignment) return null;
+      else if (property.kind === SyntaxKind.PropertyAssignment && propertyName(property.name) === null) return null;
+    }
+    return picked;
+  }
+  if (pattern.kind === SyntaxKind.ArrayBindingPattern && source.kind === SyntaxKind.ArrayLiteralExpression) {
+    const index = pattern.elements.indexOf(element);
+    const before = source.elements.slice(0, index + 1);
+    if (index < 0 || before.some((entry) => entry.kind === SyntaxKind.SpreadElement)) return null;
+    const value = source.elements[index];
+    return value && value.kind !== SyntaxKind.OmittedExpression ? [value] : [];
+  }
+  return null;
 }
 
 /** Every value a class can come from that the props of a component carry: a component's props flow to all. */
@@ -116,20 +155,31 @@ function sourceFacts(sourceFile, file) {
   const decls = new Map();
   const classRoots = [];
   const elements = [];
+  const calls = [];
   const assignments = [];
+  // A legal redeclaration (`var`, a `var` over a parameter, a function) adds to the binding it redeclares.
   const declare = (scope, name, decl) => {
     if (!decls.has(scope)) decls.set(scope, new Map());
-    decls.get(scope).set(name, { file, values: [], ...decl });
+    const existing = decls.get(scope).get(name);
+    if (!existing) {
+      decls.get(scope).set(name, { file, values: [], ...decl });
+      return;
+    }
+    existing.values.push(...(decl.values ?? []));
+    for (const key of ["fn", "prop", "param", "import"]) existing[key] ??= decl[key];
   };
-  // A destructured name takes its value from the whole initializer, so a class read through it reads all of it.
-  const declarePattern = (scope, pattern, decl) => {
+  // A destructured name takes its default and the part of each initializer it selects; when an initializer cannot say
+  // which part (see `pickElement`), the whole of it, so a class read through the name reads all it can hold.
+  const declarePattern = (scope, pattern, decl, inits) => {
     if (pattern.kind === SyntaxKind.Identifier) {
-      declare(scope, pattern.text, decl(pattern));
+      declare(scope, pattern.text, decl(pattern, inits));
       return;
     }
     for (const element of pattern.elements) {
       if (!element.name) continue; // an array pattern's hole
-      declarePattern(scope, element.name, decl);
+      const values = element.initializer ? [element.initializer] : [];
+      for (const init of inits) values.push(...(pickElement(pattern, element, init) ?? [init]));
+      declarePattern(scope, element.name, decl, values);
     }
   };
   const visit = (node) => {
@@ -168,16 +218,22 @@ function sourceFacts(sourceFile, file) {
         const dynamic = callee.kind === SyntaxKind.ImportKeyword || (callee.kind === SyntaxKind.Identifier && callee.text === "require");
         const specifier = dynamic ? staticSpecifier(node.arguments[0]) : null;
         if (specifier !== null) imports.push({ specifier, kind: "dynamic", typeOnly: false, named: [] });
+        else if (callee.kind === SyntaxKind.Identifier) calls.push(node);
         break;
       }
       case SyntaxKind.VariableDeclaration: {
         const list = node.parent;
-        const blockScoped = (list.flags & (NodeFlags.Let | NodeFlags.Const)) !== 0;
-        const scope = blockScoped ? scopeOf(list) : functionScopeOf(list);
+        // A catch clause's variable binds in the clause; a declaration list's by its keyword.
+        const scope =
+          list.kind === SyntaxKind.CatchClause
+            ? list
+            : (list.flags & (NodeFlags.Let | NodeFlags.Const)) !== 0
+              ? scopeOf(list)
+              : functionScopeOf(list);
         if (node.name.kind === SyntaxKind.Identifier) {
           declare(scope, node.name.text, {});
           if (node.initializer) assignments.push({ target: node.name, value: node.initializer });
-        } else declarePattern(scope, node.name, () => ({ values: node.initializer ? [node.initializer] : [] }));
+        } else declarePattern(scope, node.name, (_, values) => ({ values }), node.initializer ? [node.initializer] : []);
         break;
       }
       case SyntaxKind.FunctionDeclaration:
@@ -185,17 +241,21 @@ function sourceFacts(sourceFile, file) {
         break;
       case SyntaxKind.Parameter: {
         const fn = node.parent;
-        const first = fn.parameters?.[0] === node;
-        // A component's first parameter is its props: `props.tone` stands for the prop `tone`, a bare `props` for all.
-        if (node.name.kind === SyntaxKind.Identifier) declare(fn, node.name.text, first ? { prop: { fn, name: ALL_PROPS } } : {});
-        else {
-          declarePattern(fn, node.name, (id) => {
-            if (!first) return {};
+        const index = fn.parameters?.indexOf(node) ?? -1;
+        // A parameter takes each call's argument at its index (`param`). A component's first parameter is its props:
+        // `props.tone` stands for the prop `tone`, a bare `props` for all.
+        const param = { fn, index };
+        const defaults = node.initializer ? [node.initializer] : [];
+        if (node.name.kind === SyntaxKind.Identifier) {
+          declare(fn, node.name.text, { param, values: defaults, ...(index === 0 ? { prop: { fn, name: ALL_PROPS } } : {}) });
+        } else {
+          declarePattern(fn, node.name, (id, values) => {
+            if (index !== 0) return { param, values };
             const element = id.parent;
             const outer = element.kind === SyntaxKind.BindingElement && element.parent === node.name;
             const name = outer && !element.dotDotDotToken ? propertyName(element.propertyName ?? element.name) : null;
-            return { prop: { fn, name: name ?? ALL_PROPS } };
-          });
+            return { param, values, prop: { fn, name: name ?? ALL_PROPS } };
+          }, defaults);
         }
         break;
       }
@@ -230,7 +290,7 @@ function sourceFacts(sourceFile, file) {
     node.forEachChild(visit);
   };
   visit(sourceFile);
-  const facts = { file, sourceFile, imports, strings, decls, classRoots, elements };
+  const facts = { file, sourceFile, imports, strings, decls, classRoots, elements, calls };
   for (const { target, value } of assignments) resolveLocal(facts, target)?.values.push(value);
   return facts;
 }
@@ -247,30 +307,47 @@ function resolveLocal(facts, identifier) {
 /**
  * Class texts of every file: its class roots, following each name to the values of the binding it sees, here and in
  * imported files. A local component's call-site prop is a class root only when the component can pass that prop to a
- * class (`<Box tone="w-[1px]" />` → `class={props.tone}`); its display props (`text="v2-[build-id]"`) are not.
+ * class (`<Box tone="w-[1px]" />` → `class={props.tone}`); its display props (`text="v2-[build-id]"`) are not. A local
+ * function's call argument is one when its parameter reaches a class (`render(props.tone)` → `class={tone}`).
  */
 function resolveClasses(facts, known) {
-  // Component function → the props it passes to a class (`ALL_PROPS` for all). It grows until no walk adds one.
+  // Function → the props it passes to a class (`ALL_PROPS` for all), and the argument indexes it passes to one. Both
+  // grow until no walk adds an entry.
   const flows = new Map();
+  const argFlows = new Map();
   let grew = true;
-  const addFlow = (fn, name) => {
-    const names = flows.get(fn) ?? new Set();
-    if (names.has(name)) return;
-    names.add(name);
-    flows.set(fn, names);
+  const addTo = (map, fn, entry) => {
+    const entries = map.get(fn) ?? new Set();
+    if (entries.has(entry)) return;
+    entries.add(entry);
+    map.set(fn, entries);
     grew = true;
   };
+  const addFlow = (fn, name) => addTo(flows, fn, name);
+  const addArgFlow = (param) => param && param.index >= 0 && addTo(argFlows, param.fn, param.index);
   const flowsInto = (fn, name) => flows.get(fn)?.has(ALL_PROPS) || flows.get(fn)?.has(name);
+  const localFunctions = (own, identifier) => {
+    const decl = resolveLocal(own, identifier);
+    if (!decl || decl.import) return [];
+    return [decl.fn, ...decl.values].filter((node) => node && FUNCTION_KINDS.has(node.kind));
+  };
 
   const walkFile = (file) => {
     const out = [];
     const followed = new Set();
+    const valued = new Set();
     const exported = new Set();
+    const visitValues = (decl) => {
+      if (valued.has(decl)) return;
+      valued.add(decl);
+      for (const value of decl.values) collect(decl.file, value);
+    };
     const visitDecl = (decl) => {
       if (followed.has(decl)) return;
       followed.add(decl);
       if (decl.prop) addFlow(decl.prop.fn, decl.prop.name);
-      for (const value of decl.values) collect(decl.file, value);
+      addArgFlow(decl.param);
+      visitValues(decl);
       if (decl.import) {
         const target = resolveModule(decl.file, decl.import.specifier, known);
         if (target && facts.has(target)) visitExport(target, decl.import.name);
@@ -305,10 +382,14 @@ function resolveClasses(facts, known) {
           return;
         }
         case SyntaxKind.PropertyAccessExpression: {
-          // `props.tone` reads the prop `tone`; a member name is never a binding of its own.
+          // `props.tone` reads the prop `tone`, the call's argument and any value assigned to `props`; a member name is
+          // never a binding of its own.
           const decl = node.expression.kind === SyntaxKind.Identifier ? resolveLocal(facts.get(at), node.expression) : null;
-          if (decl?.prop?.name === ALL_PROPS) addFlow(decl.prop.fn, node.name.text);
-          else collect(at, node.expression);
+          if (decl?.prop?.name === ALL_PROPS) {
+            addFlow(decl.prop.fn, node.name.text);
+            addArgFlow(decl.param);
+            visitValues(decl);
+          } else collect(at, node.expression);
           return;
         }
         case SyntaxKind.PropertyAssignment:
@@ -340,11 +421,14 @@ function resolveClasses(facts, known) {
     own.classRoots.forEach(readRoot);
     for (let before = -1; before !== read.size; ) {
       before = read.size;
+      for (const call of own.calls) {
+        for (const fn of localFunctions(own, call.expression)) {
+          for (const index of argFlows.get(fn) ?? []) if (call.arguments[index]) readRoot(call.arguments[index]);
+        }
+      }
       for (const element of own.elements) {
         if (element.tagName.kind !== SyntaxKind.Identifier) continue;
-        const decl = resolveLocal(own, element.tagName);
-        if (!decl || decl.import) continue;
-        const components = [decl.fn, ...decl.values].filter((node) => node && FUNCTION_KINDS.has(node.kind));
+        const components = localFunctions(own, element.tagName);
         for (const attribute of element.attributes.properties) {
           if (attribute.kind !== SyntaxKind.JsxAttribute || !attribute.initializer) continue;
           const name = propertyName(attribute.name);

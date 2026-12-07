@@ -244,6 +244,7 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                 <Item
                   size="sm"
                   variant="muted"
+                  expanded={staleOpen()}
                   onPress={() => staleOpen.set(!staleOpen())}
                 >
                   <ItemMedia>

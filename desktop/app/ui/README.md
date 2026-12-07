@@ -16,8 +16,8 @@ control asks the kit for it and styles nothing of its own.
 | Screens | `app/shell/`, `app/features/`, `app/desktop/` | the kit, app components, `nsh` layout (`View`, `Text`, `Scroll`, `List`) | Layout classes only (`flex-*`, `gap-*`, `p-*`, `w-*`) and the semantic text colors. No `nsh/base` control (window chrome `TitleBar` excepted), no hex, no arbitrary `-[…]` class. |
 
 `bun run check:ui` (`scripts/check-ui.mjs`, the desktop CI's first step) holds the screen rules for every screen. It
-also refuses an import of `app/legacy-ui` (the earlier `Rh*` components, now deleted) anywhere in the app, directly or
-through the modules a screen imports.
+also fails a screen that imports `app/legacy-ui` (the earlier `Rh*` components, now deleted) or reaches it through the
+app modules the screen imports. The walk stops at the kit, and a helper module that no screen imports is not checked.
 
 ## Tokens
 
@@ -67,7 +67,7 @@ Names follow shadcn/ui. Files are kebab-case as in a shadcn/ui project (`button.
 | Sheet | `Sheet`, `SheetHeader`, `SheetTitle`, `SheetDescription`, `SheetContent`, `SheetFooter` | `ModalLayer` (`nsh/base` `Dialog`) | its ✕ takes the focus as it opens |
 | Sonner | `Toaster`, `Toast` | `nsh/base` `ToastStack`, `Toast` | types `info` `success` `warning` `error` |
 | Sidebar | `Sidebar`, `SidebarHeader`, `SidebarContent`, `SidebarFooter`, `SidebarGroup`, `SidebarGroupLabel`, `SidebarMenu`, `SidebarMenuButton`, `SidebarMenuBadge`, `SidebarSeparator` | `View` + `Button` | no provider or collapse state: the app's columns are `ResizablePanelGroup` |
-| Item | `Item`, `ItemMedia`, `ItemContent`, `ItemTitle`, `ItemDescription`, `ItemActions`, `ItemGroup`, `ItemSeparator`, `ItemHeader` | `View` | pressable when it has `onPress` (light washes `accent/30` hover, `accent/50` press, so a status badge or link on the row keeps `4.5:1`); + `warning` (kit extension); `ItemTitle` / `ItemDescription` `wrap` shows the whole text |
+| Item | `Item`, `ItemMedia`, `ItemContent`, `ItemTitle`, `ItemDescription`, `ItemActions`, `ItemGroup`, `ItemSeparator`, `ItemHeader` | `View` | pressable when it has `onPress`, `expanded` for a row that shows and hides something (light washes `accent/30` hover, `accent/50` press, so a status badge or link on the row keeps `4.5:1`); + `warning` (kit extension); `ItemTitle` / `ItemDescription` `wrap` shows the whole text |
 | Empty | `Empty`, `EmptyHeader`, `EmptyMedia`, `EmptyTitle`, `EmptyDescription`, `EmptyContent` | `View` | |
 | Collapsible | `Collapsible`, `CollapsibleTrigger` | `nsh/base` `Collapsible` | |
 | Progress, Spinner, Skeleton | `Progress`, `ProgressSegments`, `Spinner`, `Skeleton` | `nsh/base` `Progress` | + `label` on `Progress` and `Spinner`; `ProgressSegments`, a rail split into status runs (kit extensions) |

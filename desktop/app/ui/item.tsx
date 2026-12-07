@@ -22,6 +22,8 @@ export interface ItemProps {
   onPress?: () => void;
   /** The current one of a list (a sidebar's open conversation). */
   selected?: boolean;
+  /** For a row that shows and hides something (a `Collapsible` trigger): whether it is shown now. */
+  expanded?: boolean;
   disabled?: boolean;
   accessibilityLabel?: string;
   testID?: string;
@@ -43,7 +45,11 @@ export function Item(props: ItemProps) {
       focusable={pressable() && !props.disabled}
       disabled={Boolean(props.disabled)}
       accessibilityLabel={props.accessibilityLabel}
-      accessibilityState={pressable() ? { selected: Boolean(props.selected), disabled: Boolean(props.disabled) } : undefined}
+      accessibilityState={
+        pressable()
+          ? { selected: Boolean(props.selected), disabled: Boolean(props.disabled), expanded: props.expanded }
+          : undefined
+      }
       onPress={props.disabled ? undefined : props.onPress}
       class={cn(
         "flex-row items-center rounded-md border",
