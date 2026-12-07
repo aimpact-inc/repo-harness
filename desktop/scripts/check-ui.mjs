@@ -22,12 +22,7 @@ const SCREEN_DIRS = ["app/shell", "app/features", "app/desktop", "app/components
 export const LEGACY_SCREENS = [
   "app/desktop/StartupErrorView.tsx",
   "app/features/antigravity-acp/AntigravityAcpPage.tsx",
-  "app/features/architecture/ArchitectureHistory.tsx",
-  "app/features/architecture/ArchitectureLayers.tsx",
   "app/features/architecture/ArchitectureMap.tsx",
-  "app/features/architecture/ArchitectureModules.tsx",
-  "app/features/architecture/ArchitectureSequence.tsx",
-  "app/features/architecture/ArchitectureWorkspace.tsx",
   "app/features/board/BoardOffice.tsx",
   "app/features/board/BoardPage.tsx",
   "app/features/board/OfficeAdvisorDialog.tsx",

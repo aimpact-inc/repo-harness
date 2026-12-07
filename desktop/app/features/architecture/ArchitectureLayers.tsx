@@ -1,8 +1,7 @@
 import { Scroll, Text, View } from "nsh";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_MONO } from "../../theme/fonts";
-import { RhBadge, RhButton, RhCard } from "../../legacy-ui";
+import { Badge, Button, Card, Progress } from "../../ui";
 import {
   Gap,
   InspectorSectionHeading,
@@ -76,25 +75,16 @@ function SizeBars(props: { readonly band: LayerBand }) {
   return (
     <If
       when={rows().length > 0}
-      else={<Text class="text-[12px] text-muted-foreground">{t("architecture.map.noSize")}</Text>}
+      else={<Text class="text-xs text-muted-foreground">{t("architecture.map.noSize")}</Text>}
     >
-      <View class="gap-1.5">
+      <View class="gap-2">
         <Each of={rows()} key={(r) => r.key}>
           {(row) => (
-            <View class="gap-0.5">
-              <View class="flex-row items-center justify-between gap-2">
-                <Text class="text-[13px] text-foreground truncate">{row().name}</Text>
-                <Text class="text-[11px] text-muted-foreground tabular-nums" style={{ fontFamily: FONT_MONO }}>
-                  {compactLines(row().lines)}
-                </Text>
-              </View>
-              <View class="h-1.5 w-full rounded bg-recessed overflow-hidden">
-                <View
-                  class="h-1.5 rounded bg-rh-accent"
-                  style={{ width: `${Math.round((row().lines / maxLines()) * 100)}%` }}
-                />
-              </View>
-            </View>
+            <Progress
+              label={row().name}
+              valueText={compactLines(row().lines)}
+              value={Math.round((row().lines / maxLines()) * 100)}
+            />
           )}
         </Each>
       </View>
@@ -149,23 +139,23 @@ function LayerDirectionViolations(props: {
         <View class="gap-1.5">
           <If
             when={pairs().length > 0}
-            else={<Text class="text-[12px] text-muted-foreground">{t("architecture.layers.violations.none")}</Text>}
+            else={<Text class="text-xs text-muted-foreground">{t("architecture.layers.violations.none")}</Text>}
           >
             <Each of={pairs()} key={(p) => `${p.source}->${p.target}`}>
               {(pair) => (
                 <View class="flex-row items-center gap-2">
-                  <Text class="text-[13px] text-foreground">
+                  <Text class="text-sm text-foreground">
                     {pair().source} → {pair().target}
                   </Text>
-                  <Text class="text-[11px] tabular-nums" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="font-mono text-xs text-foreground tabular-nums">
                     {String(pair().imports)}
                   </Text>
-                  <RhBadge tone="danger" label={t("architecture.layers.violation")} />
+                  <Badge variant="destructive">{t("architecture.layers.violation")}</Badge>
                 </View>
               )}
             </Each>
           </If>
-          <Text class="text-[11px] text-muted-foreground">
+          <Text class="text-xs text-muted-foreground">
             {t("architecture.layers.checked", {
               imports: direction().state === "ok" ? (direction() as { readonly imports: number }).imports : 0,
             })}
@@ -185,10 +175,10 @@ function LayerDetails(props: {
 }) {
   return (
     <View testID="arch-layer-details" class="gap-2">
-      <Text class="text-[11px] font-semibold text-brand-text">{`L${props.band.index}`}</Text>
-      <Text class="text-[15px] font-semibold text-strong">{props.band.layer}</Text>
+      <Text class="text-xs font-semibold text-brand-text">{`L${props.band.index}`}</Text>
+      <Text class="text-base font-semibold text-strong">{props.band.layer}</Text>
       <If when={props.band.files !== null}>
-        <Text class="text-[12px] text-muted-foreground">
+        <Text class="text-xs text-muted-foreground">
           {t("architecture.map.sizeValue", { lines: props.band.lines!, files: props.band.files! })}
         </Text>
       </If>
@@ -198,7 +188,7 @@ function LayerDetails(props: {
       />
       <If
         when={props.lanes.length > 0}
-        else={<Text class="text-[12px] text-muted-foreground">{t("architecture.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.none")}</Text>}
       >
         <View class="gap-1">
           <Each of={props.lanes} key={(lane) => lane.route.id}>
@@ -206,16 +196,14 @@ function LayerDetails(props: {
               const direction = () => (lane().side === "right" ? "out" : "in");
               return (
                 <View class="flex-row flex-wrap items-center gap-1.5">
-                  <RhBadge
-                    tone={lane().dashed ? "neutral" : "info"}
-                    mono
-                    label={t(`architecture.modules.direction.${direction()}` as OperatorMessageKey)}
-                  />
-                  <Text class="text-[13px] text-foreground">
+                  <Badge variant={lane().dashed ? "secondary" : "outline"}>
+                    {t(`architecture.modules.direction.${direction()}` as OperatorMessageKey)}
+                  </Badge>
+                  <Text class="text-sm text-foreground">
                     {direction() === "out" ? lane().target : lane().source}
                   </Text>
                   <If when={lane().protocols.length > 0}>
-                    <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+                    <Text class="font-mono text-xs text-muted-foreground">
                       · {lane().protocols.join(" · ")}
                     </Text>
                   </If>
@@ -242,7 +230,7 @@ function LayerDetails(props: {
       <View class="gap-1">
         <Each of={props.band.members} key={(m) => m.node.id}>
           {(member) => (
-            <Text class="text-[13px] text-foreground">
+            <Text class="text-sm text-foreground">
               {member().node.name} <Text class="text-muted-foreground">{member().node.kind}</Text>
             </Text>
           )}
@@ -308,20 +296,21 @@ export function ArchitectureLayers(props: {
 
   return (
     <View testID="arch-view-layers" class="flex-1 flex-col gap-3 min-h-0">
-      <View class="flex-row items-center justify-between gap-2 rounded-md border border-hairline bg-recessed px-3 py-2">
-        <Text class="text-[12px] text-muted-foreground">
+      <Card variant="muted" size="xs" class="flex-row items-center justify-between py-2">
+        <Text class="text-xs text-muted-foreground">
           {t("architecture.layers.provenance", { version: props.map.archctx_version })}
         </Text>
-        <RhButton
+        <Button
           testID="arch-layers-export"
           size="sm"
           variant="outline"
-          label={t("architecture.layers.export")}
           onPress={() =>
             saveSceneSvg(`layers-${props.map.commit.slice(0, 7)}.svg`, scene(), sceneLines(boxBands()))
           }
-        />
-      </View>
+        >
+          {t("architecture.layers.export")}
+        </Button>
+      </Card>
 
       <View class="flex-1 flex-row gap-3 min-h-0">
         <ArchitectureSceneCanvas
@@ -333,7 +322,7 @@ export function ArchitectureLayers(props: {
           onSelect={props.onSelect}
           legend={layersLegend(props.map)}
         />
-        <RhCard class="w-80 shrink-0 p-3">
+        <Card size="xs" class="w-80 shrink-0">
           <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
             <If when={props.map.sizes.state === "unavailable"}>
               <Gap
@@ -352,12 +341,12 @@ export function ArchitectureLayers(props: {
             </If>
             <If
               when={selectedBand()}
-              else={<Text class="text-[12px] text-muted-foreground">{t("architecture.layers.pick")}</Text>}
+              else={<Text class="text-xs text-muted-foreground">{t("architecture.layers.pick")}</Text>}
             >
               {(band) => <LayerDetails map={props.map} band={band()} lanes={lanes()} />}
             </If>
           </Scroll>
-        </RhCard>
+        </Card>
       </View>
     </View>
   );

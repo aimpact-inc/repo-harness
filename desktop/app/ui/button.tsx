@@ -80,6 +80,8 @@ export interface ButtonProps {
   expanded?: boolean;
   /** It opens a menu or popover (`aria-haspopup`); `expanded` then says whether it is open. */
   hasPopup?: boolean;
+  /** `link` for a `link` button that opens a page outside the app (shadcn/ui's `<Button asChild><a>`). */
+  role?: "button" | "link";
   /** Required for the icon sizes, which have no text to read. */
   accessibilityLabel?: string;
   accessibilityHint?: string;
@@ -110,6 +112,7 @@ export function Button(props: ButtonProps) {
       selected={selected()}
       expanded={props.expanded}
       hasPopup={props.hasPopup}
+      role={props.role}
       accessibilityLabel={props.accessibilityLabel}
       accessibilityHint={props.accessibilityHint}
       onPress={props.onPress}

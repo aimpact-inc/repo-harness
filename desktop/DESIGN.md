@@ -110,3 +110,21 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Disk bar, judgment and outcome badges, cleanup results, refusal alerts | Instant re-render on the next snapshot or answer; a refusal `Alert` is `live` (announced) | Identical |
 | List and plan review swap (Review plan, Back) | Instant swap inside the page's `Scroll` | Identical |
 | Copy feedback (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap | Identical |
+
+### Architecture workspace motion inventory (`app/features/architecture/`, #4110 b1b)
+
+Covers `ArchitectureWorkspace`, `ArchitectureHistory`, `ArchitectureLayers`, `ArchitectureModules` and `ArchitectureSequence`, and the app components `CommandLine`, `CopyButton` and `ExternalLink`. The scene canvases, the map and its parts belong to batch b1a.
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| View tab switch (map, layers, sequence, topology, modules, history, refactor) | `TabsList` `line`: the `nsh/base` `Tabs` indicator travels to the chosen tab; `TabsTrigger` `motion.color` on the label | `motion-reduce:transition-none` on the label; the indicator travel is the platform's |
+| Tab panel change | Instant swap of the panel below the tabs | Identical |
+| Buttons (back, export, open module, retry, load more, prompt text, module and node links) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| History focus on and off | `Toggle` `outline`: `motion.color` to `bg-accent` while on | `motion-reduce:transition-none` |
+| History milestone and sequence flow selection | Pressable `Item`: `motion.color` hover wash, `bg-accent` on the chosen row; the selection is `accessibilityState.selected` | `motion-reduce:transition-none` |
+| Reads loading (module index, module page, refactor decisions, review prompt, history) | `Spinner` `animate-spin` with its label | The spinner stops turning |
+| Read failure, refresh failure, history load-more failure | `Alert` `destructive` and `text-danger-text`, mounted at once | Identical |
+| Review prompt shard select | `Select` `motion.popup` fade and scale | `motion-reduce:transition-none` |
+| Review prompt text show and hide | Instant mount and unmount | Identical |
+| Copy command or prompt text | `CopyButton`: instant swap to `check` and "Copied" (or "Copy failed"), back after 1.8 s | Identical |
+| Layer size bars | `Progress` at a fixed value, no animation | Identical |
