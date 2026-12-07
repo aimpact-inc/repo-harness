@@ -23,7 +23,7 @@ import {
   type WorktreesSnapshot,
 } from "@rh/core/public-projections/worktrees";
 import { isOperatorMessageKey, t } from "../../i18n";
-import type { SemanticTone } from "../../legacy-ui";
+import type { ProgressSegment } from "../../ui";
 import { getJson } from "../../api/client";
 import {
   postDecodedWrite,
@@ -33,8 +33,9 @@ import {
 
 export type { OperatorApiErrorV1, OperatorWriteFailure };
 
-export const JUDGMENT_TONE: Readonly<Record<WorktreeView["judgment"], SemanticTone>> = {
-  green: "ok",
+/** A judgment's status tone: its `Badge` variant and its `ProgressSegments` run. */
+export const JUDGMENT_TONE: Readonly<Record<WorktreeView["judgment"], ProgressSegment["variant"]>> = {
+  green: "success",
   yellow: "warning",
   red: "danger",
 };
