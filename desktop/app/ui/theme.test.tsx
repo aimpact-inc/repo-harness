@@ -94,6 +94,7 @@ function statusPairs(scheme: "light" | "dark"): readonly Pair[] {
     ["danger-text", "card"],
     ["success-text", "success/15", "card"],
     ["warning-text", "warning/15", "card"],
+    ["danger-text", "destructive/15", "card"],
     ["info-text", "background"],
     ["info-text", "card"],
     ["info-text", "info/15", "card"],
@@ -128,8 +129,8 @@ function twoToneRingFloor(tokens: TokenMap): number {
 
 /**
  * Paper & Ink's own trade-off: the `warning` fill (`#D9870A`, the design system's amber) is 2.65:1 on the light page and
- * 2.83:1 on a card, under the 3:1 a mark needs. The kit itself uses `warning` only as a `/15` tint; legacy status dots
- * draw it as a mark. Held at a 2.6:1 floor so an override cannot push it further down; the value is the design system's.
+ * 2.83:1 on a card, under the 3:1 a mark needs. The kit uses `warning` as a `/15` tint and as a `ProgressSegments` run
+ * beside its words; legacy status dots draw it as a mark. Held at a 2.6:1 floor so an override cannot push it further down; the value is the design system's.
  */
 const PAPER_INK_TRADE_OFF_PAIRS: readonly Pair[] = [
   ["warning", "background"],
@@ -165,7 +166,7 @@ function contrastColors(
   return (hi + 0.05) / (lo + 0.05);
 }
 
-const OPEN = { platform: "macos", width: 1000, height: 900 } as const;
+const OPEN = { platform: "macos", width: 1000, height: 1200 } as const;
 
 describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
   test("resolves the complete light and dark token sets and follows the OS appearance", async () => {
@@ -256,6 +257,24 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
             "static item title",
           ),
         },
+        {
+          pair: "Button(outline, selected)",
+          ratio: contrastColors(
+            app.spanStyle("id:btn-outline-selected >> text:Selected Outline").color,
+            app.viewStyle("id:btn-outline-selected")?.backgroundColor,
+            pageBg,
+            "selected outline button",
+          ),
+        },
+        {
+          pair: "Button(link, selected)",
+          ratio: contrastColors(
+            app.spanStyle("id:btn-link-selected >> text:Selected Link").color,
+            app.viewStyle("id:btn-link-selected")?.backgroundColor,
+            pageBg,
+            "selected link button",
+          ),
+        },
       ];
       // The badges' underlay is opaque, so no pixel of the picture under it shows through.
       expect(app.viewStyle("id:badge-warning-picture-underlay")?.backgroundColor?.endsWith("ff")).toBe(true);
@@ -287,6 +306,8 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(text("btn-default-selected", "Selected Default")).toBe(LIGHT_TOKENS["accent-foreground"]);
     expect(fill("btn-destructive-selected")).toBe(LIGHT_TOKENS.accent);
     expect(text("btn-destructive-selected", "Selected Destructive")).toBe(LIGHT_TOKENS["accent-foreground"]);
+    expect(fill("btn-outline-selected")).toBe(LIGHT_TOKENS.accent);
+    expect(fill("btn-link-selected")).toBe(LIGHT_TOKENS.accent);
     expect(fill("btn-link")).toBeNull();
     // `overlay` marks its selection with a ring only: the picture under the hit area stays visible.
     expect(fill("btn-overlay-selected")).toBeNull();
@@ -306,6 +327,15 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(text("badge-success", "Success")).toBe(LIGHT_TOKENS["success-text"]);
     expect(text("badge-warning", "Warning")).toBe(LIGHT_TOKENS["warning-text"]);
     expect(text("badge-info", "Info")).toBe(LIGHT_TOKENS["info-text"]);
+    expect(text("badge-danger", "Danger")).toBe(LIGHT_TOKENS["danger-text"]);
+
+    // ProgressSegments: each run in its status fill, as wide as its share; an empty run draws nothing.
+    expect(fill("segments")).toBe(LIGHT_TOKENS.muted);
+    expect(fill("segments-success")).toBe(LIGHT_TOKENS.success);
+    expect(fill("segments-danger")).toBe(LIGHT_TOKENS.destructive);
+    expect(app.shows("id:segments-warning")).toBe(false);
+    expect(app.layout("id:segments-success")?.width).toBe(120);
+    expect(app.layout("id:segments-danger")?.width).toBe(40);
 
     expect(fill("card")).toBe(LIGHT_TOKENS.card);
     expect(text("alert-destructive", "Alert Title")).toBe(LIGHT_TOKENS["danger-text"]);
@@ -326,10 +356,13 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
 
     await app.setColorScheme("dark");
     expect(fill("btn-default")).toBe(DARK_TOKENS.primary);
-    expect(fill("btn-default-selected")).toBe(DARK_TOKENS.accent);
+    expect(fill("btn-default-selected")).toBe(DARK_TOKENS.input);
     expect(text("btn-default-selected", "Selected Default")).toBe(DARK_TOKENS["accent-foreground"]);
-    expect(fill("btn-destructive-selected")).toBe(DARK_TOKENS.accent);
+    expect(fill("btn-destructive-selected")).toBe(DARK_TOKENS.input);
     expect(text("btn-destructive-selected", "Selected Destructive")).toBe(DARK_TOKENS["accent-foreground"]);
+    expect(fill("btn-outline-selected")).toBe(DARK_TOKENS.input);
+    expect(fill("btn-link-selected")).toBe(DARK_TOKENS.accent);
+    expect(text("btn-link-selected", "Selected Link")).toBe(DARK_TOKENS.link);
     expect(text("btn-link", "Link")).toBe(DARK_TOKENS.link);
     expect(fill("card")).toBe(DARK_TOKENS.card);
   });

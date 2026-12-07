@@ -57,8 +57,11 @@ export function buttonVariants(options: { variant?: ButtonVariant; size?: Button
     focusRing,
     SIZE_BOX[size],
     VARIANT_BOX[variant],
-    variant === "overlay" ? "" : "selected:bg-accent dark:selected:bg-accent",
+    variant === "overlay" ? "" : "selected:bg-accent",
     "disabled:opacity-50",
+    // Dark `accent` matches the `secondary` fill and the outline's `input/30`: a selected button there takes `input`.
+    // A link keeps `accent`, since its `link` text on `input` falls below 4.5:1.
+    variant === "link" || variant === "overlay" ? "" : "dark:selected:bg-input",
   );
 }
 

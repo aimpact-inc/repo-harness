@@ -4,10 +4,21 @@ import { cn, Foreground, renderContent } from "./utils";
 
 /**
  * shadcn/ui's badge variants (`ghost`: no fill and no inset, muted, for a status that needs nothing from the user), plus
- * `success`, `warning` and `info` (the kit's status tones, on the theme's `success` / `warning` / `info` tokens). A
- * status pill always pairs its color with words, and a glyph or icon where it can.
+ * `success`, `warning`, `danger` and `info` (the kit's status tones: a `/15` tint of the theme's `success` / `warning` /
+ * `destructive` / `info` with the words in the text step). `danger` is the tinted status beside `success` and `warning`;
+ * `destructive` stays shadcn/ui's filled pill. A status pill always pairs its color with words, and a glyph or icon
+ * where it can.
  */
-export type BadgeVariant = "default" | "secondary" | "destructive" | "outline" | "ghost" | "success" | "warning" | "info";
+export type BadgeVariant =
+  | "default"
+  | "secondary"
+  | "destructive"
+  | "outline"
+  | "ghost"
+  | "success"
+  | "warning"
+  | "danger"
+  | "info";
 
 const VARIANT_BOX: Readonly<Record<BadgeVariant, string>> = {
   default: "border-transparent bg-primary",
@@ -17,6 +28,7 @@ const VARIANT_BOX: Readonly<Record<BadgeVariant, string>> = {
   ghost: "border-transparent px-0",
   success: "border-transparent bg-success/15",
   warning: "border-transparent bg-warning/15",
+  danger: "border-transparent bg-destructive/15",
   info: "border-transparent bg-info/15",
 };
 
@@ -28,6 +40,7 @@ const VARIANT_TEXT: Readonly<Record<BadgeVariant, string>> = {
   ghost: "text-muted-foreground",
   success: "text-success-text",
   warning: "text-warning-text",
+  danger: "text-danger-text",
   info: "text-info-text",
 };
 

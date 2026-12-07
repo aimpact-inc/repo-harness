@@ -8,8 +8,28 @@ import {
 } from "@rh/core/ci/test-report";
 import type { TestsSnapshotV1 } from "@rh/core/operator/tests";
 import { t } from "../../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhEmptyState, RhSectionHeader, RhSpinner, RhStatusDot, RhTabs, type SemanticTone } from "../../legacy-ui";
+import { FONT_DISPLAY } from "../../theme/fonts";
+import {
+  Badge,
+  Button,
+  Card,
+  CardAction,
+  CardHeader,
+  CardTitle,
+  Empty,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Icon,
+  Separator,
+  Spinner,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+} from "../../ui";
+import { CommandLine } from "../../components/CommandLine";
+import { ExternalLink } from "../../components/ExternalLink";
+import { StatusMark, type StatusTone } from "../../components/StatusMark";
 
 type FileRollup =
   | { readonly kind: "passed"; readonly passed: number; readonly skipped: number; readonly duration_ms: number }
@@ -17,12 +37,14 @@ type FileRollup =
   | { readonly kind: "skipped"; readonly count: number; readonly duration_ms: number }
   | { readonly kind: "none" };
 
-const ROLLUP_TONE: Readonly<Record<FileRollup["kind"], SemanticTone>> = {
-  passed: "ok",
-  failed: "danger",
+const ROLLUP_TONE: Readonly<Record<FileRollup["kind"], StatusTone>> = {
+  passed: "success",
+  failed: "destructive",
   skipped: "warning",
-  none: "unknown",
+  none: "muted",
 };
+
+const STATUS_FILTERS = ["all", "failed", "passed", "skipped", "none"] as const;
 
 const WAITING_REASONS = new Set([
   "tests_pending",
@@ -99,7 +121,7 @@ export interface TestsPageProps {
   readonly initialRead?: TestsRead;
 }
 
-type StatusFilter = "all" | "failed" | "passed" | "skipped" | "none";
+type StatusFilter = (typeof STATUS_FILTERS)[number];
 
 export function TestsPage(props: TestsPageProps) {
   const loader = createSnapshotLoader((_sig) =>
@@ -165,181 +187,189 @@ export function TestsPage(props: TestsPageProps) {
     expandedFailures.set(next);
   };
 
+
+  const repairIssues = () => {
+    const repairs = okSnapshot()?.repairs;
+    return repairs?.state === "ok" ? repairs.issues : [];
+  };
+  const filterLabel = (id: StatusFilter) =>
+    id === "all"
+      ? `All (${allRows().length})`
+      : id === "none"
+        ? t("tests.count.noResult", { count: counts().noResult })
+        : t(`tests.count.${id}`, { count: counts()[id] });
+
   return (
     <Scroll testID="tests-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <View class="gap-1 border-b border-hairline pb-4">
-        <Text class="text-[20px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+      <View class="gap-1">
+        <Text role="header" class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
           {t("nav.tests")}
         </Text>
-        <Text class="text-[14px] text-muted-foreground">{t("tests.boundary")}</Text>
+        <Text class="text-sm text-muted-foreground">{t("tests.boundary")}</Text>
+        <Separator class="mt-3" />
       </View>
 
       <If
         when={props.repositoryId}
-        else={<RhEmptyState icon="flask-conical" title={t("repository.select")} />}
+        else={
+          <Empty>
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Icon name="flask-conical" class="size-5 text-muted-foreground" />
+              </EmptyMedia>
+              <EmptyTitle>{t("repository.select")}</EmptyTitle>
+            </EmptyHeader>
+          </Empty>
+        }
       >
         <If
           when={read()}
-          else={<RhSpinner label={t("tests.loading")} />}
+          else={<Spinner label={t("tests.loading")} />}
         >
           <If when={unavailableReason()}>
             {(reason) => (
-              <RhCard class="gap-2">
+              <Card size="sm">
                 <View class="flex-row items-center gap-2">
-                  <RhStatusDot tone={WAITING_REASONS.has(reason()) ? "warning" : "danger"} />
-                  <Text class="text-[14px] text-foreground">
+                  <StatusMark tone={WAITING_REASONS.has(reason()) ? "warning" : "destructive"} />
+                  <Text class="text-sm text-foreground">
                     {t(`tests.reason.${reason()}`)}
                   </Text>
                 </View>
-              </RhCard>
+              </Card>
             )}
           </If>
 
           <If when={okSnapshot()}>
             {(snapshot) => (
               <View class="gap-4">
-                <RhCard class="gap-2.5">
+                <Card size="sm" class="gap-2.5">
                   <View class="flex-row flex-wrap items-center gap-2.5">
-                    <Text class="text-[15px] font-semibold text-strong">
+                    <Text role="header" class="text-base font-semibold text-strong">
                       {t("tests.run.heading")}
                     </Text>
-                    <RhBadge tone="neutral" mono label={`#${snapshot().run.id}`} />
-                    <RhBadge tone="neutral" mono label={snapshot().run.head_sha.slice(0, 7)} />
-                    <RhBadge tone="neutral" mono label={snapshot().run.channel} />
+                    <Badge variant="secondary">{`#${snapshot().run.id}`}</Badge>
+                    <Badge variant="secondary">{snapshot().run.head_sha.slice(0, 7)}</Badge>
+                    <Badge variant="secondary">{snapshot().run.channel}</Badge>
                     <If when={snapshot().run.conclusion && snapshot().run.conclusion !== "success"}>
-                      <RhBadge tone="warning" mono label={snapshot().run.conclusion!} />
+                      <Badge variant="warning">{snapshot().run.conclusion!}</Badge>
                     </If>
-                    <Text class="text-[12px] text-muted-foreground">
+                    <Text class="text-xs text-muted-foreground">
                       {t("status.observedAgo", { age: ageWords(snapshot().collected_at, now()) })}
                     </Text>
                   </View>
 
                   <View class="flex-row flex-wrap items-center gap-4 pt-1">
                     <View class="flex-row items-center gap-1.5">
-                      <RhStatusDot tone="ok" />
-                      <Text class="text-[14px] text-foreground">
+                      <StatusMark tone="success" />
+                      <Text class="text-sm text-foreground">
                         {t("tests.count.passed", { count: counts().passed })}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-1.5">
-                      <RhStatusDot tone="danger" />
-                      <Text class="text-[14px] text-foreground">
+                      <StatusMark tone="destructive" />
+                      <Text class="text-sm text-foreground">
                         {t("tests.count.failed", { count: counts().failed })}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-1.5">
-                      <RhStatusDot tone="warning" />
-                      <Text class="text-[14px] text-foreground">
+                      <StatusMark tone="warning" />
+                      <Text class="text-sm text-foreground">
                         {t("tests.count.skipped", { count: counts().skipped })}
                       </Text>
                     </View>
                     <View class="flex-row items-center gap-1.5">
-                      <RhStatusDot tone="neutral" />
-                      <Text class="text-[14px] text-foreground">
+                      <StatusMark tone="muted" />
+                      <Text class="text-sm text-foreground">
                         {t("tests.count.noResult", { count: counts().noResult })}
                       </Text>
                     </View>
                   </View>
-                </RhCard>
+                </Card>
 
-                <If when={snapshot().repairs.state === "ok" && (snapshot().repairs as Extract<TestsSnapshotV1["repairs"], { state: "ok" }>).issues.length > 0}>
-                  <RhCard class="gap-2">
-                    <RhSectionHeader
-                      title={t("tests.repairs.heading")}
-                      right={
-                        <RhBadge
-                          tone="warning"
-                          mono
-                          label={String(
-                            snapshot().repairs.state === "ok"
-                              ? (snapshot().repairs as Extract<TestsSnapshotV1["repairs"], { state: "ok" }>).issues.length
-                              : 0,
-                          )}
-                        />
-                      }
-                    />
+                <If when={repairIssues().length > 0}>
+                  <Card size="sm" class="gap-2">
+                    <CardHeader>
+                      <CardTitle>{t("tests.repairs.heading")}</CardTitle>
+                      <CardAction>
+                        <Badge variant="warning">{String(repairIssues().length)}</Badge>
+                      </CardAction>
+                    </CardHeader>
                     <View class="gap-1">
-                      <Each
-                        of={
-                          snapshot().repairs.state === "ok"
-                            ? (snapshot().repairs as Extract<TestsSnapshotV1["repairs"], { state: "ok" }>).issues
-                            : []
-                        }
-                        key={(issue) => issue.url}
-                      >
+                      <Each of={repairIssues()} key={(issue) => issue.url}>
                         {(issue) => (
                           <ExternalLink href={issue().url} label={`#${issue().number} ${issue().title}`} />
                         )}
                       </Each>
                     </View>
-                  </RhCard>
+                  </Card>
                 </If>
 
-                <RhTabs
-                  items={[
-                    { id: "all", label: `All (${allRows().length})` },
-                    { id: "failed", label: t("tests.count.failed", { count: counts().failed }) },
-                    { id: "passed", label: t("tests.count.passed", { count: counts().passed }) },
-                    { id: "skipped", label: t("tests.count.skipped", { count: counts().skipped }) },
-                    { id: "none", label: t("tests.count.noResult", { count: counts().noResult }) },
-                  ]}
-                  selected={filter()}
-                  onSelect={(next) => filter.set(next)}
-                />
+                <Tabs
+                  value={filter()}
+                  onValueChange={(next) => {
+                    const chosen = STATUS_FILTERS.find((id) => id === next);
+                    if (chosen) filter.set(chosen);
+                  }}
+                >
+                  <TabsList>
+                    <Each of={STATUS_FILTERS} key={(id) => id}>
+                      {(id) => <TabsTrigger value={id()}>{filterLabel(id())}</TabsTrigger>}
+                    </Each>
+                  </TabsList>
+                </Tabs>
 
                 <Each of={grouped()} key={([dir]) => dir}>
                   {(group) => (
-                    <RhCard class="gap-3">
-                      <RhSectionHeader
-                        title={group()[0]}
-                        right={<RhBadge tone="neutral" mono label={String(group()[1].length)} />}
-                      />
+                    <Card size="sm" class="gap-3">
+                      <CardHeader>
+                        <CardTitle>{group()[0]}</CardTitle>
+                        <CardAction>
+                          <Badge variant="secondary">{String(group()[1].length)}</Badge>
+                        </CardAction>
+                      </CardHeader>
                       <View class="gap-1">
                         <Each of={group()[1]} key={(row) => row.file}>
                           {(row) => (
                             <View class="py-2.5 gap-2">
                               <View class="flex-row flex-wrap items-center justify-between gap-2">
                                 <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                                  <RhStatusDot tone={ROLLUP_TONE[row().rollup.kind]} />
-                                  <Text
-                                    class="text-[14px] font-medium text-strong"
-                                    style={{ fontFamily: FONT_MONO }}
-                                  >
+                                  <StatusMark tone={ROLLUP_TONE[row().rollup.kind]} />
+                                  <Text class="font-mono text-sm font-medium text-strong">
                                     {row().file}
                                   </Text>
                                 </View>
                                 <View class="flex-row items-center gap-2 shrink-0">
                                   <If when={row().rollup.kind !== "none"}>
-                                    <Text
-                                      class="text-[11px] text-muted-foreground"
-                                      style={{ fontFamily: FONT_MONO }}
-                                    >
+                                    <Text class="font-mono text-xs text-muted-foreground">
                                       {row().rollup.kind !== "none"
                                         ? `${(row().rollup as { duration_ms: number }).duration_ms} ms`
                                         : ""}
                                     </Text>
                                   </If>
                                   <If when={row().rollup.kind === "failed"}>
-                                    <RhButton
+                                    <Button
                                       size="sm"
                                       variant="outline"
-                                      label={expandedFailures().has(row().file) ? "Hide details" : "Details"}
+                                      expanded={expandedFailures().has(row().file)}
                                       onPress={() => toggleExpanded(row().file)}
-                                    />
+                                    >
+                                      <Icon name={expandedFailures().has(row().file) ? "chevron-down" : "chevron-right"} />
+                                      {expandedFailures().has(row().file) ? "Hide details" : "Details"}
+                                    </Button>
                                   </If>
                                 </View>
                               </View>
 
                               <If when={row().capabilities.length > 0}>
-                                <View class="flex-row flex-wrap gap-1.5 pl-4">
+                                <View class="flex-row flex-wrap gap-1.5 pl-5">
                                   <Each of={row().capabilities} key={(cap) => cap}>
-                                    {(cap) => <RhBadge tone="neutral" mono label={cap()} />}
+                                    {(cap) => <Badge variant="outline">{cap()}</Badge>}
                                   </Each>
                                 </View>
                               </If>
 
                               <If when={row().rollup.kind === "failed" && expandedFailures().has(row().file)}>
-                                <View class="rounded-md bg-recessed p-2.5 gap-1.5 ml-4">
+                                <Card variant="muted" size="xs" class="ml-5 gap-1.5">
                                   <Each
                                     of={
                                       row().rollup.kind === "failed"
@@ -349,25 +379,22 @@ export function TestsPage(props: TestsPageProps) {
                                     key={(c) => `${c.suite ?? ""}>${c.name}`}
                                   >
                                     {(tc) => (
-                                      <Text
-                                        class="text-[13px] text-danger-text"
-                                        style={{ fontFamily: FONT_MONO }}
-                                      >
+                                      <Text class="font-mono text-sm text-danger-text">
                                         {tc().suite ? `${tc().suite} > ${tc().name}` : tc().name}
                                       </Text>
                                     )}
                                   </Each>
-                                </View>
+                                </Card>
                               </If>
 
-                              <View class="pl-4">
+                              <View class="pl-5">
                                 <CommandLine command={row().command} />
                               </View>
                             </View>
                           )}
                         </Each>
                       </View>
-                    </RhCard>
+                    </Card>
                   )}
                 </Each>
               </View>

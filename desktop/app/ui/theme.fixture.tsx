@@ -13,6 +13,7 @@ import {
   Item,
   ItemContent,
   ItemTitle,
+  ProgressSegments,
   Sidebar,
   SidebarGroup,
   SidebarGroupLabel,
@@ -88,7 +89,9 @@ mount(() => (
       <Button testID="btn-destructive" variant="destructive">Destructive</Button>
       <Button testID="btn-default-selected" selected>Selected Default</Button>
       <Button testID="btn-destructive-selected" variant="destructive" selected>Selected Destructive</Button>
+      <Button testID="btn-outline-selected" variant="outline" selected>Selected Outline</Button>
       <Button testID="btn-link" variant="link">Link</Button>
+      <Button testID="btn-link-selected" variant="link" selected>Selected Link</Button>
       <Button testID="btn-overlay-selected" variant="overlay" selected>Overlay</Button>
       <Button testID="btn-link-role" variant="link" role="link">Opens a page</Button>
       <Button testID="btn-sm" size="sm">Small</Button>
@@ -102,6 +105,7 @@ mount(() => (
       <Badge testID="badge-destructive" variant="destructive">Destructive</Badge>
       <Badge testID="badge-success" variant="success">Success</Badge>
       <Badge testID="badge-warning" variant="warning">Warning</Badge>
+      <Badge testID="badge-danger" variant="danger">Danger</Badge>
       <Badge testID="badge-info" variant="info">Info</Badge>
     </View>
 
@@ -117,6 +121,16 @@ mount(() => (
         </ItemContent>
       </Item>
     </Card>
+
+    <ProgressSegments
+      testID="segments"
+      class="w-40"
+      segments={[
+        { value: 3, variant: "success" },
+        { value: 0, variant: "warning" },
+        { value: 1, variant: "danger" },
+      ]}
+    />
 
     <Tabs value={tab()} onValueChange={(next) => tab.set(next)}>
       <TabsList testID="tabs" accessibilityLabel="Tabs">
@@ -135,6 +149,7 @@ mount(() => (
       </CardHeader>
       <CardContent>
         <Input testID="cjk-input" accessibilityLabel="CJK" placeholder="CJK" />
+        <Input testID="mono-input" mono accessibilityLabel="Model" placeholder="model-id" />
       </CardContent>
     </Card>
 
