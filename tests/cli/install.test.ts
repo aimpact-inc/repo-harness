@@ -305,12 +305,17 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
       { path: agentDir, selector: 'seat-agent-directory', action: 'remove' },
       { path: agentsDir, selector: 'seat-agent-directory', action: 'remove' },
     ];
-    for (const args of [targeted, defaultUpdate]) {
+    const markerRecord = { path: hostConfigPaths(env).ledger, selector: 'codegraph_retired.antigravity', action: 'record' };
+    for (const [args, expected] of [
+      [targeted, [...removals, markerRecord]],
+      [defaultUpdate, removals],
+    ] as const) {
       const preview = antigravityCli(home, [...args, '--dry-run', '--json']);
       expect(preview.status, preview.stdout + preview.stderr).toBe(0);
-      expect(JSON.parse(preview.stdout).host_config.items).toEqual(removals);
+      expect(JSON.parse(preview.stdout).host_config.items).toEqual(expected);
       expect(fs.readFileSync(agentFile, 'utf8')).toBe(agentContent);
       expect(readLedger(hostConfigPaths(env)).paths[agentFile]).toEqual(recordedAgent);
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toBeUndefined();
     }
 
     const applied = antigravityCli(home, targeted);
