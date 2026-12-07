@@ -31,13 +31,7 @@ export const LEGACY_SCREENS = [
   "app/features/board/OfficeAdvisorDialog.tsx",
   "app/features/board/OfficeSetupChecklist.tsx",
   "app/features/board/TaskDrawer.tsx",
-  "app/features/cli/CliPage.tsx",
-  "app/features/settings/SettingsPage.tsx",
   "app/features/setup/SetupPages.tsx",
-  "app/features/system/NotifyStatusCard.tsx",
-  "app/features/system/RuntimeBadges.tsx",
-  "app/features/system/SystemPage.tsx",
-  "app/features/tools/ToolsPage.tsx",
 ];
 
 const NSH_BASE_IMPORT = new RegExp(

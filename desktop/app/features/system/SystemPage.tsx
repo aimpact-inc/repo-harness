@@ -15,21 +15,39 @@ import {
 import { operatorLocale, t, toggleOperatorLocale, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import { cycleThemePreference, themePreference } from "../../theme/theme";
-import { RhBadge, RhButton, RhCard, RhErrorBanner, RhKeyValue, RhSectionHeader, RhStatusDot, RhTabs, type SemanticTone } from "../../legacy-ui";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  CardTitle,
+  Icon,
+  Separator,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  type BadgeVariant,
+  type IconName,
+} from "../../ui";
+import { KeyValue } from "../tools/ToolsPage";
 import { NotifyStatusCard } from "./NotifyStatusCard";
 import { RuntimeBadges } from "./RuntimeBadges";
 
-const SNAPSHOT_TONE: Readonly<Record<DevActivitySnapshotV2["status"], SemanticTone>> = {
-  ready: "ok",
+const SNAPSHOT_BADGE: Readonly<Record<DevActivitySnapshotV2["status"], BadgeVariant>> = {
+  ready: "success",
   partial: "warning",
   unavailable: "danger",
 };
 
-const SOURCE_TONE: Readonly<Record<DevActivitySourceHealth["status"], SemanticTone>> = {
-  ok: "ok",
-  stale: "warning",
-  unavailable: "danger",
-  not_configured: "unknown",
+/** The mark before a source's name: a Lucide icon in its status's text step. */
+const SOURCE_MARK: Readonly<Record<DevActivitySourceHealth["status"], { readonly icon: IconName; readonly class: string }>> = {
+  ok: { icon: "circle-check", class: "text-success-text" },
+  stale: { icon: "triangle-alert", class: "text-warning-text" },
+  unavailable: { icon: "circle-x", class: "text-danger-text" },
+  not_configured: { icon: "minus", class: "text-muted-foreground" },
 };
 
 const BOUNDARY_KEYS: readonly OperatorMessageKey[] = [
@@ -113,34 +131,29 @@ export function SystemPage(props: SystemPageProps) {
 
   return (
     <Scroll testID="system-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <Text class="text-[20px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+      <Text class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
         {t("nav.system")}
       </Text>
 
-      <RhCard class="gap-3">
+      <Card size="sm">
         <If
           when={props.devActivity}
           else={
-            <View class="gap-1">
-              <Text class="text-[15px] font-semibold text-strong">{t("system.collector")}</Text>
-              <Text class="text-[14px] text-muted-foreground">{t("board.loading.title")}</Text>
-            </View>
+            <CardHeader>
+              <CardTitle>{t("system.collector")}</CardTitle>
+              <Text class="text-sm text-muted-foreground">{t("board.loading.title")}</Text>
+            </CardHeader>
           }
         >
           {(snap) => {
             const counts = () => sourceHealth(snap().repositories);
             return (
               <View class="gap-3">
-                <RhSectionHeader
-                  title={t("system.collector")}
-                  right={
-                    <RhBadge
-                      tone={SNAPSHOT_TONE[snap().status]}
-                      label={t(`system.snapshot.${snap().status}`)}
-                    />
-                  }
-                />
-                <Text class="text-[12px] text-muted-foreground">
+                <CardHeader class="flex-row items-center justify-between gap-3">
+                  <CardTitle>{t("system.collector")}</CardTitle>
+                  <Badge variant={SNAPSHOT_BADGE[snap().status]}>{t(`system.snapshot.${snap().status}`)}</Badge>
+                </CardHeader>
+                <Text class="text-xs text-muted-foreground">
                   {`${
                     snap().collected_at
                       ? t("system.collectedAt", { age: ageWords(snap().collected_at!, now()) })
@@ -153,29 +166,33 @@ export function SystemPage(props: SystemPageProps) {
                   })}`}
                 </Text>
                 <If when={sortedRepos().length > 0}>
-                  <View class="border-t border-hairline gap-0">
+                  <View>
                     <Each of={sortedRepos()} key={(r) => r.repository_id}>
                       {(repo) => (
-                        <View class="px-3 py-2.5 flex-row flex-wrap items-center justify-between gap-3">
-                          <Text class="text-[14px] font-medium text-strong w-52">
-                            {repositoryLabel(snap().repositories, repo().repository_id)}
-                          </Text>
-                          <View class="flex-row flex-wrap items-center gap-3">
-                            <Each of={repo().sources} key={(s) => s.kind}>
-                              {(src) => (
-                                <View class="flex-row items-center gap-1.5">
-                                  <RhStatusDot tone={SOURCE_TONE[src().status]} />
-                                  <Text class="text-[13px] text-foreground">
-                                    {t(`source.kind.${src().kind}`)}
-                                  </Text>
-                                  <If when={src().status !== "ok"}>
-                                    <Text class="text-[11px] text-muted-foreground">
-                                      {t(`source.status.${src().status}`)}
-                                    </Text>
-                                  </If>
-                                </View>
-                              )}
-                            </Each>
+                        <View>
+                          <Separator />
+                          <View class="px-3 py-2.5 flex-row flex-wrap items-center justify-between gap-3">
+                            <Text class="text-sm font-medium text-strong w-52">
+                              {repositoryLabel(snap().repositories, repo().repository_id)}
+                            </Text>
+                            <View class="flex-row flex-wrap items-center gap-3">
+                              <Each of={repo().sources} key={(s) => s.kind}>
+                                {(src) => (
+                                  <View class="flex-row items-center gap-1.5">
+                                    <Icon
+                                      name={SOURCE_MARK[src().status].icon}
+                                      class={`size-3.5 ${SOURCE_MARK[src().status].class}`}
+                                    />
+                                    <Text class="text-sm text-foreground">{t(`source.kind.${src().kind}`)}</Text>
+                                    <If when={src().status !== "ok"}>
+                                      <Text class="text-xs text-muted-foreground">
+                                        {t(`source.status.${src().status}`)}
+                                      </Text>
+                                    </If>
+                                  </View>
+                                )}
+                              </Each>
+                            </View>
                           </View>
                         </View>
                       )}
@@ -186,57 +203,66 @@ export function SystemPage(props: SystemPageProps) {
             );
           }}
         </If>
-      </RhCard>
+      </Card>
 
-      <RhCard class="gap-3">
-        <RhSectionHeader
-          title={t("language.report.title")}
-          right={<RhBadge tone="neutral" mono label={sharedPreset() ?? t("language.option.unknown")} />}
-        />
+      <Card size="sm">
+        <CardHeader class="flex-row items-center justify-between gap-3">
+          <CardTitle>{t("language.report.title")}</CardTitle>
+          <Badge variant="secondary">{sharedPreset() ?? t("language.option.unknown")}</Badge>
+        </CardHeader>
         <View class="flex-row flex-wrap items-center justify-between gap-3">
-          <RhTabs
-            items={REPORTING_PRESETS.map((preset) => ({
-              id: preset,
-              label: t(`language.option.${preset}`),
-            }))}
-            selected={
-              (sharedPreset() === "follow" || sharedPreset() === "zh-CN" || sharedPreset() === "en"
-                ? sharedPreset()
-                : "follow") as ReportingPreset
+          <Tabs
+            value={
+              sharedPreset() === "follow" || sharedPreset() === "zh-CN" || sharedPreset() === "en"
+                ? (sharedPreset() as ReportingPreset)
+                : "follow"
             }
-            onSelect={(preset) => void chooseReportingPreset(preset)}
-          />
+            onValueChange={(preset) => void chooseReportingPreset(preset as ReportingPreset)}
+          >
+            <TabsList accessibilityLabel={t("language.report.title")}>
+              <Each of={REPORTING_PRESETS} key={(preset) => preset}>
+                {(preset) => <TabsTrigger value={preset()}>{t(`language.option.${preset()}`)}</TabsTrigger>}
+              </Each>
+            </TabsList>
+          </Tabs>
           <View class="flex-row items-center gap-2">
-            <RhButton
+            <Button
               size="sm"
               variant="outline"
-              label={`Theme: ${t(`theme.${themePreference()}`)}`}
               onPress={() => {
                 cycleThemePreference();
               }}
-            />
-            <RhButton
+            >
+              {`Theme: ${t(`theme.${themePreference()}`)}`}
+            </Button>
+            <Button
               size="sm"
               variant="outline"
-              label={operatorLocale() === "en" ? "UI: EN -> 中" : "UI: 中 -> EN"}
               onPress={() => {
                 toggleOperatorLocale();
               }}
-            />
+            >
+              {operatorLocale() === "en" ? "UI: EN -> 中" : "UI: 中 -> EN"}
+            </Button>
           </View>
         </View>
         <If when={langSaveState() === "saved"}>
-          <Text class="text-[13px] font-medium text-success-text">{t("language.saved")}</Text>
+          <Text class="text-sm font-medium text-success-text">{t("language.saved")}</Text>
         </If>
         <If when={langSaveError() || langReadError()}>
-          {(err) => <RhErrorBanner title={t("settings.refused.title")} detail={err()} />}
+          {(err) => (
+            <Alert variant="destructive">
+              <AlertTitle>{t("settings.refused.title")}</AlertTitle>
+              <AlertDescription>{err()}</AlertDescription>
+            </Alert>
+          )}
         </If>
         <If when={hosts()}>
           {(list) => (
-            <View class="gap-1 pt-1">
+            <View class="gap-1">
               <Each of={list()} key={(h) => h.host}>
                 {(h) => (
-                  <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="text-xs text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
                     {`${h().host} · ${t(
                       h().preset === null ? "language.option.unknown" : `language.option.${h().preset!}`,
                     )} · ${h().state}`}
@@ -246,7 +272,7 @@ export function SystemPage(props: SystemPageProps) {
             </View>
           )}
         </If>
-      </RhCard>
+      </Card>
 
       <View class="flex-row gap-4">
         <View class="flex-1 min-w-0">
@@ -256,19 +282,23 @@ export function SystemPage(props: SystemPageProps) {
             initialStatus={props.initialNotifyStatus}
           />
         </View>
-        <RhCard class="flex-1 min-w-0 gap-2.5">
-          <RhSectionHeader
-            title={t("system.boundaries")}
-            right={<RhBadge tone="accent" mono label={t("desktop.protocolBadge")} />}
-          />
-          <RhKeyValue label="Origin" mono value={props.origin ?? "—"} />
-          <RhKeyValue label="CLI Version" mono value={props.version ?? "—"} />
-          <View class="gap-1.5 pt-1">
-            {BOUNDARY_KEYS.map((key) => (
-              <Text class="text-[13px] text-foreground">{`• ${t(key)}`}</Text>
-            ))}
-          </View>
-        </RhCard>
+        <View class="flex-1 min-w-0">
+          <Card size="sm">
+            <CardHeader class="flex-row items-center justify-between gap-3">
+              <CardTitle>{t("system.boundaries")}</CardTitle>
+              <Badge variant="outline">{t("desktop.protocolBadge")}</Badge>
+            </CardHeader>
+            <View class="gap-2">
+              <KeyValue label="Origin" mono value={props.origin ?? "—"} />
+              <KeyValue label="CLI Version" mono value={props.version ?? "—"} />
+            </View>
+            <View class="gap-1.5">
+              {BOUNDARY_KEYS.map((key) => (
+                <Text class="text-sm text-foreground">{`• ${t(key)}`}</Text>
+              ))}
+            </View>
+          </Card>
+        </View>
       </View>
 
       <RuntimeBadges

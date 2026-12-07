@@ -9,8 +9,21 @@ import {
 } from "@rh/core/setup/cli-inventory";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhEmptyState, RhErrorBanner, RhKeyValue, RhSpinner } from "../../legacy-ui";
-import { ToolGroup } from "../tools/ToolsPage";
+import {
+  Alert,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  Empty,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Icon,
+  Separator,
+  Spinner,
+} from "../../ui";
+import { CommandLine, ExternalLink, KeyValue, ToolGroup } from "../tools/ToolsPage";
 
 export async function fetchCliInventory(
   origin: string,
@@ -28,36 +41,49 @@ export async function fetchCliInventory(
   return answer.data;
 }
 
+function CliEmpty(props: { readonly title: string }) {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <Icon name="square-terminal" class="text-muted-foreground" />
+        </EmptyMedia>
+        <EmptyTitle>{props.title}</EmptyTitle>
+      </EmptyHeader>
+    </Empty>
+  );
+}
+
 function CliRow(props: { readonly entry: CliInventoryEntry }) {
   const showRemoval = signal(false);
   const now = () => Date.now();
   const github = () => props.entry.github;
 
   return (
-    <View class="py-3.5 gap-2 border-b border-hairline">
+    <View class="py-3.5 gap-2">
       <View class="flex-row flex-wrap items-center gap-2">
-        <Text class="text-[15px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
+        <Text class="text-base font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
           {props.entry.commands.join(", ")}
         </Text>
-        <Text class="text-[12px] text-muted-foreground">
+        <Text class="text-xs text-muted-foreground">
           {`${props.entry.source} · ${props.entry.package ?? t("cli.noPackage")} · ${
             props.entry.version ?? t("setup.unknown")
           }`}
         </Text>
         <If when={props.entry.deprecated}>
-          <RhBadge tone="danger" label={t("cli.deprecated")} />
+          <Badge variant="danger">{t("cli.deprecated")}</Badge>
         </If>
         <If when={github()?.archived}>
-          <RhBadge tone="danger" label={t("cli.archived")} />
+          <Badge variant="danger">{t("cli.archived")}</Badge>
         </If>
         <If when={github()?.moved}>
-          <RhBadge tone="warning" label={t("cli.moved")} />
+          <Badge variant="warning">{t("cli.moved")}</Badge>
         </If>
       </View>
 
-      <View class="gap-1">
-        <RhKeyValue label={t("cli.location")} mono value={props.entry.location} />
-        <RhKeyValue
+      <View class="gap-2">
+        <KeyValue label={t("cli.location")} mono value={props.entry.location} />
+        <KeyValue
           label={t("cli.size")}
           value={
             props.entry.size_bytes === null
@@ -65,7 +91,7 @@ function CliRow(props: { readonly entry: CliInventoryEntry }) {
               : t("cli.bytes", { count: props.entry.size_bytes })
           }
         />
-        <RhKeyValue
+        <KeyValue
           label={t("cli.lastUsed")}
           value={
             props.entry.last_used_at === null
@@ -73,7 +99,7 @@ function CliRow(props: { readonly entry: CliInventoryEntry }) {
               : t("cli.usedAgo", { age: ageWords(props.entry.last_used_at, now()) })
           }
         />
-        <RhKeyValue
+        <KeyValue
           label={t("cli.usage")}
           value={t(
             props.entry.unused === null
@@ -92,7 +118,7 @@ function CliRow(props: { readonly entry: CliInventoryEntry }) {
               when={gh().repo}
               else={
                 <View class="flex-row flex-wrap items-center gap-2">
-                  <Text class="text-[12px] text-muted-foreground">{t("cli.candidates")}</Text>
+                  <Text class="text-xs text-muted-foreground">{t("cli.candidates")}</Text>
                   <Each of={gh().candidates} key={(r) => r}>
                     {(repo) => <ExternalLink href={`https://github.com/${repo()}`} label={repo()} />}
                   </Each>
@@ -102,13 +128,13 @@ function CliRow(props: { readonly entry: CliInventoryEntry }) {
               {(repo) => (
                 <View class="flex-row flex-wrap items-center gap-2.5">
                   <ExternalLink href={`https://github.com/${repo()}`} label={repo()} />
-                  <Text class="text-[12px] text-muted-foreground">
+                  <Text class="text-xs text-muted-foreground">
                     {gh().stars === null
                       ? t("cli.starsUnknown")
                       : t("cli.stars", { count: gh().stars! })}
                   </Text>
                   <If when={gh().monorepo}>
-                    <RhBadge tone="neutral" label={t("cli.monorepo")} />
+                    <Badge variant="secondary">{t("cli.monorepo")}</Badge>
                   </If>
                 </View>
               )}
@@ -117,19 +143,20 @@ function CliRow(props: { readonly entry: CliInventoryEntry }) {
         )}
       </If>
 
-      <RhButton
+      <Button
         size="sm"
         variant="ghost"
-        class="self-start px-0 h-6"
-        label={`${showRemoval() ? "▾" : "▸"} ${t("cli.uninstall")}`}
+        class="self-start"
+        expanded={showRemoval()}
         onPress={() => showRemoval.set(!showRemoval())}
-      />
+      >
+        <Icon name={showRemoval() ? "chevron-down" : "chevron-right"} />
+        {t("cli.uninstall")}
+      </Button>
       <If when={showRemoval()}>
         <If
           when={props.entry.uninstall}
-          else={
-            <Text class="text-[12px] text-muted-foreground">{t("cli.noUninstall")}</Text>
-          }
+          else={<Text class="text-xs text-muted-foreground">{t("cli.noUninstall")}</Text>}
         >
           {(uninstall) => (
             <View class="gap-2 pl-3">
@@ -139,7 +166,7 @@ function CliRow(props: { readonly entry: CliInventoryEntry }) {
               <If when={uninstall().config}>
                 {(cfg) => (
                   <View class="gap-1">
-                    <Text class="text-[12px] text-muted-foreground">{t("cli.config")}</Text>
+                    <Text class="text-xs text-muted-foreground">{t("cli.config")}</Text>
                     <CommandLine command={cfg()} />
                   </View>
                 )}
@@ -187,35 +214,34 @@ export function CliPage(props: CliPageProps) {
 
   return (
     <Scroll testID="cli-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <View class="border-b border-hairline pb-4 gap-1">
-        <Text
-          class="text-[20px] font-semibold text-strong"
-          style={{ fontFamily: FONT_DISPLAY }}
-        >
-          {t("nav.cli")}
-        </Text>
-        <Text class="text-[14px] text-muted-foreground">{t("cli.scope")}</Text>
+      <View class="gap-4">
+        <View class="gap-1">
+          <Text class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+            {t("nav.cli")}
+          </Text>
+          <Text class="text-sm text-muted-foreground">{t("cli.scope")}</Text>
+        </View>
+        <Separator />
       </View>
 
       <If
         when={hasData()}
         else={
-          <If
-            when={pending()}
-            else={<RhEmptyState icon="square-terminal" title={t("cli.failed")} />}
-          >
-            <RhSpinner label={t("cli.pending")} />
+          <If when={pending()} else={<CliEmpty title={t("cli.failed")} />}>
+            <Spinner label={t("cli.pending")} />
           </If>
         }
       >
         <View class="gap-4">
           <If when={failed() || snapshot()?.status === "stale"}>
-            <RhErrorBanner tone="warning" title={t("cli.stale")} />
+            <Alert variant="warning">
+              <AlertTitle>{t("cli.stale")}</AlertTitle>
+            </Alert>
           </If>
 
           <If when={snapshot()?.collected_at}>
             {(at) => (
-              <Text class="text-[12px] text-muted-foreground">
+              <Text class="text-xs text-muted-foreground">
                 {t("cli.collected", { age: ageWords(at(), now()) })}
               </Text>
             )}
@@ -223,13 +249,22 @@ export function CliPage(props: CliPageProps) {
 
           <If
             when={(snapshot()?.entries.length ?? 0) > 0}
-            else={<RhEmptyState icon="square-terminal" title={t("cli.empty")} />}
+            else={<CliEmpty title={t("cli.empty")} />}
           >
-            <RhCard class="px-4 py-1 gap-0">
-              <Each of={snapshot()?.entries ?? []} key={(e) => e.id}>
-                {(entry) => <CliRow entry={entry()} />}
-              </Each>
-            </RhCard>
+            <Card size="sm">
+              <View>
+                <Each of={snapshot()?.entries ?? []} key={(e) => e.id}>
+                  {(entry) => (
+                    <View>
+                      <If when={entry().id !== snapshot()?.entries[0]?.id}>
+                        <Separator />
+                      </If>
+                      <CliRow entry={entry()} />
+                    </View>
+                  )}
+                </Each>
+              </View>
+            </Card>
           </If>
         </View>
       </If>
