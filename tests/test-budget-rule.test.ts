@@ -483,4 +483,97 @@ describe('AdrContract evaluation and CLI gate', () => {
     expect(missingHead.status).toBe(2);
     expect(missingHead.stderr).toContain("required option '--head <rev>' not specified");
   });
+
+  test('rejects invalid YAML frontmatter, newly broken references on unchanged ADRs, and deleted manifest', () => {
+    // 1. Invalid YAML scalar (unquoted ": ") must fail closed via Bun.YAML.parse.
+    const brokenYaml = adrRepo({
+      '.archcontext/manifest.yaml': VALID_MANIFEST,
+      '.archcontext/model/nodes/capability.demo.yaml': VALID_NODE,
+    });
+    const brokenAdr = [
+      '---',
+      'schemaVersion: archcontext.adr/v1',
+      'title: Example: broken YAML',
+      'decidedAt: 2026-12-07',
+      'appliesTo:',
+      '  - capability.demo',
+      '---',
+      '',
+      '# ADR-0001: Broken',
+      '',
+    ].join('\n');
+    const brokenHead = commit(brokenYaml.repo, { 'docs/adr/ADR-0001-broken.md': brokenAdr });
+    const brokenResult = runAdrContractCheck({ cwd: brokenYaml.repo, base: brokenYaml.base, head: brokenHead }).result;
+    expect(brokenResult.state).toBe('violation');
+    expect(brokenResult.carried).toEqual([]);
+    expect(brokenResult.findings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ path: 'docs/adr/ADR-0001-broken.md', field: 'frontmatter' }),
+      ]),
+    );
+
+    // 2. Deleting a model node referenced by an unchanged ADR blocks instead of carrying.
+    const nodeDelete = adrRepo({
+      '.archcontext/manifest.yaml': VALID_MANIFEST,
+      '.archcontext/model/nodes/capability.demo.yaml': VALID_NODE,
+      'docs/adr/ADR-0001-demo.md': VALID_ADR,
+    });
+    const nodeDeleteHead = commit(nodeDelete.repo, { '.archcontext/model/nodes/capability.demo.yaml': null });
+    const nodeDeleteResult = runAdrContractCheck({ cwd: nodeDelete.repo, base: nodeDelete.base, head: nodeDeleteHead }).result;
+    expect(nodeDeleteResult.state).toBe('violation');
+    expect(nodeDeleteResult.carried).toEqual([]);
+    expect(nodeDeleteResult.findings).toEqual([
+      expect.objectContaining({ path: 'docs/adr/ADR-0001-demo.md', field: 'appliesTo' }),
+    ]);
+
+    // 3. Restoring a superseded ADR referenced by an unchanged ADR blocks instead of carrying.
+    const successorAdr = [
+      '---',
+      'schemaVersion: archcontext.adr/v1',
+      'title: Superseding contract',
+      'decidedAt: 2026-12-07',
+      'appliesTo:',
+      '  - capability.demo',
+      'supersedes:',
+      '  - ADR-0001',
+      '---',
+      '',
+      '# ADR-0002: Superseding contract',
+      '',
+    ].join('\n');
+    const restoreSuperseded = adrRepo({
+      '.archcontext/manifest.yaml': VALID_MANIFEST,
+      '.archcontext/model/nodes/capability.demo.yaml': VALID_NODE,
+      'docs/adr/ADR-0002-new.md': successorAdr,
+    });
+    const restoreHead = commit(restoreSuperseded.repo, { 'docs/adr/ADR-0001-old.md': VALID_ADR });
+    const restoreResult = runAdrContractCheck({
+      cwd: restoreSuperseded.repo,
+      base: restoreSuperseded.base,
+      head: restoreHead,
+    }).result;
+    expect(restoreResult.state).toBe('violation');
+    expect(restoreResult.carried).toEqual([]);
+    expect(restoreResult.findings).toEqual([
+      expect.objectContaining({ path: 'docs/adr/ADR-0002-new.md', field: 'supersedes' }),
+    ]);
+
+    // 4. Deleting .archcontext/manifest.yaml while docs/adr/ records remain blocks.
+    const manifestDelete = adrRepo({
+      '.archcontext/manifest.yaml': VALID_MANIFEST,
+      '.archcontext/model/nodes/capability.demo.yaml': VALID_NODE,
+      'docs/adr/ADR-0001-demo.md': VALID_ADR,
+    });
+    const manifestDeleteHead = commit(manifestDelete.repo, { '.archcontext/manifest.yaml': null });
+    const manifestDeleteResult = runAdrContractCheck({
+      cwd: manifestDelete.repo,
+      base: manifestDelete.base,
+      head: manifestDeleteHead,
+    }).result;
+    expect(manifestDeleteResult.state).toBe('violation');
+    expect(manifestDeleteResult.carried).toEqual([]);
+    expect(manifestDeleteResult.findings).toEqual([
+      expect.objectContaining({ path: '.archcontext/manifest.yaml', field: 'content.decisions' }),
+    ]);
+  });
 });

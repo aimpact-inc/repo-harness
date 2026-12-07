@@ -248,6 +248,8 @@ export function runAdrContractCheck(input: {
     }
     bound.diff_start = git(repoRoot, ['merge-base', base, headCommit], 'merge_base_unavailable').trim();
     const baseAdrs = readTreeFiles(repoRoot, bound.diff_start, ADR_DIR, isAdrPath, 'adr_unreadable');
+    const baseManifestText = readTreeFile(repoRoot, bound.diff_start, ARCH_MANIFEST_PATH, 'manifest_unreadable');
+    const baseNodeTexts = readTreeFiles(repoRoot, bound.diff_start, ARCH_NODES_DIR, isArchNodeYamlPath, 'nodes_unreadable');
 
     let headAdrs: Map<string, string>;
     let manifestText: string | null;
@@ -297,7 +299,9 @@ export function runAdrContractCheck(input: {
       base_adrs: baseAdrs,
       changed_paths: changedPaths,
       manifest_text: manifestText,
+      base_manifest_text: baseManifestText,
       known_node_ids: collectKnownNodeIds(nodeTexts),
+      base_known_node_ids: collectKnownNodeIds(baseNodeTexts),
       enforce_all: input.all,
     });
     return { result, lines: describeAdrContract(result) };
