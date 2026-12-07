@@ -208,6 +208,15 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
             "selected destructive button",
           ),
         },
+        {
+          pair: "Button(outline, selected)",
+          ratio: contrastColors(
+            app.spanStyle("id:btn-outline-selected >> text:Selected Outline").color,
+            app.viewStyle("id:btn-outline-selected")?.backgroundColor,
+            pageBg,
+            "selected outline button",
+          ),
+        },
       ];
       const renderedFailures = renderedPairs
         .filter((entry) => entry.ratio < 4.5)
@@ -233,6 +242,7 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(text("btn-default-selected", "Selected Default")).toBe(LIGHT_TOKENS["accent-foreground"]);
     expect(fill("btn-destructive-selected")).toBe(LIGHT_TOKENS.accent);
     expect(text("btn-destructive-selected", "Selected Destructive")).toBe(LIGHT_TOKENS["accent-foreground"]);
+    expect(fill("btn-outline-selected")).toBe(LIGHT_TOKENS.accent);
     expect(fill("btn-link")).toBeNull();
     expect(text("btn-link", "Link")).toBe(LIGHT_TOKENS.link);
     expect(fill("sidebar")).toBe(LIGHT_TOKENS.sidebar);
@@ -267,10 +277,11 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
 
     await app.setColorScheme("dark");
     expect(fill("btn-default")).toBe(DARK_TOKENS.primary);
-    expect(fill("btn-default-selected")).toBe(DARK_TOKENS.accent);
+    expect(fill("btn-default-selected")).toBe(DARK_TOKENS.input);
     expect(text("btn-default-selected", "Selected Default")).toBe(DARK_TOKENS["accent-foreground"]);
-    expect(fill("btn-destructive-selected")).toBe(DARK_TOKENS.accent);
+    expect(fill("btn-destructive-selected")).toBe(DARK_TOKENS.input);
     expect(text("btn-destructive-selected", "Selected Destructive")).toBe(DARK_TOKENS["accent-foreground"]);
+    expect(fill("btn-outline-selected")).toBe(DARK_TOKENS.input);
     expect(text("btn-link", "Link")).toBe(DARK_TOKENS.link);
     expect(fill("card")).toBe(DARK_TOKENS.card);
   });

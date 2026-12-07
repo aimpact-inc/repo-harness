@@ -83,6 +83,7 @@ mount(() => (
       <Button testID="btn-destructive" variant="destructive">Destructive</Button>
       <Button testID="btn-default-selected" selected>Selected Default</Button>
       <Button testID="btn-destructive-selected" variant="destructive" selected>Selected Destructive</Button>
+      <Button testID="btn-outline-selected" variant="outline" selected>Selected Outline</Button>
       <Button testID="btn-link" variant="link">Link</Button>
       <Button testID="btn-sm" size="sm">Small</Button>
       <Button testID="btn-lg" size="lg">Large</Button>
