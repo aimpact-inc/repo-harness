@@ -67,7 +67,7 @@ export function CardTitle(props: { level?: number; children?: JSX.Element }) {
 }
 
 export function CardDescription(props: { children?: JSX.Element }) {
-  return <View>{renderContent(props.children, "text-sm text-muted-foreground")}</View>;
+  return <View>{() => renderContent(props.children, "text-sm text-muted-foreground")}</View>;
 }
 
 /** The header's trailing control (a button or menu), top-aligned. */

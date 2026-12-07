@@ -111,7 +111,7 @@ export function Button(props: ButtonProps) {
         <If when={props.loading}>
           <Spinner />
         </If>
-        {renderContent(props.children, text())}
+        {() => renderContent(props.children, text())}
       </Foreground.Provider>
     </BaseButton>
   );

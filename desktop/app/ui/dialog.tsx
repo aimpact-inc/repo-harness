@@ -131,7 +131,7 @@ export function DialogFooter(props: { class?: string; children?: JSX.Element }) 
 
 /** A dialog's body text: `text-sm`, muted. */
 export function DialogBody(props: { class?: string; children?: JSX.Element }) {
-  return <View class={cn("gap-3", props.class)}>{renderContent(props.children, "text-sm text-muted-foreground")}</View>;
+  return <View class={cn("gap-3", props.class)}>{() => renderContent(props.children, "text-sm text-muted-foreground")}</View>;
 }
 
 /**

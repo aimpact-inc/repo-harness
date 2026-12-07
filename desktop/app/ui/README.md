@@ -103,6 +103,9 @@ NSH has no DOM, no `asChild` and no CSS cascade, so a few shapes differ. Each ke
   keeps a fill step and a darker text step per status, and the fill step fails `4.5:1` as text, so the kit writes
   `text-success-text`, `text-warning-text` and `text-danger-text`.
 - **`Card` is `rounded-lg`** (`12` pt), Paper & Ink's card radius; shadcn/ui's `rounded-xl` would be `18` pt here.
+- **Text children follow their signals.** byok-sdk's kit reads a component's children once, so `<Badge>{ready() ? "Ready" : "Loading"}</Badge>`
+  kept its first words. Every component here renders its children in a binding (`() => renderContent(...)`), as
+  `TabsTrigger` already did; `theme.test.tsx` holds it for `Badge` and `Button`.
 
 ## The kit's own words
 

@@ -51,7 +51,7 @@ export function FieldLabel(props: { required?: boolean; children: string }) {
 }
 
 export function FieldDescription(props: { testID?: string; children?: JSX.Element }) {
-  return <View testID={props.testID}>{renderContent(props.children, "text-sm text-muted-foreground")}</View>;
+  return <View testID={props.testID}>{() => renderContent(props.children, "text-sm text-muted-foreground")}</View>;
 }
 
 /** The field's error, announced as it appears; renders nothing without text. */

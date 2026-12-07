@@ -33,7 +33,7 @@ export function EmptyTitle(props: { children: string }) {
 }
 
 export function EmptyDescription(props: { children?: JSX.Element }) {
-  return <View class="items-center">{renderContent(props.children, "text-center text-sm text-muted-foreground")}</View>;
+  return <View class="items-center">{() => renderContent(props.children, "text-center text-sm text-muted-foreground")}</View>;
 }
 
 export function EmptyContent(props: { children?: JSX.Element }) {

@@ -191,9 +191,14 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(app.accessibility("id:tab-b")?.selected).toBe(true);
     expect(app.accessibility("id:tab-a")?.selected).toBe(false);
 
+    // Text children that read a signal follow it (the kit renders children in a binding, not once).
     expect(app.accessibility("id:switch")?.checked).toBe("false");
+    expect(app.texts()).toContain("Badge off");
+    expect(app.texts()).toContain("Button off");
     await app.press("id:switch");
     expect(app.accessibility("id:switch")?.checked).toBe("true");
+    expect(app.texts()).toContain("Badge on");
+    expect(app.texts()).toContain("Button on");
 
     await app.setColorScheme("dark");
     expect(fill("btn-default")).toBe(DARK_TOKENS.primary);

@@ -57,7 +57,7 @@ export function Badge(props: BadgeProps) {
       )}
     >
       <Foreground.Provider value={cn("size-3", VARIANT_TEXT[variant()])}>
-        {renderContent(props.children, cn("text-xs font-medium leading-snug", VARIANT_TEXT[variant()]))}
+        {() => renderContent(props.children, cn("text-xs font-medium leading-snug", VARIANT_TEXT[variant()]))}
       </Foreground.Provider>
     </View>
   );

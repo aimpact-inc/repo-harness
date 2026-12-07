@@ -66,5 +66,5 @@ export function AlertTitle(props: { children: string }) {
 
 export function AlertDescription(props: { children?: JSX.Element }) {
   const variant = AlertVariantContext();
-  return <View class="gap-1">{renderContent(props.children, cn("text-sm", DESCRIPTION_COLOR[variant()]))}</View>;
+  return <View class="gap-1">{() => renderContent(props.children, cn("text-sm", DESCRIPTION_COLOR[variant()]))}</View>;
 }

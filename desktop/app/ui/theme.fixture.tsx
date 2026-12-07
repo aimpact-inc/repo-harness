@@ -99,6 +99,8 @@ mount(() => (
     </Tabs>
 
     <Switch testID="switch" checked={switchOn()} accessibilityLabel="Switch" onChange={(next) => switchOn.set(next)} />
+    <Badge testID="badge-live">{switchOn() ? "Badge on" : "Badge off"}</Badge>
+    <Button testID="btn-live" variant="outline">{switchOn() ? "Button on" : "Button off"}</Button>
 
     <Card testID="card">
       <CardHeader>

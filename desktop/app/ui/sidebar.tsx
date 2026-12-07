@@ -105,7 +105,7 @@ export function SidebarMenuButton(props: SidebarMenuButtonProps) {
         <If when={props.icon !== undefined}>
           <Icon name={props.icon!} />
         </If>
-        {renderContent(props.children, text())}
+        {() => renderContent(props.children, text())}
       </Foreground.Provider>
     </View>
   );

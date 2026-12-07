@@ -78,7 +78,7 @@ export function ItemContent(props: { class?: string; children?: JSX.Element }) {
 export function ItemTitle(props: { children?: JSX.Element }) {
   return (
     <View class="min-w-0 flex-row items-center gap-2">
-      {renderContent(props.children, "min-w-0 shrink line-clamp-1 text-sm font-medium leading-snug text-foreground")}
+      {() => renderContent(props.children, "min-w-0 shrink line-clamp-1 text-sm font-medium leading-snug text-foreground")}
     </View>
   );
 }
@@ -87,7 +87,7 @@ export function ItemTitle(props: { children?: JSX.Element }) {
 export function ItemDescription(props: { class?: string; children?: JSX.Element }) {
   return (
     <View class="min-w-0 flex-row items-start gap-1">
-      {renderContent(props.children, cn("min-w-0 flex-1 line-clamp-2 text-sm text-muted-foreground", props.class))}
+      {() => renderContent(props.children, cn("min-w-0 flex-1 line-clamp-2 text-sm text-muted-foreground", props.class))}
     </View>
   );
 }
