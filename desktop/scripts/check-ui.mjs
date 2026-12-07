@@ -16,7 +16,6 @@ const SCREEN_DIRS = ["app/shell", "app/features", "app/desktop", "app/components
 
 export const LEGACY_SCREENS = [
   "app/desktop/StartupErrorView.tsx",
-  "app/features/antigravity-acp/AntigravityAcpPage.tsx",
   "app/features/architecture/ArchitectureHistory.tsx",
   "app/features/architecture/ArchitectureLayers.tsx",
   "app/features/architecture/ArchitectureMap.tsx",
@@ -32,17 +31,12 @@ export const LEGACY_SCREENS = [
   "app/features/board/OfficeAdvisorDialog.tsx",
   "app/features/board/OfficeSetupChecklist.tsx",
   "app/features/board/TaskDrawer.tsx",
-  "app/features/bots/BotsPage.tsx",
   "app/features/cli/CliPage.tsx",
-  "app/features/home/HomePage.tsx",
-  "app/features/repositories/LanguageControls.tsx",
-  "app/features/repositories/RepositoriesPage.tsx",
   "app/features/settings/SettingsPage.tsx",
   "app/features/setup/SetupPages.tsx",
   "app/features/system/NotifyStatusCard.tsx",
   "app/features/system/RuntimeBadges.tsx",
   "app/features/system/SystemPage.tsx",
-  "app/features/tests/TestsPage.tsx",
   "app/features/tools/ToolsPage.tsx",
 ];
 
