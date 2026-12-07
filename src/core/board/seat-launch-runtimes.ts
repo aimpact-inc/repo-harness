@@ -2,6 +2,7 @@ import { isCouncilSeat, isReviewSeat, seatTakesFleet, type LaunchSeatId, type Se
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
 import { isPiAntigravityAcpModel, PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS } from './antigravity-acp-models';
+import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV } from '../security/seat-sandbox';
 import type { SeatLaunchV1, SeatLimitLevel, SeatLimitV1 } from './seat-launch';
 
 type SeatGroup = Exclude<SeatTool, 'read'>;
@@ -117,8 +118,8 @@ const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
 export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string, extraUnset: readonly string[] = []): string[] {
   const unsets = [
     SEAT_ENV, SEAT_REPOSITORY_ENV, SEAT_MODEL_ENV, SEAT_EFFORT_ENV,
-    SEAT_TOOLS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', piExtraAgentDirsEnv,
-    PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, AGY_DISABLE_AUTO_UPDATE_ENV,
+    SEAT_TOOLS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV,
+    piExtraAgentDirsEnv, PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, AGY_DISABLE_AUTO_UPDATE_ENV,
     ...NATIVE_ROUTE_UNSET_ENV,
   ];
   for (const name of extraUnset) {
@@ -137,6 +138,7 @@ export function claudeLaunch(
   orchestratorTaskListId: string,
   piExtraAgentDirsEnv: string,
   extraUnsetEnv?: readonly string[],
+  sandboxEnv?: readonly string[],
 ): RuntimeLaunch {
   const on = (group: SeatTool) => config.tools.includes(group);
   // `--tools` cannot name agent types (`Agent(<type>)` there removes the Agent tool), so a fleet keeps the Agent
@@ -175,6 +177,7 @@ export function claudeLaunch(
       ...(config.model === null ? [] : [`${SEAT_MODEL_ENV}=${config.model}`]),
       ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),
     ] : []),
+    ...(sandboxEnv ?? []),
   ];
   return {
     argv: [
@@ -194,14 +197,24 @@ export function claudeLaunch(
   };
 }
 
-export function codexLaunch(seat: LaunchSeatId, config: SeatConfigV1, piExtraAgentDirsEnv: string): RuntimeLaunch {
+export function codexLaunch(
+  seat: LaunchSeatId,
+  config: SeatConfigV1,
+  piExtraAgentDirsEnv: string,
+  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[] } = {},
+): RuntimeLaunch {
   const off = OFF_GROUPS(config);
   const writable = config.tools.includes('edit');
   const network = config.tools.includes('net');
-  // The sandbox blocks shell writes without `edit` and shell network access without `net`; `web_search="disabled"` removes web search.
-  // No `-c` override disables every inherited MCP server (probe, #1473): `mcp_servers={}` merges into the table, and
-  // `mcp_servers.<name>.enabled=false` needs every server name. So an MCP path to `edit` and `net` always stays open.
-  const direct = (group: SeatGroup): SeatLimitLevel => (group === 'edit' || group === 'net' ? 'enforced' : 'instructions_only');
+  const outerSeatbelt = options.outerSeatbelt === true;
+  // On macOS, Seatbelt cannot nest (inner `sandbox-exec` exits 71), so when an outer Seatbelt wraps the
+  // seat process Codex runs with `-s danger-full-access` while the outer Seatbelt enforces I1/I2 in the kernel.
+  // Because the outer Seatbelt must keep network open for Codex's model API, `!net` is instructions-only there.
+  // On Linux/Windows or unwrapped launches, Codex's own `-s workspace-write`/`read-only` sandbox stays active.
+  // No `-c` override disables every inherited MCP server (probe, #1473), so an MCP path always stays open.
+  const direct = (group: SeatGroup): SeatLimitLevel => (
+    group === 'edit' || (!outerSeatbelt && group === 'net') ? 'enforced' : 'instructions_only'
+  );
   const limits: SeatLimitV1[] = [
     ...off.map(group => ({ subject: group, level: pathLevel(group, direct(group), true) })),
     { subject: 'fleet', level: 'instructions_only' },
@@ -209,12 +222,12 @@ export function codexLaunch(seat: LaunchSeatId, config: SeatConfigV1, piExtraAge
   const text = brief(seat, config, config.fleet, limits);
   return {
     argv: [
-      ...seatEnv([...seatEditScopeEnv(seat), ...advisorGuardEnv(seat, config)], piExtraAgentDirsEnv),
+      ...seatEnv([...seatEditScopeEnv(seat), ...advisorGuardEnv(seat, config), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv),
       'codex',
       ...(config.model === null ? [] : ['-m', config.model]),
       ...(config.effort === null ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`]),
-      '-s', writable ? 'workspace-write' : 'read-only',
-      ...(writable ? ['-c', `sandbox_workspace_write.network_access=${network}`] : []),
+      '-s', outerSeatbelt ? 'danger-full-access' : (writable ? 'workspace-write' : 'read-only'),
+      ...(!outerSeatbelt && writable ? ['-c', `sandbox_workspace_write.network_access=${network}`] : []),
       ...(network ? [] : ['-c', 'web_search="disabled"']),
       // A JSON string is a TOML basic string, so `-c` reads it back as the same text.
       '-c', `developer_instructions=${JSON.stringify(text)}`,
@@ -233,6 +246,7 @@ export function piLaunch(
   piExtraAgentDirsEnv: string,
   roleName: RoleName,
   providerExtension?: string,
+  sandboxEnv?: readonly string[],
 ): RuntimeLaunch {
   const review = isReviewSeat(seat);
   const excludeEdits = review || isCouncilSeat(seat);
@@ -263,6 +277,7 @@ export function piLaunch(
     ] : []),
     ...(roleDirectory === undefined ? [] : [`${piExtraAgentDirsEnv}=${roleDirectory}`]),
     ...(isPiAntigravityAcpModel(config.model) ? [`${PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV}=${PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS}`] : []),
+    ...(sandboxEnv ?? []),
   ];
   return {
     argv: [...seatEnv(env, piExtraAgentDirsEnv), 'pi', ...(config.model === null ? [] : ['--provider', config.model.slice(0, slash), '--model', config.model.slice(slash + 1)]),

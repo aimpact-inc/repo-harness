@@ -3,9 +3,12 @@ import {
   chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import {
+  SEAT_SANDBOX_ENV,
+  SEAT_SANDBOX_POLICY_ENV,
+  SEAT_SANDBOX_SBPL_HEADER,
   SeatSandboxError,
   buildBwrapArgv,
   buildLandlockRuleset,
@@ -21,8 +24,11 @@ import {
 export {
   LANDLOCK_FS_ACCESS_FLAGS,
   SEAT_SANDBOX_EDIT_SCOPES,
+  SEAT_SANDBOX_ENV,
   SEAT_SANDBOX_HOSTS,
+  SEAT_SANDBOX_POLICY_ENV,
   SEAT_SANDBOX_PROTOCOL,
+  SEAT_SANDBOX_SBPL_HEADER,
   SeatSandboxError,
   buildBwrapArgv,
   buildLandlockRuleset,
@@ -57,13 +63,14 @@ export interface ResolveSeatSandboxInput {
   readonly repoRoot?: string | null;
   readonly managedWorktreeRoot?: string | null;
   readonly extraWritableDirs?: readonly string[];
+  readonly extraReadOnlyPaths?: readonly string[];
+  readonly repoHarnessHomeDir?: string | null;
   readonly platform?: string;
   /** Maximum entries to inspect during Linux credential discovery before failing closed (defaults to 100,000). */
   readonly maxScanEntries?: number;
 }
 
-export interface PrepareSeatSandboxLaunchInput extends ResolveSeatSandboxInput {
-  readonly commandArgv: readonly string[];
+export interface PrepareSeatSandboxWrapperInput extends ResolveSeatSandboxInput {
   /** Directory where macOS Seatbelt `.sb` policy files are written (required on `darwin`). */
   readonly policyDir?: string;
   /** Optional explicit `.sb` filename inside `policyDir` (defaults to content-addressed `seat-<host>-<scope>-<sha256>.sb`). */
@@ -71,7 +78,32 @@ export interface PrepareSeatSandboxLaunchInput extends ResolveSeatSandboxInput {
   readonly env?: NodeJS.ProcessEnv;
   readonly sandboxExecBin?: string;
   readonly bwrapBin?: string;
+  /** When true, validates and computes deterministic paths/argv without writing policy files or creating Linux state dirs. */
+  readonly dryRun?: boolean;
 }
+
+export interface PrepareSeatSandboxLaunchInput extends PrepareSeatSandboxWrapperInput {
+  readonly commandArgv: readonly string[];
+}
+
+export type PreparedSeatSandboxWrapper =
+  | {
+    readonly platform: 'darwin';
+    readonly profile: SeatSandboxProfileV1;
+    readonly policyPath: string;
+    readonly policyText: string;
+    readonly env: NodeJS.ProcessEnv;
+    readonly sandboxEnv: readonly string[];
+    readonly wrapArgv: (commandArgv: readonly string[]) => readonly string[];
+  }
+  | {
+    readonly platform: 'linux';
+    readonly profile: SeatSandboxProfileV1;
+    readonly landlock: SeatLandlockRulesetV1;
+    readonly env: NodeJS.ProcessEnv;
+    readonly sandboxEnv: readonly string[];
+    readonly wrapArgv: (commandArgv: readonly string[]) => readonly string[];
+  };
 
 export type PreparedSeatSandboxLaunch =
   | {
@@ -365,6 +397,91 @@ export function prepareLinuxWritablePaths(profile: SeatSandboxProfileV1): void {
   }
 }
 
+const REPO_HARNESS_RUNTIME_WRITABLE_SUBDIRS: readonly string[] = [
+  'board',
+  'quota',
+  'seats',
+  'lifecycle',
+  'review-publish',
+  'process-groups',
+  'host-test-queue',
+  'transactions',
+  'operator',
+  'gates',
+];
+
+const LINUX_HOME_RO_FORBIDDEN_TOP: ReadonlySet<string> = new Set([
+  '.ssh',
+  'Library',
+  '.claude',
+  '.codex',
+  '.pi',
+  '.gemini',
+  '.repo-harness',
+]);
+
+/**
+ * Existing optional third-party/cache directories under `homeDir` that a host may write to if already installed
+ * (never created if absent; symlinks ignored).
+ */
+export function discoverOptionalHostWritableDirs(
+  host: SeatSandboxHost,
+  homeDir: string,
+  platform: string = process.platform,
+): readonly string[] {
+  const candidates: string[] = [];
+  if (host === 'claude' && platform === 'darwin') candidates.push(join(homeDir, 'Library/Caches/claude-cli-nodejs'));
+  if (host === 'pi') candidates.push(join(homeDir, '.pi-lens'));
+  if (host === 'antigravity') candidates.push(join(homeDir, '.gemini/cache'));
+  const found: string[] = [];
+  for (const candidate of candidates) {
+    const stat = lstatSync(candidate, { throwIfNoEntry: false });
+    if (stat !== undefined && !stat.isSymbolicLink() && stat.isDirectory()) {
+      found.push(realpathSync(candidate));
+    }
+  }
+  return Object.freeze(found);
+}
+
+/**
+ * Specific runtime state subdirectories beneath `repoHarnessHome` that seats may write to.
+ * Excludes `config.json`, `registered-repos.json`, and `herdr/notify.env`.
+ */
+export function repoHarnessSandboxWritableDirs(rhHomeDir: string): readonly string[] {
+  const canonicalHome = resolveCanonicalSandboxPath(rhHomeDir, 'repoHarnessHomeDir', { mustExist: false });
+  return Object.freeze(REPO_HARNESS_RUNTIME_WRITABLE_SUBDIRS.map(sub => join(canonicalHome, sub)));
+}
+
+/**
+ * Existing non-symlink directories beneath `homeDir` needed read-only on Linux so `$HOME`-installed binaries
+ * (`~/.bun`, `~/.local/bin`, PATH entries under `$HOME`) remain executable under `bwrap --tmpfs $HOME`.
+ */
+export function discoverLinuxHomeReadOnlyPaths(homeDir: string, env: NodeJS.ProcessEnv): readonly string[] {
+  const canonicalHome = resolveCanonicalSandboxPath(homeDir, 'homeDir');
+  const candidates = [
+    join(canonicalHome, '.bun'),
+    join(canonicalHome, '.local/bin'),
+    join(canonicalHome, '.local/share/repo-harness-archctx-writer'),
+    ...(env.PATH ?? '').split(delimiter).filter(Boolean),
+  ];
+  const found = new Set<string>();
+  for (const raw of candidates) {
+    if (!isAbsolute(raw)) continue;
+    const normalized = resolve(raw);
+    if (!isPathInside(normalized, canonicalHome) || normalized === canonicalHome) continue;
+    const rel = relative(canonicalHome, normalized);
+    const top = rel.split(sep)[0] ?? '';
+    if (top.length === 0 || LINUX_HOME_RO_FORBIDDEN_TOP.has(top)) continue;
+    const stat = lstatSync(normalized, { throwIfNoEntry: false });
+    if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    const canonical = realpathSync(normalized);
+    if (isPathInside(canonical, canonicalHome) && canonical !== canonicalHome) {
+      found.add(canonical);
+    }
+  }
+  return Object.freeze([...found].sort());
+}
+
 /** Canonicalize host paths and construct the validated `SeatSandboxProfileV1`. */
 export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatSandboxProfileV1 {
   const platform = input.platform ?? process.platform;
@@ -379,15 +496,36 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   const extraWritableDirs = (input.extraWritableDirs ?? []).map((dir, index) =>
     resolveCanonicalSandboxPath(dir, `extraWritableDirs[${index}]`, { mustExist: false }),
   );
+  const extraReadOnlyPaths = (input.extraReadOnlyPaths ?? []).map((dir, index) =>
+    resolveCanonicalSandboxPath(dir, `extraReadOnlyPaths[${index}]`, { mustExist: false }),
+  );
+  const repoHarnessHomeDir = input.repoHarnessHomeDir == null
+    ? null
+    : resolveCanonicalSandboxPath(input.repoHarnessHomeDir, 'repoHarnessHomeDir', { mustExist: false });
+  const resolvedRhHome = repoHarnessHomeDir ?? join(homeDir, '.repo-harness');
 
   let discoveredSshPublicKeys: readonly string[] = [];
   let discoveredMaskedFiles: readonly string[] = [];
   if (platform === 'linux') {
     discoveredSshPublicKeys = discoverSshPublicKeys(join(homeDir, '.ssh'));
-    const scanRoots = input.editScope === 'workspace'
+    let systemTmp: string | null = null;
+    try {
+      systemTmp = realpathSync('/tmp');
+    } catch {
+      systemTmp = null;
+    }
+    const isUnscannableSharedRoot = (dir: string): boolean =>
+      dir === tmpDir || dir === '/tmp' || (systemTmp !== null && dir === systemTmp) || basename(dir) === '.git';
+    const rawScanRoots = input.editScope === 'workspace'
       ? [repoRoot, managedWorktreeRoot, ...extraWritableDirs].filter((dir): dir is string => dir !== null)
       : [...extraWritableDirs];
-    discoveredMaskedFiles = discoverLinuxMaskedCredentialFiles(scanRoots, { maxEntries: input.maxScanEntries });
+    const scanRoots = rawScanRoots.filter(dir => !isUnscannableSharedRoot(dir));
+    const scanned = [...discoverLinuxMaskedCredentialFiles(scanRoots, { maxEntries: input.maxScanEntries })];
+    const notifyEnv = join(resolvedRhHome, 'herdr/notify.env');
+    if (lstatSync(notifyEnv, { throwIfNoEntry: false }) !== undefined && !scanned.includes(notifyEnv)) {
+      scanned.push(notifyEnv);
+    }
+    discoveredMaskedFiles = Object.freeze(scanned.sort());
   }
 
   return buildSeatSandboxProfile({
@@ -398,6 +536,8 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     repoRoot,
     managedWorktreeRoot,
     extraWritableDirs,
+    extraReadOnlyPaths,
+    repoHarnessHomeDir: resolvedRhHome,
     discoveredSshPublicKeys,
     discoveredMaskedFiles,
   });
@@ -478,22 +618,26 @@ function writeImmutablePolicyFile(policyDir: string, fileName: string, content: 
   return target;
 }
 
+function assertValidCommandArgv(commandArgv: readonly string[]): void {
+  if (commandArgv.length === 0 || commandArgv.some(arg => typeof arg !== 'string' || arg.includes('\0')) || commandArgv[0]!.length === 0) {
+    throw new SeatSandboxError('seat_sandbox_invalid_argv', 'commandArgv must contain a non-empty executable and no NUL bytes.');
+  }
+}
+
 /**
- * Prepare a fail-closed OS sandbox launch for one seat command.
+ * Prepare a fail-closed OS sandbox wrapper (policy + env markers + argv wrapper) for one seat launch.
  *
- * Fails closed with `seat_sandbox_unsupported_platform` on Windows and any
- * non-macOS/Linux platform so the hook stays the active guard there.
+ * Fails closed with `seat_sandbox_unsupported_platform` on Windows and any non-macOS/Linux platform
+ * so the hook stays the active guard there. When `dryRun` is true, validates inputs and computes
+ * deterministic paths/argv without writing policy files or creating Linux state directories.
  */
-export function prepareSeatSandboxLaunch(input: PrepareSeatSandboxLaunchInput): PreparedSeatSandboxLaunch {
+export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput): PreparedSeatSandboxWrapper {
   const platform = input.platform ?? process.platform;
   if (!isSeatSandboxSupportedPlatform(platform)) {
     throw new SeatSandboxError(
       'seat_sandbox_unsupported_platform',
       `OS seat sandbox requires darwin (Seatbelt) or linux (bwrap/Landlock); ${platform} keeps the hook guard.`,
     );
-  }
-  if (input.commandArgv.length === 0 || input.commandArgv.some(arg => typeof arg !== 'string' || arg.includes('\0')) || input.commandArgv[0]!.length === 0) {
-    throw new SeatSandboxError('seat_sandbox_invalid_argv', 'commandArgv must contain a non-empty executable and no NUL bytes.');
   }
 
   const profile = resolveSeatSandboxProfile({ ...input, platform });
@@ -504,24 +648,69 @@ export function prepareSeatSandboxLaunch(input: PrepareSeatSandboxLaunchInput): 
     const digest = createHash('sha256').update(policyText).digest('hex').slice(0, 16);
     const policyDir = input.policyDir ?? join(profile.tmpDir, 'repo-harness-sandbox-policies');
     const policyFileName = input.policyFileName ?? `seat-${profile.host}-${profile.editScope}-${digest}.sb`;
-    const policyPath = writeImmutablePolicyFile(policyDir, policyFileName, policyText);
+    if (!/^[A-Za-z0-9._-]+\.sb$/u.test(policyFileName)) {
+      throw new SeatSandboxError('seat_sandbox_invalid_path', `policyFileName must match /^[A-Za-z0-9._-]+\\.sb$/: ${policyFileName}`);
+    }
+    const policyPath = input.dryRun === true
+      ? join(resolveCanonicalSandboxPath(policyDir, 'policyDir', { mustExist: false, rejectSymlink: true }), policyFileName)
+      : writeImmutablePolicyFile(policyDir, policyFileName, policyText);
     const sandboxExec = input.sandboxExecBin ?? DEFAULT_SANDBOX_EXEC;
     return {
       platform: 'darwin',
       profile,
       policyPath,
       policyText,
-      argv: Object.freeze([sandboxExec, '-f', policyPath, ...input.commandArgv]),
       env,
+      sandboxEnv: Object.freeze([`${SEAT_SANDBOX_ENV}=darwin`, `${SEAT_SANDBOX_POLICY_ENV}=${policyPath}`]),
+      wrapArgv: (commandArgv: readonly string[]) => {
+        assertValidCommandArgv(commandArgv);
+        return Object.freeze([sandboxExec, '-f', policyPath, ...commandArgv]);
+      },
     };
   }
 
-  prepareLinuxWritablePaths(profile);
+  if (input.dryRun !== true) {
+    prepareLinuxWritablePaths(profile);
+  }
+  const landlock = buildLandlockRuleset(profile);
   return {
     platform: 'linux',
     profile,
-    landlock: buildLandlockRuleset(profile),
-    argv: buildBwrapArgv(profile, input.commandArgv, { bwrapBin: input.bwrapBin }),
+    landlock,
     env,
+    sandboxEnv: Object.freeze([`${SEAT_SANDBOX_ENV}=linux`]),
+    wrapArgv: (commandArgv: readonly string[]) => {
+      assertValidCommandArgv(commandArgv);
+      return buildBwrapArgv(profile, commandArgv, { bwrapBin: input.bwrapBin });
+    },
+  };
+}
+
+/**
+ * Prepare a fail-closed OS sandbox launch for one seat command.
+ *
+ * Fails closed with `seat_sandbox_unsupported_platform` on Windows and any
+ * non-macOS/Linux platform so the hook stays the active guard there.
+ */
+export function prepareSeatSandboxLaunch(input: PrepareSeatSandboxLaunchInput): PreparedSeatSandboxLaunch {
+  assertValidCommandArgv(input.commandArgv);
+  const wrapper = prepareSeatSandboxWrapper(input);
+  const argv = wrapper.wrapArgv(input.commandArgv);
+  if (wrapper.platform === 'darwin') {
+    return {
+      platform: 'darwin',
+      profile: wrapper.profile,
+      policyPath: wrapper.policyPath,
+      policyText: wrapper.policyText,
+      argv,
+      env: wrapper.env,
+    };
+  }
+  return {
+    platform: 'linux',
+    profile: wrapper.profile,
+    landlock: wrapper.landlock,
+    argv,
+    env: wrapper.env,
   };
 }
