@@ -750,6 +750,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         expect(reportMagpie?.detail).not.toContain('Cannot determine');
       });
 
+      // Retained Pi orchestrator override on DEFAULT_SEATS_CONFIG fails full editing decode (overlay omits edit): offer remove only.
       fs.writeFileSync(configPath, JSON.stringify({
         seats: DEFAULT_SEATS_CONFIG,
         seat_overrides: {
@@ -766,8 +767,28 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(overrideResult).toMatchObject({ id: 'seats', status: 'fail' });
       expect(overrideResult.detail).toContain('seat_overrides_invalid');
       expect(overrideResult.detail).toContain('seat_overrides.orchestrator.model');
-      expect(overrideResult.detail).toContain(
-        'Revoke the orchestrator override in Settings or remove seat_overrides.orchestrator from ~/.repo-harness/config.json',
+      expect(overrideResult.detail).toContain('remove seat_overrides.orchestrator from ~/.repo-harness/config.json');
+      expect(overrideResult.detail).not.toContain('Revoke the orchestrator override in Settings');
+
+      // Retained Pi worker override passes full editing decode: offer Settings revoke or remove.
+      fs.writeFileSync(configPath, JSON.stringify({
+        seats: DEFAULT_SEATS_CONFIG,
+        seat_overrides: {
+          worker: {
+            runtime: 'pi',
+            model: 'magpie/auto/claude-opus-5-5',
+            effort: 'high',
+            authorized_at: '2026-12-07T00:00:00.000Z',
+            instruction: 'Use Magpie Claude for worker',
+          },
+        },
+      }));
+      const revocableOverride = checkSeats(env);
+      expect(revocableOverride).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(revocableOverride.detail).toContain('seat_overrides_invalid');
+      expect(revocableOverride.detail).toContain('seat_overrides.worker.model');
+      expect(revocableOverride.detail).toContain(
+        'Revoke the worker override in Settings or remove seat_overrides.worker from ~/.repo-harness/config.json',
       );
 
       // Non-object seat_overrides must point at seat_overrides (never seats).
@@ -797,7 +818,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(badAgyOverride).toMatchObject({ id: 'seats', status: 'fail' });
       expect(badAgyOverride.detail).toContain('seat_model_invalid');
       expect(badAgyOverride.detail).toContain('seat_overrides.orchestrator.model');
-      expect(badAgyOverride.detail).toContain('Fix seat_overrides.orchestrator.model or remove seat_overrides.orchestrator in ~/.repo-harness/config.json');
+      expect(badAgyOverride.detail).toContain('remove seat_overrides.orchestrator from ~/.repo-harness/config.json');
       expect(badAgyOverride.detail).not.toContain('seats.orchestrator.model');
       expect(badAgyOverride.detail).not.toContain('Revoke the orchestrator override in Settings');
 

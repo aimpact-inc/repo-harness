@@ -172,8 +172,7 @@ function canEditSeats(config: Readonly<Record<string, unknown>> | undefined): bo
 function canRevokeOverride(config: Readonly<Record<string, unknown>> | undefined, seat: SeatId | null): boolean {
   if (config === undefined || seat === null) return false;
   try {
-    decodeSeatsConfig(config.seats, true);
-    return decodeSeatOverrides(config.seat_overrides, 'seat_overrides_invalid', true)[seat] !== undefined;
+    return decodeEffectiveSeats(config, true).pool_overrides[seat] !== undefined;
   } catch {
     return false;
   }
@@ -192,9 +191,7 @@ function seatRepairCommand(
     if (canRevokeOverride(config, seat)) {
       return `Revoke the ${seat} override in Settings or remove seat_overrides.${seat} from ~/.repo-harness/config.json`;
     }
-    return field !== null && field !== `seat_overrides.${seat}`
-      ? `Fix ${field} or remove seat_overrides.${seat} in ~/.repo-harness/config.json`
-      : `Fix or remove seat_overrides.${seat} in ~/.repo-harness/config.json`;
+    return `remove seat_overrides.${seat} from ~/.repo-harness/config.json`;
   }
   if (seat !== null && canEditSeats(config)) {
     return `${CLI_NAME} seats set ${seat} --runtime <runtime> --model <model>`;
