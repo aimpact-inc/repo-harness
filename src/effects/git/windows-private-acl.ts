@@ -1,8 +1,17 @@
 // Native Windows private-file ACL primitives (kernel32.dll + advapi32.dll via bun:ffi).
 // Replaces per-call powershell.exe spawns while preserving the strict current-user-only protected DACL contract.
+// Both public operations run inside a short-lived supervised Bun child process so stalled filesystem calls stay
+// off the operator event loop and terminate when the deadline expires.
 
 import { dlopen, ptr, toArrayBuffer, type Pointer } from 'bun:ffi';
+import { spawn, spawnSync } from 'node:child_process';
 import { win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const WINDOWS_ACL_DEADLINE_MS = 10_000;
+const WINDOWS_ACL_MAX_OUTPUT_BYTES = 64 * 1024;
+const HELPER_SCRIPT_PATH = fileURLToPath(new URL(import.meta.url));
+const ALLOWED_CHILD_ENV_KEY = /^(?:systemroot|windir|systemdrive|path|temp|tmp|tmpdir|userprofile|localappdata|appdata|homedrive|homepath|home|comspec|bun_.*)$/iu;
 
 const FILE_READ_DATA = 0x0000_0001;
 const FILE_WRITE_DATA = 0x0000_0002;
@@ -31,6 +40,33 @@ const INHERITED_ACE = 0x10;
 const ERROR_FILE_NOT_FOUND = 2;
 const ERROR_PATH_NOT_FOUND = 3;
 
+// Non-redirecting regular-file reparse tags permitted before DACL verification.
+// Source: Microsoft [MS-FSCC] Section 2.1.2.1 ("Reparse Tags") and Windows SDK winnt.h.
+// Directories are always refused via FILE_ATTRIBUTE_DIRECTORY before consulting this allowlist.
+// Name-surrogate / path-redirecting tags (e.g., IO_REPARSE_TAG_SYMLINK 0xA000000C,
+// IO_REPARSE_TAG_MOUNT_POINT 0xA0000003, IO_REPARSE_TAG_APPEXECLINK 0x8000001B,
+// IO_REPARSE_TAG_DFS 0x8000000A) and any unknown tags remain refused.
+const ALLOWED_NON_REDIRECTING_FILE_REPARSE_TAGS = new Set<number>([
+  0x8000_0013, // IO_REPARSE_TAG_DEDUP (NTFS Data Deduplication regular file)
+  0x8000_0017, // IO_REPARSE_TAG_WOF (Windows Overlay Filter compressed regular file)
+  0x9000_001a, // IO_REPARSE_TAG_CLOUD (Cloud Files / OneDrive placeholder)
+  0x9000_101a, // IO_REPARSE_TAG_CLOUD_1
+  0x9000_201a, // IO_REPARSE_TAG_CLOUD_2
+  0x9000_301a, // IO_REPARSE_TAG_CLOUD_3
+  0x9000_401a, // IO_REPARSE_TAG_CLOUD_4
+  0x9000_501a, // IO_REPARSE_TAG_CLOUD_5
+  0x9000_601a, // IO_REPARSE_TAG_CLOUD_6
+  0x9000_701a, // IO_REPARSE_TAG_CLOUD_7
+  0x9000_801a, // IO_REPARSE_TAG_CLOUD_8
+  0x9000_901a, // IO_REPARSE_TAG_CLOUD_9
+  0x9000_a01a, // IO_REPARSE_TAG_CLOUD_A
+  0x9000_b01a, // IO_REPARSE_TAG_CLOUD_B
+  0x9000_c01a, // IO_REPARSE_TAG_CLOUD_C
+  0x9000_d01a, // IO_REPARSE_TAG_CLOUD_D
+  0x9000_e01a, // IO_REPARSE_TAG_CLOUD_E
+  0x9000_f01a, // IO_REPARSE_TAG_CLOUD_F
+]);
+
 export interface WindowsAclRule {
   readonly sid: string;
   readonly allowed: boolean;
@@ -50,6 +86,21 @@ export class WindowsPrivateAclInvalidError extends Error {
     super(message);
     this.name = 'WindowsPrivateAclInvalidError';
   }
+}
+
+/** Thrown when a supervised Windows ACL operation exceeds its deadline. */
+export class WindowsPrivateAclTimeoutError extends Error {
+  constructor(message = 'Windows private ACL operation timed out.') {
+    super(message);
+    this.name = 'WindowsPrivateAclTimeoutError';
+  }
+}
+
+export interface WindowsAclSubprocessOptions {
+  readonly deadlineMs?: number;
+  readonly signal?: AbortSignal;
+  /** Override helper argv for tests (defaults to this module's CLI entrypoint). */
+  readonly helperArgv?: readonly string[];
 }
 
 const ptrToI32 = { args: ['ptr'], returns: 'i32' } as const;
@@ -172,7 +223,7 @@ function readSidFromPointer(windows: WindowsPrivateAclApi, sidPtr: Pointer, maxB
  * Create a new empty regular file with a protected current-user-only FullControl DACL,
  * then verify the actual descriptor on the open handle before releasing it.
  */
-export function stagePrivateWindowsFile(path: string): void {
+function stagePrivateWindowsFileInProcess(path: string): void {
   const windows = api();
   const user = currentUser();
   let filePath: Buffer;
@@ -277,8 +328,14 @@ export function readPrivateWindowsAcl(path: string, deps?: ReadPrivateWindowsAcl
     if (!windows.GetFileInformationByHandleEx(handle, FILE_ATTRIBUTE_TAG_INFO, ptr(tagInfo), 8)) {
       throw new Error(`Windows ACL GetFileInformationByHandleEx failed (${windows.GetLastError()})`);
     }
-    if ((tagInfo[0]! & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) !== 0) {
+    const fileAttributes = tagInfo[0]!;
+    const reparseTag = tagInfo[1]!;
+    if ((fileAttributes & FILE_ATTRIBUTE_DIRECTORY) !== 0) {
       throw new WindowsPrivateAclInvalidError('Windows ACL target is not a regular file.');
+    }
+    if ((fileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) !== 0
+      && !ALLOWED_NON_REDIRECTING_FILE_REPARSE_TAGS.has(reparseTag)) {
+      throw new WindowsPrivateAclInvalidError('Windows ACL target has a disallowed reparse tag.');
     }
     const ownerOut = new BigUint64Array(1);
     const daclOut = new BigUint64Array(1);
@@ -295,8 +352,9 @@ export function readPrivateWindowsAcl(path: string, deps?: ReadPrivateWindowsAcl
       }
       const owner = readSidFromPointer(windows, outputPointer(ownerOut));
       const daclPtr = outputPointer(daclOut);
-      if ((control[0]! & SE_DACL_PRESENT) === 0 || !daclPtr || !windows.IsValidAcl(daclPtr)) {
-        throw new WindowsPrivateAclInvalidError('Windows file has no valid DACL.');
+      if ((control[0]! & SE_DACL_PRESENT) === 0 || (control[0]! & SE_DACL_PROTECTED) === 0
+        || !daclPtr || !windows.IsValidAcl(daclPtr)) {
+        throw new WindowsPrivateAclInvalidError('Windows file has no valid protected DACL.');
       }
       const aceCount = new DataView(toArrayBuffer(daclPtr, 0, 8)).getUint16(4, true);
       const aceOut = new BigUint64Array(1);
@@ -332,4 +390,229 @@ export function readPrivateWindowsAcl(path: string, deps?: ReadPrivateWindowsAcl
   } finally {
     windows.CloseHandle(handle);
   }
+}
+
+type WindowsAclHelperResponse =
+  | { readonly ok: true; readonly acl?: WindowsAclSnapshot }
+  | { readonly ok: false; readonly kind: 'invalid' | 'enoent' | 'error'; readonly message: string };
+
+function windowsAclChildEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined && ALLOWED_CHILD_ENV_KEY.test(key)) env[key] = value;
+  }
+  return env;
+}
+
+function validateDeadline(deadlineMs: number): number {
+  if (!Number.isFinite(deadlineMs) || deadlineMs <= 0) {
+    throw new Error('Windows private ACL deadline must be a positive number.');
+  }
+  return deadlineMs;
+}
+
+function assertSupportedRuntime(options: WindowsAclSubprocessOptions): void {
+  if (!options.helperArgv && (process.platform !== 'win32' || !['x64', 'arm64'].includes(process.arch))) {
+    throw new Error('Windows private ACL API unavailable');
+  }
+}
+
+function isWindowsAclSnapshot(value: unknown): value is WindowsAclSnapshot {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.current !== 'string' || record.current === ''
+    || typeof record.owner !== 'string' || record.owner === ''
+    || !Array.isArray(record.rules)) {
+    return false;
+  }
+  return record.rules.every((rule: unknown) => {
+    if (!rule || typeof rule !== 'object' || Array.isArray(rule)) return false;
+    const entry = rule as Record<string, unknown>;
+    return typeof entry.sid === 'string'
+      && typeof entry.allowed === 'boolean'
+      && typeof entry.inherited === 'boolean'
+      && typeof entry.readsData === 'boolean';
+  });
+}
+
+/**
+ * Create and verify a private Windows staging file inside a deadline-bounded child process.
+ * A timeout or helper failure fails closed before the caller writes any credential bytes.
+ */
+export function stagePrivateWindowsFile(path: string, options: WindowsAclSubprocessOptions = {}): void {
+  const deadlineMs = validateDeadline(options.deadlineMs ?? WINDOWS_ACL_DEADLINE_MS);
+  assertSupportedRuntime(options);
+  const result = spawnSync(process.execPath, [...(options.helperArgv ?? [HELPER_SCRIPT_PATH])], {
+    input: JSON.stringify({ op: 'stage', path }),
+    encoding: 'utf8',
+    timeout: deadlineMs,
+    killSignal: 'SIGKILL',
+    windowsHide: true,
+    maxBuffer: WINDOWS_ACL_MAX_OUTPUT_BYTES,
+    env: windowsAclChildEnv(),
+    stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  if ((result.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT') {
+    throw new WindowsPrivateAclTimeoutError('Could not create a private Windows notify file. Timed out.');
+  }
+  if (result.error || result.signal !== null || result.status !== 0) {
+    throw new Error('Could not create a private Windows notify file.');
+  }
+  let parsed: unknown;
+  try { parsed = JSON.parse(result.stdout); }
+  catch { throw new Error('Could not create a private Windows notify file.'); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || (parsed as Record<string, unknown>).ok !== true) {
+    throw new Error('Could not create a private Windows notify file.');
+  }
+}
+
+/**
+ * Read a Windows file's private ACL snapshot off the event loop in a deadline-bounded child process.
+ * A timeout, abort, or helper failure rejects with an operational error (never as protected).
+ */
+export function readPrivateWindowsAclAsync(path: string, options: WindowsAclSubprocessOptions = {}): Promise<WindowsAclSnapshot> {
+  return new Promise((resolve, reject) => {
+    let deadlineMs: number;
+    try {
+      deadlineMs = validateDeadline(options.deadlineMs ?? WINDOWS_ACL_DEADLINE_MS);
+      if (options.signal?.aborted) { reject(new Error('Windows ACL probe aborted.')); return; }
+      assertSupportedRuntime(options);
+    } catch (error) {
+      reject(error instanceof Error ? error : new Error('Windows ACL probe failed.'));
+      return;
+    }
+
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(process.execPath, [...(options.helperArgv ?? [HELPER_SCRIPT_PATH])], {
+        stdio: ['pipe', 'pipe', 'ignore'],
+        windowsHide: true,
+        env: windowsAclChildEnv(),
+      });
+    } catch {
+      reject(new Error('Windows ACL probe failed to start.'));
+      return;
+    }
+
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let settled = false;
+
+    const killChild = (): void => {
+      child.stdin?.destroy();
+      child.stdout?.destroy();
+      try { child.kill('SIGKILL'); } catch { /* already exited */ }
+      child.unref();
+    };
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
+    };
+    const fail = (error: Error, kill = false): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (kill) killChild();
+      reject(error);
+    };
+    const succeed = (snapshot: WindowsAclSnapshot): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(snapshot);
+    };
+
+    const onAbort = (): void => fail(new Error('Windows ACL probe aborted.'), true);
+    const timer = setTimeout(() => fail(new WindowsPrivateAclTimeoutError('Windows ACL probe timed out.'), true), deadlineMs);
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+
+    child.stdin!.on('error', () => { /* child may exit before consuming stdin */ });
+    child.stdin!.end(JSON.stringify({ op: 'read', path }));
+
+    child.stdout!.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      bytes += chunk.length;
+      if (bytes > WINDOWS_ACL_MAX_OUTPUT_BYTES) {
+        fail(new Error('Windows ACL probe output exceeded limit.'), true);
+        return;
+      }
+      chunks.push(chunk);
+    });
+    child.once('error', () => fail(new Error('Windows ACL probe process failed.'), true));
+    child.once('close', (code, signal) => {
+      if (settled) return;
+      if (code !== 0 || signal !== null) {
+        fail(new Error(`Windows ACL probe exited abnormally (${signal ?? code}).`));
+        return;
+      }
+      let parsed: unknown;
+      try { parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+      catch { fail(new Error('Windows ACL probe returned invalid JSON.')); return; }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        fail(new Error('Windows ACL probe returned malformed response.'));
+        return;
+      }
+      const response = parsed as Record<string, unknown>;
+      if (response.ok === true && isWindowsAclSnapshot(response.acl)) {
+        succeed(response.acl);
+        return;
+      }
+      const message = typeof response.message === 'string' && response.message ? response.message : 'Windows ACL probe failed.';
+      if (response.ok === false && response.kind === 'invalid') {
+        fail(new WindowsPrivateAclInvalidError(message));
+        return;
+      }
+      if (response.ok === false && response.kind === 'enoent') {
+        fail(Object.assign(new Error(message), { code: 'ENOENT' }));
+        return;
+      }
+      fail(new Error(message));
+    });
+  });
+}
+
+async function writeHelperResponse(response: WindowsAclHelperResponse): Promise<void> {
+  await new Promise<void>((resolve) => {
+    process.stdout.write(`${JSON.stringify(response)}\n`, () => resolve());
+  });
+}
+
+async function runHelperCli(): Promise<void> {
+  try {
+    const raw = await Bun.stdin.text();
+    const request: unknown = JSON.parse(raw);
+    if (!request || typeof request !== 'object' || Array.isArray(request)) {
+      await writeHelperResponse({ ok: false, kind: 'error', message: 'Invalid ACL helper request.' });
+      return;
+    }
+    const { op, path } = request as Record<string, unknown>;
+    if (typeof path !== 'string') {
+      await writeHelperResponse({ ok: false, kind: 'error', message: 'Invalid ACL helper path.' });
+      return;
+    }
+    if (op === 'stage') {
+      stagePrivateWindowsFileInProcess(path);
+      await writeHelperResponse({ ok: true });
+      return;
+    }
+    if (op === 'read') {
+      await writeHelperResponse({ ok: true, acl: readPrivateWindowsAcl(path) });
+      return;
+    }
+    await writeHelperResponse({ ok: false, kind: 'error', message: 'Unknown ACL helper operation.' });
+  } catch (error) {
+    if (error instanceof WindowsPrivateAclInvalidError) {
+      await writeHelperResponse({ ok: false, kind: 'invalid', message: error.message });
+      return;
+    }
+    if ((error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') {
+      await writeHelperResponse({ ok: false, kind: 'enoent', message: error instanceof Error ? error.message : 'File not found.' });
+      return;
+    }
+    await writeHelperResponse({ ok: false, kind: 'error', message: error instanceof Error ? error.message : 'Windows ACL helper failed.' });
+  }
+}
+
+if (import.meta.main) {
+  await runHelperCli();
 }

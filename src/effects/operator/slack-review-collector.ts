@@ -19,7 +19,7 @@ import {
   type SlackReviewThreadV1,
 } from '../../core/operator/slack-review';
 import { BotRegistryError, readBotRegistry } from '../bot-registry';
-import { readPrivateWindowsAcl, WindowsPrivateAclInvalidError } from '../git/windows-private-acl';
+import { readPrivateWindowsAclAsync, type WindowsAclSubprocessOptions, WindowsPrivateAclInvalidError } from '../git/windows-private-acl';
 import { startObservationLoop } from '../observation-loop';
 import { repoHarnessHome } from '../repo-harness-home';
 
@@ -51,15 +51,19 @@ interface SlackConfig {
   readonly channel_id: string;
 }
 
-export async function readWindowsAcl(path: string): Promise<string> {
-  return JSON.stringify(readPrivateWindowsAcl(path));
+export async function readWindowsAcl(path: string, options?: WindowsAclSubprocessOptions): Promise<string> {
+  return JSON.stringify(await readPrivateWindowsAclAsync(path, options));
 }
 
 /** An inherited rule, a rule for another SID, an unknown ACE type, or a missing read grant fails closed. */
-async function hasPrivateWindowsAcl(path: string, readAcl = readWindowsAcl): Promise<boolean> {
+async function hasPrivateWindowsAcl(
+  path: string,
+  readAcl: SlackReviewReadInput['readAcl'] = readWindowsAcl,
+  signal?: AbortSignal,
+): Promise<boolean> {
   let raw: string;
   try {
-    raw = await readAcl(path);
+    raw = await (readAcl === readWindowsAcl ? readWindowsAcl(path, { signal }) : readAcl(path));
   } catch (error) {
     if (error instanceof SlackReviewError) throw error;
     if (error instanceof WindowsPrivateAclInvalidError) return false;
@@ -83,9 +87,9 @@ async function readSlackConfig(input: SlackReviewReadInput): Promise<SlackConfig
     const stat = await lstat(path);
     if (!stat.isFile() || stat.size > CONFIG_MAX_BYTES) throw new SlackReviewError('slack_config_invalid');
     const privateFile = (input.platform ?? process.platform) === 'win32'
-      ? await hasPrivateWindowsAcl(path, input.readAcl) : (stat.mode & 0o777) === 0o600;
+      ? await hasPrivateWindowsAcl(path, input.readAcl, input.signal) : (stat.mode & 0o777) === 0o600;
     if (!privateFile) throw new SlackReviewError('slack_config_invalid');
-    text = await readFile(path, 'utf8');
+    text = await (input.readConfig ? input.readConfig(path) : readFile(path, 'utf8'));
   } catch (error) {
     if (error instanceof SlackReviewError) throw error;
     throw new SlackReviewError((error as NodeJS.ErrnoException).code === 'ENOENT' ? 'slack_config_missing' : 'slack_config_invalid');
@@ -193,6 +197,7 @@ export interface SlackReviewReadInput {
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
   readonly readAcl?: (path: string) => Promise<string>;
+  readonly readConfig?: (path: string) => Promise<string>;
   readonly fetch?: SlackFetch;
   readonly now?: () => Date;
   readonly signal?: AbortSignal;

@@ -27,6 +27,7 @@ export function writePrivateFile(target: string, text: string, options: PrivateF
     if (!existing.isFile() || existing.isSymbolicLink()) throw new Error('A notify file must be a regular file.');
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   const temporary = join(dir, `.notify-${randomUUID()}`);
+  let failed = false;
   try {
     // Set the DACL at creation so a broader inherited ACL can never grant an early read handle.
     if (windows) (options.stageWindowsFile ?? stagePrivateWindowsFile)(temporary);
@@ -37,9 +38,12 @@ export function writePrivateFile(target: string, text: string, options: PrivateF
       fsyncSync(fd);
     } finally { closeSync(fd); }
     retryWindowsSharingRace(() => renameSync(temporary, target));
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    try { unlinkSync(temporary); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    try { retryWindowsSharingRace(() => unlinkSync(temporary)); }
+    catch (error) { if (!failed && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   }
 }
 
