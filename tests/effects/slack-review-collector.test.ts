@@ -4,6 +4,7 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBot } from '../../src/effects/bot-registry';
+import { formatWindowsSidBytes, WindowsPrivateAclInvalidError } from '../../src/effects/git/windows-private-acl';
 import { readSlackReviewThreads, readWindowsAcl, SLACK_REPLY_LIMIT, startSlackReviewCollector } from '../../src/effects/operator/slack-review-collector';
 import { startOperatorServer } from '../../src/effects/operator/server';
 import { writePrivateFile } from '../../src/effects/terminal/herdr-notify-install';
@@ -178,6 +179,26 @@ describe('Dot review collector', () => {
       await expect(collect(acl)).rejects.toThrow('slack_config_invalid');
       expect(calls).toHaveLength(0);
     }
+    await expect(readSlackReviewThreads({
+      env, fetch, platform: 'win32', readAcl: async () => { throw new Error('Windows ACL probe failed'); },
+    })).rejects.toThrow('slack_unavailable');
+    expect(calls).toHaveLength(0);
+    await expect(readSlackReviewThreads({
+      env, fetch, platform: 'win32', readAcl: async () => { throw new WindowsPrivateAclInvalidError('no DACL'); },
+    })).rejects.toThrow('slack_config_invalid');
+    expect(calls).toHaveLength(0);
+    // Binary SID formatting handles well-known and unsigned 32-bit sub-authorities and rejects truncated input.
+    const sid = (authority: number, subAuthorities: readonly number[]) => {
+      const buf = Buffer.alloc(8 + subAuthorities.length * 4);
+      buf[0] = 1;
+      buf[1] = subAuthorities.length;
+      buf.writeUIntBE(authority, 2, 6);
+      subAuthorities.forEach((value, index) => buf.writeUInt32LE(value, 8 + index * 4));
+      return buf;
+    };
+    expect(formatWindowsSidBytes(sid(1, [0]))).toBe('S-1-1-0');
+    expect(formatWindowsSidBytes(sid(5, [21, 100, 200, 3_000_000_000, 1001]))).toBe('S-1-5-21-100-200-3000000000-1001');
+    expect(() => formatWindowsSidBytes(new Uint8Array([1, 1, 0, 0, 0, 0, 0, 5]))).toThrow(WindowsPrivateAclInvalidError);
     expect(await collect(ownerOnly)).toEqual({ threads: [], truncated: false });
     expect(calls.map(call => call.method)).toEqual(['bots.info', 'conversations.history']);
   });

@@ -1,45 +1,17 @@
 // The notify file writers: `herdr notify install` writes the config and, as its last step, the
 // install record; the relay writes the delivery record. The paths and readers are in notify-read.ts.
 
-import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join, win32 } from 'node:path';
+import { dirname, join } from 'node:path';
 import { retryWindowsSharingRace } from '../atomic-append.ts';
+import { stagePrivateWindowsFile } from '../git/windows-private-acl.ts';
 import { RH_NOTIFY_RELAY } from './herdr-labels.ts';
 import { NOTIFY_INSTALL_RECORD_KIND, notifyInstallRecordPath } from './notify-read.ts';
 
 interface PrivateFileOptions {
   readonly platform?: NodeJS.Platform;
   readonly stageWindowsFile?: (path: string) => void;
-}
-
-function stagePrivateWindowsFile(path: string): void {
-  const systemRoot = process.env.SystemRoot;
-  if (!systemRoot) throw new Error('Could not create a private Windows notify file.');
-  const script = `
-$ErrorActionPreference = 'Stop'
-$path = $env:RH_PRIVATE_FILE
-$user = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
-$fullControl = [System.Security.AccessControl.FileSystemRights]::FullControl
-$acl = [System.Security.AccessControl.FileSecurity]::new()
-$acl.SetOwner($user)
-$acl.SetAccessRuleProtection($true, $false)
-$acl.SetAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($user, $fullControl, 'Allow'))
-$stream = [System.IO.FileStream]::new($path, 'CreateNew', 'WriteData', 'None', 4096, 'None', $acl)
-$stream.Dispose()
-
-$actual = [System.IO.File]::GetAccessControl($path)
-$descriptor = [System.Security.AccessControl.RawSecurityDescriptor]::new($actual.GetSecurityDescriptorBinaryForm(), 0)
-$dacl = $descriptor.DiscretionaryAcl
-if (!$actual.AreAccessRulesProtected -or $descriptor.Owner.Value -ne $user.Value -or $dacl.Count -ne 1) { exit 1 }
-$rule = $dacl[0]
-if ($rule.AceType -ne 'AccessAllowed' -or $rule.AceFlags -ne 'None' -or $rule.SecurityIdentifier.Value -ne $user.Value -or $rule.AccessMask -ne $fullControl) { exit 1 }
-`;
-  const result = spawnSync(win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { env: { SystemRoot: systemRoot, RH_PRIVATE_FILE: path }, stdio: 'ignore', timeout: 10_000, windowsHide: true });
-  if (result.status !== 0) throw new Error('Could not create a private Windows notify file.');
 }
 
 /** Atomic private write. A symlink at the directory or the target is refused. */
