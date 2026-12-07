@@ -2,6 +2,68 @@
 
 All notable changes to this skill are documented here.
 
+## [0.40.0] - 2026-12-07
+
+### Breaking
+
+- Seat defaults and Codex generic review are native-first. A Pi seat that routes a Claude or Google/Antigravity model through Magpie or another third-party provider is refused; the official `antigravity-acp/*` Pi routes stay available. The `AGY_LLM_GATEWAY_URL` pass-through is removed, and `claude` and `agy` seat launches and probes unset `ANTHROPIC_BASE_URL` and every `AGY_LLM_GATEWAY_*` variable. Generic review uses native `codex` when it is installed (#3970).
+- Removed `rh operator capture`, the bundled Python PTY capture helper, and `"kind": "native"` runtime status configs; `rh operator serve` now uses `herdr-core` as the default and only runtime status source on macOS, Linux and Windows. Existing `"kind": "native"` configs fail closed with `runtime_config_native_capture_retired` (#4050).
+- Removed `rh arch codegraph`, the `tooling.codegraph` policy key, the CodeGraph doctor and setup-check probes and `scripts/ensure-codegraph.sh` (#4058).
+- Removed `--space` from `rh seats launch`, `rh seats council`, `rh board dispatch`, `rh board review` and `rh board attention --review`. Every seat launch now selects the local Herdr space whose folder is in the git repository of the seat cwd (the space whose folder is the primary checkout root first, then the active space, then the lowest id); the space name, the caller's `herdr.space` label and the orchestrator's space are not read, because Herdr names a space after its first terminal. No such space fails closed with `seat_space_missing` and opens no tab; `rh board dispatch` checks the repository root before it creates a worktree and checks again before it posts a claim. `rh seats space` prints the selected space; the orchestrator start skill uses it instead of a name match, and the advisor start skill opens beside the orchestrator pane in any local space (#4067).
+
+### Added
+
+- The attention watcher runs one engine tick per wake for each repository and parent. One board read feeds both the findings and the review starts of that tick (#3900).
+- With local auto-pilot on, the attention watcher tick also relays FAIL records and red `Required / CI` to ready worker terminals, marks eligible non-stacked draft PRs ready, merges one eligible PR with `rh board merge` under the unchanged merge bar, and runs post-merge closeout and seat reap. Dispatch stays with the orchestrator (#3901).
+- After `bun install --frozen-lockfile` in a task worktree, rh writes `node_modules/.rh-install-receipt.json` with the lockfile digest and an inventory digest of the installed tree. Unattended closeout removes a merged worktree's `node_modules/` only when the lockfile is unchanged and the tree still matches the receipt. No receipt is written when a package has a `binding.gyp` or lifecycle scripts could run, and such a worktree is kept (#4044).
+- `rh seats ack-reset <request-id>`: a reset seat confirms that it resumed. rh confirms a seat reset from this record and the `SessionStart` record, and no longer parses private Claude, Pi and Antigravity transcripts (#4048).
+- `rh arch slice` exports a module or audience slice of the architecture model as `llms`, `llms-full`, `html` or `json`. `rh arch snapshot-diff` compares two model snapshots with consumer impact, and `rh arch fitness` checks a declarative fitness policy (`.ai/harness/fitness.yaml` or `--preset standard`) (#4073).
+
+### Changed
+
+- `scripts/release-owner-steps.sh run` no longer flushes the architecture projection before publication, and `check:release` is no longer a mandatory pre-publish step; daily CI runs the same benchmark cases and the tarball install smoke (#4020).
+- When `config.seats` is absent, each built-in seat takes its default route from the hosts detected on the machine. A seat that no detected host can serve fails with `seat_provider_unavailable`, names every candidate that rh checked, and shows as `none (<reason>)` in route listings, doctor and the advisor line (#4031).
+- The resident daemons (`board attention --watch`, `board advisor-timer --watch`, `herdr notify relay`) start with `hc run --keep` and register an OSC 7577 resume command, so herdr-core 0.1.23 starts them again after a reboot, a crash or a core stop. `SessionStart` no longer spawns the advisor timer (#4047).
+- `rh board read` batches local GraphQL reads and deduplicates cloud REST reads, with no fallback between the two paths; seat and capacity reads list hc terminals with one `hc connect` call instead of one `hc get` per terminal; the attention watcher collects the board asynchronously (#4051).
+- `archctx` and `archctx-contracts` are 0.19.1, with the built-in code-facts engine; the `@colbymchenry/codegraph` dependency and the CodeGraph bootstrap are removed, and the managed `.gitignore` no longer adds `.codegraph/` (#4059).
+- The `cloud` install profile installs no hook adapters. A switch from `local` to `cloud` removes only the Claude hook entries and status line that rh provably wrote (a host-config ledger write or an exact configuration receipt); user-edited, unrecorded and legacy protocol-3 entries stay in place, and `rh doctor` warns with the file and the position of each retained rh hook entry. Run `rh install --target claude --profile local` to install the hooks again. (#4072)
+
+### Fixed
+
+- On the cloud install profile, rh reads PR closing issue references over REST from the PR timeline (Development sidebar links). `rh publication merge` on cloud refuses before any GitHub call, and `rh review publish` above round 5 on cloud stops before any write when REST cannot prove the link. The local profile keeps GraphQL `closingIssuesReferences` (#3880).
+- On Windows, the Antigravity hook is installed as a CMD command instead of the POSIX `sh` form; install, update and uninstall still recognize the managed entry (#3939).
+- The desktop app checks the Operator Protocol of the server at startup and shows the `rh update` instruction for an older server instead of failing to decode the board (#4026).
+- `rh update` no longer refuses entries that rh recorded before a reboot gave the macOS volume a new device number. On darwin, writes that refresh the ledger ignore only the device number; every removal, revert and uninstall still compares the full identity on every platform. A same-path APFS block clone whose bytes match the record counts as the original for rh-owned entries (owner-accepted residual) (#4034).
+- The two seats of a dual review publish one acceptance-record row each again. A row or claim now matches only the same reviewer identity (harness and observed model), so the second seat no longer collects to the first row or fails with `review_publish_conflict` (#4038).
+- Unattended closeout removes a merged task worktree that holds only known runtime files (`node_modules/` and the harness output folders). A worktree with an unknown ignored entry is kept, reported once and not retried. Merge selection takes a head with no attempt before a due retry, so one refused PR no longer holds the merge slot (#4039).
+- `rh board closeout` closes the finished seat panes of a merged PR also when no worktree is on the PR head branch; a failed worktree proof skips only the worktree removal. `rh board reap` closes a finished seat whose bound PR is merged when its checkout is clean or gone and it has no live child terminal (#4043).
+- `rh seats space` and every seat launch keep the primary-checkout-root priority when the checkout folder name ends in a space, and the missing-space error names the checkout (not the git metadata folder) for a repository with a separate `.git` directory (#4081).
+- Every pane-close path of `rh board closeout` and `rh board reap` checks the pane foreground folder. A live pane whose foreground job runs outside the repository is kept, unless it is a bare shell at its prompt; an unknown foreground or a finished pane without a cwd is kept (#4082).
+
+### Removed
+
+- General Repo MCP: removed the CodeGraph reader, the index wire fields and the `refresh_repo_index` tool. All reads use the guarded filesystem backend (#4055).
+- `rh board review` no longer syncs CodeGraph in review worktrees, `rh board closeout` no longer stops CodeGraph MCP servers, and task worktrees no longer seed `.codegraph/` (#4056).
+- `check-agent-tooling.sh` no longer reports `tools.waza` or `tools.codex_automation_profile` and no longer polls GitHub for Waza (#4076).
+- Removed the Waza packages (`think`, `hunt`, `check`, `health`) from the managed action-command catalog; the tool catalog lists Waza as an optional user-managed tool (#4077).
+- Removed `externalTooling.waza`, `externalTooling.codexAutomationProfile` and `agenticDevelopment.routing` from the workflow contract (#4078).
+
+### Documentation
+
+- `docs/reference-configs/rh-command-allowlist.md` holds the exact Claude Code `permissions.allow` entries for the everyday `rh` commands and the `gh api` denies for pending deployments and GitHub Environment rules, for owner approval. No host file changes (#3978).
+- The release guide runs the release guard from the launcher checkout, the same as the printed owner commands (#4033).
+- The hook route table in `hook-operations.md` is projected from the route registry and checked by `check:reference-configs` (#4052).
+
+### Tests
+
+- The daily tarball smoke probes `seats argv worker --json` under a controlled host fixture. (#4101)
+
+### Upgrade
+
+- Hosts on herdr-core (`hc`) 0.1.22 must upgrade `hc` to 0.1.23 or later (`hc update --version 0.1.23` or `rh update`); the minimum supported `hc` version is now 0.1.23, and an `hc` 0.1.22 runtime fails the floor check with `hc_version_mismatch`. (#4046)
+- rh no longer writes CodeGraph MCP or permission entries to host configs. `rh update` (and `rh update --dry-run`) removes the unchanged CodeGraph entries that rh recorded and keeps user-edited and unrecorded entries (#4057).
+- rh no longer installs Waza skills or writes Waza shared rules for any host. `rh update` (and `--dry-run`) removes the unchanged Waza rule files that rh recorded, keeps user-edited and unrecorded rules, and releases ledger ownership of Waza skills without deleting them. Install and update Waza with its own tools (#4075).
+
 ## [0.39.2] - 2026-12-05
 
 ### Added
