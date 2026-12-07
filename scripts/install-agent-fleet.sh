@@ -323,6 +323,15 @@ function compareAndWrite(target, acceptedHash) {
   return "drift";
 }
 
+function packagedVersion() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(SOURCE_DIR, "../../package.json"), "utf8"));
+    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : "<current>";
+  } catch (_error) {
+    return "<current>";
+  }
+}
+
 function reportFailedEntries(entries) {
   for (const entry of entries) {
     console.error(`[fleet] ${entry.path}: ${entry.status}`);
@@ -335,29 +344,32 @@ function reportFailedEntries(entries) {
 }
 
 const results = [];
+const preflightFailures = [];
 const prepared = [];
 
 for (const agent of MANAGED_AGENTS) {
-  const claudePath = path.join(CLAUDE_TARGET_DIR, `${agent}.md`);
-  const codexPath = path.join(CODEX_TARGET_DIR, `${agent}.toml`);
+  const sourcePath = path.join(SOURCE_DIR, `${agent}.md`);
   const source = readSource(agent);
   if (!source.ok) {
-    results.push({ host: "claude", file: `${agent}.md`, path: claudePath, status: "source-missing" });
-    results.push({ host: "codex", file: `${agent}.toml`, path: codexPath, status: "source-missing" });
+    results.push({ host: "claude", file: `${agent}.md`, status: "source-missing" });
+    results.push({ host: "codex", file: `${agent}.toml`, status: "source-missing" });
+    preflightFailures.push({ subject: sourcePath, status: "source-missing" });
     continue;
   }
 
   const parsed = parseFrontmatter(source.text);
   const validation = validateFrontmatter(parsed, agent);
   if (!validation.ok) {
-    results.push({ host: "claude", file: `${agent}.md`, path: claudePath, status: "source-invalid" });
-    results.push({ host: "codex", file: `${agent}.toml`, path: codexPath, status: "source-invalid" });
+    results.push({ host: "claude", file: `${agent}.md`, status: "source-invalid" });
+    results.push({ host: "codex", file: `${agent}.toml`, status: "source-invalid" });
+    preflightFailures.push({ subject: sourcePath, status: "source-invalid" });
     continue;
   }
 
   const target = AGENT_TARGET_OVERRIDES[agent];
   if (!target) {
-    results.push({ host: "codex", file: `${agent}.toml`, path: codexPath, status: "invalid-target" });
+    results.push({ host: "codex", file: `${agent}.toml`, status: "invalid-target" });
+    preflightFailures.push({ subject: `codex/${agent}.toml`, status: "invalid-target" });
     continue;
   }
   const mapped = { sourceDescription: validation.sourceDescription, ...target };
@@ -366,7 +378,8 @@ for (const agent of MANAGED_AGENTS) {
 
 if (prepared.length !== MANAGED_AGENTS.length) {
   for (const entry of results) console.log(`[fleet] ${entry.host}/${entry.file}: ${entry.status}`);
-  reportFailedEntries(results);
+  for (const entry of preflightFailures) console.error(`[fleet] ${entry.subject}: ${entry.status}`);
+  console.error(`[fleet] Reinstall the package with \`rh update --version ${packagedVersion()}\` or fix the target type.`);
   process.exit(1);
 }
 
@@ -443,7 +456,7 @@ if (force && !failed) gate.keepUserPaths("core", targets.map((target) => target.
 for (const entry of results) {
   console.log(`[fleet] ${entry.host}/${entry.file}: ${entry.status}`);
 }
-if (failed) reportFailedEntries(failedEntries);
+if (failed) reportFailedEntries(results.filter((entry) => entry.status !== "up-to-date"));
 
 process.exit(failed ? 1 : 0);
 NODE_EOF

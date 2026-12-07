@@ -544,6 +544,10 @@ describe("install-agent-fleet", () => {
       expect(res.status).not.toBe(0);
       expect(res.stdout).toContain("[fleet] claude/harness-evaluator.md: source-invalid");
       expect(res.stdout).toContain("[fleet] codex/harness-evaluator.toml: source-invalid");
+      expect(res.stderr).toMatch(/\[fleet\] .*\/agents\/fleet\/harness-evaluator\.md: source-invalid/);
+      expect(res.stderr).toContain("[fleet] Reinstall the package with `rh update --version <current>` or fix the target type.");
+      expect(res.stderr).not.toContain("--force");
+      expect(res.stderr).not.toContain("--accept-user-managed");
       expect(existsSync(join(home, ".claude/agents/harness-evaluator.md"))).toBe(false);
       expect(existsSync(join(home, ".codex/agents/harness-evaluator.toml"))).toBe(false);
       expect(existsSync(join(home, ".claude/agents/deep-reasoner.md"))).toBe(false);
@@ -1137,7 +1141,7 @@ describe("install-agent-fleet", () => {
       expect(res.stdout).toContain("[fleet] codex/explorer.toml: drift");
       expect(res.stderr).toContain(`[fleet] ${claudeExplorer}: drift`);
       expect(res.stderr).toContain(`[fleet] ${codexExplorer}: drift`);
-      expect(res.stderr).not.toContain("harness-evaluator.md");
+      expect(res.stderr).toContain(`[fleet] ${join(claudeDir, "harness-evaluator.md")}: installed`);
       expect(res.stderr).not.toContain(upToDateClaude);
       expect(res.stderr).toContain(
         "[fleet] To replace, move any linked target aside and run `rh run install-agent-fleet --force`. To keep local edits, fill missing fleet files, move linked targets aside, repair invalid edits, and run `rh run install-agent-fleet --accept-user-managed`.",
