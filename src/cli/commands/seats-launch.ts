@@ -1,5 +1,6 @@
 import { realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seat-launch';
 import { AGY_GATEWAY_ENV_PREFIX } from '../../core/board/seat-launch-runtimes';
 import type { SeatLaunchOverrideV1 } from '../../core/board/seat-overrides';
@@ -206,34 +207,45 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     const canonicalTmp = resolveCanonicalSandboxPath(tmpDir, 'tmpDir');
     const rhHomeDir = repoHarnessHome(env);
     let gitCommonDir: string | null = null;
-    if (isWorkerSeat(id) || id === 'orchestrator' || id === 'advisor') {
-      try {
-        gitCommonDir = resolveGitCommonDirectory(cwd, undefined, undefined, repoCheckoutProbeEnv(env));
-      } catch {
-        gitCommonDir = null;
-      }
+    try {
+      gitCommonDir = resolveGitCommonDirectory(cwd, undefined, undefined, repoCheckoutProbeEnv(env));
+    } catch {
+      gitCommonDir = null;
     }
+    const needsWritableGitCommonDir = editScope === 'workspace' || id === 'orchestrator' || id === 'advisor';
     const posixTmp = canonicalPosixTmp();
     const managedWorktreeRoot = env.REPO_HARNESS_WORKTREE_ROOT && env.REPO_HARNESS_WORKTREE_ROOT.length > 0
       ? env.REPO_HARNESS_WORKTREE_ROOT
       : posixTmp;
+    const advisorTriageDir = id === 'advisor' && posixTmp !== null && posixTmp !== canonicalTmp
+      ? join(posixTmp, 'rh-triage')
+      : null;
     const seatExtraWritableDirs: string[] = [
       ...repoHarnessSandboxWritableDirs(rhHomeDir),
       ...discoverOptionalHostWritableDirs(host, canonicalHome, platform),
-      ...(gitCommonDir === null ? [] : [gitCommonDir]),
+      ...(needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
       ...(id === 'orchestrator' && managedWorktreeRoot !== null ? [managedWorktreeRoot] : []),
-      ...(posixTmp !== null && posixTmp !== canonicalTmp ? [posixTmp] : []),
+      ...(advisorTriageDir === null ? [] : [advisorTriageDir]),
       ...(extraWritableDirs ?? []),
     ];
-    const extraReadOnlyPaths = platform === 'linux' ? discoverLinuxHomeReadOnlyPaths(canonicalHome, env) : undefined;
+    const extraProtectedWriteDirs = !needsWritableGitCommonDir && gitCommonDir !== null
+      ? [gitCommonDir]
+      : undefined;
+    const extraReadOnlyPaths = platform === 'linux'
+      ? [
+        ...discoverLinuxHomeReadOnlyPaths(canonicalHome, env),
+        ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
+      ]
+      : undefined;
     const wrapper = prepareSeatSandboxWrapper({
       host,
       editScope,
       homeDir: canonicalHome,
       tmpDir: canonicalTmp,
-      repoRoot: editScope === 'workspace' ? cwd : null,
+      repoRoot: cwd,
       managedWorktreeRoot: editScope === 'workspace' ? managedWorktreeRoot : null,
       extraWritableDirs: seatExtraWritableDirs,
+      extraProtectedWriteDirs,
       extraReadOnlyPaths,
       repoHarnessHomeDir: rhHomeDir,
       platform,

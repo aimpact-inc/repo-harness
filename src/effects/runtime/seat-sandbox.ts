@@ -63,6 +63,7 @@ export interface ResolveSeatSandboxInput {
   readonly repoRoot?: string | null;
   readonly managedWorktreeRoot?: string | null;
   readonly extraWritableDirs?: readonly string[];
+  readonly extraProtectedWriteDirs?: readonly string[];
   readonly extraReadOnlyPaths?: readonly string[];
   readonly repoHarnessHomeDir?: string | null;
   readonly platform?: string;
@@ -496,6 +497,9 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   const extraWritableDirs = (input.extraWritableDirs ?? []).map((dir, index) =>
     resolveCanonicalSandboxPath(dir, `extraWritableDirs[${index}]`, { mustExist: false }),
   );
+  const extraProtectedWriteDirs = (input.extraProtectedWriteDirs ?? []).map((dir, index) =>
+    resolveCanonicalSandboxPath(dir, `extraProtectedWriteDirs[${index}]`, { mustExist: false }),
+  );
   const extraReadOnlyPaths = (input.extraReadOnlyPaths ?? []).map((dir, index) =>
     resolveCanonicalSandboxPath(dir, `extraReadOnlyPaths[${index}]`, { mustExist: false }),
   );
@@ -518,8 +522,8 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
       dir === tmpDir || dir === '/tmp' || (systemTmp !== null && dir === systemTmp) || basename(dir) === '.git';
     const rawScanRoots = input.editScope === 'workspace'
       ? [repoRoot, managedWorktreeRoot, ...extraWritableDirs].filter((dir): dir is string => dir !== null)
-      : [...extraWritableDirs];
-    const scanRoots = rawScanRoots.filter(dir => !isUnscannableSharedRoot(dir));
+      : [repoRoot, ...extraWritableDirs].filter((dir): dir is string => dir !== null);
+    const scanRoots = [...new Set(rawScanRoots.filter(dir => !isUnscannableSharedRoot(dir)))];
     const scanned = [...discoverLinuxMaskedCredentialFiles(scanRoots, { maxEntries: input.maxScanEntries })];
     const notifyEnv = join(resolvedRhHome, 'herdr/notify.env');
     if (lstatSync(notifyEnv, { throwIfNoEntry: false }) !== undefined && !scanned.includes(notifyEnv)) {
@@ -536,6 +540,7 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     repoRoot,
     managedWorktreeRoot,
     extraWritableDirs,
+    extraProtectedWriteDirs,
     extraReadOnlyPaths,
     repoHarnessHomeDir: resolvedRhHome,
     discoveredSshPublicKeys,

@@ -45,12 +45,14 @@ export interface SeatSandboxProfileInput {
   readonly homeDir: string;
   /** Canonical absolute POSIX temp root (e.g. resolved TMPDIR). */
   readonly tmpDir: string;
-  /** Required when `editScope === 'workspace'`; omitted from writable roots otherwise. */
+  /** Required when `editScope === 'workspace'`; on non-workspace scopes, mounted read-only on Linux and write-denied even under a writable ancestor. */
   readonly repoRoot?: string | null;
   /** Optional canonical managed worktree root writable when `editScope === 'workspace'`. */
   readonly managedWorktreeRoot?: string | null;
   /** Optional verified extra writable directories (e.g. hc socket dir or handoff dir). */
   readonly extraWritableDirs?: readonly string[];
+  /** Optional canonical directories always write-denied even if below a writable ancestor (e.g. read-only seat git common dir). */
+  readonly extraProtectedWriteDirs?: readonly string[];
   /** Optional canonical read-only paths mounted on Linux (`--ro-bind-try`) so `$HOME`-installed toolchains stay executable under `--tmpfs $HOME`. */
   readonly extraReadOnlyPaths?: readonly string[];
   /** Optional canonical repo-harness home directory (defaults to `<homeDir>/.repo-harness`); used to deny `<rhHome>/herdr/notify.env`. */
@@ -320,6 +322,9 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   const extraWritableDirs = (input.extraWritableDirs ?? []).map((dir, index) =>
     assertCanonicalPosixPath(dir, `extraWritableDirs[${index}]`, { forbidRoot: true }),
   );
+  const extraProtectedWriteDirs = (input.extraProtectedWriteDirs ?? []).map((dir, index) =>
+    assertCanonicalPosixPath(dir, `extraProtectedWriteDirs[${index}]`, { forbidRoot: true }),
+  );
   const extraReadOnlyPaths = dedupe((input.extraReadOnlyPaths ?? []).map((dir, index) =>
     assertCanonicalPosixPath(dir, `extraReadOnlyPaths[${index}]`, { forbidRoot: true }),
   ));
@@ -349,7 +354,11 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   const requiredWritableDirs = dedupe(requiredWritable);
   const writableDirs = dedupe([...requiredWritableDirs, ...hostWritableDirs]);
 
-  const protectedWriteDirs = dedupe(PROTECTED_WRITE_DIRS_RELATIVE.map(rel => joinHome(homeDir, rel)));
+  const protectedWriteDirs = dedupe([
+    ...PROTECTED_WRITE_DIRS_RELATIVE.map(rel => joinHome(homeDir, rel)),
+    ...(input.editScope !== 'workspace' && repoRoot !== null ? [repoRoot] : []),
+    ...extraProtectedWriteDirs,
+  ]);
   const protectedWriteFiles = dedupe(PROTECTED_WRITE_FILES_RELATIVE.map(rel => joinHome(homeDir, rel)));
 
   const allowedAuthFiles = dedupe(HOST_AUTH_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
@@ -396,6 +405,20 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
 
 function sbplString(value: string): string {
   return JSON.stringify(value);
+}
+
+/**
+ * Required writable subdirectories strictly inside a write-protected `repoRoot`
+ * (e.g. `<repoRoot>/.git` for `orchestrator`/`advisor`) that must be re-allowed
+ * after `repoRoot` is overlaid read-only, unless another protected dir covers them.
+ */
+function reallowedProtectedSubdirs(profile: SeatSandboxProfileV1): readonly string[] {
+  if (profile.editScope === 'workspace' || profile.repoRoot === null) return [];
+  const repoRoot = profile.repoRoot;
+  return profile.requiredWritableDirs.filter(
+    dir => isStrictlyUnder(dir, repoRoot)
+      && !profile.protectedWriteDirs.some(other => other !== repoRoot && isUnderOrEqual(dir, other)),
+  );
 }
 
 /**
@@ -450,6 +473,7 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     ...profile.allowedAuthFiles.map(file => `(literal ${sbplString(file)})`),
   ];
 
+  const reallowedWritableDirs = reallowedProtectedSubdirs(profile);
   const lines = [
     SEAT_SANDBOX_SBPL_HEADER,
     '(version 1)',
@@ -457,6 +481,9 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     '(deny file-write*)',
     `(allow file-write*\n  ${allowWritePredicates.join('\n  ')})`,
     `(deny file-write*\n  ${denyWritePredicates.join('\n  ')})`,
+    ...(reallowedWritableDirs.length > 0
+      ? [`(allow file-write*\n  ${reallowedWritableDirs.map(dir => `(subpath ${sbplString(dir)})`).join('\n  ')})`]
+      : []),
     `(deny file-read-data\n  ${denyReadDataPredicates.join('\n  ')})`,
     `(allow file-read-data\n  ${allowReadDataPredicates.join('\n  ')})`,
     '',
@@ -511,6 +538,9 @@ export function buildBwrapArgv(
   for (const roPath of profile.extraReadOnlyPaths) {
     args.push('--ro-bind-try', roPath, roPath);
   }
+  if (profile.editScope !== 'workspace' && profile.repoRoot !== null && !profile.extraReadOnlyPaths.includes(profile.repoRoot)) {
+    args.push('--ro-bind-try', profile.repoRoot, profile.repoRoot);
+  }
 
   args.push('--tmpfs', profile.sshDir);
   for (const pubKey of profile.sshPublicKeys) {
@@ -530,10 +560,15 @@ export function buildBwrapArgv(
     }
   }
 
-  // Re-bind protected config/auth paths inside writable roots as read-only (e.g. ~/.codex/config.toml).
+  // Re-bind protected config/auth/repo paths inside writable roots as read-only (e.g. ~/.codex/config.toml or read-only repo under /tmp).
   for (const dir of profile.protectedWriteDirs) {
     if (topWritableDirs.some(writable => isUnderOrEqual(dir, writable))) {
       args.push('--ro-bind-try', dir, dir);
+    }
+  }
+  if (profile.repoRoot !== null && topWritableDirs.some(writable => isUnderOrEqual(profile.repoRoot!, writable))) {
+    for (const dir of reallowedProtectedSubdirs(profile)) {
+      args.push('--bind', dir, dir);
     }
   }
   for (const file of profile.protectedWriteFiles) {
@@ -576,6 +611,7 @@ export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandloc
       ...profile.allowedAuthFiles,
       ...profile.hostReadOnlyPaths,
       ...profile.extraReadOnlyPaths,
+      ...(profile.editScope !== 'workspace' && profile.repoRoot !== null ? [profile.repoRoot] : []),
       ...profile.sshPublicKeys,
     ]),
     readWritePaths: dedupe([...profile.writableDirs, ...profile.writableLiteralFiles]),

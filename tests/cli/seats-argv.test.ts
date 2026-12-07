@@ -5326,8 +5326,9 @@ process.exit(0);
     const worktree = join(root, "worktree");
     const scratch = join(root, "tmp");
     try {
-      for (const dir of [join(home, ".repo-harness"), repo, scratch]) mkdirSync(dir, { recursive: true });
+      for (const dir of [join(home, ".repo-harness"), join(home, ".pi", "agent"), repo, scratch]) mkdirSync(dir, { recursive: true });
       writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({ seats }));
+      writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ shellPath: stubShell(home, "good-shell", GOOD_PROBE_OUTPUT) }));
       git(repo, "init", "-q");
       git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init");
       git(repo, "worktree", "add", "-q", worktree);
@@ -5336,7 +5337,8 @@ process.exit(0);
         version: 1, authorizationRevision: 0,
         repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, accessMode: "read_only", source: "manual", registeredAt: at, lastSeenAt: at, panePrefix: "rh" }],
       }));
-      const env: NodeJS.ProcessEnv = { ...process.env, ...registryEnv(home), TMPDIR: scratch };
+      const { PI_CODING_AGENT_DIR: _piDir, ...baseEnv } = process.env;
+      const env: NodeJS.ProcessEnv = { ...baseEnv, ...registryEnv(home), TMPDIR: scratch };
 
       // 1) darwin: Codex worker uses outer Seatbelt + `-s danger-full-access`, includes worktree & git common dir, and exposes unwrapped agentArgv + sandboxWrap.
       const darwinWorker = await effectiveSeatLaunch("worker", { repositoryId: "1186405141", issue: "4049" }, env, worktree, {
@@ -5355,16 +5357,38 @@ process.exit(0);
       expect(darwinWorker.agentArgv).not.toContain("workspace-write");
       expect(darwinWorker.sandboxWrap(["/bin/true"])).toEqual(["/usr/bin/sandbox-exec", "-f", policyPath, "/bin/true"]);
 
-      // 2) darwin: orchestrator omits repoRoot while including gitCommonDir; reviewer omits both repoRoot and gitCommonDir.
+      // 2) darwin: orchestrator denies repoRoot while re-allowing gitCommonDir; reviewer denies worktree & gitCommonDir and omits raw /tmp; advisor gets /tmp/rh-triage only.
       const darwinOrch = await effectiveSeatLaunch("orchestrator", {}, env, repo, { platform: "darwin", providerUnavailable });
       const orchPolicy = readFileSync(darwinOrch.launch.argv[2]!, "utf8");
-      expect(orchPolicy).not.toContain(`(subpath ${JSON.stringify(realpathSync(repo))})`);
-      expect(orchPolicy).toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
+      const orchDenyIdx = orchPolicy.indexOf("(deny file-write*\n");
+      const orchReallowIdx = orchPolicy.indexOf("(allow file-write*\n", orchDenyIdx);
+      expect(orchDenyIdx).toBeGreaterThan(-1);
+      expect(orchReallowIdx).toBeGreaterThan(orchDenyIdx);
+      expect(orchPolicy.slice(orchDenyIdx, orchReallowIdx)).toContain(`(subpath ${JSON.stringify(realpathSync(repo))})`);
+      expect(orchPolicy.slice(orchReallowIdx, orchPolicy.indexOf("(deny file-read-data"))).toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
 
       const darwinRev = await effectiveSeatLaunch("reviewer", { pr: "4049" }, env, worktree, { platform: "darwin", providerUnavailable });
-      const revPolicy = readFileSync(darwinRev.launch.argv[2]!, "utf8");
-      expect(revPolicy).not.toContain(`(subpath ${JSON.stringify(realpathSync(worktree))})`);
-      expect(revPolicy).not.toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
+      const revPolicyPath = darwinRev.launch.argv[2]!;
+      const revPolicy = readFileSync(revPolicyPath, "utf8");
+      const revAllowBlock = revPolicy.slice(revPolicy.indexOf("(allow file-write*\n"), revPolicy.indexOf("(deny file-write*\n"));
+      const revDenyBlock = revPolicy.slice(revPolicy.indexOf("(deny file-write*\n"), revPolicy.indexOf("(deny file-read-data"));
+      const posixTmp = realpathSync("/tmp");
+      expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(realpathSync(worktree))})`);
+      expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
+      expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(posixTmp)})`);
+      expect(revDenyBlock).toContain(`(subpath ${JSON.stringify(realpathSync(worktree))})`);
+      expect(revDenyBlock).toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
+      if (process.platform === "darwin") {
+        expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo no > "${join(worktree, "pwn.txt")}"`], { encoding: "utf8" }).status).not.toBe(0);
+        expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo no > "${join(repo, ".git", "pwn")}"`], { encoding: "utf8" }).status).not.toBe(0);
+        expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo ok > "${join(scratch, "rev.txt")}"`], { encoding: "utf8" }).status).toBe(0);
+      }
+
+      const darwinAdvisor = await effectiveSeatLaunch("advisor", {}, env, repo, { platform: "darwin", providerUnavailable });
+      const advPolicy = readFileSync(darwinAdvisor.launch.argv[2]!, "utf8");
+      const advAllowBlock = advPolicy.slice(advPolicy.indexOf("(allow file-write*\n"), advPolicy.indexOf("(deny file-write*\n"));
+      expect(advAllowBlock).not.toContain(`(subpath ${JSON.stringify(posixTmp)})`);
+      expect(advAllowBlock).toContain(`(subpath ${JSON.stringify(join(posixTmp, "rh-triage"))})`);
 
       // 3) dry-run (`prepareFleet: false`) writes no policy file on disk.
       const dryScratch = join(root, "dry-tmp");
@@ -5376,11 +5400,37 @@ process.exit(0);
       expect(drySbIdx).toBeGreaterThan(-1);
       expect(existsSync(dryCouncil.launch.argv[drySbIdx + 2]!)).toBe(false);
 
-      // 4) linux: wraps with bwrap (`--ro-bind / /`, `--tmpfs home`) and keeps Codex `-s workspace-write` / `read-only`.
+      // 4) linux: wraps with bwrap (`--ro-bind / /`, `--tmpfs home`), keeps Codex `-s workspace-write` / `read-only`,
+      // and mounts non-worker checkouts & read-only git common dirs under $HOME with .env masked.
       const linuxWorker = await effectiveSeatLaunch("worker", {}, env, worktree, { platform: "linux", prepareFleet: false, providerUnavailable });
       expect(linuxWorker.launch.argv[0]).toBe("bwrap");
       expect(linuxWorker.launch.argv).toContain("workspace-write");
       expect(linuxWorker.launch.argv).toContain("REPO_HARNESS_SEAT_SANDBOX=linux");
+
+      const homeRepo = join(home, "projects", "home-repo");
+      mkdirSync(homeRepo, { recursive: true });
+      git(homeRepo, "init", "-q");
+      git(homeRepo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init");
+      writeFileSync(join(homeRepo, ".env"), "HOME_REPO_SECRET=1\n");
+      const linuxHomeRev = await effectiveSeatLaunch("reviewer", { pr: "4049" }, env, homeRepo, { platform: "linux", prepareFleet: false, providerUnavailable });
+      const revTmpfsIdx = linuxHomeRev.launch.argv.indexOf("--tmpfs");
+      const revRepoIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(homeRepo));
+      const revGitIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(join(homeRepo, ".git")));
+      const revEnvIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(join(homeRepo, ".env")));
+      expect(revRepoIdx).toBeGreaterThan(revTmpfsIdx);
+      expect(linuxHomeRev.launch.argv[revRepoIdx - 1]).toBe("--ro-bind-try");
+      expect(revGitIdx).toBeGreaterThan(revTmpfsIdx);
+      expect(linuxHomeRev.launch.argv[revGitIdx - 1]).toBe("--ro-bind-try");
+      expect(revEnvIdx).toBeGreaterThan(revRepoIdx);
+      expect(linuxHomeRev.launch.argv[revEnvIdx - 2]).toBe("--ro-bind");
+      expect(linuxHomeRev.launch.argv[revEnvIdx - 1]).toBe("/dev/null");
+
+      const linuxHomeOrch = await effectiveSeatLaunch("orchestrator", {}, env, homeRepo, { platform: "linux", prepareFleet: false, providerUnavailable });
+      const orchRepoIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(homeRepo));
+      const orchGitIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(join(homeRepo, ".git")));
+      expect(linuxHomeOrch.launch.argv[orchRepoIdx - 1]).toBe("--ro-bind-try");
+      expect(linuxHomeOrch.launch.argv[orchGitIdx - 1]).toBe("--bind");
+      expect(linuxHomeOrch.launch.argv).toContain(realpathSync(join(homeRepo, ".env")));
 
       // 5) win32: stays unwrapped so Windows safety-hook remains the active guard; Codex keeps `-s workspace-write`.
       const winWorker = await effectiveSeatLaunch("worker", {}, env, worktree, { platform: "win32", providerUnavailable });

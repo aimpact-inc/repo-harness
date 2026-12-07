@@ -173,6 +173,73 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     });
     expect(noneScope.requiredWritableDirs).toEqual(['/tmp/seat-tmp/handoff']);
 
+    // Read-only seats protect repoRoot and extraProtectedWriteDirs even under a writable tmpDir, while re-allowing <repoRoot>/.git when required.
+    const roUnderTmp = buildSeatSandboxProfile({
+      host: 'codex',
+      editScope: 'tmp_only',
+      homeDir: '/home/dev',
+      tmpDir: '/tmp',
+      repoRoot: '/tmp/repo-wt-1',
+      extraProtectedWriteDirs: ['/tmp/repo/.git'],
+    });
+    expect(roUnderTmp.protectedWriteDirs).toContain('/tmp/repo-wt-1');
+    expect(roUnderTmp.protectedWriteDirs).toContain('/tmp/repo/.git');
+    const roSbpl = renderSeatbeltProfile(roUnderTmp);
+    expect(roSbpl.indexOf('(deny file-write*\n')).toBeGreaterThan(roSbpl.indexOf('(allow file-write*\n'));
+    expect(roSbpl.slice(roSbpl.indexOf('(deny file-write*\n'))).toContain('(subpath "/tmp/repo-wt-1")');
+    expect(roSbpl.slice(roSbpl.indexOf('(deny file-write*\n'))).toContain('(subpath "/tmp/repo/.git")');
+    const roBwrap = buildBwrapArgv(roUnderTmp, ['/usr/bin/codex']);
+    const tmpBindIdx = roBwrap.indexOf('--bind');
+    expect(roBwrap.slice(tmpBindIdx)).toEqual(expect.arrayContaining(['--ro-bind-try', '/tmp/repo-wt-1', '/tmp/repo/.git']));
+
+    const orchUnderTmp = buildSeatSandboxProfile({
+      host: 'claude',
+      editScope: 'tmp_only',
+      homeDir: '/home/dev',
+      tmpDir: '/tmp',
+      repoRoot: '/tmp/repo-main',
+      extraWritableDirs: ['/tmp/repo-main/.git'],
+    });
+    const orchSbpl = renderSeatbeltProfile(orchUnderTmp);
+    const orchDenyIdx = orchSbpl.indexOf('(deny file-write*\n');
+    const orchReallowIdx = orchSbpl.indexOf('(allow file-write*\n', orchDenyIdx);
+    expect(orchReallowIdx).toBeGreaterThan(orchDenyIdx);
+    expect(orchSbpl.slice(orchReallowIdx, orchSbpl.indexOf('(deny file-read-data'))).toContain('(subpath "/tmp/repo-main/.git")');
+    const orchBwrap = buildBwrapArgv(orchUnderTmp, ['/usr/bin/claude']);
+    const orchRoRepoIdx = orchBwrap.lastIndexOf('/tmp/repo-main');
+    const orchRwGitIdx = orchBwrap.lastIndexOf('/tmp/repo-main/.git');
+    expect(orchRwGitIdx).toBeGreaterThan(orchRoRepoIdx);
+    expect(orchBwrap[orchRwGitIdx - 2]).toBe('--bind');
+
+    // Linux read-only checkouts under $HOME are mounted read-only after --tmpfs $HOME and included in Landlock readOnlyPaths.
+    const homeRo = buildSeatSandboxProfile({
+      host: 'codex',
+      editScope: 'tmp_only',
+      homeDir: '/home/dev',
+      tmpDir: '/tmp/seat-tmp',
+      repoRoot: '/home/dev/projects/repo',
+      extraReadOnlyPaths: ['/home/dev/projects/repo/.git'],
+      extraProtectedWriteDirs: ['/home/dev/projects/repo/.git'],
+      discoveredMaskedFiles: ['/home/dev/projects/repo/.env'],
+    });
+    const homeRoBwrap = buildBwrapArgv(homeRo, ['/usr/bin/codex']);
+    const tmpfsHomeIdx = homeRoBwrap.indexOf('--tmpfs');
+    const roHomeRepoIdx = homeRoBwrap.indexOf('/home/dev/projects/repo');
+    const roHomeGitIdx = homeRoBwrap.indexOf('/home/dev/projects/repo/.git');
+    const maskEnvIdx = homeRoBwrap.indexOf('/home/dev/projects/repo/.env');
+    expect(roHomeRepoIdx).toBeGreaterThan(tmpfsHomeIdx);
+    expect(homeRoBwrap[roHomeRepoIdx - 1]).toBe('--ro-bind-try');
+    expect(roHomeGitIdx).toBeGreaterThan(tmpfsHomeIdx);
+    expect(homeRoBwrap[roHomeGitIdx - 1]).toBe('--ro-bind-try');
+    expect(maskEnvIdx).toBeGreaterThan(roHomeRepoIdx);
+    expect(homeRoBwrap[maskEnvIdx - 2]).toBe('--ro-bind');
+    expect(homeRoBwrap[maskEnvIdx - 1]).toBe('/dev/null');
+    const homeRoLandlock = buildLandlockRuleset(homeRo);
+    expect(homeRoLandlock.readOnlyPaths).toContain('/home/dev/projects/repo');
+    expect(homeRoLandlock.readOnlyPaths).toContain('/home/dev/projects/repo/.git');
+    expect(homeRoLandlock.protectedWritePaths).toContain('/home/dev/projects/repo');
+    expect(homeRoLandlock.protectedWritePaths).toContain('/home/dev/projects/repo/.git');
+
     const env = { PATH: '/usr/bin', WEBHOOK_KEY: 'secret', CLOUDFLARE_API_TOKEN: 'cf', OSC7577_TOKEN: 'tok', KEEP: '1' };
     const scrubbed = scrubSandboxEnv(env, 'darwin');
     expect(scrubbed.WEBHOOK_KEY).toBeUndefined();
@@ -254,6 +321,27 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
         platform: 'linux',
       });
       expect(withSharedTmp.maskedReadFiles).toEqual([join(repo, '.env'), join(repo, 'a/b/c/d/.env')]);
+
+      // Linux tmp_only seats still scan read-only checkouts under $HOME so .env files stay masked while the checkout is mounted read-only.
+      const homeRoRepo = join(home, 'projects/ro-repo');
+      mkdirSync(homeRoRepo, { recursive: true });
+      writeFileSync(join(homeRoRepo, '.env'), 'RO_SECRET=1\n');
+      const homeRoPrepared = prepareSeatSandboxLaunch({
+        host: 'codex',
+        editScope: 'tmp_only',
+        homeDir: home,
+        tmpDir: scratch,
+        repoRoot: homeRoRepo,
+        commandArgv: ['/usr/bin/env', 'codex'],
+        platform: 'linux',
+        dryRun: true,
+      });
+      if (homeRoPrepared.platform !== 'linux') throw new Error('Expected linux');
+      expect(homeRoPrepared.profile.maskedReadFiles).toEqual([join(homeRoRepo, '.env')]);
+      expect(homeRoPrepared.landlock.readOnlyPaths).toContain(homeRoRepo);
+      expect(homeRoPrepared.argv).toContain(homeRoRepo);
+      expect(homeRoPrepared.argv).toContain(join(homeRoRepo, '.env'));
+
       expect(prepared.argv).toContain('--tmpfs');
       expect(prepared.argv).toContain(home);
       expect(prepared.argv).not.toContain('--bind-try');
@@ -585,6 +673,37 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
 
       expect(runUnder('tmp_only', ['/bin/sh', '-c', `echo no > "${join(repo, 'src/denied.txt')}"`]).status).not.toBe(0);
       expect(runUnder('tmp_only', ['/bin/sh', '-c', `echo yes > "${join(scratch, 'advisor.txt')}"`]).status).toBe(0);
+
+      // Even when a read-only checkout sits under writable tmpDir, repoRoot stays write-denied while an explicitly re-allowed .git dir stays writable.
+      const tmpRepo = join(scratch, 'wt-inside-tmp');
+      const tmpRepoGit = join(tmpRepo, '.git');
+      mkdirSync(tmpRepoGit, { recursive: true });
+      const tmpRepoTracked = join(tmpRepo, 'tracked.txt');
+      writeFileSync(tmpRepoTracked, 'KEEP\n');
+      const runUnderTmpRepo = (argv: readonly string[], extraWritableDirs: readonly string[] = []) => {
+        const prepared = prepareSeatSandboxLaunch({
+          host: 'codex',
+          editScope: 'tmp_only',
+          homeDir: home,
+          tmpDir: scratch,
+          repoRoot: tmpRepo,
+          extraWritableDirs,
+          policyDir: policies,
+          commandArgv: argv,
+          platform: 'darwin',
+        });
+        return spawnSync(prepared.argv[0]!, prepared.argv.slice(1), {
+          cwd: tmpRepo,
+          env: { ...prepared.env, HOME: home, TMPDIR: scratch },
+          encoding: 'utf8',
+        });
+      };
+      expect(runUnderTmpRepo(['/bin/sh', '-c', `echo pwn > "${tmpRepoTracked}"`]).status).not.toBe(0);
+      expect(runUnderTmpRepo(['/bin/rm', tmpRepoTracked]).status).not.toBe(0);
+      expect(readFileSync(tmpRepoTracked, 'utf8')).toBe('KEEP\n');
+      expect(runUnderTmpRepo(['/bin/sh', '-c', `echo pwn > "${join(tmpRepoGit, 'FETCH_HEAD')}"`]).status).not.toBe(0);
+      expect(runUnderTmpRepo(['/bin/sh', '-c', `echo ok > "${join(tmpRepoGit, 'FETCH_HEAD')}"`], [tmpRepoGit]).status).toBe(0);
+      expect(runUnderTmpRepo(['/bin/sh', '-c', `echo pwn > "${tmpRepoTracked}"`], [tmpRepoGit]).status).not.toBe(0);
 
       expect(runUnder('none', ['/bin/sh', '-c', `echo no > "${join(repo, 'src/denied.txt')}"`], [extraHandoff]).status).not.toBe(0);
       expect(runUnder('none', ['/bin/sh', '-c', `echo no > "${join(scratch, 'denied.txt')}"`], [extraHandoff]).status).not.toBe(0);
