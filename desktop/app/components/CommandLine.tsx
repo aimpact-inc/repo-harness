@@ -1,55 +1,47 @@
-import { Clipboard, signal, Text, View } from "nsh";
+import { Clipboard, signal, Text } from "nsh";
 import { t } from "../i18n";
 import { Button, Card, Icon, type ButtonSize, type ButtonVariant } from "../ui";
 
 export interface CopyButtonProps {
   readonly value: string;
-  /** The idle label (default: "Copy"). */
+  /** The idle label (default: the app's "Copy"). */
   readonly label?: string;
   readonly variant?: ButtonVariant;
   readonly size?: ButtonSize;
   readonly testID?: string;
 }
 
-const STATUS_RESET_MS = 1800;
-
-/** Copies `value` to the clipboard; for 1.8 s its label says whether the copy worked. */
+/** Copies `value` to the clipboard; the label says `Copied` or `Copy failed` for 1.8 s, then returns. */
 export function CopyButton(props: CopyButtonProps) {
   const status = signal<"idle" | "copied" | "failed">("idle");
-
-  const show = (next: "copied" | "failed") => {
+  const settle = (next: "copied" | "failed") => {
     status.set(next);
-    setTimeout(() => status.set("idle"), STATUS_RESET_MS);
+    setTimeout(() => status.set("idle"), 1800);
   };
-
-  const label = () =>
-    status() === "copied" ? t("copy.copied") : status() === "failed" ? t("copy.failed") : props.label ?? t("copy.idle");
-
+  const copy = () => {
+    void Clipboard.writeText(props.value).then(
+      (res) => settle(res === "failed" ? "failed" : "copied"),
+      () => settle("failed"),
+    );
+  };
   return (
-    <Button
-      testID={props.testID}
-      variant={props.variant ?? "outline"}
-      size={props.size ?? "sm"}
-      onPress={() => {
-        void Clipboard.writeText(props.value)
-          .then((res) => show(res === "failed" ? "failed" : "copied"))
-          .catch(() => show("failed"));
-      }}
-    >
+    <Button testID={props.testID} variant={props.variant ?? "outline"} size={props.size ?? "sm"} onPress={copy}>
       <Icon name={status() === "copied" ? "check" : "copy"} />
-      {label()}
+      {status() === "copied"
+        ? t("copy.copied")
+        : status() === "failed"
+          ? t("copy.failed")
+          : (props.label ?? t("copy.idle"))}
     </Button>
   );
 }
 
-/** A shell command on one line in a muted well, `$` before it and a `CopyButton` after it. */
+/** A shell command on one `muted` line, `$`-prompted in the mono face, with its copy button. */
 export function CommandLine(props: { readonly command: string; readonly copyLabel?: string }) {
   return (
-    <Card variant="muted" size="xs" class="flex-row items-center justify-between py-1 pr-1">
-      <View class="min-w-0 flex-1 flex-row items-baseline gap-2">
-        <Text class="font-mono text-sm text-muted-foreground">$</Text>
-        <Text class="min-w-0 flex-1 font-mono text-sm text-foreground">{props.command}</Text>
-      </View>
+    <Card variant="muted" size="xs" class="flex-row items-center justify-between gap-2 py-1 pl-3 pr-1">
+      <Text class="font-mono text-xs text-muted-foreground">$</Text>
+      <Text class="min-w-0 flex-1 font-mono text-xs text-foreground">{props.command}</Text>
       <CopyButton value={props.command} label={props.copyLabel} variant="ghost" />
     </Card>
   );

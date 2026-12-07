@@ -84,7 +84,9 @@ mount(() => (
       <Button testID="btn-destructive" variant="destructive">Destructive</Button>
       <Button testID="btn-default-selected" selected>Selected Default</Button>
       <Button testID="btn-destructive-selected" variant="destructive" selected>Selected Destructive</Button>
+      <Button testID="btn-outline-selected" variant="outline" selected>Selected Outline</Button>
       <Button testID="btn-link" variant="link">Link</Button>
+      <Button testID="btn-link-selected" variant="link" selected>Selected Link</Button>
       <Button testID="btn-sm" size="sm">Small</Button>
       <Button testID="btn-lg" size="lg">Large</Button>
     </View>
@@ -126,6 +128,7 @@ mount(() => (
       </CardHeader>
       <CardContent>
         <Input testID="cjk-input" accessibilityLabel="CJK" placeholder="CJK" />
+        <Input testID="mono-input" mono accessibilityLabel="Model" placeholder="model-id" />
       </CardContent>
     </Card>
 
