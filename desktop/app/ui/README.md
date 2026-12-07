@@ -90,6 +90,8 @@ NSH has no DOM, no `asChild` and no CSS cascade, so a few shapes differ. Each ke
 - **`Select` takes `items`** (`{ value, title }[]`) instead of `SelectItem` children: NSH's select draws the list
   itself.
 - **`Tooltip` takes `content`** (a string), the trigger as its child.
+- **`Button` takes `role="link"`** where shadcn/ui writes `<Button asChild><a>`: a `link` button that opens a page
+  outside the app is read as a link.
 - **No inherited text color**: NSH text does not inherit from a parent view, so a control passes its foreground to
   its children through the `Foreground` context, and `renderContent()` wraps a bare string child in a styled `Text`.
 - **`leading-snug` where shadcn/ui writes `leading-none`** (`Badge`, `Label`, `Switch`, `Checkbox`, `RadioGroup`,

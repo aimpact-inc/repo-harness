@@ -1,8 +1,7 @@
 import { Scroll, Text, View, type JSX } from "nsh";
 import { flowSteps, type ArchitectureMapNodeV1, type ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_MONO } from "../../theme/fonts";
-import { RhBadge, RhButton, RhCard } from "../../legacy-ui";
+import { Badge, Button, Card } from "../../ui";
 import {
   FixCommand,
   FactList,
@@ -238,17 +237,17 @@ function TodayCommits(props: { readonly map: ArchitectureMapV1; readonly ids: Re
   return (
     <If
       when={changes().state === "ok"}
-      else={<Text class="text-[12px] text-muted-foreground">{unavailableText()}</Text>}
+      else={<Text class="text-xs text-muted-foreground">{unavailableText()}</Text>}
     >
       <If
         when={commits().length > 0}
-        else={<Text class="text-[12px] text-muted-foreground">{t("architecture.modules.changes.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.modules.changes.none")}</Text>}
       >
         <View class="gap-1">
           <Each of={commits()} key={(c) => c.sha}>
             {(commit) => (
-              <Text class="text-[13px] text-foreground">
-                <Text style={{ fontFamily: FONT_MONO }}>{commit().sha.slice(0, 7)}</Text> {commit().subject}
+              <Text class="text-sm text-foreground">
+                <Text class="font-mono">{commit().sha.slice(0, 7)}</Text> {commit().subject}
               </Text>
             )}
           </Each>
@@ -333,16 +332,16 @@ function PullRequestImpact(props: {
   if (pullRequests().state === "unavailable") {
     const reason = (pullRequests() as { readonly reason: string }).reason;
     return (
-      <Text class="text-[12px] text-muted-foreground">
+      <Text class="text-xs text-muted-foreground">
         {t(`architecture.layer.pull_requests.${reason}` as OperatorMessageKey)}
       </Text>
     );
   }
   const c = chosen();
-  if (!c) return <Text class="text-[12px] text-muted-foreground">{t("architecture.inspector.none")}</Text>;
+  if (!c) return <Text class="text-xs text-muted-foreground">{t("architecture.inspector.none")}</Text>;
   if (c.impact.state === "unavailable") {
     return (
-      <Text class="text-[12px] text-muted-foreground">
+      <Text class="text-xs text-muted-foreground">
         {c.impact.reason === "archctx_error"
           ? t("architecture.layer.pull_requests.pr.archctx_error", { code: archctxCode(c.impact) })
           : t(`architecture.layer.pull_requests.pr.${c.impact.reason}` as OperatorMessageKey)}
@@ -353,14 +352,14 @@ function PullRequestImpact(props: {
     <If
       when={prFacts().length > 0}
       else={
-        <Text class="text-[12px] text-muted-foreground">
+        <Text class="text-xs text-muted-foreground">
           {t("architecture.modules.impact.none", { number: c.number })}
         </Text>
       }
     >
       <View class="gap-1">
         <Each of={prFacts()} key={(f) => f.key}>
-          {(f) => <Text class="text-[13px] text-foreground">{f().text}</Text>}
+          {(f) => <Text class="text-sm text-foreground">{f().text}</Text>}
         </Each>
       </View>
     </If>
@@ -390,9 +389,9 @@ function ModuleDetails(props: {
 
   return (
     <View testID="arch-module-details" class="gap-2">
-      <Text class="text-[11px] font-semibold text-brand-text">{props.node.domain ?? ""}</Text>
-      <Text class="text-[15px] font-semibold text-strong">{props.node.name}</Text>
-      <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+      <Text class="text-xs font-semibold text-brand-text">{props.node.domain ?? ""}</Text>
+      <Text class="text-base font-semibold text-strong">{props.node.name}</Text>
+      <Text class="font-mono text-xs text-muted-foreground">
         {props.node.id}
         {props.map.sizes.state === "ok"
           ? ` · ${
@@ -409,7 +408,7 @@ function ModuleDetails(props: {
       <InspectorSectionHeading title={t("architecture.layer.violations")} />
       <If
         when={facts().length > 0}
-        else={<Text class="text-[12px] text-muted-foreground">{t("architecture.inspector.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.inspector.none")}</Text>}
       >
         <FactList facts={facts()} layer="violations" source />
       </If>
@@ -432,7 +431,7 @@ function ModuleDetails(props: {
       <If
         when={props.map.layers.tests.state === "ok"}
         else={
-          <Text class="text-[12px] text-muted-foreground">
+          <Text class="text-xs text-muted-foreground">
             {t(
               `architecture.layer.tests.${(props.map.layers.tests as { readonly reason: string }).reason}` as OperatorMessageKey,
             )}
@@ -441,10 +440,10 @@ function ModuleDetails(props: {
       >
         <If
           when={testEntry()}
-          else={<Text class="text-[12px] text-muted-foreground">{t("architecture.modules.tests.none")}</Text>}
+          else={<Text class="text-xs text-muted-foreground">{t("architecture.modules.tests.none")}</Text>}
         >
           {(entry) => (
-            <Text class="text-[13px] text-foreground">
+            <Text class="text-sm text-foreground">
               {t("architecture.layer.node.tests", {
                 files: entry().files,
                 passed: entry().passed,
@@ -460,16 +459,16 @@ function ModuleDetails(props: {
       <InspectorSectionHeading title={t("architecture.layer.decisions")} />
       <If
         when={decisions().length > 0}
-        else={<Text class="text-[12px] text-muted-foreground">{t("architecture.inspector.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.inspector.none")}</Text>}
       >
         <View class="gap-1">
           <Each of={decisions()} key={(item) => item.id}>
             {(item) => (
-              <Text class="text-[13px] text-foreground">
+              <Text class="text-sm text-foreground">
                 {item().status === null
                   ? item().title
                   : t("architecture.layer.node.decision", { title: item().title, status: item().status! })}{" "}
-                · <Text style={{ fontFamily: FONT_MONO }}>{item().path}</Text>
+                · <Text class="font-mono">{item().path}</Text>
               </Text>
             )}
           </Each>
@@ -485,39 +484,33 @@ function ModuleDetails(props: {
         </View>
       </If>
 
-      <RhButton
-        testID="arch-open-module"
-        size="sm"
-        variant="outline"
-        label={t("architecture.map.open")}
-        onPress={() => props.onModule(props.node.id)}
-      />
+      <Button testID="arch-open-module" size="sm" variant="outline" onPress={() => props.onModule(props.node.id)}>
+        {t("architecture.map.open")}
+      </Button>
 
       <InspectorSectionHeading
         title={t("architecture.modules.relations", { count: props.relations.length })}
       />
       <If
         when={props.relations.length > 0}
-        else={<Text class="text-[12px] text-muted-foreground">{t("architecture.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.none")}</Text>}
       >
         <View class="gap-1">
           <Each of={props.relations} key={(r) => r.id}>
             {(row) => (
               <View class="flex-row flex-wrap items-center gap-1.5">
-                <RhBadge
-                  tone="neutral"
-                  mono
-                  label={t(`architecture.modules.direction.${row().direction}` as OperatorMessageKey)}
-                />
-                <Text class="text-[13px] text-foreground">
+                <Badge variant="secondary">
+                  {t(`architecture.modules.direction.${row().direction}` as OperatorMessageKey)}
+                </Badge>
+                <Text class="text-sm text-foreground">
                   {names().get(row().other) ?? row().other}
                   {row().holder !== row().other && row().holder !== props.node.id
                     ? ` (${names().get(row().holder) ?? row().holder})`
                     : ""}
                 </Text>
-                <RhBadge tone="neutral" mono label={row().kind} />
+                <Badge variant="secondary">{row().kind}</Badge>
                 <If when={row().imports !== null}>
-                  <Text class="text-[11px] text-muted-foreground tabular-nums" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="font-mono text-xs text-muted-foreground tabular-nums">
                     · {t("architecture.map.imports", { count: row().imports! })}
                   </Text>
                 </If>
@@ -620,15 +613,15 @@ export function ArchitectureModules(props: {
         onSelect={props.onSelect}
         legend={modulesLegend(props.map, layout(), marks(), props.layer)}
       />
-      <RhCard class="w-80 shrink-0 p-3">
+      <Card size="xs" class="w-80 shrink-0">
         <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
           {props.side}
           <If
             when={selected()}
             else={
               <View class="gap-1">
-                <Text class="text-[12px] text-muted-foreground">{t("architecture.map.pick")}</Text>
-                <Text class="text-[12px] text-muted-foreground">
+                <Text class="text-xs text-muted-foreground">{t("architecture.map.pick")}</Text>
+                <Text class="text-xs text-muted-foreground">
                   {t("architecture.map.counts", {
                     nodes: counted(props.map.nodes.length, "node"),
                     relations: counted(props.map.relations.length, "relation"),
@@ -661,7 +654,7 @@ export function ArchitectureModules(props: {
             )}
           </If>
         </Scroll>
-      </RhCard>
+      </Card>
     </View>
   );
 }

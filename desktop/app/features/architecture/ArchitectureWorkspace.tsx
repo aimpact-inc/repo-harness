@@ -1,5 +1,4 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
-import type { SelectItem } from "nsh/base";
 import type { Json } from "archctx-contracts";
 import type {
   ModuleDetailV1,
@@ -18,8 +17,32 @@ import {
 } from "@rh/core/operator/architecture";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { CommandLine, CopyButton, RhBadge, RhButton, RhCard, RhEmptyState, RhSelect, RhSpinner, type SemanticTone } from "../../legacy-ui";
+import { FONT_DISPLAY } from "../../theme/fonts";
+import { CommandLine, CopyButton } from "../../components/CommandLine";
+import {
+  Alert,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Empty,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  EmptyDescription,
+  Icon,
+  Item,
+  Select,
+  Spinner,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  type BadgeVariant,
+  type SelectOption,
+} from "../../ui";
 import {
   ArchitectureHistory,
   type HistoryReader,
@@ -170,36 +193,53 @@ function ReadStatusBanner(props: {
   readonly read: ReadState<unknown>;
   readonly loadingKey: OperatorMessageKey;
 }) {
-  if (props.read.error !== null) {
-    return (
-      <RhCard testID="arch-read-error" class="p-3 border-border bg-danger-tint">
-        <Text class="text-[13px] text-danger-text">
-          {t(
-            props.read.value === null ? "architecture.failed" : "architecture.refreshFailed",
-            { code: props.read.error },
-          )}
-        </Text>
-      </RhCard>
-    );
-  }
-  if (props.read.value === null) {
-    return (
-      <View class="flex-row items-center gap-2 p-3">
-        <RhSpinner label={t(props.loadingKey)} />
-      </View>
-    );
-  }
-  return null;
+  // A component body runs once: the branches are bindings so the banner follows the read.
+  return (
+    <If
+      when={props.read.error}
+      else={
+        <If when={props.read.value === null}>
+          <View class="p-3">
+            <Spinner label={t(props.loadingKey)} />
+          </View>
+        </If>
+      }
+    >
+      {(error) => (
+        <Alert testID="arch-read-error" variant="destructive">
+          <AlertTitle>
+            {t(props.read.value === null ? "architecture.failed" : "architecture.refreshFailed", {
+              code: error(),
+            })}
+          </AlertTitle>
+        </Alert>
+      )}
+    </If>
+  );
 }
 
-const STATE_TONE: Readonly<Record<string, SemanticTone>> = {
-  valid: "ok",
-  fresh: "ok",
-  present: "ok",
-  invalid: "danger",
+function EmptyState(props: { readonly title: string; readonly body?: string }) {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <Icon name="square-kanban" class="size-5 text-muted-foreground" />
+        </EmptyMedia>
+        <EmptyTitle>{props.title}</EmptyTitle>
+        <If when={props.body}>{(body) => <EmptyDescription>{body()}</EmptyDescription>}</If>
+      </EmptyHeader>
+    </Empty>
+  );
+}
+
+const STATE_BADGE: Readonly<Record<string, BadgeVariant>> = {
+  valid: "success",
+  fresh: "success",
+  present: "success",
+  invalid: "destructive",
   stale: "warning",
   pending: "warning",
-  unknown: "unknown",
+  unknown: "outline",
 };
 
 function ModuleStates(props: { readonly state: ModuleState }) {
@@ -210,12 +250,11 @@ function ModuleStates(props: { readonly state: ModuleState }) {
         {(kind) => {
           const val = () => props.state[kind()];
           return (
-            <RhBadge
-              tone={STATE_TONE[val()] ?? "neutral"}
-              label={`${t(`architecture.state.${kind()}` as OperatorMessageKey)}: ${t(
+            <Badge variant={STATE_BADGE[val()] ?? "secondary"}>
+              {`${t(`architecture.state.${kind()}` as OperatorMessageKey)}: ${t(
                 `architecture.value.${val()}` as OperatorMessageKey,
               )}`}
-            />
+            </Badge>
           );
         }}
       </Each>
@@ -238,44 +277,47 @@ function ModuleList(props: {
   return (
     <If
       when={domainEntries().length > 0}
-      else={<RhEmptyState title={t("architecture.empty")} />}
+      else={<EmptyState title={t("architecture.empty")} />}
     >
       <Scroll testID="arch-module-list" class="flex-1" contentClass="gap-4 pb-4">
         <Each of={domainEntries()} key={([domain]) => domain}>
           {(entry) => (
-            <RhCard class="p-4 gap-3">
-              <View class="flex-row items-center justify-between border-b border-hairline pb-2">
-                <Text class="text-[15px] font-semibold text-strong">{entry()[0]}</Text>
-                <RhBadge tone="neutral" mono label={String(entry()[1].length)} />
-              </View>
-              <View class="gap-2">
+            <Card size="sm">
+              <CardHeader class="flex-row items-start justify-between gap-2">
+                <View class="min-w-0 flex-1">
+                  <CardTitle>{entry()[0]}</CardTitle>
+                </View>
+                <Badge variant="secondary">{String(entry()[1].length)}</Badge>
+              </CardHeader>
+              <CardContent class="gap-2">
                 <Each of={entry()[1]} key={(m) => m.id}>
                   {(mod) => (
-                    <View
+                    <Item
                       testID={`arch-module-row-${mod().id}`}
-                      class="flex-row flex-wrap items-center justify-between gap-2 rounded border border-hairline bg-recessed px-3 py-2"
+                      variant="muted"
+                      size="sm"
+                      class="flex-wrap justify-between gap-2"
                     >
                       <View class="flex-row flex-wrap items-center gap-2 min-w-0">
-                        <RhButton
+                        <Button
                           testID={`arch-open-module-${mod().id}`}
                           size="sm"
                           variant="outline"
-                          label={mod().name}
                           onPress={() => props.onModule(mod().id)}
-                        />
-                        <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-                          {mod().id}
-                        </Text>
-                        <Text class="text-[11px] text-muted-foreground">
+                        >
+                          {mod().name}
+                        </Button>
+                        <Text class="font-mono text-xs text-muted-foreground">{mod().id}</Text>
+                        <Text class="text-xs text-muted-foreground">
                           {mod().status} · {t("architecture.components", { count: mod().components })}
                         </Text>
                       </View>
                       <ModuleStates state={mod().state} />
-                    </View>
+                    </Item>
                   )}
                 </Each>
-              </View>
-            </RhCard>
+              </CardContent>
+            </Card>
           )}
         </Each>
       </Scroll>
@@ -303,14 +345,16 @@ function ReviewPromptPanel(props: {
   );
 
   return (
-    <RhCard testID="arch-review-prompt" class="p-4 gap-2.5">
-      <Text class="text-[15px] font-semibold text-strong">{t("architecture.prompt.title")}</Text>
-      <Text class="text-[12px] text-muted-foreground">{t("architecture.prompt.boundary")}</Text>
+    <Card testID="arch-review-prompt" size="sm" class="gap-2.5">
+      <CardHeader>
+        <CardTitle>{t("architecture.prompt.title")}</CardTitle>
+        <Text class="text-xs text-muted-foreground">{t("architecture.prompt.boundary")}</Text>
+      </CardHeader>
       <ReadStatusBanner read={read()} loadingKey="architecture.prompt.loading" />
       <If when={read().value}>
         {(prompt) => {
           const cmd = () => reviewPromptCommand(prompt());
-          const shardItems = (): SelectItem[] =>
+          const shardItems = (): SelectOption[] =>
             Array.from({ length: prompt().shard.count }, (_, idx) => ({
               value: String(idx + 1),
               title: t("architecture.prompt.shardOf", {
@@ -320,69 +364,67 @@ function ReviewPromptPanel(props: {
             }));
           return (
             <View class="gap-2">
-              <Text class="text-[11px] text-muted-foreground">
+              <Text class="text-xs text-muted-foreground">
                 {t("architecture.prompt.digest")}:{" "}
-                <Text class="text-foreground" style={{ fontFamily: FONT_MONO }}>
-                  {prompt().digest}
-                </Text>
+                <Text class="font-mono text-foreground">{prompt().digest}</Text>
               </Text>
-              <Text class="text-[13px] text-foreground">
+              <Text class="text-sm text-foreground">
                 {t("architecture.prompt.budget")}:{" "}
                 {t("architecture.prompt.budgetValue", {
                   used: prompt().budget.used_bytes,
                   cap: prompt().budget.input_cap_bytes,
                 })}
               </Text>
-              <Text class="text-[12px] text-muted-foreground">
+              <Text class="text-xs text-muted-foreground">
                 {t("architecture.prompt.omitted")}:{" "}
                 {prompt().budget.omitted_sections.length
                   ? prompt().budget.omitted_sections.join(", ")
                   : t("architecture.prompt.omittedNone")}
               </Text>
               <View class="flex-row items-center gap-2">
-                <Text class="text-[12px] text-muted-foreground">{t("architecture.prompt.shard")}</Text>
-                <RhSelect
+                <Text class="text-xs text-muted-foreground">{t("architecture.prompt.shard")}</Text>
+                <Select
                   testID="arch-prompt-shard"
+                  size="sm"
                   items={shardItems()}
                   value={String(prompt().shard.index)}
-                  onChange={(val) => {
+                  onValueChange={(val) => {
                     const next = Number(val);
                     if (Number.isInteger(next) && next >= 1) shard.set(next);
                   }}
                 />
               </View>
               <If when={prompt().budget.incomplete}>
-                <Text class="text-[11px] text-muted-foreground">
+                <Text class="text-xs text-muted-foreground">
                   {t("architecture.prompt.incomplete", { count: prompt().shard.count })}
                 </Text>
               </If>
               <CommandLine command={cmd()} copyLabel={t("architecture.prompt.command")} />
               <View class="flex-row items-center gap-2">
-                <RhButton
+                <Button
                   testID="arch-prompt-toggle-text"
                   size="sm"
                   variant="ghost"
-                  label={t("architecture.prompt.text", { index: prompt().shard.index })}
+                  expanded={showText()}
                   onPress={() => showText.update((v) => !v)}
-                />
+                >
+                  {t("architecture.prompt.text", { index: prompt().shard.index })}
+                </Button>
                 <CopyButton
                   label={t("architecture.prompt.textLabel", { index: prompt().shard.index })}
                   value={prompt().prompt}
                 />
               </View>
               <If when={showText()}>
-                <Text
-                  class="rounded border border-hairline bg-recessed p-2.5 text-[11px] text-foreground"
-                  style={{ fontFamily: FONT_MONO }}
-                >
-                  {prompt().prompt}
-                </Text>
+                <Card variant="muted" size="xs">
+                  <Text class="font-mono text-xs text-foreground">{prompt().prompt}</Text>
+                </Card>
               </If>
             </View>
           );
         }}
       </If>
-    </RhCard>
+    </Card>
   );
 }
 
@@ -405,9 +447,9 @@ function FlowLineRow(props: { readonly value: Json; readonly outcome: boolean })
   return (
     <View class="flex-row flex-wrap items-center gap-1.5">
       <If when={lead()}>
-        {(badge) => <RhBadge tone="neutral" mono label={badge()} />}
+        {(badge) => <Badge variant="secondary">{badge()}</Badge>}
       </If>
-      <Text class="text-[13px] text-foreground">{label()}</Text>
+      <Text class="text-sm text-foreground">{label()}</Text>
     </View>
   );
 }
@@ -426,29 +468,29 @@ function ModulePage(props: {
 
   return (
     <Scroll testID="arch-module-page" class="flex-1" contentClass="gap-4 pb-6">
-      <RhCard class="p-4 gap-2">
-        <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+      <Card size="sm" class="gap-2">
+        <Text class="font-mono text-xs text-muted-foreground">
           {mod().status} · {mod().id}
         </Text>
-        <Text class="text-[18px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+        <Text class="text-lg font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
           {mod().name}
         </Text>
-        <Text class="text-[14px] text-foreground">{mod().summary}</Text>
+        <Text class="text-sm text-foreground">{mod().summary}</Text>
         <ModuleStates state={props.detail.state} />
-      </RhCard>
+      </Card>
 
       <ModuleGraph graph={props.detail.graph} onSelect={props.onModule} />
 
-      <RhCard class="p-4 gap-2">
-        <Text class="text-[15px] font-semibold text-strong">{t("architecture.facts")}</Text>
+      <Card size="sm" class="gap-2">
+        <CardTitle>{t("architecture.facts")}</CardTitle>
         <InspectorSectionHeading title={t("architecture.responsibilities")} />
         <If
           when={mod().responsibilities.length > 0}
-          else={<Text class="text-[12px] text-muted-foreground">{none}</Text>}
+          else={<Text class="text-xs text-muted-foreground">{none}</Text>}
         >
           <View class="gap-1">
             <Each of={mod().responsibilities} key={(r, idx) => `${idx}:${r}`}>
-              {(item) => <Text class="text-[13px] text-foreground">• {item()}</Text>}
+              {(item) => <Text class="text-sm text-foreground">• {item()}</Text>}
             </Each>
           </View>
         </If>
@@ -456,7 +498,7 @@ function ModulePage(props: {
         <InspectorSectionHeading title={t("architecture.entrypoints")} />
         <If
           when={(mod().entrypoints?.length ?? 0) > 0}
-          else={<Text class="text-[12px] text-muted-foreground">{none}</Text>}
+          else={<Text class="text-xs text-muted-foreground">{none}</Text>}
         >
           <View class="gap-1">
             <Each
@@ -466,8 +508,8 @@ function ModulePage(props: {
               key={({ entry, symbol }) => `${entry.id}:${symbol.name}`}
             >
               {(row) => (
-                <Text class="text-[13px] text-foreground">
-                  <Text style={{ fontFamily: FONT_MONO }}>{row().entry.path}</Text> {row().symbol.name}
+                <Text class="text-sm text-foreground">
+                  <Text class="font-mono">{row().entry.path}</Text> {row().symbol.name}
                   {row().symbol.sinks.map((s) => ` → ${s.path} ${s.symbol}`).join("")}
                 </Text>
               )}
@@ -478,7 +520,7 @@ function ModulePage(props: {
         <InspectorSectionHeading title={t("architecture.verification")} />
         <If
           when={mod().verification.length > 0}
-          else={<Text class="text-[12px] text-muted-foreground">{none}</Text>}
+          else={<Text class="text-xs text-muted-foreground">{none}</Text>}
         >
           <View class="gap-1">
             <Each of={mod().verification} key={(c) => c}>
@@ -486,27 +528,25 @@ function ModulePage(props: {
             </Each>
           </View>
         </If>
-      </RhCard>
+      </Card>
 
-      <RhCard class="p-4 gap-2">
-        <Text class="text-[15px] font-semibold text-strong">{t("architecture.flows")}</Text>
+      <Card size="sm" class="gap-2">
+        <CardTitle>{t("architecture.flows")}</CardTitle>
         <If
           when={props.detail.flows.length > 0}
-          else={<Text class="text-[12px] text-muted-foreground">{none}</Text>}
+          else={<Text class="text-xs text-muted-foreground">{none}</Text>}
         >
           <Each of={props.detail.flows} key={(f) => f.id}>
             {(flow) => (
-              <View class="gap-1.5 rounded border border-hairline bg-recessed p-3">
-                <Text class="text-[14px] font-medium text-strong">
+              <Card variant="muted" size="xs" class="gap-1.5">
+                <Text class="text-sm font-medium text-strong">
                   {flow().name}{" "}
-                  <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-                    {flow().id}
-                  </Text>
+                  <Text class="font-mono text-xs text-muted-foreground">{flow().id}</Text>
                 </Text>
                 <If
                   when={flow().applicability === "required"}
                   else={
-                    <Text class="text-[12px] text-muted-foreground">
+                    <Text class="text-xs text-muted-foreground">
                       {t("architecture.flow.notApplicable", {
                         rationale: (flow() as { readonly rationale: string }).rationale,
                       })}
@@ -514,7 +554,7 @@ function ModulePage(props: {
                   }
                 >
                   <View class="gap-1">
-                    <Text class="text-[11px] font-semibold text-muted-foreground">
+                    <Text class="text-xs font-semibold text-muted-foreground">
                       {t("architecture.flow.steps")}
                     </Text>
                     <Each
@@ -523,7 +563,7 @@ function ModulePage(props: {
                     >
                       {(step) => <FlowLineRow value={step()} outcome={false} />}
                     </Each>
-                    <Text class="text-[11px] font-semibold text-muted-foreground pt-1">
+                    <Text class="text-xs font-semibold text-muted-foreground pt-1">
                       {t("architecture.flow.outcomes")}
                     </Text>
                     <Each
@@ -534,48 +574,43 @@ function ModulePage(props: {
                     </Each>
                   </View>
                 </If>
-              </View>
+              </Card>
             )}
           </Each>
         </If>
-      </RhCard>
+      </Card>
 
-      <RhCard class="p-4 gap-2">
-        <Text class="text-[15px] font-semibold text-strong">{t("architecture.section3")}</Text>
+      <Card size="sm" class="gap-2">
+        <CardTitle>{t("architecture.section3")}</CardTitle>
         <If
           when={props.detail.section3 !== null}
-          else={<Text class="text-[12px] text-muted-foreground">{t("architecture.section3.pending")}</Text>}
+          else={<Text class="text-xs text-muted-foreground">{t("architecture.section3.pending")}</Text>}
         >
-          <Text
-            class="rounded border border-hairline bg-recessed p-3 text-[13px] text-foreground"
-            style={{ fontFamily: FONT_MONO }}
-          >
-            {props.detail.section3 ?? ""}
-          </Text>
+          <Card variant="muted" size="xs">
+            <Text class="font-mono text-sm text-foreground">{props.detail.section3 ?? ""}</Text>
+          </Card>
         </If>
-      </RhCard>
+      </Card>
 
-      <RhCard class="p-4 gap-2">
-        <Text class="text-[15px] font-semibold text-strong">{t("architecture.docs")}</Text>
+      <Card size="sm" class="gap-2">
+        <CardTitle>{t("architecture.docs")}</CardTitle>
         <If
           when={props.detail.linked_docs.length > 0}
-          else={<Text class="text-[12px] text-muted-foreground">{t("architecture.docs.none")}</Text>}
+          else={<Text class="text-xs text-muted-foreground">{t("architecture.docs.none")}</Text>}
         >
           <View class="gap-1.5">
             <Each of={props.detail.linked_docs} key={(d) => d.path}>
               {(doc) => (
                 <View class="flex-row flex-wrap items-center gap-2">
-                  <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
-                    {doc().path}
-                  </Text>
-                  <RhBadge tone="neutral" label={doc().kind} />
-                  <RhBadge tone="neutral" label={doc().status ?? t("architecture.value.unknown")} />
+                  <Text class="font-mono text-sm text-foreground">{doc().path}</Text>
+                  <Badge variant="secondary">{doc().kind}</Badge>
+                  <Badge variant="secondary">{doc().status ?? t("architecture.value.unknown")}</Badge>
                 </View>
               )}
             </Each>
           </View>
         </If>
-      </RhCard>
+      </Card>
 
       <ReviewPromptPanel
         origin={props.origin}
@@ -590,15 +625,15 @@ function ModulePage(props: {
 
 const REFACTOR_RECOMMENDATIONS_COMMAND = "rh arch refactor recommendations";
 const REFACTOR_ACTIVE_STATUSES = new Set<string>(["accepted", "acknowledged", "deferred"]);
-const REFACTOR_STATUS_TONE: Readonly<
-  Record<(typeof ARCHITECTURE_REFACTOR_STATUS_ORDER)[number], SemanticTone>
+const REFACTOR_STATUS_BADGE: Readonly<
+  Record<(typeof ARCHITECTURE_REFACTOR_STATUS_ORDER)[number], BadgeVariant>
 > = {
   accepted: "warning",
   acknowledged: "warning",
-  deferred: "neutral",
-  resolved: "ok",
-  rejected: "neutral",
-  waived: "neutral",
+  deferred: "secondary",
+  resolved: "success",
+  rejected: "secondary",
+  waived: "secondary",
 };
 
 function RefactorDecisionsView(props: {
@@ -615,10 +650,9 @@ function RefactorDecisionsView(props: {
       <View class="flex-row flex-wrap gap-2">
         <Each of={ARCHITECTURE_REFACTOR_STATUS_ORDER} key={(s) => s}>
           {(status) => (
-            <RhBadge
-              tone={REFACTOR_STATUS_TONE[status()]}
-              label={`${t(`architecture.refactor.status.${status()}` as OperatorMessageKey)}: ${props.value.counts[status()]}`}
-            />
+            <Badge variant={REFACTOR_STATUS_BADGE[status()]}>
+              {`${t(`architecture.refactor.status.${status()}` as OperatorMessageKey)}: ${props.value.counts[status()]}`}
+            </Badge>
           )}
         </Each>
       </View>
@@ -632,28 +666,25 @@ function RefactorDecisionsView(props: {
 
       <If
         when={props.value.adopted}
-        else={<RhEmptyState title={t("architecture.refactor.unadopted")} />}
+        else={<EmptyState title={t("architecture.refactor.unadopted")} />}
       >
         <If
           when={props.value.decisions.length > 0}
-          else={<RhEmptyState title={t("architecture.refactor.empty")} />}
+          else={<EmptyState title={t("architecture.refactor.empty")} />}
         >
           <View class="gap-2.5">
             <Each of={props.value.decisions} key={(d) => d.recommendation_id}>
               {(item) => {
                 const metrics = () => (item().metrics ? Object.entries(item().metrics!) : []);
                 return (
-                  <RhCard testID={`arch-refactor-${item().recommendation_id}`} class="p-4 gap-2">
+                  <Card testID={`arch-refactor-${item().recommendation_id}`} size="sm" class="gap-2">
                     <View class="flex-row flex-wrap items-center gap-2">
-                      <RhBadge
-                        tone={REFACTOR_STATUS_TONE[item().status]}
-                        label={t(`architecture.refactor.status.${item().status}` as OperatorMessageKey)}
-                      />
-                      <RhBadge tone="neutral" mono label={item().kind ?? item().category} />
-                      <Text class="text-[14px] font-medium text-strong">{item().subject}</Text>
-                      <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-                        {item().recommendation_id}
-                      </Text>
+                      <Badge variant={REFACTOR_STATUS_BADGE[item().status]}>
+                        {t(`architecture.refactor.status.${item().status}` as OperatorMessageKey)}
+                      </Badge>
+                      <Badge variant="secondary">{item().kind ?? item().category}</Badge>
+                      <Text class="text-sm font-medium text-strong">{item().subject}</Text>
+                      <Text class="font-mono text-xs text-muted-foreground">{item().recommendation_id}</Text>
                     </View>
                     <If when={item().affected_node_ids.length > 0}>
                       <View class="flex-row flex-wrap gap-1.5">
@@ -661,32 +692,24 @@ function RefactorDecisionsView(props: {
                           {(nodeId) => (
                             <If
                               when={ARCHITECTURE_CAPABILITY_ID.test(nodeId())}
-                              else={
-                                <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-                                  {nodeId()}
-                                </Text>
-                              }
+                              else={<Text class="font-mono text-xs text-muted-foreground">{nodeId()}</Text>}
                             >
-                              <RhButton
-                                size="sm"
-                                variant="outline"
-                                label={nodeId()}
-                                onPress={() => props.onModule(nodeId())}
-                              />
+                              <Button size="sm" variant="outline" onPress={() => props.onModule(nodeId())}>
+                                {nodeId()}
+                              </Button>
                             </If>
                           )}
                         </Each>
                       </View>
                     </If>
                     <If when={metrics().length > 0}>
-                      <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+                      <Text class="font-mono text-xs text-muted-foreground">
                         {metrics().map(([key, metric]) => `${key}=${metric ?? "null"}`).join(" · ")}
                       </Text>
                     </If>
-                    <Text class="text-[13px] text-foreground">{item().reason}</Text>
-                    <Text class="text-[11px] text-muted-foreground">
-                      {item().decided_at} ·{" "}
-                      <Text style={{ fontFamily: FONT_MONO }}>{item().head_sha.slice(0, 7)}</Text>
+                    <Text class="text-sm text-foreground">{item().reason}</Text>
+                    <Text class="text-xs text-muted-foreground">
+                      {item().decided_at} · <Text class="font-mono">{item().head_sha.slice(0, 7)}</Text>
                     </Text>
                     <If when={REFACTOR_ACTIVE_STATUSES.has(item().status)}>
                       <CommandLine
@@ -694,7 +717,7 @@ function RefactorDecisionsView(props: {
                         copyLabel={t("architecture.refactor.verifyCommand")}
                       />
                     </If>
-                  </RhCard>
+                  </Card>
                 );
               }}
             </Each>
@@ -734,7 +757,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
   if (props.repositoryId === null) {
     return (
       <View testID="arch-no-repo" class="flex-1 p-6">
-        <RhEmptyState title={t("nav.architecture")} body={t("workspace.loading")} />
+        <EmptyState title={t("nav.architecture")} body={t("workspace.loading")} />
       </View>
     );
   }
@@ -870,9 +893,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
       <If when={provenanceText()}>
         {(text) => (
           <View testID="arch-source-strip" class="flex-row items-center justify-between px-1">
-            <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-              {text()}
-            </Text>
+            <Text class="font-mono text-xs text-muted-foreground">{text()}</Text>
           </View>
         )}
       </If>
@@ -882,13 +903,14 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
         else={
           <View class="flex-1 flex-col gap-3 min-h-0">
             <View class="flex-row items-center">
-              <RhButton
+              <Button
                 testID="arch-back-modules"
                 size="sm"
                 variant="outline"
-                label={t("architecture.back")}
                 onPress={() => props.onModule(null)}
-              />
+              >
+                {t("architecture.back")}
+              </Button>
             </View>
             <ReadStatusBanner read={detailRead()} loadingKey="architecture.module.loading" />
             <If when={detailRead().value && modulePath()}>
@@ -906,28 +928,21 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
         }
       >
         <View class="flex-1 flex-col gap-3 min-h-0">
-          {/* 7-Tab Navigation Bar */}
-          <View
-            testID="arch-view-tabs"
-            accessibilityLabel={t("architecture.views")}
-            class="flex-row flex-wrap items-center gap-1.5 border-b border-border pb-2"
-          >
-            <Each of={ARCHITECTURE_VIEWS} key={(item) => item}>
-              {(item) => {
-                const cnt = () => activeCounts()[item()];
-                const label = () => t(`architecture.view.${item()}` as OperatorMessageKey);
-                return (
-                  <RhButton
-                    testID={`arch-tab-${item()}`}
-                    size="sm"
-                    variant={view() === item() ? "primary" : "ghost"}
-                    label={cnt() !== undefined ? `${label()} (${cnt()})` : label()}
-                    onPress={() => view.set(item())}
-                  />
-                );
-              }}
-            </Each>
-          </View>
+          <Tabs value={view()} onValueChange={(next) => view.set(next as ArchitectureView)}>
+            <TabsList testID="arch-view-tabs" variant="line" accessibilityLabel={t("architecture.views")} class="w-full">
+              <Each of={ARCHITECTURE_VIEWS} key={(item) => item}>
+                {(item) => {
+                  const cnt = () => activeCounts()[item()];
+                  const label = () => t(`architecture.view.${item()}` as OperatorMessageKey);
+                  return (
+                    <TabsTrigger testID={`arch-tab-${item()}`} value={item()}>
+                      {cnt() !== undefined ? `${label()} (${cnt()})` : label()}
+                    </TabsTrigger>
+                  );
+                }}
+              </Each>
+            </TabsList>
+          </Tabs>
 
           {/* Active Tab Content */}
           <If when={view() === "history"}>

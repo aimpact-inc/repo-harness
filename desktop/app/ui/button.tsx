@@ -14,9 +14,10 @@ export type ButtonSize = "default" | "xs" | "sm" | "lg" | "icon" | "icon-xs" | "
 // shadcn/ui new-york v4 `buttonVariants`, split into the box (the `nsh/base` Button) and its label's color, since a
 // native text takes no color from its parent.
 const VARIANT_BOX: Readonly<Record<ButtonVariant, string>> = {
-  default: "bg-primary shadow-xs hover:bg-primary/90",
+  // A selected box keeps the accent fill under the pointer: its label is `accent-foreground`, unreadable on `primary`.
+  default: "bg-primary shadow-xs hover:bg-primary/90 selected:hover:bg-accent dark:selected:hover:bg-accent",
   destructive:
-    "bg-destructive shadow-xs hover:bg-destructive/90 focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:focus-visible:ring-destructive/40",
+    "bg-destructive shadow-xs hover:bg-destructive/90 selected:hover:bg-accent dark:selected:hover:bg-accent focus-visible:ring-destructive/20 dark:bg-destructive/60 dark:focus-visible:ring-destructive/40",
   outline:
     "border border-border bg-background shadow-xs hover:bg-accent dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
   secondary: "bg-secondary shadow-xs hover:bg-secondary/80",
@@ -90,7 +91,7 @@ export interface ButtonProps {
   expanded?: boolean;
   /** It opens a menu or popover (`aria-haspopup`); `expanded` then says whether it is open. */
   hasPopup?: boolean;
-  /** `link` for a button that opens a page (a URL, an issue on GitHub): screen readers list it with the links. */
+  /** `link` for a button that opens a page outside the app (a URL, an issue on GitHub; shadcn/ui's `<Button asChild><a>`): screen readers list it with the links. */
   role?: "button" | "link";
   /** Required for the icon sizes, which have no text to read. */
   accessibilityLabel?: string;

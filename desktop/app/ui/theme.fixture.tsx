@@ -122,6 +122,10 @@ mount(() => (
       </Item>
     </Card>
 
+    <Item testID="item-selected" selected onPress={() => {}}>
+      <Badge testID="badge-on-selected" variant="outline">+2</Badge>
+    </Item>
+
     <ProgressSegments
       testID="segments"
       class="w-40"

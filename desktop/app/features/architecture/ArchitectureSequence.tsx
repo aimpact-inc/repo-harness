@@ -8,8 +8,8 @@ import {
   type ArchitectureMapV1,
 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_MONO } from "../../theme/fonts";
-import { ExternalLink, RhBadge, RhButton, RhCard } from "../../legacy-ui";
+import { ExternalLink } from "../../components/ExternalLink";
+import { Badge, Button, Card, Item, ItemContent, ItemTitle } from "../../ui";
 import {
   DetailRow,
   FixCommand,
@@ -182,14 +182,14 @@ function EvidenceBlock(props: { readonly evidence: ArchitectureFlowEvidenceV1 | 
       }
     >
       {(ev) => (
-        <View class="gap-1 rounded bg-recessed p-2">
-          <Text class="text-[11px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+        <Card variant="muted" size="xs" class="gap-1 p-2">
+          <Text class="font-mono text-xs text-foreground">
             {ev().source_path ?? t("architecture.sequence.evidence.withheld")} · {ev().source_symbol}
           </Text>
-          <Text class="text-[11px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+          <Text class="font-mono text-xs text-foreground">
             → {ev().sink_path ?? t("architecture.sequence.evidence.withheld")} · {ev().sink_symbol}
           </Text>
-        </View>
+        </Card>
       )}
     </If>
   );
@@ -254,16 +254,16 @@ function StepDetails(props: {
 
   return (
     <View testID="arch-step-details" class="gap-2">
-      <Text class="text-[11px] font-semibold text-brand-text">{t("architecture.sequence.selected")}</Text>
-      <Text class="text-[15px] font-semibold text-strong">
+      <Text class="text-xs font-semibold text-brand-text">{t("architecture.sequence.selected")}</Text>
+      <Text class="text-base font-semibold text-strong">
         {names().get(fromId()) ?? fromId()} → {names().get(toId()) ?? toId()}
       </Text>
-      <Text class="text-[13px] text-foreground">{props.step.label}</Text>
-      <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+      <Text class="text-sm text-foreground">{props.step.label}</Text>
+      <Text class="font-mono text-xs text-muted-foreground">
         {props.flow.id} · {props.outcome ?? t("architecture.sequence.main")} · {props.step.id}
       </Text>
 
-      <View class="gap-1 rounded border border-hairline bg-recessed p-2.5">
+      <Card variant="muted" size="xs" class="gap-1 p-2.5">
         <DetailRow
           label={t("architecture.sequence.from")}
           value={[names().get(fromId()) ?? fromId(), sizeText(fromId())].filter(Boolean).join(" · ")}
@@ -272,7 +272,7 @@ function StepDetails(props: {
           label={t("architecture.sequence.to")}
           value={[names().get(toId()) ?? toId(), sizeText(toId())].filter(Boolean).join(" · ")}
         />
-      </View>
+      </Card>
 
       <InspectorSectionHeading title={t("architecture.sequence.evidence")} />
       <EvidenceBlock evidence={evidence()} />
@@ -282,7 +282,7 @@ function StepDetails(props: {
         when={flowsLayer().state === "ok"}
         else={<Gap part="proof">{flowsProofUnavailableText()}</Gap>}
       >
-        <Text class="text-[13px] text-foreground">
+        <Text class="text-sm text-foreground">
           {status() === null
             ? t("architecture.sequence.proof.missing")
             : t(
@@ -295,15 +295,15 @@ function StepDetails(props: {
       </If>
 
       <If when={proof() && proof()!.call_sites.length > 0}>
-        <View class="gap-0.5 rounded bg-recessed p-2">
+        <Card variant="muted" size="xs" class="gap-0.5 p-2">
           <Each of={proof()?.call_sites ?? []} key={(s) => `${s.path}:${s.line ?? ""}`}>
             {(site) => (
-              <Text class="text-[11px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+              <Text class="font-mono text-xs text-foreground">
                 {site().line === null ? site().path : `${site().path}:${site().line}`}
               </Text>
             )}
           </Each>
-        </View>
+        </Card>
       </If>
       <If when={status() !== "proven"}>
         <FixCommand part="flows" />
@@ -311,12 +311,12 @@ function StepDetails(props: {
 
       <InspectorSectionHeading title={t("architecture.inspector.pullRequests")} />
       <If when={today()}>
-        <Text class="text-[13px] text-foreground">{t("architecture.sequence.today")}</Text>
+        <Text class="text-sm text-foreground">{t("architecture.sequence.today")}</Text>
       </If>
       <If
         when={prs().length > 0}
         else={
-          <Text class="text-[12px] text-muted-foreground">
+          <Text class="text-xs text-muted-foreground">
             {props.map.layers.pull_requests.state === "unavailable"
               ? t(
                   `architecture.layer.pull_requests.${props.map.layers.pull_requests.reason}` as OperatorMessageKey,
@@ -335,7 +335,7 @@ function StepDetails(props: {
       <InspectorSectionHeading title={t("architecture.sequence.relations", { count: between().length })} />
       <If
         when={between().length > 0}
-        else={<Text class="text-[12px] text-muted-foreground">{t("architecture.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.none")}</Text>}
       >
         <View class="gap-1">
           <Each of={between()} key={(r) => r.id}>
@@ -346,13 +346,13 @@ function StepDetails(props: {
                 )?.imports;
               return (
                 <View class="flex-row flex-wrap items-center gap-1.5">
-                  <RhBadge tone="neutral" mono label={relation().kind} />
-                  <Text class="text-[13px] text-foreground">
+                  <Badge variant="secondary">{relation().kind}</Badge>
+                  <Text class="text-sm text-foreground">
                     {names().get(relation().source) ?? relation().source} →{" "}
                     {names().get(relation().target) ?? relation().target}
                   </Text>
                   <If when={count() !== undefined}>
-                    <Text class="text-[11px] text-muted-foreground tabular-nums" style={{ fontFamily: FONT_MONO }}>
+                    <Text class="font-mono text-xs text-muted-foreground tabular-nums">
                       · {t("architecture.map.imports", { count: count()! })}
                     </Text>
                   </If>
@@ -396,22 +396,23 @@ export function SequenceLensTools(props: {
 
   return (
     <View class="flex-row items-center gap-2">
-      <Text class="text-[12px] text-muted-foreground">
+      <Text class="text-xs text-muted-foreground">
         {t("architecture.sequence.summary", coverage())}
       </Text>
-      <RhButton
+      <Button
         testID="arch-sequence-export"
         size="sm"
         variant="outline"
         disabled={flow().applicability !== "required"}
-        label={t("architecture.sequence.export")}
         onPress={() => {
           const current = flow();
           if (current.applicability !== "required") return;
           const layout = flowLayout(props.map, current, props.layer, props.pullRequest);
           saveSceneSvg(`${current.id}.svg`, layout.scene, layout.lines);
         }}
-      />
+      >
+        {t("architecture.sequence.export")}
+      </Button>
     </View>
   );
 }
@@ -435,11 +436,11 @@ export function ArchitectureSequence(props: {
             {t("architecture.sequence.none")}
           </Note>
         </View>
-        <RhCard class="w-80 shrink-0 p-3">
+        <Card size="xs" class="w-80 shrink-0">
           <Scroll class="flex-1" contentClass="gap-2.5">
             {props.side}
           </Scroll>
-        </RhCard>
+        </Card>
       </View>
     );
   }
@@ -556,19 +557,23 @@ export function ArchitectureSequence(props: {
         />
       </If>
 
-      <RhCard class="w-80 shrink-0 p-3">
+      <Card size="xs" class="w-80 shrink-0">
         <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
           <InspectorSectionHeading title={t("architecture.sequence.flows")} />
           <View class="gap-1">
             <Each of={props.map.flows} key={(entry) => entry.id}>
               {(entry, idx) => (
-                <RhButton
+                <Item
                   testID={`arch-flow-${entry().id}`}
                   size="sm"
-                  variant={entry().id === flow().id ? "secondary" : "ghost"}
-                  label={`${idx() + 1}. ${entry().name}${lit().has(entry().id) ? " •" : ""}`}
+                  selected={entry().id === flow().id}
+                  class="px-2 py-1.5"
                   onPress={() => props.onFlow(entry().id)}
-                />
+                >
+                  <ItemContent>
+                    <ItemTitle>{`${idx() + 1}. ${entry().name}${lit().has(entry().id) ? " •" : ""}`}</ItemTitle>
+                  </ItemContent>
+                </Item>
               )}
             </Each>
           </View>
@@ -586,7 +591,7 @@ export function ArchitectureSequence(props: {
               else={
                 <If
                   when={selectedParticipantNode()}
-                  else={<Text class="text-[12px] text-muted-foreground">{t("architecture.sequence.pick")}</Text>}
+                  else={<Text class="text-xs text-muted-foreground">{t("architecture.sequence.pick")}</Text>}
                 >
                   {(nodeId) => (
                     <NodeDetails
@@ -596,7 +601,7 @@ export function ArchitectureSequence(props: {
                       nodeId={nodeId()}
                       onModule={props.onModule}
                     >
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-sm text-foreground">
                         {t("architecture.sequence.runsIn", {
                           place: placementText(runtimePlacement(props.map)(nodeId()), namesMap()),
                         })}
@@ -617,7 +622,7 @@ export function ArchitectureSequence(props: {
             </If>
           </If>
         </Scroll>
-      </RhCard>
+      </Card>
     </View>
   );
 }

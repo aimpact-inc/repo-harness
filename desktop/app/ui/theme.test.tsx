@@ -76,6 +76,8 @@ const BODY_PAIRS: readonly Pair[] = [
   ["brand-text", "rh-accent-tint", "sidebar"],
   ["link", "background"],
   ["link", "card"],
+  // An `outline` badge's label on a selected `Item` (History's milestone chips).
+  ["foreground", "accent"],
 ];
 
 /**
@@ -117,6 +119,11 @@ const MARK_PAIRS: readonly Pair[] = [
   ["warning-text", "background"],
   ["warning-text", "card"],
 ];
+
+/** `Progress`'s `primary` run on its rail over a card: `primary/20` in light, `muted` in dark (`progress.tsx`). */
+function progressRunPair(scheme: "light" | "dark"): Pair {
+  return ["primary", scheme === "light" ? "primary/20" : "muted", "card"];
+}
 
 /**
  * `Button` `overlay`'s hover ring over a picture: a `foreground` border inside a `card` halo. Against a pixel of any
@@ -187,7 +194,7 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
       expect(colorScheme).toBe(scheme);
       expect({ scheme, failures: contrastFailures(tokens, BODY_PAIRS, 4.5) }).toEqual({ scheme, failures: [] });
       expect({ scheme, failures: contrastFailures(tokens, statusPairs(scheme), 4.5) }).toEqual({ scheme, failures: [] });
-      expect({ scheme, failures: contrastFailures(tokens, MARK_PAIRS, 3) }).toEqual({ scheme, failures: [] });
+      expect({ scheme, failures: contrastFailures(tokens, [...MARK_PAIRS, progressRunPair(scheme)], 3) }).toEqual({ scheme, failures: [] });
       expect({ scheme, overlayRing: twoToneRingFloor(tokens) >= 3 }).toEqual({ scheme, overlayRing: true });
       expect({ scheme, failures: contrastFailures(tokens, SHADCN_TRADE_OFF_PAIRS, 4.3) }).toEqual({ scheme, failures: [] });
       expect({ scheme, failures: contrastFailures(tokens, PAPER_INK_TRADE_OFF_PAIRS, 2.6) }).toEqual({ scheme, failures: [] });
@@ -210,6 +217,15 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
             app.viewStyle("id:btn-link")?.backgroundColor,
             pageBg,
             "link button",
+          ),
+        },
+        {
+          pair: "Badge(outline) on a selected Item",
+          ratio: contrastColors(
+            app.spanStyle("id:badge-on-selected >> text:+2").color,
+            app.viewStyle("id:badge-on-selected")?.backgroundColor,
+            app.viewStyle("id:item-selected")?.backgroundColor,
+            "outline badge on a selected item",
           ),
         },
         {
@@ -365,6 +381,24 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(text("btn-link-selected", "Selected Link")).toBe(DARK_TOKENS.link);
     expect(text("btn-link", "Link")).toBe(DARK_TOKENS.link);
     expect(fill("card")).toBe(DARK_TOKENS.card);
+  });
+
+  test("keeps a selected default and destructive button on the accent fill under the pointer", async () => {
+    const app = await open("./theme.fixture.tsx", { ...OPEN, colorScheme: "light" });
+    for (const scheme of ["light", "dark"] as const) {
+      await app.setColorScheme(scheme);
+      const tokens = scheme === "light" ? LIGHT_TOKENS : DARK_TOKENS;
+      for (const [id, label] of [
+        ["btn-default-selected", "Selected Default"],
+        ["btn-destructive-selected", "Selected Destructive"],
+      ] as const) {
+        await app.hover(`id:${id}`);
+        const fill = app.viewStyle(`id:${id}`)?.backgroundColor;
+        const textColor = app.spanStyle(`id:${id} >> text:${label}`).color;
+        const ratio = contrastColors(textColor, fill, app.viewStyle("id:theme-root")?.backgroundColor, `hovered ${id}`);
+        expect({ scheme, id, fill, ratio: ratio >= 4.5 }).toEqual({ scheme, id, fill: tokens.accent, ratio: true });
+      }
+    }
   });
 
   test("keeps CJK typed into Input intact on Windows (byok-sdk ADR-052 D4)", async () => {

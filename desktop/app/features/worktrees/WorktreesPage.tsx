@@ -10,7 +10,7 @@ import type {
   WorktreesSnapshot,
 } from "@rh/core/public-projections/worktrees";
 import { ageWords } from "../../api/reads";
-import { showNativeActionFailure } from "../../shell/RepoHarnessApp";
+import { showNativeActionFailure } from "../../shell/native-action-failure";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {

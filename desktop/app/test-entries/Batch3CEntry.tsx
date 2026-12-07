@@ -12,6 +12,7 @@ import type { ModuleReviewPromptV1 } from "@rh/core/review/module-review-prompt"
 import { docsLines, type DocsFileV1, type DocsTreeV1 } from "@rh/core/operator/docs";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import type { Timeline } from "../features/architecture/ArchitectureHistory";
+import type { ArchitectureConditionalReader } from "../features/architecture/architecture-api";
 import { BoardOfficeOverview, BoardOfficeRoom } from "../features/board/BoardOffice";
 import { officeRoom, officeRepositoryView, type OfficeRepositoryView } from "../features/board/office-model";
 import type { OfficeSetupReads } from "../features/board/OfficeSetupChecklist";
@@ -517,7 +518,20 @@ const SAMPLE_TIMELINE: Timeline = {
   ],
 };
 
-type Tab = "docs" | "docs-source" | "docs-refusal" | "office-overview" | "office-room" | "arch";
+type Tab = "docs" | "docs-source" | "docs-refusal" | "office-overview" | "office-room" | "arch" | "arch-read";
+
+const UNADOPTED_REFACTOR: ArchitectureRefactorDecisionsV1 = {
+  schema_version: "repo-harness.architecture-refactor.v1",
+  adopted: false,
+  counts: { accepted: 0, acknowledged: 0, deferred: 0, resolved: 0, rejected: 0, waived: 0 },
+  decisions: [],
+};
+
+// Answers the workspace's refactor read after the first frame, as the server does.
+const readRefactorLater: ArchitectureConditionalReader = (_origin, path) =>
+  new Promise((resolve) =>
+    setTimeout(() => resolve(path.endsWith("/refactor") ? { body: UNADOPTED_REFACTOR, etag: null } : null), 20),
+  );
 
 function Batch3CTestRoot() {
   const tab = signal<Tab>("docs");
@@ -554,6 +568,7 @@ function Batch3CTestRoot() {
           onPress={() => tab.set("office-room")}
         />
         <RhButton testID="switch-arch" size="sm" label="Architecture" onPress={() => tab.set("arch")} />
+        <RhButton testID="switch-arch-read" size="sm" label="Architecture read" onPress={() => tab.set("arch-read")} />
       </View>
 
       <If when={tab() === "docs"}>
@@ -649,6 +664,19 @@ function Batch3CTestRoot() {
           initialRefactor={SAMPLE_REFACTOR}
           initialHistory={SAMPLE_TIMELINE}
           initialPrompt={SAMPLE_PROMPT}
+        />
+      </If>
+
+      <If when={tab() === "arch-read"}>
+        <ArchitectureWorkspace
+          repositoryId={REPO_ID}
+          github={null}
+          origin="http://127.0.0.1:43123"
+          moduleId={null}
+          onModule={() => {}}
+          refreshGeneration={0}
+          initialView="refactor"
+          readConditional={readRefactorLater}
         />
       </If>
     </View>

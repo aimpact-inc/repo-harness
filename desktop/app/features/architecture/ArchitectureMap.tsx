@@ -1,5 +1,4 @@
 import { effect, signal, Text, View } from "nsh";
-import type { SelectItem } from "nsh/base";
 import type {
   ArchctxRefusalV1,
   ArchitectureImpactV1,
@@ -7,9 +6,9 @@ import type {
   ArchitectureMapV1,
   ArchitecturePullRequestImpactV1,
 } from "@rh/core/operator/architecture-map";
+import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_MONO } from "../../theme/fonts";
-import { ExternalLink, RhButton, RhCard, RhSelect, RhSpinner } from "../../legacy-ui";
+import { Alert, AlertDescription, AlertTitle, Button, Card, Select, Separator, Spinner, type SelectOption } from "../../ui";
 import { ArchitectureLayers } from "./ArchitectureLayers";
 import { counted, Gap, Note } from "./ArchitectureMapParts";
 import { ArchitectureModules } from "./ArchitectureModules";
@@ -112,13 +111,14 @@ function LayerBar(props: {
           const countText = () => layerCount(props.map, item(), props.pullRequest);
           const label = () => t(`architecture.layer.${item()}` as OperatorMessageKey);
           return (
-            <RhButton
+            <Button
               testID={`arch-layer-${item()}`}
               size="sm"
               variant={props.layer === item() ? "secondary" : "ghost"}
-              label={countText() !== null ? `${label()} · ${countText()}` : label()}
               onPress={() => props.onLayer(item())}
-            />
+            >
+              {countText() !== null ? `${label()} · ${countText()}` : label()}
+            </Button>
           );
         }}
       </Each>
@@ -147,7 +147,7 @@ function ImpactNotes(props: {
             </Gap>
           }
         >
-          <Text class="text-[13px] text-foreground">
+          <Text class="text-sm text-foreground">
             {t("architecture.layer.flow_steps.known", {
               count: steps().items?.length ?? 0,
             })}
@@ -156,16 +156,16 @@ function ImpactNotes(props: {
       </If>
 
       <If when={props.flowSteps && (steps().items?.length ?? 0) > 0}>
-        <View class="gap-0.5 rounded bg-recessed p-2">
+        <Card variant="muted" size="xs" class="gap-0.5">
           <Each of={steps().items ?? []} key={(i) => `${i.flow}:${i.outcome ?? ""}:${i.step}`}>
             {(item) => (
-              <Text class="text-[11px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+              <Text class="font-mono text-xs text-foreground">
                 {item().flow} · {item().step}
                 {item().reason_codes.length > 0 ? ` · ${item().reason_codes.join(", ")}` : ""}
               </Text>
             )}
           </Each>
-        </View>
+        </Card>
       </If>
 
       <If when={truncated().length > 0}>
@@ -203,16 +203,16 @@ function ChangesLayerSummary(props: {
 
   return (
     <View testID="arch-layer-summary-changes" class="gap-1.5">
-      <Text class="text-[13px] text-foreground">
+      <Text class="text-sm text-foreground">
         {t("architecture.layer.changes.summary", {
           commits: counted(changes.commits.length, "commit"),
           files: counted(changes.paths.length, "file", changes.truncated.paths),
           unowned: `${changes.truncated.paths ? "≥" : ""}${changes.unowned_paths.length}`,
         })}{" "}
         {new Date(changes.since).toLocaleString()} ·{" "}
-        <Text style={{ fontFamily: FONT_MONO }}>{changes.base.slice(0, 12)}</Text>
+        <Text class="font-mono">{changes.base.slice(0, 12)}</Text>
       </Text>
-      <Text class="text-[11px] text-muted-foreground">
+      <Text class="text-xs text-muted-foreground">
         {t("architecture.layer.changes.model", {
           nodesAdded: count("nodes", "added"),
           nodesRemoved: count("nodes", "removed"),
@@ -253,15 +253,15 @@ function ViolationsLayerSummary(props: { readonly map: ArchitectureMapV1 }) {
   return (
     <View testID="arch-layer-summary-violations" class="gap-1.5">
       {debt.state === "ok" ? (
-        <Text class="text-[13px] text-foreground">
+        <Text class="text-sm text-foreground">
           {t("architecture.layer.violations.debt", { count: debt.items.length })}
         </Text>
       ) : (
         <ViolationPartGap part="debt" missing={debt} />
       )}
       <If when={unowned.length > 0}>
-        <View class="gap-0.5 rounded bg-recessed p-2">
-          <Text class="text-[11px] font-semibold text-strong">
+        <Card variant="muted" size="xs" class="gap-0.5">
+          <Text class="text-xs font-semibold text-strong">
             {t("architecture.layer.unowned", { count: unowned.length })}
           </Text>
           <Each
@@ -269,15 +269,15 @@ function ViolationsLayerSummary(props: { readonly map: ArchitectureMapV1 }) {
             key={(row) => `${row.kind}:${row.path}`}
           >
             {(row) => (
-              <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+              <Text class="font-mono text-xs text-muted-foreground">
                 {row().path} · {t(`architecture.layer.debt.${row().kind}` as OperatorMessageKey)}
               </Text>
             )}
           </Each>
-        </View>
+        </Card>
       </If>
       {flows.state === "ok" ? (
-        <Text class="text-[13px] text-foreground">
+        <Text class="text-sm text-foreground">
           {t("architecture.layer.violations.flows", {
             proven: flows.proven,
             selectors: flows.selectors,
@@ -288,7 +288,7 @@ function ViolationsLayerSummary(props: { readonly map: ArchitectureMapV1 }) {
         <ViolationPartGap part="flows" missing={flows} />
       )}
       {anchors.state === "ok" ? (
-        <Text class="text-[13px] text-foreground">
+        <Text class="text-sm text-foreground">
           {t("architecture.layer.violations.anchors", {
             findings: anchors.nodes.reduce((sum, item) => sum + item.findings.length, 0),
             citations: anchors.citations,
@@ -298,14 +298,14 @@ function ViolationsLayerSummary(props: { readonly map: ArchitectureMapV1 }) {
         <ViolationPartGap part="anchors" missing={anchors} />
       )}
       {dependencies.state === "ok" ? (
-        <Text class="text-[13px] text-foreground">
+        <Text class="text-sm text-foreground">
           {t("architecture.layer.violations.dependencies", { count: dependencies.edges.length })}
         </Text>
       ) : (
         <ViolationPartGap part="dependencies" missing={dependencies} />
       )}
       {layerDirection.state === "ok" ? (
-        <Text class="text-[13px] text-foreground">
+        <Text class="text-sm text-foreground">
           {t("architecture.layer.violations.layer_direction", {
             count: layerDirection.edges.length,
             imports: layerDirection.edges.reduce((sum, edge) => sum + edge.imports, 0),
@@ -370,7 +370,7 @@ function LayerSummary(props: {
     const capabilities = props.map.nodes.filter((node) => node.kind === "capability").length;
     return (
       <View testID="arch-layer-summary-tests" class="gap-1.5">
-        <Text class="text-[13px] text-foreground">
+        <Text class="text-sm text-foreground">
           {t("architecture.layer.tests.summary", {
             run: tests.run.id,
             failed: tests.capabilities.filter((item) => item.failed > 0).length,
@@ -378,7 +378,7 @@ function LayerSummary(props: {
             capabilities,
           })}{" "}
           {new Date(tests.run.created_at).toLocaleString()} ·{" "}
-          <Text style={{ fontFamily: FONT_MONO }}>{tests.run.head_sha.slice(0, 12)}</Text>
+          <Text class="font-mono">{tests.run.head_sha.slice(0, 12)}</Text>
         </Text>
         <If when={tests.results !== "ok"}>
           <Gap part="results" reason={tests.results}>
@@ -398,24 +398,24 @@ function LayerSummary(props: {
       );
     }
     const chosen = pullRequests.pull_requests.find((item) => item.number === props.pullRequest) ?? null;
-    const options: SelectItem[] = pullRequests.pull_requests.map((item) => ({
+    const options: SelectOption[] = pullRequests.pull_requests.map((item) => ({
       value: String(item.number),
       title: `#${item.number} ${item.title}`,
     }));
     return (
       <View testID="arch-layer-summary-pull-requests" class="gap-2">
-        <Text class="text-[13px] text-foreground">
+        <Text class="text-sm text-foreground">
           {t("architecture.layer.pull_requests.summary", { count: pullRequests.pull_requests.length })}{" "}
           {new Date(pullRequests.observed_at).toLocaleString()}
         </Text>
         <If when={options.length > 0}>
-          <RhSelect
+          <Select
             testID="arch-pr-picker"
             accessibilityLabel={t("architecture.layer.pull_requests.pick")}
             placeholder={t("architecture.layer.pull_requests.none")}
             items={options}
             value={chosen ? String(chosen.number) : null}
-            onChange={(val) => {
+            onValueChange={(val) => {
               const num = Number(val);
               if (Number.isInteger(num) && num > 0) props.onPullRequest(num);
             }}
@@ -426,12 +426,12 @@ function LayerSummary(props: {
             <View class="gap-1.5">
               <ExternalLink href={pr().url} label={`#${pr().number} ${pr().title}`} />
               <If when={pr().head_sha !== null}>
-                <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+                <Text class="font-mono text-xs text-muted-foreground">
                   {pr().head_sha!.slice(0, 12)}
                 </Text>
               </If>
               <If when={pr().impact.state === "ok"}>
-                <Text class="text-[13px] text-foreground">
+                <Text class="text-sm text-foreground">
                   {pullRequestImpactSummaryText(
                     pr().impact as Extract<
                       ArchitecturePullRequestImpactV1["impact"],
@@ -467,25 +467,25 @@ function LayerSummary(props: {
   const unapplied = decisions.items.filter((item) => item.applies_to.length === 0);
   return (
     <View testID="arch-layer-summary-decisions" class="gap-1.5">
-      <Text class="text-[13px] text-foreground">
+      <Text class="text-sm text-foreground">
         {t("architecture.layer.decisions.summary", {
           count: counted(decisions.items.length, "decision"),
           applied: decisions.items.length - unapplied.length,
         })}
       </Text>
       <If when={unapplied.length > 0}>
-        <View class="gap-0.5 rounded bg-recessed p-2">
-          <Text class="text-[11px] font-semibold text-strong">
+        <Card variant="muted" size="xs" class="gap-0.5">
+          <Text class="text-xs font-semibold text-strong">
             {t("architecture.layer.decisions.unapplied", { count: unapplied.length })}
           </Text>
           <Each of={unapplied} key={(item) => item.id}>
             {(item) => (
-              <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+              <Text class="font-mono text-xs text-muted-foreground">
                 {item().title} · {item().path}
               </Text>
             )}
           </Each>
-        </View>
+        </Card>
       </If>
     </View>
   );
@@ -499,23 +499,20 @@ function MapUnavailable(props: {
   const pending = () => props.read.reason === "architecture_map_pending";
 
   return (
-    <RhCard
-      testID={`arch-map-unavailable-${props.read.reason}`}
-      class={pending() ? "p-3 gap-1" : "p-3 gap-1 border-border bg-danger-tint"}
-    >
-      <If when={props.kept}>
-        <Text class="text-[13px] font-medium text-strong">{t("architecture.map.kept")}</Text>
-      </If>
-      <Text class={pending() ? "text-[13px] text-foreground" : "text-[13px] text-danger-text"}>
+    <Alert testID={`arch-map-unavailable-${props.read.reason}`} variant={pending() ? "default" : "destructive"}>
+      <AlertTitle>
         {t(
           `architecture.map.unavailable.${props.read.reason}` as OperatorMessageKey,
           code() === undefined ? undefined : { code: code()! },
         )}
-      </Text>
-      <Text class="text-[11px] text-muted-foreground">
+      </AlertTitle>
+      <If when={props.kept}>
+        <AlertDescription>{t("architecture.map.kept")}</AlertDescription>
+      </If>
+      <AlertDescription>
         {t(`architecture.map.unavailable.${props.read.reason}.next` as OperatorMessageKey)}
-      </Text>
-    </RhCard>
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -665,7 +662,7 @@ export function ArchitectureMap(props: {
     <View testID="arch-map-view" class="flex-1 flex-col gap-3 min-h-0">
       <If when={currentRead() === null}>
         <View class="flex-row items-center gap-2 p-3">
-          <RhSpinner label={t("architecture.map.loading")} />
+          <Spinner label={t("architecture.map.loading")} />
         </View>
       </If>
 
@@ -679,7 +676,7 @@ export function ArchitectureMap(props: {
       <If when={activeMap()}>
         {(m) => {
           const sidePanel = (
-            <View class="gap-2 border-b border-hairline pb-2">
+            <View class="gap-2">
               <MapGaps map={m()} />
               <LayerSummary
                 map={m()}
@@ -688,6 +685,7 @@ export function ArchitectureMap(props: {
                 pullRequest={pullRequest()}
                 onPullRequest={(num) => picked.set(num)}
               />
+              <Separator />
             </View>
           );
 
@@ -696,9 +694,9 @@ export function ArchitectureMap(props: {
               when={activeView() === "layers"}
               else={
                 <View class="flex-1 flex-col gap-3 min-h-0">
-                  <View class="flex-row flex-wrap items-center justify-between gap-2 rounded-md border border-hairline bg-card px-3 py-2">
+                  <Card size="xs" class="flex-row flex-wrap items-center justify-between">
                     <View class="flex-row flex-wrap items-center gap-2">
-                      <Text class="text-[11px] font-semibold text-muted-foreground">
+                      <Text class="text-xs font-semibold text-muted-foreground">
                         {t("architecture.layers")}
                       </Text>
                       <LayerBar
@@ -714,7 +712,7 @@ export function ArchitectureMap(props: {
                         <If
                           when={activeView() === "topology"}
                           else={
-                            <Text class="text-[11px] text-muted-foreground">
+                            <Text class="text-xs text-muted-foreground">
                               {t("architecture.lens.hint")}
                             </Text>
                           }
@@ -742,7 +740,7 @@ export function ArchitectureMap(props: {
                         flowId={flow()}
                       />
                     </If>
-                  </View>
+                  </Card>
 
                   <If when={activeView() === "modules"}>
                     <ArchitectureModules
