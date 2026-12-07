@@ -1,10 +1,16 @@
 import { effect, Image, openUrl, signal, Text, View } from "nsh";
-import { TextView, type TextViewCustomNode, type TextViewImage } from "nsh/base";
 import { OperatorHost } from "repo-harness-native";
 import type { WorkspaceLocation } from "../../api/location";
 import { t } from "../../i18n";
-import { FONT_MONO } from "../../theme/fonts";
-import { CopyButton, RhBadge, RhButton, RhCard, RhStatusDot } from "../../legacy-ui";
+import { CopyButton } from "../../components/CommandLine";
+import {
+  Badge,
+  Button,
+  Card,
+  Markdown,
+  type MarkdownCustomNode,
+  type MarkdownImage,
+} from "../../ui";
 import {
   createCapabilityDiagramValidator,
   diagramSourceIssues,
@@ -79,20 +85,20 @@ function DiagramBlock(props: {
   };
 
   return (
-    <RhCard class="p-3.5 gap-2.5 bg-recessed">
+    <Card variant="muted" size="xs">
       <If
         when={current()}
-        else={<Text class="text-[12px] text-muted-foreground">{t("docs.diagram.checking")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("docs.diagram.checking")}</Text>}
       >
         {(check) => (
           <View class="gap-2">
             <If when={check().state === "valid"}>
-              <Text class="text-[12px] text-muted-foreground">{t("docs.diagram.valid")}</Text>
+              <Text class="text-xs text-muted-foreground">{t("docs.diagram.valid")}</Text>
             </If>
             <If when={check().state === "image"}>
               <View class="gap-2">
                 <If when={(check() as Extract<DiagramCheck, { state: "image" }>).stale}>
-                  <Text class="text-[13px] text-warning-text">{t("docs.diagram.stale")}</Text>
+                  <Text class="text-sm text-warning-text">{t("docs.diagram.stale")}</Text>
                 </If>
                 <Image
                   src={svgDataUrl((check() as Extract<DiagramCheck, { state: "image" }>).svg)}
@@ -100,26 +106,27 @@ function DiagramBlock(props: {
                   class="w-full h-72 rounded-md bg-card border border-border object-contain"
                 />
                 <View class="flex-row items-center gap-2">
-                  <RhButton
+                  <Button
                     size="sm"
                     variant="outline"
-                    label={t("docs.diagram.export")}
                     onPress={() => {
                       void OperatorHost.saveSvgFile(
                         "diagram.svg",
                         (check() as Extract<DiagramCheck, { state: "image" }>).svg,
                       );
                     }}
-                  />
+                  >
+                    {t("docs.diagram.export")}
+                  </Button>
                 </View>
               </View>
             </If>
             <If when={check().state === "invalid"}>
               <View class="gap-1.5">
-                <Text class="text-[13px] text-danger-text">{t("docs.diagram.invalid")}</Text>
+                <Text class="text-sm text-danger-text">{t("docs.diagram.invalid")}</Text>
                 <Each of={(check() as Extract<DiagramCheck, { state: "invalid" }>).issues} key={(_i, idx) => String(idx)}>
                   {(issue) => (
-                    <Text class="text-[13px] text-foreground">
+                    <Text class="text-sm text-foreground">
                       {t("docs.diagram.issue", {
                         element: issue().element,
                         field: issue().field,
@@ -137,22 +144,22 @@ function DiagramBlock(props: {
                 check().state !== "invalid"
               }
             >
-              <Text class="text-[12px] text-muted-foreground">
+              <Text class="text-xs text-muted-foreground">
                 {diagramStatusNote(check())}
               </Text>
             </If>
             <If when={check().state !== "image"}>
-              <View class="rounded-md border border-hairline bg-card p-3 gap-2">
-                <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
-                  {props.source}
-                </Text>
-                <CopyButton label="Copy source" value={props.source} />
-              </View>
+              <Card size="xs">
+                <Text class="font-mono text-sm text-foreground">{props.source}</Text>
+                <View class="flex-row">
+                  <CopyButton label="Copy source" value={props.source} />
+                </View>
+              </Card>
             </If>
           </View>
         )}
       </If>
-    </RhCard>
+    </Card>
   );
 }
 
@@ -192,32 +199,26 @@ function MermaidBlock(props: {
   };
 
   return (
-    <RhCard class="p-3.5 gap-2.5 bg-recessed">
+    <Card variant="muted" size="xs">
       <View class="flex-row items-center justify-between gap-2">
-        <RhBadge tone="neutral" mono label="mermaid" />
+        <Badge variant="outline">mermaid</Badge>
         <CopyButton label="Copy Mermaid" value={props.source} />
       </View>
       <If
         when={props.renderMermaid}
-        else={
-          <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
-            {props.source}
-          </Text>
-        }
+        else={<Text class="font-mono text-sm text-foreground">{props.source}</Text>}
       >
         <If
           when={current()}
-          else={<Text class="text-[12px] text-muted-foreground">{t("docs.mermaid.drawing")}</Text>}
+          else={<Text class="text-xs text-muted-foreground">{t("docs.mermaid.drawing")}</Text>}
         >
           {(state) => (
             <If
               when={state().svg}
               else={
                 <View class="gap-2">
-                  <Text class="text-[13px] text-danger-text">{t("docs.mermaid.failed")}</Text>
-                  <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
-                    {props.source}
-                  </Text>
+                  <Text class="text-sm text-danger-text">{t("docs.mermaid.failed")}</Text>
+                  <Text class="font-mono text-sm text-foreground">{props.source}</Text>
                 </View>
               }
             >
@@ -232,7 +233,7 @@ function MermaidBlock(props: {
           )}
         </If>
       </If>
-    </RhCard>
+    </Card>
   );
 }
 
@@ -259,7 +260,7 @@ export function DocsMarkdown(props: DocsMarkdownProps) {
     }
   };
 
-  const renderCustom = (node: TextViewCustomNode) => {
+  const renderCustom = (node: MarkdownCustomNode) => {
     const source = node.text ?? "";
     if (node.name === "mermaid") {
       return (
@@ -274,32 +275,23 @@ export function DocsMarkdown(props: DocsMarkdownProps) {
       return <DiagramBlock source={source} validate={validator()} />;
     }
     return (
-      <RhCard class="p-3 bg-recessed">
-        <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
-          {source}
-        </Text>
-      </RhCard>
+      <Card variant="muted" size="xs">
+        <Text class="font-mono text-sm text-foreground">{source}</Text>
+      </Card>
     );
   };
 
-  const renderImage = (img: TextViewImage) => (
-    <View class="flex-row items-center gap-1.5 rounded-md border border-border bg-recessed px-2.5 py-1.5">
-      <RhStatusDot tone="neutral" />
-      <Text class="text-[12px] text-muted-foreground">
-        {img.alt ? t("docs.image.alt", { alt: img.alt }) : t("docs.image")}
-      </Text>
-    </View>
+  const renderImage = (img: MarkdownImage) => (
+    <Badge variant="outline">
+      {img.alt ? t("docs.image.alt", { alt: img.alt }) : t("docs.image")}
+    </Badge>
   );
 
   return (
     <View testID="docs-markdown-body" class="gap-3">
-      <TextView
+      <Markdown
         markdown={props.text}
-        options={{ html: false, math: false }}
-        selectable
-        links="report"
-        onLinkPress={(e) => handleLinkPress(e.url)}
-        codeBlockActions={[{ id: "copy" }]}
+        onLinkPress={handleLinkPress}
         extensions={[
           { name: "mermaid", language: "mermaid" },
           { name: DIAGRAM_LANGUAGE, language: DIAGRAM_LANGUAGE },

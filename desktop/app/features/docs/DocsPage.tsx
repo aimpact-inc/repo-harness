@@ -1,12 +1,24 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
 import type { WorkspaceLocation } from "../../api/location";
 import { ageWords } from "../../api/reads";
 import type { DocsFileV1, DocsTreeV1 } from "@rh/core/operator/docs";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { resolvedColorScheme } from "../../theme/theme";
-import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { RhBadge, RhCard, RhEmptyState, RhSpinner, RhStatusDot } from "../../legacy-ui";
+import { FONT_DISPLAY } from "../../theme/fonts";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  Empty,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Icon,
+  Spinner,
+} from "../../ui";
 import {
   directoryTree,
   fetchDocsFile,
@@ -39,45 +51,47 @@ function DocsRefusal(props: {
     props.read.reason === "docs_pending" || props.read.reason === "docs_busy";
 
   return (
-    <RhCard testID="docs-refusal" class="p-4 gap-2">
-      <View class="flex-row items-start gap-2.5">
-        <RhStatusDot tone={isWaiting() ? "warning" : "danger"} />
-        <View class="flex-1 min-w-0 gap-1">
-          <Text class="text-[14px] text-foreground">
-            {t(`docs.reason.${props.read.reason}` as OperatorMessageKey)}
-          </Text>
-          <If when={props.read.reason === "github_remote_missing" && props.read.detail}>
-            {() => {
-              const detail = (
-                props.read as Extract<DocsRead<unknown>, { readonly reason: "github_remote_missing" }>
-              ).detail!;
-              return (
-                <View class="gap-1">
-                  <Text class="text-[12px] text-muted-foreground">
-                    {t("docs.remote.expected", { github: detail.github })}
-                  </Text>
-                  <If
-                    when={detail.remote_repositories.length > 0}
-                    else={<Text class="text-[12px] text-muted-foreground">{t("docs.remote.none")}</Text>}
-                  >
-                    <Each of={detail.remote_repositories} key={(r) => r}>
-                      {(repo) => (
-                        <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-                          {repo()}
-                        </Text>
-                      )}
-                    </Each>
-                  </If>
-                </View>
-              );
-            }}
-          </If>
-          <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-            {props.read.reason}
-          </Text>
-        </View>
-      </View>
-    </RhCard>
+    <Alert testID="docs-refusal" variant={isWaiting() ? "warning" : "destructive"}>
+      <AlertTitle>{t(`docs.reason.${props.read.reason}` as OperatorMessageKey)}</AlertTitle>
+      <AlertDescription>
+        <If when={props.read.reason === "github_remote_missing" && props.read.detail}>
+          {() => {
+            const detail = (
+              props.read as Extract<DocsRead<unknown>, { readonly reason: "github_remote_missing" }>
+            ).detail!;
+            return (
+              <View class="gap-1">
+                <Text class="text-xs text-muted-foreground">
+                  {t("docs.remote.expected", { github: detail.github })}
+                </Text>
+                <If
+                  when={detail.remote_repositories.length > 0}
+                  else={<Text class="text-xs text-muted-foreground">{t("docs.remote.none")}</Text>}
+                >
+                  <Each of={detail.remote_repositories} key={(r) => r}>
+                    {(repo) => <Text class="font-mono text-xs text-muted-foreground">{repo()}</Text>}
+                  </Each>
+                </If>
+              </View>
+            );
+          }}
+        </If>
+        <Text class="font-mono text-xs text-muted-foreground">{props.read.reason}</Text>
+      </AlertDescription>
+    </Alert>
+  );
+}
+
+function DocsEmpty(props: { readonly title: string }) {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <Icon name="book-open" class="size-5 text-muted-foreground" />
+        </EmptyMedia>
+        <EmptyTitle>{props.title}</EmptyTitle>
+      </EmptyHeader>
+    </Empty>
   );
 }
 
@@ -93,11 +107,11 @@ function DirectoryRows(props: {
     [...props.directory.directories.values()].sort((a, b) => byName(a.name, b.name)),
   );
   const files = computed(() => [...props.directory.files].sort(byName));
-  const dirIndent = () => 8 + props.depth * 14;
-  const fileIndent = () => 20 + props.depth * 14;
+  // A nested level sits one chevron width (14 pt) right of its parent's rows; the root is flush.
+  const indent = () => (props.depth === 0 ? 0 : 14);
 
   return (
-    <View class="gap-0.5">
+    <View class="gap-0.5" style={{ paddingLeft: indent() }}>
       <Each of={dirs()} key={(d) => d.path}>
         {(child) => {
           const isOpen = () =>
@@ -107,27 +121,27 @@ function DirectoryRows(props: {
             <View>
               <Button
                 testID={`docs-dir-${child().path}`}
+                variant="ghost"
+                size="sm"
+                class="w-full"
+                expanded={isOpen()}
+                accessibilityLabel={child().name}
                 onPress={() => props.onToggle(child().path, !isOpen())}
-                class="flex-row items-center justify-between gap-2 rounded-md py-1.5 pr-2 hover:bg-fill-hover"
-                style={{ paddingLeft: dirIndent() }}
               >
-                <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
-                  <Text
-                    class="text-[11px] text-muted-foreground shrink-0"
-                    style={{ fontFamily: FONT_MONO }}
-                  >
-                    {isOpen() ? "▾" : "▸"}
-                  </Text>
-                  <Text class="text-[14px] font-medium text-strong truncate">
-                    {child().name}
+                <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2">
+                  <View class="flex-row items-center gap-1.5 flex-1 min-w-0">
+                    <Icon
+                      name={isOpen() ? "chevron-down" : "chevron-right"}
+                      class="size-3.5 text-muted-foreground"
+                    />
+                    <Text class="min-w-0 shrink line-clamp-1 text-sm font-medium text-foreground">
+                      {child().name}
+                    </Text>
+                  </View>
+                  <Text class="font-mono text-xs text-muted-foreground shrink-0 tabular-nums">
+                    {String(child().count)}
                   </Text>
                 </View>
-                <Text
-                  class="text-[11px] text-muted-foreground shrink-0 tabular-nums"
-                  style={{ fontFamily: FONT_MONO }}
-                >
-                  {String(child().count)}
-                </Text>
               </Button>
               <If when={isOpen()}>
                 <DirectoryRows
@@ -150,19 +164,23 @@ function DirectoryRows(props: {
           return (
             <Button
               testID={`docs-file-${path()}`}
+              variant="ghost"
+              size="sm"
+              class="w-full"
+              selected={active()}
+              accessibilityLabel={fileName(path())}
               onPress={() => props.onOpen({ workspace: "docs", module: null, item: path() })}
-              class={`rounded-md py-1.5 pr-2 ${
-                active() ? "bg-accent text-strong" : "hover:bg-fill-hover text-foreground"
-              }`}
-              style={{ paddingLeft: fileIndent() }}
             >
-              <Text
-                class={`text-[14px] truncate ${
-                  active() ? "font-medium text-strong" : "text-foreground"
-                }`}
-              >
-                {fileName(path())}
-              </Text>
+              <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+                <View class="size-3.5 shrink-0" />
+                <Text
+                  class={`min-w-0 shrink line-clamp-1 text-sm ${
+                    active() ? "font-medium text-accent-foreground" : "text-foreground"
+                  }`}
+                >
+                  {fileName(path())}
+                </Text>
+              </View>
             </Button>
           );
         }}
@@ -173,25 +191,22 @@ function DirectoryRows(props: {
 
 function SourceLines(props: { readonly file: DocsFileV1 }) {
   return (
-    <RhCard testID="docs-source" class="w-full p-3 bg-recessed gap-0.5">
+    <Card testID="docs-source" variant="muted" size="xs" class="w-full gap-0.5">
       <Each of={props.file.lines} key={(line) => String(line.number)}>
         {(line) => (
           <View class="w-full flex-row items-start gap-3">
-            <Text
-              class="w-10 text-right text-[12px] text-muted-foreground shrink-0 tabular-nums"
-              style={{ fontFamily: FONT_MONO }}
-            >
+            <Text class="w-10 text-right font-mono text-xs text-muted-foreground shrink-0 tabular-nums">
               {String(line().number)}
             </Text>
             <View class="flex-1 min-w-0">
-              <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+              <Text class="font-mono text-sm text-foreground">
                 {line().text.replace(/\r?\n$/u, "")}
               </Text>
             </View>
           </View>
         )}
       </Each>
-    </RhCard>
+    </Card>
   );
 }
 
@@ -276,8 +291,8 @@ export function DocsPage(props: DocsPageProps) {
 
   return (
     <View testID="docs-page" class="flex-1 bg-background flex-col">
-      <View class="px-6 pt-5 pb-3 border-b border-hairline">
-        <Text class="text-[20px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+      <View class="px-6 pt-5 pb-3 border-b border-border">
+        <Text class="text-xl font-semibold text-foreground" style={{ fontFamily: FONT_DISPLAY }}>
           {t("nav.docs")}
         </Text>
       </View>
@@ -286,16 +301,15 @@ export function DocsPage(props: DocsPageProps) {
         when={props.repositoryId}
         else={
           <View class="p-6">
-            <RhEmptyState icon="book-open" title={t("repository.select")} />
+            <DocsEmpty title={t("repository.select")} />
           </View>
         }
       >
         <If
           when={activeTree()}
           else={
-            <View class="p-6 flex-row items-center gap-2">
-              <RhSpinner />
-              <Text class="text-[14px] text-muted-foreground">{t("docs.loading")}</Text>
+            <View class="p-6">
+              <Spinner label={t("docs.loading")} />
             </View>
           }
         >
@@ -319,31 +333,20 @@ export function DocsPage(props: DocsPageProps) {
                 return (
                   <View class="flex-1 flex-row min-h-0">
                     <Scroll
-                      class="w-72 border-r border-hairline bg-card shrink-0"
+                      class="w-72 border-r border-border bg-card shrink-0"
                       contentClass="p-3 gap-2"
                     >
-                      <View class="pb-2 border-b border-hairline gap-0.5">
+                      <View class="pb-2 border-b border-border gap-0.5">
                         <View class="flex-row items-baseline justify-between gap-2">
-                          <Text
-                            class="text-[14px] font-medium text-strong"
-                            style={{ fontFamily: FONT_MONO }}
-                          >
-                            docs/
-                          </Text>
-                          <Text
-                            class="text-[11px] text-muted-foreground tabular-nums"
-                            style={{ fontFamily: FONT_MONO }}
-                          >
+                          <Text class="font-mono text-sm font-medium text-foreground">docs/</Text>
+                          <Text class="font-mono text-xs text-muted-foreground tabular-nums">
                             {t("docs.tree.count", { count: tree().files.length })}
                           </Text>
                         </View>
-                        <Text
-                          class="text-[11px] text-muted-foreground truncate"
-                          style={{ fontFamily: FONT_MONO }}
-                        >
+                        <Text class="line-clamp-1 font-mono text-xs text-muted-foreground">
                           {`${refName(tree().ref)} @ ${tree().commit.slice(0, 7)}`}
                         </Text>
-                        <Text class="text-[11px] text-muted-foreground">
+                        <Text class="text-xs text-muted-foreground">
                           {t("docs.tree.read", { age: ageWords(tree().collected_at, now()) })}
                         </Text>
                       </View>
@@ -351,7 +354,7 @@ export function DocsPage(props: DocsPageProps) {
                       <If
                         when={tree().files.length > 0}
                         else={
-                          <Text class="py-2 text-[14px] text-muted-foreground">
+                          <Text class="py-2 text-sm text-muted-foreground">
                             {t("docs.tree.empty")}
                           </Text>
                         }
@@ -373,19 +376,14 @@ export function DocsPage(props: DocsPageProps) {
                       <If
                         when={props.path}
                         else={
-                          <RhEmptyState icon="book-open" title={t("docs.choose")} />
+                          <DocsEmpty title={t("docs.choose")} />
                         }
                       >
                         {(selectedPath) => (
                           <If
                             when={activeFile()}
                             else={
-                              <View class="flex-row items-center gap-2">
-                                <RhSpinner />
-                                <Text class="text-[14px] text-muted-foreground">
-                                  {t("docs.file.loading")}
-                                </Text>
-                              </View>
+                              <Spinner label={t("docs.file.loading")} />
                             }
                           >
                             {(fileRead) => (
@@ -393,10 +391,7 @@ export function DocsPage(props: DocsPageProps) {
                                 when={fileRead().state === "ok"}
                                 else={
                                   <View class="gap-3">
-                                    <Text
-                                      class="text-[15px] font-semibold text-strong"
-                                      style={{ fontFamily: FONT_MONO }}
-                                    >
+                                    <Text class="font-mono text-base font-semibold text-foreground">
                                       {selectedPath()}
                                     </Text>
                                     <DocsRefusal
@@ -420,36 +415,24 @@ export function DocsPage(props: DocsPageProps) {
                                     ).value;
                                   return (
                                     <View class="w-full gap-4">
-                                      <View class="pb-3 border-b border-hairline gap-1.5">
-                                        <Text
-                                          class="text-[15px] font-semibold text-strong"
-                                          style={{ fontFamily: FONT_MONO }}
-                                        >
+                                      <View class="pb-3 border-b border-border gap-1.5">
+                                        <Text class="font-mono text-base font-semibold text-foreground">
                                           {file().path}
                                         </Text>
                                         <View class="flex-row flex-wrap items-center gap-2">
-                                          <Text
-                                            class="text-[12px] text-muted-foreground"
-                                            style={{ fontFamily: FONT_MONO }}
-                                          >
+                                          <Text class="font-mono text-xs text-muted-foreground">
                                             {`${refName(file().ref)} @ ${file().commit.slice(0, 7)}`}
                                           </Text>
-                                          <Text class="text-[12px] text-muted-foreground">·</Text>
-                                          <Text
-                                            class="text-[12px] text-muted-foreground"
-                                            style={{ fontFamily: FONT_MONO }}
-                                          >
+                                          <Text class="text-xs text-muted-foreground">·</Text>
+                                          <Text class="font-mono text-xs text-muted-foreground">
                                             {file().committed_at.slice(0, 10)}
                                           </Text>
-                                          <Text class="text-[12px] text-muted-foreground">·</Text>
-                                          <Text
-                                            class="text-[12px] text-muted-foreground"
-                                            style={{ fontFamily: FONT_MONO }}
-                                          >
+                                          <Text class="text-xs text-muted-foreground">·</Text>
+                                          <Text class="font-mono text-xs text-muted-foreground">
                                             {t("docs.lines", { count: file().lines.length })}
                                           </Text>
                                           <If when={file().worktree_differs}>
-                                            <RhBadge tone="warning" label={t("docs.dirty")} />
+                                            <Badge variant="warning">{t("docs.dirty")}</Badge>
                                           </If>
                                         </View>
                                       </View>
