@@ -2,6 +2,23 @@
 
 All notable changes to this skill are documented here.
 
+## [0.40.2] - 2026-12-07
+
+### Added
+
+- Record durable per-host `codegraph_retired` markers in the host-config ledger when `rh update` completes CodeGraph host-config retirement, preview them in `--dry-run`, and warn in `rh doctor` for hosts missing a marker (#4122).
+- Add the deterministic `AdrContract` rule (`rh rules check AdrContract`) enforcing `archcontext.adr/v1` frontmatter, valid `appliesTo` node IDs, and absence of prose `status` / stacked `## Amendment` sections in `scripts/check-ci.sh`, and raise PRs touching `docs/adr/**` to at least the `Medium` review tier (#4125).
+
+### Changed
+
+- Remove unverified prose `status` fields and stacked `## Amendment` sections from ADRs, workflow templates (`prd.template.md`, `spec.template.md`, `design-brief.template.md`), MCP PRD scaffolding, and live docs; add downstream ADR lifecycle and conflict-precedence rules to `assets/templates/root-context.md`, `repo-harness-issue-flow` SOPs, and `repo-harness-architecture` adoption (#4124).
+
+### Upgrade
+
+- Run `rh update` on each host after installing `0.40.2` to record the durable `codegraph_retired` host-config marker (#4122).
+- Run `rh upgrade --apply` in adopted repositories to refresh unmodified root `AGENTS.md` and `CLAUDE.md` with the in-force ADR lifecycle and conflict-precedence rules; user-edited root files remain preserved (#4124).
+- Run `rh rules check AdrContract --base origin/main --all` in adopted repositories to audit `docs/adr/` files for missing `archcontext.adr/v1` frontmatter, invalid `appliesTo` node IDs, prose `status` fields, or stacked `## Amendment` sections (#4125).
+
 ## [0.40.1] - 2026-12-07
 
 ### Added
