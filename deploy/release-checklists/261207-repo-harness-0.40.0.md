@@ -61,7 +61,13 @@
 - Run `rh update` once on each host after installing `0.40.0`. [0.40.0 upgrade instructions](../../docs/CHANGELOG.md#0400---2026-12-07)
 - `rh update` removes the unchanged CodeGraph MCP and permission entries (#4057) and the unchanged Waza rule files (#4075) that rh recorded. It keeps user-edited and unrecorded entries. Waza skills stay on disk; install and update Waza with its own tools.
 - `hc` must be 0.1.23 or later (#4046). `rh update` installs it.
-- macOS check: pending. The Mac runs the packed tarball smoke and `rh update` from 0.39.2 in a disposable HOME on the prep head. The result is added here before merge.
+- macOS checks on prep head `5c81161ad` (Darwin arm64, Bun 1.4.5, Node 24.18; later prep commits change only a test and this checklist):
+  - `bun install --frozen-lockfile` and `bun pm pack`: exit 0 (`repo-harness-0.40.0.tgz`, 7.1 MB).
+  - `scripts/check-tarball-install-smoke.sh` on the packed tarball, with no `claude`, `codex`, `pi` or `agy` on `PATH`: exit 0 (MCP 35 modules with all and 0 with selection `[]`, Operator 83 modules with all and refused with `[]`, Antigravity install, hooks, doctor and uninstall OK).
+  - `scripts/check-release-upgrade-rehearsal.sh` with a disposable HOME: exit 0, `OK: 0.39.2 -> 0.40.0`, archctx link `0.18.6 -> 0.19.1`.
+  - A variant seeded `~/.claude/settings.json` with an unrecorded legacy rh `Stop` entry and a user `Stop` entry, then ran 0.39.2 `install --target claude` with CodeGraph and `update --version 0.40.0`: update exit 0, `rh --version` 0.40.0, 0 CodeGraph ledger records and 0 CodeGraph mentions in `~/.claude.json`, `~/.claude/settings.json` and `~/.codex/config.toml` after the update; the user `Stop` entry stays and the rh entry holds the 0.40.0 managed command; `rh doctor` exit 0 (warnings only for `magpie` not on `PATH`, no Codex trust hashes and the user hook).
+  - Not covered: the Waza retirement (the rehearsal installs no external skills) and npm provenance.
+- A long HOME path can stop `hc` 0.1.22 -> 0.1.23 during `rh update` on macOS: the `hc` socket path must stay within 103 bytes. The rehearsal used a short HOME.
 
 ## Verification
 
