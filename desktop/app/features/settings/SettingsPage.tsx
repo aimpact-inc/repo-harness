@@ -537,7 +537,8 @@ export function AgentSettings(props: {
                         onValueChange={(val) =>
                           props.form.edit((cur) => setDefaultDocs(cur, val === "" ? null : val))
                         }
-                        class="flex-row flex-wrap items-center"
+                        axis="horizontal"
+                        class="items-center"
                       >
                         <Each of={defaultDocsOptions()} key={(opt) => opt.value}>
                           {(opt) => (

@@ -49,7 +49,12 @@ function resolve(tokens: TokenMap, name: string): Rgba {
 
 /** Text over a fill that sits on an opaque surface: the fill is composited onto the surface, then the text onto it. */
 function contrast(tokens: TokenMap, text: string, fill: string, surface = fill): number {
-  const back = over(resolve(tokens, fill), resolve(tokens, surface));
+  return layeredContrast(tokens, text, [surface, fill]);
+}
+
+/** Text over stacked fills, bottom first: the first is opaque, each next one is composited onto those under it. */
+function layeredContrast(tokens: TokenMap, text: string, layers: readonly string[]): number {
+  const back = layers.slice(1).reduce((under, layer) => over(resolve(tokens, layer), under), resolve(tokens, layers[0]!));
   const front = over(resolve(tokens, text), back);
   const [hi, lo] = [luminance(front), luminance(back)].sort((x, y) => y - x) as [number, number];
   return (hi + 0.05) / (lo + 0.05);
@@ -120,6 +125,24 @@ const MARK_PAIRS: readonly Pair[] = [
   ["warning-text", "card"],
 ];
 
+/**
+ * A pressable `Item`'s washes (`item.tsx`): hovered and pressed, on a card and on the page. A `warning` badge and a link
+ * on the row keep 4.5:1 under each (Rules' candidate rows carry both).
+ */
+function itemWashFailures(tokens: TokenMap, scheme: "light" | "dark"): string[] {
+  const washes = scheme === "light" ? ["accent/30", "accent/50"] : ["accent/50", "accent"];
+  return ["card", "background"].flatMap((surface) =>
+    washes.flatMap((wash) =>
+      [
+        { pair: `warning badge on ${wash} over ${surface}`, ratio: layeredContrast(tokens, "warning-text", [surface, wash, "warning/15"]) },
+        { pair: `link on ${wash} over ${surface}`, ratio: layeredContrast(tokens, "link", [surface, wash]) },
+      ]
+        .filter((entry) => entry.ratio < 4.5)
+        .map((entry) => `${entry.pair}: ${entry.ratio.toFixed(2)}:1 < 4.5:1`),
+    ),
+  );
+}
+
 /** `Progress`'s `primary` run on its rail over a card: `primary/20` in light, `muted` in dark (`progress.tsx`). */
 function progressRunPair(scheme: "light" | "dark"): Pair {
   return ["primary", scheme === "light" ? "primary/20" : "muted", "card"];
@@ -127,7 +150,7 @@ function progressRunPair(scheme: "light" | "dark"): Pair {
 
 /**
  * `Button` `overlay`'s hover ring over a picture: a `foreground` border inside a `card` halo. Against a pixel of any
- * color, the worse of the two tones' contrasts is lowest where they are equal, at the square root of the tones' own
+ * color, the better of the two tones' contrasts reaches its minimum where they are equal, at the square root of the tones' own
  * contrast; that floor holds 3:1 on any picture.
  */
 function twoToneRingFloor(tokens: TokenMap): number {
@@ -137,7 +160,7 @@ function twoToneRingFloor(tokens: TokenMap): number {
 /**
  * Paper & Ink's own trade-off: the `warning` fill (`#D9870A`, the design system's amber) is 2.65:1 on the light page and
  * 2.83:1 on a card, under the 3:1 a mark needs. The kit uses `warning` as a `/15` tint and as a `ProgressSegments` run
- * beside its words; legacy status dots draw it as a mark. Held at a 2.6:1 floor so an override cannot push it further down; the value is the design system's.
+ * beside its words. Held at a 2.6:1 floor so an override cannot push it further down; the value is the design system's.
  */
 const PAPER_INK_TRADE_OFF_PAIRS: readonly Pair[] = [
   ["warning", "background"],
@@ -158,6 +181,22 @@ function contrastFailures(tokens: TokenMap, pairs: readonly Pair[], minimum: num
     }))
     .filter((entry) => entry.ratio < minimum)
     .map((entry) => `${entry.pair}: ${entry.ratio.toFixed(2)}:1 < ${minimum}:1`);
+}
+
+/** Rendered text over rendered fills, bottom first; a missing fill (a view with no background) adds nothing. */
+function layeredColors(
+  text: string | number | null | undefined,
+  layers: readonly (string | number | null | undefined)[],
+  label: string,
+): number {
+  const [base, ...fills] = layers;
+  const back = fills.reduce<Rgba>(
+    (under, fill, at) => (fill == null ? under : over(parseColor(fill, `${label} layer ${at + 1}`), under)),
+    parseColor(base ?? undefined, `${label} surface`),
+  );
+  const front = over(parseColor(text ?? undefined, `${label} text`), back);
+  const [hi, lo] = [luminance(front), luminance(back)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
 }
 
 function contrastColors(
@@ -198,6 +237,7 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
       expect({ scheme, overlayRing: twoToneRingFloor(tokens) >= 3 }).toEqual({ scheme, overlayRing: true });
       expect({ scheme, failures: contrastFailures(tokens, SHADCN_TRADE_OFF_PAIRS, 4.3) }).toEqual({ scheme, failures: [] });
       expect({ scheme, failures: contrastFailures(tokens, PAPER_INK_TRADE_OFF_PAIRS, 2.6) }).toEqual({ scheme, failures: [] });
+      expect({ scheme, failures: itemWashFailures(tokens, scheme) }).toEqual({ scheme, failures: [] });
 
       const pageBg = app.viewStyle("id:theme-root")?.backgroundColor;
       const renderedPairs: readonly { pair: string; ratio: number }[] = [
@@ -330,6 +370,8 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(text("btn-link", "Link")).toBe(LIGHT_TOKENS.link);
     expect(app.accessibility("id:btn-link")?.role).toBe("button");
     expect(app.accessibility("id:btn-link-role")?.role).toBe("link");
+    // The Select chevron draws at full `muted-foreground` (shadcn/ui's `opacity-50` leaves it near 2.2:1).
+    expect(app.viewStyle("id:select-chevron")?.effectiveOpacity).toBe(1);
     expect(fill("sidebar")).toBe(LIGHT_TOKENS.sidebar);
     expect(text("sidebar", "Section")).toBe(LIGHT_TOKENS["muted-foreground"]);
     expect(app.layout("id:btn-default")?.height).toBe(36);
@@ -398,6 +440,35 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
         const ratio = contrastColors(textColor, fill, app.viewStyle("id:theme-root")?.backgroundColor, `hovered ${id}`);
         expect({ scheme, id, fill, ratio: ratio >= 4.5 }).toEqual({ scheme, id, fill: tokens.accent, ratio: true });
       }
+    }
+  });
+
+  test("keeps a warning badge and a link on a hovered row at 4.5:1", async () => {
+    const app = await open("./theme.fixture.tsx", { ...OPEN, colorScheme: "light" });
+    const bg = (id: string) => app.viewStyle(`id:${id}`)?.backgroundColor;
+    for (const scheme of ["light", "dark"] as const) {
+      await app.setColorScheme(scheme);
+      await app.hover("id:item-wash");
+      const washed = bg("item-wash") !== undefined;
+      const badge = layeredColors(
+        app.spanStyle("id:badge-on-wash >> text:Unpromoted").color,
+        [bg("wash-card"), bg("item-wash"), bg("badge-on-wash")],
+        "warning badge on a hovered row",
+      );
+      await app.hover("id:btn-link-on-wash");
+      const link = layeredColors(
+        app.spanStyle("id:btn-link-on-wash >> text:Merged PR").color,
+        [bg("wash-card"), bg("item-wash"), bg("btn-link-on-wash")],
+        "hovered link on a row",
+      );
+      expect({ scheme, washed, badge: badge >= 4.5, link: link >= 4.5 }).toEqual({
+        scheme,
+        washed: true,
+        badge: true,
+        link: true,
+      });
+      // The hovered link keeps its label at full opacity.
+      expect(app.viewStyle("id:btn-link-on-wash")?.effectiveOpacity).toBe(1);
     }
   });
 

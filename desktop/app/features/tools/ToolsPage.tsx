@@ -1,4 +1,4 @@
-import { Clipboard, computed, openUrl, Scroll, signal, Text, View, type JSX } from "nsh";
+import { Clipboard, computed, Scroll, signal, Text, View, type JSX } from "nsh";
 import { SKILL_TIERS } from "@rh/core/skill-surface/plugin-manifest";
 import {
   EXTERNAL_TOOLING_DOC_URL,
@@ -7,6 +7,7 @@ import {
   type ToolCatalogEntry,
   type ToolKind,
 } from "@rh/core/tools/catalog";
+import { ExternalLink } from "../../components/ExternalLink";
 import { operatorLocale, t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import {
@@ -78,24 +79,6 @@ export function CommandLine(props: { readonly command: string; readonly class?: 
         {status() === "copied" ? t("copy.copied") : status() === "failed" ? t("copy.failed") : t("copy.idle")}
       </Button>
     </Card>
-  );
-}
-
-/** A link out of the app: opens `href` in the browser; the trailing icon says it leaves the app. */
-export function ExternalLink(props: { readonly href: string; readonly label: string; readonly testID?: string }) {
-  return (
-    <Button
-      testID={props.testID}
-      variant="link"
-      accessibilityLabel={props.label}
-      class="h-auto self-start px-0"
-      onPress={() => {
-        void openUrl(props.href).catch(() => {});
-      }}
-    >
-      {props.label}
-      <Icon name="external-link" class="size-3" />
-    </Button>
   );
 }
 

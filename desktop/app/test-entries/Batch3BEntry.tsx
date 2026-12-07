@@ -16,7 +16,7 @@ import type { QuotaReport } from "@rh/core/board/quota";
 import type { RulesSnapshotV1 } from "@rh/core/operator/rules";
 import type { BoardV1 } from "@rh/core/board/board";
 import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/parents";
-import { RhButton } from "../legacy-ui";
+import { Button } from "../ui";
 import { AntigravityAcpPage } from "../features/antigravity-acp/AntigravityAcpPage";
 import { BoardPage } from "../features/board/BoardPage";
 import { createQuotaController } from "../features/board/quota-api";
@@ -616,35 +616,38 @@ function Batch3BTestRoot() {
     <Window id="main" title="Batch 3B Test" titleBar={{ style: "hidden" }}>
       <View class="flex-1 bg-background">
         <View class="flex-row flex-wrap gap-2 p-2 border-b border-hairline">
-          <RhButton testID="switch-agents" label="Agents" size="sm" onPress={() => tab.set("agents")} />
-          <RhButton testID="switch-skills" label="Skills" size="sm" onPress={() => tab.set("skills")} />
-          <RhButton testID="switch-hooks" label="Hooks" size="sm" onPress={() => tab.set("hooks")} />
-          <RhButton testID="switch-acp" label="ACP" size="sm" onPress={() => tab.set("acp")} />
-          <RhButton testID="switch-cli" label="CLI" size="sm" onPress={() => tab.set("cli")} />
-          <RhButton testID="switch-bots" label="Bots" size="sm" onPress={() => tab.set("bots")} />
-          <RhButton testID="switch-rules" label="Rules" size="sm" onPress={() => tab.set("rules")} />
-          <RhButton testID="switch-board" label="Board" size="sm" onPress={() => tab.set("board")} />
-          <RhButton
+          <Button testID="switch-agents" variant="outline" size="sm" onPress={() => tab.set("agents")}>Agents</Button>
+          <Button testID="switch-skills" variant="outline" size="sm" onPress={() => tab.set("skills")}>Skills</Button>
+          <Button testID="switch-hooks" variant="outline" size="sm" onPress={() => tab.set("hooks")}>Hooks</Button>
+          <Button testID="switch-acp" variant="outline" size="sm" onPress={() => tab.set("acp")}>ACP</Button>
+          <Button testID="switch-cli" variant="outline" size="sm" onPress={() => tab.set("cli")}>CLI</Button>
+          <Button testID="switch-bots" variant="outline" size="sm" onPress={() => tab.set("bots")}>Bots</Button>
+          <Button testID="switch-rules" variant="outline" size="sm" onPress={() => tab.set("rules")}>Rules</Button>
+          <Button testID="switch-board" variant="outline" size="sm" onPress={() => tab.set("board")}>Board</Button>
+          <Button
             testID="toggle-seats-unavailable"
-            label="Seats unavailable"
             size="sm"
             variant="outline"
             onPress={() => seatsUnavailable.set(!seatsUnavailable())}
-          />
-          <RhButton
+          >
+            Seats unavailable
+          </Button>
+          <Button
             testID="switch-board-office-room"
-            label="Office room"
             size="sm"
             variant="outline"
             onPress={() => boardItem.set(`office/${REPO_ID}`)}
-          />
-          <RhButton
+          >
+            Office room
+          </Button>
+          <Button
             testID="toggle-setup-state"
-            label="Toggle Setup"
             size="sm"
             variant="outline"
             onPress={() => setupReady.set(!setupReady())}
-          />
+          >
+            Toggle Setup
+          </Button>
         </View>
 
         <View class="flex-1">

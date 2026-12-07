@@ -9,7 +9,7 @@ import {
 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { ExternalLink } from "../../components/ExternalLink";
-import { Badge, Button, Card, Item, ItemContent, ItemTitle } from "../../ui";
+import { Badge, Button, Card, Icon, Item, ItemContent, ItemTitle } from "../../ui";
 import {
   DetailRow,
   FixCommand,
@@ -571,8 +571,11 @@ export function ArchitectureSequence(props: {
                   onPress={() => props.onFlow(entry().id)}
                 >
                   <ItemContent>
-                    <ItemTitle>{`${idx() + 1}. ${entry().name}${lit().has(entry().id) ? " •" : ""}`}</ItemTitle>
+                    <ItemTitle>{`${idx() + 1}. ${entry().name}`}</ItemTitle>
                   </ItemContent>
+                  <If when={lit().has(entry().id)}>
+                    <Icon name="circle-dot" class="size-3" accessibilityLabel={t("architecture.layer.pull_requests")} />
+                  </If>
                 </Item>
               )}
             </Each>

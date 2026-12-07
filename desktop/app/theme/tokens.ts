@@ -1,4 +1,3 @@
-import { token } from "nsh";
 import tokensDocument from "@rh/design-tokens";
 
 export const DESIGN_TOKENS = tokensDocument;
@@ -53,27 +52,3 @@ export type SemanticTone =
   | "danger"
   | "codex"
   | "claude";
-
-/** Semantic foreground & surface colors resolved dynamically through NSH theme tokens. */
-export function toneColors(tone: SemanticTone): { readonly fg: string; readonly bg: string } {
-  switch (tone) {
-    case "accent":
-      return { fg: token("brand-text"), bg: token("rh-accent-tint") };
-    case "info":
-      return { fg: token("info-text"), bg: token("info-tint") };
-    case "ok":
-      return { fg: token("success-text"), bg: token("success-tint") };
-    case "warning":
-      return { fg: token("warning-text"), bg: token("warning-tint") };
-    case "danger":
-      return { fg: token("danger-text"), bg: token("danger-tint") };
-    case "codex":
-      return { fg: token("agent-codex"), bg: token("agent-codex-tint") };
-    case "claude":
-      return { fg: token("agent-claude"), bg: token("agent-claude-tint") };
-    case "unknown":
-    case "neutral":
-    default:
-      return { fg: token("muted-foreground"), bg: token("recessed") };
-  }
-}

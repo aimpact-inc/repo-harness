@@ -20,7 +20,6 @@ import {
   Badge,
   Button,
   Card,
-  CardAction,
   CardHeader,
   CardTitle,
   Checkbox,
@@ -446,13 +445,14 @@ function WorktreeGroup(props: {
 }) {
   return (
     <Card size="sm">
-      <CardHeader>
-        <CardTitle>{props.title}</CardTitle>
-        <If when={props.status === "ready"}>
-          <CardAction>
+      <CardHeader
+        action={
+          <If when={props.status === "ready"}>
             <Badge variant="secondary">{String(props.worktrees.length)}</Badge>
-          </CardAction>
-        </If>
+          </If>
+        }
+      >
+        <CardTitle>{props.title}</CardTitle>
       </CardHeader>
       <If when={props.status === "ready" && props.worktrees.length > 0}>
         <DiskBar worktrees={props.worktrees} />

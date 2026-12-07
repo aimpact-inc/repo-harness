@@ -22,7 +22,8 @@ const VARIANT_BOX: Readonly<Record<ButtonVariant, string>> = {
     "border border-border bg-background shadow-xs hover:bg-accent dark:border-input dark:bg-input/30 dark:hover:bg-input/50",
   secondary: "bg-secondary shadow-xs hover:bg-secondary/80",
   ghost: "hover:bg-accent dark:hover:bg-accent/50",
-  link: "hover:opacity-80",
+  // No hover fade: `opacity-80` took the link label under 4.5:1 on a row's hover wash. The underline marks it.
+  link: "",
   overlay: "border-2 hover:border-foreground hover:ring-2 hover:ring-card selected:border-primary",
 };
 

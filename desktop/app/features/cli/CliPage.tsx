@@ -23,7 +23,8 @@ import {
   Separator,
   Spinner,
 } from "../../ui";
-import { CommandLine, ExternalLink, KeyValue, ToolGroup } from "../tools/ToolsPage";
+import { ExternalLink } from "../../components/ExternalLink";
+import { CommandLine, KeyValue, ToolGroup } from "../tools/ToolsPage";
 
 export async function fetchCliInventory(
   origin: string,

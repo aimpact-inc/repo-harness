@@ -23,7 +23,6 @@ import {
   Badge,
   Button,
   Card,
-  CardAction,
   CardHeader,
   CardTitle,
   Empty,
@@ -679,15 +678,12 @@ export function BotsPage(props: BotsPageProps) {
       </If>
 
       <Card size="sm" class="gap-3">
-        <CardHeader>
+        <CardHeader
+          action={
+            <If when={readyReviews()}>{(rv) => <Badge variant="secondary">{String(rv().threads.length)}</Badge>}</If>
+          }
+        >
           <CardTitle>{t("bots.reviews.title")}</CardTitle>
-          <If when={readyReviews()}>
-            {(rv) => (
-              <CardAction>
-                <Badge variant="secondary">{String(rv().threads.length)}</Badge>
-              </CardAction>
-            )}
-          </If>
         </CardHeader>
         <If
           when={readyReviews()}

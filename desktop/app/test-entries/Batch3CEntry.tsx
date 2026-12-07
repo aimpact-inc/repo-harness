@@ -1,7 +1,7 @@
 import "../theme/fonts";
 import { mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { RhButton } from "../legacy-ui";
+import { Button } from "../ui";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
 import type { BoardV1 } from "@rh/core/board/board";
 import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/parents";
@@ -542,33 +542,41 @@ function Batch3CTestRoot() {
   return (
     <View testID="batch3c-root" class="flex-1 bg-background p-4 gap-3">
       <View class="flex-row flex-wrap gap-2 border-b border-border pb-2">
-        <RhButton testID="switch-docs" size="sm" label="Docs" onPress={() => tab.set("docs")} />
-        <RhButton
+        <Button testID="switch-docs" variant="outline" size="sm" onPress={() => tab.set("docs")}>Docs</Button>
+        <Button
           testID="switch-docs-source"
+          variant="outline"
           size="sm"
-          label="Docs Source"
           onPress={() => tab.set("docs-source")}
-        />
-        <RhButton
+        >
+          Docs Source
+        </Button>
+        <Button
           testID="switch-docs-refusal"
+          variant="outline"
           size="sm"
-          label="Docs Refusal"
           onPress={() => tab.set("docs-refusal")}
-        />
-        <RhButton
+        >
+          Docs Refusal
+        </Button>
+        <Button
           testID="switch-office-overview"
+          variant="outline"
           size="sm"
-          label="Office Overview"
           onPress={() => tab.set("office-overview")}
-        />
-        <RhButton
+        >
+          Office Overview
+        </Button>
+        <Button
           testID="switch-office-room"
+          variant="outline"
           size="sm"
-          label="Office Room"
           onPress={() => tab.set("office-room")}
-        />
-        <RhButton testID="switch-arch" size="sm" label="Architecture" onPress={() => tab.set("arch")} />
-        <RhButton testID="switch-arch-read" size="sm" label="Architecture read" onPress={() => tab.set("arch-read")} />
+        >
+          Office Room
+        </Button>
+        <Button testID="switch-arch" variant="outline" size="sm" onPress={() => tab.set("arch")}>Architecture</Button>
+        <Button testID="switch-arch-read" variant="outline" size="sm" onPress={() => tab.set("arch-read")}>Architecture read</Button>
       </View>
 
       <If when={tab() === "docs"}>

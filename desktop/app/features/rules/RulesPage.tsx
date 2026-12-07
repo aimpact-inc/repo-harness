@@ -311,7 +311,6 @@ export function RulesPage(props: RulesPageProps) {
                                 <Item
                                   testID={`rules-candidate-${theme().key}`}
                                   variant="outline"
-                                  accessibilityLabel={theme().key}
                                   onPress={() =>
                                     props.onOpen(
                                       rulesCandidateLocation(theme().actions[0]!.candidate_id),

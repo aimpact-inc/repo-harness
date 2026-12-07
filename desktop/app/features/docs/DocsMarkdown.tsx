@@ -7,6 +7,7 @@ import {
   Badge,
   Button,
   Card,
+  CardDescription,
   Markdown,
   type MarkdownCustomNode,
   type MarkdownImage,
@@ -281,10 +282,11 @@ export function DocsMarkdown(props: DocsMarkdownProps) {
     );
   };
 
+  // A muted tile sized to its words: a long alt text wraps instead of running out of a one-line pill.
   const renderImage = (img: MarkdownImage) => (
-    <Badge variant="outline">
-      {img.alt ? t("docs.image.alt", { alt: img.alt }) : t("docs.image")}
-    </Badge>
+    <Card variant="muted" size="xs" class="self-start">
+      <CardDescription>{img.alt ? t("docs.image.alt", { alt: img.alt }) : t("docs.image")}</CardDescription>
+    </Card>
   );
 
   return (

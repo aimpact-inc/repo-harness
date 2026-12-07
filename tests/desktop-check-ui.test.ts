@@ -3,9 +3,8 @@ import { join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dir, "..");
 const checkUi = (await import(join(ROOT, "desktop/scripts/check-ui.mjs"))) as {
-  LEGACY_SCREENS: readonly string[];
   listScreenFiles: () => string[];
-  layeringFailures: (sources?: Record<string, string>, legacy?: readonly string[]) => Promise<string[]>;
+  layeringFailures: (sources?: Record<string, string>) => Promise<string[]>;
   ruleViolations: (src: string) => Promise<string[]>;
 };
 
@@ -72,43 +71,29 @@ describe("desktop check-ui layering gate", () => {
   });
 
   describe("legacy taint over the import graph", () => {
-    const PANEL = "app/features/demo/Panel.tsx";
-    const panel = `import { RhCard } from "../../legacy-ui";\nexport const Panel = () => <RhCard />;\nexport const renderPanel = () => <Panel />;`;
+    const HELPER = "app/api/demo-panel.tsx";
+    const helper = `import { RhCard } from "../legacy-ui";\nexport const Panel = () => <RhCard />;`;
     const failure = (file: string, chain: string) =>
       `${file}: imports legacy code: ${file} → ${chain} (compose app/ui instead)`;
 
-    test("fails a screen off the list that value-imports a listed screen", async () => {
-      const page = `import { Panel } from "./Panel";\nexport const Page = () => <Panel />;`;
-      expect(await checkUi.layeringFailures({ "app/features/demo/Page.tsx": page, [PANEL]: panel }, [PANEL])).toEqual([
-        failure("app/features/demo/Page.tsx", `${PANEL} (in LEGACY_SCREENS)`),
-      ]);
+    test("passes a type-only import of a tainted module", async () => {
+      const page = `import type { PanelProps } from "../../api/demo-panel";\nimport { type Tone } from "../../api/demo-panel";\nexport const Page = () => <View />;`;
+      expect(await checkUi.layeringFailures({ "app/features/demo/Page.tsx": page, [HELPER]: helper })).toEqual([]);
     });
 
-    test("fails a screen that renders a listed screen's helper call (renderPanel)", async () => {
-      const page = `import { renderPanel } from "./Panel";\nexport const Page = () => <View>{renderPanel()}</View>;`;
-      expect(await checkUi.layeringFailures({ "app/features/demo/Page.tsx": page, [PANEL]: panel }, [PANEL])).toEqual([
-        failure("app/features/demo/Page.tsx", `${PANEL} (in LEGACY_SCREENS)`),
-      ]);
-    });
-
-    test("passes a type-only import of a listed screen", async () => {
-      const page = `import type { PanelProps } from "./Panel";\nimport { type Tone } from "./Panel";\nexport const Page = () => <View />;`;
-      expect(await checkUi.layeringFailures({ "app/features/demo/Page.tsx": page, [PANEL]: panel }, [PANEL])).toEqual([]);
-    });
-
-    test("taints a re-export, an export * and a template import() of a listed screen", async () => {
+    test("taints a re-export, an export * and a template import() of a tainted module", async () => {
       const sources = {
-        "app/features/demo/Named.tsx": `export { Panel as Box } from "./Panel";`,
-        "app/features/demo/Star.tsx": `export * from "./Panel";`,
-        "app/features/demo/Lazy.tsx": "export const load = () => import(`./Panel`);",
+        "app/features/demo/Named.tsx": `export { Panel as Box } from "../../api/demo-panel";`,
+        "app/features/demo/Star.tsx": `export * from "../../api/demo-panel";`,
+        "app/features/demo/Lazy.tsx": "export const load = () => import(`../../api/demo-panel`);",
         "app/features/demo/Page.tsx": `import { Box } from "./Named";\nexport const Page = () => <Box />;`,
-        [PANEL]: panel,
+        [HELPER]: helper,
       };
-      expect(await checkUi.layeringFailures(sources, [PANEL])).toEqual([
-        failure("app/features/demo/Lazy.tsx", `${PANEL} (in LEGACY_SCREENS)`),
-        failure("app/features/demo/Named.tsx", `${PANEL} (in LEGACY_SCREENS)`),
-        failure("app/features/demo/Page.tsx", `app/features/demo/Named.tsx → ${PANEL} (in LEGACY_SCREENS)`),
-        failure("app/features/demo/Star.tsx", `${PANEL} (in LEGACY_SCREENS)`),
+      expect(await checkUi.layeringFailures(sources)).toEqual([
+        failure("app/features/demo/Lazy.tsx", `${HELPER} → app/legacy-ui`),
+        failure("app/features/demo/Named.tsx", `${HELPER} → app/legacy-ui`),
+        failure("app/features/demo/Page.tsx", `app/features/demo/Named.tsx → ${HELPER} → app/legacy-ui`),
+        failure("app/features/demo/Star.tsx", `${HELPER} → app/legacy-ui`),
       ]);
     });
 
@@ -119,16 +104,9 @@ describe("desktop check-ui layering gate", () => {
         "app/features/demo/Kit.tsx": `import { Button } from "../../ui/button";\nexport const Kit = () => <Button />;`,
         "app/features/demo/Page.tsx": `import { RhCard } from "../../api/legacy-helper";\nexport const Page = () => <RhCard />;`,
       };
-      expect(await checkUi.layeringFailures(sources, [])).toEqual([
+      expect(await checkUi.layeringFailures(sources)).toEqual([
         failure("app/features/demo/Page.tsx", "app/api/legacy-helper.ts → app/legacy-ui"),
       ]);
-    });
-
-    test("keeps a listed screen that passes its own rules but imports a listed screen on the list", async () => {
-      const page = `import { Panel } from "./Panel";\nexport const Page = () => <Panel />;`;
-      expect(
-        await checkUi.layeringFailures({ "app/features/demo/Page.tsx": page, [PANEL]: panel }, ["app/features/demo/Page.tsx", PANEL]),
-      ).toEqual([]);
     });
   });
 
@@ -142,7 +120,14 @@ describe("desktop check-ui layering gate", () => {
 
     test("reads the props a local component receives", async () => {
       const src = `function Box(props: { tone: string }) { return <View class={props.tone} />; }\nconst a = <Box tone="w-[1px]" />;`;
+      const destructured = `const Box = ({ tone }: { tone: string }) => <View class={tone} />;\nconst a = <Box tone="w-[1px]" />;`;
       expect(await checkUi.ruleViolations(src)).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(destructured)).toContain(arbitrary);
+    });
+
+    test("passes a local component's prop that reaches no class", async () => {
+      const src = `function Tag(props: { text: string; tone: string }) { return <View class={props.tone}><Text>{props.text}</Text></View>; }\nconst a = <Tag text="v2-[build-id]" tone="p-2" />;`;
+      expect(await checkUi.ruleViolations(src)).toEqual([]);
     });
 
     test("reads a reassigned variable", async () => {
@@ -154,16 +139,18 @@ describe("desktop check-ui layering gate", () => {
         "app/features/demo/styles.ts": `export const BOX = "w-[42px]";`,
         "app/features/demo/Page.tsx": `import { BOX } from "./styles";\nexport const Page = () => <View class={BOX} />;`,
       };
-      expect(await checkUi.layeringFailures(sources, [])).toEqual([
+      expect(await checkUi.layeringFailures(sources)).toEqual([
         `app/features/demo/Page.tsx: ${arbitrary} (compose app/ui instead)`,
       ]);
     });
 
-    test("reads every same-name binding, so a later or sibling declaration hides none", async () => {
+    test("reads the binding each class name sees", async () => {
       const outer = `const cls = "w-[42px]";\nconst A = () => <View class={cls} />;\nfunction B() { const cls = "p-2"; return <View class={cls} />; }`;
       const siblings = `function A() { const cls = "w-[42px]"; return <View class={cls} />; }\nfunction B() { const cls = "p-2"; return <View class={cls} />; }`;
       expect(await checkUi.ruleViolations(outer)).toContain(arbitrary);
       expect(await checkUi.ruleViolations(siblings)).toContain(arbitrary);
+      const shadowed = `const label = "v2-[build-id]";\nfunction B() { const label = "p-2"; return <View class={label} />; }`;
+      expect(await checkUi.ruleViolations(shadowed)).toEqual([]);
     });
   });
 
@@ -185,7 +172,7 @@ describe("desktop check-ui layering gate", () => {
 
   test("lists screen paths with forward slashes and passes on the desktop tree", async () => {
     const files = checkUi.listScreenFiles();
-    expect(files.length).toBeGreaterThanOrEqual(checkUi.LEGACY_SCREENS.length);
+    expect(files.length).toBeGreaterThan(0);
     expect(files.every((file) => !file.includes("\\"))).toBe(true);
     expect(await checkUi.layeringFailures()).toEqual([]);
   });

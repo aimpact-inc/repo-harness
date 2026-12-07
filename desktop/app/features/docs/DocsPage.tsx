@@ -125,7 +125,6 @@ function DirectoryRows(props: {
                 size="sm"
                 class="w-full"
                 expanded={isOpen()}
-                accessibilityLabel={child().name}
                 onPress={() => props.onToggle(child().path, !isOpen())}
               >
                 <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2">
@@ -168,7 +167,6 @@ function DirectoryRows(props: {
               size="sm"
               class="w-full"
               selected={active()}
-              accessibilityLabel={fileName(path())}
               onPress={() => props.onOpen({ workspace: "docs", module: null, item: path() })}
             >
               <View class="flex-1 min-w-0 flex-row items-center gap-1.5">

@@ -284,9 +284,8 @@ export function SystemPage(props: SystemPageProps) {
         </View>
         <View class="flex-1 min-w-0">
           <Card size="sm">
-            <CardHeader class="flex-row items-center justify-between gap-3">
+            <CardHeader action={<Badge variant="outline">{t("desktop.protocolBadge")}</Badge>}>
               <CardTitle>{t("system.boundaries")}</CardTitle>
-              <Badge variant="outline">{t("desktop.protocolBadge")}</Badge>
             </CardHeader>
             <View class="gap-2">
               <KeyValue label="Origin" mono value={props.origin ?? "—"} />

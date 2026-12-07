@@ -28,7 +28,6 @@ import {
   Badge,
   Button,
   Card,
-  CardAction,
   CardHeader,
   CardTitle,
   Empty,
@@ -285,11 +284,10 @@ export function HomePage(props: HomePageProps) {
               </View>
 
               <Card size="sm" class="gap-3">
-                <CardHeader>
+                <CardHeader
+                  action={<Badge variant={waiting().length > 0 ? "default" : "secondary"}>{String(waiting().length)}</Badge>}
+                >
                   <CardTitle>{t("attention.title")}</CardTitle>
-                  <CardAction>
-                    <Badge variant={waiting().length > 0 ? "default" : "secondary"}>{String(waiting().length)}</Badge>
-                  </CardAction>
                 </CardHeader>
                 <If
                   when={waiting().length > 0}
@@ -365,11 +363,8 @@ export function HomePage(props: HomePageProps) {
               </Card>
 
               <Card size="sm" class="gap-3">
-                <CardHeader>
+                <CardHeader action={<Badge variant="secondary">{String(continuing().length)}</Badge>}>
                   <CardTitle>{t("home.continue")}</CardTitle>
-                  <CardAction>
-                    <Badge variant="secondary">{String(continuing().length)}</Badge>
-                  </CardAction>
                 </CardHeader>
                 <If
                   when={continuing().length > 0}
@@ -464,11 +459,8 @@ export function HomePage(props: HomePageProps) {
 
               <If when={openPrs().length > 0}>
                 <Card size="sm" class="gap-2.5">
-                  <CardHeader>
+                  <CardHeader action={<Badge variant="secondary">{String(openPrs().length)}</Badge>}>
                     <CardTitle>Open Pull Requests</CardTitle>
-                    <CardAction>
-                      <Badge variant="secondary">{String(openPrs().length)}</Badge>
-                    </CardAction>
                   </CardHeader>
                   <View class="gap-1">
                     <Each of={openPrs().slice(0, TODAY_PREVIEW * 3)} key={(item) => item.id}>

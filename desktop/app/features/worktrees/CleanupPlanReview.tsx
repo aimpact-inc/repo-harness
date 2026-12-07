@@ -573,6 +573,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                         <Button
                           size="xs"
                           variant="link"
+                          role="link"
                           onPress={() => {
                             void openUrl(pr()).catch(() => {});
                           }}
@@ -744,7 +745,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                           >
                             <View class="gap-2 pt-1">
                               <RadioGroup
-                                class="flex-row flex-wrap"
+                                axis="horizontal"
                                 value={currentDraft().recommendation}
                                 accessibilityLabel={t("worktrees.plan.choice", {
                                   directory: tree().directory,

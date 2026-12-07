@@ -13,7 +13,6 @@ import {
   Badge,
   Button,
   Card,
-  CardAction,
   CardHeader,
   CardTitle,
   Empty,
@@ -288,11 +287,8 @@ export function TestsPage(props: TestsPageProps) {
 
                 <If when={repairIssues().length > 0}>
                   <Card size="sm" class="gap-2">
-                    <CardHeader>
+                    <CardHeader action={<Badge variant="warning">{String(repairIssues().length)}</Badge>}>
                       <CardTitle>{t("tests.repairs.heading")}</CardTitle>
-                      <CardAction>
-                        <Badge variant="warning">{String(repairIssues().length)}</Badge>
-                      </CardAction>
                     </CardHeader>
                     <View class="gap-1">
                       <Each of={repairIssues()} key={(issue) => issue.url}>
@@ -321,11 +317,8 @@ export function TestsPage(props: TestsPageProps) {
                 <Each of={grouped()} key={([dir]) => dir}>
                   {(group) => (
                     <Card size="sm" class="gap-3">
-                      <CardHeader>
+                      <CardHeader action={<Badge variant="secondary">{String(group()[1].length)}</Badge>}>
                         <CardTitle>{group()[0]}</CardTitle>
-                        <CardAction>
-                          <Badge variant="secondary">{String(group()[1].length)}</Badge>
-                        </CardAction>
                       </CardHeader>
                       <View class="gap-1">
                         <Each of={group()[1]} key={(row) => row.file}>

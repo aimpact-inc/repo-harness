@@ -48,9 +48,19 @@ export function Card(props: CardProps) {
   );
 }
 
-/** The card's heading: title over description, with an optional `CardAction` pinned to its top end (shadcn/ui's grid). */
-export function CardHeader(props: { class?: string; children?: JSX.Element }) {
-  return <View class={cn("relative gap-1.5", props.class)}>{props.children}</View>;
+/**
+ * The card's heading: title over description, with an optional `action` at its top end (shadcn/ui's `CardAction`). The
+ * action keeps its width and the heading wraps beside it, so a long title never runs under it.
+ */
+export function CardHeader(props: { class?: string; action?: JSX.Element; children?: JSX.Element }) {
+  // `in` tells whether the caller passed an action without building it a second time.
+  if (!("action" in props)) return <View class={cn("gap-1.5", props.class)}>{props.children}</View>;
+  return (
+    <View class={cn("flex-row items-start gap-2", props.class)}>
+      <View class="min-w-0 flex-1 gap-1.5">{props.children}</View>
+      <View class="shrink-0">{props.action}</View>
+    </View>
+  );
 }
 
 export function CardTitle(props: { level?: number; children?: JSX.Element }) {
@@ -68,11 +78,6 @@ export function CardTitle(props: { level?: number; children?: JSX.Element }) {
 
 export function CardDescription(props: { children?: JSX.Element }) {
   return <View>{() => renderContent(props.children, "text-sm text-muted-foreground")}</View>;
-}
-
-/** The header's trailing control (a button or menu), top-aligned. */
-export function CardAction(props: { children?: JSX.Element }) {
-  return <View class="absolute right-0 top-0">{props.children}</View>;
 }
 
 export function CardContent(props: { class?: string; children?: JSX.Element }) {

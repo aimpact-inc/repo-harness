@@ -134,6 +134,7 @@ export interface IconProps {
   class?: string;
   /** Read by screen readers; an icon without one is decorative and hidden from them. */
   accessibilityLabel?: string;
+  testID?: string;
 }
 
 /** A template image takes its color from `tint-*`, not `text-*`: the one place a text color becomes an icon's. */
@@ -152,6 +153,7 @@ export function Icon(props: IconProps) {
   };
   return (
     <Image
+      testID={props.testID}
       src={ICONS[props.name]}
       accessible={Boolean(props.accessibilityLabel)}
       accessibilityLabel={props.accessibilityLabel}

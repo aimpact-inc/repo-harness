@@ -14,6 +14,7 @@ import {
   ItemContent,
   ItemTitle,
   ProgressSegments,
+  Select,
   Sidebar,
   SidebarGroup,
   SidebarGroupLabel,
@@ -125,6 +126,15 @@ mount(() => (
     <Item testID="item-selected" selected onPress={() => {}}>
       <Badge testID="badge-on-selected" variant="outline">+2</Badge>
     </Item>
+
+    <Card testID="wash-card">
+      <Item testID="item-wash" variant="outline" onPress={() => {}}>
+        <Badge testID="badge-on-wash" variant="warning">Unpromoted</Badge>
+        <Button testID="btn-link-on-wash" variant="link" role="link">Merged PR</Button>
+      </Item>
+    </Card>
+
+    <Select testID="select" accessibilityLabel="Select" items={[{ value: "a", title: "A" }]} defaultValue="a" />
 
     <ProgressSegments
       testID="segments"

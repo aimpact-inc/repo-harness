@@ -61,7 +61,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 - `Icon` draws a Lucide SVG as a template image tinted like the text beside it. The carrot mark is a brand image (`app/components/BrandMark`), not an icon.
 - Status never rests on color alone: an icon or dot sits beside its words.
 - Lists inside a card are rows separated by `hairline` rules, not nested bordered sub-cards.
-- `app/legacy-ui/` holds the earlier `Rh*` components while screens move to the kit. `scripts/check-ui.mjs` `LEGACY_SCREENS` lists the screens still on it and may only shrink; `app/legacy-ui/` is removed when the list is empty. New screens and new controls go to the kit only.
+- Every screen composes the kit only. A look the kit lacks becomes a kit variant first. `scripts/check-ui.mjs` refuses an `app/legacy-ui` import, so the earlier `Rh*` components cannot come back.
 
 ## 5. Motion & Reduced Motion Policy
 
@@ -85,7 +85,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
 | Office / List / Seats switch, board stage tabs | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
-| Parent, finding and in-flight row hover and press | `Item` `onPress`: `motion.color` wash on `bg-accent/50` | `motion-reduce:transition-none` |
+| Parent, finding and in-flight row hover and press | `Item` `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
 | Repository select | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
 | Show more in flight, shipped today disclosure | Instant re-render of the rows; the chevron swaps `chevron-right` / `chevron-down` | Identical |
 | Reads in flight (parents, board, advisor transcript, sending) | `Spinner` (`animate-spin` on `loader-circle`) | The spinner stops turning |
@@ -123,7 +123,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 |---|---|---|
 | Layer bar, topology base, legacy and export buttons, zoom buttons, module graph links and groups | `Button` `motion.press` and `motion.color`; the chosen one swaps `ghost` for `secondary` | Scale clamps to `1`, no transition |
 | Pull request picker | `Select` `motion.popup` fade and scale | `motion-reduce:transition-none` |
-| Pull request links | `Button` `link`: `hover:opacity-80`, instant (`motion.color` animates colors only) | Identical |
+| Pull request links | `Button` `link`: no hover change; the underline and the `link` color mark it | Identical |
 | Fix command copy | `Button` label swaps `Copy` → `Copied` (or `Copy failed`) for 1.8 s, the icon `copy` → `check` | Identical |
 | Map loading | `Spinner` turning beside its label | The spinner stops turning |
 | Map pan, wheel zoom, zoom buttons and fit | The canvas viewport redraws at once; no tween | Identical |
@@ -135,7 +135,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
 | Candidates / Ledger switch | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
-| Candidate row hover and press | `Item` (`outline`) `onPress`: `motion.color` wash on `bg-accent/50` | `motion-reduce:transition-none` |
+| Candidate row hover and press | `Item` (`outline`) `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`); a `warning` badge and a link on the row keep 4.5:1 under both | `motion-reduce:transition-none` |
 | Evidence list disclosure | Instant re-render of the rows; the chevron swaps `chevron-right` / `chevron-down` | Identical |
 | Candidate drawer open and close | `Sheet` on `ModalLayer`: the layer fades (`dialogAnimation()`) | No fade (`animation="none"`) |
 | Action switch in the drawer | `Button` `selected`: `motion.color` to `bg-accent`; instant swap of the action body | `motion-reduce:transition-none` |
@@ -146,15 +146,15 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Docs tree folder toggle | `Button` (`ghost`) `motion.color`; the chevron swaps and the children appear in place | `motion-reduce:transition-none` |
 | Docs file pick | `Button` (`ghost`) `selected`: `motion.color` to `bg-accent`; instant swap of the preview | `motion-reduce:transition-none` |
 | Reads in flight (rules, docs tree, docs file) | `Spinner` (`animate-spin` on `loader-circle`) | The spinner stops turning |
-| Mermaid and diagram images | Instant swap from the status text to the image; the diagram check re-polls every 5 s with no motion | Identical |
+| Mermaid and diagram images | Instant swap from the status text to the image; while an image is pending or stale, the diagram check re-polls every 5 s with no motion | Identical |
 | Theme switch in the docs preview | Mermaid redraws in the new appearance; instant swap | Identical |
 
 ### Seats motion inventory (`app/features/board/SeatsPage.tsx`, #4110 batch b2b)
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Tab layout pane buttons (the seat picker) | `Button` `outline` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Runtime, model, advisor, effort, explorer and credit-mode choices | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Tab layout pane buttons | `Button` `outline` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Seat picker; runtime, model, advisor, effort, explorer and credit-mode choices | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Picking another seat | Instant swap of the seat card's content | Identical |
 | Tool, fleet role and configured-seat switches | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
 | Model, instruction, threshold and Pi model fields | `Input` field frame `motion.color` and the focus ring | No transition |
@@ -191,16 +191,16 @@ Screens: `app/features/home/HomePage.tsx`, `app/features/repositories/Repositori
 | Row and card buttons (Board, workspace shortcuts, Show more / Show less, System, Details, Recheck, Install, Log in, Save, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Recheck, Install / Repair, Log in and the two Save buttons while their request runs | `Button` `loading`: a `Spinner` before the label, the button disabled | The spinner stops turning |
 | First read of a page or a card (Home, Tests, Bots, Slack reviews, ACP) | `Spinner` with its label | The spinner stops turning |
-| Repository row hover and press | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/50`, `active:bg-accent`) | `motion-reduce:transition-none` |
+| Repository row hover and press | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
 | Stale repositories disclosure | `Collapsible` height reveal; the row's chevron swaps (`chevron-right` / `chevron-down`) | No reveal; the chevron swaps |
 | Show more / Show less (waiting, continue, repository lists) | The list grows or shrinks in the same layout pass | Identical |
 | Failed-case details (Tests) and review text (Bots) | `Button` with `expanded`; the chevron swaps; the panel appears in the same layout pass | Identical |
 | Documentation language and test status filter | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
 | Permission mode and tool activity choice (ACP) | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
-| External links (PR, issue, package) | `Button` `link`: `hover:opacity-80` with `motion.color` | `motion-reduce:transition-none` |
+| External links (PR, issue, package) | `Button` `link`: no hover change; the underline and the `link` color mark it | Identical |
 | Status marks, counts, badges, alerts, the Home mascot | Instant re-render on the next snapshot or answer; a write refusal `Alert` is `live` (announced) | Identical |
 | Saving / Saved words (documentation language), saved words (ACP) | Instant text swap | Identical |
-| Copy feedback (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap | Identical |
+| Copy feedback (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap; the copy `Button` keeps `motion.press` and `motion.color` | Scale clamps to `1`, no transition; the swap stays |
 
 ### Architecture workspace motion inventory (`app/features/architecture/`, #4110 b1b)
 
@@ -235,9 +235,9 @@ Covers `ArchitectureWorkspace`, `ArchitectureHistory`, `ArchitectureLayers`, `Ar
 | Agent settings, notify relay and CLI inventory loading | `Spinner` with its label | The spinner stops turning |
 | Collector, language, runtime, notify and CLI badges; saved words; refusal, stale and version-mismatch alerts | Instant re-render on the next snapshot or answer | Identical |
 | CLI uninstall disclosure | `Button` `ghost` with `expanded`; the chevron swaps (`chevron-right` / `chevron-down`); the steps appear in the same layout pass | Identical |
-| Tool row hover and press | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/50`, `active:bg-accent`) | `motion-reduce:transition-none` |
+| Tool row hover and press | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
 | Tool search field | `Input` field frame `motion.color` and the focus ring | No transition |
 | Search and filter results | Instant re-render of the groups | Identical |
 | Tool detail open and close | `Sheet` on `ModalLayer`: the layer fades (`dialogAnimation()`) | No fade (`animation="none"`) |
-| External links (upstream, docs, GitHub repository) | `Button` `link`: `hover:opacity-80`, which snaps (`motion.color` animates colors, not opacity) | Identical |
+| External links (upstream, docs, GitHub repository) | `Button` `link`: no hover change; the underline and the `link` color mark it | Identical |
 | Copy feedback on a command line (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap; the copy `Button` keeps `motion.press` and `motion.color` | Scale clamps to `1`, no transition |

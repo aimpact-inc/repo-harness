@@ -14,6 +14,11 @@ export interface RadioGroupProps {
   onValueChange?: (value: string) => void;
   /** What screen readers call the set, said as they enter it. */
   accessibilityLabel: string;
+  /**
+   * How the items run: `horizontal` lays them out in a wrapping row, and the arrow keys follow the axis (Left and Right
+   * in a row, Up and Down in a column; screen readers hear it). Without one the items stack and both arrow pairs move.
+   */
+  axis?: "horizontal" | "vertical";
   testID?: string;
   class?: string;
   children?: JSX.Element;
@@ -28,7 +33,12 @@ export function RadioGroup(props: RadioGroupProps) {
     <RadioGroupContext.Provider
       value={{ value: () => props.value, select: (value) => props.onValueChange?.(value) }}
     >
-      <BaseRadioGroup testID={props.testID} accessibilityLabel={props.accessibilityLabel} class={cn("gap-1", props.class)}>
+      <BaseRadioGroup
+        testID={props.testID}
+        accessibilityLabel={props.accessibilityLabel}
+        axis={props.axis}
+        class={cn("gap-1", props.axis === "horizontal" && "flex-row flex-wrap", props.class)}
+      >
         {props.children}
       </BaseRadioGroup>
     </RadioGroupContext.Provider>

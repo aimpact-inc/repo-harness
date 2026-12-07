@@ -11,7 +11,7 @@ import {
 import type { WorktreesSnapshot } from "@rh/core/public-projections/worktrees";
 import type { CleanupInvestigationStatus, CleanupPlan } from "@rh/core/operator/worktree-cleanup-plan";
 import type { TestsRead } from "../api/reads";
-import { RhButton } from "../legacy-ui";
+import { Button } from "../ui";
 import { HomePage } from "../features/home/HomePage";
 import { RepositoriesPage } from "../features/repositories/RepositoriesPage";
 import { SystemPage } from "../features/system/SystemPage";
@@ -359,31 +359,34 @@ function Batch3ATestRoot() {
       <View class="flex-1 flex-col bg-background">
         <View class="flex-row flex-wrap gap-2 p-3 border-b border-border bg-recessed">
           {(["tools", "home", "worktrees", "cleanup-review", "repositories", "tests", "system"] as const).map((k) => (
-            <RhButton
+            <Button
               testID={`switch-${k}`}
               size="sm"
-              variant={tab() === k ? "primary" : "outline"}
-              label={k}
+              variant={tab() === k ? "default" : "outline"}
               onPress={() => tab.set(k)}
-            />
+            >
+              {k}
+            </Button>
           ))}
           <Text testID="investigation-poll-count" class="text-[12px] text-muted-foreground">
             {`polls:${investigationPollCount()}`}
           </Text>
-          <RhButton
+          <Button
             testID="toggle-home-state"
             size="sm"
             variant="ghost"
-            label="toggle-home"
             onPress={() => homeErrorFirst.set(!homeErrorFirst())}
-          />
-          <RhButton
+          >
+            toggle-home
+          </Button>
+          <Button
             testID="toggle-tests-state"
             size="sm"
             variant="ghost"
-            label="toggle-tests"
             onPress={() => testsUnavailable.set(!testsUnavailable())}
-          />
+          >
+            toggle-tests
+          </Button>
         </View>
 
         <View class="flex-1">

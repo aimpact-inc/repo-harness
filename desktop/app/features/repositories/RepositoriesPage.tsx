@@ -133,8 +133,8 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                         </Text>
                       </ItemMedia>
                       <ItemContent class="gap-0.5">
-                        <ItemTitle>{registeredLabel(props.repositories, id())}</ItemTitle>
-                        <ItemDescription class="line-clamp-1 font-mono text-xs">
+                        <ItemTitle wrap>{registeredLabel(props.repositories, id())}</ItemTitle>
+                        <ItemDescription wrap class="font-mono text-xs">
                           {collected()?.github ?? t("repositories.noRemote")}
                         </ItemDescription>
                       </ItemContent>
@@ -223,7 +223,13 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
           </Each>
 
           <If when={hiddenCount() > 0}>
-            <Button variant="ghost" size="sm" class="self-start my-1" onPress={() => expanded.set(!expanded())}>
+            <Button
+              variant="ghost"
+              size="sm"
+              class="self-start my-1"
+              expanded={expanded()}
+              onPress={() => expanded.set(!expanded())}
+            >
               {expanded()
                 ? t("repositories.fewer", { count: FIRST_ROWS })
                 : t("repositories.more", { count: hiddenCount() })}

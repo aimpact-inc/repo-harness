@@ -67,7 +67,12 @@ export function Select(props: SelectProps) {
           <Text class={cn("line-clamp-1 text-sm", title() ? "text-foreground" : "text-muted-foreground")}>
             {title() ?? props.placeholder ?? uiStrings().select}
           </Text>
-          <Icon name="chevron-down" class="size-4 text-muted-foreground opacity-50" />
+          {/* Full `muted-foreground`: shadcn/ui's `opacity-50` leaves the chevron near 2.2:1, under a mark's 3:1. */}
+          <Icon
+            name="chevron-down"
+            testID={props.testID === undefined ? undefined : `${props.testID}-chevron`}
+            class="size-4 text-muted-foreground"
+          />
         </View>
       }
       popupClass={cn(popupSurface, "p-1")}

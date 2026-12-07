@@ -15,9 +15,9 @@ control asks the kit for it and styles nothing of its own.
 | App components | `app/components/` | the kit, `nsh`, the app | App-only pieces composed from the kit: `BrandMark`, `Mascot`. |
 | Screens | `app/shell/`, `app/features/`, `app/desktop/` | the kit, app components, `nsh` layout (`View`, `Text`, `Scroll`, `List`) | Layout classes only (`flex-*`, `gap-*`, `p-*`, `w-*`) and the semantic text colors. No `nsh/base` control (window chrome `TitleBar` excepted), no hex, no arbitrary `-[…]` class. |
 
-`bun run check:ui` (`scripts/check-ui.mjs`, the desktop CI's first step) holds the screen rules. The screens not yet
-moved off `app/legacy-ui` (the earlier `Rh*` components) are listed in its `LEGACY_SCREENS`, which may only shrink: a
-listed screen that passes fails the check until it leaves the list. `app/legacy-ui` goes when the list is empty.
+`bun run check:ui` (`scripts/check-ui.mjs`, the desktop CI's first step) holds the screen rules for every screen. It
+also refuses an import of `app/legacy-ui` (the earlier `Rh*` components, now deleted) anywhere in the app, directly or
+through the modules a screen imports.
 
 ## Tokens
 
@@ -42,7 +42,7 @@ Screens may also read the remaining Paper & Ink roles (`strong`, `recessed`, `fi
 every surface, status words `4.5:1` on `background`, `card` and their badge tint, white on the destructive fill, and
 `3:1` for the status fills and the focus ring as marks. One trade-off is held at a floor instead: the design system's
 `warning` amber is `2.65:1` on the light page, under `3:1` for a mark. The kit uses `warning` as a `/15` tint and as a
-`ProgressSegments` run, which always has its words beside it; legacy status dots still draw it as a mark.
+`ProgressSegments` run, which always has its words beside it.
 
 ## Components
 
@@ -52,13 +52,13 @@ Names follow shadcn/ui. Files are kebab-case as in a shadcn/ui project (`button.
 | --- | --- | --- | --- |
 | Button | `Button`, `buttonVariants()` | `nsh/base` `Button` | variants `default` `destructive` `outline` `secondary` `ghost` `link`, + `overlay` (kit extension); sizes `default` `xs` `sm` `lg` `icon` `icon-xs` `icon-sm` `icon-lg`; `loading` shows a `Spinner`; `role="link"` for one that opens a page |
 | Badge | `Badge`, `StatusIcon` | `View` | + `success`, `warning`, `danger`, `info` (kit extension: `/15` status tints); `overPicture` puts an opaque `card` pill under it; `StatusIcon` (kit extension) marks a status beside its words |
-| Card | `Card`, `CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, `CardFooter` | `View` | + `size` `sm` / `xs` and `variant` `muted` / `warning` for dense panels |
+| Card | `Card`, `CardHeader`, `CardTitle`, `CardDescription`, `CardContent`, `CardFooter` | `View` | + `size` `sm` / `xs` and `variant` `muted` / `warning` for dense panels; `CardHeader` `action` replaces `CardAction` and sits beside the heading, not over it |
 | Alert | `Alert`, `AlertTitle`, `AlertDescription` | `View` | + `success`, `warning`; `live` announces it |
 | Input, Textarea, Label | `Input`, `Textarea`, `Label` | `nsh/base` `Input` | `invalid` draws the destructive ring; + `mono` on `Input` and `Textarea` sets the mono family (kit extension) |
 | Field | `Field`, `FieldLabel`, `FieldDescription`, `FieldError`, `FieldSet`, `FieldLegend`, `FieldGroup`, `FieldContent` | `View` | `FieldError` renders only with text, as `role="alert"` |
 | Input Group | `InputGroup`, `InputGroupTextarea`, `InputGroupAddon`, `InputGroupButton` | `View` + `nsh/base` `Input` | the chat composer (`rounded-2xl`, round Send / Stop) |
 | Select | `Select` | `nsh/base` `Select` | takes `items` (see Deviations) |
-| Checkbox, Switch, Radio Group | `Checkbox`, `Switch`, `RadioGroup`, `RadioGroupItem` | `nsh/base` | `RadioGroupItem` takes `label` / `description` and trailing children |
+| Checkbox, Switch, Radio Group | `Checkbox`, `Switch`, `RadioGroup`, `RadioGroupItem` | `nsh/base` | `RadioGroup` `axis` (`horizontal`: a wrapping row whose arrow keys run Left and Right); `RadioGroupItem` takes `label` / `description` and trailing children |
 | Tabs | `Tabs`, `TabsList`, `TabsTrigger`, `TabsContent` | `nsh/base` `Tabs` | `TabsList` variants `default` (segmented), `line`, `chips` (a panel's tab strip, kit extension) |
 | Toggle, Toggle Group | `Toggle`, `ToggleGroup` | `nsh/base` `Toggle` | |
 | Dropdown Menu, Context Menu | `DropdownMenu`, `DropdownMenuItem`, `…CheckboxItem`, `…Label`, `…Separator`, `…Shortcut`, `…Sub`; `ContextMenu*` | `nsh/base` `Menu`, `ContextMenu` | `ContextMenu` opens on right click, Ctrl-click, Shift+F10 and a held finger |
@@ -67,7 +67,7 @@ Names follow shadcn/ui. Files are kebab-case as in a shadcn/ui project (`button.
 | Sheet | `Sheet`, `SheetHeader`, `SheetTitle`, `SheetDescription`, `SheetContent`, `SheetFooter` | `ModalLayer` (`nsh/base` `Dialog`) | its ✕ takes the focus as it opens |
 | Sonner | `Toaster`, `Toast` | `nsh/base` `ToastStack`, `Toast` | types `info` `success` `warning` `error` |
 | Sidebar | `Sidebar`, `SidebarHeader`, `SidebarContent`, `SidebarFooter`, `SidebarGroup`, `SidebarGroupLabel`, `SidebarMenu`, `SidebarMenuButton`, `SidebarMenuBadge`, `SidebarSeparator` | `View` + `Button` | no provider or collapse state: the app's columns are `ResizablePanelGroup` |
-| Item | `Item`, `ItemMedia`, `ItemContent`, `ItemTitle`, `ItemDescription`, `ItemActions`, `ItemGroup`, `ItemSeparator`, `ItemHeader` | `View` | pressable when it has `onPress`; + `warning` (kit extension); `ItemTitle` / `ItemDescription` `wrap` shows the whole text |
+| Item | `Item`, `ItemMedia`, `ItemContent`, `ItemTitle`, `ItemDescription`, `ItemActions`, `ItemGroup`, `ItemSeparator`, `ItemHeader` | `View` | pressable when it has `onPress` (light washes `accent/30` hover, `accent/50` press, so a status badge or link on the row keeps `4.5:1`); + `warning` (kit extension); `ItemTitle` / `ItemDescription` `wrap` shows the whole text |
 | Empty | `Empty`, `EmptyHeader`, `EmptyMedia`, `EmptyTitle`, `EmptyDescription`, `EmptyContent` | `View` | |
 | Collapsible | `Collapsible`, `CollapsibleTrigger` | `nsh/base` `Collapsible` | |
 | Progress, Spinner, Skeleton | `Progress`, `ProgressSegments`, `Spinner`, `Skeleton` | `nsh/base` `Progress` | + `label` on `Progress` and `Spinner`; `ProgressSegments`, a rail split into status runs (kit extensions) |
@@ -101,7 +101,7 @@ NSH has no DOM, no `asChild` and no CSS cascade, so a few shapes differ. Each ke
   `ProgressSegments`, `Card` `size` / `variant`, `Item` `warning` (as `Card`'s, a row that waits on the user, outlined
   in `warning-text`), `TabsList` `chips`, `Progress` / `Spinner` `label`, `Input` `mono` (an identifier in the mono
   family), a layout-only `class` on `SidebarMenuButton` (`justify-center` for an icon-only row in the collapsed rail),
-  `Button` `overlay` (a transparent hit area over a picture: a ring on hover and while selected, never a fill; the hover
+  `RadioGroup` `axis`, `CardHeader` `action`, `Button` `overlay` (a transparent hit area over a picture: a ring on hover and while selected, never a fill; the hover
   ring is two-tone, a `foreground` border in a `card` halo, so it holds `3:1` on any picture), `Button` `role`
   (`link` for a button that opens a page), `Badge` `overPicture` (an opaque `card` pill under a badge drawn over a
   picture), `ItemTitle` / `ItemDescription` `wrap` (the whole text, for a row no other view shows in full), and
