@@ -956,6 +956,13 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:arch-view-tabs")).toBe(true);
   });
 
+  test("ArchitectureWorkspace drops its loading banner once a read answers", async () => {
+    const app = await open("./test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
+    await app.press("id:switch-arch-read");
+    await app.waitFor("id:arch-refactor-view");
+    expect(app.texts()).not.toContain("Reading refactor decisions…");
+  });
+
   test("Docs, BoardOfficeRoom, and ArchitectureWorkspace render in dark colorScheme", async () => {
     const app = await open("./test-entries/Batch3CEntry.tsx", {
       width: 1440,

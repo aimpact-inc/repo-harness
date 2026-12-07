@@ -1,6 +1,6 @@
 import { cleanup, computed, effect, signal, View } from "nsh";
 import { Application } from "nsh/desktop";
-import { OperatorHost, type HostStatus, type NativeActionResult } from "repo-harness-native";
+import { OperatorHost, type HostStatus } from "repo-harness-native";
 import { createOperatorStore } from "../api/client";
 import { AttentionPoller } from "../desktop/attention";
 import { attachDeepLinkHandler } from "../desktop/deep-link";
@@ -8,7 +8,8 @@ import { installApplicationMenu } from "../desktop/menu";
 import { StartupErrorView } from "../desktop/StartupErrorView";
 import { hydrateOperatorLocale, localeFromSystemLanguage, t } from "../i18n";
 import { hydrateThemePreference } from "../theme/theme";
-import { Card, CardContent, CardDescription, CardTitle, setUiStrings, showAlertDialog, Spinner } from "../ui";
+import { Card, CardContent, CardDescription, CardTitle, setUiStrings, Spinner } from "../ui";
+import { showNativeActionFailure } from "./native-action-failure";
 import { createRailCollapseController, NavRail } from "./NavRail";
 import { OperatorHeader } from "./OperatorHeader";
 import { WorkspaceHost } from "./WorkspaceHost";
@@ -24,16 +25,6 @@ setUiStrings(() => ({
 export interface AppControllerProps {
   readonly statusOverride?: HostStatus;
   readonly skipNativeStart?: boolean;
-}
-
-export function showNativeActionFailure(title: string, result: NativeActionResult): void {
-  if (result.ok || result.cancelled) return;
-  const description = [result.nextAction, result.detail].filter(Boolean).join("\n\n");
-  void showAlertDialog({
-    title: `${title}${result.code ? ` (${result.code})` : ""}`,
-    description: description || "Action failed.",
-    actions: [{ id: "ok", label: "OK", role: "default" }],
-  }).catch(() => {});
 }
 
 export function RepoHarnessApp(props: AppControllerProps = {}) {

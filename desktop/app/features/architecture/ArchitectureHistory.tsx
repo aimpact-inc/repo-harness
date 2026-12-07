@@ -6,8 +6,20 @@ import type {
   HistoryNode,
 } from "archctx-contracts";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_MONO } from "../../theme/fonts";
-import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhSpinner } from "../../legacy-ui";
+import { CommandLine } from "../../components/CommandLine";
+import { ExternalLink } from "../../components/ExternalLink";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  Item,
+  Spinner,
+  Toggle,
+  type BadgeVariant,
+} from "../../ui";
 import type { ArchitectureSelect, ArchitectureSelections } from "./ArchitectureMap";
 import { InspectorSectionHeading } from "./ArchitectureMapParts";
 import {
@@ -235,6 +247,11 @@ const MARK_SYMBOL: Readonly<Record<HistoryDiff, "+" | "−" | "~" | "•">> = {
   inside: "•",
 };
 
+const RELATION_BADGE: Readonly<Record<HistoryEdgeDiff, BadgeVariant>> = {
+  added: "success",
+  removed: "destructive",
+};
+
 function whatChanged(
   id: string,
   milestone: ValidMilestone,
@@ -304,19 +321,21 @@ function MilestoneMap(props: {
 
   return (
     <View testID="arch-history-stage" class="flex-1 flex-col gap-2 min-h-0">
-      <View class="flex-row items-center justify-between gap-2 rounded border border-hairline bg-recessed px-3 py-1.5">
-        <Text class="text-[12px] text-muted-foreground">
+      <Card variant="muted" size="xs" class="flex-row items-center justify-between py-1.5">
+        <Text class="text-xs text-muted-foreground">
           {captionOf(props.milestone, props.skipped)}
         </Text>
-        <RhButton
+        <Toggle
           testID="arch-history-focus"
           size="sm"
-          variant={quiet() ? "secondary" : "outline"}
+          variant="outline"
+          pressed={quiet()}
           disabled={!highlight()}
-          label={t("architecture.history.focus")}
-          onPress={() => focus.update((v) => !v)}
-        />
-      </View>
+          onPressedChange={() => focus.update((v) => !v)}
+        >
+          {t("architecture.history.focus")}
+        </Toggle>
+      </Card>
       <ArchitectureSceneCanvas
         sceneKey={`history:${props.milestone.rev}`}
         label={t("architecture.history.map")}
@@ -335,45 +354,43 @@ function MilestoneChips(props: {
   readonly skipped: number | null;
 }) {
   if (props.milestone.error) {
-    return <RhBadge tone="danger" mono label={props.milestone.error.code} />;
+    return <Badge variant="destructive">{props.milestone.error.code}</Badge>;
   }
   const { delta } = props.milestone;
   if (delta.baseRev === null) {
-    return <RhBadge tone="neutral" label={t("architecture.history.chip.first")} />;
+    return <Badge variant="secondary">{t("architecture.history.chip.first")}</Badge>;
   }
   const relations = delta.edgesChanged.added.length + delta.edgesChanged.removed.length;
   const inside = insideCapabilities(delta).size;
   return (
     <View class="flex-row flex-wrap gap-1">
       <If when={delta.added.length > 0}>
-        <RhBadge tone="ok" mono label={`+${delta.added.length}`} />
+        <Badge variant="outline">{`+${delta.added.length}`}</Badge>
       </If>
       <If when={delta.removed.length > 0}>
-        <RhBadge tone="danger" mono label={`−${delta.removed.length}`} />
+        <Badge variant="destructive">{`−${delta.removed.length}`}</Badge>
       </If>
       <If when={delta.renamed.length > 0}>
-        <RhBadge tone="warning" mono label={`~${delta.renamed.length}`} />
+        <Badge variant="outline">{`~${delta.renamed.length}`}</Badge>
       </If>
       <If when={inside > 0}>
-        <RhBadge tone="info" mono label={`•${inside}`} />
+        <Badge variant="outline">{`•${inside}`}</Badge>
       </If>
       <If when={relations > 0}>
-        <RhBadge
-          tone="neutral"
-          label={t("architecture.history.chip.relations", {
+        <Badge variant="secondary">
+          {t("architecture.history.chip.relations", {
             added: delta.edgesChanged.added.length,
             removed: delta.edgesChanged.removed.length,
           })}
-        />
+        </Badge>
       </If>
       <If when={props.skipped !== null && props.skipped > 0}>
-        <RhBadge
-          tone="warning"
-          label={t("architecture.history.chip.gap", {
+        <Badge variant="outline">
+          {t("architecture.history.chip.gap", {
             count: props.skipped!,
             rev: short(delta.baseRev),
           })}
-        />
+        </Badge>
       </If>
     </View>
   );
@@ -389,18 +406,18 @@ function HistoryInspector(props: {
 }) {
   if (props.milestone.error) {
     return (
-      <RhCard class="w-80 shrink-0 p-3">
-        <View class="gap-1 rounded border border-border bg-danger-tint p-3">
-          <Text class="text-[13px] font-semibold text-danger-text">
-            {t("architecture.history.error")} {props.milestone.error.code}
-          </Text>
+      <Card size="xs" class="w-80 shrink-0">
+        <Alert variant="destructive">
+          <AlertTitle>{`${t("architecture.history.error")} ${props.milestone.error.code}`}</AlertTitle>
           <If when={props.milestone.error.path}>
-            <Text class="text-[11px] text-foreground" style={{ fontFamily: FONT_MONO }}>
-              {props.milestone.error.path ?? ""}
-            </Text>
+            {(path) => (
+              <AlertDescription>
+                <Text class="font-mono text-xs text-foreground">{path()}</Text>
+              </AlertDescription>
+            )}
           </If>
-        </View>
-      </RhCard>
+        </Alert>
+      </Card>
     );
   }
 
@@ -411,35 +428,29 @@ function HistoryInspector(props: {
   const endpoint = (id: string) => props.shape!.capabilities.get(id)?.name ?? id;
 
   return (
-    <RhCard class="w-80 shrink-0 p-3">
+    <Card size="xs" class="w-80 shrink-0">
       <Scroll testID="arch-history-inspector" class="flex-1" contentClass="gap-2.5">
         <If when={node}>
           {(cap) => (
             <View class="gap-2">
-              <Text class="text-[11px] font-semibold text-brand-text">{cap().domain ?? "—"}</Text>
-              <Text class="text-[15px] font-semibold text-strong">{cap().name}</Text>
-              <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-                {cap().id}
-              </Text>
+              <Text class="text-xs font-semibold text-brand-text">{cap().domain ?? "—"}</Text>
+              <Text class="text-base font-semibold text-strong">{cap().name}</Text>
+              <Text class="font-mono text-xs text-muted-foreground">{cap().id}</Text>
               <InspectorSectionHeading title={t("architectureHistory.milestone")} />
-              <Text class="text-[13px] text-foreground">
+              <Text class="text-sm text-foreground">
                 {whatChanged(cap().id, valid, props.marks!, props.shape!)}
               </Text>
               <InspectorSectionHeading title={t("architectureHistory.relations")} />
               <If
                 when={relations.length > 0}
-                else={<Text class="text-[12px] text-muted-foreground">{t("architectureHistory.none")}</Text>}
+                else={<Text class="text-xs text-muted-foreground">{t("architectureHistory.none")}</Text>}
               >
                 <View class="gap-1">
                   <Each of={relations} key={(r) => `${r.diff}:${edgeId(r.edge)}`}>
                     {(row) => (
                       <View class="flex-row items-center gap-1.5">
-                        <RhBadge
-                          tone={row().diff === "added" ? "ok" : "danger"}
-                          mono
-                          label={row().diff === "added" ? "+" : "−"}
-                        />
-                        <Text class="text-[13px] text-foreground">
+                        <Badge variant={RELATION_BADGE[row().diff]}>{row().diff === "added" ? "+" : "−"}</Badge>
+                        <Text class="text-sm text-foreground">
                           {endpoint(row().edge.source)} → {endpoint(row().edge.target)}
                         </Text>
                       </View>
@@ -454,17 +465,13 @@ function HistoryInspector(props: {
         <InspectorSectionHeading title={t("architecture.history.base")} />
         <If
           when={baseRev}
-          else={<Text class="text-[12px] text-muted-foreground">{t("architecture.history.first")}</Text>}
+          else={<Text class="text-xs text-muted-foreground">{t("architecture.history.first")}</Text>}
         >
           {(rev) => (
             <View class="gap-1">
               <If
                 when={props.github}
-                else={
-                  <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
-                    {short(rev())}
-                  </Text>
-                }
+                else={<Text class="font-mono text-sm text-foreground">{short(rev())}</Text>}
               >
                 {(repo) => (
                   <ExternalLink
@@ -474,7 +481,7 @@ function HistoryInspector(props: {
                 )}
               </If>
               <If when={props.skipped !== null && props.skipped > 0}>
-                <Text class="text-[11px] text-muted-foreground">
+                <Text class="text-xs text-muted-foreground">
                   {t("architectureHistory.base.skipped", { count: props.skipped! })}
                 </Text>
               </If>
@@ -482,7 +489,7 @@ function HistoryInspector(props: {
           )}
         </If>
       </Scroll>
-    </RhCard>
+    </Card>
   );
 }
 
@@ -704,60 +711,49 @@ export function ArchitectureHistory(props: {
               <If
                 when={shown().error !== null}
                 else={
-                  <View class="flex-row items-center gap-2 p-4">
-                    <RhSpinner label={t("architecture.history.loading")} />
+                  <View class="p-4">
+                    <Spinner label={t("architecture.history.loading")} />
                   </View>
                 }
               >
-                <RhCard class="p-3 border-border bg-danger-tint">
-                  <Text class="text-[13px] text-danger-text">
-                    {t("architecture.failed", { code: shown().error! })}
-                  </Text>
-                </RhCard>
+                <Alert variant="destructive">
+                  <AlertTitle>{t("architecture.failed", { code: shown().error! })}</AlertTitle>
+                </Alert>
               </If>
             }
           >
-            <RhCard testID="arch-history-shallow" class="p-4 gap-2">
-              <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-                history-shallow-repository
-              </Text>
-              <Text class="text-[14px] text-foreground">{t("architecture.history.shallow")}</Text>
+            <Card testID="arch-history-shallow" size="sm" class="gap-2">
+              <Text class="font-mono text-xs text-muted-foreground">history-shallow-repository</Text>
+              <Text class="text-sm text-foreground">{t("architecture.history.shallow")}</Text>
               <CommandLine command="git fetch --unshallow" />
-            </RhCard>
+            </Card>
           </If>
         }
       >
         {(tl) => (
           <View class="flex-1 flex-col gap-3 min-h-0">
             <If when={shown().error !== null}>
-              <View class="flex-row items-center justify-between gap-2 rounded border border-border bg-danger-tint px-3 py-2">
-                <Text class="text-[13px] text-danger-text">
-                  {t("architecture.refreshFailed", { code: shown().error! })}
-                </Text>
-                <RhButton
-                  size="sm"
-                  variant="outline"
-                  label={t("architecture.history.retry")}
-                  onPress={() => manualRetry.update((n) => n + 1)}
-                />
-              </View>
+              <Alert variant="destructive">
+                <View class="flex-row items-center justify-between gap-2">
+                  <AlertTitle>{t("architecture.refreshFailed", { code: shown().error! })}</AlertTitle>
+                  <Button size="sm" variant="outline" onPress={() => manualRetry.update((n) => n + 1)}>
+                    {t("architecture.history.retry")}
+                  </Button>
+                </View>
+              </Alert>
             </If>
 
             <If
               when={currentMilestone()}
-              else={
-                <Text class="text-[14px] text-muted-foreground">{t("architecture.history.empty")}</Text>
-              }
+              else={<Text class="text-sm text-muted-foreground">{t("architecture.history.empty")}</Text>}
             >
               {(milestone) => (
                 <View class="flex-1 flex-row gap-3 min-h-0">
                   {/* Left Timeline Rail */}
-                  <RhCard class="w-72 shrink-0 p-2.5">
-                    <Scroll testID="arch-history-timeline" class="flex-1" contentClass="gap-2">
+                  <Card size="xs" class="w-72 shrink-0">
+                    <Scroll testID="arch-history-timeline" class="flex-1" contentClass="gap-1">
                       <If when={tl().total === 0}>
-                        <Text class="text-[12px] text-muted-foreground">
-                          {t("architecture.history.empty")}
-                        </Text>
+                        <Text class="text-xs text-muted-foreground">{t("architecture.history.empty")}</Text>
                       </If>
                       <Each of={reversedMilestones()} key={(m) => m.rev}>
                         {(item) => {
@@ -765,66 +761,66 @@ export function ArchitectureHistory(props: {
                           const itemSkipped = () =>
                             item().error ? 0 : skippedMilestones(milestones(), item() as ValidMilestone);
                           return (
-                            <RhButton
+                            <Item
                               testID={`arch-milestone-${item().rev}`}
-                              variant={isSelected() ? "secondary" : "ghost"}
-                              class="w-full items-start justify-start py-2 px-2.5"
+                              size="sm"
+                              selected={isSelected()}
+                              class="px-2.5 py-2"
                               onPress={() => {
                                 picked.set(item().rev);
                                 props.select({ view: "history", scope: "", id: null });
                               }}
                             >
-                              <View class="w-full gap-1 items-start">
+                              <View class="min-w-0 flex-1 gap-1 items-start">
                                 <View class="w-full flex-row items-center justify-between gap-2">
-                                  <Text class="text-[11px] font-semibold text-strong" style={{ fontFamily: FONT_MONO }}>
+                                  <Text class="font-mono text-xs font-semibold text-strong">
                                     {short(item().rev)}
                                   </Text>
-                                  <Text class="text-[11px] text-muted-foreground">
-                                    {item().date.slice(5, 10)}
-                                  </Text>
+                                  <Text class="text-xs text-muted-foreground">{item().date.slice(5, 10)}</Text>
                                 </View>
-                                <Text class="text-[13px] text-foreground truncate w-full text-left">
+                                <Text class="text-sm text-foreground truncate w-full text-left">
                                   {item().subject}
                                 </Text>
                                 <MilestoneChips milestone={item()} skipped={itemSkipped()} />
                               </View>
-                            </RhButton>
+                            </Item>
                           );
                         }}
                       </Each>
                       <If when={tl().start > 0}>
-                        <RhButton
+                        <Button
                           testID="arch-history-load-more"
                           size="sm"
                           variant="outline"
                           disabled={shown().more.loading}
-                          label={t("architectureHistory.more", {
+                          onPress={loadMore}
+                        >
+                          {t("architectureHistory.more", {
                             count: Math.min(HISTORY_PAGE, tl().start),
                             head: short(tl().head),
                           })}
-                          onPress={loadMore}
-                        />
+                        </Button>
                       </If>
                       <If when={shown().more.error !== null}>
-                        <Text class="text-[11px] text-danger-text">
+                        <Text class="text-xs text-danger-text">
                           {t("architecture.history.moreFailed", { code: shown().more.error! })}
                         </Text>
                       </If>
                     </Scroll>
-                  </RhCard>
+                  </Card>
 
                   {/* Center Milestone Canvas or Error */}
                   <If
                     when={!milestone().error}
                     else={
-                      <RhCard class="flex-1 p-4 gap-2">
-                        <Text class="text-[14px] font-medium text-strong">
+                      <Card size="sm" class="flex-1 gap-2">
+                        <Text class="text-sm font-medium text-strong">
                           {t("architectureHistory.caption.error", { rev: short(milestone().rev) })}
                         </Text>
-                        <Text class="text-[13px] text-danger-text" style={{ fontFamily: FONT_MONO }}>
+                        <Text class="font-mono text-sm text-danger-text">
                           {(milestone() as Extract<HistoryMilestone, { error: unknown }>).error?.code ?? ""}
                         </Text>
-                      </RhCard>
+                      </Card>
                     }
                   >
                     <MilestoneMap

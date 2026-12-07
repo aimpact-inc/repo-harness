@@ -7,6 +7,7 @@ export function ExternalLink(props: { readonly href: string; readonly label: str
     <Button
       testID={props.testID}
       variant="link"
+      role="link"
       accessibilityLabel={props.label}
       class="h-auto self-start px-0"
       onPress={() => {

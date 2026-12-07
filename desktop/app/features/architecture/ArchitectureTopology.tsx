@@ -1,8 +1,7 @@
 import { Scroll, Text, View, type JSX } from "nsh";
 import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_MONO } from "../../theme/fonts";
-import { RhBadge, RhButton, RhCard } from "../../legacy-ui";
+import { Badge, Button, Card } from "../../ui";
 import {
   DetailRow,
   InspectorSectionHeading,
@@ -111,30 +110,31 @@ export function TopologyLensTools(props: {
       <View class="flex-row items-center gap-1" accessibilityLabel={t("architecture.topology.base")}>
         <Each of={TOPOLOGY_BASES} key={(item) => item}>
           {(item) => (
-            <RhButton
+            <Button
               testID={`arch-topology-base-${item()}`}
               size="sm"
               variant={item() === props.base ? "secondary" : "ghost"}
-              label={t(`architecture.topology.base.${item()}` as OperatorMessageKey)}
               onPress={() => props.onBase(item())}
-            />
+            >
+              {t(`architecture.topology.base.${item()}` as OperatorMessageKey)}
+            </Button>
           )}
         </Each>
       </View>
-      <RhButton
+      <Button
         testID="arch-topology-legacy"
         size="sm"
         variant={props.legacy ? "secondary" : "outline"}
         disabled={deprecatedCount() === 0}
-        label={`${t("architecture.topology.legacy")} (${deprecatedCount()})`}
         onPress={() => props.onLegacy(!props.legacy)}
-      />
-      <RhButton
+      >
+        {`${t("architecture.topology.legacy")} (${deprecatedCount()})`}
+      </Button>
+      <Button
         testID="arch-topology-export"
         size="sm"
         variant="outline"
         disabled={full().boxes.length === 0}
-        label={t("architecture.topology.export")}
         onPress={() => {
           const cur = segmentLayout(props.map, props.base, props.legacy);
           saveSceneSvg(
@@ -143,7 +143,9 @@ export function TopologyLensTools(props: {
             sceneLines(cur),
           );
         }}
-      />
+      >
+        {t("architecture.topology.export")}
+      </Button>
     </View>
   );
 }
@@ -195,11 +197,11 @@ export function ArchitectureTopology(props: {
             {gap.text}
           </Note>
         </View>
-        <RhCard class="w-80 shrink-0 p-3">
+        <Card size="xs" class="w-80 shrink-0">
           <Scroll class="flex-1" contentClass="gap-2.5">
             {props.side}
           </Scroll>
-        </RhCard>
+        </Card>
       </View>
     );
   }
@@ -297,7 +299,7 @@ export function ArchitectureTopology(props: {
       <If when={layout().unplaced.length > 0}>
         <Note part="topology.unplaced" reason="deployment_undeclared">
           <View class="gap-1">
-            <Text class="text-[13px] font-medium text-strong">
+            <Text class="text-sm font-medium text-strong">
               {t("architecture.topology.unplaced", { count: layout().unplaced.length })}
             </Text>
             <Each of={layout().unplaced} key={(id) => id}>
@@ -305,8 +307,8 @@ export function ArchitectureTopology(props: {
                 const rel = () => relationsMap().get(id())!;
                 return (
                   <View class="flex-row items-center gap-1.5">
-                    <RhBadge tone="neutral" mono label={rel().kind} />
-                    <Text class="text-[13px] text-foreground">
+                    <Badge variant="secondary">{rel().kind}</Badge>
+                    <Text class="text-sm text-foreground">
                       {names().get(rel().source) ?? rel().source} → {names().get(rel().target) ?? rel().target}
                     </Text>
                   </View>
@@ -327,12 +329,12 @@ export function ArchitectureTopology(props: {
           onSelect={props.onSelect}
           legend={topologyLegend(layout().base)}
         />
-        <RhCard class="w-80 shrink-0 p-3">
+        <Card size="xs" class="w-80 shrink-0">
           <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
             {props.side}
             <If
               when={selected()}
-              else={<Text class="text-[12px] text-muted-foreground">{t("architecture.map.pick")}</Text>}
+              else={<Text class="text-xs text-muted-foreground">{t("architecture.map.pick")}</Text>}
             >
               {(sel) => {
                 const runsIn = sel().kind === "process" ? processNamespace(props.map, sel().id) : null;
@@ -350,12 +352,12 @@ export function ArchitectureTopology(props: {
                     onModule={props.onModule}
                   >
                     <If when={runsIn !== null}>
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-sm text-foreground">
                         {t("architecture.topology.in", { name: names().get(runsIn!) ?? runsIn! })}
                       </Text>
                     </If>
                     <If when={where?.kind === "process"}>
-                      <Text class="text-[13px] text-foreground">
+                      <Text class="text-sm text-foreground">
                         {t("architecture.sequence.runsIn", {
                           place:
                             names().get((where as { readonly process: string }).process)
@@ -364,12 +366,12 @@ export function ArchitectureTopology(props: {
                       </Text>
                     </If>
                     <If when={sel().kind === "namespace"}>
-                      <View class="rounded border border-hairline bg-recessed p-2">
+                      <Card variant="muted" size="xs">
                         <DetailRow label={t("architecture.topology.type")} value={sel().namespace!.type} />
-                      </View>
+                      </Card>
                     </If>
                     <If when={sel().kind === "mount"}>
-                      <View class="gap-1 rounded border border-hairline bg-recessed p-2">
+                      <Card variant="muted" size="xs" class="gap-1">
                         <DetailRow
                           label={t("architecture.topology.order")}
                           value={String(sel().mount!.order)}
@@ -385,7 +387,7 @@ export function ArchitectureTopology(props: {
                             value={names().get(mounter!) ?? mounter!}
                           />
                         </If>
-                      </View>
+                      </Card>
                     </If>
                     <If when={sel().kind === "namespace" || sel().kind === "mount"}>
                       <View class="gap-1">
@@ -393,14 +395,14 @@ export function ArchitectureTopology(props: {
                         <If
                           when={selectedWriters().length > 0}
                           else={
-                            <Text class="text-[12px] text-muted-foreground">
+                            <Text class="text-xs text-muted-foreground">
                               {t("architecture.topology.noWriter")}
                             </Text>
                           }
                         >
                           <Each of={selectedWriters()} key={(w) => w.id}>
                             {(rel) => (
-                              <Text class="text-[13px] text-foreground">
+                              <Text class="text-sm text-foreground">
                                 {names().get(rel().source) ?? rel().source}
                               </Text>
                             )}
@@ -419,7 +421,7 @@ export function ArchitectureTopology(props: {
                           {(member) => {
                             const s = () => nodeSize(props.map, member().id);
                             return (
-                              <Text class="text-[13px] text-foreground">
+                              <Text class="text-sm text-foreground">
                                 {member().name}
                                 {s()
                                   ? ` · ${t("architecture.map.sizeValue", { lines: s()!.lines, files: s()!.files })}`
@@ -435,7 +437,7 @@ export function ArchitectureTopology(props: {
               }}
             </If>
           </Scroll>
-        </RhCard>
+        </Card>
       </View>
     </View>
   );

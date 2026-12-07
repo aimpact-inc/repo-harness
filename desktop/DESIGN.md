@@ -95,6 +95,19 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Other buttons (Antigravity ACP link) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Status marks, count and route badges | Instant re-render | Identical |
 
+### Architecture map motion inventory (`app/features/architecture/`: `ArchitectureMap`, `ArchitectureMapParts`, `ArchitectureSceneCanvas`, `ArchitectureTopology`, `ModuleGraph`; #4110 b1a)
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Layer bar, topology base, legacy and export buttons, zoom buttons, module graph links and groups | `Button` `motion.press` and `motion.color`; the chosen one swaps `ghost` for `secondary` | Scale clamps to `1`, no transition |
+| Pull request picker | `Select` `motion.popup` fade and scale | `motion-reduce:transition-none` |
+| Pull request links | `Button` `link`: `hover:opacity-80`, instant (`motion.color` animates colors only) | Identical |
+| Fix command copy | `Button` label swaps `Copy` → `Copied` (or `Copy failed`) for 1.8 s, the icon `copy` → `check` | Identical |
+| Map loading | `Spinner` turning beside its label | The spinner stops turning |
+| Map pan, wheel zoom, zoom buttons and fit | The canvas viewport redraws at once; no tween | Identical |
+| Node selection on a canvas | The canvas redraws the selection at once; the inspector swaps its content | Identical |
+| Map refresh, layer and lens change | Instant re-render of the canvas marks and the inspector; the side summary keeps the layer it opened with (`LayerSummary`, as on main) | Identical |
+
 ### Rules and docs motion inventory (`app/features/rules/`: `RulesPage`, `RulesCandidateDrawer`; `app/features/docs/`: `DocsPage`, `DocsMarkdown`)
 
 | State change | Tool and tokens | Reduced motion |
@@ -166,6 +179,25 @@ Screens: `app/features/home/HomePage.tsx`, `app/features/repositories/Repositori
 | Status marks, counts, badges, alerts, the Home mascot | Instant re-render on the next snapshot or answer; a write refusal `Alert` is `live` (announced) | Identical |
 | Saving / Saved words (documentation language), saved words (ACP) | Instant text swap | Identical |
 | Copy feedback (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap | Identical |
+
+### Architecture workspace motion inventory (`app/features/architecture/`, #4110 b1b)
+
+Covers `ArchitectureWorkspace`, `ArchitectureHistory`, `ArchitectureLayers`, `ArchitectureModules` and `ArchitectureSequence`, and the app components `CommandLine`, `CopyButton` and `ExternalLink`. The scene canvases, the map and its parts belong to batch b1a.
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| View tab switch (map, layers, sequence, topology, modules, history, refactor) | `TabsList` `line`: the `nsh/base` `Tabs` indicator travels to the chosen tab; `TabsTrigger` `motion.color` on the label | `motion-reduce:transition-none` on the label; NSH moves the indicator at once |
+| Tab panel change | Instant swap of the panel below the tabs | Identical |
+| Buttons (back, export, open module, retry, load more, prompt text, module and node links) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| History focus on and off | `Toggle` `outline`: `motion.color` to `bg-accent` while on | `motion-reduce:transition-none` |
+| History milestone and sequence flow selection | Pressable `Item`: `motion.color` hover wash, `bg-accent` on the chosen row; the selection is `accessibilityState.selected`; the milestone chips are `outline` badges, readable on `accent` | `motion-reduce:transition-none` |
+| Reads loading (module index, module page, refactor decisions, review prompt, history) | `Spinner` `animate-spin` with its label | The spinner stops turning |
+| Read failure, refresh failure | `Alert` `destructive`, mounted at once | Identical |
+| History load-more failure | Inline `text-danger-text` line under the load-more button, mounted at once | Identical |
+| Review prompt shard select | `Select` `motion.popup` fade and scale | `motion-reduce:transition-none` |
+| Review prompt text show and hide | Instant mount and unmount | Identical |
+| Copy command or prompt text | `CopyButton`: instant swap to `check` and "Copied" (or "Copy failed"), back after 1.8 s | Identical |
+| Layer size bars | `Progress` at a fixed value, no animation | Identical |
 
 ### System, agent settings, CLI and tools motion inventory (`app/features/system/`, `settings/`, `cli/`, `tools/`, #4110 b6)
 

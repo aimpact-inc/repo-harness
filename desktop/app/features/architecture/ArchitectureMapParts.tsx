@@ -1,4 +1,4 @@
-import { Text, token, View, type JSX } from "nsh";
+import { Text, View, type JSX } from "nsh";
 import {
   ARCHITECTURE_VIOLATION_READS,
   architectureViolationCommand,
@@ -8,10 +8,11 @@ import {
   type ArchitectureMapV1,
   type ArchitectureViolationsLayerV1,
 } from "@rh/core/operator/architecture-map";
+import { CommandLine } from "../../components/CommandLine";
+import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_MONO } from "../../theme/fonts";
-import { CommandLine, ExternalLink, RhBadge, RhButton } from "../../legacy-ui";
-import { impactLines, impactTargets, type MapLayerId, type MapMark } from "./architecture-map-layers";
+import { Alert, AlertDescription, Badge, Button, Card } from "../../ui";
+import { impactLines, impactTargets, type MapLayerId } from "./architecture-map-layers";
 
 /** Zoom of the first view: a 13 px title shows at 11 px. */
 const MAP_READABLE_ZOOM = 0.85;
@@ -88,12 +89,9 @@ export function Gap(props: {
   readonly children: string;
 }) {
   return (
-    <View
-      testID={props.part ? `arch-gap-${props.part}` : undefined}
-      class="rounded-md border border-border bg-danger-tint px-3 py-2"
-    >
-      <Text class="text-[13px] text-danger-text">{props.children}</Text>
-    </View>
+    <Alert testID={props.part ? `arch-gap-${props.part}` : undefined} variant="destructive">
+      <AlertDescription>{props.children}</AlertDescription>
+    </Alert>
   );
 }
 
@@ -103,45 +101,20 @@ export function Note(props: {
   readonly children: JSX.Element | string;
 }) {
   return (
-    <View
-      testID={props.part ? `arch-note-${props.part}` : undefined}
-      class="rounded-md border border-hairline bg-recessed px-3 py-2"
-    >
+    <Card testID={props.part ? `arch-note-${props.part}` : undefined} variant="muted" size="xs">
       {typeof props.children === "string" ? (
-        <Text class="text-[12px] text-muted-foreground">{props.children}</Text>
+        <Text class="text-xs text-muted-foreground">{props.children}</Text>
       ) : (
         props.children
       )}
-    </View>
-  );
-}
-
-export function MarkBadge(props: { readonly mark: MapMark | null }) {
-  return (
-    <If when={props.mark}>
-      {(mark) => {
-        const tone =
-          mark().tone === "danger"
-            ? "danger"
-            : mark().tone === "change"
-              ? "accent"
-              : "neutral";
-        return <RhBadge tone={tone} mono label={mark().label} />;
-      }}
-    </If>
+    </Card>
   );
 }
 
 export type ViolationPart = keyof ArchitectureViolationsLayerV1;
 
 export function FixCommand(props: { readonly part: ViolationPart }) {
-  const command = () => architectureViolationCommand(props.part);
-  return (
-    <CommandLine
-      command={command()}
-      copyLabel={t("architecture.inspector.command")}
-    />
-  );
+  return <CommandLine command={architectureViolationCommand(props.part)} copyLabel={t("architecture.inspector.command")} />;
 }
 
 export function nodeSize(
@@ -263,31 +236,21 @@ export function FactList(props: {
     <View testID={props.layer ? `arch-facts-${props.layer}` : undefined} class="gap-1.5">
       <Each of={props.facts} key={(fact) => fact.key}>
         {(fact) => (
-          <View class="gap-0.5 rounded bg-recessed px-2.5 py-1.5">
-            <Text class="text-[13px] text-foreground">{fact().text}</Text>
+          <Card variant="muted" size="xs" class="gap-0.5">
+            <Text class="text-sm text-foreground">{fact().text}</Text>
             <If when={(fact().paths?.length ?? 0) > 0}>
               <View class="gap-0.5 pl-2">
                 <Each of={fact().paths ?? []} key={(p) => p}>
                   {(p) => (
-                    <Text
-                      class="text-[11px] text-muted-foreground"
-                      style={{ fontFamily: FONT_MONO }}
-                    >
-                      {p()}
-                    </Text>
+                    <Text class="font-mono text-xs text-muted-foreground">{p()}</Text>
                   )}
                 </Each>
               </View>
             </If>
             <If when={props.source && fact().part !== undefined}>
-              <Text
-                class="text-[11px] text-muted-foreground"
-                style={{ fontFamily: FONT_MONO }}
-              >
-                {violationSource(fact().part!)}
-              </Text>
+              <Text class="font-mono text-xs text-muted-foreground">{violationSource(fact().part!)}</Text>
             </If>
-          </View>
+          </Card>
         )}
       </Each>
     </View>
@@ -295,7 +258,7 @@ export function FactList(props: {
 }
 
 export function InspectorSectionHeading(props: { readonly title: string }) {
-  return <Text class="text-[13px] font-semibold text-strong pt-2">{props.title}</Text>;
+  return <Text class="text-sm font-semibold text-strong pt-2">{props.title}</Text>;
 }
 
 export function LayerFacts(props: {
@@ -396,7 +359,7 @@ export function LayerFacts(props: {
       />
       <If
         when={facts().length > 0}
-        else={<Text class="text-[12px] text-muted-foreground">{t("architecture.layer.node.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.layer.node.none")}</Text>}
       >
         <FactList facts={facts()} layer={props.layer} />
       </If>
@@ -428,7 +391,7 @@ function RelatedPullRequests(props: {
     <If
       when={pullRequests().state === "ok"}
       else={
-        <Text class="text-[12px] text-muted-foreground">
+        <Text class="text-xs text-muted-foreground">
           {t(
             `architecture.layer.pull_requests.${(pullRequests() as { readonly reason: string }).reason}` as OperatorMessageKey,
           )}
@@ -437,14 +400,14 @@ function RelatedPullRequests(props: {
     >
       <If
         when={related().length > 0}
-        else={<Text class="text-[12px] text-muted-foreground">{t("architecture.inspector.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.inspector.none")}</Text>}
       >
         <View class="gap-1.5">
           <Each of={related()} key={(item) => String(item.pr.number)}>
             {(item) => (
               <View class="gap-0.5">
                 <ExternalLink href={item().pr.url} label={`#${item().pr.number} ${item().pr.title}`} />
-                <Text class="text-[11px] text-muted-foreground">{item().text}</Text>
+                <Text class="text-xs text-muted-foreground">{item().text}</Text>
               </View>
             )}
           </Each>
@@ -463,7 +426,7 @@ export function Violations(props: {
     <View class="gap-2">
       <If
         when={props.facts.length > 0}
-        else={<Text class="text-[12px] text-muted-foreground">{t("architecture.inspector.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.inspector.none")}</Text>}
       >
         <FactList facts={props.facts} layer="violations" source={props.source} />
       </If>
@@ -504,16 +467,16 @@ export function NodeRelations(props: {
       <InspectorSectionHeading title={t("architecture.map.outgoing", { count: outgoing().length })} />
       <If
         when={outgoing().length > 0}
-        else={<Text class="text-[12px] text-muted-foreground">{t("architecture.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.none")}</Text>}
       >
         <View class="gap-1">
           <Each of={outgoing()} key={(row) => row.id}>
             {(row) => (
               <View class="flex-row flex-wrap items-center gap-1.5">
-                <RhBadge tone="neutral" mono label={row().kind} />
-                <Text class="text-[13px] text-foreground">{row().otherName}</Text>
+                <Badge variant="secondary">{row().kind}</Badge>
+                <Text class="text-sm text-foreground">{row().otherName}</Text>
                 <If when={row().count !== undefined}>
-                  <Text class="text-[11px] text-muted-foreground tabular-nums" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="font-mono text-xs text-muted-foreground tabular-nums">
                     · {t("architecture.map.imports", { count: row().count! })}
                   </Text>
                 </If>
@@ -526,16 +489,16 @@ export function NodeRelations(props: {
       <InspectorSectionHeading title={t("architecture.map.incoming", { count: incoming().length })} />
       <If
         when={incoming().length > 0}
-        else={<Text class="text-[12px] text-muted-foreground">{t("architecture.none")}</Text>}
+        else={<Text class="text-xs text-muted-foreground">{t("architecture.none")}</Text>}
       >
         <View class="gap-1">
           <Each of={incoming()} key={(row) => row.id}>
             {(row) => (
               <View class="flex-row flex-wrap items-center gap-1.5">
-                <RhBadge tone="neutral" mono label={row().kind} />
-                <Text class="text-[13px] text-foreground">{row().otherName}</Text>
+                <Badge variant="secondary">{row().kind}</Badge>
+                <Text class="text-sm text-foreground">{row().otherName}</Text>
                 <If when={row().count !== undefined}>
-                  <Text class="text-[11px] text-muted-foreground tabular-nums" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="font-mono text-xs text-muted-foreground tabular-nums">
                     · {t("architecture.map.imports", { count: row().count! })}
                   </Text>
                 </If>
@@ -566,14 +529,12 @@ export function NodeDetails(props: {
         const facts = () => violationFacts(props.map, new Set([item().id]), names());
         return (
           <View testID="arch-node-details" class="gap-2.5">
-            <Text class="text-[15px] font-semibold text-strong">{item().name}</Text>
-            <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-              {item().id}
-            </Text>
+            <Text class="text-base font-semibold text-strong">{item().name}</Text>
+            <Text class="font-mono text-xs text-muted-foreground">{item().id}</Text>
             <If when={item().summary.length > 0}>
-              <Text class="text-[13px] text-foreground">{item().summary}</Text>
+              <Text class="text-sm text-foreground">{item().summary}</Text>
             </If>
-            <View class="gap-1 rounded-md border border-hairline bg-recessed p-2.5">
+            <Card variant="muted" size="xs" class="gap-1">
               <DetailRow label={t("architecture.map.kind")} value={item().kind} />
               <DetailRow
                 label={t("architecture.map.layer")}
@@ -593,15 +554,17 @@ export function NodeDetails(props: {
                   }
                 />
               </If>
-            </View>
+            </Card>
             <If when={item().kind === "capability"}>
-              <RhButton
+              <Button
                 testID="arch-open-module"
                 size="sm"
                 variant="outline"
-                label={t("architecture.map.open")}
+                class="self-start"
                 onPress={() => props.onModule(item().id)}
-              />
+              >
+                {t("architecture.map.open")}
+              </Button>
             </If>
             {props.children}
             <LayerFacts
@@ -626,12 +589,8 @@ export function NodeDetails(props: {
 export function DetailRow(props: { readonly label: string; readonly value: string }) {
   return (
     <View class="flex-row items-center justify-between gap-2">
-      <Text class="text-[11px] text-muted-foreground">{props.label}</Text>
-      <Text class="text-[13px] text-strong tabular-nums">{props.value}</Text>
+      <Text class="text-xs text-muted-foreground">{props.label}</Text>
+      <Text class="text-sm text-strong tabular-nums">{props.value}</Text>
     </View>
   );
-}
-
-export function inspectorCardStyle() {
-  return { borderColor: token("border"), backgroundColor: token("card") };
 }

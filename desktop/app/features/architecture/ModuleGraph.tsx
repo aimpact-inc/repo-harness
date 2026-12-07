@@ -4,7 +4,7 @@ import { isGroupNode, type GraphNode, type ModuleGraph as ModuleGraphV1 } from "
 import { t, type OperatorMessageKey } from "../../i18n";
 import { architectureCanvasPalette } from "../../theme/architecture-palette";
 import { FONT_MONO, FONT_SANS } from "../../theme/fonts";
-import { RhBadge, RhButton, RhCard } from "../../legacy-ui";
+import { Badge, Button, Card, Separator } from "../../ui";
 
 const NODE_W = 200;
 const NODE_H = 40;
@@ -118,12 +118,13 @@ export function ModuleGraph(props: {
   const groupNodes = () => props.graph.nodes.filter(isGroupNode);
 
   return (
-    <RhCard testID="module-graph" class="p-4 gap-3">
-      <View class="flex-row justify-between border-b border-hairline pb-2">
-        <Text class="text-[11px] font-semibold text-muted-foreground">{t("architecture.graph.callers")}</Text>
-        <Text class="text-[11px] font-semibold text-muted-foreground">{t("architecture.graph.module")}</Text>
-        <Text class="text-[11px] font-semibold text-muted-foreground">{t("architecture.graph.callees")}</Text>
+    <Card testID="module-graph" size="sm" class="gap-3">
+      <View class="flex-row justify-between">
+        <Text class="text-xs font-semibold text-muted-foreground">{t("architecture.graph.callers")}</Text>
+        <Text class="text-xs font-semibold text-muted-foreground">{t("architecture.graph.module")}</Text>
+        <Text class="text-xs font-semibold text-muted-foreground">{t("architecture.graph.callees")}</Text>
       </View>
+      <Separator />
 
       <Canvas
         testID="module-graph-canvas"
@@ -241,24 +242,26 @@ export function ModuleGraph(props: {
         <View class="flex-row flex-wrap gap-1.5">
           <Each of={navNodes()} key={(n) => n.id}>
             {(n) => (
-              <RhButton
+              <Button
                 testID={`module-graph-nav-${n().id}`}
                 size="sm"
                 variant="outline"
-                label={t("architecture.graph.open", { name: n().name })}
                 onPress={() => props.onSelect(n().id)}
-              />
+              >
+                {t("architecture.graph.open", { name: n().name })}
+              </Button>
             )}
           </Each>
           <Each of={groupNodes()} key={(g) => g.id}>
             {(g) => (
-              <RhButton
+              <Button
                 testID={`module-graph-group-${g().id}`}
                 size="sm"
                 variant={expanded().includes(g().id) ? "secondary" : "ghost"}
-                label={t(`architecture.graph.group.${g().role}` as OperatorMessageKey, { count: g().count })}
                 onPress={() => toggleGroup(g().id)}
-              />
+              >
+                {t(`architecture.graph.group.${g().role}` as OperatorMessageKey, { count: g().count })}
+              </Button>
             )}
           </Each>
         </View>
@@ -266,8 +269,8 @@ export function ModuleGraph(props: {
 
       <Each of={openGroups()} key={(g) => g.id}>
         {(group) => (
-          <View class="gap-1.5 rounded border border-hairline bg-recessed p-2.5">
-            <Text class="text-[13px] font-semibold text-strong">
+          <Card variant="muted" size="xs" class="gap-1.5">
+            <Text class="text-sm font-semibold text-strong">
               {t(`architecture.graph.group.${group().role}` as OperatorMessageKey, { count: group().count })}
             </Text>
             <Each of={group().members} key={(m) => m.id}>
@@ -275,40 +278,38 @@ export function ModuleGraph(props: {
                 <View class="flex-row items-center gap-2">
                   <If
                     when={CAPABILITY_ID.test(member().id)}
-                    else={<Text class="text-[13px] text-foreground">{member().name}</Text>}
+                    else={<Text class="text-sm text-foreground">{member().name}</Text>}
                   >
-                    <RhButton
-                      size="sm"
-                      variant="ghost"
-                      label={member().name}
-                      onPress={() => props.onSelect(member().id)}
-                    />
+                    <Button size="sm" variant="ghost" onPress={() => props.onSelect(member().id)}>
+                      {member().name}
+                    </Button>
                   </If>
-                  <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+                  <Text class="font-mono text-xs text-muted-foreground">
                     {member().id}
                   </Text>
                 </View>
               )}
             </Each>
-          </View>
+          </Card>
         )}
       </Each>
 
       <If when={props.graph.edges.length > 0}>
-        <View class="gap-1 border-t border-hairline pt-2" accessibilityLabel={t("architecture.graph.relations")}>
+        <Separator />
+        <View class="gap-1" accessibilityLabel={t("architecture.graph.relations")}>
           <Each of={props.graph.edges} key={(e, idx) => `${e.source}->${e.target}-${idx}`}>
             {(edge) => (
               <View class="flex-row flex-wrap items-center gap-1.5">
-                <Text class="text-[13px] font-medium text-strong">
+                <Text class="text-sm font-medium text-strong">
                   {names().get(edge().source) ?? edge().source} → {names().get(edge().target) ?? edge().target}
                 </Text>
-                <Text class="text-[12px] text-muted-foreground">{edge().intent}</Text>
-                <RhBadge tone="neutral" mono label={edge().relation_kind} />
+                <Text class="text-xs text-muted-foreground">{edge().intent}</Text>
+                <Badge variant="secondary">{edge().relation_kind}</Badge>
               </View>
             )}
           </Each>
         </View>
       </If>
-    </RhCard>
+    </Card>
   );
 }
