@@ -6,7 +6,8 @@ import {
   type NotifyStatusV1,
 } from "@rh/core/operator/notify-status";
 import { t } from "../../i18n";
-import { RhBadge, RhCard, RhKeyValue, RhSpinner } from "../../legacy-ui";
+import { Badge, Card, CardHeader, CardTitle, Spinner } from "../../ui";
+import { KeyValue } from "../tools/ToolsPage";
 
 export interface NotifyStatusCardProps {
   readonly origin: string | null;
@@ -28,49 +29,37 @@ export function NotifyStatusCard(props: NotifyStatusCardProps) {
   const status = () => props.initialStatus ?? loader.data();
 
   return (
-    <RhCard class="gap-3">
-      <View class="flex-row items-center justify-between gap-2">
+    <Card size="sm">
+      <CardHeader class="flex-row items-center justify-between gap-2">
         <View class="gap-0.5">
-          <Text class="text-[11px] font-medium text-muted-foreground uppercase">
-            {t("notify.eyebrow")}
-          </Text>
-          <Text class="text-[15px] font-semibold text-strong">{t("notify.title")}</Text>
+          <Text class="text-xs font-medium uppercase text-muted-foreground">{t("notify.eyebrow")}</Text>
+          <CardTitle>{t("notify.title")}</CardTitle>
         </View>
-        <RhBadge
-          tone={
-            status() !== null
-              ? "ok"
-              : loader.state() === "error"
-                ? "warning"
-                : "neutral"
-          }
-          label={status() !== null ? t("rail.status.ready") : loader.state() === "error" ? t("notify.unavailable") : t("notify.loading")}
-        />
-      </View>
+        <Badge variant={status() !== null ? "success" : loader.state() === "error" ? "warning" : "secondary"}>
+          {status() !== null
+            ? t("rail.status.ready")
+            : loader.state() === "error"
+              ? t("notify.unavailable")
+              : t("notify.loading")}
+        </Badge>
+      </CardHeader>
 
       <If
         when={status()}
         else={
-          <If
-            when={loader.state() === "error"}
-            else={<RhSpinner label={t("notify.loading")} />}
-          >
-            <Text class="text-[14px] text-muted-foreground">{t("notify.unavailable")}</Text>
+          <If when={loader.state() === "error"} else={<Spinner label={t("notify.loading")} />}>
+            <Text class="text-sm text-muted-foreground">{t("notify.unavailable")}</Text>
           </If>
         }
       >
         {(ready) => (
-          <View class="gap-1">
+          <View class="gap-2">
             <Each of={NOTIFY_STATUS_KEYS} key={(key) => key}>
               {(key) => (
-                <RhKeyValue
-                  label={key()}
-                  mono
-                  value={t(`notify.presence.${ready().config[key()]}`)}
-                />
+                <KeyValue label={key()} mono value={t(`notify.presence.${ready().config[key()]}`)} />
               )}
             </Each>
-            <RhKeyValue
+            <KeyValue
               label={t("notify.lastDelivery")}
               mono
               value={
@@ -82,6 +71,6 @@ export function NotifyStatusCard(props: NotifyStatusCardProps) {
           </View>
         )}
       </If>
-    </RhCard>
+    </Card>
   );
 }

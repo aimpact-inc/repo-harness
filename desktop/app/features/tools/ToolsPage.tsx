@@ -1,5 +1,4 @@
-import { computed, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Clipboard, computed, openUrl, Scroll, signal, Text, View, type JSX } from "nsh";
 import { SKILL_TIERS } from "@rh/core/skill-surface/plugin-manifest";
 import {
   EXTERNAL_TOOLING_DOC_URL,
@@ -9,12 +8,124 @@ import {
   type ToolKind,
 } from "@rh/core/tools/catalog";
 import { operatorLocale, t } from "../../i18n";
-import { FONT_DISPLAY } from "../../theme/fonts";
-import { CommandLine, ExternalLink, RhBadge, RhCard, RhDrawer, RhEmptyState, RhInput, RhKeyValue, RhSectionHeader, RhStatusDot, RhTabs } from "../../legacy-ui";
+import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  CardTitle,
+  Empty,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Icon,
+  Input,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemGroup,
+  ItemTitle,
+  Separator,
+  Sheet,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+} from "../../ui";
 
 const TOOLING_REPORT_COMMAND = "rh run check-agent-tooling";
 const ALL_KINDS: readonly ToolKind[] = ["local_tool", "skill", "cli", "resource"];
 type KindFilter = "all" | ToolKind;
+
+/** A label and its value on one row: a record field. */
+export function KeyValue(props: { readonly label: string; readonly value: string; readonly mono?: boolean }) {
+  return (
+    <View class="flex-row items-baseline justify-between gap-4">
+      <Text class="text-sm text-muted-foreground">{props.label}</Text>
+      <Text class="text-sm text-strong shrink" style={props.mono ? { fontFamily: FONT_MONO } : undefined}>
+        {props.value}
+      </Text>
+    </View>
+  );
+}
+
+/** A shell command on a `muted` line, `$`-prompted in the mono face, with a button that copies it. */
+export function CommandLine(props: { readonly command: string; readonly class?: string }) {
+  const status = signal<"idle" | "copied" | "failed">("idle");
+  const settle = (next: "copied" | "failed") => {
+    status.set(next);
+    setTimeout(() => status.set("idle"), 1800);
+  };
+  const copy = () => {
+    void Clipboard.writeText(props.command).then(
+      (res) => settle(res === "failed" ? "failed" : "copied"),
+      () => settle("failed"),
+    );
+  };
+  return (
+    <Card variant="muted" size="xs" class={`flex-row items-center justify-between gap-2 py-1 pl-3 pr-1 ${props.class ?? ""}`}>
+      <Text class="text-xs text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+        $
+      </Text>
+      <Text class="min-w-0 flex-1 text-xs text-foreground" style={{ fontFamily: FONT_MONO }}>
+        {props.command}
+      </Text>
+      <Button variant="ghost" size="sm" onPress={copy}>
+        <Icon name={status() === "copied" ? "check" : "copy"} />
+        {status() === "copied" ? t("copy.copied") : status() === "failed" ? t("copy.failed") : t("copy.idle")}
+      </Button>
+    </Card>
+  );
+}
+
+/** A link out of the app: opens `href` in the browser; the trailing icon says it leaves the app. */
+export function ExternalLink(props: { readonly href: string; readonly label: string; readonly testID?: string }) {
+  return (
+    <Button
+      testID={props.testID}
+      variant="link"
+      accessibilityLabel={props.label}
+      class="h-auto self-start px-0"
+      onPress={() => {
+        void openUrl(props.href).catch(() => {});
+      }}
+    >
+      {props.label}
+      <Icon name="external-link" class="size-3" />
+    </Button>
+  );
+}
+
+function EmptyTier() {
+  return (
+    <Empty>
+      <EmptyHeader>
+        <EmptyMedia variant="icon">
+          <Icon name="wrench" class="text-muted-foreground" />
+        </EmptyMedia>
+        <EmptyTitle>{t("tools.skills.emptyTier")}</EmptyTitle>
+      </EmptyHeader>
+    </Empty>
+  );
+}
+
+/** A catalog group's card: its title, the count beside it, then its rows. */
+function GroupCard(props: { readonly kind: ToolKind; readonly count: number; readonly children?: JSX.Element }) {
+  return (
+    <Card size="sm">
+      <CardHeader class="flex-row items-center justify-between gap-3">
+        <CardTitle>{t(`tools.group.${props.kind}`)}</CardTitle>
+        <Badge variant="secondary">{String(props.count)}</Badge>
+      </CardHeader>
+      <If when={props.count > 0} else={<EmptyTier />}>
+        {props.children}
+      </If>
+    </Card>
+  );
+}
 
 export interface ToolGroupProps {
   readonly kind: ToolKind;
@@ -26,37 +137,25 @@ export function ToolGroup(props: ToolGroupProps) {
     TOOL_CATALOG.tools.filter((entry) => entry.kind === props.kind),
   );
   return (
-    <RhCard class="gap-3">
-      <RhSectionHeader
-        title={t(`tools.group.${props.kind}`)}
-        right={<RhBadge tone="neutral" mono label={String(entries().length)} />}
-      />
-      <If
-        when={entries().length > 0}
-        else={<RhEmptyState icon="wrench" title={t("tools.skills.emptyTier")} />}
-      >
-        <View class="gap-1">
-          <Each of={entries()} key={(tool) => tool.id}>
-            {(tool) => (
-              <Button
-                onPress={() => props.onOpen(tool().id)}
-                class="flex-row items-center justify-between gap-4 px-3 py-2 hover:bg-fill-hover rounded-sm"
-              >
-                <View class="flex-1 min-w-0 gap-0.5">
-                  <Text class="text-[14px] font-medium text-strong">{tool().name}</Text>
-                  <Text class="text-[11px] text-muted-foreground">
-                    {t(`tools.category.${tool().category}`)}
-                  </Text>
-                </View>
-                <Text class="text-[12px] text-muted-foreground shrink-0">
+    <GroupCard kind={props.kind} count={entries().length}>
+      <ItemGroup>
+        <Each of={entries()} key={(tool) => tool.id}>
+          {(tool) => (
+            <Item size="sm" onPress={() => props.onOpen(tool().id)}>
+              <ItemContent class="gap-0.5">
+                <ItemTitle>{tool().name}</ItemTitle>
+                <Text class="text-xs text-muted-foreground">{t(`tools.category.${tool().category}`)}</Text>
+              </ItemContent>
+              <ItemActions>
+                <Text class="text-xs text-muted-foreground">
                   {tool().license ?? t("tools.licenseUnknown")}
                 </Text>
-              </Button>
-            )}
-          </Each>
-        </View>
-      </If>
-    </RhCard>
+              </ItemActions>
+            </Item>
+          )}
+        </Each>
+      </ItemGroup>
+    </GroupCard>
   );
 }
 
@@ -97,70 +196,61 @@ export function ToolsPage(props: ToolsPageProps) {
   };
 
   const renderRows = (entries: readonly ToolCatalogEntry[]) => (
-    <View class="gap-1">
+    <ItemGroup>
       <Each of={entries} key={(tool) => tool.id}>
         {(tool) => (
-          <Button
-            testID={`tool-row-${tool().id}`}
-            onPress={() => props.onOpen(tool().id)}
-            class="flex-row items-center justify-between gap-4 px-3 py-2.5 hover:bg-fill-hover rounded-sm"
-          >
-            <View class="flex-1 min-w-0 gap-0.5">
-              <Text class="text-[14px] font-medium text-strong">{tool().name}</Text>
-              <Text class="text-[11px] text-muted-foreground">
-                {t(`tools.category.${tool().category}`)}
-              </Text>
-            </View>
-            <View class="flex-row items-center gap-3 shrink-0">
+          <Item size="sm" testID={`tool-row-${tool().id}`} onPress={() => props.onOpen(tool().id)}>
+            <ItemContent class="gap-0.5">
+              <ItemTitle>{tool().name}</ItemTitle>
+              <Text class="text-xs text-muted-foreground">{t(`tools.category.${tool().category}`)}</Text>
+            </ItemContent>
+            <ItemActions>
               <View class="flex-row items-center gap-1.5">
-                <RhStatusDot tone="unknown" />
-                <Text class="text-[13px] text-foreground">
-                  {t(`tools.status.${toolStatus(tool())}`)}
-                </Text>
+                <Icon name="minus" class="size-3.5 text-muted-foreground" />
+                <Text class="text-sm text-foreground">{t(`tools.status.${toolStatus(tool())}`)}</Text>
               </View>
-              <RhBadge
-                tone="neutral"
-                label={tool().license ?? t("tools.licenseUnknown")}
-              />
-            </View>
-          </Button>
+              <Badge variant="secondary">{tool().license ?? t("tools.licenseUnknown")}</Badge>
+            </ItemActions>
+          </Item>
         )}
       </Each>
-    </View>
+    </ItemGroup>
   );
 
   return (
     <Scroll testID="tools-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <View class="gap-1 border-b border-hairline pb-4">
-        <Text class="text-[20px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-          {t("nav.tools")}
-        </Text>
-        <Text class="text-[14px] text-muted-foreground">{t("tools.boundary")}</Text>
+      <View class="gap-4">
+        <View class="gap-1">
+          <Text class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+            {t("nav.tools")}
+          </Text>
+          <Text class="text-sm text-muted-foreground">{t("tools.boundary")}</Text>
+        </View>
+        <Separator />
       </View>
 
       <View class="gap-2">
-        <Text class="text-[12px] text-muted-foreground">{t("tools.local.statusNote")}</Text>
+        <Text class="text-xs text-muted-foreground">{t("tools.local.statusNote")}</Text>
         <CommandLine command={TOOLING_REPORT_COMMAND} class="max-w-md" />
       </View>
 
       <View class="flex-row flex-wrap items-center justify-between gap-3">
-        <RhTabs
-          items={[
-            { id: "all", label: t("filter.allRepositories").replace(/repositories|仓库/i, "").trim() || "All" },
-            { id: "local_tool", label: t("tools.group.local_tool") },
-            { id: "skill", label: t("tools.group.skill") },
-            { id: "cli", label: t("tools.group.cli") },
-            { id: "resource", label: t("tools.group.resource") },
-          ]}
-          selected={kindFilter()}
-          onSelect={(id) => kindFilter.set(id)}
-        />
-        <RhInput
+        <Tabs value={kindFilter()} onValueChange={(id) => kindFilter.set(id as KindFilter)}>
+          <TabsList>
+            <TabsTrigger value="all">
+              {t("filter.allRepositories").replace(/repositories|仓库/i, "").trim() || "All"}
+            </TabsTrigger>
+            <Each of={ALL_KINDS} key={(kind) => kind}>
+              {(kind) => <TabsTrigger value={kind()}>{t(`tools.group.${kind()}`)}</TabsTrigger>}
+            </Each>
+          </TabsList>
+        </Tabs>
+        <Input
           testID="tools-search"
           value={query()}
           placeholder={t("tools.column.name")}
           accessibilityLabel={t("tools.column.name")}
-          onChangeText={(text) => query.set(text)}
+          onChange={(e) => query.set(e.value)}
           class="w-64"
         />
       </View>
@@ -169,88 +259,83 @@ export function ToolsPage(props: ToolsPageProps) {
         {(kind) => {
           const entries = () => matchingTools(kind());
           return (
-            <RhCard class="gap-3">
-              <RhSectionHeader
-                title={t(`tools.group.${kind()}`)}
-                right={<RhBadge tone="neutral" mono label={String(entries().length)} />}
-              />
-              <If
-                when={entries().length > 0}
-                else={<RhEmptyState icon="wrench" title={t("tools.skills.emptyTier")} />}
-              >
-                <If
-                  when={kind() === "skill"}
-                  else={renderRows(entries())}
-                >
-                  <View class="gap-3">
-                    {SKILL_TIERS.map((tier) => {
-                      const tierEntries = () => entries().filter((item) => item.tier === tier);
-                      return (
-                        <View class="gap-1.5">
-                          <Text class="px-2 text-[13px] font-semibold text-strong">
-                            {t(`skills.tier.${tier}`)}
-                          </Text>
-                          <If
-                            when={tierEntries().length > 0}
-                            else={
-                              <Text class="px-2 py-1 text-[12px] text-muted-foreground">
-                                {t("tools.skills.emptyTier")}
-                              </Text>
-                            }
-                          >
-                            {renderRows(tierEntries())}
-                          </If>
-                        </View>
-                      );
-                    })}
-                  </View>
-                </If>
+            <GroupCard kind={kind()} count={entries().length}>
+              <If when={kind() === "skill"} else={renderRows(entries())}>
+                <View class="gap-3">
+                  {SKILL_TIERS.map((tier) => {
+                    const tierEntries = () => entries().filter((item) => item.tier === tier);
+                    return (
+                      <View class="gap-1.5">
+                        <Text class="px-2 text-sm font-semibold text-strong">{t(`skills.tier.${tier}`)}</Text>
+                        <If
+                          when={tierEntries().length > 0}
+                          else={
+                            <Text class="px-2 py-1 text-xs text-muted-foreground">
+                              {t("tools.skills.emptyTier")}
+                            </Text>
+                          }
+                        >
+                          {renderRows(tierEntries())}
+                        </If>
+                      </View>
+                    );
+                  })}
+                </View>
               </If>
-            </RhCard>
+            </GroupCard>
           );
         }}
       </Each>
 
-      <RhDrawer
+      <Sheet
+        testID="drawer"
         open={selected() !== null}
-        title={selected()?.name ?? ""}
-        subtitle={selected() ? t(`tools.group.${selected()!.kind}`) : undefined}
-        onClose={props.onClose}
+        accessibilityLabel={selected()?.name ?? ""}
+        onOpenChange={(open) => {
+          if (!open) props.onClose();
+        }}
+        class="w-130 max-w-full gap-0"
       >
-        <If when={selected()}>
-          {(tool) => (
-            <View class="gap-4">
-              <Text class="text-[14px] text-foreground">{tool().summary[operatorLocale()]}</Text>
-              <View class="gap-1">
-                <RhKeyValue label={t("tools.column.category")} value={t(`tools.category.${tool().category}`)} />
-                <RhKeyValue label={t("tools.column.license")} value={tool().license ?? t("tools.licenseUnknown")} />
-                <RhKeyValue label={t("tools.column.status")} value={t(`tools.status.${toolStatus(tool())}`)} />
-                <RhKeyValue label={t("tools.author")} value={tool().author} />
-                <RhKeyValue label={t("tools.tags")} value={tool().tags.join(" · ") || t("tools.tags.none")} />
-                <RhKeyValue label={t("tools.profiles")} value={tool().owner ?? t("tools.profiles.none")} />
+        <SheetHeader>
+          <SheetTitle>{selected()?.name ?? ""}</SheetTitle>
+          <If when={selected()}>
+            {(tool) => <SheetDescription>{t(`tools.group.${tool().kind}`)}</SheetDescription>}
+          </If>
+        </SheetHeader>
+        <Separator />
+        <Scroll class="flex-1" contentClass="gap-4 p-4">
+          <If when={selected()}>
+            {(tool) => (
+              <View class="gap-4">
+                <Text class="text-sm text-foreground">{tool().summary[operatorLocale()]}</Text>
+                <View class="gap-2">
+                  <KeyValue label={t("tools.column.category")} value={t(`tools.category.${tool().category}`)} />
+                  <KeyValue label={t("tools.column.license")} value={tool().license ?? t("tools.licenseUnknown")} />
+                  <KeyValue label={t("tools.column.status")} value={t(`tools.status.${toolStatus(tool())}`)} />
+                  <KeyValue label={t("tools.author")} value={tool().author} />
+                  <KeyValue label={t("tools.tags")} value={tool().tags.join(" · ") || t("tools.tags.none")} />
+                  <KeyValue label={t("tools.profiles")} value={tool().owner ?? t("tools.profiles.none")} />
+                </View>
+                <Text class="text-xs text-muted-foreground">
+                  {toolStatus(tool()) === "unknown"
+                    ? t("tools.reason.unknown")
+                    : tool().kind === "resource"
+                      ? t("tools.reason.resource")
+                      : t("tools.reason.noDetector")}
+                </Text>
+                <View class="gap-2 pt-1">
+                  <ExternalLink href={tool().url} label={t("tools.link.upstream")} />
+                  <If when={tool().docs_anchor}>
+                    {(anchor) => (
+                      <ExternalLink href={`${EXTERNAL_TOOLING_DOC_URL}${anchor()}`} label={t("tools.link.docs")} />
+                    )}
+                  </If>
+                </View>
               </View>
-              <Text class="text-[12px] text-muted-foreground">
-                {toolStatus(tool()) === "unknown"
-                  ? t("tools.reason.unknown")
-                  : tool().kind === "resource"
-                    ? t("tools.reason.resource")
-                    : t("tools.reason.noDetector")}
-              </Text>
-              <View class="gap-2 pt-1">
-                <ExternalLink href={tool().url} label={t("tools.link.upstream")} />
-                <If when={tool().docs_anchor}>
-                  {(anchor) => (
-                    <ExternalLink
-                      href={`${EXTERNAL_TOOLING_DOC_URL}${anchor()}`}
-                      label={t("tools.link.docs")}
-                    />
-                  )}
-                </If>
-              </View>
-            </View>
-          )}
-        </If>
-      </RhDrawer>
+            )}
+          </If>
+        </Scroll>
+      </Sheet>
     </Scroll>
   );
 }
