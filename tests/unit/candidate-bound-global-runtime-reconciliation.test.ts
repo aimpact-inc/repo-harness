@@ -8,6 +8,7 @@ import { createHash, randomUUID } from 'crypto';
 import { copyPackageRuntimeFixture, writeShellExecutableFixture } from '../helpers/repo-fixture';
 import { startFakeHcRelease, writeFakeHc } from '../helpers/fake-hc';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
+import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { installStateFixturePath, recordPluginSelection, seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { beginInstallHostTransaction, commitInstallHostTransaction, readInstallState, retiredAgentRecordCheck, versions, rollbackInstallHostTransaction } from '../../src/cli/installer/install-profile';
@@ -1952,4 +1953,131 @@ function checkpoint(step: string) {
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test('candidate reconciliation refuses a seats config with a Claude-through-Magpie route, names the key and repair command, and leaves config.json untouched (#4112)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'repo-harness-candidate-seats-4112-'));
+    const home = join(root, 'home');
+    const cwd = join(root, 'repo');
+    const candidate = fixtureCandidate(root);
+    const token = 'e'.repeat(64);
+    const env = {
+      ...process.env,
+      HOME: home,
+      BUN_INSTALL: join(home, '.bun'),
+      REPO_HARNESS_RUNTIME_RECONCILIATION_PARENT: '1',
+      REPO_HARNESS_RUNTIME_RECONCILIATION_TOKEN: token,
+    };
+    try {
+      mkdirSync(cwd, { recursive: true });
+      writeCoreOnlyInstallState(home);
+      const configPath = join(home, '.repo-harness', 'config.json');
+      const originalConfig = `${JSON.stringify({
+        seats: {
+          ...DEFAULT_SEATS_CONFIG,
+          orchestrator: {
+            ...DEFAULT_SEATS_CONFIG.orchestrator,
+            runtime: 'pi',
+            model: 'magpie/auto/claude-opus-5-5',
+          },
+        },
+      }, null, 2)}\n`;
+      writeFileSync(configPath, originalConfig);
+
+      const predecessor = structuredClone(buildManagedHooks('codex'));
+      const stop = predecessor.Stop?.find((entry) => entry.hooks[0]?.command.includes(' Stop --route default'));
+      if (!stop) throw new Error('fixture requires Stop.default');
+      stop.hooks[0]!.timeout = 150;
+      const hookPath = join(home, '.codex', 'hooks.json');
+      mkdirSync(join(home, '.codex'), { recursive: true });
+      writeFileSync(hookPath, JSON.stringify({ hooks: predecessor }, null, 2));
+
+      const transaction = beginInstallHostTransaction([], env);
+      const request: CandidateReconciliationRequest = {
+        protocol: 3,
+        transaction_id: sha256Prefixed(transaction.backup_root),
+        transaction_backup_root: transaction.backup_root,
+        parent_token: token,
+        candidate,
+        cwd,
+        target: 'codex',
+        sync_skill: false,
+        host_adapters: true,
+        external_skills: false,
+        obsidian_skills: false,
+        codegraph: false,
+      };
+      const result = runCandidateChild(request, env);
+      rollbackInstallHostTransaction(transaction);
+
+      expect(result.status).toBe(1);
+      const stderr = String(result.stderr);
+      expect(stderr).toContain('seats_config_invalid');
+      expect(stderr).toContain('seats.orchestrator.model');
+      expect(stderr).toContain('rh seats set orchestrator --runtime <runtime> --model <model>');
+      expect(readFileSync(configPath, 'utf-8')).toBe(originalConfig);
+      expect(JSON.parse(readFileSync(hookPath, 'utf-8')).hooks.Stop[0].hooks[0].timeout).toBe(150);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('candidate reconciliation on the cloud profile skips seats validation for an invalid retained override (#4112)', () => {
+    const root = mkdtempSync(join(tmpdir(), 'repo-harness-candidate-cloud-seats-4112-'));
+    const home = join(root, 'home');
+    const cwd = join(root, 'repo');
+    const candidate = fixtureCandidate(root);
+    const token = 'f'.repeat(64);
+    const env = {
+      ...process.env,
+      HOME: home,
+      BUN_INSTALL: join(home, '.bun'),
+      REPO_HARNESS_RUNTIME_RECONCILIATION_PARENT: '1',
+      REPO_HARNESS_RUNTIME_RECONCILIATION_TOKEN: token,
+    };
+    try {
+      mkdirSync(cwd, { recursive: true });
+      mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
+      writeExecutable(join(home, '.bun', 'bin', 'rh'), '#!/bin/sh\nexit 0\n');
+      writeCoreOnlyInstallState(home, 'cloud');
+      const configPath = join(home, '.repo-harness', 'config.json');
+      const originalConfig = `${JSON.stringify({
+        seat_overrides: {
+          orchestrator: {
+            runtime: 'pi',
+            model: 'magpie/auto/claude-opus-5-5',
+            effort: 'high',
+            authorized_at: '2026-12-07T00:00:00.000Z',
+            instruction: 'Retained local override',
+          },
+        },
+      }, null, 2)}\n`;
+      writeFileSync(configPath, originalConfig);
+
+      const transaction = beginInstallHostTransaction([], env);
+      const request: CandidateReconciliationRequest = {
+        protocol: 3,
+        transaction_id: sha256Prefixed(transaction.backup_root),
+        transaction_backup_root: transaction.backup_root,
+        parent_token: token,
+        candidate,
+        cwd,
+        target: 'claude',
+        sync_skill: true,
+        host_adapters: false,
+        external_skills: false,
+        obsidian_skills: false,
+        codegraph: false,
+      };
+      const result = runCandidateChild(request, {
+        ...env,
+        [CLOUD_MAINTENANCE_HANDOFF_ENV]: request.transaction_id,
+      });
+      rollbackInstallHostTransaction(transaction);
+
+      expect(result.status, `${result.stderr}\n${result.stdout}`).toBe(0);
+      expect(readFileSync(configPath, 'utf-8')).toBe(originalConfig);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

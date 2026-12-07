@@ -48,7 +48,8 @@ import { readNotifyInstallRecord, relayIsLive } from '../../effects/terminal/not
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record';
 import { CLI_NAME, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
 import { pluginSelected, readRecordedSelection, recordedPlugins } from '../installer/architecture-selection';
-import { configuredSeatsUseMagpie } from '../../effects/board/seats-configuration';
+import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../core/board/seat-overrides';
+import { configuredSeatsUseMagpie, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
 import {
@@ -739,6 +740,38 @@ export function notifyRelayDoctorCheck(): DoctorCheckResult {
   return { id, describe, status: 'ok', detail: `Relay terminal ${record.relay.name} is live.` };
 }
 
+export function checkSeats(env: NodeJS.ProcessEnv = process.env): DoctorCheckResult {
+  const id = 'seats';
+  const describe = 'Configured seats section in ~/.repo-harness/config.json';
+  let config: Record<string, unknown>;
+  try {
+    ({ config } = readGlobalConfiguration(env));
+  } catch (error) {
+    return { id, describe, status: 'fail', detail: error instanceof Error ? error.message : String(error) };
+  }
+  if (config.seats === undefined && config.seat_overrides === undefined) {
+    return { id, describe, status: 'na', detail: 'No stored seats section (using host defaults).' };
+  }
+  try {
+    decodeEffectiveSeats(config);
+    return { id, describe, status: 'ok', detail: 'Stored seats configuration is valid.' };
+  } catch (error) {
+    const failure = describeEffectiveSeatsFailure(error, config);
+    if (failure === null) {
+      return { id, describe, status: 'fail', detail: error instanceof Error ? error.message : String(error) };
+    }
+    const repair = failure.code === 'seats_config_migration_required'
+      ? ''
+      : ` Repair: ${failure.repair_command}`;
+    return {
+      id,
+      describe,
+      status: 'fail',
+      detail: `${failure.code}: ${failure.message}${repair}`,
+    };
+  }
+}
+
 export function checkMagpie(port = MAGPIE_PORT, env: NodeJS.ProcessEnv = process.env): DoctorCheckResult {
   const result = { id: 'magpie', describe: 'magpie CLI and local gateway' };
   const guide = 'https://usemagpie.ai';
@@ -764,7 +797,17 @@ export function checkMagpie(port = MAGPIE_PORT, env: NodeJS.ProcessEnv = process
     if (!seatUsesMagpie && !reviewUsesMagpie) {
       return { ...result, status: 'na', detail: 'No configured seat or review route uses magpie.' };
     }
-  } catch {
+  } catch (error) {
+    const cause = error instanceof SeatsConfigurationError ? error.cause : error;
+    const seatsFailure = describeEffectiveSeatsFailure(cause);
+    if (seatsFailure !== null) {
+      const location = seatsFailure.field === null ? '' : ` at ${seatsFailure.field}`;
+      return {
+        ...result,
+        status: 'warn',
+        detail: `Seats configuration failed to decode (${seatsFailure.code}${location}); see the seats check. See ${guide}.`,
+      };
+    }
     return { ...result, status: 'warn', detail: `Cannot determine magpie use from the seat or review configuration. See ${guide}.` };
   }
 
@@ -824,6 +867,7 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
   checks.push(checkSkillProjection(target));
   checks.push(checkCodexCliVersion());
   if (target === 'both') checks.push(...checkPiHost(process.env, cwd), checkRetiredPiExtension(), ...checkAgyHost());
+  checks.push(cloud ? remoteOnlyCheck('seats', 'Configured seats section in ~/.repo-harness/config.json') : checkSeats());
   checks.push(cloud ? remoteOnlyCheck('magpie', 'magpie gateway for Codex and Pi review routes') : checkMagpie());
   checks.push(checkCliUpdate(target));
   for (const target of ALL_TARGETS) {

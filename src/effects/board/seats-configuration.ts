@@ -75,8 +75,8 @@ export type SeatsConfigurationErrorCode =
   | 'seat_fleet_not_allowed';
 
 export class SeatsConfigurationError extends Error {
-  constructor(readonly code: SeatsConfigurationErrorCode, message: string) {
-    super(message);
+  constructor(readonly code: SeatsConfigurationErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'SeatsConfigurationError';
   }
 }
@@ -162,9 +162,9 @@ function decodeEffectiveSeatsDocument(
       : decodeEffectiveSeatsWithBase(config, baseSeats, forEditing, overrideBase);
   } catch (error) {
     if (error instanceof SeatsConfigMigrationRequiredError || error instanceof AgySeatSettingsError || error instanceof SeatOverrideValidationError) {
-      throw new SeatsConfigurationError(error.code, error.message);
+      throw new SeatsConfigurationError(error.code, error.message, { cause: error });
     }
-    throw new SeatsConfigurationError('config_invalid', effectiveSeatsInvalidMessage(error));
+    throw new SeatsConfigurationError('config_invalid', effectiveSeatsInvalidMessage(error), { cause: error });
   }
 }
 

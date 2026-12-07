@@ -18,7 +18,9 @@ import {
   checkAdvisorTimerLogStall,
   checkAgyHost,
   checkCodexCliVersion,
+  checkMagpie,
   checkRetiredPiExtension,
+  checkSeats,
   checkSkillProjection,
   clearRegisteredChecks,
   decorateAdvisorTimerDoctorCheck,
@@ -659,7 +661,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 
   test.each([
     { name: 'unreadable config.json', config: 'directory', detail: 'Cannot determine magpie use' },
-    { name: 'invalid seats section', config: 'invalid', detail: 'Cannot determine magpie use' },
+    { name: 'invalid seats section', config: 'invalid', detail: 'seats_config_invalid' },
     { name: 'explicit magpie seat with a closed gateway', config: 'seat', binary: true, detail: 'Start the magpie gateway' },
     { name: 'explicit magpie seat without a magpie binary', config: 'seat', binary: false, detail: 'Add the magpie CLI to PATH' },
     { name: 'live gateway without a magpie binary', config: 'seat', binary: false, gatewayLive: true, detail: 'Add the magpie CLI to PATH' },
@@ -694,8 +696,150 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(check).toMatchObject({ id: 'magpie', status: 'warn' });
       expect(check.detail).toContain(detail);
       expect(check.detail).toContain('https://usemagpie.ai');
+      if (config === 'invalid') {
+        expect(check.detail).toContain('seats check');
+        expect(check.detail).not.toContain('Cannot determine');
+      }
     } finally {
       if (gatewayLive) await server.stop(true);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('doctor seats check fails with key path and repair command on a Claude-through-Magpie route, and magpie check points to it (#4112)', () => {
+    const fixture = setupFakeEnvironment('repo-harness-doctor-seats-4112');
+    const { root, home, fakeBin } = fixture;
+    const configPath = path.join(home, '.repo-harness', 'config.json');
+    try {
+      const env = { HOME: home, PATH: fakeBin };
+      expect(checkSeats(env)).toMatchObject({ id: 'seats', status: 'na' });
+
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      fs.writeFileSync(configPath, JSON.stringify({ seats: DEFAULT_SEATS_CONFIG }));
+      expect(checkSeats(env)).toMatchObject({ id: 'seats', status: 'ok' });
+
+      const refusedSeats = {
+        ...DEFAULT_SEATS_CONFIG,
+        orchestrator: {
+          ...DEFAULT_SEATS_CONFIG.orchestrator,
+          runtime: 'pi' as const,
+          model: 'magpie/auto/claude-opus-5-5',
+        },
+      };
+      fs.writeFileSync(configPath, JSON.stringify({ seats: refusedSeats }));
+
+      const seatsResult = checkSeats(env);
+      expect(seatsResult).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(seatsResult.detail).toContain('seats_config_invalid');
+      expect(seatsResult.detail).toContain('seats.orchestrator.model');
+      expect(seatsResult.detail).toContain('rh seats set orchestrator --runtime <runtime> --model <model>');
+
+      const magpieResult = checkMagpie(1, env);
+      expect(magpieResult).toMatchObject({ id: 'magpie', status: 'warn' });
+      expect(magpieResult.detail).toContain('seats_config_invalid');
+      expect(magpieResult.detail).toContain('seats.orchestrator.model');
+      expect(magpieResult.detail).toContain('seats check');
+      expect(magpieResult.detail).not.toContain('Cannot determine');
+
+      withEnv(env, () => {
+        const report = runDoctor(CLI_PORTS.doctor, root, 'claude');
+        expect(report.checks.find(entry => entry.id === 'seats')).toEqual(seatsResult);
+        const reportMagpie = report.checks.find(entry => entry.id === 'magpie');
+        expect(reportMagpie?.status).toBe('warn');
+        expect(reportMagpie?.detail).toContain('seats_config_invalid');
+        expect(reportMagpie?.detail).not.toContain('Cannot determine');
+      });
+
+      // Retained Pi orchestrator override on DEFAULT_SEATS_CONFIG fails full editing decode (overlay omits edit): offer remove only.
+      fs.writeFileSync(configPath, JSON.stringify({
+        seats: DEFAULT_SEATS_CONFIG,
+        seat_overrides: {
+          orchestrator: {
+            runtime: 'pi',
+            model: 'magpie/auto/claude-opus-5-5',
+            effort: 'high',
+            authorized_at: '2026-12-07T00:00:00.000Z',
+            instruction: 'Use Magpie Claude for orchestrator',
+          },
+        },
+      }));
+      const overrideResult = checkSeats(env);
+      expect(overrideResult).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(overrideResult.detail).toContain('seat_overrides_invalid');
+      expect(overrideResult.detail).toContain('seat_overrides.orchestrator.model');
+      expect(overrideResult.detail).toContain('remove seat_overrides.orchestrator from ~/.repo-harness/config.json');
+      expect(overrideResult.detail).not.toContain('Revoke the orchestrator override in Settings');
+
+      // Retained Pi worker override passes full editing decode: offer Settings revoke or remove.
+      fs.writeFileSync(configPath, JSON.stringify({
+        seats: DEFAULT_SEATS_CONFIG,
+        seat_overrides: {
+          worker: {
+            runtime: 'pi',
+            model: 'magpie/auto/claude-opus-5-5',
+            effort: 'high',
+            authorized_at: '2026-12-07T00:00:00.000Z',
+            instruction: 'Use Magpie Claude for worker',
+          },
+        },
+      }));
+      const revocableOverride = checkSeats(env);
+      expect(revocableOverride).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(revocableOverride.detail).toContain('seat_overrides_invalid');
+      expect(revocableOverride.detail).toContain('seat_overrides.worker.model');
+      expect(revocableOverride.detail).toContain(
+        'Revoke the worker override in Settings or remove seat_overrides.worker from ~/.repo-harness/config.json',
+      );
+
+      // Non-object seat_overrides must point at seat_overrides (never seats).
+      fs.writeFileSync(configPath, JSON.stringify({ seat_overrides: 'bad' }));
+      const nonObjectOverride = checkSeats(env);
+      expect(nonObjectOverride).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(nonObjectOverride.detail).toContain('seat_overrides_invalid');
+      expect(nonObjectOverride.detail).toContain('seat_overrides');
+      expect(nonObjectOverride.detail).toContain('Fix seat_overrides in ~/.repo-harness/config.json');
+      expect(nonObjectOverride.detail).not.toContain('the seats section');
+      expect(nonObjectOverride.detail).not.toContain('rh seats set');
+
+      // Agy override errors carry seat_overrides.<seat>.<field> and do not offer Settings revoke when uneditable.
+      fs.writeFileSync(configPath, JSON.stringify({
+        seats: DEFAULT_SEATS_CONFIG,
+        seat_overrides: {
+          orchestrator: {
+            runtime: 'agy',
+            model: 'BAD MODEL',
+            effort: null,
+            authorized_at: '2026-12-07T00:00:00.000Z',
+            instruction: 'Invalid agy override',
+          },
+        },
+      }));
+      const badAgyOverride = checkSeats(env);
+      expect(badAgyOverride).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(badAgyOverride.detail).toContain('seat_model_invalid');
+      expect(badAgyOverride.detail).toContain('seat_overrides.orchestrator.model');
+      expect(badAgyOverride.detail).toContain('remove seat_overrides.orchestrator from ~/.repo-harness/config.json');
+      expect(badAgyOverride.detail).not.toContain('seats.orchestrator.model');
+      expect(badAgyOverride.detail).not.toContain('Revoke the orchestrator override in Settings');
+
+      // A seats entry that the editing decoder also rejects does not offer `rh seats set`.
+      fs.writeFileSync(configPath, JSON.stringify({
+        seats: {
+          ...DEFAULT_SEATS_CONFIG,
+          advisor: {
+            ...DEFAULT_SEATS_CONFIG.advisor,
+            runtime: 'agy',
+            model: 'BAD MODEL',
+          },
+        },
+      }));
+      const uneditableSeat = checkSeats(env);
+      expect(uneditableSeat).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(uneditableSeat.detail).toContain('seat_model_invalid');
+      expect(uneditableSeat.detail).toContain('seats.advisor.model');
+      expect(uneditableSeat.detail).toContain('Fix seats.advisor.model in ~/.repo-harness/config.json');
+      expect(uneditableSeat.detail).not.toContain('rh seats set');
+    } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
@@ -756,6 +900,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(ids).toContain('cli-on-path');
       expect(ids).toContain('cli-version');
       expect(ids).toContain('codex-cli-version');
+      expect(ids).toContain('seats');
       expect(ids.filter(id => id === 'magpie')).toHaveLength(1);
       expect(ids).toContain('cli-update');
       expect(ids).toContain('codex-adapter');
