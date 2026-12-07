@@ -1,6 +1,5 @@
 codeFacts:
   mode: "embedded"
-  provider: "codegraph"
   required: true
 content:
   decisions: "docs/adr"

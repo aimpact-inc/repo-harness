@@ -1,6 +1,6 @@
 # workflow-engine/execution-primitives 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:348692ee3044d88206ad3b674f9c0c645f20fd798d4a155fada1a908d6e6b6fd" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:80b3bb3be0038432cd38b5f5790f8caff64ad0f05c2144d62dbbdbb224c397dd" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.execution-primitives`(kind `capability`)
 > **Matched Prefixes**:`src/effects/process-runner.ts`、`src/effects/process-supervisor.ts`、`src/effects/process-group-launcher.ts`、`src/effects/process-group-termination.ts`、`src/effects/process-group-registry.ts`、`src/effects/expensive-run-lock.ts`、`src/effects/readonly-observation.ts`、`src/effects/atomic-append.ts`、`src/effects/locking/**`、`src/effects/git/**`
@@ -82,7 +82,6 @@ flowchart LR
 - `calls` ← `component.acceptance-review.primary` — Hold an exclusive directory lock around one generic review run, and read and write immutable session artifacts and the reviewer process identity
 - `depends-on` ← `capability.public-surface.adoption` — Run bounded processes for adoption and file transactions.
 - `depends-on` ← `capability.organization.board` — Build the seat launch from the pane prefix, the hc terminal labels, the repository registry and the Git common directory. Read the Git runner, the hc pin, the repo-harness home and the secret token rules for the board.
-- `depends-on` ← `capability.verification.codegraph-readiness` — Run bounded CodeGraph processes.
 - `calls` ← `component.contract-assets.contract-worktree-lifecycle` — Resolve the configured Git binary for worktree lifecycle commands
 - `calls` ← `component.contract-assets.planning-helpers` — Run each helper as a bounded child process
 - `calls` ← `component.contract-assets.template-projection` — Run init steps as bounded child processes
@@ -164,7 +163,7 @@ flowchart LR
 | `component.execution-primitives.checkout-filesystem` | Checkout Filesystem Primitives | `5–10` 個文件 / `200–500` 行 | 未宣告 |
 | `component.execution-primitives.cli-layer` | Execution Primitives (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.execution-primitives.github-command` | GitHub CLI Transport | `1–2` 個文件 / `50–100` 行 | 未宣告 |
-| `component.execution-primitives.hc-client` | hc Client | `1–2` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.execution-primitives.hc-client` | hc Client | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.execution-primitives.host-roots` | Host Root Resolution | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.notify-read` | Notify Read Contract | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.notify-read-core` | Notify Read Contract (core) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
@@ -177,7 +176,7 @@ flowchart LR
 | `component.execution-primitives.shell-quote` | POSIX Shell Quoting | `1–2` 個文件 / `2–5` 行 | 未宣告 |
 | `component.execution-primitives.task-message-claim` | Task Message Claim Primitives | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.task-session-record` | Task Session Record | `1–2` 個文件 / `200–500` 行 | 未宣告 |
-| `component.execution-primitives.terminal-core` | Terminal Pin and Pane Prefix | `2–5` 個文件 / `50–100` 行 | 未宣告 |
+| `component.execution-primitives.terminal-core` | Terminal Pin and Pane Prefix | `5–10` 個文件 / `200–500` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 

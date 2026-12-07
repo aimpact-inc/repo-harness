@@ -59,25 +59,49 @@ with_architecture_selection() {
   return "$status"
 }
 
-# Runs "$@" with a private HOME that selects the architecture plugin and
-# enables the archctx provider without touching the caller's global
-# configuration. It first builds or syncs the CodeGraph index at HEAD, which
-# supplies the code facts. The architecture commands write no repository files.
+ARCH_CI_HOME=""
+ARCH_CI_STATE_DIR=""
+ARCH_CI_SEED_STATUS=""
+
+cleanup_architecture_runtime() {
+  if [[ -n "$ARCH_CI_HOME" ]]; then rm -rf "$ARCH_CI_HOME"; fi
+  if [[ -n "$ARCH_CI_STATE_DIR" ]]; then rm -rf "$ARCH_CI_STATE_DIR"; fi
+}
+trap cleanup_architecture_runtime EXIT
+
+# Prepares one job-shared private HOME and 0700 ARCHCONTEXT_STATE_DIR, then
+# seeds the built-in code-facts index once per job without touching the
+# caller's global configuration or writing any files in the worktree.
+ensure_architecture_home() {
+  if [[ -z "$ARCH_CI_HOME" ]]; then
+    ARCH_CI_HOME="$(mktemp -d /tmp/rh-arch-home-XXXXXX)"
+    record_architecture_selection "$ARCH_CI_HOME"
+    printf '%s\n' '{"architecture":{"projection_provider":"archctx","projection_apply":"manual","projection_timeout_ms":600000}}' > "$ARCH_CI_HOME/.repo-harness/config.json"
+  fi
+  if [[ -z "$ARCH_CI_STATE_DIR" ]]; then
+    ARCH_CI_STATE_DIR="$(mktemp -d /tmp/rh-arch-state-XXXXXX)"
+    chmod 700 "$ARCH_CI_STATE_DIR"
+  fi
+  if [[ -z "$ARCH_CI_SEED_STATUS" ]]; then
+    ARCH_CI_SEED_STATUS=0
+    (
+      unset ARCHCONTEXT_CODE_FACTS_STORE_PATH ARCHCONTEXT_LOCAL_STORE_PATH
+      HOME="$ARCH_CI_HOME" ARCHCONTEXT_STATE_DIR="$ARCH_CI_STATE_DIR" \
+        repo_harness_architecture_start "$ROOT" "" "ArchContext index seed" \
+        bun src/cli/index.ts arch index seed --json </dev/null >/dev/null
+    ) || ARCH_CI_SEED_STATUS=$?
+  fi
+  return "$ARCH_CI_SEED_STATUS"
+}
+
+# Runs "$@" with the job-shared private HOME and seeded ARCHCONTEXT_STATE_DIR.
+# The architecture commands write no repository files.
 with_architecture_home() {
-  local arch_home status=0
-  arch_home="$(mktemp -d /tmp/rh-arch-home-XXXXXX)"
-  record_architecture_selection "$arch_home"
-  printf '%s\n' '{"architecture":{"projection_provider":"archctx","projection_apply":"manual","projection_timeout_ms":600000}}' > "$arch_home/.repo-harness/config.json"
-  if [[ -d .codegraph ]]; then
-    HOME="$arch_home" repo_harness_architecture_start "$ROOT" "" "CodeGraph sync" npm exec --no -- codegraph sync -q . </dev/null >/dev/null || status=$?
-  else
-    HOME="$arch_home" repo_harness_architecture_start "$ROOT" "" "CodeGraph init" npm exec --no -- codegraph init -y . </dev/null >/dev/null || status=$?
-  fi
-  if [[ "$status" -eq 0 ]]; then
-    HOME="$arch_home" "$@" || status=$?
-  fi
-  rm -rf "$arch_home"
-  return "$status"
+  ensure_architecture_home || return $?
+  (
+    unset ARCHCONTEXT_CODE_FACTS_STORE_PATH ARCHCONTEXT_LOCAL_STORE_PATH
+    HOME="$ARCH_CI_HOME" ARCHCONTEXT_STATE_DIR="$ARCH_CI_STATE_DIR" "$@"
+  )
 }
 
 # Runs the read-only architecture check and writes its JSON result to $1.

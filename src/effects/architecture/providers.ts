@@ -14,7 +14,7 @@ import { resolvePackageLocalArchctx } from './archctx-provider';
 
 /**
  * The archctx providers that every process entry registers. The two
- * composition roots add the hook notice and the CodeGraph doctor providers.
+ * composition roots add the hook notice and the architecture setup providers.
  */
 export const ARCHITECTURE_PROVIDERS: Pick<ArchitecturePorts, 'ownership' | 'display' | 'runtime'> = {
   ownership: {

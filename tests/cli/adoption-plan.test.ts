@@ -267,13 +267,13 @@ describe("canonical adoption plan", () => {
     const repo = tempRepo();
     try {
       expect(spawnSync("git", ["init", "-q", repo]).status).toBe(0);
-      // Rules that the 0.24 managed block held and 0.25.0 dropped (#1307).
-      const oldRules = [".claude/.session-id", ".claude/.trace.jsonl", ".claude/.codegraph-state/", ".ai/harness/handoff/current.md",
+      // Rules that older managed blocks held and later releases retired (#1307, #4059).
+      const oldRules = [".claude/.session-id", ".claude/.trace.jsonl", ".codegraph/", ".claude/.codegraph-state/", ".ai/harness/handoff/current.md",
         ".ai/harness/handoff/resume.md", ".ai/harness/active-plan", ".ai/harness/sprint/", ".claude/.active-plan", ".claude/.plan-state/", "tasks/current.md"];
-      const codegraph = ".claude/.codegraph-state/index.used";
-      const retired = [".claude/.session-id", ".claude/.trace.jsonl", ".ai/harness/handoff/current.md", ".ai/harness/handoff/resume.md",
+      const retired = [".claude/.session-id", ".claude/.trace.jsonl", ".codegraph/codegraph.db", ".claude/.codegraph-state/index.used",
+        ".ai/harness/handoff/current.md", ".ai/harness/handoff/resume.md",
         ".ai/harness/active-plan", ".ai/harness/sprint/s1.md", ".claude/.active-plan", ".claude/.plan-state/plan.json", "tasks/current.md"];
-      for (const path of [codegraph, ...retired]) {
+      for (const path of retired) {
         mkdirSync(join(repo, dirname(path)), { recursive: true });
         writeFileSync(join(repo, path), "old runtime state\n");
       }
@@ -285,28 +285,64 @@ describe("canonical adoption plan", () => {
         ".archcontext/refactor-decisions/*/",
         "",
       ].join("\n");
-      const releasedV032Base = GITIGNORE_MANAGED_BLOCK_CONTENT.replace(refactorDecisionsAllowlist, "");
-      const releasedRetired = ["", "# Retired runtime state that still exists; repo-harness upgrade lists these files", ...RETIRED_RUNTIME_IGNORE_RULES.slice(0, -1)];
+      const releasedV032Base = GITIGNORE_MANAGED_BLOCK_CONTENT
+        .replace(refactorDecisionsAllowlist, "")
+        .replace("!.archcontext/projections/\n", "!.archcontext/projections/\n.codegraph/\n.claude/.codegraph-state/\n");
+      const releasedRetired = [
+        "",
+        "# Retired runtime state that still exists; repo-harness upgrade lists these files",
+        ...RETIRED_RUNTIME_IGNORE_RULES.filter((rule) => ![".codegraph/", ".claude/.codegraph-state/", "tasks/.current.md.tmp.*"].includes(rule)),
+      ];
       writeFileSync(join(repo, ".gitignore"), ["# BEGIN: repo-harness generated-runtime", releasedV032Base, ...releasedRetired, "# END: repo-harness generated-runtime", ""].join("\n"));
-      const untracked = () => spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", codegraph, ...retired], { cwd: repo, encoding: "utf8" }).stdout;
+      const untracked = () => spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", ...retired], { cwd: repo, encoding: "utf8" }).stdout;
       const refresh = () => expect(applyAdoptionPlan(planAdoption({ repoRoot: repo, mode: "standard", apply: true }), LEDGER).ok).toBe(true);
 
       refresh();
       expect(untracked()).toBe("");
+      const rulesWhilePresent = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
+      expect(rulesWhilePresent).toContain(".codegraph/");
+      expect(rulesWhilePresent).toContain(".claude/.codegraph-state/");
       // A file that a retirement action already lists keeps that item; every other file gets a runtime-rule item.
       const leftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home: join(repo, "no-home"), packageRoot: ROOT, installOwnership: () => () => null }).items;
       for (const path of retired) {
         expect(leftovers.find((item) => item.path === join(repo, path))).toEqual(expect.objectContaining({ action: "report", ownership: "unowned" }));
       }
-      expect(leftovers.filter((item) => item.retiredBy === "retired-runtime-ignore-rule")).toHaveLength(7);
-      expect(leftovers.some((item) => item.path.includes(".codegraph-state"))).toBe(false);
+      expect(leftovers.filter((item) => item.retiredBy === "retired-runtime-ignore-rule")).toHaveLength(9);
 
       for (const path of retired) rmSync(join(repo, path));
       refresh();
       const rules = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
-      expect(rules).toContain(".claude/.codegraph-state/");
-      for (const rule of oldRules.filter((rule) => rule !== ".claude/.codegraph-state/")) expect(rules).not.toContain(rule);
+      for (const rule of oldRules) expect(rules).not.toContain(rule);
       expect(untracked()).toBe("");
+
+      // Basename-only retired directory rule (.codegraph/) also retains ignore protection for nested directories
+      // while never following symlinks outside the repository, and drops again once removed.
+      const externalDir = tempDir();
+      try {
+        mkdirSync(join(externalDir, ".codegraph"), { recursive: true });
+        writeFileSync(join(externalDir, ".codegraph/external.db"), "external\n");
+        mkdirSync(join(repo, "packages/sub/.codegraph"), { recursive: true });
+        writeFileSync(join(repo, "packages/sub/.codegraph/codegraph.db"), "nested runtime state\n");
+        symlinkSync(externalDir, join(repo, "packages/linked-outside"));
+
+        refresh();
+        const nestedRules = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
+        expect(nestedRules).toContain(".codegraph/");
+        const nestedStatus = spawnSync("git", ["status", "--porcelain", "--untracked-files=all", "--", "packages/sub/.codegraph/codegraph.db"], { cwd: repo, encoding: "utf8" }).stdout;
+        expect(nestedStatus).toBe("");
+        const nestedLeftovers = planLegacyLeftovers({ scope: "project", cwd: repo, home: join(repo, "no-home"), packageRoot: ROOT, installOwnership: () => () => null }).items;
+        expect(nestedLeftovers.find((item) => item.path === join(repo, "packages/sub/.codegraph/codegraph.db"))).toEqual(
+          expect.objectContaining({ action: "report", ownership: "unowned", retiredBy: "retired-runtime-ignore-rule" }),
+        );
+        expect(nestedLeftovers.some((item) => item.path.includes("external.db"))).toBe(false);
+
+        rmSync(join(repo, "packages/sub/.codegraph/codegraph.db"));
+        refresh();
+        const cleanedRules = readFileSync(join(repo, ".gitignore"), "utf-8").split("\n");
+        expect(cleanedRules).not.toContain(".codegraph/");
+      } finally {
+        cleanup(externalDir);
+      }
     } finally {
       cleanup(repo);
     }

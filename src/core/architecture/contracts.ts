@@ -174,9 +174,7 @@ export type GlobalConfigurationWrite = <T>(mutate: (config: Record<string, unkno
 /** The archctx steps of update, status and init. Only the CLI root registers it. */
 export interface ArchitectureSetupPort {
   readonly contractVersion: ArchitectureContractVersion;
-  /** The CodeGraph CLI version that archctx pins. */
-  readonly codegraphVersion: string;
-  /** archctx and archctx-contracts as declared, the archctx Node range, its CodeGraph, and one handshake. */
+  /** archctx and archctx-contracts as declared, the archctx Node range, its code-facts grammar package, and one handshake. */
   readManagedPackages(globalPackageRoot: string, cwd: string, env: NodeJS.ProcessEnv): ManagedArchctxReadback;
   /** Migrates a retired section and writes the default section when it is absent. */
   ensureGlobalConfiguration(env: NodeJS.ProcessEnv, write: GlobalConfigurationWrite): ArchitectureSetupStep;

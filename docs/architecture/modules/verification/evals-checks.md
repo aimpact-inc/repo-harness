@@ -1,5 +1,5 @@
 # verification/evals-checks 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-evals-checks" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:a639ff7b00660bedafd8731f90e81077035e2d86278e6ff23755617f32a05ef3" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-evals-checks" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:388a91152b77564a952a94d02fe5c79080e4a83db22de1982108fa7272b63572" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.verification.evals-checks`(kind `capability`)
 > **Matched Prefixes**:`tests/**`、`evals/**`、`scripts/run-skill-evals.ts`、`scripts/run-harness-profile-benchmark.ts`、`scripts/validate-harness-profile-benchmark.ts`、`scripts/verify-sprint.sh`、`scripts/check-agent-tooling.sh`、`bunfig.toml`、`.github/**`、`scripts/verification-plan.ts`、`scripts/check-ci.sh`、`scripts/host-test-queue.ts`、`scripts/check-protected-paths.ts`、`scripts/select-ci-coverage.ts`、`scripts/replay-ci-coverage.ts`、`scripts/report-ci.ts`、`scripts/check-archimap-links.ts`、`scripts/check-ledger-enforcement.ts`、`scripts/select-test-suite.ts`、`scripts/ci-documentation-consumers.ts`、`scripts/harness-trace-grade.sh`、`src/cli/commands/rules.ts`、`src/cli/commands/verify.ts`
@@ -52,7 +52,7 @@ flowchart LR
 
 - 規模量級:`500–1000` 個文件 / `200k–500k` 行
 - 匹配前綴:`tests/**`、`evals/**`、`scripts/run-skill-evals.ts`、`scripts/run-harness-profile-benchmark.ts`、`scripts/validate-harness-profile-benchmark.ts`、`scripts/verify-sprint.sh`、`scripts/check-agent-tooling.sh`、`bunfig.toml`、`.github/**`、`scripts/verification-plan.ts`、`scripts/check-ci.sh`、`scripts/host-test-queue.ts`、`scripts/check-protected-paths.ts`、`scripts/select-ci-coverage.ts`、`scripts/replay-ci-coverage.ts`、`scripts/report-ci.ts`、`scripts/check-archimap-links.ts`、`scripts/check-ledger-enforcement.ts`、`scripts/select-test-suite.ts`、`scripts/ci-documentation-consumers.ts`、`scripts/harness-trace-grade.sh`、`src/cli/commands/rules.ts`、`src/cli/commands/verify.ts`
-- 排除前綴:`tests/cli/adoption-plan.test.ts`、`tests/fixtures/adoption/**`、`tests/architecture-projection-provider.test.ts`、`tests/cli/global-runtime-init.test.ts`、`tests/cli/global-runtime.test.ts`、`tests/cli/mcp-codegraph-contract.test.ts`、`tests/cli/mcp-policy.test.ts`、`tests/cli/mcp-reader-tools.test.ts`、`tests/cli/mcp-tools.test.ts`、`tests/cli/codegraph-resolver.test.ts`
+- 排除前綴:`tests/cli/adoption-plan.test.ts`、`tests/fixtures/adoption/**`、`tests/architecture-projection-provider.test.ts`、`tests/cli/global-runtime-init.test.ts`、`tests/cli/global-runtime.test.ts`、`tests/cli/mcp-policy.test.ts`、`tests/cli/mcp-reader-tools.test.ts`、`tests/cli/mcp-tools.test.ts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
 ### 1.4 依賴邊界
@@ -65,7 +65,6 @@ flowchart LR
 - `depends-on` → `capability.public-surface.adoption` — Test Adoption behavior through its source modules.
 - `depends-on` → `capability.runtime-harness.architecture` — Verify architecture commands, providers and notices.
 - `depends-on` → `capability.organization.board` — Test Board behavior through its source modules
-- `depends-on` → `capability.verification.codegraph-readiness` — Test CodeGraph Readiness behavior through its source modules.
 - `depends-on` → `capability.runtime-harness.global-runtime-reconciliation` — Test Global Runtime Reconciliation behavior through its source modules.
 - `depends-on` → `capability.runtime-harness.mcp-sidecar` — Test MCP Sidecar behavior through its source modules.
 - `depends-on` → `capability.runtime-harness.operator` — Test Operator Board behavior through its source modules.
@@ -83,7 +82,6 @@ flowchart LR
 - `depends-on` ← `capability.public-surface.action-commands` — Run the skill evaluation engine for routing checks.
 - `depends-on` ← `capability.runtime-harness.architecture` — Read CI coverage selection and test reports for capability projection.
 - `depends-on` ← `capability.organization.board` — Match open CI repair issues by the marker that the CI report writes
-- `depends-on` ← `capability.verification.codegraph-readiness` — Use shared repository fixtures for CodeGraph resolver tests.
 - `depends-on` ← `capability.runtime-harness.global-runtime-reconciliation` — Use shared test fixtures for global runtime checks.
 - `depends-on` ← `capability.organization.publication` — Read the TestBudget configuration, exception digest and stored result document through the rule's own parser at merge readiness.
 
@@ -125,9 +123,9 @@ flowchart LR
 | `component.evals-checks.primary` | Verification Check Execution | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.evals-checks.rules-cli` | Rule Check (cli) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.evals-checks.rules-effects` | Rules Promotion Effects | `2–5` 個文件 / `200–500` 行 | 未宣告 |
-| `component.evals-checks.test-suite` | Test Suite | `500–1000` 個文件 / `100k–200k` 行 | 未宣告 |
+| `component.evals-checks.test-suite` | Test Suite | `500–1000` 個文件 / `200k–500k` 行 | 未宣告 |
 | `component.evals-checks.verify-cli` | Verification Commands (cli) | `1–2` 個文件 / `20–50` 行 | 未宣告 |
-| `component.evals-checks.workflow-gates` | Workflow Gates | `1–2` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.evals-checks.workflow-gates` | Workflow Gates | `1–2` 個文件 / `1000–2000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 

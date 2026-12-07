@@ -5,7 +5,7 @@ import { clusterIssues, extractIssueTargetPaths, type ClusterIssue } from '../sr
 import { decodePlanBlockValue, PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL } from '../src/core/board/plan-block';
 import { collectBoardCluster } from '../src/effects/board/cluster';
 import { run, tmpWorkspace } from './helpers/repo-fixture';
-import { boardRestFixture, boardRestPullFixture } from './helpers/board-rest-fixture';
+import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture } from './helpers/board-rest-fixture';
 
 const scope = { mode: 'open', parent: null, truncated: false } as const;
 const labels = (module = 'billing', tier = 'medium', route = 'simple_fast'): string[] => [`module:${module}`, `tier:${tier}`, `route:${route}`];
@@ -258,7 +258,10 @@ test('--parent reuses the board read for open sub-issues, claims and PR body lin
   nodes.find((node: { number: number }) => node.number === 1480).state = 'CLOSED';
   pulls.data.repository.pr1499.body = 'Refs #1474';
   const result = collectBoardCluster({ repo_root: checkout, parent: 1474, gh_runner: args => {
-    const parent = boardRestFixture(args, [board]) ?? boardRestPullFixture(args, pulls.data.repository);
+    const parent = boardGraphqlFixture(args, [board], [], pulls.data.repository)
+      ?? boardGraphqlPullFixture(args, pulls.data.repository)
+      ?? boardRestFixture(args, [board])
+      ?? boardRestPullFixture(args, pulls.data.repository);
     if (parent !== undefined) return parent;
     throw new Error('unexpected board read');
   } });
@@ -302,7 +305,10 @@ test('collectBoardCluster batches existing paths in one pathOwners call and --in
   const result = collectBoardCluster({
     repo_root: checkout, parent: 1474, include_loose: true,
     gh_runner: args => {
-      const parent = boardRestFixture(args, [board]) ?? boardRestPullFixture(args, pulls.data.repository);
+      const parent = boardGraphqlFixture(args, [board], [], pulls.data.repository)
+        ?? boardGraphqlPullFixture(args, pulls.data.repository)
+        ?? boardRestFixture(args, [board])
+        ?? boardRestPullFixture(args, pulls.data.repository);
       return parent ?? readOpenCluster(args, [looseNodes]);
     },
     archctx: {
@@ -333,7 +339,10 @@ test('collectBoardCluster batches existing paths in one pathOwners call and --in
   const degraded = collectBoardCluster({
     repo_root: checkout, parent: 1474,
     gh_runner: args => {
-      const parent = boardRestFixture(args, [board]) ?? boardRestPullFixture(args, pulls.data.repository);
+      const parent = boardGraphqlFixture(args, [board], [], pulls.data.repository)
+        ?? boardGraphqlPullFixture(args, pulls.data.repository)
+        ?? boardRestFixture(args, [board])
+        ?? boardRestPullFixture(args, pulls.data.repository);
       if (parent !== undefined) return parent;
       throw new Error('unexpected gh call');
     },

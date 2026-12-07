@@ -1,6 +1,6 @@
 # runtime-harness/global-runtime-reconciliation 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:5b7629fcccc800e34e0df659070fed4d95abb5acc1bf8fe09654c285bf37c681" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:efc860828ccf56095c48b048c40af21358d306912b8e3dc4d9c142faa8f0351e" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.global-runtime-reconciliation`(kind `capability`)
 > **Matched Prefixes**:`package.json`、`bun.lock`、`scripts/check-managed-runtime.ts`、`scripts/sync-codex-installed-copies.sh`、`assets/reference-configs/external-tooling.md`、`docs/reference-configs/external-tooling.md`、`docs/reference-configs/install-profiles.md`、`src/effects/upgrade/**`、`src/effects/runtime/node-candidates.ts`、`src/effects/runtime/protected-helper-platform.ts`、`src/effects/skill-tree-integrity.ts`、`src/effects/configuration/**`、`src/core/release/**`、`src/effects/release/**`、`scripts/check-npm-release.sh`、`scripts/check-release-published.sh`、`scripts/check-tarball-install-smoke.sh`、`scripts/check-release-upgrade-rehearsal.sh`、`scripts/check-pi-package-smoke.ts`、`scripts/runtime-evidence-receipt.ts`、`install.sh`、`install.ps1`、`tsconfig.json`、`src/effects/runtime/node-runtime.ts`
@@ -92,7 +92,6 @@ flowchart LR
 - `depends-on` ← `capability.public-surface.action-commands` — Resolve host skill roots for skill surface selection.
 - `depends-on` ← `capability.public-surface.adoption` — Use the legacy inventory during adoption planning.
 - `depends-on` ← `capability.organization.board` — Read and change the seats section through the shared global configuration transaction, and read the package version for the codex app-server client.
-- `depends-on` ← `capability.verification.codegraph-readiness` — Type the CodeGraph doctor checks and global runtime MCP step with the core doctor and global runtime port types
 - `depends-on` ← `capability.workflow-engine.contract-assets` — Resolve protected helper runtimes and host skill roots for contract assets.
 - `depends-on` ← `capability.verification.evals-checks` — Test Global Runtime Reconciliation behavior through its source modules.
 - `calls` ← `component.hook-adapters.host-installer` — Report architecture projection readiness in status
@@ -126,7 +125,6 @@ flowchart LR
   - `calls` → `capability.organization.board` — Register the board, seats and quota commands
   - `calls` → `component.execution-primitives.cli-layer` — Register the bots command
   - `calls` → `component.global-runtime-reconciliation.cli-diagnostics` — Register the doctor and setup check commands and validate the shared CLI options
-  - `calls` → `capability.verification.codegraph-readiness` — Register the rh arch codegraph command and pass the CodeGraph doctor checks and setup steps to core commands
   - `calls` → `capability.workflow-engine.contract-assets` — Register the init and capability commands
   - `calls` → `component.execution-primitives.hc-client` — Give the hc board and attention host ports to the board command and to the attention watch doctor check
   - `calls` → `capability.runtime-harness.hook-adapters` — Register the install and status and security and hook commands and run host transactions for the plugin selection

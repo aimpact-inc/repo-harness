@@ -338,7 +338,7 @@ export interface AttentionWindowInput {
   readonly log_path: string;
   /** The `sent` slots that the window before returned; empty for the first window. */
   readonly sent?: AttentionSentV1;
-  readonly collect: () => BoardV1;
+  readonly collect: () => BoardV1 | Promise<BoardV1>;
   /** The board that the window before read; A22 compares with it. */
   readonly previous?: BoardV1 | null;
   readonly host: AttentionHostPortsV1;
@@ -514,14 +514,14 @@ async function collectWindowBoardAndReview(
   env: NodeJS.ProcessEnv,
   log: (record: Record<string, unknown>) => void,
 ): Promise<{ readonly board: BoardV1; readonly review_notices: ReviewWindowNoticeV1[] } | { readonly collect_error: unknown }> {
-  const collectOnce = (): BoardV1 => {
-    const collected = input.collect();
+  const collectOnce = async (): Promise<BoardV1> => {
+    const collected = await input.collect();
     collectFailureStates.delete(input.log_path);
     return collected;
   };
   if (input.review === undefined) {
     try {
-      return { board: collectOnce(), review_notices: [] };
+      return { board: await collectOnce(), review_notices: [] };
     } catch (error) {
       return { collect_error: error };
     }
@@ -537,7 +537,7 @@ async function collectWindowBoardAndReview(
       enteredLock = true;
       let board: BoardV1;
       try {
-        board = collectOnce();
+        board = await collectOnce();
       } catch (error) {
         collectFailed = true;
         collectError = error;
@@ -558,7 +558,7 @@ async function collectWindowBoardAndReview(
   // attention rules, and report the refusal without passing an unlocked board to review.
   let board: BoardV1;
   try {
-    board = collectOnce();
+    board = await collectOnce();
   } catch (error) {
     return { collect_error: error };
   }

@@ -27,7 +27,7 @@ Run `rh doctor --json` and inspect the `install-profile` check (`profile` and
 ## Command Boundaries on the Cloud Profile
 
 The `cloud` profile installs `core` plus the fixed plugins `architecture` and
-`product`, the Claude hook routes, the agent fleet, Waza, and Mermaid. It refuses
+`product`, the Claude hook routes, the agent fleet, and Mermaid. It refuses
 `--plugins` and `--no-plugins`.
 
 - **Available in the container:** commands with `environment: "both"` (or

@@ -1,5 +1,5 @@
 # runtime-mcp/general-repo-access 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-mcp-general-repo-access" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:730f40ac7eba9a849f77ccf6c83417a32d9eb3ac890b34963aba12154ec36851" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-mcp-general-repo-access" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:147ad865209427ebbbab18174d684559169f62cc34aa41e238038d1c33622b99" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-mcp.general-repo-access`(kind `capability`)
 > **Matched Prefixes**:`src/cli/mcp/reader-tools.ts`、`src/cli/mcp/general-repo-access.ts`、`src/cli/mcp/general-repo-access/**`、`assets/mcp/**`
@@ -39,7 +39,7 @@ flowchart LR
 
 ### 1.3 規模信號
 
-- 規模量級:`5–10` 個文件 / `5000–10000` 行
+- 規模量級:`5–10` 個文件 / `2000–5000` 行
 - 匹配前綴:`src/cli/mcp/reader-tools.ts`、`src/cli/mcp/general-repo-access.ts`、`src/cli/mcp/general-repo-access/**`、`assets/mcp/**`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
@@ -59,7 +59,6 @@ flowchart LR
 組件出向關係:
 
 - `component.general-repo-access.primary`:
-  - `calls` → `capability.verification.codegraph-readiness` — Read CodeGraph index metadata through the adapter after path authorization
   - `calls` → `component.mcp-sidecar.repo-policy-registry` — Contain paths, redact and audit through the shared MCP policy
   - `calls` → `component.execution-primitives.repository-registry` — Resolve registered repositories and their access mode from the shared repository registry
 - `component.general-repo-access.tests-layer`:

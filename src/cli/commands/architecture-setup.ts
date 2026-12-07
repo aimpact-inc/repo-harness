@@ -32,14 +32,20 @@ function readManagedPackages(globalPackageRoot: string, cwd: string, env: NodeJS
   if (nodeRange !== ARCHCONTEXT_NODE_RANGE) {
     return { status: 'package-mismatch', detail: `archctx Node runtime contract mismatch: expected ${ARCHCONTEXT_NODE_RANGE}, got ${String(nodeRange)}` };
   }
-  const codegraphVersion = recordValue(archctx.dependencies)['@colbymchenry/codegraph'];
-  if (typeof codegraphVersion !== 'string') {
-    return { status: 'package-mismatch', detail: 'archctx does not declare mandatory package-local CodeGraph' };
+  const codeFacts = productVersionManifest().runtime.codeFacts;
+  if (codeFacts.provider !== 'builtin' || !Number.isInteger(codeFacts.extractionVersion) || codeFacts.extractionVersion < 1) {
+    return { status: 'package-mismatch', detail: `archctx code-facts runtime contract mismatch: expected builtin extraction >= 1, got ${codeFacts.provider}@${String(codeFacts.extractionVersion)}` };
   }
-  const codegraphRoot = findInstalledPackageRoot(archctxRoot, '@colbymchenry/codegraph');
-  const actualCodegraph = codegraphRoot === null ? null : readPackageManifest(codegraphRoot).version;
-  if (actualCodegraph !== codegraphVersion) {
-    return { status: 'package-mismatch', detail: `archctx package-local CodeGraph mismatch: expected ${codegraphVersion}, got ${String(actualCodegraph)}` };
+  const grammarPackage = codeFacts.grammars.packageName;
+  const expectedGrammar = codeFacts.grammars.version;
+  const declaredGrammar = recordValue(archctx.dependencies)[grammarPackage];
+  if (declaredGrammar !== expectedGrammar) {
+    return { status: 'package-mismatch', detail: `archctx grammar dependency mismatch: expected ${grammarPackage}@${expectedGrammar}, got ${String(declaredGrammar)}` };
+  }
+  const grammarRoot = findInstalledPackageRoot(archctxRoot, grammarPackage);
+  const actualGrammar = grammarRoot === null ? null : readPackageManifest(grammarRoot).version;
+  if (actualGrammar !== expectedGrammar) {
+    return { status: 'package-mismatch', detail: `archctx grammar package mismatch: expected ${grammarPackage}@${expectedGrammar}, got ${String(actualGrammar)}` };
   }
 
   try {
@@ -51,14 +57,13 @@ function readManagedPackages(globalPackageRoot: string, cwd: string, env: NodeJS
   } catch (error) {
     return { status: 'runtime-mismatch', detail: error instanceof Error ? error.message : String(error) };
   }
-  versions.push(`@colbymchenry/codegraph@${actualCodegraph}`, `node=${ARCHCONTEXT_NODE_RANGE}`);
+  versions.push(`${grammarPackage}@${actualGrammar}`, `node=${ARCHCONTEXT_NODE_RANGE}`);
   return { status: 'ready', versions };
 }
 
 /** The setup provider that only the CLI root registers, and only when the architecture plugin is selected. */
 export const ARCHITECTURE_SETUP_PROVIDER: ArchitectureSetupPort = {
   contractVersion: ARCHITECTURE_CONTRACT_VERSION,
-  codegraphVersion: productVersionManifest().runtime.codeGraph.requiredVersion,
   readManagedPackages,
   ensureGlobalConfiguration: ensureGlobalArchitectureProjection,
   readiness: (repoRoot, env) => inspectArchitectureProjectionReadiness(repoRoot, architectureModelReady, { env }),

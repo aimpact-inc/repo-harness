@@ -100,9 +100,10 @@ describe('completeArchitectureDebt', () => {
     let caught: unknown;
     try { architectureDebtReport(f.repoRoot, undefined, { consumerRoot: f.consumerRoot, policy, run }); } catch (error) { caught = error; }
     expect(caught).toBeInstanceOf(ArchctxClientError);
-    expect(caught).toMatchObject({ code: 'RH_ARCHCTX_CODE_FACTS_NOT_READY', reasonCode: 'code-facts-not-ready', details: { state: 'not-ready', issues } });
+    expect(caught).toMatchObject({ code: 'RH_ARCHCTX_CODE_FACTS_NOT_READY', action: 'rebuild-code-facts', reasonCode: 'code-facts-not-ready', details: { state: 'not-ready', issues } });
     expect((caught as Error).message).toContain('version-mismatch, pending-source-changes');
-    expect((caught as Error).message).toContain('codegraph index .');
+    expect((caught as Error).message).toContain('rh arch index seed');
+    expect((caught as Error).message).not.toContain('CodeGraph');
     expect((caught as Error).message).toContain(f.repoRoot);
     expect(calls).toEqual([['doctor', '--json']]);
   });
@@ -126,12 +127,18 @@ describe('completeArchitectureDebt', () => {
     }
   });
 
-  test('a ready doctor keeps the recorded complete report unchanged', () => {
+  test('a ready doctor keeps the recorded complete report unchanged (with or without legacy codeGraphVersion fields)', () => {
     const f = fixture();
-    const calls: Array<readonly string[]> = [];
-    const run: RunArchctxProcess = (_binary, args) => { calls.push(args); return ok(args[0] === 'doctor' ? doctorEnvelope() : recorded); };
-    expect(completeArchitectureDebt(f.repoRoot, recorded.data.snapshot.headSha, { consumerRoot: f.consumerRoot, policy, run })).toEqual(recordedDebt);
-    expect(calls).toEqual([['doctor', '--json'], ['complete', '--head-sha', recorded.data.snapshot.headSha, '--json']]);
+    const builtinReady = {
+      schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'doctor',
+      data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v1', provider: 'builtin', state: 'ready', indexPresent: true, extractionVersion: { builtWith: 3, current: 3 }, issues: [] } },
+    };
+    for (const doctor of [doctorEnvelope(), builtinReady]) {
+      const calls: Array<readonly string[]> = [];
+      const run: RunArchctxProcess = (_binary, args) => { calls.push(args); return ok(args[0] === 'doctor' ? doctor : recorded); };
+      expect(completeArchitectureDebt(f.repoRoot, recorded.data.snapshot.headSha, { consumerRoot: f.consumerRoot, policy, run })).toEqual(recordedDebt);
+      expect(calls).toEqual([['doctor', '--json'], ['complete', '--head-sha', recorded.data.snapshot.headSha, '--json']]);
+    }
   });
 
   test('an error envelope stays a typed ArchctxClientError', () => {
@@ -183,7 +190,7 @@ describe('completeArchitectureDebt', () => {
       let caught: unknown;
       try { completeArchitectureDebt(f.repoRoot, f.headSha, { consumerRoot: f.consumerRoot, policy, run }); } catch (error) { caught = error; }
       expect(caught).toMatchObject({ code: 'RH_ARCHCTX_CODE_FACTS_NOT_READY', details: { state: envelope.data.codeFacts.state } });
-      expect((caught as Error).message).toContain(envelope.data.codeFacts.state === 'index-missing' ? 'codegraph init -y .' : 'rh update');
+      expect((caught as Error).message).toContain(envelope.data.codeFacts.state === 'index-missing' ? 'rh arch index seed' : 'rh update');
       expect((caught as Error).message).toContain(envelope.data.codeFacts.state === 'unavailable' ? 'codegraph-unavailable' : 'index-missing');
       if (envelope.data.codeFacts.state === 'unavailable') {
         expect((caught as ArchctxClientError).action).toBe('update-repo-harness');

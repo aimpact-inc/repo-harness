@@ -5,12 +5,14 @@
 import { isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { ModuleReadError } from '../../core/architecture/module-view';
 import { ARCHITECTURE_FAILURES } from '../../core/operator/architecture';
-import { readRecordedSelection, registerSelectedArchitecturePorts } from '../installer/architecture-selection';
+import { declareArchitectureSelection, pluginSelected, readRecordedSelection } from '../installer/architecture-selection';
 import { readArchitecture } from '../../effects/operator/architecture';
 
 if (!isMainThread && parentPort) {
   try {
-    await registerSelectedArchitecturePorts(readRecordedSelection(), async () => (await import('../../effects/architecture/providers')).ARCHITECTURE_PROVIDERS);
+    const selection = readRecordedSelection();
+    if (pluginSelected(selection, 'architecture')) (await import('../runtime-transaction')).registerArchitecturePlugin();
+    else declareArchitectureSelection(selection);
     const { request, env } = workerData;
     parentPort.postMessage({ ok: true, snapshot: readArchitecture(request, env) });
   } catch (error) {

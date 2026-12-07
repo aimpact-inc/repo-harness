@@ -33,7 +33,7 @@ export interface RefactorRecommendationResult {
 
 export interface RefactorRecommendationOptions {
   env?: NodeJS.ProcessEnv;
-  /** Raises the CodeGraph import read cap. Pass the same value to `rh arch refactor decide` and `verify`. */
+  /** Raises the code-facts import read cap. Pass the same value to `rh arch refactor decide` and `verify`. */
   importNodeLimit?: number;
   /** Per archctx call limit in ms; the default is 120000. */
   timeoutMs?: number;
@@ -124,13 +124,13 @@ function discoverRefactorRecommendations(
   };
 }
 
-/** A new CodeGraph index cannot fix this: only a larger read limit can. Pass the same limit to decide and verify. */
+/** A new code-facts index cannot fix this: only a larger read limit can. Pass the same limit to decide and verify. */
 function importLimitRemedy(importNodeLimit: number | undefined): string {
   const limit = importNodeLimit === undefined ? 'the default limit' : `limit ${importNodeLimit}`;
-  return `the CodeGraph index exceeded the scan import node cap (${limit}); run \`rh arch refactor recommendations --import-node-limit <n>\` with a larger limit, and pass the same limit to \`rh arch refactor decide\` and \`rh arch refactor verify\``;
+  return `the code-facts index exceeded the scan import node cap (${limit}); run \`rh arch refactor recommendations --import-node-limit <n>\` with a larger limit, and pass the same limit to \`rh arch refactor decide\` and \`rh arch refactor verify\``;
 }
 
 function incompleteCoverageRemedy(coverage: RefactorScanCoverage): string {
   const reasons = coverage.reasonCodes.length > 0 ? ` (${coverage.reasonCodes.join(', ')})` : '';
-  return `code facts import coverage is ${coverage.imports}${reasons}; run \`codegraph init\` and scan again`;
+  return `code facts import coverage is ${coverage.imports}${reasons}; run \`rh arch index seed --json\` and scan again`;
 }

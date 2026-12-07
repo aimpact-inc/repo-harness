@@ -43,6 +43,8 @@ export interface GhCallResult {
 export interface GhInput {
   readonly repo_root: string;
   readonly gh_bin?: string;
+  /** Optional environment for subprocess execution and recorded install-profile lookup. */
+  readonly env?: NodeJS.ProcessEnv;
   /** Optional per-call gh timeout in ms; defaults to `GH_TIMEOUT_MS`. */
   readonly timeout_ms?: number;
   /** Effect seam for tests: answers each gh argument list, as spawnSync reports one: no exit status with the signal, the timeout error or the launch error. */
@@ -134,8 +136,9 @@ export function bufferLimitError(args: readonly string[]): GhOutputLimitError {
 
 /** A gh call killed at `GH_MAX_BUFFER_BYTES` is a `BoardCollectError` that names the limit: its signal is no short availability. */
 export function runGh(input: GhInput, args: readonly string[]): GhCallResult {
-  const result = input.gh_runner?.(args) ?? spawnSync(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
-    cwd: input.repo_root, env: { ...process.env, GH_HOST: 'github.com' }, encoding: 'utf-8', timeout: input.timeout_ms ?? GH_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER_BYTES,
+  const env = input.env ?? process.env;
+  const result = input.gh_runner?.(args) ?? spawnSync(input.gh_bin ?? env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
+    cwd: input.repo_root, env: { ...env, GH_HOST: 'github.com' }, encoding: 'utf-8', timeout: input.timeout_ms ?? GH_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: GH_MAX_BUFFER_BYTES,
   });
   if (isBufferLimitError(result.error)) throw bufferLimitError(args);
   return result;
@@ -148,10 +151,11 @@ export async function runGhAsync(input: GhAsyncInput, args: readonly string[]): 
     if (isBufferLimitError(result.error)) throw bufferLimitError(args);
     return result;
   }
+  const env = input.env ?? process.env;
   const result = await new Promise<GhCallResult>((resolve) => {
-    execFile(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
+    execFile(input.gh_bin ?? env.REPO_HARNESS_GH_BIN ?? 'gh', [...args], {
       cwd: input.repo_root,
-      env: { ...process.env, GH_HOST: 'github.com' },
+      env: { ...env, GH_HOST: 'github.com' },
       encoding: 'utf-8',
       timeout: input.timeout_ms ?? GH_TIMEOUT_MS,
       killSignal: 'SIGKILL',

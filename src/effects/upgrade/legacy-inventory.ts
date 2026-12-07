@@ -653,6 +653,8 @@ export const RETIRED_RUNTIME_IGNORE_RULES: readonly string[] = [
   '.claude/.plan-state/',
   'tasks/current.md',
   'tasks/.current.md.tmp.*',
+  '.codegraph/',
+  '.claude/.codegraph-state/',
 ];
 
 /** A link counts as one file; it is never followed. */
@@ -664,12 +666,57 @@ function filesBelow(repoRoot: string, path: string): string[] {
 }
 
 /**
+ * Walks non-symlink directories below `repoRoot` to find any nested directory
+ * matching a basename-only Git directory rule (for example `.codegraph/`).
+ */
+function filesBelowMatchingDirectoryName(repoRoot: string, targetName: string): string[] {
+  const rootStat = stat(repoRoot);
+  if (!rootStat || rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
+  const results: string[] = [];
+  const walk = (dirRel: string): void => {
+    const fullDir = dirRel ? join(repoRoot, dirRel) : repoRoot;
+    let names: string[];
+    try {
+      names = readdirSync(fullDir).sort();
+    } catch (error) {
+      if (inaccessible(error)) return;
+      throw error;
+    }
+    for (const name of names) {
+      if (name === '.git' || name === 'node_modules') continue;
+      const rel = dirRel ? `${dirRel}/${name}` : name;
+      const fullPath = join(repoRoot, rel);
+      let entry: ReturnType<typeof stat>;
+      try {
+        entry = stat(fullPath);
+      } catch (error) {
+        if (inaccessible(error)) continue;
+        throw error;
+      }
+      if (!entry || entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      if (name === targetName) {
+        if (isLegacyPathSafe(repoRoot, fullPath, false)) {
+          results.push(...filesBelow(repoRoot, rel));
+        }
+        continue;
+      }
+      walk(rel);
+    }
+  };
+  walk('');
+  return results;
+}
+
+/**
  * Repo-relative POSIX paths of the files that a retired rule matches. A rule
  * below a symlinked ancestor matches nothing: those files are outside the repository.
  */
 export function retiredRuntimeRuleFiles(repoRoot: string, rule: string): string[] {
   if (!rule.endsWith('*')) {
     const path = rule.replace(/\/$/, '');
+    if (rule.endsWith('/') && !path.includes('/')) {
+      return filesBelowMatchingDirectoryName(repoRoot, path);
+    }
     return isLegacyPathSafe(repoRoot, join(repoRoot, path)) ? filesBelow(repoRoot, path) : [];
   }
   const parent = dirname(rule);

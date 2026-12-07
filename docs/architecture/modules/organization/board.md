@@ -1,6 +1,6 @@
 # organization/board 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:59bdc6f314018e26d42c21548d459e7e04a92be9913437e5d1c92c9c77b82d52" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:4d51ba78e6dd3d7abfc4b840e69f5fec6746feff1b21e2f86b07ee126630e70e" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.board`(kind `capability`)
 > **Matched Prefixes**:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
@@ -95,7 +95,7 @@ flowchart LR
 | `component.board.assets-layer` | Board (assets) | `2–5` 個文件 / `50–100` 行 | 未宣告 |
 | `component.board.cli` | Board (cli) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.board.core` | Board (core) | `50–100` 個文件 / `20k–50k` 行 | 未宣告 |
-| `component.board.effects` | Board (effects) | `20–50` 個文件 / `10k–20k` 行 | 未宣告 |
+| `component.board.effects` | Board (effects) | `50–100` 個文件 / `10k–20k` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 

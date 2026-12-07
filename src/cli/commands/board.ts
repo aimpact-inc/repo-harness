@@ -47,7 +47,7 @@ import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } f
 import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
 import { BoardSourceError, newestProtocolComment, type AdvisorPlanCommentFieldsV1, type BoardCommentPageV1, type BoardOpenIssueSummaryV1, type BoardParentReadV1 } from '../../core/board/source';
 import { decodePlanBlock, PLAN_COMMENT_HEADER, PlanBlockError, planOrderUnits } from '../../core/board/plan-block';
-import { collectBoardAsync, collectBoardThrough } from '../../effects/board/collect';
+import { collectBoardAsync, collectBoardThroughAsync } from '../../effects/board/collect';
 import { BoardCollectError, readGhJson, runGhText, type GhCallResult } from '../../effects/board/collect-gh';
 import { readIssueComments, readPrCiRuns, readRepositoryId } from '../../effects/board/collect-github';
 import { readParent } from '../../effects/board/collect-parent';
@@ -1100,7 +1100,7 @@ async function watchAttention(
         run_owner_question_defaults: runOwnerQuestionDefaults,
         run_engine: runEngine,
         observe_quota: attentionQuotaWatcher({ readQuota, readSeats }),
-        collect: () => collectBoardThrough({ repo_root: repoRoot, parent, host }, sources), host: attentionHost,
+        collect: () => collectBoardThroughAsync({ repo_root: repoRoot, parent, host, env: process.env }, sources), host: attentionHost,
         notify,
         env: process.env,
       };
@@ -1110,7 +1110,7 @@ async function watchAttention(
       let previous: BoardV1 | null = null;
       while (!signal.aborted) {
         let read: BoardV1 | null = null;
-        sent = await runAttentionWindow({ ...input, collect: () => (read = input.collect()), previous, sent, signal });
+        sent = await runAttentionWindow({ ...input, collect: async () => (read = await input.collect()), previous, sent, signal });
         previous = read ?? previous;
       }
     });

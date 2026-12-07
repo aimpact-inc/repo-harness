@@ -12,14 +12,16 @@
       "tags": [
         "planning",
         "debugging",
-        "review"
+        "review",
+        "ui",
+        "health"
       ],
-      "owner": "core",
+      "owner": null,
       "summary": {
-        "en": "Agent skills for planning, debugging, review and project health: think, hunt, check and health.",
-        "zh": "规划、排查、审查和项目体检的 agent skill：think、hunt、check 和 health。"
+        "en": "Waza v3.43+ provides eight optional agent skills that users manage themselves (think, ui, hunt, check, health, read, learn, write). rh does not install or detect them.",
+        "zh": "Waza v3.43+ 提供八个由用户自行管理的可选 agent skill（think、ui、hunt、check、health、read、learn、write）。rh 不负责安装或检测这些 skill。"
       },
-      "detector": "waza",
+      "detector": null,
       "docs_anchor": "#waza"
     },
     {

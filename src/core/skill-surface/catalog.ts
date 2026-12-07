@@ -70,7 +70,7 @@ export interface SkillSurfacePackage {
   readonly kind: SkillSurfaceKind;
   readonly audience: "bot" | "worker";
   readonly source: string | null;
-  /** Upstream package spec (e.g. "tw93/Waza") for kind:"external" packages fetched via `bunx skills add`; null otherwise. */
+  /** Upstream package spec (e.g. "BfdCampos/dotfiles") for kind:"external" packages fetched via `bunx skills add`; null otherwise. */
   readonly provider: string | null;
   /** Optional immutable full-tree digest required before host projection. */
   readonly integrity: string | null;

@@ -33,6 +33,7 @@ import {
   ACCEPTANCE_DISPOSITION_HEADER,
   claimStatusTarget,
   isCloudOrigin,
+  JOINT_DECISION_MARKER,
   parseAcceptanceDisposition,
   parseAcceptanceRecord,
   parseClaimStatus,
@@ -1879,7 +1880,6 @@ const VISIBLE_EVIDENCE = /[\p{L}\p{N}]/u;
 const DEFERRED_PREFIX = /\bdeferred\s*:/iu;
 const OWNING_ISSUE_REF = /#[1-9][0-9]*/u;
 const VERIFY_BULLET_PREFIX = /^(?:verify|验证)\s*:/iu;
-const JOINT_DECISION_MARKER = /joint\s+decision\s*\(\s*orchestrator\s*\+\s*advisor\s*\)/iu;
 const JOINT_DECISION_LINES = /\b(?:lines?|scope_line_limit|line[_ -]?limit|additions?)\b|\+\s*\d+|\bcap\b\s*[:=]?\s*\d+/iu;
 const JOINT_DECISION_DENIAL = /\b(?:do\s+not|don't|does\s+not|doesn't|did\s+not|didn't|cannot|can't|can\s+not|must\s+not|mustn't|should\s+not|shouldn't|will\s+not|won't|would\s+not|wouldn't|may\s+not|shall\s+not|never|not\s+(?:approve|approved|approving|allow|allowed|allowing|authorize|authorized|authorizing|permit|permitted|permitting|accept|accepted|accepting|clear|cleared|clearing|waive|waived|waiving|expand|expanded|expanding|grow|grew|growing|add|added|adding|include|included|including|exceed|exceeded|exceeding)|reject(?:ed|s|ing)?|den(?:y|ied|ies|ying)|refuse(?:d|s|ing)?|forbid(?:s|den)?|forbade|disallow(?:ed|s|ing)?|withhold(?:s|ing)?|withheld|prohibit(?:ed|s|ing)?|exclud(?:e|ed|es|ing)|except(?:ed|ing)?)\b|(?:不批准|拒绝|不要|禁止|不得|不允许|不同意|排除)/iu;
 const EXPLICIT_LINE_CAP = /(?:up\s+to|cap(?:\s+of|\s+to)?|max(?:imum)?(?:\s+of)?|at\s+most|<=|≤|(?:scope_line_limit|line[_ -]?limit)\s*(?:to|of|:|=))\s*[:=]?\s*\+?\s*(\d{1,3}(?:,\d{3})+|\d+)(?!(?:[A-Za-z0-9_/-]|\.(?=[A-Za-z0-9_/-])|:\d))/giu;

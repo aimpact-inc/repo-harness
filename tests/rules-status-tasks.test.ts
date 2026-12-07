@@ -8,7 +8,7 @@ import * as collector from '../src/effects/board/collect';
 import { readGhJson } from '../src/effects/board/collect-gh';
 import { collectRulesTasks, RULES_TASKS_GH_CALL_LIMIT } from '../src/effects/rules/tasks';
 import { commitAll, initGitRepo, run, withTempRepo } from './helpers/repo-fixture';
-import { boardRestFixture } from './helpers/board-rest-fixture';
+import { boardGraphqlFixture, boardRestFixture } from './helpers/board-rest-fixture';
 
 const REPOSITORY = 'Ancienttwo/repo-harness';
 const ID = candidateId(`github:${REPOSITORY}`, 'trace-trigger', 'enforce');
@@ -64,7 +64,7 @@ function remote(options: { children?: ReturnType<typeof wireIssue>[]; parents?: 
     (calls as string[][]).push([...args]);
     if (options.fail && args.some(arg => arg.includes(options.fail!))) return { status: 1, stdout: '', stderr: 'private provider detail' };
     if (args[0] === 'repo') return answer({ nameWithOwner: REPOSITORY });
-    const board = boardRestFixture(args, [wire]);
+    const board = boardGraphqlFixture(args, [wire]) ?? boardRestFixture(args, [wire]);
     if (board !== undefined) return board;
     if (args.some(arg => arg.endsWith('/sub_issues?per_page=100'))) {
       expect(args).toContain('--paginate'); expect(args).toContain('--slurp');
@@ -200,6 +200,15 @@ test.each(['acme/override', undefined])('status board reads keep the status repo
         nameWithOwner: args[2] === '--json' ? process.env.GH_REPO ?? 'acme/default' : args[2],
       }) };
       const endpoint = args[3];
+      if (args[0] === 'api' && args[1] === 'graphql') {
+        const owner = args.find(arg => arg.startsWith('owner='))?.slice('owner='.length);
+        const name = args.find(arg => arg.startsWith('name='))?.slice('name='.length);
+        if (owner !== undefined && name !== undefined) {
+          const target = `repos/${owner}/${name}`;
+          boardRepositories.push(target);
+          if (target !== `repos/${REPOSITORY}`) return boardGraphqlFixture(args, [foreign])!;
+        }
+      }
       if (args[0] === 'api' && /^repos\/[^/]+\/[^/]+$/u.test(endpoint ?? '')) {
         boardRepositories.push(endpoint!);
         if (endpoint !== `repos/${REPOSITORY}`) return boardRestFixture(args, [foreign])!;

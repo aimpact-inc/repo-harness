@@ -1,5 +1,5 @@
 import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
-import { DEFAULT_GLOBAL_ARCHITECTURE, loadArchitectureProjectionPolicy, readGlobalArchitectureConfiguration } from './projection-config';
+import { loadArchitectureProjectionPolicy, readGlobalArchitectureConfiguration } from './projection-config';
 import { Database } from 'bun:sqlite';
 import { accessSync, chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -9,14 +9,13 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { ARCHCONTEXT_NODE_RANGE, ARCHITECTURE_DOCS_PROJECTION_MANIFEST_SCHEMA_VERSION, ARCHITECTURE_DOCS_PROJECTION_MANIFEST_UPGRADE_COMMAND, ERROR_CATALOG, PROJECTION_MANIFEST_UPGRADE_REQUIRED, errorEnvelope, failureIssues, architectureDocsProjectionCompatibilityIssues, PROJECTION_REQUEST_SCHEMA_VERSION, digestJson, type ArchContextError, type ArchctxCapabilitiesV1, type ArchitectureDebtDeltaReportV1, type ArchitectureDebtReportV1, type DocsAnchorsReportV1, type IndexSeedResultV1, type Json, type ProjectionExpectedSnapshotV1, type ProjectionMode, type ProjectionRequestV1, type ProjectionResultV3 } from 'archctx-contracts';
 import { isRecord } from '../../core/evidence/is-record';
-import { errorMessage } from '../../core/evidence/error-message';
 import { readWorkflowPolicyDocument } from '../state/resolve-effective-state';
 import { POLICY_ABSENT, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
 import { trustedNodeCandidates } from '../runtime/node-candidates';
 import { selectCompatibleNode } from '../runtime/node-runtime';
 import { runProcess } from '../process-runner';
 import type { CapabilityOwnership } from '../../core/capabilities/registry';
-import { ARCHCTX_REQUIRED_VERSION, ArchctxClientError, assertArchctxVersion, assertProjectionResult, decodeArchitectureDebtDelta, decodeArchitectureDebtReport, decodeDocsAnchorsReport, decodeIndexSeedResult, readArchitectureProjectionPolicy } from '../../core/architecture/projection';
+import { ARCHCTX_REQUIRED_VERSION, ArchctxClientError, assertArchctxVersion, assertProjectionResult, decodeArchitectureDebtDelta, decodeArchitectureDebtReport, decodeDocsAnchorsReport, decodeIndexSeedResult } from '../../core/architecture/projection';
 import type { ArchctxProcessResult, ArchctxProviderOptions, ResolvedArchctxPackage, ArchitectureProjectionReadinessV1 } from '../../core/architecture/contracts';
 import { gitExecFileSync, gitSpawnSync } from '../git/runner';
 
@@ -43,11 +42,6 @@ const DEFAULT_RUNNER = (binary: string, args: readonly string[], options: { cwd:
     ...(result.launchFailed ? { launchFailed: true } : {}),
   };
 };
-
-const CODEGRAPH_INIT_ARGS = ['init', '-y', '.'] as const;
-const CODEGRAPH_REVIEW_INIT_ARGS = ['init', '-y', '--local-only', '.'] as const;
-/** Bound for linked worktree `archctx index seed` waiting on an active base refresh or staged sync. */
-const CODEGRAPH_INDEX_SEED_LINKED_TIMEOUT_MS = 5_000;
 
 function capabilityAuthorityReady(repoRoot: string): boolean {
   return existsSync(join(repoRoot, '.archcontext', 'model', 'nodes'));
@@ -381,21 +375,21 @@ type DoctorCodeFacts = {
 
 function codeFactsFixCommand(state: DoctorCodeFacts['state']): string {
   if (state === 'unavailable') return 'rh update';
-  return state === 'index-missing' ? `codegraph ${CODEGRAPH_INIT_ARGS.join(' ')}` : 'codegraph index .';
+  return 'rh arch index seed';
 }
 
-/** Decode the code facts contract from archctx@0.9.1 doctor for both CLI callers. */
+/** Decode the code facts contract from archctx doctor for both CLI callers. */
 function readArchitectureCodeFacts(client: ArchctxClient, maximumMs: number): DoctorCodeFacts {
   const value = client.json(['doctor', '--json'], maximumMs);
   const facts = isRecord(value) && isRecord(value.data) ? value.data.codeFacts : null;
   const invalid = () => new ArchctxClientError({ code: 'RH_ARCHCTX_DOCTOR_INVALID', action: 'update-repo-harness', reasonCode: 'doctor-code-facts-invalid', message: 'archctx doctor returned invalid code facts' });
-  if (!isRecord(value) || value.requestId !== 'doctor' || !isRecord(facts) || facts.schemaVersion !== 'archcontext.repository-code-facts/v1' || typeof facts.requiredVersion !== 'string' || facts.requiredVersion === '') throw invalid();
+  if (!isRecord(value) || value.requestId !== 'doctor' || !isRecord(facts) || facts.schemaVersion !== 'archcontext.repository-code-facts/v1') throw invalid();
   if (facts.state === 'unavailable') {
     if (typeof facts.reasonCode !== 'string' || facts.reasonCode === '' || typeof facts.message !== 'string') throw invalid();
     return { state: facts.state, issues: [], reasonCode: facts.reasonCode, message: facts.message };
   }
   if (facts.state !== 'ready' && facts.state !== 'not-ready' && facts.state !== 'index-missing') throw invalid();
-  if (facts.indexPresent !== (facts.state !== 'index-missing') || typeof facts.codeGraphVersion !== 'string' || !Array.isArray(facts.issues)) throw invalid();
+  if (facts.indexPresent !== (facts.state !== 'index-missing') || !Array.isArray(facts.issues)) throw invalid();
   const issues = facts.issues.map((issue: unknown) => {
     if (!isRecord(issue) || typeof issue.code !== 'string' || issue.code === '' || typeof issue.message !== 'string') throw invalid();
     return { code: issue.code, message: issue.message };
@@ -449,7 +443,7 @@ function isLocalStoreExemptSubcommand(command: string, args: readonly string[]):
   return false;
 }
 
-/** Returns true when pinned `archctx@0.18.6` opens `ARCHCONTEXT_LOCAL_STORE_PATH` for this command. */
+/** Returns true when pinned `archctx@0.19.1` opens `ARCHCONTEXT_LOCAL_STORE_PATH` for this command. */
 export function usesArchctxLocalStore(args: readonly string[]): boolean {
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) return false;
   const command = args[0]!;
@@ -465,14 +459,8 @@ export function runArchctxPassThrough(cwd: string, args: readonly string[], opti
   let env: NodeJS.ProcessEnv = { ...(options.env ?? process.env) };
   const isIndexSeed = args[0] === 'index' && args[1] === 'seed' && !args.includes('--help') && !args.includes('-h');
   if (isIndexSeed) {
-    const seedRoot = resolveCodeGraphSeedRoot(cwd, env);
-    spawnCwd = seedRoot;
-    env = {
-      // `archctx index seed` disables shared-base seeding if CODEGRAPH_DIR is set (`index-base.ts:189`).
-      ...withoutEnvKeys(sanitizeGitDiscoveryEnv(env), CODEGRAPH_SEED_STRIPPED_ENV_KEYS),
-      CODEGRAPH_FORCE_WATCH: '1',
-    };
-    assertSafeCodeGraphDestination(seedRoot, { env });
+    spawnCwd = resolveVerifiedGitRoot(cwd, env, 'ArchContext index seed', unsafeArchctxRepoRoot, false);
+    env = sanitizeGitDiscoveryEnv(env);
   }
   if (usesArchctxLocalStore(args)) {
     try {
@@ -489,9 +477,6 @@ export function runArchctxPassThrough(cwd: string, args: readonly string[], opti
   const nodeExecutable = resolveCompatibleNodeRuntime(env, options.trustedNodeCandidateSource);
   const result = spawnSync(nodeExecutable, [resolved.binaryPath, ...args], { cwd: spawnCwd, env, stdio: 'inherit' });
   if (result.error) throw result.error;
-  if (isIndexSeed && result.status === 0) {
-    quiesceSeededCodeGraphSidecars(spawnCwd, nodeExecutable, env);
-  }
   return result.status ?? 1;
 }
 
@@ -674,7 +659,7 @@ export function readArchitectureDebtDelta(repoRoot: string, baseSha: string, hea
 /**
  * Runs `archctx complete` for one commit and returns the architecture debt in
  * its review result. archctx omits the debt when it cannot measure it, so a
- * missing or invalid report fails closed. The checkout needs a CodeGraph index.
+ * missing or invalid report fails closed. The checkout needs a seeded code-facts index.
  * Package resolution already refuses an archctx that is not the pinned version.
  */
 export function completeArchitectureDebt(repoRoot: string, headSha: string, options: ArchctxProviderOptions = {}): ArchitectureDebtReportV1 {
@@ -687,9 +672,9 @@ export function completeArchitectureDebt(repoRoot: string, headSha: string, opti
     if (facts.reasonCode) reasons.push(facts.reasonCode);
     const command = codeFactsFixCommand(facts.state);
     throw new ArchctxClientError({
-      code: 'RH_ARCHCTX_CODE_FACTS_NOT_READY', action: facts.state === 'unavailable' ? 'update-repo-harness' : 'build-codegraph-index', reasonCode: 'code-facts-not-ready',
+      code: 'RH_ARCHCTX_CODE_FACTS_NOT_READY', action: facts.state === 'unavailable' ? 'update-repo-harness' : 'rebuild-code-facts', reasonCode: 'code-facts-not-ready',
       details: { ...facts, command },
-      message: `code facts for ${repoRoot} are ${facts.state} (${reasons.join(', ') || facts.state})${facts.message ? `: ${facts.message}` : ''}; run ${command} in this repository${facts.state === 'unavailable' ? '' : ' with the package-local CodeGraph'}`,
+      message: `code facts for ${repoRoot} are ${facts.state} (${reasons.join(', ') || facts.state})${facts.message ? `: ${facts.message}` : ''}; run ${command} in this repository`,
     });
   }
   return decodeCompleteArchitectureDebt(client.data(['complete', '--head-sha', headSha, '--json'], policy.timeoutMs), headSha);
@@ -719,15 +704,18 @@ export function changedSinceReviewBase(repoRoot: string, reviewBase: string, opt
   ]);
 }
 
-const AUTOMATIC_HOOK_ISOLATED_ENV_KEYS = ['ARCHCONTEXT_LOCAL_STORE_PATH', 'ARCHCONTEXT_STATE_DIR'] as const;
-const CODEGRAPH_SEED_STRIPPED_ENV_KEYS = ['CODEGRAPH_DIR', 'CODEGRAPH_NO_WATCH', 'CODEGRAPH_FORCE_WATCH'] as const;
+const AUTOMATIC_HOOK_ISOLATED_ENV_KEYS = [
+  'ARCHCONTEXT_LOCAL_STORE_PATH',
+  'ARCHCONTEXT_STATE_DIR',
+  'ARCHCONTEXT_CODE_FACTS_STORE_PATH',
+] as const;
 
 /**
  * Strips caller diagnostic store/state overrides before automatic hook invocations (`prepare`,
- * `checkpoint`). `archctx@0.18.6` isolates v2 cache at `local-cache-v2.sqlite` with zero legacy `DROP`
+ * `checkpoint`). `archctx@0.19.1` isolates v2 cache at `local-cache-v2.sqlite` with zero legacy `DROP`
  * paths and enforces `PRAGMA table_xinfo` / `index` / DDL store ownership, and automatic hooks still
- * isolate `ARCHCONTEXT_LOCAL_STORE_PATH` and `ARCHCONTEXT_STATE_DIR` so user diagnostic paths are
- * never touched implicitly (I2).
+ * isolate `ARCHCONTEXT_LOCAL_STORE_PATH`, `ARCHCONTEXT_STATE_DIR`, and
+ * `ARCHCONTEXT_CODE_FACTS_STORE_PATH` so user diagnostic paths are never touched implicitly (I2).
  */
 function sanitizeAutomaticHookArchctxOptions(options: ArchctxProviderOptions): ArchctxProviderOptions {
   const source = options.env ?? process.env;
@@ -801,20 +789,7 @@ function decodeCompleteArchitectureDebt(data: unknown, headSha: string): Archite
   }
 }
 
-const CODEGRAPH_GITIGNORE_MARKER = '# CodeGraph data files';
 const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
-const SQLITE_HEADER_MIN_BYTES = 100;
-const CODEGRAPH_LOCK_MAX_BYTES = 32;
-const CODEGRAPH_PID_LOCK_PATTERN = /^[1-9]\d*$/;
-const CODEGRAPH_SQLITE_SIDECARS = ['codegraph.db-wal', 'codegraph.db-shm', 'codegraph.db-journal'] as const;
-const CODEGRAPH_LOCK_FILES = [
-  'codegraph.lock',
-  'codegraph.lock.break',
-  'codegraph.lock.break.break',
-  'codegraph.lock.break.break.break',
-] as const;
-const CODEGRAPH_LOCK_TEMP_PATTERN = /^codegraph\.lock(?:\.break){0,3}\.\d+\.\d+\.tmp$/;
-const CODEGRAPH_ERROR_LOG_MARKER = 'CodeGraph Error Log - ';
 export const GIT_DISCOVERY_ENV_KEYS = [
   'GIT_CEILING_DIRECTORIES',
   'GIT_DIR',
@@ -824,21 +799,6 @@ export const GIT_DISCOVERY_ENV_KEYS = [
   'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES',
 ] as const;
-
-/** Matches pinned CodeGraph 1.6.4 `isStaleDefaultGitignore` (`directory.js:491-495`). */
-function codeGraphRewritesGitignore(content: string): boolean {
-  if (!content.trimStart().startsWith(CODEGRAPH_GITIGNORE_MARKER)) return false;
-  return !content.split('\n').some((line) => line.trim() === '*');
-}
-
-function unsafeCodeGraphDestination(message: string): ArchctxClientError {
-  return new ArchctxClientError({
-    code: 'RH_CODEGRAPH_DESTINATION_UNSAFE',
-    action: 'inspect-codegraph-index',
-    reasonCode: 'codegraph-destination-unsafe',
-    message,
-  });
-}
 
 const LOCAL_STORE_PATH_ENV = 'ARCHCONTEXT_LOCAL_STORE_PATH';
 const LOCAL_STORE_UNPROVEN_REASON_CODE = 'local-store-unproven-file';
@@ -1162,7 +1122,7 @@ function assertProvenLocalStoreDatabase(storePath: string): void {
 }
 
 /**
- * Preflights explicit `ARCHCONTEXT_LOCAL_STORE_PATH` overrides before spawning `archctx@0.18.6`,
+ * Preflights explicit `ARCHCONTEXT_LOCAL_STORE_PATH` overrides before spawning `archctx@0.19.1`,
  * returning the filesystem-canonical path so the child cannot open a different target than preflight.
  * `archctx` runtime startup calls `ensurePrivateDir` (`chmod 0o700`) and acquires/unlinks
  * `<database>.cache.lock` before proving SQLite ownership, so an unproven path, parent mode, foreign
@@ -1339,7 +1299,7 @@ function resolveVerifiedGitRoot(
 }
 
 /**
- * Verifies a repository path before invoking pinned `archctx@0.18.6`.
+ * Verifies a repository path before invoking pinned `archctx@0.19.1`.
  * Rejects leading/trailing whitespace, control characters (including literal `\r`),
  * and ambiguous Git discovery roots before canonicalizing or mutating state (I2).
  */
@@ -1349,16 +1309,6 @@ export function assertSafeArchctxRepoRoot(
   contextLabel = 'ArchContext operation',
 ): string {
   return resolveVerifiedGitRoot(repoRoot, callerEnv, contextLabel, unsafeArchctxRepoRoot, true);
-}
-
-/**
- * Resolves and proves the exact Git worktree root that `archctx index seed` will mutate.
- * Fails closed when Git discovery fails (never falling back to `cwd`), when the root has
- * boundary whitespace or control characters, or when caller Git environment overrides
- * disagree with the repository root at that directory (I2).
- */
-function resolveCodeGraphSeedRoot(cwd: string, callerEnv: NodeJS.ProcessEnv): string {
-  return resolveVerifiedGitRoot(cwd, callerEnv, 'CodeGraph index seed', unsafeCodeGraphDestination, false);
 }
 
 function readPrefixBytes(path: string, maxBytes: number): Buffer {
@@ -1372,321 +1322,27 @@ function readPrefixBytes(path: string, maxBytes: number): Buffer {
   }
 }
 
-function assertProvenCodeGraphLockFile(indexDirectory: string, name: string): void {
-  const lockPath = join(indexDirectory, name);
-  const stat = lstatSync(lockPath, { throwIfNoEntry: false });
-  if (!stat) return;
-  if (!stat.isFile()) {
-    throw unsafeCodeGraphDestination(`CodeGraph destination .codegraph/${name} must be a regular file, not a symlink or directory. Inspect .codegraph before seeding or running codegraph init.`);
-  }
-  if (stat.size === 0 || stat.size > CODEGRAPH_LOCK_MAX_BYTES) {
-    throw unsafeCodeGraphDestination(`CodeGraph destination .codegraph/${name} does not match the PID lock format and could be unlinked as stale. Inspect .codegraph/${name} before seeding.`);
-  }
-  let content: string;
-  try {
-    content = readPrefixBytes(lockPath, CODEGRAPH_LOCK_MAX_BYTES).toString('utf8').trim();
-  } catch (error) {
-    throw unsafeCodeGraphDestination(`CodeGraph destination .codegraph/${name} is unreadable: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (!CODEGRAPH_PID_LOCK_PATTERN.test(content)) {
-    throw unsafeCodeGraphDestination(`CodeGraph destination .codegraph/${name} does not match the PID lock format and could be unlinked as stale. Inspect .codegraph/${name} before seeding.`);
-  }
-}
-
-const CODEGRAPH_DEFAULT_DIR = '.codegraph';
-const CODEGRAPH_WSL_DIR = '.codegraph-wsl';
-const WSL_WINDOWS_DRIVE_PATTERN = /^\/mnt\/[a-z](\/|$)/i;
-const CODEGRAPH_REQUIRED_TABLES = [
-  'schema_versions',
-  'nodes',
-  'edges',
-  'files',
-  'unresolved_refs',
-  'name_segment_vocab',
-  'synthesis_inputs',
-  'project_metadata',
-] as const;
-const CODEGRAPH_REQUIRED_NODE_COLUMNS = [
-  'id',
-  'kind',
-  'name',
-  'qualified_name',
-  'file_path',
-  'language',
-  'start_line',
-  'end_line',
-  'start_column',
-  'end_column',
-  'updated_at',
-] as const;
-
-export interface CodeGraphDestinationProbe {
-  readonly env?: NodeJS.ProcessEnv;
-  readonly platform?: NodeJS.Platform;
-  readonly procVersion?: string;
-  /** Optional logical path used only for WSL drive-mount classification in tests (never for filesystem I/O). */
-  readonly pathForWslCheck?: string;
-  /** True when the caller pins `CODEGRAPH_DIR=.codegraph` (e.g. direct `codegraph init`), false when `CODEGRAPH_DIR` stays unset for `archctx index seed`. */
-  readonly pinDefaultDir?: boolean;
-}
-
-export type BootstrapWorktreeCodeGraphOptions = ArchctxProviderOptions & {
-  readonly destinationProbe?: Omit<CodeGraphDestinationProbe, 'env' | 'pinDefaultDir'>;
-  /** Keep the primary checkout `.codegraph` index completely read-only (no `index seed` refresh on primary). */
-  readonly skipPrimaryRefresh?: boolean;
-};
-
-function isWslRuntime(probe: CodeGraphDestinationProbe): boolean {
-  const platform = probe.platform ?? process.platform;
-  if (platform !== 'linux') return false;
-  const env = probe.env ?? process.env;
-  if (env.WSL_DISTRO_NAME || env.WSL_INTEROP) return true;
-  if (probe.procVersion !== undefined) {
-    const lower = probe.procVersion.toLowerCase();
-    return lower.includes('microsoft') || lower.includes('wsl');
-  }
-  try {
-    const version = readFileSync('/proc/version', 'utf8').toLowerCase();
-    return version.includes('microsoft') || version.includes('wsl');
-  } catch {
-    return false;
-  }
+export interface RunArchctxIndexSeedOptions extends ArchctxProviderOptions {
+  readonly timeoutMs?: number;
 }
 
 /**
- * Computes the effective CodeGraph data directory name that pinned CodeGraph 1.6.4
- * (`directory.js:102-117`, `watch-policy.js:47-76`) resolves when `CODEGRAPH_DIR` is unset.
+ * Seeds or refreshes the built-in code-facts index for `repoRoot` under `ARCHCONTEXT_STATE_DIR`
+ * (or the default ArchContext state root) via package-local `archctx index seed --json`.
+ * Never writes inside the worktree.
  */
-export function effectiveCodeGraphDirName(repoRoot: string, probe: CodeGraphDestinationProbe = {}): string {
-  if (probe.pinDefaultDir) return CODEGRAPH_DEFAULT_DIR;
-  const wslPath = probe.pathForWslCheck ?? resolve(repoRoot);
-  if (!isWslRuntime(probe) || !WSL_WINDOWS_DRIVE_PATTERN.test(wslPath)) return CODEGRAPH_DEFAULT_DIR;
-  try {
-    if (statSync(join(repoRoot, CODEGRAPH_WSL_DIR)).isDirectory()) return CODEGRAPH_WSL_DIR;
-  } catch { /* absent or unreadable */ }
-  if (existsSync(join(repoRoot, CODEGRAPH_DEFAULT_DIR, 'codegraph.db'))) return CODEGRAPH_DEFAULT_DIR;
-  return CODEGRAPH_WSL_DIR;
-}
-
-/**
- * Refuses any existing SQLite sidecar (`-wal`, `-shm`, `-journal`) beside `.codegraph/codegraph.db`.
- * SQLite WAL/SHM salts are not stored in `codegraph.db`, so sidecar ownership cannot be cryptographically
- * bound to the destination database; opening writable WAL mode beside a foreign sidecar could replay
- * foreign frames or overwrite/unlink the user's file (I2).
- */
-function assertNoCodeGraphSidecars(indexDirectory: string): void {
-  for (const sidecar of CODEGRAPH_SQLITE_SIDECARS) {
-    const stat = lstatSync(join(indexDirectory, sidecar), { throwIfNoEntry: false });
-    if (stat) {
-      throw unsafeCodeGraphDestination(
-        `CodeGraph destination .codegraph/${sidecar} is present. Stop active CodeGraph processes or inspect .codegraph/${sidecar} before seeding or running codegraph init.`,
-      );
-    }
-  }
-}
-
-/**
- * After our own `index seed` succeeds (preflight already proved no sidecars existed beforehand),
- * quiesce any empty writable-WAL sidecars left behind in `.codegraph/` while `archctx@0.18.6`
- * keeps all read-only CodeGraph opens isolated inside private scratch copies (leaving sidecars
- * intact if another process holds `codegraph.db` open).
- */
-function quiesceSeededCodeGraphSidecars(repoRoot: string, nodeExecutable: string, env: NodeJS.ProcessEnv): void {
-  const dbPath = join(repoRoot, CODEGRAPH_DEFAULT_DIR, 'codegraph.db');
-  const dbStat = lstatSync(dbPath, { throwIfNoEntry: false });
-  if (!dbStat?.isFile()) return;
-  const walStat = lstatSync(`${dbPath}-wal`, { throwIfNoEntry: false });
-  const shmStat = lstatSync(`${dbPath}-shm`, { throwIfNoEntry: false });
-  if (!walStat && !shmStat) return;
-  if (walStat && (!walStat.isFile() || walStat.size > 0)) return;
-  if (shmStat && !shmStat.isFile()) return;
-  spawnSync(
-    nodeExecutable,
-    [
-      '--no-warnings',
-      '-e',
-      'const { DatabaseSync } = require("node:sqlite"); const db = new DatabaseSync(process.argv[1]); try { db.prepare("SELECT 1 FROM sqlite_master LIMIT 1").get(); } finally { db.close(); }',
-      dbPath,
-    ],
-    { cwd: repoRoot, env, stdio: 'ignore', timeout: 10_000 },
-  );
-}
-
-/**
- * Proves on a disposable private temp copy (zero workspace writes, zero `-wal`/`-shm` creation
- * inside `.codegraph/`, plain file path so Linux Bun SQLite without URI support works cleanly)
- * that an existing `codegraph.db` carries pinned CodeGraph 1.6.4's full schema signature. This
- * guarantees both `isInitialized(repoRoot) === true` (blocking parent-directory walk in
- * `codegraph sync`) and CodeGraph ownership (refusing foreign SQLite databases, even ones with
- * a `nodes` table).
- */
-function assertProvenCodeGraphDatabase(dbPath: string): void {
-  let probeDir: string | undefined;
-  let db: Database | undefined;
-  try {
-    probeDir = mkdtempSync(join(tmpdir(), 'rh-codegraph-probe-'));
-    const tempDb = join(probeDir, 'codegraph.db');
-    copyFileSync(dbPath, tempDb, fsConstants.COPYFILE_FICLONE);
-    chmodSync(tempDb, 0o600);
-    db = new Database(tempDb, { create: false });
-    db.exec('PRAGMA query_only = ON;');
-    const tables = new Set(
-      (db.query("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>).map((row) => row.name),
-    );
-    const missingTables = CODEGRAPH_REQUIRED_TABLES.filter((table) => !tables.has(table));
-    if (missingTables.length > 0) {
-      throw unsafeCodeGraphDestination(
-        `CodeGraph destination .codegraph/codegraph.db does not match the pinned CodeGraph 1.6.4 schema (missing tables: ${missingTables.join(', ')}). Inspect .codegraph/codegraph.db before seeding.`,
-      );
-    }
-    const nodeColumns = new Set(
-      (db.query('PRAGMA table_info(nodes)').all() as Array<{ name: string }>).map((row) => row.name),
-    );
-    const missingColumns = CODEGRAPH_REQUIRED_NODE_COLUMNS.filter((column) => !nodeColumns.has(column));
-    if (missingColumns.length > 0) {
-      throw unsafeCodeGraphDestination(
-        `CodeGraph destination .codegraph/codegraph.db nodes table does not match the pinned CodeGraph 1.6.4 schema (missing columns: ${missingColumns.join(', ')}). Inspect .codegraph/codegraph.db before seeding.`,
-      );
-    }
-    const versionRow = db.query("SELECT 1 AS ok FROM schema_versions WHERE typeof(version) = 'integer' AND version >= 1 LIMIT 1").get();
-    if (!versionRow) {
-      throw unsafeCodeGraphDestination(
-        'CodeGraph destination .codegraph/codegraph.db has no schema_versions entry matching pinned CodeGraph 1.6.4. Inspect .codegraph/codegraph.db before seeding.',
-      );
-    }
-  } catch (error) {
-    if (error instanceof ArchctxClientError) throw error;
-    throw unsafeCodeGraphDestination(
-      `CodeGraph destination .codegraph/codegraph.db failed read-only schema verification: ${error instanceof Error ? error.message : String(error)}. Inspect .codegraph/codegraph.db before seeding.`,
-    );
-  } finally {
-    try {
-      db?.close();
-    } finally {
-      if (probeDir !== undefined) rmSync(probeDir, { recursive: true, force: true });
-    }
-  }
-}
-
-/**
- * Verifies `<repoRoot>/.codegraph` before `archctx index seed` or worktree `codegraph init`.
- * Fails closed when pinned CodeGraph would select another directory (such as `.codegraph-wsl` on
- * WSL Windows drives), or on symlinks, non-directories, occupied directories without `codegraph.db`,
- * non-CodeGraph or schemaless `codegraph.db`, unproven SQLite sidecars, unproven lock or error-log
- * files that pinned CodeGraph could unlink/overwrite, or a `.gitignore` that pinned CodeGraph would rewrite.
- */
-export function assertSafeCodeGraphDestination(repoRoot: string, probe: CodeGraphDestinationProbe = {}): void {
-  const effectiveDir = effectiveCodeGraphDirName(repoRoot, probe);
-  if (effectiveDir !== CODEGRAPH_DEFAULT_DIR) {
-    throw unsafeCodeGraphDestination(
-      `CodeGraph resolves ${effectiveDir} instead of ${CODEGRAPH_DEFAULT_DIR} for ${repoRoot}; refusing to seed an unchecked destination. Inspect ${CODEGRAPH_DEFAULT_DIR} and ${effectiveDir} (remove ${effectiveDir} if unused), or initialize linked worktrees via guarded rh worktrees start.`,
-    );
-  }
-  const indexDirectory = join(repoRoot, CODEGRAPH_DEFAULT_DIR);
-  let dirStat: ReturnType<typeof lstatSync> | undefined;
-  try {
-    dirStat = lstatSync(indexDirectory, { throwIfNoEntry: false });
-  } catch (error) {
-    throw unsafeCodeGraphDestination(`CodeGraph destination .codegraph is unreadable: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (!dirStat) return;
-  if (!dirStat.isDirectory()) {
-    throw unsafeCodeGraphDestination('CodeGraph destination .codegraph must be a regular directory, not a symlink or file. Inspect .codegraph before seeding or running codegraph init.');
-  }
-
-  let entries: string[];
-  try {
-    entries = readdirSync(indexDirectory);
-  } catch (error) {
-    throw unsafeCodeGraphDestination(`CodeGraph destination .codegraph cannot be listed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-
-  const gitignorePath = join(indexDirectory, '.gitignore');
-  const gitignoreStat = lstatSync(gitignorePath, { throwIfNoEntry: false });
-  if (gitignoreStat) {
-    if (!gitignoreStat.isFile()) {
-      throw unsafeCodeGraphDestination('CodeGraph destination .codegraph/.gitignore must be a regular file, not a symlink or directory. Inspect .codegraph before seeding or running codegraph init.');
-    }
-    let content: string;
-    try {
-      content = readFileSync(gitignorePath, 'utf8');
-    } catch (error) {
-      throw unsafeCodeGraphDestination(`CodeGraph destination .codegraph/.gitignore is unreadable and would be overwritten: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    if (codeGraphRewritesGitignore(content)) {
-      throw unsafeCodeGraphDestination('CodeGraph destination .codegraph/.gitignore matches the stale-default pattern and would be overwritten. Inspect .codegraph/.gitignore before seeding or running codegraph init.');
-    }
-  }
-
-  const dbPath = join(indexDirectory, 'codegraph.db');
-  const dbStat = lstatSync(dbPath, { throwIfNoEntry: false });
-  if (!dbStat) {
-    if (entries.length > 0) {
-      throw unsafeCodeGraphDestination('CodeGraph destination .codegraph is occupied without codegraph.db. Inspect .codegraph before seeding or running codegraph init.');
-    }
-    return;
-  }
-  if (!dbStat.isFile()) {
-    throw unsafeCodeGraphDestination('CodeGraph destination .codegraph/codegraph.db must be a regular file, not a symlink or directory. Inspect .codegraph before seeding or running codegraph init.');
-  }
-  let header: Buffer;
-  try {
-    header = readPrefixBytes(dbPath, SQLITE_HEADER_MAGIC.length);
-  } catch (error) {
-    throw unsafeCodeGraphDestination(`CodeGraph destination .codegraph/codegraph.db is unreadable: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (dbStat.size < SQLITE_HEADER_MIN_BYTES || !header.equals(SQLITE_HEADER_MAGIC)) {
-    throw unsafeCodeGraphDestination('CodeGraph destination .codegraph/codegraph.db is not a valid SQLite 3 database. Inspect .codegraph/codegraph.db before seeding.');
-  }
-  assertNoCodeGraphSidecars(indexDirectory);
-  assertProvenCodeGraphDatabase(dbPath);
-  for (const lockName of CODEGRAPH_LOCK_FILES) {
-    assertProvenCodeGraphLockFile(indexDirectory, lockName);
-  }
-  for (const entry of entries) {
-    if (CODEGRAPH_LOCK_TEMP_PATTERN.test(entry)) {
-      assertProvenCodeGraphLockFile(indexDirectory, entry);
-    }
-  }
-
-  const errorLogPath = join(indexDirectory, 'errors.log');
-  const errorLogStat = lstatSync(errorLogPath, { throwIfNoEntry: false });
-  if (errorLogStat) {
-    if (!errorLogStat.isFile()) {
-      throw unsafeCodeGraphDestination('CodeGraph destination .codegraph/errors.log must be a regular file, not a symlink or directory. Inspect .codegraph before seeding.');
-    }
-    let prefix: string;
-    try {
-      prefix = readPrefixBytes(errorLogPath, Buffer.byteLength(CODEGRAPH_ERROR_LOG_MARKER, 'utf8')).toString('utf8');
-    } catch (error) {
-      throw unsafeCodeGraphDestination(`CodeGraph destination .codegraph/errors.log is unreadable: ${error instanceof Error ? error.message : String(error)}`);
-    }
-    if (prefix !== CODEGRAPH_ERROR_LOG_MARKER) {
-      throw unsafeCodeGraphDestination('CodeGraph destination .codegraph/errors.log is not a CodeGraph error log and could be overwritten or unlinked. Inspect .codegraph/errors.log before seeding.');
-    }
-  }
-}
-
-function hasPrivateCodeGraphIndex(directory: string): boolean {
-  return lstatSync(directory, { throwIfNoEntry: false })?.isDirectory() === true
-    && lstatSync(join(directory, 'codegraph.db'), { throwIfNoEntry: false })?.isFile() === true;
-}
-
-function runArchctxIndexSeed(
+export function runArchctxIndexSeed(
   repoRoot: string,
-  requiredVersion: string,
-  timeoutMs: number,
-  options: ArchctxProviderOptions,
-  processTimeoutMs = timeoutMs,
+  options: RunArchctxIndexSeedOptions = {},
 ): IndexSeedResultV1 {
-  const env: NodeJS.ProcessEnv = {
-    // `archctx index seed` disables shared-base seeding when CODEGRAPH_DIR is set (`index-base.ts:189`).
-    ...withoutEnvKeys(sanitizeGitDiscoveryEnv(options.env ?? process.env), CODEGRAPH_SEED_STRIPPED_ENV_KEYS),
-    CODEGRAPH_FORCE_WATCH: '1',
-  };
-  assertSafeArchctxRepoRoot(repoRoot, env, 'CodeGraph index seed');
-  assertSafeCodeGraphDestination(repoRoot, { env });
-  const envelope = new ArchctxClient(repoRoot, requiredVersion, { ...options, env }).json(
+  const callerEnv = options.env ?? process.env;
+  const seedRoot = resolveVerifiedGitRoot(repoRoot, callerEnv, 'ArchContext index seed', unsafeArchctxRepoRoot, false);
+  const env = sanitizeGitDiscoveryEnv(callerEnv);
+  const policy = options.policy ?? loadArchitectureProjectionPolicy(callerEnv);
+  if (policy.provider === 'disabled') throw new Error('architecture projection provider is disabled');
+  const timeoutMs = options.timeoutMs ?? policy.timeoutMs;
+  const processTimeoutMs = Math.max(policy.timeoutMs, timeoutMs + 15_000);
+  const envelope = new ArchctxClient(seedRoot, policy.requiredVersion, { ...options, env, policy }).json(
     ['index', 'seed', '--timeout-ms', String(timeoutMs), '--json'],
     processTimeoutMs,
   );
@@ -1698,231 +1354,14 @@ function runArchctxIndexSeed(
       message: 'archctx index seed returned an unexpected requestId',
     });
   }
-  const decoded = decodeIndexSeedResult(envelope.data);
-  if (!options.run) {
-    quiesceSeededCodeGraphSidecars(repoRoot, resolveCompatibleNodeRuntime(env, options.trustedNodeCandidateSource), env);
-  }
-  return decoded;
-}
-
-/** Called after the primary checkout and plugin have opted into CodeGraph. */
-export function bootstrapWorktreeCodeGraph(primaryRoot: string, worktreeRoot: string, options: BootstrapWorktreeCodeGraphOptions = {}): void {
-  const env: NodeJS.ProcessEnv = {
-    ...withoutEnvKeys(sanitizeGitDiscoveryEnv(options.env ?? process.env), [
-      ...CODEGRAPH_SEED_STRIPPED_ENV_KEYS,
-      'CODEGRAPH_NO_DOWNLOAD',
-      'DO_NOT_TRACK',
-    ]),
-    CODEGRAPH_NO_DOWNLOAD: '1',
-    CODEGRAPH_FORCE_WATCH: '1',
-    DO_NOT_TRACK: '1',
-  };
-  // Refuse leading/trailing-whitespace checkout roots before upstream archctx trims Git output onto a sibling checkout (I2).
-  assertSafeArchctxRepoRoot(primaryRoot, env, 'CodeGraph primary checkout');
-  assertSafeArchctxRepoRoot(worktreeRoot, env, 'CodeGraph worktree');
-  const policy = options.policy ?? readArchitectureProjectionPolicy({ architecture: DEFAULT_GLOBAL_ARCHITECTURE });
-  const indexDirectory = join(worktreeRoot, '.codegraph');
-  const destinationProbe: CodeGraphDestinationProbe = { ...options.destinationProbe, env };
-  const runtimePlatform = options.destinationProbe?.platform ?? process.platform;
-  const wslPath = destinationProbe.pathForWslCheck ?? resolve(worktreeRoot);
-
-  // On WSL /mnt/<drive>, ordinary CodeGraph readers prefer `.codegraph-wsl` whenever it exists; refuse that layout instead of writing an unconsulted `.codegraph`.
-  if (isWslRuntime(destinationProbe) && WSL_WINDOWS_DRIVE_PATTERN.test(wslPath)) {
-    if (lstatSync(join(worktreeRoot, CODEGRAPH_WSL_DIR), { throwIfNoEntry: false })) {
-      throw unsafeCodeGraphDestination(
-        `CodeGraph destination ${CODEGRAPH_WSL_DIR} already exists on this WSL drive mount; ordinary CodeGraph readers prefer ${CODEGRAPH_WSL_DIR} over ${CODEGRAPH_DEFAULT_DIR}. Inspect or remove ${CODEGRAPH_WSL_DIR} before bootstrapping the worktree.`,
-      );
-    }
-  }
-
-  // Validate `.codegraph` up front with pinDefaultDir: true so WSL /mnt/<drive> worktrees without `.codegraph-wsl` fall through cleanly to pinned `codegraph init`.
-  assertSafeCodeGraphDestination(worktreeRoot, { ...destinationProbe, pinDefaultDir: true });
-
-  if (runtimePlatform !== 'win32' && effectiveCodeGraphDirName(worktreeRoot, destinationProbe) === CODEGRAPH_DEFAULT_DIR) {
-    // Only refresh primary when permitted and it already has a private CodeGraph index; never init primary.
-    if (options.skipPrimaryRefresh !== true && hasPrivateCodeGraphIndex(join(primaryRoot, '.codegraph'))) {
-      try {
-        runArchctxIndexSeed(primaryRoot, policy.requiredVersion, policy.timeoutMs, { ...options, env, policy });
-      } catch (error) {
-        reportBootstrapSyncFailure('CodeGraph base refresh', error);
-      }
-    }
-    const linkedTimeoutMs = Math.min(policy.timeoutMs, CODEGRAPH_INDEX_SEED_LINKED_TIMEOUT_MS);
-    const linkedProcessTimeoutMs = Math.max(policy.timeoutMs, linkedTimeoutMs + 15_000);
-    try {
-      runArchctxIndexSeed(worktreeRoot, policy.requiredVersion, linkedTimeoutMs, { ...options, env, policy }, linkedProcessTimeoutMs);
-      if (!hasPrivateCodeGraphIndex(indexDirectory)) {
-        throw new Error('archctx index seed did not create a worktree index');
-      }
-      return;
-    } catch (error) {
-      const fallbackEligible = error instanceof ArchctxClientError
-        && error.code === 'AC_CODE_FACTS_UNAVAILABLE'
-        && (error.reasonCode === 'index-missing' || error.reasonCode === 'index-base-building');
-      if (!fallbackEligible) throw error;
-      reportBootstrapSyncFailure('CodeGraph shared-base seed', error);
-    }
-  }
-
-  // Init writes the ignore file and SQLite sidecars. Re-check safety and refuse an existing database.
-  assertSafeCodeGraphDestination(worktreeRoot, { ...destinationProbe, pinDefaultDir: true });
-  if (lstatSync(join(indexDirectory, 'codegraph.db'), { throwIfNoEntry: false })) {
-    throw unsafeCodeGraphDestination('CodeGraph destination .codegraph already contains codegraph.db. Inspect .codegraph before running codegraph init.');
-  }
-  console.error('[ContractWorktree] Running CodeGraph init in the worktree');
-  indexPackageLocalCodeGraph(worktreeRoot, { ...options, env: { ...env, CODEGRAPH_DIR: '.codegraph' }, policy });
-  if (!hasPrivateCodeGraphIndex(indexDirectory)) throw new Error('codegraph init did not create a worktree index');
-  const resolvedAfterInit = effectiveCodeGraphDirName(worktreeRoot, destinationProbe);
-  if (resolvedAfterInit !== CODEGRAPH_DEFAULT_DIR) {
-    throw unsafeCodeGraphDestination(
-      `CodeGraph resolves ${resolvedAfterInit} instead of ${CODEGRAPH_DEFAULT_DIR} after worktree init; ordinary CodeGraph readers would bypass the new worktree index.`,
-    );
-  }
-}
-
-function reportBootstrapSyncFailure(step: string, error: unknown): void {
-  const reason = error instanceof ArchctxClientError ? error.reasonCode ?? error.code : '';
-  console.error(`[ContractWorktree] ${step} did not complete${/^[a-zA-Z0-9_-]+$/.test(reason) ? ` (${reason})` : ''}`);
-}
-
-export type SyncPackageLocalCodeGraphOptions = ArchctxProviderOptions & {
-  readonly destinationProbe?: Omit<CodeGraphDestinationProbe, 'env' | 'pinDefaultDir'>;
-  readonly timeoutMs?: number;
-};
-
-/**
- * Validates `<worktreeRoot>/.codegraph` and indexes or refreshes it using the installed
- * package-local CodeGraph binary (never executing checkout-local scripts). Degrades cleanly
- * to `{ status: 'unavailable', reason }` on policy disablement, unsafe layouts, or process failure.
- */
-export function syncPackageLocalCodeGraph(
-  worktreeRoot: string,
-  options: SyncPackageLocalCodeGraphOptions = {},
-): { readonly status: 'ready' } | { readonly status: 'unavailable'; readonly reason: string } {
-  try {
-    const callerEnv = options.env ?? process.env;
-    if (callerEnv.CODEGRAPH_DIR !== undefined && callerEnv.CODEGRAPH_DIR !== CODEGRAPH_DEFAULT_DIR) {
-      return {
-        status: 'unavailable',
-        reason: `CodeGraph resolves ${callerEnv.CODEGRAPH_DIR} instead of ${CODEGRAPH_DEFAULT_DIR}; refusing unchecked destination`.slice(0, 240),
-      };
-    }
-    const env: NodeJS.ProcessEnv = {
-      ...withoutEnvKeys(sanitizeGitDiscoveryEnv(callerEnv), [
-        ...CODEGRAPH_SEED_STRIPPED_ENV_KEYS,
-        'CODEGRAPH_NO_DOWNLOAD',
-        'CODEGRAPH_TELEMETRY',
-        'DO_NOT_TRACK',
-      ]),
-      CODEGRAPH_DIR: CODEGRAPH_DEFAULT_DIR,
-      CODEGRAPH_NO_DOWNLOAD: '1',
-      CODEGRAPH_FORCE_WATCH: '1',
-      CODEGRAPH_TELEMETRY: '0',
-      DO_NOT_TRACK: '1',
-    };
-    const realRoot = assertSafeArchctxRepoRoot(worktreeRoot, env, 'CodeGraph worktree');
-    if (lstatSync(realRoot, { throwIfNoEntry: false })?.isDirectory() !== true) {
-      return { status: 'unavailable', reason: `CodeGraph worktree does not exist: ${worktreeRoot}`.slice(0, 240) };
-    }
-    const destinationProbe: CodeGraphDestinationProbe = { ...options.destinationProbe, env };
-    const wslPath = destinationProbe.pathForWslCheck ?? resolve(realRoot);
-    if (isWslRuntime(destinationProbe) && WSL_WINDOWS_DRIVE_PATTERN.test(wslPath)) {
-      if (lstatSync(join(realRoot, CODEGRAPH_WSL_DIR), { throwIfNoEntry: false })) {
-        throw unsafeCodeGraphDestination(
-          `CodeGraph destination ${CODEGRAPH_WSL_DIR} already exists on this WSL drive mount; ordinary CodeGraph readers prefer ${CODEGRAPH_WSL_DIR} over ${CODEGRAPH_DEFAULT_DIR}. Inspect or remove ${CODEGRAPH_WSL_DIR} before syncing the worktree.`,
-        );
-      }
-    }
-    assertSafeCodeGraphDestination(realRoot, { ...destinationProbe, pinDefaultDir: true });
-    const policy = options.policy ?? loadArchitectureProjectionPolicy(env);
-    if (policy.provider === 'disabled') {
-      return { status: 'unavailable', reason: 'architecture projection provider is disabled' };
-    }
-    const binaryPath = resolvePackageLocalCodeGraph(resolvePackageLocalArchctx(options.consumerRoot, policy.requiredVersion));
-    const indexDirectory = join(realRoot, CODEGRAPH_DEFAULT_DIR);
-    const args: readonly string[] = hasPrivateCodeGraphIndex(indexDirectory) ? ['sync', '.'] : CODEGRAPH_REVIEW_INIT_ARGS;
-    const timeoutMs = Math.min(policy.timeoutMs, options.timeoutMs ?? 30_000);
-    const result = options.run
-      ? options.run(binaryPath, args, { cwd: realRoot, timeoutMs, env })
-      : DEFAULT_RUNNER(resolveCompatibleNodeRuntime(env, options.trustedNodeCandidateSource), [binaryPath, ...args], { cwd: realRoot, timeoutMs, env });
-    if (result.timedOut || result.signal || result.error || result.status !== 0) {
-      const outcome = result.timedOut ? 'timed out' : result.signal ? `signal ${result.signal}` : result.error ? 'process failed' : `exit ${result.status}`;
-      const detail = (result.stderr || result.stdout || '').replace(/\s+/gu, ' ').trim();
-      const rawReason = detail === '' ? `codegraph ${args[0]} ${outcome}` : `codegraph ${args[0]} ${outcome}: ${detail}`;
-      return { status: 'unavailable', reason: rawReason.slice(0, 240) };
-    }
-    if (!hasPrivateCodeGraphIndex(indexDirectory)) {
-      return { status: 'unavailable', reason: `codegraph ${args[0]} did not create a worktree index` };
-    }
-    const resolvedAfter = effectiveCodeGraphDirName(realRoot, destinationProbe);
-    if (resolvedAfter !== CODEGRAPH_DEFAULT_DIR) {
-      return { status: 'unavailable', reason: `CodeGraph resolves ${resolvedAfter} instead of ${CODEGRAPH_DEFAULT_DIR}`.slice(0, 240) };
-    }
-    return { status: 'ready' };
-  } catch (error) {
-    return { status: 'unavailable', reason: errorMessage(error).slice(0, 240) };
-  }
-}
-
-/**
- * Builds the CodeGraph index of a checkout with the CodeGraph package that the
- * package-local archctx declares. It never uses a global binary or a download.
- */
-export function indexPackageLocalCodeGraph(checkoutRoot: string, options: ArchctxProviderOptions = {}): void {
-  const callerEnv = options.env ?? process.env;
-  assertSafeArchctxRepoRoot(checkoutRoot, callerEnv, 'CodeGraph init');
-  assertSafeCodeGraphDestination(checkoutRoot, { env: callerEnv, pinDefaultDir: true });
-  if (lstatSync(join(checkoutRoot, CODEGRAPH_DEFAULT_DIR, 'codegraph.db'), { throwIfNoEntry: false })) {
-    throw unsafeCodeGraphDestination('CodeGraph destination .codegraph already contains codegraph.db. Inspect .codegraph before running codegraph init.');
-  }
-  const policy = options.policy ?? loadArchitectureProjectionPolicy(callerEnv);
-  if (policy.provider === 'disabled') throw new Error('architecture projection provider is disabled');
-  const binaryPath = resolvePackageLocalCodeGraph(resolvePackageLocalArchctx(options.consumerRoot, policy.requiredVersion));
-  const env: NodeJS.ProcessEnv = {
-    ...withoutEnvKeys(callerEnv, [
-      ...CODEGRAPH_SEED_STRIPPED_ENV_KEYS,
-      'CODEGRAPH_NO_DOWNLOAD',
-      'CODEGRAPH_TELEMETRY',
-      'DO_NOT_TRACK',
-    ]),
-    CODEGRAPH_DIR: '.codegraph',
-    CODEGRAPH_NO_DOWNLOAD: '1',
-    CODEGRAPH_FORCE_WATCH: '1',
-    CODEGRAPH_TELEMETRY: '0',
-    DO_NOT_TRACK: '1',
-  };
-  const args = CODEGRAPH_INIT_ARGS;
-  const result = options.run
-    ? options.run(binaryPath, args, { cwd: checkoutRoot, timeoutMs: policy.timeoutMs, env })
-    : DEFAULT_RUNNER(resolveCompatibleNodeRuntime(env, options.trustedNodeCandidateSource), [binaryPath, ...args], { cwd: checkoutRoot, timeoutMs: policy.timeoutMs, env });
-  if (result.timedOut || result.signal || result.error || result.status !== 0) {
-    const outcome = result.timedOut ? 'timed out' : result.signal ? `signal ${result.signal}` : result.error ? 'process failed' : `exit ${result.status}`;
-    throw new ArchctxClientError({ code: 'RH_CODEGRAPH_INDEX_FAILED', action: 'inspect-codegraph-index', reasonCode: 'codegraph-init-failed', details: { checkout: checkoutRoot }, message: `codegraph init in ${checkoutRoot} ${outcome}: ${result.stderr.trim().slice(-2000)}` });
-  }
-}
-
-function resolvePackageLocalCodeGraph(archctx: ResolvedArchctxPackage): string {
-  const name = '@colbymchenry/codegraph';
-  const archctxManifest = join(archctx.packageRoot, 'package.json');
-  const declared = (parseJsonText(readFileSync(archctxManifest, 'utf8'), archctxManifest) as { dependencies?: Record<string, unknown> }).dependencies?.[name];
-  if (typeof declared !== 'string') throw new Error(`package-local archctx@${archctx.version} does not declare ${name}`);
-  const packageRoot = dirname(resolvePackageManifest(join(archctx.packageRoot, 'package.json'), name, `package-local ${name}@${declared} is missing from the archctx dependency tree rooted at ${archctx.packageRoot}`));
-  const manifestPath = join(packageRoot, 'package.json');
-  const manifest = parseJsonText(readFileSync(manifestPath, 'utf8'), manifestPath) as { name?: unknown; version?: unknown; bin?: unknown };
-  if (manifest.name !== name || manifest.version !== declared) throw new ArchctxClientError({ code: 'RH_ARCHCTX_PACKAGE_MISMATCH', action: 'update-repo-harness', message: `package-local CodeGraph mismatch: archctx declares ${name}@${declared}, got ${String(manifest.name)}@${String(manifest.version)}` });
-  const bin = isRecord(manifest.bin) && typeof manifest.bin.codegraph === 'string' ? manifest.bin.codegraph : null;
-  if (!bin) throw new Error(`package-local ${name}@${declared} does not declare bin.codegraph`);
-  const realPackage = realpathSync(packageRoot);
-  const realBinary = realpathSync(resolve(packageRoot, bin));
-  if (!realBinary.startsWith(`${realPackage}${sep}`)) throw new Error('package-local CodeGraph binary escapes its package root');
-  return realBinary;
+  return decodeIndexSeedResult(envelope.data);
 }
 
 const PROJECTION_WRITE_RECONCILE_GUIDANCE =
   'outcome unknown. Run rh arch projection check --json and git diff to reconcile before authorizing a fresh apply.';
 
 /**
- * Structured `archctx@0.18.6` error codes emitted exclusively before `changeSetEngine.apply`
+ * Structured `archctx@0.19.1` error codes emitted exclusively before `changeSetEngine.apply`
  * writes files. Never include `AC_UNCLASSIFIED_FAILURE`, `AC_RUNTIME_UNAVAILABLE`,
  * or unvetted codes that can surface after partial or committed writes.
  */
@@ -1930,7 +1369,6 @@ const PRE_WRITE_PROJECTION_ERROR_CODES = new Set<string>([
   'AC_REPO_NOT_FOUND',
   'AC_RUNTIME_VERSION_UNSUPPORTED',
   'AC_NODE_VERSION_UNSUPPORTED',
-  'AC_CODEGRAPH_UNAVAILABLE',
   'AC_CODE_FACTS_UNAVAILABLE',
   'AC_CODE_FACTS_NOT_READY',
   'AC_MODEL_ADOPTION_REQUIRED',

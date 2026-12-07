@@ -122,7 +122,7 @@ function validateFindings(data: unknown): ArchVerifyFindings {
 function flowsFindings(data: unknown): ArchVerifyFindings {
   const report: ArchitectureFlowSelectorCheckV1 = decodeFlowSelectorCheck(data);
   if (report.codeGraph.availability !== 'ready') {
-    return unavailable('AC_CODE_FACTS_UNAVAILABLE', 'the flows check read no CodeGraph code facts, so no flow proof was measured');
+    return unavailable('AC_CODE_FACTS_UNAVAILABLE', 'the flows check read no code facts, so no flow proof was measured');
   }
   const unproven = report.selectors.filter((selector) => selector.status !== 'proven').length;
   const diagnostics = report.capabilities
@@ -188,7 +188,7 @@ function docsAnchorsFindings(data: unknown): ArchVerifyFindings {
   }
   // Without code facts the check resolved no cited symbol, so it observed nothing.
   if (report.codeGraph.availability !== 'ready') {
-    return unavailable('AC_CODE_FACTS_UNAVAILABLE', 'the anchors check read no CodeGraph code facts');
+    return unavailable('AC_CODE_FACTS_UNAVAILABLE', 'the anchors check read no code facts');
   }
   return findings(0);
 }

@@ -1,6 +1,6 @@
 # runtime-harness/evidence-ledger 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:20e50b16a1f22219776a205b2b84b91be71dc82a056966596d6241b708427b74" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:e6a6d34cac029d008de91f783fdfd7d7d3340faea876c5091a77c4235a413016" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.evidence-ledger`(kind `capability`)
 > **Matched Prefixes**:`src/core/evidence/**`、`src/effects/evidence/**`
@@ -66,7 +66,6 @@ flowchart LR
 - `depends-on` ← `component.architecture.model-reader` — Plugin → core: canonicalize the dirty worktree digest and the stale citations of a review prompt
 - `depends-on` ← `component.architecture.module-view` — Plugin → core: canonicalize module review prompt digests
 - `depends-on` ← `capability.organization.board` — Use shared evidence decoders and hashes for board records.
-- `depends-on` ← `capability.verification.codegraph-readiness` — Hash CodeGraph reader evidence.
 - `depends-on` ← `capability.workflow-engine.contract-assets` — Decode shared tool catalog records.
 - `calls` ← `component.evals-checks.primary` — Validate and execute verification plans through the evidence verification modules
 - `depends-on` ← `component.execution-primitives.task-message-claim` — Canonicalize task message claim digests with the shared canonical JSON

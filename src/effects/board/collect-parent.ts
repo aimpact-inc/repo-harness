@@ -8,10 +8,23 @@ import {
   decodeRestPrCandidateMeta,
   decodeRestRepairCandidates,
   decodeRestRepository,
+  mergePrCandidateMeta,
   type BoardParentReadV1,
   type BoardPullRequestCandidateMetaV1,
 } from '../../core/board/source';
+import {
+  decodeGraphqlParentPageMeta,
+  decodeGraphqlParentRead,
+  issueCommentsPreviousCursor,
+  parentSubIssuesNextCursor,
+  subIssueBlockedByNextCursor,
+  subIssuePaginationNeeds,
+  subIssueTimelinePreviousCursor,
+} from '../../core/board/source-graphql';
+import { isRecord } from '../../core/evidence/is-record';
+import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { ISSUE_TIMELINE_PAGE_SIZE, readIssueTimelinePages } from '../github/command';
+import { readRecordedInstallProfile } from '../host-config/install-state';
 import {
   BOARD_GH_CONCURRENCY,
   BoardCollectError,
@@ -33,26 +46,22 @@ import {
   readKnownIssueComments,
   readKnownIssueCommentsAsync,
 } from './collect-github';
-
-function mergePrCandidateMeta(
-  target: Map<number, BoardPullRequestCandidateMetaV1>,
-  entry: BoardPullRequestCandidateMetaV1,
-): void {
-  const existing = target.get(entry.number);
-  if (existing === undefined) {
-    target.set(entry.number, entry);
-    return;
-  }
-  const state = existing.state === 'open' || entry.state === 'open'
-    ? 'open'
-    : existing.state === 'closed' && entry.state === 'closed'
-      ? 'closed'
-      : null;
-  const updated_at = existing.updated_at !== null && entry.updated_at !== null && existing.updated_at === entry.updated_at
-    ? existing.updated_at
-    : null;
-  target.set(entry.number, { number: entry.number, state, updated_at });
-}
+import {
+  GRAPHQL_COMMENT_MAX_PAGES,
+  GRAPHQL_COMMENT_PAGE_SIZE,
+  GRAPHQL_CONNECTION_MAX_PAGES,
+  ISSUE_BLOCKED_BY_QUERY,
+  ISSUE_COMMENTS_QUERY,
+  ISSUE_TIMELINE_QUERY,
+  PARENT_QUERY,
+  followCursorAsync,
+  followCursorSync,
+  hydrateCommentProvenance,
+  hydrateCommentProvenanceAsync,
+  runGraphql,
+  runGraphqlAsync,
+  type GraphqlVarSpec,
+} from './collect-graphql';
 
 function validateSubIssues(
   children: readonly ReturnType<typeof decodeRestIssue>[],
@@ -113,20 +122,256 @@ export interface BoardParentCollectResult {
   readonly observed_at: string;
   readonly bodies: ReadonlyMap<number, string>;
   readonly candidate_meta: ReadonlyMap<number, BoardPullRequestCandidateMetaV1>;
+  /** Serialized REST repository JSON (`{ id, node_id, full_name, default_branch }`) when `node_id` was observed. */
+  readonly repository_rest_seed?: string;
 }
 
 export interface BoardParentSelection {
   readonly repository?: string;
   readonly parent: number;
   readonly now?: () => Date;
+  /** Recorded host install profile (`local` -> GraphQL batching; `cloud` -> REST only). */
+  readonly profile?: InstallProfile;
 }
 
-/** The parent, its sub-issues and their protocol evidence, via GitHub REST. */
+function repositoryRestSeed(repo: { readonly database_id: number; readonly name_with_owner: string; readonly default_branch: string }, nodeId: string | null): string | undefined {
+  if (nodeId === null) return undefined;
+  return JSON.stringify({ id: repo.database_id, node_id: nodeId, full_name: repo.name_with_owner, default_branch: repo.default_branch });
+}
+
+function parentQueryVars(repository: string | undefined, parentNumber: number, after?: string): GraphqlVarSpec[] {
+  const vars: GraphqlVarSpec[] = repository === undefined
+    ? [
+      { key: 'owner', value: '{owner}', typed: true },
+      { key: 'name', value: '{repo}', typed: true },
+      { key: 'number', value: parentNumber, typed: true },
+      { key: 'repairs', value: 'repo:{owner}/{repo} is:issue is:open in:title "CI repair"', typed: true },
+    ]
+    : (() => {
+      const [owner, name] = repository.split('/') as [string, string];
+      return [
+        { key: 'owner', value: owner },
+        { key: 'name', value: name },
+        { key: 'number', value: parentNumber, typed: true },
+        { key: 'repairs', value: `repo:${repository} is:issue is:open in:title "CI repair"` },
+      ];
+    })();
+  if (after !== undefined) vars.push({ key: 'after', value: after });
+  return vars;
+}
+
+function readParentGraphql(input: GhInput & BoardParentSelection, observedAt: string): BoardParentCollectResult {
+  const firstPage = runGraphql(input, PARENT_QUERY, parentQueryVars(input.repository, input.parent));
+  const meta = decodeGraphqlParentPageMeta(firstPage, input.repository);
+  const repository = meta.name_with_owner;
+  const [owner, name] = repository.split('/') as [string, string];
+  const pages = followCursorSync(
+    firstPage,
+    parentSubIssuesNextCursor,
+    cursor => runGraphql(input, PARENT_QUERY, parentQueryVars(repository, input.parent, cursor)),
+    'subIssues',
+    BOARD_PAGE.sub_issues,
+    BOARD_SUB_ISSUE_PAGES,
+  );
+  const parentCommentPages = followCursorSync(
+    firstPage,
+    issueCommentsPreviousCursor,
+    cursor => runGraphql(input, ISSUE_COMMENTS_QUERY, [
+      { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: input.parent, typed: true }, { key: 'before', value: cursor },
+    ]),
+    `#${input.parent} comments`,
+    GRAPHQL_COMMENT_PAGE_SIZE,
+    GRAPHQL_COMMENT_MAX_PAGES,
+  );
+  const subIssueExtraComments = new Map<number, unknown[]>();
+  const subIssueExtraBlockedBy = new Map<number, unknown[]>();
+  const subIssueExtraTimelines = new Map<number, unknown[]>();
+  for (let at = 0; at < pages.length; at += 1) {
+    for (const need of subIssuePaginationNeeds(pages[at], at, repository)) {
+      if (need.comments_cursor !== null) {
+        const firstExtra = runGraphql(input, ISSUE_COMMENTS_QUERY, [
+          { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'before', value: need.comments_cursor },
+        ]);
+        subIssueExtraComments.set(need.number, followCursorSync(
+          firstExtra,
+          issueCommentsPreviousCursor,
+          cursor => runGraphql(input, ISSUE_COMMENTS_QUERY, [
+            { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'before', value: cursor },
+          ]),
+          `#${need.number} comments`,
+          GRAPHQL_COMMENT_PAGE_SIZE,
+          GRAPHQL_COMMENT_MAX_PAGES,
+        ));
+      }
+      if (need.blocked_by_cursor !== null) {
+        const firstExtra = runGraphql(input, ISSUE_BLOCKED_BY_QUERY, [
+          { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'after', value: need.blocked_by_cursor },
+        ]);
+        subIssueExtraBlockedBy.set(need.number, followCursorSync(
+          firstExtra,
+          subIssueBlockedByNextCursor,
+          cursor => runGraphql(input, ISSUE_BLOCKED_BY_QUERY, [
+            { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'after', value: cursor },
+          ]),
+          `#${need.number} blockedBy`,
+          100,
+          GRAPHQL_CONNECTION_MAX_PAGES,
+        ));
+      }
+      if (need.timeline_cursor !== null) {
+        const firstExtra = runGraphql(input, ISSUE_TIMELINE_QUERY, [
+          { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'before', value: need.timeline_cursor },
+        ]);
+        subIssueExtraTimelines.set(need.number, followCursorSync(
+          firstExtra,
+          subIssueTimelinePreviousCursor,
+          cursor => runGraphql(input, ISSUE_TIMELINE_QUERY, [
+            { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'before', value: cursor },
+          ]),
+          `#${need.number} timeline`,
+          100,
+          GRAPHQL_CONNECTION_MAX_PAGES,
+        ));
+      }
+    }
+  }
+  const decoded = decodeGraphqlParentRead({
+    pages, parentCommentPages, subIssueExtraComments, subIssueExtraBlockedBy, subIssueExtraTimelines, expectedRepository: input.repository,
+  });
+  const parentComments = hydrateCommentProvenance(input, repository, decoded.parent.parent.number, decoded.parent.parent.comments);
+  const subIssues = decoded.parent.sub_issues.map(sub => ({
+    ...sub,
+    comments: hydrateCommentProvenance(input, repository, sub.number, sub.comments),
+  }));
+  const parent: BoardParentReadV1 = {
+    ...decoded.parent,
+    parent: { ...decoded.parent.parent, comments: parentComments },
+    sub_issues: subIssues,
+  };
+  const seed = repositoryRestSeed(parent.repository, decoded.repository_node_id);
+  return {
+    parent, observed_at: observedAt, bodies: decoded.bodies, candidate_meta: decoded.candidate_meta,
+    ...(seed === undefined ? {} : { repository_rest_seed: seed }),
+  };
+}
+
+async function readParentGraphqlAsync(
+  input: BoardParentSelection,
+  gh: LeafGhAsync,
+  observedAt: string,
+): Promise<BoardParentCollectResult> {
+  const firstPage = await runGraphqlAsync(gh, PARENT_QUERY, parentQueryVars(input.repository, input.parent));
+  const meta = decodeGraphqlParentPageMeta(firstPage, input.repository);
+  const repository = meta.name_with_owner;
+  const [owner, name] = repository.split('/') as [string, string];
+  const [pages, parentCommentPages] = await allSettledOrThrow([
+    followCursorAsync(
+      firstPage,
+      parentSubIssuesNextCursor,
+      cursor => runGraphqlAsync(gh, PARENT_QUERY, parentQueryVars(repository, input.parent, cursor)),
+      'subIssues',
+      BOARD_PAGE.sub_issues,
+      BOARD_SUB_ISSUE_PAGES,
+    ),
+    followCursorAsync(
+      firstPage,
+      issueCommentsPreviousCursor,
+      cursor => runGraphqlAsync(gh, ISSUE_COMMENTS_QUERY, [
+        { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: input.parent, typed: true }, { key: 'before', value: cursor },
+      ]),
+      `#${input.parent} comments`,
+      GRAPHQL_COMMENT_PAGE_SIZE,
+      GRAPHQL_COMMENT_MAX_PAGES,
+    ),
+  ]);
+  const needs = pages.flatMap((page, at) => subIssuePaginationNeeds(page, at, repository));
+  const subIssueExtraComments = new Map<number, unknown[]>();
+  const subIssueExtraBlockedBy = new Map<number, unknown[]>();
+  const subIssueExtraTimelines = new Map<number, unknown[]>();
+  await mapConcurrent(
+    needs.filter(need => need.comments_cursor !== null || need.blocked_by_cursor !== null || need.timeline_cursor !== null),
+    BOARD_GH_CONCURRENCY,
+    async (need) => {
+      const [extraC, extraB, extraT] = await allSettledOrThrow([
+        need.comments_cursor === null
+          ? Promise.resolve(null)
+          : runGraphqlAsync(gh, ISSUE_COMMENTS_QUERY, [
+            { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'before', value: need.comments_cursor },
+          ]).then(first => followCursorAsync(
+            first,
+            issueCommentsPreviousCursor,
+            cursor => runGraphqlAsync(gh, ISSUE_COMMENTS_QUERY, [
+              { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'before', value: cursor },
+            ]),
+            `#${need.number} comments`,
+            GRAPHQL_COMMENT_PAGE_SIZE,
+            GRAPHQL_COMMENT_MAX_PAGES,
+          )),
+        need.blocked_by_cursor === null
+          ? Promise.resolve(null)
+          : runGraphqlAsync(gh, ISSUE_BLOCKED_BY_QUERY, [
+            { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'after', value: need.blocked_by_cursor },
+          ]).then(first => followCursorAsync(
+            first,
+            subIssueBlockedByNextCursor,
+            cursor => runGraphqlAsync(gh, ISSUE_BLOCKED_BY_QUERY, [
+              { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'after', value: cursor },
+            ]),
+            `#${need.number} blockedBy`,
+            100,
+            GRAPHQL_CONNECTION_MAX_PAGES,
+          )),
+        need.timeline_cursor === null
+          ? Promise.resolve(null)
+          : runGraphqlAsync(gh, ISSUE_TIMELINE_QUERY, [
+            { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'before', value: need.timeline_cursor },
+          ]).then(first => followCursorAsync(
+            first,
+            subIssueTimelinePreviousCursor,
+            cursor => runGraphqlAsync(gh, ISSUE_TIMELINE_QUERY, [
+              { key: 'owner', value: owner }, { key: 'name', value: name }, { key: 'number', value: need.number, typed: true }, { key: 'before', value: cursor },
+            ]),
+            `#${need.number} timeline`,
+            100,
+            GRAPHQL_CONNECTION_MAX_PAGES,
+          )),
+      ]);
+      if (extraC !== null) subIssueExtraComments.set(need.number, extraC);
+      if (extraB !== null) subIssueExtraBlockedBy.set(need.number, extraB);
+      if (extraT !== null) subIssueExtraTimelines.set(need.number, extraT);
+    },
+  );
+  const decoded = decodeGraphqlParentRead({
+    pages, parentCommentPages, subIssueExtraComments, subIssueExtraBlockedBy, subIssueExtraTimelines, expectedRepository: input.repository,
+  });
+  const [parentComments, subIssues] = await allSettledOrThrow([
+    hydrateCommentProvenanceAsync(gh, repository, decoded.parent.parent.number, decoded.parent.parent.comments),
+    mapConcurrent(decoded.parent.sub_issues, BOARD_GH_CONCURRENCY, async sub => ({
+      ...sub,
+      comments: await hydrateCommentProvenanceAsync(gh, repository, sub.number, sub.comments),
+    })),
+  ]);
+  const parent: BoardParentReadV1 = {
+    ...decoded.parent,
+    parent: { ...decoded.parent.parent, comments: parentComments },
+    sub_issues: subIssues,
+  };
+  const seed = repositoryRestSeed(parent.repository, decoded.repository_node_id);
+  return {
+    parent, observed_at: observedAt, bodies: decoded.bodies, candidate_meta: decoded.candidate_meta,
+    ...(seed === undefined ? {} : { repository_rest_seed: seed }),
+  };
+}
+
+/** The parent, its sub-issues and their protocol evidence: GraphQL on `local`, REST on `cloud`, with no cross-path fallback. */
 export function readParent(input: GhInput & BoardParentSelection): BoardParentCollectResult {
   if (input.repository !== undefined && !GITHUB_REPOSITORY.test(input.repository)) throw new BoardCollectError('the GitHub repository is invalid');
   const observedAt = (input.now?.() ?? new Date()).toISOString();
+  const profile = input.profile ?? readRecordedInstallProfile(input.env);
+  if (profile === 'local') return readParentGraphql(input, observedAt);
   const get = (endpoint: string) => readGhJson(input, ['api', '--hostname', 'github.com', endpoint]);
-  const repo = decodeRestRepository(get(`repos/${input.repository ?? '{owner}/{repo}'}`));
+  const rawRepo = get(`repos/${input.repository ?? '{owner}/{repo}'}`);
+  const repo = decodeRestRepository(rawRepo);
   const repository = repo.name_with_owner;
   if (input.repository !== undefined && input.repository.toLowerCase() !== repository.toLowerCase()) {
     throw new BoardSourceError(`repository is ${repository}, expected ${input.repository}`);
@@ -156,17 +401,25 @@ export function readParent(input: GhInput & BoardParentSelection): BoardParentCo
   const parent: BoardParentReadV1 = {
     repository: repo, parent: { ...root.issue, comments: parentComments }, sub_issues: subIssues, repair_candidates: repairs,
   };
-  return { parent, observed_at: observedAt, bodies, candidate_meta: candidateMeta };
+  const nodeId = isRecord(rawRepo) && typeof rawRepo.node_id === 'string' && rawRepo.node_id !== '' ? rawRepo.node_id : null;
+  const seed = repositoryRestSeed(repo, nodeId);
+  return {
+    parent, observed_at: observedAt, bodies, candidate_meta: candidateMeta,
+    ...(seed === undefined ? {} : { repository_rest_seed: seed }),
+  };
 }
 
 export async function readParentWithRunner(
-  input: BoardParentSelection,
+  input: BoardParentSelection & { readonly env?: NodeJS.ProcessEnv },
   gh: LeafGhAsync,
 ): Promise<BoardParentCollectResult> {
   if (input.repository !== undefined && !GITHUB_REPOSITORY.test(input.repository)) throw new BoardCollectError('the GitHub repository is invalid');
   const observedAt = (input.now?.() ?? new Date()).toISOString();
+  const profile = input.profile ?? readRecordedInstallProfile(input.env);
+  if (profile === 'local') return readParentGraphqlAsync(input, gh, observedAt);
   const get = (endpoint: string) => readGhJsonWith(gh, ['api', '--hostname', 'github.com', endpoint]);
-  const repo = decodeRestRepository(await get(`repos/${input.repository ?? '{owner}/{repo}'}`));
+  const rawRepo = await get(`repos/${input.repository ?? '{owner}/{repo}'}`);
+  const repo = decodeRestRepository(rawRepo);
   const repository = repo.name_with_owner;
   if (input.repository !== undefined && input.repository.toLowerCase() !== repository.toLowerCase()) {
     throw new BoardSourceError(`repository is ${repository}, expected ${input.repository}`);
@@ -212,7 +465,12 @@ export async function readParentWithRunner(
     sub_issues: subResults.map(result => result.subIssue),
     repair_candidates: repairs,
   };
-  return { parent, observed_at: observedAt, bodies, candidate_meta: candidateMeta };
+  const nodeId = isRecord(rawRepo) && typeof rawRepo.node_id === 'string' && rawRepo.node_id !== '' ? rawRepo.node_id : null;
+  const seed = repositoryRestSeed(repo, nodeId);
+  return {
+    parent, observed_at: observedAt, bodies, candidate_meta: candidateMeta,
+    ...(seed === undefined ? {} : { repository_rest_seed: seed }),
+  };
 }
 
 /** Async counterpart of `readParent`: reads independent sub-issue threads, blockers and timelines with bounded concurrency. */

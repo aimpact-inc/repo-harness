@@ -15,6 +15,7 @@ import {
   knownFailure,
   createProjectionApplyIdentity,
   digestJson,
+  productVersionManifest,
   projectionResultInvariantIssues,
   projectionResultReceiptDigest,
   type ArchitectureRefreshSignalV2,
@@ -55,19 +56,15 @@ import {
   archctxCapabilities,
   architectureProjectionRequest,
   assertSafeArchctxRepoRoot,
-  assertSafeCodeGraphDestination,
-  bootstrapWorktreeCodeGraph,
-  effectiveCodeGraphDirName,
-  indexPackageLocalCodeGraph,
   inspectArchitectureProjectionReadiness,
   readArchitectureProjectionSnapshot,
   resolveCompatibleNodeRuntime,
   resolvePackageLocalArchctx,
   resolveSafeArchctxLocalStoreOverride,
   readArchitectureDocsAnchors,
+  runArchctxIndexSeed,
   runArchitectureProjection,
   sanitizeGitDiscoveryEnv,
-  syncPackageLocalCodeGraph,
   usesArchctxLocalStore,
   windowsArchitectureNodeCandidates,
 } from '../src/effects/architecture/archctx-provider';
@@ -93,7 +90,7 @@ import {
   projectionVerifiedPublishStatePath,
   readProjectionPublishWindowState,
   readProjectionVerifiedPublishState,
-  recoverReleaseProjectionCodeGraph,
+  recoverReleaseProjectionCodeFacts,
   resolveFreshnessPushUrls,
   revalidateProjectionBaseCoverage,
   runArchitectureWriter,
@@ -441,8 +438,8 @@ const codeFactsUnavailableEnvelope = {
     "code": "AC_CODE_FACTS_UNAVAILABLE",
     "severity": "error",
     "retryable": true,
-    "action": "codegraph-init",
-    "message": "code facts are required by .archcontext/manifest.yaml but unavailable (index-missing); run `codegraph init` and retry",
+    "action": "rebuild-code-facts",
+    "message": "code facts are required by .archcontext/manifest.yaml but unavailable (index-missing); run `rh arch index seed --json` and retry",
     "reasonCode": "index-missing"
   }
 };
@@ -599,7 +596,7 @@ describe('native architecture context', () => {
       expect(readiness.projectionProvider.state).toBe('ready');
       expect(readiness.codeFacts.state).toBe(state);
       expect(readiness.apply.enabled).toBe(state === 'ready');
-      expect(readiness.next).toBe(state === 'ready' ? null : 'codegraph index .');
+      expect(readiness.next).toBe(state === 'ready' ? null : 'rh arch index seed');
     }
   });
 
@@ -702,8 +699,8 @@ describe('package-local ArchContext projection provider', () => {
     let error: unknown;
     try { runArchitectureProjection(request(), f.repoRoot, { consumerRoot: f.consumerRoot, policy, run }); } catch (caught) { error = caught; }
     expect(error).toBeInstanceOf(ArchctxClientError);
-    expect(error).toMatchObject({ code: 'AC_CODE_FACTS_UNAVAILABLE', action: 'codegraph-init', reasonCode: 'index-missing', retryable: true });
-    expect((error as Error).message).toContain('run `codegraph init` and retry');
+    expect(error).toMatchObject({ code: 'AC_CODE_FACTS_UNAVAILABLE', action: 'rebuild-code-facts', reasonCode: 'index-missing', retryable: true });
+    expect((error as Error).message).toContain('run `rh arch index seed --json` and retry');
   });
 
   test('a second capability edit cannot be rebound by a second apply request', () => {
@@ -945,7 +942,7 @@ describe('package-local ArchContext projection provider', () => {
     expect(readiness.projectionProvider.state).toBe('ready');
     expect(readiness.codeFacts).toEqual({ requirement: 'required', state: 'not-ready', issues });
     expect(readiness.apply.enabled).toBe(false);
-    expect(readiness.next).toBe('codegraph index .');
+    expect(readiness.next).toBe('rh arch index seed');
     expect(calls.map(({ args }) => args[0])).toEqual(['capabilities', 'doctor']);
   });
 
@@ -1447,7 +1444,7 @@ describe('package-local ArchContext projection provider', () => {
     const handshake = JSON.parse(execFileSync(node, [archctx, 'capabilities', '--json'], { cwd: f.repoRoot, encoding: 'utf8', timeout: 10_000 }));
     expect(handshake.package.version).toBe(ARCHCTX_REQUIRED_VERSION);
     // Code facts must be ready before the model adoption step becomes the next action.
-    expect(readiness.next).toBe('codegraph init -y .');
+    expect(readiness.next).toBe('rh arch index seed');
   });
 
   test('fails closed when the provider reports another package version', () => {
@@ -1491,7 +1488,7 @@ describe('package-local ArchContext projection provider', () => {
     expect(readiness.projectionProvider.command).toEqual([realpathSync(node), resolvePackageLocalArchctx(f.consumerRoot).binaryPath]);
     expect(readiness.modelAuthority.ready).toBe(true);
     expect(readiness.apply.enabled).toBe(false);
-    expect(readiness.next).toBe('codegraph init -y .');
+    expect(readiness.next).toBe('rh arch index seed');
   });
 
   test('keeps the adoption step until the capability loader accepts the model', () => {
@@ -1869,7 +1866,7 @@ describe('package-local ArchContext projection provider', () => {
     expect(Object.keys(readback.packages.archctx).sort()).toEqual(['file', 'name', 'version']);
     expect(readback.consumer.authoritativeNodeSchema).toBe('archcontext.node/v2');
     expect(readback.consumer.authoritativeNodeSchemaDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
-    expect(readback.consumer.projection.codeGraph.codeGraphStatus).toBe('ready');
+    expect(readback.consumer.projection.codeFacts.codeGraphStatus).toBe('ready');
     expect(readback.consumer.inProcessNoDaemon).toEqual({ daemonCommandAbsent: true, noDaemonArtifacts: true });
     expect(readback.consumer.fixedPoint).toMatchObject({
       applyStatus: 'applied',
@@ -1981,21 +1978,30 @@ describe('ArchContext managed package checks and typed error envelopes', () => {
     const selectedRoot = join(globalRoot, 'node_modules', 'archctx');
     const nestedRoot = join(harnessRoot, 'node_modules', 'archctx');
     const sourceRoot = join(f.consumerRoot, 'node_modules', 'archctx');
+    const { packageName: grammarPkg, version: grammarVersion } = productVersionManifest().runtime.codeFacts.grammars;
     const manifest = JSON.parse(readFileSync(join(sourceRoot, 'package.json'), 'utf8'));
-    manifest.dependencies = { '@colbymchenry/codegraph': '1.0.0' };
+    manifest.dependencies = { [grammarPkg]: grammarVersion };
     writeFileSync(join(sourceRoot, 'package.json'), JSON.stringify(manifest));
     writeFileSync(f.binary, `console.log(JSON.stringify(${JSON.stringify(capabilities())}));`);
-    for (const name of ['archctx-contracts', '@colbymchenry/codegraph']) {
+    for (const [name, version] of [['archctx-contracts', '1.0.0'], [grammarPkg, grammarVersion]] as const) {
       const root = join(globalRoot, 'node_modules', name);
       mkdirSync(root, { recursive: true });
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ name, version: '1.0.0' }));
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ name, version }));
     }
     cpSync(sourceRoot, selectedRoot, { recursive: true });
     cpSync(selectedRoot, nestedRoot, { recursive: true });
     expect(createRequire(join(harnessRoot, 'package.json')).resolve('archctx/package.json')).toBe(join(nestedRoot, 'package.json'));
     rmSync(nestedRoot, { recursive: true });
     const env = { ...process.env, BUN_INSTALL: bunRoot };
-    expect(ARCHITECTURE_SETUP_PROVIDER.readManagedPackages(harnessRoot, f.repoRoot, env).status).toBe('ready');
+    const ready = ARCHITECTURE_SETUP_PROVIDER.readManagedPackages(harnessRoot, f.repoRoot, env);
+    expect(ready.status).toBe('ready');
+    if (ready.status === 'ready') expect(ready.versions).toContain(`${grammarPkg}@${grammarVersion}`);
+    writeFileSync(join(globalRoot, 'node_modules', grammarPkg, 'package.json'), JSON.stringify({ name: grammarPkg, version: '0.0.0' }));
+    expect(ARCHITECTURE_SETUP_PROVIDER.readManagedPackages(harnessRoot, f.repoRoot, env)).toMatchObject({
+      status: 'package-mismatch',
+      detail: expect.stringContaining('archctx grammar package mismatch'),
+    });
+    writeFileSync(join(globalRoot, 'node_modules', grammarPkg, 'package.json'), JSON.stringify({ name: grammarPkg, version: grammarVersion }));
     rmSync(selectedRoot, { recursive: true });
     expect(ARCHITECTURE_SETUP_PROVIDER.readManagedPackages(harnessRoot, f.repoRoot, env).status).toBe('package-mismatch');
   });
@@ -2528,7 +2534,7 @@ describe('rolling projection publish window', () => {
     });
   });
 
-  test('evaluateRepositoryFreshnessGate bypasses stale lastSuccessfulSha and keeps repoRoot .codegraph/.gitignore read-only', () => {
+  test('evaluateRepositoryFreshnessGate bypasses stale lastSuccessfulSha and keeps repoRoot read-only while seeding isolated check worktrees', () => {
     if (process.platform === 'win32') return;
     const root = mkdtempSync(join(tmpdir(), 'rh-freshness-gate-'));
     roots.push(root);
@@ -2573,25 +2579,6 @@ describe('rolling projection publish window', () => {
     git(remote, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
     const head = git(repo, ['rev-parse', 'HEAD']);
 
-    // Even with a dummy codegraph.db + legacy .gitignore on repoRoot, syncPackageLocalCodeGraph rejects in-place sync.
-    writeFileSync(join(repo, '.codegraph', 'codegraph.db'), 'SQLite format 3\0'.padEnd(128, '\0'));
-    expect(syncPackageLocalCodeGraph(repo, { env: { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir } })).toEqual({
-      status: 'unavailable',
-      reason: expect.stringContaining('stale-default pattern'),
-    });
-    expect(readFileSync(join(repo, '.codegraph', '.gitignore'), 'utf8')).toBe(legacyGitignore);
-
-    const symlinkRepo = join(root, 'symlink-repo');
-    const externalCodegraph = join(root, 'external-codegraph');
-    mkdirSync(symlinkRepo, { recursive: true });
-    mkdirSync(externalCodegraph, { recursive: true });
-    git(symlinkRepo, ['init', '-q']);
-    symlinkSync(externalCodegraph, join(symlinkRepo, '.codegraph'));
-    expect(syncPackageLocalCodeGraph(symlinkRepo, { env: { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir } })).toEqual({
-      status: 'unavailable',
-      reason: expect.stringContaining('regular directory, not a symlink'),
-    });
-
     const handlerJs = join(root, 'fake-archctx-handler.cjs');
     const stubNode = join(root, 'fake-node');
     writeFileSync(handlerJs, `
@@ -2609,6 +2596,16 @@ if (args[0] === 'capabilities') {
     renderers: {},
     features: [],
   }));
+} else if (args[0] === 'index' && args[1] === 'seed') {
+  envelope('index.seed', {
+    schemaVersion: 'archcontext.index-seed/v1',
+    mode: 'worktree-seed',
+    worktreeRole: 'linked',
+    seededFromBase: true,
+    hardlinkedFiles: 0,
+    copiedFiles: 0,
+    elapsedMs: 5,
+  });
 } else if (args[0] === 'projection' && args[1] === 'publish-status') {
   envelope('projection.publish-status', {
     schemaVersion: 'archcontext.projection-publish-status/v1',
@@ -2761,10 +2758,7 @@ if (args[0] === 'index' && args[1] === 'seed') {
     process.stderr.write('unexpected primary index seed\\n');
     process.exit(1);
   }
-  fs.mkdirSync(path.join(cwd, '.codegraph'), { recursive: true });
-  fs.copyFileSync(${JSON.stringify(join(safeRepo, '.codegraph', 'codegraph.db'))}, path.join(cwd, '.codegraph', 'codegraph.db'));
-  fs.writeFileSync(path.join(cwd, '.codegraph', '.gitignore'), '*\\n');
-  envelope('index.seed', { schemaVersion: 'archcontext.index-seed/v1', mode: 'worktree-seed', worktreeRole: 'linked', seededFromBase: true, hardlinkedFiles: 0, copiedFiles: 1, elapsedMs: 5 });
+  envelope('index.seed', { schemaVersion: 'archcontext.index-seed/v1', mode: 'worktree-seed', worktreeRole: 'linked', seededFromBase: true, hardlinkedFiles: 0, copiedFiles: 0, elapsedMs: 5 });
   process.exit(0);
 } else if (args[0] === 'capabilities') {
   console.log(JSON.stringify({
@@ -2772,6 +2766,16 @@ if (args[0] === 'index' && args[1] === 'seed') {
     package: { name: 'archctx', version: ${JSON.stringify(ARCHCTX_REQUIRED_VERSION)} },
     protocol: { wire: 'v1' }, schemas: {}, renderers: {}, features: [],
   }));
+} else if (args[0] === 'index' && args[1] === 'seed') {
+  envelope('index.seed', {
+    schemaVersion: 'archcontext.index-seed/v1',
+    mode: 'worktree-seed',
+    worktreeRole: 'linked',
+    seededFromBase: true,
+    hardlinkedFiles: 0,
+    copiedFiles: 0,
+    elapsedMs: 5,
+  });
 } else if (args[0] === 'projection' && args[1] === 'publish-status') {
   envelope('projection.publish-status', {
     schemaVersion: 'archcontext.projection-publish-status/v1',
@@ -3141,6 +3145,7 @@ if (args[0] === 'index' && args[1] === 'seed') {
 
     const checkModeFile = join(root, 'check-status.txt');
     const reqTargetsFile = join(root, 'reval-targets.json');
+    const envLogFile = join(root, 'archctx-env-log.jsonl');
     const handlerJs = join(root, 'reval-handler.cjs');
     const stubNode = join(root, 'reval-node');
     writeFileSync(handlerJs, `
@@ -3149,6 +3154,12 @@ const { createRequire } = require('node:module');
 const reqFromPkg = createRequire(${JSON.stringify(join(PACKAGE_ROOT, 'package.json'))});
 const { ARCHCTX_CAPABILITIES_SCHEMA_VERSION, projectionResultReceiptDigest } = reqFromPkg('archctx-contracts');
 const args = process.argv.slice(3);
+fs.appendFileSync(${JSON.stringify(envLogFile)}, JSON.stringify({
+  cmd: args.slice(0, 2).join(' '),
+  stateDir: process.env.ARCHCONTEXT_STATE_DIR ?? null,
+  codeFactsStorePath: process.env.ARCHCONTEXT_CODE_FACTS_STORE_PATH ?? null,
+  localStorePath: process.env.ARCHCONTEXT_LOCAL_STORE_PATH ?? null,
+}) + '\\n');
 const envelope = (requestId, data) => console.log(JSON.stringify({ schemaVersion: 'archcontext.envelope/v1', ok: true, requestId, data }));
 if (args[0] === 'capabilities') {
   console.log(JSON.stringify({
@@ -3156,6 +3167,16 @@ if (args[0] === 'capabilities') {
     package: { name: 'archctx', version: ${JSON.stringify(ARCHCTX_REQUIRED_VERSION)} },
     protocol: { wire: 'v1' }, schemas: {}, renderers: {}, features: [],
   }));
+} else if (args[0] === 'index' && args[1] === 'seed') {
+  envelope('index.seed', {
+    schemaVersion: 'archcontext.index-seed/v1',
+    mode: 'worktree-seed',
+    worktreeRole: 'linked',
+    seededFromBase: true,
+    hardlinkedFiles: 0,
+    copiedFiles: 0,
+    elapsedMs: 5,
+  });
 } else if (args[0] === 'projection' && args[1] === 'publish-status') {
   envelope('projection.publish-status', {
     schemaVersion: 'archcontext.projection-publish-status/v1',
@@ -3215,7 +3236,15 @@ if (args[0] === 'capabilities') {
     const unrelatedIndexBytes = readFileSync(unrelatedIndexPath);
     rmSync(unrelatedWt, { recursive: true, force: true });
 
-    const env: NodeJS.ProcessEnv = { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir, REPO_HARNESS_NODE_BIN: stubNode };
+    const callerCodeFactsOverride = join(root, 'caller-code-facts.sqlite');
+    const callerLocalStoreOverride = join(root, 'caller-local-store.sqlite');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ARCHCONTEXT_STATE_DIR: stateDir,
+      ARCHCONTEXT_CODE_FACTS_STORE_PATH: callerCodeFactsOverride,
+      ARCHCONTEXT_LOCAL_STORE_PATH: callerLocalStoreOverride,
+      REPO_HARNESS_NODE_BIN: stubNode,
+    };
     writeFileSync(checkModeFile, 'noop');
     expect(revalidateProjectionBaseCoverage(repo, { baseSha, publishedCommit: projCommit }, env)).toBe(true);
     expect(JSON.parse(readFileSync(reqTargetsFile, 'utf8'))).toEqual([
@@ -3230,6 +3259,31 @@ if (args[0] === 'capabilities') {
 
     const freshnessEval = evaluateRepositoryFreshnessGate(repo, repo, env, new Date('2026-12-03T10:30:00Z'));
     expect(freshnessEval.baseSha).toBe(baseSha);
+
+    // Every seed, render check, and clock-start read inside revalidateCoverage and evaluateRepositoryFreshnessGate
+    // uses a disposable tempParent/archctx-state cleaned up on exit and strips inherited store-path overrides,
+    // so persistent writer ARCHCONTEXT_STATE_DIR receives zero temp-worktree code-facts/manifest writes.
+    const envEntries = readFileSync(envLogFile, 'utf8')
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map(line => JSON.parse(line) as { cmd: string; stateDir: string | null; codeFactsStorePath: string | null; localStorePath: string | null });
+    const seedEntries = envEntries.filter(entry => entry.cmd === 'index seed');
+    const runEntries = envEntries.filter(entry => entry.cmd === 'projection run');
+    expect(seedEntries.length).toBeGreaterThanOrEqual(3);
+    expect(runEntries.length).toBeGreaterThanOrEqual(3);
+    for (const entry of envEntries) {
+      expect(entry.stateDir).toBeTruthy();
+      expect(entry.stateDir).not.toBe(stateDir);
+      expect(entry.stateDir!.startsWith(`${stateDir}/`)).toBe(false);
+      expect(entry.stateDir).toMatch(/rh-writer-(?:revalidate|freshness)-[^/]+\/archctx-state$/u);
+      expect(existsSync(entry.stateDir!)).toBe(false);
+      expect(entry.codeFactsStorePath).toBeNull();
+      expect(entry.localStorePath).toBeNull();
+    }
+    expect(existsSync(join(stateDir, 'repositories'))).toBe(false);
+    expect(existsSync(callerCodeFactsOverride)).toBe(false);
+    expect(existsSync(callerLocalStoreOverride)).toBe(false);
 
     // Neither revalidateProjectionBaseCoverage nor evaluateRepositoryFreshnessGate prunes unrelated missing worktrees.
     expect(existsSync(unrelatedAdminDir)).toBe(true);
@@ -3312,316 +3366,70 @@ if (args[0] === 'capabilities') {
   });
 });
 
-describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
-  const writeCodeGraphSchemaDb = (dbPath: string, tag = 'valid') => {
-    const db = new Database(dbPath);
-    try {
-      db.exec(`
-        CREATE TABLE schema_versions (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL, description TEXT);
-        INSERT INTO schema_versions (version, applied_at, description) VALUES (1, 1, '${tag}');
-        CREATE TABLE nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, qualified_name TEXT NOT NULL, file_path TEXT NOT NULL, language TEXT NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, start_column INTEGER NOT NULL, end_column INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-        CREATE TABLE edges (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL);
-        CREATE TABLE files (path TEXT PRIMARY KEY, content_hash TEXT NOT NULL);
-        CREATE TABLE unresolved_refs (id INTEGER PRIMARY KEY AUTOINCREMENT, from_node_id TEXT NOT NULL);
-        CREATE TABLE name_segment_vocab (segment TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (segment, name)) WITHOUT ROWID;
-        CREATE TABLE synthesis_inputs (file_path TEXT PRIMARY KEY);
-        CREATE TABLE project_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
-      `);
-    } finally {
-      db.close();
-    }
-  };
-
-  test.skipIf(process.platform === 'win32')('enforces safe destination preflight, schema proof, WSL fallback, and avoids copiedFiles=0 false alarm', () => {
-    const f = fixture({ git: false });
-    const primary = join(f.root, 'primary');
-    const linked = join(f.root, 'linked');
-    mkdirSync(join(primary, '.codegraph'), { recursive: true });
-    writeCodeGraphSchemaDb(join(primary, '.codegraph', 'codegraph.db'), 'primary-db');
-    writeFileSync(join(primary, '.codegraph', '.gitignore'), '*\n');
-    mkdirSync(join(linked, '.codegraph'), { recursive: true });
-    writeCodeGraphSchemaDb(join(linked, '.codegraph', 'codegraph.db'), 'preserve-unready');
-    const linkedBytes = readFileSync(join(linked, '.codegraph', 'codegraph.db'));
-    const calls: Array<{ cwd: string; args: readonly string[]; codegraphDir: string | undefined }> = [];
-    const logged: string[] = [];
-    const origError = console.error;
-    console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
-    try {
-      const runNotReady: RunArchctxProcess = (_binary, args, opts) => {
-        calls.push({ cwd: opts.cwd, args, codegraphDir: opts.env.CODEGRAPH_DIR });
-        if (opts.cwd === primary) {
-          return { status: 0, signal: null, stderr: '', stdout: JSON.stringify({
-            schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'index.seed',
-            data: { schemaVersion: 'archcontext.index-seed/v1', mode: 'primary-refresh', worktreeRole: 'primary', seededFromBase: false, hardlinkedFiles: 0, copiedFiles: 0, elapsedMs: 5 },
-          }) };
-        }
-        return { status: 1, signal: null, stderr: '', stdout: JSON.stringify(errorEnvelope('index.seed', 'AC_CODE_FACTS_NOT_READY', 'index is not ready', 'code-facts-not-ready')) };
+describe('runArchctxIndexSeed and worktree/store I2 boundaries', () => {
+  test('runArchctxIndexSeed validates git root, strips git discovery env, enforces requestId, and decodes index.seed', () => {
+    const f = fixture({ git: true });
+    const calls: Array<{ cwd: string; args: readonly string[]; gitDir: string | undefined }> = [];
+    const runSeedOk: RunArchctxProcess = (_binary, args, opts) => {
+      calls.push({ cwd: opts.cwd, args, gitDir: opts.env.GIT_DIR });
+      return {
+        status: 0,
+        signal: null,
+        stderr: '',
+        stdout: JSON.stringify({
+          schemaVersion: 'archcontext.envelope/v1',
+          ok: true,
+          requestId: 'index.seed',
+          data: {
+            schemaVersion: 'archcontext.index-seed/v1',
+            mode: 'primary-refresh',
+            worktreeRole: 'primary',
+            seededFromBase: false,
+            hardlinkedFiles: 0,
+            copiedFiles: 0,
+            elapsedMs: 12,
+          },
+        }),
       };
-      expect(() => bootstrapWorktreeCodeGraph(primary, linked, {
-        consumerRoot: f.consumerRoot,
-        policy,
-        env: { ...process.env, CODEGRAPH_DIR: '.codegraph-wsl' },
-        run: runNotReady,
-      })).toThrow('AC_CODE_FACTS_NOT_READY');
-      expect(readFileSync(join(linked, '.codegraph', 'codegraph.db'))).toEqual(linkedBytes);
-      // Primary refresh copiedFiles=0 is normal when the shared base is already current.
-      expect(logged).toEqual([]);
-      expect(calls.map(c => `${c.args[0]} ${c.args[1]}`)).toEqual(['index seed', 'index seed']);
-      // CODEGRAPH_DIR must stay unset for `archctx index seed` (setting it disables shared-base seeding in archctx).
-      expect(calls.every(c => c.codegraphDir === undefined)).toBe(true);
-
-      // skipPrimaryRefresh: true skips `index seed` on primary completely and only runs on linked.
-      calls.length = 0;
-      expect(() => bootstrapWorktreeCodeGraph(primary, linked, {
-        consumerRoot: f.consumerRoot,
-        policy,
-        env: process.env,
-        skipPrimaryRefresh: true,
-        run: runNotReady,
-      })).toThrow('AC_CODE_FACTS_NOT_READY');
-      expect(calls.map((c) => c.cwd)).toEqual([linked]);
-      // WSL /mnt/<drive> paths without a checked .codegraph-only resolution fail closed on direct index seed with non-destructive inspection guidance.
-      expect(effectiveCodeGraphDirName('/mnt/c/work/repo', { platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu' } })).toBe('.codegraph-wsl');
-      let wslErr = '';
-      try { assertSafeCodeGraphDestination('/mnt/c/work/repo', { platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu' } }); }
-      catch (error) { wslErr = (error as Error).message; }
-      expect(wslErr).toContain('CodeGraph resolves .codegraph-wsl instead of .codegraph');
-      expect(wslErr).toContain('Inspect .codegraph and .codegraph-wsl');
-      expect(wslErr).toContain('rh worktrees start');
-      expect(wslErr).not.toContain('codegraph init');
-      expect(effectiveCodeGraphDirName('/mnt/c/work/repo', { platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu' }, pinDefaultDir: true })).toBe('.codegraph');
-
-      // A symlink .codegraph fails closed BEFORE invoking archctx index seed or codegraph init.
-      const linkedSymlink = join(f.root, 'linked-symlink');
-      const targetDir = join(f.root, 'external-dir');
-      mkdirSync(linkedSymlink, { recursive: true });
-      mkdirSync(targetDir, { recursive: true });
-      symlinkSync(targetDir, join(linkedSymlink, '.codegraph'));
-      const mustNotRun: RunArchctxProcess = () => { throw new Error('provider must not run on unsafe .codegraph'); };
-      expect(() => bootstrapWorktreeCodeGraph(primary, linkedSymlink, { consumerRoot: f.consumerRoot, policy, run: mustNotRun }))
-        .toThrow('.codegraph must be a regular directory');
-      expect(lstatSync(join(linkedSymlink, '.codegraph')).isSymbolicLink()).toBe(true);
-
-      // Shared destination preflight checks absent, empty, foreign SQLite (zero sidecars), schema proof, lock/log ownership, and unsafe shapes.
-      const absentDir = join(f.root, 'absent-dest');
-      mkdirSync(absentDir, { recursive: true });
-      expect(() => assertSafeCodeGraphDestination(absentDir)).not.toThrow();
-      mkdirSync(join(absentDir, '.codegraph'));
-      expect(() => assertSafeCodeGraphDestination(absentDir)).not.toThrow();
-      writeFileSync(join(absentDir, '.codegraph', 'codegraph.db'), 'not-sqlite');
-      expect(() => assertSafeCodeGraphDestination(absentDir)).toThrow('not a valid SQLite 3 database');
-      // Foreign SQLite DB with a `nodes` table is refused without creating -wal/-shm sidecars.
-      rmSync(join(absentDir, '.codegraph', 'codegraph.db'));
-      const foreignDb = new Database(join(absentDir, '.codegraph', 'codegraph.db'));
-      foreignDb.exec('CREATE TABLE nodes (id TEXT PRIMARY KEY);');
-      foreignDb.close();
-      const foreignBytes = readFileSync(join(absentDir, '.codegraph', 'codegraph.db'));
-      const foreignEntries = readdirSync(join(absentDir, '.codegraph')).sort();
-      expect(() => assertSafeCodeGraphDestination(absentDir)).toThrow('CodeGraph 1.6.4 schema');
-      expect(readFileSync(join(absentDir, '.codegraph', 'codegraph.db'))).toEqual(foreignBytes);
-      expect(readdirSync(join(absentDir, '.codegraph')).sort()).toEqual(foreignEntries);
-      rmSync(join(absentDir, '.codegraph', 'codegraph.db'));
-      writeCodeGraphSchemaDb(join(absentDir, '.codegraph', 'codegraph.db'));
-      writeFileSync(join(absentDir, '.codegraph', '.gitignore'), '# CodeGraph data files\n*\n!.gitignore\n');
-      writeFileSync(join(absentDir, '.codegraph', 'codegraph.lock'), '12345\n');
-      writeFileSync(join(absentDir, '.codegraph', 'errors.log'), 'CodeGraph Error Log - 2026-11-23T00:00:00.000Z\n');
-      expect(() => assertSafeCodeGraphDestination(absentDir)).not.toThrow();
-      writeFileSync(join(absentDir, '.codegraph', 'codegraph.lock'), 'user notes\n');
-      expect(() => assertSafeCodeGraphDestination(absentDir)).toThrow('PID lock format');
-      writeFileSync(join(absentDir, '.codegraph', 'codegraph.lock'), '12345');
-      writeFileSync(join(absentDir, '.codegraph', 'errors.log'), 'custom user log\n');
-      expect(() => assertSafeCodeGraphDestination(absentDir)).toThrow('not a CodeGraph error log');
-      rmSync(join(absentDir, '.codegraph', 'errors.log'));
-      writeFileSync(join(absentDir, '.codegraph', '.gitignore'), '# CodeGraph data files\n*.db\n');
-      expect(() => assertSafeCodeGraphDestination(absentDir)).toThrow('stale-default pattern');
-      rmSync(join(absentDir, '.codegraph', '.gitignore'));
-
-      // Any existing SQLite sidecars (-wal, -shm, pair, -journal — including valid sidecars from another WAL DB)
-      // fail closed unconditionally beside a proven CodeGraph DB while preserving exact bytes.
-      const walRepo = join(f.root, 'wal-sidecars-dest');
-      mkdirSync(join(walRepo, '.codegraph'), { recursive: true });
-      const walDbPath = join(walRepo, '.codegraph', 'codegraph.db');
-      writeCodeGraphSchemaDb(walDbPath, 'wal-dest');
-      const otherDir = join(f.root, 'other-wal-source');
-      mkdirSync(otherDir, { recursive: true });
-      const otherDb = new Database(join(otherDir, 'other.db'));
-      let otherWal: Buffer;
-      let otherShm: Buffer;
-      try {
-        otherDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE other_tbl (id TEXT); INSERT INTO other_tbl VALUES ("o1");');
-        otherWal = readFileSync(join(otherDir, 'other.db-wal'));
-        otherShm = readFileSync(join(otherDir, 'other.db-shm'));
-      } finally {
-        otherDb.close();
-      }
-      for (const [sidecar, content] of [
-        ['codegraph.db-wal', otherWal],
-        ['codegraph.db-shm', otherShm],
-        ['codegraph.db-journal', Buffer.from('rollback-data')],
-      ] as const) {
-        const sidecarPath = join(walRepo, '.codegraph', sidecar);
-        writeFileSync(sidecarPath, content);
-        expect(() => assertSafeCodeGraphDestination(walRepo)).toThrow(`.codegraph/${sidecar} is present`);
-        expect(readFileSync(sidecarPath).equals(content)).toBe(true);
-        rmSync(sidecarPath, { force: true });
-      }
-      // Valid mismatched WAL + SHM pair together is also refused with exact bytes preserved.
-      writeFileSync(join(walRepo, '.codegraph', 'codegraph.db-wal'), otherWal);
-      writeFileSync(join(walRepo, '.codegraph', 'codegraph.db-shm'), otherShm);
-      expect(() => assertSafeCodeGraphDestination(walRepo)).toThrow('.codegraph/codegraph.db-wal is present');
-      expect(readFileSync(join(walRepo, '.codegraph', 'codegraph.db-wal')).equals(otherWal)).toBe(true);
-      expect(readFileSync(join(walRepo, '.codegraph', 'codegraph.db-shm')).equals(otherShm)).toBe(true);
-      rmSync(join(walRepo, '.codegraph', 'codegraph.db-wal'), { force: true });
-      rmSync(join(walRepo, '.codegraph', 'codegraph.db-shm'), { force: true });
-      expect(() => assertSafeCodeGraphDestination(walRepo)).not.toThrow();
-
-      // Sibling checkouts `project` and `project ` (trailing space): bootstrapWorktreeCodeGraph refuses both primary and worktree roots.
-      const cleanSibling = join(f.root, 'project');
-      const spacedSibling = join(f.root, 'project ');
-      mkdirSync(join(cleanSibling, '.codegraph'), { recursive: true });
-      writeCodeGraphSchemaDb(join(cleanSibling, '.codegraph', 'codegraph.db'), 'clean-sibling');
-      mkdirSync(spacedSibling, { recursive: true });
-      const siblingBytes = readFileSync(join(cleanSibling, '.codegraph', 'codegraph.db'));
-      expect(() => bootstrapWorktreeCodeGraph(spacedSibling, linked, { consumerRoot: f.consumerRoot, policy, run: mustNotRun }))
-        .toThrow('whitespace');
-      expect(() => bootstrapWorktreeCodeGraph(cleanSibling, spacedSibling, { consumerRoot: f.consumerRoot, policy, run: mustNotRun }))
-        .toThrow('whitespace');
-      expect(readFileSync(join(cleanSibling, '.codegraph', 'codegraph.db'))).toEqual(siblingBytes);
-      expect(existsSync(join(spacedSibling, '.codegraph'))).toBe(false);
-
-      // An unexpected requestId from index seed fails closed instead of falling back to init.
-      const linkedBad = join(f.root, 'linked-bad');
-      mkdirSync(linkedBad, { recursive: true });
-      const runWrongId: RunArchctxProcess = () => ({ status: 0, signal: null, stderr: '', stdout: JSON.stringify({
-        schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'sync',
-        data: { schemaVersion: 'archcontext.index-seed/v1', mode: 'worktree-seed', worktreeRole: 'linked', seededFromBase: true, hardlinkedFiles: 1, copiedFiles: 0, elapsedMs: 5 },
-      }) });
-      expect(() => bootstrapWorktreeCodeGraph(join(f.root, 'absent-primary'), linkedBad, { consumerRoot: f.consumerRoot, policy, run: runWrongId }))
-        .toThrow('unexpected requestId');
-    } finally {
-      console.error = origError;
-    }
-  });
-
-  test('WSL /mnt/<drive> worktree bootstrap bypasses index seed and reaches pinned codegraph init fallback while keeping .codegraph safety checks', () => {
-    const f = fixture({ git: false });
-    const primary = join(f.root, 'wsl-primary');
-    const linked = join(f.root, 'wsl-linked');
-    mkdirSync(join(primary, '.codegraph'), { recursive: true });
-    writeCodeGraphSchemaDb(join(primary, '.codegraph', 'codegraph.db'));
-    mkdirSync(linked, { recursive: true });
-
-    const seen: Array<{ args: readonly string[]; codegraphDir: string | undefined; forceWatch: string | undefined }> = [];
-    const runInitFallback: RunArchctxProcess = (_binary, args, opts) => {
-      if (args[0] === 'index') throw new Error('archctx index seed must be skipped on WSL /mnt/<drive> worktrees');
-      seen.push({ args, codegraphDir: opts.env.CODEGRAPH_DIR, forceWatch: opts.env.CODEGRAPH_FORCE_WATCH });
-      mkdirSync(join(opts.cwd, '.codegraph'), { recursive: true });
-      writeCodeGraphSchemaDb(join(opts.cwd, '.codegraph', 'codegraph.db'));
-      return { status: 0, signal: null, stdout: '', stderr: '' };
     };
-    const origError = console.error;
-    console.error = () => {};
-    try {
-      bootstrapWorktreeCodeGraph(primary, linked, {
-        consumerRoot: PACKAGE_ROOT,
-        policy,
-        env: { ...process.env, WSL_DISTRO_NAME: 'Ubuntu' },
-        destinationProbe: { platform: 'linux', pathForWslCheck: '/mnt/c/work/linked' },
-        run: runInitFallback,
-      });
-      expect(seen).toEqual([{ args: ['init', '-y', '.'], codegraphDir: '.codegraph', forceWatch: '1' }]);
-      expect(lstatSync(join(linked, '.codegraph', 'codegraph.db')).isFile()).toBe(true);
-      // Ordinary CodeGraph directory resolution (without CODEGRAPH_DIR override) now resolves `.codegraph`.
-      expect(effectiveCodeGraphDirName(linked, { platform: 'linux', env: { WSL_DISTRO_NAME: 'Ubuntu' }, pathForWslCheck: '/mnt/c/work/linked' })).toBe('.codegraph');
+    const result = runArchctxIndexSeed(f.repoRoot, {
+      consumerRoot: f.consumerRoot,
+      policy,
+      timeoutMs: 15_000,
+      env: { ...process.env, GIT_DIR: join(f.repoRoot, '.git'), GIT_WORK_TREE: f.repoRoot },
+      run: runSeedOk,
+    });
+    expect(result).toMatchObject({ schemaVersion: 'archcontext.index-seed/v1', mode: 'primary-refresh', worktreeRole: 'primary' });
+    expect(calls).toEqual([{ cwd: realpathSync(f.repoRoot), args: ['index', 'seed', '--timeout-ms', '15000', '--json'], gitDir: undefined }]);
+    expect(existsSync(join(f.repoRoot, '.codegraph'))).toBe(false);
 
-      // Existing empty or stale `.codegraph-wsl` on a WSL /mnt/<drive> mount fails closed before fallback init
-      // because ordinary CodeGraph readers would prefer `.codegraph-wsl` over `.codegraph`.
-      const conflictingWsl = join(f.root, 'wsl-conflicting');
-      mkdirSync(join(conflictingWsl, '.codegraph-wsl'), { recursive: true });
-      writeFileSync(join(conflictingWsl, '.codegraph-wsl', 'stale.txt'), 'keep-stale-wsl\n');
-      expect(() => bootstrapWorktreeCodeGraph(primary, conflictingWsl, {
-        consumerRoot: PACKAGE_ROOT,
-        policy,
-        env: { ...process.env, WSL_DISTRO_NAME: 'Ubuntu' },
-        destinationProbe: { platform: 'linux', pathForWslCheck: '/mnt/c/work/conflicting' },
-        run: () => { throw new Error('must not run init when .codegraph-wsl already exists'); },
-      })).toThrow('.codegraph-wsl already exists');
-      expect(readFileSync(join(conflictingWsl, '.codegraph-wsl', 'stale.txt'), 'utf8')).toBe('keep-stale-wsl\n');
-      expect(existsSync(join(conflictingWsl, '.codegraph'))).toBe(false);
+    const mustNotRun: RunArchctxProcess = () => { throw new Error('provider must not run on invalid root or disabled policy'); };
+    expect(() => runArchctxIndexSeed(f.repoRoot, {
+      consumerRoot: f.consumerRoot,
+      policy: { ...policy, provider: 'disabled' },
+      run: mustNotRun,
+    })).toThrow('disabled');
 
-      // Same conflict check applies even when a reused WSL worktree already holds `.codegraph/codegraph.db`.
-      const reusedWsl = join(f.root, 'wsl-reused-conflicting');
-      mkdirSync(join(reusedWsl, '.codegraph'), { recursive: true });
-      writeCodeGraphSchemaDb(join(reusedWsl, '.codegraph', 'codegraph.db'));
-      mkdirSync(join(reusedWsl, '.codegraph-wsl'), { recursive: true });
-      writeFileSync(join(reusedWsl, '.codegraph-wsl', 'stale.txt'), 'keep-reused-wsl\n');
-      expect(() => bootstrapWorktreeCodeGraph(primary, reusedWsl, {
-        consumerRoot: PACKAGE_ROOT,
-        policy,
-        env: { ...process.env, WSL_DISTRO_NAME: 'Ubuntu' },
-        destinationProbe: { platform: 'linux', pathForWslCheck: '/mnt/c/work/reused-conflicting' },
-        run: () => { throw new Error('must not run init when .codegraph-wsl coexists with .codegraph/codegraph.db'); },
-      })).toThrow('.codegraph-wsl already exists');
-      expect(readFileSync(join(reusedWsl, '.codegraph-wsl', 'stale.txt'), 'utf8')).toBe('keep-reused-wsl\n');
+    const spaced = join(f.root, 'project ');
+    mkdirSync(spaced, { recursive: true });
+    expect(() => runArchctxIndexSeed(spaced, { consumerRoot: f.consumerRoot, policy, run: mustNotRun })).toThrow('whitespace');
 
-      // Unsafe symlink .codegraph still fails closed before codegraph init on WSL /mnt/<drive>.
-      const unsafeWsl = join(f.root, 'wsl-symlink');
-      const target = join(f.root, 'wsl-target');
-      mkdirSync(unsafeWsl, { recursive: true });
-      mkdirSync(target, { recursive: true });
-      symlinkSync(target, join(unsafeWsl, '.codegraph'));
-      expect(() => bootstrapWorktreeCodeGraph(primary, unsafeWsl, {
-        consumerRoot: PACKAGE_ROOT,
-        policy,
-        env: { ...process.env, WSL_DISTRO_NAME: 'Ubuntu' },
-        destinationProbe: { platform: 'linux', pathForWslCheck: '/mnt/c/work/symlink' },
-        run: () => { throw new Error('must not run init on symlink .codegraph'); },
-      })).toThrow('.codegraph must be a regular directory');
-    } finally {
-      console.error = origError;
-    }
-  });
+    const nonGit = join(f.root, 'plain');
+    mkdirSync(nonGit, { recursive: true });
+    expect(() => runArchctxIndexSeed(nonGit, { consumerRoot: f.consumerRoot, policy, run: mustNotRun })).toThrow('git rev-parse --show-toplevel failed');
 
-  test.skipIf(process.platform === 'win32')('syncPackageLocalCodeGraph selects init vs sync, ignores checkout scripts, and degrades safely on unsafe targets (#3861 F1)', () => {
-    const f = fixture({ git: false });
-    const wt = join(f.root, 'wt');
-    mkdirSync(join(wt, 'scripts'), { recursive: true });
-    execFileSync('git', ['-C', wt, 'init', '-q']);
-    writeFileSync(join(wt, 'scripts', 'ensure-codegraph.sh'), '#!/bin/sh\necho poisoned >&2\nexit 99\n');
-    const seen: Array<{ readonly binary: string; readonly args: readonly string[] }> = [];
-    const initRun: RunArchctxProcess = (binary, args, opts) => {
-      seen.push({ binary, args });
-      mkdirSync(join(opts.cwd, '.codegraph'), { recursive: true });
-      writeCodeGraphSchemaDb(join(opts.cwd, '.codegraph', 'codegraph.db'), 'synced');
-      return { status: 0, signal: null, stdout: '', stderr: '' };
-    };
-    const first = syncPackageLocalCodeGraph(wt, { consumerRoot: PACKAGE_ROOT, policy, run: initRun });
-    expect(first).toEqual({ status: 'ready' });
-    expect(seen).toHaveLength(1);
-    expect(seen[0]!.binary).toContain('codegraph');
-    expect(seen[0]!.binary).not.toContain('ensure-codegraph.sh');
-    expect(seen[0]!.args).toEqual(['init', '-y', '--local-only', '.']);
-
-    const syncRun: RunArchctxProcess = (binary, args) => {
-      seen.push({ binary, args });
-      return { status: 0, signal: null, stdout: '', stderr: '' };
-    };
-    const second = syncPackageLocalCodeGraph(wt, { consumerRoot: PACKAGE_ROOT, policy, run: syncRun });
-    expect(second).toEqual({ status: 'ready' });
-    expect(seen[1]!.args).toEqual(['sync', '.']);
-
-    // Disabled policy, non-default CODEGRAPH_DIR, and symlinked .codegraph degrade without spawning.
-    expect(syncPackageLocalCodeGraph(wt, { consumerRoot: PACKAGE_ROOT, policy: { ...policy, provider: 'disabled' }, run: () => { throw new Error('must not run'); } }))
-      .toEqual({ status: 'unavailable', reason: 'architecture projection provider is disabled' });
-    expect(syncPackageLocalCodeGraph(wt, { consumerRoot: PACKAGE_ROOT, policy, env: { ...process.env, CODEGRAPH_DIR: '/tmp/evil' }, run: () => { throw new Error('must not run'); } }).status)
-      .toBe('unavailable');
-    const symWt = join(f.root, 'sym-wt');
-    const outside = join(f.root, 'outside');
-    mkdirSync(symWt, { recursive: true });
-    mkdirSync(outside, { recursive: true });
-    symlinkSync(outside, join(symWt, '.codegraph'));
-    expect(syncPackageLocalCodeGraph(symWt, { consumerRoot: PACKAGE_ROOT, policy, run: () => { throw new Error('must not run'); } }).status)
-      .toBe('unavailable');
+    const wrongIdRun: RunArchctxProcess = () => ({
+      status: 0,
+      signal: null,
+      stderr: '',
+      stdout: JSON.stringify({
+        schemaVersion: 'archcontext.envelope/v1',
+        ok: true,
+        requestId: 'sync',
+        data: { schemaVersion: 'archcontext.index-seed/v1', mode: 'worktree-seed', worktreeRole: 'linked', seededFromBase: true, hardlinkedFiles: 0, copiedFiles: 0, elapsedMs: 5 },
+      }),
+    });
+    expect(() => runArchctxIndexSeed(f.repoRoot, { consumerRoot: f.consumerRoot, policy, run: wrongIdRun })).toThrow('unexpected requestId');
   });
 
   test('assertSafeArchctxRepoRoot refuses conflicting inherited GIT_DIR/GIT_WORK_TREE across real checkouts and non-Git dirs', () => {
@@ -3791,25 +3599,6 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
     }
   });
 
-  test.skipIf(process.platform === 'win32')('indexPackageLocalCodeGraph refuses a tracked .codegraph/.gitignore symlink without modifying the external target', () => {
-    const f = fixture({ git: true });
-    const externalTarget = join(f.root, 'external-legacy-gitignore');
-    const legacyContent = '# legacy header\n*\n';
-    writeFileSync(externalTarget, legacyContent);
-    mkdirSync(join(f.repoRoot, '.codegraph'), { recursive: true });
-    symlinkSync(externalTarget, join(f.repoRoot, '.codegraph', '.gitignore'));
-    execFileSync('git', ['add', '.codegraph/.gitignore'], { cwd: f.repoRoot, stdio: 'ignore' });
-    execFileSync('git', ['commit', '-m', 'tracked symlink gitignore'], { cwd: f.repoRoot, stdio: 'ignore' });
-
-    const policy = readArchitectureProjectionPolicy({ architecture: DEFAULT_GLOBAL_ARCHITECTURE });
-    expect(() => indexPackageLocalCodeGraph(f.repoRoot, {
-      consumerRoot: f.consumerRoot,
-      policy,
-      env: process.env,
-    })).toThrow(/symlink|regular/i);
-    expect(readFileSync(externalTarget, 'utf8')).toBe(legacyContent);
-  });
-
   test.skipIf(process.platform === 'win32')('ensureIsolatedWriterRepository isolates writer state and preserves unlocked missing user worktrees under pinned archctx', async () => {
     const root = mkdtempSync(join(tmpdir(), 'rh-isolated-writer-'));
     roots.push(root);
@@ -3896,7 +3685,7 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
     const indexBytes = readFileSync(join(adminDir, 'index'));
     rmSync(missingWt, { recursive: true, force: true });
 
-    // End-to-end I2 check against real pinned archctx@0.18.6: writer runs `git worktree prune` and `worktree add`
+    // End-to-end I2 check against real pinned archctx@0.19.1: writer runs `git worktree prune` and `worktree add`
     // in the isolated writer repo under stateDir, leaving user worktree admin state untouched.
     const writerEnv: NodeJS.ProcessEnv = { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir };
     const statusExit = await runArchitectureWriter(linkedWt, 'status', writerEnv);
@@ -4044,13 +3833,14 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
     expect(git(writerWithCoreWorktree, ['remote', 'get-url', '--all', '--', 'origin'])).toBe(expectedOrigin);
   });
 
-  test.skipIf(process.platform === 'win32')('followArchitectureWriter and runArchitectureWriter recover isolated writer CodeGraph on unavailable/partial outcomes and fail closed on unsafe .codegraph', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'rh-follow-cg-recovery-'));
+  test.skipIf(process.platform === 'win32')('followArchitectureWriter and runArchitectureWriter recover isolated writer code facts on unavailable/partial outcomes and fail closed on symlinked writer worktree', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'rh-follow-cf-recovery-'));
     roots.push(root);
     const remote = join(root, 'origin.git');
     const repo = join(root, 'repo');
     const stateDir = join(root, 'state');
     const wtDir = join(stateDir, 'repositories', 'repo.1', 'worktree');
+    const seededFlag = join(stateDir, 'repositories', 'repo.1', 'code-facts.seeded');
     const writerStateFile = join(stateDir, 'repositories', 'repo.1', 'state.json');
     const windowStatePath = join(stateDir, 'window.json');
     const verifiedStatePath = join(stateDir, 'verified.json');
@@ -4074,6 +3864,9 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
     git(repo, ['fetch', '-q', 'origin']);
     mkdirSync(join(repo, 'node_modules'), { recursive: true });
     writeFileSync(join(repo, 'node_modules', '.repo-harness-writer-install'), `${baseSha}\n`);
+    git(undefined, ['init', '-q', '-b', 'main', wtDir]);
+    git(wtDir, ['add', 'index.ts']);
+    git(wtDir, ['commit', '-q', '-m', 'writer worktree']);
 
     const realNode = resolveCompatibleNodeRuntime({});
     const modeFile = join(root, 'stub-mode.txt');
@@ -4085,10 +3878,24 @@ describe('bootstrapWorktreeCodeGraph index seed cutover', () => {
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 const args = process.argv.slice(3);
 const env = (reqId, ok, data, error) => ({ schemaVersion: 'archcontext.envelope/v1', ok, requestId: reqId, data, ...(error ? { error } : {}) });
-const mode = readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+const mode = existsSync(${JSON.stringify(modeFile)}) ? readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim() : '';
 const wtDir = ${JSON.stringify(wtDir)};
+const seededFlag = ${JSON.stringify(seededFlag)};
 const stateFile = ${JSON.stringify(writerStateFile)};
 const baseSha = ${JSON.stringify(baseSha)};
+if (args[0] === 'index' && args[1] === 'seed') {
+  writeFileSync(seededFlag, 'seeded\\n');
+  process.stdout.write(JSON.stringify(env('index.seed', true, {
+    schemaVersion: 'archcontext.index-seed/v1',
+    mode: 'primary-refresh',
+    worktreeRole: 'primary',
+    seededFromBase: false,
+    hardlinkedFiles: 0,
+    copiedFiles: 0,
+    elapsedMs: 5,
+  })) + '\\n');
+  process.exit(0);
+}
 if (args[0] === 'projection' && args[1] === 'publish-status') {
   const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : {};
   process.stdout.write(JSON.stringify(env('projection.publish-status', true, {
@@ -4107,10 +3914,10 @@ if (args[0] === 'projection' && args[1] === 'publish-status') {
 if (args[0] === 'projection' && args[1] === 'publish') {
   const count = (existsSync(${JSON.stringify(countFile)}) ? Number(readFileSync(${JSON.stringify(countFile)}, 'utf8')) : 0) + 1;
   writeFileSync(${JSON.stringify(countFile)}, String(count));
-  const hasDb = existsSync(${JSON.stringify(join(wtDir, '.codegraph', 'codegraph.db'))});
-  if (mode === 'unavailable-until-db') {
-    if (!hasDb) {
-      const err = { code: 'AC_CODE_FACTS_UNAVAILABLE', severity: 'error', retryable: false, action: 'codegraph-init', message: 'CodeGraph unavailable' };
+  const hasSeeded = existsSync(seededFlag);
+  if (mode === 'unavailable-until-seeded') {
+    if (!hasSeeded) {
+      const err = { code: 'AC_CODE_FACTS_UNAVAILABLE', severity: 'error', retryable: true, action: 'rebuild-code-facts', message: 'code facts unavailable' };
       process.stdout.write(JSON.stringify(env('projection.publish', false, { result: 'failed', projectionStatus: null, error: err, baseSha }, err)) + '\\n');
       process.exit(1);
     }
@@ -4119,7 +3926,7 @@ if (args[0] === 'projection' && args[1] === 'publish') {
   }
   if (mode === 'partial-replay') {
     const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : {};
-    if (!hasDb || state.lastSuccessfulSha !== null) {
+    if (!hasSeeded || state.lastSuccessfulSha !== null) {
       // Faithfully mirror pinned archctx: overwriting lastRun with already-processed while retaining lastSuccessfulSha.
       writeFileSync(stateFile, JSON.stringify({
         ...state,
@@ -4153,15 +3960,16 @@ process.exit(2);
       { env, encoding: 'utf8', timeout: 60_000 },
     );
 
-    // 1) runArchitectureWriter('once') recovers CodeGraph on AC_CODE_FACTS_UNAVAILABLE, retries once,
+    // 1) runArchitectureWriter('once') seeds code facts on AC_CODE_FACTS_UNAVAILABLE, retries once,
     // and writes ONLY the single final JSON envelope to stdout (P1-release-flush-rejects-recovery-stdout).
-    writeFileSync(modeFile, 'unavailable-until-db');
+    writeFileSync(modeFile, 'unavailable-until-seeded');
     writeFileSync(countFile, '0');
     writeFileSync(writerStateFile, `${JSON.stringify({ schemaVersion: 'archcontext.projection-writer-state/v1', lastProcessedSha: null, lastSuccessfulSha: null, lastRun: null }, null, 2)}\n`);
     const unavailableRes = runOnceSubprocess();
     expect(unavailableRes.status, unavailableRes.stderr).toBe(0);
     expect(readFileSync(countFile, 'utf8')).toBe('2');
-    expect(existsSync(join(wtDir, '.codegraph', 'codegraph.db'))).toBe(true);
+    expect(existsSync(seededFlag)).toBe(true);
+    expect(existsSync(join(wtDir, '.codegraph'))).toBe(false);
     expect(readProjectionVerifiedPublishState(onceVerifiedStatePath).verified_base_sha).toBe(baseSha);
     expect(JSON.parse(unavailableRes.stdout.trim())).toMatchObject({
       ok: true,
@@ -4171,7 +3979,7 @@ process.exit(2);
     // 2) runArchitectureWriter('once') recovers pre-existing applied-partial state BEFORE publishOnce() can overwrite
     // state.json lastRun with already-processed (P2-partial-replay-overwrites-recovery-evidence), outputting one envelope.
     rmSync(onceVerifiedStatePath, { force: true });
-    rmSync(join(wtDir, '.codegraph'), { recursive: true, force: true });
+    rmSync(seededFlag, { force: true });
     writeFileSync(modeFile, 'partial-replay');
     writeFileSync(countFile, '0');
     writeFileSync(writerStateFile, `${JSON.stringify({
@@ -4191,7 +3999,8 @@ process.exit(2);
     const partialRes = runOnceSubprocess();
     expect(partialRes.status, partialRes.stderr).toBe(0);
     expect(readFileSync(countFile, 'utf8')).toBe('1');
-    expect(existsSync(join(wtDir, '.codegraph', 'codegraph.db'))).toBe(true);
+    expect(existsSync(seededFlag)).toBe(true);
+    expect(existsSync(join(wtDir, '.codegraph'))).toBe(false);
     expect((JSON.parse(readFileSync(writerStateFile, 'utf8')) as { lastSuccessfulSha: unknown }).lastSuccessfulSha).toBeNull();
     expect(readProjectionVerifiedPublishState(onceVerifiedStatePath).verified_base_sha).toBe(baseSha);
     expect(JSON.parse(partialRes.stdout.trim())).toMatchObject({
@@ -4199,15 +4008,15 @@ process.exit(2);
       data: { result: 'published', projectionStatus: 'applied', baseSha },
     });
 
-    // 3) followArchitectureWriter initializes isolated writer CodeGraph via recoverCodeGraph and fails closed on symlinked .codegraph.
+    // 3) followArchitectureWriter seeds isolated writer code facts via recoverCodeFacts and fails closed on symlinked writer worktree.
     rmSync(verifiedStatePath, { force: true });
     rmSync(windowStatePath, { force: true });
-    rmSync(join(wtDir, '.codegraph'), { recursive: true, force: true });
-    const statusJson = (lastSuccessfulSha: string | null, lastRun: unknown) => JSON.stringify({
+    rmSync(seededFlag, { force: true });
+    const statusJson = (lastSuccessfulSha: string | null, lastRun: unknown, worktreePath = wtDir) => JSON.stringify({
       schemaVersion: 'archcontext.envelope/v1',
       ok: true,
       requestId: 'projection.publish-status',
-      data: { worktreePath: wtDir, lastSuccessfulSha, lastRun },
+      data: { worktreePath, lastSuccessfulSha, lastRun },
     });
     const stdoutLines: string[] = [];
     const stderrLines: string[] = [];
@@ -4217,7 +4026,7 @@ process.exit(2);
       readPublishStatus: async () => ({ exitCode: 0, stdout: statusForFollow() }),
       publishOnce: async () => {
         followPublishCalls += 1;
-        if (!existsSync(join(wtDir, '.codegraph', 'codegraph.db'))) {
+        if (!existsSync(seededFlag)) {
           return {
             exitCode: 1,
             stdout: JSON.stringify({
@@ -4236,7 +4045,7 @@ process.exit(2);
           }),
         };
       },
-      recoverCodeGraph: ({ baseSha: recoveredBaseSha }) => recoverReleaseProjectionCodeGraph({
+      recoverCodeFacts: ({ baseSha: recoveredBaseSha }) => recoverReleaseProjectionCodeFacts({
         stateDir,
         statusStdout: statusForFollow(),
         expectedBaseSha: recoveredBaseSha ?? '',
@@ -4254,24 +4063,25 @@ process.exit(2);
     });
     expect(exit).toBe(0);
     expect(followPublishCalls).toBe(2);
-    expect(existsSync(join(wtDir, '.codegraph', 'codegraph.db'))).toBe(true);
+    expect(existsSync(seededFlag)).toBe(true);
+    expect(existsSync(join(wtDir, '.codegraph'))).toBe(false);
     expect(readProjectionPublishWindowState(windowStatePath).last_published_sha).toBe(baseSha);
     expect(readProjectionVerifiedPublishState(verifiedStatePath).verified_base_sha).toBe(baseSha);
     expect(stderrLines).toEqual([]);
 
-    // Symlinked .codegraph/.gitignore fails closed inside followArchitectureWriter without crashing or advancing window state.
+    // Symlinked writer worktreePath fails closed inside followArchitectureWriter without crashing or advancing window state.
     rmSync(windowStatePath, { force: true });
     rmSync(verifiedStatePath, { force: true });
-    rmSync(join(wtDir, '.codegraph'), { recursive: true, force: true });
-    mkdirSync(join(wtDir, '.codegraph'), { recursive: true });
-    const externalGitignore = join(root, 'external-gitignore');
-    writeFileSync(externalGitignore, '# keep\n');
-    symlinkSync(externalGitignore, join(wtDir, '.codegraph', '.gitignore'));
+    rmSync(seededFlag, { force: true });
+    const externalDir = join(root, 'external-wt');
+    mkdirSync(externalDir, { recursive: true });
+    const symlinkWt = join(stateDir, 'repositories', 'repo.1', 'symlink-worktree');
+    symlinkSync(externalDir, symlinkWt);
     const failStdout: string[] = [];
     const failStderr: string[] = [];
     let blockedCalls = 0;
     const blockedExit = await followArchitectureWriter(repo, baseSha, process.execPath, {
-      readPublishStatus: async () => ({ exitCode: 0, stdout: statusJson(null, null) }),
+      readPublishStatus: async () => ({ exitCode: 0, stdout: statusJson(null, null, symlinkWt) }),
       publishOnce: async () => {
         blockedCalls += 1;
         return {
@@ -4283,9 +4093,9 @@ process.exit(2);
           }),
         };
       },
-      recoverCodeGraph: ({ baseSha: recoveredBaseSha }) => recoverReleaseProjectionCodeGraph({
+      recoverCodeFacts: ({ baseSha: recoveredBaseSha }) => recoverReleaseProjectionCodeFacts({
         stateDir,
-        statusStdout: statusJson(null, null),
+        statusStdout: statusJson(null, null, symlinkWt),
         expectedBaseSha: recoveredBaseSha ?? '',
         consumerRoot: PACKAGE_ROOT,
         env,
@@ -4301,16 +4111,16 @@ process.exit(2);
     });
     expect(blockedExit).toBe(0);
     expect(blockedCalls).toBe(1);
-    expect(readFileSync(externalGitignore, 'utf8')).toBe('# keep\n');
+    expect(existsSync(seededFlag)).toBe(false);
     expect(existsSync(windowStatePath)).toBe(false);
     expect(existsSync(verifiedStatePath)).toBe(false);
-    expect(failStderr.some((line) => line.includes('"result":"codegraph-recovery-failed"'))).toBe(true);
+    expect(failStderr.some((line) => line.includes('"result":"code-facts-recovery-failed"'))).toBe(true);
     expect(failStdout.some((line) => line.includes('"result":"publish-unverified"'))).toBe(true);
 
     // 4) followArchitectureWriter pre-recovers applied-partial cache using passed statusStdout before publishOnce().
     rmSync(windowStatePath, { force: true });
     rmSync(verifiedStatePath, { force: true });
-    rmSync(join(wtDir, '.codegraph'), { recursive: true, force: true });
+    rmSync(seededFlag, { force: true });
     writeFileSync(writerStateFile, `${JSON.stringify({
       schemaVersion: 'archcontext.projection-writer-state/v1',
       remote: 'origin',
@@ -4335,7 +4145,7 @@ process.exit(2);
       publishOnce: async () => {
         followPartialCalls += 1;
         const s = JSON.parse(readFileSync(writerStateFile, 'utf8')) as { lastSuccessfulSha: string | null };
-        if (!existsSync(join(wtDir, '.codegraph', 'codegraph.db')) || s.lastSuccessfulSha !== null) {
+        if (!existsSync(seededFlag) || s.lastSuccessfulSha !== null) {
           writeFileSync(writerStateFile, `${JSON.stringify({
             ...s,
             lastRun: { result: 'already-processed', projectionStatus: null, error: null, baseSha },
@@ -4358,7 +4168,7 @@ process.exit(2);
           }),
         };
       },
-      recoverCodeGraph: ({ baseSha: recoveredBaseSha, statusStdout }) => recoverReleaseProjectionCodeGraph({
+      recoverCodeFacts: ({ baseSha: recoveredBaseSha, statusStdout }) => recoverReleaseProjectionCodeFacts({
         stateDir,
         statusStdout: statusStdout ?? liveStatusFromDisk(),
         expectedBaseSha: recoveredBaseSha ?? '',
@@ -4376,7 +4186,8 @@ process.exit(2);
     });
     expect(preRecoveredExit).toBe(0);
     expect(followPartialCalls).toBe(1);
-    expect(existsSync(join(wtDir, '.codegraph', 'codegraph.db'))).toBe(true);
+    expect(existsSync(seededFlag)).toBe(true);
+    expect(existsSync(join(wtDir, '.codegraph'))).toBe(false);
     expect((JSON.parse(readFileSync(writerStateFile, 'utf8')) as { lastSuccessfulSha: unknown }).lastSuccessfulSha).toBeNull();
     expect(readProjectionPublishWindowState(windowStatePath).last_published_sha).toBe(baseSha);
     expect(readProjectionVerifiedPublishState(verifiedStatePath).verified_base_sha).toBe(baseSha);
@@ -4990,6 +4801,7 @@ process.exit(2);
         'const cmd = args.slice(1);',
         'const env = (requestId: string, data: unknown) => console.log(JSON.stringify({ schemaVersion: "archcontext.envelope/v1", ok: true, requestId, data }));',
         'if (cmd[0] === "capabilities") { console.log(JSON.stringify(cfg.capabilities)); process.exit(0); }',
+        'if (cmd[0] === "index" && cmd[1] === "seed") { env("index.seed", { schemaVersion: "archcontext.index-seed/v1", mode: "primary-refresh", worktreeRole: "primary", seededFromBase: false, hardlinkedFiles: 0, copiedFiles: 0, elapsedMs: 5 }); process.exit(0); }',
         'if (cmd[0] === "projection" && cmd[1] === "publish-status") { env("projection.publish-status", { schemaVersion: "archcontext.projection-publish-status/v1", worktreePath: null, lastSuccessfulSha: null, lastRun: null }); process.exit(0); }',
         'if (cmd[0] === "export" && cmd[1] === "native") {',
         '  const cIdx = cmd.indexOf("--commit");',

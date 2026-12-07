@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ARCHCONTEXT_NODE_RANGE } from 'archctx-contracts';
 import { ARCHCTX_COMMAND_DISPOSITIONS, ARCHCTX_REQUIRED_VERSION, archctxRefusal } from '../../src/core/architecture/projection';
-import { indexPackageLocalCodeGraph, resolveCompatibleNodeRuntime, resolvePackageLocalArchctx, runArchctxPassThrough } from '../../src/effects/architecture/archctx-provider';
+import { resolveCompatibleNodeRuntime, resolvePackageLocalArchctx, runArchctxIndexSeed, runArchctxPassThrough } from '../../src/effects/architecture/archctx-provider';
 import { pluginSelectionEnv, recordPluginSelection } from '../helpers/install-ownership';
 import { MODULE_DOC, MODULE_ID, MODULE_NODE, fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository } from '../helpers/module-repository';
 
@@ -111,12 +111,14 @@ describe('rh arch', () => {
   test('projection slice links the renamed base document and marks a new capability absent at base', () => {
     const root = realpathSync(moduleRepository());
     roots.push(root);
-    const env = { ...process.env, HOME: join(root, 'home') };
+    const stateDir = mkdtempSync(join(tmpdir(), 'repo-harness-slice-state-'));
+    roots.push(stateDir);
+    const env = { ...process.env, HOME: join(root, 'home'), ARCHCONTEXT_STATE_DIR: stateDir };
     recordPluginSelection(env);
     fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'archctx', projection_apply: 'manual' } }));
     const policy = { provider: 'archctx', applyMode: 'manual', requiredVersion: ARCHCTX_REQUIRED_VERSION, timeoutMs: 30_000 } as const;
     fixtureGit(root, ['remote', 'add', 'origin', 'https://github.com/test/slice.git']);
-    fixtureWrite(root, '.gitignore', '.codegraph/\nhome/\n');
+    fixtureWrite(root, '.gitignore', 'home/\n');
     const manifestPath = 'docs/architecture/.projection-manifest.json';
     const manifest = JSON.parse(readFileSync(join(ROOT, manifestPath), 'utf8'));
     const priorDoc = 'docs/architecture/modules/capability-test-module.md';
@@ -147,7 +149,8 @@ describe('rh arch', () => {
     fixtureGit(root, ['update-ref', 'refs/heads/review-base', head, base]);
     const baseRef = 'review-base@{1 hour ago}';
     expect(fixtureGit(root, ['rev-parse', '--verify', baseRef])).toBe(base);
-    indexPackageLocalCodeGraph(root, { policy });
+    runArchctxIndexSeed(root, { policy, env });
+    expect(existsSync(join(root, '.codegraph'))).toBe(false);
     const run = (...args: string[]) => spawnSync(process.execPath, [CLI, 'arch', 'projection', 'slice', '--base', baseRef, ...args], {
       cwd: root, env, encoding: 'utf8', timeout: 30_000,
     });
@@ -202,7 +205,7 @@ describe('rh arch', () => {
       capabilities: ['test'], nonGoals: [], riskDomains: [], successCriteria: ['Sync check stays read-only.'],
       users: [{ description: 'Developer.', id: 'developer' }],
     }));
-    fixtureWrite(root, '.gitignore', '.codegraph/\n.test-home/\n.test-state/\n.archcontext/generated/\n');
+    fixtureWrite(root, '.gitignore', '.test-home/\n.test-state/\n.archcontext/generated/\n');
     fixtureCommit(root);
     const userFile = join(root, '.archcontext/generated/user-notes.txt');
     fixtureWrite(root, '.archcontext/generated/user-notes.txt', 'keep user notes\n');
@@ -225,7 +228,7 @@ describe('rh arch', () => {
     expect(readFileSync(userFile, 'utf8')).toBe('keep user notes\n');
   }, 60_000);
 
-  test('public CLI rh arch index seed enforces safe CodeGraph destination preflight before invoking archctx and succeeds on clean repos', () => {
+  test('public CLI rh arch index seed seeds built-in code facts under ARCHCONTEXT_STATE_DIR with zero worktree writes and enforces checkout/local-store I2 guards', () => {
     const makeRepo = (name: string) => {
       const repo = realpathSync(moduleRepository());
       roots.push(repo);
@@ -236,127 +239,30 @@ describe('rh arch', () => {
       const env = { ...process.env, HOME: home, ARCHCONTEXT_STATE_DIR: stateDir };
       recordPluginSelection(env);
       writeFileSync(join(home, '.repo-harness/config.json'), JSON.stringify({ architecture: { projection_provider: 'archctx', projection_apply: 'manual' } }));
-      fixtureWrite(repo, '.gitignore', '.codegraph/\n');
       fixtureWrite(repo, '.archcontext/product.yaml', fixtureYaml({
-        schemaVersion: 'archcontext.product/v1', id: `product.seed.${name}`, name: `seed ${name}`, purpose: 'Test seed and read-only CodeGraph opens.',
-        capabilities: ['test'], nonGoals: [], riskDomains: [], successCriteria: ['Read-only commands leave no SQLite sidecars.'],
+        schemaVersion: 'archcontext.product/v1', id: `product.seed.${name}`, name: `seed ${name}`, purpose: 'Test built-in code-facts seeding and store guards.',
+        capabilities: ['test'], nonGoals: [], riskDomains: [], successCriteria: ['Commands write zero files inside the worktree.'],
         users: [{ description: 'Developer.', id: 'developer' }],
       }));
       fixtureCommit(repo);
-      return { repo, env };
+      return { repo, env, stateDir };
     };
     const runSeed = (cwd: string, env: NodeJS.ProcessEnv) =>
       spawnSync(process.execPath, [CLI, 'arch', 'index', 'seed', '--json'], { cwd, env, encoding: 'utf8', timeout: 60_000 });
-
-    // 1. Symlinked .codegraph refused without touching external target.
-    const symlinkCase = makeRepo('symlink');
-    const externalDir = mkdtempSync(join(tmpdir(), 'repo-harness-seed-target-'));
-    roots.push(externalDir);
-    symlinkSync(externalDir, join(symlinkCase.repo, '.codegraph'));
-    const symlinkRes = runSeed(symlinkCase.repo, symlinkCase.env);
-    expect(symlinkRes.status).toBe(1);
-    expect(symlinkRes.stderr).toContain('.codegraph must be a regular directory');
-    expect(lstatSync(join(symlinkCase.repo, '.codegraph')).isSymbolicLink()).toBe(true);
-    expect(existsSync(join(externalDir, 'codegraph.db'))).toBe(false);
-
-    // 2. Non-directory .codegraph refused.
-    const fileCase = makeRepo('file');
-    writeFileSync(join(fileCase.repo, '.codegraph'), 'plain-file\n');
-    const fileRes = runSeed(fileCase.repo, fileCase.env);
-    expect(fileRes.status).toBe(1);
-    expect(fileRes.stderr).toContain('.codegraph must be a regular directory');
-    expect(readFileSync(join(fileCase.repo, '.codegraph'), 'utf8')).toBe('plain-file\n');
-
-    // 3. Occupied .codegraph without codegraph.db refused, including from a nested subdirectory.
-    const occupiedCase = makeRepo('occupied');
-    mkdirSync(join(occupiedCase.repo, '.codegraph'), { recursive: true });
-    writeFileSync(join(occupiedCase.repo, '.codegraph/user.txt'), 'keep me\n');
-    const subDir = join(occupiedCase.repo, 'src/module');
-    const occupiedRes = runSeed(subDir, occupiedCase.env);
-    expect(occupiedRes.status).toBe(1);
-    expect(occupiedRes.stderr).toContain('occupied without codegraph.db');
-    expect(readFileSync(join(occupiedCase.repo, '.codegraph/user.txt'), 'utf8')).toBe('keep me\n');
-    expect(existsSync(join(occupiedCase.repo, '.codegraph/codegraph.db'))).toBe(false);
-
-    // 4. Symlinked codegraph.db refused.
-    const dbLinkCase = makeRepo('dblink');
-    const externalDb = join(externalDir, 'external.db');
-    writeFileSync(externalDb, 'external-db');
-    mkdirSync(join(dbLinkCase.repo, '.codegraph'), { recursive: true });
-    symlinkSync(externalDb, join(dbLinkCase.repo, '.codegraph/codegraph.db'));
-    const dbLinkRes = runSeed(dbLinkCase.repo, dbLinkCase.env);
-    expect(dbLinkRes.status).toBe(1);
-    expect(dbLinkRes.stderr).toContain('.codegraph/codegraph.db must be a regular file');
-    expect(lstatSync(join(dbLinkCase.repo, '.codegraph/codegraph.db')).isSymbolicLink()).toBe(true);
-
-    // 5. Symlinked .codegraph/.gitignore refused.
-    const writeCodeGraphSchemaDb = (dbPath: string) => {
-      const db = new Database(dbPath);
-      try {
-        db.exec(`
-          CREATE TABLE schema_versions (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL, description TEXT);
-          INSERT INTO schema_versions (version, applied_at, description) VALUES (1, 1, 'init');
-          CREATE TABLE nodes (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, qualified_name TEXT NOT NULL, file_path TEXT NOT NULL, language TEXT NOT NULL, start_line INTEGER NOT NULL, end_line INTEGER NOT NULL, start_column INTEGER NOT NULL, end_column INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-          CREATE TABLE edges (id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, target TEXT NOT NULL, kind TEXT NOT NULL);
-          CREATE TABLE files (path TEXT PRIMARY KEY, content_hash TEXT NOT NULL);
-          CREATE TABLE unresolved_refs (id INTEGER PRIMARY KEY AUTOINCREMENT, from_node_id TEXT NOT NULL);
-          CREATE TABLE name_segment_vocab (segment TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY (segment, name)) WITHOUT ROWID;
-          CREATE TABLE synthesis_inputs (file_path TEXT PRIMARY KEY);
-          CREATE TABLE project_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL);
-        `);
-      } finally {
-        db.close();
-      }
+    const findCodeFactsDb = (stateDir: string): string => {
+      const reposDir = join(stateDir, 'repositories');
+      const repoEntries = readdirSync(reposDir);
+      expect(repoEntries.length).toBeGreaterThanOrEqual(1);
+      const dbPath = join(reposDir, repoEntries[0]!, 'code-facts.sqlite');
+      expect(lstatSync(dbPath).isFile()).toBe(true);
+      return dbPath;
     };
-    const ignoreLinkCase = makeRepo('ignorelink');
-    const externalIgnore = join(externalDir, 'external.gitignore');
-    writeFileSync(externalIgnore, '# CodeGraph data files\n*.db\n');
-    mkdirSync(join(ignoreLinkCase.repo, '.codegraph'), { recursive: true });
-    writeCodeGraphSchemaDb(join(ignoreLinkCase.repo, '.codegraph/codegraph.db'));
-    symlinkSync(externalIgnore, join(ignoreLinkCase.repo, '.codegraph/.gitignore'));
-    const ignoreLinkRes = runSeed(ignoreLinkCase.repo, ignoreLinkCase.env);
-    expect(ignoreLinkRes.status).toBe(1);
-    expect(ignoreLinkRes.stderr).toContain('.codegraph/.gitignore must be a regular file');
-    expect(readFileSync(externalIgnore, 'utf8')).toBe('# CodeGraph data files\n*.db\n');
 
-    // 6. Stale-default .codegraph/.gitignore that CodeGraph would overwrite refused.
-    const staleIgnoreCase = makeRepo('staleignore');
-    mkdirSync(join(staleIgnoreCase.repo, '.codegraph'), { recursive: true });
-    writeCodeGraphSchemaDb(join(staleIgnoreCase.repo, '.codegraph/codegraph.db'));
-    writeFileSync(join(staleIgnoreCase.repo, '.codegraph/.gitignore'), '# CodeGraph data files\n*.db\n');
-    const staleIgnoreRes = runSeed(staleIgnoreCase.repo, staleIgnoreCase.env);
-    expect(staleIgnoreRes.status).toBe(1);
-    expect(staleIgnoreRes.stderr).toContain('stale-default pattern');
-    expect(readFileSync(join(staleIgnoreCase.repo, '.codegraph/.gitignore'), 'utf8')).toBe('# CodeGraph data files\n*.db\n');
-
-    // 7. Non-SQLite user file at .codegraph/codegraph.db refused without modifying bytes.
-    const foreignDbCase = makeRepo('foreigndb');
-    mkdirSync(join(foreignDbCase.repo, '.codegraph'), { recursive: true });
-    writeFileSync(join(foreignDbCase.repo, '.codegraph/codegraph.db'), 'not-a-sqlite-database\n');
-    const foreignDbRes = runSeed(foreignDbCase.repo, foreignDbCase.env);
-    expect(foreignDbRes.status).toBe(1);
-    expect(foreignDbRes.stderr).toContain('not a valid SQLite 3 database');
-    expect(readFileSync(join(foreignDbCase.repo, '.codegraph/codegraph.db'), 'utf8')).toBe('not-a-sqlite-database\n');
-
-    // 7b. Real pinned-provider test: foreign SQLite DB WITH a `nodes` table is refused without writes or sidecars.
-    const foreignNodesCase = makeRepo('foreignnodes');
-    const foreignNodesDir = join(foreignNodesCase.repo, '.codegraph');
-    mkdirSync(foreignNodesDir, { recursive: true });
-    const foreignNodesPath = join(foreignNodesDir, 'codegraph.db');
-    const foreignNodesDb = new Database(foreignNodesPath);
-    foreignNodesDb.exec('CREATE TABLE nodes (id TEXT PRIMARY KEY, label TEXT); INSERT INTO nodes VALUES ("u1", "keep");');
-    foreignNodesDb.close();
-    const foreignBytesBefore = readFileSync(foreignNodesPath);
-    const foreignEntriesBefore = readdirSync(foreignNodesDir).sort();
-    const foreignNodesRes = runSeed(foreignNodesCase.repo, foreignNodesCase.env);
-    expect(foreignNodesRes.status).toBe(1);
-    expect(foreignNodesRes.stderr).toContain('CodeGraph 1.6.4 schema');
-    expect(readFileSync(foreignNodesPath)).toEqual(foreignBytesBefore);
-    expect(readdirSync(foreignNodesDir).sort()).toEqual(foreignEntriesBefore);
-
-    // 8. Valid clean repository succeeds through public CLI (stripping caller CODEGRAPH_DIR) and refreshes on a second run.
+    // 1. Valid clean repository succeeds through public CLI with zero worktree writes, leaving any pre-existing unrelated `.codegraph/` untouched.
     const cleanCase = makeRepo('clean');
-    const cleanRes = runSeed(cleanCase.repo, { ...cleanCase.env, CODEGRAPH_DIR: '.codegraph-custom' });
+    mkdirSync(join(cleanCase.repo, '.codegraph'), { recursive: true });
+    writeFileSync(join(cleanCase.repo, '.codegraph/user.txt'), 'keep untouched\n');
+    const cleanRes = runSeed(cleanCase.repo, cleanCase.env);
     expect(cleanRes.status, `${cleanRes.stderr}\n${cleanRes.stdout}`).toBe(0);
     expect(JSON.parse(cleanRes.stdout)).toMatchObject({
       schemaVersion: 'archcontext.envelope/v1',
@@ -364,10 +270,11 @@ describe('rh arch', () => {
       requestId: 'index.seed',
       data: { schemaVersion: 'archcontext.index-seed/v1', worktreeRole: 'primary' },
     });
-    expect(lstatSync(join(cleanCase.repo, '.codegraph/codegraph.db')).isFile()).toBe(true);
-    expect(existsSync(join(cleanCase.repo, '.codegraph-custom'))).toBe(false);
+    expect(readdirSync(join(cleanCase.repo, '.codegraph'))).toEqual(['user.txt']);
+    expect(readFileSync(join(cleanCase.repo, '.codegraph/user.txt'), 'utf8')).toBe('keep untouched\n');
+    rmSync(join(cleanCase.repo, '.codegraph'), { recursive: true, force: true });
 
-    // Second primary refresh against the real CodeGraph 1.6.4 initialized DB passes schema verification and succeeds.
+    // Second primary refresh writes code-facts.sqlite only under ARCHCONTEXT_STATE_DIR and leaves worktree clean.
     const refreshRes = runSeed(cleanCase.repo, cleanCase.env);
     expect(refreshRes.status, `${refreshRes.stderr}\n${refreshRes.stdout}`).toBe(0);
     expect(JSON.parse(refreshRes.stdout)).toMatchObject({
@@ -376,40 +283,9 @@ describe('rh arch', () => {
       requestId: 'index.seed',
       data: { schemaVersion: 'archcontext.index-seed/v1', mode: 'primary-refresh', worktreeRole: 'primary' },
     });
-
-    // 8b. Real pinned-provider test: nested Git checkout with schemaless SQLite DB inside an initialized parent checkout
-    // refuses before CodeGraph can walk up to the parent and overwrite parent's stale-default .codegraph/.gitignore.
-    const parentIgnorePath = join(cleanCase.repo, '.codegraph/.gitignore');
-    const originalParentIgnore = readFileSync(parentIgnorePath, 'utf8');
-    writeFileSync(parentIgnorePath, '# CodeGraph data files\n*.db\n');
-    const parentDbBefore = readFileSync(join(cleanCase.repo, '.codegraph/codegraph.db'));
-    const nestedChild = join(cleanCase.repo, 'nested-child');
-    mkdirSync(join(nestedChild, '.codegraph'), { recursive: true });
-    fixtureGit(nestedChild, ['init', '-q']);
-    fixtureWrite(nestedChild, 'index.ts', 'export const child = 1;\n');
-    fixtureCommit(nestedChild);
-    const childDbPath = join(nestedChild, '.codegraph/codegraph.db');
-    const childDb = new Database(childDbPath);
-    childDb.exec('CREATE TABLE user_notes (id INTEGER PRIMARY KEY);');
-    childDb.close();
-    const childBytesBefore = readFileSync(childDbPath);
-    const childEntriesBefore = readdirSync(join(nestedChild, '.codegraph')).sort();
-    const nestedRes = runSeed(nestedChild, cleanCase.env);
-    expect(nestedRes.status).toBe(1);
-    expect(nestedRes.stderr).toContain('CodeGraph 1.6.4 schema');
-    expect(readFileSync(childDbPath)).toEqual(childBytesBefore);
-    expect(readdirSync(join(nestedChild, '.codegraph')).sort()).toEqual(childEntriesBefore);
-    expect(readFileSync(parentIgnorePath, 'utf8')).toBe('# CodeGraph data files\n*.db\n');
-    expect(readFileSync(join(cleanCase.repo, '.codegraph/codegraph.db'))).toEqual(parentDbBefore);
-    writeFileSync(parentIgnorePath, originalParentIgnore);
-    rmSync(nestedChild, { recursive: true, force: true });
-
-    // 8c. Real pinned-provider test: valid SQLite sidecars copied from ANOTHER database (-wal alone, -shm alone,
-    // -wal + -shm pair, and -journal) beside a valid CodeGraph DB are refused unconditionally, preserving exact bytes.
-    const cleanCgDir = join(cleanCase.repo, '.codegraph');
-    const cleanDbPath = join(cleanCgDir, 'codegraph.db');
-    // Confirm clean seeded repo already has zero lingering sidecars after rh arch index seed.
-    expect(readdirSync(cleanCgDir).sort()).toEqual(['.gitignore', 'codegraph.db']);
+    expect(existsSync(join(cleanCase.repo, '.codegraph'))).toBe(false);
+    expect(fixtureGit(cleanCase.repo, ['status', '--ignored', '--porcelain'])).toBe('');
+    const cleanCaseCodeFactsPath = findCodeFactsDb(cleanCase.stateDir);
 
     const foreignWalSource = mkdtempSync(join(tmpdir(), 'repo-harness-foreign-wal-'));
     roots.push(foreignWalSource);
@@ -426,49 +302,35 @@ describe('rh arch', () => {
       foreignSourceDb.close();
     }
 
-    const sidecarCases: Array<{ files: Array<[string, Buffer]>; expected: string }> = [
-      { files: [['codegraph.db-wal', foreignWalBytes]], expected: '.codegraph/codegraph.db-wal is present' },
-      { files: [['codegraph.db-shm', foreignShmBytes]], expected: '.codegraph/codegraph.db-shm is present' },
-      { files: [['codegraph.db-wal', foreignWalBytes], ['codegraph.db-shm', foreignShmBytes]], expected: '.codegraph/codegraph.db-wal is present' },
-      { files: [['codegraph.db-journal', Buffer.from('foreign-journal-user-data\n')]], expected: '.codegraph/codegraph.db-journal is present' },
-    ];
-    for (const sc of sidecarCases) {
-      for (const [name, payload] of sc.files) writeFileSync(join(cleanCgDir, name), payload);
-      const dbBefore = readFileSync(cleanDbPath);
-      const entriesBefore = readdirSync(cleanCgDir).sort();
-      const sidecarRes = runSeed(cleanCase.repo, cleanCase.env);
-      expect(sidecarRes.status).toBe(1);
-      expect(sidecarRes.stderr).toContain(sc.expected);
-      for (const [name, payload] of sc.files) expect(readFileSync(join(cleanCgDir, name)).equals(payload)).toBe(true);
-      expect(readFileSync(cleanDbPath)).toEqual(dbBefore);
-      expect(readdirSync(cleanCgDir).sort()).toEqual(entriesBefore);
-      for (const [name] of sc.files) rmSync(join(cleanCgDir, name), { force: true });
-    }
-
-    // 8d. Real pinned-provider test: sibling checkouts `project` and `project ` (trailing space) —
+    // 2. Sibling checkouts `project` and `project ` (trailing space) —
     // invoking public `rh arch index seed` in `project ` (or a subdir of it) fails closed without touching `project`.
     const wsParent = mkdtempSync(join(tmpdir(), 'repo-harness-ws-sibling-'));
     roots.push(wsParent);
     const cleanSibling = join(wsParent, 'project');
     const spacedSibling = join(wsParent, 'project ');
+    const siblingStateDir = mkdtempSync(join(tmpdir(), 'repo-harness-ws-sibling-state-'));
+    roots.push(siblingStateDir);
+    const siblingEnv = { ...cleanCase.env, ARCHCONTEXT_STATE_DIR: siblingStateDir };
     for (const dir of [cleanSibling, spacedSibling]) {
       mkdirSync(join(dir, 'src'), { recursive: true });
       fixtureGit(dir, ['init', '-q']);
       fixtureWrite(dir, 'src/index.ts', 'export const ok = 1;\n');
       fixtureCommit(dir);
     }
-    const cleanSiblingSeed = runSeed(cleanSibling, cleanCase.env);
+    const cleanSiblingSeed = runSeed(cleanSibling, siblingEnv);
     expect(cleanSiblingSeed.status, `${cleanSiblingSeed.stderr}\n${cleanSiblingSeed.stdout}`).toBe(0);
-    const siblingDbBefore = readFileSync(join(cleanSibling, '.codegraph/codegraph.db'));
+    expect(existsSync(join(cleanSibling, '.codegraph'))).toBe(false);
+    const siblingDbPath = findCodeFactsDb(siblingStateDir);
+    const siblingDbBefore = readFileSync(siblingDbPath);
     for (const cwdTarget of [spacedSibling, join(spacedSibling, 'src')]) {
-      const spacedRes = runSeed(cwdTarget, cleanCase.env);
+      const spacedRes = runSeed(cwdTarget, siblingEnv);
       expect(spacedRes.status).toBe(1);
       expect(spacedRes.stderr).toContain('whitespace');
-      expect(readFileSync(join(cleanSibling, '.codegraph/codegraph.db'))).toEqual(siblingDbBefore);
+      expect(readFileSync(siblingDbPath)).toEqual(siblingDbBefore);
       expect(existsSync(join(spacedSibling, '.codegraph'))).toBe(false);
     }
 
-    // 8e. Real pinned archctx@0.18.6 read-only commands leave zero SQLite sidecars so subsequent public seed succeeds.
+    // 3. Real pinned archctx@0.19.1 read-only commands leave zero worktree files so subsequent public seed succeeds.
     const readChecks: Array<{ args: readonly string[]; allowedStatuses: readonly number[] }> = [
       { args: ['doctor', '--json'], allowedStatuses: [0] },
       { args: ['prepare', '--task', 'verify-zero-sidecars', '--json'], allowedStatuses: [0] },
@@ -484,15 +346,15 @@ describe('rh arch', () => {
         timeout: 60_000,
       });
       expect(check.allowedStatuses, `rh arch ${check.args.join(' ')}: ${readRes.stderr}\n${readRes.stdout}`).toContain(readRes.status ?? -1);
-      expect(readRes.stderr).not.toContain('RH_CODEGRAPH_DESTINATION_UNSAFE');
       expect(readRes.stdout).not.toContain('missing .archcontext/product.yaml');
-      expect(readdirSync(cleanCgDir).sort()).toEqual(['.gitignore', 'codegraph.db']);
+      expect(existsSync(join(cleanCase.repo, '.codegraph'))).toBe(false);
+      expect(fixtureGit(cleanCase.repo, ['status', '--ignored', '--porcelain'])).toBe('');
     }
     const reseedRes = runSeed(cleanCase.repo, cleanCase.env);
     expect(reseedRes.status, `${reseedRes.stderr}\n${reseedRes.stdout}`).toBe(0);
-    expect(readdirSync(cleanCgDir).sort()).toEqual(['.gitignore', 'codegraph.db']);
+    expect(existsSync(join(cleanCase.repo, '.codegraph'))).toBe(false);
 
-    // 8f. Real POSIX sibling checkouts `project` and `project\r` (literal CR suffix):
+    // 4. Real POSIX sibling checkouts `project` and `project\r` (literal CR suffix):
     // invoking public `rh arch index seed` in `project\r` (or a subdir of it) fails closed without touching `project`.
     if (process.platform !== 'win32') {
       const crSibling = join(wsParent, 'project\r');
@@ -501,19 +363,19 @@ describe('rh arch', () => {
       fixtureWrite(crSibling, 'src/index.ts', 'export const cr = 1;\n');
       fixtureCommit(crSibling);
       for (const cwdTarget of [crSibling, join(crSibling, 'src')]) {
-        const crRes = runSeed(cwdTarget, cleanCase.env);
+        const crRes = runSeed(cwdTarget, siblingEnv);
         expect(crRes.status).toBe(1);
         expect(crRes.stderr).toContain('control characters');
-        expect(readFileSync(join(cleanSibling, '.codegraph/codegraph.db'))).toEqual(siblingDbBefore);
+        expect(readFileSync(siblingDbPath)).toEqual(siblingDbBefore);
         expect(existsSync(join(crSibling, '.codegraph'))).toBe(false);
       }
-      const crEnvRes = runSeed(cleanSibling, { ...cleanCase.env, GIT_WORK_TREE: crSibling });
+      const crEnvRes = runSeed(cleanSibling, { ...siblingEnv, GIT_WORK_TREE: crSibling });
       expect(crEnvRes.status).toBe(1);
-      expect(readFileSync(join(cleanSibling, '.codegraph/codegraph.db'))).toEqual(siblingDbBefore);
+      expect(readFileSync(siblingDbPath)).toEqual(siblingDbBefore);
       expect(existsSync(join(crSibling, '.codegraph'))).toBe(false);
     }
 
-    // 8g. Real lockfile-installed archctx@0.18.6 fails closed on an unrelated SQLite DB with overlapping table names
+    // 5. Real lockfile-installed archctx@0.19.1 fails closed on an unrelated SQLite DB with overlapping table names
     // (preserving exact DB, -wal, and -shm bytes when ARCHCONTEXT_LOCAL_STORE_PATH is passed via rh arch).
     const foreignStoreDir = mkdtempSync(join(tmpdir(), 'repo-harness-foreign-store-'));
     roots.push(foreignStoreDir);
@@ -671,7 +533,7 @@ describe('rh arch', () => {
       expect(readFileSync(targetLockPath, 'utf8')).toBe(targetLockPayload);
     }
 
-    // 8h. Real lockfile-installed archctx@0.18.6 fails closed when a WAL DB holds legacy v1 core tables +
+    // 6. Real lockfile-installed archctx@0.19.1 fails closed when a WAL DB holds legacy v1 core tables +
     // custom/spoofed objects, or matches v1/v2 cache column layouts alongside generated columns and custom indexes.
     const legacyCoreSql = `
       PRAGMA journal_mode = WAL;
@@ -961,30 +823,7 @@ describe('rh arch', () => {
     expect(readFileSync(unrelatedFile).equals(unrelatedPayload)).toBe(true);
     rmSync(unrelatedFile, { force: true });
 
-    // 9. Non-PID / empty user files at codegraph.lock and codegraph.lock.break refused on real primary index without unlinking.
-    const lockPath = join(cleanCase.repo, '.codegraph/codegraph.lock');
-    writeFileSync(lockPath, 'user notes — do not delete\n');
-    const textLockRes = runSeed(cleanCase.repo, cleanCase.env);
-    expect(textLockRes.status).toBe(1);
-    expect(textLockRes.stderr).toContain('PID lock format');
-    expect(readFileSync(lockPath, 'utf8')).toBe('user notes — do not delete\n');
-
-    writeFileSync(lockPath, '');
-    const emptyLockRes = runSeed(cleanCase.repo, cleanCase.env);
-    expect(emptyLockRes.status).toBe(1);
-    expect(emptyLockRes.stderr).toContain('PID lock format');
-    expect(existsSync(lockPath)).toBe(true);
-    rmSync(lockPath);
-
-    const breakLockPath = join(cleanCase.repo, '.codegraph/codegraph.lock.break');
-    writeFileSync(breakLockPath, 'custom break file\n');
-    const breakLockRes = runSeed(cleanCase.repo, cleanCase.env);
-    expect(breakLockRes.status).toBe(1);
-    expect(breakLockRes.stderr).toContain('PID lock format');
-    expect(readFileSync(breakLockPath, 'utf8')).toBe('custom break file\n');
-    rmSync(breakLockPath);
-
-    // 10. Nested subdir blocked by GIT_CEILING_DIRECTORIES fails closed instead of falling back to cwd while archctx walks up.
+    // 7. Nested subdir blocked by GIT_CEILING_DIRECTORIES fails closed instead of falling back to cwd while archctx walks up.
     const ceilingRes = runSeed(join(cleanCase.repo, 'src/module'), {
       ...cleanCase.env,
       GIT_CEILING_DIRECTORIES: cleanCase.repo,
@@ -992,27 +831,27 @@ describe('rh arch', () => {
     expect(ceilingRes.status).toBe(1);
     expect(ceilingRes.stderr).toContain('git rev-parse --show-toplevel failed');
 
-    // 11. Non-Git directory fails closed without invoking archctx.
+    // 8. Non-Git directory fails closed without invoking archctx.
     const nonGitDir = mkdtempSync(join(tmpdir(), 'repo-harness-seed-nongit-'));
     roots.push(nonGitDir);
     const nonGitRes = runSeed(nonGitDir, cleanCase.env);
     expect(nonGitRes.status).toBe(1);
     expect(nonGitRes.stderr).toContain('git rev-parse --show-toplevel failed');
 
-    // 12. Two real checkouts: inherited GIT_DIR + GIT_WORK_TREE pointing to another valid repo fails closed
-    // before index seed touches either checkout's .codegraph/codegraph.db.
-    const cleanCaseDbBefore = readFileSync(join(cleanCase.repo, '.codegraph/codegraph.db'));
+    // 9. Two real checkouts: inherited GIT_DIR + GIT_WORK_TREE pointing to another valid repo fails closed
+    // before index seed touches either checkout's code-facts store.
+    const cleanCaseDbBefore = readFileSync(cleanCaseCodeFactsPath);
     const crossCheckoutEnvRes = runSeed(cleanSibling, {
-      ...cleanCase.env,
+      ...siblingEnv,
       GIT_DIR: join(cleanCase.repo, '.git'),
       GIT_WORK_TREE: cleanCase.repo,
     });
     expect(crossCheckoutEnvRes.status).toBe(1);
     expect(crossCheckoutEnvRes.stderr).toContain('ambiguous Git repository root');
-    expect(readFileSync(join(cleanSibling, '.codegraph/codegraph.db'))).toEqual(siblingDbBefore);
-    expect(readFileSync(join(cleanCase.repo, '.codegraph/codegraph.db'))).toEqual(cleanCaseDbBefore);
+    expect(readFileSync(siblingDbPath)).toEqual(siblingDbBefore);
+    expect(readFileSync(cleanCaseCodeFactsPath)).toEqual(cleanCaseDbBefore);
 
-    // 13. Non-Git directory with inherited GIT_DIR + GIT_WORK_TREE pointing to another valid repo also fails closed.
+    // 10. Non-Git directory with inherited GIT_DIR + GIT_WORK_TREE pointing to another valid repo also fails closed.
     const nonGitCrossEnvRes = runSeed(nonGitDir, {
       ...cleanCase.env,
       GIT_DIR: join(cleanCase.repo, '.git'),
@@ -1020,6 +859,6 @@ describe('rh arch', () => {
     });
     expect(nonGitCrossEnvRes.status).toBe(1);
     expect(nonGitCrossEnvRes.stderr).toContain('ambiguous Git repository root');
-    expect(readFileSync(join(cleanCase.repo, '.codegraph/codegraph.db'))).toEqual(cleanCaseDbBefore);
+    expect(readFileSync(cleanCaseCodeFactsPath)).toEqual(cleanCaseDbBefore);
   }, 240_000);
 });

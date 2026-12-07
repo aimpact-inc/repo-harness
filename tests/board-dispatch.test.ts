@@ -21,7 +21,7 @@ import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, defaultSeatsConfig, getSeatC
 import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../src/core/board/source';
 import parentFixture from './fixtures/board/parent-1474.graphql.json';
 import { agyCatalogScript } from './helpers/agy-cli-fixture';
-import { boardRestFixture } from './helpers/board-rest-fixture';
+import { boardGraphqlFixture, boardRestFixture, profileEnv } from './helpers/board-rest-fixture';
 import { initGitRepo, run, tmpWorkspace, withTempRepo } from './helpers/repo-fixture';
 
 const NORMAL: SeatAccountQuotas = {
@@ -59,7 +59,7 @@ function read(subIssues: BoardSubIssueReadV1[], limit = 4, order: Order = ORDER)
 }
 const reasons = (plan: ReturnType<typeof planDispatch>) => plan.decisions.map(d => d.action === 'skip' ? `${d.issue}:${d.reason}` : `${d.issue}:dispatch`);
 const dispatchGh = (fixture: Record<string, unknown>) => (args: readonly string[]) =>
-  boardRestFixture(args, [fixture]) ?? { status: 2, stdout: '', stderr: `unexpected gh call: ${args.join(' ')}` };
+  boardGraphqlFixture(args, [fixture]) ?? boardRestFixture(args, [fixture]) ?? { status: 2, stdout: '', stderr: `unexpected gh call: ${args.join(' ')}` };
 
 function routeDispatchGh(labels: readonly string[], plan: string) {
   const issuePath = 'repos/o/r/issues';
@@ -72,16 +72,49 @@ function routeDispatchGh(labels: readonly string[], plan: string) {
   const children = labels.map((label, index) => ({
     ...record(index + 1, `issue ${index + 1}`, [label], 0, 0), parent_issue_url: `${api}/100`,
   }));
+  const graphqlParent = {
+    data: {
+      repository: {
+        databaseId: 1, nameWithOwner: 'o/r', defaultBranchRef: { name: 'main' },
+        issue: {
+          number: 100, title: 'parent', url: 'https://github.com/o/r/issues/100', state: 'OPEN',
+          labels: { pageInfo: { hasNextPage: false }, nodes: [] }, milestone: null,
+          comments: {
+            pageInfo: { hasPreviousPage: false, startCursor: null },
+            nodes: [coordinator, comment(plan)].map(entry => ({
+              url: entry.url, createdAt: entry.created_at, authorAssociation: entry.author_association, body: entry.body,
+            })),
+          },
+          subIssues: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: labels.map((label, index) => ({
+              number: index + 1, title: `issue ${index + 1}`, url: `https://github.com/o/r/issues/${index + 1}`, state: 'OPEN', body: '',
+              repository: { nameWithOwner: 'o/r' },
+              labels: { pageInfo: { hasNextPage: false }, nodes: [{ name: label }] }, milestone: null,
+              comments: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
+              blockedBy: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+              timelineItems: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
+            })),
+          },
+        },
+      },
+      repairs: { issueCount: 0, nodes: [] },
+    },
+  };
   const repository = { id: 1, full_name: 'o/r', default_branch: 'main' };
+  const parentCommentRows = [coordinator, comment(plan)].map(({ url, ...entry }) => ({ ...entry, html_url: url }));
   const responses = new Map<string, unknown>([
     ['repos/o/r', repository],
     ['repos/{owner}/{repo}', repository],
     [`${issuePath}/100`, record(100, 'parent', [], 2, labels.length)],
     [`${issuePath}/100/sub_issues?per_page=50`, [children]],
-    [`${issuePath}/100/comments?per_page=20&page=1`, [coordinator, comment(plan)].map(({ url, ...entry }) => ({ ...entry, html_url: url }))],
+    [`${issuePath}/100/comments?per_page=20&page=1`, parentCommentRows],
+    [`${issuePath}/100/comments?per_page=100&page=1`, parentCommentRows.map(entry => ({ html_url: entry.html_url, performed_via_github_app: null }))],
     ...children.map(child => [`${issuePath}/${child.number}/timeline?per_page=20&page=1`, []] as const),
   ]);
   return (args: readonly string[]) => {
+    const gql = boardGraphqlFixture(args, [graphqlParent]);
+    if (gql !== undefined) return gql;
     const endpoint = args[3] ?? '';
     const value = endpoint.startsWith('search/issues?q=')
       ? { total_count: 0, incomplete_results: false, items: [] }
@@ -209,7 +242,7 @@ test('dispatch reads the full REST issue thread when a park and a claim release 
       repo_root: home, repository: repository.nameWithOwner, parent: parent.number,
       host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
       launch: async () => { throw new Error('dry run tried to launch a seat'); },
-      dry_run: true, bundle: null, env: { HOME: home, PATH: home },
+      dry_run: true, bundle: null, env: { ...profileEnv(home, 'cloud'), PATH: home },
       gh_runner: args => {
         const endpoint = args.find(arg => arg.startsWith(`repos/${repository.nameWithOwner}/issues/${number}/comments?`));
         if (endpoint !== undefined) commentPages.push(endpoint);
@@ -564,7 +597,9 @@ exit 2
 `, { mode: 0o755 });
     writeFileSync(fakeGh, `#!${process.execPath}
 import { readFileSync } from 'node:fs';
-const reply = (${boardRestFixture.toString()})(process.argv.slice(2), [JSON.parse(readFileSync(${JSON.stringify(fixtureFile)}, 'utf8'))]);
+const fixture = [JSON.parse(readFileSync(${JSON.stringify(fixtureFile)}, 'utf8'))];
+const args = process.argv.slice(2);
+const reply = (${boardGraphqlFixture.toString()})(args, fixture) ?? (${boardRestFixture.toString()})(args, fixture);
 if (!reply) process.exit(2);
 process.stdout.write(reply.stdout);
 `, { mode: 0o755 });

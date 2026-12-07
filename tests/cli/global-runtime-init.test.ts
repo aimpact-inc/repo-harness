@@ -18,8 +18,8 @@ import { applySeatsSettings, readSeatsConfiguration } from '../../src/effects/bo
 import { runCli } from '../../src/cli/index';
 import { registerArchitecturePlugin, resolveOptionalRuntimeDeps, runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
 import { bunStubPath, copyPackageRuntimeFixture, writeBunWrapper, writeShellExecutableFixture } from '../helpers/repo-fixture';
-import { ARCHCONTEXT_NODE_RANGE, ARCHITECTURE_DOCS_RENDERER_VERSION } from 'archctx-contracts';
-import { dependencies, devDependencies } from '../../package.json';
+import { ARCHCONTEXT_NODE_RANGE, ARCHITECTURE_DOCS_RENDERER_VERSION, productVersionManifest } from 'archctx-contracts';
+import { dependencies } from '../../package.json';
 import { installStateFixturePath, recordInstallOwnership, recordPluginSelection, RETIRED_CLI_LINES, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { writeFakeHc } from '../helpers/fake-hc';
 import { beginInstallHostTransaction, installProfileHostMutationPaths, installProfileTransactionPaths, installStateStatus, readInstallState, RETIRED_WAZA_RULE_FILES, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
@@ -53,7 +53,7 @@ afterAll(() => {
 // The fake managed install follows the repository pins, so an upgrade needs no fixture edit.
 const ARCHCTX_PIN = dependencies.archctx;
 const ARCHCTX_CONTRACTS_PIN = dependencies['archctx-contracts'];
-const CODEGRAPH_PIN = devDependencies['@colbymchenry/codegraph'];
+const { packageName: CODE_FACTS_GRAMMAR_PKG, version: CODE_FACTS_GRAMMAR_PIN } = productVersionManifest().runtime.codeFacts.grammars;
 const CLI = join(ROOT, 'src/cli/index.ts');
 const OBSIDIAN_PROVIDER = 'kepano/obsidian-skills#a1dc48e68138490d522c04cbf5822214c6eb1202';
 const FULL_PLUGINS = ['architecture', 'cross-review', 'mcp', 'operator', 'peer-runtime', 'platform', 'product', 'strategy-memory'] as const;
@@ -811,7 +811,7 @@ function setupManagedRuntimeReadback(temporaryRoot: string, home: string, fakeBi
   seedGlobalPackageFixture({ HOME: home, BUN_INSTALL: join(home, '.bun') }, { mutable: true });
   mkdirSync(join(archctx, 'bin'), { recursive: true });
   mkdirSync(join(globalModules, 'archctx-contracts'), { recursive: true });
-  mkdirSync(join(globalModules, '@colbymchenry', 'codegraph'), { recursive: true });
+  mkdirSync(join(globalModules, CODE_FACTS_GRAMMAR_PKG), { recursive: true });
   writeFileSync(join(harness, 'package.json'), JSON.stringify({
     name: 'repo-harness',
     version: harnessVersion,
@@ -822,11 +822,11 @@ function setupManagedRuntimeReadback(temporaryRoot: string, home: string, fakeBi
     version: ARCHCTX_PIN,
     engines: { node: ARCHCONTEXT_NODE_RANGE },
     bin: { archctx: './bin/archctx.mjs' },
-    dependencies: { '@colbymchenry/codegraph': CODEGRAPH_PIN },
+    dependencies: { [CODE_FACTS_GRAMMAR_PKG]: CODE_FACTS_GRAMMAR_PIN },
   }));
   writeExecutable(temporaryRoot, join(archctx, 'bin', 'archctx.mjs'), '#!/usr/bin/env node\n');
   writeFileSync(join(globalModules, 'archctx-contracts', 'package.json'), JSON.stringify({ name: 'archctx-contracts', version: ARCHCTX_CONTRACTS_PIN }));
-  writeFileSync(join(globalModules, '@colbymchenry', 'codegraph', 'package.json'), JSON.stringify({ name: '@colbymchenry/codegraph', version: CODEGRAPH_PIN }));
+  writeFileSync(join(globalModules, CODE_FACTS_GRAMMAR_PKG, 'package.json'), JSON.stringify({ name: CODE_FACTS_GRAMMAR_PKG, version: CODE_FACTS_GRAMMAR_PIN }));
   const systemNode = spawnSync('node', ['-p', 'process.execPath'], { encoding: 'utf-8' }).stdout.trim();
   writeExecutable(temporaryRoot, join(fakeBin, 'node'), [
     '#!/bin/bash',

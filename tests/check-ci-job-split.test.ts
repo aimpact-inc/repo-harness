@@ -11,7 +11,7 @@ import { assemble, FRAGMENT_PATH_FORM, fragmentPaths, isFragmentPath, KEPT_FILE,
 import { ARCHITECTURE_JOB, ARCHITECTURE_SUMMARY_PATH } from '../scripts/report-ci';
 import type { ArchitectureDebtOutputV1 } from '../src/cli/commands/architecture-debt-report';
 import { ARCHCTX_REQUIRED_VERSION } from '../src/core/architecture/projection';
-import { ArchctxClient, indexPackageLocalCodeGraph } from '../src/effects/architecture/archctx-provider';
+import { ArchctxClient, runArchctxIndexSeed } from '../src/effects/architecture/archctx-provider';
 import { fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository } from './helpers/module-repository';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -1209,7 +1209,7 @@ describe('architecture lanes', () => {
     constraintIds: [LAYER_DIRECTION, PLUGIN_INTERNALS], importEdgeCount: 5521, unresolvedImports: [], violations: [constraintViolation(LAYER_DIRECTION)], ...fields } });
 
   // Run the real lane with fixture CLI results, or route its debt command to a real checkout.
-  function runLane(args: string[], fixture: { debt?: string; debtCheckout?: { root: string; env: NodeJS.ProcessEnv }; debtExit?: number; check?: string; checkExit?: number; codegraphExit?: number; constraints?: string; summary?: boolean; history?: Array<{ manifest: boolean; hoursAgo: number }>; clockStart?: number; shallow?: boolean; gitFails?: string; changelog?: string; changelogExit?: number; links?: { dead: string[]; missing: string[] } }) {
+  function runLane(args: string[], fixture: { debt?: string; debtCheckout?: { root: string; env: NodeJS.ProcessEnv }; debtExit?: number; check?: string; checkExit?: number; indexSeedExit?: number; constraints?: string; summary?: boolean; history?: Array<{ manifest: boolean; hoursAgo: number }>; clockStart?: number; shallow?: boolean; gitFails?: string; changelog?: string; changelogExit?: number; links?: { dead: string[]; missing: string[] } }) {
     const root = mkdtempSync(join(tmpdir(), 'rh-ci-architecture-'));
     const bin = join(root, 'bin');
     try {
@@ -1245,10 +1245,16 @@ describe('architecture lanes', () => {
       writeFileSync(join(bin, 'bun'), [
         '#!/bin/bash',
         'if [[ "$1" == install ]]; then exit 0; fi',
+        'if [[ "$1" == src/cli/index.ts && "$2" == arch ]]; then',
+        '  if [[ -n "${ARCHCONTEXT_CODE_FACTS_STORE_PATH:-}" || -n "${ARCHCONTEXT_LOCAL_STORE_PATH:-}" ]]; then',
+        '    echo "leaked store path override into architecture command: $*" >&2; exit 98',
+        '  fi',
+        'fi',
+        `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == index && "$4" == seed ]]; then echo "$ARCHCONTEXT_STATE_DIR" >> ${JSON.stringify(join(root, 'index-seed-calls'))}; exit ${fixture.indexSeedExit ?? 0}; fi`,
         'if [[ -n "$RH_TEST_DEBT_CHECKOUT" && "$1" == src/cli/index.ts && "$2" == arch && "$3" == debt ]]; then',
         '  cd "$RH_TEST_DEBT_CHECKOUT" || exit 1',
         '  set -o pipefail',
-        '  "$RH_TEST_DEBT_BUN" "$RH_TEST_DEBT_CLI" "${@:2}" | tee "$RH_TEST_DEBT_JSON"',
+        '  if [[ -n "$RH_TEST_DEBT_STATE_DIR" ]]; then ARCHCONTEXT_STATE_DIR="$RH_TEST_DEBT_STATE_DIR" "$RH_TEST_DEBT_BUN" "$RH_TEST_DEBT_CLI" "${@:2}" | tee "$RH_TEST_DEBT_JSON"; else env -u ARCHCONTEXT_STATE_DIR "$RH_TEST_DEBT_BUN" "$RH_TEST_DEBT_CLI" "${@:2}" | tee "$RH_TEST_DEBT_JSON"; fi',
         '  exit $?',
         'fi',
         `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == constraints ]]; then cat ${JSON.stringify(join(root, 'constraints.json'))}; exit 0; fi`,
@@ -1258,11 +1264,10 @@ describe('architecture lanes', () => {
         `if [[ "$1" == src/cli/index.ts && "$2" == arch && "$3" == projection ]]; then touch ${JSON.stringify(join(root, 'checked'))}; cat ${JSON.stringify(join(root, 'check.json'))}; exit ${fixture.checkExit ?? 1}; fi`,
         `exec ${JSON.stringify(process.execPath)} "$@"`,
       ].join('\n'), { mode: 0o755 });
-      // `rh arch constraints check --json` runs through `bun`; npm exec must never run archctx.
+      // Built-in code facts run through `bun src/cli/index.ts arch index seed`; npm must never run in the architecture lanes.
       writeFileSync(join(bin, 'npm'), [
         '#!/bin/bash',
-        `if [[ "$4" == archctx ]]; then echo "unexpected raw npm exec archctx call" >&2; exit 99; fi`,
-        `exit ${fixture.codegraphExit ?? 0}`,
+        'echo "unexpected npm call: $*" >&2; exit 99',
       ].join('\n'), { mode: 0o755 });
       // The released-CHANGELOG check reads git; this stub records its arguments and reports fixture.results.
       writeFileSync(join(root, 'repo/scripts/check-changelog-released-sections.ts'), [
@@ -1279,17 +1284,22 @@ describe('architecture lanes', () => {
         cwd: join(root, 'repo'), encoding: 'utf8',
         env: {
           ...process.env, ...fixture.debtCheckout?.env,
+          ARCHCONTEXT_CODE_FACTS_STORE_PATH: join(root, 'leaked-code-facts.sqlite'),
+          ARCHCONTEXT_LOCAL_STORE_PATH: join(root, 'leaked-local.sqlite'),
           PATH: `${bin}:${process.env.PATH}`,
           RH_TEST_DEBT_CHECKOUT: fixture.debtCheckout?.root,
+          RH_TEST_DEBT_STATE_DIR: fixture.debtCheckout?.env.ARCHCONTEXT_STATE_DIR ?? '',
           RH_TEST_DEBT_BUN: process.execPath,
           RH_TEST_DEBT_CLI: join(ROOT, 'src/cli/index.ts'),
           RH_TEST_DEBT_JSON: debtOutput,
           ...(fixture.summary ? { ARCHITECTURE_SUMMARY: summaryPath } : {}),
         },
       });
+      const indexSeedCallsPath = join(root, 'index-seed-calls');
       return {
         status: result.status, stdout: result.stdout, stderr: result.stderr,
         checked: existsSync(join(root, 'checked')),
+        indexSeedCalls: existsSync(indexSeedCallsPath) ? readFileSync(indexSeedCallsPath, 'utf8').trim().split('\n').filter(Boolean) : [],
         debtOutput: existsSync(debtOutput) ? readFileSync(debtOutput, 'utf8') : null,
         debtArgs: existsSync(join(root, 'debt-args')) ? readFileSync(join(root, 'debt-args'), 'utf8').trim() : null,
         changelogArgs: existsSync(join(root, 'changelog-args')) ? readFileSync(join(root, 'changelog-args'), 'utf8').trim() : null,
@@ -1385,7 +1395,8 @@ describe('architecture lanes', () => {
       const checkout = layout === 'primary' ? root : join(scratch, 'linked');
       if (layout === 'linked') fixtureGit(root, ['worktree', 'add', '--detach', checkout, base]);
       const client = new ArchctxClient(checkout, ARCHCTX_REQUIRED_VERSION, { env });
-      indexPackageLocalCodeGraph(checkout, { env, policy });
+      runArchctxIndexSeed(checkout, { env, policy });
+      expect(existsSync(join(checkout, '.codegraph'))).toBe(false);
       const constraintReport = () => JSON.stringify(client.json(['constraints', 'check', '--json'], policy.timeoutMs));
       const pass = runLane(['architecture-advisory', '--base', base], { constraints: constraintReport(), debt: debt([]), check: noop, checkExit: 0 });
       expect(pass.status, pass.stdout + pass.stderr).toBe(0);
@@ -1399,7 +1410,8 @@ describe('architecture lanes', () => {
       fixtureWrite(checkout, 'src/module/read.ts', 'export function read() { return 2; }\n');
       rmSync(join(checkout, 'src/to-resolve.ts'));
       const head = fixtureCommit(checkout);
-      execFileSync(join(ROOT, 'node_modules/.bin/codegraph'), ['sync', '-q', '.'], { cwd: checkout, env });
+      runArchctxIndexSeed(checkout, { env, policy });
+      expect(existsSync(join(checkout, '.codegraph'))).toBe(false);
 
       const worktrees = fixtureGit(root, ['worktree', 'list', '--porcelain']);
       expect(existsSync(join(root, '.git/archcontext/codegraph'))).toBe(false);
@@ -1453,6 +1465,7 @@ describe('architecture lanes', () => {
     const result = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([]), check: noop, checkExit: 0 });
     expect(result.status, result.stderr).toBe(0);
     expect(result.checked).toBe(true);
+    expect(result.indexSeedCalls).toHaveLength(1);
     expect(warnings(result.stdout)).toEqual([]);
     expect(result.stdout).toContain('[ci] No new architecture debt.');
     expect(result.stdout).toContain('[ci] No hand-edited generated output in this PR.');
@@ -1493,8 +1506,9 @@ describe('architecture lanes', () => {
     expect(warnings(malformed.stdout)[0]).toContain('not an architecture debt report with a base');
 
     // Without code facts the debt and hand-edit checks only warn; the constraint gate fails.
-    const noFacts = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([debtItem(1)]), codegraphExit: 1 });
+    const noFacts = runLane(['architecture-advisory', '--base', 'abc123'], { debt: debt([debtItem(1)]), indexSeedExit: 1 });
     expect(noFacts.status, noFacts.stderr).toBe(1);
+    expect(noFacts.indexSeedCalls).toHaveLength(1);
     expect(noFacts.debtArgs).toBeNull();
     expect(noFacts.checked).toBe(false);
     expect(warnings(noFacts.stdout).map(line => line.split('::')[1])).toEqual(['warning title=Architecture debt check failed', 'warning title=Architecture check failed']);
