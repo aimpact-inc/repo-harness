@@ -32,6 +32,7 @@ interface ReleasedManagedValues {
     readonly legacySections: Readonly<Record<string, Fingerprints>>;
   };
   readonly hookRenderings: { readonly shimPlaceholder: string; readonly entries: readonly HookRendering[] };
+  readonly fleet: Readonly<Record<string, Fingerprints>>;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -93,6 +94,7 @@ export function readReleasedManagedValues(file: string): ReleasedManagedValues {
         return { event: string(entry.event, `${path}.event`), block: object(entry.block, `${path}.block`), hook };
       }),
     },
+    fleet: lists(root.fleet, "$.fleet", FINGERPRINT),
   };
 }
 
@@ -191,4 +193,9 @@ export function releasedHookRenderings(shimPaths: readonly string[]): { readonly
     return shimPaths.map((shim) => ({ ...entry, hook: { ...entry.hook, command: command.replaceAll(shimPlaceholder, shim) } }));
   });
   return { keys: new Set(resolved.map(hookRenderingKey)), commands: new Set(resolved.map((entry) => entry.hook.command as string)) };
+}
+
+/** A fleet file (`<host>/<file>`) whose exact bytes a release rendered. */
+export function isReleasedFleetFile(key: string, content: string | Buffer): boolean {
+  return has(own(released().fleet, key), sha256Prefixed(content));
 }

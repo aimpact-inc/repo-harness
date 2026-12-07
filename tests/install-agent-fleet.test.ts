@@ -8,7 +8,7 @@ import { MANAGED_AGENTS, WRITABLE_AGENTS } from '../src/effects/terminal/task-ro
 import { installProfileHostMutationPaths } from "../src/cli/installer/install-profile";
 
 import { recordInstallOwnership } from "./helpers/install-ownership";
-import { pathRecordKey, readPathRecords } from "../src/effects/host-config/path-records";
+import { pathRecordIsCurrent, pathRecordKey, readPathRecords } from "../src/effects/host-config/path-records";
 import { openHostConfigGate } from "../src/effects/host-config/gate";
 import { hostConfigPaths, putVault } from "../src/effects/host-config/store";
 import { observeEntryIdentity } from "../src/effects/host-config/whole-path";
@@ -997,6 +997,108 @@ describe("install-agent-fleet", () => {
         const lastBodyLine = sourceBody.slice(sourceBody.lastIndexOf("\n") + 1);
         expect(toml).toContain(`${lastBodyLine}'''`);
       }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("unrecorded 0.39.2 renders refresh to current sources and write six core path records without vault copies", () => {
+    const { root, home } = setupFakeHome("install-agent-fleet-unrecorded-released");
+    try {
+      const claudeDir = join(home, ".claude/agents");
+      const codexDir = join(home, ".codex/agents");
+      mkdirSync(claudeDir, { recursive: true });
+      mkdirSync(codexDir, { recursive: true });
+      const gitBlob = (spec: string) => {
+        const res = spawnSync("git", ["cat-file", "blob", spec], { cwd: ROOT });
+        expect(res.status, res.stderr.toString()).toBe(0);
+        return res.stdout;
+      };
+      for (const agent of AGENTS) {
+        writeFileSync(join(claudeDir, `${agent}.md`), gitBlob(`v0.39.2:agents/fleet/${agent}.md`));
+        writeFileSync(join(codexDir, `${agent}.toml`), gitBlob(`v0.39.2:.codex/agents/${agent}.toml`));
+      }
+      expect(readPathRecords({ HOME: home })).toEqual({});
+
+      const res = runInstaller(home, FLEET_SOURCE_DIR);
+      expect(res.status, `${res.stdout}\n${res.stderr}`).toBe(0);
+      expect(res.stdout).toContain("[fleet] claude/explorer.md: installed");
+      expect(res.stdout).toContain("[fleet] codex/explorer.toml: installed");
+      expect(res.stdout).toContain("[fleet] claude/deep-reasoner.md: up-to-date");
+      expect(res.stdout).toContain("[fleet] codex/deep-reasoner.toml: up-to-date");
+      expect(res.stdout).toContain("[fleet] claude/harness-evaluator.md: up-to-date");
+      expect(res.stdout).toContain("[fleet] codex/harness-evaluator.toml: up-to-date");
+
+      const records = readPathRecords({ HOME: home });
+      expect(Object.keys(records)).toHaveLength(6);
+      for (const agent of AGENTS) {
+        const claudeTarget = join(claudeDir, `${agent}.md`);
+        const codexTarget = join(codexDir, `${agent}.toml`);
+        expect(readFileSync(claudeTarget, "utf-8")).toBe(readFileSync(join(FLEET_SOURCE_DIR, `${agent}.md`), "utf-8"));
+        expect(readFileSync(codexTarget, "utf-8")).toBe(readFileSync(join(GOLDEN_CODEX_DIR, `${agent}.toml`), "utf-8"));
+        for (const target of [claudeTarget, codexTarget]) {
+          const key = pathRecordKey({ HOME: home }, target);
+          const record = records[key];
+          expect(record).toMatchObject({ owner: "core", kind: "created", baseline: { state: "unknown" } });
+          expect(record?.identity).toBeDefined();
+          expect(pathRecordIsCurrent(key, record!)).toBe(true);
+        }
+      }
+      expect(existsSync(join(home, ".repo-harness/config/vault"))).toBe(false);
+
+      const rerun = runInstaller(home, FLEET_SOURCE_DIR);
+      expect(rerun.status, `${rerun.stdout}\n${rerun.stderr}`).toBe(0);
+      for (const agent of AGENTS) {
+        expect(rerun.stdout).toContain(`[fleet] claude/${agent}.md: up-to-date`);
+        expect(rerun.stdout).toContain(`[fleet] codex/${agent}.toml: up-to-date`);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("unrecorded edited or near-match explorer.md and unrecorded symlink to a released render fail closed as drift and report non-up-to-date paths and recovery commands on stderr", () => {
+    const { root, home } = setupFakeHome("install-agent-fleet-unrecorded-drift");
+    try {
+      const claudeDir = join(home, ".claude/agents");
+      const codexDir = join(home, ".codex/agents");
+      const dotfilesDir = join(home, "dotfiles");
+      mkdirSync(claudeDir, { recursive: true });
+      mkdirSync(codexDir, { recursive: true });
+      mkdirSync(dotfilesDir, { recursive: true });
+      const releasedExplorerMd = spawnSync("git", ["cat-file", "blob", "v0.39.2:agents/fleet/explorer.md"], { cwd: ROOT }).stdout;
+      const releasedExplorerToml = spawnSync("git", ["cat-file", "blob", "v0.39.2:.codex/agents/explorer.toml"], { cwd: ROOT }).stdout;
+
+      // Seed deep-reasoner up-to-date so failure detail lists only non-up-to-date files.
+      const upToDateClaude = join(claudeDir, "deep-reasoner.md");
+      writeFileSync(upToDateClaude, readFileSync(join(FLEET_SOURCE_DIR, "deep-reasoner.md")));
+
+      // Near-match: 0.39.2 render plus one extra newline must not match a released render.
+      const claudeExplorer = join(claudeDir, "explorer.md");
+      const editedExplorer = Buffer.concat([releasedExplorerMd, Buffer.from("\n")]);
+      writeFileSync(claudeExplorer, editedExplorer);
+
+      // Unrecorded symlink pointing at exact 0.39.2 bytes must not be adopted through the link.
+      const linkedSource = join(dotfilesDir, "explorer.toml");
+      const codexExplorer = join(codexDir, "explorer.toml");
+      writeFileSync(linkedSource, releasedExplorerToml);
+      symlinkSync(linkedSource, codexExplorer);
+
+      const res = runInstaller(home, FLEET_SOURCE_DIR);
+      expect(res.status).toBe(1);
+      expect(res.stdout).toContain("[fleet] claude/explorer.md: drift");
+      expect(res.stdout).toContain("[fleet] codex/explorer.toml: drift");
+      expect(res.stderr).toContain(`[fleet] ${claudeExplorer}: drift`);
+      expect(res.stderr).toContain(`[fleet] ${codexExplorer}: drift`);
+      expect(res.stderr).toContain(`[fleet] ${join(claudeDir, "harness-evaluator.md")}: installed`);
+      expect(res.stderr).not.toContain(upToDateClaude);
+      expect(res.stderr).toContain("rh run install-agent-fleet --force");
+      expect(res.stderr).toContain("rh run install-agent-fleet --accept-user-managed");
+      expect(readFileSync(claudeExplorer)).toEqual(editedExplorer);
+      expect(readFileSync(linkedSource)).toEqual(releasedExplorerToml);
+      const records = readPathRecords({ HOME: home });
+      expect(records[pathRecordKey({ HOME: home }, claudeExplorer)]).toBeUndefined();
+      expect(records[pathRecordKey({ HOME: home }, codexExplorer)]).toBeUndefined();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -77,6 +77,11 @@ export interface ReleasedManagedValues {
    * installer interpolated from HOME or REPO_HARNESS_HOME. Sorted by canonical JSON.
    */
   readonly hookRenderings: { readonly shimPlaceholder: string; readonly entries: readonly HookRendering[] };
+  /**
+   * Whole-file fingerprints of every released agent fleet render, keyed by `<host>/<file>`
+   * (`claude/<agent>.md` and `codex/<agent>.toml`).
+   */
+  readonly fleet: Readonly<Record<string, readonly string[]>>;
 }
 
 export function fingerprint(text: string | Buffer): string {
@@ -795,6 +800,268 @@ export function legacySections(template: string): Array<readonly [string, string
 }
 
 // ---------------------------------------------------------------------------
+// Agent fleet renders (claude/*.md and codex/*.toml), read statically with pinned generateToml shapes
+// ---------------------------------------------------------------------------
+
+type FleetTomlRecipe = 'v0.9.0' | 'v0.9.2' | 'v0.10.0' | 'v0.16.1';
+const FLEET_INSTALLER_PATH = 'scripts/install-agent-fleet.sh';
+const FLEET_PROFILES_PATH = 'src/effects/terminal/task-role-profiles.ts';
+const FLEET_RECOMMENDED_MODELS_PATH = 'src/core/board/recommended-models.ts';
+const FLEET_MODEL_CATALOG_PATH = 'src/core/board/model-catalog.ts';
+const FLEET_SEATS_SETTINGS_PATH = 'src/core/board/seats-settings.ts';
+
+/** sha256 of `function generateToml(...) { ... }` -> rendering recipe. */
+const FLEET_TOML_PINS = new Map<string, FleetTomlRecipe>([
+  ['0a2e8496bc49da67c8e15b6402391602ba7fe4b7450f9f99edf11df40c463376', 'v0.9.0'], // v0.9.0..v0.9.1: hasTools, raw description, appends EXECUTION_BOUNDARY
+  ['d2222ba81f79f0483b9212aa2ef1b5e9c3b2f13ec4dfa26b94bb107beff6a6a5', 'v0.9.2'], // v0.9.2: hasTools, replaces description, appends EXECUTION_BOUNDARY
+  ['5dc4c157842b258a18f801e25e3a768ea463296340542aa0a4e3c9c896cb123b', 'v0.10.0'], // v0.10.0..v0.16.0: WRITABLE_AGENTS, replaces description, appends EXECUTION_BOUNDARY
+  ['59e3d95ff3c6783b295efcc1ed2e86fef82900fce38c769e4677b3f14aa40067', 'v0.16.1'], // v0.16.1+: WRITABLE_AGENTS, replaces description, body only
+]);
+
+interface FleetModelTarget {
+  readonly model: string;
+  readonly effort: string;
+  readonly sourceDescription?: string;
+  readonly targetDescription?: string;
+}
+
+function parseQuotedStringList(raw: string, tag: string, what: string): string[] {
+  const items = [...raw.matchAll(/(['"])([^'"]+)\1/g)].map((match) => match[2]!);
+  if (items.length === 0) throw new Error(`${tag}: empty ${what}; extend ${RELEASED_MANAGED_VALUES_PATH} extraction`);
+  return items;
+}
+
+function parseStringConstantArray(source: string, name: string, tag: string): string[] {
+  const match = source.match(new RegExp(`^(?:export )?const ${name}(?::[^=]+)? =\\s*\\[([\\s\\S]*?)\\];`, 'm'));
+  return parseQuotedStringList(requireValue(match?.[1], tag, name), tag, name);
+}
+
+function parseOptionalStringSet(source: string, name: string, tag: string): Set<string> {
+  const match = source.match(new RegExp(`^(?:export )?const ${name}(?::[^=]+)? =\\s*new Set\\(\\[([\\s\\S]*?)\\]\\);`, 'm'));
+  if (!match) return new Set();
+  return new Set(parseQuotedStringList(match[1]!, tag, name));
+}
+
+function parseStringRecordEntries(body: string, tag: string, what: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('//')) continue;
+    const match = line.match(/^(?:(['"])([^'"]+)\1|([A-Za-z_][A-Za-z0-9_-]*)):\s*(['"])([^'"]+)\4,?$/);
+    const key = match?.[2] ?? match?.[3];
+    const value = match?.[5];
+    if (!key || !value) throw new Error(`${tag}: unknown ${what} entry: ${line}`);
+    result[key] = value;
+  }
+  return result;
+}
+
+function parseInlineOverrides(body: string, tag: string, what: string): Record<string, FleetModelTarget> {
+  const result: Record<string, FleetModelTarget> = {};
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('//')) continue;
+    const match = line.match(
+      /^(?:(['"])([^'"]+)\1|([A-Za-z_][A-Za-z0-9_-]*)):\s*\{\s*model:\s*(['"])([^'"]+)\4,\s*effort:\s*(['"])([^'"]+)\6,\s*targetDescription:\s*(['"])([^'"]+)\8\s*\},?$/,
+    );
+    const key = match?.[2] ?? match?.[3];
+    if (!key || !match) throw new Error(`${tag}: unknown ${what} entry: ${line}`);
+    result[key] = { model: match[5]!, effort: match[7]!, targetDescription: match[9]! };
+  }
+  return result;
+}
+
+function parseCatalogOverrides(tree: TagTree): Record<string, FleetModelTarget> {
+  const catalog = tree.read(FLEET_MODEL_CATALOG_PATH);
+  const labelsMatch = catalog.match(/^const OPENAI_CODEX_TARGET_LABELS[\s\S]*?=\s*Object\.freeze\(\{\n([\s\S]*?)\n\}\);/m);
+  const labels = parseStringRecordEntries(requireValue(labelsMatch?.[1], tree.tag, 'OPENAI_CODEX_TARGET_LABELS'), tree.tag, 'OPENAI_CODEX_TARGET_LABELS');
+  const nativeModels: Record<string, string> = {};
+  for (const id of Object.keys(labels)) {
+    const entryMatch = catalog.match(new RegExp(`^ {2}(?:['"]${id}['"]|${id}):\\s*defineModel\\(\\{[\\s\\S]*?native:\\s*route\\('codex',\\s*([^,]+),`, 'm'));
+    const rawModel = requireValue(entryMatch?.[1], tree.tag, `MODEL_CATALOG.${id}.native`).trim();
+    const literal = rawModel.match(/^(['"])([^'"]+)\1$/);
+    if (literal) {
+      nativeModels[id] = literal[2]!;
+    } else {
+      const settings = tree.read(FLEET_SEATS_SETTINGS_PATH);
+      nativeModels[id] = requireValue(stringConstant(settings, rawModel), tree.tag, `${rawModel} in ${FLEET_SEATS_SETTINGS_PATH}`);
+    }
+  }
+  const overridesMatch = catalog.match(/^export const CATALOG_AGENT_TARGET_OVERRIDES[\s\S]*?=\s*Object\.freeze\(\{\n([\s\S]*?)\n\}\);/m);
+  const body = requireValue(overridesMatch?.[1], tree.tag, 'CATALOG_AGENT_TARGET_OVERRIDES');
+  const result: Record<string, FleetModelTarget> = {};
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('//')) continue;
+    const match = line.match(/^(?:(['"])([^'"]+)\1|([A-Za-z_][A-Za-z0-9_-]*)):\s*codexTargetOverride\((['"])([^'"]+)\4,\s*(['"])([^'"]+)\6\),?$/);
+    const agent = match?.[2] ?? match?.[3];
+    const id = match?.[5];
+    const effort = match?.[7];
+    if (!agent || !id || !effort) throw new Error(`${tree.tag}: unknown CATALOG_AGENT_TARGET_OVERRIDES entry: ${line}`);
+    const model = requireValue(nativeModels[id], tree.tag, `native codex model for ${id}`);
+    const label = requireValue(labels[id], tree.tag, `codex target label for ${id}`);
+    result[agent] = { model, effort, targetDescription: `${label} at ${effort} reasoning` };
+  }
+  return result;
+}
+
+function parseFleetFrontmatter(raw: string): {
+  readonly name: string;
+  readonly description: string;
+  readonly model: string;
+  readonly effort: string;
+  readonly hasTools: boolean;
+  readonly body: string;
+} | null {
+  const lines = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').split('\n');
+  if (lines[0] !== '---') return null;
+  const closeIndex = lines.indexOf('---', 1);
+  if (closeIndex === -1) return null;
+  const fields: Record<string, string> = {};
+  for (const line of lines.slice(1, closeIndex)) {
+    const match = line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$/);
+    if (match) fields[match[1]!] = match[2]!;
+  }
+  const bodyLines = lines.slice(closeIndex + 1);
+  while (bodyLines.length > 0 && bodyLines[0]!.trim() === '') bodyLines.shift();
+  while (bodyLines.length > 0 && bodyLines.at(-1)!.trim() === '') bodyLines.pop();
+  const scalar = (value: string | undefined) => {
+    const match = value?.trim().match(/^(?:"([A-Za-z0-9_-]+)"|'([A-Za-z0-9_-]+)'|([A-Za-z0-9_-]+))(?:\s+#.*)?$/);
+    return match?.[1] || match?.[2] || match?.[3];
+  };
+  const name = scalar(fields.name);
+  if (!name || !fields.description || !fields.model || !fields.effort) return null;
+  return { name, description: fields.description, model: fields.model, effort: fields.effort, hasTools: Object.hasOwn(fields, 'tools'), body: bodyLines.join('\n') };
+}
+
+function tomlBasicString(value: string): string {
+  return `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+}
+
+function fleetRenders(tree: TagTree): Array<readonly [string, string | Buffer]> {
+  if (!tree.has(FLEET_INSTALLER_PATH)) return [];
+  const installer = tree.read(FLEET_INSTALLER_PATH);
+  const genSource = requireValue(functionSource(installer, 'generateToml'), tree.tag, 'generateToml in scripts/install-agent-fleet.sh');
+  const recipe = FLEET_TOML_PINS.get(sha(genSource));
+  if (!recipe) throw new Error(`${tree.tag}: unknown generateToml source (sha256 ${sha(genSource)}); teach scripts/check-released-managed-values.ts this renderer`);
+
+  const usesProfiles = installer.includes('src/effects/terminal/task-role-profiles.ts');
+  const usesRecommended = installer.includes('src/core/board/recommended-models.ts');
+  const profileSource = usesProfiles ? tree.read(FLEET_PROFILES_PATH) : installer;
+  const managedAgents = parseStringConstantArray(profileSource, 'MANAGED_AGENTS', tree.tag);
+  const writableAgents = parseOptionalStringSet(profileSource, 'WRITABLE_AGENTS', tree.tag);
+  const claudeOnlyAgents = parseOptionalStringSet(profileSource, 'CLAUDE_ONLY_AGENTS', tree.tag);
+
+  let executionBoundary = '';
+  if (recipe === 'v0.9.0' || recipe === 'v0.9.2' || recipe === 'v0.10.0') {
+    const boundaryMatch = installer.match(/^const EXECUTION_BOUNDARY = \[\n([\s\S]*?)\n\]\.join\("\\n"\);$/m);
+    const items = JSON.parse(`[${requireValue(boundaryMatch?.[1], tree.tag, 'EXECUTION_BOUNDARY').replace(/,\s*$/, '')}]`) as unknown;
+    if (!Array.isArray(items) || !items.every((item) => typeof item === 'string')) throw new Error(`${tree.tag}: EXECUTION_BOUNDARY is not a string array`);
+    executionBoundary = items.join('\n');
+  }
+
+  let familyLabels: Record<string, string> = {};
+  let familyEffortMap: Record<string, Record<string, FleetModelTarget>> = {};
+  let agentOverrides: Record<string, FleetModelTarget> = {};
+
+  if (recipe === 'v0.9.0') {
+    familyEffortMap = {
+      opus: { max: { model: 'gpt-5.5', effort: 'xhigh' } },
+      sonnet: { max: { model: 'gpt-5.5', effort: 'medium' } },
+    };
+    const mapBlock = requireValue(installer.match(/^const MODEL_EFFORT_MAP = \{\n([\s\S]*?)\n\};$/m)?.[0], tree.tag, 'MODEL_EFFORT_MAP');
+    if (sha(mapBlock) !== '8a503106aafd6bb4354ef79b4dc3e7c8ecdaf41cc67e3aa68d13715b9898a03f') {
+      throw new Error(`${tree.tag}: unknown v0.9.0 MODEL_EFFORT_MAP (sha256 ${sha(mapBlock)})`);
+    }
+  } else if (recipe === 'v0.9.2') {
+    familyEffortMap = {
+      opus: { max: { model: 'gpt-5.6-sol', effort: 'xhigh', sourceDescription: 'Opus 4.8 at max effort', targetDescription: 'GPT-5.6 Sol at extra high reasoning' } },
+      sonnet: { max: { model: 'gpt-5.6-terra', effort: 'medium', sourceDescription: 'Sonnet 5 at max effort', targetDescription: 'GPT-5.6 Terra at medium reasoning' } },
+    };
+    const mapBlock = requireValue(installer.match(/^const MODEL_EFFORT_MAP = \{\n([\s\S]*?)\n\};$/m)?.[0], tree.tag, 'MODEL_EFFORT_MAP');
+    if (sha(mapBlock) !== 'dd7f59f5e13a80263a1e1595be9dd015f420401346fd56c796a7012c884acfaf') {
+      throw new Error(`${tree.tag}: unknown v0.9.2 MODEL_EFFORT_MAP (sha256 ${sha(mapBlock)})`);
+    }
+  } else {
+    const modelMapMatch = profileSource.match(/^(?:export )?const MODEL_EFFORT_MAP(?::[^=]+)? = \{\n([\s\S]*?)\n\};/m);
+    if (modelMapMatch) {
+      const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+      for (const rawLine of modelMapMatch[1]!.split('\n')) {
+        const line = rawLine.trim();
+        if (!line || line.startsWith('//')) continue;
+        const m = line.match(/^([a-z]+):\s*buildFamilyEffortMap\("([^"]+)",\s*"([^"]+)",\s*"([^"]+)"\),?$/);
+        if (!m) throw new Error(`${tree.tag}: unknown MODEL_EFFORT_MAP entry: ${line}`);
+        const [, family, sourceLabel, targetModel, targetLabel] = m;
+        familyLabels[family!] = sourceLabel!;
+        familyEffortMap[family!] = Object.fromEntries(efforts.map((effort) => [effort, {
+          model: targetModel!,
+          effort,
+          sourceDescription: `${sourceLabel} at ${effort} effort`,
+          targetDescription: `${targetLabel} at ${effort} reasoning`,
+        }]));
+      }
+    } else if (profileSource.includes("from '../../core/board/seats-settings'")) {
+      const settings = tree.read(FLEET_SEATS_SETTINGS_PATH);
+      const labelsMatch = settings.match(/^export const MODEL_FAMILY_LABELS[\s\S]*?=\s*Object\.freeze\(\{\n([\s\S]*?)\n\}\);/m);
+      familyLabels = parseStringRecordEntries(requireValue(labelsMatch?.[1], tree.tag, 'MODEL_FAMILY_LABELS'), tree.tag, 'MODEL_FAMILY_LABELS');
+    } else {
+      const labelsMatch = profileSource.match(/^export const MODEL_FAMILY_LABELS[\s\S]*?=\s*\{\n([\s\S]*?)\n\};/m);
+      familyLabels = parseStringRecordEntries(requireValue(labelsMatch?.[1], tree.tag, 'MODEL_FAMILY_LABELS'), tree.tag, 'MODEL_FAMILY_LABELS');
+    }
+
+    if (usesRecommended) {
+      const recSource = tree.read(FLEET_RECOMMENDED_MODELS_PATH);
+      if (recSource.includes('...CATALOG_AGENT_TARGET_OVERRIDES')) {
+        agentOverrides = parseCatalogOverrides(tree);
+      } else {
+        const overrideMatch = recSource.match(/^export const AGENT_TARGET_OVERRIDES[\s\S]*?=\s*\{\n([\s\S]*?)\n\};/m);
+        agentOverrides = parseInlineOverrides(requireValue(overrideMatch?.[1], tree.tag, 'AGENT_TARGET_OVERRIDES'), tree.tag, 'AGENT_TARGET_OVERRIDES');
+      }
+    } else {
+      const overrideMatch = profileSource.match(/^(?:export )?const AGENT_TARGET_OVERRIDES(?::[^=]+)? = \{\n([\s\S]*?)\n\};/m);
+      if (overrideMatch) agentOverrides = parseInlineOverrides(overrideMatch[1]!, tree.tag, 'AGENT_TARGET_OVERRIDES');
+    }
+  }
+
+  const sourceDir = recipe === 'v0.9.0' || recipe === 'v0.9.2' ? '.claude/agents' : 'agents/fleet';
+  const rendered: Array<readonly [string, string | Buffer]> = [];
+  for (const agent of managedAgents) {
+    const sourcePath = `${sourceDir}/${agent}.md`;
+    if (!tree.has(sourcePath)) throw new Error(`${tree.tag}: missing fleet source ${sourcePath}`);
+    const rawBytes = tree.readBytes(sourcePath);
+    rendered.push([`claude/${agent}.md`, rawBytes]);
+    if (claudeOnlyAgents.has(agent)) continue;
+    const parsed = requireValue(parseFleetFrontmatter(rawBytes.toString('utf8')), tree.tag, `frontmatter in ${sourcePath}`);
+    const override = agentOverrides[agent];
+    let mapped: FleetModelTarget;
+    if (override) {
+      const label = requireValue(familyLabels[parsed.model], tree.tag, `family label for ${parsed.model} in ${sourcePath}`);
+      mapped = { ...override, sourceDescription: `${label} at ${parsed.effort} effort` };
+    } else {
+      mapped = requireValue(familyEffortMap[parsed.model]?.[parsed.effort], tree.tag, `model/effort mapping for ${agent} (${parsed.model}/${parsed.effort})`);
+    }
+    const description = recipe === 'v0.9.0'
+      ? parsed.description
+      : parsed.description.replace(requireValue(mapped.sourceDescription, tree.tag, 'sourceDescription'), requireValue(mapped.targetDescription, tree.tag, 'targetDescription'));
+    const lines = [
+      `name = ${tomlBasicString(parsed.name)}`,
+      `description = ${tomlBasicString(description)}`,
+      `model = ${tomlBasicString(mapped.model)}`,
+      `model_reasoning_effort = ${tomlBasicString(mapped.effort)}`,
+    ];
+    if (recipe === 'v0.9.0' || recipe === 'v0.9.2') {
+      if (parsed.hasTools) lines.push('sandbox_mode = "read-only"');
+    } else {
+      lines.push(writableAgents.has(agent) ? 'sandbox_mode = "workspace-write"' : 'sandbox_mode = "read-only"');
+    }
+    const instructions = executionBoundary ? `${parsed.body}\n\n${executionBoundary}` : parsed.body;
+    lines.push(`developer_instructions = '''${instructions}'''`);
+    rendered.push([`codex/${agent}.toml`, `${lines.join('\n')}\n`]);
+  }
+  return rendered;
+}
+
+// ---------------------------------------------------------------------------
 // Build, compare, write
 // ---------------------------------------------------------------------------
 
@@ -842,6 +1109,7 @@ export async function buildReleasedManagedValues(repoRoot: string, refs?: readon
   const customRulesBlocks = new Set<string>();
   const legacy = new Map<string, Set<string>>();
   const hookRenderings = new Map<string, HookRendering>();
+  const fleet = new Map<string, Set<string>>();
   try {
     const trees = entries.map((entry) => new TagTree(repoRoot, entry.ref, entry.tag));
     const bashWriters = trees.map(hasBashWriters);
@@ -888,6 +1156,7 @@ export async function buildReleasedManagedValues(repoRoot: string, refs?: readon
       for (const rendering of [...templateHookRenderings(tree), ...(installerHooks[index] ?? [])]) {
         hookRenderings.set(canonicalJson(rendering), JSON.parse(canonicalJson(rendering)) as HookRendering);
       }
+      for (const [key, content] of fleetRenders(tree)) addTo(fleet, key, fingerprint(content));
     }
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -915,6 +1184,7 @@ export async function buildReleasedManagedValues(repoRoot: string, refs?: readon
       shimPlaceholder: HOOK_SHIM_PLACEHOLDER,
       entries: [...hookRenderings.keys()].sort().map((key) => hookRenderings.get(key)!),
     },
+    fleet: record(fleet),
   };
 }
 

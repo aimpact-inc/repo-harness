@@ -125,6 +125,7 @@ const { pathRecordIsCurrent, pathRecordKey, readPathRecords } = require(
 const { openHostConfigGate } = require(path.join(SOURCE_DIR, "../../src/effects/host-config/gate.ts"));
 const { hostConfigPaths } = require(path.join(SOURCE_DIR, "../../src/effects/host-config/store.ts"));
 const { migrateReplacedAgents } = require(path.join(SOURCE_DIR, "../../src/cli/installer/replaced-agents-migration.ts"));
+const { isReleasedFleetFile } = require(path.join(SOURCE_DIR, "../../src/effects/upgrade/released-values.ts"));
 const ENV = { ...process.env, HOME };
 // The state check fails closed on a state that this package no longer reads.
 readInstallState(ENV);
@@ -230,22 +231,40 @@ function validateUserManagedCodex(agent, content) {
 
 /**
  * One fleet file through the gate; an existing file keeps its mode. `replace` keeps a user file in the vault first.
+ * `adopt` records an unrecorded regular file whose exact bytes are proved rh-owned without creating a vault backup.
  * A user link stays: the gate writes the file that it names only for rh's own record, and refuses a dangling link and `replace` through a link.
  */
-function writeAgent(targetPath, content, replace) {
+function writeAgent(targetPath, content, options = {}) {
+  const { replace = false, adopt } = options;
   const stat = fs.statSync(targetPath, { throwIfNoEntry: false });
   const mode = stat?.isFile() ? stat.mode & 0o777 : undefined;
-  gate.writePaths([{ path: targetPath, owner: "core", entry: { type: "file", bytes: Buffer.from(content), ...(mode === undefined ? {} : { mode }) }, replace }], { transaction: process.env.REPO_HARNESS_RUNTIME_TRANSACTION });
+  gate.writePaths([{
+    path: targetPath,
+    owner: "core",
+    entry: { type: "file", bytes: Buffer.from(content), ...(mode === undefined ? {} : { mode }) },
+    ...(replace ? { replace: true } : {}),
+    ...(adopt === undefined ? {} : { adopt }),
+  }], { transaction: process.env.REPO_HARNESS_RUNTIME_TRANSACTION });
 }
 
 function shellQuote(value) {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
-function compareAndWrite(targetPath, content, acceptedHash) {
+function isRegularFile(targetPath) {
+  try {
+    const stat = fs.lstatSync(targetPath);
+    return !stat.isSymbolicLink() && stat.isFile();
+  } catch (_error) {
+    return false;
+  }
+}
+
+function compareAndWrite(target, acceptedHash) {
+  const { host, file, path: targetPath, content } = target;
   let existing = null;
   try {
-    existing = fs.readFileSync(targetPath, "utf8");
+    existing = fs.readFileSync(targetPath);
   } catch (_error) {
     if (force && fs.existsSync(targetPath)) return "backup-failed";
     existing = null;
@@ -253,7 +272,7 @@ function compareAndWrite(targetPath, content, acceptedHash) {
 
   if (existing === null) {
     // A link that now names another file than the one whose user bytes rh replaced stops this file only.
-    try { writeAgent(targetPath, content, false); } catch (error) {
+    try { writeAgent(targetPath, content); } catch (error) {
       if (error?.code !== "host_config_replacement_refused") throw error;
       return `refused (${error.message})`;
     }
@@ -263,12 +282,32 @@ function compareAndWrite(targetPath, content, acceptedHash) {
   const owned = recordOf(targetPath);
   const current = owned?.owner === "core" && (owned.kind === "created" || owned.kind === "replaced") && owned.committed.type === "file"
     && pathRecordIsCurrent(pathRecordKey(ENV, targetPath), owned);
+  const regular = isRegularFile(targetPath);
+  const matchesCurrent = existing.equals(Buffer.from(content));
+  const existingHash = sha256(existing);
 
-  if (existing === content && (!force || current)) return "up-to-date";
+  if (matchesCurrent) {
+    if (!owned && regular) {
+      try { writeAgent(targetPath, content, { adopt: existingHash }); } catch (error) {
+        if (error?.code !== "host_config_replacement_refused") throw error;
+        return `refused (${error.message})`;
+      }
+      return "up-to-date";
+    }
+    if (!force || current) return "up-to-date";
+  }
+
+  if (!owned && regular && isReleasedFleetFile(`${host}/${file}`, existing)) {
+    try { writeAgent(targetPath, content, { adopt: existingHash }); } catch (error) {
+      if (error?.code !== "host_config_replacement_refused") throw error;
+      return `refused (${error.message})`;
+    }
+    return "installed";
+  }
 
   if (force && !current) {
     try {
-      writeAgent(targetPath, content, true);
+      writeAgent(targetPath, content, { replace: true });
     } catch (error) {
       // A user-state refusal (a link that the user's word does not reach through) stops this file only.
       if (error?.code === "host_config_replacement_refused") return `refused (${error.message})`;
@@ -279,10 +318,10 @@ function compareAndWrite(targetPath, content, acceptedHash) {
     return `replaced (backup: ${copy}; restore: cp ${shellQuote(copy)} ${shellQuote(targetPath)})`;
   }
 
-  if (acceptedHash === sha256(existing)) return "user-managed";
+  if (acceptedHash === existingHash) return "user-managed";
 
   if (current) {
-    writeAgent(targetPath, content, false);
+    writeAgent(targetPath, content);
     return "installed";
   }
 
@@ -318,7 +357,10 @@ for (const agent of MANAGED_AGENTS) {
 }
 
 if (prepared.length !== MANAGED_AGENTS.length) {
-  for (const entry of results) console.log(`[fleet] ${entry.host}/${entry.file}: ${entry.status}`);
+  for (const entry of results) {
+    console.log(`[fleet] ${entry.host}/${entry.file}: ${entry.status}`);
+    console.error(`[fleet] ${entry.host}/${entry.file}: ${entry.status}`);
+  }
   process.exit(1);
 }
 
@@ -383,16 +425,25 @@ if (acceptUserManaged) {
 for (const target of targets) {
   const kept = recordOf(target.path);
   const acceptedHash = !force && kept?.kind === "user_managed" ? kept.committed.sha256 : undefined;
-  const status = compareAndWrite(target.path, target.content, acceptedHash);
-  results.push({ host: target.host, file: target.file, status });
+  const status = compareAndWrite(target, acceptedHash);
+  results.push({ host: target.host, file: target.file, path: target.path, status });
 }
 
-const failed = results.some((entry) => entry.status === "drift" || entry.status === "backup-failed" || entry.status.startsWith("refused"));
+const failedEntries = results.filter((entry) => entry.status === "drift" || entry.status === "backup-failed" || entry.status.startsWith("refused"));
+const failed = failedEntries.length > 0;
 // A forced run takes every fleet file back, so the user's claims on them go.
 if (force && !failed) gate.keepUserPaths("core", targets.map((target) => target.path), []);
 
 for (const entry of results) {
   console.log(`[fleet] ${entry.host}/${entry.file}: ${entry.status}`);
+}
+if (failed) {
+  for (const entry of results) {
+    if (entry.status !== "up-to-date") {
+      console.error(`[fleet] ${entry.path}: ${entry.status}`);
+    }
+  }
+  console.error("[fleet] Run `rh run install-agent-fleet --force` to replace, or `rh run install-agent-fleet --accept-user-managed` to keep local edits.");
 }
 
 process.exit(failed ? 1 : 0);

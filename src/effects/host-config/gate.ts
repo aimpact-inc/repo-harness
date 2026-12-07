@@ -161,6 +161,13 @@ export interface HostConfigPathWrite {
   readonly replace?: boolean;
   /** The file that the caller planned from: the gate writes and keeps a vault copy only while the entry still holds these bytes. */
   readonly expected?: Sha256;
+  /**
+   * Exact bytes (`sha256:...`) of an unrecorded regular file that a prior rh release
+   * or the current render wrote: the gate adopts it as `created` with an unknown
+   * baseline only while no record names the path, it is not a symlink, and its bytes
+   * still hash to this digest.
+   */
+  readonly adopt?: Sha256;
 }
 
 /** A host path that an out-of-process writer may write, owned by `owner`. */
@@ -1103,9 +1110,9 @@ function linkTargetOf(paths: HostConfigPaths, key: string, previous: PathRecord 
 }
 
 function nextPathRecord(previous: PathRecord | undefined, owner: string, host: PathRecord['host'], observed: PathCommitted | null,
-  committed: PathCommitted, backup: Sha256 | undefined, identity: string | null, linkTarget?: string): PathRecord {
+  committed: PathCommitted, backup: Sha256 | undefined, identity: string | null, linkTarget?: string, adopted?: boolean): PathRecord {
   const baseline = previous?.baseline ?? (observed === null ? { state: 'known' as const, existed: false as const }
-    : observed.type === 'file' ? { state: 'known' as const, existed: true as const, sha256: observed.sha256 } : { state: 'unknown' as const });
+    : !adopted && observed.type === 'file' ? { state: 'known' as const, existed: true as const, sha256: observed.sha256 } : { state: 'unknown' as const });
   const kept = backup ?? (previous?.kind === 'replaced' ? previous.backup : undefined);
   return { owner, host, kind: kept ? 'replaced' : 'created', baseline, committed, ...(kept ? { backup: kept } : {}), ...(linkTarget ? { link_target: linkTarget } : {}),
     ...(identity !== null ? { identity } : {}) };
@@ -1137,12 +1144,16 @@ interface WholePathPlan {
   readonly observed: PathCommitted | null;
   readonly current: boolean;
   readonly refreshIdentity: boolean;
+  readonly adoptFile: boolean;
   /** The user file that `replace` lets rh write over; it goes to the vault first. */
   readonly replaces: Extract<PathCommitted, { type: 'file' }> | undefined;
 }
 
 /** Every refusal of one write, with no change on disk. */
 function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: string, host: PathRecord['host'], previous: PathRecord | undefined, env?: NodeJS.ProcessEnv): WholePathPlan {
+  if (write.adopt !== undefined && write.replace) {
+    throw new HostConfigError('host_config_invalid_state', `adopt and replace cannot both be set: ${write.path}`);
+  }
   const linkTarget = linkTargetOf(paths, key, previous, write.entry);
   const entry = linkTarget ?? key;
   // A record binds to its entry. When the key now reaches another file (a re-pointed link), the record does not
@@ -1161,12 +1172,15 @@ function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: 
   }
   let replaces: WholePathPlan['replaces'];
   let refreshIdentity = false;
+  let adoptFile = false;
   const current = observed !== null && ownsPathEntry(prior, write.owner, key, 'refresh');
   if (observed !== null && !current) {
-    const adopt = env !== undefined && observed.type === 'symlink' && write.entry.type === 'symlink'
+    const adoptSymlink = env !== undefined && observed.type === 'symlink' && write.entry.type === 'symlink'
       && canAdoptHostSymlink(env, key, host, write.owner, previous, observed.target);
-    refreshIdentity = adopt && prior !== undefined && write.entry.target === observed.target;
-    if (!adopt) {
+    adoptFile = write.adopt !== undefined && previous === undefined && linkTarget === undefined
+      && observed.type === 'file' && write.entry.type === 'file' && observed.sha256 === write.adopt;
+    refreshIdentity = adoptSymlink && prior !== undefined && write.entry.target === observed.target;
+    if (!adoptSymlink && !adoptFile) {
       if (!write.replace) throw refusal(write.path, prior, write.owner, key, observed.type === 'file' && linkTarget === undefined);
       if (observed.type !== 'file') throw new HostConfigError('host_config_invalid_state', `only a file can be replaced on the user's word: ${write.path}`);
       if (linkTarget !== undefined) throw new HostConfigError('host_config_replacement_refused', `this path is a link to ${linkTarget}, and the user's word to replace a file does not reach through a link: ${write.path}`);
@@ -1177,7 +1191,7 @@ function planWholePath(paths: HostConfigPaths, write: HostConfigPathWrite, key: 
   if ((replaces || prior?.kind === 'replaced') && write.entry.type !== 'file') {
     throw new HostConfigError('host_config_invalid_state', `rh replaced a user file here, so it writes only a file at this path: ${write.path}`);
   }
-  return { write, key, host, previous, prior, entry, linkTarget, observed, current, refreshIdentity, replaces };
+  return { write, key, host, previous, prior, entry, linkTarget, observed, current, refreshIdentity, adoptFile, replaces };
 }
 
 function expectedWriteCommitted(entry: PathEntry): PathCommitted | null {
@@ -1273,7 +1287,7 @@ function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: 
     records[key] = refreshed;
     persist();
   };
-  for (const { write, key, host, previous, prior, entry, linkTarget, observed, current, refreshIdentity, replaces } of plans) {
+  for (const { write, key, host, previous, prior, entry, linkTarget, observed, current, refreshIdentity, adoptFile, replaces } of plans) {
     if (host === 'antigravity' && antigravity) checkAntigravityGuardedRecord(key, antigravity);
     if (refreshIdentity && prior) {
       const identity = observeEntryIdentity(entry);
@@ -1296,12 +1310,15 @@ function writeWholePaths(admit: WholePathAdmit, paths: HostConfigPaths, writes: 
     try {
       const stage = stagePathEntry(entry, write.entry, options.stage?.(entry));
       staged = stage.staged;
-      const next = nextPathRecord(prior, write.owner, host, observed, stage.committed, backup, observeEntryIdentity(staged), linkTarget);
+      const next = nextPathRecord(prior, write.owner, host, observed, stage.committed, backup, observeEntryIdentity(staged), linkTarget, adoptFile);
       const identity = current && prior?.identity !== undefined ? observeEntryIdentity(entry) : null;
       if (current && prior?.identity !== undefined && identity !== prior.identity
         && (!matchesRecordedEntryIdentity(identity, prior.identity, 'refresh')
           || !pathRecordContentHolds(key, prior) || observeEntryIdentity(entry) !== identity)) {
         throw new HostConfigError('host_config_target_changed', `the entry changed since rh planned its write, so rh writes nothing to it: ${write.path}`);
+      }
+      if (adoptFile && !sameCommitted(observed, observePathEntry(entry))) {
+        throw new HostConfigError('host_config_target_changed', `the file changed since rh planned its write, so rh writes nothing to it: ${write.path}`);
       }
       // A forced replacement always publishes, so its record follows the entry that it writes.
       if (current && prior && sameCommitted(observed, stage.committed) && sameApartFromIdentity(prior, next)) {

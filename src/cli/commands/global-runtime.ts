@@ -1208,10 +1208,16 @@ function installAgentFleet(sourceRoot: string, bunExecutable: string, env: NodeJ
   } catch (error) {
     return { step: AGENT_FLEET_STEP, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
   }
-  return withStepName(
-    runProcess(bashBin, [script], sourceRoot, { ...env, REPO_HARNESS_BUN_BIN: bunExecutable, REPO_HARNESS_RUNTIME_TRANSACTION: transaction }),
-    AGENT_FLEET_STEP,
-  );
+  const run = runProcess(bashBin, [script], sourceRoot, { ...env, REPO_HARNESS_BUN_BIN: bunExecutable, REPO_HARNESS_RUNTIME_TRANSACTION: transaction });
+  if (run.status === 'failed') {
+    const stderrLines = (run.stderr ?? '').split('\n').map((line) => line.trim()).filter(Boolean);
+    const fleetLines = stderrLines.filter((line) => line.startsWith('[fleet] ')).map((line) => line.slice('[fleet] '.length));
+    const otherStderr = stderrLines.filter((line) => !line.startsWith('[fleet] ')).join('\n');
+    if (fleetLines.length > 0) {
+      return withStepName({ ...run, stderr: otherStderr || undefined }, AGENT_FLEET_STEP, fleetLines.join('; '));
+    }
+  }
+  return withStepName(run, AGENT_FLEET_STEP);
 }
 
 /** True when the installed candidate process ran the host writes and committed its own install state. */

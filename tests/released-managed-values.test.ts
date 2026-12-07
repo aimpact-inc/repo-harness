@@ -21,6 +21,8 @@ describe("released managed values", () => {
     expect(built.packageScripts["check:brain-manifest"]).toContain("repo-harness run check-brain-manifest");
     // The early installer interpolated the hook shim path; the templates wrote the repository hooks.
     expect(built.hookRenderings.entries).toContainEqual({ event: "Stop", block: {}, hook: { command: "bash {{shim}} finalize-handoff.sh", type: "command" } });
+    expect(built.fleet["claude/explorer.md"]?.length).toBeGreaterThan(0);
+    expect(built.fleet["codex/explorer.toml"]?.length).toBeGreaterThan(0);
     expect(renderReleasedManagedValues(built)).toBe(readFileSync(join(REPO_ROOT, RELEASED_MANAGED_VALUES_PATH), "utf8"));
   }, 180_000);
 
@@ -69,6 +71,7 @@ describe("released managed values", () => {
         [JSON.stringify({ ...valid, packageScripts: { ...valid.packageScripts, "check:brain": "repo-harness brain check" } }), "$.packageScripts.check:brain must be an array of strings"],
         [JSON.stringify({ ...valid, globalRulesBlock: rulesWithoutSections }), "$.globalRulesBlock.legacySections must be an object"],
         [JSON.stringify({ ...valid, hookRenderings: { ...valid.hookRenderings, entries: [{ event: "Stop", block: {}, hook: {} }] } }), "$.hookRenderings.entries[0].hook.command must be a string"],
+        [JSON.stringify({ ...valid, fleet: { ...valid.fleet, "claude/explorer.md": ["not-a-sha256"] } }), "$.fleet.claude/explorer.md must be an array of sha256 fingerprints"],
       ];
       for (const [text, error] of rows) {
         rmSync(file, { force: true });

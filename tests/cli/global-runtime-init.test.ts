@@ -2908,6 +2908,69 @@ exit 0
     }
   }, 30_000);
 
+  test('candidate reconciliation failure text includes refused fleet path detail and rolls back adopted fleet writes', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-update-fleet-drift-'));
+    const home = join(tmp, 'home');
+    const repo = join(tmp, 'repo');
+    const fakeBin = join(tmp, 'bin');
+    try {
+      mkdirSync(home, { recursive: true });
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(fakeBin, { recursive: true });
+      writeFakeHc(fakeBin);
+      mkdirSync(join(home, '.repo-harness'), { recursive: true });
+      setupManagedRuntimeReadback(tmp, home, fakeBin);
+      const candidateVersion = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf-8')).version as string;
+      installCandidateRuntimeFixture(home, candidateVersion);
+      writeFileSync(installStateFixturePath({ HOME: home }), `${JSON.stringify({
+        protocol: 5, selection: [], ...versions([]), transaction_id: 'before-fleet-drift',
+        applied_at: '2026-07-14T00:00:00.000Z', previous: null,
+      })}\n`);
+      writeExecutable(tmp, join(fakeBin, 'bun'), `#!/bin/bash\nif [[ "\${1:-}" == "--version" ]]; then echo 1.4.0; exit 0; fi\nif [[ "\${1:-}" == "pm" && "\${2:-}" == "view" ]]; then printf '%s\\n' '${JSON.stringify(candidateVersion)}'; exit 0; fi\nif [[ "\${1:-}" == *.ts || "\${1:-}" == - ]]; then exec "${process.execPath}" "$@"; fi\nexit 0\n`);
+
+      const claudeDir = join(home, '.claude', 'agents');
+      const codexDir = join(home, '.codex', 'agents');
+      mkdirSync(claudeDir, { recursive: true });
+      mkdirSync(codexDir, { recursive: true });
+      const upToDateClaude = join(claudeDir, 'deep-reasoner.md');
+      writeFileSync(upToDateClaude, readFileSync(join(ROOT, 'agents', 'fleet', 'deep-reasoner.md')));
+      const editedExplorer = join(claudeDir, 'explorer.md');
+      const editedBytes = '# locally edited explorer\n';
+      writeFileSync(editedExplorer, editedBytes);
+      const releasedCodexExplorer = spawnSync('git', ['cat-file', 'blob', 'v0.39.2:.codex/agents/explorer.toml'], { cwd: ROOT }).stdout;
+      const codexExplorer = join(codexDir, 'explorer.toml');
+      writeFileSync(codexExplorer, releasedCodexExplorer);
+
+      const env = {
+        ...sanitizedChildEnv(home),
+        HOME: home,
+        REPO_HARNESS_HOME: join(home, '.repo-harness'),
+        BUN_INSTALL: join(home, '.bun'),
+        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+        REPO_HARNESS_BUN_EXECUTABLE: join(fakeBin, 'bun'),
+        REPO_HARNESS_CLAUDE_EXECUTABLE: join(fakeBin, 'claude'),
+      };
+      const res = spawnSync(process.execPath, [
+        CLI, 'update', '--no-sync-skill', '--no-hooks', '--no-external-skills', '--json',
+      ], { cwd: repo, encoding: 'utf-8', env });
+
+      expect(res.status).toBe(1);
+      const parsed = JSON.parse(res.stdout) as { lines: string[]; steps: Array<{ step: string; status: string; detail?: string; stderr?: string }> };
+      const reconcile = parsed.steps.find(step => step.step === 'reconcile installed candidate runtime');
+      expect(reconcile).toMatchObject({ status: 'failed' });
+      const operatorOutput = `${reconcile?.stderr ?? ''}\n${parsed.lines.join('\n')}`;
+      expect(operatorOutput).toContain(`[runtime] failed: install agent fleet - ${editedExplorer}: drift`);
+      expect(operatorOutput).toContain(`${codexExplorer}: installed`);
+      expect(operatorOutput).not.toContain(upToDateClaude);
+      expect(operatorOutput).toContain('rh run install-agent-fleet --force');
+      expect(operatorOutput).toContain('rh run install-agent-fleet --accept-user-managed');
+      expect(readFileSync(editedExplorer, 'utf-8')).toBe(editedBytes);
+      expect(readFileSync(codexExplorer)).toEqual(releasedCodexExplorer);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test.each(['moved SKILL.md', 'dangling link'])('a complete update commits sibling skills when the gate keeps the edited sole cross-review skill (%s)', edit => {
     const tmp = mkdtempSync(join(tmpdir(), 'repo-harness-cli-update-refused-skill-'));
     const home = join(tmp, 'home');
