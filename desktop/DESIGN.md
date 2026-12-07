@@ -84,11 +84,11 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Layer bar, topology base, legacy and export buttons, module graph links and groups | `Button` `motion.press` and `motion.color`; the chosen one swaps `ghost` for `secondary` | Scale clamps to `1`, no transition |
+| Layer bar, topology base, legacy and export buttons, zoom buttons, module graph links and groups | `Button` `motion.press` and `motion.color`; the chosen one swaps `ghost` for `secondary` | Scale clamps to `1`, no transition |
 | Pull request picker | `Select` `motion.popup` fade and scale | `motion-reduce:transition-none` |
-| Pull request links | `Button` `link`: `hover:opacity-80` under `motion.color` | No transition |
+| Pull request links | `Button` `link`: `hover:opacity-80`, instant (`motion.color` animates colors only) | Identical |
 | Fix command copy | `Button` label swaps `Copy` → `Copied` (or `Copy failed`) for 1.8 s, the icon `copy` → `check` | Identical |
 | Map loading | `Spinner` turning beside its label | The spinner stops turning |
 | Map pan, wheel zoom, zoom buttons and fit | The canvas viewport redraws at once; no tween | Identical |
 | Node selection on a canvas | The canvas redraws the selection at once; the inspector swaps its content | Identical |
-| Map refresh, layer and lens change | Instant re-render of the summary, the canvas and the inspector | Identical |
+| Map refresh, layer and lens change | Instant re-render of the canvas marks and the inspector; the side summary keeps the layer it opened with (`LayerSummary`, as on main) | Identical |
