@@ -41,7 +41,7 @@ export function SidebarGroup(props: { testID?: string; children?: JSX.Element })
 export function SidebarGroupLabel(props: { action?: JSX.Element; children: string }) {
   return (
     <View class="h-8 shrink-0 flex-row items-center gap-2 px-2">
-      <Text role="header" accessibilityLevel={2} class="flex-1 text-xs font-medium text-sidebar-foreground/70">
+      <Text role="header" accessibilityLevel={2} class="flex-1 text-xs font-medium text-muted-foreground">
         {props.children}
       </Text>
       {props.action}

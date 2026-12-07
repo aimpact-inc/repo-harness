@@ -8,11 +8,18 @@ import { installApplicationMenu } from "../desktop/menu";
 import { StartupErrorView } from "../desktop/StartupErrorView";
 import { hydrateOperatorLocale, localeFromSystemLanguage, t } from "../i18n";
 import { hydrateThemePreference } from "../theme/theme";
-import { Card, CardContent, CardDescription, CardTitle, showAlertDialog, Spinner } from "../ui";
+import { Card, CardContent, CardDescription, CardTitle, setUiStrings, showAlertDialog, Spinner } from "../ui";
 import { createRailCollapseController, NavRail } from "./NavRail";
 import { OperatorHeader } from "./OperatorHeader";
 import { WorkspaceHost } from "./WorkspaceHost";
 import { BrandMark } from "../components/BrandMark";
+
+setUiStrings(() => ({
+  close: t("ui.close"),
+  loading: t("ui.loading"),
+  select: t("ui.select"),
+  dismiss: (title) => t("ui.dismiss", { title }),
+}));
 
 export interface AppControllerProps {
   readonly statusOverride?: HostStatus;

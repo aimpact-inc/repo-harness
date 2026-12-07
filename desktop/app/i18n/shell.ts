@@ -131,6 +131,11 @@ export const en = {
   'desktop.protocolBadge': 'Protocol 4 · Native',
   'desktop.openTerminal': 'Open Terminal',
   'desktop.openEditor': 'Open Editor',
+
+  'ui.close': 'Close',
+  'ui.loading': 'Loading',
+  'ui.select': 'Select an option',
+  'ui.dismiss': 'Dismiss {title}',
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
@@ -266,4 +271,9 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'desktop.protocolBadge': 'Protocol 4 · 原生',
   'desktop.openTerminal': '在终端打开',
   'desktop.openEditor': '在编辑器打开',
+
+  'ui.close': '关闭',
+  'ui.loading': '加载中',
+  'ui.select': '请选择',
+  'ui.dismiss': '关闭 {title}',
 };

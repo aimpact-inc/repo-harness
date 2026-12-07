@@ -48,7 +48,7 @@ export function OperatorHeader(props: OperatorHeaderProps) {
 
   return (
     <TitleBar
-      class="border-b border-border bg-background items-center pr-4"
+      class="border-b border-border bg-background items-center"
       style={{ minHeight: LAYOUT.titleBarHeight }}
     >
       <View class="flex-row items-center pl-2" style={{ width: clusterWidth(), flexShrink: 0 }}>
@@ -78,7 +78,7 @@ export function OperatorHeader(props: OperatorHeaderProps) {
         </Text>
       </View>
 
-      <View class="flex-row items-center gap-2">
+      <View class="flex-row items-center gap-2 pr-4">
         <If when={attentionCount() > 0}>
           <Button
             variant="ghost"

@@ -1,2 +1,4 @@
 # SHA-1-addressed Git blob fixtures must keep exact raw bytes on Windows checkouts.
 tests/fixtures/upgrade-release-blobs/* -text
+# Vendored Lucide icons and LICENSE must keep exact raw bytes for check-ui on Windows checkouts.
+desktop/assets/icons/** -text

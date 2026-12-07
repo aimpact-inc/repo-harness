@@ -48,7 +48,7 @@ export function CollapsibleTrigger(props: CollapsibleTriggerProps) {
       expanded={props.open}
       onPress={() => props.onOpenChange(!props.open)}
     >
-      <Icon name="chevron-right" class={cn("text-muted-foreground transition-transform duration-200", props.open && "rotate-90")} />
+      <Icon name="chevron-right" class={cn("text-muted-foreground transition-transform duration-200 motion-reduce:transition-none", props.open && "rotate-90")} />
       {props.children}
     </Button>
   );
@@ -64,7 +64,7 @@ function HeadingTrigger(props: CollapsibleTriggerProps) {
       class={cn("h-6 flex-row items-center gap-1 self-start rounded-sm px-1 hover:bg-accent", motion.color, focusRing)}
     >
       <Text class="text-xs font-medium text-muted-foreground">{props.children}</Text>
-      <Icon name="chevron-down" class={cn("size-3.5 text-muted-foreground transition-transform duration-200", !props.open && "-rotate-90")} />
+      <Icon name="chevron-down" class={cn("size-3.5 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none", !props.open && "-rotate-90")} />
     </BaseButton>
   );
 }

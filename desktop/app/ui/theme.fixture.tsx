@@ -10,6 +10,9 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  Sidebar,
+  SidebarGroup,
+  SidebarGroupLabel,
   Switch,
   Tabs,
   TabsList,
@@ -56,6 +59,7 @@ const SNAPSHOT_TOKENS = [
   "rh-accent",
   "brand-text",
   "rh-accent-tint",
+  "link",
 ] as const;
 
 function tokenSnapshot(): string {
@@ -77,6 +81,8 @@ mount(() => (
       <Button testID="btn-outline" variant="outline">Outline</Button>
       <Button testID="btn-ghost" variant="ghost">Ghost</Button>
       <Button testID="btn-destructive" variant="destructive">Destructive</Button>
+      <Button testID="btn-default-selected" selected>Selected Default</Button>
+      <Button testID="btn-destructive-selected" variant="destructive" selected>Selected Destructive</Button>
       <Button testID="btn-link" variant="link">Link</Button>
       <Button testID="btn-sm" size="sm">Small</Button>
       <Button testID="btn-lg" size="lg">Large</Button>
@@ -115,5 +121,13 @@ mount(() => (
       <AlertTitle>Alert Title</AlertTitle>
       <AlertDescription>Alert description</AlertDescription>
     </Alert>
+
+    <View class="h-12">
+      <Sidebar testID="sidebar">
+        <SidebarGroup>
+          <SidebarGroupLabel>Section</SidebarGroupLabel>
+        </SidebarGroup>
+      </Sidebar>
+    </View>
   </View>
 ));

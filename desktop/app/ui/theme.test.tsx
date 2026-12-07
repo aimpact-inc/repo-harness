@@ -74,6 +74,8 @@ const BODY_PAIRS: readonly Pair[] = [
   ["muted-foreground", "popover"],
   ["muted-foreground", "sidebar"],
   ["brand-text", "rh-accent-tint", "sidebar"],
+  ["link", "background"],
+  ["link", "card"],
 ];
 
 /**
@@ -130,6 +132,19 @@ function contrastFailures(tokens: TokenMap, pairs: readonly Pair[], minimum: num
     .map((entry) => `${entry.pair}: ${entry.ratio.toFixed(2)}:1 < ${minimum}:1`);
 }
 
+function contrastColors(
+  text: string | number | null | undefined,
+  fill: string | number | null | undefined,
+  surface: string | number | null | undefined,
+  label: string,
+): number {
+  const base = parseColor(surface ?? undefined, `${label} surface`);
+  const back = fill == null ? base : over(parseColor(fill, `${label} fill`), base);
+  const front = over(parseColor(text ?? undefined, `${label} text`), back);
+  const [hi, lo] = [luminance(front), luminance(back)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
 const OPEN = { platform: "macos", width: 1000, height: 900 } as const;
 
 describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
@@ -154,6 +169,50 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
       expect({ scheme, failures: contrastFailures(tokens, MARK_PAIRS, 3) }).toEqual({ scheme, failures: [] });
       expect({ scheme, failures: contrastFailures(tokens, SHADCN_TRADE_OFF_PAIRS, 4.3) }).toEqual({ scheme, failures: [] });
       expect({ scheme, failures: contrastFailures(tokens, PAPER_INK_TRADE_OFF_PAIRS, 2.6) }).toEqual({ scheme, failures: [] });
+
+      const pageBg = app.viewStyle("id:theme-root")?.backgroundColor;
+      const renderedPairs: readonly { pair: string; ratio: number }[] = [
+        {
+          pair: "SidebarGroupLabel on Sidebar",
+          ratio: contrastColors(
+            app.spanStyle("id:sidebar >> text:Section").color,
+            app.viewStyle("id:sidebar")?.backgroundColor,
+            pageBg,
+            "sidebar heading",
+          ),
+        },
+        {
+          pair: "Button(link) on background",
+          ratio: contrastColors(
+            app.spanStyle("id:btn-link >> text:Link").color,
+            app.viewStyle("id:btn-link")?.backgroundColor,
+            pageBg,
+            "link button",
+          ),
+        },
+        {
+          pair: "Button(default, selected)",
+          ratio: contrastColors(
+            app.spanStyle("id:btn-default-selected >> text:Selected Default").color,
+            app.viewStyle("id:btn-default-selected")?.backgroundColor,
+            pageBg,
+            "selected default button",
+          ),
+        },
+        {
+          pair: "Button(destructive, selected)",
+          ratio: contrastColors(
+            app.spanStyle("id:btn-destructive-selected >> text:Selected Destructive").color,
+            app.viewStyle("id:btn-destructive-selected")?.backgroundColor,
+            pageBg,
+            "selected destructive button",
+          ),
+        },
+      ];
+      const renderedFailures = renderedPairs
+        .filter((entry) => entry.ratio < 4.5)
+        .map((entry) => `${entry.pair}: ${entry.ratio.toFixed(2)}:1 < 4.5:1`);
+      expect({ scheme, renderedFailures }).toEqual({ scheme, renderedFailures: [] });
     }
   });
 
@@ -170,8 +229,14 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(fill("btn-ghost")).toBeNull();
     expect(fill("btn-destructive")).toBe(LIGHT_TOKENS.destructive);
     expect(text("btn-destructive", "Destructive")).toBe("#ffffffff");
+    expect(fill("btn-default-selected")).toBe(LIGHT_TOKENS.accent);
+    expect(text("btn-default-selected", "Selected Default")).toBe(LIGHT_TOKENS["accent-foreground"]);
+    expect(fill("btn-destructive-selected")).toBe(LIGHT_TOKENS.accent);
+    expect(text("btn-destructive-selected", "Selected Destructive")).toBe(LIGHT_TOKENS["accent-foreground"]);
     expect(fill("btn-link")).toBeNull();
-    expect(text("btn-link", "Link")).toBe(LIGHT_TOKENS.primary);
+    expect(text("btn-link", "Link")).toBe(LIGHT_TOKENS.link);
+    expect(fill("sidebar")).toBe(LIGHT_TOKENS.sidebar);
+    expect(text("sidebar", "Section")).toBe(LIGHT_TOKENS["muted-foreground"]);
     expect(app.layout("id:btn-default")?.height).toBe(36);
     expect(app.layout("id:btn-sm")?.height).toBe(32);
     expect(app.layout("id:btn-lg")?.height).toBe(40);
@@ -202,6 +267,11 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
 
     await app.setColorScheme("dark");
     expect(fill("btn-default")).toBe(DARK_TOKENS.primary);
+    expect(fill("btn-default-selected")).toBe(DARK_TOKENS.accent);
+    expect(text("btn-default-selected", "Selected Default")).toBe(DARK_TOKENS["accent-foreground"]);
+    expect(fill("btn-destructive-selected")).toBe(DARK_TOKENS.accent);
+    expect(text("btn-destructive-selected", "Selected Destructive")).toBe(DARK_TOKENS["accent-foreground"]);
+    expect(text("btn-link", "Link")).toBe(DARK_TOKENS.link);
     expect(fill("card")).toBe(DARK_TOKENS.card);
   });
 

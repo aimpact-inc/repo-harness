@@ -1,12 +1,13 @@
 // Checks the app's one UI standard, the shadcn/ui kit in app/ui (app/ui/README.md):
 // - the Lucide icons in assets/icons stay byte-equal to the pinned lucide-static devDependency;
 // - screens (app/shell, app/features, app/desktop, app/components) compose the kit only: no `nsh/base` control
-//   (window chrome `TitleBar` excepted), no import of app/legacy-ui, no arbitrary `-[…]` classes, no hex literals.
+//   (window chrome `TitleBar` excepted), no import of app/legacy-ui, no arbitrary `-[…]` / `[prop:value]` classes,
+//   no raw hex or rgb() color literals.
 // LEGACY_SCREENS lists the screens still on app/legacy-ui; it may only shrink. A listed screen that passes fails the
 // check until it leaves the list. `--sync-icons` refreshes the icon copies instead of checking them.
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -53,32 +54,68 @@ export const LEGACY_SCREENS = [
   "app/features/worktrees/worktrees-api.ts",
 ];
 
+const NSH_BASE_IMPORT = new RegExp(
+  String.raw`\b(import|export)\s+(?:type\s+)?(\{[^}]*\}|\*\s+as\s+[$\w]+|[$\w]+(?:\s*,\s*(?:\{[^}]*\}|\*\s+as\s+[$\w]+))?|\*)\s+from\s+(["'])nsh\/base(\/[^"']*)?\3|\bimport\s+(["'])nsh\/base(?:\/[^"']*)?\5|\b(?:import|require)\s*\(\s*(["'])nsh\/base(?:\/[^"']*)?\6\s*\)`,
+  "g",
+);
+
+const LEGACY_UI_IMPORT =
+  /(?:\bfrom\s+|\bimport\s+|\b(?:import|require)\s*\(\s*)(["'])(?:[^"']*\/)?legacy-ui(?:\/[^"']*)?\1/;
+
+const ARBITRARY_CLASS =
+  /\b[a-z]+(?:-[a-z]+)*-\[[^\]\s"'`]+\]|(?:^|[\s"'`:])\[[a-z-][a-z0-9-]*:[^\]\s"'`]+\]/;
+
+const RAW_COLOR_LITERAL = /["'`]#[0-9a-fA-F]{3,8}["'`]|\brgba?\s*\(/i;
+
+function importsDisallowedNshBase(src) {
+  for (const m of src.matchAll(NSH_BASE_IMPORT)) {
+    const [, keyword, clause, , subpath] = m;
+    if (keyword !== "import" || subpath || !clause?.startsWith("{") || !clause.endsWith("}")) {
+      return true;
+    }
+    const names = clause
+      .slice(1, -1)
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    if (names.length === 0) continue;
+    const disallowed = names.some((entry) => {
+      const imported = entry.replace(/^type\s+/, "").split(/\s+as\s+/)[0].trim();
+      return imported !== "TitleBar";
+    });
+    if (disallowed) return true;
+  }
+  return false;
+}
+
 const RULES = [
-  {
-    name: "imports a control from nsh/base",
-    test: (src) =>
-      [...src.matchAll(/import\s*\{([^}]*)\}\s*from\s*"nsh\/base"/g)].some((m) =>
-        m[1].split(",").some((name) => name.trim() !== "" && name.trim() !== "TitleBar"),
-      ),
-  },
-  { name: "imports app/legacy-ui", test: (src) => /from\s*"[./]*legacy-ui"/.test(src) },
-  { name: "writes an arbitrary [...] class", test: (src) => /\b[a-z]+(?:-[a-z]+)*-\[[^\]\s"]+\]/.test(src) },
-  { name: "writes a hex color literal", test: (src) => /["'`]#[0-9a-fA-F]{3,8}["'`]/.test(src) },
+  { name: "imports a control from nsh/base", test: importsDisallowedNshBase },
+  { name: "imports app/legacy-ui", test: (src) => LEGACY_UI_IMPORT.test(src) },
+  { name: "writes an arbitrary [...] class", test: (src) => ARBITRARY_CLASS.test(src) },
+  { name: "writes a hex or rgb() color literal", test: (src) => RAW_COLOR_LITERAL.test(src) },
 ];
+
+export function ruleViolations(src) {
+  return RULES.filter((rule) => rule.test(src)).map((rule) => rule.name);
+}
 
 function screens(dir) {
   return readdirSync(join(ROOT, dir)).flatMap((name) => {
-    const path = join(dir, name);
+    const path = posix.join(dir, name);
     if (statSync(join(ROOT, path)).isDirectory()) return screens(path);
     return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [path] : [];
   });
 }
 
+export function listScreenFiles() {
+  return SCREEN_DIRS.flatMap(screens).sort();
+}
+
 export function layeringFailures() {
   const failures = [];
-  for (const file of SCREEN_DIRS.flatMap(screens).sort()) {
+  for (const file of listScreenFiles()) {
     const src = readFileSync(join(ROOT, file), "utf8");
-    const broken = RULES.filter((rule) => rule.test(src)).map((rule) => rule.name);
+    const broken = ruleViolations(src);
     const listed = LEGACY_SCREENS.includes(file);
     if (broken.length > 0 && !listed) failures.push(`${file}: ${broken.join("; ")} (compose app/ui instead)`);
     if (broken.length === 0 && listed) failures.push(`${file}: on the kit now; remove it from LEGACY_SCREENS`);

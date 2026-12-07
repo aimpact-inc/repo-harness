@@ -25,7 +25,7 @@ const VARIANT_TEXT: Readonly<Record<ButtonVariant, string>> = {
   outline: "text-foreground",
   secondary: "text-secondary-foreground",
   ghost: "text-foreground",
-  link: "text-primary underline",
+  link: "text-link underline",
 };
 
 const SIZE_BOX: Readonly<Record<ButtonSize, string>> = {
@@ -50,14 +50,21 @@ export function buttonVariants(options: { variant?: ButtonVariant; size?: Button
     focusRing,
     SIZE_BOX[size],
     VARIANT_BOX[variant],
-    "selected:bg-accent disabled:opacity-50",
+    "selected:bg-accent dark:selected:bg-accent disabled:opacity-50",
   );
 }
 
+function variantText(variant: ButtonVariant, selected = false): string {
+  if (selected && (variant === "default" || variant === "destructive")) {
+    return "text-accent-foreground";
+  }
+  return VARIANT_TEXT[variant];
+}
+
 /** The label classes of a button: its variant's color, at its size. */
-export function buttonText(options: { variant?: ButtonVariant; size?: ButtonSize } = {}): string {
+export function buttonText(options: { variant?: ButtonVariant; size?: ButtonSize; selected?: boolean } = {}): string {
   const size = options.size ?? "default";
-  return cn(size === "xs" ? "text-xs" : "text-sm", "font-medium", VARIANT_TEXT[options.variant ?? "default"]);
+  return cn(size === "xs" ? "text-xs" : "text-sm", "font-medium", variantText(options.variant ?? "default", Boolean(options.selected)));
 }
 
 export interface ButtonProps {
@@ -92,13 +99,14 @@ export interface ButtonProps {
 export function Button(props: ButtonProps) {
   const variant = () => props.variant ?? "default";
   const size = () => props.size ?? "default";
-  const text = () => buttonText({ variant: variant(), size: size() });
+  const selected = () => Boolean(props.selected);
+  const text = () => buttonText({ variant: variant(), size: size(), selected: selected() });
   return (
     <BaseButton
       testID={props.testID}
       disabled={Boolean(props.disabled || props.loading)}
       busy={Boolean(props.loading)}
-      selected={Boolean(props.selected)}
+      selected={selected()}
       expanded={props.expanded}
       hasPopup={props.hasPopup}
       accessibilityLabel={props.accessibilityLabel}
@@ -107,7 +115,7 @@ export function Button(props: ButtonProps) {
       ref={props.ref}
       class={cn(buttonVariants({ variant: variant(), size: size() }), props.class)}
     >
-      <Foreground.Provider value={VARIANT_TEXT[variant()]}>
+      <Foreground.Provider value={variantText(variant(), selected())}>
         <If when={props.loading}>
           <Spinner />
         </If>
