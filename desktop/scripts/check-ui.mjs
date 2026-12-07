@@ -15,7 +15,6 @@ const ICONS_DIR = join(ROOT, "assets/icons");
 const SCREEN_DIRS = ["app/shell", "app/features", "app/desktop", "app/components"];
 
 export const LEGACY_SCREENS = [
-  "app/desktop/StartupErrorView.tsx",
   "app/features/antigravity-acp/AntigravityAcpPage.tsx",
   "app/features/architecture/ArchitectureHistory.tsx",
   "app/features/architecture/ArchitectureLayers.tsx",
@@ -43,7 +42,6 @@ export const LEGACY_SCREENS = [
   "app/features/rules/RulesCandidateDrawer.tsx",
   "app/features/rules/RulesPage.tsx",
   "app/features/settings/SettingsPage.tsx",
-  "app/features/setup/SetupPages.tsx",
   "app/features/system/NotifyStatusCard.tsx",
   "app/features/system/RuntimeBadges.tsx",
   "app/features/system/SystemPage.tsx",

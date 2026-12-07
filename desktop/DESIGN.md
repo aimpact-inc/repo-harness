@@ -79,3 +79,18 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Header and footer buttons | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Refresh | `Button` `loading`: a `Spinner` replaces the icon while the reads run | The spinner stops turning |
 | Language and theme switch | Instant re-render of the copy and tokens | Identical |
+
+### Setup and startup motion inventory (`app/features/setup/SetupPages.tsx`, `app/desktop/StartupErrorView.tsx`, #4110 batch b4)
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Setup page loading | `Spinner` with its label | The spinner stops turning |
+| Stale snapshot and failed refresh notes, refused language write | `Alert` `warning` / `destructive`, instant appearance | Identical |
+| Check details open and close | `Collapsible` height reveal; `CollapsibleTrigger` chevron turns (`duration-200`) | No reveal, no turn |
+| More and fewer checks | `Button` `ghost` `motion.press` and `motion.color`; instant swap of the list | Scale clamps to `1`, no transition |
+| Reporting language choice | `TabsList` `default`: the `nsh/base` `Tabs` indicator moves to the chosen tab; `TabsTrigger` `motion.color` | The triggers' wash stops (`motion-reduce:transition-none`) |
+| Quota refresh | `Button` `loading`: a `Spinner` replaces the icon while the read runs | The spinner stops turning |
+| Command copy, diagnostics copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s on a command, 2 s on diagnostics) | Identical |
+| Startup retry | `Button` `loading` for 400 ms: a `Spinner` before the label | The spinner stops turning |
+| Other buttons (Antigravity ACP link) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Status marks, count and route badges | Instant re-render | Identical |
