@@ -88,9 +88,83 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Stale snapshot and failed refresh notes, refused language write | `Alert` `warning` / `destructive`, instant appearance | Identical |
 | Check details open and close | `Collapsible` height reveal; `CollapsibleTrigger` chevron turns (`duration-200`) | No reveal, no turn |
 | More and fewer checks | `Button` `ghost` `motion.press` and `motion.color`; instant swap of the list | Scale clamps to `1`, no transition |
-| Reporting language choice | `TabsList` `default`: the `nsh/base` `Tabs` indicator moves to the chosen tab; `TabsTrigger` `motion.color` | The triggers' wash stops (`motion-reduce:transition-none`) |
+| Reporting language choice | `TabsList` `default`: the `nsh/base` `Tabs` indicator slides to the chosen tab; `TabsTrigger` `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
 | Quota refresh | `Button` `loading`: a `Spinner` replaces the icon while the read runs | The spinner stops turning |
 | Command copy, diagnostics copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s on a command, 2 s on diagnostics) | Identical |
-| Startup retry | `Button` `loading` for 400 ms: a `Spinner` before the label | The spinner stops turning |
+| Startup retry | `Button` `loading`: a `Spinner` before the label. The host enters `starting` at once, so the app swaps the error screen for the loading screen in the same pass | The spinner stops turning; the swap is identical |
 | Other buttons (Antigravity ACP link) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Status marks, count and route badges | Instant re-render | Identical |
+
+### Seats motion inventory (`app/features/board/SeatsPage.tsx`, #4110 batch b2b)
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Tab layout pane buttons (the seat picker) | `Button` `outline` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Runtime, model, advisor, effort, explorer and credit-mode choices | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Picking another seat | Instant swap of the seat card's content | Identical |
+| Tool, fleet role and configured-seat switches | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
+| Model, instruction, threshold and Pi model fields | `Input` field frame `motion.color` and the focus ring | No transition |
+| Route order (`↑` `↓` `✕`), add candidate, change and revoke override | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Save and override confirm | `Button` `loading`: a `Spinner` before the label while the write runs | The spinner stops turning |
+| Seats loading | `Spinner` with its label | The spinner stops turning |
+| Override dialog open and close | `Dialog` (`ModalLayer`) fade of backdrop and panel | No fade (`dialogAnimation()` is `none`) |
+| Launch command copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s) | Identical |
+| Override, limit, fleet and quota badges; unavailable, refused and reload alerts | Instant appearance | Identical |
+
+### Worktrees motion inventory (`app/features/worktrees/`, #4110 b3)
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Row and toolbar buttons (Open in terminal / editor, Clean, Review plan, Retry, Back, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Open in terminal / editor and Clean while the action runs | `Button` `loading`: a `Spinner` before the label, the button disabled | The spinner stops turning |
+| Page load and plan build | `Spinner` with its label | The spinner stops turning |
+| Investigate, Make plan and Run authorized while the write runs | The label changes to its running words (`Starting the agent…`, `Making plan…`, `Running {count} authorized…`); the buttons disable (`disabled:opacity-50`) | Identical |
+| Record and command disclosure on a row | `Button` `ghost` with `expanded`; the chevron swaps (`chevron-right` / `chevron-down`); the panel appears in the same layout pass | Identical |
+| Loss list disclosure in the plan review (files, ignored, commits) | `Collapsible` height reveal; `CollapsibleTrigger` chevron turns (`duration-200`) | No reveal, no turn |
+| Worktree and authorization checkboxes | `Checkbox` `motion.color` | `motion-reduce:transition-none` |
+| Plan choice (keep / delete / archive) | `RadioGroupItem` `motion.color` hover wash | `motion-reduce:transition-none` |
+| Archive destination | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
+| Clean confirmation | `showAlertDialog`: the platform's own sheet | The platform's |
+| Disk bar, judgment and outcome badges, cleanup results, refusal alerts | Instant re-render on the next snapshot or answer; a refusal `Alert` is `live` (announced) | Identical |
+| List and plan review swap (Review plan, Back) | Instant swap inside the page's `Scroll` | Identical |
+
+### Home, Repositories, Tests, Bots and Antigravity ACP motion inventory (#4110 b7)
+
+Screens: `app/features/home/HomePage.tsx`, `app/features/repositories/RepositoriesPage.tsx` and `LanguageControls.tsx`, `app/features/tests/TestsPage.tsx`, `app/features/bots/BotsPage.tsx`, `app/features/antigravity-acp/AntigravityAcpPage.tsx`.
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Row and card buttons (Board, workspace shortcuts, Show more / Show less, System, Details, Recheck, Install, Log in, Save, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Recheck, Install / Repair, Log in and the two Save buttons while their request runs | `Button` `loading`: a `Spinner` before the label, the button disabled | The spinner stops turning |
+| First read of a page or a card (Home, Tests, Bots, Slack reviews, ACP) | `Spinner` with its label | The spinner stops turning |
+| Repository row hover and press | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/50`, `active:bg-accent`) | `motion-reduce:transition-none` |
+| Stale repositories disclosure | `Collapsible` height reveal; the row's chevron swaps (`chevron-right` / `chevron-down`) | No reveal; the chevron swaps |
+| Show more / Show less (waiting, continue, repository lists) | The list grows or shrinks in the same layout pass | Identical |
+| Failed-case details (Tests) and review text (Bots) | `Button` with `expanded`; the chevron swaps; the panel appears in the same layout pass | Identical |
+| Documentation language and test status filter | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
+| Permission mode and tool activity choice (ACP) | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
+| External links (PR, issue, package) | `Button` `link`: `hover:opacity-80` with `motion.color` | `motion-reduce:transition-none` |
+| Status marks, counts, badges, alerts, the Home mascot | Instant re-render on the next snapshot or answer; a write refusal `Alert` is `live` (announced) | Identical |
+| Saving / Saved words (documentation language), saved words (ACP) | Instant text swap | Identical |
+| Copy feedback (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap | Identical |
+
+### System, agent settings, CLI and tools motion inventory (`app/features/system/`, `settings/`, `cli/`, `tools/`, #4110 b6)
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Reporting language choice (System) and kind filter (Tools) | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; `TabsTrigger` labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
+| Theme and UI language buttons (System), Discard, Reload | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Theme and UI language switch | Instant re-render of the copy and tokens | Identical |
+| Docs and review use toggles on a runtime row | `Button` `outline` `sm` with `selected` (`selected:bg-accent`, dark `selected:bg-input`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Runtime enable switch | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
+| Default docs runtime choice | `RadioGroupItem` `motion.color` hover wash; the dot appears in place | `motion-reduce:transition-none` |
+| Save agent settings | `Button` `loading`: a `Spinner` before the label while the write runs; the label says `Saving…` | The spinner stops turning |
+| Agent settings, notify relay and CLI inventory loading | `Spinner` with its label | The spinner stops turning |
+| Collector, language, runtime, notify and CLI badges; saved words; refusal, stale and version-mismatch alerts | Instant re-render on the next snapshot or answer | Identical |
+| CLI uninstall disclosure | `Button` `ghost` with `expanded`; the chevron swaps (`chevron-right` / `chevron-down`); the steps appear in the same layout pass | Identical |
+| Tool row hover and press | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/50`, `active:bg-accent`) | `motion-reduce:transition-none` |
+| Tool search field | `Input` field frame `motion.color` and the focus ring | No transition |
+| Search and filter results | Instant re-render of the groups | Identical |
+| Tool detail open and close | `Sheet` on `ModalLayer`: the layer fades (`dialogAnimation()`) | No fade (`animation="none"`) |
+| External links (upstream, docs, GitHub repository) | `Button` `link`: `hover:opacity-80`, which snaps (`motion.color` animates colors, not opacity) | Identical |
+| Copy feedback on a command line (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap; the copy `Button` keeps `motion.press` and `motion.color` | Scale clamps to `1`, no transition |

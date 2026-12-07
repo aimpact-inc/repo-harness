@@ -20,9 +20,30 @@ import {
   type ExecutionRead,
 } from "../../api/reads";
 import { t } from "../../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhEmptyState, RhErrorBanner, RhKeyValue, RhSectionHeader, RhSpinner, RhStatusDot } from "../../legacy-ui";
+import { FONT_DISPLAY } from "../../theme/fonts";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardAction,
+  CardHeader,
+  CardTitle,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+  Icon,
+  Separator,
+  Spinner,
+} from "../../ui";
+import { CommandLine } from "../../components/CommandLine";
+import { ExternalLink } from "../../components/ExternalLink";
 import { Mascot } from "../../components/Mascot";
+import { StatusMark } from "../../components/StatusMark";
 import { reclaimableSpace, spaceWords } from "../worktrees/worktrees-api";
 
 const WAITING_PREVIEW = 5;
@@ -68,6 +89,19 @@ function githubGaps(snapshot: DevActivitySnapshotV2) {
     mergedDropped,
     allFailed: github.length > 0 && failed.length === github.length,
   };
+}
+
+/** One figure of the Today card: its name, its value, a hairline under it. */
+function TodayRow(props: { readonly label: string; readonly value: string; readonly mono?: boolean }) {
+  return (
+    <View>
+      <View class="flex-row items-baseline justify-between gap-4 py-2">
+        <Text class="text-sm text-muted-foreground">{props.label}</Text>
+        <Text class={`shrink text-sm text-strong ${props.mono ? "font-mono" : ""}`}>{props.value}</Text>
+      </View>
+      <Separator />
+    </View>
+  );
 }
 
 export interface HomePageProps {
@@ -122,15 +156,21 @@ export function HomePage(props: HomePageProps) {
         else={
           <If
             when={props.devActivityError}
-            else={<RhSpinner label={t("board.loading.title")} />}
+            else={<Spinner label={t("board.loading.title")} />}
           >
             <View class="gap-4">
-              <RhEmptyState
-                icon="house"
-                title={t("board.unreachable.title")}
-                body={t("board.unreachable.body")}
-              />
-              <CommandLine command="rh operator serve" class="max-w-md self-center" />
+              <Empty>
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Icon name="house" class="size-5 text-muted-foreground" />
+                  </EmptyMedia>
+                  <EmptyTitle>{t("board.unreachable.title")}</EmptyTitle>
+                  <EmptyDescription>{t("board.unreachable.body")}</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+              <View class="w-full max-w-md self-center">
+                <CommandLine command="rh operator serve" />
+              </View>
             </View>
           </If>
         }
@@ -184,36 +224,35 @@ export function HomePage(props: HomePageProps) {
           return (
             <View class="gap-5">
               <If when={ready().status === "unavailable"}>
-                <RhErrorBanner
-                  tone="warning"
-                  title={t("board.unavailable.title")}
-                  detail={t("board.unavailable.body")}
-                />
+                <Alert variant="warning">
+                  <AlertTitle>{t("board.unavailable.title")}</AlertTitle>
+                  <AlertDescription>{t("board.unavailable.body")}</AlertDescription>
+                </Alert>
               </If>
 
               <If when={props.devActivityError}>
                 {(err) => (
-                  <RhErrorBanner
-                    tone="warning"
-                    title={t("board.refreshFailed.title")}
-                    detail={err()}
-                    action={
-                      <RhButton
-                        size="sm"
-                        variant="outline"
-                        label={t("home.systemLink")}
-                        onPress={() =>
-                          props.onNavigate({ workspace: "system", module: null, item: null })
-                        }
-                      />
-                    }
-                  />
+                  <Alert variant="warning">
+                    <AlertTitle>{t("board.refreshFailed.title")}</AlertTitle>
+                    <AlertDescription>{err()}</AlertDescription>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      class="mt-1 self-start"
+                      onPress={() =>
+                        props.onNavigate({ workspace: "system", module: null, item: null })
+                      }
+                    >
+                      {t("home.systemLink")}
+                    </Button>
+                  </Alert>
                 )}
               </If>
 
               <View class="flex-row items-center justify-between gap-4">
                 <Text
-                  class="text-[22px] font-semibold text-strong flex-1 min-w-0"
+                  role="header"
+                  class="text-2xl font-semibold text-strong flex-1 min-w-0"
                   style={{ fontFamily: FONT_DISPLAY }}
                 >
                   {waiting().length > 0
@@ -224,38 +263,37 @@ export function HomePage(props: HomePageProps) {
               </View>
 
               <View class="gap-2">
-                <Text class="text-[12px] font-semibold text-muted-foreground uppercase">
+                <Text class="text-xs font-semibold text-muted-foreground uppercase">
                   {t("board.columns")}
                 </Text>
                 <View class="flex-row flex-wrap gap-2.5">
                   {DEV_ACTIVITY_COLUMNS.map((column) => (
-                    <RhCard class="flex-1 min-w-36 p-3 gap-1">
-                      <Text class="text-[11px] text-muted-foreground">
+                    <Card size="xs" class="flex-1 min-w-36 gap-1">
+                      <Text class="text-xs text-muted-foreground">
                         {t(`column.${column}`)}
                       </Text>
-                      <Text
-                        class="text-[20px] font-semibold text-strong"
-                        style={{ fontFamily: FONT_MONO }}
-                      >
+                      <Text class="font-mono text-xl font-semibold text-strong">
                         {String(
                           ready().items.filter(
                             (item) => item.hidden === null && item.column === column,
                           ).length,
                         )}
                       </Text>
-                    </RhCard>
+                    </Card>
                   ))}
                 </View>
               </View>
 
-              <RhCard class="gap-3">
-                <RhSectionHeader
-                  title={t("attention.title")}
-                  right={<RhBadge tone={waiting().length > 0 ? "accent" : "neutral"} mono label={String(waiting().length)} />}
-                />
+              <Card size="sm" class="gap-3">
+                <CardHeader>
+                  <CardTitle>{t("attention.title")}</CardTitle>
+                  <CardAction>
+                    <Badge variant={waiting().length > 0 ? "default" : "secondary"}>{String(waiting().length)}</Badge>
+                  </CardAction>
+                </CardHeader>
                 <If
                   when={waiting().length > 0}
-                  else={<Text class="text-[14px] text-muted-foreground">{t("attention.empty")}</Text>}
+                  else={<Text class="text-sm text-muted-foreground">{t("attention.empty")}</Text>}
                 >
                   <View class="gap-1">
                     <Each
@@ -269,12 +307,14 @@ export function HomePage(props: HomePageProps) {
                         return (
                           <View class="py-2.5 flex-row flex-wrap items-center justify-between gap-3">
                             <View class="flex-row items-start gap-2.5 flex-1 min-w-0">
-                              <RhStatusDot tone="accent" />
+                              <View class="pt-0.5">
+                                <StatusMark tone="accent" />
+                              </View>
                               <View class="flex-1 min-w-0 gap-0.5">
-                                <Text class="text-[14px] font-medium text-strong">
+                                <Text class="text-sm font-medium text-strong">
                                   {row().summary}
                                 </Text>
-                                <Text class="text-[11px] text-muted-foreground">
+                                <Text class="text-xs text-muted-foreground">
                                   {`${t(`attention.kind.${row().kind}`)} · ${itemWhere(
                                     ready(),
                                     linked(),
@@ -284,18 +324,17 @@ export function HomePage(props: HomePageProps) {
                               </View>
                             </View>
                             <View class="flex-row items-center gap-3 shrink-0">
-                              <Text class="text-[11px] text-muted-foreground">
+                              <Text class="text-xs text-muted-foreground">
                                 {owner()?.state === "verified"
                                   ? ownerAgents((owner() as Extract<ReturnType<typeof itemOwner>, { state: "verified" }>).tasks)
                                   : t("home.agentUnknown")}
                               </Text>
-                              <Text class="text-[11px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+                              <Text class="font-mono text-xs text-muted-foreground">
                                 {ageWords(row().waiting_since, now())}
                               </Text>
-                              <RhButton
+                              <Button
                                 size="sm"
                                 variant="ghost"
-                                label={t("nav.board")}
                                 onPress={() =>
                                   props.onNavigate({
                                     workspace: "board",
@@ -303,7 +342,9 @@ export function HomePage(props: HomePageProps) {
                                     item: `office/${row().repository_id}`,
                                   })
                                 }
-                              />
+                              >
+                                {t("nav.board")}
+                              </Button>
                               <If when={row().url}>
                                 {(url) => <ExternalLink href={url()!} label={t("attention.openLink")} />}
                               </If>
@@ -314,28 +355,25 @@ export function HomePage(props: HomePageProps) {
                     </Each>
                   </View>
                   <If when={waiting().length > WAITING_PREVIEW}>
-                    <RhButton
-                      size="sm"
-                      variant="ghost"
-                      label={
-                        waitingExpanded()
-                          ? t("attention.less")
-                          : t("attention.more", { count: waiting().length - WAITING_PREVIEW })
-                      }
-                      onPress={() => waitingExpanded.set(!waitingExpanded())}
-                    />
+                    <Button size="sm" variant="ghost" class="self-start" onPress={() => waitingExpanded.set(!waitingExpanded())}>
+                      {waitingExpanded()
+                        ? t("attention.less")
+                        : t("attention.more", { count: waiting().length - WAITING_PREVIEW })}
+                    </Button>
                   </If>
                 </If>
-              </RhCard>
+              </Card>
 
-              <RhCard class="gap-3">
-                <RhSectionHeader
-                  title={t("home.continue")}
-                  right={<RhBadge tone="neutral" mono label={String(continuing().length)} />}
-                />
+              <Card size="sm" class="gap-3">
+                <CardHeader>
+                  <CardTitle>{t("home.continue")}</CardTitle>
+                  <CardAction>
+                    <Badge variant="secondary">{String(continuing().length)}</Badge>
+                  </CardAction>
+                </CardHeader>
                 <If
                   when={continuing().length > 0}
-                  else={<Text class="text-[14px] text-muted-foreground">{t("board.empty.title")}</Text>}
+                  else={<Text class="text-sm text-muted-foreground">{t("board.empty.title")}</Text>}
                 >
                   <View class="gap-1">
                     <Each
@@ -345,20 +383,19 @@ export function HomePage(props: HomePageProps) {
                       {(item) => (
                         <View class="py-2.5 flex-row items-center justify-between gap-3">
                           <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-                            <RhStatusDot tone="info" />
+                            <StatusMark tone="info" />
                             <View class="flex-1 min-w-0">
-                              <Text class="text-[14px] font-medium text-strong">{item().title}</Text>
-                              <Text class="text-[11px] text-muted-foreground">
+                              <Text class="text-sm font-medium text-strong">{item().title}</Text>
+                              <Text class="text-xs text-muted-foreground">
                                 {itemWhere(ready(), item(), item().repository_id)}
                               </Text>
                             </View>
                           </View>
                           <View class="flex-row items-center gap-2 shrink-0">
-                            <RhBadge tone="info" label={t(`column.${item().column}`)} />
-                            <RhButton
+                            <Badge variant="outline">{t(`column.${item().column}`)}</Badge>
+                            <Button
                               size="sm"
                               variant="ghost"
-                              label={t("nav.board")}
                               onPress={() =>
                                 props.onNavigate({
                                   workspace: "board",
@@ -366,30 +403,29 @@ export function HomePage(props: HomePageProps) {
                                   item: `office/${item().repository_id}`,
                                 })
                               }
-                            />
+                            >
+                              {t("nav.board")}
+                            </Button>
                           </View>
                         </View>
                       )}
                     </Each>
                   </View>
                   <If when={continuing().length > CONTINUE_PREVIEW}>
-                    <RhButton
-                      size="sm"
-                      variant="ghost"
-                      label={
-                        continueExpanded()
-                          ? t("attention.less")
-                          : t("attention.more", { count: continuing().length - CONTINUE_PREVIEW })
-                      }
-                      onPress={() => continueExpanded.set(!continueExpanded())}
-                    />
+                    <Button size="sm" variant="ghost" class="self-start" onPress={() => continueExpanded.set(!continueExpanded())}>
+                      {continueExpanded()
+                        ? t("attention.less")
+                        : t("attention.more", { count: continuing().length - CONTINUE_PREVIEW })}
+                    </Button>
                   </If>
                 </If>
-              </RhCard>
+              </Card>
 
-              <RhCard class="gap-2.5">
-                <RhSectionHeader title={t("home.today")} />
-                <RhKeyValue
+              <Card size="sm" class="gap-2.5">
+                <CardHeader>
+                  <CardTitle>{t("home.today")}</CardTitle>
+                </CardHeader>
+                <TodayRow
                   label={t("home.today.merged")}
                   value={
                     gaps().allFailed
@@ -397,7 +433,7 @@ export function HomePage(props: HomePageProps) {
                       : t("home.today.mergedCount", { count: mergedToday().length })
                   }
                 />
-                <RhKeyValue
+                <TodayRow
                   label={t("home.today.failed")}
                   value={
                     gaps().allFailed
@@ -405,7 +441,7 @@ export function HomePage(props: HomePageProps) {
                       : t("home.today.failedCount", { count: failedChecks().length })
                   }
                 />
-                <RhKeyValue
+                <TodayRow
                   label={t("home.today.repairs")}
                   value={
                     gaps().github.length === 0
@@ -415,7 +451,7 @@ export function HomePage(props: HomePageProps) {
                         : t("home.today.repairsCount", { count: repairIssues().length })
                   }
                 />
-                <RhKeyValue
+                <TodayRow
                   label={t("home.today.reclaimable")}
                   mono
                   value={
@@ -424,23 +460,25 @@ export function HomePage(props: HomePageProps) {
                       : t("home.today.loading")
                   }
                 />
-              </RhCard>
+              </Card>
 
               <If when={openPrs().length > 0}>
-                <RhCard class="gap-2.5">
-                  <RhSectionHeader
-                    title="Open Pull Requests"
-                    right={<RhBadge tone="neutral" mono label={String(openPrs().length)} />}
-                  />
+                <Card size="sm" class="gap-2.5">
+                  <CardHeader>
+                    <CardTitle>Open Pull Requests</CardTitle>
+                    <CardAction>
+                      <Badge variant="secondary">{String(openPrs().length)}</Badge>
+                    </CardAction>
+                  </CardHeader>
                   <View class="gap-1">
                     <Each of={openPrs().slice(0, TODAY_PREVIEW * 3)} key={(item) => item.id}>
                       {(item) => (
                         <View class="py-2 flex-row items-center justify-between gap-3">
                           <View class="flex-1 min-w-0">
-                            <Text class="text-[14px] font-medium text-strong">
+                            <Text class="text-sm font-medium text-strong">
                               {`#${item().pull_request?.number ?? ""} ${item().title}`}
                             </Text>
-                            <Text class="text-[11px] text-muted-foreground">
+                            <Text class="text-xs text-muted-foreground">
                               {itemWhere(ready(), item(), item().repository_id)}
                             </Text>
                           </View>
@@ -451,7 +489,7 @@ export function HomePage(props: HomePageProps) {
                       )}
                     </Each>
                   </View>
-                </RhCard>
+                </Card>
               </If>
             </View>
           );

@@ -8,7 +8,20 @@ import type {
 } from "@rh/core/board/agents-settings";
 import { isOperatorMessageKey, t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
-import { RhBadge, RhButton, RhCard, RhErrorBanner, RhRadioGroup, RhSectionHeader, RhSpinner, RhStatusDot, RhSwitch, type RhRadioOption, type SemanticTone } from "../../legacy-ui";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Icon,
+  RadioGroup,
+  RadioGroupItem,
+  Separator,
+  Spinner,
+  Switch,
+  type IconName,
+} from "../../ui";
 import {
   formLocked,
   runtimeRowOf,
@@ -38,14 +51,26 @@ function refusalText(error: OperatorApiErrorV1): {
   };
 }
 
-const INSTALL_TONE: Readonly<Record<AgentRuntimeSettingsEntryV1["installation"]["kind"], SemanticTone>> = {
-  available: "ok",
-  not_found: "unknown",
-  unsupported: "neutral",
-  dependency_missing: "warning",
-  host_setup_required: "warning",
-  probe_failed: "danger",
+interface StatusMark {
+  readonly icon: IconName;
+  readonly class: string;
+}
+
+const MUTED_MARK: StatusMark = { icon: "minus", class: "text-muted-foreground" };
+
+/** The mark before a runtime's install words: a Lucide icon in its status's text step. */
+const INSTALL_MARK: Readonly<Record<AgentRuntimeSettingsEntryV1["installation"]["kind"], StatusMark>> = {
+  available: { icon: "circle-check", class: "text-success-text" },
+  not_found: MUTED_MARK,
+  unsupported: MUTED_MARK,
+  dependency_missing: { icon: "triangle-alert", class: "text-warning-text" },
+  host_setup_required: { icon: "triangle-alert", class: "text-warning-text" },
+  probe_failed: { icon: "circle-x", class: "text-danger-text" },
 };
+
+function installMark(row: Row): StatusMark {
+  return row.entry ? INSTALL_MARK[row.entry.installation.kind] : MUTED_MARK;
+}
 
 function installText(entry: AgentRuntimeSettingsEntryV1): string {
   const { installation } = entry;
@@ -91,16 +116,17 @@ function UseToggle(props: {
     (!on() && (!enabled() || unsupported()));
 
   return (
-    <RhButton
+    <Button
       size="sm"
-      variant={on() ? "secondary" : "outline"}
+      variant="outline"
       disabled={disabled()}
       selected={on()}
-      label={t(`settings.use.${props.use}`)}
       onPress={() =>
         props.onEdit((current) => setUse(current, props.row.id, props.use, !on()))
       }
-    />
+    >
+      {t(`settings.use.${props.use}`)}
+    </Button>
   );
 }
 
@@ -114,7 +140,7 @@ export function EnableSwitch(props: {
   const installed = () => props.row.entry?.installation.kind === "available";
   return (
     <If when={installed() || enabled()}>
-      <RhSwitch
+      <Switch
         checked={enabled()}
         disabled={props.locked || (!enabled() && !installed())}
         accessibilityLabel={t("settings.enable", { runtime: props.row.id })}
@@ -177,12 +203,9 @@ export function SaveResult(props: {
   readonly changedElsewhere: boolean;
 }) {
   const reloadBtn = () => (
-    <RhButton
-      size="sm"
-      variant="secondary"
-      label={t("settings.reload")}
-      onPress={props.reload}
-    />
+    <Button size="sm" variant="secondary" class="self-start" onPress={props.reload}>
+      {t("settings.reload")}
+    </Button>
   );
 
   const refusedDetail = computed(() => {
@@ -196,7 +219,10 @@ export function SaveResult(props: {
   return (
     <View>
       <If when={props.save.kind === "reload_required"}>
-        <RhErrorBanner title={t("write.reload.title")} detail={t("write.reload.body")} />
+        <Alert variant="destructive">
+          <AlertTitle>{t("write.reload.title")}</AlertTitle>
+          <AlertDescription>{t("write.reload.body")}</AlertDescription>
+        </Alert>
       </If>
 
       <If
@@ -205,12 +231,13 @@ export function SaveResult(props: {
           props.save.error.code === "reconcile_required"
         }
       >
-        <RhErrorBanner
-          tone="warning"
-          title={t("settings.reconcile.title")}
-          detail={t("settings.reconcile.body")}
-          action={reloadBtn()}
-        />
+        <Alert variant="warning">
+          <AlertTitle>{t("settings.reconcile.title")}</AlertTitle>
+          <AlertDescription>
+            {t("settings.reconcile.body")}
+            {reloadBtn()}
+          </AlertDescription>
+        </Alert>
       </If>
 
       <If
@@ -219,41 +246,45 @@ export function SaveResult(props: {
           props.save.error.code !== "reconcile_required"
         }
       >
-        <RhErrorBanner
-          title={`${t("settings.refused.title")} · ${
-            props.save.kind === "refused" ? props.save.error.code : ""
-          }`}
-          detail={refusedDetail()}
-          action={saveNeedsReload(props.save) ? reloadBtn() : undefined}
-        />
+        <Alert variant="destructive">
+          <AlertTitle>
+            {`${t("settings.refused.title")} · ${
+              props.save.kind === "refused" ? props.save.error.code : ""
+            }`}
+          </AlertTitle>
+          <AlertDescription>
+            {refusedDetail()}
+            <If when={saveNeedsReload(props.save)}>{reloadBtn()}</If>
+          </AlertDescription>
+        </Alert>
       </If>
 
       <If when={props.save.kind === "unreachable"}>
-        <RhErrorBanner
-          title={t("settings.refused.title")}
-          detail={t("settings.unreachable")}
-        />
+        <Alert variant="destructive">
+          <AlertTitle>{t("settings.refused.title")}</AlertTitle>
+          <AlertDescription>{t("settings.unreachable")}</AlertDescription>
+        </Alert>
       </If>
 
       <If when={props.save.kind === "unreadable"}>
-        <RhErrorBanner
-          tone="warning"
-          title={t("settings.refused.title")}
-          detail={t("settings.unreadable")}
-          action={reloadBtn()}
-        />
+        <Alert variant="warning">
+          <AlertTitle>{t("settings.refused.title")}</AlertTitle>
+          <AlertDescription>
+            {t("settings.unreadable")}
+            {reloadBtn()}
+          </AlertDescription>
+        </Alert>
       </If>
 
       <If when={props.changedElsewhere}>
-        <RhErrorBanner
-          tone="warning"
-          title={t("settings.changedElsewhere")}
-          action={reloadBtn()}
-        />
+        <Alert variant="warning">
+          <AlertTitle>{t("settings.changedElsewhere")}</AlertTitle>
+          <AlertDescription>{reloadBtn()}</AlertDescription>
+        </Alert>
       </If>
 
       <If when={props.save.kind === "saved"}>
-        <Text class="text-[14px] font-medium text-success-text">
+        <Text class="text-sm font-medium text-success-text">
           {props.save.kind === "saved"
             ? props.save.changed === 0
               ? t("settings.savedNone")
@@ -276,54 +307,56 @@ function RuntimeGroup(props: {
   return (
     <If when={props.rows.length > 0}>
       <View class="gap-2">
-        <Text class="text-[12px] font-medium text-muted-foreground">{props.title}</Text>
-        <View class="border-t border-hairline">
+        <Text class="text-xs font-medium text-muted-foreground">{props.title}</Text>
+        <View>
+          <Separator />
           <Each of={props.rows} key={(row) => row.id}>
             {(row) => (
-              <View class="px-3 py-3 flex-row flex-wrap items-center justify-between gap-3 border-b border-hairline">
-                <View class="flex-1 min-w-0 gap-1">
-                  <View class="flex-row items-center gap-2">
-                    <Text class="text-[14px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
-                      {row().id}
-                    </Text>
-                    <If when={props.docsAvailable && props.draft.default_docs === row().id}>
-                      <RhBadge tone="accent" label={t("settings.default")} />
-                    </If>
+              <View>
+                <View class="px-3 py-3 flex-row flex-wrap items-center justify-between gap-3">
+                  <View class="flex-1 min-w-0 gap-1">
+                    <View class="flex-row items-center gap-2">
+                      <Text class="text-sm font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
+                        {row().id}
+                      </Text>
+                      <If when={props.docsAvailable && props.draft.default_docs === row().id}>
+                        <Badge variant="outline">{t("settings.default")}</Badge>
+                      </If>
+                    </View>
+                    <View class="flex-row items-center gap-2">
+                      <Icon name={installMark(row()).icon} class={`size-3.5 ${installMark(row()).class}`} />
+                      <Text class="text-xs text-muted-foreground">
+                        {row().entry ? installText(row().entry!) : t("settings.install.missing")}
+                      </Text>
+                    </View>
                   </View>
-                  <View class="flex-row items-center gap-2">
-                    <RhStatusDot
-                      tone={row().entry ? INSTALL_TONE[row().entry!.installation.kind] : "neutral"}
-                    />
-                    <Text class="text-[12px] text-muted-foreground">
-                      {row().entry ? installText(row().entry!) : t("settings.install.missing")}
-                    </Text>
-                  </View>
-                </View>
 
-                <View class="flex-row flex-wrap items-center gap-2 shrink-0">
-                  <If when={props.docsAvailable}>
+                  <View class="flex-row flex-wrap items-center gap-2 shrink-0">
+                    <If when={props.docsAvailable}>
+                      <UseToggle
+                        use="docs"
+                        row={row()}
+                        draft={props.draft}
+                        locked={props.locked}
+                        onEdit={props.onEdit}
+                      />
+                    </If>
                     <UseToggle
-                      use="docs"
+                      use="review"
                       row={row()}
                       draft={props.draft}
                       locked={props.locked}
                       onEdit={props.onEdit}
                     />
-                  </If>
-                  <UseToggle
-                    use="review"
-                    row={row()}
-                    draft={props.draft}
-                    locked={props.locked}
-                    onEdit={props.onEdit}
-                  />
-                  <EnableSwitch
-                    row={row()}
-                    draft={props.draft}
-                    locked={props.locked}
-                    onEdit={props.onEdit}
-                  />
+                    <EnableSwitch
+                      row={row()}
+                      draft={props.draft}
+                      locked={props.locked}
+                      onEdit={props.onEdit}
+                    />
+                  </View>
                 </View>
+                <Separator />
               </View>
             )}
           </Each>
@@ -388,7 +421,7 @@ export function AgentSettings(props: {
     );
   });
 
-  const defaultDocsOptions = computed<readonly RhRadioOption<string>[]>(() => {
+  const defaultDocsOptions = computed<readonly { readonly value: string; readonly label: string }[]>(() => {
     const s = readySettings();
     const d = draft();
     if (!s || !d) return [];
@@ -407,15 +440,15 @@ export function AgentSettings(props: {
   return (
     <View class="gap-4">
       <If when={view().kind === "loading"}>
-        <RhSpinner label={t("settings.pending.title")} />
+        <Spinner label={t("settings.pending.title")} />
       </If>
 
       <If when={unavailableReason()}>
         {(reason) => (
-          <RhErrorBanner
-            title={t("settings.failed.title")}
-            detail={t(`settings.reason.${reason()}`)}
-          />
+          <Alert variant="destructive">
+            <AlertTitle>{t("settings.failed.title")}</AlertTitle>
+            <AlertDescription>{t(`settings.reason.${reason()}`)}</AlertDescription>
+          </Alert>
         )}
       </If>
 
@@ -424,7 +457,7 @@ export function AgentSettings(props: {
           <View class="gap-4">
             <If when={settings().runtimes.entries[0]}>
               {(first) => (
-                <Text class="text-[12px] text-muted-foreground">
+                <Text class="text-xs text-muted-foreground">
                   {`${t(`settings.capability.stop.${first().capabilities.stop}`)} · ${t(
                     `settings.capability.steer.${first().capabilities.steer}`,
                   )} · ${t(`settings.capability.withdraw.${first().capabilities.withdraw}`)}`}
@@ -438,14 +471,11 @@ export function AgentSettings(props: {
                 settings().runtimes.reason !== null
               }
             >
-              <RhErrorBanner
-                tone={
-                  settings().runtimes.reason === "collection_pending" ? "info" : "danger"
-                }
-                title={t(
-                  `settings.runtimes.unavailable.${settings().runtimes.reason!}` as OperatorMessageKey,
-                )}
-              />
+              <Alert variant={settings().runtimes.reason === "collection_pending" ? "default" : "destructive"}>
+                <AlertTitle>
+                  {t(`settings.runtimes.unavailable.${settings().runtimes.reason!}` as OperatorMessageKey)}
+                </AlertTitle>
+              </Alert>
             </If>
 
             <If
@@ -455,15 +485,14 @@ export function AgentSettings(props: {
                 settings().runtimes.collected_at !== null
               }
             >
-              <RhErrorBanner
-                tone="warning"
-                title={t("settings.runtimes.stale", {
-                  age: ageWords(settings().runtimes.collected_at!, now()),
-                  reason: t(
-                    `settings.runtimes.reason.${settings().runtimes.reason!}` as OperatorMessageKey,
-                  ),
-                })}
-              />
+              <Alert variant="warning">
+                <AlertTitle>
+                  {t("settings.runtimes.stale", {
+                    age: ageWords(settings().runtimes.collected_at!, now()),
+                    reason: t(`settings.runtimes.reason.${settings().runtimes.reason!}` as OperatorMessageKey),
+                  })}
+                </AlertTitle>
+              </Alert>
             </If>
 
             <If when={settings().runtimes.status !== "unavailable" && draft() !== null}>
@@ -495,27 +524,31 @@ export function AgentSettings(props: {
 
                 <If when={docsAvailable()}>
                   <View class="gap-2">
-                    <Text class="text-[14px] font-medium text-strong">
-                      {t("settings.defaultDocs.title")}
-                    </Text>
+                    <Text class="text-sm font-medium text-strong">{t("settings.defaultDocs.title")}</Text>
                     <If
                       when={draft()!.docs.length > 0}
                       else={
-                        <Text class="text-[12px] text-muted-foreground">
-                          {t("settings.defaultDocs.empty")}
-                        </Text>
+                        <Text class="text-xs text-muted-foreground">{t("settings.defaultDocs.empty")}</Text>
                       }
                     >
-                      <RhRadioGroup
-                        options={defaultDocsOptions()}
+                      <RadioGroup
+                        accessibilityLabel={t("settings.defaultDocs.title")}
                         value={draft()!.default_docs ?? ""}
-                        disabled={formLocked(props.form)}
-                        onChange={(val) =>
-                          props.form.edit((cur) =>
-                            setDefaultDocs(cur, val === "" ? null : val),
-                          )
+                        onValueChange={(val) =>
+                          props.form.edit((cur) => setDefaultDocs(cur, val === "" ? null : val))
                         }
-                      />
+                        class="flex-row flex-wrap items-center"
+                      >
+                        <Each of={defaultDocsOptions()} key={(opt) => opt.value}>
+                          {(opt) => (
+                            <RadioGroupItem
+                              value={opt().value}
+                              label={opt().label}
+                              disabled={formLocked(props.form)}
+                            />
+                          )}
+                        </Each>
+                      </RadioGroup>
                     </If>
                   </View>
                 </If>
@@ -526,30 +559,28 @@ export function AgentSettings(props: {
                   changedElsewhere={changedElsewhere()}
                 />
 
-                <View class="flex-row flex-wrap items-center gap-3 border-t border-hairline pt-4">
-                  <RhButton
-                    testID="save-agents-settings"
-                    variant="primary"
-                    busy={props.form.save().kind === "saving"}
-                    disabled={props.form.request() === null || formLocked(props.form)}
-                    label={
-                      props.form.save().kind === "saving"
-                        ? t("settings.saving")
-                        : t("settings.save")
-                    }
-                    onPress={props.form.submit}
-                  />
-                  <RhButton
-                    variant="ghost"
-                    disabled={props.form.request() === null || formLocked(props.form)}
-                    label={t("settings.discard")}
-                    onPress={props.form.discard}
-                  />
-                  <If when={props.form.request() !== null && !formLocked(props.form)}>
-                    <Text class="text-[12px] text-muted-foreground">
-                      {t("settings.unsaved")}
-                    </Text>
-                  </If>
+                <View class="gap-4">
+                  <Separator />
+                  <View class="flex-row flex-wrap items-center gap-3">
+                    <Button
+                      testID="save-agents-settings"
+                      loading={props.form.save().kind === "saving"}
+                      disabled={props.form.request() === null || formLocked(props.form)}
+                      onPress={props.form.submit}
+                    >
+                      {props.form.save().kind === "saving" ? t("settings.saving") : t("settings.save")}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      disabled={props.form.request() === null || formLocked(props.form)}
+                      onPress={props.form.discard}
+                    >
+                      {t("settings.discard")}
+                    </Button>
+                    <If when={props.form.request() !== null && !formLocked(props.form)}>
+                      <Text class="text-xs text-muted-foreground">{t("settings.unsaved")}</Text>
+                    </If>
+                  </View>
                 </View>
               </View>
             </If>
