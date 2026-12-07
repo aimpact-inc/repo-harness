@@ -24,7 +24,9 @@ import { piAgentDir } from '../../effects/pi-agent-dir';
 import { agyProbeEnv } from '../../effects/board/seats-catalog';
 
 import * as fs from 'fs';
+import { isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
 import { parseJsonText } from '../../core/evidence/file-syntax';
+import { isRecord } from '../../core/evidence/is-record';
 import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
@@ -393,12 +395,40 @@ function checkCliUpdate(target: DoctorTarget): DoctorCheckResult {
   return { id, describe, status: 'ok', detail: `current=${CLI_VERSION}; latest=${latest.version}` };
 }
 
+function checkCloudClaudeHooks(file: string | undefined, inactive: DoctorCheckResult): DoctorCheckResult {
+  if (!file || !fs.existsSync(file)) return inactive;
+  try {
+    const settings = parseJsonText(fs.readFileSync(file, 'utf8'), file);
+    if (!isRecord(settings)) return { ...inactive, status: 'fail', detail: `${file}: the file is not a JSON object` };
+    const entries: string[] = [];
+    for (const [event, blocks] of Object.entries(isRecord(settings.hooks) ? settings.hooks : {})) {
+      if (!Array.isArray(blocks)) continue;
+      for (const [blockIndex, block] of blocks.entries()) {
+        if (!isRecord(block) || !Array.isArray(block.hooks)) continue;
+        for (const [index, hook] of block.hooks.entries()) {
+          if (isRecord(hook) && isRepoHarnessManagedHookCommand(hook.command)) {
+            entries.push(`hooks[${JSON.stringify(event)}][${blockIndex}].hooks[${index}]`);
+          }
+        }
+      }
+    }
+    if (isRecord(settings.statusLine) && isRepoHarnessManagedHookCommand(settings.statusLine.command)) entries.push('statusLine');
+    if (!entries.length) return inactive;
+    return {
+      ...inactive, status: 'warn',
+      detail: `Repo-harness hook entries are present in ${file} (${entries.join(', ')}). No targeted rh removal command is available.`,
+    };
+  } catch (error) {
+    return { ...inactive, status: 'fail', detail: (error as Error).message };
+  }
+}
+
 function checkTargetInstall(target: (typeof ALL_TARGETS)[number], cloud: boolean, securityReport: SecurityScanReport): DoctorCheckResult {
   const id = `${target.id}-adapter`;
   const describe = `${target.displayName} global adapter`;
   const inactive = { id, describe, status: 'na' as const, detail: 'The cloud profile installs no hook adapters.' };
-  if (cloud && target.id === 'claude') return inactive;
   const det = target.detect('global');
+  if (cloud && target.id === 'claude') return checkCloudClaudeHooks(det.configPath, inactive);
   if (cloud && !det.alreadyConfigured) {
     const diagnostic = securityReport.findings.find(finding => finding.filePath === det.configPath && finding.ruleId === 'invalid-json');
     if (diagnostic) {

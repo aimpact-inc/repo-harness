@@ -52,7 +52,7 @@ interface OldFragment {
 }
 
 interface JsonConfigMigrationOptions {
-  readonly adoptHooks?: boolean | 'historical';
+  readonly adoptHooks?: false | 'receipt-only';
 }
 
 const OLD_SELECTORS: Readonly<Record<string, string>> = {
@@ -264,37 +264,38 @@ function managedAdapterHash(content: string): string | null {
 }
 
 /**
- * A released rendering can be adopted for refresh. A matching legacy
- * projection hash proves historical ownership of the hooks it covers.
- * The projection hash does not include the status line.
+ * A released rendering can be adopted for refresh. A mismatched legacy
+ * projection hash blocks refresh. Shape and hash carry no write proof.
  */
-function taggedFragments(manifest: LegacyManifest, path: string, content: string, host: HookHost | undefined, historicalOnly: boolean): OldFragment[] {
+function taggedFragments(manifest: LegacyManifest, path: string, content: string, host: HookHost | undefined): OldFragment[] {
   if (!host) return [];
   const surfaces = manifest?.current.filter(surface => surface.path === path && surface.managed_marker === MANAGED_TAG) ?? [];
   const hash = surfaces.length > 0 ? managedAdapterHash(content) : null;
-  const historical = hash !== null && surfaces.some(surface => surface.coreManagedFile && surface.content_hash === hash);
-  if (historicalOnly && !historical) return [];
   // managedHookSelectors validates the file first: its error never quotes the file's text (I1, #3164).
   const selectors = managedHookSelectors(content);
-  if (!historicalOnly) {
-    const statusLine = jsonFragmentValue(content, 'statusLine') as { command?: unknown } | undefined;
-    if (statusLine && isRepoHarnessManagedHookCommand(statusLine.command)) selectors.push('statusLine');
-  }
+  const statusLine = jsonFragmentValue(content, 'statusLine') as { command?: unknown } | undefined;
+  if (statusLine && isRepoHarnessManagedHookCommand(statusLine.command)) selectors.push('statusLine');
   return selectors.map((selector) => {
     const value = jsonFragmentValue(content, selector);
     const range = jsonFragment.locate(content, selector);
     const proved = range !== null && textIsValue(content.slice(range.start, range.end), selector, value) && (selector === 'statusLine'
       ? isReleasedStatusLine(value)
       : isReleasedHookEntry(selector, value, host) && (surfaces.length === 0 || surfaces.some(surface => surface.content_hash === hash)));
-    return {
-      selector, before: undefined, installed: proved ? value : undefined,
-      ...(proved && historical && selector !== 'statusLine' ? { historical_ownership: 'manifest' } : {}),
-    };
+    return { selector, before: undefined, installed: proved ? value : undefined };
   });
 }
 
 function applyEdit(content: string, edit: FragmentEdit): string {
   return content.slice(0, edit.at) + edit.inserted + content.slice(edit.at + edit.removed.length);
+}
+
+function locateAdoption(content: string, fragment: OldFragment) {
+  try { return jsonFragment.locate(content, fragment.selector); }
+  catch (error) {
+    // A receipt must identify a standalone command block. Shared and duplicate blocks stay intact.
+    if (fragment.historical_ownership === 'receipt' && error instanceof HostConfigError && error.code === 'host_config_invalid_state') return null;
+    throw error;
+  }
 }
 
 /**
@@ -309,9 +310,12 @@ function adoption(path: string, content: string, fragments: readonly OldFragment
   let override = false;
   const adopted: AdoptedFragment[] = [];
   for (const fragment of fragments) {
-    const range = jsonFragment.locate(content, fragment.selector);
+    const range = locateAdoption(content, fragment);
     const record = { owner: claudeFragmentOwner(fragment.selector), selector: fragment.selector, kind: fragment.before === undefined ? 'add' as const : 'override' as const };
-    if (!range) { externalChange = true; continue; }
+    if (!range) {
+      externalChange ||= fragment.historical_ownership !== 'receipt';
+      continue;
+    }
     const text = content.slice(range.start, range.end);
     if (fragment.installed === undefined || !isDeepStrictEqual(jsonFragmentValue(content, fragment.selector), fragment.installed)
       || (fragment.historical_ownership === 'receipt' && !textIsValue(text, fragment.selector, fragment.installed))) {
@@ -319,9 +323,14 @@ function adoption(path: string, content: string, fragments: readonly OldFragment
       adopted.push({ ...record, inserted: '' });
       continue;
     }
-    backup = fragment.before === undefined
+    const restored = fragment.before === undefined
       ? applyEdit(backup, removeJsonFragment(backup, fragment.selector))
       : applyEdit(backup, jsonFragment.apply(backup, fragment.selector, fragment.before));
+    if (fragment.historical_ownership === 'receipt' && fragment.before !== undefined && !locateAdoption(restored, fragment)) {
+      externalChange = true;
+      continue;
+    }
+    backup = restored;
     override ||= fragment.before !== undefined;
     adopted.push({ ...record, inserted: text, preimage: text,
       ...(fragment.historical_ownership ? { historical_ownership: fragment.historical_ownership } : {}) });
@@ -347,7 +356,7 @@ export function planJsonConfigMigration(env: NodeJS.ProcessEnv, only?: readonly 
     const projection = manifestFragments(manifest, path, content);
     const fromReceipt = receipt.byPath.get(path) ?? [];
     // A receipt entry is the older and more exact record of its fragment.
-    const hooks = options.adoptHooks === false ? [] : taggedFragments(manifest, path, content, paths.hooks.get(path), options.adoptHooks === 'historical');
+    const hooks = options.adoptHooks === undefined ? taggedFragments(manifest, path, content, paths.hooks.get(path)) : [];
     const old = [...fromReceipt, ...[...projection.fragments, ...hooks].filter(fragment => !fromReceipt.some(entry => entry.selector === fragment.selector))];
     const adopted = adoption(path, content, old, projection.changed, paths.root);
     if (adopted) files.push({ path, adoption: adopted });

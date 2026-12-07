@@ -1449,15 +1449,7 @@ describe('cloud hook adapters', () => {
     expect(fs.readFileSync(settings, 'utf8')).toBe(original);
   }));
 
-  test('cloud switch retires manifest-proven Claude hooks and a receipt-proven status line', () => withProfileHome((env, rh) => {
-    const settings = path.join(env.HOME!, '.claude', 'settings.json');
-    const stop = { hooks: [{ type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' }] };
-    const user = { hooks: [{ type: 'command', command: 'echo user hook' }] };
-    const statusLine = { type: 'command', command: `: ${MANAGED_TAG}; exec repo-harness-hook statusline` };
-    const hooks = { Stop: [stop, user] };
-    const original = `${JSON.stringify({ theme: 'dark', hooks, statusLine }, null, 2)}\n`;
-    fs.mkdirSync(path.dirname(settings));
-    fs.writeFileSync(settings, original);
+  function recordLegacyClaudeProjection(env: NodeJS.ProcessEnv, settings: string, hooks: unknown): void {
     recordLegacyInstallOwnership([], env);
     const statePath = installStateFixturePath(env);
     const legacy = JSON.parse(fs.readFileSync(statePath, 'utf8'));
@@ -1467,21 +1459,78 @@ describe('cloud hook adapters', () => {
       content_hash: sha256Prefixed(JSON.stringify(canonicalManagedHookProjection(hooks))),
     });
     fs.writeFileSync(statePath, JSON.stringify(legacy));
+  }
+
+  test('cloud switch leaves restored Stop bytes unchanged when only a protocol-3 manifest points to them', () => withProfileHome((env, rh) => {
+    const settings = path.join(env.HOME!, '.claude', 'settings.json');
+    const stop = { hooks: [{ type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' }] };
+    const hooks = { Stop: [stop] };
+    const original = `${JSON.stringify({ theme: 'dark', hooks }, null, 2)}\n`;
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(settings, original);
+    // The old Codex-only install recorded the Claude projection it found in the live file.
+    recordLegacyClaudeProjection(env, settings, hooks);
+
+    const preview = rh(...installArgs, 'cloud', '--dry-run', '--json');
+    expect(preview.status, preview.stdout + preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout).host_config.items).toEqual([]);
+
+    const cloud = rh(...installArgs, 'cloud');
+    expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
+    expect(fs.readFileSync(settings, 'utf8')).toBe(original);
+    expect(JSON.parse(fs.readFileSync(installStateFixturePath(env), 'utf8'))).toMatchObject({ protocol: 5, profile: 'cloud' });
+  }));
+
+  test('cloud switch keeps a shared legacy hook block and retires a separate receipt-proven hook', () => withProfileHome((env, rh) => {
+    const settings = path.join(env.HOME!, '.claude', 'settings.json');
+    const stop = { hooks: [{ type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' }] };
+    const mixed = { hooks: [...stop.hooks, { type: 'command', command: 'echo user hook' }] };
+    const independent = { hooks: [{ type: 'command', command: 'HOOK_HOST=claude repo-harness hook PreToolUse --route bash' }] };
+    fs.mkdirSync(path.dirname(settings));
+    const original = JSON.stringify({ hooks: { Stop: [mixed], PreToolUse: [independent] } });
+    fs.writeFileSync(settings, original);
+    recordLegacyClaudeProjection(env, settings, { Stop: [stop], PreToolUse: [independent] });
+    fs.writeFileSync(path.join(path.dirname(installStateFixturePath(env)), 'configuration-restore.json'), JSON.stringify({
+      protocol: 1, changes: [
+        { path: settings, selector: 'hooks.Stop[default]', before: null, installed: JSON.stringify(stop), active: true },
+        { path: settings, selector: 'hooks.PreToolUse[bash]', before: null, installed: JSON.stringify(independent), active: true },
+      ],
+    }));
+
+    const preview = rh(...installArgs, 'cloud', '--dry-run', '--json');
+    expect(preview.status, preview.stdout + preview.stderr).toBe(0);
+    expect(JSON.parse(preview.stdout).host_config.items).toEqual([
+      { path: settings, selector: 'hooks.PreToolUse[bash]', action: 'remove' },
+    ]);
+    expect(fs.readFileSync(settings, 'utf8')).toBe(original);
+
+    const cloud = rh(...installArgs, 'cloud');
+    expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
+    expect(fs.readFileSync(settings, 'utf8')).toBe(JSON.stringify({ hooks: { Stop: [mixed], PreToolUse: [] } }));
+  }));
+
+  test('cloud switch retires a receipt-proven status line', () => withProfileHome((env, rh) => {
+    const settings = path.join(env.HOME!, '.claude', 'settings.json');
+    const statusLine = { type: 'command', command: `: ${MANAGED_TAG}; exec repo-harness-hook statusline` };
+    const original = `${JSON.stringify({ theme: 'dark', statusLine }, null, 2)}\n`;
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(settings, original);
+    const statePath = installStateFixturePath(env);
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
     fs.writeFileSync(path.join(path.dirname(statePath), 'configuration-restore.json'), JSON.stringify({
       protocol: 1, changes: [{ path: settings, selector: 'statusLine', before: null, installed: JSON.stringify(statusLine), active: true }],
     }));
 
     const preview = rh(...installArgs, 'cloud', '--dry-run', '--json');
     expect(preview.status, preview.stdout + preview.stderr).toBe(0);
-    expect(JSON.parse(preview.stdout).host_config.items).toEqual(expect.arrayContaining([
-      { path: settings, selector: 'hooks.Stop[default]', action: 'remove' },
+    expect(JSON.parse(preview.stdout).host_config.items).toEqual([
       { path: settings, selector: 'statusLine', action: 'remove' },
-    ]));
+    ]);
     expect(fs.readFileSync(settings, 'utf8')).toBe(original);
 
     const cloud = rh(...installArgs, 'cloud');
     expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
-    expect(JSON.parse(fs.readFileSync(settings, 'utf8'))).toEqual({ theme: 'dark', hooks: { Stop: [user] } });
+    expect(JSON.parse(fs.readFileSync(settings, 'utf8'))).toEqual({ theme: 'dark' });
     expect(JSON.parse(fs.readFileSync(statePath, 'utf8'))).toMatchObject({ protocol: 5, profile: 'cloud' });
   }));
 

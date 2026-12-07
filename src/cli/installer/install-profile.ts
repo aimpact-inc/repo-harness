@@ -1158,10 +1158,10 @@ function isOwnedClaudeAdapter(record: FragmentRecord): boolean {
     && fragmentHasOwnershipProof(record);
 }
 
-/** Revert Claude adapters with a gate write or historical record as proof of ownership. */
+/** Revert Claude adapters with a gate write or an exact configuration receipt as proof of ownership. */
 export function retireClaudeHookAdapters(env: NodeJS.ProcessEnv, preview = false) {
   const path = join(requireHome(env), '.claude', 'settings.json');
-  const migrationOptions = { adoptHooks: 'historical' } as const;
+  const migrationOptions = { adoptHooks: 'receipt-only' } as const;
   if (!preview) migrateJsonConfigRecords(env, [path], migrationOptions);
   const gate = openHostConfigGate({ env, preview });
   const own = gate.recorded(path).filter(isOwnedClaudeAdapter);

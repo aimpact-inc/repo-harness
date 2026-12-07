@@ -1263,6 +1263,24 @@ describe('doctor command (Phase 1C)', () => {
 });
 
 describe('doctor install profile', () => {
+  test('cloud doctor identifies a retained legacy Claude hook and its file', () => withTempHome('repo-harness-doctor-cloud-hooks', home => {
+    const env = { HOME: home, BUN_INSTALL: path.join(home, '.bun'), REPO_HARNESS_HOME: path.join(home, '.repo-harness') };
+    recordPluginSelection(env, [], [], 'cloud');
+    const settings = path.join(home, '.claude', 'settings.json');
+    fs.mkdirSync(path.dirname(settings));
+    fs.writeFileSync(settings, JSON.stringify({ hooks: { Stop: [{ hooks: [
+      { type: 'command', command: 'echo user hook' },
+      { type: 'command', command: 'HOOK_HOST=claude repo-harness hook Stop --route default' },
+    ] }] } }));
+
+    withEnv(env, () => {
+      expect(runDoctor(CLI_PORTS.doctor, home, 'claude').checks.find(check => check.id === 'claude-adapter')).toMatchObject({
+        status: 'warn',
+        detail: `Repo-harness hook entries are present in ${settings} (hooks["Stop"][0].hooks[1]). No targeted rh removal command is available.`,
+      });
+    });
+  }));
+
   test('the cloud profile reports a retained Codex adapter and skips checks for absent adapters, Herdr, and magpie', () => {
     const envRoot = setupFakeEnvironment('repo-harness-doctor-profile');
     const log = path.join(envRoot.root, 'hc.log');
