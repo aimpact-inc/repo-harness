@@ -415,6 +415,7 @@ export function inspectHostCodegraphRetirement(
   paths: HostConfigPaths,
   ledger: HostConfigLedger,
   scope: CodegraphRetirementGateScope = 'both',
+  options: { readonly allowMissingMarker?: boolean } = {},
 ): {
   readonly hosts: readonly CodegraphRetirementHost[];
   readonly issues: readonly HostCodegraphRetirementIssue[];
@@ -427,7 +428,7 @@ export function inspectHostCodegraphRetirement(
   const danglingLinkPaths: string[] = [];
   for (const host of hosts) {
     const hostFragments = ledger.fragments.filter((fragment) => codegraphFragmentHost(fragment, env, paths, home) === host);
-    if (ledger.codegraph_retired?.[host] === undefined) {
+    if (!options.allowMissingMarker && ledger.codegraph_retired?.[host] === undefined) {
       issues.push({
         host,
         reason: 'missing_marker',
@@ -489,6 +490,7 @@ export function inspectHostCodegraphRetirement(
 export function assertCodegraphRetirementGate(
   env: NodeJS.ProcessEnv,
   scope: CodegraphRetirementGateScope = 'both',
+  options: { readonly profile?: InstallProfile } = {},
 ): void {
   const scopeHosts = retirementScopeHosts(scope);
   assertNoUnmigratedProtocol3CodegraphManifest(env);
@@ -501,7 +503,9 @@ export function assertCodegraphRetirementGate(
       throw codegraphRetirementGateError(scopeHosts, `unmigrated CodeGraph path record (${key})`, ledgerPaths.ledger, hasInstallState);
     }
   }
-  const { issues, recoveryHints } = inspectHostCodegraphRetirement(env, ledgerPaths, ledger, scopeHosts);
+  const { issues, recoveryHints } = inspectHostCodegraphRetirement(env, ledgerPaths, ledger, scopeHosts, {
+    allowMissingMarker: options.profile === 'cloud',
+  });
   if (issues.length === 0) return;
   const failingHosts = [...new Set(issues.map((issue) => issue.host))];
   const detail = issues.map((issue) => issue.detail).join('; ');

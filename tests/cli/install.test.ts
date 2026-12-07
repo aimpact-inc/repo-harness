@@ -1471,11 +1471,6 @@ describe('cloud hook adapters', () => {
     expect(openHostConfigGate({ env }).recorded(settings).map(({ selector, inserted, preimage }) => [selector, inserted === preimage]))
       .toEqual([['hooks.Stop[default]', true], ['statusLine', true]]);
 
-    const markerTx = path.join(env.HOME!, 'tx-cloud-adopted-marker');
-    fs.mkdirSync(markerTx, { recursive: true });
-    withHostConfigFileTransaction(markerTx, () => {
-      openHostConfigGate({ env }).recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-    });
     const cloud = rh(...installArgs, 'cloud');
     expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
     expect(fs.readFileSync(settings, 'utf8')).toBe(original);
@@ -1580,11 +1575,6 @@ describe('cloud hook adapters', () => {
     fs.writeFileSync(settings, before);
 
     recordPluginSelection(env, [], [], 'cloud');
-    const markerTx = path.join(env.HOME!, 'tx-cloud-preview-marker');
-    fs.mkdirSync(markerTx, { recursive: true });
-    withHostConfigFileTransaction(markerTx, () => {
-      gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-    });
     for (const args of [[...installArgs, 'cloud'], ['update', '--target', 'claude']]) {
       const preview = rh(...args, '--dry-run', '--json');
       expect(preview.status, preview.stdout + preview.stderr).toBe(0);
@@ -1678,11 +1668,6 @@ describe('cloud hook adapters', () => {
         owner: 'core', selector: 'hooks.Stop[default]', kind: 'add', strategy: jsonFragment,
         value: buildManagedHooks('claude', env).Stop![0],
       }] }]);
-      const markerTx = path.join(home, 'tx-cloud-malformed-marker');
-      fs.mkdirSync(markerTx, { recursive: true });
-      withHostConfigFileTransaction(markerTx, () => {
-        openHostConfigGate({ env }).recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-      });
       const invalidPath = malformed === 'ledger' ? ledger : settings;
       fs.writeFileSync(invalidPath, '{ malformed');
       const files = [settings, ledger, installStateFixturePath(env)];

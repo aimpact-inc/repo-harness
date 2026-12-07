@@ -138,7 +138,7 @@ function runTargetedAntigravityUpdate(
   runAdapters: (transaction: string) => InstallCommandResult,
   profile: InstallProfile,
 ): InstallCommandResult {
-  assertCodegraphRetirementGate(env, 'antigravity');
+  assertCodegraphRetirementGate(env, 'antigravity', { profile });
   migrateInstallState(env, undefined, profile);
   const retirement = planAntigravitySeatAgentUpdate('antigravity', env, false);
   try {
@@ -366,9 +366,10 @@ export function buildProgram(): Command {
         const env = process.env;
         const adapterOptions = { reportLanguage, syncSkill: rawOpts.syncSkill, updateMode: true, hooks: rawOpts.hooks !== false };
         if (rawOpts.dryRun) {
-          assertCodegraphRetirementGate(env, target);
+          const planningProfile = installStateForPlanning(env)?.profile ?? 'local';
+          assertCodegraphRetirementGate(env, target, { profile: planningProfile });
           const selected = hasRecordedAntigravityState(env, true);
-          const hooks = adapterOptions.hooks && installStateForPlanning(env)?.profile !== 'cloud';
+          const hooks = adapterOptions.hooks && planningProfile !== 'cloud';
           const adapters = previewHostConfig(selected ? target : null, [], env, { ...adapterOptions, hooks });
           const retirement = planAntigravitySeatAgentUpdate(target, env, true);
           const waza = previewWazaHostConfigRetirement(env, target);
@@ -406,7 +407,7 @@ export function buildProgram(): Command {
       const overrides = resolveOverrides(rawOpts.override, process.env);
       assertOverridesCarried(hostAdapters, overrides, process.env);
       if (rawOpts.dryRun === true) {
-        assertCodegraphRetirementGate(process.env, runtimeCodegraphGateHosts(target));
+        assertCodegraphRetirementGate(process.env, runtimeCodegraphGateHosts(target), { profile: cloud ? 'cloud' : 'local' });
         const adapters = previewHostConfig(hostAdapters, overrides, process.env);
         const retirement = planAntigravitySeatAgentUpdate(target, process.env, true);
         const waza = previewWazaHostConfigRetirement(process.env, target);

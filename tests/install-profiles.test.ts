@@ -2247,7 +2247,7 @@ describe('install selection', () => {
       expect(readFileSync(installStateFixturePath(env))).toEqual(stateBefore);
       expect(existsSync(hostConfigPaths(env).ledger)).toBe(false);
 
-      // Active non-CodeGraph protocol-1 receipt also projects its host before migration.
+      // Active non-CodeGraph protocol-1 receipt also projects its host before migration; cloud profile allows unmarked non-CodeGraph hosts while still refusing intact CodeGraph records.
       rmSync(installStateFixturePath(env));
       const claudeSettings = join(home, '.claude', 'settings.json');
       writePath(claudeSettings, '{"statusLine":{"type":"command","command":"echo hi"}}\n');
@@ -2256,7 +2256,15 @@ describe('install selection', () => {
         changes: [{ path: claudeSettings, selector: 'statusLine', before: null, installed: JSON.stringify({ type: 'command', command: 'echo hi' }), active: true }],
       }));
       expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*0\.40\.2/);
+      expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).not.toThrow();
       expect(existsSync(hostConfigPaths(env).ledger)).toBe(false);
+      // Even on cloud profile, an intact rh-recorded CodeGraph fragment still fails closed.
+      const claudeJson = join(home, '.claude.json');
+      writePath(claudeJson, '{"numStartups":1}\n');
+      openHostConfigGate({ env }).apply([
+        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
+      ]);
+      expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).toThrow(/for host \(claude\).*intact rh-recorded CodeGraph entry.*0\.40\.2/);
     });
 
     // 5. Partial adapter commit marks the committed fresh host and leaves an uncommitted host unmarked.

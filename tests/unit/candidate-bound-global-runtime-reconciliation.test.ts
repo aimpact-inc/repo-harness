@@ -960,7 +960,9 @@ describe('candidate-bound global runtime reconciliation', () => {
       const markerTx = join(root, 'tx-root-switch-marker');
       mkdirSync(markerTx, { recursive: true });
       withHostConfigFileTransaction(markerTx, () => {
-        openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        const markerGate = openHostConfigGate({ env });
+        markerGate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        markerGate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
       });
       const transaction = beginInstallHostTransaction([paths.ledger], env);
       const result = runCandidateChild({

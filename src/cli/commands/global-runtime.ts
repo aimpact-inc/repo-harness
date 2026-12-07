@@ -1856,7 +1856,9 @@ export function runGlobalRuntimeSetup(opts: GlobalRuntimeOptions = {}): GlobalRu
   const env = opts.env ?? process.env;
   requireHome(env);
   if (opts.transaction === undefined) {
-    assertCodegraphRetirementGate(env, runtimeCodegraphGateHosts(opts.target ?? 'both'));
+    let recordedProfile: InstallProfile | undefined;
+    try { recordedProfile = readRecordedInstallState(env)?.profile; } catch { recordedProfile = undefined; }
+    assertCodegraphRetirementGate(env, runtimeCodegraphGateHosts(opts.target ?? 'both'), { profile: opts.profile ?? recordedProfile ?? 'local' });
   }
   if (opts.transaction !== undefined) return withHostConfigFileTransaction(opts.transaction, () => runGlobalRuntimeSetupInTransaction(opts));
   if (opts.plugins === undefined) requireInstallState(env);
@@ -2010,9 +2012,6 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     steps.push({ step: "install repo-harness CLI", status: "skipped", detail: "disabled" });
     if (updateMode && opts.installSpec) steps.push(reconcileManagedRuntime(cwd, bunExecutable, env, opts.installSpec, plugins, true));
     if (updateMode && steps.some((step) => step.status === "failed")) return finalizeRuntimeResult(steps);
-  }
-  if (hostAdapters && updateMode && opts.installCli !== false && opts.installSpec) {
-    migrateRuntimeHostConfig(env);
   }
 
   if (updateMode && profile === 'local') {

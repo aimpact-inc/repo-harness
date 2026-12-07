@@ -63,7 +63,7 @@ export function runCandidateRuntimeReconciliation(
   const hostAdapters = profile === 'local' && request.host_adapters;
   // This version's own requests must carry the selection before any write.
   assertOverridesCarried(hostAdapters ? request.target : null, request.overrides ?? [], env);
-  assertCodegraphRetirementGate(env, runtimeCodegraphGateHosts(request.target));
+  assertCodegraphRetirementGate(env, runtimeCodegraphGateHosts(request.target), { profile });
   if (profile === 'cloud') retireClaudeHookAdapters(env, true);
   // A released parent holds the lock; its transaction keeps the state, and the ledger keeps the records.
   migrateInParentTransaction(request.transaction_backup_root, env, () => {
