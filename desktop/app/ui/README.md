@@ -31,7 +31,7 @@ The kit reads these Paper & Ink extensions as well:
 
 | Token | Used by |
 | --- | --- |
-| `success`, `warning` | the status fills: the `/15` tint of `Badge` `success` / `warning` |
+| `success`, `warning` | the status fills: the `/15` tint of `Badge` `success` / `warning`, and the runs of `ProgressSegments` |
 | `success-text`, `warning-text`, `danger-text` | status words: `Badge`, `Alert`, toasts, `FieldError`, destructive menu rows |
 
 Screens may also read the remaining Paper & Ink roles (`strong`, `recessed`, `fill`, `rh-accent*`, `brand-text`,
@@ -40,8 +40,8 @@ Screens may also read the remaining Paper & Ink roles (`strong`, `recessed`, `fi
 `app/ui/theme.test.tsx` holds the resolved values (`resolved-tokens.fixture.ts`) and the WCAG gates: body text `4.5:1` on
 every surface, status words `4.5:1` on `background`, `card` and their badge tint, white on the destructive fill, and
 `3:1` for the status fills and the focus ring as marks. One trade-off is held at a floor instead: the design system's
-`warning` amber is `2.65:1` on the light page, under `3:1` for a mark. The kit uses `warning` only as a `/15` tint;
-legacy status dots still draw it as a mark.
+`warning` amber is `2.65:1` on the light page, under `3:1` for a mark. The kit uses `warning` as a `/15` tint and as a
+`ProgressSegments` run, which always has its words beside it; legacy status dots still draw it as a mark.
 
 ## Components
 
@@ -50,10 +50,10 @@ Names follow shadcn/ui. Files are kebab-case as in a shadcn/ui project (`button.
 | shadcn/ui | Kit | Built on | Notes |
 | --- | --- | --- | --- |
 | Button | `Button`, `buttonVariants()` | `nsh/base` `Button` | variants `default` `destructive` `outline` `secondary` `ghost` `link`; sizes `default` `xs` `sm` `lg` `icon` `icon-xs` `icon-sm` `icon-lg`; `loading` shows a `Spinner` |
-| Badge | `Badge` | `View` | + `success`, `warning` (kit extension) |
+| Badge | `Badge` | `View` | + `success`, `warning`, `danger` (kit extension: `/15` status tints) |
 | Card | `Card`, `CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, `CardFooter` | `View` | + `size` `sm` / `xs` and `variant` `muted` / `warning` for dense panels |
 | Alert | `Alert`, `AlertTitle`, `AlertDescription` | `View` | + `success`, `warning`; `live` announces it |
-| Input, Textarea, Label | `Input`, `Textarea`, `Label` | `nsh/base` `Input` | `invalid` draws the destructive ring; `mono` on `Textarea` sets the mono family (kit extension) |
+| Input, Textarea, Label | `Input`, `Textarea`, `Label` | `nsh/base` `Input` | `invalid` draws the destructive ring; + `mono` on `Input` and `Textarea` sets the mono family (kit extension) |
 | Field | `Field`, `FieldLabel`, `FieldDescription`, `FieldError`, `FieldSet`, `FieldLegend`, `FieldGroup`, `FieldContent` | `View` | `FieldError` renders only with text, as `role="alert"` |
 | Input Group | `InputGroup`, `InputGroupTextarea`, `InputGroupAddon`, `InputGroupButton` | `View` + `nsh/base` `Input` | the chat composer (`rounded-2xl`, round Send / Stop) |
 | Select | `Select` | `nsh/base` `Select` | takes `items` (see Deviations) |
@@ -69,7 +69,7 @@ Names follow shadcn/ui. Files are kebab-case as in a shadcn/ui project (`button.
 | Item | `Item`, `ItemMedia`, `ItemContent`, `ItemTitle`, `ItemDescription`, `ItemActions`, `ItemGroup`, `ItemSeparator`, `ItemHeader` | `View` | pressable when it has `onPress` |
 | Empty | `Empty`, `EmptyHeader`, `EmptyMedia`, `EmptyTitle`, `EmptyDescription`, `EmptyContent` | `View` | |
 | Collapsible | `Collapsible`, `CollapsibleTrigger` | `nsh/base` `Collapsible` | |
-| Progress, Spinner, Skeleton | `Progress`, `Spinner`, `Skeleton` | `nsh/base` `Progress` | + `label` on `Progress` and `Spinner` (kit extension) |
+| Progress, Spinner, Skeleton | `Progress`, `ProgressSegments`, `Spinner`, `Skeleton` | `nsh/base` `Progress` | + `label` on `Progress` and `Spinner`; `ProgressSegments`, a rail split into status runs (kit extensions) |
 | Avatar, Kbd, Separator | `Avatar`, `Kbd`, `Separator` | `nsh/base` `Avatar` | `Avatar` takes `name` for its initials |
 | Resizable, Scroll Area | `ResizablePanelGroup`, `ResizablePanel`, `ScrollArea`, `scrollbarTheme` | `nsh/base` | |
 | (none) | `Markdown` | `nsh/base` `TextView` | kit extension: selectable CommonMark, links reported to `onLinkPress`, a Copy action on code blocks, custom fenced blocks through `renderCustom` |
@@ -94,15 +94,19 @@ NSH has no DOM, no `asChild` and no CSS cascade, so a few shapes differ. Each ke
 - **`leading-snug` where shadcn/ui writes `leading-none`** (`Badge`, `Label`, `Switch`, `Checkbox`, `RadioGroup`,
   `DialogTitle`, `CardTitle`): an NSH `Text` clips its glyphs to its line box, so a 1.0 line height cuts the
   descenders (`g`, `y`) at 100 % scale on Windows. Kit text never uses `leading-none`.
-- **Kit extensions** (marked above): `Badge` / `Alert` `success` and `warning`, `Card` `size` / `variant`, `TabsList`
-  `chips`, `Progress` / `Spinner` `label`, and a layout-only `class` on `SidebarMenuButton` (`justify-center` for an
-  icon-only row in the collapsed rail).
+- **Kit extensions** (marked above): `Badge` / `Alert` `success` and `warning`, `Badge` `danger`, `ProgressSegments`, `Card` `size` / `variant`, `TabsList`
+  `chips`, `Progress` / `Spinner` `label`, `Input` `mono` (an identifier in the mono family), and a layout-only
+  `class` on `SidebarMenuButton` (`justify-center` for an icon-only row in the collapsed rail).
 
 ### Paper & Ink deviations
 
 - **Status words take the text step.** shadcn/ui writes `text-success`, `text-warning` and `text-destructive`. Paper & Ink
   keeps a fill step and a darker text step per status, and the fill step fails `4.5:1` as text, so the kit writes
   `text-success-text`, `text-warning-text` and `text-danger-text`.
+- **A selected `Button` in dark takes `input`.** shadcn/ui writes `selected:bg-accent` for both appearances. Paper &
+  Ink's dark `accent` equals its `secondary` fill and is within a few steps of the outline's `input/30`, so a selected
+  button there would look unselected. A selected `link` keeps `accent`: its `link` text on `input` is below `4.5:1`.
+  `theme.test.tsx` holds the fills and their text contrast.
 - **`Card` is `rounded-lg`** (`12` pt), Paper & Ink's card radius; shadcn/ui's `rounded-xl` would be `18` pt here.
 - **Text children follow their signals.** byok-sdk's kit reads a component's children once, so `<Badge>{ready() ? "Ready" : "Loading"}</Badge>`
   kept its first words. Every component here renders its children in a binding (`() => renderContent(...)`), as

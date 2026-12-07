@@ -47,3 +47,42 @@ export function Progress(props: ProgressProps) {
     </View>
   );
 }
+
+/** One run of a `ProgressSegments` rail: its amount and its status tone. */
+export interface ProgressSegment {
+  value: number;
+  variant: "success" | "warning" | "danger";
+}
+
+const SEGMENT_FILL: Readonly<Record<ProgressSegment["variant"], string>> = {
+  success: "bg-success",
+  warning: "bg-warning",
+  danger: "bg-destructive",
+};
+
+/**
+ * Kit extension: Progress's 8 pt rail split into status runs, each as wide as its share of the total (disk space by
+ * judgment). Hidden from screen readers: the words beside it carry every number, so it never stands on color alone.
+ */
+export function ProgressSegments(props: { segments: readonly ProgressSegment[]; testID?: string; class?: string }) {
+  const total = () => props.segments.reduce((sum, segment) => sum + Math.max(0, segment.value), 0);
+  return (
+    <View
+      testID={props.testID}
+      accessibilityElementsHidden
+      class={cn("h-2 w-full flex-row overflow-hidden rounded-full bg-muted", props.class)}
+    >
+      {() =>
+        props.segments
+          .filter((segment) => segment.value > 0 && total() > 0)
+          .map((segment) => (
+            <View
+              testID={props.testID ? `${props.testID}-${segment.variant}` : undefined}
+              class={SEGMENT_FILL[segment.variant]}
+              style={{ width: `${(segment.value / total()) * 100}%` }}
+            />
+          ))
+      }
+    </View>
+  );
+}

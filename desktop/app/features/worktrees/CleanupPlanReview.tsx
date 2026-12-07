@@ -1,5 +1,4 @@
-import { computed, effect, signal, Text, View } from "nsh";
-import type { SelectItem } from "nsh/base";
+import { computed, effect, openUrl, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import {
   cleanupEligible,
@@ -14,7 +13,25 @@ import {
 import type { WorktreeView } from "@rh/core/public-projections/worktrees";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { ExternalLink, RhBadge, RhButton, RhCard, RhCheckbox, RhErrorBanner, RhKeyValue, RhRadioGroup, RhSectionHeader, RhSelect, RhSpinner, RhStatusDot, type RhRadioOption, type SemanticTone } from "../../legacy-ui";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  Checkbox,
+  Collapsible,
+  CollapsibleTrigger,
+  Icon,
+  RadioGroup,
+  RadioGroupItem,
+  Select,
+  Separator,
+  Spinner,
+  type BadgeVariant,
+  type SelectOption,
+} from "../../ui";
 import {
   JUDGMENT_TONE,
   refusalText,
@@ -123,11 +140,36 @@ export function choiceOf(item: CleanupPlanItem, draft: Draft, day: string): Clea
 const editable = (item: CleanupPlanItem) =>
   item.worktree.judgment !== "green" && cleanupEligible(item);
 
-const OUTCOME_TONE: Readonly<Record<CleanupExecutionItem["outcome"], SemanticTone>> = {
-  removed: "ok",
+const OUTCOME_BADGE: Readonly<Record<CleanupExecutionItem["outcome"], BadgeVariant>> = {
+  removed: "success",
   skipped: "warning",
   reconcile_required: "danger",
 };
+
+interface ChoiceOption {
+  readonly value: CleanupAdvice["recommendation"];
+  readonly label: string;
+  readonly disabled: boolean;
+}
+
+/** A label and its value on one row: a record field, a digest. */
+export function KeyValue(props: {
+  readonly label: string;
+  readonly value: string;
+  readonly mono?: boolean;
+}) {
+  return (
+    <View class="flex-row items-baseline justify-between gap-4">
+      <Text class="text-sm text-muted-foreground">{props.label}</Text>
+      <Text
+        class="text-sm text-strong shrink"
+        style={props.mono ? { fontFamily: FONT_MONO } : undefined}
+      >
+        {props.value}
+      </Text>
+    </View>
+  );
+}
 
 function PlanFailureBanner(props: {
   readonly failure: OperatorWriteFailure;
@@ -161,23 +203,19 @@ function PlanFailureBanner(props: {
   });
 
   return (
-    <RhErrorBanner
-      title={titleAndDetail().title}
-      detail={titleAndDetail().detail}
-      tone={props.failure.state === "unreadable" ? "warning" : "danger"}
-      action={
-        <If when={props.onRetry}>
-          {(retry) => (
-            <RhButton
-              size="sm"
-              variant="secondary"
-              label={t("worktrees.plan.retry")}
-              onPress={retry()}
-            />
-          )}
-        </If>
-      }
-    />
+    <Alert live variant={props.failure.state === "unreadable" ? "warning" : "destructive"}>
+      <AlertTitle>{titleAndDetail().title}</AlertTitle>
+      <AlertDescription>{titleAndDetail().detail}</AlertDescription>
+      <If when={props.onRetry}>
+        {(retry) => (
+          <View class="flex-row pt-2">
+            <Button size="sm" variant="outline" onPress={retry()}>
+              {t("worktrees.plan.retry")}
+            </Button>
+          </View>
+        )}
+      </If>
+    </Alert>
   );
 }
 
@@ -205,44 +243,43 @@ function LossDetailsSection(props: { readonly item: CleanupPlanItem }) {
     <If
       when={props.item.loss !== null}
       else={
-        <Text class="text-[13px] text-warning-text">{t("worktrees.plan.lossUnknown")}</Text>
+        <Text class="text-sm text-warning-text">{t("worktrees.plan.lossUnknown")}</Text>
       }
     >
       <If
         when={lists().length > 0}
         else={
-          <Text class="text-[12px] text-muted-foreground">{t("worktrees.plan.loss.none")}</Text>
+          <Text class="text-xs text-muted-foreground">{t("worktrees.plan.loss.none")}</Text>
         }
       >
         <View class="gap-1.5">
           <Each of={lists()} key={([kind]) => kind}>
             {(entry) => (
-              <View class="gap-1">
-                <RhButton
-                  size="sm"
-                  variant="ghost"
-                  class="self-start px-0 h-6"
-                  label={`${openKind().has(entry()[0]) ? "▾" : "▸"} ${t(
-                    `worktrees.plan.loss.${entry()[0]}`,
-                    { count: entry()[1].length },
-                  )}`}
-                  onPress={() => toggleKind(entry()[0])}
-                />
-                <If when={openKind().has(entry()[0])}>
-                  <View class="pl-4 gap-0.5">
-                    <Each of={entry()[1]} key={(line) => line}>
-                      {(line) => (
-                        <Text
-                          class="text-[11px] text-muted-foreground"
-                          style={{ fontFamily: FONT_MONO }}
-                        >
-                          {line()}
-                        </Text>
-                      )}
-                    </Each>
-                  </View>
-                </If>
-              </View>
+              <Collapsible
+                class="gap-1"
+                open={openKind().has(entry()[0])}
+                trigger={
+                  <CollapsibleTrigger
+                    open={openKind().has(entry()[0])}
+                    onOpenChange={() => toggleKind(entry()[0])}
+                  >
+                    {t(`worktrees.plan.loss.${entry()[0]}`, { count: entry()[1].length })}
+                  </CollapsibleTrigger>
+                }
+              >
+                <View class="pl-4 gap-0.5">
+                  <Each of={entry()[1]} key={(line) => line}>
+                    {(line) => (
+                      <Text
+                        class="text-xs text-muted-foreground"
+                        style={{ fontFamily: FONT_MONO }}
+                      >
+                        {line()}
+                      </Text>
+                    )}
+                  </Each>
+                </View>
+              </Collapsible>
             )}
           </Each>
         </View>
@@ -476,24 +513,20 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
 
   return (
     <View testID="cleanup-plan-review" class="gap-5">
-      <View class="flex-row flex-wrap items-center justify-between gap-3 border-b border-hairline pb-4">
-        <Text
-          class="text-[20px] font-semibold text-strong"
-          style={{ fontFamily: FONT_DISPLAY }}
-        >
-          {t("worktrees.plan.title")}
-        </Text>
-        <RhButton
-          testID="plan-back"
-          size="sm"
-          variant="secondary"
-          label={t("worktrees.plan.back")}
-          onPress={props.onBack}
-        />
+      <View class="gap-4">
+        <View class="flex-row flex-wrap items-center justify-between gap-3">
+          <Text class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+            {t("worktrees.plan.title")}
+          </Text>
+          <Button testID="plan-back" size="sm" variant="outline" onPress={props.onBack}>
+            {t("worktrees.plan.back")}
+          </Button>
+        </View>
+        <Separator />
       </View>
 
       <If when={pending() === "open" || pending() === "choose"}>
-        <RhSpinner
+        <Spinner
           label={t("worktrees.plan.building", {
             count: props.ids.length,
             seconds: buildSeconds(),
@@ -512,8 +545,8 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
       </If>
 
       <If when={result() !== null && plan() !== null}>
-        <RhCard class="gap-2.5">
-          <Text class="text-[15px] font-semibold text-strong">
+        <Card size="sm">
+          <Text class="text-base font-semibold text-strong">
             {(["removed", "skipped", "reconcile_required"] as const)
               .map((outcome) => {
                 const count =
@@ -528,21 +561,31 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
               {(item) => (
                 <View class="gap-0.5">
                   <View class="flex-row flex-wrap items-center gap-2">
-                    <RhStatusDot tone={OUTCOME_TONE[item().outcome]} />
-                    <Text class="text-[13px] font-medium text-strong">
+                    <Badge variant={OUTCOME_BADGE[item().outcome]}>
                       {t(`worktrees.plan.outcome.${item().outcome}`)}
-                    </Text>
-                    <Text class="text-[13px] text-foreground" style={{ fontFamily: FONT_MONO }}>
+                    </Badge>
+                    <Text class="text-sm text-foreground" style={{ fontFamily: FONT_MONO }}>
                       {plan()?.items.find((p) => p.worktree.id === item().id)?.worktree.directory ??
                         item().id}
                     </Text>
                     <If when={item().archive_pr}>
-                      {(pr) => <ExternalLink href={pr()} label={t("worktrees.plan.archivePr")} />}
+                      {(pr) => (
+                        <Button
+                          size="xs"
+                          variant="link"
+                          onPress={() => {
+                            void openUrl(pr()).catch(() => {});
+                          }}
+                        >
+                          {t("worktrees.plan.archivePr")}
+                          <Icon name="external-link" class="size-3" />
+                        </Button>
+                      )}
                     </If>
                   </View>
                   <If when={item().reason}>
                     {(reason) => (
-                      <Text class="text-[12px] text-muted-foreground pl-4">
+                      <Text class="text-xs text-muted-foreground pl-4">
                         {t(`worktrees.plan.reason.${reason()}`)}
                       </Text>
                     )}
@@ -551,7 +594,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
               )}
             </Each>
           </View>
-        </RhCard>
+        </Card>
       </If>
 
       <If when={plan()}>
@@ -559,22 +602,21 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
           <If when={result() === null}>
             <View class="gap-2">
               <View class="flex-row flex-wrap items-center gap-3">
-                <RhButton
+                <Button
                   testID="plan-investigate"
                   size="sm"
-                  variant="secondary"
+                  variant="outline"
                   disabled={locked()}
-                  label={
-                    pending() === "investigate"
-                      ? t("worktrees.plan.investigating")
-                      : t("worktrees.plan.investigate")
-                  }
                   onPress={startInvestigate}
-                />
+                >
+                  {pending() === "investigate"
+                    ? t("worktrees.plan.investigating")
+                    : t("worktrees.plan.investigate")}
+                </Button>
                 <If when={investigation()}>
                   {(inv) => (
                     <Text
-                      class={`text-[14px] ${
+                      class={`text-sm ${
                         inv().state === "failed" ? "text-danger-text" : "text-foreground"
                       }`}
                     >
@@ -599,8 +641,8 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
             </View>
           </If>
 
-          <RhCard class="p-0 overflow-hidden">
-            <View class="gap-0">
+          <Card size="sm">
+            <View class="gap-4">
               <Each of={items()} key={(item) => item.worktree.id}>
                 {(item) => {
                   const tree = () => item().worktree;
@@ -610,10 +652,8 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                     canEdit() &&
                     item().advice.recommendation !== "keep" &&
                     sameDraft(currentDraft(), draftOf(item().advice));
-                  const choiceOptions = (): readonly RhRadioOption<
-                    CleanupAdvice["recommendation"]
-                  >[] => [
-                    { value: "keep", label: t("worktrees.plan.choice.keep") },
+                  const choiceOptions = (): readonly ChoiceOption[] => [
+                    { value: "keep", label: t("worktrees.plan.choice.keep"), disabled: false },
                     {
                       value: "delete",
                       label: t("worktrees.plan.choice.delete"),
@@ -622,6 +662,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                     {
                       value: "archive_then_delete",
                       label: t("worktrees.plan.choice.archive_then_delete"),
+                      disabled: false,
                     },
                   ];
                   const noteKey = () =>
@@ -631,26 +672,25 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                       : null);
 
                   return (
-                    <View class="px-4 py-3 gap-2">
+                    <View class="gap-2">
                       <View class="flex-row flex-wrap items-center gap-2.5">
-                        <RhStatusDot tone={JUDGMENT_TONE[tree().judgment]} />
-                        <Text class="text-[13px] font-medium text-strong">
+                        <Badge variant={JUDGMENT_TONE[tree().judgment]}>
                           {t(`worktrees.judgment.${tree().judgment}`)}
-                        </Text>
+                        </Badge>
                         <Text
-                          class="text-[14px] font-medium text-strong"
+                          class="text-sm font-medium text-strong"
                           style={{ fontFamily: FONT_MONO }}
                         >
                           {tree().directory}
                         </Text>
                         <Text
-                          class="text-[12px] text-muted-foreground"
+                          class="text-xs text-muted-foreground"
                           style={{ fontFamily: FONT_MONO }}
                         >
                           {tree().branch ?? t("worktrees.noBranch")}
                         </Text>
                         <If when={tree().process_count === null || (tree().process_count ?? 0) > 0}>
-                          <Text class="text-[13px] text-warning-text">
+                          <Text class="text-sm text-warning-text">
                             {tree().process_count === null
                               ? t("worktrees.processesUnknown")
                               : t("worktrees.processes", { count: tree().process_count! })}
@@ -662,14 +702,14 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                         <View class="flex-row flex-wrap gap-1.5">
                           <Each of={tree().reasons} key={(r) => r}>
                             {(reason) => (
-                              <RhBadge tone="neutral" label={t(`worktrees.reason.${reason()}`)} />
+                              <Badge variant="secondary">{t(`worktrees.reason.${reason()}`)}</Badge>
                             )}
                           </Each>
                         </View>
                       </If>
 
                       <View class="gap-1">
-                        <Text class="text-[13px] text-foreground">
+                        <Text class="text-sm text-foreground">
                           <Text class="font-semibold text-strong">
                             {t("worktrees.plan.advice", {
                               choice: t(`worktrees.plan.choice.${item().advice.recommendation}`),
@@ -680,7 +720,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                         <Each of={item().advice.evidence} key={(line) => line}>
                           {(line) => (
                             <Text
-                              class="text-[11px] text-muted-foreground pl-3"
+                              class="text-xs text-muted-foreground pl-3"
                               style={{ fontFamily: FONT_MONO }}
                             >
                               {line()}
@@ -697,35 +737,44 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                           <If
                             when={canEdit()}
                             else={
-                              <Text class="text-[13px] font-medium text-danger-text">
+                              <Text class="text-sm font-medium text-danger-text">
                                 {t("worktrees.plan.locked")}
                               </Text>
                             }
                           >
                             <View class="gap-2 pt-1">
-                              <RhRadioGroup
-                                options={choiceOptions()}
+                              <RadioGroup
+                                class="flex-row flex-wrap"
                                 value={currentDraft().recommendation}
-                                disabled={locked()}
                                 accessibilityLabel={t("worktrees.plan.choice", {
                                   directory: tree().directory,
                                 })}
-                                onChange={(rec) =>
+                                onValueChange={(rec) =>
                                   drafts.set({
                                     ...drafts(),
                                     [tree().id]: {
                                       ...currentDraft(),
-                                      recommendation: rec,
+                                      recommendation: rec as CleanupAdvice["recommendation"],
                                     },
                                   })
                                 }
-                              />
+                              >
+                                <Each of={choiceOptions()} key={(option) => option.value}>
+                                  {(option) => (
+                                    <RadioGroupItem
+                                      value={option().value}
+                                      label={option().label}
+                                      disabled={locked() || option().disabled}
+                                    />
+                                  )}
+                                </Each>
+                              </RadioGroup>
 
                               <If when={currentDraft().recommendation === "archive_then_delete"}>
                                 <View class="gap-1.5 pl-2">
                                   <Each of={archivable(item())} key={(path) => path}>
                                     {(path) => {
-                                      const destItems: readonly SelectItem[] = destinationsOf(
+                                      const destItems: SelectOption[] = destinationsOf(
                                         item(),
                                         path(),
                                       ).map((v) => ({
@@ -734,7 +783,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                                       }));
                                       return (
                                         <View class="flex-row items-center gap-2">
-                                          <RhSelect
+                                          <Select
                                             items={destItems}
                                             value={currentDraft().destinations[path()] ?? "none"}
                                             disabled={locked()}
@@ -743,7 +792,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                                               "worktrees.plan.destination.label",
                                               { path: path() },
                                             )}
-                                            onChange={(nextVal) => {
+                                            onValueChange={(nextVal) => {
                                               const destinations = { ...currentDraft().destinations };
                                               if (nextVal === "git" || nextVal === "private") {
                                                 destinations[path()] = nextVal;
@@ -760,7 +809,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                                             }}
                                           />
                                           <Text
-                                            class="text-[13px] text-foreground flex-1 min-w-0"
+                                            class="text-sm text-foreground flex-1 min-w-0"
                                             style={{ fontFamily: FONT_MONO }}
                                           >
                                             {path()}
@@ -770,7 +819,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                                     }}
                                   </Each>
                                   <If when={hasCommits(item())}>
-                                    <Text class="text-[12px] text-muted-foreground">
+                                    <Text class="text-xs text-muted-foreground">
                                       {t("worktrees.plan.commitsToGit")}
                                     </Text>
                                   </If>
@@ -779,7 +828,7 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
 
                               <If when={noteKey()}>
                                 {(key) => (
-                                  <Text class="text-[13px] text-warning-text">
+                                  <Text class="text-sm text-warning-text">
                                     {t(`worktrees.plan.choice.${key()}`)}
                                   </Text>
                                 )}
@@ -788,16 +837,16 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                           </If>
                         }
                       >
-                        <Text class="text-[12px] text-muted-foreground">
+                        <Text class="text-xs text-muted-foreground">
                           {t("worktrees.plan.green")}
                         </Text>
                       </If>
 
                       <If when={bound()}>
-                        <View class="rounded-md border border-hairline bg-recessed px-3 py-2 gap-1.5">
+                        <Card variant="muted" size="xs">
                           <If when={item().advice.archive.git}>
                             {(git) => (
-                              <Text class="text-[13px] text-foreground">
+                              <Text class="text-sm text-foreground">
                                 {t("worktrees.plan.bound.git", {
                                   directory: git().directory,
                                   branch: git().branch,
@@ -808,24 +857,24 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                           </If>
                           <If when={item().advice.archive.private}>
                             {(priv) => (
-                              <Text class="text-[13px] text-foreground">
+                              <Text class="text-sm text-foreground">
                                 {t("worktrees.plan.bound.private", {
                                   count: priv().paths.length,
                                 })}
                               </Text>
                             )}
                           </If>
-                          <RhKeyValue
+                          <KeyValue
                             label={t("worktrees.plan.digest.plan")}
                             mono
                             value={item().plan_sha256}
                           />
-                          <RhKeyValue
+                          <KeyValue
                             label={t("worktrees.plan.digest.loss")}
                             mono
                             value={item().loss_sha256 ?? "—"}
                           />
-                          <RhCheckbox
+                          <Checkbox
                             testID={`plan-authorize-${tree().id}`}
                             checked={authorized().has(tree().id)}
                             disabled={locked()}
@@ -840,11 +889,11 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                               authorized.set(next);
                             }}
                           />
-                        </View>
+                        </Card>
                       </If>
 
                       <If when={canEdit() && !bound() && item().advice.recommendation !== "keep"}>
-                        <Text class="text-[13px] text-warning-text">
+                        <Text class="text-sm text-warning-text">
                           {t("worktrees.plan.stale")}
                         </Text>
                       </If>
@@ -853,32 +902,31 @@ export function CleanupPlanReview(props: CleanupPlanReviewProps) {
                 }}
               </Each>
             </View>
-          </RhCard>
+          </Card>
 
           <If when={result() === null}>
             <View class="flex-row flex-wrap items-center justify-end gap-3">
-              <RhButton
+              <Button
                 testID="plan-choose"
-                variant="secondary"
+                size="sm"
+                variant="outline"
                 disabled={locked() || !changed() || invalid()}
-                label={
-                  pending() === "choose"
-                    ? t("worktrees.plan.choosing")
-                    : t("worktrees.plan.choose")
-                }
                 onPress={applyChoices}
-              />
-              <RhButton
+              >
+                {pending() === "choose"
+                  ? t("worktrees.plan.choosing")
+                  : t("worktrees.plan.choose")}
+              </Button>
+              <Button
                 testID="plan-execute"
-                variant="primary"
+                size="sm"
                 disabled={locked() || chosen().length === 0}
-                label={
-                  pending() === "execute"
-                    ? t("worktrees.plan.executing", { count: chosen().length })
-                    : t("worktrees.plan.execute", { count: chosen().length })
-                }
                 onPress={executeAuthorized}
-              />
+              >
+                {pending() === "execute"
+                  ? t("worktrees.plan.executing", { count: chosen().length })
+                  : t("worktrees.plan.execute", { count: chosen().length })}
+              </Button>
             </View>
           </If>
         </View>

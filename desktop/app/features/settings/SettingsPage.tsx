@@ -8,7 +8,8 @@ import type {
 } from "@rh/core/board/agents-settings";
 import { isOperatorMessageKey, t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
-import { RhBadge, RhButton, RhCard, RhErrorBanner, RhRadioGroup, RhSectionHeader, RhSpinner, RhStatusDot, RhSwitch, type RhRadioOption, type SemanticTone } from "../../legacy-ui";
+import { Alert, AlertDescription, AlertTitle, Button, Switch } from "../../ui";
+import { RhBadge, RhButton, RhCard, RhErrorBanner, RhRadioGroup, RhSectionHeader, RhSpinner, RhStatusDot, type RhRadioOption, type SemanticTone } from "../../legacy-ui";
 import {
   formLocked,
   runtimeRowOf,
@@ -114,7 +115,7 @@ export function EnableSwitch(props: {
   const installed = () => props.row.entry?.installation.kind === "available";
   return (
     <If when={installed() || enabled()}>
-      <RhSwitch
+      <Switch
         checked={enabled()}
         disabled={props.locked || (!enabled() && !installed())}
         accessibilityLabel={t("settings.enable", { runtime: props.row.id })}
@@ -177,12 +178,9 @@ export function SaveResult(props: {
   readonly changedElsewhere: boolean;
 }) {
   const reloadBtn = () => (
-    <RhButton
-      size="sm"
-      variant="secondary"
-      label={t("settings.reload")}
-      onPress={props.reload}
-    />
+    <Button size="sm" variant="secondary" class="self-start" onPress={props.reload}>
+      {t("settings.reload")}
+    </Button>
   );
 
   const refusedDetail = computed(() => {
@@ -196,7 +194,10 @@ export function SaveResult(props: {
   return (
     <View>
       <If when={props.save.kind === "reload_required"}>
-        <RhErrorBanner title={t("write.reload.title")} detail={t("write.reload.body")} />
+        <Alert variant="destructive">
+          <AlertTitle>{t("write.reload.title")}</AlertTitle>
+          <AlertDescription>{t("write.reload.body")}</AlertDescription>
+        </Alert>
       </If>
 
       <If
@@ -205,12 +206,13 @@ export function SaveResult(props: {
           props.save.error.code === "reconcile_required"
         }
       >
-        <RhErrorBanner
-          tone="warning"
-          title={t("settings.reconcile.title")}
-          detail={t("settings.reconcile.body")}
-          action={reloadBtn()}
-        />
+        <Alert variant="warning">
+          <AlertTitle>{t("settings.reconcile.title")}</AlertTitle>
+          <AlertDescription>
+            {t("settings.reconcile.body")}
+            {reloadBtn()}
+          </AlertDescription>
+        </Alert>
       </If>
 
       <If
@@ -219,41 +221,45 @@ export function SaveResult(props: {
           props.save.error.code !== "reconcile_required"
         }
       >
-        <RhErrorBanner
-          title={`${t("settings.refused.title")} · ${
-            props.save.kind === "refused" ? props.save.error.code : ""
-          }`}
-          detail={refusedDetail()}
-          action={saveNeedsReload(props.save) ? reloadBtn() : undefined}
-        />
+        <Alert variant="destructive">
+          <AlertTitle>
+            {`${t("settings.refused.title")} · ${
+              props.save.kind === "refused" ? props.save.error.code : ""
+            }`}
+          </AlertTitle>
+          <AlertDescription>
+            {refusedDetail()}
+            <If when={saveNeedsReload(props.save)}>{reloadBtn()}</If>
+          </AlertDescription>
+        </Alert>
       </If>
 
       <If when={props.save.kind === "unreachable"}>
-        <RhErrorBanner
-          title={t("settings.refused.title")}
-          detail={t("settings.unreachable")}
-        />
+        <Alert variant="destructive">
+          <AlertTitle>{t("settings.refused.title")}</AlertTitle>
+          <AlertDescription>{t("settings.unreachable")}</AlertDescription>
+        </Alert>
       </If>
 
       <If when={props.save.kind === "unreadable"}>
-        <RhErrorBanner
-          tone="warning"
-          title={t("settings.refused.title")}
-          detail={t("settings.unreadable")}
-          action={reloadBtn()}
-        />
+        <Alert variant="warning">
+          <AlertTitle>{t("settings.refused.title")}</AlertTitle>
+          <AlertDescription>
+            {t("settings.unreadable")}
+            {reloadBtn()}
+          </AlertDescription>
+        </Alert>
       </If>
 
       <If when={props.changedElsewhere}>
-        <RhErrorBanner
-          tone="warning"
-          title={t("settings.changedElsewhere")}
-          action={reloadBtn()}
-        />
+        <Alert variant="warning">
+          <AlertTitle>{t("settings.changedElsewhere")}</AlertTitle>
+          <AlertDescription>{reloadBtn()}</AlertDescription>
+        </Alert>
       </If>
 
       <If when={props.save.kind === "saved"}>
-        <Text class="text-[14px] font-medium text-success-text">
+        <Text class="text-sm font-medium text-success-text">
           {props.save.kind === "saved"
             ? props.save.changed === 0
               ? t("settings.savedNone")

@@ -24,6 +24,8 @@ export interface InputProps {
   type?: "text" | "password";
   /** `sm` is 32 pt tall, for toolbars and dense rows (shadcn/ui's `h-8`). */
   size?: "default" | "sm";
+  /** The mono family, for an identifier typed in full (a model id, a path, a number). */
+  mono?: boolean;
   value?: string;
   defaultValue?: string;
   placeholder?: string;
@@ -64,7 +66,7 @@ export function Input(props: InputProps) {
       onSubmit={props.onSubmit}
       onFocus={props.onFocus}
       onBlur={props.onBlur}
-      class={cn(props.size === "sm" ? "h-8" : "h-9", "min-w-0 px-3", fieldFrame(props.invalid), fieldText(), props.class)}
+      class={cn(props.size === "sm" ? "h-8" : "h-9", "min-w-0 px-3", fieldFrame(props.invalid), fieldText(), props.mono && "font-mono", props.class)}
     />
   );
 }
