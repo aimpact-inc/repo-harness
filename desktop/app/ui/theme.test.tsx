@@ -103,14 +103,28 @@ function statusPairs(scheme: "light" | "dark"): readonly Pair[] {
   ];
 }
 
-/** Non-text marks, 3:1: the status fills used as dots and icons, on the page and on a card. */
+/**
+ * Non-text marks, 3:1: the status fills used as dots and icons, on the page and on a card; `Item` `warning`'s outline
+ * (`warning-text`) on the page and on a card.
+ */
 const MARK_PAIRS: readonly Pair[] = [
   ["success", "background"],
   ["success", "card"],
   ["destructive", "background"],
   ["destructive", "card"],
   ["ring", "background"],
+  ["warning-text", "background"],
+  ["warning-text", "card"],
 ];
+
+/**
+ * `Button` `overlay`'s hover ring over a picture: a `foreground` border inside a `card` halo. Against a pixel of any
+ * color, the worse of the two tones' contrasts is lowest where they are equal, at the square root of the tones' own
+ * contrast; that floor holds 3:1 on any picture.
+ */
+function twoToneRingFloor(tokens: TokenMap): number {
+  return Math.sqrt(contrast(tokens, "foreground", "card"));
+}
 
 /**
  * Paper & Ink's own trade-off: the `warning` fill (`#D9870A`, the design system's amber) is 2.65:1 on the light page and
@@ -173,6 +187,7 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
       expect({ scheme, failures: contrastFailures(tokens, BODY_PAIRS, 4.5) }).toEqual({ scheme, failures: [] });
       expect({ scheme, failures: contrastFailures(tokens, statusPairs(scheme), 4.5) }).toEqual({ scheme, failures: [] });
       expect({ scheme, failures: contrastFailures(tokens, MARK_PAIRS, 3) }).toEqual({ scheme, failures: [] });
+      expect({ scheme, overlayRing: twoToneRingFloor(tokens) >= 3 }).toEqual({ scheme, overlayRing: true });
       expect({ scheme, failures: contrastFailures(tokens, SHADCN_TRADE_OFF_PAIRS, 4.3) }).toEqual({ scheme, failures: [] });
       expect({ scheme, failures: contrastFailures(tokens, PAPER_INK_TRADE_OFF_PAIRS, 2.6) }).toEqual({ scheme, failures: [] });
 
@@ -214,7 +229,40 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
             "selected destructive button",
           ),
         },
+        {
+          pair: "Badge(warning, overPicture)",
+          ratio: contrastColors(
+            app.spanStyle("id:badge-warning-picture >> text:Warning on a picture").color,
+            app.viewStyle("id:badge-warning-picture")?.backgroundColor,
+            app.viewStyle("id:badge-warning-picture-underlay")?.backgroundColor,
+            "warning badge over a picture",
+          ),
+        },
+        {
+          pair: "Badge(outline, overPicture)",
+          ratio: contrastColors(
+            app.spanStyle("id:badge-outline-picture >> text:Outline on a picture").color,
+            app.viewStyle("id:badge-outline-picture")?.backgroundColor,
+            app.viewStyle("id:badge-outline-picture-underlay")?.backgroundColor,
+            "outline badge over a picture",
+          ),
+        },
+        {
+          pair: "Item(static) title on Card",
+          ratio: contrastColors(
+            app.spanStyle("id:item-static >> text:Static row").color,
+            app.viewStyle("id:item-static")?.backgroundColor,
+            app.viewStyle("id:item-card")?.backgroundColor,
+            "static item title",
+          ),
+        },
       ];
+      // The badges' underlay is opaque, so no pixel of the picture under it shows through.
+      expect(app.viewStyle("id:badge-warning-picture-underlay")?.backgroundColor?.endsWith("ff")).toBe(true);
+      expect(app.viewStyle("id:badge-outline-picture-underlay")?.backgroundColor?.endsWith("ff")).toBe(true);
+      // A row without an action is static and shows at full opacity.
+      expect(app.viewStyle("id:item-static")?.effectiveOpacity).toBe(1);
+      expect(app.accessibility("id:item-static")?.role ?? null).not.toBe("button");
       const renderedFailures = renderedPairs
         .filter((entry) => entry.ratio < 4.5)
         .map((entry) => `${entry.pair}: ${entry.ratio.toFixed(2)}:1 < 4.5:1`);
@@ -243,6 +291,8 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     // `overlay` marks its selection with a ring only: the picture under the hit area stays visible.
     expect(fill("btn-overlay-selected")).toBeNull();
     expect(text("btn-link", "Link")).toBe(LIGHT_TOKENS.link);
+    expect(app.accessibility("id:btn-link")?.role).toBe("button");
+    expect(app.accessibility("id:btn-link-role")?.role).toBe("link");
     expect(fill("sidebar")).toBe(LIGHT_TOKENS.sidebar);
     expect(text("sidebar", "Section")).toBe(LIGHT_TOKENS["muted-foreground"]);
     expect(app.layout("id:btn-default")?.height).toBe(36);

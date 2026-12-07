@@ -723,7 +723,7 @@ export function BoardPage(props: BoardPageProps) {
                                     <Text class="shrink-0 font-mono text-xs text-muted-foreground">
                                       {`#${p().number}`}
                                     </Text>
-                                    <ItemTitle>{p().title}</ItemTitle>
+                                    <ItemTitle wrap>{p().title}</ItemTitle>
                                   </ItemContent>
                                   <ItemActions>
                                     <Text class="text-sm text-foreground">
@@ -905,19 +905,16 @@ export function BoardPage(props: BoardPageProps) {
                             <Item
                               testID={it() ? `board-finding-${it()!.number}` : undefined}
                               size="sm"
-                              disabled={!it()}
-                              onPress={() => {
-                                if (it()) {
-                                  props.onOpen(boardLocation({ ...p(), issue: it()!.number }));
-                                }
-                              }}
+                              onPress={
+                                it() ? () => props.onOpen(boardLocation({ ...p(), issue: it()!.number })) : undefined
+                              }
                             >
                               <ItemMedia>
                                 <StatusIcon tone={f().route === "orchestrator" ? "accent" : "warning"} />
                               </ItemMedia>
                               <ItemContent>
-                                <ItemTitle>{it() ? it()!.title : f().message}</ItemTitle>
-                                <ItemDescription class="text-xs">
+                                <ItemTitle wrap>{it() ? it()!.title : f().message}</ItemTitle>
+                                <ItemDescription wrap class="text-xs">
                                   {it() ? f().message : pullRequestLabel(pr())}
                                 </ItemDescription>
                               </ItemContent>
@@ -971,7 +968,7 @@ export function BoardPage(props: BoardPageProps) {
                                 <StatusIcon tone={STAGE_TONE[st()]} />
                               </ItemMedia>
                               <ItemContent>
-                                <ItemTitle>{it().title}</ItemTitle>
+                                <ItemTitle wrap>{it().title}</ItemTitle>
                                 <ItemDescription class="text-xs">
                                   {`${b().repository}#${it().number} · ${pullRequestLabel(pr())}`}
                                 </ItemDescription>
@@ -1037,7 +1034,7 @@ export function BoardPage(props: BoardPageProps) {
                                   <StatusIcon tone="muted" />
                                 </ItemMedia>
                                 <ItemContent>
-                                  <ItemTitle>
+                                  <ItemTitle wrap>
                                     {b().items.find((it) => pr().closes.includes(it.number))?.title ?? pr().head_ref}
                                   </ItemTitle>
                                 </ItemContent>

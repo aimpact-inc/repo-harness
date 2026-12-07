@@ -5,7 +5,8 @@ import { cn, focusRing, Foreground, motion, renderContent } from "./utils";
 
 /**
  * shadcn/ui's variants, plus `overlay` (kit extension): a transparent hit area over a picture (a pixel scene). It draws
- * only a ring (`ring/50` on hover, `primary` while selected) and no fill, so the picture under it stays visible.
+ * no fill, so the picture under it stays visible, and only a ring: on hover a two-tone ring, a `foreground` border inside
+ * a `card` halo, so one of the two tones holds `3:1` on any pixel under it; `primary` while selected.
  */
 export type ButtonVariant = "default" | "destructive" | "outline" | "secondary" | "ghost" | "link" | "overlay";
 export type ButtonSize = "default" | "xs" | "sm" | "lg" | "icon" | "icon-xs" | "icon-sm" | "icon-lg";
@@ -21,7 +22,7 @@ const VARIANT_BOX: Readonly<Record<ButtonVariant, string>> = {
   secondary: "bg-secondary shadow-xs hover:bg-secondary/80",
   ghost: "hover:bg-accent dark:hover:bg-accent/50",
   link: "hover:opacity-80",
-  overlay: "border-2 hover:border-ring/50 selected:border-primary",
+  overlay: "border-2 hover:border-foreground hover:ring-2 hover:ring-card selected:border-primary",
 };
 
 const VARIANT_TEXT: Readonly<Record<ButtonVariant, string>> = {
@@ -86,6 +87,8 @@ export interface ButtonProps {
   expanded?: boolean;
   /** It opens a menu or popover (`aria-haspopup`); `expanded` then says whether it is open. */
   hasPopup?: boolean;
+  /** `link` for a button that opens a page (a URL, an issue on GitHub): screen readers list it with the links. */
+  role?: "button" | "link";
   /** Required for the icon sizes, which have no text to read. */
   accessibilityLabel?: string;
   accessibilityHint?: string;
@@ -116,6 +119,7 @@ export function Button(props: ButtonProps) {
       selected={selected()}
       expanded={props.expanded}
       hasPopup={props.hasPopup}
+      role={props.role}
       accessibilityLabel={props.accessibilityLabel}
       accessibilityHint={props.accessibilityHint}
       onPress={props.onPress}

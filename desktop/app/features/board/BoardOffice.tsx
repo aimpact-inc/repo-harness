@@ -585,7 +585,9 @@ function SeatMeter(props: { readonly room: OfficeRoom; readonly idle: boolean })
   const full = () =>
     planned() &&
     (count() >= props.room.limit || props.room.live_workers >= ISSUE_FLOW_LIVE_WORKER_LIMIT);
-  const capacity = () => Math.max(ISSUE_FLOW_WORKER_LIMIT, props.room.limit, count());
+  // An observed plan fills against its own limit; without one, the bar spans the grid's slots.
+  const capacity = () =>
+    planned() ? props.room.limit : Math.max(ISSUE_FLOW_WORKER_LIMIT, props.room.limit, count());
   const text = () =>
     props.idle
       ? "—"
@@ -600,7 +602,7 @@ function SeatMeter(props: { readonly room: OfficeRoom; readonly idle: boolean })
     <View class="flex-row items-center gap-2">
       <Progress
         class="w-24"
-        value={props.idle ? 0 : Math.round((count() / capacity()) * 100)}
+        value={props.idle ? 0 : Math.min(100, Math.round((count() / Math.max(1, capacity())) * 100))}
         valueText={text()}
         accessibilityLabel={text()}
       />
@@ -1152,7 +1154,9 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
                     top: tg().y * ROOM_SCALE,
                   }}
                 >
-                  <Badge variant={tg().tone === "mine" ? "warning" : "outline"}>{tg().text}</Badge>
+                  <Badge variant={tg().tone === "mine" ? "warning" : "outline"} overPicture>
+                    {tg().text}
+                  </Badge>
                 </View>
               )}
             </Each>

@@ -1,7 +1,10 @@
 import { Text, View, type JSX } from "nsh";
 import { cn, focusRing, motion, renderContent } from "./utils";
 
-/** shadcn/ui's variants, plus `warning` (kit extension, as on `Card`): outlined in `warning`, a row that waits on the user. */
+/**
+ * shadcn/ui's variants, plus `warning` (kit extension, as on `Card`): a row that waits on the user, outlined in
+ * `warning-text` (the `warning` fill is under the `3:1` an outline needs on the page).
+ */
 export type ItemVariant = "default" | "outline" | "muted" | "warning";
 export type ItemSize = "default" | "sm";
 
@@ -9,7 +12,7 @@ const VARIANT_CLASSES: Readonly<Record<ItemVariant, string>> = {
   default: "border-transparent bg-transparent",
   outline: "border-border",
   muted: "border-transparent bg-muted/50",
-  warning: "border-warning/60",
+  warning: "border-warning-text",
 };
 
 export interface ItemProps {
@@ -76,20 +79,36 @@ export function ItemContent(props: { class?: string; children?: JSX.Element }) {
   return <View class={cn("min-w-0 flex-1 gap-1", props.class)}>{props.children}</View>;
 }
 
-/** The row's title: one line, cut with an ellipsis. Text, optionally with a `Badge` after it. */
-export function ItemTitle(props: { children?: JSX.Element }) {
+/**
+ * The row's title: one line, cut with an ellipsis. Text, optionally with a `Badge` after it. `wrap` (kit extension)
+ * shows all of it on as many lines as it needs, for a row whose text no other view shows in full.
+ */
+export function ItemTitle(props: { wrap?: boolean; children?: JSX.Element }) {
   return (
     <View class="min-w-0 flex-row items-center gap-2">
-      {() => renderContent(props.children, "min-w-0 shrink line-clamp-1 text-sm font-medium leading-snug text-foreground")}
+      {() =>
+        renderContent(
+          props.children,
+          cn("min-w-0 shrink text-sm font-medium leading-snug text-foreground", !props.wrap && "line-clamp-1"),
+        )
+      }
     </View>
   );
 }
 
-/** The row's description: at most two lines, cut with an ellipsis. `class` styles its text (`line-clamp-1` for one line). */
-export function ItemDescription(props: { class?: string; children?: JSX.Element }) {
+/**
+ * The row's description: at most two lines, cut with an ellipsis; `wrap` (kit extension) shows all of it, as on
+ * `ItemTitle`. `class` styles its text (`line-clamp-1` for one line).
+ */
+export function ItemDescription(props: { wrap?: boolean; class?: string; children?: JSX.Element }) {
   return (
     <View class="min-w-0 flex-row items-start gap-1">
-      {() => renderContent(props.children, cn("min-w-0 flex-1 line-clamp-2 text-sm text-muted-foreground", props.class))}
+      {() =>
+        renderContent(
+          props.children,
+          cn("min-w-0 flex-1 text-sm text-muted-foreground", !props.wrap && "line-clamp-2", props.class),
+        )
+      }
     </View>
   );
 }

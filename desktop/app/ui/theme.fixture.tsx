@@ -10,6 +10,9 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  Item,
+  ItemContent,
+  ItemTitle,
   Sidebar,
   SidebarGroup,
   SidebarGroupLabel,
@@ -87,6 +90,7 @@ mount(() => (
       <Button testID="btn-destructive-selected" variant="destructive" selected>Selected Destructive</Button>
       <Button testID="btn-link" variant="link">Link</Button>
       <Button testID="btn-overlay-selected" variant="overlay" selected>Overlay</Button>
+      <Button testID="btn-link-role" variant="link" role="link">Opens a page</Button>
       <Button testID="btn-sm" size="sm">Small</Button>
       <Button testID="btn-lg" size="lg">Large</Button>
     </View>
@@ -100,6 +104,19 @@ mount(() => (
       <Badge testID="badge-warning" variant="warning">Warning</Badge>
       <Badge testID="badge-info" variant="info">Info</Badge>
     </View>
+
+    <View testID="picture" class="flex-row flex-wrap gap-2 bg-warning p-2">
+      <Badge testID="badge-warning-picture" variant="warning" overPicture>Warning on a picture</Badge>
+      <Badge testID="badge-outline-picture" variant="outline" overPicture>Outline on a picture</Badge>
+    </View>
+
+    <Card testID="item-card">
+      <Item testID="item-static" size="sm">
+        <ItemContent>
+          <ItemTitle wrap>Static row</ItemTitle>
+        </ItemContent>
+      </Item>
+    </Card>
 
     <Tabs value={tab()} onValueChange={(next) => tab.set(next)}>
       <TabsList testID="tabs" accessibilityLabel="Tabs">

@@ -438,7 +438,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
                     {(term) => (
                       <Item variant="muted" size="sm">
                         <ItemContent>
-                          <ItemTitle>{`${term().name ?? term().address} (${term().seat})`}</ItemTitle>
+                          <ItemTitle wrap>{`${term().name ?? term().address} (${term().seat})`}</ItemTitle>
                         </ItemContent>
                         <ItemActions>
                           <Text class="font-mono text-xs text-muted-foreground">{term().address}</Text>

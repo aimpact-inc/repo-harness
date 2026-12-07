@@ -39,6 +39,11 @@ export interface BadgeProps {
    */
   accessibilityLabel?: string;
   testID?: string;
+  /**
+   * It sits over a picture (a pixel scene, kit extension): an opaque `card` pill lies under its fill, so its text holds
+   * its contrast whatever pixels lie under it. `testID` names the badge; the pill under it is `<testID>-underlay`.
+   */
+  overPicture?: boolean;
   /** Layout only. */
   class?: string;
   /** Text, optionally led by a Lucide `Icon` (drawn at `size-3`) or a status glyph. */
@@ -48,7 +53,7 @@ export interface BadgeProps {
 /** shadcn/ui's Badge: a small pill of text, read as one element. */
 export function Badge(props: BadgeProps) {
   const variant = () => props.variant ?? "default";
-  return (
+  const pill = (layout: string | undefined) => (
     <View
       testID={props.testID}
       accessible
@@ -56,12 +61,21 @@ export function Badge(props: BadgeProps) {
       class={cn(
         "h-5 shrink-0 flex-row items-center justify-center gap-1 self-start rounded-full border px-2",
         VARIANT_BOX[variant()],
-        props.class,
+        layout,
       )}
     >
       <Foreground.Provider value={cn("size-3", VARIANT_TEXT[variant()])}>
         {() => renderContent(props.children, cn("text-xs font-medium leading-snug", VARIANT_TEXT[variant()]))}
       </Foreground.Provider>
+    </View>
+  );
+  if (!props.overPicture) return pill(props.class);
+  return (
+    <View
+      testID={props.testID === undefined ? undefined : `${props.testID}-underlay`}
+      class={cn("self-start rounded-full bg-card", props.class)}
+    >
+      {pill(undefined)}
     </View>
   );
 }
