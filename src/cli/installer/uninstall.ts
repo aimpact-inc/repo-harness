@@ -331,7 +331,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   const paths = hostConfigPaths(env);
   const currentLedger = (opts.dryRun ? readProjectedLedger : readLedger)(paths);
   const antigravityMcp = antigravityMcpConfigHostPath(env, paths);
-  const includeAntigravityMcp = opts.target === 'antigravity' || (opts.target === 'both' && Boolean(currentLedger.files[antigravityMcp]));
+  const includeAntigravityMcp = (opts.target === 'antigravity' || opts.target === 'both') && Boolean(currentLedger.files[antigravityMcp]);
   const antigravityChecks: [string, 'regular file' | 'directory'][] = [];
   if (includeAntigravityMcp) antigravityChecks.push([antigravityMcp, 'regular file']);
   const includesAntigravity = opts.target === 'antigravity' || opts.target === 'both';

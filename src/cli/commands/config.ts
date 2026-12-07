@@ -8,7 +8,7 @@ import { HostConfigError } from '../../core/host-config/types';
 import { isPathInside } from '../../effects/path-containment';
 import { collectRetired, configDiff, configStatus, type ConfigStatus, type FragmentDiff, type GcResult } from '../../effects/host-config/inspect';
 import { hostConfigPaths, hostPathKey, observeFile, readLedger, readProjectedLedger } from '../../effects/host-config/store';
-import { migrateInstallState } from '../installer/install-state-migration';
+import { migrateInstallState, planInstallStateMigration } from '../installer/install-state-migration';
 import { exitCodeOf, revertItem, type UninstallItem } from '../installer/uninstall';
 
 /**
@@ -83,7 +83,7 @@ export function runConfigRestore(env: NodeJS.ProcessEnv, path: string | undefine
       if (!entries.length) return [{ path: target, action: 'note', reason: options.owner === undefined ? 'rh has no record of this file' : `rh records no fragment of ${options.owner} in this file` }];
       return [...entries.map(revertItem), ...others.map((entry): UninstallItem => ({ path: target, action: 'kept', reason: `${entry.selector}: owned by ${entry.owner}` }))];
     };
-    return finishRestore(options.dryRun ? revert() : withRuntimeTransactionLock(globalRuntimeScope(env), () => { migrateInstallState(env); return revert(); }), options.dryRun === true);
+    return finishRestore(options.dryRun ? (planInstallStateMigration(env), revert()) : withRuntimeTransactionLock(globalRuntimeScope(env), () => { migrateInstallState(env); return revert(); }), options.dryRun === true);
   } catch (error) { return failure(error); }
 }
 
@@ -114,7 +114,7 @@ function restoreRepository(env: NodeJS.ProcessEnv, repo: string, path: string | 
 export function runConfigGc(env: NodeJS.ProcessEnv, options: { readonly dryRun?: boolean; readonly now?: Date } = {}): ConfigCommandResult {
   try {
     const run = (): GcResult => collectRetired(env, options);
-    const result = options.dryRun ? run() : withRuntimeTransactionLock(globalRuntimeScope(env), () => { migrateInstallState(env); return run(); });
+    const result = options.dryRun ? (planInstallStateMigration(env), run()) : withRuntimeTransactionLock(globalRuntimeScope(env), () => { migrateInstallState(env); return run(); });
     const verb = options.dryRun ? 'would delete' : 'deleted';
     return { exitCode: result.changed.length ? 1 : 0, json: result,
       lines: [...result.deleted.map((path) => `[gc] ${verb} ${path}`),

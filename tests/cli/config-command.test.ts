@@ -6,6 +6,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runConfigDiff, runConfigGc, runConfigRestore, runConfigStatus } from '../../src/cli/commands/config';
+import { configurationReceiptPath } from '../../src/cli/installer/configuration-ownership';
 import { migrateInstallState } from '../../src/cli/installer/install-state-migration';
 import { migrateInParentTransaction, rollbackRuntimeHostConfig } from '../../src/cli/installer/install-profile';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
@@ -295,4 +296,36 @@ test('restore --repo keeps a record that the target rule refuses, in the dry run
   const line = `[unresolved] ${file}: rh recorded no identity for it, so nothing proves that rh wrote it; preserved; the file before rh is in ${copy}`;
   const dryRun = runConfigRestore(f.env, undefined, { repo, dryRun: true });
   expect([dryRun.exitCode, dryRun.lines[0], readFileSync(file, 'utf8'), readFileSync(copy, 'utf8')]).toEqual([1, line, 'rh\n', 'user\n']);
+});
+
+test('config restore and gc match between dry-run and apply on active and inactive legacy CodeGraph receipts', () => {
+  const f = fixture();
+  const codexConfig = join(f.home, '.codex', 'config.toml');
+  mkdirSync(join(f.home, '.codex'), { recursive: true });
+  mkdirSync(join(f.home, '.repo-harness'), { recursive: true });
+  const content = 'model = "user"\n[mcp_servers.codegraph]\ncommand = "cg"\n';
+  writeFileSync(codexConfig, content);
+  writeFileSync(configurationReceiptPath(f.home), JSON.stringify({
+    protocol: 1,
+    changes: [{ path: codexConfig, selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: true }],
+  }));
+
+  for (const run of [
+    (dryRun: boolean) => runConfigRestore(f.env, undefined, { dryRun }),
+    (dryRun: boolean) => runConfigGc(f.env, { dryRun }),
+  ]) {
+    const preview = run(true);
+    const apply = run(false);
+    expect([preview.exitCode, apply.exitCode]).toEqual([2, 2]);
+    expect(preview.lines.join('\n')).toContain('bun add -g repo-harness@0.40.2 --no-cache');
+    expect(apply.lines.join('\n')).toContain('bun add -g repo-harness@0.40.2 --no-cache');
+  }
+  expect(readFileSync(codexConfig, 'utf8')).toBe(content);
+
+  writeFileSync(configurationReceiptPath(f.home), JSON.stringify({
+    protocol: 1,
+    changes: [{ path: codexConfig, selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: false }],
+  }));
+  expect([runConfigRestore(f.env, undefined, { dryRun: true }).exitCode, runConfigRestore(f.env, undefined).exitCode]).toEqual([0, 0]);
+  expect([runConfigGc(f.env, { dryRun: true }).exitCode, runConfigGc(f.env).exitCode]).toEqual([0, 0]);
 });

@@ -11,7 +11,7 @@ import { createInterface } from 'readline/promises';
 import { assertOverridesCarried, formatHostConfigPreview, previewHostConfig, resolveOverrides } from './commands/install';
 import { planPiPackage } from './installer/pi-package';
 import { migrateRuntimeHostConfig, retireClaudeHookAdapters } from './installer/install-profile';
-import { installStatePendingMigration, migrateInstallState, planInstallStateMigration } from './installer/install-state-migration';
+import { assertCodegraphRetirementGate, installStatePendingMigration, migrateInstallState, planInstallStateMigration } from './installer/install-state-migration';
 import { requireHome } from '../effects/repo-harness-home';
 import { parsePluginList, selectionLabel, type PluginId, type PluginSelection } from '../core/skill-surface/plugin-manifest';
 import { registerArchitecturePorts } from '../core/architecture/contracts';
@@ -132,6 +132,7 @@ export function runTransactionalSelectionProjection(
     const profile = options.profile ?? installStateForPlanning(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The one-shot state migration commits on its own before the snapshot, so a rollback keeps it.
+    assertCodegraphRetirementGate(transactionEnv, options.target ?? 'both');
     migrateInstallState(transactionEnv, undefined, profile);
     if (profile === 'local' && options.hostAdapters !== false) migrateRuntimeHostConfig(transactionEnv);
     const transaction = beginInstallHostTransaction(runtimeHostMutationPaths(transactionEnv), transactionEnv, { runtimeLock: lock });
@@ -237,6 +238,7 @@ export function runTransactionalRuntimeRefresh(
     const profile = options.profile ?? installStateForPlanning(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The one-shot state migration commits on its own before the snapshot, so a rollback keeps it.
+    assertCodegraphRetirementGate(transactionEnv, options.target ?? 'both');
     migrateInstallState(transactionEnv, undefined, profile);
     let plugins: readonly PluginId[];
     // Null when the caller passes its own plugin set; then the recorded state does not change.
@@ -336,6 +338,7 @@ export async function runGlobalRuntimeBootstrap(
   cmd?: OptionSourceLookup,
 ): Promise<never> {
   const target = assertTarget(rawOpts.target, 'install');
+  assertCodegraphRetirementGate(process.env, target);
   const current = installStateForPlanning(process.env);
   const profile = rawOpts.profile === undefined ? current?.profile ?? 'local' : parseInstallProfile(rawOpts.profile);
   const hostAdapters = profile === 'cloud' || rawOpts.hooks === false ? null : target;

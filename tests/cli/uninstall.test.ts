@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { retireCodegraphHostConfig, retireWazaHostSurfaces, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
+import { retireWazaHostSurfaces, versions, withHostConfigTransaction } from '../../src/cli/installer/install-profile';
 import { beforeAll, test, expect } from 'bun:test';
 import { installStateFixturePath, recordLegacyInstallOwnership, recordPluginSelection, seedGlobalPackageFixture, seedPathRecords, withTempHome } from '../helpers/install-ownership';
 import { runInstall } from '../../src/cli/commands/install';
@@ -7,7 +7,7 @@ import { ensureHerdrCore } from '../../src/cli/commands/global-runtime';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 import { startFakeHcRelease, writeFakeUserPathPowershell } from '../helpers/fake-hc';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
-import { CLAUDE_ROOT_CONFIG_BACKUP, CODEGRAPH_MCP_SELECTOR } from '../../src/core/host-config/claude-config';
+import { CLAUDE_ROOT_CONFIG_BACKUP } from '../../src/core/host-config/claude-config';
 import type { PathCommitted } from '../../src/core/host-config/types';
 import { pathRecordHost, pathRecordKey } from '../../src/effects/host-config/path-records';
 import { hashManagedTree } from '../../src/effects/managed-tree';
@@ -60,52 +60,6 @@ test('restores original config, preserves siblings and archives, dry run is byte
  expect(runUserUninstall({target:'both',env}).status).toBe('complete');
  expect({receipt:existsSync(configurationReceiptPath(home)),files:ledger(home).files}).toEqual({receipt:false,files:{}});
 }));
-test('a pre-separator ledger table goes only with a whole-file revert, which gives back the bytes of the old uninstall', () => {
- // The old receipt recorded the table without the line break before it, so that line break may be the user's.
- const rows=[{before:null,lineBreak:'\n',edited:false},{before:'[mcp_servers.codegraph]\ncommand = "user"',lineBreak:'\n',edited:false},{before:null,lineBreak:'\r\n',edited:false},{before:null,lineBreak:'\n',edited:true}] as const;
- for (const row of rows) fixture((home,env)=>{
-  const name=JSON.stringify(row);
-  const path=join(home,'.codex/config.toml');const installed='[mcp_servers.codegraph]\ncommand = "codegraph"';
-  put(home,'.codex/config.toml',`model = "user"${row.lineBreak}${installed}`);
-  put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[{path,selector:'mcp_servers.codegraph',before:row.before,installed,active:true}]}));
-  const adoption=planCodexConfigMigration(env)!.adoption!;
-  openHostConfigGate({env}).adopt(path,{...adoption,fragments:adoption.fragments.map(({owner,selector,kind})=>({owner,selector,kind,inserted:''}))});
-  if(row.edited){migrateCodexConfigRecords(env);put(home,'.codex/config.toml',`model = "edited"${row.lineBreak}${installed}`);}
-  const result=runUserUninstall({target:'codex',env});
-  expect(result.status,`${name} ${result.lines.join('\n')}`).toBe(row.edited?'partial':'complete');
-  expect(readFileSync(path,'utf8'),name).toBe(row.edited?`model = "edited"${row.lineBreak}${installed}`:`model = "user"${row.lineBreak}${row.before??''}`);
-  if(!row.edited) expect(ledger(home).files,name).toEqual({});
- });
-});
-test('legacy EOF table removal keeps user bytes after an edit, refresh, or profile switch then uninstall', () => {
- for(const lineBreak of ['\n','\r\n']) for(const source of ['receipt','manifest']) for(const action of ['unrelated edit','blank-line edit','refresh','profile switch']) fixture((home,env)=>{
-  const path=join(home,'.codex/config.toml');
-  const installed=`[mcp_servers.codegraph]${lineBreak}command = "codegraph"`;
-  put(home,'.codex/config.toml',`${action==='unrelated edit'?'model = "user"':''}${lineBreak}${installed}`);
-  if(source==='receipt') put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[{path,selector:'mcp_servers.codegraph',before:null,installed,active:true}]}));
-  else legacyProfile(home,path,installed.replace(/\r\n/g,'\n'));
-  migrateCodexConfigRecords(env);
-  const user=action==='unrelated edit'?`# user edit${lineBreak}model = "edited"${lineBreak}`:lineBreak.repeat(action==='blank-line edit'?2:1);
-  put(home,'.codex/config.toml',user+installed);
-  expect(readFileSync(path,'utf8')).toBe(user+installed);
-  if(action==='refresh'){
-   const result=openHostConfigGate({env}).apply([{path,fragments:[{owner:'architecture',selector:'mcp_servers.codegraph',kind:'refresh',strategy:tomlFragment,value:`${installed}${lineBreak}args = ["serve"]`}]}]);
-   expect(result.skipped).toEqual([]);
-   expect(readFileSync(path,'utf8')).toBe(`${user}${installed}${lineBreak}args = ["serve"]`);
-  }
-  if(action==='profile switch'){
-   const tx=join(home,'transaction');
-   mkdirSync(tx,{recursive:true});
-   retireCodegraphHostConfig(env,tx);
-   expect(readFileSync(path,'utf8')).toBe(user);
-  }
-  const result=runUserUninstall({target:'codex',env});
-  expect(result.status,`${JSON.stringify({lineBreak,source,action})} ${result.lines.join('\n')}`).toBe('complete');
-  expect(readFileSync(path,'utf8'),JSON.stringify({lineBreak,source,action})).toBe(user);
-  expect(ledger(home).fragments).toEqual([]);
- });
-});
-
 test('an interrupted change in the receipt fails closed with its recovery step only for the target that owns its file', () => {
  // A pending entry of the other host stays in the receipt, byte for byte, and does not block this target.
  const rows=[{pending:['codex'],target:'both',status:'partial'},{pending:['codex'],target:'claude',status:'complete'},{pending:['claude'],target:'codex',status:'complete'},{pending:['codex','claude'],target:'claude',status:'partial'}] as const;
@@ -168,7 +122,7 @@ test('CLI --with-tools with one target is refused before any read or write',()=>
 const BROKEN_TOML='k = sk-FAKE-SECRET-12345\n',BROKEN_JSON='{"k": sk_FAKE_SECRET_12345}';
 test.each<[string,(home:string,env:NodeJS.ProcessEnv)=>void]>([
  ['config.toml with a ledger record',(home,env)=>{rhWritesInputMode(env,join(home,'.codex/config.toml'));put(home,'.codex/config.toml',BROKEN_TOML);}],
- ['config.toml with a receipt entry',(home)=>{put(home,'.codex/config.toml',BROKEN_TOML);put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[{path:join(home,'.codex/config.toml'),selector:'mcp_servers.codegraph',before:null,installed:'[mcp_servers.codegraph]\ncommand = "cg"\n',active:true}]}));}],
+ ['config.toml with a receipt entry',(home)=>{put(home,'.codex/config.toml',BROKEN_TOML);put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[{path:join(home,'.codex/config.toml'),selector:'default_mode_request_user_input',before:null,installed:'default_mode_request_user_input = true\n',active:true}]}));}],
  ['install state',(home)=>put(home,'.repo-harness/install-state.json',BROKEN_JSON)],
  ['receipt',(home)=>put(home,'.repo-harness/configuration-restore.json',BROKEN_JSON)],
  ['rh config',(home)=>put(home,'.repo-harness/config.json',BROKEN_JSON)],
@@ -195,46 +149,38 @@ test('a symlinked host root is followed: rh entries go from the linked hook file
  expect(runUserUninstall({target:'both',env}).exitCode).toBe(0);expect(Object.values(JSON.parse(readFileSync(join(home,'outside/hooks.json'),'utf8')).hooks).flat()).toEqual([]);expect(lstatSync(join(home,'.codex')).isSymbolicLink()).toBe(true);
 }));
 
-test('restores existing MCP config without deleting sibling registrations or permissions',()=>fixture((home,env)=>{
- const path=join(home,'.claude.json');
- // An earlier rh version replaced the user's server and added the tool rule, and recorded both in its receipt.
- put(home,'.claude.json',JSON.stringify({mcpServers:{codegraph:{command:'new'},user:{command:'keep'}},allowedTools:['user-tool','mcp__codegraph__*']}));
+test('active legacy CodeGraph receipts fail closed with 0.40.2 recovery in dry-run and apply, while inactive CodeGraph receipts complete cleanly',()=>fixture((home,env)=>{
+ const claudePath=join(home,'.claude.json');
+ const codexPath=join(home,'.codex/config.toml');
+ const claudeContent=JSON.stringify({mcpServers:{codegraph:{command:'new'},user:{command:'keep'}},allowedTools:['user-tool','mcp__codegraph__*']});
+ const codexContent='model = "user"\n[mcp_servers.codegraph]\ncommand = "cg"\n';
+ put(home,'.claude.json',claudeContent);
+ put(home,'.codex/config.toml',codexContent);
  put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[
-  {path,selector:'mcpServers.codegraph',before:JSON.stringify({command:'original'}),installed:JSON.stringify({command:'new'}),active:true},
-  {path,selector:'allowedTools.codegraph',before:null,installed:JSON.stringify('mcp__codegraph__*'),active:true}]}));
- // An old Codex receipt entry beside a spelling that the Codex migration rejects: a Claude uninstall leaves both alone.
- const codex=join(home,'.codex/config.toml');const codexEntry={path:codex,selector:'default_mode_request_user_input',before:null,installed:'default_mode_request_user_input = true\n',active:true};
- put(home,'.codex/config.toml','"default_mode_request_user_input" = true\n');
- const receipt=JSON.parse(readFileSync(configurationReceiptPath(home),'utf8'));writeFileSync(configurationReceiptPath(home),JSON.stringify({...receipt,changes:[...receipt.changes,codexEntry]}));
- const result=runUserUninstall({target:'claude',env});expect(result.status,result.lines.join('\n')).toBe('complete');
- expect(JSON.parse(readFileSync(path,'utf8'))).toEqual({mcpServers:{codegraph:{command:'original'},user:{command:'keep'}},allowedTools:['user-tool']});
- expect(readFileSync(codex,'utf8')).toBe('"default_mode_request_user_input" = true\n');
- expect(JSON.parse(readFileSync(configurationReceiptPath(home),'utf8')).changes).toContainEqual(codexEntry);
- expect(runUserUninstall({target:'claude',env}).status).toBe('complete');
-}));
-test('an old receipt entry whose value the user changed stays and is reported, in the dry run and in the uninstall',()=>fixture((home,env)=>{
- const path=join(home,'.claude.json');const edited=JSON.stringify({mcpServers:{codegraph:{command:'edited'}}});
- put(home,'.claude.json',edited);
- put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[{path,selector:'mcpServers.codegraph',before:null,installed:JSON.stringify({command:'new'}),active:true}]}));
- const line=`[unresolved] ${path}: changed since rh wrote it; preserved: mcpServers.codegraph`;
- for(const dryRun of [true,false]){const result=runUserUninstall({target:'claude',env,dryRun});expect(result.status,String(dryRun)).toBe('partial');expect(result.lines,String(dryRun)).toContain(line);}
- expect(readFileSync(path,'utf8')).toBe(edited);
-}));
-test('the migration keeps a container and a file that held only that container before rh',()=>fixture((home,env)=>{
- const path=join(home,'.claude.json');const server={command:'new'};
- for(const before of ['{"theme":"user","mcpServers":{}}','{"mcpServers":{}}']){
-  put(home,'.claude.json',before.replace('{}',JSON.stringify({codegraph:server})));
-  put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[{path,selector:'mcpServers.codegraph',before:null,installed:JSON.stringify(server),active:true}]}));
-  expect(runUserUninstall({target:'claude',env}).status,before).toBe('complete');
-  expect(readFileSync(path,'utf8'),before).toBe(before);
+  {path:claudePath,selector:'mcpServers.codegraph',before:null,installed:JSON.stringify({command:'new'}),active:true},
+  {path:codexPath,selector:'mcp_servers.codegraph',before:null,installed:'[mcp_servers.codegraph]\ncommand = "cg"\n',active:true},
+ ]}));
+ const before=tree(home);
+ for(const dryRun of [true,false]){
+  const claudeResult=runUserUninstall({target:'claude',env,dryRun});
+  expect(claudeResult.status,String(dryRun)).toBe('partial');
+  expect(claudeResult.lines.join('\n'),String(dryRun)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
+  const codexResult=runUserUninstall({target:'codex',env,dryRun});
+  expect(codexResult.status,String(dryRun)).toBe('partial');
+  expect(codexResult.lines.join('\n'),String(dryRun)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
  }
-}));
-test('restores Codex MCP section while preserving other TOML tables',()=>fixture((home,env)=>{
- const path=join(home,'.codex/config.toml');
- put(home,'.codex/config.toml','model = "user"\n[mcp_servers.other]\ncommand = "keep"\n');
- openHostConfigGate({env}).apply([{path,fragments:[{owner:'architecture',selector:'mcp_servers.codegraph',kind:'add',strategy:tomlFragment,value:'[mcp_servers.codegraph]\ncommand = "cg"\n'}]}]);
- expect(runUserUninstall({target:'codex',env}).status).toBe('complete');
- expect(readFileSync(path,'utf8')).toBe('model = "user"\n[mcp_servers.other]\ncommand = "keep"\n');
+ expect(tree(home)).toBe(before);
+
+ // Inactive CodeGraph receipts from earlier uninstalls do not block uninstall.
+ put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[
+  {path:claudePath,selector:'mcpServers.codegraph',before:null,installed:JSON.stringify({command:'new'}),active:false},
+  {path:claudePath,selector:'allowedTools.codegraph',before:null,installed:JSON.stringify('mcp__codegraph__*'),active:false},
+  {path:codexPath,selector:'mcp_servers.codegraph',before:null,installed:'[mcp_servers.codegraph]\ncommand = "cg"\n',active:false},
+ ]}));
+ expect(runUserUninstall({target:'both',env,dryRun:true}).status).toBe('complete');
+ expect(runUserUninstall({target:'both',env}).status).toBe('complete');
+ expect(readFileSync(claudePath,'utf8')).toBe(claudeContent);
+ expect(readFileSync(codexPath,'utf8')).toBe(codexContent);
 }));
 
 /** A protocol 5 state and a `created` core record of each path, as an install leaves them. */
@@ -508,7 +454,7 @@ test('install then uninstall leaves the six host text files byte-identical with 
  for(const [path,[content,mode]] of Object.entries(seeds)){put(home,path,content);chmodSync(join(home,path),mode);}
  const before=hostSnapshot(home);
  expect(runInstall({target:'both',location:'global'}).exitCode).toBe(0);
- openHostConfigGate({env}).apply([{path:join(home,'.claude.json'),backup:CLAUDE_ROOT_CONFIG_BACKUP,fragments:[{owner:'architecture',selector:CODEGRAPH_MCP_SELECTOR,kind:'add',strategy:jsonFragment,value:{command:'codegraph'}}]}]);
+ openHostConfigGate({env}).apply([{path:join(home,'.claude.json'),backup:CLAUDE_ROOT_CONFIG_BACKUP,fragments:[{owner:'architecture',selector:'mcpServers.codegraph',kind:'add',strategy:jsonFragment,value:{command:'codegraph'}}]}]);
  expect(applyGlobalContextRefresh(preflightGlobalContextRefresh(root,home,['codex','claude'],'en'),home).status).toBe('ok');
  for(const path of Object.keys(seeds)) expect(readFileSync(join(home,path),'utf8'),path).not.toBe(seeds[path]![0]);
  const result=runUserUninstall({target:'both',env});
@@ -592,14 +538,18 @@ test.each([
  expect(result.lines).toContain(`[unresolved] ${join(home,path)}: ${name} was edited; preserved. Move your rules outside the markers, then delete the block.`);
 }));
 
-test('old transaction-owned MCP projection composes with hook removal',()=>fixture((home,env)=>{
- const path=join(home,'.claude/settings.json');
- const server={command:'cg'};const allowedTools=['user-tool','mcp__codegraph__*'];
- put(home,'.claude/settings.json',JSON.stringify({mcpServers:{codegraph:server,user:{command:'keep'}},allowedTools,hooks:buildManagedHooks('claude')}));
- const projection=JSON.stringify({server,allowedTools:['mcp__codegraph__*']});
- legacyProfile(home,path,projection);
- const result=runUserUninstall({target:'both',env});expect(result.status,result.lines.join('\n')).toBe('complete');
- expect(JSON.parse(readFileSync(path,'utf8'))).toEqual({mcpServers:{user:{command:'keep'}},allowedTools:['user-tool'],hooks:Object.fromEntries(Object.keys(buildManagedHooks('claude')).map(event=>[event,[]]))});
+test('a protocol 3 manifest with codegraph-config-projection fails closed with 0.40.2 recovery in dry-run and apply without mutating host files',()=>fixture((home,env)=>{
+ const path=join(home,'.codex/config.toml');
+ const content='model = "user"\n[mcp_servers.codegraph]\ncommand = "cg"\n';
+ put(home,'.codex/config.toml',content);
+ legacyProfile(home,path,'[mcp_servers.codegraph]\ncommand = "cg"');
+ const before=tree(home);
+ for(const dryRun of [true,false]){
+  const result=runUserUninstall({target:'both',env,dryRun});
+  expect(result.exitCode,String(dryRun)).not.toBe(0);
+  expect(result.lines.join('\n'),String(dryRun)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
+ }
+ expect(tree(home)).toBe(before);
 }));
 test('a reverted record cannot delete a user same-value setting after no-op reinstall',()=>fixture((home,env)=>{
  const path=join(home,'.codex/config.toml');
@@ -611,18 +561,6 @@ test('a reverted record cannot delete a user same-value setting after no-op rein
  const result=runUserUninstall({target:'codex',env});
  expect(readFileSync(path,'utf8')).toContain('true');expect(result.status).toBe('complete');
 }));
-test('an old manifest record of the Codex CodeGraph table migrates to the ledger and uninstall removes the table',()=>{
- // The old manifest matched an indented header too.
- for(const table of ['[mcp_servers.codegraph]\ncommand = "cg"\n','  [mcp_servers.codegraph]\ncommand = "cg"\n'])fixture((home,env)=>{
-  const path=join(home,'.codex/config.toml');
-  put(home,'.codex/config.toml',`model = "user"\n${table}`);
-  legacyProfile(home,path,table.trim());
-  const result=runUserUninstall({target:'both',env});expect(result.status,result.lines.join('\n')).toBe('complete');
-  // An adopted record has no baseline, so the report says that equality with the file before install cannot be proved.
-  expect(result.items.find((item)=>item.path===path)).toEqual({path,action:'reverted',reason:'host-config ledger: rh text removed; baseline unknown: equality with the file before install cannot be proved'});
-  expect(readFileSync(path,'utf8')).toBe('model = "user"\n');expect(existsSync(join(home,'.repo-harness/install-state.json'))).toBe(false);
- });
-});
 
 /** The entries outside ~/.repo-harness/, where an uninstall keeps its own state. */
 function hostTree(home:string){return readdirSync(home,{recursive:true}).map(String).filter((path)=>!path.startsWith('.repo-harness')).sort().map((path)=>{const stat=lstatSync(join(home,path));return stat.isFile()?`${path}:${createHash('sha256').update(readFileSync(join(home,path))).digest('hex')}`:path;}).join('\n');}
@@ -832,10 +770,15 @@ test.each([
 test.each(['antigravity', 'both'] as const)('uninstall --target %s reverts the recorded Antigravity MCP server', (target) => fixture((home, env) => {
  const user = { custom: { command: 'custom-server' } };
  const path = antigravityMcpConfigPath(env);
- put(home, '.gemini/config/mcp_config.json', JSON.stringify({ mcpServers: user }));
- openHostConfigGate({ env }).apply([{ path, fragments: [{ owner: 'architecture', selector: CODEGRAPH_MCP_SELECTOR,
-  kind: 'add', strategy: jsonFragment, value: { command: 'codegraph', args: ['serve', '--mcp', '--path', '.'] } }] }]);
- const installed = readFileSync(path, 'utf8');
+ const base = JSON.stringify({ mcpServers: user });
+ const edit = jsonFragment.apply(base, 'mcpServers.codegraph', { command: 'codegraph', args: ['serve', '--mcp', '--path', '.'] });
+ const installed = base.slice(0, edit.at) + edit.inserted + base.slice(edit.at + edit.removed.length);
+ const range = jsonFragment.locate(installed, 'mcpServers.codegraph')!;
+ put(home, '.gemini/config/mcp_config.json', installed);
+ openHostConfigGate({ env }).adopt(path, {
+  backup: null, externalChange: false,
+  fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', inserted: installed.slice(range.start, range.end) }],
+ });
  expect(ledger(home).files[antigravityMcpConfigHostPath(env)].backup).toBeNull();
  const preview = runUserUninstall({ target, dryRun: true, env });
  expect(preview.items).toContainEqual(expect.objectContaining({ path: antigravityMcpConfigHostPath(env), action: 'reverted' }));
@@ -849,10 +792,14 @@ test.each(['absent', 'edited', 'recreated', 'restored', 'linked'] as const)('Ant
  if (state === 'linked' && process.platform === 'win32') return;
  const path = antigravityMcpConfigPath(env);
  const user = '{"mcpServers":{"personal":{"command":"my-tool"}}}';
- put(home, '.gemini/config/mcp_config.json', user);
- openHostConfigGate({ env }).apply([{ path, fragments: [{ owner: 'architecture', selector: CODEGRAPH_MCP_SELECTOR,
-  kind: 'add', strategy: jsonFragment, value: { command: 'codegraph-bin' } }] }]);
- const installed = readFileSync(path, 'utf8');
+ const edit = jsonFragment.apply(user, 'mcpServers.codegraph', { command: 'codegraph-bin' });
+ const installed = user.slice(0, edit.at) + edit.inserted + user.slice(edit.at + edit.removed.length);
+ const range = jsonFragment.locate(installed, 'mcpServers.codegraph')!;
+ put(home, '.gemini/config/mcp_config.json', installed);
+ openHostConfigGate({ env }).adopt(path, {
+  backup: null, externalChange: false,
+  fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', inserted: installed.slice(range.start, range.end) }],
+ });
  const edited = installed.replace('codegraph-bin', 'user-managed-bin');
  if (state === 'absent') rmSync(path);
  if (state === 'edited') writeFileSync(path, edited);

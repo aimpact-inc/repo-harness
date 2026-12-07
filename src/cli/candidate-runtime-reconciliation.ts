@@ -8,9 +8,9 @@ import { dirname, join } from 'path';
 import { fileURLToPath } from 'url';
 import { assertOverridesCarried } from './commands/install';
 import { migrateRuntimeHostConfig, retireClaudeHookAdapters } from './installer/install-profile';
-import { migrateInstallState } from './installer/install-state-migration';
+import { assertCodegraphRetirementGate, migrateInstallState } from './installer/install-state-migration';
 import { pathRecordsDigest, readPathRecords } from '../effects/host-config/path-records';
-import { GLOBAL_RULES_REFRESH_STEP, RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_CODEGRAPH_HOST_CONFIG_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, HERDR_CORE_STEP, runGlobalRuntimeSetup, type GlobalRuntimeResult } from './commands/global-runtime';
+import { GLOBAL_RULES_REFRESH_STEP, RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, HERDR_CORE_STEP, runGlobalRuntimeSetup, type GlobalRuntimeResult } from './commands/global-runtime';
 import { assertCandidateReconciliationReceipt, assertInstalledAdapterProjection, CANDIDATE_RECONCILIATION_PROTOCOL, CLOUD_MAINTENANCE_HANDOFF_ENV, STAGED_SKILLS_HANDOFF_ENV, candidatePackageIdentity, consumeCandidateReconciliationCapability, parseCandidateRequest, routeRegistryDigest, type CandidateReconciliationReceipt } from './commands/candidate-reconciliation';
 import { applyInstallSelection, rollbackRuntimeHostConfig, migrateInParentTransaction, requireInstallState, resolveRecordedSelection } from './installer/install-profile';
 import { commandPluginRepairLines } from './installer/selection-lines';
@@ -63,6 +63,7 @@ export function runCandidateRuntimeReconciliation(
   const hostAdapters = profile === 'local' && request.host_adapters;
   // This version's own requests must carry the selection before any write.
   assertOverridesCarried(hostAdapters ? request.target : null, request.overrides ?? [], env);
+  assertCodegraphRetirementGate(env, request.target);
   if (profile === 'cloud') retireClaudeHookAdapters(env, true);
   // A released parent holds the lock; its transaction keeps the state, and the ledger keeps the records.
   migrateInParentTransaction(request.transaction_backup_root, env, () => {
@@ -105,7 +106,7 @@ export function runCandidateRuntimeReconciliation(
     const globalRules = runtime.steps.find(step => step.step === GLOBAL_RULES_REFRESH_STEP);
     if (globalRules) console.error(`[runtime] ${globalRules.status}: ${globalRules.step} - ${globalRules.detail}`);
     // Keep path and recovery notices visible through the parent handoff.
-    for (const name of ['back up global configuration', HERDR_CORE_STEP, RETIRED_CODEGRAPH_HOST_CONFIG_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP]) {
+    for (const name of ['back up global configuration', HERDR_CORE_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, RETIRED_AGENT_FLEET_STEP, RETIRED_CLI_LINK_STEP, RETIRED_CLI_REFERENCES_STEP]) {
       const shown = runtime.steps.find(step => step.step === name);
       if (shown) console.error(`[runtime] ${shown.status}: ${shown.step} - ${shown.detail}`);
     }

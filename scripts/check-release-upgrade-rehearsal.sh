@@ -23,7 +23,7 @@
 # candidate version from a registry on 127.0.0.1, and passes every other
 # request to registry.npmjs.org. The registry log has one line for the served tarball.
 #
-# Not covered: the npm publish path and provenance, codegraph, the external
+# Not covered: the npm publish path and provenance, the external
 # skills, the `hc` binary, and the refusal cases of one release (for example a
 # stale mcp.local.json), which the release PR adds by hand. It needs network
 # access to registry.npmjs.org, and it fails when the candidate version is

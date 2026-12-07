@@ -13,6 +13,7 @@ import { CLAUDE_STATUS_LINE_PIPE, claudeTarget } from '../../src/cli/installer/t
 import type { Location } from '../../src/cli/installer/types';
 import { requestUserInputFragment } from '../../src/cli/installer/targets/codex';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
+import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store';
 import { supportedPathRecord } from '../../src/cli/installer/install-profile';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
@@ -305,9 +306,23 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
       { path: agentDir, selector: 'seat-agent-directory', action: 'remove' },
       { path: agentsDir, selector: 'seat-agent-directory', action: 'remove' },
     ];
-    const markerRecord = { path: hostConfigPaths(env).ledger, selector: 'codegraph_retired.antigravity', action: 'record' };
+    // Unmarked recorded Antigravity host fails closed on both --dry-run and apply before writing anything.
+    for (const args of [[...targeted, '--dry-run', '--json'], targeted] as const) {
+      const gated = antigravityCli(home, args);
+      expect(gated.status, gated.stdout + gated.stderr).not.toBe(0);
+      expect(gated.stdout + gated.stderr).toContain('bun add -g repo-harness@0.40.2 --no-cache && rh update --target antigravity');
+      expect(fs.readFileSync(agentFile, 'utf8')).toBe(agentContent);
+      expect(readLedger(hostConfigPaths(env)).paths[agentFile]).toEqual(recordedAgent);
+    }
+
+    // Once codegraph_retired.antigravity is recorded, both dry-run and apply proceed cleanly.
+    const markerTx = path.join(home, 'tx-agy-marker');
+    fs.mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      openHostConfigGate({ env }).recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+    });
     for (const [args, expected] of [
-      [targeted, [...removals, markerRecord]],
+      [targeted, removals],
       [defaultUpdate, removals],
     ] as const) {
       const preview = antigravityCli(home, [...args, '--dry-run', '--json']);
@@ -315,7 +330,6 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
       expect(JSON.parse(preview.stdout).host_config.items).toEqual(expected);
       expect(fs.readFileSync(agentFile, 'utf8')).toBe(agentContent);
       expect(readLedger(hostConfigPaths(env)).paths[agentFile]).toEqual(recordedAgent);
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toBeUndefined();
     }
 
     const applied = antigravityCli(home, targeted);
@@ -1449,6 +1463,11 @@ describe('cloud hook adapters', () => {
     expect(openHostConfigGate({ env }).recorded(settings).map(({ selector, inserted, preimage }) => [selector, inserted === preimage]))
       .toEqual([['hooks.Stop[default]', true], ['statusLine', true]]);
 
+    const markerTx = path.join(env.HOME!, 'tx-cloud-adopted-marker');
+    fs.mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      openHostConfigGate({ env }).recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+    });
     const cloud = rh(...installArgs, 'cloud');
     expect(cloud.status, cloud.stdout + cloud.stderr).toBe(0);
     expect(fs.readFileSync(settings, 'utf8')).toBe(original);
@@ -1553,6 +1572,11 @@ describe('cloud hook adapters', () => {
     fs.writeFileSync(settings, before);
 
     recordPluginSelection(env, [], [], 'cloud');
+    const markerTx = path.join(env.HOME!, 'tx-cloud-preview-marker');
+    fs.mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+    });
     for (const args of [[...installArgs, 'cloud'], ['update', '--target', 'claude']]) {
       const preview = rh(...args, '--dry-run', '--json');
       expect(preview.status, preview.stdout + preview.stderr).toBe(0);
@@ -1646,6 +1670,11 @@ describe('cloud hook adapters', () => {
         owner: 'core', selector: 'hooks.Stop[default]', kind: 'add', strategy: jsonFragment,
         value: buildManagedHooks('claude', env).Stop![0],
       }] }]);
+      const markerTx = path.join(home, 'tx-cloud-malformed-marker');
+      fs.mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        openHostConfigGate({ env }).recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      });
       const invalidPath = malformed === 'ledger' ? ledger : settings;
       fs.writeFileSync(invalidPath, '{ malformed');
       const files = [settings, ledger, installStateFixturePath(env)];

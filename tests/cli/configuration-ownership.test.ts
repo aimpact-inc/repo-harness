@@ -6,7 +6,7 @@ import { configurationReceiptPath } from '../../src/cli/installer/configuration-
 import { migrateCodexConfigRecords, planCodexConfigMigration } from '../../src/cli/installer/codex-config-migration';
 import { migrateJsonConfigRecords, planJsonConfigMigration } from '../../src/cli/installer/json-config-migration';
 import { buildManagedHooks, canonicalManagedHookProjection, managedStatusLine } from '../../src/cli/installer/managed-entries';
-import { beginInstallHostTransaction, installProfileTransactionPaths, retireCodegraphHostConfig, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
+import { beginInstallHostTransaction, installProfileTransactionPaths, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
 import { installProfileStatePath } from '../../src/effects/host-config/install-state';
 import { MANAGED_TAG } from '../../src/core/adoption/managed-hook-config';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
@@ -50,18 +50,6 @@ test('issue 698 TOML fragment selects the root key and preserves profile keys', 
   expect(codexConfigFragment(raw, 'default_mode_request_user_input')).toBe('default_mode_request_user_input = false\n');
   const { result } = planFile('config.toml', raw, [{ owner: 'core', selector: 'default_mode_request_user_input', kind: 'override', selected: true, strategy: tomlFragment, value: 'default_mode_request_user_input = true\n' }], []);
   expect(result).toBe('default_mode_request_user_input = true\n[profiles.work]\ndefault_mode_request_user_input = false\n');
-});
-
-test('an appended CodeGraph table refreshes as rh text and its removal gives back the exact bytes, with or without a final newline', () => {
-  const table = '[mcp_servers.codegraph]\ncommand = "cg"\n';
-  const request = (kind: 'add' | 'refresh', value: string) => ({ owner: 'architecture', selector: 'mcp_servers.codegraph', kind, strategy: tomlFragment, value });
-  for (const raw of ['model = "user"', 'model = "user"\n']) {
-    const added = planFile('config.toml', raw, [request('add', table)], []);
-    const record = { file: 'config.toml', owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add' as const, inserted: added.fragments[0]!.edit.inserted };
-    const refreshed = planFile('config.toml', added.result, [request('refresh', table)], [record]);
-    expect({ skipped: refreshed.skipped, unchanged: refreshed.result === added.result }, JSON.stringify(raw)).toEqual({ skipped: [], unchanged: true });
-    expect(planFile('config.toml', added.result, [request('refresh', '')], [record]).result).toBe(raw);
-  }
 });
 
 test('issue 698 ambiguous top-level TOML keys refuse a fragment mutation', () => {
@@ -172,31 +160,29 @@ test('the JSON migration adopts a tagged entry with the old writer shape, keeps 
   });
 });
 
-test('a migrated or directly selected CodeGraph override keeps its kind and its backup across a refresh, so the profile switch restores the user table', () => {
+test('a migrated or directly selected Codex override keeps its kind and its backup across a refresh, so revert restores the user setting', () => {
   for (const [selected, external] of [[false, false], [false, true], [true, false]]) fixture((home, env) => {
     const path = join(home, '.codex/config.toml');
-    const userTable = '[mcp_servers.codegraph]\ncommand = "user-codegraph"\n';
-    const rhTable = '[mcp_servers.codegraph]\ncommand = "codegraph"\n';
+    const userLine = 'default_mode_request_user_input = false\n';
+    const rhLine = 'default_mode_request_user_input = true\n';
     const gate = openHostConfigGate({ env });
     mkdirSync(join(home, '.codex'));
     if (selected) {
-      writeFileSync(path, `model = "user"\n${userTable}`);
-      gate.apply([{ path, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'override', selected: true, strategy: tomlFragment, value: rhTable }] }]);
+      writeFileSync(path, `${userLine}model = "user"\n`);
+      gate.apply([{ path, fragments: [{ owner: 'core', selector: 'default_mode_request_user_input', kind: 'override', selected: true, strategy: tomlFragment, value: rhLine }] }]);
     } else {
-      writeFileSync(path, `model = "user"\n${rhTable}`);
+      writeFileSync(path, `${rhLine}model = "user"\n`);
       mkdirSync(join(home, '.repo-harness'));
-      writeFileSync(configurationReceiptPath(home), JSON.stringify({ protocol: 1, changes: [{ path, selector: 'mcp_servers.codegraph', before: userTable, installed: rhTable, active: true }] }));
+      writeFileSync(configurationReceiptPath(home), JSON.stringify({ protocol: 1, changes: [{ path, selector: 'default_mode_request_user_input', before: userLine, installed: rhLine, active: true }] }));
       migrateCodexConfigRecords(env);
     }
     const adopted = JSON.parse(readFileSync(join(home, '.repo-harness/config/ledger.json'), 'utf8')).files[realpathSync(path)].backup;
     if (external) writeFileSync(path, readFileSync(path, 'utf8').replace('model = "user"', 'model = "edited"'));
-    // A later CodeGraph configure refreshes rh's table with changed text.
-    gate.apply([{ path, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'refresh', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve"]\n' }] }]);
+    gate.apply([{ path, fragments: [{ owner: 'core', selector: 'default_mode_request_user_input', kind: 'refresh', strategy: tomlFragment, value: 'default_mode_request_user_input = true # rh\n' }] }]);
     const ledger = JSON.parse(readFileSync(join(home, '.repo-harness/config/ledger.json'), 'utf8'));
     expect([ledger.fragments[0].kind, ledger.files[realpathSync(path)].backup, ledger.files[realpathSync(path)].external_backup !== undefined], `selected ${selected}, external ${external}`).toEqual(['override', adopted, external]);
-    // The profile switch that drops architecture reverts the architecture fragments.
-    gate.revert([path], { owner: 'architecture' });
-    expect(readFileSync(path, 'utf8'), `selected ${selected}, external ${external}`).toBe(`model = "${external ? 'edited' : 'user'}"\n${userTable}`);
+    gate.revert([path], { owner: 'core' });
+    expect(readFileSync(path, 'utf8'), `selected ${selected}, external ${external}`).toBe(`${userLine}model = "${external ? 'edited' : 'user'}"\n`);
   });
 });
 
@@ -252,8 +238,8 @@ test('the JSON migration fails closed on an interrupted receipt entry and on an 
   expect(readFileSync(settings, 'utf8')).toBe(original);
 }));
 
-test('refuses a configuration receipt with the retired Codex MCP selector or a recorded text that is not valid TOML', () => {
-  for (const [selector, installed] of [['mcp_servers.repo_harness', null], ['mcp_servers.codegraph', 'x = [']]) fixture((home, env) => {
+test('refuses retired or invalid Codex receipt entries, fails closed on active CodeGraph receipts with 0.40.2 recovery, and skips inactive CodeGraph receipts', () => {
+  for (const [selector, installed] of [['mcp_servers.repo_harness', null], ['default_mode_request_user_input', 'x = [']]) fixture((home, env) => {
     mkdirSync(join(home, '.repo-harness'));
     writeFileSync(configurationReceiptPath(home), JSON.stringify({
       protocol: 1,
@@ -261,49 +247,21 @@ test('refuses a configuration receipt with the retired Codex MCP selector or a r
     }));
     expect(() => planCodexConfigMigration(env), String(selector)).toThrow(`invalid Codex configuration receipt entry: ${configurationReceiptPath(home)}`);
   });
-});
-
-test('pre-separator ledger records keep every byte under the architecture revert without conversion', () => {
-  // The old receipt does not prove that rh wrote the line break before the table.
-  for (const [lineBreak, before] of [['\n', null], ['\r\n', null], ['\n', '[mcp_servers.codegraph]\ncommand = "user"\n']]) fixture((home, env) => {
-    const path = join(home, '.codex/config.toml');
-    const installed = '[mcp_servers.codegraph]\ncommand = "codegraph"';
-    const content = `model = "user"${lineBreak}${installed}`;
-    mkdirSync(join(home, '.codex'));
-    writeFileSync(path, content);
+  fixture((home, env) => {
     mkdirSync(join(home, '.repo-harness'));
-    writeFileSync(configurationReceiptPath(home), JSON.stringify({ protocol: 1, changes: [{ path, selector: 'mcp_servers.codegraph', before, installed, active: true }] }));
-    const adoption = planCodexConfigMigration(env)!.adoption!;
-    // Seed the record that earlier versions wrote, without separator proof.
-    openHostConfigGate({ env }).adopt(path, { ...adoption, fragments: adoption.fragments.map(({ owner, selector, kind }) => ({ owner, selector, kind, inserted: '' })) });
-    migrateCodexConfigRecords(env);
-    openHostConfigGate({ env }).revert([path], { owner: 'architecture' });
-    expect(readFileSync(path, 'utf8'), JSON.stringify([lineBreak, before])).toBe(content);
+    writeFileSync(configurationReceiptPath(home), JSON.stringify({
+      protocol: 1,
+      changes: [{ path: join(home, '.codex/config.toml'), selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: true }],
+    }));
+    expect(() => planCodexConfigMigration(env)).toThrow('bun add -g repo-harness@0.40.2 --no-cache');
   });
-});
-
-test('CodeGraph retirement removes the legacy EOF table and keeps the user separator and restored table bytes', () => {
-  for (const lineBreak of ['\n', '\r\n']) for (const before of [null, `[mcp_servers.codegraph]${lineBreak}command = "user"${lineBreak}`]) for (const refresh of [false, true]) fixture((home, env) => {
-    const path = join(home, '.codex/config.toml');
-    const installed = `[mcp_servers.codegraph]${lineBreak}command = "codegraph"`;
-    const user = `# user config${lineBreak}model = "user"${lineBreak}`;
-    mkdirSync(join(home, '.codex'));
-    writeFileSync(path, user + installed);
+  fixture((home, env) => {
     mkdirSync(join(home, '.repo-harness'));
-    writeFileSync(configurationReceiptPath(home), JSON.stringify({ protocol: 1, changes: [{ path, selector: 'mcp_servers.codegraph', before, installed, active: true }] }));
-    recordPluginSelection(env);
-    expect(readFileSync(path, 'utf8')).toBe(user + installed);
-    if (refresh) {
-      migrateCodexConfigRecords(env);
-      const result = openHostConfigGate({ env }).apply([{ path, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'refresh', strategy: tomlFragment, value: `[mcp_servers.codegraph]${lineBreak}command = "codegraph"${lineBreak}args = ["serve"]` }] }]);
-      expect(result.skipped).toEqual([]);
-      expect(readFileSync(path, 'utf8')).toBe(`${user}${installed}${lineBreak}args = ["serve"]`);
-    }
-    const tx = join(home, 'transaction');
-    mkdirSync(tx, { recursive: true });
-    retireCodegraphHostConfig(env, tx);
-    expect(readFileSync(path, 'utf8'), JSON.stringify({ lineBreak, before })).toBe(user + (before ?? ''));
-    expect(openHostConfigGate({ env }).recorded(path)).toEqual([]);
+    writeFileSync(configurationReceiptPath(home), JSON.stringify({
+      protocol: 1,
+      changes: [{ path: join(home, '.codex/config.toml'), selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: false }],
+    }));
+    expect(planCodexConfigMigration(env)).toMatchObject({ adoption: null, receipt: { protocol: 1, changes: [] } });
   });
 });
 
@@ -314,7 +272,7 @@ test('the Codex migration names config.toml and its remedy when the file is not 
     mkdirSync(join(home, '.codex'));
     writeFileSync(path, broken);
     mkdirSync(join(home, '.repo-harness'));
-    writeFileSync(configurationReceiptPath(home), JSON.stringify({ protocol: 1, changes: [{ path, selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: true }] }));
+    writeFileSync(configurationReceiptPath(home), JSON.stringify({ protocol: 1, changes: [{ path, selector: 'default_mode_request_user_input', before: null, installed: 'default_mode_request_user_input = true\n', active: true }] }));
     expect(() => planCodexConfigMigration(env)).toThrow(new RegExp(`^${path.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')}: the file is not valid TOML\\. Fix the TOML in that file, then run the command again$`));
   });
 });

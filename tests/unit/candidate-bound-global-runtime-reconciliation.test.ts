@@ -12,7 +12,7 @@ import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { installStateFixturePath, recordPluginSelection, seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { beginInstallHostTransaction, commitInstallHostTransaction, readInstallState, retiredAgentRecordCheck, versions, rollbackInstallHostTransaction } from '../../src/cli/installer/install-profile';
-import { planInstallStateMigration } from '../../src/cli/installer/install-state-migration';
+import { planInstallStateMigration, migrateInstallState } from '../../src/cli/installer/install-state-migration';
 import { runUserUninstall } from '../../src/cli/installer/uninstall';
 import {
   assertCandidateReconciliationReceipt,
@@ -33,9 +33,10 @@ import { sha256Hex, sha256Prefixed } from '../../src/core/evidence/sha256';
 import { EMPTY_LEDGER, HostConfigError } from '../../src/core/host-config/types';
 import { globalRuntimeScope, runtimeTransactionRoot } from '../../src/effects/locking/runtime-transaction-lock';
 import { antigravityMcpConfigPath, openHostConfigGate, planPathRevertEntry } from '../../src/effects/host-config/gate';
+import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { jsonFragment } from '../../src/core/host-config/json-fragment';
 import { tomlFragment } from '../../src/core/host-config/toml-fragment';
-import { RETIRED_CODEGRAPH_HOST_CONFIG_STEP, RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
+import { RETIRED_WAZA_HOST_SURFACES_STEP, runGlobalRuntimeSetup } from '../../src/cli/commands/global-runtime';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../../src/effects/host-skill-roots';
 import { pathRecordKey, readPathRecords } from '../../src/effects/host-config/path-records';
 import { hostConfigPaths, projectedLedgerPaths, readLedger, vaultPath, writeLedger } from '../../src/effects/host-config/store';
@@ -677,6 +678,12 @@ describe('candidate-bound global runtime reconciliation', () => {
           ...backedRecord, host: other, link_target: outside, identity: observeEntryIdentity(outside)!,
         } } });
       }
+      const markerTx = join(root, 'tx-fleet-markers');
+      mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+      });
 
       const update = (commit: boolean) => {
         const transaction = beginInstallHostTransaction([hostConfigPaths(env).ledger, installStateFixturePath(env)], env);
@@ -796,6 +803,13 @@ describe('candidate-bound global runtime reconciliation', () => {
         expect(records[pathRecordKey(env, explorer)]?.kind).toBe('user_managed');
         expect(records).not.toHaveProperty(pathRecordKey(env, managed));
         expect(records).not.toHaveProperty(pathRecordKey(env, retiredUser));
+        if (run === 0) {
+          const markerTx = join(root, 'tx-p3-codex-marker');
+          mkdirSync(markerTx, { recursive: true });
+          withHostConfigFileTransaction(markerTx, () => {
+            openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+          });
+        }
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -839,6 +853,27 @@ describe('candidate-bound global runtime reconciliation', () => {
         expect.objectContaining({ path: created, action: 'unresolved', reason: expect.stringContaining('rh recorded no identity') }),
         expect.objectContaining({ path: replaced, action: 'unresolved', reason: expect.stringContaining(vault) }),
       ]);
+
+      // Skipping 0.40.2 from an unmarked protocol 2/3/4 ledger fails closed before mutating files or ledger.
+      const legacyLedgerBytes = readFileSync(paths.ledger);
+      const blockedTx = beginInstallHostTransaction([paths.ledger], env);
+      const blocked = runCandidateChild({
+        protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd: root, target: 'codex', sync_skill: false,
+        host_adapters: true, external_skills: false, obsidian_skills: false, codegraph: false,
+        transaction_id: sha256Prefixed(blockedTx.backup_root), transaction_backup_root: blockedTx.backup_root,
+      }, env);
+      expect(blocked.status).not.toBe(0);
+      expect(String(blocked.stderr)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
+      rollbackInstallHostTransaction(blockedTx);
+      expect(readFileSync(paths.ledger)).toEqual(legacyLedgerBytes);
+
+      // Once migrated to protocol 5 with codegraph_retired.codex (as after passing through 0.40.2), candidate retirement preserves identical-byte retired files and the vault.
+      migrateInstallState(env);
+      const markerTx = join(root, 'tx-legacy-codex-marker');
+      mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      });
 
       const transaction = beginInstallHostTransaction([paths.ledger], env);
       const result = runCandidateChild({
@@ -906,6 +941,11 @@ describe('candidate-bound global runtime reconciliation', () => {
 
       rmSync(host);
       symlinkSync(firstRoot, host, 'dir');
+      const markerTx = join(root, 'tx-root-switch-marker');
+      mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      });
       const transaction = beginInstallHostTransaction([paths.ledger], env);
       const result = runCandidateChild({
         protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd: root, target: 'codex', sync_skill: false,
@@ -940,6 +980,11 @@ describe('candidate-bound global runtime reconciliation', () => {
       writeFileSync(replaced, original);
       const gate = openHostConfigGate({ env });
       gate.writePaths([created, replaced].map(path => ({ path, owner: 'core', replace: path === replaced, entry: { type: 'file', bytes: managed } })));
+      const markerTx = join(root, 'tx-double-rollback-marker');
+      mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      });
       const paths = hostConfigPaths(env);
       const before = readLedger(paths).paths;
       const vault = vaultPath(paths, before[replaced]!.backup!);
@@ -1049,6 +1094,11 @@ describe('candidate-bound global runtime reconciliation', () => {
         const original = Buffer.from('Original user bytes\r\n');
         if (kind === 'replaced') writeFileSync(agent, original);
         openHostConfigGate({ env }).writePaths([{ path: agent, owner: 'core', replace: kind === 'replaced', entry: { type: 'file', bytes: managed } }]);
+        const markerTx = join(root, 'tx-replay-marker');
+        mkdirSync(markerTx, { recursive: true });
+        withHostConfigFileTransaction(markerTx, () => {
+          openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        });
         const paths = hostConfigPaths(env);
         const before = readLedger(paths).paths[agent]!;
         const vault = before.backup ? vaultPath(paths, before.backup) : null;
@@ -1550,7 +1600,9 @@ function checkpoint(step: string) {
         cwd: repo, encoding: 'utf8', env,
       });
       expect(result.status, result.stdout + result.stderr).toBe(1);
-      expect(result.stdout + result.stderr).toContain(failure === 'repository ledger migration' ? 'the protocol 4 ledger has an invalid shape' : '[runtime] failed: install agent fleet');
+      expect(result.stdout + result.stderr).toContain(failure === 'repository ledger migration'
+        ? 'the protocol 4 ledger has an invalid shape'
+        : 'bun add -g repo-harness@0.40.2 --no-cache');
       expect(readFileSync(ledger)).toEqual(snapshot);
       expect(realpathSync(globalPackage)).toBe(parent);
       expect(readdirSync(runtimeTransactionRoot(globalRuntimeScope(env))).filter((name) => name.startsWith('install-'))).toEqual([]);
@@ -1627,8 +1679,8 @@ function checkpoint(step: string) {
     }
   }, 30_000);
 
-  test('predecessor-to-candidate reconciliation removes all 4 gate-recorded CodeGraph entries, surfaces stderr notice, is idempotent, and rolls back on failure', () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-codegraph-retire-')));
+  test('candidate reconciliation fails closed when skipping 0.40.2 and succeeds after 0.40.2 retirement while preserving wire compatibility', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-candidate-codegraph-gate-')));
     const home = join(root, 'home');
     const repo = join(root, 'repo');
     const bin = join(root, 'bin');
@@ -1653,26 +1705,39 @@ function checkpoint(step: string) {
       const claudeSettings = join(home, '.claude', 'settings.json');
       const antigravityMcp = antigravityMcpConfigPath(env);
       const codexUser = 'default_mode_request_user_input = true\n\n[profiles.user]\nmodel = "user-model"\n';
+      const codexTable = '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp"]\n';
       const claudeJsonUser = '{\n  "numStartups": 1,\n  "mcpServers": {\n    "user": {\n      "command": "user-mcp"\n    }\n  }\n}\n';
       const claudeSettingsUser = '{\n  "permissions": {\n    "allow": [\n      "Bash(ls)"\n    ]\n  }\n}\n';
       const antigravityUser = '{\n  "mcpServers": {\n    "personal": {\n      "command": "my-tool"\n    }\n  }\n}\n';
+      const agyEdit = jsonFragment.apply(antigravityUser, 'mcpServers.codegraph', { command: 'codegraph', args: ['serve', '--mcp'] });
+      const agySeeded = antigravityUser.slice(0, agyEdit.at) + agyEdit.inserted + antigravityUser.slice(agyEdit.at + agyEdit.removed.length);
+      const agyRange = jsonFragment.locate(agySeeded, 'mcpServers.codegraph')!;
       for (const [file, content] of [
-        [codexConfig, codexUser],
+        [codexConfig, `${codexUser}${codexTable}`],
         [claudeJson, claudeJsonUser],
         [claudeSettings, claudeSettingsUser],
-        [antigravityMcp, antigravityUser],
+        [antigravityMcp, agySeeded],
       ] as const) {
         mkdirSync(join(file, '..'), { recursive: true });
         writeFileSync(file, content);
       }
-      openHostConfigGate({ env }).apply([
-        { path: codexConfig, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp"]\n' }] },
+      const gate = openHostConfigGate({ env });
+      gate.adopt(codexConfig, {
+        backup: null,
+        externalChange: false,
+        fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', inserted: codexTable }],
+      });
+      gate.apply([
         { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { type: 'stdio', command: 'codegraph', args: ['serve', '--mcp'] } }] },
         { path: claudeSettings, fragments: [{ owner: 'architecture', selector: 'permissions.allow[mcp__codegraph__*]', kind: 'add', strategy: jsonFragment, value: 'mcp__codegraph__*' }] },
-        { path: antigravityMcp, fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph', args: ['serve', '--mcp'] } }] },
       ]);
+      gate.adopt(antigravityMcp, {
+        backup: null,
+        externalChange: false,
+        fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', inserted: agySeeded.slice(agyRange.start, agyRange.end) }],
+      });
 
-      const runReconcile = (extra: { includeLegacyCodegraphFlag?: boolean; pathPrefix?: string }) => {
+      const runReconcile = (extra: { includeLegacyCodegraphFlag?: boolean }) => {
         const tx = beginInstallHostTransaction([hostConfigPaths(env).ledger, installStateFixturePath(env)], env);
         const parentToken = createHash('sha256').update(randomUUID()).digest('hex');
         const request: CandidateReconciliationRequest = {
@@ -1689,54 +1754,51 @@ function checkpoint(step: string) {
           obsidian_skills: false,
           ...(extra.includeLegacyCodegraphFlag ? { codegraph: true } : {}),
         };
-        const run = runCandidateChild(request, {
-          ...env,
-          ...(extra.pathPrefix ? { PATH: `${extra.pathPrefix}:${env.PATH}` } : {}),
-        });
+        const run = runCandidateChild(request, env);
         if (run.status === 0) commitInstallHostTransaction(tx);
         else rollbackInstallHostTransaction(tx);
         return run;
       };
 
-      // Failure AFTER RETIRED_CODEGRAPH_HOST_CONFIG_STEP rolls back all 4 files (including Antigravity) and the ledger.
-      const failBin = join(root, 'fail-hc');
-      mkdirSync(failBin, { recursive: true });
-      writeShellExecutableFixture(root, join(failBin, 'hc'), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "hc ${HC_MIN_VERSION}"; exit 0; fi\necho "injected post-retirement failure" >&2\nexit 1\n`);
-      const beforeCodex = readFileSync(codexConfig);
-      const beforeClaudeJson = readFileSync(claudeJson);
-      const beforeClaudeSettings = readFileSync(claudeSettings);
-      const beforeAntigravity = readFileSync(antigravityMcp);
-      const beforeLedger = readFileSync(hostConfigPaths(env).ledger);
-      const failed = runReconcile({ includeLegacyCodegraphFlag: true, pathPrefix: failBin });
-      expect(failed.status).not.toBe(0);
-      expect(readFileSync(codexConfig)).toEqual(beforeCodex);
-      expect(readFileSync(claudeJson)).toEqual(beforeClaudeJson);
-      expect(readFileSync(claudeSettings)).toEqual(beforeClaudeSettings);
-      expect(readFileSync(antigravityMcp)).toEqual(beforeAntigravity);
-      expect(readFileSync(hostConfigPaths(env).ledger)).toEqual(beforeLedger);
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toBeUndefined();
+      const snapshot = () => [codexConfig, claudeJson, claudeSettings, antigravityMcp, hostConfigPaths(env).ledger].map((file) => readFileSync(file));
+      const beforeSkip = snapshot();
 
-      // Predecessor 0.39.2-style request carrying `codegraph: true` removes all 4 entries, writes markers, and surfaces stderr notice.
-      const first = runReconcile({ includeLegacyCodegraphFlag: true });
-      expect(first.status, `${first.stderr}\n${first.stdout}`).toBe(0);
-      expect(first.stderr).toContain(`[runtime] ok: ${RETIRED_CODEGRAPH_HOST_CONFIG_STEP}`);
-      for (const file of [codexConfig, claudeJson, claudeSettings, antigravityMcp]) {
-        expect(first.stderr).toContain(file);
-      }
-      expect(readFileSync(codexConfig, 'utf8')).toBe(codexUser);
+      // Skipping 0.40.2 (unmarked pre-0.40.0 ledger) fails closed with 0.40.2 recovery and writes nothing.
+      const skippedBridge = runReconcile({ includeLegacyCodegraphFlag: true });
+      expect(skippedBridge.status).not.toBe(0);
+      expect(skippedBridge.stderr).toContain('bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2');
+      expect(snapshot()).toEqual(beforeSkip);
+
+      // Adding markers while intact recorded entries remain ALSO fails closed before any write.
+      const markTx = join(root, 'tx-mark');
+      mkdirSync(markTx, { recursive: true });
+      withHostConfigFileTransaction(markTx, () => {
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+        gate.recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:02.000Z' });
+      });
+      const beforeIntact = snapshot();
+      const markedIntact = runReconcile({ includeLegacyCodegraphFlag: false });
+      expect(markedIntact.status).not.toBe(0);
+      expect(markedIntact.stderr).toContain('intact rh-recorded CodeGraph entry');
+      expect(snapshot()).toEqual(beforeIntact);
+
+      // After 0.40.2 retirement (intact entries removed; user-edited Codex table preserved), reconciliation succeeds for both wire shapes.
+      const editedCodex = `${codexUser}${codexTable}env = { LOG_LEVEL = "debug" }\n`;
+      writeFileSync(codexConfig, editedCodex);
+      gate.revert([claudeJson, claudeSettings, antigravityMcp], { owner: 'architecture' });
+      const beforeSuccessMarkers = readLedger(hostConfigPaths(env)).codegraph_retired;
+
+      const withWireFlag = runReconcile({ includeLegacyCodegraphFlag: true });
+      expect(withWireFlag.status, `${withWireFlag.stderr}\n${withWireFlag.stdout}`).toBe(0);
+      expect(readFileSync(codexConfig, 'utf8')).toBe(editedCodex);
       expect(readFileSync(claudeJson, 'utf8')).toBe(claudeJsonUser);
-      expect(JSON.parse(readFileSync(claudeSettings, 'utf8')).permissions.allow).toEqual(['Bash(ls)']);
       expect(readFileSync(antigravityMcp, 'utf8')).toBe(antigravityUser);
-      const afterFirst = readLedger(hostConfigPaths(env));
-      expect(afterFirst.fragments.filter((fragment) => fragment.owner === 'architecture')).toEqual([]);
-      expect(afterFirst.files[antigravityMcp]).toBeUndefined();
-      expect(Object.keys(afterFirst.codegraph_retired ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toEqual(beforeSuccessMarkers);
 
-      // Second reconciliation (without `codegraph` field) is an idempotent no-op and preserves markers.
-      const second = runReconcile({ includeLegacyCodegraphFlag: false });
-      expect(second.status, `${second.stderr}\n${second.stdout}`).toBe(0);
-      expect(second.stderr).not.toContain(RETIRED_CODEGRAPH_HOST_CONFIG_STEP);
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toEqual(afterFirst.codegraph_retired);
+      const withoutWireFlag = runReconcile({ includeLegacyCodegraphFlag: false });
+      expect(withoutWireFlag.status, `${withoutWireFlag.stderr}\n${withoutWireFlag.stdout}`).toBe(0);
+      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toEqual(beforeSuccessMarkers);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1885,6 +1947,13 @@ function checkpoint(step: string) {
         data.skills.think = { source: 'tw93/Waza' };
         data.skills.mermaid = { source: 'BfdCampos/dotfiles' };
         writeFileSync(lockPath, `${JSON.stringify(data, null, 2)}\n`);
+      });
+      const wazaMarkerTx = join(root, 'tx-waza-markers');
+      mkdirSync(wazaMarkerTx, { recursive: true });
+      withHostConfigFileTransaction(wazaMarkerTx, () => {
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+        gate.recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:02.000Z' });
       });
 
       const runReconcile = (extra: { pathPrefix?: string } = {}) => {

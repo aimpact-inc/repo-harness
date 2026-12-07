@@ -1,4 +1,6 @@
 import { parseJsonText } from '../../core/evidence/file-syntax';
+import { HostConfigError, type CodegraphRetirementHost } from '../../core/host-config/types';
+import { CLI_NAME } from '../../core/skill-surface/cli-name';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'fs';
 import { retryWindowsSharingRace } from '../../effects/atomic-append';
 import { requireHome } from '../../effects/repo-harness-home';
@@ -58,4 +60,32 @@ export function saveConfigurationReceipt(receipt: ConfigurationReceipt, root: st
   const path = configurationReceiptPath(root);
   if (receipt.changes.length || receipt.pending) writePrivateConfiguration(path, `${JSON.stringify(receipt, null, 2)}\n`, root);
   else { assertConfigurationPath(path, root); if (existsSync(path)) unlinkSync(path); }
+}
+
+export const CODEGRAPH_RETIREMENT_BRIDGE_VERSION = '0.40.2';
+
+/** Recovery command that installs repo-harness 0.40.2 and completes CodeGraph retirement for the failing hosts. */
+export function codegraphRetirementRecoveryCommand(
+  hosts: readonly CodegraphRetirementHost[],
+  hasInstallState: boolean,
+): string {
+  const install = `bun add -g repo-harness@${CODEGRAPH_RETIREMENT_BRIDGE_VERSION} --no-cache`;
+  if (hasInstallState) return `${install} && ${CLI_NAME} update --version ${CODEGRAPH_RETIREMENT_BRIDGE_VERSION}`;
+  if (hosts.length === 1 && hosts[0] === 'antigravity') return `${install} && ${CLI_NAME} update --target antigravity`;
+  return `${install} && ${CLI_NAME} install --no-cli && ${CLI_NAME} update --version ${CODEGRAPH_RETIREMENT_BRIDGE_VERSION}`;
+}
+
+/** Fail-closed error when a host fails the per-host CodeGraph retirement gate. */
+export function codegraphRetirementGateError(
+  hosts: readonly CodegraphRetirementHost[],
+  detail: string,
+  storePath: string,
+  hasInstallState: boolean,
+): HostConfigError {
+  const hostList = hosts.length ? ` (${hosts.join(', ')})` : '';
+  const recovery = codegraphRetirementRecoveryCommand(hosts, hasInstallState);
+  return new HostConfigError(
+    'host_config_invalid_state',
+    `CodeGraph host-config retirement is incomplete for host${hosts.length === 1 ? '' : 's'}${hostList}: ${detail} (${storePath}); run: ${recovery}, then update to this release`,
+  );
 }

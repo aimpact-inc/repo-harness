@@ -71,7 +71,6 @@ import { isPathInside } from '../path-containment';
 import { antigravityAgentRoot, antigravitySkillRoot, bunGlobalPackageRoot, resolvesIntoGlobalPackage, syncSkillRoots } from '../host-skill-roots';
 import { requireHome } from '../repo-harness-home';
 import { jsonFragment } from '../../core/host-config/json-fragment';
-import { CODEGRAPH_MCP_SELECTOR } from '../../core/host-config/claude-config';
 import { antigravityDirMatches, canonicalAntigravityDir, pathRecordHostRoot, pathRecordIsCurrent, pathRecordProof } from './path-records';
 import {
   discardStagedEntry,
@@ -781,10 +780,6 @@ function isAntigravityFragment(fragment: { readonly owner: string; readonly sele
   return fragment.owner === 'core' && fragment.selector === ANTIGRAVITY_HOOK_SELECTOR;
 }
 
-function isAntigravityCodegraphFragment(fragment: { readonly owner: string; readonly selector: string }): boolean {
-  return fragment.owner === 'architecture' && fragment.selector === CODEGRAPH_MCP_SELECTOR;
-}
-
 /** Two aliases of one file are one path. */
 function admitPaths(paths: HostConfigPaths, targets: readonly string[], resolveFile = (target: string) => resolveHostPath(paths, target)): HostPath[] {
   const admitted = targets.map(resolveFile);
@@ -897,12 +892,10 @@ interface FileMutationScope {
   readonly saveLedger?: typeof writeLedger;
 }
 
-function planGuardedJsonFile(path: HostPath, content: string, fragments: readonly FragmentRequest[], recorded: readonly FragmentRecord[], mcp: boolean): FilePlan {
+function planGuardedJsonFile(path: HostPath, content: string, fragments: readonly FragmentRequest[], recorded: readonly FragmentRecord[]): FilePlan {
   const requests = fragments.map((request): FragmentRequest => {
-    const allowed = mcp ? isAntigravityCodegraphFragment(request) : isAntigravityFragment(request);
-    if (!allowed || request.strategy !== jsonFragment || request.kind === 'override' || request.selected) {
-      const member = mcp ? 'CodeGraph MCP' : 'repo-harness hook';
-      throw new HostConfigError('host_config_invalid_state', `${path}: only the ${member} member can be installed`);
+    if (!isAntigravityFragment(request) || request.strategy !== jsonFragment || request.kind === 'override' || request.selected) {
+      throw new HostConfigError('host_config_invalid_state', `${path}: only the repo-harness hook member can be installed`);
     }
     return { ...request, kind: jsonFragment.locate(content, request.selector) ? 'refresh' : 'add' };
   });
@@ -931,11 +924,14 @@ function applyChanges(paths: HostConfigPaths, changes: readonly HostConfigFileCh
       const conflict = piRulesPrecedenceConflict(path);
       if (conflict !== null) throw new HostConfigError('host_config_invalid_path', conflict);
     }
+    if (isMcp) {
+      throw new HostConfigError('host_config_invalid_state', `${path}: rh does not write Antigravity MCP configuration`);
+    }
     const { observation, bytes } = observeFile(path);
     const preimage = expectedOf(observation, path);
     const content = decode(bytes, path);
     const recorded = fragments.filter((entry) => entry.file === path);
-    const plan = isHooks || isMcp ? planGuardedJsonFile(path, content, change.fragments, recorded, isMcp)
+    const plan = isHooks ? planGuardedJsonFile(path, content, change.fragments, recorded)
       : planFile(path, content, change.fragments, recorded);
     skipped.push(...plan.skipped);
     const unchanged = plan.result === content;
@@ -2284,7 +2280,7 @@ function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined
     if (!record) continue;
     const all = ledger.fragments.filter((entry) => entry.file === path);
     const own = all.filter((entry) => matchesFilter(entry, filter) && (!fragmentOnly || (entry.kind === 'add'
-      && (isHooks ? isAntigravityFragment(entry) : isAntigravityCodegraphFragment(entry)))));
+      && (!isHooks || isAntigravityFragment(entry)))));
     if ((filtered || fragmentOnly) && !own.length) continue;
     const committed = isCommitted(record, current);
     const revert = planFileRevert({
