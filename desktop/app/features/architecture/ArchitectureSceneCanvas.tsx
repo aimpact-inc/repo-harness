@@ -2,7 +2,7 @@ import { Canvas, Path2D, signal, Text, View, type CanvasRenderingContext2D } fro
 import { t } from "../../i18n";
 import { architectureCanvasPalette } from "../../theme/architecture-palette";
 import { FONT_MONO, FONT_SANS } from "../../theme/fonts";
-import { RhButton } from "../../legacy-ui";
+import { Button, Icon, popupSurface } from "../../ui";
 import { contentBox, firstViewport, type SceneViewport } from "./ArchitectureMapParts";
 import type { MapMark } from "./architecture-map-layers";
 import { routePath, type Point, type PlacedScene, type SceneBox, type SceneRoute } from "./architecture-scene";
@@ -245,7 +245,7 @@ function LegendSwatch(props: { readonly swatch: SceneLegendEntry["swatch"]; read
         </If>
       }
     >
-      <Text class="text-[10px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+      <Text class="font-mono text-xs text-muted-foreground">
         {props.sample ?? ""}
       </Text>
     </If>
@@ -609,14 +609,14 @@ export function ArchitectureSceneCanvas(props: ArchitectureSceneCanvasProps) {
         <View
           testID="arch-canvas-legend"
           accessibilityLabel={t("architecture.map.legend")}
-          class="absolute bottom-3 left-3 rounded-md border border-border bg-popover/95 px-2.5 py-2 gap-1"
+          class={`absolute bottom-3 left-3 px-2.5 py-2 gap-1 ${popupSurface}`}
         >
           <Each of={props.legend} key={(entry) => entry.key}>
             {(entry) => (
               <View class="flex-row items-center gap-2">
                 <LegendSwatch swatch={entry().swatch} sample={entry().sampleText} />
                 <If when={entry().text.length > 0}>
-                  <Text class="text-[11px] text-foreground">{entry().text}</Text>
+                  <Text class="text-xs text-foreground">{entry().text}</Text>
                 </If>
               </View>
             )}
@@ -628,49 +628,53 @@ export function ArchitectureSceneCanvas(props: ArchitectureSceneCanvasProps) {
       <View
         testID="arch-canvas-zoom"
         accessibilityLabel={t("architecture.map.zoom")}
-        class="absolute bottom-3 right-3 flex-row items-center gap-1 rounded-md border border-border bg-popover/95 p-1"
+        class={`absolute bottom-3 right-3 flex-row items-center gap-1 p-1 ${popupSurface}`}
       >
-        <RhButton
+        <Button
           testID="arch-zoom-out"
-          size="sm"
+          size="icon-sm"
           variant="ghost"
-          label="−"
           accessibilityLabel={t("architecture.map.zoomOut")}
           onPress={() => {
             const s = canvasSize();
             viewport.update((vp) => zoomAt(vp, s.width / 2, s.height / 2, vp.zoom / 1.25));
           }}
-        />
-        <RhButton
+        >
+          <Icon name="minus" />
+        </Button>
+        <Button
           testID="arch-zoom-reset"
           size="sm"
           variant="ghost"
-          label={`${Math.round(viewport().zoom * 100)}%`}
           accessibilityLabel={t("architecture.map.zoomReset")}
           onPress={() => {
             const s = canvasSize();
             viewport.update((vp) => zoomAt(vp, s.width / 2, s.height / 2, 1));
           }}
-        />
-        <RhButton
+        >
+          {`${Math.round(viewport().zoom * 100)}%`}
+        </Button>
+        <Button
           testID="arch-zoom-in"
-          size="sm"
+          size="icon-sm"
           variant="ghost"
-          label="+"
           accessibilityLabel={t("architecture.map.zoomIn")}
           onPress={() => {
             const s = canvasSize();
             viewport.update((vp) => zoomAt(vp, s.width / 2, s.height / 2, vp.zoom * 1.25));
           }}
-        />
-        <RhButton
+        >
+          <Icon name="plus" />
+        </Button>
+        <Button
           testID="arch-zoom-fit"
           size="sm"
           variant="ghost"
-          label={t("architecture.map.fit")}
           accessibilityLabel={t("architecture.map.fitLabel")}
           onPress={fitToContent}
-        />
+        >
+          {t("architecture.map.fit")}
+        </Button>
       </View>
     </View>
   );

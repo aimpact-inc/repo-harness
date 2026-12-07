@@ -79,3 +79,16 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Header and footer buttons | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Refresh | `Button` `loading`: a `Spinner` replaces the icon while the reads run | The spinner stops turning |
 | Language and theme switch | Instant re-render of the copy and tokens | Identical |
+
+### Architecture map motion inventory (`app/features/architecture/`: `ArchitectureMap`, `ArchitectureMapParts`, `ArchitectureSceneCanvas`, `ArchitectureTopology`, `ModuleGraph`; #4110 b1a)
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Layer bar, topology base, legacy and export buttons, module graph links and groups | `Button` `motion.press` and `motion.color`; the chosen one swaps `ghost` for `secondary` | Scale clamps to `1`, no transition |
+| Pull request picker | `Select` `motion.popup` fade and scale | `motion-reduce:transition-none` |
+| Pull request links | `Button` `link`: `hover:opacity-80` under `motion.color` | No transition |
+| Fix command copy | `Button` label swaps `Copy` → `Copied` (or `Copy failed`) for 1.8 s, the icon `copy` → `check` | Identical |
+| Map loading | `Spinner` turning beside its label | The spinner stops turning |
+| Map pan, wheel zoom, zoom buttons and fit | The canvas viewport redraws at once; no tween | Identical |
+| Node selection on a canvas | The canvas redraws the selection at once; the inspector swaps its content | Identical |
+| Map refresh, layer and lens change | Instant re-render of the summary, the canvas and the inspector | Identical |
