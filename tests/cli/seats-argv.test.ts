@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { spawnSync, type SpawnSyncReturns } from "child_process";
 import { createHash } from "crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
+import { createServer, type Server } from "node:net";
 import { tmpdir } from "os";
 import { basename, delimiter, dirname, join } from "path";
 import { defaultAutopilotState } from "../../src/core/board/autopilot";
@@ -5343,6 +5344,7 @@ process.exit(0);
         GH_CONFIG_DIR: _ghDir,
         XDG_CONFIG_HOME: _xdgConfig,
         REPO_HARNESS_WORKTREE_ROOT: _wtRoot,
+        HC_SOCKET: _hcSocket,
         ...baseEnv
       } = process.env;
       const env: NodeJS.ProcessEnv = { ...baseEnv, ...registryEnv(home), TMPDIR: scratch };
@@ -5497,6 +5499,43 @@ process.exit(0);
         expect(customGhIdx).toBeGreaterThan(linuxCustomGh.launch.argv.indexOf("--tmpfs"));
         expect(linuxCustomGh.launch.argv[customGhIdx - 1]).toBe("--ro-bind-try");
         expect(linuxCustomGh.launch.argv).not.toContain(realpathSync(homeGhDir));
+
+        // Symlinked $HOME executable targets (e.g. ~/.local/bin/claude -> ~/.local/share/claude/versions/...) and HC_SOCKET under isolated /tmp are preserved.
+        const localBin = join(home, ".local", "bin");
+        const claudeVersionDir = join(home, ".local", "share", "claude", "versions", "2.1.0");
+        mkdirSync(localBin, { recursive: true });
+        mkdirSync(claudeVersionDir, { recursive: true });
+        writeFileSync(join(claudeVersionDir, "claude"), "#!/bin/sh\n", { mode: 0o755 });
+        symlinkSync(join(claudeVersionDir, "claude"), join(localBin, "claude"));
+        const sockDir = realpathSync(mkdtempSync(join(tmpdir(), "rh-sock-")));
+        const hcSocketPath = join(sockDir, "hc.sock");
+        let sockServer: Server | null = null;
+        try {
+          if (process.platform !== "win32") {
+            sockServer = createServer();
+            await new Promise<void>((resolveListen, rejectListen) => {
+              sockServer!.once("error", rejectListen);
+              sockServer!.listen(hcSocketPath, () => resolveListen());
+            });
+          }
+          const linuxWithExecAndSock = await effectiveSeatLaunch("worker", {}, {
+            ...env,
+            PATH: `${localBin}${delimiter}${env.PATH ?? ""}`,
+            ...(process.platform !== "win32" ? { HC_SOCKET: hcSocketPath } : {}),
+          }, worktree, { platform: "linux", prepareFleet: false, providerUnavailable });
+          const claudeShareIdx = linuxWithExecAndSock.launch.argv.indexOf(realpathSync(join(home, ".local", "share", "claude")));
+          expect(claudeShareIdx).toBeGreaterThan(linuxWithExecAndSock.launch.argv.indexOf("--tmpfs"));
+          expect(linuxWithExecAndSock.launch.argv[claudeShareIdx - 1]).toBe("--ro-bind-try");
+          if (process.platform !== "win32") {
+            expect(linuxWithExecAndSock.launch.argv.some((arg, i) => arg === "--bind" && linuxWithExecAndSock.launch.argv[i + 1] === hcSocketPath)).toBe(true);
+            expect(linuxWithExecAndSock.launch.argv.some((arg, i) => arg === "--bind" && linuxWithExecAndSock.launch.argv[i + 1] === sockDir)).toBe(false);
+          }
+        } finally {
+          if (sockServer !== null) {
+            await new Promise<void>(resolveClose => sockServer!.close(() => resolveClose()));
+          }
+          rmSync(sockDir, { recursive: true, force: true });
+        }
       } finally {
         rmSync(matchingTmpWt, { recursive: true, force: true });
         rmSync(foreignTmpWt, { recursive: true, force: true });

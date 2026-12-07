@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync, writeFileSync,
+  chmodSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -65,6 +65,7 @@ export interface ResolveSeatSandboxInput {
   readonly extraWritableDirs?: readonly string[];
   readonly extraProtectedWriteDirs?: readonly string[];
   readonly extraReadOnlyPaths?: readonly string[];
+  readonly runtimeSocketPaths?: readonly string[];
   readonly repoHarnessHomeDir?: string | null;
   readonly platform?: string;
   /** Maximum entries to inspect during Linux credential discovery before failing closed (defaults to 100,000). */
@@ -165,6 +166,9 @@ export function resolveCanonicalSandboxPath(
     const stat = lstatSync(normalized);
     if (rejectSymlink && stat.isSymbolicLink()) {
       throw new SeatSandboxError('seat_sandbox_symlink_rejected', `${label} cannot be a symbolic link: ${normalized}`);
+    }
+    if (stat.isSocket()) {
+      return join(realpathSync(dirname(normalized)), basename(normalized));
     }
     return realpathSync(normalized);
   } catch (error) {
@@ -397,6 +401,13 @@ export function prepareLinuxWritablePaths(profile: SeatSandboxProfileV1): void {
       }
     }
   }
+
+  for (const sock of profile.runtimeSocketPaths) {
+    const existing = lstatSync(sock, { throwIfNoEntry: false });
+    if (existing !== undefined && (existing.isSymbolicLink() || !existing.isSocket())) {
+      throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Runtime socket path is not a UNIX domain socket: ${sock}`);
+    }
+  }
 }
 
 const REPO_HARNESS_RUNTIME_WRITABLE_SUBDIRS: readonly string[] = [
@@ -454,17 +465,142 @@ export function repoHarnessSandboxWritableDirs(rhHomeDir: string): readonly stri
   return Object.freeze(REPO_HARNESS_RUNTIME_WRITABLE_SUBDIRS.map(sub => join(canonicalHome, sub)));
 }
 
+const LINUX_EXEC_HARD_FORBIDDEN_TOP: ReadonlySet<string> = new Set([
+  '.ssh',
+  'Library',
+  '.repo-harness',
+]);
+
+const LINUX_HOST_DOTDIRS: ReadonlySet<string> = new Set([
+  '.claude',
+  '.codex',
+  '.pi',
+  '.gemini',
+]);
+
+const LINUX_HOST_SAFE_PACKAGE_SUBDIRS: ReadonlySet<string> = new Set([
+  'packages',
+  'local',
+  'versions',
+  'bin',
+]);
+
+const LINUX_CORE_EXECUTABLES: readonly string[] = [
+  'claude',
+  'codex',
+  'pi',
+  'agy',
+  'hc',
+  'herdr-core',
+  'herdr-app',
+  'rh',
+  'repo-harness',
+  'bun',
+  'node',
+  'npm',
+  'npx',
+  'gh',
+  'git',
+];
+
+function safeHomeExecutableMountRoot(targetPath: string, canonicalHome: string): string | null {
+  if (!isPathInside(targetPath, canonicalHome) || targetPath === canonicalHome) return null;
+  if (isCredentialFileName(basename(targetPath))) return null;
+  const parts = relative(canonicalHome, targetPath).split(sep).filter(Boolean);
+  if (parts.length === 0) return null;
+  const top = parts[0]!;
+  if (LINUX_EXEC_HARD_FORBIDDEN_TOP.has(top)) return null;
+
+  if (LINUX_HOST_DOTDIRS.has(top)) {
+    if (parts.length >= 3 && LINUX_HOST_SAFE_PACKAGE_SUBDIRS.has(parts[1]!)) {
+      return join(canonicalHome, top, parts[1]!);
+    }
+    const stat = lstatSync(targetPath, { throwIfNoEntry: false });
+    return stat !== undefined && !stat.isSymbolicLink() && stat.isFile() ? targetPath : null;
+  }
+
+  if (top === '.local') {
+    if (parts[1] === 'share') {
+      return parts.length >= 4 ? join(canonicalHome, '.local', 'share', parts[2]!) : null;
+    }
+    return parts.length >= 3 ? join(canonicalHome, '.local', parts[1]!) : null;
+  }
+
+  if (top === '.config' || top === '.cache') {
+    return parts.length >= 3 ? dirname(targetPath) : null;
+  }
+
+  const nmIdx = parts.indexOf('node_modules');
+  if (nmIdx > 0) {
+    return join(canonicalHome, ...parts.slice(0, nmIdx + 1));
+  }
+  if (parts.length >= 2) {
+    return dirname(targetPath);
+  }
+  const stat = lstatSync(targetPath, { throwIfNoEntry: false });
+  return stat !== undefined && !stat.isSymbolicLink() && stat.isFile() ? targetPath : null;
+}
+
+function collectExecutableHomeMounts(
+  binPath: string,
+  canonicalHome: string,
+  found: Set<string>,
+): void {
+  let finalReal: string;
+  try {
+    finalReal = realpathSync(binPath);
+  } catch {
+    return;
+  }
+  const finalStat = lstatSync(finalReal, { throwIfNoEntry: false });
+  if (finalStat === undefined || !finalStat.isFile() || isCredentialFileName(basename(finalReal))) return;
+
+  const candidates = new Set<string>([finalReal]);
+  let cursor = resolve(binPath);
+  for (let hop = 0; hop < 16; hop += 1) {
+    candidates.add(cursor);
+    const stat = lstatSync(cursor, { throwIfNoEntry: false });
+    if (stat === undefined || !stat.isSymbolicLink()) break;
+    let linkTarget: string;
+    try {
+      linkTarget = readlinkSync(cursor);
+    } catch {
+      break;
+    }
+    cursor = resolve(dirname(cursor), linkTarget);
+  }
+
+  for (const candidate of candidates) {
+    const mountRoot = safeHomeExecutableMountRoot(candidate, canonicalHome);
+    if (mountRoot === null) continue;
+    const mountStat = lstatSync(mountRoot, { throwIfNoEntry: false });
+    if (mountStat === undefined || mountStat.isSymbolicLink() || (!mountStat.isDirectory() && !mountStat.isFile())) continue;
+    const canonicalMount = realpathSync(mountRoot);
+    if (!isPathInside(canonicalMount, canonicalHome) || canonicalMount === canonicalHome) continue;
+    const relParts = relative(canonicalHome, canonicalMount).split(sep).filter(Boolean);
+    if (relParts.length === 0 || LINUX_EXEC_HARD_FORBIDDEN_TOP.has(relParts[0]!)) continue;
+    if (LINUX_HOST_DOTDIRS.has(relParts[0]!) && relParts.length === 1) continue;
+    found.add(canonicalMount);
+  }
+}
+
 /**
  * Existing non-symlink directories beneath `homeDir` needed read-only on Linux so `$HOME`-installed binaries
- * (`~/.bun`, `~/.local/bin`, PATH entries under `$HOME`) remain executable under `bwrap --tmpfs $HOME`.
+ * (`~/.bun`, `~/.local/bin`, PATH entries under `$HOME`, and symlinked executable targets such as
+ * `~/.local/share/claude` or `~/.codex/packages`) remain executable under `bwrap --tmpfs $HOME`.
  */
-export function discoverLinuxHomeReadOnlyPaths(homeDir: string, env: NodeJS.ProcessEnv): readonly string[] {
+export function discoverLinuxHomeReadOnlyPaths(
+  homeDir: string,
+  env: NodeJS.ProcessEnv,
+  options?: { readonly executables?: readonly string[] },
+): readonly string[] {
   const canonicalHome = resolveCanonicalSandboxPath(homeDir, 'homeDir');
+  const pathDirs = (env.PATH ?? '').split(delimiter).filter(Boolean);
   const candidates = [
     join(canonicalHome, '.bun'),
     join(canonicalHome, '.local/bin'),
     join(canonicalHome, '.local/share/repo-harness-archctx-writer'),
-    ...(env.PATH ?? '').split(delimiter).filter(Boolean),
+    ...pathDirs,
   ];
   const found = new Set<string>();
   for (const raw of candidates) {
@@ -481,7 +617,52 @@ export function discoverLinuxHomeReadOnlyPaths(homeDir: string, env: NodeJS.Proc
       found.add(canonical);
     }
   }
+
+  const execInputs = new Set<string>([...LINUX_CORE_EXECUTABLES, ...(options?.executables ?? [])]);
+  for (const execSpec of execInputs) {
+    if (!execSpec || execSpec.includes('\0') || execSpec.includes('\n') || execSpec.includes('\r')) continue;
+    if (isAbsolute(execSpec)) {
+      collectExecutableHomeMounts(execSpec, canonicalHome, found);
+      continue;
+    }
+    if (execSpec.includes('/') || execSpec.includes('\\')) continue;
+    for (const dir of pathDirs) {
+      if (!isAbsolute(dir)) continue;
+      const candidate = join(dir, execSpec);
+      const stat = lstatSync(candidate, { throwIfNoEntry: false });
+      if (stat === undefined) continue;
+      if (stat.isSymbolicLink() || stat.isFile()) {
+        collectExecutableHomeMounts(candidate, canonicalHome, found);
+        break;
+      }
+    }
+  }
   return Object.freeze([...found].sort());
+}
+
+/**
+ * Resolve an explicitly configured `HC_SOCKET` UNIX domain socket path for literal `--bind`
+ * mounting on Linux so seats keep `hc` connectivity when the socket lives under hidden `$HOME`
+ * or isolated `/tmp` without exposing its parent directory.
+ */
+export function discoverLinuxHerdrSocketPath(homeDir: string, env: NodeJS.ProcessEnv): string | null {
+  const raw = env.HC_SOCKET;
+  if (!raw || !isAbsolute(raw) || raw.includes('\0') || raw.includes('\n') || raw.includes('\r')) return null;
+  const canonicalHome = resolveCanonicalSandboxPath(homeDir, 'homeDir');
+  const isAllowedPath = (candidate: string): boolean => {
+    if (candidate === '/' || candidate === canonicalHome) return false;
+    if (isPathInside(candidate, canonicalHome)) {
+      const top = relative(canonicalHome, candidate).split(sep)[0] ?? '';
+      if (top.length === 0 || LINUX_HOME_RO_FORBIDDEN_TOP.has(top)) return false;
+    }
+    return true;
+  };
+  const normalized = resolve(raw);
+  if (!isAllowedPath(normalized)) return null;
+  const stat = lstatSync(normalized, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isSocket()) return null;
+  const canonical = join(realpathSync(dirname(normalized)), basename(normalized));
+  return isAllowedPath(canonical) ? canonical : null;
 }
 
 /**
@@ -663,6 +844,9 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   const extraReadOnlyPaths = (input.extraReadOnlyPaths ?? []).map((dir, index) =>
     resolveCanonicalSandboxPath(dir, `extraReadOnlyPaths[${index}]`, { mustExist: false }),
   );
+  const runtimeSocketPaths = (input.runtimeSocketPaths ?? []).map((sock, index) =>
+    resolveCanonicalSandboxPath(sock, `runtimeSocketPaths[${index}]`, { mustExist: true, rejectSymlink: true }),
+  );
   const repoHarnessHomeDir = input.repoHarnessHomeDir == null
     ? null
     : resolveCanonicalSandboxPath(input.repoHarnessHomeDir, 'repoHarnessHomeDir', { mustExist: false });
@@ -724,6 +908,7 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     extraWritableDirs,
     extraProtectedWriteDirs,
     extraReadOnlyPaths,
+    runtimeSocketPaths,
     repoHarnessHomeDir: resolvedRhHome,
     hiddenOverlayDirs,
     discoveredSshPublicKeys,

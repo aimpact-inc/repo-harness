@@ -61,6 +61,8 @@ export interface SeatSandboxProfileInput {
   readonly systemTmpDir?: string | null;
   /** Existing foreign directories overlaid with `--tmpfs` on Linux when host `systemTmpDir` is shared. */
   readonly hiddenOverlayDirs?: readonly string[];
+  /** Existing UNIX domain sockets (e.g. `HC_SOCKET`) bound literally without exposing their parent directory. */
+  readonly runtimeSocketPaths?: readonly string[];
   /** Existing non-template credential files discovered for Linux `bwrap --ro-bind /dev/null` masks. */
   readonly discoveredMaskedFiles?: readonly string[];
   /** Existing `~/.ssh/id_*.pub` files discovered for Linux `bwrap` re-bind inside `--tmpfs ~/.ssh`. */
@@ -85,6 +87,8 @@ export interface SeatSandboxProfileV1 {
   readonly writableDirs: readonly string[];
   /** Specific writable host state files outside writable directories (prepared and validated on Linux before binding). */
   readonly writableLiteralFiles: readonly string[];
+  /** Existing UNIX domain sockets (e.g. `HC_SOCKET`) bound literally without exposing their parent directory. */
+  readonly runtimeSocketPaths: readonly string[];
   /** Read-only config files/directories inside `homeDir` that the active host needs mounted on Linux. */
   readonly hostReadOnlyPaths: readonly string[];
   /** Extra canonical read-only paths (e.g. `$HOME/.bun`, `$HOME/.local/bin`) mounted on Linux. */
@@ -240,6 +244,7 @@ const HOST_READONLY_PATHS_RELATIVE: Readonly<Record<SeatSandboxHost, readonly st
     '.codex/config.toml',
     '.codex/hooks.json',
     '.codex/agents',
+    '.codex/packages',
     '.codex/skills',
     '.agents/skills',
   ],
@@ -264,6 +269,7 @@ const PROTECTED_WRITE_DIRS_RELATIVE: readonly string[] = [
   '.claude/rules',
   '.claude/skills',
   '.codex/agents',
+  '.codex/packages',
   '.codex/skills',
   '.pi/packages',
   '.pi/agent/extensions',
@@ -364,6 +370,9 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   const hiddenOverlayDirs = dedupe((input.hiddenOverlayDirs ?? []).map((dir, index) =>
     assertCanonicalPosixPath(dir, `hiddenOverlayDirs[${index}]`, { forbidRoot: true }),
   ));
+  const runtimeSocketPaths = dedupe((input.runtimeSocketPaths ?? []).map((sock, index) =>
+    assertCanonicalPosixPath(sock, `runtimeSocketPaths[${index}]`, { forbidRoot: true }),
+  ));
   const sharedHostTmp = managedWorktreeRoot === systemTmpDir || extraWritableDirs.includes(systemTmpDir);
   const discoveredMaskedFiles = (input.discoveredMaskedFiles ?? []).map((file, index) =>
     assertCanonicalPosixPath(file, `discoveredMaskedFiles[${index}]`, { forbidRoot: true }),
@@ -438,6 +447,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     hostWritableDirs,
     writableDirs,
     writableLiteralFiles,
+    runtimeSocketPaths,
     hostReadOnlyPaths,
     extraReadOnlyPaths,
     protectedWriteDirs,
@@ -492,6 +502,7 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     '(regex #"^/dev/ttys[0-9]+$")',
     ...profile.writableDirs.map(dir => `(subpath ${sbplString(dir)})`),
     ...profile.writableLiteralFiles.map(file => `(literal ${sbplString(file)})`),
+    ...profile.runtimeSocketPaths.map(sock => `(literal ${sbplString(sock)})`),
   ];
 
   const denyWritePredicates: string[] = [
@@ -644,6 +655,13 @@ export function buildBwrapArgv(
   for (const hiddenDir of profile.hiddenOverlayDirs) {
     args.push('--tmpfs', hiddenDir);
   }
+  for (const sock of profile.runtimeSocketPaths) {
+    const coveredByWritable = topWritableDirs.some(dir => isUnderOrEqual(sock, dir));
+    const shadowedByHidden = profile.hiddenOverlayDirs.some(dir => isUnderOrEqual(sock, dir));
+    if (!coveredByWritable || shadowedByHidden) {
+      args.push('--bind', sock, sock);
+    }
+  }
 
   for (const deniedAuth of profile.deniedAuthFiles) {
     if (topWritableDirs.some(writable => isUnderOrEqual(deniedAuth, writable))) {
@@ -682,7 +700,7 @@ export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandloc
       ...(profile.editScope !== 'workspace' && profile.repoRoot !== null ? [profile.repoRoot] : []),
       ...profile.sshPublicKeys,
     ]),
-    readWritePaths: dedupe([...profile.writableDirs, ...profile.writableLiteralFiles]),
+    readWritePaths: dedupe([...profile.writableDirs, ...profile.writableLiteralFiles, ...profile.runtimeSocketPaths]),
     protectedWritePaths: dedupe([...profile.protectedWriteDirs, ...profile.protectedWriteFiles]),
     deniedReadPaths: dedupe([
       profile.homeDir,

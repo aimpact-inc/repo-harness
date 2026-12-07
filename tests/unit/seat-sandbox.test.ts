@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
+import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -16,9 +17,11 @@ import {
   buildSeatSandboxProfile,
   discoverLinuxClaudeConfigReadOnlyPaths,
   discoverLinuxGhConfigReadOnlyPath,
+  discoverLinuxHerdrSocketPath,
   discoverLinuxHomeReadOnlyPaths,
   discoverOptionalHostWritableDirs,
   isSeatSandboxSupportedPlatform,
+  prepareLinuxWritablePaths,
   prepareSeatSandboxLaunch,
   prepareSeatSandboxWrapper,
   renderSeatbeltProfile,
@@ -480,7 +483,7 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     }
   });
 
-  test('macOS prepare emits immutable content-addressed policy files so concurrent or sequential launches never overwrite each other', () => {
+  test('macOS prepare emits immutable content-addressed policy files so concurrent or sequential launches never overwrite each other', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'seat-sandbox-policy-')));
     try {
       const repoA = join(root, 'repo-a');
@@ -580,10 +583,76 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       const dryLinuxHome = join(root, 'dry-linux-home');
       mkdirSync(dryLinuxHome, { recursive: true });
       mkdirSync(join(dryLinuxHome, '.bun/bin'), { recursive: true });
+      mkdirSync(join(dryLinuxHome, '.local/bin'), { recursive: true });
+      mkdirSync(join(dryLinuxHome, '.local/share/claude/versions/2.1.0'), { recursive: true });
+      mkdirSync(join(dryLinuxHome, '.codex/packages/standalone/releases/0.174.0/bin'), { recursive: true });
+      mkdirSync(join(dryLinuxHome, '.nvm/bin'), { recursive: true });
+      mkdirSync(join(dryLinuxHome, '.nvm/lib/node_modules/@earendil-works/pi'), { recursive: true });
+      mkdirSync(join(dryLinuxHome, '.ssh'), { recursive: true });
       mkdirSync(join(dryLinuxHome, '.pi-lens'), { recursive: true });
-      const roPaths = discoverLinuxHomeReadOnlyPaths(dryLinuxHome, { PATH: `${join(dryLinuxHome, '.bun/bin')}:/usr/bin` });
+      writeFileSync(join(dryLinuxHome, '.local/share/claude/versions/2.1.0/claude'), '#!/bin/sh\n', { mode: 0o755 });
+      symlinkSync(join(dryLinuxHome, '.local/share/claude/versions/2.1.0/claude'), join(dryLinuxHome, '.local/bin/claude'));
+      writeFileSync(join(dryLinuxHome, '.codex/packages/standalone/releases/0.174.0/bin/codex'), '#!/bin/sh\n', { mode: 0o755 });
+      symlinkSync(join(dryLinuxHome, '.codex/packages/standalone/releases/0.174.0'), join(dryLinuxHome, '.codex/packages/standalone/current'));
+      symlinkSync(join(dryLinuxHome, '.codex/packages/standalone/current/bin/codex'), join(dryLinuxHome, '.local/bin/codex'));
+      writeFileSync(join(dryLinuxHome, '.nvm/lib/node_modules/@earendil-works/pi/cli.js'), '#!/usr/bin/env node\n', { mode: 0o755 });
+      symlinkSync(join(dryLinuxHome, '.nvm/lib/node_modules/@earendil-works/pi/cli.js'), join(dryLinuxHome, '.nvm/bin/pi'));
+      writeFileSync(join(dryLinuxHome, '.ssh/id_ed25519'), 'PRIVATE\n');
+      symlinkSync(join(dryLinuxHome, '.ssh/id_ed25519'), join(dryLinuxHome, '.local/bin/gh'));
+      const roPaths = discoverLinuxHomeReadOnlyPaths(dryLinuxHome, {
+        PATH: `${join(dryLinuxHome, '.local/bin')}:${join(dryLinuxHome, '.nvm/bin')}:${join(dryLinuxHome, '.bun/bin')}:/usr/bin`,
+      });
       expect(roPaths).toContain(join(dryLinuxHome, '.bun'));
       expect(roPaths).toContain(join(dryLinuxHome, '.bun/bin'));
+      expect(roPaths).toContain(join(dryLinuxHome, '.local/share/claude'));
+      expect(roPaths).not.toContain(join(dryLinuxHome, '.local/share'));
+      expect(roPaths).toContain(join(dryLinuxHome, '.codex/packages'));
+      expect(roPaths).not.toContain(join(dryLinuxHome, '.codex'));
+      expect(roPaths).toContain(join(dryLinuxHome, '.nvm/lib/node_modules'));
+      expect(roPaths).not.toContain(join(dryLinuxHome, '.ssh'));
+      expect(roPaths).not.toContain(join(dryLinuxHome, '.ssh/id_ed25519'));
+
+      if (process.platform !== 'win32') {
+        const sockDir = realpathSync(mkdtempSync(join(tmpdir(), 'rh-sock-')));
+        const sockPath = join(sockDir, 'hc.sock');
+        const linkSockPath = join(sockDir, 'link.sock');
+        const regularFile = join(sockDir, 'not-a-sock');
+        let sockServer: Server | null = null;
+        try {
+          sockServer = createServer();
+          await new Promise<void>((resolveListen, rejectListen) => {
+            sockServer!.once('error', rejectListen);
+            sockServer!.listen(sockPath, () => resolveListen());
+          });
+          symlinkSync(sockPath, linkSockPath);
+          writeFileSync(regularFile, 'plain\n');
+          expect(discoverLinuxHerdrSocketPath(dryLinuxHome, {})).toBeNull();
+          expect(discoverLinuxHerdrSocketPath(dryLinuxHome, { HC_SOCKET: regularFile })).toBeNull();
+          expect(discoverLinuxHerdrSocketPath(dryLinuxHome, { HC_SOCKET: linkSockPath })).toBeNull();
+          expect(discoverLinuxHerdrSocketPath(dryLinuxHome, { HC_SOCKET: join(dryLinuxHome, '.ssh/hc.sock') })).toBeNull();
+          expect(discoverLinuxHerdrSocketPath(dryLinuxHome, { HC_SOCKET: sockPath })).toBe(sockPath);
+
+          const withSockProfile = resolveSeatSandboxProfile({
+            host: 'codex',
+            editScope: 'tmp_only',
+            homeDir: dryLinuxHome,
+            tmpDir: scratch,
+            runtimeSocketPaths: [sockPath],
+            platform: 'linux',
+          });
+          prepareLinuxWritablePaths(withSockProfile);
+          const sockBwrap = buildBwrapArgv(withSockProfile, ['/usr/bin/codex']);
+          const bindSockIdx = sockBwrap.findIndex((arg, i) => arg === '--bind' && sockBwrap[i + 1] === sockPath);
+          expect(bindSockIdx).toBeGreaterThan(-1);
+          expect(sockBwrap.some((arg, i) => arg === '--bind' && sockBwrap[i + 1] === sockDir)).toBe(false);
+          expect(buildLandlockRuleset(withSockProfile).readWritePaths).toContain(sockPath);
+        } finally {
+          if (sockServer !== null) {
+            await new Promise<void>(resolveClose => sockServer!.close(() => resolveClose()));
+          }
+          rmSync(sockDir, { recursive: true, force: true });
+        }
+      }
       expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, {})).toBeNull();
       const defaultGhDir = join(dryLinuxHome, '.config/gh');
       const xdgGhDir = join(dryLinuxHome, '.xdg/gh');

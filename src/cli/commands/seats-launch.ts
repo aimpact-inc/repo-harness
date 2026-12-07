@@ -29,6 +29,7 @@ import {
   SeatSandboxError,
   discoverLinuxClaudeConfigReadOnlyPaths,
   discoverLinuxGhConfigReadOnlyPath,
+  discoverLinuxHerdrSocketPath,
   discoverLinuxHomeReadOnlyPaths,
   discoverOptionalHostWritableDirs,
   isSeatSandboxSupportedPlatform,
@@ -232,6 +233,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       ...(extraWritableDirs ?? []),
     ];
     const linuxGhConfigDir = platform === 'linux' ? discoverLinuxGhConfigReadOnlyPath(canonicalHome, env) : null;
+    const linuxHerdrSocket = platform === 'linux' ? discoverLinuxHerdrSocketPath(canonicalHome, env) : null;
     const linuxClaudeConfigPaths = platform === 'linux' && effective.runtime === 'claude'
       ? discoverLinuxClaudeConfigReadOnlyPaths(canonicalHome, env)
       : [];
@@ -245,7 +247,9 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     const extraProtectedWriteDirs = protectedDirs.length > 0 ? protectedDirs : undefined;
     const extraReadOnlyPaths = platform === 'linux'
       ? [
-        ...discoverLinuxHomeReadOnlyPaths(canonicalHome, env),
+        ...discoverLinuxHomeReadOnlyPaths(canonicalHome, env, {
+          executables: [effective.runtime, ...(agy ? [agy.executable] : []), process.execPath],
+        }),
         ...(linuxGhConfigDir === null ? [] : [linuxGhConfigDir]),
         ...linuxClaudeConfigPaths,
         ...linuxPiRolePaths,
@@ -264,6 +268,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       extraWritableDirs: seatExtraWritableDirs,
       extraProtectedWriteDirs,
       extraReadOnlyPaths,
+      runtimeSocketPaths: linuxHerdrSocket === null ? undefined : [linuxHerdrSocket],
       repoHarnessHomeDir: rhHomeDir,
       platform,
       env,
