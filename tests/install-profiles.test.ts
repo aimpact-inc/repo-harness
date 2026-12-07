@@ -55,7 +55,7 @@ import { assertCommandRunsInEnvironment, RemoteOnlyCommandError } from '../src/c
 import { CANDIDATE_RECONCILE_STEP, type GlobalRuntimeOptions, type GlobalRuntimeResult } from '../src/cli/commands/global-runtime';
 import { CandidateRequestProtocolRetiredError, parseCandidateRequest } from '../src/cli/commands/candidate-reconciliation';
 import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, installPiAntigravityPackage, installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
-import { assertCodegraphRetirementGate, inspectHostCodegraphRetirement, migrateInstallState } from '../src/cli/installer/install-state-migration';
+import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, inspectHostCodegraphRetirement, migrateInstallState, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from '../src/cli/installer/install-state-migration';
 import { configurationReceiptPath } from '../src/cli/installer/configuration-ownership';
 import { withHostConfigFileTransaction } from '../src/effects/host-config/transaction-files';
 import { bunGlobalPackageRoot } from '../src/cli/installer/skill-projection';
@@ -2191,6 +2191,93 @@ describe('install selection', () => {
         expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(/for host \(antigravity\).*0\.40\.2/);
       }
     });
+
+    // 4. Symlinked ~/.claude.json -> ~/dotfiles/mcp_config.json stays classified as claude (never antigravity); absent/dangling recorded ~/.claude.json surfaces restore guidance; legacy non-CodeGraph state projects hosts before migration.
+    withHome((env) => {
+      const home = env.HOME!;
+      recordPluginSelection(env, ['architecture']);
+      expect(runtimeCodegraphGateHosts('codex')).toEqual(['codex', 'claude']);
+      expect(runtimeCodegraphGateHosts('claude')).toEqual(['codex', 'claude']);
+      expect(runtimeCodegraphGateHosts('antigravity')).toEqual(['antigravity']);
+      expect(adapterCodegraphGateHosts('codex')).toEqual(['codex']);
+      expect(adapterCodegraphGateHosts('both')).toEqual(['codex', 'claude']);
+      const claudeJson = join(home, '.claude.json');
+      const aliasTarget = join(home, 'dotfiles', 'mcp_config.json');
+      writePath(aliasTarget, '{"numStartups":1}\n');
+      if (process.platform !== 'win32') symlinkSync(aliasTarget, claudeJson);
+      else writePath(claudeJson, '{"numStartups":1}\n');
+      openHostConfigGate({ env }).apply([
+        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
+      ]);
+      // Antigravity has no records, so gating antigravity passes while claude fails naming claude.
+      expect(() => assertCodegraphRetirementGate(env, 'antigravity')).not.toThrow();
+      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\)/);
+
+      // Unlinked ~/.claude.json alias directs rh config restore <recorded target> before rh update --version 0.40.2.
+      rmSync(claudeJson);
+      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/rh config restore .*&& rh update --version 0\.40\.2/);
+
+      if (process.platform !== 'win32') {
+        // Dangling symlink pointing to deleted target directs repairing/removing the symlink and rh config restore before bridge update.
+        rmSync(aliasTarget);
+        symlinkSync(aliasTarget, claudeJson);
+        expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/repair or remove the dangling symlink.*rh config restore .*&& rh update --version 0\.40\.2/);
+      }
+    });
+
+    withHome((env) => {
+      const home = env.HOME!;
+      const fleet = join(home, '.codex', 'agents', 'explorer.toml');
+      writePath(fleet, '# fleet\n');
+      writePath(installStateFixturePath(env), JSON.stringify({
+        protocol: 3,
+        ...versions([]),
+        selection: [],
+        transaction_id: 'legacy-p3-no-cg',
+        applied_at: '2026-09-01T00:00:00.000Z',
+        previous: null,
+        ownership_manifest: [{
+          owner: 'core', path: fleet, authority: 'repo-harness-install-transaction', removal: 'managed-surfaces-only',
+          type: 'managed-file', managed_marker: 'transaction-created-file',
+          content_hash: `sha256:${createHash('sha256').update('# fleet\n').digest('hex')}`, symlink_target: null,
+        }],
+      }));
+      const stateBefore = readFileSync(installStateFixturePath(env));
+      expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow(/for host \(codex\).*0\.40\.2/);
+      expect(readFileSync(installStateFixturePath(env))).toEqual(stateBefore);
+      expect(existsSync(hostConfigPaths(env).ledger)).toBe(false);
+
+      // Active non-CodeGraph protocol-1 receipt also projects its host before migration.
+      rmSync(installStateFixturePath(env));
+      const claudeSettings = join(home, '.claude', 'settings.json');
+      writePath(claudeSettings, '{"statusLine":{"type":"command","command":"echo hi"}}\n');
+      writePath(configurationReceiptPath(home), JSON.stringify({
+        protocol: 1,
+        changes: [{ path: claudeSettings, selector: 'statusLine', before: null, installed: JSON.stringify({ type: 'command', command: 'echo hi' }), active: true }],
+      }));
+      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*0\.40\.2/);
+      expect(existsSync(hostConfigPaths(env).ledger)).toBe(false);
+    });
+
+    // 5. Partial adapter commit marks the committed fresh host and leaves an uncommitted host unmarked.
+    withHome((env) => {
+      const home = env.HOME!;
+      const codexHooks = join(home, '.codex', 'hooks.json');
+      writePath(codexHooks, '{}\n');
+      const tx = join(home, 'tx-partial-adapter');
+      mkdirSync(tx, { recursive: true });
+      withHostConfigFileTransaction(tx, () => {
+        openHostConfigGate({ env }).apply([{
+          path: codexHooks,
+          fragments: [{ owner: 'core', selector: 'hooks.Stop[default]', kind: 'add', strategy: jsonFragment, value: buildManagedHooks('codex', env).Stop![0] }],
+        }]);
+        recordFreshHostCodegraphMarkers(env, adapterCodegraphGateHosts('both'));
+      });
+      const ledger = readLedger(hostConfigPaths(env));
+      expect(ledger.codegraph_retired?.codex).toBeDefined();
+      expect(ledger.codegraph_retired?.claude).toBeUndefined();
+      expect(() => assertCodegraphRetirementGate(env, adapterCodegraphGateHosts('both'))).not.toThrow();
+    });
   });
 
   test('legacy protocol-3 CodeGraph manifests and active receipts fail closed with 0.40.2 recovery without touching user binaries, while inactive receipts pass', () => withHome((env) => {
@@ -2470,8 +2557,16 @@ describe('install selection', () => {
   test('the update entry moves a protocol 3 manifest, a fleet receipt and a protocol 1 ledger into path records once', () => withProtocol3Release(({ env, skill, fleet, kept, update }) => {
     const ledgerPath = hostConfigPaths(env).ledger;
     const textRecords = JSON.parse(readFileSync(ledgerPath, 'utf-8'));
+    const stateBefore = readFileSync(installStateFixturePath(env));
+    const ledgerBefore = readFileSync(ledgerPath);
     expect(() => readPathRecords(env)).toThrow('run: rh update');
-    update();
+    // Unmarked legacy protocol-3 + fleet-receipt hosts fail closed before migration writes anything.
+    expect(() => update()).toThrow(/for hosts \(codex, claude\).*bun add -g repo-harness@0\.40\.2 --no-cache/);
+    expect(readFileSync(installStateFixturePath(env))).toEqual(stateBefore);
+    expect(readFileSync(ledgerPath)).toEqual(ledgerBefore);
+    expect(existsSync(join(env.HOME!, '.repo-harness', 'agent-fleet-user-managed.json'))).toBe(true);
+
+    migrateInstallState(env);
     const created = (path: string, owner: string, committed: object) => ({ owner, host: path === kept ? 'claude' : 'codex', kind: 'created', baseline: { state: 'unknown' }, committed });
     const sha = (path: string) => `sha256:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
     expect(readPathRecords(env) as object).toEqual({
@@ -2535,7 +2630,7 @@ describe('install selection', () => {
   }), 60_000);
 
   test('a protocol 3 state restored over the ledger migrates again: its manifest replaces the created records, and user-managed records stay', () => withProtocol3Release(({ env, skill, fleet, kept, manifest, update }) => {
-    update();
+    migrateInstallState(env);
     const migrated = readPathRecords(env);
     const markerTx = join(env.HOME!, 'tx-p3-restore-markers');
     mkdirSync(markerTx, { recursive: true });

@@ -13,7 +13,7 @@ import {
 } from '../../effects/host-config/gate';
 import { ownedPath, pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
 import { hostConfigPaths, readLedger } from '../../effects/host-config/store';
-import { codegraphRetirementRecoveryCommand } from '../installer/configuration-ownership';
+import { formatCodegraphRecoveryAction } from '../installer/configuration-ownership';
 import { inspectHostCodegraphRetirement } from '../installer/install-state-migration';
 import { requireHome } from '../../effects/repo-harness-home';
 import { enabledPlugins, readRecordedInstallState, type InstallProfile } from '../../effects/host-config/install-state';
@@ -857,7 +857,7 @@ export function checkCodegraphRetirement(
     if (installed?.profile === 'cloud') return null;
     const paths = hostConfigPaths(env);
     const ledger = readLedger(paths);
-    const { hosts, issues } = inspectHostCodegraphRetirement(env, paths, ledger, target);
+    const { hosts, issues, recoveryHints } = inspectHostCodegraphRetirement(env, paths, ledger, target);
     if (hosts.length === 0) {
       return installed === null
         ? { id, describe, status: 'na', detail: 'no install state; run: rh install' }
@@ -871,7 +871,7 @@ export function checkCodegraphRetirement(
         ...(missing.length > 0 ? [`missing retirement marker for: ${missing.join(', ')}`] : []),
         ...other,
       ];
-      const remedy = `run: ${codegraphRetirementRecoveryCommand(failingHosts, installed !== null)}`;
+      const remedy = formatCodegraphRecoveryAction(failingHosts, installed !== null, recoveryHints);
       return { id, describe, status: 'warn', detail: `${parts.join('; ')}; ${remedy}` };
     }
     const retired = ledger.codegraph_retired!;

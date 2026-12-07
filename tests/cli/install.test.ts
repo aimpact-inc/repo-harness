@@ -804,6 +804,14 @@ describe('install command (Phase 1B)', () => {
       const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
       delete env.CODEX_SKILLS_ROOT; delete env.CLAUDE_SKILLS_ROOT;
       openHostConfigGate({ env }).writePaths(roots.map(root => ({ path: path.join(root, 'repo-harness-plan.bak'), owner: 'core', entry: { type: 'symlink', target: ownedTarget } })));
+      const markerTx = path.join(home, 'tx-dangling-markers');
+      fs.mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        const gate = openHostConfigGate({ env });
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+      });
+      fs.rmSync(markerTx, { recursive: true, force: true });
       const harness = path.join(home, '.repo-harness');
       const entriesBefore = fs.readdirSync(harness, { recursive: true }).map(String).sort();
       const ledgerBefore = fs.readFileSync(hostConfigPaths(env).ledger);

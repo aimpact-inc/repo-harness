@@ -64,15 +64,46 @@ export function saveConfigurationReceipt(receipt: ConfigurationReceipt, root: st
 
 export const CODEGRAPH_RETIREMENT_BRIDGE_VERSION = '0.40.2';
 
-/** Recovery command that installs repo-harness 0.40.2 and completes CodeGraph retirement for the failing hosts. */
+export interface CodegraphRecoveryHints {
+  /** Recorded host config files that are absent on disk and need `rh config restore <path>` on 0.40.2 before the bridge update can record the marker. */
+  readonly absentRestorePaths?: readonly string[];
+  /** Recorded host config paths that are dangling symlinks and must be repaired or removed before retrying the bridge. */
+  readonly danglingLinkPaths?: readonly string[];
+}
+
+function formatShellPath(path: string): string {
+  return /^[A-Za-z0-9_./~:-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`;
+}
+
+/** Recovery guidance that installs repo-harness 0.40.2 and completes CodeGraph retirement for the failing hosts. */
 export function codegraphRetirementRecoveryCommand(
   hosts: readonly CodegraphRetirementHost[],
   hasInstallState: boolean,
+  hints: CodegraphRecoveryHints = {},
 ): string {
   const install = `bun add -g repo-harness@${CODEGRAPH_RETIREMENT_BRIDGE_VERSION} --no-cache`;
-  if (hasInstallState) return `${install} && ${CLI_NAME} update --version ${CODEGRAPH_RETIREMENT_BRIDGE_VERSION}`;
-  if (hosts.length === 1 && hosts[0] === 'antigravity') return `${install} && ${CLI_NAME} update --target antigravity`;
-  return `${install} && ${CLI_NAME} install --no-cli && ${CLI_NAME} update --version ${CODEGRAPH_RETIREMENT_BRIDGE_VERSION}`;
+  const restorePaths = [...new Set([...(hints.absentRestorePaths ?? []), ...(hints.danglingLinkPaths ?? [])])];
+  const restoreSteps = restorePaths.map((path) => `${CLI_NAME} config restore ${formatShellPath(path)}`);
+  const bridge = hasInstallState
+    ? [`${CLI_NAME} update --version ${CODEGRAPH_RETIREMENT_BRIDGE_VERSION}`]
+    : hosts.length === 1 && hosts[0] === 'antigravity'
+      ? [`${CLI_NAME} update --target antigravity`]
+      : [`${CLI_NAME} install --no-cli`, `${CLI_NAME} update --version ${CODEGRAPH_RETIREMENT_BRIDGE_VERSION}`];
+  return [install, ...restoreSteps, ...bridge].join(' && ');
+}
+
+/** Actionable recovery phrase, including dangling-link repair instructions when applicable. */
+export function formatCodegraphRecoveryAction(
+  hosts: readonly CodegraphRetirementHost[],
+  hasInstallState: boolean,
+  hints: CodegraphRecoveryHints = {},
+): string {
+  const command = codegraphRetirementRecoveryCommand(hosts, hasInstallState, hints);
+  const dangling = [...new Set(hints.danglingLinkPaths ?? [])];
+  if (dangling.length > 0) {
+    return `repair or remove the dangling symlink (${dangling.join(', ')}), then run: ${command}`;
+  }
+  return `run: ${command}`;
 }
 
 /** Fail-closed error when a host fails the per-host CodeGraph retirement gate. */
@@ -81,11 +112,12 @@ export function codegraphRetirementGateError(
   detail: string,
   storePath: string,
   hasInstallState: boolean,
+  hints: CodegraphRecoveryHints = {},
 ): HostConfigError {
   const hostList = hosts.length ? ` (${hosts.join(', ')})` : '';
-  const recovery = codegraphRetirementRecoveryCommand(hosts, hasInstallState);
+  const action = formatCodegraphRecoveryAction(hosts, hasInstallState, hints);
   return new HostConfigError(
     'host_config_invalid_state',
-    `CodeGraph host-config retirement is incomplete for host${hosts.length === 1 ? '' : 's'}${hostList}: ${detail} (${storePath}); run: ${recovery}, then update to this release`,
+    `CodeGraph host-config retirement is incomplete for host${hosts.length === 1 ? '' : 's'}${hostList}: ${detail} (${storePath}); ${action}, then update to this release`,
   );
 }

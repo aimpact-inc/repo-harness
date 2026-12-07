@@ -780,6 +780,28 @@ describe('candidate-bound global runtime reconciliation', () => {
       }
       writeReceipt([receiptEntry, { path: explorer, sha256: sha256Prefixed(explorerBytes) }]);
 
+      // Unmarked protocol-3 .codex manifest/receipt fails closed before mutating install state or fleet receipt.
+      const stateBefore = readFileSync(statePath);
+      const receiptBefore = readFileSync(fleetReceipt);
+      const blockedBackup = join(home, '.repo-harness', 'transactions', 'install-p3-blocked');
+      mkdirSync(blockedBackup, { recursive: true });
+      const blocked = runCandidateChild({
+        protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd, target: 'codex', sync_skill: true,
+        host_adapters: true, external_skills: false, obsidian_skills: false, codegraph: false,
+        transaction_id: sha256Prefixed(blockedBackup), transaction_backup_root: blockedBackup,
+      }, env);
+      expect(blocked.status).not.toBe(0);
+      expect(String(blocked.stderr)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
+      expect(readFileSync(statePath)).toEqual(stateBefore);
+      expect(readFileSync(fleetReceipt)).toEqual(receiptBefore);
+      rmSync(blockedBackup, { recursive: true, force: true });
+
+      const markerTx = join(root, 'tx-p3-codex-marker');
+      mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      });
+
       for (let run = 0; run < 2; run += 1) {
         const transaction = beginInstallHostTransaction([hostConfigPaths(env).ledger, statePath], env);
         const result = runCandidateChild({
@@ -803,13 +825,6 @@ describe('candidate-bound global runtime reconciliation', () => {
         expect(records[pathRecordKey(env, explorer)]?.kind).toBe('user_managed');
         expect(records).not.toHaveProperty(pathRecordKey(env, managed));
         expect(records).not.toHaveProperty(pathRecordKey(env, retiredUser));
-        if (run === 0) {
-          const markerTx = join(root, 'tx-p3-codex-marker');
-          mkdirSync(markerTx, { recursive: true });
-          withHostConfigFileTransaction(markerTx, () => {
-            openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
-          });
-        }
       }
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -856,15 +871,16 @@ describe('candidate-bound global runtime reconciliation', () => {
 
       // Skipping 0.40.2 from an unmarked protocol 2/3/4 ledger fails closed before mutating files or ledger.
       const legacyLedgerBytes = readFileSync(paths.ledger);
-      const blockedTx = beginInstallHostTransaction([paths.ledger], env);
+      const blockedBackup = join(home, '.repo-harness', 'transactions', `install-legacy-p${protocol}-blocked`);
+      mkdirSync(blockedBackup, { recursive: true });
       const blocked = runCandidateChild({
         protocol: 3, parent_token: 'b'.repeat(64), candidate, cwd: root, target: 'codex', sync_skill: false,
         host_adapters: true, external_skills: false, obsidian_skills: false, codegraph: false,
-        transaction_id: sha256Prefixed(blockedTx.backup_root), transaction_backup_root: blockedTx.backup_root,
+        transaction_id: sha256Prefixed(blockedBackup), transaction_backup_root: blockedBackup,
       }, env);
       expect(blocked.status).not.toBe(0);
       expect(String(blocked.stderr)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
-      rollbackInstallHostTransaction(blockedTx);
+      rmSync(blockedBackup, { recursive: true, force: true });
       expect(readFileSync(paths.ledger)).toEqual(legacyLedgerBytes);
 
       // Once migrated to protocol 5 with codegraph_retired.codex (as after passing through 0.40.2), candidate retirement preserves identical-byte retired files and the vault.

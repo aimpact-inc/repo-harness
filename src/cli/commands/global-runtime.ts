@@ -49,7 +49,7 @@ import {
   retireClaudeHookAdapters,
   retireWazaHostSurfaces,
 } from "../installer/install-profile";
-import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers } from "../installer/install-state-migration";
+import { assertCodegraphRetirementGate, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from "../installer/install-state-migration";
 import {
   enabledPlugins,
   readRecordedInstallState,
@@ -1819,7 +1819,7 @@ export function installAntigravityRuntime(
       const herdr = configureRequiredHerdrSkill(target, env, transaction);
       result.lines.push(`[${target}] ${herdr.status}: ${herdr.step}${herdr.detail ? ` (${herdr.detail})` : ''}`);
       if (herdr.status === 'failed') throw new AntigravityRuntimeInstallFailure({ exitCode: 1, lines: result.lines });
-      if (options.updateMode !== true) recordFreshHostCodegraphMarkers(env, ['antigravity']);
+      recordFreshHostCodegraphMarkers(env, ['antigravity']);
       return result;
     }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger] });
   } catch (error) {
@@ -1855,7 +1855,9 @@ class RuntimeSetupFailure extends Error {
 export function runGlobalRuntimeSetup(opts: GlobalRuntimeOptions = {}): GlobalRuntimeResult {
   const env = opts.env ?? process.env;
   requireHome(env);
-  assertCodegraphRetirementGate(env, opts.target ?? 'both');
+  if (opts.transaction === undefined) {
+    assertCodegraphRetirementGate(env, runtimeCodegraphGateHosts(opts.target ?? 'both'));
+  }
   if (opts.transaction !== undefined) return withHostConfigFileTransaction(opts.transaction, () => runGlobalRuntimeSetupInTransaction(opts));
   if (opts.plugins === undefined) requireInstallState(env);
   const profile = opts.profile ?? readRecordedInstallState(env)?.profile ?? 'local';
@@ -2009,6 +2011,9 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     if (updateMode && opts.installSpec) steps.push(reconcileManagedRuntime(cwd, bunExecutable, env, opts.installSpec, plugins, true));
     if (updateMode && steps.some((step) => step.status === "failed")) return finalizeRuntimeResult(steps);
   }
+  if (hostAdapters && updateMode && opts.installCli !== false && opts.installSpec) {
+    migrateRuntimeHostConfig(env);
+  }
 
   if (updateMode && profile === 'local') {
     const seatsCheck = verifySeatsConfiguration(env);
@@ -2144,8 +2149,8 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     const retirement = retireFleet(env, opts.transaction);
     if (retirement) steps.push(retirement);
   }
-  if (!updateMode && opts.transaction !== undefined && steps.every(step => step.status !== 'failed')) {
-    recordFreshHostCodegraphMarkers(env, hostIds(target));
+  if (opts.transaction !== undefined && steps.every(step => step.status !== 'failed')) {
+    recordFreshHostCodegraphMarkers(env, runtimeCodegraphGateHosts(target));
   }
   // Last, and only after every other step passed: a failed update keeps the previous command.
   if (updateMode && steps.every(step => step.status !== 'failed')) steps.push(retireCliLink(env));

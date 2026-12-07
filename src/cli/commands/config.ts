@@ -8,7 +8,7 @@ import { HostConfigError } from '../../core/host-config/types';
 import { isPathInside } from '../../effects/path-containment';
 import { collectRetired, configDiff, configStatus, type ConfigStatus, type FragmentDiff, type GcResult } from '../../effects/host-config/inspect';
 import { hostConfigPaths, hostPathKey, observeFile, readLedger, readProjectedLedger } from '../../effects/host-config/store';
-import { migrateInstallState, planInstallStateMigration } from '../installer/install-state-migration';
+import { assertNoActiveLegacyCodegraphReceiptsForPaths, migrateInstallState, planInstallStateMigration } from '../installer/install-state-migration';
 import { exitCodeOf, revertItem, type UninstallItem } from '../installer/uninstall';
 
 /**
@@ -77,6 +77,7 @@ export function runConfigRestore(env: NodeJS.ProcessEnv, path: string | undefine
       if (path === undefined) throw new HostConfigError('host_config_invalid_path', 'name a file, or a repository with --repo');
       const paths = hostConfigPaths(env);
       const target = resolveUserConfigFile(env, path, paths);
+      assertNoActiveLegacyCodegraphReceiptsForPaths(env, [path, target]);
       const gate = openHostConfigGate({ env, preview: options.dryRun === true });
       const others = options.owner === undefined ? [] : (options.dryRun ? readProjectedLedger : readLedger)(paths).fragments.filter((entry) => entry.file === target && entry.owner !== options.owner);
       const entries = gate.revert([path], options.owner === undefined ? {} : { owner: options.owner });

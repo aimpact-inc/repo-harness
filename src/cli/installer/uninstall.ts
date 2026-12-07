@@ -14,7 +14,7 @@ import { installStatePendingMigration, migrateInstallState, planInstallStateMigr
 import type { PathRecord } from '../../core/host-config/types';
 import { antigravityDirMatches, partitionPathRecords, pathRecordRoot, pathRecordsDigest, readPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
 import { InstallStateError, installProfileStatePath } from '../../effects/host-config/install-state';
-import { assertConfigurationPath, configurationReceiptPath, hostConfigurationRoot, writePrivateConfiguration } from './configuration-ownership';
+import { assertConfigurationPath, codegraphRetirementRecoveryCommand, configurationReceiptPath, hostConfigurationRoot, writePrivateConfiguration } from './configuration-ownership';
 import { migrateCodexConfigRecords, planCodexConfigMigration, previewAdoptedRevert } from './codex-config-migration';
 import { migrateJsonConfigRecords, planJsonConfigMigration, previewJsonAdoptedRevert } from './json-config-migration';
 import { UNVERIFIED_INSTALLER_RANGES } from '../../effects/host-config/delegated';
@@ -137,8 +137,8 @@ function readUninstallState(opts: UninstallOptions) {
   assertConfigurationPath(installProfileStatePath(env), home);
   const lock = providerSkillLock(home, env);
   const files = hostConfigFiles(home, opts.target);
-  const codexMigration = files.codex ? planCodexConfigMigration(env) : null;
-  const jsonMigration = files.json.length ? planJsonConfigMigration(env, files.json) : null;
+  const codexMigration = files.codex ? planCodexConfigMigration(env, { allowUnmigratedCodegraph: true }) : null;
+  const jsonMigration = files.json.length ? planJsonConfigMigration(env, files.json, { allowUnmigratedCodegraph: true }) : null;
   // A dry run sees both legacy state and a standalone fleet receipt as the migration would leave them.
   const projected = opts.dryRun ? planInstallStateMigration(env) : null;
   const state = projected?.state ?? readInstallState(env);
@@ -320,10 +320,16 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   try {
     if (!opts.dryRun) migrateInstallState(env);
     const targets = hostConfigFiles(home, opts.target);
-    if (!opts.dryRun && targets.codex) migrateCodexConfigRecords(env);
-    if (!opts.dryRun && targets.json.length) migrateJsonConfigRecords(env, targets.json);
+    if (!opts.dryRun && targets.codex) migrateCodexConfigRecords(env, { allowUnmigratedCodegraph: true });
+    if (!opts.dryRun && targets.json.length) migrateJsonConfigRecords(env, targets.json, { allowUnmigratedCodegraph: true });
     ({ state, records, piPackages, lock, files, codexMigration, jsonMigration } = readUninstallState(opts));
   } catch (error) { items.push(failedRead(error, configurationReceiptPath(home))); return result(); }
+  for (const entry of [...(codexMigration?.unmigratedCodegraph ?? []), ...(jsonMigration?.unmigratedCodegraph ?? [])]) {
+    unresolved(
+      entry.path,
+      `unmigrated legacy CodeGraph receipt (${entry.selector}) kept untouched; run: ${codegraphRetirementRecoveryCommand([entry.host], state !== null)} to clean it up, then rerun rh uninstall`,
+    );
+  }
 
   const gate = openHostConfigGate({ env, preview: opts.dryRun === true });
   // The Skills CLI lock is a staging file: its recorded entries go with a full uninstall only.

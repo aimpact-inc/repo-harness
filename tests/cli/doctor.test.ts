@@ -1525,6 +1525,36 @@ describe('doctor command (Phase 1C)', () => {
         detail: 'recorded for claude (0.40.1)',
       });
 
+      // Absent recorded ~/.claude.json on an unmarked host directs rh config restore before the 0.40.2 update; a dangling symlink also directs repairing/removing it.
+      const ledgerPathBeforeRestoreHint = hostConfigPaths(env).ledger;
+      const savedLedger = fs.readFileSync(ledgerPathBeforeRestoreHint, 'utf8');
+      const unmarkedClaude = JSON.parse(savedLedger);
+      delete unmarkedClaude.codegraph_retired.claude;
+      fs.writeFileSync(ledgerPathBeforeRestoreHint, JSON.stringify(unmarkedClaude));
+      fs.rmSync(claudeJson);
+      expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'warn',
+        detail: expect.stringMatching(/rh config restore .*&& rh update --version 0\.40\.2/),
+      });
+      if (process.platform !== 'win32') {
+        const aliasTarget = path.join(home, 'dotfiles-claude.json');
+        fs.writeFileSync(aliasTarget, '{"numStartups":1}\n');
+        fs.symlinkSync(aliasTarget, claudeJson);
+        openHostConfigGate({ env }).apply([
+          { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
+        ]);
+        fs.rmSync(aliasTarget);
+        expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
+          id: 'codegraph-retirement',
+          status: 'warn',
+          detail: expect.stringMatching(/repair or remove the dangling symlink.*rh config restore .*&& rh update --version 0\.40\.2/),
+        });
+        fs.rmSync(claudeJson);
+      }
+      fs.writeFileSync(ledgerPathBeforeRestoreHint, savedLedger);
+      fs.writeFileSync(claudeJson, '{"numStartups":1,"mcpServers":{"codegraph":{"command":"/custom/codegraph"}}}\n');
+
       const ledgerPath = hostConfigPaths(env).ledger;
       const malformed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
       malformed.codegraph_retired.codex = { host: 'claude', release: '0.40.1', at: '2026-12-07T10:20:00.000Z' };

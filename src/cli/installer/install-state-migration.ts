@@ -1,9 +1,8 @@
 import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
-import { parseTomlText } from '../../core/evidence/file-syntax';
 import { isRecord } from '../../core/evidence/is-record';
 import { jsonFragment } from '../../core/host-config/json-fragment';
+import { tomlFragment } from '../../core/host-config/toml-fragment';
 import { CODEGRAPH_RETIREMENT_HOSTS, HostConfigError, type CodegraphRetirementHost, type FragmentRecord, type HostConfigLedger, type PathRecord } from '../../core/host-config/types';
 import {
   antigravityGlobalRulesHostPath,
@@ -20,7 +19,7 @@ import { partitionPathRecords, pathRecordHost, pathRecordIsCurrent, pathRecordKe
 import { adoptedIdentity } from '../../effects/host-config/whole-path';
 import { isPathInside } from '../../effects/path-containment';
 import { migrateCodexConfigRecords } from './codex-config-migration';
-import { codegraphRetirementGateError, configurationReceiptPath, hostConfigurationRoot, readRawConfigurationReceipt } from './configuration-ownership';
+import { codegraphRetirementGateError, configurationReceiptPath, hostConfigurationRoot, readRawConfigurationReceipt, type CodegraphRecoveryHints } from './configuration-ownership';
 import { agentFleetTargetPaths, fleetReceiptPath, isHistoricalRetiredAgentRecord, isHistoricalRetiredWazaRuleRecord, isLegacyOwnershipSurface, recoverRetiredAgentFleet, recoverRetiredWazaRules, retiredAgentFleetTargets, retiredAgentRecordCheck, retiredWazaRuleRecordCheck, validPiPackage, writeState, type InstallState } from './install-profile';
 import { enabledPlugins, installProfileStatePath, InstallStateError, invalidOwnership, parseProtocol3InstallState, parseProtocol4InstallState, readRawInstallState, type InstallProfile, type Protocol3Snapshot, type RecordedInstallSnapshot } from '../../effects/host-config/install-state';
 import { requireHome } from '../../effects/repo-harness-home';
@@ -44,6 +43,7 @@ export function installStatePendingMigration(env: NodeJS.ProcessEnv): boolean {
 }
 
 export type CodegraphRetirementGateTarget = CodegraphRetirementHost | 'both';
+export type CodegraphRetirementGateScope = CodegraphRetirementGateTarget | readonly CodegraphRetirementHost[];
 
 export interface HostCodegraphRetirementIssue {
   readonly host: CodegraphRetirementHost;
@@ -51,8 +51,25 @@ export interface HostCodegraphRetirementIssue {
   readonly detail: string;
 }
 
-function retirementTargetHosts(target: CodegraphRetirementGateTarget): readonly CodegraphRetirementHost[] {
-  return target === 'both' ? CODEGRAPH_RETIREMENT_HOSTS : [target];
+/**
+ * Actual host write set for full runtime operations (`rh install`, `rh update`,
+ * candidate reconciliation). Full runtime setup installs/retires the agent
+ * fleet on both Codex and Claude even when `--target codex|claude` is passed.
+ */
+export function runtimeCodegraphGateHosts(target: CodegraphRetirementGateTarget): readonly CodegraphRetirementHost[] {
+  if (target === 'antigravity') return ['antigravity'];
+  if (target === 'both') return CODEGRAPH_RETIREMENT_HOSTS;
+  return ['codex', 'claude'];
+}
+
+/** Actual host write set for adapter-only operations (`rh install --location global`, targeted Antigravity). */
+export function adapterCodegraphGateHosts(target: CodegraphRetirementGateTarget): readonly CodegraphRetirementHost[] {
+  return target === 'both' ? ['codex', 'claude'] : [target];
+}
+
+function retirementScopeHosts(scope: CodegraphRetirementGateScope): readonly CodegraphRetirementHost[] {
+  if (typeof scope !== 'string') return [...new Set(scope)];
+  return scope === 'both' ? CODEGRAPH_RETIREMENT_HOSTS : [scope];
 }
 
 function isRetiredPre040CodegraphBinaryPath(path: string, env: NodeJS.ProcessEnv): boolean {
@@ -79,15 +96,14 @@ function codegraphFragmentHost(
   home: string,
 ): CodegraphRetirementHost | null {
   if (fragment.owner !== 'architecture') return null;
+  const agyMcpHost = antigravityMcpConfigHostPath(env, paths);
+  const agyMcpRaw = antigravityMcpConfigPath(env);
+  if (fragment.file === agyMcpHost || fragment.file === agyMcpRaw) {
+    return 'antigravity';
+  }
   if (matchesHostFile(fragment.file, join(home, '.codex', 'config.toml'), paths)
     || (fragment.selector.startsWith('mcp_servers.') && fragment.selector !== 'mcp_servers.repo_harness')) {
     return 'codex';
-  }
-  const agyMcpHost = antigravityMcpConfigHostPath(env, paths);
-  const agyMcpRaw = antigravityMcpConfigPath(env);
-  if (fragment.file === agyMcpHost || fragment.file === agyMcpRaw
-    || (basename(fragment.file) === 'mcp_config.json' && fragment.selector.startsWith('mcpServers.'))) {
-    return 'antigravity';
   }
   if (matchesHostFile(fragment.file, join(home, '.claude.json'), paths)
     || matchesHostFile(fragment.file, join(home, '.claude', 'settings.json'), paths)
@@ -99,18 +115,107 @@ function codegraphFragmentHost(
   return null;
 }
 
+function isRetirementHost(host: string | null): host is CodegraphRetirementHost {
+  return host === 'codex' || host === 'claude' || host === 'antigravity';
+}
+
+/** Map a legacy host config or surface path to its retirement host, or null when unrelated. */
+function legacyPathHost(
+  surfacePath: string,
+  env: NodeJS.ProcessEnv,
+  paths: HostConfigPaths,
+  home: string,
+): CodegraphRetirementHost | null {
+  const fromPathRoot = pathRecordHost(env, surfacePath);
+  if (isRetirementHost(fromPathRoot)) return fromPathRoot;
+  if (surfacePath === antigravityMcpConfigPath(env) || surfacePath === antigravityMcpConfigHostPath(env, paths)
+    || surfacePath === antigravityHostPath(env, paths) || surfacePath === antigravityGlobalRulesHostPath(env, paths)) {
+    return 'antigravity';
+  }
+  if (matchesHostFile(surfacePath, join(home, '.codex', 'config.toml'), paths)
+    || matchesHostFile(surfacePath, join(home, '.codex', 'hooks.json'), paths)
+    || matchesHostFile(surfacePath, join(home, '.codex', 'AGENTS.md'), paths)) {
+    return 'codex';
+  }
+  if (matchesHostFile(surfacePath, join(home, '.claude.json'), paths)
+    || matchesHostFile(surfacePath, join(home, '.claude', 'settings.json'), paths)
+    || matchesHostFile(surfacePath, join(home, '.claude', 'CLAUDE.md'), paths)) {
+    return 'claude';
+  }
+  const codexRoot = resolveFileOrNull(paths, join(home, '.codex'));
+  if (codexRoot !== null && isPathInside(codexRoot, surfacePath)) return 'codex';
+  const claudeRoot = resolveFileOrNull(paths, join(home, '.claude'));
+  if (claudeRoot !== null && isPathInside(claudeRoot, surfacePath)) return 'claude';
+  return null;
+}
+
 /**
- * Hosts covered by this install from the host-config ledger and path records,
- * intersected with `target`. Never probes the filesystem to guess whether a
- * host is installed.
+ * Read-only host projection from validated legacy ownership stores (protocol-3
+ * `install-state.json` manifest, `agent-fleet-user-managed.json`, and active
+ * `configuration-restore.json` entries) so the gate sees legacy hosts before
+ * any migration or write runs.
+ */
+function legacyRecordedCodegraphHosts(
+  env: NodeJS.ProcessEnv,
+  paths: HostConfigPaths,
+): Set<CodegraphRetirementHost> {
+  const hosts = new Set<CodegraphRetirementHost>();
+  const home = requireHome(env);
+  const statePath = installProfileStatePath(env);
+  const rawState = readRawInstallState(env);
+  const legacy = parseProtocol3InstallState(rawState, statePath);
+  if (legacy !== null) {
+    const surfaces = [
+      ...checkedManifest(env, legacy.current, statePath),
+      ...(legacy.previous ? checkedManifest(env, legacy.previous, statePath) : []),
+    ];
+    for (const surface of surfaces) {
+      if (typeof surface.path !== 'string') continue;
+      const host = legacyPathHost(surface.path, env, paths, home);
+      if (host !== null) hosts.add(host);
+    }
+  }
+  const fleet = readFleetReceipt(env);
+  if (fleet !== null) {
+    for (const filePath of fleet.keys()) {
+      const host = legacyPathHost(filePath, env, paths, home);
+      if (host !== null) hosts.add(host);
+    }
+  }
+  const rawReceipt = readRawConfigurationReceipt(home);
+  if (isRecord(rawReceipt) && rawReceipt.protocol === 1) {
+    if (Array.isArray(rawReceipt.changes)) {
+      for (const entry of rawReceipt.changes) {
+        if (!isRecord(entry) || entry.active !== true || typeof entry.path !== 'string') continue;
+        const host = legacyPathHost(entry.path, env, paths, home);
+        if (host !== null) hosts.add(host);
+      }
+    }
+    if (isRecord(rawReceipt.pending) && Array.isArray(rawReceipt.pending.before)) {
+      for (const entry of rawReceipt.pending.before) {
+        if (!isRecord(entry) || typeof entry.path !== 'string') continue;
+        const host = legacyPathHost(entry.path, env, paths, home);
+        if (host !== null) hosts.add(host);
+      }
+    }
+  }
+  return hosts;
+}
+
+/**
+ * Hosts covered by this install from the host-config ledger, path records, and
+ * validated legacy ownership stores (protocol-3 manifest, fleet receipt, active
+ * configuration receipts), intersected with `scope`. Never probes unrecorded
+ * host files on disk to guess whether a host is installed.
  */
 export function recordedCodegraphRetirementHosts(
   env: NodeJS.ProcessEnv,
   paths: HostConfigPaths,
   ledger: HostConfigLedger,
-  target: CodegraphRetirementGateTarget,
+  scope: CodegraphRetirementGateScope,
+  options: { readonly includeLegacy?: boolean } = {},
 ): CodegraphRetirementHost[] {
-  const allowed = retirementTargetHosts(target);
+  const allowed = retirementScopeHosts(scope);
   const home = requireHome(env);
   const recordedFiles = new Set<string>([
     ...Object.keys(ledger.files),
@@ -121,11 +226,12 @@ export function recordedCodegraphRetirementHosts(
     const host = codegraphFragmentHost(fragment, env, paths, home);
     if (host !== null) fragmentHosts.add(host);
   }
+  const legacyHosts = options.includeLegacy === false ? new Set<CodegraphRetirementHost>() : legacyRecordedCodegraphHosts(env, paths);
   const hasPathHost = (host: CodegraphRetirementHost) => Object.values(ledger.paths).some((record) => record.host === host);
   const hasAnyFile = (candidates: readonly string[]) => candidates.some((file) => recordedFiles.has(file));
   const hasFileUnder = (root: string | null) => root !== null && [...recordedFiles].some((file) => isPathInside(root, file));
   return allowed.filter((host) => {
-    if (hasPathHost(host) || fragmentHosts.has(host)) return true;
+    if (hasPathHost(host) || fragmentHosts.has(host) || legacyHosts.has(host)) return true;
     if (recordedFiles.size === 0) return false;
     if (host === 'codex') {
       const codexFiles = [
@@ -151,45 +257,13 @@ export function recordedCodegraphRetirementHosts(
   });
 }
 
-/**
- * Read-only locator for a recorded `[mcp_servers.codegraph]` table in
- * `~/.codex/config.toml`. Returns the complete table span text, `null` when
- * absent, or throws when the file is unparseable or the table spelling cannot
- * be isolated unambiguously.
- */
-function locateRecordedCodexCodegraphTable(content: string): string | null {
-  const rest = parseTomlText(content, null) as Record<string, unknown>;
-  const servers = isRecord(rest.mcp_servers) ? { ...rest.mcp_servers } : undefined;
-  const value = servers?.codegraph;
-  if (value === undefined) return null;
-  if (servers) {
-    delete servers.codegraph;
-    if (Object.keys(servers).length === 0) delete rest.mcp_servers;
-    else rest.mcp_servers = servers;
-  }
-  const pattern = /^[ \t]*\[mcp_servers\.codegraph\][^\S\r\n]*(?:\r?\n|$)[\s\S]*?(?=^\s*\[|(?![\s\S]))/gm;
-  const matches = [...content.matchAll(pattern)];
-  if (matches.length !== 1) {
-    throw new HostConfigError('host_config_invalid_state', 'unsupported TOML spelling for mcp_servers.codegraph');
-  }
-  let start = matches[0]!.index!;
-  const end = start + matches[0]![0].length;
-  if (end === content.length && !content.endsWith('\n') && content[start - 1] === '\n') {
-    start -= content[start - 2] === '\r' ? 2 : 1;
-  }
-  if (!isDeepStrictEqual(parseTomlText(content.slice(0, start) + content.slice(end), null), rest)) {
-    throw new HostConfigError('host_config_invalid_state', 'ambiguous TOML fragment for mcp_servers.codegraph');
-  }
-  return content.slice(start, end);
-}
-
-function isDanglingRequestedLink(
+function findDanglingRequestedLink(
   host: CodegraphRetirementHost,
   fragment: FragmentRecord,
   env: NodeJS.ProcessEnv,
   paths: HostConfigPaths,
   home: string,
-): boolean {
+): string | null {
   const candidates = host === 'codex'
     ? [join(home, '.codex', 'config.toml')]
     : host === 'claude'
@@ -198,9 +272,9 @@ function isDanglingRequestedLink(
   for (const candidate of candidates) {
     const stat = lstatSync(candidate, { throwIfNoEntry: false });
     if (!stat?.isSymbolicLink()) continue;
-    if (resolveFileOrNull(paths, candidate) === fragment.file) return true;
+    if (resolveFileOrNull(paths, candidate) === fragment.file) return candidate;
   }
-  return false;
+  return null;
 }
 
 /**
@@ -215,7 +289,7 @@ function inspectRecordedCodegraphFragment(
   home: string,
   host: CodegraphRetirementHost,
   fragment: FragmentRecord,
-): { readonly state: 'absent' | 'edited' | 'intact' | 'uninspectable'; readonly reason?: string } {
+): { readonly state: 'absent' | 'edited' | 'intact' | 'uninspectable'; readonly reason?: string; readonly danglingLinkPath?: string } {
   if (fragment.inserted === '') return { state: 'edited' };
   if (host === 'antigravity') {
     try { checkAntigravityPath(fragment.file); }
@@ -223,8 +297,9 @@ function inspectRecordedCodegraphFragment(
   }
   const { observation, bytes } = observeFile(fragment.file);
   if (!observation.existed) {
-    return isDanglingRequestedLink(host, fragment, env, paths, home)
-      ? { state: 'uninspectable', reason: 'dangling symlink' }
+    const dangling = findDanglingRequestedLink(host, fragment, env, paths, home);
+    return dangling !== null
+      ? { state: 'uninspectable', reason: 'dangling symlink', danglingLinkPath: dangling }
       : { state: 'absent' };
   }
   if (observation.type !== 'file' || bytes === null) {
@@ -238,8 +313,9 @@ function inspectRecordedCodegraphFragment(
       return { state: 'uninspectable', reason: `unsupported Codex selector ${fragment.selector}` };
     }
     try {
-      const actual = locateRecordedCodexCodegraphTable(content);
-      if (actual === null) return { state: 'absent' };
+      const range = tomlFragment.locate(content, fragment.selector);
+      if (range === null) return { state: 'absent' };
+      const actual = content.slice(range.start, range.end);
       return actual === fragment.inserted ? { state: 'intact' } : { state: 'edited' };
     } catch (error) {
       return { state: 'uninspectable', reason: error instanceof Error ? error.message : String(error) };
@@ -255,71 +331,82 @@ function inspectRecordedCodegraphFragment(
   }
 }
 
-function legacySurfaceHost(surfacePath: string, home: string, env: NodeJS.ProcessEnv): CodegraphRetirementHost | null {
-  if (surfacePath === join(home, '.codex', 'config.toml')) return 'codex';
-  if (surfacePath === join(home, '.claude.json') || surfacePath === join(home, '.claude', 'settings.json')) return 'claude';
-  if (surfacePath === antigravityMcpConfigPath(env)) return 'antigravity';
-  return null;
-}
-
 /**
- * Rejects protocol-3 manifests and active protocol-1 receipts that still hold
- * unmigrated CodeGraph records; this release cannot migrate those legacy
- * formats and requires passing through 0.40.2 first.
+ * Rejects protocol-3 manifests that still hold unmigrated CodeGraph records.
+ * `install-state.json` is migrated as a single file, so any unmigrated
+ * CodeGraph surface in the manifest blocks protocol-3 conversion until 0.40.2
+ * retires it.
  */
-function assertNoUnmigratedLegacyMigrationRecords(
-  env: NodeJS.ProcessEnv,
-  scopeHosts: readonly CodegraphRetirementHost[] = CODEGRAPH_RETIREMENT_HOSTS,
-): void {
+function assertNoUnmigratedProtocol3CodegraphManifest(env: NodeJS.ProcessEnv): void {
   const statePath = installProfileStatePath(env);
   const rawState = readRawInstallState(env);
   const hasInstallState = rawState !== undefined;
   const home = hostConfigurationRoot(env);
+  const paths = hostConfigPaths(env);
   const legacy = parseProtocol3InstallState(rawState, statePath);
-  if (legacy !== null) {
-    for (const surface of [...legacy.current.manifest, ...(legacy.previous?.manifest ?? [])]) {
-      if (!isRecord(surface) || surface.owner !== 'architecture' || typeof surface.path !== 'string') continue;
-      if (typeof surface.managed_marker === 'string' && surface.managed_marker.endsWith('-config-projection')) {
-        const host = legacySurfaceHost(surface.path, home, env);
-        if (host !== null && !scopeHosts.includes(host)) continue;
-        throw codegraphRetirementGateError(
-          host ? [host] : scopeHosts,
-          `unmigrated protocol-3 CodeGraph record (${surface.managed_marker} in ${surface.path})`,
-          statePath,
-          hasInstallState,
-        );
-      }
-      if (isRetiredPre040CodegraphBinaryPath(surface.path, env)) {
-        throw codegraphRetirementGateError(
-          scopeHosts,
-          `unmigrated protocol-3 CodeGraph surface (${surface.path})`,
-          statePath,
-          hasInstallState,
-        );
-      }
+  if (legacy === null) return;
+  for (const surface of [...legacy.current.manifest, ...(legacy.previous?.manifest ?? [])]) {
+    if (!isRecord(surface) || surface.owner !== 'architecture' || typeof surface.path !== 'string') continue;
+    if (typeof surface.managed_marker === 'string' && surface.managed_marker.endsWith('-config-projection')) {
+      const host = legacyPathHost(surface.path, env, paths, home);
+      throw codegraphRetirementGateError(
+        host ? [host] : CODEGRAPH_RETIREMENT_HOSTS,
+        `unmigrated protocol-3 CodeGraph record (${surface.managed_marker} in ${surface.path})`,
+        statePath,
+        hasInstallState,
+      );
     }
-  }
-
-  const receiptPath = configurationReceiptPath(home);
-  const rawReceipt = readRawConfigurationReceipt(home);
-  if (isRecord(rawReceipt) && rawReceipt.protocol === 1 && Array.isArray(rawReceipt.changes)) {
-    const codexPath = join(home, '.codex', 'config.toml');
-    const claudePaths = new Set([join(home, '.claude.json'), join(home, '.claude', 'settings.json')]);
-    for (const entry of rawReceipt.changes) {
-      if (!isRecord(entry) || entry.active !== true || typeof entry.selector !== 'string' || typeof entry.path !== 'string') continue;
-      if (scopeHosts.includes('codex') && entry.path === codexPath && entry.selector.startsWith('mcp_servers.') && entry.selector !== 'mcp_servers.repo_harness') {
-        throw codegraphRetirementGateError(['codex'], `unmigrated CodeGraph receipt (${entry.selector} in ${entry.path})`, receiptPath, hasInstallState);
-      }
-      if (scopeHosts.includes('claude') && claudePaths.has(entry.path) && (entry.selector.startsWith('mcpServers.') || entry.selector.startsWith('allowedTools.'))) {
-        throw codegraphRetirementGateError(['claude'], `unmigrated CodeGraph receipt (${entry.selector} in ${entry.path})`, receiptPath, hasInstallState);
-      }
+    if (isRetiredPre040CodegraphBinaryPath(surface.path, env)) {
+      throw codegraphRetirementGateError(
+        CODEGRAPH_RETIREMENT_HOSTS,
+        `unmigrated protocol-3 CodeGraph surface (${surface.path})`,
+        statePath,
+        hasInstallState,
+      );
     }
   }
 }
 
+/** Rejects active legacy CodeGraph entries in `configuration-restore.json` matching `scopeHosts` and (when provided) `onlyPaths`. */
+function assertNoActiveLegacyCodegraphReceipts(
+  env: NodeJS.ProcessEnv,
+  scopeHosts: readonly CodegraphRetirementHost[],
+  onlyPaths?: ReadonlySet<string>,
+): void {
+  const hasInstallState = readRawInstallState(env) !== undefined;
+  const home = hostConfigurationRoot(env);
+  const paths = hostConfigPaths(env);
+  const receiptPath = configurationReceiptPath(home);
+  const rawReceipt = readRawConfigurationReceipt(home);
+  if (!isRecord(rawReceipt) || rawReceipt.protocol !== 1 || !Array.isArray(rawReceipt.changes)) return;
+  const codexPath = join(home, '.codex', 'config.toml');
+  const claudePaths = new Set([join(home, '.claude.json'), join(home, '.claude', 'settings.json')]);
+  for (const entry of rawReceipt.changes) {
+    if (!isRecord(entry) || entry.active !== true || typeof entry.selector !== 'string' || typeof entry.path !== 'string') continue;
+    if (onlyPaths !== undefined) {
+      const resolvedEntry = resolveFileOrNull(paths, entry.path) ?? entry.path;
+      if (!onlyPaths.has(entry.path) && !onlyPaths.has(resolvedEntry)) continue;
+    }
+    if (scopeHosts.includes('codex') && entry.path === codexPath && entry.selector.startsWith('mcp_servers.') && entry.selector !== 'mcp_servers.repo_harness') {
+      throw codegraphRetirementGateError(['codex'], `unmigrated CodeGraph receipt (${entry.selector} in ${entry.path})`, receiptPath, hasInstallState);
+    }
+    if (scopeHosts.includes('claude') && claudePaths.has(entry.path) && (entry.selector.startsWith('mcpServers.') || entry.selector.startsWith('allowedTools.'))) {
+      throw codegraphRetirementGateError(['claude'], `unmigrated CodeGraph receipt (${entry.selector} in ${entry.path})`, receiptPath, hasInstallState);
+    }
+  }
+}
+
+/** Rejects active legacy CodeGraph receipts only for the specific resolved/raw paths that a restore targets. */
+export function assertNoActiveLegacyCodegraphReceiptsForPaths(
+  env: NodeJS.ProcessEnv,
+  targets: readonly string[],
+): void {
+  assertNoActiveLegacyCodegraphReceipts(env, CODEGRAPH_RETIREMENT_HOSTS, new Set(targets));
+}
+
 /**
  * Evaluate the per-host CodeGraph retirement gate for every recorded host in
- * `target`: a recorded host passes only when BOTH (a) `ledger.codegraph_retired.<host>`
+ * `scope`: a recorded host passes only when BOTH (a) `ledger.codegraph_retired.<host>`
  * is present, and (b) the ledger holds no intact (or uninspectable) rh-recorded
  * CodeGraph fragment for that host. Never inspects install-state or package versions.
  */
@@ -327,21 +414,41 @@ export function inspectHostCodegraphRetirement(
   env: NodeJS.ProcessEnv,
   paths: HostConfigPaths,
   ledger: HostConfigLedger,
-  target: CodegraphRetirementGateTarget = 'both',
-): { readonly hosts: readonly CodegraphRetirementHost[]; readonly issues: readonly HostCodegraphRetirementIssue[] } {
-  const hosts = recordedCodegraphRetirementHosts(env, paths, ledger, target);
+  scope: CodegraphRetirementGateScope = 'both',
+): {
+  readonly hosts: readonly CodegraphRetirementHost[];
+  readonly issues: readonly HostCodegraphRetirementIssue[];
+  readonly recoveryHints: CodegraphRecoveryHints;
+} {
+  const hosts = recordedCodegraphRetirementHosts(env, paths, ledger, scope);
   const home = requireHome(env);
   const issues: HostCodegraphRetirementIssue[] = [];
+  const absentRestorePaths: string[] = [];
+  const danglingLinkPaths: string[] = [];
   for (const host of hosts) {
+    const hostFragments = ledger.fragments.filter((fragment) => codegraphFragmentHost(fragment, env, paths, home) === host);
     if (ledger.codegraph_retired?.[host] === undefined) {
       issues.push({
         host,
         reason: 'missing_marker',
         detail: `${host} is missing retirement marker codegraph_retired.${host}`,
       });
+      // Inspect recorded architecture fragments even while unmarked so recovery guidance handles absent files, unlinked aliases, and dangling links that 0.40.2 owner-filtered revert cannot clear alone.
+      for (const fragment of hostFragments) {
+        const checked = inspectRecordedCodegraphFragment(env, paths, home, host, fragment);
+        const claudeRootAliasMoved = host === 'claude'
+          && (fragment.selector === 'mcpServers.codegraph' || fragment.selector === 'allowedTools.codegraph')
+          && resolveFileOrNull(paths, join(home, '.claude.json')) !== fragment.file;
+        if ((checked.state === 'absent' || claudeRootAliasMoved) && host !== 'antigravity') {
+          absentRestorePaths.push(fragment.file);
+        }
+        if (checked.danglingLinkPath !== undefined) {
+          danglingLinkPaths.push(checked.danglingLinkPath);
+          if (host !== 'antigravity') absentRestorePaths.push(fragment.file);
+        }
+      }
       continue;
     }
-    const hostFragments = ledger.fragments.filter((fragment) => codegraphFragmentHost(fragment, env, paths, home) === host);
     for (const fragment of hostFragments) {
       const checked = inspectRecordedCodegraphFragment(env, paths, home, host, fragment);
       if (checked.state === 'intact') {
@@ -351,6 +458,10 @@ export function inspectHostCodegraphRetirement(
           detail: `${host} still holds an intact rh-recorded CodeGraph entry (${fragment.selector} in ${fragment.file})`,
         });
       } else if (checked.state === 'uninspectable') {
+        if (checked.danglingLinkPath !== undefined) {
+          danglingLinkPaths.push(checked.danglingLinkPath);
+          if (host !== 'antigravity') absentRestorePaths.push(fragment.file);
+        }
         issues.push({
           host,
           reason: 'uninspectable_record',
@@ -359,21 +470,29 @@ export function inspectHostCodegraphRetirement(
       }
     }
   }
-  return { hosts, issues };
+  return {
+    hosts,
+    issues,
+    recoveryHints: {
+      ...(absentRestorePaths.length ? { absentRestorePaths: [...new Set(absentRestorePaths)] } : {}),
+      ...(danglingLinkPaths.length ? { danglingLinkPaths: [...new Set(danglingLinkPaths)] } : {}),
+    },
+  };
 }
 
 /**
  * Read-only fail-closed gate for install, update, and candidate reconciliation
- * before any host or config write. Each recorded host in `target` passes only
+ * before any host or config write. Each recorded host in `scope` passes only
  * when the ledger has `codegraph_retired.<host>` AND holds no intact (or
  * uninspectable) rh-recorded CodeGraph record for that host.
  */
 export function assertCodegraphRetirementGate(
   env: NodeJS.ProcessEnv,
-  target: CodegraphRetirementGateTarget = 'both',
+  scope: CodegraphRetirementGateScope = 'both',
 ): void {
-  const scopeHosts = retirementTargetHosts(target);
-  assertNoUnmigratedLegacyMigrationRecords(env, scopeHosts);
+  const scopeHosts = retirementScopeHosts(scope);
+  assertNoUnmigratedProtocol3CodegraphManifest(env);
+  assertNoActiveLegacyCodegraphReceipts(env, scopeHosts);
   const ledgerPaths = hostConfigPaths(env);
   const ledger = readProjectedLedger(ledgerPaths, isLegacyIdentityExcluded);
   const hasInstallState = readRawInstallState(env) !== undefined;
@@ -382,18 +501,19 @@ export function assertCodegraphRetirementGate(
       throw codegraphRetirementGateError(scopeHosts, `unmigrated CodeGraph path record (${key})`, ledgerPaths.ledger, hasInstallState);
     }
   }
-  const { issues } = inspectHostCodegraphRetirement(env, ledgerPaths, ledger, target);
+  const { issues, recoveryHints } = inspectHostCodegraphRetirement(env, ledgerPaths, ledger, scopeHosts);
   if (issues.length === 0) return;
   const failingHosts = [...new Set(issues.map((issue) => issue.host))];
   const detail = issues.map((issue) => issue.detail).join('; ');
-  throw codegraphRetirementGateError(failingHosts, detail, ledgerPaths.ledger, hasInstallState);
+  throw codegraphRetirementGateError(failingHosts, detail, ledgerPaths.ledger, hasInstallState, recoveryHints);
 }
 
 /**
- * Record `codegraph_retired.<host>` for freshly installed hosts inside an
- * active install transaction. Only call after `assertCodegraphRetirementGate`
- * passed before any write (never during `rh update`), and only marks hosts
- * that now hold ledger records and carry no existing marker.
+ * Record `codegraph_retired.<host>` for fresh hosts inside an active host
+ * transaction. Only call after `assertCodegraphRetirementGate` passed before
+ * any write: any host in `hosts` that now holds ledger records and carries no
+ * existing marker is guaranteed to be a fresh host that had no prior ownership
+ * before this run.
  */
 export function recordFreshHostCodegraphMarkers(
   env: NodeJS.ProcessEnv,
@@ -404,7 +524,7 @@ export function recordFreshHostCodegraphMarkers(
   const gate = openHostConfigGate({ env });
   for (const host of hosts) {
     if (ledger.codegraph_retired?.[host] !== undefined) continue;
-    if (!recordedCodegraphRetirementHosts(env, paths, ledger, host).includes(host)) continue;
+    if (!recordedCodegraphRetirementHosts(env, paths, ledger, [host], { includeLegacy: false }).includes(host)) continue;
     gate.recordCodegraphRetired(host, PACKAGE_VERSION);
   }
 }
@@ -476,7 +596,7 @@ function checkedPiSources(env: NodeJS.ProcessEnv, snapshot: RecordedInstallSnaps
  * leaves a state that the next run migrates again.
  */
 export function migrateInstallState(env: NodeJS.ProcessEnv, parentTransaction?: string, profile?: InstallProfile): void {
-  assertNoUnmigratedLegacyMigrationRecords(env);
+  assertNoUnmigratedProtocol3CodegraphManifest(env);
   // The ledger gains its `paths` map before any gate or path-record write reads it; each repository ledger moves with it.
   migrateLedgerSchema(hostConfigPaths(env), isLegacyIdentityExcluded);
   recoverRetiredAgentFleet(env, parentTransaction);
@@ -505,7 +625,7 @@ export interface InstallStateMigrationPlan {
 }
 
 export function planInstallStateMigration(env: NodeJS.ProcessEnv): InstallStateMigrationPlan | null {
-  assertNoUnmigratedLegacyMigrationRecords(env);
+  assertNoUnmigratedProtocol3CodegraphManifest(env);
   const statePath = installProfileStatePath(env);
   const raw = readRawInstallState(env);
   const legacy = parseProtocol3InstallState(raw, statePath);

@@ -19,6 +19,13 @@ export interface CodexConfigMigration {
   /** Null when no old record is still active: only the old records go. */
   readonly adoption: HostConfigAdoption | null;
   readonly receipt: ConfigurationReceipt | null;
+  /** Active legacy CodeGraph receipt entries preserved when `allowUnmigratedCodegraph` is enabled (uninstall). */
+  readonly unmigratedCodegraph?: readonly { readonly path: string; readonly selector: string; readonly host: 'codex' }[];
+}
+
+export interface CodexConfigMigrationOptions {
+  /** Preserve active legacy CodeGraph receipt entries as unresolved instead of throwing (for uninstall). */
+  readonly allowUnmigratedCodegraph?: boolean;
 }
 
 interface OldFragment {
@@ -48,27 +55,45 @@ export function splitCodexReceiptEntries(raw: any, path: string): { entries: any
 }
 
 /** The receipt's TOML entries; every other entry stays for the JSON reader to validate. */
-function receiptFragments(raw: any, path: string, receiptPath: string, hasInstallState: boolean): { fragments: OldFragment[]; rest: ConfigurationReceipt | null } {
-  if (raw === null || !Array.isArray(raw?.changes)) return { fragments: [], rest: null };
+function receiptFragments(
+  raw: any,
+  path: string,
+  receiptPath: string,
+  hasInstallState: boolean,
+  options: CodexConfigMigrationOptions,
+): { fragments: OldFragment[]; rest: ConfigurationReceipt | null; unmigratedCodegraph: { path: string; selector: string; host: 'codex' }[] } {
+  if (raw === null || !Array.isArray(raw?.changes)) return { fragments: [], rest: null, unmigratedCodegraph: [] };
   const pending = Array.isArray(raw.pending?.before) ? raw.pending.before.filter((entry: any) => entry?.path === path) : [];
   if (pending.length) {
     const selectors = pending.map((entry: any) => String(entry.selector)).join(', ');
     throw invalid(`interrupted Codex configuration change (${selectors}) in ${path}. Restore each fragment in that file from its value in the "pending" block of ${receiptPath}, then remove those entries from the block`);
   }
   const { entries, rest } = splitCodexReceiptEntries(raw, path);
-  if (!entries.length) return { fragments: [], rest: null };
+  if (!entries.length) return { fragments: [], rest: null, unmigratedCodegraph: [] };
   const fragments: OldFragment[] = [];
+  const kept: any[] = [];
+  const unmigratedCodegraph: { path: string; selector: string; host: 'codex' }[] = [];
   for (const entry of entries) {
     if (typeof entry.selector === 'string' && entry.selector.startsWith('mcp_servers.') && entry.selector !== 'mcp_servers.repo_harness') {
       if (typeof entry.active !== 'boolean') throw invalid(`invalid Codex configuration receipt entry: ${receiptPath}`);
-      if (entry.active) throw codegraphRetirementGateError(['codex'], `unmigrated CodeGraph receipt (${entry.selector} in ${path})`, receiptPath, hasInstallState);
+      if (entry.active) {
+        if (options.allowUnmigratedCodegraph) {
+          kept.push(entry);
+          unmigratedCodegraph.push({ path, selector: entry.selector, host: 'codex' });
+          continue;
+        }
+        throw codegraphRetirementGateError(['codex'], `unmigrated CodeGraph receipt (${entry.selector} in ${path})`, receiptPath, hasInstallState);
+      }
       continue;
     }
     if (!isCodexConfigSelector(entry.selector) || typeof entry.active !== 'boolean'
       || !isFragmentText(entry.before, entry.selector) || !isFragmentText(entry.installed, entry.selector)) throw invalid(`invalid Codex configuration receipt entry: ${receiptPath}`);
     if (entry.active) fragments.push({ selector: entry.selector, before: entry.before, installed: entry.installed });
   }
-  return { fragments, rest };
+  const nextRest = kept.length === entries.length
+    ? null
+    : { ...rest, changes: [...rest.changes, ...kept] };
+  return { fragments, rest: nextRest, unmigratedCodegraph };
 }
 
 function setFragment(content: string, selector: CodexConfigSelector, text: string | null): string {
@@ -93,15 +118,20 @@ function adoption(content: string, fragments: readonly OldFragment[]): HostConfi
 }
 
 /** Plan the migration without writing; null when no old record names the file. */
-export function planCodexConfigMigration(env: NodeJS.ProcessEnv): CodexConfigMigration | null {
+export function planCodexConfigMigration(env: NodeJS.ProcessEnv, options: CodexConfigMigrationOptions = {}): CodexConfigMigration | null {
   const home = hostConfigurationRoot(env);
   const path = join(home, '.codex', 'config.toml');
-  const receipt = receiptFragments(readRawConfigurationReceipt(home), path, configurationReceiptPath(home), existsSync(installProfileStatePath(env)));
+  const receipt = receiptFragments(readRawConfigurationReceipt(home), path, configurationReceiptPath(home), existsSync(installProfileStatePath(env)), options);
   const content = existsSync(path) ? readFileSync(path, 'utf8') : '';
   // The file's own spelling errors name the file.
   try {
-    if (!receipt.rest) return null;
-    return { path, adoption: adoption(content, receipt.fragments), receipt: receipt.rest };
+    if (!receipt.rest && receipt.unmigratedCodegraph.length === 0) return null;
+    return {
+      path,
+      adoption: adoption(content, receipt.fragments),
+      receipt: receipt.rest,
+      ...(receipt.unmigratedCodegraph.length ? { unmigratedCodegraph: receipt.unmigratedCodegraph } : {}),
+    };
   } catch (error) {
     if (!(error instanceof HostConfigError)) throw namingTomlFile(path, error);
     throw new HostConfigError(error.code, `${path}: ${error.message}`, { cause: error });
@@ -109,8 +139,8 @@ export function planCodexConfigMigration(env: NodeJS.ProcessEnv): CodexConfigMig
 }
 
 /** Run the migration once: the ledger records come first, then the old records go. A later run finds none. */
-export function migrateCodexConfigRecords(env: NodeJS.ProcessEnv): void {
-  const migration = planCodexConfigMigration(env);
+export function migrateCodexConfigRecords(env: NodeJS.ProcessEnv, options: CodexConfigMigrationOptions = {}): void {
+  const migration = planCodexConfigMigration(env, options);
   if (!migration) return;
   if (migration.adoption) openHostConfigGate({ env }).adopt(migration.path, migration.adoption);
   const home = hostConfigurationRoot(env);

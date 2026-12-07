@@ -149,27 +149,32 @@ test('a symlinked host root is followed: rh entries go from the linked hook file
  expect(runUserUninstall({target:'both',env}).exitCode).toBe(0);expect(Object.values(JSON.parse(readFileSync(join(home,'outside/hooks.json'),'utf8')).hooks).flat()).toEqual([]);expect(lstatSync(join(home,'.codex')).isSymbolicLink()).toBe(true);
 }));
 
-test('active legacy CodeGraph receipts fail closed with 0.40.2 recovery in dry-run and apply, while inactive CodeGraph receipts complete cleanly',()=>fixture((home,env)=>{
+test('active legacy CodeGraph receipts never block other-host uninstall or prevent removing other managed surfaces, while inactive CodeGraph receipts complete cleanly',()=>fixture((home,env)=>{
  const claudePath=join(home,'.claude.json');
  const codexPath=join(home,'.codex/config.toml');
+ const codexHooks=join(home,'.codex/hooks.json');
  const claudeContent=JSON.stringify({mcpServers:{codegraph:{command:'new'},user:{command:'keep'}},allowedTools:['user-tool','mcp__codegraph__*']});
  const codexContent='model = "user"\n[mcp_servers.codegraph]\ncommand = "cg"\n';
  put(home,'.claude.json',claudeContent);
  put(home,'.codex/config.toml',codexContent);
+ put(home,'.codex/hooks.json',JSON.stringify({hooks:buildManagedHooks('codex')}));
+ // Only a Codex active receipt exists: targeted Claude uninstall completes cleanly without touching Codex.
  put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[
-  {path:claudePath,selector:'mcpServers.codegraph',before:null,installed:JSON.stringify({command:'new'}),active:true},
   {path:codexPath,selector:'mcp_servers.codegraph',before:null,installed:'[mcp_servers.codegraph]\ncommand = "cg"\n',active:true},
  ]}));
- const before=tree(home);
- for(const dryRun of [true,false]){
-  const claudeResult=runUserUninstall({target:'claude',env,dryRun});
-  expect(claudeResult.status,String(dryRun)).toBe('partial');
-  expect(claudeResult.lines.join('\n'),String(dryRun)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
-  const codexResult=runUserUninstall({target:'codex',env,dryRun});
-  expect(codexResult.status,String(dryRun)).toBe('partial');
-  expect(codexResult.lines.join('\n'),String(dryRun)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
- }
- expect(tree(home)).toBe(before);
+ expect(runUserUninstall({target:'claude',env,dryRun:true}).status).toBe('complete');
+ expect(runUserUninstall({target:'claude',env}).status).toBe('complete');
+ expect(readFileSync(codexPath,'utf8')).toBe(codexContent);
+
+ // Codex uninstall keeps the active legacy CodeGraph receipt untouched as unresolved, but still removes managed hooks.
+ const codexPreview=runUserUninstall({target:'codex',env,dryRun:true});
+ expect(codexPreview.status).toBe('partial');
+ expect(codexPreview.lines.join('\n')).toContain('bun add -g repo-harness@0.40.2 --no-cache');
+ const codexApply=runUserUninstall({target:'codex',env});
+ expect(codexApply.status).toBe('partial');
+ expect(codexApply.lines.join('\n')).toContain('bun add -g repo-harness@0.40.2 --no-cache');
+ expect(Object.values(JSON.parse(readFileSync(codexHooks,'utf8')).hooks).flat()).toEqual([]);
+ expect(readFileSync(codexPath,'utf8')).toBe(codexContent);
 
  // Inactive CodeGraph receipts from earlier uninstalls do not block uninstall.
  put(home,'.repo-harness/configuration-restore.json',JSON.stringify({protocol:1,changes:[
@@ -543,13 +548,16 @@ test('a protocol 3 manifest with codegraph-config-projection fails closed with 0
  const content='model = "user"\n[mcp_servers.codegraph]\ncommand = "cg"\n';
  put(home,'.codex/config.toml',content);
  legacyProfile(home,path,'[mcp_servers.codegraph]\ncommand = "cg"');
- const before=tree(home);
+ const statePath=installStateFixturePath(env);
+ const beforeHosts=hostTree(home);
+ const beforeState=readFileSync(statePath,'utf8');
  for(const dryRun of [true,false]){
   const result=runUserUninstall({target:'both',env,dryRun});
   expect(result.exitCode,String(dryRun)).not.toBe(0);
   expect(result.lines.join('\n'),String(dryRun)).toContain('bun add -g repo-harness@0.40.2 --no-cache');
  }
- expect(tree(home)).toBe(before);
+ expect(hostTree(home)).toBe(beforeHosts);
+ expect(readFileSync(statePath,'utf8')).toBe(beforeState);
 }));
 test('a reverted record cannot delete a user same-value setting after no-op reinstall',()=>fixture((home,env)=>{
  const path=join(home,'.codex/config.toml');

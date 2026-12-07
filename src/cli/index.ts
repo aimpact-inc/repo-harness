@@ -13,7 +13,7 @@ import { hostConfigPaths } from '../effects/host-config/store';
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
 import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
-import { assertCodegraphRetirementGate, migrateInstallState, recordFreshHostCodegraphMarkers } from './installer/install-state-migration';
+import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, migrateInstallState, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from './installer/install-state-migration';
 import { PLUGIN_IDS, type PluginId } from '../core/skill-surface/plugin-manifest';
 import { writeAllSync } from '../effects/write-all-sync';
 import { runInit } from './commands/init';
@@ -147,6 +147,7 @@ function runTargetedAntigravityUpdate(
       const waza = retireWazaHostSurfaces(env, transaction, 'antigravity');
       const adapters = runAdapters(transaction);
       if (adapters.exitCode !== 0) throw new TargetedAdapterFailure(adapters);
+      recordFreshHostCodegraphMarkers(env, ['antigravity']);
       return { adapters, cleanup, waza };
     }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger] });
     cleanup?.();
@@ -196,15 +197,13 @@ export function buildProgram(): Command {
         withRuntimeTransactionLock(globalRuntimeScope(env), runtimeLock => {
           const installAntigravity = () => installAntigravityRuntime(env, runtimeLock, adapterOptions);
           assertAdapterInstallProfile(env);
-          assertCodegraphRetirementGate(env, target);
+          assertCodegraphRetirementGate(env, adapterCodegraphGateHosts(target));
           migrateInstallState(env);
           readInstallState(env);
           if (target === 'antigravity') return installAntigravity();
           return withHostConfigTransaction(env, undefined, () => {
             const installed = runInstall({ target, location: location ?? 'global' });
-            if (installed.exitCode === 0) {
-              recordFreshHostCodegraphMarkers(env, target === 'both' ? ['codex', 'claude'] : [target]);
-            }
+            recordFreshHostCodegraphMarkers(env, adapterCodegraphGateHosts(target));
             return installed;
           }, undefined, { runtimeLock, snapshotPaths: [hostConfigPaths(env).ledger] });
         });
@@ -407,7 +406,7 @@ export function buildProgram(): Command {
       const overrides = resolveOverrides(rawOpts.override, process.env);
       assertOverridesCarried(hostAdapters, overrides, process.env);
       if (rawOpts.dryRun === true) {
-        assertCodegraphRetirementGate(process.env, target);
+        assertCodegraphRetirementGate(process.env, runtimeCodegraphGateHosts(target));
         const adapters = previewHostConfig(hostAdapters, overrides, process.env);
         const retirement = planAntigravitySeatAgentUpdate(target, process.env, true);
         const waza = previewWazaHostConfigRetirement(process.env, target);

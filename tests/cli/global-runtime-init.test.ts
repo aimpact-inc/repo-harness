@@ -721,6 +721,12 @@ test.skipIf(process.platform === 'win32')('runtime update adopts legacy package 
     openHostConfigGate({ env }).writePaths(staleLinks.map(({ path, target }) => ({
       path, owner: 'core', entry: { type: 'symlink', target },
     })));
+    const markerTx = join(home, 'tx-antigravity-marker');
+    mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      openHostConfigGate({ env }).recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+    });
+    rmSync(markerTx, { recursive: true, force: true });
     const restoredIdentities = staleLinks.map(({ path, target }, index) => {
       renameSync(path, join(home, `parked-link-${index}`));
       symlinkSync(target, path);

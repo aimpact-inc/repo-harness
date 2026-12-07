@@ -395,8 +395,12 @@ ledger carries `codegraph_retired.<host>` and holds no intact `rh`-recorded
 architecture MCP or permission entry; an unmarked host or a host with an intact
 or unmigrated record fails closed before any write and directs the user to
 install `0.40.2` (`bun add -g repo-harness@0.40.2 --no-cache`) and run
-`rh update --version 0.40.2` (or `rh update --target antigravity` for
-Antigravity-only installs) first.
+`rh update --version 0.40.2` (or `rh install --no-cli` then
+`rh update --version 0.40.2` for adapter-only Codex/Claude installs without
+install-state, or `rh update --target antigravity` for Antigravity-only
+installs) first. When a recorded root config file (such as `~/.claude.json`) is
+absent or a dangling symlink, repair or remove any dangling symlink and run
+`rh config restore <path>` on `0.40.2` before `rh update --version 0.40.2`.
 
 Install and benchmark transactions must bind `BUN_INSTALL` to the selected
 host home. `HOME` alone does not isolate the Bun global install when the

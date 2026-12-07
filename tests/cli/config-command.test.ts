@@ -298,8 +298,10 @@ test('restore --repo keeps a record that the target rule refuses, in the dry run
   expect([dryRun.exitCode, dryRun.lines[0], readFileSync(file, 'utf8'), readFileSync(copy, 'utf8')]).toEqual([1, line, 'rh\n', 'user\n']);
 });
 
-test('config restore and gc match between dry-run and apply on active and inactive legacy CodeGraph receipts', () => {
+test('config restore scopes active legacy CodeGraph receipts to touched files while gc and unrelated restore pass', () => {
   const f = fixture();
+  writeFileSync(f.path, '{"numStartups":1}\n');
+  f.add('core', 'extra', { ok: true });
   const codexConfig = join(f.home, '.codex', 'config.toml');
   mkdirSync(join(f.home, '.codex'), { recursive: true });
   mkdirSync(join(f.home, '.repo-harness'), { recursive: true });
@@ -310,22 +312,21 @@ test('config restore and gc match between dry-run and apply on active and inacti
     changes: [{ path: codexConfig, selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: true }],
   }));
 
-  for (const run of [
-    (dryRun: boolean) => runConfigRestore(f.env, undefined, { dryRun }),
-    (dryRun: boolean) => runConfigGc(f.env, { dryRun }),
-  ]) {
-    const preview = run(true);
-    const apply = run(false);
-    expect([preview.exitCode, apply.exitCode]).toEqual([2, 2]);
-    expect(preview.lines.join('\n')).toContain('bun add -g repo-harness@0.40.2 --no-cache');
-    expect(apply.lines.join('\n')).toContain('bun add -g repo-harness@0.40.2 --no-cache');
+  // Targeting codexConfig fails closed with 0.40.2 recovery; unrelated config restore and gc stay unblocked.
+  for (const dryRun of [true, false]) {
+    const blocked = runConfigRestore(f.env, codexConfig, { dryRun });
+    expect(blocked.exitCode, String(dryRun)).toBe(2);
+    expect(blocked.lines.join('\n')).toContain('bun add -g repo-harness@0.40.2 --no-cache');
   }
   expect(readFileSync(codexConfig, 'utf8')).toBe(content);
+  expect([runConfigGc(f.env, { dryRun: true }).exitCode, runConfigGc(f.env).exitCode]).toEqual([0, 0]);
+  expect([runConfigRestore(f.env, f.path, { dryRun: true }).exitCode, runConfigRestore(f.env, f.path).exitCode]).toEqual([0, 0]);
+  expect(readFileSync(f.path, 'utf8')).toBe('{"numStartups":1}\n');
 
   writeFileSync(configurationReceiptPath(f.home), JSON.stringify({
     protocol: 1,
     changes: [{ path: codexConfig, selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: false }],
   }));
-  expect([runConfigRestore(f.env, undefined, { dryRun: true }).exitCode, runConfigRestore(f.env, undefined).exitCode]).toEqual([0, 0]);
+  expect([runConfigRestore(f.env, codexConfig, { dryRun: true }).exitCode, runConfigRestore(f.env, codexConfig).exitCode]).toEqual([0, 0]);
   expect([runConfigGc(f.env, { dryRun: true }).exitCode, runConfigGc(f.env).exitCode]).toEqual([0, 0]);
 });

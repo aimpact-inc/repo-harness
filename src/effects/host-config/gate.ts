@@ -2280,7 +2280,8 @@ function revertFiles(paths: HostConfigPaths, only: readonly string[] | undefined
     if (!record) continue;
     const all = ledger.fragments.filter((entry) => entry.file === path);
     const own = all.filter((entry) => matchesFilter(entry, filter) && (!fragmentOnly || (entry.kind === 'add'
-      && (!isHooks || isAntigravityFragment(entry)))));
+      && (!isHooks || isAntigravityFragment(entry))
+      && (!isMcp || (entry.owner === 'architecture' && entry.selector === 'mcpServers.codegraph')))));
     if ((filtered || fragmentOnly) && !own.length) continue;
     const committed = isCommitted(record, current);
     const revert = planFileRevert({

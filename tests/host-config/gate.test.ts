@@ -2050,4 +2050,33 @@ test('codegraph_retired ledger decoder rejects malformed markers and gate writes
   expect(f.gate().revert([cfg], { owner: 'architecture' })).toEqual([
     { path: cfg, action: 'kept_edited', kept: ['mcpServers.codegraph'], uninspected: ['mcpServers.codegraph'] },
   ]);
+
+  // Historical Codex mcp_servers.codegraph records remain inspectable/removable on revert while new writes fail closed.
+  const codex = join(f.home, '.codex', 'config.toml');
+  mkdirSync(dirname(codex), { recursive: true });
+  const cgTable = '[mcp_servers.codegraph]\ncommand = "codegraph"\n';
+  writeFileSync(codex, `model = "user"\n${cgTable}`);
+  expect(() => f.gate().apply([{
+    path: codex,
+    fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: cgTable }],
+  }])).toThrow('not a writable Codex configuration selector: mcp_servers.codegraph');
+  f.gate().adopt(codex, {
+    backup: null,
+    externalChange: false,
+    fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', inserted: cgTable }],
+  });
+  // Unrelated user edit beside intact table -> text_removed, user edit kept.
+  writeFileSync(codex, `model = "other"\n${cgTable}`);
+  expect(f.gate().revert([codex])).toEqual([{ path: codex, action: 'text_removed', baseline: 'unknown' }]);
+  expect(readFileSync(codex, 'utf8')).toBe('model = "other"\n');
+  // Already-deleted table after adopt -> released (and unrelated user text stays).
+  writeFileSync(codex, `model = "other"\n${cgTable}`);
+  f.gate().adopt(codex, {
+    backup: null,
+    externalChange: false,
+    fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', inserted: cgTable }],
+  });
+  writeFileSync(codex, 'model = "other"\n');
+  expect(f.gate().revert([codex])).toEqual([{ path: codex, action: 'released', baseline: 'unknown' }]);
+  expect(readFileSync(codex, 'utf8')).toBe('model = "other"\n');
 });

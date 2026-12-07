@@ -38,6 +38,8 @@ import { canonicalManagedHookProjection, type HookHost } from './managed-entries
 export interface JsonConfigMigration {
   readonly files: readonly { readonly path: string; readonly adoption: HostConfigAdoption }[];
   readonly receipt: ConfigurationReceipt | null;
+  /** Active legacy CodeGraph receipt entries preserved when `allowUnmigratedCodegraph` is enabled (uninstall). */
+  readonly unmigratedCodegraph?: readonly { readonly path: string; readonly selector: string; readonly host: 'claude' }[];
 }
 
 /** An rh fragment of the old records: `before` undefined when rh added it; `installed` undefined when its text is not known to be rh's. */
@@ -48,8 +50,10 @@ interface OldFragment {
   readonly historical_ownership?: AdoptedFragment['historical_ownership'];
 }
 
-interface JsonConfigMigrationOptions {
+export interface JsonConfigMigrationOptions {
   readonly adoptHooks?: false | 'receipt-only';
+  /** Preserve active legacy CodeGraph receipt entries as unresolved instead of throwing (for uninstall). */
+  readonly allowUnmigratedCodegraph?: boolean;
 }
 
 function invalid(message: string): HostConfigError {
@@ -74,9 +78,10 @@ function claudeHookReceiptSelector(host: HookHost | undefined, selector: unknown
 
 /** The receipt's JSON entries per file; every other entry stays for its own reader. */
 function receiptFragments(raw: any, paths: ReturnType<typeof jsonPaths>, receiptPath: string,
-  options: JsonConfigMigrationOptions, hasInstallState: boolean): { byPath: Map<string, OldFragment[]>; rest: ConfigurationReceipt | null } {
+  options: JsonConfigMigrationOptions, hasInstallState: boolean): { byPath: Map<string, OldFragment[]>; rest: ConfigurationReceipt | null; unmigratedCodegraph: { path: string; selector: string; host: 'claude' }[] } {
   const byPath = new Map<string, OldFragment[]>();
-  if (raw === null) return { byPath, rest: null };
+  const unmigratedCodegraph: { path: string; selector: string; host: 'claude' }[] = [];
+  if (raw === null) return { byPath, rest: null, unmigratedCodegraph };
   if (raw?.protocol !== 1 || !Array.isArray(raw.changes)) throw invalid(`invalid configuration receipt: ${receiptPath}`);
   const selected = (entry: any) => paths.all.includes(entry?.path)
     && (options.adoptHooks !== false || !claudeHookReceiptSelector(paths.hooks.get(entry.path), entry.selector));
@@ -86,11 +91,19 @@ function receiptFragments(raw: any, paths: ReturnType<typeof jsonPaths>, receipt
     throw invalid(`interrupted configuration change (${named}). Restore each fragment from its value in the "pending" block of ${receiptPath}, then remove those entries from the block`);
   }
   const entries = raw.changes.filter(selected);
-  if (!entries.length) return { byPath, rest: null };
+  if (!entries.length) return { byPath, rest: null, unmigratedCodegraph };
+  const kept: any[] = [];
   for (const entry of entries) {
     if (typeof entry.selector === 'string' && (entry.selector.startsWith('mcpServers.') || entry.selector.startsWith('allowedTools.'))) {
       if (typeof entry.active !== 'boolean') throw invalid(`invalid configuration receipt entry: ${receiptPath}`);
-      if (entry.active) throw codegraphRetirementGateError(['claude'], `unmigrated CodeGraph receipt (${entry.selector} in ${entry.path})`, receiptPath, hasInstallState);
+      if (entry.active) {
+        if (options.allowUnmigratedCodegraph) {
+          kept.push(entry);
+          unmigratedCodegraph.push({ path: entry.path, selector: entry.selector, host: 'claude' });
+          continue;
+        }
+        throw codegraphRetirementGateError(['claude'], `unmigrated CodeGraph receipt (${entry.selector} in ${entry.path})`, receiptPath, hasInstallState);
+      }
       continue;
     }
     const hook = claudeHookReceiptSelector(paths.hooks.get(entry.path), entry.selector) ? entry.selector as string : undefined;
@@ -105,7 +118,10 @@ function receiptFragments(raw: any, paths: ReturnType<typeof jsonPaths>, receipt
     list.push({ selector: hook, before: parseOld(entry.before, receiptPath), installed, historical_ownership: 'receipt' });
     byPath.set(entry.path, list);
   }
-  return { byPath, rest: { ...raw, changes: raw.changes.filter((entry: any) => !entries.includes(entry)) } };
+  const rest = kept.length === entries.length
+    ? null
+    : { ...raw, changes: [...raw.changes.filter((entry: any) => !entries.includes(entry)), ...kept] };
+  return { byPath, rest, unmigratedCodegraph };
 }
 
 type LegacyManifest = ReturnType<typeof readLegacyManifest>;
@@ -326,8 +342,12 @@ export function planJsonConfigMigration(env: NodeJS.ProcessEnv, only?: readonly 
     const adopted = adoption(path, content, old, false, paths.root);
     if (adopted) files.push({ path, adoption: adopted });
   }
-  if (!files.length && !receipt.rest) return null;
-  return { files, receipt: receipt.rest };
+  if (!files.length && !receipt.rest && receipt.unmigratedCodegraph.length === 0) return null;
+  return {
+    files,
+    receipt: receipt.rest,
+    ...(receipt.unmigratedCodegraph.length ? { unmigratedCodegraph: receipt.unmigratedCodegraph } : {}),
+  };
 }
 
 /** Run the migration once: the ledger records come first, then the old records go. A later run finds none. */
