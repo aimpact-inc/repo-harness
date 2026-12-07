@@ -18,7 +18,6 @@ import {
   commitInstallHostTransaction,
   effectiveSkillRoots,
   executableCandidatePaths,
-  formatRetiredCodegraphHostConfigEntry,
   formatRetiredWazaHostSurfaceEntry,
   ownerForInstallPath,
   installProfileHostMutationPaths,
@@ -28,12 +27,10 @@ import {
   migrateRuntimeHostConfig,
   planInstallSelection,
   prepareInstallSelectionSwitch,
-  previewCodegraphHostConfigRetirement,
   previewWazaHostConfigRetirement,
   readInstallState,
   recoverRetiredWazaRules,
   resolveRecordedSelection,
-  retireCodegraphHostConfig,
   RETIRED_WAZA_RULE_FILES,
   RETIRED_WAZA_SKILL_NAMES,
   retireWazaHostSurfaces,
@@ -58,7 +55,9 @@ import { assertCommandRunsInEnvironment, RemoteOnlyCommandError } from '../src/c
 import { CANDIDATE_RECONCILE_STEP, type GlobalRuntimeOptions, type GlobalRuntimeResult } from '../src/cli/commands/global-runtime';
 import { CandidateRequestProtocolRetiredError, parseCandidateRequest } from '../src/cli/commands/candidate-reconciliation';
 import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, installPiAntigravityPackage, installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
-import { migrateInstallState } from '../src/cli/installer/install-state-migration';
+import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, inspectHostCodegraphRetirement, migrateInstallState, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from '../src/cli/installer/install-state-migration';
+import { configurationReceiptPath } from '../src/cli/installer/configuration-ownership';
+import { withHostConfigFileTransaction } from '../src/effects/host-config/transaction-files';
 import { bunGlobalPackageRoot } from '../src/cli/installer/skill-projection';
 import { antigravitySkillRoot, hostSkillRoot, providerSkillLock, stagedSkillRoot } from '../src/effects/host-skill-roots';
 import { MANAGED_AGENTS } from '../src/effects/terminal/task-role-profiles';
@@ -1172,14 +1171,14 @@ describe('install selection', () => {
       const { ledger } = hostConfigPaths(env);
       writePath(target, 'model = "user"\n');
       if (row.linked) { mkdirSync(dirname(config), { recursive: true }); symlinkSync(target, config); }
-      const configure = (command: string) => openHostConfigGate({ env }).apply([{ path: config, fragments: [{
-        owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: `[mcp_servers.codegraph]\ncommand = "${command}"\n`,
+      const configure = (label: string, kind: 'add' | 'refresh' = 'add') => openHostConfigGate({ env }).apply([{ path: config, fragments: [{
+        owner: 'core', selector: 'default_mode_request_user_input', kind, strategy: tomlFragment, value: `default_mode_request_user_input = true # ${label}\n`,
       }] }]);
       if (row.recorded) configure('old');
       const observe = () => ({ text: readFileSync(target, 'utf-8'), ledger: existsSync(ledger) ? readFileSync(ledger, 'utf-8') : null, linked: lstatSync(config).isSymbolicLink() });
       const before = observe();
       const transaction = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-      expect(configure('new').written, name).toEqual([target]);
+      expect(configure('new', row.recorded ? 'refresh' : 'add').written, name).toEqual([target]);
       rollbackInstallHostTransaction(transaction);
       expect(observe(), name).toEqual(before);
     });
@@ -1773,6 +1772,13 @@ describe('install selection', () => {
     for (const row of rows) withHome((base) => {
       const env = row.pi ? withPi(base) : base;
       writeManagedHostSurfaces(env, row.pi ? ALL_WITH_PI : ALL_PLUGINS);
+      const piMarkerTx = join(env.HOME!, 'tx-pi-markers');
+      mkdirSync(piMarkerTx, { recursive: true });
+      withHostConfigFileTransaction(piMarkerTx, () => {
+        const gate = openHostConfigGate({ env });
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+      });
       for (const skill of [...WAZA_SKILLS, 'repo-harness-cross-review']) rmSync(join(env.HOME!, '.codex', 'skills', skill), { recursive: true });
       rmSync(join(env.HOME!, '.claude', 'skills', 'repo-harness-herdr-portal'), { recursive: true });
       const bin = join(env.HOME!, 'fake-bin');
@@ -1857,6 +1863,13 @@ describe('install selection', () => {
       if (earlierCopy) {
         expect(configureRequiredHerdrSkill('both', env, undefined, false).status).toBe('ok');
         openHostConfigGate({ env }).writePaths([{ path: join(home, '.agents/skills/herdr'), owner: 'core', entry: { type: 'directory', source: join(home, '.codex/skills/herdr') } }]);
+        const herdrMarkerTx = join(home, 'tx-herdr-markers');
+        mkdirSync(herdrMarkerTx, { recursive: true });
+        withHostConfigFileTransaction(herdrMarkerTx, () => {
+          const gate = openHostConfigGate({ env });
+          gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+          gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+        });
       }
       const install = rh(...CORE_INSTALL);
       expect(install.status, `${install.stdout}\n${install.stderr}`).toBe(0);
@@ -1881,7 +1894,16 @@ describe('install selection', () => {
     for (const row of rows) withCoreHome((env, rh) => {
       const user = join(env.HOME!, '.claude', 'skills', 'herdr');
       if (row.afterReceipt) expect(rh(...CORE_INSTALL).status, row.name).toBe(0);
-      else expect(configureRequiredHerdrSkill('both', env, undefined, false).status).toBe('ok');
+      else {
+        expect(configureRequiredHerdrSkill('both', env, undefined, false).status).toBe('ok');
+        const herdrMarkerTx = join(env.HOME!, 'tx-herdr-user-markers');
+        mkdirSync(herdrMarkerTx, { recursive: true });
+        withHostConfigFileTransaction(herdrMarkerTx, () => {
+          const gate = openHostConfigGate({ env });
+          gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+          gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+        });
+      }
       row.change(user);
       const before = readdirSync(user, { recursive: true }).map(String).sort();
       const install = rh(...CORE_INSTALL);
@@ -1936,32 +1958,25 @@ describe('install selection', () => {
   }));
 
   test('dropping plugins from all removes only their owned surfaces and sections, and records nothing of them', () => {
-    // Each plugin alone, `install --plugins product` (five at once), CodeGraph sections that a user wrote before the install,
-    // and a Codex table that an earlier rh version recorded in the manifest.
-    const rows: readonly { readonly keep: readonly PluginId[]; readonly userSections?: true; readonly legacyManifest?: true }[] = [
+    // Each plugin alone, `install --plugins product` (five at once), and CodeGraph sections that a user wrote before the install.
+    const rows: readonly { readonly keep: readonly PluginId[]; readonly userSections?: true }[] = [
       ...ALL_PLUGINS.map(dropped => ({ keep: ALL_PLUGINS.filter(id => id !== dropped) })),
       { keep: ['product'] },
       { keep: ALL_PLUGINS.filter(id => id !== 'architecture'), userSections: true },
-      { keep: ALL_PLUGINS.filter(id => id !== 'architecture'), legacyManifest: true },
     ];
-    for (const { keep, userSections, legacyManifest } of rows) withHome((env) => {
-      const name = `keep ${keep.join(',')}${userSections ? ', user sections' : ''}${legacyManifest ? ', legacy manifest' : ''}`;
+    for (const { keep, userSections } of rows) withHome((env) => {
+      const name = `keep ${keep.join(',')}${userSections ? ', user sections' : ''}`;
       const codexConfig = join(env.HOME!, '.codex', 'config.toml');
       const claudeJson = join(env.HOME!, '.claude.json');
       const claudeSettings = join(env.HOME!, '.claude', 'settings.json');
       const codexUser = 'default_mode_request_user_input = true\n\n[profiles.user]\nmodel = "user-model"\n';
       const codexTable = '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp"]\n';
-      // The CodeGraph sections beside user content. rh writes them through the host-config gate; a user's
-      // sections, or an earlier rh version's Codex table, are raw text.
+      // User-owned CodeGraph sections beside user content stay untouched by selection switches.
       const codegraphServer = { type: 'stdio', command: 'codegraph', args: ['serve', '--mcp'], alwaysLoad: true };
       const claudeUser = { userSetting: true, mcpServers: { 'user-server': { type: 'stdio', command: 'user-mcp' } } };
       const writeConfigs = () => {
         const gate = openHostConfigGate({ env });
-        if (userSections || legacyManifest) writePath(codexConfig, `${codexUser}${codexTable}`);
-        else {
-          writePath(codexConfig, codexUser);
-          gate.apply([{ path: codexConfig, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: codexTable }] }]);
-        }
+        writePath(codexConfig, `${codexUser}${codexTable}`);
         const allow = userSections ? ['Bash(ls)', 'mcp__codegraph__*'] : ['Bash(ls)'];
         writePath(claudeJson, `${JSON.stringify(userSections ? { ...claudeUser, mcpServers: { ...claudeUser.mcpServers, codegraph: codegraphServer } } : claudeUser, null, 2)}\n`);
         writePath(claudeSettings, `${JSON.stringify({ hooks: buildManagedHooks('claude', env), permissions: { allow }, allowedTools: ['Read'] }, null, 2)}\n`);
@@ -1981,17 +1996,6 @@ describe('install selection', () => {
         'repo-harness-cross-review': { source: 'repo-harness' },
         'user-skill': { source: 'user/repo' },
       } }, null, 2)}\n` });
-      if (legacyManifest) {
-        // An earlier version recorded its Codex table as a section record of a protocol 3 manifest; the entry migration moves it to the gate.
-        writePath(installStateFixturePath(env), JSON.stringify({ protocol: 3, ...versions(ALL_PLUGINS), selection: 'all', transaction_id: 'legacy', applied_at: '2026-01-01T00:00:00Z', previous: null, ownership_manifest: [{
-          owner: 'architecture', authority: 'repo-harness-install-transaction', removal: 'managed-surfaces-only', path: codexConfig, type: 'managed-file',
-          content_hash: `sha256:${createHash('sha256').update(codexTable.trim()).digest('hex')}`, managed_marker: 'codegraph-config-projection', symlink_target: null,
-        }, ...records(env).map(record => ({ owner: record.owner, path: record.path, authority: 'repo-harness-install-transaction', removal: 'managed-surfaces-only',
-          type: record.committed.type === 'symlink' ? 'symlink' : record.committed.type === 'file' ? 'managed-file' : 'directory-copy',
-          managed_marker: record.committed.type === 'symlink' ? null : record.committed.type === 'file' ? 'transaction-created-file' : 'transaction-created-directory',
-          content_hash: 'sha256' in record.committed ? record.committed.sha256 : null, symlink_target: record.committed.type === 'symlink' ? record.committed.target : null }))] }));
-        migrateInstallState(env);
-      }
       applyInstallSelection('all', ALL_PLUGINS, env, new Date('2026-01-01T00:00:00Z'), first);
       commitInstallHostTransaction(first);
       const archctx = join(env.HOME!, '.bun', 'bin', 'archctx');
@@ -2031,469 +2035,294 @@ describe('install selection', () => {
     });
   }, 60_000);
 
-  test('retireCodegraphHostConfig keeps a fragment in an unparseable file, never quotes it, and removes the other recorded files', () => {
-    const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-    // The fake token is the text that Bun's parser quotes in its message (I1, #3164).
-    for (const [broken, text] of [['toml', 'model = [\n'], ['toml', 'k = sk-FAKE-SECRET-12345\n'], ['json', '{"k": sk-FAKE-SECRET-12345\n']] as const) withHome((env) => {
-      const config = join(env.HOME!, '.codex', 'config.toml');
-      const [claudeJson, settings] = [join(env.HOME!, '.claude.json'), join(env.HOME!, '.claude', 'settings.json')];
-      writePath(config, 'model = "user"\n');
-      for (const path of [claudeJson, settings]) writePath(path, '{\n  "user": true\n}\n');
-      const gate = openHostConfigGate({ env });
-      gate.apply([{ path: config, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "cg"\n' }] }]);
-      for (const path of [claudeJson, settings]) gate.apply([{ path, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'cg' } }] }]);
-      const kept = broken === 'toml' ? config : claudeJson;
-      writePath(kept, text);
-      const tx = join(env.HOME!, 'transaction');
+  test('CodeGraph retirement gate passes marked hosts without intact records, preserves user-edited entries, and fails closed per host on missing markers, intact records, or uninspectable files', () => {
+    const seedCodexCodegraph = (env: NodeJS.ProcessEnv, path: string, table: string, prefix = 'model = "user"\n') => {
+      writePath(path, `${prefix}${table}`);
+      openHostConfigGate({ env }).adopt(path, {
+        backup: null,
+        externalChange: false,
+        fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', inserted: table }],
+      });
+    };
+    const seedAntigravityCodegraph = (env: NodeJS.ProcessEnv, path: string, userOriginal = '{"mcpServers":{"personal":{"command":"my-tool"}}}\n') => {
+      const edit = jsonFragment.apply(userOriginal, 'mcpServers.codegraph', { command: 'codegraph', args: ['serve', '--mcp'] });
+      const seeded = userOriginal.slice(0, edit.at) + edit.inserted + userOriginal.slice(edit.at + edit.removed.length);
+      const range = jsonFragment.locate(seeded, 'mcpServers.codegraph')!;
+      writePath(path, seeded);
+      openHostConfigGate({ env }).adopt(path, {
+        backup: null,
+        externalChange: false,
+        fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', inserted: seeded.slice(range.start, range.end) }],
+      });
+    };
+    const markHosts = (env: NodeJS.ProcessEnv, hosts: readonly ('codex' | 'claude' | 'antigravity')[]) => {
+      const tx = join(env.HOME!, 'tx-mark');
       mkdirSync(tx, { recursive: true });
-      const entries = retireCodegraphHostConfig(env, tx);
-      const keptEntries = entries.filter((entry) => entry.action === 'kept_edited');
-      expect(keptEntries).toHaveLength(1);
-      expect(keptEntries[0]!.path).toBe(kept);
-      const markers = readLedger(hostConfigPaths(env)).codegraph_retired;
-      if (broken === 'toml') {
-        expect(keptEntries[0]!.detail).toMatch(new RegExp(`^${escape(config)}: the file is not valid TOML\\. Fix the TOML in that file, then run the command again$`));
-        // Unparseable TOML leaves codex unmarked while claude and antigravity still record their markers.
-        expect(markers?.codex).toBeUndefined();
-        expect(markers?.claude?.host).toBe('claude');
-        expect(markers?.antigravity?.host).toBe('antigravity');
-      } else {
-        expect(keptEntries[0]!.kept).toEqual(['mcpServers.codegraph']);
-        // Unparseable JSON leaves claude unmarked while codex and antigravity still record their markers.
-        expect(markers?.claude).toBeUndefined();
-        expect(markers?.codex?.host).toBe('codex');
-        expect(markers?.antigravity?.host).toBe('antigravity');
-      }
-      expect(JSON.stringify(entries)).not.toContain('sk-FAKE');
-      expect(readFileSync(kept, 'utf-8')).toBe(text);
-      for (const path of [config, claudeJson, settings].filter((path) => path !== kept)) {
-        expect(readFileSync(path, 'utf-8'), path).toBe(path === config ? 'model = "user"\n' : '{\n  "user": true\n}\n');
-      }
-    });
-  });
+      withHostConfigFileTransaction(tx, () => {
+        const gate = openHostConfigGate({ env });
+        for (const host of hosts) gate.recordCodegraphRetired(host, '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      });
+    };
 
-  test('retireCodegraphHostConfig removes unchanged entries across all 4 host files, preserves user binaries, and satisfies the I2 5-state matrix', () => {
+    // 1. Marked hosts with no CodeGraph records pass; unmarked recorded host fails closed with host name and working 0.40.2 recovery command, scoped per target.
     withHome((env) => {
       const home = env.HOME!;
-      const bunRoot = env.BUN_INSTALL!;
-      const userCodegraphBin = join(bunRoot, 'bin', 'codegraph');
-      const userCodegraphPkg = join(bunRoot, 'install', 'global', 'node_modules', '@colbymchenry', 'codegraph', 'package.json');
-      writePath(userCodegraphBin, '#!/bin/sh\necho user-codegraph\n');
-      writePath(userCodegraphPkg, '{"name":"@colbymchenry/codegraph"}\n');
-      expect(ownerForInstallPath(userCodegraphBin, env)).toBeNull();
-      expect(installProfileHostMutationPaths(env)).not.toContain(userCodegraphBin);
-      expect(installProfileHostMutationPaths(env)).not.toContain(dirname(userCodegraphPkg));
-      expect(installProfileTransactionPaths(env)).not.toContain(userCodegraphBin);
-      expect(installProfileTransactionPaths(env)).not.toContain(dirname(userCodegraphPkg));
+      const codexSkill = join(home, '.codex', 'skills', 'repo-harness-product');
+      const claudeSkill = join(home, '.claude', 'skills', 'repo-harness-product');
+      const agySkill = join(home, '.gemini', 'config', 'skills', 'repo-harness-product');
+      seedPathRecords(env, {
+        [pathRecordKey(env, agySkill)]: { owner: 'product', host: 'antigravity', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
+      });
+      // Antigravity-only without install-state.json names antigravity and uses `--target antigravity`.
+      expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(
+        /CodeGraph host-config retirement is incomplete for host \(antigravity\).*bun add -g repo-harness@0\.40\.2 --no-cache && rh update --target antigravity/,
+      );
 
+      // Adapter-only codex without install-state.json uses `rh install --no-cli && rh update --version 0.40.2`.
+      seedPathRecords(env, {
+        [pathRecordKey(env, agySkill)]: { owner: 'product', host: 'antigravity', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
+        [pathRecordKey(env, codexSkill)]: { owner: 'product', host: 'codex', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
+        [pathRecordKey(env, claudeSkill)]: { owner: 'product', host: 'claude', kind: 'created', baseline: { state: 'unknown' }, committed: { type: 'symlink', target: '/pkg/product' } },
+      });
+      expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow(
+        /for host \(codex\).*bun add -g repo-harness@0\.40\.2 --no-cache && rh install --no-cli && rh update --version 0\.40\.2/,
+      );
+
+      // With install-state.json present, recovery uses `rh update --version 0.40.2`.
+      recordPluginSelection(env, ['product']);
+      markHosts(env, ['codex']);
+      const ledgerBefore = readFileSync(hostConfigPaths(env).ledger);
+      expect(() => assertCodegraphRetirementGate(env, 'codex')).not.toThrow();
+      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(
+        /for host \(claude\).*bun add -g repo-harness@0\.40\.2 --no-cache && rh update --version 0\.40\.2/,
+      );
+      expect(() => assertCodegraphRetirementGate(env, 'both')).toThrow(
+        /for hosts \(claude, antigravity\).*bun add -g repo-harness@0\.40\.2 --no-cache && rh update --version 0\.40\.2/,
+      );
+      expect(readFileSync(hostConfigPaths(env).ledger)).toEqual(ledgerBefore);
+
+      markHosts(env, ['claude', 'antigravity']);
+      expect(() => assertCodegraphRetirementGate(env, 'both')).not.toThrow();
+      expect(() => assertCodegraphRetirementGate(env, 'antigravity')).not.toThrow();
+    });
+
+    // 2. Marked host with an intact recorded CodeGraph entry fails closed (regression when an older release re-adds it while marker stays); user-edited entry (including appended TOML key) passes.
+    withHome((env) => {
+      const home = env.HOME!;
+      recordPluginSelection(env, ['architecture']);
       const codexConfig = join(home, '.codex', 'config.toml');
       const claudeJson = join(home, '.claude.json');
       const claudeSettings = join(home, '.claude', 'settings.json');
       const antigravityMcp = antigravityMcpConfigPath(env);
-      const codexUser = 'default_mode_request_user_input = true\n\n[profiles.user]\nmodel = "user-model"\n';
-      const claudeJsonUser = '{\n  "numStartups": 1,\n  "mcpServers": {\n    "user": {\n      "command": "user-mcp"\n    }\n  }\n}\n';
-      const claudeSettingsUser = '{\n  "permissions": {\n    "allow": [\n      "Bash(ls)"\n    ]\n  }\n}\n';
-      const antigravityUser = '{\n  "mcpServers": {\n    "personal": {\n      "command": "my-tool"\n    }\n  }\n}\n';
-      writePath(codexConfig, codexUser);
-      writePath(claudeJson, claudeJsonUser);
-      writePath(claudeSettings, claudeSettingsUser);
-      writePath(antigravityMcp, antigravityUser);
-
-      const gate = openHostConfigGate({ env });
-      gate.apply([
-        { path: codexConfig, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp"]\n' }] },
-        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { type: 'stdio', command: 'codegraph', args: ['serve', '--mcp'] } }] },
-        { path: claudeSettings, fragments: [{ owner: 'architecture', selector: 'permissions.allow[mcp__codegraph__*]', kind: 'add', strategy: jsonFragment, value: 'mcp__codegraph__*' }] },
-        { path: antigravityMcp, fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph', args: ['serve', '--mcp'] } }] },
-      ]);
-
-      const tx = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-      const first = retireCodegraphHostConfig(env, tx.backup_root);
-      expect(first.map((entry) => [entry.path, entry.action])).toEqual([
-        [codexConfig, 'text_removed'],
-        [claudeJson, 'text_removed'],
-        [claudeSettings, 'text_removed'],
-        [antigravityMcp, 'text_removed'],
-      ]);
-      expect(readFileSync(codexConfig, 'utf8')).toBe(codexUser);
-      expect(readFileSync(claudeJson, 'utf8')).toBe(claudeJsonUser);
-      expect(readFileSync(claudeSettings, 'utf8')).toBe(claudeSettingsUser);
-      expect(readFileSync(antigravityMcp, 'utf8')).toBe(antigravityUser);
-      expect(Object.keys(readLedger(hostConfigPaths(env)).codegraph_retired ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
-      // Rollback restores all 4 files (including Antigravity mcp_config.json) and the ledger (leaving no retirement markers).
-      rollbackInstallHostTransaction(tx);
-      expect(readFileSync(codexConfig, 'utf8')).toContain('[mcp_servers.codegraph]');
-      expect(JSON.parse(readFileSync(claudeJson, 'utf8')).mcpServers.codegraph).toBeDefined();
-      expect(JSON.parse(readFileSync(claudeSettings, 'utf8')).permissions.allow).toContain('mcp__codegraph__*');
-      expect(JSON.parse(readFileSync(antigravityMcp, 'utf8')).mcpServers.codegraph).toBeDefined();
-      expect(readLedger(hostConfigPaths(env)).files[antigravityMcp]).toBeDefined();
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toBeUndefined();
-
-      // Committed retirement removes all 4 entries, writes markers for all 3 hosts, and leaves user codegraph binaries untouched; second call is a no-op.
-      const tx2 = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-      expect(retireCodegraphHostConfig(env, tx2.backup_root).every((entry) => entry.action === 'text_removed')).toBe(true);
-      commitInstallHostTransaction(tx2);
-      const committedMarkers = readLedger(hostConfigPaths(env)).codegraph_retired;
-      expect(Object.keys(committedMarkers ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
-      expect(readFileSync(userCodegraphBin, 'utf8')).toBe('#!/bin/sh\necho user-codegraph\n');
-      expect(readFileSync(userCodegraphPkg, 'utf8')).toBe('{"name":"@colbymchenry/codegraph"}\n');
-      const tx3 = join(home, 'tx-idempotent');
-      mkdirSync(tx3, { recursive: true });
-      expect(retireCodegraphHostConfig(env, tx3)).toEqual([]);
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toEqual(committedMarkers);
-    });
-
-    // I2 5-state matrix: absent, edited, recreated-same-bytes (unrecorded), restored-from-backup, replaced-by-link.
-    withHome((env) => {
-      const home = env.HOME!;
-      const codexConfig = join(home, '.codex', 'config.toml');
-      const claudeJson = join(home, '.claude.json');
-      const claudeSettings = join(home, '.claude', 'settings.json');
-      const antigravityMcp = antigravityMcpConfigPath(env);
-      const tx = join(home, 'tx-i2');
-      mkdirSync(tx, { recursive: true });
-
-      // State 1 (absent): recorded files deleted before update stay absent (never recreated).
-      writePath(claudeJson, '{"numStartups":1}\n');
-      writePath(antigravityMcp, '{"mcpServers":{}}\n');
-      openHostConfigGate({ env }).apply([
-        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
-        { path: antigravityMcp, fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
-      ]);
-      rmSync(claudeJson);
-      rmSync(antigravityMcp);
-      const absentEntries = retireCodegraphHostConfig(env, tx);
-      expect(absentEntries).toEqual([
-        { path: claudeJson, action: 'kept_edited', kept: ['mcpServers.codegraph'], uninspected: ['mcpServers.codegraph'] },
-        { path: antigravityMcp, action: 'already_absent' },
-      ]);
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired?.claude).toBeUndefined();
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired?.antigravity?.host).toBe('antigravity');
-      expect(existsSync(claudeJson)).toBe(false);
-      expect(existsSync(antigravityMcp)).toBe(false);
-    });
-
-    withHome((env) => {
-      const home = env.HOME!;
-      const codexConfig = join(home, '.codex', 'config.toml');
-      const claudeJson = join(home, '.claude.json');
-      const claudeSettings = join(home, '.claude', 'settings.json');
-      const antigravityMcp = antigravityMcpConfigPath(env);
-      const tx = join(home, 'tx-i2-edited');
-      mkdirSync(tx, { recursive: true });
-
-      // State 2 (edited) & State 4 (restored from backup with different bytes): exact bytes stay untouched and kept_edited is reported.
-      writePath(codexConfig, 'model = "user"\n');
+      const codexTable = '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp"]\n';
+      seedCodexCodegraph(env, codexConfig, codexTable);
       writePath(claudeJson, '{"numStartups":1}\n');
       writePath(claudeSettings, '{"permissions":{"allow":["Bash(ls)"]}}\n');
-      writePath(antigravityMcp, '{"mcpServers":{}}\n');
       openHostConfigGate({ env }).apply([
-        { path: codexConfig, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "codegraph"\n' }] },
         { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
         { path: claudeSettings, fragments: [{ owner: 'architecture', selector: 'permissions.allow[mcp__codegraph__*]', kind: 'add', strategy: jsonFragment, value: 'mcp__codegraph__*' }] },
-        { path: antigravityMcp, fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
       ]);
-      const editedCodex = 'model = "user"\n[mcp_servers.codegraph]\ncommand = "/custom/codegraph"\n';
+      seedAntigravityCodegraph(env, antigravityMcp);
+      markHosts(env, ['codex', 'claude', 'antigravity']);
+
+      const beforeCodex = readFileSync(codexConfig);
+      const beforeClaudeJson = readFileSync(claudeJson);
+      const beforeClaudeSettings = readFileSync(claudeSettings);
+      const beforeAntigravity = readFileSync(antigravityMcp);
+
+      expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow(/for host \(codex\).*intact rh-recorded CodeGraph entry.*0\.40\.2/);
+      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*intact rh-recorded CodeGraph entry.*0\.40\.2/);
+      expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(/for host \(antigravity\).*intact rh-recorded CodeGraph entry.*0\.40\.2/);
+      expect([readFileSync(codexConfig), readFileSync(claudeJson), readFileSync(claudeSettings), readFileSync(antigravityMcp)])
+        .toEqual([beforeCodex, beforeClaudeJson, beforeClaudeSettings, beforeAntigravity]);
+
+      // User-edited entries pass: appending a key inside [mcp_servers.codegraph] changes the table span and must NOT false-positive as intact.
+      const editedCodex = `model = "user"\n${codexTable}env = { LOG_LEVEL = "debug" }\n`;
       const editedClaudeJson = '{"numStartups":1,"mcpServers":{"codegraph":{"command":"/custom/codegraph"}}}\n';
-      const backupSettings = '{"permissions":{"allow":["Bash(ls)","mcp__codegraph__custom"]}}\n';
-      const editedAntigravity = '{"mcpServers":{"codegraph":{"command":"/custom/codegraph"}}}\n';
+      const editedClaudeSettings = '{"permissions":{"allow":["Bash(ls)","mcp__codegraph__custom"]}}\n';
+      const editedAntigravity = '{"mcpServers":{"personal":{"command":"my-tool"},"codegraph":{"command":"/custom/codegraph"}}}\n';
       writeFileSync(codexConfig, editedCodex);
       writeFileSync(claudeJson, editedClaudeJson);
-      writeFileSync(claudeSettings, backupSettings);
+      writeFileSync(claudeSettings, editedClaudeSettings);
       writeFileSync(antigravityMcp, editedAntigravity);
-      const entries = retireCodegraphHostConfig(env, tx);
-      expect(entries.map((entry) => [entry.path, entry.action])).toEqual([
-        [codexConfig, 'kept_edited'],
-        [claudeJson, 'kept_edited'],
-        [claudeSettings, 'released'],
-        [antigravityMcp, 'kept_edited'],
+
+      expect(() => assertCodegraphRetirementGate(env, 'both')).not.toThrow();
+      expect(inspectHostCodegraphRetirement(env, hostConfigPaths(env), readLedger(hostConfigPaths(env)), 'both').issues).toEqual([]);
+      expect([readFileSync(codexConfig, 'utf8'), readFileSync(claudeJson, 'utf8'), readFileSync(claudeSettings, 'utf8'), readFileSync(antigravityMcp, 'utf8')])
+        .toEqual([editedCodex, editedClaudeJson, editedClaudeSettings, editedAntigravity]);
+    });
+
+    // 3. Marked host with uninspectable CodeGraph files (malformed TOML/JSON with fake secret, ambiguous spelling, dangling symlink, Antigravity symlink) fails closed without quoting secrets.
+    withHome((env) => {
+      const home = env.HOME!;
+      recordPluginSelection(env, ['architecture']);
+      const codexConfig = join(home, '.codex', 'config.toml');
+      const claudeJson = join(home, '.claude.json');
+      const antigravityMcp = antigravityMcpConfigPath(env);
+      seedCodexCodegraph(env, codexConfig, '[mcp_servers.codegraph]\ncommand = "codegraph"\n');
+      const targetClaude = join(home, 'dotfiles', 'claude.json');
+      writePath(targetClaude, '{"numStartups":1}\n');
+      if (process.platform !== 'win32') symlinkSync(targetClaude, claudeJson);
+      else writePath(claudeJson, '{"numStartups":1}\n');
+      openHostConfigGate({ env }).apply([
+        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
       ]);
-      expect(readFileSync(codexConfig, 'utf8')).toBe(editedCodex);
-      expect(readFileSync(claudeJson, 'utf8')).toBe(editedClaudeJson);
-      expect(readFileSync(claudeSettings, 'utf8')).toBe(backupSettings);
-      expect(readFileSync(antigravityMcp, 'utf8')).toBe(editedAntigravity);
+      seedAntigravityCodegraph(env, antigravityMcp);
+      markHosts(env, ['codex', 'claude', 'antigravity']);
+
+      writeFileSync(codexConfig, 'k = sk-FAKE-SECRET-12345\n');
+      try {
+        assertCodegraphRetirementGate(env, 'codex');
+        expect.unreachable('expected malformed codex config to fail closed');
+      } catch (error) {
+        expect(String(error)).toContain('for host (codex)');
+        expect(String(error)).toContain('0.40.2');
+        expect(String(error)).not.toContain('sk-FAKE');
+      }
+
+      if (process.platform !== 'win32') {
+        rmSync(targetClaude);
+        expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*dangling symlink.*0\.40\.2/);
+
+        const outsideMcp = join(home, 'outside-mcp.json');
+        writePath(outsideMcp, readFileSync(antigravityMcp, 'utf8'));
+        rmSync(antigravityMcp);
+        symlinkSync(outsideMcp, antigravityMcp);
+        expect(() => assertCodegraphRetirementGate(env, 'antigravity')).toThrow(/for host \(antigravity\).*0\.40\.2/);
+      }
+    });
+
+    // 4. Symlinked ~/.claude.json -> ~/dotfiles/mcp_config.json stays classified as claude (never antigravity); absent/dangling recorded ~/.claude.json surfaces restore guidance; legacy non-CodeGraph state projects hosts before migration.
+    withHome((env) => {
+      const home = env.HOME!;
+      recordPluginSelection(env, ['architecture']);
+      expect(runtimeCodegraphGateHosts('codex')).toEqual(['codex', 'claude']);
+      expect(runtimeCodegraphGateHosts('claude')).toEqual(['codex', 'claude']);
+      expect(runtimeCodegraphGateHosts('antigravity')).toEqual(['antigravity']);
+      expect(adapterCodegraphGateHosts('codex')).toEqual(['codex']);
+      expect(adapterCodegraphGateHosts('both')).toEqual(['codex', 'claude']);
+      const claudeJson = join(home, '.claude.json');
+      const aliasTarget = join(home, 'dotfiles', 'mcp_config.json');
+      writePath(aliasTarget, '{"numStartups":1}\n');
+      if (process.platform !== 'win32') symlinkSync(aliasTarget, claudeJson);
+      else writePath(claudeJson, '{"numStartups":1}\n');
+      openHostConfigGate({ env }).apply([
+        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
+      ]);
+      // Antigravity has no records, so gating antigravity passes while claude fails naming claude.
+      expect(() => assertCodegraphRetirementGate(env, 'antigravity')).not.toThrow();
+      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\)/);
+
+      // Unlinked ~/.claude.json alias directs rh config restore <recorded target> before rh update --version 0.40.2.
+      rmSync(claudeJson);
+      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/rh config restore .*&& rh update --version 0\.40\.2/);
+
+      if (process.platform !== 'win32') {
+        // Dangling symlink pointing to deleted target directs repairing/removing the symlink and rh config restore before bridge update.
+        rmSync(aliasTarget);
+        symlinkSync(aliasTarget, claudeJson);
+        expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/repair or remove the dangling symlink.*rh config restore .*&& rh update --version 0\.40\.2/);
+      }
     });
 
     withHome((env) => {
       const home = env.HOME!;
-      const codexConfig = join(home, '.codex', 'config.toml');
-      const claudeJson = join(home, '.claude.json');
+      const fleet = join(home, '.codex', 'agents', 'explorer.toml');
+      writePath(fleet, '# fleet\n');
+      writePath(installStateFixturePath(env), JSON.stringify({
+        protocol: 3,
+        ...versions([]),
+        selection: [],
+        transaction_id: 'legacy-p3-no-cg',
+        applied_at: '2026-09-01T00:00:00.000Z',
+        previous: null,
+        ownership_manifest: [{
+          owner: 'core', path: fleet, authority: 'repo-harness-install-transaction', removal: 'managed-surfaces-only',
+          type: 'managed-file', managed_marker: 'transaction-created-file',
+          content_hash: `sha256:${createHash('sha256').update('# fleet\n').digest('hex')}`, symlink_target: null,
+        }],
+      }));
+      const stateBefore = readFileSync(installStateFixturePath(env));
+      expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow(/for host \(codex\).*0\.40\.2/);
+      expect(readFileSync(installStateFixturePath(env))).toEqual(stateBefore);
+      expect(existsSync(hostConfigPaths(env).ledger)).toBe(false);
+
+      // Active non-CodeGraph protocol-1 receipt also projects its host before migration; cloud profile allows unmarked non-CodeGraph hosts while still refusing intact CodeGraph records.
+      rmSync(installStateFixturePath(env));
       const claudeSettings = join(home, '.claude', 'settings.json');
-      const antigravityMcp = antigravityMcpConfigPath(env);
-      const tx = join(home, 'tx-i2-unrecorded');
-      mkdirSync(tx, { recursive: true });
-
-      // State 3 (recreated with identical bytes, unrecorded in ledger): untouched across all 4 files.
-      const unrecordedCodex = '[mcp_servers.codegraph]\ncommand = "codegraph"\nargs = ["serve", "--mcp"]\n';
-      const unrecordedClaudeJson = '{"mcpServers":{"codegraph":{"command":"codegraph","args":["serve","--mcp"]}}}\n';
-      const unrecordedSettings = '{"permissions":{"allow":["mcp__codegraph__*"]}}\n';
-      const unrecordedAntigravity = '{"mcpServers":{"codegraph":{"command":"codegraph","args":["serve","--mcp"]}}}\n';
-      writePath(codexConfig, unrecordedCodex);
-      writePath(claudeJson, unrecordedClaudeJson);
-      writePath(claudeSettings, unrecordedSettings);
-      writePath(antigravityMcp, unrecordedAntigravity);
-      expect(retireCodegraphHostConfig(env, tx)).toEqual([]);
-      expect(Object.keys(readLedger(hostConfigPaths(env)).codegraph_retired ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
-      expect(readFileSync(codexConfig, 'utf8')).toBe(unrecordedCodex);
-      expect(readFileSync(claudeJson, 'utf8')).toBe(unrecordedClaudeJson);
-      expect(readFileSync(claudeSettings, 'utf8')).toBe(unrecordedSettings);
-      expect(readFileSync(antigravityMcp, 'utf8')).toBe(unrecordedAntigravity);
-
-      // Corrupt ledger fails closed with HostConfigError and writes nothing.
-      writePath(hostConfigPaths(env).ledger, '{not-json');
-      expect(() => retireCodegraphHostConfig(env, tx)).toThrow(HostConfigError);
-      expect(readFileSync(codexConfig, 'utf8')).toBe(unrecordedCodex);
-    });
-
-    if (process.platform !== 'win32') {
-      withHome((env) => {
-        const home = env.HOME!;
-        const antigravityMcp = antigravityMcpConfigPath(env);
-        const claudeJson = join(home, '.claude.json');
-        const tx = join(home, 'tx-i2-links');
-        mkdirSync(tx, { recursive: true });
-
-        // State 5 (replaced by a link):
-        // (a) Unrecorded ~/.gemini symlink is untouched.
-        const externalDir = join(home, 'external-gemini');
-        writePath(join(externalDir, 'config', 'mcp_config.json'), '{"mcpServers":{"codegraph":{"command":"codegraph"}}}\n');
-        symlinkSync(externalDir, join(home, '.gemini'), 'dir');
-        expect(retireCodegraphHostConfig(env, tx)).toEqual([]);
-        expect(readFileSync(join(externalDir, 'config', 'mcp_config.json'), 'utf8')).toContain('codegraph');
-        rmSync(join(home, '.gemini'));
-
-        // (b) Recorded Antigravity mcp_config.json replaced by a symlink fails closed with AntigravityHooksPathError.
-        writePath(antigravityMcp, '{"mcpServers":{}}\n');
-        openHostConfigGate({ env }).apply([{ path: antigravityMcp, fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] }]);
-        const outsideTarget = join(home, 'outside-mcp.json');
-        writePath(outsideTarget, readFileSync(antigravityMcp, 'utf8'));
-        rmSync(antigravityMcp);
-        symlinkSync(outsideTarget, antigravityMcp);
-        expect(() => retireCodegraphHostConfig(env, tx)).toThrow(AntigravityHooksPathError);
-        expect(readFileSync(outsideTarget, 'utf8')).toContain('codegraph');
-        rmSync(antigravityMcp);
-        writePath(antigravityMcp, readFileSync(outsideTarget, 'utf8'));
-
-        // (c) Recorded ~/.claude.json replaced by a symlink pointing to an unrecorded target leaves target untouched; pointing inside ~/.repo-harness fails closed.
-        writePath(claudeJson, '{"numStartups":1}\n');
-        openHostConfigGate({ env }).apply([{ path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] }]);
-        const unrecordedLinkTarget = join(home, 'other-claude.json');
-        const unrecordedLinkBytes = '{"numStartups":1,"mcpServers":{"codegraph":{"command":"codegraph"}}}\n';
-        writePath(unrecordedLinkTarget, unrecordedLinkBytes);
-        rmSync(claudeJson);
-        symlinkSync(unrecordedLinkTarget, claudeJson);
-        retireCodegraphHostConfig(env, tx);
-        expect(readFileSync(unrecordedLinkTarget, 'utf8')).toBe(unrecordedLinkBytes);
-        rmSync(claudeJson);
-        const insideHarness = join(home, '.repo-harness', 'victim.json');
-        writePath(insideHarness, unrecordedLinkBytes);
-        symlinkSync(insideHarness, claudeJson);
-        expect(() => retireCodegraphHostConfig(env, tx)).toThrow(HostConfigError);
-        expect(readFileSync(insideHarness, 'utf8')).toBe(unrecordedLinkBytes);
-      });
-    }
-  });
-
-  test('retireCodegraphHostConfig narrows TOML syntax handling strictly to config.toml and fails closed on corrupt transaction snapshots', () => withHome((env) => {
-    const home = env.HOME!;
-    const codexConfig = join(home, '.codex', 'config.toml');
-    writePath(codexConfig, 'model = "user"\n');
-    openHostConfigGate({ env }).apply([
-      { path: codexConfig, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "codegraph"\n' }] },
-    ]);
-    const tx = join(home, 'tx-corrupt-snapshots');
-    mkdirSync(tx, { recursive: true });
-    writeFileSync(join(tx, 'host-config-files.json'), '{corrupt-snapshot-json');
-    expect(() => retireCodegraphHostConfig(env, tx, 'codex')).toThrow(SyntaxError);
-    expect(readFileSync(codexConfig, 'utf8')).toContain('[mcp_servers.codegraph]');
-    expect(readLedger(hostConfigPaths(env)).codegraph_retired).toBeUndefined();
-  }));
-
-  test('retireCodegraphHostConfig scopes markers by target, marks hosts with no CodeGraph record, and clears markers on transaction rollback', () => withHome((env) => {
-    const home = env.HOME!;
-    const paths = hostConfigPaths(env);
-    const tx1 = join(home, 'tx-codex');
-    mkdirSync(tx1, { recursive: true });
-    expect(retireCodegraphHostConfig(env, tx1, 'codex')).toEqual([]);
-    const afterCodex = readLedger(paths).codegraph_retired;
-    expect(Object.keys(afterCodex ?? {})).toEqual(['codex']);
-    expect(afterCodex?.codex?.host).toBe('codex');
-
-    // Rollback of a subsequent full retirement restores the codex-only ledger snapshot without claude/antigravity markers.
-    const snapshotBeforeFull = readFileSync(paths.ledger);
-    const txRollback = join(home, 'tx-full-rollback');
-    mkdirSync(txRollback, { recursive: true });
-    expect(retireCodegraphHostConfig(env, txRollback, 'both')).toEqual([]);
-    expect(Object.keys(readLedger(paths).codegraph_retired ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
-    expect(rollbackHostConfigTransaction(paths, snapshotBeforeFull, txRollback).unresolved).toEqual([]);
-    expect(readLedger(paths).codegraph_retired).toEqual(afterCodex);
-
-    // Committed full retirement fills claude and antigravity while preserving the existing codex marker.
-    const txFull = join(home, 'tx-full-commit');
-    mkdirSync(txFull, { recursive: true });
-    expect(retireCodegraphHostConfig(env, txFull, 'both')).toEqual([]);
-    const afterFull = readLedger(paths).codegraph_retired;
-    expect(afterFull?.codex).toEqual(afterCodex?.codex);
-    expect(Object.keys(afterFull ?? {}).sort()).toEqual(['antigravity', 'claude', 'codex']);
-  }));
-
-  test('refused selector lookups suppress codegraph_retired in both preview and apply while real user edits still record the marker', () => {
-    const markerSelectors = (env: NodeJS.ProcessEnv, target: 'codex' | 'claude' | 'antigravity' | 'both' = 'both') =>
-      previewCodegraphHostConfigRetirement(env, target).items
-        .filter((item) => item.selector.startsWith('codegraph_retired.'))
-        .map((item) => item.selector);
-
-    // Malformed ~/.claude.json, malformed Antigravity mcp_config.json, and valid Codex TOML with unisolatable CodeGraph table.
-    withHome((env) => {
-      const home = env.HOME!;
-      const codexConfig = join(home, '.codex', 'config.toml');
+      writePath(claudeSettings, '{"statusLine":{"type":"command","command":"echo hi"}}\n');
+      writePath(configurationReceiptPath(home), JSON.stringify({
+        protocol: 1,
+        changes: [{ path: claudeSettings, selector: 'statusLine', before: null, installed: JSON.stringify({ type: 'command', command: 'echo hi' }), active: true }],
+      }));
+      expect(() => assertCodegraphRetirementGate(env, 'claude')).toThrow(/for host \(claude\).*0\.40\.2/);
+      expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).not.toThrow();
+      expect(existsSync(hostConfigPaths(env).ledger)).toBe(false);
+      // Even on cloud profile, a recorded CodeGraph fragment disables the missing-marker waiver and fails closed.
       const claudeJson = join(home, '.claude.json');
-      const antigravityMcp = antigravityMcpConfigPath(env);
-      writePath(codexConfig, 'model = "user"\n');
       writePath(claudeJson, '{"numStartups":1}\n');
-      writePath(antigravityMcp, '{"mcpServers":{}}\n');
-      openHostConfigGate({ env }).apply([
-        { path: codexConfig, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "codegraph"\n' }] },
-        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
-        { path: antigravityMcp, fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
-      ]);
-      writeFileSync(codexConfig, 'model = "user"\nmcp_servers = { codegraph = { command = "codegraph" } }\n');
-      writeFileSync(claudeJson, '{malformed-claude-json');
-      writeFileSync(antigravityMcp, '{malformed-antigravity-json');
-
-      expect(markerSelectors(env, 'both')).toEqual([]);
-      const tx = join(home, 'tx-refused');
-      mkdirSync(tx, { recursive: true });
-      const entries = retireCodegraphHostConfig(env, tx, 'both');
-      expect(entries.map((entry) => [entry.path, entry.action])).toEqual([
-        [codexConfig, 'kept_edited'],
-        [claudeJson, 'kept_edited'],
-        [antigravityMcp, 'kept_edited'],
-      ]);
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toBeUndefined();
-    });
-
-    // Malformed ~/.claude/settings.json and ambiguous repeated permissions.allow / allowedTools entries suppress claude marker.
-    for (const [label, brokenSettings] of [
-      ['malformed', '{malformed-settings-json'],
-      ['ambiguous', '{"permissions":{"allow":["Bash(ls)","mcp__codegraph__*","mcp__codegraph__*"]}}\n'],
-    ] as const) {
-      withHome((env) => {
-        const home = env.HOME!;
-        const claudeSettings = join(home, '.claude', 'settings.json');
-        writePath(claudeSettings, '{"permissions":{"allow":["Bash(ls)"]}}\n');
-        openHostConfigGate({ env }).apply([
-          { path: claudeSettings, fragments: [{ owner: 'architecture', selector: 'permissions.allow[mcp__codegraph__*]', kind: 'add', strategy: jsonFragment, value: 'mcp__codegraph__*' }] },
-        ]);
-        writeFileSync(claudeSettings, brokenSettings);
-
-        expect(markerSelectors(env, 'claude'), label).toEqual([]);
-        const tx = join(home, `tx-claude-${label}`);
-        mkdirSync(tx, { recursive: true });
-        const claudeEntries = retireCodegraphHostConfig(env, tx, 'claude');
-        expect(claudeEntries).toEqual([
-          { path: claudeSettings, action: 'kept_edited', kept: ['permissions.allow[mcp__codegraph__*]'], uninspected: ['permissions.allow[mcp__codegraph__*]'] },
-        ]);
-        expect(formatRetiredCodegraphHostConfigEntry(claudeEntries[0]!)).toBe(
-          `kept_edited ${claudeSettings}: rh could not inspect permissions.allow[mcp__codegraph__*]; fix the file and run rh update`,
-        );
-        expect(readLedger(hostConfigPaths(env)).codegraph_retired?.claude).toBeUndefined();
-      });
-    }
-
-    // Dangling ~/.claude.json symlink (target moved aside) gives no claude marker in preview or apply.
-    withHome((env) => {
-      const home = env.HOME!;
-      const claudeJson = join(home, '.claude.json');
-      const targetFile = join(home, 'dotfiles', 'claude.json');
-      writePath(targetFile, '{"numStartups":1}\n');
-      symlinkSync(targetFile, claudeJson);
       openHostConfigGate({ env }).apply([
         { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
       ]);
-      rmSync(targetFile);
-
-      expect(markerSelectors(env, 'claude')).toEqual([]);
-      const tx = join(home, 'tx-claude-dangling');
-      mkdirSync(tx, { recursive: true });
-      const danglingEntries = retireCodegraphHostConfig(env, tx, 'claude');
-      expect(danglingEntries).toEqual([
-        { path: targetFile, action: 'kept_edited', kept: ['mcpServers.codegraph'], uninspected: ['mcpServers.codegraph'] },
-      ]);
-      expect(formatRetiredCodegraphHostConfigEntry(danglingEntries[0]!)).toBe(
-        `kept_edited ${targetFile}: rh could not inspect mcpServers.codegraph; fix the file and run rh update`,
-      );
-      expect(formatRetiredCodegraphHostConfigEntry({ path: targetFile, action: 'failed' })).toContain('marker was not recorded');
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired?.claude).toBeUndefined();
+      expect(() => assertCodegraphRetirementGate(env, 'claude', { profile: 'cloud' })).toThrow(/for host \(claude\).*missing retirement marker codegraph_retired\.claude.*0\.40\.2/);
     });
 
-    // Filtered missing files (~/.codex/config.toml and ~/.claude/settings.json) give no marker in preview or apply.
+    // Cloud-profile install with a recorded Codex CodeGraph fragment and absent ~/.codex/config.toml fails closed before any write.
     withHome((env) => {
       const home = env.HOME!;
       const codexConfig = join(home, '.codex', 'config.toml');
-      const claudeSettings = join(home, '.claude', 'settings.json');
-      writePath(codexConfig, 'model = "user"\n');
-      writePath(claudeSettings, '{"permissions":{"allow":["Bash(ls)"]}}\n');
-      openHostConfigGate({ env }).apply([
-        { path: codexConfig, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "codegraph"\n' }] },
-        { path: claudeSettings, fragments: [{ owner: 'architecture', selector: 'permissions.allow[mcp__codegraph__*]', kind: 'add', strategy: jsonFragment, value: 'mcp__codegraph__*' }] },
-      ]);
+      seedCodexCodegraph(env, codexConfig, '[mcp_servers.codegraph]\ncommand = "codegraph"\n');
       rmSync(codexConfig);
-      rmSync(claudeSettings);
-
-      expect(markerSelectors(env, 'both')).toEqual(['codegraph_retired.antigravity']);
-      const tx = join(home, 'tx-filtered-missing');
-      mkdirSync(tx, { recursive: true });
-      const missingEntries = retireCodegraphHostConfig(env, tx, 'both');
-      expect(missingEntries).toEqual([
-        { path: codexConfig, action: 'kept_edited', kept: ['mcp_servers.codegraph'], uninspected: ['mcp_servers.codegraph'] },
-        { path: claudeSettings, action: 'kept_edited', kept: ['permissions.allow[mcp__codegraph__*]'], uninspected: ['permissions.allow[mcp__codegraph__*]'] },
-      ]);
-      expect(Object.keys(readLedger(hostConfigPaths(env)).codegraph_retired ?? {})).toEqual(['antigravity']);
+      const ledgerPath = hostConfigPaths(env).ledger;
+      const ledgerBefore = readFileSync(ledgerPath);
+      const result = spawnSync(process.execPath, [CLI, 'install', '--target', 'claude', '--profile', 'cloud', '--no-cli'], {
+        cwd: ROOT,
+        env,
+        encoding: 'utf8',
+      });
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toMatch(/for host \(codex\).*missing retirement marker codegraph_retired\.codex.*rh config restore .*0\.40\.2/);
+      expect(readFileSync(ledgerPath)).toEqual(ledgerBefore);
+      expect(existsSync(installProfileStatePath(env))).toBe(false);
+      expect(existsSync(join(home, '.claude'))).toBe(false);
     });
 
-    // Real kept_edited (valid file whose recorded value the user edited) still previews and writes the marker.
+    // 5. Partial adapter commit marks the committed fresh host and leaves an uncommitted host unmarked.
     withHome((env) => {
       const home = env.HOME!;
-      const claudeJson = join(home, '.claude.json');
-      writePath(claudeJson, '{"numStartups":1}\n');
-      openHostConfigGate({ env }).apply([
-        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
-      ]);
-      writeFileSync(claudeJson, '{"numStartups":1,"mcpServers":{"codegraph":{"command":"/custom/codegraph"}}}\n');
-
-      expect(markerSelectors(env, 'claude')).toEqual(['codegraph_retired.claude']);
-      const tx = join(home, 'tx-real-edited');
+      const codexHooks = join(home, '.codex', 'hooks.json');
+      writePath(codexHooks, '{}\n');
+      const tx = join(home, 'tx-partial-adapter');
       mkdirSync(tx, { recursive: true });
-      expect(retireCodegraphHostConfig(env, tx, 'claude')).toEqual([
-        { path: claudeJson, action: 'kept_edited', kept: ['mcpServers.codegraph'] },
-      ]);
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired?.claude?.host).toBe('claude');
+      withHostConfigFileTransaction(tx, () => {
+        openHostConfigGate({ env }).apply([{
+          path: codexHooks,
+          fragments: [{ owner: 'core', selector: 'hooks.Stop[default]', kind: 'add', strategy: jsonFragment, value: buildManagedHooks('codex', env).Stop![0] }],
+        }]);
+        recordFreshHostCodegraphMarkers(env, adapterCodegraphGateHosts('both'));
+      });
+      const ledger = readLedger(hostConfigPaths(env));
+      expect(ledger.codegraph_retired?.codex).toBeDefined();
+      expect(ledger.codegraph_retired?.claude).toBeUndefined();
+      expect(() => assertCodegraphRetirementGate(env, adapterCodegraphGateHosts('both'))).not.toThrow();
     });
   });
 
-  test('migrating a 0.34.0-shaped protocol 3 manifest discards retired ~/.bun/bin/codegraph and @colbymchenry/codegraph records without touching user files', () => withHome((env) => {
+  test('legacy protocol-3 CodeGraph manifests and active receipts fail closed with 0.40.2 recovery without touching user binaries, while inactive receipts pass', () => withHome((env) => {
     const home = env.HOME!;
     const bunRoot = env.BUN_INSTALL!;
     const launcher = join(bunRoot, 'bin', 'codegraph');
     const pkgDir = join(bunRoot, 'install', 'global', 'node_modules', '@colbymchenry', 'codegraph');
     const pkgFile = join(pkgDir, 'package.json');
-    const skill = join(home, '.codex', 'skills', 'repo-harness-architecture');
+    const codexConfig = join(home, '.codex', 'config.toml');
     writePath(launcher, '#!/bin/sh\necho user-codegraph\n');
     writePath(pkgFile, '{"name":"@colbymchenry/codegraph"}\n');
-    writePath(join(skill, 'SKILL.md'), '# architecture\n');
+    writePath(codexConfig, 'model = "user"\n[mcp_servers.codegraph]\ncommand = "cg"\n');
+    expect(ownerForInstallPath(launcher, env)).toBeNull();
+    expect(installProfileHostMutationPaths(env)).not.toContain(launcher);
+    expect(installProfileTransactionPaths(env)).not.toContain(dirname(pkgFile));
+
     const launcherHash = `sha256:${createHash('sha256').update(readFileSync(launcher)).digest('hex')}`;
-    const pkgHash = hashManagedTree(pkgDir);
-    const skillSurface = {
-      owner: 'architecture',
-      path: skill,
-      authority: 'repo-harness-install-transaction',
-      removal: 'managed-surfaces-only',
-      type: 'directory-copy',
-      managed_marker: 'transaction-created-directory',
-      content_hash: hashManagedTree(skill),
-      symlink_target: null,
-    };
     const fileLauncherSurface = {
       owner: 'architecture',
       path: launcher,
@@ -2504,66 +2333,45 @@ describe('install selection', () => {
       content_hash: launcherHash,
       symlink_target: null,
     };
-    const pkgDirSurface = {
+    const projectionSurface = {
       owner: 'architecture',
-      path: pkgDir,
+      path: codexConfig,
       authority: 'repo-harness-install-transaction',
       removal: 'managed-surfaces-only',
-      type: 'directory-copy',
-      managed_marker: 'transaction-created-directory',
-      content_hash: pkgHash,
+      type: 'managed-file',
+      managed_marker: 'codegraph-config-projection',
+      content_hash: `sha256:${createHash('sha256').update('[mcp_servers.codegraph]\ncommand = "cg"').digest('hex')}`,
       symlink_target: null,
     };
-    const symlinkLauncherSurface = {
-      owner: 'architecture',
-      path: launcher,
-      authority: 'repo-harness-install-transaction',
-      removal: 'managed-surfaces-only',
-      type: 'symlink',
-      managed_marker: null,
-      content_hash: null,
-      symlink_target: '../install/global/node_modules/@colbymchenry/codegraph/bin/codegraph',
-    };
 
-    // File launcher + package dir in current, symlink launcher in previous (0.34.0 upgrade shapes).
-    writePath(installStateFixturePath(env), JSON.stringify({
-      protocol: 3,
-      ...versions(['architecture']),
-      selection: ['architecture'],
-      transaction_id: 'legacy-0-34-0',
-      applied_at: '2026-08-01T00:00:00.000Z',
-      ownership_manifest: [skillSurface, fileLauncherSurface, pkgDirSurface],
-      previous: {
+    for (const surface of [fileLauncherSurface, projectionSurface]) {
+      writePath(installStateFixturePath(env), JSON.stringify({
         protocol: 3,
         ...versions(['architecture']),
         selection: ['architecture'],
-        transaction_id: 'legacy-0-34-0-prev',
-        applied_at: '2026-07-01T00:00:00.000Z',
-        ownership_manifest: [skillSurface, symlinkLauncherSurface],
-      },
-    }));
-
-    migrateInstallState(env);
-    const migrated = JSON.parse(readFileSync(installStateFixturePath(env), 'utf8'));
-    expect(migrated.protocol).toBe(5);
-    const migratedPaths = readPathRecords(env);
-    expect(migratedPaths[pathRecordKey(env, skill)]?.owner).toBe('architecture');
-    expect(migratedPaths[pathRecordKey(env, launcher)]).toBeUndefined();
-    expect(migratedPaths[pathRecordKey(env, pkgDir)]).toBeUndefined();
+        transaction_id: 'legacy-0-34-0',
+        applied_at: '2026-08-01T00:00:00.000Z',
+        ownership_manifest: [surface],
+        previous: null,
+      }));
+      expect(() => migrateInstallState(env)).toThrow('bun add -g repo-harness@0.40.2 --no-cache');
+      expect(() => assertCodegraphRetirementGate(env, 'both')).toThrow('bun add -g repo-harness@0.40.2 --no-cache');
+    }
     expect(readFileSync(launcher, 'utf8')).toBe('#!/bin/sh\necho user-codegraph\n');
     expect(readFileSync(pkgFile, 'utf8')).toBe('{"name":"@colbymchenry/codegraph"}\n');
+    rmSync(installStateFixturePath(env));
 
-    // A malformed owner (e.g. `core` claiming ~/.bun/bin/codegraph) still fails closed.
-    writePath(installStateFixturePath(env), JSON.stringify({
-      protocol: 3,
-      ...versions(['architecture']),
-      selection: ['architecture'],
-      transaction_id: 'spoofed-owner',
-      applied_at: '2026-08-02T00:00:00.000Z',
-      ownership_manifest: [{ ...fileLauncherSurface, owner: 'core' }],
-      previous: null,
+    // Active protocol-1 CodeGraph receipt fails closed; inactive receipt passes.
+    writePath(configurationReceiptPath(home), JSON.stringify({
+      protocol: 1,
+      changes: [{ path: codexConfig, selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: true }],
     }));
-    expect(installStateCode(() => migrateInstallState(env))).toBe('install_state_invalid_ownership');
+    expect(() => assertCodegraphRetirementGate(env, 'codex')).toThrow('bun add -g repo-harness@0.40.2 --no-cache');
+    writePath(configurationReceiptPath(home), JSON.stringify({
+      protocol: 1,
+      changes: [{ path: codexConfig, selector: 'mcp_servers.codegraph', before: null, installed: '[mcp_servers.codegraph]\ncommand = "cg"\n', active: false }],
+    }));
+    expect(() => assertCodegraphRetirementGate(env, 'codex')).not.toThrow();
   }));
 
   test('a switch that drops a staged skill names a skills lock that is not valid JSON, keeps it and never quotes it', () => withHome((env) => {
@@ -2706,6 +2514,13 @@ describe('install selection', () => {
       const seedEnv = row.pi[0] ? withPi(base) : base;
       const env = row.pi[1] ? withPi(base) : base;
       writeManagedHostSurfaces(seedEnv, row.recorded);
+      const updateMarkerTx = join(seedEnv.HOME!, 'tx-update-markers');
+      mkdirSync(updateMarkerTx, { recursive: true });
+      withHostConfigFileTransaction(updateMarkerTx, () => {
+        const gate = openHostConfigGate({ env: seedEnv });
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+      });
       const source = bunGlobalPackageRoot(seedEnv)!;
       const seededPi = row.recorded.includes('pi') ? [installPiPackage(source, true, seedEnv)] : [];
       expect(seededPi.every(step => step.created), row.name).toBe(true);
@@ -2758,7 +2573,7 @@ describe('install selection', () => {
       writePath(join(home, '.repo-harness', 'agent-fleet-user-managed.json'), JSON.stringify({ protocol: 1, authority: 'user-managed-agent-fleet', accepted_at: '2026-11-01T00:00:00.000Z',
         files: [{ path: kept, sha256: `sha256:${createHash('sha256').update(readFileSync(kept)).digest('hex')}` }] }));
       const tool = join(home, '.tool', 'tool.toml');
-      openHostConfigGate({ env }).apply([{ path: tool, fragments: [{ owner: 'architecture', selector: 'mcp_servers.codegraph', kind: 'add', strategy: tomlFragment, value: '[mcp_servers.codegraph]\ncommand = "cg"\n' }] }]);
+      openHostConfigGate({ env }).apply([{ path: tool, fragments: [{ owner: 'core', selector: 'default_mode_request_user_input', kind: 'add', strategy: tomlFragment, value: 'default_mode_request_user_input = true\n' }] }]);
       const { paths: _paths, retired: _retired, recovery: _recovery, tools: _tools, ...textRecords } = JSON.parse(readFileSync(hostConfigPaths(env).ledger, 'utf-8'));
       writePath(hostConfigPaths(env).ledger, JSON.stringify({ ...textRecords, protocol: 1 }));
       const update = () => expect(runTransactionalRuntimeRefresh({ env, cwd: home, target: 'both' },
@@ -2770,8 +2585,16 @@ describe('install selection', () => {
   test('the update entry moves a protocol 3 manifest, a fleet receipt and a protocol 1 ledger into path records once', () => withProtocol3Release(({ env, skill, fleet, kept, update }) => {
     const ledgerPath = hostConfigPaths(env).ledger;
     const textRecords = JSON.parse(readFileSync(ledgerPath, 'utf-8'));
+    const stateBefore = readFileSync(installStateFixturePath(env));
+    const ledgerBefore = readFileSync(ledgerPath);
     expect(() => readPathRecords(env)).toThrow('run: rh update');
-    update();
+    // Unmarked legacy protocol-3 + fleet-receipt hosts fail closed before migration writes anything.
+    expect(() => update()).toThrow(/for hosts \(codex, claude\).*bun add -g repo-harness@0\.40\.2 --no-cache/);
+    expect(readFileSync(installStateFixturePath(env))).toEqual(stateBefore);
+    expect(readFileSync(ledgerPath)).toEqual(ledgerBefore);
+    expect(existsSync(join(env.HOME!, '.repo-harness', 'agent-fleet-user-managed.json'))).toBe(true);
+
+    migrateInstallState(env);
     const created = (path: string, owner: string, committed: object) => ({ owner, host: path === kept ? 'claude' : 'codex', kind: 'created', baseline: { state: 'unknown' }, committed });
     const sha = (path: string) => `sha256:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
     expect(readPathRecords(env) as object).toEqual({
@@ -2787,6 +2610,13 @@ describe('install selection', () => {
     expect([state.protocol, 'pi_packages' in state, 'ownership_manifest' in state, ownedPiPackages(env)]).toEqual([5, false, false, []]);
     expect(existsSync(join(env.HOME!, '.repo-harness', 'agent-fleet-user-managed.json'))).toBe(false);
 
+    const markerTx = join(env.HOME!, 'tx-p3-markers');
+    mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      const gate = openHostConfigGate({ env });
+      gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+    });
     const bytes = [ledgerPath, installStateFixturePath(env)].map(path => readFileSync(path));
     update();
     expect([ledgerPath, installStateFixturePath(env)].map(path => readFileSync(path))).toEqual(bytes);
@@ -2828,8 +2658,15 @@ describe('install selection', () => {
   }), 60_000);
 
   test('a protocol 3 state restored over the ledger migrates again: its manifest replaces the created records, and user-managed records stay', () => withProtocol3Release(({ env, skill, fleet, kept, manifest, update }) => {
-    update();
+    migrateInstallState(env);
     const migrated = readPathRecords(env);
+    const markerTx = join(env.HOME!, 'tx-p3-restore-markers');
+    mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      const gate = openHostConfigGate({ env });
+      gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+    });
     // A released parent's rollback restores its protocol 3 state, whose manifest no longer holds the fleet file, and not the ledger.
     writePath(installStateFixturePath(env), JSON.stringify({ protocol: 3, ...versions(ALL_WITH_PI), selection: 'all', transaction_id: 'restored', applied_at: '2026-11-02T00:00:00.000Z',
       previous: null, ownership_manifest: manifest([skill]) }));
@@ -2840,6 +2677,13 @@ describe('install selection', () => {
 
   test('after a candidate handoff the parent leaves the install state to the candidate', () => withHome((env) => {
     writeManagedHostSurfaces(env, ALL_PLUGINS);
+    const markerTx = join(env.HOME!, 'tx-handoff-markers');
+    mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      const gate = openHostConfigGate({ env });
+      gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+      gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+    });
     applyInstallSelection('all', ALL_PLUGINS, env);
     const statePath = installStateFixturePath(env);
     // A newer candidate records a plugin that this version does not know.

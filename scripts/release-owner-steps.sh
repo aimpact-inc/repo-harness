@@ -33,7 +33,7 @@ export npm_config_userconfig="$NPM_SCRATCH/user-npmrc" npm_config_globalconfig="
 export npm_config_cache="$NPM_SCRATCH/cache" npm_config_logs_dir="$NPM_SCRATCH/logs"
 
 usage() {
-  echo "usage: $0 plan <version> | run <version> | notes <version> [<sha>] | guard <version> <sha> | wait <package> <version> | check published <version> | check tagged <version> <sha>" >&2
+  echo "usage: $0 plan <version> | run <version> | notes <version> [<sha>] | guard <version> <sha> | wait <package> <version> | tag <version> <sha> | check published <version> | check tagged <version> <sha>" >&2
   exit 2
 }
 
@@ -328,7 +328,7 @@ A step whose result shows it is done (npm shows the version, the tag is at ${sha
 2. RELEASE_REMOTE=${release_remote} bash ${launcher_script} guard ${version} ${sha} && npm publish --auth-type=web
    Skip if ${core_name}@${version} is already on npm.
 3. bash scripts/release-owner-steps.sh wait ${core_name} ${version} && bash scripts/release-owner-steps.sh check published ${version}
-4. git tag -a v${version} ${sha} -m "${core_name} ${version}" && git push ${release_remote} v${version}
+4. RELEASE_REMOTE=${release_remote} bash ${launcher_script} tag ${version} ${sha}
 5. bash scripts/release-owner-steps.sh notes ${version} ${sha} > ${worktree}.notes.md && gh release create v${version} --repo ${slug} --verify-tag --title "${core_name} ${version}" --notes-file ${worktree}.notes.md
 6. bash scripts/release-owner-steps.sh check tagged ${version} ${sha}
 
@@ -357,6 +357,47 @@ resolve_expected_release_commit() {
   git merge-base --is-ancestor "$sha" "refs/remotes/$REMOTE/main" 2>/dev/null || fail "$sha is not on $REMOTE/main."
   package_at_version "$version" "$sha" || fail "package.json at $sha is not version ${version}."
   echo "$sha"
+}
+
+# Create annotated tag v<version> at <sha> and push it to $REMOTE from the caller's checkout.
+# On replay, if the local tag already peels to <sha>, skip creation and retry only the push.
+# If the local tag resolves to another SHA, fail closed before any push with both SHAs and a recovery command.
+tag_release() {
+  local version="$1" expected_sha="$2" sha core_name local_tag_rc tag_commit_rc tag_sha peeled_sha recovery_remote recovery_script
+  cd "$CALLER_DIR" || fail "unable to enter ${CALLER_DIR}."
+  sha="$(git rev-parse -q --verify "${expected_sha}^{commit}" || true)"
+  [[ -n "$sha" ]] || fail "expected release commit ${expected_sha} does not exist."
+  package_at_version "$version" "$sha" || fail "package.json at $sha is not version ${version}."
+  core_name="$(package_name "$sha")"
+  [[ -n "$core_name" ]] || fail "package.json at $sha names no package."
+
+  local_tag_rc=0
+  git rev-parse -q --verify "refs/tags/v${version}" >/dev/null || local_tag_rc=$?
+  if [[ "$local_tag_rc" == 0 ]]; then
+    tag_commit_rc=0
+    tag_sha="$(git rev-parse -q --verify "refs/tags/v${version}^{commit}")" || tag_commit_rc=$?
+    if [[ "$tag_commit_rc" == 0 && "$tag_sha" == "$sha" ]]; then
+      echo "[release-owner] local tag v${version} already exists at ${sha}; skipping tag creation and retrying push to ${REMOTE}."
+    elif [[ "$tag_commit_rc" == 0 ]]; then
+      printf -v recovery_remote '%q' "$REMOTE"
+      printf -v recovery_script '%q' "$ROOT/scripts/release-owner-steps.sh"
+      fail "local tag v${version} resolves to ${tag_sha}, not bound release commit ${sha}; refusing to push. Delete the wrong local tag and rerun: git tag -d v${version} && RELEASE_REMOTE=${recovery_remote} bash ${recovery_script} tag ${version} ${sha}"
+    elif [[ "$tag_commit_rc" == 1 ]]; then
+      peeled_sha="$(git rev-parse -q --verify "refs/tags/v${version}^{}")" || fail "git rev-parse of tag v${version}^{} failed."
+      printf -v recovery_remote '%q' "$REMOTE"
+      printf -v recovery_script '%q' "$ROOT/scripts/release-owner-steps.sh"
+      fail "local tag v${version} resolves to non-commit object ${peeled_sha}, not bound release commit ${sha}; refusing to push. Delete the wrong local tag and rerun: git tag -d v${version} && RELEASE_REMOTE=${recovery_remote} bash ${recovery_script} tag ${version} ${sha}"
+    else
+      fail "git rev-parse of tag v${version}^{commit} failed."
+    fi
+  elif [[ "$local_tag_rc" == 1 ]]; then
+    git tag -a "v${version}" "$sha" -m "${core_name} ${version}" || fail "git tag -a v${version} ${sha} failed."
+  else
+    fail "git rev-parse of tag v${version} failed."
+  fi
+
+  git push "$REMOTE" "refs/tags/v${version}" || fail "git push ${REMOTE} refs/tags/v${version} failed."
+  echo "[release-owner] OK: step 4. Tag v${version} is pushed to ${REMOTE} at ${sha}."
 }
 
 check_tagged() {
@@ -465,8 +506,7 @@ run_release() {
   run_step "wait ${core_name}@${version}" bash scripts/release-owner-steps.sh wait "$core_name" "$version"
   run_step "check published ${version}" bash scripts/release-owner-steps.sh check published "$version"
 
-  run_step "git tag v${version}" git tag -a "v${version}" "$sha" -m "${core_name} ${version}"
-  run_step "git push ${REMOTE} v${version}" git push "$REMOTE" "v${version}"
+  run_step "tag v${version}" env "RELEASE_REMOTE=${REMOTE}" bash "$ROOT/scripts/release-owner-steps.sh" tag "$version" "$sha"
 
   notes_file="$NPM_SCRATCH/release-${version}.notes.md"
   run_step "release notes ${version}" write_release_notes "$version" "$sha" "$notes_file"
@@ -495,6 +535,10 @@ case "${1:-}" in
     ;;
   guard) [[ $# -eq 3 ]] || usage; guard "$2" "$3" ;;
   wait) [[ $# -eq 3 ]] || usage; wait_for_npm "$2" "$3" ;;
+  tag)
+    [[ $# -eq 3 && -n "$2" && -n "$3" ]] || usage
+    tag_release "$2" "$3"
+    ;;
   check)
     case "${2:-}" in
       published) [[ $# -eq 3 ]] || usage; check_published "$3" ;;

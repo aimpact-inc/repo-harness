@@ -13,6 +13,7 @@ import { CLAUDE_STATUS_LINE_PIPE, claudeTarget } from '../../src/cli/installer/t
 import type { Location } from '../../src/cli/installer/types';
 import { requestUserInputFragment } from '../../src/cli/installer/targets/codex';
 import { openHostConfigGate } from '../../src/effects/host-config/gate';
+import { withHostConfigFileTransaction } from '../../src/effects/host-config/transaction-files';
 import { hostConfigPaths, readLedger } from '../../src/effects/host-config/store';
 import { supportedPathRecord } from '../../src/cli/installer/install-profile';
 import { runTransactionalRuntimeRefresh } from '../../src/cli/runtime-transaction';
@@ -305,9 +306,23 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
       { path: agentDir, selector: 'seat-agent-directory', action: 'remove' },
       { path: agentsDir, selector: 'seat-agent-directory', action: 'remove' },
     ];
-    const markerRecord = { path: hostConfigPaths(env).ledger, selector: 'codegraph_retired.antigravity', action: 'record' };
+    // Unmarked recorded Antigravity host fails closed on both --dry-run and apply before writing anything.
+    for (const args of [[...targeted, '--dry-run', '--json'], targeted] as const) {
+      const gated = antigravityCli(home, args);
+      expect(gated.status, gated.stdout + gated.stderr).not.toBe(0);
+      expect(gated.stdout + gated.stderr).toContain('bun add -g repo-harness@0.40.2 --no-cache && rh update --target antigravity');
+      expect(fs.readFileSync(agentFile, 'utf8')).toBe(agentContent);
+      expect(readLedger(hostConfigPaths(env)).paths[agentFile]).toEqual(recordedAgent);
+    }
+
+    // Once codegraph_retired.antigravity is recorded, both dry-run and apply proceed cleanly.
+    const markerTx = path.join(home, 'tx-agy-marker');
+    fs.mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      openHostConfigGate({ env }).recordCodegraphRetired('antigravity', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+    });
     for (const [args, expected] of [
-      [targeted, [...removals, markerRecord]],
+      [targeted, removals],
       [defaultUpdate, removals],
     ] as const) {
       const preview = antigravityCli(home, [...args, '--dry-run', '--json']);
@@ -315,7 +330,6 @@ test.skipIf(process.platform === 'win32')('Default and targeted Antigravity upda
       expect(JSON.parse(preview.stdout).host_config.items).toEqual(expected);
       expect(fs.readFileSync(agentFile, 'utf8')).toBe(agentContent);
       expect(readLedger(hostConfigPaths(env)).paths[agentFile]).toEqual(recordedAgent);
-      expect(readLedger(hostConfigPaths(env)).codegraph_retired).toBeUndefined();
     }
 
     const applied = antigravityCli(home, targeted);
@@ -790,6 +804,14 @@ describe('install command (Phase 1B)', () => {
       const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
       delete env.CODEX_SKILLS_ROOT; delete env.CLAUDE_SKILLS_ROOT;
       openHostConfigGate({ env }).writePaths(roots.map(root => ({ path: path.join(root, 'repo-harness-plan.bak'), owner: 'core', entry: { type: 'symlink', target: ownedTarget } })));
+      const markerTx = path.join(home, 'tx-dangling-markers');
+      fs.mkdirSync(markerTx, { recursive: true });
+      withHostConfigFileTransaction(markerTx, () => {
+        const gate = openHostConfigGate({ env });
+        gate.recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+        gate.recordCodegraphRetired('claude', '0.40.2', { at: '2026-12-07T10:20:01.000Z' });
+      });
+      fs.rmSync(markerTx, { recursive: true, force: true });
       const harness = path.join(home, '.repo-harness');
       const entriesBefore = fs.readdirSync(harness, { recursive: true }).map(String).sort();
       const ledgerBefore = fs.readFileSync(hostConfigPaths(env).ledger);

@@ -237,9 +237,6 @@ With no install state, update fails before any write with
 `install --location` validates any recorded state before it writes. It does
 not change the selection.
 
-`rh` no longer writes host-config CodeGraph MCP entries; `rh update` runs a
-one-shot ledger-gated migration to remove unchanged `rh`-recorded CodeGraph
-host entries while keeping user-edited and unrecorded entries untouched.
 A repository whose `.ai/harness/policy.json` sets
 `context.capability_source: archcontext` while the selection has no `architecture`
 fails with `install_plugin_unavailable`, and the error names the install
@@ -377,9 +374,7 @@ protocol 3 state once, under the runtime lock and before its transaction: a
 protocol 1 or 2 ledger becomes protocol 3 with every record kept (a protocol 1
 ledger gains an empty `paths` map, and both gain empty `retired` and `recovery`
 lists), the
-manifest's section records go to the host-file migrations, retired protocol 3
-CodeGraph launcher and package entries are validated and discarded without
-adopting or deleting the user's binary, every other
+manifest's section records go to the host-file migrations, every other
 manifest surface becomes a `created` record, each
 `agent-fleet-user-managed.json` entry becomes a `user_managed` record, the
 receipt goes, and the state becomes protocol 4.
@@ -394,15 +389,18 @@ Staging discovery and host discovery are separate: a Skill only under
 Skill must resolve to the selected staging entry. A selection change removes a
 registry entry only when this transaction owns the staging surface.
 
-`rh` no longer writes host-config CodeGraph MCP or permission entries on
-`rh install`, `rh init`, or `rh update`, and switching away from `architecture`
-does not remove CodeGraph entries. During `rh update`, a one-shot ledger-gated
-migration removes only unchanged `rh`-recorded CodeGraph entries for the
-selected `--target` (`~/.codex/config.toml`, `~/.claude.json`,
-`~/.claude/settings.json`, or Antigravity `mcp_config.json`) while keeping
-user-edited and unrecorded entries untouched. `rh update --dry-run` previews
-those pending retirements without writing. The ledger never records a shared
-config file as a whole file.
+The ledger never records a shared config file as a whole file. Each recorded
+host (`codex`, `claude`, `antigravity`) passes install and update only when its
+ledger carries `codegraph_retired.<host>` and holds no intact `rh`-recorded
+architecture MCP or permission entry; an unmarked host or a host with an intact
+or unmigrated record fails closed before any write and directs the user to
+install `0.40.2` (`bun add -g repo-harness@0.40.2 --no-cache`) and run
+`rh update --version 0.40.2` (or `rh install --no-cli` then
+`rh update --version 0.40.2` for adapter-only Codex/Claude installs without
+install-state, or `rh update --target antigravity` for Antigravity-only
+installs) first. When a recorded root config file (such as `~/.claude.json`) is
+absent or a dangling symlink, repair or remove any dangling symlink and run
+`rh config restore <path>` on `0.40.2` before `rh update --version 0.40.2`.
 
 Install and benchmark transactions must bind `BUN_INSTALL` to the selected
 host home. `HOME` alone does not isolate the Bun global install when the

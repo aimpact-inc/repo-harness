@@ -26,10 +26,6 @@ export const LEGACY_SCREENS = [
   "app/features/architecture/ArchitectureTopology.tsx",
   "app/features/architecture/ArchitectureWorkspace.tsx",
   "app/features/architecture/ModuleGraph.tsx",
-  "app/features/docs/DocsMarkdown.tsx",
-  "app/features/docs/DocsPage.tsx",
-  "app/features/rules/RulesCandidateDrawer.tsx",
-  "app/features/rules/RulesPage.tsx",
   "app/features/setup/SetupPages.tsx",
 ];
 
