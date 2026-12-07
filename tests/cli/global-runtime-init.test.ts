@@ -2960,7 +2960,7 @@ exit 0
       expect(reconcile).toMatchObject({ status: 'failed' });
       const operatorOutput = `${reconcile?.stderr ?? ''}\n${parsed.lines.join('\n')}`;
       expect(operatorOutput).toContain(`[runtime] failed: install agent fleet - ${editedExplorer}: drift`);
-      expect(operatorOutput).toContain(`${codexExplorer}: installed`);
+      expect(operatorOutput).not.toContain(codexExplorer);
       expect(operatorOutput).not.toContain(upToDateClaude);
       expect(operatorOutput).toContain('rh run install-agent-fleet --force');
       expect(operatorOutput).toContain('rh run install-agent-fleet --accept-user-managed');
