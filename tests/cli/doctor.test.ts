@@ -1429,7 +1429,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(checkCodegraphRetirement(env)).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
-        detail: 'missing retirement marker for: antigravity; run: rh update --target antigravity',
+        detail: 'missing retirement marker for: antigravity; run: bun add -g repo-harness@0.40.2 --no-cache && rh update --target antigravity',
       });
       const codexOnlySkill = path.join(home, '.codex', 'skills', 'repo-harness-product');
       seedPathRecords(env, {
@@ -1438,7 +1438,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(checkCodegraphRetirement(env)).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
-        detail: 'missing retirement marker for: codex; run: rh install, then rh update',
+        detail: 'missing retirement marker for: codex; run: bun add -g repo-harness@0.40.2 --no-cache && rh install --no-cli && rh update --version 0.40.2',
       });
 
       // Cloud profile: check is skipped completely (no row).
@@ -1458,7 +1458,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(checkCodegraphRetirement(env)).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
-        detail: 'missing retirement marker for: codex; run: rh update',
+        detail: 'missing retirement marker for: codex; run: bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2',
       });
       expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
         id: 'codegraph-retirement',
@@ -1488,7 +1488,7 @@ describe('doctor command (Phase 1C)', () => {
       expect(checkCodegraphRetirement(env)).toMatchObject({
         id: 'codegraph-retirement',
         status: 'warn',
-        detail: 'missing retirement marker for: claude, antigravity; run: rh update',
+        detail: 'missing retirement marker for: claude, antigravity; run: bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2',
       });
 
       withHostConfigFileTransaction(tx, () => {
@@ -1506,6 +1506,54 @@ describe('doctor command (Phase 1C)', () => {
         status: 'ok',
         detail: 'recorded for claude (0.40.1)',
       });
+
+      // A marked host whose ledger still holds an intact CodeGraph fragment warns with 0.40.2 recovery; a user edit passes.
+      const claudeJson = path.join(home, '.claude.json');
+      fs.writeFileSync(claudeJson, '{"numStartups":1}\n');
+      openHostConfigGate({ env }).apply([
+        { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
+      ]);
+      expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'warn',
+        detail: expect.stringContaining('bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2'),
+      });
+      fs.writeFileSync(claudeJson, '{"numStartups":1,"mcpServers":{"codegraph":{"command":"/custom/codegraph"}}}\n');
+      expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'ok',
+        detail: 'recorded for claude (0.40.1)',
+      });
+
+      // Absent recorded ~/.claude.json on an unmarked host directs rh config restore before the 0.40.2 update; a dangling symlink also directs repairing/removing it.
+      const ledgerPathBeforeRestoreHint = hostConfigPaths(env).ledger;
+      const savedLedger = fs.readFileSync(ledgerPathBeforeRestoreHint, 'utf8');
+      const unmarkedClaude = JSON.parse(savedLedger);
+      delete unmarkedClaude.codegraph_retired.claude;
+      fs.writeFileSync(ledgerPathBeforeRestoreHint, JSON.stringify(unmarkedClaude));
+      fs.rmSync(claudeJson);
+      expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
+        id: 'codegraph-retirement',
+        status: 'warn',
+        detail: expect.stringMatching(/rh config restore .*&& rh update --version 0\.40\.2/),
+      });
+      if (process.platform !== 'win32') {
+        const aliasTarget = path.join(home, 'dotfiles-claude.json');
+        fs.writeFileSync(aliasTarget, '{"numStartups":1}\n');
+        fs.symlinkSync(aliasTarget, claudeJson);
+        openHostConfigGate({ env }).apply([
+          { path: claudeJson, backup: 'overrides-only', fragments: [{ owner: 'architecture', selector: 'mcpServers.codegraph', kind: 'add', strategy: jsonFragment, value: { command: 'codegraph' } }] },
+        ]);
+        fs.rmSync(aliasTarget);
+        expect(checkCodegraphRetirement(env, 'claude')).toMatchObject({
+          id: 'codegraph-retirement',
+          status: 'warn',
+          detail: expect.stringMatching(/repair or remove the dangling symlink.*rh config restore .*&& rh update --version 0\.40\.2/),
+        });
+        fs.rmSync(claudeJson);
+      }
+      fs.writeFileSync(ledgerPathBeforeRestoreHint, savedLedger);
+      fs.writeFileSync(claudeJson, '{"numStartups":1,"mcpServers":{"codegraph":{"command":"/custom/codegraph"}}}\n');
 
       const ledgerPath = hostConfigPaths(env).ledger;
       const malformed = JSON.parse(fs.readFileSync(ledgerPath, 'utf8'));
@@ -1946,6 +1994,11 @@ test('each skill-projection repair command keeps the recorded selection and pass
     fs.mkdirSync(path.dirname(router), { recursive: true });
     fs.symlinkSync(home, router);
     seedRecordedInstall(env, row.plugins, row.selection, [{ path: router, owner: 'core', committed: { type: 'symlink', target: path.join(home, '.bun/install/global/node_modules/repo-harness') } }]);
+    const markerTx = path.join(home, 'tx-repair-marker');
+    fs.mkdirSync(markerTx, { recursive: true });
+    withHostConfigFileTransaction(markerTx, () => {
+      openHostConfigGate({ env }).recordCodegraphRetired('codex', '0.40.2', { at: '2026-12-07T10:20:00.000Z' });
+    });
     const label = JSON.stringify(row.selection);
     const result = checkSkillProjection('codex', env);
     const repairs = [...new Set([...result.detail.matchAll(/run: (rh install[^;\n]*)/g)].map(match => match[1]!.trim()))];

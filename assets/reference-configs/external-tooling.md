@@ -101,11 +101,6 @@ Node runtime, and capability handshake. A stale Bun global dependency tree is
 reported with explicit remove/install recovery commands; update does not remove
 a working CLI before a replacement is known-good. Use `--with-external-skills`
 to refresh the external Mermaid skill during an update.
-`rh update` runs a one-shot ledger-gated migration that removes unchanged
-`rh`-recorded CodeGraph host MCP and permission entries for the selected
-`--target` while keeping user-edited and unrecorded entries untouched.
-`rh update --dry-run` includes those pending retirements in its host-config
-preview without writing.
 Repo-local workflow refresh stays on `rh init`; `setup check
 --check-updates` remains the read-only advisory surface.
 

@@ -70,7 +70,9 @@ published: its publish step runs, and this is not the stop at the first failure.
    worktree.
 3. `bash scripts/release-owner-steps.sh wait repo-harness <version> && bash scripts/release-owner-steps.sh check published <version>`
 4. Tag: run `git ls-remote --tags origin "refs/tags/v<version>" "refs/tags/v<version>^{}"`.
-   No output: run `git tag -a v<version> <sha> -m "repo-harness <version>" && git push origin v<version>`.
+   No output: run `RELEASE_REMOTE=origin bash <launcher-checkout>/scripts/release-owner-steps.sh tag <version> <sha>` from the worktree root.
+   If local tag `v<version>` already peels to `<sha>`, this command skips tag creation and retries only the push.
+   If local tag `v<version>` points elsewhere, this command stops before pushing.
    A `^{}` line that names `<sha>`: the tag is done; skip.
    Any other output: stop and report.
 5. GitHub Release: run `gh release view v<version> --json tagName,isDraft,isPrerelease`.

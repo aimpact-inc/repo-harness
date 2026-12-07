@@ -11,7 +11,7 @@ import { createInterface } from 'readline/promises';
 import { assertOverridesCarried, formatHostConfigPreview, previewHostConfig, resolveOverrides } from './commands/install';
 import { planPiPackage } from './installer/pi-package';
 import { migrateRuntimeHostConfig, retireClaudeHookAdapters } from './installer/install-profile';
-import { installStatePendingMigration, migrateInstallState, planInstallStateMigration } from './installer/install-state-migration';
+import { assertCodegraphRetirementGate, installStatePendingMigration, migrateInstallState, planInstallStateMigration, recordFreshHostCodegraphMarkers, recordedCodegraphRetirementHosts, runtimeCodegraphGateHosts } from './installer/install-state-migration';
 import { requireHome } from '../effects/repo-harness-home';
 import { parsePluginList, selectionLabel, type PluginId, type PluginSelection } from '../core/skill-surface/plugin-manifest';
 import { registerArchitecturePorts } from '../core/architecture/contracts';
@@ -22,7 +22,8 @@ import { sha256Prefixed } from '../core/evidence/sha256';
 import { windowsProtectedHelperConfigPath } from '../effects/runtime/protected-helper-platform';
 import { providerSkillLock } from '../effects/host-skill-roots';
 import { withHostConfigFileTransaction } from '../effects/host-config/transaction-files';
-import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, planSkillSync, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
+import { hostConfigPaths, readLedger, readProjectedLedger } from '../effects/host-config/store';
+import { applyInstallSelection, assertArchitecturePolicySelection, beginInstallHostTransaction, commitInstallHostTransaction, planSkillSync, installProfileTransactionPaths, planInstallSelection, prepareInstallSelectionSwitch, readInstallState, requireInstallState, resolveRecordedSelection, rollbackInstallHostTransaction, withHostConfigTransaction, type InstallState, type SelectionResolution } from './installer/install-profile';
 import { commandPluginRepairLines, keptPluginLine, notAddedPluginLine, skippedPluginLine } from './installer/selection-lines';
 import { CLOUD_PROFILE_PLUGINS, enabledPlugins, parseInstallProfile, type InstallProfile } from '../effects/host-config/install-state';
 import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
@@ -132,6 +133,7 @@ export function runTransactionalSelectionProjection(
     const profile = options.profile ?? installStateForPlanning(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The one-shot state migration commits on its own before the snapshot, so a rollback keeps it.
+    assertCodegraphRetirementGate(transactionEnv, runtimeCodegraphGateHosts(options.target ?? 'both'), { profile });
     migrateInstallState(transactionEnv, undefined, profile);
     if (profile === 'local' && options.hostAdapters !== false) migrateRuntimeHostConfig(transactionEnv);
     const transaction = beginInstallHostTransaction(runtimeHostMutationPaths(transactionEnv), transactionEnv, { runtimeLock: lock });
@@ -237,6 +239,13 @@ export function runTransactionalRuntimeRefresh(
     const profile = options.profile ?? installStateForPlanning(transactionEnv)?.profile ?? 'local';
     if (profile === 'cloud') retireClaudeHookAdapters(transactionEnv, true);
     // The one-shot state migration commits on its own before the snapshot, so a rollback keeps it.
+    const gateHosts = runtimeCodegraphGateHosts(options.target ?? 'both');
+    assertCodegraphRetirementGate(transactionEnv, gateHosts, { profile });
+    const ledgerPaths = hostConfigPaths(transactionEnv);
+    const recordedBeforeMigration = new Set(
+      recordedCodegraphRetirementHosts(transactionEnv, ledgerPaths, readProjectedLedger(ledgerPaths), gateHosts),
+    );
+    const freshHostsBeforeMigration = gateHosts.filter((host) => !recordedBeforeMigration.has(host));
     migrateInstallState(transactionEnv, undefined, profile);
     let plugins: readonly PluginId[];
     // Null when the caller passes its own plugin set; then the recorded state does not change.
@@ -252,7 +261,18 @@ export function runTransactionalRuntimeRefresh(
     }
     assertArchitecturePolicySelection(options.cwd ?? process.cwd(), plugins, transactionEnv);
     preflight?.(transactionEnv, plugins);
-    if (profile === 'local' && options.hostAdapters !== false) migrateRuntimeHostConfig(transactionEnv);
+    if (profile === 'local' && options.hostAdapters !== false) {
+      migrateRuntimeHostConfig(transactionEnv);
+      if (freshHostsBeforeMigration.length > 0 && recordedCodegraphRetirementHosts(transactionEnv, ledgerPaths, readLedger(ledgerPaths), freshHostsBeforeMigration, { includeLegacy: false }).length > 0) {
+        withHostConfigTransaction(
+          transactionEnv,
+          undefined,
+          () => recordFreshHostCodegraphMarkers(transactionEnv, freshHostsBeforeMigration),
+          undefined,
+          { runtimeLock: lock, snapshotPaths: [ledgerPaths.ledger] },
+        );
+      }
+    }
     if (plugins.includes('architecture')) registerArchitecturePlugin();
     const retirement = options.updateMode ? planAntigravitySeatAgentUpdate(options.target ?? 'both', transactionEnv, false) : undefined;
     const transaction = beginInstallHostTransaction(runtimeHostMutationPaths(transactionEnv), transactionEnv, { runtimeLock: lock });
@@ -338,6 +358,7 @@ export async function runGlobalRuntimeBootstrap(
   const target = assertTarget(rawOpts.target, 'install');
   const current = installStateForPlanning(process.env);
   const profile = rawOpts.profile === undefined ? current?.profile ?? 'local' : parseInstallProfile(rawOpts.profile);
+  assertCodegraphRetirementGate(process.env, runtimeCodegraphGateHosts(target), { profile });
   const hostAdapters = profile === 'cloud' || rawOpts.hooks === false ? null : target;
   const overrides = resolveOverrides(rawOpts.override ?? [], process.env);
   assertOverridesCarried(hostAdapters, overrides, process.env);
