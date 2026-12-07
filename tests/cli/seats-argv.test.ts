@@ -5337,7 +5337,7 @@ process.exit(0);
         version: 1, authorizationRevision: 0,
         repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, accessMode: "read_only", source: "manual", registeredAt: at, lastSeenAt: at, panePrefix: "rh" }],
       }));
-      const { PI_CODING_AGENT_DIR: _piDir, ...baseEnv } = process.env;
+      const { PI_CODING_AGENT_DIR: _piDir, GH_CONFIG_DIR: _ghDir, XDG_CONFIG_HOME: _xdgConfig, ...baseEnv } = process.env;
       const env: NodeJS.ProcessEnv = { ...baseEnv, ...registryEnv(home), TMPDIR: scratch };
 
       // 1) darwin: Codex worker uses outer Seatbelt + `-s danger-full-access`, includes worktree & git common dir, and exposes unwrapped agentArgv + sandboxWrap.
@@ -5408,7 +5408,13 @@ process.exit(0);
       expect(linuxWorker.launch.argv).toContain("REPO_HARNESS_SEAT_SANDBOX=linux");
 
       const homeRepo = join(home, "projects", "home-repo");
-      mkdirSync(homeRepo, { recursive: true });
+      const homeGhDir = join(home, ".config", "gh");
+      const customGhDir = join(home, "custom-gh");
+      const notifyEnvPath = join(home, ".repo-harness", "herdr", "notify.env");
+      for (const dir of [homeRepo, homeGhDir, customGhDir, join(home, ".repo-harness", "herdr")]) mkdirSync(dir, { recursive: true });
+      writeFileSync(join(homeGhDir, "config.yml"), "git_protocol: https\n");
+      writeFileSync(join(homeGhDir, "hosts.yml"), "github.com:\n  oauth_token: test\n");
+      writeFileSync(notifyEnvPath, "WEBHOOK_KEY=secret\n");
       git(homeRepo, "init", "-q");
       git(homeRepo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init");
       writeFileSync(join(homeRepo, ".env"), "HOME_REPO_SECRET=1\n");
@@ -5417,20 +5423,51 @@ process.exit(0);
       const revRepoIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(homeRepo));
       const revGitIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(join(homeRepo, ".git")));
       const revEnvIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(join(homeRepo, ".env")));
+      const revConfigIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(join(home, ".repo-harness", "config.json")));
+      const revRegistryIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(join(home, ".repo-harness", "registered-repos.json")));
+      const revGhIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(homeGhDir));
+      const revNotifyIdx = linuxHomeRev.launch.argv.indexOf(realpathSync(notifyEnvPath));
       expect(revRepoIdx).toBeGreaterThan(revTmpfsIdx);
       expect(linuxHomeRev.launch.argv[revRepoIdx - 1]).toBe("--ro-bind-try");
       expect(revGitIdx).toBeGreaterThan(revTmpfsIdx);
       expect(linuxHomeRev.launch.argv[revGitIdx - 1]).toBe("--ro-bind-try");
+      expect(revConfigIdx).toBeGreaterThan(revTmpfsIdx);
+      expect(linuxHomeRev.launch.argv[revConfigIdx - 1]).toBe("--ro-bind-try");
+      expect(revRegistryIdx).toBeGreaterThan(revTmpfsIdx);
+      expect(linuxHomeRev.launch.argv[revRegistryIdx - 1]).toBe("--ro-bind-try");
+      expect(revGhIdx).toBeGreaterThan(revTmpfsIdx);
+      expect(linuxHomeRev.launch.argv[revGhIdx - 1]).toBe("--ro-bind-try");
+      expect(revNotifyIdx).toBeGreaterThan(revTmpfsIdx);
+      expect(linuxHomeRev.launch.argv[revNotifyIdx - 2]).toBe("--ro-bind");
+      expect(linuxHomeRev.launch.argv[revNotifyIdx - 1]).toBe("/dev/null");
       expect(revEnvIdx).toBeGreaterThan(revRepoIdx);
       expect(linuxHomeRev.launch.argv[revEnvIdx - 2]).toBe("--ro-bind");
       expect(linuxHomeRev.launch.argv[revEnvIdx - 1]).toBe("/dev/null");
 
       const linuxHomeOrch = await effectiveSeatLaunch("orchestrator", {}, env, homeRepo, { platform: "linux", prepareFleet: false, providerUnavailable });
+      const orchTmpfsIdx = linuxHomeOrch.launch.argv.indexOf("--tmpfs");
       const orchRepoIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(homeRepo));
       const orchGitIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(join(homeRepo, ".git")));
+      const orchConfigIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(join(home, ".repo-harness", "config.json")));
+      const orchRegistryIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(join(home, ".repo-harness", "registered-repos.json")));
+      const orchGhIdx = linuxHomeOrch.launch.argv.indexOf(realpathSync(homeGhDir));
       expect(linuxHomeOrch.launch.argv[orchRepoIdx - 1]).toBe("--ro-bind-try");
       expect(linuxHomeOrch.launch.argv[orchGitIdx - 1]).toBe("--bind");
+      expect(orchConfigIdx).toBeGreaterThan(orchTmpfsIdx);
+      expect(linuxHomeOrch.launch.argv[orchConfigIdx - 1]).toBe("--ro-bind-try");
+      expect(orchRegistryIdx).toBeGreaterThan(orchTmpfsIdx);
+      expect(linuxHomeOrch.launch.argv[orchRegistryIdx - 1]).toBe("--ro-bind-try");
+      expect(orchGhIdx).toBeGreaterThan(orchTmpfsIdx);
+      expect(linuxHomeOrch.launch.argv[orchGhIdx - 1]).toBe("--ro-bind-try");
       expect(linuxHomeOrch.launch.argv).toContain(realpathSync(join(homeRepo, ".env")));
+
+      const linuxCustomGh = await effectiveSeatLaunch("reviewer", { pr: "4049" }, { ...env, GH_CONFIG_DIR: customGhDir }, homeRepo, {
+        platform: "linux", prepareFleet: false, providerUnavailable,
+      });
+      const customGhIdx = linuxCustomGh.launch.argv.indexOf(realpathSync(customGhDir));
+      expect(customGhIdx).toBeGreaterThan(linuxCustomGh.launch.argv.indexOf("--tmpfs"));
+      expect(linuxCustomGh.launch.argv[customGhIdx - 1]).toBe("--ro-bind-try");
+      expect(linuxCustomGh.launch.argv).not.toContain(realpathSync(homeGhDir));
 
       // 5) win32: stays unwrapped so Windows safety-hook remains the active guard; Codex keeps `-s workspace-write`.
       const winWorker = await effectiveSeatLaunch("worker", {}, env, worktree, { platform: "win32", providerUnavailable });

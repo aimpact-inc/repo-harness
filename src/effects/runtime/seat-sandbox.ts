@@ -483,6 +483,36 @@ export function discoverLinuxHomeReadOnlyPaths(homeDir: string, env: NodeJS.Proc
   return Object.freeze([...found].sort());
 }
 
+/**
+ * Resolve the single active GitHub CLI (`gh`) configuration/authentication directory
+ * (`GH_CONFIG_DIR` -> `$XDG_CONFIG_HOME/gh` -> `$HOME/.config/gh`) for read-only Linux
+ * mounting under `bwrap --tmpfs $HOME`, paralleling macOS Owner Decision A1.
+ * Ignores absent, symlinked, root, `$HOME`, or forbidden secret-root paths.
+ */
+export function discoverLinuxGhConfigReadOnlyPath(homeDir: string, env: NodeJS.ProcessEnv): string | null {
+  const canonicalHome = resolveCanonicalSandboxPath(homeDir, 'homeDir');
+  const raw = env.GH_CONFIG_DIR && env.GH_CONFIG_DIR.length > 0
+    ? env.GH_CONFIG_DIR
+    : env.XDG_CONFIG_HOME && env.XDG_CONFIG_HOME.length > 0
+      ? join(env.XDG_CONFIG_HOME, 'gh')
+      : join(canonicalHome, '.config', 'gh');
+  if (!isAbsolute(raw) || raw.includes('\0') || raw.includes('\n') || raw.includes('\r')) return null;
+  const isAllowedPath = (candidate: string): boolean => {
+    if (candidate === '/' || candidate === canonicalHome) return false;
+    if (isPathInside(candidate, canonicalHome)) {
+      const top = relative(canonicalHome, candidate).split(sep)[0] ?? '';
+      if (top.length === 0 || LINUX_HOME_RO_FORBIDDEN_TOP.has(top)) return false;
+    }
+    return true;
+  };
+  const normalized = resolve(raw);
+  if (!isAllowedPath(normalized)) return null;
+  const stat = lstatSync(normalized, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) return null;
+  const canonical = realpathSync(normalized);
+  return isAllowedPath(canonical) ? canonical : null;
+}
+
 /** Canonicalize host paths and construct the validated `SeatSandboxProfileV1`. */
 export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatSandboxProfileV1 {
   const platform = input.platform ?? process.platform;

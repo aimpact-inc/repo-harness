@@ -14,6 +14,7 @@ import {
   buildBwrapArgv,
   buildLandlockRuleset,
   buildSeatSandboxProfile,
+  discoverLinuxGhConfigReadOnlyPath,
   discoverLinuxHomeReadOnlyPaths,
   discoverOptionalHostWritableDirs,
   isSeatSandboxSupportedPlatform,
@@ -100,6 +101,17 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       '/home/dev/.gemini/antigravity-cli/antigravity-oauth-token',
     ]);
     expect(profile.deniedNotifyEnvFiles).toEqual(['/home/dev/.repo-harness/herdr/notify.env']);
+    expect(profile.hostReadOnlyPaths).toEqual(expect.arrayContaining([
+      '/home/dev/.repo-harness/config.json',
+      '/home/dev/.repo-harness/registered-repos.json',
+      '/home/dev/.repo-harness/bots',
+    ]));
+    expect(profile.hostReadOnlyPaths).not.toContain('/home/dev/.repo-harness/herdr/notify.env');
+    expect(profile.protectedWriteFiles).toEqual(expect.arrayContaining([
+      '/home/dev/.repo-harness/config.json',
+      '/home/dev/.repo-harness/registered-repos.json',
+    ]));
+    expect(profile.protectedWriteDirs).toContain('/home/dev/.repo-harness/bots');
     expect(profile.deniedKeychainDirs).toEqual([]);
     expect(profile.deniedKeychainFiles).toEqual(['/Library/Keychains/System.keychain']);
     expect(profile.allowMacOsKeychainRead).toBe(true);
@@ -125,6 +137,11 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     expect(bwrap).toContain('/home/dev/.bun');
     expect(bwrap).toContain('/home/dev/.local/bin');
     expect(bwrap).toContain('/home/dev/.codex');
+    expect(bwrap).toContain('/home/dev/.repo-harness/config.json');
+    expect(bwrap).toContain('/home/dev/.repo-harness/registered-repos.json');
+    expect(bwrap.indexOf('/home/dev/.repo-harness/config.json')).toBeGreaterThan(bwrap.indexOf('--tmpfs'));
+    expect(bwrap[bwrap.indexOf('/home/dev/.repo-harness/config.json') - 1]).toBe('--ro-bind-try');
+    expect(bwrap[bwrap.indexOf('/home/dev/.repo-harness/registered-repos.json') - 1]).toBe('--ro-bind-try');
     expect(bwrap).toContain('/work/repo/.env');
     expect(bwrap.slice(-3)).toEqual(['--', '/usr/bin/codex', '--full-auto']);
 
@@ -134,10 +151,31 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     expect(landlock.readOnlyPaths).not.toContain('/');
     expect(landlock.readOnlyPaths).toContain('/home/dev/.codex/auth.json');
     expect(landlock.readOnlyPaths).toContain('/home/dev/.bun');
+    expect(landlock.readOnlyPaths).toContain('/home/dev/.repo-harness/config.json');
+    expect(landlock.readOnlyPaths).toContain('/home/dev/.repo-harness/registered-repos.json');
+    expect(landlock.readOnlyPaths).toContain('/home/dev/.repo-harness/bots');
+    expect(landlock.protectedWritePaths).toContain('/home/dev/.repo-harness/config.json');
+    expect(landlock.protectedWritePaths).toContain('/home/dev/.repo-harness/registered-repos.json');
     expect(landlock.readWritePaths).toContain('/work/repo');
     expect(landlock.deniedReadPaths).toContain('/home/dev');
     expect(landlock.deniedReadPaths).toContain('/home/dev/.repo-harness/herdr/notify.env');
     expect(landlock.deniedReadPaths).toContain('/work/repo/.env');
+
+    // Custom repoHarnessHomeDir preserves both ~/.repo-harness/config.json and custom registry authority read-only while keeping notify.env denied.
+    const customRhProfile = buildSeatSandboxProfile({
+      host: 'claude',
+      editScope: 'tmp_only',
+      homeDir: '/home/dev',
+      tmpDir: '/tmp/seat-tmp',
+      repoHarnessHomeDir: '/home/dev/.custom-rh',
+    });
+    expect(customRhProfile.hostReadOnlyPaths).toEqual(expect.arrayContaining([
+      '/home/dev/.repo-harness/config.json',
+      '/home/dev/.custom-rh/config.json',
+      '/home/dev/.custom-rh/registered-repos.json',
+      '/home/dev/.custom-rh/bots',
+    ]));
+    expect(customRhProfile.deniedNotifyEnvFiles).toEqual(['/home/dev/.custom-rh/herdr/notify.env']);
 
     // Host runtime state directories include live-verified macOS/Linux runtime dirs while keeping auth/config write-protected.
     const claudeProfile = buildSeatSandboxProfile({ host: 'claude', editScope: 'tmp_only', homeDir: '/home/dev', tmpDir: '/tmp/seat-tmp' });
@@ -493,6 +531,22 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       const roPaths = discoverLinuxHomeReadOnlyPaths(dryLinuxHome, { PATH: `${join(dryLinuxHome, '.bun/bin')}:/usr/bin` });
       expect(roPaths).toContain(join(dryLinuxHome, '.bun'));
       expect(roPaths).toContain(join(dryLinuxHome, '.bun/bin'));
+      expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, {})).toBeNull();
+      const defaultGhDir = join(dryLinuxHome, '.config/gh');
+      const xdgGhDir = join(dryLinuxHome, '.xdg/gh');
+      const customGhDir = join(dryLinuxHome, 'custom-gh');
+      const symlinkGhDir = join(dryLinuxHome, 'link-gh');
+      for (const dir of [defaultGhDir, xdgGhDir, customGhDir, join(dryLinuxHome, '.ssh')]) mkdirSync(dir, { recursive: true });
+      symlinkSync(customGhDir, symlinkGhDir);
+      expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, {})).toBe(defaultGhDir);
+      expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, { XDG_CONFIG_HOME: join(dryLinuxHome, '.xdg') })).toBe(xdgGhDir);
+      expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, {
+        XDG_CONFIG_HOME: join(dryLinuxHome, '.xdg'),
+        GH_CONFIG_DIR: customGhDir,
+      })).toBe(customGhDir);
+      expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, { GH_CONFIG_DIR: symlinkGhDir })).toBeNull();
+      expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, { GH_CONFIG_DIR: join(dryLinuxHome, '.ssh') })).toBeNull();
+      expect(discoverLinuxGhConfigReadOnlyPath(dryLinuxHome, { GH_CONFIG_DIR: dryLinuxHome })).toBeNull();
       expect(discoverOptionalHostWritableDirs('pi', dryLinuxHome, 'linux')).toEqual([join(dryLinuxHome, '.pi-lens')]);
       const rhDirs = repoHarnessSandboxWritableDirs(join(dryLinuxHome, '.repo-harness'));
       expect(rhDirs).toContain(join(dryLinuxHome, '.repo-harness/seats'));

@@ -348,18 +348,33 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   }
   requiredWritable.push(...extraWritableDirs);
 
+  const repoHarnessReadOnlyFiles = [
+    joinHome(homeDir, '.repo-harness/config.json'),
+    `${repoHarnessHomeDir}/config.json`,
+    `${repoHarnessHomeDir}/registered-repos.json`,
+  ];
+  const repoHarnessReadOnlyDirs = [`${repoHarnessHomeDir}/bots`];
+
   const hostWritableDirs = dedupe(HOST_WRITABLE_DIRS_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
   const writableLiteralFiles = dedupe(HOST_WRITABLE_FILES_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
-  const hostReadOnlyPaths = dedupe(HOST_READONLY_PATHS_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
+  const hostReadOnlyPaths = dedupe([
+    ...HOST_READONLY_PATHS_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)),
+    ...repoHarnessReadOnlyFiles,
+    ...repoHarnessReadOnlyDirs,
+  ]);
   const requiredWritableDirs = dedupe(requiredWritable);
   const writableDirs = dedupe([...requiredWritableDirs, ...hostWritableDirs]);
 
   const protectedWriteDirs = dedupe([
     ...PROTECTED_WRITE_DIRS_RELATIVE.map(rel => joinHome(homeDir, rel)),
+    ...repoHarnessReadOnlyDirs,
     ...(input.editScope !== 'workspace' && repoRoot !== null ? [repoRoot] : []),
     ...extraProtectedWriteDirs,
   ]);
-  const protectedWriteFiles = dedupe(PROTECTED_WRITE_FILES_RELATIVE.map(rel => joinHome(homeDir, rel)));
+  const protectedWriteFiles = dedupe([
+    ...PROTECTED_WRITE_FILES_RELATIVE.map(rel => joinHome(homeDir, rel)),
+    ...repoHarnessReadOnlyFiles,
+  ]);
 
   const allowedAuthFiles = dedupe(HOST_AUTH_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
   const allowedAuthSet = new Set(allowedAuthFiles);

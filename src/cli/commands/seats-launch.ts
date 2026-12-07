@@ -27,6 +27,7 @@ import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
 import {
   SeatSandboxError,
+  discoverLinuxGhConfigReadOnlyPath,
   discoverLinuxHomeReadOnlyPaths,
   discoverOptionalHostWritableDirs,
   isSeatSandboxSupportedPlatform,
@@ -228,12 +229,16 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       ...(advisorTriageDir === null ? [] : [advisorTriageDir]),
       ...(extraWritableDirs ?? []),
     ];
-    const extraProtectedWriteDirs = !needsWritableGitCommonDir && gitCommonDir !== null
-      ? [gitCommonDir]
-      : undefined;
+    const linuxGhConfigDir = platform === 'linux' ? discoverLinuxGhConfigReadOnlyPath(canonicalHome, env) : null;
+    const protectedDirs = [
+      ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
+      ...(linuxGhConfigDir === null ? [] : [linuxGhConfigDir]),
+    ];
+    const extraProtectedWriteDirs = protectedDirs.length > 0 ? protectedDirs : undefined;
     const extraReadOnlyPaths = platform === 'linux'
       ? [
         ...discoverLinuxHomeReadOnlyPaths(canonicalHome, env),
+        ...(linuxGhConfigDir === null ? [] : [linuxGhConfigDir]),
         ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
       ]
       : undefined;
