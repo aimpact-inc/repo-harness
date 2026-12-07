@@ -6,7 +6,7 @@ import {
   type DocumentationLanguage,
 } from "../../api/reads";
 import { t } from "../../i18n";
-import { RhBadge, RhErrorBanner, RhTabs } from "../../legacy-ui";
+import { Alert, AlertDescription, AlertTitle, Badge, Tabs, TabsList, TabsTrigger } from "../../ui";
 
 export interface DocumentationLanguageControlProps {
   readonly origin: string | null;
@@ -59,27 +59,39 @@ export function DocumentationLanguageControl(props: DocumentationLanguageControl
   return (
     <View class="gap-2 pt-1">
       <View class="flex-row flex-wrap items-center gap-3">
-        <Text class="text-[12px] text-muted-foreground">{t("language.docs.title")}</Text>
-        <RhTabs
-          items={DOCUMENTATION_LANGUAGES.map((opt) => ({
-            id: opt,
-            label: t(`language.option.${opt}`),
-          }))}
-          selected={(value() ?? "follow-user") as DocumentationLanguage}
-          onSelect={(opt) => void handleChoose(opt)}
-        />
+        <Text class="text-xs text-muted-foreground">{t("language.docs.title")}</Text>
+        <Tabs
+          value={value() ?? "follow-user"}
+          onValueChange={(next) => {
+            const lang = DOCUMENTATION_LANGUAGES.find((opt) => opt === next);
+            if (lang) void handleChoose(lang);
+          }}
+        >
+          <TabsList accessibilityLabel={t("language.docs.title")}>
+            <Each of={DOCUMENTATION_LANGUAGES} key={(opt) => opt}>
+              {(opt) => <TabsTrigger value={opt()}>{t(`language.option.${opt()}`)}</TabsTrigger>}
+            </Each>
+          </TabsList>
+        </Tabs>
         <If when={loaded() && value() === null}>
-          <RhBadge tone="neutral" label={t("language.option.unset")} />
+          <View>
+            <Badge variant="secondary">{t("language.option.unset")}</Badge>
+          </View>
         </If>
         <If when={saveState() === "saving"}>
-          <Text class="text-[11px] text-muted-foreground">{t("language.saving")}</Text>
+          <Text class="text-xs text-muted-foreground">{t("language.saving")}</Text>
         </If>
         <If when={saveState() === "saved"}>
-          <Text class="text-[11px] font-medium text-success-text">{t("language.saved")}</Text>
+          <Text class="text-xs font-medium text-success-text">{t("language.saved")}</Text>
         </If>
       </View>
       <If when={errorText()}>
-        {(err) => <RhErrorBanner title={t("settings.refused.title")} detail={err()} />}
+        {(err) => (
+          <Alert variant="destructive" live>
+            <AlertTitle>{t("settings.refused.title")}</AlertTitle>
+            <AlertDescription>{err()}</AlertDescription>
+          </Alert>
+        )}
       </If>
     </View>
   );
