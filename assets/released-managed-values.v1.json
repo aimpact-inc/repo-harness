@@ -118,7 +118,8 @@
     "v0.38.5",
     "v0.39.0",
     "v0.39.1",
-    "v0.39.2"
+    "v0.39.2",
+    "v0.40.0"
   ],
   "packageScripts": {
     "check:architecture-sync": [
@@ -2124,6 +2125,7 @@
       "sha256:7ed7b1796fd4c86cd1dff13cd5a14b5ea23b2f9e845e5a7e1571c49fb7ebaa09",
       "sha256:8077cd5acbbda6c3e7620053aadee00766da6aea4d91c7cea0055995d77f58ae",
       "sha256:840d70f35dd89d0a9a4757a86f567999d00ad5ae3993ab1ee919c460518159d2",
+      "sha256:8545950d234c69752f18a8727e47e42e32fa8fc645419cb2736bf8b9c5cdf925",
       "sha256:8c4d8105e4cd58659cfb52742e4ca8deafa4437ffe467c657f0e6b7c5570f26c",
       "sha256:90a78170a0bbbf5324ad0fa2e29c668d9e28dbe10cfd4357dc89388719ebda0a",
       "sha256:91ca0407df3d54cb2257a551633b7b901614a230e5c61a4704e97f6418395443",
@@ -2179,6 +2181,26 @@
         "bases": [
           "sha256:4793891a665e73fa7dfae0c5e017ce606ed34e21eb2568fc2312f69a520395e8",
           "sha256:ea5fbaf3b84fd08d90e3c30c76b64e63f19c8cfebfb285a87a94707427204bde"
+        ]
+      },
+      {
+        "header": "# Retired runtime state that still exists; rh upgrade lists these files",
+        "rules": [
+          ".claude/.session-id",
+          ".claude/.trace.jsonl",
+          ".ai/harness/active-plan",
+          ".ai/harness/sprint/",
+          ".ai/harness/handoff/current.md",
+          ".ai/harness/handoff/resume.md",
+          ".claude/.active-plan",
+          ".claude/.plan-state/",
+          "tasks/current.md",
+          "tasks/.current.md.tmp.*",
+          ".codegraph/",
+          ".claude/.codegraph-state/"
+        ],
+        "bases": [
+          "sha256:8545950d234c69752f18a8727e47e42e32fa8fc645419cb2736bf8b9c5cdf925"
         ]
       },
       {
