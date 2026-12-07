@@ -2,7 +2,7 @@ import { Canvas, Path2D, signal, Text, View, type CanvasRenderingContext2D } fro
 import { t } from "../../i18n";
 import { architectureCanvasPalette } from "../../theme/architecture-palette";
 import { FONT_MONO, FONT_SANS } from "../../theme/fonts";
-import { RhButton } from "../../ui";
+import { RhButton } from "../../legacy-ui";
 import { contentBox, firstViewport, type SceneViewport } from "./ArchitectureMapParts";
 import type { MapMark } from "./architecture-map-layers";
 import { routePath, type Point, type PlacedScene, type SceneBox, type SceneRoute } from "./architecture-scene";

@@ -6,13 +6,7 @@ import type { DocsFileV1, DocsTreeV1 } from "@rh/core/operator/docs";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { resolvedColorScheme } from "../../theme/theme";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  RhBadge,
-  RhCard,
-  RhEmptyState,
-  RhSpinner,
-  RhStatusDot,
-} from "../../ui";
+import { RhBadge, RhCard, RhEmptyState, RhSpinner, RhStatusDot } from "../../legacy-ui";
 import {
   directoryTree,
   fetchDocsFile,
@@ -292,7 +286,7 @@ export function DocsPage(props: DocsPageProps) {
         when={props.repositoryId}
         else={
           <View class="p-6">
-            <RhEmptyState icon="docs" title={t("repository.select")} />
+            <RhEmptyState icon="book-open" title={t("repository.select")} />
           </View>
         }
       >
@@ -379,7 +373,7 @@ export function DocsPage(props: DocsPageProps) {
                       <If
                         when={props.path}
                         else={
-                          <RhEmptyState icon="docs" title={t("docs.choose")} />
+                          <RhEmptyState icon="book-open" title={t("docs.choose")} />
                         }
                       >
                         {(selectedPath) => (

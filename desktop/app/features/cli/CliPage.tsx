@@ -9,17 +9,7 @@ import {
 } from "@rh/core/setup/cli-inventory";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  ExternalLink,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhEmptyState,
-  RhErrorBanner,
-  RhKeyValue,
-  RhSpinner,
-} from "../../ui";
+import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhEmptyState, RhErrorBanner, RhKeyValue, RhSpinner } from "../../legacy-ui";
 import { ToolGroup } from "../tools/ToolsPage";
 
 export async function fetchCliInventory(
@@ -212,7 +202,7 @@ export function CliPage(props: CliPageProps) {
         else={
           <If
             when={pending()}
-            else={<RhEmptyState icon="cli" title={t("cli.failed")} />}
+            else={<RhEmptyState icon="square-terminal" title={t("cli.failed")} />}
           >
             <RhSpinner label={t("cli.pending")} />
           </If>
@@ -233,7 +223,7 @@ export function CliPage(props: CliPageProps) {
 
           <If
             when={(snapshot()?.entries.length ?? 0) > 0}
-            else={<RhEmptyState icon="cli" title={t("cli.empty")} />}
+            else={<RhEmptyState icon="square-terminal" title={t("cli.empty")} />}
           >
             <RhCard class="px-4 py-1 gap-0">
               <Each of={snapshot()?.entries ?? []} key={(e) => e.id}>

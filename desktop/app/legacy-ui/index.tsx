@@ -15,14 +15,12 @@ import {
   type DialogChangeReason,
   type SelectItem,
 } from "nsh/base";
-import { Icon, type IconName } from "./Icon";
+import { Icon, type IconName } from "../ui";
 import { CopyButton } from "./CopyButton";
 import { FONT_DISPLAY, FONT_MONO } from "../theme/fonts";
 import { TYPE, toneColors, type SemanticTone } from "../theme/tokens";
 
 export type { SemanticTone };
-export { Icon, type IconName };
-export { Mascot, type MascotName, type MascotProps } from "./Mascot";
 export { RhDrawer, type RhDrawerProps } from "./Drawer";
 export { CopyButton, type CopyButtonProps } from "./CopyButton";
 
@@ -74,14 +72,12 @@ const BUTTON_TEXT_CLASS: Readonly<Record<RhButtonVariant, string>> = {
   danger: "text-destructive-foreground font-semibold",
 };
 
-const BUTTON_ICON_TOKEN: Readonly<
-  Record<RhButtonVariant, "primary-foreground" | "strong" | "foreground" | "destructive-foreground">
-> = {
-  primary: "primary-foreground",
-  secondary: "strong",
-  outline: "strong",
-  ghost: "foreground",
-  danger: "destructive-foreground",
+const BUTTON_ICON_CLASS: Readonly<Record<RhButtonVariant, string>> = {
+  primary: "text-primary-foreground",
+  secondary: "text-strong",
+  outline: "text-strong",
+  ghost: "text-foreground",
+  danger: "text-destructive-foreground",
 };
 
 export function RhButton(props: RhButtonProps) {
@@ -99,7 +95,7 @@ export function RhButton(props: RhButtonProps) {
     >
       <If when={props.icon}>
         {(iconName) => (
-          <Icon name={iconName()} size={size() === "sm" ? 14 : 16} color={token(BUTTON_ICON_TOKEN[variant()])} />
+          <Icon name={iconName()} class={`${size() === "sm" ? "size-3.5" : "size-4"} ${BUTTON_ICON_CLASS[variant()]}`} />
         )}
       </If>
       <If when={props.label !== undefined}>
@@ -421,7 +417,7 @@ export function RhEmptyState(props: RhEmptyStateProps) {
   return (
     <View class="items-center justify-center rounded-xl border border-border bg-card px-8 py-10 gap-2">
       <View class="w-10 h-10 rounded-full bg-recessed items-center justify-center mb-1">
-        <Icon name={props.icon ?? "board"} size={20} color={token("muted-foreground")} />
+        <Icon name={props.icon ?? "square-kanban"} class="size-5 text-muted-foreground" />
       </View>
       <Text
         class="font-semibold text-strong text-center"
@@ -498,7 +494,7 @@ export function RhTooltip(label: string) {
 export function RhSpinner(props: { readonly label?: string }) {
   return (
     <View class="flex-row items-center gap-2">
-      <Icon name="refresh" size={14} color={token("primary")} />
+      <Icon name="refresh-cw" class="size-3.5 text-primary" />
       <If when={props.label}>
         {(lbl) => <Text class="text-[13px] text-muted-foreground">{lbl()}</Text>}
       </If>
@@ -527,7 +523,7 @@ export function RhCheckbox(props: RhCheckboxProps) {
       indicatorClass="w-4 h-4 rounded-xs border border-input bg-control checked:bg-primary checked:border-primary items-center justify-center shrink-0"
       indicator={
         <If when={props.checked}>
-          <Icon name="check" size={11} color={token("primary-foreground")} />
+          <Icon name="check" class="size-3 text-primary-foreground" />
         </If>
       }
     >
@@ -627,7 +623,7 @@ export function ExternalLink(props: {
       <Text class="text-[14px] font-medium" style={{ color: token("link") }}>
         {props.label}
       </Text>
-      <Icon name="external-link" size={12} color={token("link")} />
+      <Icon name="external-link" class="size-3 text-link" />
     </Button>
   );
 }

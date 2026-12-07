@@ -1,0 +1,117 @@
+import { colorScheme, mount, signal, Text, token, View } from "nsh";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Input,
+  Switch,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+} from "./index";
+
+/**
+ * The kit's theme fixture (app/ui/README.md § Tokens): it shows every token the kit and the app read, resolved in the
+ * appearance shown, and one of each variant the theme test measures. It imports the kit only.
+ */
+const SNAPSHOT_TOKENS = [
+  "radius",
+  "background",
+  "foreground",
+  "card",
+  "card-foreground",
+  "popover",
+  "popover-foreground",
+  "primary",
+  "primary-foreground",
+  "secondary",
+  "secondary-foreground",
+  "muted",
+  "muted-foreground",
+  "accent",
+  "accent-foreground",
+  "destructive",
+  "destructive-foreground",
+  "border",
+  "input",
+  "ring",
+  "sidebar",
+  "sidebar-foreground",
+  "sidebar-primary",
+  "sidebar-primary-foreground",
+  "sidebar-accent",
+  "sidebar-accent-foreground",
+  "sidebar-border",
+  "success",
+  "success-text",
+  "warning",
+  "warning-text",
+  "danger-text",
+  "rh-accent",
+  "brand-text",
+  "rh-accent-tint",
+] as const;
+
+function tokenSnapshot(): string {
+  const tokens: Record<string, string | number> = {};
+  for (const name of SNAPSHOT_TOKENS) tokens[name] = token(name);
+  return JSON.stringify({ colorScheme: colorScheme(), tokens });
+}
+
+const switchOn = signal(false);
+const tab = signal("a");
+
+mount(() => (
+  <View testID="theme-root" class="flex-1 gap-3 bg-background p-4">
+    <Text testID="token-snapshot">{tokenSnapshot()}</Text>
+
+    <View class="flex-row flex-wrap gap-2">
+      <Button testID="btn-default">Default</Button>
+      <Button testID="btn-secondary" variant="secondary">Secondary</Button>
+      <Button testID="btn-outline" variant="outline">Outline</Button>
+      <Button testID="btn-ghost" variant="ghost">Ghost</Button>
+      <Button testID="btn-destructive" variant="destructive">Destructive</Button>
+      <Button testID="btn-link" variant="link">Link</Button>
+      <Button testID="btn-sm" size="sm">Small</Button>
+      <Button testID="btn-lg" size="lg">Large</Button>
+    </View>
+
+    <View class="flex-row flex-wrap gap-2">
+      <Badge testID="badge-default">Default</Badge>
+      <Badge testID="badge-secondary" variant="secondary">Secondary</Badge>
+      <Badge testID="badge-outline" variant="outline">Outline</Badge>
+      <Badge testID="badge-destructive" variant="destructive">Destructive</Badge>
+      <Badge testID="badge-success" variant="success">Success</Badge>
+      <Badge testID="badge-warning" variant="warning">Warning</Badge>
+    </View>
+
+    <Tabs value={tab()} onValueChange={(next) => tab.set(next)}>
+      <TabsList testID="tabs" accessibilityLabel="Tabs">
+        <TabsTrigger testID="tab-a" value="a">First</TabsTrigger>
+        <TabsTrigger testID="tab-b" value="b">Second</TabsTrigger>
+      </TabsList>
+    </Tabs>
+
+    <Switch testID="switch" checked={switchOn()} accessibilityLabel="Switch" onChange={(next) => switchOn.set(next)} />
+
+    <Card testID="card">
+      <CardHeader>
+        <CardTitle>Card</CardTitle>
+      </CardHeader>
+      <CardContent>
+        <Input testID="cjk-input" accessibilityLabel="CJK" placeholder="CJK" />
+      </CardContent>
+    </Card>
+
+    <Alert testID="alert-destructive" variant="destructive">
+      <AlertTitle>Alert Title</AlertTitle>
+      <AlertDescription>Alert description</AlertDescription>
+    </Alert>
+  </View>
+));

@@ -10,16 +10,7 @@ import type { RuleThemeV1 } from "@rh/core/ci/rule-candidates";
 import type { RulesSnapshotV1 } from "@rh/core/operator/rules";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhEmptyState,
-  RhErrorBanner,
-  RhSpinner,
-  RhStatusDot,
-  RhTabs,
-} from "../../ui";
+import { RhBadge, RhButton, RhCard, RhEmptyState, RhErrorBanner, RhSpinner, RhStatusDot, RhTabs } from "../../legacy-ui";
 import {
   GovernancePill,
   ProgressLabel,
@@ -146,7 +137,7 @@ export function RulesPage(props: RulesPageProps) {
 
       <If
         when={props.repositoryId}
-        else={<RhEmptyState icon="rules" title={t("repository.select")} />}
+        else={<RhEmptyState icon="scale" title={t("repository.select")} />}
       >
         <If
           when={currentRead()}
@@ -274,7 +265,7 @@ export function RulesPage(props: RulesPageProps) {
                           else={
                             <View class="gap-2">
                               <RhEmptyState
-                                icon="rules"
+                                icon="scale"
                                 title={t("rules.empty.title")}
                                 body={t("rules.empty.body")}
                               />

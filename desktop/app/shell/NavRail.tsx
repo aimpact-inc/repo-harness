@@ -1,5 +1,4 @@
-import { computed, Scroll, signal, Storage, Text, token, View } from "nsh";
-import { Button } from "nsh/base";
+import { computed, signal, Storage, Text, View } from "nsh";
 import {
   DEFAULT_LOCATION,
   WORKSPACES,
@@ -10,9 +9,26 @@ import {
 import type { OperatorStore } from "../api/client";
 import { operatorLocale, t, toggleOperatorLocale, type OperatorMessageKey } from "../i18n";
 import { cycleThemePreference, themePreference, type ThemePreference } from "../theme/theme";
-import { FONT_DISPLAY_BOLD, FONT_MONO } from "../theme/fonts";
-import { LAYOUT, TYPE } from "../theme/tokens";
-import { Icon, RhSelect, RhStatusDot, RhTooltip, type IconName } from "../ui";
+import { FONT_DISPLAY_BOLD } from "../theme/fonts";
+import { LAYOUT } from "../theme/tokens";
+import { BrandMark } from "../components/BrandMark";
+import {
+  Button,
+  Icon,
+  Select,
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuBadge,
+  SidebarMenuButton,
+  SidebarSeparator,
+  Tooltip,
+  type IconName,
+} from "../ui";
 
 export const OPERATOR_RAIL_STORAGE_KEY = "repo-harness:operator-rail";
 const GROUPS: readonly NavGroup[] = ["work", "setup", "observe"];
@@ -42,8 +58,27 @@ const GROUP_LABEL_KEY: Readonly<Record<NavGroup, OperatorMessageKey>> = {
   observe: "nav.group.observe",
 };
 
+const WORKSPACE_ICON: Readonly<Record<Workspace, IconName>> = {
+  home: "house",
+  board: "square-kanban",
+  repositories: "folder-git-2",
+  worktrees: "git-branch",
+  docs: "book-open",
+  agents: "bot",
+  "antigravity-acp": "orbit",
+  skills: "sparkles",
+  hooks: "webhook",
+  cli: "square-terminal",
+  bots: "message-square",
+  architecture: "network",
+  tests: "flask-conical",
+  rules: "scale",
+  system: "cpu",
+  tools: "wrench",
+};
+
 const THEME_ICON: Readonly<Record<ThemePreference, IconName>> = {
-  system: "desktop",
+  system: "monitor",
   light: "sun",
   dark: "moon",
 };
@@ -95,6 +130,11 @@ export function createRailCollapseController(): RailCollapseController {
   return { collapsed, toggle, hydrate };
 }
 
+/** The rail's width; the title bar above it lines the page's breadcrumb up with the page by it. */
+export function railWidth(collapsed: boolean): number {
+  return collapsed ? LAYOUT.railCollapsedWidth : LAYOUT.railExpandedWidth;
+}
+
 export interface NavRailProps {
   readonly store: OperatorStore;
   readonly rail: RailCollapseController;
@@ -115,9 +155,7 @@ export function NavRail(props: NavRailProps) {
 
   const selectWorkspace = (ws: Workspace) => {
     const loc: WorkspaceLocation =
-      ws === "board"
-        ? DEFAULT_LOCATION
-        : { workspace: ws, module: null, item: null };
+      ws === "board" ? DEFAULT_LOCATION : { workspace: ws, module: null, item: null };
     props.store.navigate(loc);
   };
 
@@ -132,232 +170,167 @@ export function NavRail(props: NavRailProps) {
     return String(props.store.repositories().length);
   });
 
+
   const renderItem = (entry: (typeof WORKSPACES)[number]) => {
+    const label = () => t(WORKSPACE_LABEL_KEY[entry.id]);
     const isActive = () => props.store.location().workspace === entry.id;
-    return (
-      <Button
+    const badge = () => (entry.id === "board" ? attentionCount() : 0);
+    const button = () => (
+      <SidebarMenuButton
         testID={`nav-item-${entry.id}`}
-        role="tab"
-        selected={isActive()}
-        accessibilityLabel={t(WORKSPACE_LABEL_KEY[entry.id])}
-        tooltip={isCollapsed() ? RhTooltip(t(WORKSPACE_LABEL_KEY[entry.id])) : undefined}
+        isActive={isActive()}
+        icon={WORKSPACE_ICON[entry.id]}
+        accessibilityLabel={label()}
+        class={isCollapsed() ? "justify-center" : undefined}
         onPress={() => selectWorkspace(entry.id)}
-        class={`rounded-md flex-row items-center gap-3 transition-colors ${
-          isActive() ? "bg-sidebar-accent" : "bg-transparent hover:bg-fill-hover"
-        } ${isCollapsed() ? "h-10 w-10 self-center justify-center" : "h-[34px] px-3"}`}
       >
-        <Icon
-          name={entry.id}
-          size={16}
-          color={isActive() ? token("strong") : token("muted-foreground")}
-        />
         <If when={!isCollapsed()}>
-          <View class="flex-1 flex-row items-center justify-between gap-2">
-            <Text
-              class={
-                isActive()
-                  ? "text-[14px] font-medium text-strong"
-                  : "text-[14px] text-sidebar-foreground"
-              }
-            >
-              {t(WORKSPACE_LABEL_KEY[entry.id])}
-            </Text>
-            <If when={entry.id === "board" && attentionCount() > 0}>
-              <View class="h-5 min-w-5 px-1.5 rounded-full bg-rh-accent items-center justify-center">
-                <Text
-                  class="font-medium text-rh-on-accent"
-                  style={{ fontFamily: FONT_MONO, fontSize: TYPE.badge }}
-                >
-                  {String(attentionCount())}
-                </Text>
-              </View>
-            </If>
-          </View>
+          <Text class={isActive() ? "flex-1 text-sm font-medium text-sidebar-accent-foreground" : "flex-1 text-sm text-sidebar-foreground"}>
+            {label()}
+          </Text>
+          <If when={badge() > 0}>
+            <SidebarMenuBadge accessibilityLabel={t("board.office.total.needsYou", { count: badge() })}>
+              {String(badge())}
+            </SidebarMenuBadge>
+          </If>
         </If>
-      </Button>
+      </SidebarMenuButton>
+    );
+    return (
+      <If when={isCollapsed()} else={button()}>
+        <Tooltip content={label()} placement="right">
+          {button()}
+        </Tooltip>
+      </If>
     );
   };
-
-  const railButton = "w-8 h-8 rounded-md items-center justify-center hover:bg-fill-hover";
 
   return (
     <View
       testID="nav-rail"
-      class="bg-sidebar border-r border-sidebar-border flex-col justify-between"
       style={{
-        width: isCollapsed() ? LAYOUT.railCollapsedWidth : LAYOUT.railExpandedWidth,
+        width: railWidth(isCollapsed()),
         flexShrink: 0,
       }}
     >
-      <View class={`pt-10 pb-3 gap-3 ${isCollapsed() ? "px-3" : "px-4"}`}>
-        <View
-          class={`flex-row items-center ${isCollapsed() ? "justify-center" : "justify-between"} gap-2`}
-        >
-          <Button
-            onPress={() => selectWorkspace("board")}
-            accessibilityLabel="repo-harness"
-            class="flex-row items-center gap-2 rounded-md py-1 pr-1"
-          >
-            <Icon name="carrot" size={isCollapsed() ? 28 : 34} />
-            <If when={!isCollapsed()}>
-              <Text
-                class="font-bold text-strong tracking-[-0.02em]"
-                style={{ fontFamily: FONT_DISPLAY_BOLD, fontSize: 18 }}
-              >
-                repo-harness
-              </Text>
-            </If>
-          </Button>
-          <If when={!isCollapsed()}>
+      <Sidebar>
+        <SidebarHeader class="px-3 pt-3">
+          <View class={`flex-row items-center ${isCollapsed() ? "justify-center" : ""}`}>
             <Button
-              testID="nav-collapse-toggle"
-              accessibilityLabel={t("rail.toggle")}
-              onPress={() => props.rail.toggle(props.store.location().workspace)}
-              class={railButton}
+              variant="ghost"
+              size={isCollapsed() ? "icon" : "default"}
+              accessibilityLabel="repo-harness"
+              onPress={() => selectWorkspace("board")}
+              class={isCollapsed() ? "" : "px-1"}
             >
-              <Icon name="sidebar" size={16} color={token("muted-foreground")} />
+              <BrandMark class={isCollapsed() ? "size-6" : "size-7"} />
+              <If when={!isCollapsed()}>
+                <Text class="text-lg font-bold text-strong" style={{ fontFamily: FONT_DISPLAY_BOLD }}>
+                  repo-harness
+                </Text>
+              </If>
             </Button>
-          </If>
-        </View>
+          </View>
 
-        <If when={repoSelectItems().length > 0}>
-          <If
-            when={!isCollapsed()}
-            else={
-              <View class="w-8 h-8 self-center rounded-sm bg-rh-accent-tint items-center justify-center">
-                <Text
-                  class="font-semibold text-brand-text"
-                  style={{ fontFamily: FONT_MONO, fontSize: 13 }}
-                >
-                  {repoTile()}
-                </Text>
-              </View>
-            }
-          >
-            <View class="flex-row items-center gap-2.5 rounded-lg border border-input bg-card pl-2.5 pr-1 py-2 shadow-sm">
-              <View class="w-8 h-8 rounded-sm bg-rh-accent-tint items-center justify-center">
-                <Text
-                  class="font-semibold text-brand-text"
-                  style={{ fontFamily: FONT_MONO, fontSize: 13 }}
-                >
-                  {repoTile()}
-                </Text>
-              </View>
-              <View class="flex-1 min-w-0">
-                <Text
-                  class="font-medium text-brand-text uppercase tracking-[0.12em]"
-                  style={{ fontFamily: FONT_MONO, fontSize: TYPE.eyebrow }}
-                >
+          <If when={repoSelectItems().length > 0}>
+            <If
+              when={!isCollapsed()}
+              else={
+                <Tooltip content={selectedRepo()?.display_name ?? t("filter.allRepositories")} placement="right">
+                  <View class="size-8 self-center rounded-md bg-rh-accent-tint items-center justify-center">
+                    <Text class="text-sm font-semibold text-brand-text">{repoTile()}</Text>
+                  </View>
+                </Tooltip>
+              }
+            >
+              <View class="gap-1 px-1 pt-1">
+                <Text class="text-xs text-muted-foreground">
                   {selectedRepo() ? t("switch.current") : t("filter.allRepositories")}
                 </Text>
-                <RhSelect
+                <Select
                   testID="nav-repo-selector"
+                  size="sm"
                   items={repoSelectItems()}
                   value={props.store.selectedRepoId()}
                   placeholder={t("filter.repository")}
                   accessibilityLabel={t("switch.current")}
-                  onChange={(val) => props.store.selectRepo(val)}
-                  class="h-6 border-0 bg-transparent px-0 text-[14px] font-semibold"
+                  onValueChange={(val) => props.store.selectRepo(val)}
                 />
               </View>
-            </View>
+            </If>
           </If>
-        </If>
-      </View>
+        </SidebarHeader>
 
-      <Scroll class="flex-1" contentClass="gap-4 px-3 pb-3">
-        <View class="gap-0.5">{renderItem(WORKSPACES[0])}</View>
+        <SidebarContent>
+          <SidebarGroup>
+            <SidebarMenu>{renderItem(WORKSPACES[0])}</SidebarMenu>
+          </SidebarGroup>
+          {GROUPS.map((group) => (
+            <SidebarGroup>
+              <If when={!isCollapsed()} else={<SidebarSeparator />}>
+                <SidebarGroupLabel>{t(GROUP_LABEL_KEY[group])}</SidebarGroupLabel>
+              </If>
+              <SidebarMenu>
+                {WORKSPACES.filter((w) => w.group === group).map((entry) => renderItem(entry))}
+              </SidebarMenu>
+            </SidebarGroup>
+          ))}
+        </SidebarContent>
 
-        {GROUPS.map((group) => (
-          <View class="gap-0.5">
-            <If
-              when={!isCollapsed()}
-              else={<View class="h-px bg-sidebar-border mx-2 mb-1" />}
-            >
-              <Text class="px-3 pb-1 text-[12px] text-muted-foreground">
-                {t(GROUP_LABEL_KEY[group])}
+        <SidebarSeparator />
+        <SidebarFooter class={isCollapsed() ? "items-center px-2 py-3" : "px-3 py-3"}>
+          <View class="flex-row items-center gap-2 px-1">
+            <Icon
+              name={props.store.repositoriesError() ? "circle-alert" : "circle-check"}
+              class={props.store.repositoriesError() ? "text-danger-text" : "text-success-text"}
+              accessibilityLabel={
+                props.store.repositoriesError() ? t("rail.status.refreshFailed") : t("rail.status.ready")
+              }
+            />
+            <If when={!isCollapsed()}>
+              <Text class="flex-1 text-xs text-muted-foreground">
+                {props.store.repositoriesError() ? t("rail.status.refreshFailed") : t("rail.status.ready")}
+              </Text>
+              <Text class="font-mono text-xs text-muted-foreground">
+                {props.version ? `v${props.version}` : "native"}
               </Text>
             </If>
-            {WORKSPACES.filter((w) => w.group === group).map((entry) => renderItem(entry))}
           </View>
-        ))}
-      </Scroll>
 
-      <View class={`border-t border-sidebar-border gap-2.5 ${isCollapsed() ? "px-3 py-3 items-center" : "px-4 py-3"}`}>
-        <View class="flex-row items-center gap-2">
-          <RhStatusDot tone={props.store.repositoriesError() ? "danger" : "ok"} />
-          <If when={!isCollapsed()}>
-            <Text class="text-[12px] text-muted-foreground flex-1">
-              {props.store.repositoriesError()
-                ? t("rail.status.refreshFailed")
-                : t("rail.status.ready")}
-            </Text>
-            <Text class="text-placeholder" style={{ fontFamily: FONT_MONO, fontSize: 11 }}>
-              {props.version ? `v${props.version}` : "native"}
-            </Text>
-          </If>
-        </View>
-
-        <View
-          class={`${isCollapsed() ? "flex-col" : "flex-row justify-between"} items-center gap-1`}
-        >
-          <If when={!isCollapsed()}>
-            <Button
-              testID="locale-toggle"
-              accessibilityLabel={t("status.language")}
-              onPress={() => {
-                toggleOperatorLocale();
-              }}
-              class="flex-row items-center rounded-md border border-border bg-card p-[3px]"
-            >
-              {(["en", "zh"] as const).map((loc) => (
-                <View
-                  class={`h-6 px-2 rounded-sm justify-center ${
-                    (operatorLocale() === "en") === (loc === "en") ? "bg-accent" : ""
-                  }`}
-                >
-                  <Text
-                    class={`text-[12px] ${
-                      (operatorLocale() === "en") === (loc === "en")
-                        ? "font-medium text-strong"
-                        : "text-muted-foreground"
-                    }`}
-                  >
-                    {loc === "en" ? t("status.languageEnglish") : t("status.languageChinese")}
-                  </Text>
-                </View>
-              ))}
-            </Button>
-          </If>
-          <View class={`${isCollapsed() ? "flex-col" : "flex-row"} items-center gap-1`}>
-            <Button
-              testID="theme-toggle"
-              accessibilityLabel={t("theme.toggle", { mode: t(`theme.${themePreference()}`) })}
-              tooltip={RhTooltip(t(`theme.${themePreference()}`))}
-              onPress={() => {
-                cycleThemePreference();
-              }}
-              class={railButton}
-            >
-              <Icon
-                name={THEME_ICON[themePreference()]}
-                size={16}
-                color={token("muted-foreground")}
-              />
-            </Button>
-            <If when={isCollapsed()}>
+          <View class={`items-center gap-1 ${isCollapsed() ? "flex-col" : "flex-row"}`}>
+            <Tooltip content={t("status.language")} placement={isCollapsed() ? "right" : "top"}>
               <Button
-                testID="nav-expand-toggle"
-                accessibilityLabel={t("rail.open")}
-                onPress={() => props.rail.toggle(props.store.location().workspace)}
-                class={railButton}
+                testID="locale-toggle"
+                variant="ghost"
+                size={isCollapsed() ? "icon-sm" : "sm"}
+                accessibilityLabel={t("status.language")}
+                onPress={() => toggleOperatorLocale()}
               >
-                <Icon name="chevron-right" size={16} color={token("muted-foreground")} />
+                <Icon name="languages" class="text-muted-foreground" />
+                <If when={!isCollapsed()}>
+                  <Text class="text-sm text-muted-foreground">
+                    {operatorLocale() === "en" ? t("status.languageEnglish") : t("status.languageChinese")}
+                  </Text>
+                </If>
               </Button>
+            </Tooltip>
+            <If when={!isCollapsed()}>
+              <View class="flex-1" />
             </If>
+            <Tooltip content={t(`theme.${themePreference()}`)} placement={isCollapsed() ? "right" : "top"}>
+              <Button
+                testID="theme-toggle"
+                variant="ghost"
+                size="icon-sm"
+                accessibilityLabel={t("theme.toggle", { mode: t(`theme.${themePreference()}`) })}
+                onPress={() => cycleThemePreference()}
+              >
+                <Icon name={THEME_ICON[themePreference()]} class="text-muted-foreground" />
+              </Button>
+            </Tooltip>
           </View>
-        </View>
-      </View>
+        </SidebarFooter>
+      </Sidebar>
     </View>
   );
 }

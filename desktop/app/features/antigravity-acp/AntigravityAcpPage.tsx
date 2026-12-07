@@ -8,20 +8,7 @@ import type {
 } from "@rh/core/operator/antigravity-acp";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  ExternalLink,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhErrorBanner,
-  RhKeyValue,
-  RhSectionHeader,
-  RhSelect,
-  RhSpinner,
-  RhStatusDot,
-  type SemanticTone,
-} from "../../ui";
+import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhErrorBanner, RhKeyValue, RhSectionHeader, RhSelect, RhSpinner, RhStatusDot, type SemanticTone } from "../../legacy-ui";
 import {
   ACP_RETRY_SAME_REQUEST,
   fetchAntigravityAcpStatus,
@@ -215,7 +202,7 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
           testID="acp-recheck"
           size="sm"
           variant="secondary"
-          icon="refresh"
+          icon="refresh-cw"
           busy={reading()}
           disabled={reading() || writePending()}
           label={t("acp.recheck")}
@@ -247,7 +234,7 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
             else={
               <RhButton
                 variant="secondary"
-                icon="refresh"
+                icon="refresh-cw"
                 label={t("acp.recheck")}
                 onPress={() => recheckTick.update((n) => n + 1)}
               />
@@ -371,7 +358,7 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
                       testID="acp-login-btn"
                       size="sm"
                       variant="primary"
-                      icon="terminal"
+                      icon="square-terminal"
                       busy={loggingIn()}
                       disabled={!s().pi.installed || !pkg().installed || locked()}
                       label={t("acp.login.trigger")}

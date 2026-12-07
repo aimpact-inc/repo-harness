@@ -2,7 +2,8 @@ import { Clipboard, signal, Text, View, token } from "nsh";
 import type { HostStatus } from "repo-harness-native";
 import { t } from "../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../theme/fonts";
-import { Icon, RhBadge, RhButton, RhCard } from "../ui";
+import { RhBadge, RhButton, RhCard } from "../legacy-ui";
+import { BrandMark } from "../components/BrandMark";
 
 export interface StartupErrorViewProps {
   readonly status: HostStatus;
@@ -43,7 +44,7 @@ export function StartupErrorView(props: StartupErrorViewProps) {
       <RhCard class="w-full max-w-xl gap-4 p-6">
         <View class="flex-row items-center justify-between gap-3">
           <View class="flex-row items-center gap-3 flex-1 min-w-0">
-            <Icon name="carrot" size={28} />
+            <BrandMark />
             <View class="flex-1 min-w-0 gap-0.5">
               <Text
                 class="text-[18px] font-semibold text-strong"
@@ -97,7 +98,7 @@ export function StartupErrorView(props: StartupErrorViewProps) {
           <RhButton
             testID="startup-retry"
             variant="primary"
-            icon="refresh"
+            icon="refresh-cw"
             busy={retrying()}
             disabled={retrying()}
             label={t("desktop.retry")}

@@ -58,6 +58,11 @@
       "path": "ext/repo-harness-native"
     }
   },
+  "tailwind": {
+    "fontFamily": {
+      "cjk": "Microsoft YaHei UI"
+    }
+  },
   "theme": {
     "cssVars": {
       "theme": {

@@ -19,17 +19,7 @@ import {
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  CopyButton,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhEmptyState,
-  RhSelect,
-  RhSpinner,
-  type SemanticTone,
-} from "../../ui";
+import { CommandLine, CopyButton, RhBadge, RhButton, RhCard, RhEmptyState, RhSelect, RhSpinner, type SemanticTone } from "../../legacy-ui";
 import {
   ArchitectureHistory,
   type HistoryReader,

@@ -6,7 +6,7 @@ import {
   type RuntimeOverlay,
 } from "@rh/core/operator/runtime-status";
 import { formatRelativeAge, t } from "../../i18n";
-import { CommandLine, RhBadge, RhCard } from "../../ui";
+import { CommandLine, RhBadge, RhCard } from "../../legacy-ui";
 
 export const HC_RESTART_COMMAND = "hc server restart";
 export const hcRepairCommands = (min: string) =>

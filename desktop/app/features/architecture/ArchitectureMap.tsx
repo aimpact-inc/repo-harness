@@ -9,7 +9,7 @@ import type {
 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
-import { ExternalLink, RhButton, RhCard, RhSelect, RhSpinner } from "../../ui";
+import { ExternalLink, RhButton, RhCard, RhSelect, RhSpinner } from "../../legacy-ui";
 import { ArchitectureLayers } from "./ArchitectureLayers";
 import { counted, Gap, Note } from "./ArchitectureMapParts";
 import { ArchitectureModules } from "./ArchitectureModules";

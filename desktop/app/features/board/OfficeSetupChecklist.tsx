@@ -9,7 +9,7 @@ import {
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { CommandLine, RhCard, RhSectionHeader, RhStatusDot, type SemanticTone } from "../../ui";
+import { CommandLine, RhCard, RhSectionHeader, RhStatusDot, type SemanticTone } from "../../legacy-ui";
 import { hcRepairCommands, HC_RESTART_COMMAND } from "../system/RuntimeBadges";
 import type { OfficeCard, OfficeRepositoryView } from "./office-model";
 import { ARGV } from "./SeatsPage";

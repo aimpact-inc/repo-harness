@@ -23,7 +23,7 @@ import {
   type WorktreesSnapshot,
 } from "@rh/core/public-projections/worktrees";
 import { isOperatorMessageKey, t } from "../../i18n";
-import type { SemanticTone } from "../../ui";
+import type { SemanticTone } from "../../legacy-ui";
 import { getJson } from "../../api/client";
 import {
   postDecodedWrite,

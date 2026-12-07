@@ -88,7 +88,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
   });
 
   return (
-    <View testID="workspace-host" class="flex-1 bg-background">
+    <View testID="workspace-host" class="flex-1 min-w-0 bg-background">
       <If when={workspace() === "home"}>
         <HomePage
           devActivity={props.store.devActivity()}

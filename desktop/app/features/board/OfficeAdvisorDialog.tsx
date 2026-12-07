@@ -15,16 +15,8 @@ import {
 import { advisorTurnState } from "@rh/core/board/advisor-turn-state";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  Icon,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhErrorBanner,
-  RhInput,
-  RhSpinner,
-  type SemanticTone,
-} from "../../ui";
+import { RhBadge, RhButton, RhCard, RhErrorBanner, RhInput, RhSpinner, type SemanticTone } from "../../legacy-ui";
+import { Icon } from "../../ui";
 import { PixelSceneCanvas } from "./PixelSceneCanvas";
 import { agentPortrait, stageOutfit } from "./office-scene";
 import { sceneAgent } from "./office-sprites";
@@ -268,7 +260,7 @@ export function OfficeAdvisorDialog(props: OfficeAdvisorDialogProps) {
             onPress={handleClose}
             class="w-7 h-7 rounded-sm items-center justify-center hover:bg-fill-hover"
           >
-            <Icon name="x" size={15} color={token("muted-foreground")} />
+            <Icon name="x" class="size-4 text-muted-foreground" />
           </Button>
         </View>
 

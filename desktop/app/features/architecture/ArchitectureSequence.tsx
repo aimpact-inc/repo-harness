@@ -9,7 +9,7 @@ import {
 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
-import { ExternalLink, RhBadge, RhButton, RhCard } from "../../ui";
+import { ExternalLink, RhBadge, RhButton, RhCard } from "../../legacy-ui";
 import {
   DetailRow,
   FixCommand,

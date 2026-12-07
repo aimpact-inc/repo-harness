@@ -24,18 +24,8 @@ import {
 } from "@rh/core/board/desk";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  CopyButton,
-  Icon,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhErrorBanner,
-  RhKeyValue,
-  RhSectionHeader,
-  RhStatusDot,
-  type SemanticTone,
-} from "../../ui";
+import { CopyButton, RhBadge, RhButton, RhCard, RhErrorBanner, RhKeyValue, RhSectionHeader, RhStatusDot, type SemanticTone } from "../../legacy-ui";
+import { Icon } from "../../ui";
 import { OfficeAdvisorDialog, type AdvisorMessageWriter, type AdvisorTranscriptRead, type AdvisorTranscriptReader } from "./OfficeAdvisorDialog";
 import { OfficeSetupChecklist, officeSetupRows, officeToolingFails, type OfficeSetupReads } from "./OfficeSetupChecklist";
 import { BossIconCanvas, PixelSceneCanvas } from "./PixelSceneCanvas";
@@ -152,7 +142,7 @@ function LegendDialog(props: { readonly open: boolean; readonly onClose: () => v
             onPress={props.onClose}
             class="w-7 h-7 rounded-sm items-center justify-center hover:bg-fill-hover"
           >
-            <Icon name="x" size={15} color={token("muted-foreground")} />
+            <Icon name="x" class="size-4 text-muted-foreground" />
           </Button>
         </View>
         <View class="p-5 flex-row flex-wrap gap-3">

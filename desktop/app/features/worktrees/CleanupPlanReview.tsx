@@ -14,22 +14,7 @@ import {
 import type { WorktreeView } from "@rh/core/public-projections/worktrees";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  ExternalLink,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhCheckbox,
-  RhErrorBanner,
-  RhKeyValue,
-  RhRadioGroup,
-  RhSectionHeader,
-  RhSelect,
-  RhSpinner,
-  RhStatusDot,
-  type RhRadioOption,
-  type SemanticTone,
-} from "../../ui";
+import { ExternalLink, RhBadge, RhButton, RhCard, RhCheckbox, RhErrorBanner, RhKeyValue, RhRadioGroup, RhSectionHeader, RhSelect, RhSpinner, RhStatusDot, type RhRadioOption, type SemanticTone } from "../../legacy-ui";
 import {
   JUDGMENT_TONE,
   refusalText,

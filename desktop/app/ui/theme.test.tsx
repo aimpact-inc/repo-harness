@@ -1,0 +1,208 @@
+import { describe, expect, open, test } from "nsh/test";
+import { DARK_TOKENS, LIGHT_TOKENS, type TokenMap } from "./resolved-tokens.fixture";
+
+
+interface TokenSnapshot {
+  colorScheme: string;
+  tokens: TokenMap;
+}
+
+function readSnapshot(texts: string[]): TokenSnapshot {
+  const raw = texts.find((entry) => entry.startsWith('{"colorScheme":'));
+  if (!raw) throw new Error(`Missing the token snapshot in rendered texts: ${JSON.stringify(texts)}`);
+  return JSON.parse(raw) as TokenSnapshot;
+}
+
+// --- WCAG 2.x contrast over resolved tokens -------------------------------------------------------
+
+type Rgba = readonly [number, number, number, number];
+
+function parseColor(value: string | number | undefined, name: string): Rgba {
+  if (typeof value !== "string" || !/^#[0-9a-f]{8}$/.test(value)) {
+    throw new Error(`Token ${name} is not a resolved #rrggbbaa color: ${String(value)}`);
+  }
+  const channel = (at: number) => parseInt(value.slice(at, at + 2), 16);
+  return [channel(1), channel(3), channel(5), channel(7) / 255];
+}
+
+/** Source-over compositing of a (possibly translucent) color onto an opaque one. */
+function over(top: Rgba, base: Rgba): Rgba {
+  const a = top[3];
+  return [top[0] * a + base[0] * (1 - a), top[1] * a + base[1] * (1 - a), top[2] * a + base[2] * (1 - a), 1];
+}
+
+function luminance(color: Rgba): number {
+  const linear = (channel: number) => {
+    const c = channel / 255;
+    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linear(color[0]) + 0.7152 * linear(color[1]) + 0.0722 * linear(color[2]);
+}
+
+/** A color: a token name, `white`, or a token at an opacity (`success/15`, as the kit's classes write it). */
+function resolve(tokens: TokenMap, name: string): Rgba {
+  if (name === "white") return [255, 255, 255, 1];
+  const [token, percent] = name.split("/");
+  const color = parseColor(tokens[token!], token!);
+  return percent === undefined ? color : [color[0], color[1], color[2], color[3] * (Number(percent) / 100)];
+}
+
+/** Text over a fill that sits on an opaque surface: the fill is composited onto the surface, then the text onto it. */
+function contrast(tokens: TokenMap, text: string, fill: string, surface = fill): number {
+  const back = over(resolve(tokens, fill), resolve(tokens, surface));
+  const front = over(resolve(tokens, text), back);
+  const [hi, lo] = [luminance(front), luminance(back)].sort((x, y) => y - x) as [number, number];
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** [text, fill, opaque surface under the fill] */
+type Pair = readonly [string, string, string?];
+
+/** Body text, WCAG AA 4.5:1: each surface's foreground, secondary text, and the filled controls' labels. */
+const BODY_PAIRS: readonly Pair[] = [
+  ["foreground", "background"],
+  ["card-foreground", "card"],
+  ["popover-foreground", "popover"],
+  ["sidebar-foreground", "sidebar"],
+  ["primary-foreground", "primary"],
+  ["secondary-foreground", "secondary"],
+  ["accent-foreground", "accent"],
+  ["sidebar-accent-foreground", "sidebar-accent"],
+  ["sidebar-primary-foreground", "sidebar-primary"],
+  ["muted-foreground", "background"],
+  ["muted-foreground", "card"],
+  ["muted-foreground", "popover"],
+  ["muted-foreground", "sidebar"],
+  ["brand-text", "rh-accent-tint", "sidebar"],
+];
+
+/**
+ * Status text, 4.5:1. Paper & Ink keeps a fill step (`success`, `warning`, `destructive`) and a text step
+ * (`success-text`, `warning-text`, `danger-text`) per status; the kit writes status words in the text step: on the page,
+ * on a card and on the badges' own `/15` tint. White sits on the filled destructive button and badge.
+ */
+function statusPairs(scheme: "light" | "dark"): readonly Pair[] {
+  return [
+    ["success-text", "background"],
+    ["success-text", "card"],
+    ["warning-text", "background"],
+    ["warning-text", "card"],
+    ["danger-text", "background"],
+    ["danger-text", "card"],
+    ["success-text", "success/15", "card"],
+    ["warning-text", "warning/15", "card"],
+    ["white", scheme === "light" ? "destructive" : "destructive/60", "card"],
+  ];
+}
+
+/** Non-text marks, 3:1: the status fills used as dots and icons, on the page and on a card. */
+const MARK_PAIRS: readonly Pair[] = [
+  ["success", "background"],
+  ["success", "card"],
+  ["destructive", "background"],
+  ["destructive", "card"],
+  ["ring", "background"],
+];
+
+/**
+ * Paper & Ink's own trade-off: the `warning` fill (`#D9870A`, the design system's amber) is 2.65:1 on the light page and
+ * 2.83:1 on a card, under the 3:1 a mark needs. The kit itself uses `warning` only as a `/15` tint; legacy status dots
+ * draw it as a mark. Held at a 2.6:1 floor so an override cannot push it further down; the value is the design system's.
+ */
+const PAPER_INK_TRADE_OFF_PAIRS: readonly Pair[] = [
+  ["warning", "background"],
+  ["warning", "card"],
+];
+
+/**
+ * shadcn/ui's own trade-off, kept verbatim: an inactive tab's label (`muted-foreground`) on the `muted` tab list is
+ * 4.39:1 in light zinc. Held at a 4.3:1 floor so an override cannot push it further down.
+ */
+const SHADCN_TRADE_OFF_PAIRS: readonly Pair[] = [["muted-foreground", "muted"]];
+
+function contrastFailures(tokens: TokenMap, pairs: readonly Pair[], minimum: number): string[] {
+  return pairs
+    .map(([text, fill, surface]) => ({
+      pair: `${text} on ${fill}${surface ? ` over ${surface}` : ""}`,
+      ratio: contrast(tokens, text, fill, surface),
+    }))
+    .filter((entry) => entry.ratio < minimum)
+    .map((entry) => `${entry.pair}: ${entry.ratio.toFixed(2)}:1 < ${minimum}:1`);
+}
+
+const OPEN = { platform: "macos", width: 1000, height: 900 } as const;
+
+describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
+  test("resolves the complete light and dark token sets and follows the OS appearance", async () => {
+    const app = await open("./theme.fixture.tsx", { ...OPEN, colorScheme: "dark" });
+    expect(readSnapshot(app.texts())).toEqual({ colorScheme: "dark", tokens: DARK_TOKENS });
+    expect(app.viewStyle("id:theme-root")?.backgroundColor).toBe(DARK_TOKENS.background);
+
+    await app.setColorScheme("light");
+    expect(readSnapshot(app.texts())).toEqual({ colorScheme: "light", tokens: LIGHT_TOKENS });
+    expect(app.viewStyle("id:theme-root")?.backgroundColor).toBe(LIGHT_TOKENS.background);
+  });
+
+  test("gates text and mark contrast of the resolved tokens in both appearances", async () => {
+    const app = await open("./theme.fixture.tsx", { ...OPEN, colorScheme: "light" });
+    for (const scheme of ["light", "dark"] as const) {
+      await app.setColorScheme(scheme);
+      const { tokens, colorScheme } = readSnapshot(app.texts());
+      expect(colorScheme).toBe(scheme);
+      expect({ scheme, failures: contrastFailures(tokens, BODY_PAIRS, 4.5) }).toEqual({ scheme, failures: [] });
+      expect({ scheme, failures: contrastFailures(tokens, statusPairs(scheme), 4.5) }).toEqual({ scheme, failures: [] });
+      expect({ scheme, failures: contrastFailures(tokens, MARK_PAIRS, 3) }).toEqual({ scheme, failures: [] });
+      expect({ scheme, failures: contrastFailures(tokens, SHADCN_TRADE_OFF_PAIRS, 4.3) }).toEqual({ scheme, failures: [] });
+      expect({ scheme, failures: contrastFailures(tokens, PAPER_INK_TRADE_OFF_PAIRS, 2.6) }).toEqual({ scheme, failures: [] });
+    }
+  });
+
+  test("draws shadcn/ui's variants from the tokens", async () => {
+    const app = await open("./theme.fixture.tsx", { ...OPEN, colorScheme: "light" });
+    const fill = (id: string) => app.viewStyle(`id:${id}`)?.backgroundColor ?? null;
+    const text = (id: string, label: string) => app.spanStyle(`id:${id} >> text:${label}`).color;
+
+    expect(fill("btn-default")).toBe(LIGHT_TOKENS.primary);
+    expect(text("btn-default", "Default")).toBe(LIGHT_TOKENS["primary-foreground"]);
+    expect(fill("btn-secondary")).toBe(LIGHT_TOKENS.secondary);
+    expect(text("btn-secondary", "Secondary")).toBe(LIGHT_TOKENS["secondary-foreground"]);
+    expect(fill("btn-outline")).toBe(LIGHT_TOKENS.background);
+    expect(fill("btn-ghost")).toBeNull();
+    expect(fill("btn-destructive")).toBe(LIGHT_TOKENS.destructive);
+    expect(text("btn-destructive", "Destructive")).toBe("#ffffffff");
+    expect(fill("btn-link")).toBeNull();
+    expect(text("btn-link", "Link")).toBe(LIGHT_TOKENS.primary);
+    expect(app.layout("id:btn-default")?.height).toBe(36);
+    expect(app.layout("id:btn-sm")?.height).toBe(32);
+    expect(app.layout("id:btn-lg")?.height).toBe(40);
+
+    expect(fill("badge-default")).toBe(LIGHT_TOKENS.primary);
+    expect(fill("badge-secondary")).toBe(LIGHT_TOKENS.secondary);
+    expect(fill("badge-outline")).toBeNull();
+    expect(fill("badge-destructive")).toBe(LIGHT_TOKENS.destructive);
+    expect(text("badge-success", "Success")).toBe(LIGHT_TOKENS["success-text"]);
+    expect(text("badge-warning", "Warning")).toBe(LIGHT_TOKENS["warning-text"]);
+
+    expect(fill("card")).toBe(LIGHT_TOKENS.card);
+    expect(text("alert-destructive", "Alert Title")).toBe(LIGHT_TOKENS["danger-text"]);
+
+    expect(app.accessibility("id:tab-a")?.selected).toBe(true);
+    await app.press("id:tab-b");
+    expect(app.accessibility("id:tab-b")?.selected).toBe(true);
+    expect(app.accessibility("id:tab-a")?.selected).toBe(false);
+
+    expect(app.accessibility("id:switch")?.checked).toBe("false");
+    await app.press("id:switch");
+    expect(app.accessibility("id:switch")?.checked).toBe("true");
+
+    await app.setColorScheme("dark");
+    expect(fill("btn-default")).toBe(DARK_TOKENS.primary);
+    expect(fill("card")).toBe(DARK_TOKENS.card);
+  });
+
+  test("keeps CJK typed into Input intact on Windows (byok-sdk ADR-052 D4)", async () => {
+    const windows = await open("./theme.fixture.tsx", { ...OPEN, platform: "windows", colorScheme: "light" });
+    await windows.type("id:cjk-input", "你好世界");
+    expect(windows.value("id:cjk-input")).toBe("你好世界");
+  });
+});

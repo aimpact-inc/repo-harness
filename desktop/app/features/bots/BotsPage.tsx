@@ -16,19 +16,7 @@ import type {
 } from "@rh/core/operator/slack-review";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  ExternalLink,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhEmptyState,
-  RhErrorBanner,
-  RhSectionHeader,
-  RhSpinner,
-  RhStatusDot,
-  type SemanticTone,
-} from "../../ui";
+import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhEmptyState, RhErrorBanner, RhSectionHeader, RhSpinner, RhStatusDot, type SemanticTone } from "../../legacy-ui";
 import { hcRepairCommands } from "../system/RuntimeBadges";
 import {
   botLabel,
@@ -414,7 +402,7 @@ export function BotsPage(props: BotsPageProps) {
       <If when={failedAccessReason()}>
         {(reason) => (
           <RhEmptyState
-            icon="bots"
+            icon="message-square"
             title={t("bots.failed.title")}
             body={t(`bots.reason.${reason()}`)}
           />

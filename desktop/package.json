@@ -9,6 +9,8 @@
     "build": "nsh build",
     "typecheck": "nsh check",
     "test": "nsh test",
+    "check:ui": "bun scripts/check-ui.mjs",
+    "icons:sync": "bun scripts/check-ui.mjs --sync-icons",
     "start": "nsh dev",
     "package:macos": "nsh package --target macos",
     "package:windows": "nsh package --target windows",
@@ -19,6 +21,7 @@
     "@types/bun": "1.4.4",
     "@types/mdast": "4.0.4",
     "@types/node": "24.19.2",
+    "lucide-static": "1.88.0",
     "typescript": "7.0.2"
   },
   "dependencies": {

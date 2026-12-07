@@ -1,6 +1,6 @@
 # Repo Harness Desktop — Paper & Ink Design Specification
 
-This specification governs the native NSH (`longbridge/nsh` v0.8.1) Operator Desktop shell in `desktop/` of this repository. The authority is the repo-harness design system (`docs/design/operator-console/design-system/` at the repository root: `tokens.json` and the component notes); where this file and it disagree, the design system wins. Every semantic color token is anchored in `nsh.json` (`"theme.cssVars"`) and `app/theme/tokens.ts`; presentation code (`app/shell/`, `app/features/`, `app/desktop/`) never uses raw hex/rgb literals or Unicode characters as icons.
+This specification governs the native NSH (`longbridge/nsh` v0.8.1) Operator Desktop shell in `desktop/` of this repository. Two authorities split the work. The repo-harness design system (`docs/design/operator-console/design-system/` at the repository root: `tokens.json` and the component notes) owns the colors, type roles and radii; where this file and it disagree, the design system wins. The app's shadcn/ui kit in `app/ui/` owns the components: its spec is `app/ui/README.md`. Every semantic color token is anchored in `nsh.json` (`"theme.cssVars"`) under shadcn/ui's token names; presentation code (`app/shell/`, `app/features/`, `app/desktop/`, `app/components/`) never uses raw hex/rgb literals or Unicode characters as icons, and `bun run check:ui` holds the screen rules.
 
 ## 1. Color Roles (`Paper & Ink`)
 
@@ -50,27 +50,32 @@ Sizes are the design system's `type.groups` (`app/theme/tokens.ts` `TYPE`):
 
 - Base spacing step: `4pt` (Tailwind scale `p-1` = 4pt, `p-2` = 8pt, `p-3` = 12pt, `p-4` = 16pt, `p-6` = 24pt).
 - Window minimum size: `920 x 620` pt; default size: `1440 x 900` pt with macOS hidden title bar (`TitleBar` 44pt height clearing traffic lights).
-- Left Navigation Rail: `256pt` expanded / `64pt` collapsed on macOS desktop: transparent carrot mark + `repo-harness` wordmark (Space Grotesk 700, 18pt), repository switcher block, 34pt items with 16pt icons, sentence-case caption group names, waiting count on Board as a solid `rh-accent` pill; switches cleanly between Overview, Development (`Board`, `Overview`, `Workflow`, `Antigravity ACP`), Architecture (`Architecture`, `Boundaries`), Workspace (`Worktrees`, `Docs`, `Agents`, `Sessions`), Automation & Health (`Automation`, `Health`, `Logs`, `Settings`, `Operator`).
+- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Architecture starts collapsed; each scope's choice is kept on the device): carrot mark + `repo-harness` wordmark (Space Grotesk 700), repository `Select`, 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed, `SidebarGroupLabel` group names, the waiting count on Board as a `SidebarMenuBadge`, and a footer with the operator status (icon and words), language and theme; switches cleanly between Overview, Development (`Board`, `Overview`, `Workflow`, `Antigravity ACP`), Architecture (`Architecture`, `Boundaries`), Workspace (`Worktrees`, `Docs`, `Agents`, `Sessions`), Automation & Health (`Automation`, `Health`, `Logs`, `Settings`, `Operator`).
+- Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it; the sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line, then the breadcrumb (aligned with the page's left edge while the rail is expanded), then the page actions at the right.
 - Radii: `3px` (`xs`, micro tags), `5px` (`sm`, buttons/inputs), `8px` (`md`, nav rows/banners), `12px` (`lg`, cards/dialogs), `18px` (`xl`, hero containers), `full` (status dots/pills).
 
-## 4. Core `app/ui/` Component Inventory
+## 4. Components (`app/ui/`)
 
-All interactive controls wrap `nsh/base` primitives with Paper & Ink token styling and accessible roles:
-- `Icon`: Dedicated vector `<Canvas>` / SVG `<Image>` renderer for navigation, status, action, theme, locale, and brand marks (no text glyph substitutes).
-- `RhButton`: Variants `primary | secondary | outline | ghost | danger` (`outline` renders as the design system's secondary); sizes `sm (32pt) | md (40pt) | lg (48pt)`, default `sm`; label in Space Grotesk 600.
-- `RhInput` / `RhTextarea`: Single-line & multiline fields with focus ring (`ring`), placeholder ink, and validation error state.
-- `RhSelect`: Token-styled option selector wrapping `nsh/base` `Select`.
-- `RhTabs`: Segment / underline tab strip wrapping `nsh/base` `Tabs`.
-- `RhSwitch`: Boolean toggle wrapping `nsh/base` `Switch`.
-- `RhBadge` / `RhStatusDot`: semantic tone (`neutral | unknown | accent | info | ok | warning | danger | codex | claude`). `unknown` (unknown, not configured, not read) draws a hollow ring, never a solid grey dot.
-- `CommandLine`: the design system's CommandCopy: recessed field, 1px interact border, `radius-lg`, 40pt, `$` prompt, ghost Copy that turns into Copied in place.
+Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): shadcn/ui's names, props, variants and class recipes (new-york v4) on `nsh/base`, with Lucide icons vendored in `assets/icons` from the pinned `lucide-static`. The kit draws Paper & Ink through the tokens above; its two Paper & Ink deviations are status words in the `-text` step and `Card` at `rounded-lg`.
+
+- `Icon` draws a Lucide SVG as a template image tinted like the text beside it. The carrot mark is a brand image (`app/components/BrandMark`), not an icon.
+- Status never rests on color alone: an icon or dot sits beside its words.
 - Lists inside a card are rows separated by `hairline` rules, not nested bordered sub-cards.
-- `RhCard`: Elevated `card` container (`1px border-border`, `rounded-lg`, `p-4`).
-- `RhDialog` & `RhAlertDialog`: Accessible modal confirmation & detail sheets wrapping `nsh/base`.
-- `RhPopover` & `RhTooltip`: Anchored overlays wrapping `nsh/base`.
-- `RhSectionHeader`, `RhKeyValue`, `RhEmptyState`, `RhErrorBanner`, `RhSpinner`: Consistent data framing across all 16 workspaces.
+- `app/legacy-ui/` holds the earlier `Rh*` components while screens move to the kit. `scripts/check-ui.mjs` `LEGACY_SCREENS` lists the screens still on it and may only shrink; `app/legacy-ui/` is removed when the list is empty. New screens and new controls go to the kit only.
 
 ## 5. Motion & Reduced Motion Policy
 
 - Transitions (rail collapse, hover tint, badge updates) use subtle opacity/transform curves (`<= 180ms`).
 - All runtime animations read NSH's `reduceMotion()` signal: when enabled, motion durations collapse to `0ms` and transitions snap cleanly with no sliding/spring overshoot.
+- The kit's `motion` tokens (`app/ui/utils.tsx`) carry every control's motion: `color` (`duration-100 ease-out` washes), `press` (`duration-150`, `active:scale-[0.98]`), `thumb` (`duration-200`), `popup` (`duration-150` fade and scale from `scale-95`). Each has its `motion-reduce:` form.
+
+### Shell motion inventory (`app/shell/`)
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Rail row hover, press, selection | `SidebarMenuButton` `motion.color` on `bg-sidebar-accent`; selection is `accessibilityState.selected` | `motion-reduce:transition-none` |
+| Rail collapse and expand (title bar toggle) | Instant width swap (`64` / `256` pt); the workspace takes the width back in the same layout pass | Identical |
+| Collapsed rail row and repository tile tooltip | `Tooltip` `motion.popup` fade and scale, placed to the right | `motion-reduce:transition-none` |
+| Header and footer buttons | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Refresh | `Button` `loading`: a `Spinner` replaces the icon while the reads run | The spinner stops turning |
+| Language and theme switch | Instant re-render of the copy and tokens | Identical |

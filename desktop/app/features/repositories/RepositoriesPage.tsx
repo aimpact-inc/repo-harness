@@ -12,18 +12,9 @@ import {
 import type { WorkspaceLocation } from "../../api/location";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  Icon,
-  Mascot,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhEmptyState,
-  RhSectionHeader,
-  RhStatusDot,
-  type SemanticTone,
-} from "../../ui";
+import { CommandLine, RhBadge, RhButton, RhCard, RhEmptyState, RhSectionHeader, RhStatusDot, type SemanticTone } from "../../legacy-ui";
+import { Icon } from "../../ui";
+import { Mascot } from "../../components/Mascot";
 import { DocumentationLanguageControl } from "./LanguageControls";
 
 const FIRST_ROWS = 6;
@@ -71,7 +62,7 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
         else={
           <View class="gap-3">
             <RhEmptyState
-              icon="repositories"
+              icon="folder-git-2"
               title={t("board.noRepositories.title")}
               body={t("board.noRepositories.body")}
             />
@@ -235,11 +226,7 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                     </Text>
                   </View>
                 </View>
-                <Icon
-                  name={staleOpen() ? "chevron-down" : "chevron-right"}
-                  size={14}
-                  color={token("muted-foreground")}
-                />
+                <Icon name={staleOpen() ? "chevron-down" : "chevron-right"} class="size-3.5 text-muted-foreground" />
               </Button>
               <If when={staleOpen()}>
                 <View class="gap-2 pl-11">

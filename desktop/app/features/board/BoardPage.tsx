@@ -31,22 +31,7 @@ import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  ExternalLink,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhEmptyState,
-  RhErrorBanner,
-  RhInput,
-  RhSectionHeader,
-  RhSelect,
-  RhSpinner,
-  RhStatusDot,
-  RhTabs,
-  type SemanticTone,
-} from "../../ui";
+import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhEmptyState, RhErrorBanner, RhInput, RhSectionHeader, RhSelect, RhSpinner, RhStatusDot, RhTabs, type SemanticTone } from "../../legacy-ui";
 import { createAgentsSettingsForm } from "../settings/settings-api";
 import { fetchBotAccess } from "../bots/bots-api";
 import {
@@ -632,7 +617,7 @@ export function BoardPage(props: BoardPageProps) {
             when={listRepository()}
             else={
               <RhEmptyState
-                icon="board"
+                icon="square-kanban"
                 title={t("board.parents.noRepository.title")}
                 body={t("board.parents.noRepository.body")}
               />
@@ -646,7 +631,7 @@ export function BoardPage(props: BoardPageProps) {
                 when={curParents()!.state === "ok"}
                 else={
                   <RhEmptyState
-                    icon="board"
+                    icon="square-kanban"
                     title={t("board.parents.failed.title")}
                     body={t(
                       `board.reason.${
@@ -672,7 +657,7 @@ export function BoardPage(props: BoardPageProps) {
                       }
                       else={
                         <RhEmptyState
-                          icon="board"
+                          icon="square-kanban"
                           title={t("board.parents.empty.title")}
                           body={t("board.parents.empty.body")}
                         />
@@ -682,7 +667,7 @@ export function BoardPage(props: BoardPageProps) {
                         when={joinedParents().length > 0}
                         else={
                           <RhEmptyState
-                            icon="board"
+                            icon="square-kanban"
                             title={t("board.parents.noMatch.title")}
                             body={t("board.parents.noMatch.body", {
                               query: parentQuery().trim(),
@@ -774,7 +759,7 @@ export function BoardPage(props: BoardPageProps) {
               }
             >
               <RhEmptyState
-                icon="board"
+                icon="square-kanban"
                 title={t("board.failed.title", { number: place()!.parent })}
                 body={t(
                   `board.reason.${
@@ -1036,7 +1021,7 @@ export function BoardPage(props: BoardPageProps) {
                   when={findings().length === 0 && inflight().length === 0}
                 >
                   <RhEmptyState
-                    icon="board"
+                    icon="square-kanban"
                     title={t("board.empty.title")}
                     body={t("board.empty.parentBody")}
                   />

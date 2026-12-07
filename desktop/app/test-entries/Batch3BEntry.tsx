@@ -16,7 +16,7 @@ import type { QuotaReport } from "@rh/core/board/quota";
 import type { RulesSnapshotV1 } from "@rh/core/operator/rules";
 import type { BoardV1 } from "@rh/core/board/board";
 import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/parents";
-import { RhButton } from "../ui";
+import { RhButton } from "../legacy-ui";
 import { AntigravityAcpPage } from "../features/antigravity-acp/AntigravityAcpPage";
 import { BoardPage } from "../features/board/BoardPage";
 import { createQuotaController } from "../features/board/quota-api";

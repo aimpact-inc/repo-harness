@@ -1,7 +1,7 @@
 import { Scroll, Text, token, View, type JSX } from "nsh";
 import { Button, Dialog } from "nsh/base";
 import { FONT_DISPLAY } from "../theme/fonts";
-import { Icon } from "./Icon";
+import { Icon } from "../ui";
 
 export interface RhDrawerProps {
   readonly open: boolean;
@@ -47,7 +47,7 @@ export function RhDrawer(props: RhDrawerProps) {
           onPress={props.onClose}
           class="w-7 h-7 rounded-sm items-center justify-center hover:bg-fill-hover"
         >
-          <Icon name="x" size={15} color={token("muted-foreground")} />
+          <Icon name="x" class="size-4 text-muted-foreground" />
         </Button>
       </View>
 

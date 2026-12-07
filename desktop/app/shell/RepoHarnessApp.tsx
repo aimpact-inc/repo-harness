@@ -1,5 +1,4 @@
-import { cleanup, computed, effect, signal, Text, View } from "nsh";
-import { AlertDialog } from "nsh/base";
+import { cleanup, computed, effect, signal, View } from "nsh";
 import { Application } from "nsh/desktop";
 import { OperatorHost, type HostStatus, type NativeActionResult } from "repo-harness-native";
 import { createOperatorStore } from "../api/client";
@@ -9,10 +8,11 @@ import { installApplicationMenu } from "../desktop/menu";
 import { StartupErrorView } from "../desktop/StartupErrorView";
 import { hydrateOperatorLocale, localeFromSystemLanguage, t } from "../i18n";
 import { hydrateThemePreference } from "../theme/theme";
-import { Icon, RhCard, RhSpinner } from "../ui";
+import { Card, CardContent, CardDescription, CardTitle, showAlertDialog, Spinner } from "../ui";
 import { createRailCollapseController, NavRail } from "./NavRail";
 import { OperatorHeader } from "./OperatorHeader";
 import { WorkspaceHost } from "./WorkspaceHost";
+import { BrandMark } from "../components/BrandMark";
 
 export interface AppControllerProps {
   readonly statusOverride?: HostStatus;
@@ -22,7 +22,7 @@ export interface AppControllerProps {
 export function showNativeActionFailure(title: string, result: NativeActionResult): void {
   if (result.ok || result.cancelled) return;
   const description = [result.nextAction, result.detail].filter(Boolean).join("\n\n");
-  void AlertDialog.show({
+  void showAlertDialog({
     title: `${title}${result.code ? ` (${result.code})` : ""}`,
     description: description || "Action failed.",
     actions: [{ id: "ok", label: "OK", role: "default" }],
@@ -170,23 +170,21 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                 testID="startup-loading-view"
                 class="flex-1 bg-background items-center justify-center p-8"
               >
-                <RhCard class="w-full max-w-md p-6 gap-3 items-center">
-                  <Icon name="carrot" size={28} />
-                  <Text class="text-[15px] font-semibold text-strong">
-                    {t("desktop.startingTitle")}
-                  </Text>
-                  <Text class="text-[12px] text-muted-foreground text-center">
-                    {t("desktop.startingBody")}
-                  </Text>
-                  <RhSpinner />
-                </RhCard>
+                <Card class="w-full max-w-md">
+                  <CardContent class="items-center gap-3">
+                    <BrandMark />
+                    <CardTitle>{t("desktop.startingTitle")}</CardTitle>
+                    <CardDescription>{t("desktop.startingBody")}</CardDescription>
+                    <Spinner />
+                  </CardContent>
+                </Card>
               </View>
             }
           >
-            <View testID="console-shell" class="flex-1 flex-row bg-background">
-              <NavRail store={store} rail={rail} version={version()} />
-              <View class="flex-1 flex-col min-w-0 bg-background">
-                <OperatorHeader store={store} origin={origin()} onRefresh={refreshData} />
+            <View testID="console-shell" class="flex-1 flex-col bg-background">
+              <OperatorHeader store={store} rail={rail} origin={origin()} onRefresh={refreshData} />
+              <View class="flex-1 flex-row min-h-0">
+                <NavRail store={store} rail={rail} version={version()} />
                 <WorkspaceHost
                   store={store}
                   origin={origin()}

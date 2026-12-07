@@ -10,19 +10,7 @@ import {
 } from "@rh/core/tools/catalog";
 import { operatorLocale, t } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
-import {
-  CommandLine,
-  ExternalLink,
-  RhBadge,
-  RhCard,
-  RhDrawer,
-  RhEmptyState,
-  RhInput,
-  RhKeyValue,
-  RhSectionHeader,
-  RhStatusDot,
-  RhTabs,
-} from "../../ui";
+import { CommandLine, ExternalLink, RhBadge, RhCard, RhDrawer, RhEmptyState, RhInput, RhKeyValue, RhSectionHeader, RhStatusDot, RhTabs } from "../../legacy-ui";
 
 const TOOLING_REPORT_COMMAND = "rh run check-agent-tooling";
 const ALL_KINDS: readonly ToolKind[] = ["local_tool", "skill", "cli", "resource"];
@@ -45,7 +33,7 @@ export function ToolGroup(props: ToolGroupProps) {
       />
       <If
         when={entries().length > 0}
-        else={<RhEmptyState icon="tools" title={t("tools.skills.emptyTier")} />}
+        else={<RhEmptyState icon="wrench" title={t("tools.skills.emptyTier")} />}
       >
         <View class="gap-1">
           <Each of={entries()} key={(tool) => tool.id}>
@@ -188,7 +176,7 @@ export function ToolsPage(props: ToolsPageProps) {
               />
               <If
                 when={entries().length > 0}
-                else={<RhEmptyState icon="tools" title={t("tools.skills.emptyTier")} />}
+                else={<RhEmptyState icon="wrench" title={t("tools.skills.emptyTier")} />}
               >
                 <If
                   when={kind() === "skill"}

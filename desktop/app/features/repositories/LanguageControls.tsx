@@ -6,7 +6,7 @@ import {
   type DocumentationLanguage,
 } from "../../api/reads";
 import { t } from "../../i18n";
-import { RhBadge, RhErrorBanner, RhTabs } from "../../ui";
+import { RhBadge, RhErrorBanner, RhTabs } from "../../legacy-ui";
 
 export interface DocumentationLanguageControlProps {
   readonly origin: string | null;

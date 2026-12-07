@@ -49,20 +49,7 @@ import {
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhDialog,
-  RhErrorBanner,
-  RhInput,
-  RhSectionHeader,
-  RhSpinner,
-  RhStatusDot,
-  RhSwitch,
-  type SemanticTone,
-} from "../../ui";
+import { CommandLine, RhBadge, RhButton, RhCard, RhDialog, RhErrorBanner, RhInput, RhSectionHeader, RhSpinner, RhStatusDot, RhSwitch, type SemanticTone } from "../../legacy-ui";
 import { EnableSwitch, SaveResult } from "../settings/SettingsPage";
 import {
   formLocked,

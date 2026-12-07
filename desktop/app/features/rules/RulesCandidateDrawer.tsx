@@ -11,20 +11,7 @@ import type {
 import { isRulesPromptText, type RulesSnapshotV1 } from "@rh/core/operator/rules";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  CopyButton,
-  ExternalLink,
-  RhBadge,
-  RhButton,
-  RhDrawer,
-  RhErrorBanner,
-  RhInput,
-  RhKeyValue,
-  RhRadioGroup,
-  RhStatusDot,
-  type SemanticTone,
-} from "../../ui";
+import { CommandLine, CopyButton, ExternalLink, RhBadge, RhButton, RhDrawer, RhErrorBanner, RhInput, RhKeyValue, RhRadioGroup, RhStatusDot, type SemanticTone } from "../../legacy-ui";
 import {
   postRulesPromote,
   postRulesReconcile,

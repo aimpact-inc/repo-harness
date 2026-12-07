@@ -8,19 +8,7 @@ import type {
 } from "@rh/core/board/agents-settings";
 import { isOperatorMessageKey, t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
-import {
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhErrorBanner,
-  RhRadioGroup,
-  RhSectionHeader,
-  RhSpinner,
-  RhStatusDot,
-  RhSwitch,
-  type RhRadioOption,
-  type SemanticTone,
-} from "../../ui";
+import { RhBadge, RhButton, RhCard, RhErrorBanner, RhRadioGroup, RhSectionHeader, RhSpinner, RhStatusDot, RhSwitch, type RhRadioOption, type SemanticTone } from "../../legacy-ui";
 import {
   formLocked,
   runtimeRowOf,

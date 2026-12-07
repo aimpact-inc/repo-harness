@@ -21,20 +21,8 @@ import {
 } from "../../api/reads";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  ExternalLink,
-  Mascot,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhEmptyState,
-  RhErrorBanner,
-  RhKeyValue,
-  RhSectionHeader,
-  RhSpinner,
-  RhStatusDot,
-} from "../../ui";
+import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhEmptyState, RhErrorBanner, RhKeyValue, RhSectionHeader, RhSpinner, RhStatusDot } from "../../legacy-ui";
+import { Mascot } from "../../components/Mascot";
 import { reclaimableSpace, spaceWords } from "../worktrees/worktrees-api";
 
 const WAITING_PREVIEW = 5;
@@ -138,7 +126,7 @@ export function HomePage(props: HomePageProps) {
           >
             <View class="gap-4">
               <RhEmptyState
-                icon="home"
+                icon="house"
                 title={t("board.unreachable.title")}
                 body={t("board.unreachable.body")}
               />

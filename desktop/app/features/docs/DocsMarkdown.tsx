@@ -4,7 +4,7 @@ import { OperatorHost } from "repo-harness-native";
 import type { WorkspaceLocation } from "../../api/location";
 import { t } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
-import { CopyButton, RhBadge, RhButton, RhCard, RhStatusDot } from "../../ui";
+import { CopyButton, RhBadge, RhButton, RhCard, RhStatusDot } from "../../legacy-ui";
 import {
   createCapabilityDiagramValidator,
   diagramSourceIssues,

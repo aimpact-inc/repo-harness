@@ -15,20 +15,7 @@ import { showNativeActionFailure } from "../../shell/RepoHarnessApp";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import { toneColors } from "../../theme/tokens";
-import {
-  CommandLine,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhCheckbox,
-  RhEmptyState,
-  RhErrorBanner,
-  RhKeyValue,
-  RhSectionHeader,
-  RhSpinner,
-  RhStatusDot,
-  type SemanticTone,
-} from "../../ui";
+import { CommandLine, RhBadge, RhButton, RhCard, RhCheckbox, RhEmptyState, RhErrorBanner, RhKeyValue, RhSectionHeader, RhSpinner, RhStatusDot, type SemanticTone } from "../../legacy-ui";
 import { CleanupPlanReview } from "./CleanupPlanReview";
 import {
   allWorktrees,
@@ -269,7 +256,7 @@ function WorktreeRow(props: {
               testID={`open-worktree-terminal-${props.tree.id}`}
               size="sm"
               variant="secondary"
-              icon="terminal"
+              icon="square-terminal"
               busy={opening() === "terminal"}
               label={t("worktrees.open.terminal")}
               onPress={() => {
@@ -591,7 +578,7 @@ export function WorktreesPage(props: WorktreesPageProps) {
                 else={
                   <View class="gap-3">
                     <RhEmptyState
-                      icon="worktrees"
+                      icon="git-branch"
                       title={t("board.unreachable.title")}
                       body={t("board.unreachable.body")}
                     />
@@ -603,7 +590,7 @@ export function WorktreesPage(props: WorktreesPageProps) {
                   when={readySnapshot()}
                   else={
                     <RhEmptyState
-                      icon="worktrees"
+                      icon="git-branch"
                       title={t("worktrees.pending.title")}
                       body={t("worktrees.pending.body")}
                     />
@@ -619,7 +606,7 @@ export function WorktreesPage(props: WorktreesPageProps) {
                         else={
                           <View class="gap-3">
                             <RhEmptyState
-                              icon="worktrees"
+                              icon="git-branch"
                               title={t("board.noRepositories.title")}
                               body={t("board.noRepositories.body")}
                             />

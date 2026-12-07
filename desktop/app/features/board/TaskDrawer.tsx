@@ -19,18 +19,7 @@ import { newestTaskMessageFirst } from "@rh/core/fleet/task-message-order";
 import type { TaskMessageReceiptView, TaskMessageView } from "@rh/core/operator/task-messages";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  CopyButton,
-  ExternalLink,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhDrawer,
-  RhKeyValue,
-  RhStatusDot,
-  type SemanticTone,
-} from "../../ui";
+import { CommandLine, CopyButton, ExternalLink, RhBadge, RhButton, RhCard, RhDrawer, RhKeyValue, RhStatusDot, type SemanticTone } from "../../legacy-ui";
 import {
   itemFindings,
   itemStage,

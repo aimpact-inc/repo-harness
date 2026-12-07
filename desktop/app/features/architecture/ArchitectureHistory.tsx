@@ -7,7 +7,7 @@ import type {
 } from "archctx-contracts";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
-import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhSpinner } from "../../ui";
+import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhSpinner } from "../../legacy-ui";
 import type { ArchitectureSelect, ArchitectureSelections } from "./ArchitectureMap";
 import { InspectorSectionHeading } from "./ArchitectureMapParts";
 import {

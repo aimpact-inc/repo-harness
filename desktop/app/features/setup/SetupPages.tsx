@@ -31,19 +31,8 @@ import {
 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhEmptyState,
-  RhErrorBanner,
-  RhSectionHeader,
-  RhSpinner,
-  RhStatusDot,
-  RhTabs,
-  type SemanticTone,
-} from "../../ui";
+import { CommandLine, RhBadge, RhButton, RhCard, RhEmptyState, RhErrorBanner, RhSectionHeader, RhSpinner, RhStatusDot, RhTabs, type SemanticTone } from "../../legacy-ui";
+import type { IconName } from "../../ui";
 import { createQuotaController, type QuotaController } from "../board/quota-api";
 import {
   createSeatOverridesController,
@@ -73,6 +62,12 @@ import {
 } from "./setup-api";
 
 export type SetupPageKind = "agents" | "skills" | "hooks";
+
+const SETUP_PAGE_ICON: Readonly<Record<SetupPageKind, IconName>> = {
+  agents: "bot",
+  skills: "sparkles",
+  hooks: "webhook",
+};
 
 const CHECK_TONE: Readonly<Record<SetupCheckStatus, SemanticTone>> = {
   ok: "ok",
@@ -239,7 +234,7 @@ function SetupFrame(props: {
       <If when={!props.loading && props.failedReason && readySnapshot() === null}>
         <View class="gap-3">
           <RhEmptyState
-            icon={props.page}
+            icon={SETUP_PAGE_ICON[props.page]}
             title={t("setup.failed.title")}
             body={t("setup.failed.body", {
               reason: t(`setup.reason.${props.failedReason!}` as OperatorMessageKey),
@@ -409,7 +404,7 @@ function QuotaSectionCard(props: { readonly quota: QuotaController }) {
             testID="quota-refresh-btn"
             size="sm"
             variant="secondary"
-            icon="refresh"
+            icon="refresh-cw"
             busy={props.quota.reading()}
             disabled={props.quota.reading()}
             label={t("setup.quota.refresh")}
@@ -598,7 +593,7 @@ export function AgentsPage(props: AgentsPageProps) {
             <RhButton
               size="sm"
               variant="outline"
-              icon="antigravity-acp"
+              icon="orbit"
               class="self-start"
               label={t("acp.agents.link")}
               onPress={() =>

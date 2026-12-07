@@ -4,7 +4,7 @@ import { isGroupNode, type GraphNode, type ModuleGraph as ModuleGraphV1 } from "
 import { t, type OperatorMessageKey } from "../../i18n";
 import { architectureCanvasPalette } from "../../theme/architecture-palette";
 import { FONT_MONO, FONT_SANS } from "../../theme/fonts";
-import { RhBadge, RhButton, RhCard } from "../../ui";
+import { RhBadge, RhButton, RhCard } from "../../legacy-ui";
 
 const NODE_W = 200;
 const NODE_H = 40;

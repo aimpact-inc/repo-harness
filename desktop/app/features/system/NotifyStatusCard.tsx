@@ -6,7 +6,7 @@ import {
   type NotifyStatusV1,
 } from "@rh/core/operator/notify-status";
 import { t } from "../../i18n";
-import { RhBadge, RhCard, RhKeyValue, RhSpinner } from "../../ui";
+import { RhBadge, RhCard, RhKeyValue, RhSpinner } from "../../legacy-ui";
 
 export interface NotifyStatusCardProps {
   readonly origin: string | null;

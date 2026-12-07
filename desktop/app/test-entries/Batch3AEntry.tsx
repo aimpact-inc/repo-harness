@@ -11,7 +11,7 @@ import {
 import type { WorktreesSnapshot } from "@rh/core/public-projections/worktrees";
 import type { CleanupInvestigationStatus, CleanupPlan } from "@rh/core/operator/worktree-cleanup-plan";
 import type { TestsRead } from "../api/reads";
-import { RhButton } from "../ui";
+import { RhButton } from "../legacy-ui";
 import { HomePage } from "../features/home/HomePage";
 import { RepositoriesPage } from "../features/repositories/RepositoriesPage";
 import { SystemPage } from "../features/system/SystemPage";

@@ -9,19 +9,7 @@ import {
 import type { TestsSnapshotV1 } from "@rh/core/operator/tests";
 import { t } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import {
-  CommandLine,
-  ExternalLink,
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhEmptyState,
-  RhSectionHeader,
-  RhSpinner,
-  RhStatusDot,
-  RhTabs,
-  type SemanticTone,
-} from "../../ui";
+import { CommandLine, ExternalLink, RhBadge, RhButton, RhCard, RhEmptyState, RhSectionHeader, RhSpinner, RhStatusDot, RhTabs, type SemanticTone } from "../../legacy-ui";
 
 type FileRollup =
   | { readonly kind: "passed"; readonly passed: number; readonly skipped: number; readonly duration_ms: number }
@@ -188,7 +176,7 @@ export function TestsPage(props: TestsPageProps) {
 
       <If
         when={props.repositoryId}
-        else={<RhEmptyState icon="tests" title={t("repository.select")} />}
+        else={<RhEmptyState icon="flask-conical" title={t("repository.select")} />}
       >
         <If
           when={read()}

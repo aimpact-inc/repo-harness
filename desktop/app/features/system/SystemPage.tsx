@@ -15,17 +15,7 @@ import {
 import { operatorLocale, t, toggleOperatorLocale, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
 import { cycleThemePreference, themePreference } from "../../theme/theme";
-import {
-  RhBadge,
-  RhButton,
-  RhCard,
-  RhErrorBanner,
-  RhKeyValue,
-  RhSectionHeader,
-  RhStatusDot,
-  RhTabs,
-  type SemanticTone,
-} from "../../ui";
+import { RhBadge, RhButton, RhCard, RhErrorBanner, RhKeyValue, RhSectionHeader, RhStatusDot, RhTabs, type SemanticTone } from "../../legacy-ui";
 import { NotifyStatusCard } from "./NotifyStatusCard";
 import { RuntimeBadges } from "./RuntimeBadges";
 

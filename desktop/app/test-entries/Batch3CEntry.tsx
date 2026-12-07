@@ -1,7 +1,7 @@
 import "../theme/fonts";
 import { mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { RhButton } from "../ui";
+import { RhButton } from "../legacy-ui";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
 import type { BoardV1 } from "@rh/core/board/board";
 import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/parents";

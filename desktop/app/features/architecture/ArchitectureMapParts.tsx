@@ -10,7 +10,7 @@ import {
 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
-import { CommandLine, ExternalLink, RhBadge, RhButton } from "../../ui";
+import { CommandLine, ExternalLink, RhBadge, RhButton } from "../../legacy-ui";
 import { impactLines, impactTargets, type MapLayerId, type MapMark } from "./architecture-map-layers";
 
 /** Zoom of the first view: a 13 px title shows at 11 px. */
