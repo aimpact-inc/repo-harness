@@ -48,9 +48,6 @@ export const LEGACY_SCREENS = [
   "app/features/system/SystemPage.tsx",
   "app/features/tests/TestsPage.tsx",
   "app/features/tools/ToolsPage.tsx",
-  "app/features/worktrees/CleanupPlanReview.tsx",
-  "app/features/worktrees/WorktreesPage.tsx",
-  "app/features/worktrees/worktrees-api.ts",
 ];
 
 const NSH_BASE_IMPORT = new RegExp(
