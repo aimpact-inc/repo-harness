@@ -21,7 +21,13 @@
 - Run `rh update` once on each host after installing `0.40.1`. [0.40.1 upgrade instructions](../../docs/CHANGELOG.md#0401---2026-12-07)
 - A host that rolled back at "install agent fleet" during the 0.40.0 update can update again. 0.40.1 refreshes the unedited fleet files that a release wrote and keeps a vault copy of each.
 - `rh update` stops before it commits when the stored seats section does not decode, and names the key and the repair command.
-- macOS checks on the prep head: pending (packed-tarball smoke, `rh update` rehearsal 0.40.0 -> 0.40.1 in a short disposable HOME, `rh seats argv` for the four hosts and one `rh seats launch` smoke under the sandbox).
+- macOS checks (Darwin arm64, disposable HOME for each; `710ca37c9` changes only the rehearsal script from `393149e88`; later prep commits change only this checklist):
+  - `bun install --frozen-lockfile` and `bun pm pack` on `393149e88`: exit 0 (`repo-harness-0.40.1.tgz`).
+  - `scripts/check-tarball-install-smoke.sh` on the packed tarball, with no `claude`, `codex`, `pi` or `agy` on `PATH`: exit 0 (Operator, Antigravity install, hooks, doctor and uninstall OK).
+  - `scripts/check-release-upgrade-rehearsal.sh` on `710ca37c9`: exit 0, `OK: 0.40.0 -> 0.40.1`, archctx link `0.19.1 -> 0.19.1`. On `393149e88` it failed at the parent install (`unknown option '--no-codegraph'`, a flag that 0.40.0 removed); `710ca37c9` drops the flag.
+  - #4108 path: published `repo-harness@0.39.2` pinned, unedited 0.39.2 `explorer.md` and `explorer.toml` (the same sha256 as on the owner's host), all 6 fleet path records removed, then `update --version 0.40.1` against the packed candidate: exit 0, `OK: 0.39.2 -> 0.40.1`, archctx `0.18.6 -> 0.19.1`. Both explorer files refreshed with `replaced` core records and 2 vault copies; the other 4 fleet files stayed up to date with no record. `rh uninstall` (dry run and run) restored both files from the vault, and `shasum -a 256 -c` matched the original 0.39.2 bytes.
+  - Seat sandbox (#4049) on `710ca37c9` with the real host logins: `rh seats argv` for orchestrator (claude), worker-opus (claude), worker (codex), gatekeeper (pi) and worker-neon-deep (agy) returns argv that starts with `/usr/bin/sandbox-exec -f <policy>` and sets `REPO_HARNESS_SEAT_SANDBOX=darwin`. In a HOME with no host logins every seat refuses with `seat_provider_unavailable` (fail closed). One `rh seats launch` of an agy seat started under `sandbox-exec`, read `README.md` and `package.json` (0.40.1) in the worktree, reported `REPO_HARNESS_SEAT_SANDBOX=darwin` and made no edits.
+  - Not covered: the Linux bwrap/Landlock path and npm provenance.
 
 ## Verification
 
