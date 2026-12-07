@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { ptr, toArrayBuffer, type Pointer } from 'bun:ffi';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerBot } from '../../src/effects/bot-registry';
-import { formatWindowsSidBytes, readPrivateWindowsAcl, WindowsPrivateAclInvalidError } from '../../src/effects/git/windows-private-acl';
+import { formatWindowsSidBytes, readPrivateWindowsAcl, readPrivateWindowsAclAsyncForTests, WindowsPrivateAclInvalidError } from '../../src/effects/git/windows-private-acl';
 import { readSlackReviewThreads, readWindowsAcl, SLACK_REPLY_LIMIT, startSlackReviewCollector } from '../../src/effects/operator/slack-review-collector';
 import { startOperatorServer } from '../../src/effects/operator/server';
 import { writePrivateFile } from '../../src/effects/terminal/herdr-notify-install';
@@ -236,11 +236,48 @@ describe('Dot review collector', () => {
     try {
       await expect(readSlackReviewThreads({
         env, fetch, platform: 'win32',
-        readAcl: (path) => readWindowsAcl(path, { deadlineMs: 250, helperArgv: ['-e', 'setTimeout(() => {}, 60_000)'] }),
+        readAcl: async (path) => JSON.stringify(await readPrivateWindowsAclAsyncForTests(path, {
+          deadlineMs: 250, allowNonWindows: true, helperArgv: ['-e', 'setTimeout(() => {}, 60_000)'],
+        })),
         readConfig: async () => { configReads += 1; return '{}'; },
       })).rejects.toThrow('slack_unavailable');
     } finally { clearInterval(ticker); }
     expect(loopTicks).toBeGreaterThan(0);
+    expect(configReads).toBe(0);
+    expect(calls).toHaveLength(0);
+    // Child startup-injection hardening: BUN_OPTIONS preload in parent env and bunfig.toml/.env in parent cwd
+    // are ignored, and shape-valid JSON without the per-invocation nonce is refused before any config read.
+    const injectDir = mkdtempSync(join(tmpdir(), 'rh-acl-inject-'));
+    roots.push(injectDir);
+    const markerFile = join(injectDir, 'preload-ran.txt');
+    const preloadFile = join(injectDir, 'preload.ts');
+    writeFileSync(preloadFile, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(markerFile)}, 'RAN');`);
+    writeFileSync(join(injectDir, 'bunfig.toml'), `preload = [${JSON.stringify(preloadFile)}]\n`);
+    writeFileSync(join(injectDir, '.env'), `BUN_OPTIONS=${JSON.stringify(`--preload=${preloadFile}`)}\n`);
+    const prevCwd = process.cwd();
+    const prevBunOptions = process.env.BUN_OPTIONS;
+    try {
+      process.chdir(injectDir);
+      process.env.BUN_OPTIONS = `--preload=${preloadFile}`;
+      await expect(readSlackReviewThreads({
+        env, fetch, platform: 'win32',
+        readAcl: async (path) => JSON.stringify(await readPrivateWindowsAclAsyncForTests(path, { allowNonWindows: true })),
+        readConfig: async () => { configReads += 1; return '{}'; },
+      })).rejects.toThrow(process.platform === 'win32' ? 'slack_config_invalid' : 'slack_unavailable');
+      expect(existsSync(markerFile)).toBe(false);
+    } finally {
+      process.chdir(prevCwd);
+      if (prevBunOptions === undefined) delete process.env.BUN_OPTIONS;
+      else process.env.BUN_OPTIONS = prevBunOptions;
+    }
+    await expect(readSlackReviewThreads({
+      env, fetch, platform: 'win32',
+      readAcl: async (path) => JSON.stringify(await readPrivateWindowsAclAsyncForTests(path, {
+        allowNonWindows: true,
+        helperArgv: ['-e', `console.log(JSON.stringify({ ok: true, acl: ${JSON.stringify(ownerOnly)} }))`],
+      })),
+      readConfig: async () => { configReads += 1; return '{}'; },
+    })).rejects.toThrow('slack_unavailable');
     expect(configReads).toBe(0);
     expect(calls).toHaveLength(0);
     // Binary SID formatting: decimal below 2^32 and for sub-authorities; 0x + 12 hex digits at/above 2^32 (MS-DTYP).

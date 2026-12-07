@@ -10,7 +10,7 @@ import type { HcEventStream, HcStreamItem, HcTerminal } from '../../src/effects/
 import { NOTIFY_CHANNEL_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
 import { OWNER_INBOX_KIND, OWNER_INBOX_PROTOCOL, formatOwnerInboxDigest } from '../../src/core/board/owner-inbox';
 import { containsSecret, hasUnredactedSecret, isSecretFieldName, redactSecretAssignments, replaceSecrets } from '../../src/core/security/secret-patterns';
-import { stagePrivateWindowsFile, WindowsPrivateAclTimeoutError } from '../../src/effects/git/windows-private-acl';
+import { stagePrivateWindowsFileForTests, WindowsPrivateAclTimeoutError } from '../../src/effects/git/windows-private-acl';
 import { writePrivateFile } from '../../src/effects/terminal/herdr-notify-install';
 import { notifyConfigPath, notifyDeliveriesPath, notifyInstallRecordPath } from '../../src/effects/terminal/notify-read';
 import { createNotifyRelay, postNotifyEvent, postNotifyEventDetailed, runNotifyRelay } from '../../src/effects/terminal/notify-relay';
@@ -1328,14 +1328,56 @@ describe('herdr notify install and uninstall', () => {
         },
       })).toThrow('Could not create a private Windows notify file.');
       expect(readdirSync(dirname(target))).toEqual([]);
-      // Deadline expiry on supervised staging fails closed, writes no credential bytes, and cleans up.
+      // Deadline expiry on supervised staging kills the child without waiting for exit, writes no credential bytes, and cleans up.
       expect(() => writePrivateFile(target, 'secret-bytes', {
         platform: 'win32',
-        stageWindowsFile: (path) => stagePrivateWindowsFile(path, {
+        stageWindowsFile: (path) => stagePrivateWindowsFileForTests(path, {
           deadlineMs: 250,
+          allowNonWindows: true,
           helperArgv: ['-e', 'const fs = require("node:fs"); const req = JSON.parse(await Bun.stdin.text()); fs.writeFileSync(req.path, ""); setTimeout(() => {}, 60_000);'],
         }),
       })).toThrow(WindowsPrivateAclTimeoutError);
+      expect(existsSync(target)).toBe(false);
+      expect(readdirSync(dirname(target))).toEqual([]);
+      // Startup-injection hardening: BUN_OPTIONS preload in parent env and bunfig.toml/.env in parent cwd
+      // are ignored, and shape-valid { ok: true } without the per-invocation nonce is refused.
+      const injectDir = tmpWorkspace('rh-notify-acl-inject');
+      const markerFile = join(injectDir, 'preload-ran.txt');
+      const preloadFile = join(injectDir, 'preload.ts');
+      writeFileSync(preloadFile, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(markerFile)}, 'RAN');`);
+      writeFileSync(join(injectDir, 'bunfig.toml'), `preload = [${JSON.stringify(preloadFile)}]\n`);
+      writeFileSync(join(injectDir, '.env'), `BUN_OPTIONS=${JSON.stringify(`--preload=${preloadFile}`)}\n`);
+      const prevCwd = process.cwd();
+      const prevBunOptions = process.env.BUN_OPTIONS;
+      try {
+        process.chdir(injectDir);
+        process.env.BUN_OPTIONS = `--preload=${preloadFile}`;
+        if (process.platform === 'win32') {
+          writePrivateFile(target, 'fixture', {
+            platform: 'win32',
+            stageWindowsFile: (path) => stagePrivateWindowsFileForTests(path, { allowNonWindows: true }),
+          });
+          rmSync(target, { force: true });
+        } else {
+          expect(() => writePrivateFile(target, 'secret-bytes', {
+            platform: 'win32',
+            stageWindowsFile: (path) => stagePrivateWindowsFileForTests(path, { allowNonWindows: true }),
+          })).toThrow('Could not create a private Windows notify file.');
+        }
+        expect(existsSync(markerFile)).toBe(false);
+      } finally {
+        process.chdir(prevCwd);
+        if (prevBunOptions === undefined) delete process.env.BUN_OPTIONS;
+        else process.env.BUN_OPTIONS = prevBunOptions;
+        rmSync(injectDir, { recursive: true, force: true });
+      }
+      expect(() => writePrivateFile(target, 'secret-bytes', {
+        platform: 'win32',
+        stageWindowsFile: (path) => stagePrivateWindowsFileForTests(path, {
+          allowNonWindows: true,
+          helperArgv: ['-e', 'console.log(JSON.stringify({ ok: true }))'],
+        }),
+      })).toThrow('Could not create a private Windows notify file.');
       expect(existsSync(target)).toBe(false);
       expect(readdirSync(dirname(target))).toEqual([]);
       writePrivateFile(target, 'fixture', { platform: 'win32', stageWindowsFile });
