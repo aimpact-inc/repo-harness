@@ -2,6 +2,24 @@
 
 All notable changes to this skill are documented here.
 
+## [0.40.1] - 2026-12-07
+
+### Added
+
+- Managed seat launches (`rh seats argv`, `rh seats launch`, `rh seats council`, `rh seats reset`, `rh board dispatch`, `rh board review`) now run inside the OS seat sandbox profile (macOS Seatbelt, Linux bwrap/Landlock) for the claude, codex, pi and agy hosts, and Codex composes with the outer macOS Seatbelt. Seat processes read harness configuration and host fleet, hook and rules files read-only, and the notify secrets stay hidden (#4049, PR 4106).
+
+### Fixed
+
+- Refresh unrecorded agent fleet files whose bytes match a prior released render through the vault replacement path (`replaced` core path records, restoring original bytes on revert), and report each non-up-to-date fleet file, its status, and recovery commands in the failed runtime step detail (#4108).
+- `rh upgrade` no longer reports absent retired files or retired paths under a live skill symlink that resolves into the installed package; entries that exist behind an unsafe ancestor still report as unowned and stay untouched (#4109).
+- Add a `seats` check to `rh doctor`, surface `seats_config_invalid` in the `magpie` check instead of hiding it, and fail closed during `rh update` candidate reconciliation with the refused seat key path and `rh seats set` repair command (#4112).
+
+### Upgrade
+
+- A host whose `rh update` to 0.40.0 rolled back at "install agent fleet" can run `rh update` again: 0.40.1 refreshes the unedited fleet files that a release wrote and keeps a vault copy of each (#4108).
+- `rh update` now stops before it commits when the stored seats section does not decode under the new release, and names the key and the repair command. A Pi seat that routes a Claude model through Magpie (refused since 0.40.0) needs `rh seats set <seat> --runtime claude --model <model>` first (#4112).
+- Seat processes start inside the OS seat sandbox after this update. Run `rh seats argv <seat>` to see the sandboxed launch command (#4049).
+
 ## [0.40.0] - 2026-12-07
 
 ### Breaking
