@@ -114,6 +114,7 @@ mount(() => (
       </CardHeader>
       <CardContent>
         <Input testID="cjk-input" accessibilityLabel="CJK" placeholder="CJK" />
+        <Input testID="mono-input" mono accessibilityLabel="Model" placeholder="model-id" />
       </CardContent>
     </Card>
 

@@ -53,7 +53,7 @@ Names follow shadcn/ui. Files are kebab-case as in a shadcn/ui project (`button.
 | Badge | `Badge` | `View` | + `success`, `warning` (kit extension) |
 | Card | `Card`, `CardHeader`, `CardTitle`, `CardDescription`, `CardAction`, `CardContent`, `CardFooter` | `View` | + `size` `sm` / `xs` and `variant` `muted` / `warning` for dense panels |
 | Alert | `Alert`, `AlertTitle`, `AlertDescription` | `View` | + `success`, `warning`; `live` announces it |
-| Input, Textarea, Label | `Input`, `Textarea`, `Label` | `nsh/base` `Input` | `invalid` draws the destructive ring |
+| Input, Textarea, Label | `Input`, `Textarea`, `Label` | `nsh/base` `Input` | `invalid` draws the destructive ring; + `mono` on `Input` (kit extension) |
 | Field | `Field`, `FieldLabel`, `FieldDescription`, `FieldError`, `FieldSet`, `FieldLegend`, `FieldGroup`, `FieldContent` | `View` | `FieldError` renders only with text, as `role="alert"` |
 | Input Group | `InputGroup`, `InputGroupTextarea`, `InputGroupAddon`, `InputGroupButton` | `View` + `nsh/base` `Input` | the chat composer (`rounded-2xl`, round Send / Stop) |
 | Select | `Select` | `nsh/base` `Select` | takes `items` (see Deviations) |
@@ -94,8 +94,8 @@ NSH has no DOM, no `asChild` and no CSS cascade, so a few shapes differ. Each ke
   `DialogTitle`, `CardTitle`): an NSH `Text` clips its glyphs to its line box, so a 1.0 line height cuts the
   descenders (`g`, `y`) at 100 % scale on Windows. Kit text never uses `leading-none`.
 - **Kit extensions** (marked above): `Badge` / `Alert` `success` and `warning`, `Card` `size` / `variant`, `TabsList`
-  `chips`, `Progress` / `Spinner` `label`, and a layout-only `class` on `SidebarMenuButton` (`justify-center` for an
-  icon-only row in the collapsed rail).
+  `chips`, `Progress` / `Spinner` `label`, `Input` `mono` (an identifier in the mono family), and a layout-only
+  `class` on `SidebarMenuButton` (`justify-center` for an icon-only row in the collapsed rail).
 
 ### Paper & Ink deviations
 

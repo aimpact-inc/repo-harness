@@ -1,4 +1,4 @@
-import { computed, signal, Text, View } from "nsh";
+import { Clipboard, computed, signal, Text, View, type JSX } from "nsh";
 import type { OperatorWriteFailure } from "../../api/write-result";
 import {
   EXHAUSTED_AT_OR_ABOVE_USED_RANGE,
@@ -48,8 +48,35 @@ import {
 } from "@rh/core/board/seats-settings";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_DISPLAY, FONT_MONO } from "../../theme/fonts";
-import { CommandLine, RhBadge, RhButton, RhCard, RhDialog, RhErrorBanner, RhInput, RhSectionHeader, RhSpinner, RhStatusDot, RhSwitch, type SemanticTone } from "../../legacy-ui";
+import { FONT_DISPLAY } from "../../theme/fonts";
+import type { SemanticTone } from "../../theme/tokens";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  CardTitle,
+  Dialog,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Icon,
+  Input,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemHeader,
+  ItemMedia,
+  ItemTitle,
+  Separator,
+  Spinner,
+  Switch,
+  type BadgeVariant,
+} from "../../ui";
 import { EnableSwitch, SaveResult } from "../settings/SettingsPage";
 import {
   formLocked,
@@ -92,14 +119,16 @@ const LAYOUT: readonly (readonly FormSeatId[])[] = [
 ];
 const CLAUDE_FAMILIES = Object.keys(MODEL_FAMILY_LABELS);
 
-const LIMIT_TONE: Readonly<Record<SeatLimitLevel, SemanticTone>> = {
-  enforced: "ok",
+const LIMIT_BADGE: Readonly<Record<SeatLimitLevel, BadgeVariant>> = {
+  enforced: "success",
   named_types_only: "warning",
   common_commands: "warning",
   instructions_only: "warning",
 };
 
-export const QUOTA_TONE: Readonly<Record<QuotaWindowState, SemanticTone>> = {
+type QuotaTone = Extract<SemanticTone, "danger" | "warning" | "unknown" | "ok">;
+
+export const QUOTA_TONE: Readonly<Record<QuotaWindowState, QuotaTone>> = {
   exhausted: "danger",
   tight: "warning",
   unknown: "unknown",
@@ -108,18 +137,27 @@ export const QUOTA_TONE: Readonly<Record<QuotaWindowState, SemanticTone>> = {
   absent: "unknown",
 };
 
+const QUOTA_TONE_BADGE: Readonly<Record<QuotaTone, BadgeVariant>> = {
+  danger: "destructive",
+  warning: "warning",
+  unknown: "outline",
+  ok: "success",
+};
+
 const QUOTA_ATTENTION_STATES = new Set<QuotaWindowState>(["exhausted", "tight", "unknown"]);
 export const quotaAttention = (report: QuotaReport): readonly QuotaAccountReport[] =>
   report.accounts.filter((a) => QUOTA_ATTENTION_STATES.has(a.state));
 
 export function QuotaUnavailable(props: { readonly reason: SettingsReason }) {
   return (
-    <RhErrorBanner
-      title={t("setup.quota.unavailable")}
-      detail={t("setup.quota.unavailableBody", {
-        reason: t(`setup.quota.reason.${props.reason}`),
-      })}
-    />
+    <Alert variant="destructive">
+      <AlertTitle>{t("setup.quota.unavailable")}</AlertTitle>
+      <AlertDescription>
+        {t("setup.quota.unavailableBody", {
+          reason: t(`setup.quota.reason.${props.reason}`),
+        })}
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -157,24 +195,19 @@ export function QuotaWindow(props: {
 
   return (
     <View class="flex-row flex-wrap items-center gap-2">
-      <Text class="text-[13px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
-        {props.window.window}
-      </Text>
+      <Text class="font-mono text-sm font-medium text-strong">{props.window.window}</Text>
       <If when={props.window.window_minutes !== null}>
-        <Text class="text-[12px] text-muted-foreground">
+        <Text class="text-xs text-muted-foreground">
           {windowLength(props.window.window_minutes!)}
         </Text>
       </If>
       <If when={!props.bare}>
-        <View class="flex-row items-center gap-1">
-          <RhStatusDot tone={QUOTA_TONE[props.window.state]} />
-          <Text class="text-[13px] text-foreground">
-            {t(`setup.quota.state.${props.window.state}`)}
-          </Text>
-        </View>
+        <Badge variant={QUOTA_TONE_BADGE[QUOTA_TONE[props.window.state]]}>
+          {t(`setup.quota.state.${props.window.state}`)}
+        </Badge>
       </If>
       <If when={details().length > 0}>
-        <Text class="text-[13px] text-foreground">{details()}</Text>
+        <Text class="text-sm text-foreground">{details()}</Text>
       </If>
       <If
         when={
@@ -182,7 +215,7 @@ export function QuotaWindow(props: {
           props.window.reason !== null
         }
       >
-        <Text class="text-[12px] text-muted-foreground">{props.window.reason!}</Text>
+        <Text class="text-xs text-muted-foreground">{props.window.reason!}</Text>
       </If>
     </View>
   );
@@ -218,19 +251,30 @@ function SegmentedButtons<T extends string | null>(props: {
   readonly onPick: (value: T) => void;
 }) {
   return (
-    <View class="flex-row flex-wrap items-center gap-1 rounded-md bg-recessed p-1">
+    <View class="flex-row flex-wrap items-center gap-1">
       <Each of={props.options} key={(opt) => opt.value ?? "__null__"}>
         {(opt) => (
-          <RhButton
+          <Button
             size="sm"
-            variant={props.value === opt().value ? "secondary" : "ghost"}
+            variant="outline"
             selected={props.value === opt().value}
             disabled={props.disabled || opt().off}
-            label={opt().label}
             onPress={() => props.onPick(opt().value)}
-          />
+          >
+            {opt().label}
+          </Button>
         )}
       </Each>
+    </View>
+  );
+}
+
+/** A card row under a hairline rule. */
+function Row(props: { readonly class?: string; readonly children?: JSX.Element }) {
+  return (
+    <View>
+      <Separator />
+      <View class={props.class}>{props.children}</View>
     </View>
   );
 }
@@ -242,8 +286,8 @@ function InPlaceEnable(props: {
   const row = computed(() => runtimeRowOf(props.agents, seatHostId(props.runtime)));
   return (
     <If when={row() !== null && props.agents.draft() !== null}>
-      <View class="flex-row items-center gap-2 rounded-md border border-border px-2 py-1">
-        <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
+      <View class="flex-row items-center gap-2 px-2 py-1">
+        <Text class="font-mono text-xs text-muted-foreground">
           {t(`seats.runtime.${props.runtime}`)}
         </Text>
         <EnableSwitch
@@ -262,29 +306,50 @@ function SeatHeader(props: {
   readonly overridden?: boolean;
 }) {
   return (
-    <View class="px-4 py-3 border-b border-hairline flex-row flex-wrap items-center justify-between gap-2">
-      <View class="flex-row items-center gap-2.5 flex-1 min-w-0">
-        <View class="w-8 h-8 rounded-md bg-recessed items-center justify-center shrink-0">
-          <Text class="text-[15px] font-semibold text-strong">
-            {props.seat[0]!.toUpperCase()}
-          </Text>
-        </View>
-        <View class="flex-1 min-w-0">
-          <Text class="text-[15px] font-semibold text-strong">
-            {t(`seats.${props.seat}.title`)}
-          </Text>
-          <Text class="text-[12px] text-muted-foreground">
-            {t(`seats.${props.seat}.duty`)}
-          </Text>
-        </View>
-      </View>
-      <View class="flex-row items-center gap-2 shrink-0">
+    <Item size="sm">
+      <ItemMedia variant="icon">
+        <Text class="text-sm font-semibold text-strong">{props.seat[0]!.toUpperCase()}</Text>
+      </ItemMedia>
+      <ItemContent class="gap-0.5">
+        <ItemTitle>{t(`seats.${props.seat}.title`)}</ItemTitle>
+        <ItemDescription class="text-xs">{t(`seats.${props.seat}.duty`)}</ItemDescription>
+      </ItemContent>
+      <ItemActions>
         <If when={props.overridden}>
-          <RhBadge tone="warning" label={t("seats.override.badge")} />
+          <Badge variant="warning">{t("seats.override.badge")}</Badge>
         </If>
-        <RhBadge tone="neutral" label={t(`seats.${props.seat}.count`)} />
+        <Badge variant="secondary">{t(`seats.${props.seat}.count`)}</Badge>
+      </ItemActions>
+    </Item>
+  );
+}
+
+function CommandLine(props: { readonly command: string }) {
+  const status = signal<"idle" | "copied" | "failed">("idle");
+  const settle = (next: "copied" | "failed") => {
+    status.set(next);
+    setTimeout(() => status.set("idle"), 1800);
+  };
+  const copy = () => {
+    void Clipboard.writeText(props.command)
+      .then((res) => settle(res === "failed" ? "failed" : "copied"))
+      .catch(() => settle("failed"));
+  };
+  return (
+    <Card variant="muted" size="xs" class="flex-row items-center justify-between gap-2 py-1 pr-1">
+      <View class="flex-row items-baseline gap-2 flex-1 min-w-0">
+        <Text class="font-mono text-xs text-placeholder">$</Text>
+        <Text class="font-mono text-xs text-strong flex-1 min-w-0">{props.command}</Text>
       </View>
-    </View>
+      <Button size="sm" variant="ghost" onPress={copy}>
+        <Icon name={status() === "copied" ? "check" : "copy"} />
+        {status() === "copied"
+          ? t("copy.copied")
+          : status() === "failed"
+            ? t("copy.failed")
+            : t("copy.idle")}
+      </Button>
+    </Card>
   );
 }
 
@@ -351,18 +416,23 @@ function SeatOverrideDialog(props: {
   };
 
   return (
-    <RhDialog
+    <Dialog
       open
-      title={t("seats.override.dialogTitle", {
-        seat: `${t(`seats.${props.seat}.short`)} (${props.seat})`,
-      })}
-      onOpenChange={(e) => {
-        if (!e.open && !submitting()) props.onClose();
+      dismissible={!submitting()}
+      onOpenChange={(open) => {
+        if (!open && !submitting()) props.onClose();
       }}
     >
+      <DialogHeader>
+        <DialogTitle>
+          {t("seats.override.dialogTitle", {
+            seat: `${t(`seats.${props.seat}.short`)} (${props.seat})`,
+          })}
+        </DialogTitle>
+      </DialogHeader>
       <View class="gap-3">
         <View class="gap-1">
-          <Text class="text-[12px] text-muted-foreground">{t("seats.field.runtime")}</Text>
+          <Text class="text-xs text-muted-foreground">{t("seats.field.runtime")}</Text>
           <SegmentedButtons
             disabled={submitting()}
             value={runtime()}
@@ -378,7 +448,7 @@ function SeatOverrideDialog(props: {
         </View>
 
         <View class="gap-1">
-          <Text class="text-[12px] text-muted-foreground">{t("seats.field.model")}</Text>
+          <Text class="text-xs text-muted-foreground">{t("seats.field.model")}</Text>
           <If when={modelChoices().length > 0}>
             <SegmentedButtons
               disabled={submitting()}
@@ -390,7 +460,7 @@ function SeatOverrideDialog(props: {
               }}
             />
           </If>
-          <RhInput
+          <Input
             value={model()}
             mono
             disabled={submitting()}
@@ -399,15 +469,15 @@ function SeatOverrideDialog(props: {
                 ? t("seats.override.routePlaceholderPi")
                 : t("seats.override.routePlaceholder")
             }
-            onChangeText={(text) => {
+            onChange={(e) => {
               failure.set(null);
-              model.set(text);
+              model.set(e.value);
             }}
           />
         </View>
 
         <View class="gap-1">
-          <Text class="text-[12px] text-muted-foreground">{t("seats.field.effort")}</Text>
+          <Text class="text-xs text-muted-foreground">{t("seats.field.effort")}</Text>
           <SegmentedButtons
             disabled={submitting()}
             value={effort()}
@@ -420,60 +490,59 @@ function SeatOverrideDialog(props: {
         </View>
 
         <View class="gap-1">
-          <Text class="text-[12px] text-muted-foreground">
+          <Text class="text-xs text-muted-foreground">
             {t("seats.override.instruction")}
           </Text>
-          <RhInput
+          <Input
             value={instruction()}
             disabled={submitting()}
             placeholder={t("seats.override.instructionPlaceholder")}
-            onChangeText={(text) => {
+            onChange={(e) => {
               failure.set(null);
-              instruction.set(text.slice(0, SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH));
+              instruction.set(e.value.slice(0, SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH));
             }}
           />
         </View>
 
         <If when={failure()}>
           {(f) => (
-            <RhErrorBanner
-              title={
-                f().state === "refused"
+            <Alert variant="destructive">
+              <AlertTitle>
+                {f().state === "refused"
                   ? (f() as Extract<OperatorWriteFailure, { state: "refused" }>).error.message
-                  : t("settings.refused.title")
-              }
-              detail={
-                f().state === "refused"
+                  : t("settings.refused.title")}
+              </AlertTitle>
+              <AlertDescription>
+                {f().state === "refused"
                   ? (f() as Extract<OperatorWriteFailure, { state: "refused" }>).error.next_action
-                  : t("settings.unreachable")
-              }
-            />
+                  : t("settings.unreachable")}
+              </AlertDescription>
+            </Alert>
           )}
         </If>
 
-        <View class="flex-row justify-end gap-2 pt-2 border-t border-hairline">
-          <RhButton
-            size="sm"
-            variant="ghost"
-            disabled={submitting()}
-            label={t("seats.override.cancel")}
-            onPress={props.onClose}
-          />
-          <RhButton
-            size="sm"
-            variant="primary"
-            busy={submitting()}
-            disabled={submitting() || instruction().trim().length === 0}
-            label={
-              submitting() ? t("seats.override.submitting") : t("seats.override.confirm")
-            }
-            onPress={() => {
-              void handleConfirm();
-            }}
-          />
-        </View>
       </View>
-    </RhDialog>
+      <DialogFooter>
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={submitting()}
+          onPress={props.onClose}
+        >
+          {t("seats.override.cancel")}
+        </Button>
+        <Button
+          size="sm"
+          loading={submitting()}
+          disabled={instruction().trim().length === 0}
+          onPress={() => {
+            void handleConfirm();
+          }}
+        >
+          {submitting() ? t("seats.override.submitting") : t("seats.override.confirm")}
+        </Button>
+      </DialogFooter>
+    </Dialog>
   );
 }
 
@@ -505,13 +574,13 @@ function SeatCard(props: {
   });
 
   return (
-    <RhCard class="p-0 overflow-hidden gap-0">
+    <Card class="gap-0 p-0 overflow-hidden">
       <SeatHeader seat={props.seat} overridden={props.overridden} />
 
       <If when={isOptionalSeat(props.seat)}>
-        <View class="px-4 py-3 border-b border-hairline flex-row items-center justify-between gap-3">
-          <Text class="text-[14px] text-muted-foreground">{t("seats.field.configured")}</Text>
-          <RhSwitch
+        <Row class="px-4 py-3 flex-row items-center justify-between gap-3">
+          <Text class="text-sm text-muted-foreground">{t("seats.field.configured")}</Text>
+          <Switch
             checked={configured() !== null}
             disabled={
               props.locked || (configured() === null && recommendedOptional() === null)
@@ -527,7 +596,7 @@ function SeatCard(props: {
               )
             }
           />
-        </View>
+        </Row>
       </If>
 
       <If when={configured()}>
@@ -604,8 +673,8 @@ function SeatCard(props: {
 
           return (
             <View class="gap-0">
-              <View class="px-4 py-3 border-b border-hairline gap-2">
-                <Text class="text-[12px] text-muted-foreground">{t("seats.field.runtime")}</Text>
+              <Row class="px-4 py-3 gap-2">
+                <Text class="text-xs text-muted-foreground">{t("seats.field.runtime")}</Text>
                 <View class="flex-row flex-wrap items-center gap-2">
                   <SegmentedButtons
                     disabled={props.locked}
@@ -635,14 +704,14 @@ function SeatCard(props: {
                     !isClaudeOrNeonSeat(draft())
                   }
                 >
-                  <Text class="text-[12px] text-muted-foreground">
+                  <Text class="text-xs text-muted-foreground">
                     {t("seats.runtime.orchestratorMode")}
                   </Text>
                 </If>
-              </View>
+              </Row>
 
-              <View class="px-4 py-3 border-b border-hairline gap-2">
-                <Text class="text-[12px] text-muted-foreground">{t("seats.field.model")}</Text>
+              <Row class="px-4 py-3 gap-2">
+                <Text class="text-xs text-muted-foreground">{t("seats.field.model")}</Text>
                 <View class="flex-row flex-wrap items-center gap-2">
                   <SegmentedButtons
                     disabled={props.locked}
@@ -661,14 +730,15 @@ function SeatCard(props: {
                     }
                   />
                   <If when={!council()}>
-                    <RhInput
+                    <Input
+                      size="sm"
                       value={customModel()}
                       mono
                       class="w-48"
                       disabled={props.locked}
                       placeholder={t("seats.model.custom")}
-                      onChangeText={(txt) => customModel.set(txt)}
-                      onSubmitEditing={() => {
+                      onChange={(e) => customModel.set(e.value)}
+                      onSubmit={() => {
                         const v = customModel().trim();
                         if (!v) return;
                         customModel.set("");
@@ -684,29 +754,29 @@ function SeatCard(props: {
                     />
                   </If>
                 </View>
-              </View>
+              </Row>
 
               <If when={advisorLaunch()}>
                 {(al) => (
-                  <View class="px-4 py-3 border-b border-hairline flex-row flex-wrap items-center gap-2">
-                    <Text class="text-[12px] text-muted-foreground">
+                  <Row class="px-4 py-3 flex-row flex-wrap items-center gap-2">
+                    <Text class="text-xs text-muted-foreground">
                       {t("seats.field.launchModel")}
                     </Text>
-                    <Text class="text-[13px] font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
+                    <Text class="font-mono text-sm font-medium text-strong">
                       {al().model ?? t("seats.model.hostDefault")}
                     </Text>
                     <If when={seatAccount(al()) === "antigravity_acp"}>
-                      <Text class="text-[12px] text-muted-foreground">
+                      <Text class="text-xs text-muted-foreground">
                         {t("seats.quota.antigravityAcp")}
                       </Text>
                     </If>
-                  </View>
+                  </Row>
                 )}
               </If>
 
               <If when={draft().runtime === "claude"}>
-                <View class="px-4 py-3 border-b border-hairline gap-2">
-                  <Text class="text-[12px] text-muted-foreground">
+                <Row class="px-4 py-3 gap-2">
+                  <Text class="text-xs text-muted-foreground">
                     {t("seats.field.advisor")}
                   </Text>
                   <SegmentedButtons
@@ -720,11 +790,11 @@ function SeatCard(props: {
                       props.form.edit((cur) => setSeatAdvisorModel(cur, props.seat, val))
                     }
                   />
-                </View>
+                </Row>
               </If>
 
-              <View class="px-4 py-3 border-b border-hairline gap-2">
-                <Text class="text-[12px] text-muted-foreground">{t("seats.field.effort")}</Text>
+              <Row class="px-4 py-3 gap-2">
+                <Text class="text-xs text-muted-foreground">{t("seats.field.effort")}</Text>
                 <SegmentedButtons
                   disabled={props.locked}
                   value={draft().effort}
@@ -733,13 +803,11 @@ function SeatCard(props: {
                     props.form.edit((cur) => setSeatEffort(cur, props.seat, val))
                   }
                 />
-              </View>
+              </Row>
 
-              <View class="px-4 py-2 bg-recessed border-b border-hairline">
-                <Text class="text-[13px] font-semibold text-strong">
-                  {t("seats.tools.title")}
-                </Text>
-              </View>
+              <Row class="px-4 pt-3 pb-1">
+                <ItemHeader>{t("seats.tools.title")}</ItemHeader>
+              </Row>
               <Each
                 of={SEAT_TOOLS.filter(
                   (tool) => !(review() || council()) || range().tools.includes(tool),
@@ -763,44 +831,45 @@ function SeatCard(props: {
                         tool() === "schedule"));
 
                   return (
-                    <View class="px-4 py-2 border-b border-hairline flex-row flex-wrap items-center justify-between gap-2">
-                      <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                        <Text class="text-[14px] font-medium text-strong w-32">
-                          {t(`seats.tool.${tool()}`)}
-                        </Text>
-                        <If when={level()}>
-                          {(lvl) => (
-                            <RhBadge
-                              tone={LIMIT_TONE[lvl()]}
-                              label={t(`seats.limit.${lvl()}`)}
-                            />
-                          )}
-                        </If>
-                      </View>
-                      <RhSwitch
-                        checked={on()}
-                        disabled={props.locked || (blocked() && !(ruled() && on()))}
-                        accessibilityLabel={t("seats.tools.allow", {
-                          tool: t(`seats.tool.${tool()}`),
-                        })}
-                        onChange={(next) =>
-                          props.form.edit((cur) =>
-                            setSeatTool(cur, props.seat, tool(), next),
-                          )
-                        }
-                      />
-                    </View>
+                    <Row>
+                      <Item size="sm" class="py-2">
+                        <ItemContent>
+                          <ItemTitle>
+                            {t(`seats.tool.${tool()}`)}
+                            <If when={level()}>
+                              {(lvl) => (
+                                <Badge variant={LIMIT_BADGE[lvl()]}>
+                                  {t(`seats.limit.${lvl()}`)}
+                                </Badge>
+                              )}
+                            </If>
+                          </ItemTitle>
+                        </ItemContent>
+                        <ItemActions>
+                          <Switch
+                            checked={on()}
+                            disabled={props.locked || (blocked() && !(ruled() && on()))}
+                            accessibilityLabel={t("seats.tools.allow", {
+                              tool: t(`seats.tool.${tool()}`),
+                            })}
+                            onChange={(next) =>
+                              props.form.edit((cur) =>
+                                setSeatTool(cur, props.seat, tool(), next),
+                              )
+                            }
+                          />
+                        </ItemActions>
+                      </Item>
+                    </Row>
                   );
                 }}
               </Each>
 
               <If when={!review()}>
                 <View>
-                  <View class="px-4 py-2 bg-recessed border-b border-hairline">
-                    <Text class="text-[13px] font-semibold text-strong">
-                      {t("seats.fleet.title")}
-                    </Text>
-                  </View>
+                  <Row class="px-4 pt-3 pb-1">
+                    <ItemHeader>{t("seats.fleet.title")}</ItemHeader>
+                  </Row>
                   <Each of={rolesList()} key={(r) => r.name}>
                     {(role) => {
                       const on = () => draft().fleet.includes(role().name);
@@ -816,56 +885,54 @@ function SeatCard(props: {
                         !range().fleet.includes(role().name);
 
                       return (
-                        <View class="px-4 py-2 border-b border-hairline flex-row flex-wrap items-center justify-between gap-2">
-                          <View class="flex-row items-center gap-2 flex-1 min-w-0">
-                            <Text
-                              class="text-[14px] text-strong w-36"
-                              style={{ fontFamily: FONT_MONO }}
-                            >
-                              {role().name}
-                            </Text>
-                            <If when={role().writable !== null}>
-                              <RhBadge
-                                tone={role().writable ? "warning" : "neutral"}
-                                label={t(
-                                  role().writable
-                                    ? "seats.fleet.writable"
-                                    : "seats.fleet.readOnly",
-                                )}
+                        <Row>
+                          <Item size="sm" class="py-2">
+                            <ItemContent class="gap-0.5">
+                              <ItemTitle>
+                                <Text class="font-mono text-sm text-strong">{role().name}</Text>
+                                <If when={role().writable !== null}>
+                                  <Badge variant={role().writable ? "warning" : "secondary"}>
+                                    {t(
+                                      role().writable
+                                        ? "seats.fleet.writable"
+                                        : "seats.fleet.readOnly",
+                                    )}
+                                  </Badge>
+                                </If>
+                              </ItemTitle>
+                              <If when={detail() !== ""}>
+                                <ItemDescription class="text-xs">{detail()}</ItemDescription>
+                              </If>
+                            </ItemContent>
+                            <ItemActions>
+                              <Switch
+                                checked={on()}
+                                disabled={props.locked || (roleDisabled() && !on())}
+                                accessibilityLabel={t("seats.fleet.allow", { role: role().name })}
+                                onChange={(next) =>
+                                  props.form.edit((cur) =>
+                                    setSeatRole(cur, props.seat, role().name, next),
+                                  )
+                                }
                               />
-                            </If>
-                            <Text class="text-[12px] text-muted-foreground flex-1 min-w-0">
-                              {detail()}
-                            </Text>
-                          </View>
-                          <RhSwitch
-                            checked={on()}
-                            disabled={props.locked || (roleDisabled() && !on())}
-                            accessibilityLabel={t("seats.fleet.allow", { role: role().name })}
-                            onChange={(next) =>
-                              props.form.edit((cur) =>
-                                setSeatRole(cur, props.seat, role().name, next),
-                              )
-                            }
-                          />
-                        </View>
+                            </ItemActions>
+                          </Item>
+                        </Row>
                       );
                     }}
                   </Each>
                 </View>
               </If>
 
-              <View class="px-4 py-3 gap-2">
-                <Text class="text-[13px] font-semibold text-strong">
-                  {t("seats.launch.title")}
-                </Text>
+              <Row class="px-4 py-3 gap-2">
+                <ItemHeader>{t("seats.launch.title")}</ItemHeader>
                 <CommandLine command={launchOf(props.seat, draft().runtime)} />
-              </View>
+              </Row>
             </View>
           );
         }}
       </If>
-    </RhCard>
+    </Card>
   );
 }
 
@@ -890,12 +957,10 @@ function RoutingEditor(props: {
   );
 
   return (
-    <RhCard class="p-0 overflow-hidden gap-0">
-      <View class="px-4 py-3 border-b border-hairline">
-        <Text class="text-[15px] font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-          {t("seats.routing.title")}
-        </Text>
-      </View>
+    <Card class="gap-0 p-0 overflow-hidden">
+      <CardHeader class="px-4 py-3">
+        <CardTitle>{t("seats.routing.title")}</CardTitle>
+      </CardHeader>
 
       <Each of={props.settings.ranges.routing.classes} key={(c) => c}>
         {(task) => {
@@ -918,44 +983,45 @@ function RoutingEditor(props: {
             );
 
           return (
-            <View class="px-4 py-3 border-b border-hairline gap-2">
-              <Text class="text-[12px] text-muted-foreground">
+            <Row class="px-4 py-3 gap-2">
+              <Text class="text-xs text-muted-foreground">
                 {t(`seats.routing.${task()}`)}
               </Text>
               <View class="flex-row flex-wrap items-center gap-2">
                 <Each of={route()} key={(id) => id}>
                   {(id, index) => (
-                    <View class="flex-row items-center gap-1 rounded-md border border-border bg-recessed px-2 py-1">
-                      <Text class="text-[13px] text-strong" style={{ fontFamily: FONT_MONO }}>
+                    <Card variant="muted" size="xs" class="flex-row items-center gap-1 px-2 py-1">
+                      <Text class="font-mono text-sm text-strong">
                         {`${index() + 1}. ${id()}`}
                       </Text>
-                      <RhButton
-                        size="sm"
+                      <Button
+                        size="xs"
                         variant="ghost"
                         disabled={props.locked || index() === 0}
-                        label="↑"
                         onPress={() =>
                           props.form.edit((cur) =>
                             setRoute(cur, task(), move(index(), index() - 1) as WorkerSeatId[]),
                           )
                         }
-                      />
-                      <RhButton
-                        size="sm"
+                      >
+                        ↑
+                      </Button>
+                      <Button
+                        size="xs"
                         variant="ghost"
                         disabled={props.locked || index() === route().length - 1}
-                        label="↓"
                         onPress={() =>
                           props.form.edit((cur) =>
                             setRoute(cur, task(), move(index(), index() + 1) as WorkerSeatId[]),
                           )
                         }
-                      />
-                      <RhButton
-                        size="sm"
+                      >
+                        ↓
+                      </Button>
+                      <Button
+                        size="xs"
                         variant="ghost"
                         disabled={props.locked || route().length === 1}
-                        label="✕"
                         onPress={() =>
                           props.form.edit((cur) =>
                             setRoute(
@@ -965,33 +1031,36 @@ function RoutingEditor(props: {
                             ),
                           )
                         }
-                      />
-                    </View>
+                      >
+                        ✕
+                      </Button>
+                    </Card>
                   )}
                 </Each>
                 <Each of={candidates()} key={(c) => c}>
                   {(cand) => (
-                    <RhButton
+                    <Button
                       size="sm"
                       variant="outline"
                       disabled={props.locked}
-                      label={`+ ${cand()}`}
                       onPress={() =>
                         props.form.edit((cur) =>
                           setRoute(cur, task(), [...route(), cand()] as WorkerSeatId[]),
                         )
                       }
-                    />
+                    >
+                      {`+ ${cand()}`}
+                    </Button>
                   )}
                 </Each>
               </View>
-            </View>
+            </Row>
           );
         }}
       </Each>
 
-      <View class="px-4 py-3 border-b border-hairline gap-2">
-        <Text class="text-[12px] text-muted-foreground">{t("seats.routing.explorer")}</Text>
+      <Row class="px-4 py-3 gap-2">
+        <Text class="text-xs text-muted-foreground">{t("seats.routing.explorer")}</Text>
         <SegmentedButtons
           disabled={props.locked}
           value={draft().routing.low_quota_explorer.model ?? ""}
@@ -1004,18 +1073,20 @@ function RoutingEditor(props: {
           ].map((m) => ({ value: m, label: m }))}
           onPick={(model) => props.form.edit((cur) => setExplorer(cur, { model }))}
         />
-      </View>
+      </Row>
 
-      <View class="px-4 py-3 border-b border-hairline flex-row flex-wrap items-center justify-between gap-2">
-        <Text class="text-[12px] text-muted-foreground">
+      <Row class="px-4 py-3 flex-row flex-wrap items-center justify-between gap-2">
+        <Text class="text-xs text-muted-foreground">
           {t("seats.threshold.exhausted_at_or_above_used")}
         </Text>
-        <RhInput
+        <Input
+          size="sm"
           class="w-20"
           mono
           disabled={props.locked}
           value={String(draft().routing.exhausted_at_or_above_used)}
-          onChangeText={(txt) => {
+          onChange={(e) => {
+            const txt = e.value;
             const parsed = Number(txt);
             if (
               txt.trim() !== "" &&
@@ -1029,10 +1100,10 @@ function RoutingEditor(props: {
             }
           }}
         />
-      </View>
+      </Row>
 
-      <View class="px-4 py-3 gap-2">
-        <Text class="text-[12px] text-muted-foreground">{t("seats.credits.mode")}</Text>
+      <Row class="px-4 py-3 gap-2">
+        <Text class="text-xs text-muted-foreground">{t("seats.credits.mode")}</Text>
         <SegmentedButtons
           disabled={props.locked}
           value={draft().routing.codex_credit_mode}
@@ -1045,12 +1116,12 @@ function RoutingEditor(props: {
           }
         />
         <If when={onCredits().length > 0}>
-          <Text class="text-[12px] text-muted-foreground">
+          <Text class="text-xs text-muted-foreground">
             {t("seats.credits.acting", { seats: onCredits().join(", ") })}
           </Text>
         </If>
-      </View>
-    </RhCard>
+      </Row>
+    </Card>
   );
 }
 
@@ -1135,76 +1206,74 @@ export function SeatsSection(props: SeatsSectionProps) {
 
   return (
     <View testID="seats-section" class="gap-4">
-      <RhSectionHeader title={t("seats.title")} />
+      <Text
+        role="header"
+        accessibilityLevel={2}
+        class="text-base font-semibold text-strong"
+        style={{ fontFamily: FONT_DISPLAY }}
+      >
+        {t("seats.title")}
+      </Text>
 
       <If when={view().kind === "loading"}>
-        <RhSpinner label={t("settings.pending.title")} />
+        <Spinner label={t("settings.pending.title")} />
       </If>
 
       <If when={unavailableReason()}>
         {(reason) => (
-          <RhErrorBanner
-            title={t("settings.failed.title")}
-            detail={t(`settings.reason.${reason()}`)}
-          />
+          <Alert variant="destructive">
+            <AlertTitle>{t("settings.failed.title")}</AlertTitle>
+            <AlertDescription>{t(`settings.reason.${reason()}`)}</AlertDescription>
+          </Alert>
         )}
       </If>
 
       <If when={readySettings()}>
         {(settings) => (
           <View class="gap-5">
-            <Text class="text-[14px] text-muted-foreground">{t("seats.lead")}</Text>
+            <Text class="text-sm text-muted-foreground">{t("seats.lead")}</Text>
 
             <View class="gap-2.5">
               <View class="flex-row flex-wrap items-center gap-2">
-                <Text class="text-[15px] font-semibold text-strong">
+                <Text class="text-base font-semibold text-strong">
                   {t("seats.layout.title")}
                 </Text>
-                <Text class="text-[12px] text-muted-foreground">{t("seats.layout.hint")}</Text>
+                <Text class="text-xs text-muted-foreground">{t("seats.layout.hint")}</Text>
               </View>
               <View class="flex-row flex-wrap gap-3">
                 {LAYOUT.map((panes, tabIdx) => (
-                  <RhCard class="flex-1 min-w-72 p-3 gap-2">
-                    <Text
-                      class="text-[12px] text-muted-foreground"
-                      style={{ fontFamily: FONT_MONO }}
-                    >
+                  <Card size="xs" class="flex-1 min-w-72">
+                    <Text class="font-mono text-xs text-muted-foreground">
                       {t("seats.layout.tab", { n: tabIdx + 1 })}
                     </Text>
                     <View class="flex-row gap-1.5">
-                      {panes.map((id) => {
-                        const eff = () =>
-                          activeOverrides()[id] ?? draft()?.[id] ?? null;
-                        return (
-                          <RhButton
-                            size="md"
-                            variant={id === selectedSeat() ? "secondary" : "outline"}
-                            selected={id === selectedSeat()}
-                            class="flex-1"
-                            label={t(`seats.${id}.short`)}
-                            onPress={() => selectedSeat.set(id)}
-                          />
-                        );
-                      })}
+                      {panes.map((id) => (
+                        <Button
+                          variant="outline"
+                          selected={id === selectedSeat()}
+                          class="flex-1"
+                          onPress={() => selectedSeat.set(id)}
+                        >
+                          {t(`seats.${id}.short`)}
+                        </Button>
+                      ))}
                     </View>
-                  </RhCard>
+                  </Card>
                 ))}
               </View>
             </View>
 
-            <RhCard class="p-0 overflow-hidden gap-0">
-              <View class="px-4 py-3 border-b border-hairline">
-                <Text class="text-[15px] font-semibold text-strong">
-                  {t("seats.routes.title")}
-                </Text>
-              </View>
+            <Card class="gap-0 p-0 overflow-hidden">
+              <CardHeader class="px-4 py-3">
+                <CardTitle>{t("seats.routes.title")}</CardTitle>
+              </CardHeader>
               <If when={props.overrides.needsReload()}>
-                <View class="p-3 border-b border-hairline">
-                  <RhErrorBanner
-                    title={t("write.reload.title")}
-                    detail={t("write.reload.body")}
-                  />
-                </View>
+                <Row class="p-3">
+                  <Alert variant="destructive">
+                    <AlertTitle>{t("write.reload.title")}</AlertTitle>
+                    <AlertDescription>{t("write.reload.body")}</AlertDescription>
+                  </Alert>
+                </Row>
               </If>
               <Each of={SEAT_IDS} key={(id) => id}>
                 {(id) => {
@@ -1212,66 +1281,63 @@ export function SeatsSection(props: SeatsSectionProps) {
                   const overrideCfg = () => activeOverrides()[id()];
                   const eff = () => overrideCfg() ?? baseCfg();
                   return (
-                    <View class="px-4 py-2.5 border-b border-hairline flex-row flex-wrap items-center justify-between gap-3">
-                      <View class="flex-1 min-w-0 gap-0.5">
-                        <View class="flex-row items-center gap-2">
-                          <Text class="text-[14px] font-medium text-strong">
+                    <Row>
+                      <Item size="sm" class="py-2.5">
+                        <ItemContent class="gap-0.5">
+                          <ItemTitle>
                             {t(`seats.${id()}.short`)}
+                            <Text class="font-mono text-xs text-muted-foreground">{id()}</Text>
+                            <If when={overrideCfg() !== undefined}>
+                              <Badge variant="warning">{t("seats.override.badge")}</Badge>
+                            </If>
+                          </ItemTitle>
+                          <Text class="font-mono text-xs text-muted-foreground">
+                            {eff() === null
+                              ? t("seats.routes.unconfigured")
+                              : `${eff()!.runtime} · ${eff()!.model ?? t("seats.model.hostDefault")} · ${
+                                  eff()!.effort ?? t("seats.effort.default")
+                                }`}
                           </Text>
-                          <Text
-                            class="text-[12px] text-muted-foreground"
-                            style={{ fontFamily: FONT_MONO }}
-                          >
-                            {id()}
-                          </Text>
-                          <If when={overrideCfg() !== undefined}>
-                            <RhBadge tone="warning" label={t("seats.override.badge")} />
-                          </If>
-                        </View>
-                        <Text class="text-[12px] text-muted-foreground" style={{ fontFamily: FONT_MONO }}>
-                          {eff() === null
-                            ? t("seats.routes.unconfigured")
-                            : `${eff()!.runtime} · ${eff()!.model ?? t("seats.model.hostDefault")} · ${
-                                eff()!.effort ?? t("seats.effort.default")
-                              }`}
-                        </Text>
-                      </View>
-                      <View class="flex-row items-center gap-2 shrink-0">
-                        <RhButton
-                          size="sm"
-                          variant="secondary"
-                          disabled={
-                            baseCfg() === null ||
-                            props.overrides.needsReload() ||
-                            props.overrides.view().kind !== "ready"
-                          }
-                          label={t("seats.override.change")}
-                          onPress={() => overrideTarget.set(id())}
-                        />
-                        <If when={overrideCfg() !== undefined}>
-                          <RhButton
+                        </ItemContent>
+                        <ItemActions>
+                          <Button
                             size="sm"
-                            variant="ghost"
+                            variant="secondary"
                             disabled={
+                              baseCfg() === null ||
                               props.overrides.needsReload() ||
                               props.overrides.view().kind !== "ready"
                             }
-                            label={t("seats.override.revoke")}
-                            onPress={() => {
-                              void props.overrides.revoke({
-                                expected_revision: overrideRevision(),
-                                seat: id(),
-                                owner_approved: true,
-                              });
-                            }}
-                          />
-                        </If>
-                      </View>
-                    </View>
+                            onPress={() => overrideTarget.set(id())}
+                          >
+                            {t("seats.override.change")}
+                          </Button>
+                          <If when={overrideCfg() !== undefined}>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={
+                                props.overrides.needsReload() ||
+                                props.overrides.view().kind !== "ready"
+                              }
+                              onPress={() => {
+                                void props.overrides.revoke({
+                                  expected_revision: overrideRevision(),
+                                  seat: id(),
+                                  owner_approved: true,
+                                });
+                              }}
+                            >
+                              {t("seats.override.revoke")}
+                            </Button>
+                          </If>
+                        </ItemActions>
+                      </Item>
+                    </Row>
                   );
                 }}
               </Each>
-            </RhCard>
+            </Card>
 
             <If when={draft()}>
               <View class="gap-4">
@@ -1296,32 +1362,31 @@ export function SeatsSection(props: SeatsSectionProps) {
                   overridden={activeOverrides()[selectedSeat()] !== undefined}
                 />
 
-                <RhCard class="p-0 overflow-hidden gap-0">
-                  <View class="px-4 py-3 border-b border-hairline">
-                    <Text class="text-[15px] font-semibold text-strong">
-                      {t("seats.piModels.title")}
-                    </Text>
-                  </View>
+                <Card class="gap-0 p-0 overflow-hidden">
+                  <CardHeader class="px-4 py-3">
+                    <CardTitle>{t("seats.piModels.title")}</CardTitle>
+                  </CardHeader>
                   <Each of={SEAT_SCAFFOLD_SUB_AGENTS} key={(r) => r}>
                     {(role) => (
-                      <View class="px-4 py-2.5 border-b border-hairline flex-row flex-wrap items-center justify-between gap-2">
-                        <Text class="text-[14px] text-foreground w-36">{role()}</Text>
-                        <RhInput
+                      <Row class="px-4 py-2.5 flex-row flex-wrap items-center justify-between gap-2">
+                        <Text class="text-sm text-foreground w-36">{role()}</Text>
+                        <Input
+                          size="sm"
                           class="flex-1 min-w-60"
                           mono
                           disabled={formLocked(props.form)}
                           placeholder={PI_SUB_AGENT_DEFAULTS[role()].model}
                           value={draft()!.pi_sub_agent_models?.[role()] ?? ""}
-                          onChangeText={(txt) =>
+                          onChange={(e) =>
                             props.form.edit((cur) =>
-                              setPiSubAgentModel(cur, role(), txt),
+                              setPiSubAgentModel(cur, role(), e.value),
                             )
                           }
                         />
-                      </View>
+                      </Row>
                     )}
                   </Each>
-                </RhCard>
+                </Card>
 
                 <RoutingEditor
                   form={props.form}
@@ -1338,8 +1403,8 @@ export function SeatsSection(props: SeatsSectionProps) {
               changedElsewhere={changedElsewhere()}
             />
 
-            <RhCard class="flex-row flex-wrap items-center justify-between gap-3 py-3">
-              <Text class="text-[12px] text-muted-foreground">
+            <Card size="sm" class="flex-row flex-wrap items-center justify-between gap-3 py-3">
+              <Text class="text-xs text-muted-foreground">
                 {`${t("seats.savebar.target")} · ${
                   settings().config.revision === "absent"
                     ? "absent"
@@ -1351,32 +1416,31 @@ export function SeatsSection(props: SeatsSectionProps) {
                 }`}
               </Text>
               <View class="flex-row flex-wrap items-center gap-2">
-                <RhButton
+                <Button
                   variant="ghost"
                   disabled={props.form.request() === null || formLocked(props.form)}
-                  label={t("settings.discard")}
                   onPress={props.form.discard}
-                />
-                <RhButton
+                >
+                  {t("settings.discard")}
+                </Button>
+                <Button
                   testID="save-seats-settings"
-                  variant="primary"
-                  busy={props.form.save().kind === "saving"}
+                  loading={props.form.save().kind === "saving"}
                   disabled={
                     props.form.request() === null ||
                     formLocked(props.form) ||
                     notEnabled().length > 0 ||
                     refusedCode() !== null
                   }
-                  label={
-                    props.form.save().kind === "saving"
-                      ? t("settings.saving")
-                      : t("settings.save")
-                  }
                   onPress={props.form.submit}
-                />
+                >
+                  {props.form.save().kind === "saving"
+                    ? t("settings.saving")
+                    : t("settings.save")}
+                </Button>
               </View>
-            </RhCard>
-            <Text class="text-[12px] text-muted-foreground">{t("seats.footnote")}</Text>
+            </Card>
+            <Text class="text-xs text-muted-foreground">{t("seats.footnote")}</Text>
 
             <If when={overrideTarget() !== null && settings().config[overrideTarget()!] !== null}>
               <SeatOverrideDialog

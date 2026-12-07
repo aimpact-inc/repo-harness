@@ -31,7 +31,6 @@ export const LEGACY_SCREENS = [
   "app/features/board/BoardPage.tsx",
   "app/features/board/OfficeAdvisorDialog.tsx",
   "app/features/board/OfficeSetupChecklist.tsx",
-  "app/features/board/SeatsPage.tsx",
   "app/features/board/TaskDrawer.tsx",
   "app/features/bots/BotsPage.tsx",
   "app/features/cli/CliPage.tsx",

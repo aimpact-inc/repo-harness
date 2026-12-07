@@ -79,3 +79,18 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Header and footer buttons | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Refresh | `Button` `loading`: a `Spinner` replaces the icon while the reads run | The spinner stops turning |
 | Language and theme switch | Instant re-render of the copy and tokens | Identical |
+
+### Seats motion inventory (`app/features/board/SeatsPage.tsx`, #4110 batch b2b)
+
+| State change | Tool and tokens | Reduced motion |
+|---|---|---|
+| Tab layout pane, seat picker, runtime, model, advisor, effort, explorer and credit-mode choices | `Button` `outline` `sm` with `selected` (`selected:bg-accent`); `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Picking another seat | Instant swap of the seat card's content | Identical |
+| Tool, fleet role and configured-seat switches | `Switch` `motion.thumb` slide and `motion.color` track fill | No slide, no transition |
+| Model, instruction, threshold and Pi model fields | `Input` field frame `motion.color` and the focus ring | No transition |
+| Route order (`↑` `↓` `✕`), add candidate, change and revoke override | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Save and override confirm | `Button` `loading`: a `Spinner` before the label while the write runs | The spinner stops turning |
+| Seats loading | `Spinner` with its label | The spinner stops turning |
+| Override dialog open and close | `Dialog` (`ModalLayer`) fade of backdrop and panel | No fade (`dialogAnimation()` is `none`) |
+| Launch command copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s) | Identical |
+| Override, limit, fleet and quota badges; unavailable, refused and reload alerts | Instant appearance | Identical |
