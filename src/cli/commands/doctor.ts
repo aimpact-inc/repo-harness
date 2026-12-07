@@ -756,7 +756,7 @@ export function checkSeats(env: NodeJS.ProcessEnv = process.env): DoctorCheckRes
     decodeEffectiveSeats(config);
     return { id, describe, status: 'ok', detail: 'Stored seats configuration is valid.' };
   } catch (error) {
-    const failure = describeEffectiveSeatsFailure(error);
+    const failure = describeEffectiveSeatsFailure(error, config);
     if (failure === null) {
       return { id, describe, status: 'fail', detail: error instanceof Error ? error.message : String(error) };
     }

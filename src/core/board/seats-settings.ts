@@ -546,8 +546,15 @@ export class SeatsDecodeError extends Error {
 type AgySeatErrorCode = 'seat_model_invalid' | 'seat_effort_invalid' | 'seat_tool_not_allowed' | 'seat_fleet_not_allowed';
 
 export class AgySeatSettingsError extends SeatsDecodeError {
-  constructor(override readonly code: AgySeatErrorCode, id: SeatId, field: string) {
-    super(code, seatConfigField(id, field));
+  readonly section: 'seats' | 'seat_overrides';
+  constructor(
+    override readonly code: AgySeatErrorCode,
+    id: SeatId,
+    field: string,
+    section: 'seats' | 'seat_overrides' = 'seats',
+  ) {
+    super(code, section === 'seat_overrides' ? `seat_overrides.${id}.${field}` : seatConfigField(id, field));
+    this.section = section;
   }
 }
 

@@ -769,6 +769,55 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(overrideResult.detail).toContain(
         'Revoke the orchestrator override in Settings or remove seat_overrides.orchestrator from ~/.repo-harness/config.json',
       );
+
+      // Non-object seat_overrides must point at seat_overrides (never seats).
+      fs.writeFileSync(configPath, JSON.stringify({ seat_overrides: 'bad' }));
+      const nonObjectOverride = checkSeats(env);
+      expect(nonObjectOverride).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(nonObjectOverride.detail).toContain('seat_overrides_invalid');
+      expect(nonObjectOverride.detail).toContain('seat_overrides');
+      expect(nonObjectOverride.detail).toContain('Fix seat_overrides in ~/.repo-harness/config.json');
+      expect(nonObjectOverride.detail).not.toContain('the seats section');
+      expect(nonObjectOverride.detail).not.toContain('rh seats set');
+
+      // Agy override errors carry seat_overrides.<seat>.<field> and do not offer Settings revoke when uneditable.
+      fs.writeFileSync(configPath, JSON.stringify({
+        seats: DEFAULT_SEATS_CONFIG,
+        seat_overrides: {
+          orchestrator: {
+            runtime: 'agy',
+            model: 'BAD MODEL',
+            effort: null,
+            authorized_at: '2026-12-07T00:00:00.000Z',
+            instruction: 'Invalid agy override',
+          },
+        },
+      }));
+      const badAgyOverride = checkSeats(env);
+      expect(badAgyOverride).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(badAgyOverride.detail).toContain('seat_model_invalid');
+      expect(badAgyOverride.detail).toContain('seat_overrides.orchestrator.model');
+      expect(badAgyOverride.detail).toContain('Fix seat_overrides.orchestrator.model or remove seat_overrides.orchestrator in ~/.repo-harness/config.json');
+      expect(badAgyOverride.detail).not.toContain('seats.orchestrator.model');
+      expect(badAgyOverride.detail).not.toContain('Revoke the orchestrator override in Settings');
+
+      // A seats entry that the editing decoder also rejects does not offer `rh seats set`.
+      fs.writeFileSync(configPath, JSON.stringify({
+        seats: {
+          ...DEFAULT_SEATS_CONFIG,
+          advisor: {
+            ...DEFAULT_SEATS_CONFIG.advisor,
+            runtime: 'agy',
+            model: 'BAD MODEL',
+          },
+        },
+      }));
+      const uneditableSeat = checkSeats(env);
+      expect(uneditableSeat).toMatchObject({ id: 'seats', status: 'fail' });
+      expect(uneditableSeat.detail).toContain('seat_model_invalid');
+      expect(uneditableSeat.detail).toContain('seats.advisor.model');
+      expect(uneditableSeat.detail).toContain('Fix seats.advisor.model in ~/.repo-harness/config.json');
+      expect(uneditableSeat.detail).not.toContain('rh seats set');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

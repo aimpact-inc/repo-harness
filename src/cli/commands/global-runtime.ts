@@ -1788,7 +1788,7 @@ function verifySeatsConfiguration(env: NodeJS.ProcessEnv): GlobalRuntimeStep {
     decodeEffectiveSeats(config);
     return { step, status: 'ok', detail: 'Stored seats configuration is valid for this release.' };
   } catch (error) {
-    const failure = describeEffectiveSeatsFailure(error);
+    const failure = describeEffectiveSeatsFailure(error, config);
     if (failure === null) {
       return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
     }
@@ -2016,7 +2016,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     if (updateMode && steps.some((step) => step.status === "failed")) return finalizeRuntimeResult(steps);
   }
 
-  if (updateMode) {
+  if (updateMode && profile === 'local') {
     const seatsCheck = verifySeatsConfiguration(env);
     steps.push(seatsCheck);
     if (seatsCheck.status === 'failed') return finalizeRuntimeResult(steps);

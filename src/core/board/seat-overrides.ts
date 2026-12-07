@@ -124,16 +124,22 @@ export class SeatOverridesDecodeError extends Error {
 }
 
 export function seatOverridesInvalidMessage(error: unknown): string {
-  const field = error instanceof SeatOverridesDecodeError ? error.field : null;
+  const field = error instanceof SeatOverridesDecodeError || error instanceof AgySeatSettingsError ? error.field : null;
   return `The seat_overrides section of the repo-harness configuration is not valid${field === null ? '' : ` at ${field}`}.`;
 }
 
 export function effectiveSeatsInvalidMessage(error: unknown): string {
   if (error instanceof SeatOverrideValidationError) return error.message;
-  return error instanceof SeatOverridesDecodeError ? seatOverridesInvalidMessage(error) : seatsConfigInvalidMessage(error);
+  if (error instanceof SeatOverridesDecodeError || (error instanceof AgySeatSettingsError && error.section === 'seat_overrides')) {
+    return seatOverridesInvalidMessage(error);
+  }
+  return seatsConfigInvalidMessage(error);
 }
 
+export type SeatsConfigSection = 'seats' | 'seat_overrides';
+
 export interface EffectiveSeatsDecodeFailure {
+  readonly section: SeatsConfigSection;
   readonly code: string;
   readonly field: string | null;
   readonly seat: SeatId | null;
@@ -153,13 +159,44 @@ function seatIdFromConfigField(field: string | null): SeatId | null {
   return null;
 }
 
-function seatRepairCommand(field: string | null, seat: SeatId | null): string {
-  if (field?.startsWith('seat_overrides.')) {
-    return seat === null
-      ? 'Fix the seat_overrides section in ~/.repo-harness/config.json'
-      : `Revoke the ${seat} override in Settings or remove seat_overrides.${seat} from ~/.repo-harness/config.json`;
+function canEditSeats(config: Readonly<Record<string, unknown>> | undefined): boolean {
+  if (config === undefined) return false;
+  try {
+    decodeEffectiveSeats(config, true);
+    return true;
+  } catch {
+    return false;
   }
-  if (seat !== null) {
+}
+
+function canRevokeOverride(config: Readonly<Record<string, unknown>> | undefined, seat: SeatId | null): boolean {
+  if (config === undefined || seat === null) return false;
+  try {
+    decodeSeatsConfig(config.seats, true);
+    return decodeSeatOverrides(config.seat_overrides, 'seat_overrides_invalid', true)[seat] !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+function seatRepairCommand(
+  section: SeatsConfigSection,
+  field: string | null,
+  seat: SeatId | null,
+  config?: Readonly<Record<string, unknown>>,
+): string {
+  if (section === 'seat_overrides') {
+    if (seat === null) {
+      return `Fix ${field ?? 'the seat_overrides section'} in ~/.repo-harness/config.json`;
+    }
+    if (canRevokeOverride(config, seat)) {
+      return `Revoke the ${seat} override in Settings or remove seat_overrides.${seat} from ~/.repo-harness/config.json`;
+    }
+    return field !== null && field !== `seat_overrides.${seat}`
+      ? `Fix ${field} or remove seat_overrides.${seat} in ~/.repo-harness/config.json`
+      : `Fix or remove seat_overrides.${seat} in ~/.repo-harness/config.json`;
+  }
+  if (seat !== null && canEditSeats(config)) {
     return `${CLI_NAME} seats set ${seat} --runtime <runtime> --model <model>`;
   }
   return `Fix ${field ?? 'the seats section'} in ~/.repo-harness/config.json`;
@@ -169,9 +206,14 @@ function seatRepairCommand(field: string | null, seat: SeatId | null): string {
  * Describe a refusal thrown by `decodeEffectiveSeats` without creating a second parser.
  * Returns `null` when `error` is not a seats or seat_overrides decode error.
  */
-export function describeEffectiveSeatsFailure(error: unknown): EffectiveSeatsDecodeFailure | null {
+export function describeEffectiveSeatsFailure(
+  error: unknown,
+  config?: Readonly<Record<string, unknown>>,
+): EffectiveSeatsDecodeFailure | null {
   if (error instanceof SeatsConfigMigrationRequiredError) {
+    const section: SeatsConfigSection = error.field?.startsWith('seat_overrides.') ? 'seat_overrides' : 'seats';
     return {
+      section,
       code: error.code,
       field: error.field,
       seat: seatIdFromConfigField(error.field),
@@ -180,33 +222,37 @@ export function describeEffectiveSeatsFailure(error: unknown): EffectiveSeatsDec
     };
   }
   if (error instanceof SeatsDecodeError) {
+    const section: SeatsConfigSection = error instanceof AgySeatSettingsError ? error.section : 'seats';
     const seat = seatIdFromConfigField(error.field);
     return {
+      section,
       code: error.code,
       field: error.field,
       seat,
-      message: seatsConfigInvalidMessage(error),
-      repair_command: seatRepairCommand(error.field, seat),
+      message: section === 'seat_overrides' ? seatOverridesInvalidMessage(error) : seatsConfigInvalidMessage(error),
+      repair_command: seatRepairCommand(section, error.field, seat, config),
     };
   }
   if (error instanceof SeatOverridesDecodeError) {
     const seat = seatIdFromConfigField(error.field);
     return {
+      section: 'seat_overrides',
       code: error.code,
       field: error.field,
       seat,
       message: seatOverridesInvalidMessage(error),
-      repair_command: seatRepairCommand(error.field, seat),
+      repair_command: seatRepairCommand('seat_overrides', error.field, seat, config),
     };
   }
   if (error instanceof SeatOverrideValidationError) {
     const seat = seatIdFromConfigField(error.field);
     return {
+      section: 'seat_overrides',
       code: error.code,
       field: error.field,
       seat,
       message: error.message,
-      repair_command: seatRepairCommand(error.field, seat),
+      repair_command: seatRepairCommand('seat_overrides', error.field, seat, config),
     };
   }
   return null;
@@ -250,7 +296,7 @@ const OVERRIDE_KEYS = ['runtime', 'model', 'effort', 'authorized_at', 'instructi
 
 function decodeOverrideModel(id: SeatId, runtime: SeatRuntime, raw: unknown, code: string, prefix: string, forEditing: boolean): string | null {
   if (runtime === 'agy') {
-    if (!seatModelShapeValid('agy', raw)) throw new AgySeatSettingsError('seat_model_invalid', id, 'model');
+    if (!seatModelShapeValid('agy', raw)) throw new AgySeatSettingsError('seat_model_invalid', id, 'model', 'seat_overrides');
     return raw;
   }
   if (raw === null) return null;
@@ -268,7 +314,7 @@ function decodeOverrideEffort(id: SeatId, runtime: SeatRuntime, model: string | 
     invalid(code, `${prefix}.effort`);
   }
   if (runtime === 'agy' && (model === null || !agyEffortValid(model, effort))) {
-    throw new AgySeatSettingsError('seat_effort_invalid', id, 'effort');
+    throw new AgySeatSettingsError('seat_effort_invalid', id, 'effort', 'seat_overrides');
   }
   return effort;
 }
@@ -301,7 +347,7 @@ function decodeSeatOverrideEntry(id: SeatId, value: unknown, code: string, forEd
 /** Decode stored or wire `seat_overrides`. Absent (`undefined`) reads as no active overrides. */
 export function decodeSeatOverrides(value: unknown, code = 'seat_overrides_invalid', forEditing = false): SeatOverridesV1 {
   if (value === undefined) return Object.freeze({});
-  if (!isRecord(value)) invalid(code);
+  if (!isRecord(value)) invalid(code, 'seat_overrides');
   mapLegacyAgySeatModels(value, 'seat_overrides', Object.keys(value).filter(isValidSeatId), requireCurrentAgyRoute);
   const overrides: Partial<Record<SeatId, SeatRouteOverrideV1>> = {};
   for (const key of Object.keys(value)) {
