@@ -17,6 +17,19 @@ export interface TestBudgetParameters {
   readonly product_paths: readonly string[];
 }
 
+export interface CodeBoundariesForbidImportRule {
+  readonly from: string;
+  readonly to: string;
+  readonly fix?: string;
+}
+
+export interface CodeBoundariesParameters {
+  readonly pure_roots: readonly string[];
+  readonly forbid_imports: readonly CodeBoundariesForbidImportRule[];
+  readonly no_intra_layer_cycles: readonly string[];
+  readonly retired_paths: readonly string[];
+}
+
 export const RULES = {
   TestBudget: {
     id: 'TestBudget',
@@ -41,8 +54,19 @@ export const RULES = {
     repair: 'Keep only in-force archcontext.adr/v1 records under docs/adr/ with title, decidedAt and non-empty appliesTo; '
       + 'remove prose status fields, temporal rollout labels and stacked ## Amendment sections, and git rm superseded ADR files.',
   },
+  CodeBoundaries: {
+    id: 'CodeBoundaries',
+    parameters: {
+      pure_roots: 'repository path prefixes that must not import Node/Bun runtime I/O modules or call process-execution sinks',
+      forbid_imports: 'rules of { from, to, fix? } banning imports from path prefix "from" into path prefix or bare specifier "to"',
+      no_intra_layer_cycles: 'repository path prefixes whose direct child directories must not mutually import each other',
+      retired_paths: 'repository paths that must not exist in the repository tree',
+    },
+    repair: 'Follow each violation Fix: line, or update .ai/harness/policy.json#rules.CodeBoundaries when an architectural boundary changes.',
+  },
 } as const satisfies {
   readonly TestBudget: RuleEntry<keyof TestBudgetParameters>;
   readonly LedgerEnforcement: RuleEntry<never>;
   readonly AdrContract: RuleEntry<never>;
+  readonly CodeBoundaries: RuleEntry<keyof CodeBoundariesParameters>;
 };

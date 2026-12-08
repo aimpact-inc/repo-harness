@@ -1741,6 +1741,13 @@ export const WORKFLOW_POLICY_KEYS = {
   review: { i3_paths: true, scope_line_limit: true },
   rules: {
     TestBudget: { enabled: true, ratio_cap: true, file_cap: true, test_paths: true, product_paths: true },
+    CodeBoundaries: {
+      enabled: true,
+      pure_roots: true,
+      forbid_imports: true,
+      no_intra_layer_cycles: true,
+      retired_paths: true,
+    },
   },
 } as const satisfies PolicyKeyTree;
 

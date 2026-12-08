@@ -36,7 +36,12 @@ import {
   type AdrContractBound,
   type AdrContractResult,
 } from '../../core/ci/adr-contract';
+import {
+  CODE_BOUNDARIES_RESULT_SCHEMA,
+  renderCodeBoundariesSummary,
+} from '../../core/ci/code-boundaries';
 import { RULES } from '../../core/ci/rules';
+import { runCodeBoundariesCheck } from '../../effects/rules/code-boundaries';
 import {
   DEFAULT_PROMPT_ROUTE, RULES_PROMOTE_KIND, RulesPromoteError,
   promotionCandidate, renderPromotionPrompt,
@@ -429,9 +434,11 @@ export function runRulesStatus(input: { target: string }): RuleStatusV1 {
 }
 
 interface RulesCheckOptions {
-  base: string;
+  base?: string;
   head?: string;
   all?: boolean;
+  repo?: string;
+  json?: boolean;
   githubAnnotation?: boolean;
   githubSummary?: string;
 }
@@ -491,14 +498,21 @@ export function buildRulesCommand(host: BoardHostPortsV1): Command {
   rules
     .command('check')
     .description('Check one rule and print its result document')
-    .argument('<rule>', `rule id (${RULES.TestBudget.id}, ${RULES.AdrContract.id})`)
-    .requiredOption('--base <rev>', 'base commit: the policy source and one side of the merge-base')
+    .argument('<rule>', `rule id (${RULES.TestBudget.id}, ${RULES.AdrContract.id}, ${RULES.CodeBoundaries.id})`)
+    .option('--base <rev>', 'base commit: the policy source and one side of the merge-base (required for TestBudget and AdrContract)')
     .option('--head <rev>', 'PR head commit (required for TestBudget; defaults to working tree for AdrContract)')
     .option('--all', 'grade carried base findings in untouched docs/adr/ files as violations (AdrContract)')
+    .option('--repo <path>', 'repository root to check (CodeBoundaries; defaults to the working directory)')
+    .option('--json', 'print the JSON result document instead of human lines (CodeBoundaries)')
     .option('--github-annotation', 'also print the result as a GitHub Actions notice titled with the result schema')
     .option('--github-summary <path>', 'also append the human summary as Markdown to this file ($GITHUB_STEP_SUMMARY in a job)')
     .action((rule: string, options: RulesCheckOptions) => {
       if (rule === RULES.TestBudget.id) {
+        if (!options.base) {
+          process.stderr.write("error: required option '--base <rev>' not specified\n");
+          process.exitCode = 2;
+          return;
+        }
         if (!options.head) {
           process.stderr.write("error: required option '--head <rev>' not specified\n");
           process.exitCode = 2;
@@ -513,6 +527,11 @@ export function buildRulesCommand(host: BoardHostPortsV1): Command {
         return;
       }
       if (rule === RULES.AdrContract.id) {
+        if (!options.base) {
+          process.stderr.write("error: required option '--base <rev>' not specified\n");
+          process.exitCode = 2;
+          return;
+        }
         const { result, lines } = runAdrContractCheck({ cwd: process.cwd(), base: options.base, head: options.head, all: options.all });
         const document = JSON.stringify(result);
         process.stdout.write(`${document}\n`);
@@ -520,6 +539,19 @@ export function buildRulesCommand(host: BoardHostPortsV1): Command {
         if (options.githubSummary) appendFileSync(options.githubSummary, renderAdrContractSummary(result));
         process.stderr.write(`${lines.join('\n')}\n`);
         process.exitCode = result.state === 'violation' ? 1 : result.state === 'error' ? 2 : 0;
+        return;
+      }
+      if (rule === RULES.CodeBoundaries.id) {
+        const { result, lines } = runCodeBoundariesCheck({ cwd: options.repo ?? process.cwd() });
+        const document = JSON.stringify(result);
+        if (options.json) {
+          process.stdout.write(`${document}\n`);
+        } else {
+          process.stdout.write(`${lines.join('\n')}\n`);
+        }
+        if (options.githubAnnotation) process.stdout.write(`${githubNoticeCommand(CODE_BOUNDARIES_RESULT_SCHEMA, document)}\n`);
+        if (options.githubSummary) appendFileSync(options.githubSummary, renderCodeBoundariesSummary(result));
+        process.exitCode = result.status === 'violation' ? 1 : result.status === 'error' ? 2 : 0;
         return;
       }
       process.stderr.write(`unknown rule id: ${rule}\n`);
