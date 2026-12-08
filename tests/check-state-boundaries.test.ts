@@ -745,6 +745,102 @@ describe('state architecture boundary checker', () => {
     ]);
   });
 
+  test('HOST_CLI_DIRECT_SPAWN catches JS/module-suffixed files, Bun.which, aliased/bracket/require/dynamic forms, quoted cmd, and semicolon exec', async () => {
+    const extensionCases = [
+      ['src/cli/commands/ex-tsx.tsx', "import { spawnSync } from 'node:child_process';\nspawnSync('agy', ['--version']);\n", 'src/effects/board/seats-catalog.ts'],
+      ['src/cli/commands/ex-mjs.mjs', "import { spawnSync } from 'node:child_process';\nspawnSync('agy', ['--version']);\n", 'src/effects/board/seats-catalog.ts'],
+      ['src/cli/commands/ex-mts.mts', "import { spawnSync } from 'node:child_process';\nspawnSync('hc', ['--version']);\n", 'src/effects/terminal/herdr-core.ts'],
+      ['src/cli/commands/ex-cts.cts', "import cp = require('node:child_process');\ncp.spawnSync('codex', ['--version']);\n", 'src/effects/board/seats-catalog.ts'],
+      ['src/cli/commands/ex-js.js', "import { spawnSync } from 'node:child_process';\nspawnSync('pi', ['--version']);\n", 'src/effects/pi-host-probe.ts'],
+      ['src/cli/commands/ex-jsx.jsx', "import { spawnSync } from 'node:child_process';\nspawnSync('claude', ['--version']);\n", 'src/effects/board/seats-catalog.ts'],
+      ['src/cli/commands/ex-cjs.cjs', "const { spawnSync } = require('node:child_process');\nspawnSync('herdr-app', ['commands']);\n", 'src/effects/terminal/herdr-core.ts'],
+    ] as const;
+
+    const { result } = await checkWith((root) => {
+      write(root, 'src/effects/pi-executable.ts', 'export function resolvePiPathTarget(_env: Record<string, string>) { return { command: "pi", args: [] as string[] }; }\n');
+      for (const [file, content] of extensionCases) write(root, file, content);
+      write(
+        root,
+        'src/cli/commands/ex-forms.ts',
+        [
+          "import * as cp from 'node:child_process';",
+          "import { execFile, execSync, spawnSync } from 'node:child_process';",
+          "import { resolvePiPathTarget as findPi } from '../../effects/pi-executable';",
+          'declare function require(id: string): typeof cp;',
+          'export async function indirectSpawns(env: Record<string, string>): Promise<void> {',
+          "  const bin = Bun.which('agy');",
+          "  if (bin) spawnSync(bin, ['--version']);",
+          '  const pi = findPi(env);',
+          "  execFile(pi['command'], ['--offline']);",
+          '  const { spawnSync: runDestructured } = cp;',
+          "  runDestructured('agy', ['--version']);",
+          "  cp['execFileSync']('hc', ['--version']);",
+          "  const reqCp = require('node:child_process');",
+          "  reqCp.spawnSync('codex', ['--version']);",
+          "  const dynCp = await import('node:child_process');",
+          "  dynCp.spawnSync('claude', ['--version']);",
+          "  Bun.spawn({ 'cmd': ['agy', '--version'] });",
+          "  execSync('agy; echo done');",
+          "  let reassigned = 'git';",
+          "  reassigned = 'pi';",
+          "  spawnSync(reassigned, ['--version']);",
+          '}',
+          '',
+        ].join('\n'),
+      );
+    });
+
+    const hostViolations = result.violations.filter((item) => item.code === 'HOST_CLI_DIRECT_SPAWN');
+    for (const [file, , expectedOwner] of extensionCases) {
+      expect(hostViolations.filter((item) => item.file === file).map((item) => item.message)).toEqual([
+        expect.stringContaining(expectedOwner),
+      ]);
+    }
+    expect(hostViolations.filter((item) => item.file === 'src/cli/commands/ex-forms.ts').map((item) => item.message)).toEqual([
+      expect.stringContaining('src/effects/board/seats-catalog.ts'),
+      expect.stringContaining('src/effects/pi-host-probe.ts'),
+      expect.stringContaining('src/effects/board/seats-catalog.ts'),
+      expect.stringContaining('src/effects/terminal/herdr-core.ts'),
+      expect.stringContaining('src/effects/board/seats-catalog.ts'),
+      expect.stringContaining('src/effects/board/seats-catalog.ts'),
+      expect.stringContaining('src/effects/board/seats-catalog.ts'),
+      expect.stringContaining('src/effects/board/seats-catalog.ts'),
+      expect.stringContaining('src/effects/pi-host-probe.ts'),
+    ]);
+  });
+
+  test('HOST_CLI_DIRECT_SPAWN avoids false attribution on local helpers, shadowed imports/Bun, unrelated resolvers, and reassigned vars', async () => {
+    const { result } = await checkWith((root) => {
+      write(
+        root,
+        'src/cli/commands/safe-bindings.ts',
+        [
+          "import { spawnSync, spawnSync as run } from 'node:child_process';",
+          'function exec(value: string): string { return value.trim(); }',
+          'function resolvePiPathTarget(): { command: string; args: string[] } {',
+          "  return { command: 'git', args: [] };",
+          '}',
+          'export function safeCases(run: (cmd: string, args: string[]) => void): string {',
+          "  const formatted = exec('agy');",
+          "  run('agy', ['--version']);",
+          "  const Bun = { spawn: (cmd: string[]) => cmd, which: (_name: string) => 'git' };",
+          "  Bun.spawn(['agy', '--version']);",
+          "  const fakeBin = Bun.which('agy');",
+          '  const pi = resolvePiPathTarget();',
+          "  spawnSync(pi.command, ['status']);",
+          "  let cmd = 'pi';",
+          "  cmd = 'git';",
+          "  spawnSync(cmd, ['status']);",
+          '  return formatted + fakeBin;',
+          '}',
+          '',
+        ].join('\n'),
+      );
+    });
+    expect(result.violations.filter((item) => item.code === 'HOST_CLI_DIRECT_SPAWN')).toEqual([]);
+    expect(result.ok).toBe(true);
+  });
+
   test('passes with zero violations on the live repository', async () => {
     const result = await checkStateBoundaries(ROOT);
     expect(result.ok).toBe(true);
