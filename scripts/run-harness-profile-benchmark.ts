@@ -849,6 +849,16 @@ function hasCompleteEvidenceHashes(record: BenchmarkRunRecord): boolean {
     && typeof hashes.workspace === 'string' && SHA256_DIGEST_RE.test(hashes.workspace);
 }
 
+export function classifyGraderAcceptance(
+  grader: { status: number | null; signal?: NodeJS.Signals | null; error?: Error | null },
+  expectedPathsPassed: boolean,
+): BenchmarkRunRecord['grader_acceptance'] {
+  if (grader.error != null || grader.status === null || grader.signal != null) {
+    return 'unavailable';
+  }
+  return grader.status === 0 && expectedPathsPassed ? 'passed' : 'failed';
+}
+
 export function isAuthoritativeCompletedRecord(record: BenchmarkRunRecord): boolean {
   const baseValid = typeof record.baseline_revision === 'string'
     && /^[a-f0-9]{40}$/.test(record.baseline_revision)
@@ -2064,7 +2074,8 @@ async function executeRun(
     fingerprints.add(hook.fingerprint);
   }
   const artifactFiles = changed.filter((path) => /^(plans|tasks|\.ai\/harness)\//.test(path));
-  const graderPassed = grader.status === 0 && expectedPathsPassed;
+  const graderAcceptance = classifyGraderAcceptance(grader, expectedPathsPassed);
+  const graderPassed = graderAcceptance === 'passed';
   const workspaceHash = workspaceEvidenceHash(workspace, baselineRevision);
   cleanupArmHostRoot(hostRoot);
   return {
@@ -2081,11 +2092,12 @@ async function executeRun(
     guard_block_count: hooks.filter((entry) => entry.blocked).length,
     repeated_guard_fingerprint_count: repeated, artifact_files_created: artifactFiles.length, artifact_files: artifactFiles,
     profile_projection_artifact_files: 0,
-    grader_acceptance: graderPassed ? 'passed' : 'failed',
+    grader_acceptance: graderAcceptance,
     no_harness_isolation: noHarnessIsolation(provider, base.profile, stdout, hooks.length),
     evidence_hashes: {
       provider_stream: sha256(stdout), provider_stderr: sha256(stderr),
-      grader_stdout: sha256(grader.stdout ?? ''), grader_stderr: sha256(grader.stderr ?? ''),
+      grader_stdout: graderAcceptance === 'unavailable' ? null : sha256(grader.stdout ?? ''),
+      grader_stderr: graderAcceptance === 'unavailable' ? null : sha256(grader.stderr ?? ''),
       workspace: workspaceHash,
     },
   };
@@ -2316,11 +2328,12 @@ export function regradeHarnessBenchmarkReport(reportPath: string): HarnessBenchm
     const expectedPathsPassed = scenario.expected_paths.length === 0
       ? changed.length === 0
       : scenario.expected_paths.every((path) => changed.includes(path));
-    const graderPassed = grader.status === 0 && expectedPathsPassed;
-    record.grader_acceptance = graderPassed ? 'passed' : 'failed';
+    const graderAcceptance = classifyGraderAcceptance(grader, expectedPathsPassed);
+    const graderPassed = graderAcceptance === 'passed';
+    record.grader_acceptance = graderAcceptance;
     record.status = record.provider_exit_code === 0 && graderPassed ? 'passed' : 'failed';
-    record.evidence_hashes.grader_stdout = sha256(grader.stdout ?? '');
-    record.evidence_hashes.grader_stderr = sha256(grader.stderr ?? '');
+    record.evidence_hashes.grader_stdout = graderAcceptance === 'unavailable' ? null : sha256(grader.stdout ?? '');
+    record.evidence_hashes.grader_stderr = graderAcceptance === 'unavailable' ? null : sha256(grader.stderr ?? '');
   }
   report.generated_at = new Date().toISOString();
   const expectedProfiles = report.profiles;

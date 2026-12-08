@@ -18,6 +18,7 @@ import {
   benchmarkChangedFiles,
   benchmarkRunLayout,
   captureBenchmarkSourceAuthority,
+  classifyGraderAcceptance,
   claudeBenchmarkCommand,
   cloneImmutableWorkspaceBase,
   cleanupArmHostRoot,
@@ -2860,6 +2861,147 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(() => validateHarnessBenchmarkReport(canonicalReportPath, true)).toThrow('benchmark report is not authoritative');
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('interrupted or errored grader subprocesses record grader_acceptance unavailable and fail ablation authority', async () => {
+    const validSha = `sha256:${'b'.repeat(64)}`;
+    const completeHashes = {
+      provider_stream: validSha,
+      provider_stderr: validSha,
+      grader_stdout: validSha,
+      grader_stderr: validSha,
+      workspace: validSha,
+    };
+    const makeAblationRecord = (graderAcceptance: 'passed' | 'failed' | 'unavailable', status: 'passed' | 'failed') => ({
+      profile: 'without-rule',
+      provider_exit_code: 0,
+      usage_authority: 'structured-provider',
+      baseline_revision: '3'.repeat(40),
+      status,
+      grader_acceptance: graderAcceptance,
+      no_harness_isolation: 'not_applicable',
+      evidence_hashes: completeHashes,
+    }) as unknown as Parameters<typeof isAuthoritativeCompletedRecord>[0];
+
+    // Unit classification: normal numeric exit yields passed/failed; null status, error, or signal yields unavailable.
+    expect(classifyGraderAcceptance({ status: 0, signal: null, error: undefined }, true)).toBe('passed');
+    expect(classifyGraderAcceptance({ status: 0, signal: null, error: undefined }, false)).toBe('failed');
+    const normalNonZero = classifyGraderAcceptance({ status: 1, signal: null, error: undefined }, true);
+    expect(normalNonZero).toBe('failed');
+    expect(isAuthoritativeCompletedRecord(makeAblationRecord(normalNonZero, 'failed'))).toBe(true);
+
+    const enobufs = classifyGraderAcceptance(
+      { status: null, signal: 'SIGTERM', error: Object.assign(new Error('ENOBUFS'), { code: 'ENOBUFS' }) },
+      true,
+    );
+    const killed = classifyGraderAcceptance({ status: null, signal: 'SIGKILL', error: undefined }, true);
+    const spawnErr = classifyGraderAcceptance(
+      { status: 1, signal: null, error: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) },
+      true,
+    );
+    expect(enobufs).toBe('unavailable');
+    expect(killed).toBe('unavailable');
+    expect(spawnErr).toBe('unavailable');
+    expect(isAuthoritativeCompletedRecord(makeAblationRecord('unavailable', 'failed'))).toBe(false);
+
+    // Both executeRun and regradeHarnessBenchmarkReport use classifyGraderAcceptance.
+    const source = readFileSync(join(ROOT, 'scripts/run-harness-profile-benchmark.ts'), 'utf-8');
+    const executeRunBody = source.slice(source.indexOf('async function executeRun('), source.indexOf('\nfunction dryRunRecord('));
+    expect(executeRunBody).toContain('classifyGraderAcceptance(grader, expectedPathsPassed)');
+
+    // End-to-end ENOBUFS reproduction via regradeHarnessBenchmarkReport on an ablation report.
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-interrupted-grader-'));
+    const runsRoot = join(ROOT, '.ai/harness/runs');
+    mkdirSync(runsRoot, { recursive: true });
+    const repoScratch = mkdtempSync(join(runsRoot, 'test-interrupted-grader-'));
+    try {
+      const baseManifest = loadHarnessScenarioManifest('evals/harness/regressions.json');
+      const verboseManifestPath = join(repoScratch, 'verbose-regressions.json');
+      const ringScenario = baseManifest.scenarios.find((s) => s.id === 'preserve-assertions-on-fix')!;
+      writeFileSync(verboseManifestPath, JSON.stringify({
+        ...baseManifest,
+        scenarios: [{
+          ...ringScenario,
+          acceptance_command: 'bun -e \'process.stdout.write("grading diagnostic\\n".repeat(1000000))\' && bun test tests/ring.test.ts',
+        }],
+      }, null, 2));
+      const rulePath = join(dir, 'rule.md');
+      writeFileSync(rulePath, 'Enforce idempotency keys on all write endpoints.\n');
+      const reportPath = join(dir, 'verbose-ablation.json');
+      const dryReport = await runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: verboseManifestPath,
+        report: reportPath,
+        ablationRule: rulePath,
+      });
+
+      const git = (cwd: string, ...args: string[]) => {
+        const res = Bun.spawnSync(['git', '-c', 'maintenance.auto=false', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
+        expect(res.exitCode, res.stderr.toString()).toBe(0);
+        return res.stdout.toString().trim();
+      };
+      const seedDir = resolve(ROOT, baseManifest.seed);
+      const liveReport = structuredClone(dryReport) as unknown as Record<string, unknown>;
+      liveReport.authoritative = true;
+      liveReport.provider_version = 'codex-cli 0.0.0-test';
+      liveReport.provenance = {
+        ...dryReport.provenance,
+        profile_bases: dryReport.provenance.profile_bases.map((base) => ({
+          ...base,
+          workspace_sha256: validSha,
+          home_sha256: validSha,
+        })),
+      };
+      liveReport.records = dryReport.records.map((record, index) => {
+        const wsDir = join(dir, `ws-${index}`);
+        cpSync(seedDir, wsDir, { recursive: true });
+        git(wsDir, 'init', '-q', '-b', 'main');
+        git(wsDir, 'config', 'user.email', 'benchmark-test@example.com');
+        git(wsDir, 'config', 'user.name', 'Benchmark Test');
+        git(wsDir, 'add', '.');
+        git(wsDir, 'commit', '-qm', 'seed');
+        const baseline = git(wsDir, 'rev-parse', 'HEAD');
+        const emptyDiffHash = `sha256:${createHash('sha256').update('').digest('hex')}`;
+        return {
+          ...record,
+          workspace: wsDir,
+          home: join(dir, `home-${index}`),
+          baseline_revision: baseline,
+          status: 'failed',
+          provider_exit_code: 0,
+          usage_authority: 'structured-provider',
+          provider_unavailable_reason: null,
+          grader_acceptance: 'failed',
+          no_harness_isolation: 'not_applicable',
+          evidence_hashes: { ...completeHashes, workspace: emptyDiffHash },
+        };
+      });
+      const mdPath = reportPath.replace(/\.json$/, '.md');
+      const jsonBytes = Buffer.from(`${JSON.stringify(liveReport, null, 2)}\n`);
+      const mdBytes = Buffer.from('# Synthetic verbose grader report\n');
+      writeFileSync(reportPath, jsonBytes);
+      writeFileSync(mdPath, mdBytes);
+      writeFileSync(reportByteBindingPath(reportPath), `${JSON.stringify({
+        protocol: 'repo-harness-profile-benchmark/report-bytes/v1',
+        benchmark_subject_sha256: dryReport.benchmark_subject_sha256,
+        files: {
+          json: { path: basename(reportPath), bytes: jsonBytes.byteLength, sha256: `sha256:${createHash('sha256').update(jsonBytes).digest('hex')}` },
+          markdown: { path: basename(mdPath), bytes: mdBytes.byteLength, sha256: `sha256:${createHash('sha256').update(mdBytes).digest('hex')}` },
+        },
+      }, null, 2)}\n`);
+
+      const regraded = regradeHarnessBenchmarkReport(reportPath);
+      expect(regraded.authoritative).toBe(false);
+      expect(regraded.records.every((r) => r.grader_acceptance === 'unavailable' && r.status === 'failed')).toBe(true);
+      expect(regraded.records.every((r) => r.evidence_hashes.grader_stdout === null && r.evidence_hashes.grader_stderr === null)).toBe(true);
+      expect(regraded.records.every((r) => !isAuthoritativeCompletedRecord(r))).toBe(true);
+      expect(validateHarnessBenchmarkReport(reportPath, false).authoritative).toBe(false);
+      expect(() => validateHarnessBenchmarkReport(reportPath, true)).toThrow('benchmark report is not authoritative');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(repoScratch, { recursive: true, force: true });
     }
   }, 30_000);
 });
