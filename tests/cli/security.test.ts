@@ -4,7 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
-import { runSecurityScan } from '../../src/cli/commands/security';
+import { classifySuspiciousCommand, runSecurityScan } from '../../src/cli/commands/security';
 import { sha256Prefixed } from '../../src/core/evidence/sha256';
 import { runInstall } from '../../src/cli/commands/install';
 import { buildHookCommand, MANAGED_TAG } from '../../src/cli/installer/managed-entries';
@@ -124,6 +124,9 @@ describe('security scan command', () => {
     ['~/.gemini/config/hooks.json', 'inline-interpreter-exec', `/bin/sh -c 'python -c "print(1)"'`],
     ['~/.gemini/config/hooks.json', 'inline-interpreter-exec', `/bin/sh -c 'python3 -c "print(1)"'`],
     ['~/.gemini/config/hooks.json', 'inline-interpreter-exec', `/bin/sh -c 'python3.12 -c "print(1)"'`],
+    ['~/.gemini/config/hooks.json', 'inline-interpreter-exec', `/bin/sh -c 'python3.13t -c "print(1)"'`],
+    ['~/.gemini/config/hooks.json', 'inline-interpreter-exec', `sh -c 'python.exe -c "print(1)"'`],
+    ['~/.gemini/config/hooks.json', 'inline-interpreter-exec', `bash -c 'node.exe -e "1"'`],
     ['.agents/hooks.json', 'inline-shell-exec', "/bin/sh -c 'echo hi'"],
   ])('keeps a hook in %s high when it matches %s', (filePath, ruleId, command) => {
     withTempHomeAndRepo(({ home, repo }) => {
@@ -413,4 +416,298 @@ describe('security scan command', () => {
       expect(strict.status).toBe(1);
     });
   }, 30_000);
+
+  test('benign Python and Node invocations do not trigger inline-interpreter-exec', () => {
+    const benignCommands = [
+      'python3 -E script.py',
+      'python3.12 -E -m unittest',
+      'node script.js',
+      'python3 -e script.py',
+      'python3 -m http.server',
+      'python3 --version',
+      'node -c script.js',
+      'node -E script.js',
+    ];
+    for (const command of benignCommands) {
+      expect(classifySuspiciousCommand(command)).toBeNull();
+    }
+    withTempHomeAndRepo(({ home, repo }) => {
+      fs.mkdirSync(path.join(home, '.claude'), { recursive: true });
+      fs.writeFileSync(
+        path.join(home, '.claude', 'settings.json'),
+        JSON.stringify({
+          hooks: {
+            SessionStart: [{ hooks: benignCommands.map((command) => ({ type: 'command', command })) }],
+          },
+        }),
+      );
+      const report = runSecurityScan({ cwd: repo, home });
+      expect(report.status).toBe('warn');
+      expect(report.findings).toHaveLength(benignCommands.length);
+      expect(report.findings.every((finding) => finding.ruleId === 'unmanaged-hook-command' && finding.severity === 'warn')).toBe(true);
+    });
+  });
+});
+
+function mulberry32(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function pick<T>(rng: () => number, items: readonly T[]): T {
+  return items[Math.floor(rng() * items.length)]!;
+}
+
+function escapeSingleQuote(value: string): string {
+  return value.replace(/'/g, "'\\''");
+}
+
+function escapeDoubleQuote(value: string): string {
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+describe('security classifier property-based invariants', () => {
+  const SEED = 0x51a74161;
+
+  const PYTHON_EXECUTABLES = [
+    'python',
+    'python3',
+    'python3.12',
+    'python3.13t',
+    'python.exe',
+    'python3.exe',
+    'python3.12.exe',
+    'python3.13t.exe',
+    '/usr/bin/python3.12',
+    '/usr/local/bin/python3.13t',
+    'C:\\Python\\python.exe',
+    'C:\\Python313\\python3.13t.exe',
+    'PYTHON.EXE',
+    'Python3.13T.exe',
+    '"/usr/bin/python3.12"',
+    '"C:\\Python\\python.exe"',
+  ] as const;
+
+  const PYTHON_INLINE_ARGS = [
+    '-c "print(1)"',
+    "-c 'print(1)'",
+    '-Ec "import os"',
+    '-uc "print(1)"',
+    '-Ic "print(1)"',
+    '-E -c "print(1)"',
+    '-u -B -c "print(1)"',
+  ] as const;
+
+  const NODE_EXECUTABLES = [
+    'node',
+    'node.exe',
+    'NODE.EXE',
+    'Node.exe',
+    '/usr/local/bin/node',
+    'C:\\Program Files\\nodejs\\node.exe',
+    '"C:\\Program Files\\nodejs\\node.exe"',
+  ] as const;
+
+  const NODE_INLINE_ARGS = [
+    '-e "1"',
+    "-e '1'",
+    '--eval "1"',
+    '--eval="1"',
+    "--eval='1'",
+    '--no-warnings -e "1"',
+    '--no-warnings --eval="1"',
+  ] as const;
+
+  const SHELL_WRAPPERS: readonly ((payload: string) => string)[] = [
+    (payload) => payload,
+    (payload) => `env FOO=1 ${payload}`,
+    (payload) => `env FOO=1 BAR=2 ${payload}`,
+    (payload) => `/bin/sh -c '${escapeSingleQuote(payload)}'`,
+    (payload) => `sh -c "${escapeDoubleQuote(payload)}"`,
+    (payload) => `bash -c '${escapeSingleQuote(payload)}'`,
+    (payload) => `zsh -c "${escapeDoubleQuote(payload)}"`,
+    (payload) => `/bin/sh -c 'env FOO=1 ${escapeSingleQuote(payload)}'`,
+    (payload) => `/bin/sh -c 'bash -c "${escapeDoubleQuote(payload)}"'`,
+    (payload) => `bash -c "sh -c \\"${escapeDoubleQuote(escapeDoubleQuote(payload))}\\""`,
+    (payload) => `bash -c 'echo $(${escapeSingleQuote(payload)})'`,
+  ];
+
+  function generateInlinePayloads(
+    seed: number,
+    count: number,
+  ): Array<{ executable: string; wrapperIndex: number; base: string; wrapped: string }> {
+    const rng = mulberry32(seed);
+    const cases: Array<{ executable: string; wrapperIndex: number; base: string; wrapped: string }> = [];
+    for (let i = 0; i < count; i += 1) {
+      const isPython = rng() < 0.7;
+      const executable = isPython ? pick(rng, PYTHON_EXECUTABLES) : pick(rng, NODE_EXECUTABLES);
+      const args = isPython ? pick(rng, PYTHON_INLINE_ARGS) : pick(rng, NODE_INLINE_ARGS);
+      const base = `${executable} ${args}`;
+      const wrapperIndex = Math.floor(rng() * SHELL_WRAPPERS.length);
+      const wrapped = SHELL_WRAPPERS[wrapperIndex]!(base);
+      cases.push({ executable, wrapperIndex, base, wrapped });
+    }
+    return cases;
+  }
+
+  test('wrapper monotonicity: inline interpreter payloads stay inline-interpreter-exec / high across 240 seeded cases', () => {
+    const cases = generateInlinePayloads(SEED, 240);
+    expect(cases).toEqual(generateInlinePayloads(SEED, 240));
+    expect(new Set(cases.map((entry) => entry.executable)).size).toBe(
+      PYTHON_EXECUTABLES.length + NODE_EXECUTABLES.length,
+    );
+    expect(new Set(cases.map((entry) => entry.wrapperIndex)).size).toBe(SHELL_WRAPPERS.length);
+
+    const pureFailures: Array<{ base: string; wrapped: string; baseRule: string | null; wrappedRule: string | null }> = [];
+    for (const { base, wrapped } of cases) {
+      const baseMatch = classifySuspiciousCommand(base);
+      const wrappedMatch = classifySuspiciousCommand(wrapped);
+      if (
+        baseMatch?.ruleId !== 'inline-interpreter-exec' ||
+        wrappedMatch?.ruleId !== 'inline-interpreter-exec' ||
+        wrappedMatch.userHookSeverity !== undefined
+      ) {
+        pureFailures.push({
+          base,
+          wrapped,
+          baseRule: baseMatch?.ruleId ?? null,
+          wrappedRule: wrappedMatch?.ruleId ?? null,
+        });
+      }
+    }
+    expect(pureFailures).toEqual([]);
+
+    withTempHomeAndRepo(({ home, repo }) => {
+      const settingsPath = path.join(home, '.claude', 'settings.json');
+      const configPath = path.join(home, '.repo-harness', 'config.json');
+      fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+      fs.mkdirSync(path.dirname(configPath), { recursive: true });
+      fs.writeFileSync(
+        settingsPath,
+        JSON.stringify({
+          hooks: {
+            PreToolUse: [{ hooks: cases.map(({ wrapped }) => ({ type: 'command', command: wrapped })) }],
+          },
+        }),
+      );
+      fs.writeFileSync(
+        configPath,
+        JSON.stringify({
+          security: {
+            reviewed_findings: [
+              {
+                filePath: '~/.claude/settings.json',
+                ruleId: 'inline-interpreter-exec',
+                command: cases[0]!.wrapped,
+                reason: 'High severity findings cannot be waived',
+              },
+            ],
+          },
+        }),
+      );
+
+      const report = runSecurityScan({ cwd: repo, home });
+      expect(report.status).toBe('fail');
+      expect(report.reviewedFindings).toEqual([]);
+      expect(report.findings).toHaveLength(cases.length);
+      const scanFailures = report.findings
+        .filter((finding) => finding.ruleId !== 'inline-interpreter-exec' || finding.severity !== 'high')
+        .map((finding) => ({ command: finding.command, ruleId: finding.ruleId, severity: finding.severity }));
+      expect(scanFailures).toEqual([]);
+    });
+  });
+
+  test('benign non-regression: 120 seeded benign invocations never match inline-interpreter-exec', () => {
+    const PYTHON_BENIGN_ARGS = [
+      '-E script.py',
+      '-E -m unittest',
+      '-E -m pytest',
+      '-E -m pytest -c pytest.ini',
+      '-E script.py -c config.json',
+      '-e script.py',
+      '-C script.py',
+      '-m http.server',
+      '-V',
+      '--version',
+      '-u -B script.py',
+      'script.py',
+    ] as const;
+
+    const NODE_BENIGN_ARGS = [
+      'script.js',
+      'script.js -e dev',
+      'script.js --eval=dev',
+      '--version',
+      '-v',
+      '-c script.js',
+      '--check script.js',
+      '-E script.js',
+      '--no-warnings script.js',
+      '--eval-mode script.js',
+    ] as const;
+
+    const BENIGN_WRAPPERS: readonly { shellWrapped: boolean; wrap: (payload: string) => string }[] = [
+      { shellWrapped: false, wrap: (payload) => payload },
+      { shellWrapped: false, wrap: (payload) => `env FOO=1 ${payload}` },
+      { shellWrapped: false, wrap: (payload) => `env FOO=1 BAR=2 ${payload}` },
+      { shellWrapped: true, wrap: (payload) => `/bin/sh -c '${escapeSingleQuote(payload)}'` },
+      { shellWrapped: true, wrap: (payload) => `bash -c "${escapeDoubleQuote(payload)}"` },
+      { shellWrapped: true, wrap: (payload) => `zsh -c '${escapeSingleQuote(payload)}'` },
+    ];
+
+    const generateBenignCases = (seed: number, count: number) => {
+      const rng = mulberry32(seed);
+      const generated: Array<{ command: string; shellWrapped: boolean; wrapperIndex: number }> = [];
+      for (let i = 0; i < count; i += 1) {
+        const isPython = rng() < 0.6;
+        const base = isPython
+          ? `${pick(rng, PYTHON_EXECUTABLES)} ${pick(rng, PYTHON_BENIGN_ARGS)}`
+          : `${pick(rng, NODE_EXECUTABLES)} ${pick(rng, NODE_BENIGN_ARGS)}`;
+        const wrapperIndex = Math.floor(rng() * BENIGN_WRAPPERS.length);
+        const wrapper = BENIGN_WRAPPERS[wrapperIndex]!;
+        generated.push({ command: wrapper.wrap(base), shellWrapped: wrapper.shellWrapped, wrapperIndex });
+      }
+      return generated;
+    };
+
+    const cases = generateBenignCases(SEED ^ 0x13579bdf, 120);
+    expect(cases).toEqual(generateBenignCases(SEED ^ 0x13579bdf, 120));
+    expect(new Set(cases.map((entry) => entry.wrapperIndex)).size).toBe(BENIGN_WRAPPERS.length);
+
+    const pureFailures: Array<{ command: string; shellWrapped: boolean; ruleId: string | null }> = [];
+    for (const { command, shellWrapped } of cases) {
+      const match = classifySuspiciousCommand(command);
+      const expectedRule = shellWrapped ? 'inline-shell-exec' : null;
+      if (match?.ruleId === 'inline-interpreter-exec' || (match?.ruleId ?? null) !== expectedRule) {
+        pureFailures.push({ command, shellWrapped, ruleId: match?.ruleId ?? null });
+      }
+    }
+    expect(pureFailures).toEqual([]);
+
+    withTempHomeAndRepo(({ home, repo }) => {
+      const settingsPath = path.join(home, '.claude', 'settings.json');
+      fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+      fs.writeFileSync(
+        settingsPath,
+        JSON.stringify({
+          hooks: {
+            SessionStart: [{ hooks: cases.map(({ command }) => ({ type: 'command', command })) }],
+          },
+        }),
+      );
+
+      const report = runSecurityScan({ cwd: repo, home });
+      expect(report.status).toBe('warn');
+      expect(report.findings).toHaveLength(cases.length);
+      const scanFailures = report.findings
+        .filter((finding) => finding.ruleId === 'inline-interpreter-exec' || finding.severity !== 'warn')
+        .map((finding) => ({ command: finding.command, ruleId: finding.ruleId, severity: finding.severity }));
+      expect(scanFailures).toEqual([]);
+    });
+  });
 });

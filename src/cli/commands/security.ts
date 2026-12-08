@@ -101,45 +101,59 @@ interface LoadedSecurityReviewedException extends SecurityReviewedException {
   source: SecurityReviewedExceptionSource;
 }
 
-const SUSPICIOUS_COMMAND_PATTERNS: Array<{
+export interface SuspiciousCommandMatch {
   ruleId: string;
-  regex: RegExp;
   summary: string;
   userHookSeverity?: 'warn';
-}> = [
+}
+
+interface SuspiciousCommandPattern extends SuspiciousCommandMatch {
+  patterns: readonly RegExp[];
+}
+
+// Match interpreter executable names case-insensitively (with optional free-threaded `t`
+// on minor-versioned Python and `.exe`) while matching inline execution flags
+// case-sensitively so benign flags such as `python3 -E` or `node -c` stay unclassified.
+const INLINE_PYTHON_EXEC_REGEX =
+  /(?:^|[\s;&|()'"`])(?:[^\s;&|()'"`]*[/\\])?[Pp][Yy][Tt][Hh][Oo][Nn](?:3(?:\.\d+[Tt]?)?)?(?:\.[Ee][Xx][Ee])?(?:'\\''|\\*['"])?\s+(?:(?:--[A-Za-z0-9][A-Za-z0-9_-]*(?:=[^\s;&|()'"`]+)?|-(?![A-Za-z0-9]*m)[A-Za-z0-9]+)\s+)*-(?![A-Za-z0-9]*[mWX])[A-Za-z0-9]*c\b/;
+
+const INLINE_NODE_EXEC_REGEX =
+  /(?:^|[\s;&|()'"`])(?:[^\s;&|()'"`]*[/\\])?[Nn][Oo][Dd][Ee](?:\.[Ee][Xx][Ee])?(?:'\\''|\\*['"])?\s+(?:(?:--[A-Za-z0-9][A-Za-z0-9_-]*(?:=[^\s;&|()'"`]+)?|-(?![A-Za-z0-9]*[rC])[A-Za-z0-9]+)\s+)*(?:-(?![A-Za-z0-9]*[rC])[A-Za-z0-9]*e\b|--eval(?:=|\s))/;
+
+const SUSPICIOUS_COMMAND_PATTERNS: readonly SuspiciousCommandPattern[] = [
   {
     ruleId: 'remote-shell-pipe',
-    regex: /\b(curl|wget)\b[\s\S]{0,240}\|\s*(bash|sh|zsh)\b/i,
+    patterns: [/\b(curl|wget)\b[\s\S]{0,240}\|\s*(bash|sh|zsh)\b/i],
     summary: 'Command downloads remote content and pipes it into a shell',
   },
   {
     ruleId: 'base64-exec',
-    regex: /\bbase64\b[\s\S]{0,240}(-d|--decode|decode)[\s\S]{0,240}(\||`|\$\(|bash|sh|zsh|python|node)/i,
+    patterns: [/\bbase64\b[\s\S]{0,240}(-d|--decode|decode)[\s\S]{0,240}(\||`|\$\(|bash|sh|zsh|python|node)/i],
     summary: 'Command decodes base64 content near an execution sink',
   },
   {
     ruleId: 'apple-script-exec',
-    regex: /\bosascript\b/i,
+    patterns: [/\bosascript\b/i],
     summary: 'Command invokes osascript',
   },
   {
     ruleId: 'persistence-launch-agent',
-    regex: /\blaunchctl\b|\bcrontab\b/i,
+    patterns: [/\blaunchctl\b|\bcrontab\b/i],
     summary: 'Command touches persistence mechanisms',
   },
   {
     ruleId: 'network-shell',
-    regex: /(^|[;&|()\s])(nc|ncat)\s/i,
+    patterns: [/(^|[;&|()\s])(nc|ncat)\s/i],
     summary: 'Command invokes netcat/ncat',
   },
   {
     ruleId: 'inline-interpreter-exec',
-    regex: /\b(python(?:3(?:\.\d+)?)?|node)\s+-[ce]\b/i,
+    patterns: [INLINE_PYTHON_EXEC_REGEX, INLINE_NODE_EXEC_REGEX],
     summary: 'Command uses inline interpreter execution',
   },
   {
     ruleId: 'inline-shell-exec',
-    regex: /\b(bash|sh|zsh)\s+-[ce]\b/i,
+    patterns: [/\b(bash|sh|zsh)\s+-[ce]\b/i],
     summary: 'Command wraps its work in an inline shell',
     userHookSeverity: 'warn',
   },
@@ -168,8 +182,14 @@ function pushJsonFailure(findings: SecurityFinding[], filePath: string, err: unk
   });
 }
 
-function suspiciousMatch(command: string) {
-  return SUSPICIOUS_COMMAND_PATTERNS.find(pattern => pattern.regex.test(command)) ?? null;
+export function classifySuspiciousCommand(command: string): SuspiciousCommandMatch | null {
+  const matched = SUSPICIOUS_COMMAND_PATTERNS.find((pattern) =>
+    pattern.patterns.some((regex) => regex.test(command)),
+  );
+  if (!matched) return null;
+  return matched.userHookSeverity
+    ? { ruleId: matched.ruleId, summary: matched.summary, userHookSeverity: matched.userHookSeverity }
+    : { ruleId: matched.ruleId, summary: matched.summary };
 }
 
 function sanitizeGroupName(name: string): string {
@@ -327,7 +347,7 @@ function scanHookConfig(
 
   for (const { event, command, group, managedGroup } of commands) {
     if (typeof command !== 'string' || !command || (managedGroup && !(generated instanceof Error) && generated.has(command))) continue;
-    const suspicious = suspiciousMatch(command);
+    const suspicious = classifySuspiciousCommand(command);
     const severity = suspicious === null ? 'warn' : project ? 'high' : (suspicious.userHookSeverity ?? 'high');
     const label = `${hostLabel} ${event} hook${group ? ` (group ${group})` : ''}`;
     findings.push({
@@ -379,7 +399,7 @@ function scanVscodeTasks(findings: SecurityFinding[], filePath: string): void {
   for (const task of config.tasks ?? []) {
     if (task?.runOptions?.runOn !== 'folderOpen') continue;
     const command = commandParts(task);
-    const suspicious = suspiciousMatch(command);
+    const suspicious = classifySuspiciousCommand(command);
     findings.push({
       filePath,
       ruleId: suspicious ? 'vscode-folder-open-suspicious' : 'vscode-folder-open-task',
