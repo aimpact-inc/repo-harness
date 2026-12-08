@@ -1,6 +1,6 @@
 import { decodeEffectiveSeats } from '../../core/board/seat-overrides';
 import {
-  DEFAULT_SEATS_CONFIG, INTRODUCED_ROUTING_DEFAULTS, ROUTING_CLASSES, decodeSeatsConfig, isSeatId,
+  DEFAULT_SEATS_CONFIG, INTRODUCED_ROUTING_DEFAULTS, ROUTING_CLASSES, decodeSeatsConfig, isBuiltinSeatId, isSeatId,
   mapLegacyAgySeats, migrateLegacySeatsRecord, seatModelShapeValid, stripRetiredSeatFleetRoles,
 } from '../../core/board/seats-settings';
 import { mapLegacyAgySeatModels, migrateAgyPiRoute, SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
@@ -50,20 +50,16 @@ function migrateSeatLayout(value: unknown): Record<string, unknown> | undefined 
     } = routing as Record<string, unknown>;
     routing = { ...INTRODUCED_ROUTING_DEFAULTS, ...kept };
   }
-  const base = { ...introduced, 'worker-neon-deep': null, 'worker-light': null, ...stored };
-  // Sections without routing predate the Neon deep defaults.
+  const base: Record<string, unknown> = { ...introduced, 'worker-neon-deep': null, 'worker-light': null, ...stored };
+  // Sections without routing use the current default chains with any unconfigured optional seats filtered out.
   const legacyRoutingDefaults = {
     ...introduced.routing,
-    important_deep: ['worker-opus', 'worker-neon', 'worker-deep'],
-    simple_deep: ['worker-neon', 'worker-deep'],
+    ...Object.fromEntries(ROUTING_CLASSES.map(task => [
+      task,
+      introduced.routing[task].filter(id => !isBuiltinSeatId(id) || base[id] !== null),
+    ])),
   };
-  const effectiveRouting = routing ?? (base['worker-light'] === null
-    ? {
-        ...legacyRoutingDefaults,
-        important_fast: legacyRoutingDefaults.important_fast.filter(id => id !== 'worker-light'),
-        simple_fast: legacyRoutingDefaults.simple_fast.filter(id => id !== 'worker-light'),
-      }
-    : legacyRoutingDefaults);
+  const effectiveRouting = routing ?? legacyRoutingDefaults;
   return { ...base, routing: effectiveRouting };
 }
 

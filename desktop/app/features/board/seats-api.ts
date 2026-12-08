@@ -15,12 +15,14 @@ import {
 } from "@rh/core/board/seat-overrides";
 import {
   AGY_READONLY_SEAT_TOOLS,
+  AGY_WORKER_SEAT_TOOLS,
   COUNCIL_TOOLS,
   DEFAULT_SEATS_CONFIG,
   ROUTING_CLASSES,
   ROUTING_KEYS,
   SEAT_IDS,
   SEAT_SCAFFOLD_SUB_AGENTS,
+  WORKER_TOOLS,
   agyEffortValid,
   agySeatTools,
   decodeSeatsSettings,
@@ -494,6 +496,21 @@ export function councilStarter(ranges: SeatsSettingsV1["ranges"]): SeatConfigV1 
     advisor_model: null,
     effort: null,
     tools: recommended.runtime === "agy" ? AGY_READONLY_SEAT_TOOLS : COUNCIL_TOOLS,
+    fleet: seatTakesFleet(recommended) ? ["explorer"] : [],
+  };
+}
+
+export function workerDeepStarter(ranges: SeatsSettingsV1["ranges"]): SeatConfigV1 | null {
+  const recommended = ranges.seats["worker-deep"].models.find((entry) =>
+    ranges.runtimes.some((runtime) => runtime.id === entry.runtime && runtime.enabled),
+  );
+  if (recommended === undefined) return null;
+  return {
+    runtime: recommended.runtime,
+    model: recommended.model,
+    advisor_model: null,
+    effort: recommended.effort ?? null,
+    tools: recommended.runtime === "agy" ? AGY_WORKER_SEAT_TOOLS : WORKER_TOOLS,
     fleet: seatTakesFleet(recommended) ? ["explorer"] : [],
   };
 }

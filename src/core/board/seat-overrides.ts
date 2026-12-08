@@ -592,7 +592,7 @@ export function applySeatOverrides(seats: SeatsConfigV1, overrides: SeatOverride
     advisor: resolveRequiredSeat('advisor', seats, overrides),
     council: resolveOptionalSeat('council', seats, overrides),
     worker: resolveRequiredSeat('worker', seats, overrides),
-    'worker-deep': resolveRequiredSeat('worker-deep', seats, overrides),
+    'worker-deep': resolveOptionalSeat('worker-deep', seats, overrides),
     'worker-opus': resolveRequiredSeat('worker-opus', seats, overrides),
     'worker-neon': resolveRequiredSeat('worker-neon', seats, overrides),
     'worker-neon-deep': resolveOptionalSeat('worker-neon-deep', seats, overrides),

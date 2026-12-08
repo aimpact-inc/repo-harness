@@ -19,8 +19,10 @@ import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatResetAck, read
 import { assertBoardPostSeat } from "../../src/cli/commands/board";
 import { seatHandoff, seatResetLaunch, seatResetTarget } from "../../src/cli/commands/seats";
 import { resolveCouncilMemberSeat } from "../../src/cli/commands/seats-runtime";
+import { MODEL_CATALOG } from "../../src/core/board/model-catalog";
+import { SEAT_RECOMMENDED_MODELS } from "../../src/core/board/recommended-models";
 import { AGY_ADVISOR_ALLOWED_SEAT_TOOLS, AGY_ADVISOR_SEAT_TOOLS, AGY_WORKER_SEAT_TOOLS, DEFAULT_SEATS_CONFIG, LAUNCH_SEAT_IDS, NATIVE_SEATS_PRESET, PI_SUB_AGENT_DEFAULTS, SEAT_IDS, WORKER_SEAT_IDS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat } from "../../src/core/board/seats-settings";
-import { emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, type SeatPoolProbe } from "../../src/core/board/seat-pool";
+import { buildSeatPool, emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, resolveDefaultSeatsFromPool, type SeatPoolProbe } from "../../src/core/board/seat-pool";
 import { migrateAdvisorTools, stripRetiredAdvisorTools } from "../../src/core/board/seats-settings-migration";
 import { SEAT_RANGES } from "../../src/effects/board/seats-settings-ranges";
 import { repoHarnessRepoIdFor } from "../../src/effects/repo-registry";
@@ -1589,7 +1591,7 @@ describe("rh seats argv", () => {
   });
 
   test("every configured worker seat keeps its brief, labels and issue pane naming", () => {
-    const seats = { ...PI_ACP_SEATS, 'worker-light': { runtime: 'pi', model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] } };
+    const seats = { ...PI_ACP_SEATS, 'worker-deep': PI_ACP_SEATS.worker, 'worker-light': { runtime: 'pi', model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] } };
     withHome(seats, home => withRepository(home, "rh", repo => {
       for (const seat of WORKER_SEAT_IDS) {
         const result = run(registryEnv(home), [seat, "--repository-id", "1", "--issue", "1925", "--parent", "1924", "--json"], repo);
@@ -4445,7 +4447,7 @@ describe("rh seats overrides (#3641)", () => {
       };
       const seats = { ...PI_ACP_SEATS, advisor,
         worker: { ...PI_ACP_SEATS.worker, runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-argon" },
-        'worker-deep': { ...PI_ACP_SEATS['worker-deep'], runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-hydrogen" },
+        'worker-deep': { ...PI_ACP_SEATS.worker, runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-hydrogen" },
         'worker-neon': { ...PI_ACP_WORKER_NEON, model: "gemini-app/gemini-neon" },
         pi_sub_agent_models: { explorer: "magpie/agy-cli/gemini-3.8-flash" },
       };
@@ -4826,14 +4828,14 @@ describe("custom worker seats and rh seats add/set/remove (#3958)", () => {
 
     // Put worker-claude into routing.important_deep: remove must refuse.
     const rawWithRoute = JSON.parse(readFileSync(configPath, "utf8"));
-    rawWithRoute.seats.routing.important_deep = ["worker-claude", "worker-deep"];
+    rawWithRoute.seats.routing.important_deep = ["worker-claude", "worker-opus"];
     writeFileSync(configPath, JSON.stringify(rawWithRoute));
     const removeRouted = f.run(["remove", "worker-claude"]);
     expect([removeRouted.status, JSON.parse(removeRouted.stderr).error]).toEqual([1, "seat_in_use"]);
     expect(JSON.parse(removeRouted.stderr).message).toContain("important_deep");
 
     // Take worker-claude out of routing, then simulate a live hc terminal using worker-claude: remove must refuse.
-    rawWithRoute.seats.routing.important_deep = ["worker-opus", "worker-deep"];
+    rawWithRoute.seats.routing.important_deep = ["worker-opus", "worker-neon-deep"];
     writeFileSync(configPath, JSON.stringify(rawWithRoute));
     const hcStub = join(f.home, "bin", "hc");
     writeFileSync(hcStub, `#!${process.execPath}
@@ -4926,6 +4928,10 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     });
     expect(claudeCodex.seats.advisor).toMatchObject({ runtime: "claude", model: "opus" });
     expect(claudeCodex.seats.worker).toMatchObject({ runtime: "codex", model: "gpt-6.2-sol" });
+    expect(claudeCodex.seats["worker-deep"]).toBeNull();
+    expect(claudeCodex.seats.routing.important_deep).toEqual(["worker-opus"]);
+    expect(claudeCodex.seats.routing.simple_deep).toEqual(["worker-opus"]);
+    expect(claudeCodex.seats.routing.simple_fast).toEqual(["worker"]);
     expect(claudeCodex.unavailable.advisor).toBeUndefined();
     expect(claudeCodex.unavailable["worker-neon"]).toContain("Antigravity is disabled in Hosts");
     expect(claudeCodex.unavailable["worker-light"]).toContain("No detected host can serve");
@@ -4938,7 +4944,8 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       piMagpieOnly,
     ], { enabledRuntimes: [] });
     expect(piOnly.seats.worker).toMatchObject({ runtime: "pi", model: "magpie/codex/gpt-6.2-sol" });
-    expect(piOnly.seats["worker-deep"]).toMatchObject({ runtime: "pi", model: "magpie/codex/gpt-6.2-sol" });
+    expect(piOnly.seats["worker-deep"]).toBeNull();
+    expect(piOnly.resolved["worker-deep"]).toEqual({ status: "optional_off", seat: null });
     expect(piOnly.seats.gatekeeper).toMatchObject({ runtime: "pi", model: "magpie/codex/gpt-6.2-sol" });
     expect(piOnly.seats["worker-light"]).toMatchObject({ runtime: "pi", model: "zai/glm-5.3-flash" });
     expect(piOnly.seats["gatekeeper-light"]).toMatchObject({ runtime: "pi", model: "magpie/group/deepseek-v4.1-flash" });
@@ -4946,6 +4953,24 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       expect(piOnly.unavailable[id], id).toContain("No detected host can serve");
       expect(piOnly.unavailable[id], id).not.toContain("magpie");
     }
+
+    // Stored worker-deep configured with gpt-6.2-sol decodes cleanly and is marked outside_recommendations in the seat pool (#4181).
+    expect(MODEL_CATALOG.sol.planes).toEqual(["worker", "gatekeeper", "deep-reasoner", "harness-evaluator"]);
+    expect(SEAT_RECOMMENDED_MODELS["worker-deep"]).toEqual([
+      { runtime: "claude", model: "opus" },
+      { runtime: "agy", model: "gemini-4-neon-xhigh" },
+      { runtime: "pi", model: "antigravity-acp/gemini-4-neon" },
+      { runtime: "codex", model: "gpt-6.2-astra", effort: "medium" },
+    ]);
+    const storedSolDeep = decodeSeatsConfig({ ...DEFAULT_SEATS_CONFIG, "worker-deep": DEFAULT_SEATS_CONFIG.worker });
+    const solDeepPool = buildSeatPool(storedSolDeep, [claudeOk, codexOk, emptySeatPoolProbe("agy", "not_installed"), emptySeatPoolProbe("pi", "not_installed")], "2026-12-09T00:00:00.000Z");
+    expect(solDeepPool.seats.find(row => row.seat === "worker-deep")?.configured).toEqual({
+      field: "seats.worker-deep.model", table_entry: false, in_pool: false, reason: "outside_recommendations",
+    });
+    const fromPool = resolveDefaultSeatsFromPool(solDeepPool, { enabledRuntimes: ["claude", "codex"] });
+    expect(fromPool.seats["worker-deep"]).toBeNull();
+    expect(fromPool.seats.routing.important_deep).toEqual(["worker-opus"]);
+    expect(fromPool.seats.routing.simple_fast).toEqual(["worker"]);
 
     // Pi + antigravity-acp only -> Neon/Hydrogen/orchestrator/advisor resolve through antigravity-acp.
     const acpOnly = resolveDefaultSeats([
@@ -4984,7 +5009,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       emptySeatPoolProbe("pi", "not_installed"),
     ], { enabledRuntimes: [] });
     for (const id of SEAT_IDS) {
-      if (id === "council" || id === "gatekeeper-fallback") {
+      if (id === "council" || id === "gatekeeper-fallback" || id === "worker-deep") {
         expect(none.resolved[id]).toEqual({ status: "optional_off", seat: null });
       } else {
         expect(none.resolved[id].status, id).toBe("unavailable");

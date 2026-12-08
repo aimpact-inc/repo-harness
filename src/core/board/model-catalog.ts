@@ -145,7 +145,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('codex', 'gpt-6.2-sol', 'high'),
     'antigravity-acp': null,
     magpie: route('pi', `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, 'high'),
-    planes: ['worker', 'worker-deep', 'gatekeeper', 'deep-reasoner', 'harness-evaluator'],
+    planes: ['worker', 'gatekeeper', 'deep-reasoner', 'harness-evaluator'],
   }),
   luna: defineModel({
     id: 'luna',

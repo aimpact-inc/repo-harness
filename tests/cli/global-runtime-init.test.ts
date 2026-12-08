@@ -180,6 +180,7 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     const { council: _council, 'worker-opus': workerOpus, 'worker-neon': workerNeon, 'worker-neon-deep': _deep, routing, ...rest } = PI_ACP_SEATS;
     const legacySeats = {
       ...rest,
+      'worker-deep': DEFAULT_SEATS_CONFIG.worker,
       planner: { runtime: 'claude', model: 'opus', advisor_model: null, effort: 'high', tools: ['net', 'read', 'shell'], fleet: ['deep-reasoner', 'explorer'] },
       'worker-important': { ...workerOpus, fleet: ['deep-reasoner', 'explorer'] },
       'worker-important-fast': { ...workerNeon, fleet: ['deep-reasoner', 'explorer'] },
@@ -214,7 +215,9 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     expect(parsed.seats.advisor).toEqual({ ...rest.advisor, runtime: 'claude', model: 'sonnet', fleet: ['deep-reasoner', 'explorer'] });
     expect(parsed.seats['worker-neon-deep']).toBeNull();
     expect(parsed.seats.routing).toEqual({ ...DEFAULT_SEATS_CONFIG.routing,
-      important_deep: ['worker-opus', 'worker-neon', 'worker-deep'], simple_deep: ['worker-neon', 'worker-deep'] });
+      important_deep: ['worker-opus', 'worker-neon', 'worker-deep'],
+      important_fast: ['worker-opus', 'worker-neon', 'worker', 'worker-light'],
+      simple_deep: ['worker-neon', 'worker-deep'] });
     expect(parsed.seats.pi_sub_agent_models).toEqual({ explorer: 'custom/model' });
     expect(migrateSeatsConfiguration(env)).toBe(false);
     expect(readFileSync(path, 'utf8')).toBe(migrated);
@@ -229,7 +232,14 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
     expect(migrateSeatsConfiguration(env)).toBe(true);
     const backfilled = JSON.parse(readFileSync(path, 'utf8')).seats;
     expect(backfilled['worker-neon']).toEqual(DEFAULT_SEATS_CONFIG['worker-neon']);
+    expect(backfilled['worker-deep']).toBeNull();
     expect(backfilled['worker-neon-deep']).toBeNull();
+    expect(backfilled.routing).toEqual({
+      ...DEFAULT_SEATS_CONFIG.routing,
+      important_deep: ['worker-opus'],
+      simple_deep: ['worker-opus'],
+      simple_fast: ['worker'],
+    });
     expect(backfilled.advisor).toEqual(PI_ACP_SEATS.advisor);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
@@ -351,6 +361,7 @@ test('update adds a null Neon deep seat and preserves saved routes with a Neon h
       REPO_HARNESS_HOME: directory, REPO_HARNESS_BUN_EXECUTABLE: bun };
     const { 'worker-neon-deep': _deep, ...native } = NATIVE_SEATS_PRESET;
     const seats = { ...native,
+      'worker-deep': native.worker,
       'worker-light': { ...PI_ACP_SEATS['worker-light']!, model: 'magpie/group/deepseek-v4.1-flash' },
       routing: { ...native.routing, important_deep: ['worker-deep', 'worker-neon', 'worker-opus'],
         simple_deep: ['worker-deep'], important_fast: ['worker-neon'], simple_fast: ['worker'] },

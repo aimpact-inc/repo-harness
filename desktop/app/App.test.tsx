@@ -12,6 +12,7 @@ import type { BoardSeatsV1 } from "@rh/core/board/parents";
 import {
   DEFAULT_SEATS_CONFIG,
   SEAT_IDS,
+  isOptionalSeat,
   type SeatsSettingsV1,
 } from "@rh/core/board/seats-settings";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
@@ -40,7 +41,7 @@ import {
 } from "./features/board/office-scene";
 import { sceneAgent } from "./features/board/office-sprites";
 import { officeSetupRows } from "./features/board/OfficeSetupChecklist";
-import { setSeatRuntime } from "./features/board/seats-api";
+import { setOptionalSeat, setSeatRuntime, workerDeepStarter } from "./features/board/seats-api";
 import { directoryTree, docsLink } from "./features/docs/docs-api";
 import { orderChecks, skillCell } from "./features/setup/setup-api";
 import { cleanupCommand, formatBytes, selectionDigest } from "./features/worktrees/worktrees-api";
@@ -504,6 +505,39 @@ describe("Batch 3B pure helpers", () => {
     const next = setSeatRuntime(DEFAULT_SEATS_CONFIG, "worker", "codex", ranges);
     expect(next.worker.runtime).toBe("codex");
     expect(next.worker.tools).toContain("shell");
+    expect(DEFAULT_SEATS_CONFIG["worker-deep"]).toBeNull();
+    expect(isOptionalSeat("worker-deep")).toBe(true);
+    const starter = workerDeepStarter({
+      ...ranges,
+      seats: {
+        ...ranges.seats,
+        "worker-deep": {
+          models: [
+            { runtime: "claude", model: "opus" },
+            { runtime: "codex", model: "gpt-6.2-astra", effort: "medium" },
+          ],
+          fleet: ["explorer"],
+          tools: ["read", "edit", "shell"],
+        },
+      },
+    });
+    expect(starter).toMatchObject({ runtime: "claude", model: "opus", fleet: ["explorer"] });
+    expect(starter?.tools).toContain("edit");
+    const cleared = setOptionalSeat(
+      {
+        ...DEFAULT_SEATS_CONFIG,
+        "worker-deep": starter,
+        routing: { ...DEFAULT_SEATS_CONFIG.routing, important_deep: ["worker-opus", "worker-deep"] },
+      },
+      "worker-deep",
+      null,
+    );
+    expect(cleared["worker-deep"]).toBeNull();
+    expect(cleared.routing.important_deep).toEqual(["worker-opus"]);
+    expect(translate("en", "seats.worker.duty")).toContain("Fast Tier A");
+    expect(translate("en", "seats.worker-deep.duty")).toContain("Optional Tier-S");
+    expect(translate("en", "seats.worker-light.duty")).toContain("Fast Tier B");
+    expect(translate("zh", "seats.worker-deep.count")).toContain("可不配");
   });
 
   test("itemStage and officeSetupRows derive stage and setup diagnostics accurately", () => {

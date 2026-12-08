@@ -101,6 +101,7 @@ import {
   setSeatRole,
   setSeatRuntime,
   setSeatTool,
+  workerDeepStarter,
   type SeatOverridesController,
   type SeatsSettingsForm,
 } from "./seats-api";
@@ -568,6 +569,7 @@ function SeatCard(props: {
         props.form.draft()!["worker-neon"].runtime,
       );
     }
+    if (s === "worker-deep") return workerDeepStarter(props.settings.ranges);
     if (s === "council") return councilStarter(props.settings.ranges);
     return GATEKEEPER_FALLBACK_STARTER;
   });

@@ -34,7 +34,7 @@ const DEEPSEEK_FLASH = catalogEntry('deepseek-v4.1-flash', 'magpie');
 export function agySeatStarter(seat: SeatId): SeatModelEntryV1 {
   if (seat === 'council') return AGY_COUNCIL_STARTER;
   if (seat === 'advisor') return AGY_ADVISOR_STARTER;
-  if (seat === 'worker-neon-deep') return AGY_NEON_XHIGH_ENTRY;
+  if (seat === 'worker-neon-deep' || seat === 'worker-deep') return AGY_NEON_XHIGH_ENTRY;
   if (seat === 'worker-light' || (isReviewSeat(seat) && seat !== 'gatekeeper')) return AGY_HYDROGEN_ENTRY;
   return AGY_NEON_HIGH_ENTRY;
 }
@@ -51,7 +51,9 @@ const WORKER = Object.freeze([
   ...AGY_HYDROGEN_VARIANTS,
   PI_HYDROGEN,
 ]);
-const BACKEND_WORKER = Object.freeze([...WORKER, Object.freeze({ ...ASTRA, effort: 'medium' })]);
+const NATIVE_ASTRA_WORKER = Object.freeze({ ...ASTRA, effort: 'medium' });
+const BACKEND_WORKER = Object.freeze([...WORKER, NATIVE_ASTRA_WORKER]);
+const DEEP_WORKER = Object.freeze([OPUS, AGY_NEON_XHIGH_ENTRY, NEON, NATIVE_ASTRA_WORKER]);
 const REVIEW = Object.freeze([
   PI_SOL,
   SOL,
@@ -74,7 +76,7 @@ export const SEAT_RECOMMENDED_MODELS: Readonly<Record<BuiltinSeatId, readonly Se
   advisor: Object.freeze([OPUS, ...AGY_NEON_VARIANTS, NEON, FABLE, CARBON]),
   council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, PI_ASTRA, ASTRA]),
   worker: BACKEND_WORKER,
-  'worker-deep': BACKEND_WORKER,
+  'worker-deep': DEEP_WORKER,
   'worker-opus': WORKER,
   'worker-neon': WORKER,
   'worker-neon-deep': WORKER,
