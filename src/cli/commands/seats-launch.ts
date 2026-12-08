@@ -350,6 +350,7 @@ export async function seatTabLaunch(
     ...(launch.tab === null ? {} : { name: launch.tab }),
     folder: input.cwd,
     focus: input.focus,
+    ...(labels.repositoryId === undefined ? {} : { repositoryId: labels.repositoryId }),
     ...(preferredTerminals === undefined ? {} : { preferredTerminals }),
     ...(agy ? { argv: [...launch.argv, '-i', input.task] }
       : review ? { argv: jsonlReviewLaunchArgv(launch.argv, input.task) }
@@ -386,6 +387,8 @@ interface SeatPlacementRequest {
   readonly task?: string;
   readonly focus?: boolean;
   readonly preferredTerminals?: readonly string[];
+  /** Optional GitHub numeric repository ID (`repo-harness.repository`) for live-seat space cross-checking (#4174). */
+  readonly repositoryId?: string;
 }
 
 const sanitizePlacement = (raw: Record<string, unknown>, privateTask: boolean): Record<string, unknown> => (
@@ -407,7 +410,10 @@ export function openSeatTab(
   let space: string;
   let tabs: readonly HerdrAppTab[];
   try {
-    ({ id: space, tabs } = resolveRepositorySpace(request.folder, { env }));
+    ({ id: space, tabs } = resolveRepositorySpace(request.folder, {
+      env,
+      ...(request.repositoryId === undefined ? {} : { repositoryId: request.repositoryId }),
+    }));
   } catch (error) {
     if (!(error instanceof HerdrCoreError)) throw error;
     // `herdr-app ls` is read-only: no tab or split request was sent yet.

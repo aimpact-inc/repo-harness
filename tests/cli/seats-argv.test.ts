@@ -2713,6 +2713,10 @@ if (cmd === 'tab.new') {
         writeFileSync(join(home, ".pi", "agent", "extensions", "magpie.ts"), "");
         writeFileSync(join(piBin, "pi"), "#!/bin/sh\nexit 0\n");
         writeFileSync(join(bin, "hc"), `#!/bin/sh\nprintf 'hc %s\\n' "$*" >> "${log}"\n`
+          + `if [ "$1" = "connect" ]; then\n`
+          + `  cat >/dev/null\n`
+          + `  if [ -n "$FAKE_HC_CONNECT_JSON" ]; then printf '%s\\n' "$FAKE_HC_CONNECT_JSON"; else printf '%s\\n' '{"jsonrpc":"2.0","id":1,"result":{"hidden_finished":0,"machines":[],"terminals":[]}}'; fi\n`
+          + `  exit 0\nfi\n`
           + `if [ "$4" = "t9" ]; then\n`
           + `  printf '%s' '{"address":"t9","state":"live","turn":0,"status":{"state":"idle","app":"pi"},"labels":{"repo-harness.repository":"1186405141","repo-harness.seat":"worker","repo-harness.issue":"1473","repo-harness.parent":"1000"}}'\n`
           + `  exit 0\nfi\n`
@@ -2777,6 +2781,35 @@ if (cmd === 'tab.new') {
         // No herdr-app on PATH: no request was sent, so the tab surely does not exist.
         const absent = seats({ PATH: `${piBin}${delimiter}${join(home, ".quota-bin")}${delimiter}${dirname(process.execPath)}${delimiter}/bin${delimiter}/usr/bin` }, ["launch", ...launchArgs]);
         expect([absent.status, absent.error, absent.calls]).toEqual([1, "seat_tab_failed", []]);
+
+        // Round-2 P1 (#4174): seats launch forwards --repository-id through openSeatTab to resolveRepositorySpace so a
+        // HOME-launched foreign advisor in a second linked worktree space is rejected instead of beating the clean space.
+        const worktree2 = join(home, "rh-wt2");
+        git(repo, "worktree", "add", "-b", "wt2", worktree2);
+        const tabOf = (id: string, terms: readonly string[]) => [{
+          id, name: "1", active: true,
+          terminals: terms.map((terminal, idx) => ({ terminal, pane: `${id}-p${idx + 1}`, name: null, status: null, app: null })),
+        }];
+        const spWt1 = { id: "sp-wt1", name: "wt1", folder: worktree, machine: null, active: true, tabs: tabOf("tb-wt1", ["t1"]) };
+        const spWt2 = { id: "sp-wt2", name: "wt2", folder: worktree2, machine: null, active: false, tabs: tabOf("tb-wt2", ["t2", "t3"]) };
+        const connectReply = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            hidden_finished: 0,
+            machines: [],
+            terminals: [
+              { address: "t1", state: "live", labels: {}, cwd: worktree, foreground: { pid: 11, name: "zsh", argv: ["zsh"], cwd: home } },
+              { address: "t2", state: "live", labels: {}, cwd: worktree2, foreground: { pid: 12, name: "zsh", argv: ["zsh"], cwd: worktree2 } },
+              { address: "t3", state: "live", labels: { "repo-harness.repository": "2222222222", "repo-harness.seat": "advisor" }, cwd: home, foreground: { pid: 13, name: "zsh", argv: ["zsh"], cwd: otherRepo } },
+            ],
+          },
+        });
+        const forwarded = seats({ ...layout(spWt2, spWt1), FAKE_HC_CONNECT_JSON: connectReply }, ["launch", ...launchArgs]);
+        expect([forwarded.status, forwarded.status === 0 ? JSON.parse(forwarded.stdout).space : forwarded.error]).toEqual([0, "sp-wt1"]);
+        const onlyForeignAdvisor = seats({ ...layout(spWt2), FAKE_HC_CONNECT_JSON: connectReply }, ["launch", ...launchArgs]);
+        expect([onlyForeignAdvisor.status, onlyForeignAdvisor.error]).toEqual([1, "seat_space_conflict"]);
+        expect(onlyForeignAdvisor.calls.some(line => line.startsWith("herdr-app do"))).toBe(false);
       });
     });
   });
