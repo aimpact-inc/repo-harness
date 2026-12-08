@@ -1130,6 +1130,16 @@ describe('state architecture boundary checker', () => {
         "import { execSync } from 'node:child_process';\nexport function run(flag: boolean) { const maybe = flag ? { shell: '/bin/sh' } : {}; execSync('echo # agy && agy --version', { shell: 'cmd.exe', ...maybe }); }\n",
         'src/effects/board/seats-catalog.ts',
       ],
+      [
+        'src/cli/commands/r4-exec-conditional-default-shell.ts',
+        "import { execSync } from 'node:child_process';\nexport function probe(usePosix = false) { return execSync('echo # ready && agy --version', usePosix ? { shell: '/bin/sh' } : {}); }\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-exec-conditional-undef-shell.ts',
+        "import { execSync } from 'node:child_process';\nexport function probe(usePosix = false) { return execSync('echo # ready && codex --version', usePosix ? { shell: '/bin/sh' } : { shell: undefined }); }\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
     ] as const;
 
     const { result } = await checkWith((root) => {
@@ -1145,6 +1155,9 @@ describe('state architecture boundary checker', () => {
           "execSync('echo # agy && agy --version', { ...posixBase, encoding: 'utf8' });",
           'export function withUnknownSpread(opts: Record<string, unknown>) {',
           "  execSync('echo # agy && agy --version', { ...opts, shell: '/bin/sh' });",
+          '}',
+          'export function bothPosix(flag: boolean) {',
+          "  execSync('echo # ready && agy --version', flag ? { shell: '/bin/sh' } : { shell: '/bin/bash' });",
           '}',
           "spawnSync('agy --version', [], { shell: false });",
           "execSync('command -v agy', { shell: '/bin/sh' });",
@@ -1241,6 +1254,16 @@ describe('state architecture boundary checker', () => {
         "import { spawnSync } from 'node:child_process';\nexport function probe(flag: boolean) { let cmd = 'agy'; outer: { if (flag) break outer; cmd = 'git'; } spawnSync(cmd, ['--version']); }\n",
         'src/effects/board/seats-catalog.ts',
       ],
+      [
+        'src/cli/commands/r4-computed-key-preserve.ts',
+        "import { spawnSync } from 'node:child_process';\nexport function probe(useAgy: boolean) { const targets = { command: 'agy', path: 'git' }; return spawnSync(targets[useAgy ? 'command' : 'path'], ['--version']); }\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-computed-key-spread.ts',
+        "import { spawnSync } from 'node:child_process';\nexport function probe(useHc: boolean) { const base = { command: 'hc', path: 'git' }; const merged = { ...base, path: 'ls' }; return spawnSync(merged[useHc ? 'command' : 'path'], ['--version']); }\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
     ] as const;
 
     const { result } = await checkWith((root) => {
@@ -1283,6 +1306,11 @@ describe('state architecture boundary checker', () => {
           "  var v = 'pi';",
           "  { var v = 'git'; }",
           "  spawnSync(v, ['status']);",
+          '}',
+          'export function computedKeyOverwritten(flag: boolean) {',
+          "  const base = { command: 'agy', path: 'git' };",
+          "  const merged = { ...base, command: 'ls' };",
+          "  spawnSync(merged[flag ? 'command' : 'path'], ['status']);",
           '}',
           '',
         ].join('\n'),

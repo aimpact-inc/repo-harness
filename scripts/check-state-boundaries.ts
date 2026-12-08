@@ -891,20 +891,19 @@ function reachingForIdentifier(expr: Identifier, scopeNode: Node, ctx: HostCliCt
   return { binding: b, values: reachingValues(b.decl, expr.text, scopeNode, ctx, visited, b.steps, b.kind === 'var' ? b.forOfExpr : undefined) };
 }
 
-function resolveObjectPropertyValues(objNode: Node, keys: readonly string[], scopeNode: Node, ctx: HostCliCtx, visited: Set<Node>): ObjectPropLookup {
+function resolveSingleObjectKey(objNode: Node, key: string, scopeNode: Node, ctx: HostCliCtx, visited: Set<Node>): ObjectPropLookup {
   const expr = unwrapValueExpression(objNode);
   if (isObjectLiteralExpression(expr)) {
-    const wanted = new Set(keys);
     let current: ScopedArg[] = [], hasUnknownOverride = false, definitelyPresent = false;
     for (const prop of expr.properties) {
       if (isPropertyAssignment(prop) || isShorthandPropertyAssignment(prop)) {
         const names = isPropertyAssignment(prop) ? propertyKeyNames(prop.name, scopeNode, ctx, visited) : (isIdentifier(prop.name) ? [prop.name.text] : []);
-        if (names.some((n) => wanted.has(n))) {
+        if (names.includes(key)) {
           const val: ScopedArg = { node: isPropertyAssignment(prop) ? prop.initializer : prop.name, scope: scopeNode };
           if (names.length === 1) { current = [val]; hasUnknownOverride = false; definitelyPresent = true; } else current.push(val);
         }
       } else if (ast.isSpreadAssignment(prop)) {
-        const sub = resolveObjectPropertyValues(prop.expression, keys, scopeNode, ctx, visited);
+        const sub = resolveSingleObjectKey(prop.expression, key, scopeNode, ctx, visited);
         if (sub.resolvedObject) {
           if (sub.definitelyPresent) { current = [...sub.values]; hasUnknownOverride = sub.hasUnknownOverride; definitelyPresent = true; }
           else { current.push(...sub.values); if (sub.hasUnknownOverride) hasUnknownOverride = true; }
@@ -915,7 +914,7 @@ function resolveObjectPropertyValues(objNode: Node, keys: readonly string[], sco
   }
   const branches = branchSubexpressions(expr);
   if (branches) {
-    const subs = branches.map((b) => resolveObjectPropertyValues(b, keys, scopeNode, ctx, visited));
+    const subs = branches.map((b) => resolveSingleObjectKey(b, key, scopeNode, ctx, visited));
     const isAnd = isBinaryExpression(expr) && expr.operatorToken.kind === SyntaxKind.AmpersandAmpersandToken;
     return { values: subs.flatMap((s) => s.values), resolvedObject: subs.every((s) => s.resolvedObject), hasUnknownOverride: subs.some((s) => s.hasUnknownOverride), definitelyPresent: !isAnd && subs.every((s) => s.definitelyPresent) };
   }
@@ -926,7 +925,7 @@ function resolveObjectPropertyValues(objNode: Node, keys: readonly string[], sco
     let resolvedObject = true, hasUnknownOverride = false, definitelyPresent = true;
     for (const c of hit.values) {
       if (c.kind !== 'expr' || c.fromDestructuredProps || visited.has(c.node)) { resolvedObject = false; hasUnknownOverride = true; definitelyPresent = false; continue; }
-      const sub = withVisited(visited, c.node, () => resolveObjectPropertyValues(c.node, keys, c.node, ctx, visited));
+      const sub = withVisited(visited, c.node, () => resolveSingleObjectKey(c.node, key, c.node, ctx, visited));
       values.push(...sub.values);
       if (!sub.resolvedObject) resolvedObject = false;
       if (sub.hasUnknownOverride) hasUnknownOverride = true;
@@ -935,6 +934,14 @@ function resolveObjectPropertyValues(objNode: Node, keys: readonly string[], sco
     return { values, resolvedObject, hasUnknownOverride, definitelyPresent };
   }
   return { values: [], resolvedObject: false, hasUnknownOverride: true, definitelyPresent: false };
+}
+
+function resolveObjectPropertyValues(objNode: Node, keys: readonly string[], scopeNode: Node, ctx: HostCliCtx, visited: Set<Node>): ObjectPropLookup {
+  const uniqueKeys = [...new Set(keys)];
+  if (uniqueKeys.length === 0) return { values: [], resolvedObject: false, hasUnknownOverride: true, definitelyPresent: false };
+  if (uniqueKeys.length === 1) return resolveSingleObjectKey(objNode, uniqueKeys[0]!, scopeNode, ctx, visited);
+  const subs = uniqueKeys.map((k) => resolveSingleObjectKey(objNode, k, scopeNode, ctx, visited));
+  return { values: subs.flatMap((s) => s.values), resolvedObject: subs.every((s) => s.resolvedObject), hasUnknownOverride: subs.some((s) => s.hasUnknownOverride), definitelyPresent: subs.every((s) => s.definitelyPresent) };
 }
 
 function expandElements(items: readonly Node[], scopeNode: Node, ctx: HostCliCtx, visited: Set<Node>, allowPartialEmpty: boolean): Array<readonly ScopedArg[]> | null {
@@ -1609,7 +1616,7 @@ function resolveSpawnTargets(exprNode: Node, scopeNode: Node, ctx: HostCliCtx, v
   return [];
 }
 
-function resolveShellOption(optionsArg: ScopedArg | undefined, ctx: HostCliCtx, visited: Set<Node>): { readonly enabled: boolean; readonly dialect: ShellDialect } | null {
+function resolveShellOption(optionsArg: ScopedArg | undefined, ctx: HostCliCtx, visited: Set<Node>, defaultShellEnabled = false): { readonly enabled: boolean; readonly dialect: ShellDialect } | null {
   if (!optionsArg) return null;
   const expr = unwrapValueExpression(optionsArg.node);
   if (isFunctionLikeNode(expr) || ast.isArrayLiteralExpression(expr)) return null;
@@ -1625,7 +1632,8 @@ function resolveShellOption(optionsArg: ScopedArg | undefined, ctx: HostCliCtx, 
     return { enabled: true, dialect: dialects.size === 1 ? [...dialects][0]! : 'both' as ShellDialect };
   });
   if (!lookup.hasUnknownOverride) {
-    if (infos.every((i) => !i.enabled)) return { enabled: false, dialect: 'both' };
+    if (!defaultShellEnabled && infos.every((i) => !i.enabled)) return { enabled: false, dialect: 'both' };
+    if (defaultShellEnabled && (!lookup.definitelyPresent || infos.some((i) => !i.enabled))) return { enabled: true, dialect: 'both' };
     const dialects = new Set(infos.filter((i) => i.enabled).map((i) => i.dialect));
     if (dialects.size === 1) return { enabled: true, dialect: [...dialects][0]! };
   }
@@ -1649,7 +1657,7 @@ function checkHostCliDirectSpawns(repoRoot: string, files: Iterable<string>, sou
           if (!firstArg) continue;
           let cli: HostCliName | null = null;
           if (target.kind === 'Bun.spawn' || target.kind === 'Bun.spawnSync') cli = resolveBunSpawnTarget(firstArg.node, firstArg.scope, ctx, new Set<Node>());
-          else if (target.kind === 'exec' || target.kind === 'execSync') cli = resolveHostCliExpr(firstArg.node, firstArg.scope, ctx, true, resolveShellOption(effectiveArgs[1], ctx, new Set<Node>())?.dialect ?? 'both', new Set<Node>());
+          else if (target.kind === 'exec' || target.kind === 'execSync') cli = resolveHostCliExpr(firstArg.node, firstArg.scope, ctx, true, resolveShellOption(effectiveArgs[1], ctx, new Set<Node>(), true)?.dialect ?? 'both', new Set<Node>());
           else {
             const shellOpt = resolveShellOption(effectiveArgs[2], ctx, new Set<Node>()) ?? resolveShellOption(effectiveArgs[1], ctx, new Set<Node>());
             if (shellOpt?.enabled) {
