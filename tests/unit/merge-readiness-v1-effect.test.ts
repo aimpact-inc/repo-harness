@@ -1393,7 +1393,12 @@ describe('Superseding same-workflow Actions check runs', () => {
     options: { readonly calls?: string[][] } = {},
   ): NonNullable<PublicationReadinessInput['gh_runner']> {
     const base = passingGh();
-    const runById = new Map(fixtures.map(fixture => [fixture.run_id, fixture]));
+    const runsById = new Map<number, ActionsCheckFixture[]>();
+    for (const fixture of fixtures) {
+      const existing = runsById.get(fixture.run_id);
+      if (existing === undefined) runsById.set(fixture.run_id, [fixture]);
+      else existing.push(fixture);
+    }
     return (args) => {
       options.calls?.push([...args]);
       const path = args[1] ?? '';
@@ -1406,8 +1411,10 @@ describe('Superseding same-workflow Actions check runs', () => {
             head_sha: HEAD,
             status: fixture.status,
             conclusion: fixture.conclusion,
-            started_at: fixture.started_at ?? fixture.created_at ?? null,
-            completed_at: fixture.completed_at ?? (fixture.status === 'completed' ? fixture.created_at ?? null : null),
+            started_at: fixture.started_at === undefined ? (fixture.created_at ?? null) : fixture.started_at,
+            completed_at: fixture.completed_at === undefined
+              ? (fixture.status === 'completed' ? fixture.created_at ?? null : null)
+              : fixture.completed_at,
             check_suite: { id: fixture.check_suite_id },
             details_url: fixture.link ?? `https://github.com/example/repo-harness/actions/runs/${fixture.run_id}/job/${fixture.job_id}`,
             app: fixture.app === undefined ? { id: 15368, slug: 'github-actions' } : fixture.app,
@@ -1416,7 +1423,8 @@ describe('Superseding same-workflow Actions check runs', () => {
       }
       const runMatch = /^repos\/example\/repo-harness\/actions\/runs\/(\d+)$/u.exec(path);
       if (runMatch) {
-        const fixture = runById.get(Number(runMatch[1]));
+        const group = runsById.get(Number(runMatch[1]));
+        const fixture = group?.[0];
         if (fixture !== undefined) {
           return json({
             id: fixture.run_id,
@@ -1434,18 +1442,20 @@ describe('Superseding same-workflow Actions check runs', () => {
       }
       const jobsMatch = /^repos\/example\/repo-harness\/actions\/runs\/(\d+)\/attempts\/1\/jobs\?per_page=100$/u.exec(path);
       if (jobsMatch) {
-        const fixture = runById.get(Number(jobsMatch[1]));
-        if (fixture !== undefined) {
+        const group = runsById.get(Number(jobsMatch[1]));
+        if (group !== undefined) {
+          // Place higher-ID jobs first when multiple jobs share a run to verify job-ID lookup.
+          const ordered = [...group].sort((a, b) => b.job_id - a.job_id);
           return json({
-            total_count: 1,
-            jobs: [{
+            total_count: ordered.length,
+            jobs: ordered.map(fixture => ({
               id: fixture.job_id,
               name: fixture.name ?? REQUIRED_CI,
               status: fixture.status,
               conclusion: fixture.conclusion,
               steps: [{ name: 'Verify', number: 1, status: fixture.status, conclusion: fixture.conclusion }],
               check_run_url: null,
-            }],
+            })),
           });
         }
       }
@@ -1609,5 +1619,84 @@ describe('Superseding same-workflow Actions check runs', () => {
       attention_owner: 'external',
       detail: 'required check run does not bind this PR/head/base',
     }]);
+  });
+
+  test.each([
+    ['failure', 'completed', 'failure', 'checks_failed', true],
+    ['queued', 'queued', null, 'checks_pending', false],
+    ['cancelled', 'completed', 'cancelled', 'checks_failed', true],
+    ['skipped', 'completed', 'skipped', 'checks_failed', false],
+  ] as const)(
+    '7. same-run distinct jobs sharing a check name keep every distinct job (%s sibling beside higher-ID pass)',
+    (_label, siblingStatus, siblingConclusion, expectedBlocker, expectsFailureEvidence) => {
+      const siblingJob: ActionsCheckFixture = {
+        ...draftFail,
+        id: 7001,
+        run_id: 101,
+        job_id: 4001,
+        check_suite_id: 301,
+        status: siblingStatus,
+        conclusion: siblingConclusion,
+      };
+      const passingJob: ActionsCheckFixture = {
+        ...draftFail,
+        id: 7002,
+        run_id: 101,
+        job_id: 4002,
+        check_suite_id: 301,
+        status: 'completed',
+        conclusion: 'success',
+      };
+      const verdict = collectPullRequestMergeReadiness({
+        ...input,
+        gh_runner: multiRunGh([siblingJob, passingJob]),
+      });
+      expect(verdict.ready).toBe(false);
+      expect(verdict.blockers.map(blocker => blocker.code)).toEqual([expectedBlocker]);
+      if (expectsFailureEvidence) {
+        expect(verdict.check_failures).toHaveLength(1);
+        expect(verdict.check_failures[0]?.failed).toMatchObject({ run_id: 101, job_id: 4001 });
+      }
+    },
+  );
+
+  test('8. untimestamped older mock run does not reverse timestamped ordering between newer runs', () => {
+    const newerTimestampFail: ActionsCheckFixture = {
+      ...draftFail,
+      id: 7001,
+      run_id: 101,
+      job_id: 4001,
+      check_suite_id: 301,
+      conclusion: 'failure',
+      created_at: '2026-12-08T12:57:00Z',
+    };
+    const olderTimestampPass: ActionsCheckFixture = {
+      ...readyPass,
+      id: 7002,
+      run_id: 102,
+      job_id: 4002,
+      check_suite_id: 302,
+      conclusion: 'success',
+      created_at: '2026-12-08T12:31:00Z',
+    };
+    const untimestampedMock: ActionsCheckFixture = {
+      ...draftFail,
+      id: 7000,
+      run_id: 100,
+      job_id: 4000,
+      check_suite_id: 300,
+      conclusion: 'success',
+      created_at: null,
+      started_at: null,
+      completed_at: null,
+    };
+    const verdict = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: multiRunGh([newerTimestampFail, olderTimestampPass, untimestampedMock]),
+    });
+    expect(verdict.ready).toBe(false);
+    expect(verdict.blockers.map(blocker => blocker.code)).toEqual(['checks_failed']);
+    expect(verdict.check_failures).toHaveLength(1);
+    expect(verdict.check_failures[0]?.failed.run_id).toBe(101);
   });
 });

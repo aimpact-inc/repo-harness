@@ -259,6 +259,7 @@ function supersedeRequiredActionsCheckRuns(
       actions_run: cached.ok
         ? {
           run_id: link.run_id,
+          job_id: link.job_id,
           workflow_id: cached.facts.workflow_id,
           path: cached.facts.path,
           event: cached.facts.event,
@@ -601,7 +602,8 @@ function* checkEvidence(
   }
   const linked = pages.flat().find(job => job.id === link.job_id);
   if (!linked) reader.fail('provider_data_incomplete', 'required check job link does not resolve');
-  const linkedJobs = pages.map((page, index) => page.find(job => job.name === linked.name)
+  const linkedJobs = pages.map((page, index) => page.find(job => job.id === link.job_id)
+    ?? page.find(job => job.name === linked.name)
     ?? (index + 1 === run.run_attempt ? linked : undefined));
   if (linkedJobs.some(job => job === undefined)) {
     reader.fail('provider_data_incomplete', 'required check rerun did not preserve the failed job');

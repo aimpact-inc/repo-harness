@@ -14,6 +14,7 @@
 
 export interface SupersedingActionsRunMetadata {
   readonly run_id: number;
+  readonly job_id?: number | null;
   readonly workflow_id: number | null;
   readonly path: string;
   readonly event: string;
@@ -50,6 +51,7 @@ interface GroupableEntry {
   readonly index: number;
   readonly timestamp_ms: number | null;
   readonly run_id: number;
+  readonly job_id: number | null;
   readonly check_id: number;
 }
 
@@ -80,22 +82,48 @@ function groupableEntry<TCheck>(
       index,
       timestamp_ms: timestampMs,
       run_id: runId,
+      job_id: positiveSafeIntOrNull(run.job_id ?? null),
       check_id: positiveSafeIntOrNull(candidate.id) ?? -1,
     },
   };
 }
 
-function isNewer(candidate: GroupableEntry, current: GroupableEntry, compareTimestamp: boolean): boolean {
-  if (compareTimestamp && candidate.timestamp_ms !== current.timestamp_ms) {
-    return candidate.timestamp_ms! > current.timestamp_ms!;
-  }
+function isNewerTimestamped(candidate: GroupableEntry, current: GroupableEntry): boolean {
+  if (candidate.timestamp_ms !== current.timestamp_ms) return candidate.timestamp_ms! > current.timestamp_ms!;
+  if (candidate.run_id !== current.run_id) return candidate.run_id > current.run_id;
+  return candidate.check_id > current.check_id;
+}
+
+function isNewerById(candidate: GroupableEntry, current: GroupableEntry): boolean {
   if (candidate.run_id !== current.run_id) return candidate.run_id > current.run_id;
   return candidate.check_id > current.check_id;
 }
 
 /**
- * Keep every ungrouped candidate and ONLY the single newest check run within
- * each exact `(name, app_id, workflow_id, path, event)` Actions group.
+ * Pick the newest entry: select the best timestamped entry by (timestamp, run_id, check_id),
+ * select the best untimestamped entry by (run_id, check_id), and compare those two winners
+ * by (run_id, check_id) so an untimestamped mock run never reverses ordering between timestamped runs.
+ */
+function selectNewestEntry(entries: readonly GroupableEntry[]): GroupableEntry {
+  let bestTimestamped: GroupableEntry | null = null;
+  let bestUntimestamped: GroupableEntry | null = null;
+  for (const entry of entries) {
+    if (entry.timestamp_ms !== null) {
+      if (bestTimestamped === null || isNewerTimestamped(entry, bestTimestamped)) bestTimestamped = entry;
+    } else if (bestUntimestamped === null || isNewerById(entry, bestUntimestamped)) {
+      bestUntimestamped = entry;
+    }
+  }
+  if (bestTimestamped === null) return bestUntimestamped!;
+  if (bestUntimestamped === null) return bestTimestamped;
+  return isNewerById(bestUntimestamped, bestTimestamped) ? bestUntimestamped : bestTimestamped;
+}
+
+/**
+ * Keep every ungrouped candidate, and within each exact
+ * `(name, app_id, workflow_id, path, event)` Actions group keep every distinct
+ * job from the newest workflow run (applying the check-ID tie-breaker only to
+ * repeated observations of the same job ID).
  */
 export function selectSupersedingRequiredChecks<TCheck>(
   candidates: readonly SupersedingCheckCandidate<TCheck>[],
@@ -119,16 +147,32 @@ export function selectSupersedingRequiredChecks<TCheck>(
       keptIndices.add(entries[0]!.index);
       continue;
     }
-    // Compare timestamps only when every run in the group carries one; otherwise
-    // fall back to monotonic Actions run_id and check_id so an untimestamped
-    // queued mock run cannot lose to an older timestamped run.
-    const compareTimestamp = entries.every(entry => entry.timestamp_ms !== null);
-    let winner = entries[0]!;
-    for (let i = 1; i < entries.length; i++) {
-      const candidate = entries[i]!;
-      if (isNewer(candidate, winner, compareTimestamp)) winner = candidate;
+    const winningRunId = selectNewestEntry(entries).run_id;
+    const winningRunEntries = entries.filter(entry => entry.run_id === winningRunId);
+    const byJobId = new Map<number, GroupableEntry[]>();
+    for (const entry of winningRunEntries) {
+      if (entry.job_id === null) {
+        // Without a job ID we cannot prove two check runs observe the same job; keep all.
+        keptIndices.add(entry.index);
+        continue;
+      }
+      const existing = byJobId.get(entry.job_id);
+      if (existing === undefined) byJobId.set(entry.job_id, [entry]);
+      else existing.push(entry);
     }
-    keptIndices.add(winner.index);
+    for (const jobEntries of byJobId.values()) {
+      if (jobEntries.length === 1) {
+        keptIndices.add(jobEntries[0]!.index);
+        continue;
+      }
+      const winner = selectNewestEntry(jobEntries);
+      for (const entry of jobEntries) {
+        if (entry.index === winner.index
+          || (entry.timestamp_ms === winner.timestamp_ms && entry.check_id === winner.check_id)) {
+          keptIndices.add(entry.index);
+        }
+      }
+    }
   }
 
   const surviving: TCheck[] = [];

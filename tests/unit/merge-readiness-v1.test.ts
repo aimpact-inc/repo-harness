@@ -939,6 +939,7 @@ describe('selectSupersedingRequiredChecks', () => {
     completed_at: '2026-12-08T12:32:00Z',
     actions_run: {
       run_id: 101,
+      job_id: 4001,
       workflow_id: 10,
       path: '.github/workflows/ci.yml',
       event: 'pull_request',
@@ -947,35 +948,48 @@ describe('selectSupersedingRequiredChecks', () => {
     ...overrides,
   });
 
-  test('orders same-group runs by created_at descending (normalizing offsets), then run_id, then check.id', () => {
+  test('orders same-group runs by created_at descending (normalizing offsets), then run_id, and breaks check.id ties only for repeated observations of the same job', () => {
     // 20:57+08:00 === 12:57Z > 12:31Z
     expect(selectSupersedingRequiredChecks([
-      candidate('older', { id: 9999, actions_run: { run_id: 200, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:31:00Z' } }),
-      candidate('newer', { id: 1000, actions_run: { run_id: 100, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T20:57:00+08:00' } }),
+      candidate('older', { id: 9999, actions_run: { run_id: 200, job_id: 4001, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:31:00Z' } }),
+      candidate('newer', { id: 1000, actions_run: { run_id: 100, job_id: 4002, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T20:57:00+08:00' } }),
     ])).toEqual(['newer']);
 
     // Equal created_at breaks ties by run_id descending.
     expect(selectSupersedingRequiredChecks([
-      candidate('lower-run', { id: 9999, actions_run: { run_id: 101, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:31:00Z' } }),
-      candidate('higher-run', { id: 1000, actions_run: { run_id: 102, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:31:00Z' } }),
+      candidate('lower-run', { id: 9999, actions_run: { run_id: 101, job_id: 4001, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:31:00Z' } }),
+      candidate('higher-run', { id: 1000, actions_run: { run_id: 102, job_id: 4002, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:31:00Z' } }),
     ])).toEqual(['higher-run']);
 
-    // Equal created_at and run_id break ties by check.id descending.
+    // Repeated observations of the same run_id and job_id break ties by check.id descending.
     expect(selectSupersedingRequiredChecks([
       candidate('lower-id', { id: 5001 }),
       candidate('higher-id', { id: 5002 }),
     ])).toEqual(['higher-id']);
+
+    // Distinct job IDs in the newest workflow run are ALL kept (while older runs are superseded).
+    expect(selectSupersedingRequiredChecks([
+      candidate('older-run', { id: 6001, actions_run: { run_id: 100, job_id: 3001, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:20:00Z' } }),
+      candidate('job-4001-fail', { id: 7001, actions_run: { run_id: 101, job_id: 4001, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:31:00Z' } }),
+      candidate('job-4002-pass', { id: 7002, actions_run: { run_id: 101, job_id: 4002, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:31:00Z' } }),
+    ])).toEqual(['job-4001-fail', 'job-4002-pass']);
+
+    // Missing job IDs in the newest workflow run stay fail-closed (all kept).
+    expect(selectSupersedingRequiredChecks([
+      candidate('missing-job-1', { id: 7001, actions_run: { run_id: 101, job_id: null, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:31:00Z' } }),
+      candidate('missing-job-2', { id: 7002, actions_run: { run_id: 101, job_id: undefined, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:31:00Z' } }),
+    ])).toEqual(['missing-job-1', 'missing-job-2']);
   });
 
-  test('falls back to started_at ?? completed_at, then run_id when created_at is absent', () => {
+  test('falls back to started_at ?? completed_at and never lets an untimestamped run reverse ordering between timestamped runs', () => {
     expect(selectSupersedingRequiredChecks([
       candidate('older-started', {
         started_at: '2026-12-08T12:31:00Z', completed_at: null,
-        actions_run: { run_id: 101, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: null },
+        actions_run: { run_id: 101, job_id: 4001, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: null },
       }),
       candidate('newer-completed', {
         started_at: null, completed_at: '2026-12-08T12:57:00Z',
-        actions_run: { run_id: 102, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: null },
+        actions_run: { run_id: 102, job_id: 4002, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: null },
       }),
     ])).toEqual(['newer-completed']);
 
@@ -983,13 +997,34 @@ describe('selectSupersedingRequiredChecks', () => {
     expect(selectSupersedingRequiredChecks([
       candidate('older-fail', {
         started_at: '2026-12-08T12:31:00Z', completed_at: '2026-12-08T12:32:00Z',
-        actions_run: { run_id: 101, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: null },
+        actions_run: { run_id: 101, job_id: 4001, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: null },
       }),
       candidate('newer-queued', {
         started_at: null, completed_at: null,
-        actions_run: { run_id: 102, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: null },
+        actions_run: { run_id: 102, job_id: 4002, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: null },
       }),
     ])).toEqual(['newer-queued']);
+
+    // Adding an older untimestamped run (100) must NOT reverse timestamped winner 101 (12:57Z) vs 102 (12:31Z).
+    const run101 = candidate('run-101-newer-ts', {
+      id: 7001,
+      actions_run: { run_id: 101, job_id: 4001, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:57:00Z' },
+    });
+    const run102 = candidate('run-102-older-ts', {
+      id: 7002,
+      actions_run: { run_id: 102, job_id: 4002, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: '2026-12-08T12:31:00Z' },
+    });
+    const run100Untimestamped = candidate('run-100-untimestamped', {
+      id: 7000, started_at: null, completed_at: null,
+      actions_run: { run_id: 100, job_id: 4000, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: null },
+    });
+    const run103Untimestamped = candidate('run-103-untimestamped', {
+      id: 7003, started_at: null, completed_at: null,
+      actions_run: { run_id: 103, job_id: 4003, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request', created_at: null },
+    });
+    expect(selectSupersedingRequiredChecks([run101, run102, run100Untimestamped])).toEqual(['run-101-newer-ts']);
+    expect(selectSupersedingRequiredChecks([run100Untimestamped, run102, run101])).toEqual(['run-101-newer-ts']);
+    expect(selectSupersedingRequiredChecks([run101, run102, run103Untimestamped])).toEqual(['run-103-untimestamped']);
   });
 
   test('keeps ungrouped candidates fail-closed (null workflow_id, unverified run, non-Actions, status, malformed timestamp)', () => {
