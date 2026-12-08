@@ -1392,6 +1392,45 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
   for (const tc of targetAnchoredNonGitCases) {
     expect(resolveLive(tc.spaces, tc.terminals, repoX).id, tc.label).toBe('sp-a');
   }
+  // Round-2 P1 (#4201 foreign-seat-exception-outranks-clean-space): a space relying on the target-anchored non-Git
+  // foreign-seat waiver must rank below any clean eligible space (even a primary space whose shell is at $HOME).
+  const waivedForeignRankingCases: ReadonlyArray<{
+    readonly label: string;
+    readonly spaces: readonly unknown[];
+    readonly terminals: readonly unknown[];
+  }> = [
+    {
+      label: 'linked worktree with unlabeled W shell + HOME-launched B advisor visiting W loses to clean primary A space with shell at $HOME',
+      spaces: [
+        mkSpace('sp-w', 'wt-a', worktreeX, ['t32', 't33'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t30']),
+        mkSpace('sp-b', 'repo-b', repoY, ['t31']),
+      ],
+      terminals: [
+        liveTerm('t30', { cwd: repoX, foregroundCwd: nonGit }),
+        liveTerm('t31', { cwd: repoY, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
+        liveTerm('t32', { cwd: worktreeX, foregroundCwd: worktreeX }),
+        liveTerm('t33', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+      ],
+    },
+    {
+      label: 'same waived linked-worktree layout when B label is corroborated by a HOME-launched seat visiting B from a generic space',
+      spaces: [
+        mkSpace('sp-w', 'wt-a', worktreeX, ['t32', 't33'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t30']),
+        mkSpace('sp-home-b', 'home-b', nonGit, ['t31']),
+      ],
+      terminals: [
+        liveTerm('t30', { cwd: repoX, foregroundCwd: nonGit }),
+        liveTerm('t31', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t32', { cwd: worktreeX, foregroundCwd: worktreeX }),
+        liveTerm('t33', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+      ],
+    },
+  ];
+  for (const tc of waivedForeignRankingCases) {
+    expect(resolveLive(tc.spaces, tc.terminals, repoX).id, tc.label).toBe('sp-a');
+  }
   // Negative guard: if the HOME-launched seat in a stale target-foldered space sits in HOME (not target foreground),
   // another space's foreign seat with the same ID still proves conflict.
   expect(

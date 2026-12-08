@@ -460,6 +460,8 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
         : labeledTerminals.filter(term =>
             isForeignLaunch(term)
             || (isKnownForeignRepoId(term.repoId!) && !isTargetAnchoredNonGitSeat(term)));
+    const hasWaivedForeignSeat = targetRepoId === null && distinctRepoIds.size === 1
+      && labeledTerminals.some(term => isKnownForeignRepoId(term.repoId!) && isTargetAnchoredNonGitSeat(term));
 
     // Only seats with a target Git launch directory count as verified target seats so a HOME-launched labeled pane
     // never raises a space's rank or establishes a match outside a target-foldered space.
@@ -479,7 +481,8 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
     // A terminal-only candidate (non-target folder, no verified target seat) cannot host uncorroborated labeled seats.
     if (targetSeats.length === 0 && !folderMatchesTarget && labeledTerminals.length > 0) continue;
 
-    const tier = targetSeats.some(term => term.seat === 'orchestrator') ? 5
+    const tier = hasWaivedForeignSeat ? 0
+      : targetSeats.some(term => term.seat === 'orchestrator') ? 5
       : targetSeats.some(term => term.seat === 'advisor') ? 4
       : targetSeats.length > 0 ? 3
       : hasCleanTargetTerminal ? 2
