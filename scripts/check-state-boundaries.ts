@@ -224,6 +224,7 @@ const HOST_CLI_LAUNCHER_OWNERS = new Set<string>([
 ]);
 
 const CHILD_PROCESS_SPECIFIERS = new Set(['child_process', 'node:child_process']);
+const MODULE_SPECIFIERS = new Set(['module', 'node:module']);
 const UTIL_SPECIFIERS = new Set(['util', 'node:util']);
 const CHILD_PROCESS_SPAWN_FUNCS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync']);
 const BUN_SPAWN_CALLS = new Set(['Bun.spawn', 'Bun.spawnSync']);
@@ -610,6 +611,7 @@ function splitUnquotedShellCommands(raw: string): string[] {
   const commands: string[] = [];
   let current = '';
   let quote: '"' | "'" | null = null;
+  let inWord = false;
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i]!;
     if (quote !== null) {
@@ -624,18 +626,31 @@ function splitUnquotedShellCommands(raw: string): string[] {
     }
     if (ch === '"' || ch === "'") {
       quote = ch;
+      inWord = true;
       current += ch;
       continue;
     }
     if (ch === '\\' && i + 1 < raw.length) {
+      inWord = true;
       current += ch + raw[i + 1]!;
       i += 1;
+      continue;
+    }
+    if (ch === '#' && !inWord) {
+      // In POSIX shells, an unquoted `#` at the start of a word comments out through the end of the line.
+      while (i + 1 < raw.length && raw[i + 1] !== '\n' && raw[i + 1] !== '\r') i += 1;
       continue;
     }
     if (ch === ';' || ch === '&' || ch === '|' || ch === '\n' || ch === '\r') {
       if (current.trim() !== '') commands.push(current);
       current = '';
+      inWord = false;
       continue;
+    }
+    if (/\s|[<>()]/u.test(ch)) {
+      inWord = false;
+    } else {
+      inWord = true;
     }
     current += ch;
   }
@@ -646,11 +661,11 @@ function splitUnquotedShellCommands(raw: string): string[] {
 function hostCliFromShellCommand(raw: string): HostCliName | null {
   for (const segment of splitUnquotedShellCommands(raw)) {
     let rest = segment.trimStart();
-    while (/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|<>()#]*)\s+/u.test(rest)) {
-      rest = rest.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|<>()#]*)\s+/u, '');
+    while (/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|<>()]*)\s+/u.test(rest)) {
+      rest = rest.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|<>()]*)\s+/u, '');
     }
     if (rest === '') continue;
-    const match = /^(?:"([^"]+)"|'([^']+)'|([^\s;&|<>()#]+))/u.exec(rest);
+    const match = /^(?:"([^"]+)"|'([^']+)'|([^\s;&|<>()]+))/u.exec(rest);
     const firstToken = match?.[1] ?? match?.[2] ?? match?.[3] ?? '';
     const cli = hostCliFromExecutableText(firstToken);
     if (cli !== null) return cli;
@@ -859,15 +874,22 @@ function collectWritesToDecl(
     const parent = node.parent;
     let rhs: Node | null = null;
     let isPlainEquals = false;
-    let isConditionalAssign = false;
+    let isCompoundNonKill = false;
     if (parent && isBinaryExpression(parent) && parent.left === node) {
       const op = parent.operatorToken.kind;
       if (op === SyntaxKind.EqualsToken) {
         rhs = parent.right;
         isPlainEquals = true;
-      } else if (op === SyntaxKind.QuestionQuestionEqualsToken || op === SyntaxKind.BarBarEqualsToken) {
+      } else if (
+        op === SyntaxKind.QuestionQuestionEqualsToken ||
+        op === SyntaxKind.BarBarEqualsToken ||
+        op === SyntaxKind.AmpersandAmpersandEqualsToken
+      ) {
         rhs = parent.right;
-        isConditionalAssign = true;
+        isCompoundNonKill = true;
+      } else {
+        // Append (`+=`) or other compound updates preserve prior reaching values when unresolved.
+        isCompoundNonKill = true;
       }
     }
 
@@ -905,7 +927,7 @@ function collectWritesToDecl(
       }
     }
 
-    const mustKill = statement !== null && container !== null && !isConditionalAssign && (isPlainEquals || rhs === null);
+    const mustKill = statement !== null && container !== null && !isCompoundNonKill && isPlainEquals;
     writes.push({
       pos: (statement ?? node).getStart(source),
       statement,
@@ -952,7 +974,6 @@ function reachingExpressions(
     }
     cursor = cursor.parent;
   }
-  if (isSourceFile(ownerScope)) ancestorContainers.add(ownerScope);
 
   let latestKill: VariableWrite | null = null;
   for (const write of writes) {
@@ -972,7 +993,7 @@ function reachingExpressions(
   for (const write of writes) {
     if (write === latestKill || !write.rhs) continue;
     const sharesLoop = [...write.loops].some((loop) => ancestorLoops.has(loop));
-    if ((write.pos > killPos && write.pos < usePos) || sharesLoop) {
+    if ((write.pos > killPos && write.pos < usePos) || sharesLoop || (crossedNestedFunction && latestKill === null)) {
       candidates.push(write.rhs);
     }
   }
@@ -995,7 +1016,7 @@ function resolveStringConstant(
     try {
       const exprs = reachingExpressions(binding.decl, expr.text, scopeNode, source);
       if (exprs.length !== 1) return null;
-      return resolveStringConstant(exprs[0]!, binding.decl, source, visited);
+      return resolveStringConstant(exprs[0]!, exprs[0]!, source, visited);
     } finally {
       visited.delete(binding.decl);
     }
@@ -1048,7 +1069,7 @@ function isUnshadowedGlobalBun(
     visited.add(binding.decl);
     try {
       const exprs = reachingExpressions(binding.decl, expr.text, scopeNode, source);
-      return exprs.some((candidate) => isUnshadowedGlobalBun(candidate, binding.decl, source, visited));
+      return exprs.some((candidate) => isUnshadowedGlobalBun(candidate, candidate, source, visited));
     } finally {
       visited.delete(binding.decl);
     }
@@ -1077,6 +1098,81 @@ function resolveThenModuleSpecifier(
   return resolveModuleSpecifier(access.object, call, source, visited);
 }
 
+function isCreateRequireExpr(
+  node: Node,
+  scopeNode: Node,
+  source: SourceFile,
+  visited: Set<Node>,
+): boolean {
+  const expr = unwrapValueExpression(node);
+  const access = staticPropertyName(expr, scopeNode, source, visited);
+  if (access && access.name === 'createRequire') {
+    const spec = resolveModuleSpecifier(access.object, scopeNode, source, visited);
+    return spec !== null && MODULE_SPECIFIERS.has(spec);
+  }
+  if (isIdentifier(expr)) {
+    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
+    if (!binding || visited.has(binding.decl)) return false;
+    if (binding.kind === 'import_named') {
+      return MODULE_SPECIFIERS.has(binding.specifier) && binding.importedName === 'createRequire';
+    }
+    if (binding.kind === 'var') {
+      visited.add(binding.decl);
+      try {
+        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
+          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
+            if (binding.prop !== 'createRequire') continue;
+            const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
+            if (spec !== null && MODULE_SPECIFIERS.has(spec)) return true;
+            continue;
+          }
+          if (isCreateRequireExpr(candidate, candidate, source, visited)) return true;
+        }
+        return false;
+      } finally {
+        visited.delete(binding.decl);
+      }
+    }
+    if (binding.kind === 'param' && binding.prop === 'createRequire') {
+      const spec = resolveThenModuleSpecifier(binding.decl, source, visited);
+      return spec !== null && MODULE_SPECIFIERS.has(spec);
+    }
+  }
+  return false;
+}
+
+function isRequireFunctionExpr(
+  node: Node,
+  scopeNode: Node,
+  source: SourceFile,
+  visited: Set<Node>,
+): boolean {
+  const expr = unwrapValueExpression(node);
+  if (isCallExpression(expr)) {
+    return isCreateRequireExpr(expr.expression, scopeNode, source, visited);
+  }
+  if (isIdentifier(expr)) {
+    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
+    if (binding === null) return expr.text === 'require';
+    if (visited.has(binding.decl)) return false;
+    if (binding.kind === 'func') return binding.isAmbient && expr.text === 'require';
+    if (binding.kind === 'var') {
+      if (binding.isAmbient && binding.prop === undefined) return expr.text === 'require';
+      visited.add(binding.decl);
+      try {
+        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
+          if (binding.prop !== undefined && candidate === binding.decl.initializer) continue;
+          if (isRequireFunctionExpr(candidate, candidate, source, visited)) return true;
+        }
+        return false;
+      } finally {
+        visited.delete(binding.decl);
+      }
+    }
+  }
+  return false;
+}
+
 function resolveModuleSpecifier(
   node: Node,
   scopeNode: Node,
@@ -1092,13 +1188,8 @@ function resolveModuleSpecifier(
     if (expr.expression.kind === SyntaxKind.ImportKeyword) {
       return resolveStringConstant(expr.arguments[0], scopeNode, source, visited);
     }
-    const callee = unwrapExpression(expr.expression);
-    if (isIdentifier(callee) && callee.text === 'require') {
-      const binding = findLexicalBinding(scopeNode, 'require', source, visited);
-      const isGlobalRequire = binding === null || ((binding.kind === 'var' || binding.kind === 'func') && binding.isAmbient);
-      if (isGlobalRequire) {
-        return resolveStringConstant(expr.arguments[0], scopeNode, source, visited);
-      }
+    if (isRequireFunctionExpr(expr.expression, scopeNode, source, visited)) {
+      return resolveStringConstant(expr.arguments[0], scopeNode, source, visited);
     }
     return null;
   }
@@ -1118,11 +1209,11 @@ function resolveModuleSpecifier(
       }
     }
     if (binding.kind === 'var') {
-      if (binding.prop !== undefined && binding.prop !== 'default') return null;
       visited.add(binding.decl);
       try {
         for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-          const spec = resolveModuleSpecifier(candidate, binding.decl, source, visited);
+          if (binding.prop !== undefined && candidate === binding.decl.initializer && binding.prop !== 'default') continue;
+          const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
           if (spec) return spec;
         }
       } finally {
@@ -1161,15 +1252,18 @@ function isPromisifyExpr(
     if (binding.kind === 'func') return binding.isAmbient && expr.text === 'promisify';
     if (binding.kind === 'var') {
       if (binding.isAmbient && binding.prop === undefined) return expr.text === 'promisify';
-      if (binding.prop !== undefined) {
-        if (binding.prop !== 'promisify' || !binding.decl.initializer) return false;
-        const spec = resolveModuleSpecifier(binding.decl.initializer, binding.decl, source, visited);
-        return spec !== null && UTIL_SPECIFIERS.has(spec);
-      }
       visited.add(binding.decl);
       try {
-        return reachingExpressions(binding.decl, expr.text, scopeNode, source)
-          .some((candidate) => isPromisifyExpr(candidate, binding.decl, source, visited));
+        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
+          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
+            if (binding.prop !== 'promisify') continue;
+            const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
+            if (spec !== null && UTIL_SPECIFIERS.has(spec)) return true;
+            continue;
+          }
+          if (isPromisifyExpr(candidate, candidate, source, visited)) return true;
+        }
+        return false;
       } finally {
         visited.delete(binding.decl);
       }
@@ -1202,15 +1296,18 @@ function isPiResolverExpr(
     }
     if (binding.kind === 'var') {
       if (binding.isAmbient && binding.prop === undefined) return PI_RESOLVER_FUNCS.has(expr.text);
-      if (binding.prop !== undefined) {
-        if (!PI_RESOLVER_FUNCS.has(binding.prop) || !binding.decl.initializer) return false;
-        const spec = resolveModuleSpecifier(binding.decl.initializer, binding.decl, source, visited);
-        return spec !== null && PI_EXECUTABLE_SPECIFIER.test(spec);
-      }
       visited.add(binding.decl);
       try {
-        return reachingExpressions(binding.decl, expr.text, scopeNode, source)
-          .some((candidate) => isPiResolverExpr(candidate, binding.decl, source, visited));
+        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
+          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
+            if (!PI_RESOLVER_FUNCS.has(binding.prop)) continue;
+            const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
+            if (spec !== null && PI_EXECUTABLE_SPECIFIER.test(spec)) return true;
+            continue;
+          }
+          if (isPiResolverExpr(candidate, candidate, source, visited)) return true;
+        }
+        return false;
       } finally {
         visited.delete(binding.decl);
       }
@@ -1237,14 +1334,16 @@ function isBunWhichExpr(
   if (isIdentifier(expr)) {
     const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
     if (!binding || binding.kind !== 'var' || visited.has(binding.decl)) return false;
-    if (binding.prop !== undefined) {
-      return binding.prop === 'which' && Boolean(binding.decl.initializer)
-        && isUnshadowedGlobalBun(binding.decl.initializer!, binding.decl, source, visited);
-    }
     visited.add(binding.decl);
     try {
-      return reachingExpressions(binding.decl, expr.text, scopeNode, source)
-        .some((candidate) => isBunWhichExpr(candidate, binding.decl, source, visited));
+      for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
+        if (binding.prop !== undefined && candidate === binding.decl.initializer) {
+          if (binding.prop === 'which' && isUnshadowedGlobalBun(candidate, candidate, source, visited)) return true;
+          continue;
+        }
+        if (isBunWhichExpr(candidate, candidate, source, visited)) return true;
+      }
+      return false;
     } finally {
       visited.delete(binding.decl);
     }
@@ -1285,16 +1384,19 @@ function isPathLookupExpr(
       if (binding.isAmbient && binding.prop === undefined) {
         return expr.text === 'findCommandOnPath' || WINDOWS_LAUNCHER_FUNCS.has(expr.text);
       }
-      if (binding.prop !== undefined) {
-        if (binding.prop === 'findCommandOnPath') return true;
-        if (!WINDOWS_LAUNCHER_FUNCS.has(binding.prop) || !binding.decl.initializer) return false;
-        const spec = resolveModuleSpecifier(binding.decl.initializer, binding.decl, source, visited);
-        return spec !== null && WINDOWS_LAUNCHER_SPECIFIER.test(spec);
-      }
       visited.add(binding.decl);
       try {
-        return reachingExpressions(binding.decl, expr.text, scopeNode, source)
-          .some((candidate) => isPathLookupExpr(candidate, binding.decl, source, visited));
+        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
+          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
+            if (binding.prop === 'findCommandOnPath') return true;
+            if (!WINDOWS_LAUNCHER_FUNCS.has(binding.prop)) continue;
+            const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
+            if (spec !== null && WINDOWS_LAUNCHER_SPECIFIER.test(spec)) return true;
+            continue;
+          }
+          if (isPathLookupExpr(candidate, candidate, source, visited)) return true;
+        }
+        return false;
       } finally {
         visited.delete(binding.decl);
       }
@@ -1348,7 +1450,7 @@ function resolveObjectPropertyHostCli(
       const candidates = reachingExpressions(binding.decl, expr.text, scopeNode, source);
       if (candidates.length > 0) {
         for (const candidate of candidates) {
-          const resolved = resolveObjectPropertyHostCli(candidate, propName, binding.decl, source, visited);
+          const resolved = resolveObjectPropertyHostCli(candidate, propName, candidate, source, visited);
           if (resolved) return resolved;
         }
         return null;
@@ -1415,19 +1517,23 @@ function resolveHostCliExpr(
   if (isIdentifier(expr)) {
     const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
     if (!binding || (binding.kind !== 'var' && binding.kind !== 'param') || visited.has(binding.decl)) return null;
-    if (binding.prop !== undefined && !LAUNCH_TARGET_PROPS.has(binding.prop)) return null;
     visited.add(binding.decl);
     try {
       const candidates = reachingExpressions(binding.decl, expr.text, scopeNode, source);
       if (candidates.length > 0) {
         for (const candidate of candidates) {
-          const resolved = binding.prop !== undefined
-            ? resolveObjectPropertyHostCli(candidate, binding.prop, binding.decl, source, visited)
-            : resolveHostCliExpr(candidate, binding.decl, source, shellMode, visited);
+          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
+            if (!LAUNCH_TARGET_PROPS.has(binding.prop)) continue;
+            const resolved = resolveObjectPropertyHostCli(candidate, binding.prop, candidate, source, visited);
+            if (resolved) return resolved;
+            continue;
+          }
+          const resolved = resolveHostCliExpr(candidate, candidate, source, shellMode, visited);
           if (resolved) return resolved;
         }
         return null;
       }
+      if (binding.prop !== undefined && !LAUNCH_TARGET_PROPS.has(binding.prop)) return null;
       return binding.decl.type ? hostCliFromTypeNode(binding.decl.type, binding.decl, source) : null;
     } finally {
       visited.delete(binding.decl);
@@ -1466,7 +1572,7 @@ function resolveBunSpawnTarget(
     visited.add(binding.decl);
     try {
       for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-        const resolved = resolveBunSpawnTarget(candidate, binding.decl, source, visited);
+        const resolved = resolveBunSpawnTarget(candidate, candidate, source, visited);
         if (resolved) return resolved;
       }
     } finally {
@@ -1537,21 +1643,20 @@ function resolveSpawnKind(
       if (binding.isAmbient && binding.prop === undefined) {
         return CHILD_PROCESS_SPAWN_FUNCS.has(expr.text) ? expr.text : null;
       }
-      if (binding.prop !== undefined) {
-        if (!binding.decl.initializer) return null;
-        if ((binding.prop === 'spawn' || binding.prop === 'spawnSync') && isUnshadowedGlobalBun(binding.decl.initializer, binding.decl, source, visited)) {
-          return `Bun.${binding.prop}`;
-        }
-        if (CHILD_PROCESS_SPAWN_FUNCS.has(binding.prop)) {
-          const spec = resolveModuleSpecifier(binding.decl.initializer, binding.decl, source, visited);
-          if (spec && CHILD_PROCESS_SPECIFIERS.has(spec)) return binding.prop;
-        }
-        return null;
-      }
       visited.add(binding.decl);
       try {
         for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-          const resolved = resolveSpawnKind(candidate, binding.decl, source, visited);
+          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
+            if ((binding.prop === 'spawn' || binding.prop === 'spawnSync') && isUnshadowedGlobalBun(candidate, candidate, source, visited)) {
+              return `Bun.${binding.prop}`;
+            }
+            if (CHILD_PROCESS_SPAWN_FUNCS.has(binding.prop)) {
+              const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
+              if (spec && CHILD_PROCESS_SPECIFIERS.has(spec)) return binding.prop;
+            }
+            continue;
+          }
+          const resolved = resolveSpawnKind(candidate, candidate, source, visited);
           if (resolved) return resolved;
         }
       } finally {

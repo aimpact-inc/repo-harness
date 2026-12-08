@@ -841,6 +841,88 @@ describe('state architecture boundary checker', () => {
     expect(result.ok).toBe(true);
   });
 
+  test('HOST_CLI_DIRECT_SPAWN preserves closure, compound-append, inner-scope, createRequire, and POSIX hash semantics', async () => {
+    const caughtCases = [
+      [
+        'src/cli/commands/r2-closure.ts',
+        "import { spawnSync } from 'node:child_process';\nlet command = 'pi';\nrun();\ncommand = 'git';\nfunction run() { spawnSync(command, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r2-closure-after.ts',
+        "import { spawnSync } from 'node:child_process';\nlet command = 'git';\nconst run = () => spawnSync(command, ['--version']);\ncommand = 'agy';\nrun();\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r2-append.ts',
+        "import { spawnSync } from 'node:child_process';\nlet cli = 'pi';\ncli += process.platform === 'win32' ? '.cmd' : '';\nspawnSync(cli, ['--version']);\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r2-scope.ts',
+        "import { spawnSync } from 'node:child_process';\nlet cli = 'pi';\n{ const selection = 'pi'; cli = selection; spawnSync(cli, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r2-create-require.ts',
+        "import { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nconst { spawnSync } = require('node:child_process') as typeof import('node:child_process');\nspawnSync('pi', ['--version']);\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r2-create-require-alias.ts',
+        "import { createRequire as makeRequire } from 'module';\nconst req = makeRequire(import.meta.url);\nreq('child_process').spawnSync('codex', ['--version']);\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r2-create-require-inline.ts',
+        "import { createRequire } from 'node:module';\ncreateRequire(import.meta.url)('node:child_process').execFileSync('hc', ['--version']);\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+      [
+        'src/cli/commands/r2-hash-path.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('/opt/release#2/bin/agy --version');\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r2-hash-multiline.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('# agy --version\\nTAG=release#2 /opt/release#2/bin/hc --version');\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+    ] as const;
+
+    const { result } = await checkWith((root) => {
+      for (const [file, content] of caughtCases) write(root, file, content);
+      write(
+        root,
+        'src/cli/commands/r2-safe.ts',
+        [
+          "import { execSync, spawnSync } from 'node:child_process';",
+          "execSync('git status # local check; agy --version is a separate probe');",
+          "let command = 'pi';",
+          "export function safeClosure(): void { command = 'git'; spawnSync(command, ['status']); }",
+          "let cli = 'pi';",
+          "{ const selection = 'git'; cli = selection; spawnSync(cli, ['status']); }",
+          "let cmd = 'pi';",
+          "cmd = 'git';",
+          "cmd += ' status';",
+          'spawnSync(cmd, []);',
+          'function createRequire(_url: string) { return (_id: string) => ({ spawnSync: () => {} }); }',
+          'const fakeReq = createRequire(import.meta.url);',
+          "fakeReq('node:child_process').spawnSync('pi', ['--version']);",
+          '',
+        ].join('\n'),
+      );
+    });
+
+    const hostViolations = result.violations.filter((item) => item.code === 'HOST_CLI_DIRECT_SPAWN');
+    for (const [file, , expectedOwner] of caughtCases) {
+      expect(hostViolations.filter((item) => item.file === file).map((item) => item.message)).toEqual([
+        expect.stringContaining(expectedOwner),
+      ]);
+    }
+    expect(hostViolations.filter((item) => item.file === 'src/cli/commands/r2-safe.ts')).toEqual([]);
+  });
+
   test('passes with zero violations on the live repository', async () => {
     const result = await checkStateBoundaries(ROOT);
     expect(result.ok).toBe(true);
