@@ -322,9 +322,13 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
   const unitPosition = orderUnits.findIndex(unit => unit.includes(input.lead_issue) || unit.some(issue => bundleSet.has(issue)));
   const formattedOrder = orderUnits.map((unit, idx) => (idx === unitPosition ? `**${formatPlanUnit(unit)}**` : formatPlanUnit(unit)));
   const issueByNumber = new Map(input.issues.map(entry => [entry.issue, entry] as const));
+  const redactedBodyByIssue = new Map<number, string>();
+  for (const [issueNumber, read] of issueByNumber) {
+    if (read.status === 'observed') redactedBodyByIssue.set(issueNumber, redactField(read.body));
+  }
   const verificationLines = bundleIssues.flatMap((n) => {
-    const read = issueByNumber.get(n);
-    return read?.status === 'observed' ? extractIssueVerificationCommands(read.body).flatMap(cmd => renderVerificationEntry(n, cmd)) : [];
+    const safeBody = redactedBodyByIssue.get(n);
+    return safeBody === undefined ? [] : extractIssueVerificationCommands(safeBody).flatMap(cmd => renderVerificationEntry(n, cmd));
   });
   const adrPaths = [...new Set(input.adr_paths)].sort((l, r) => (l < r ? -1 : l > r ? 1 : 0)).map(redactField);
   const parentNotes = relevantParentComments(input.parent_comments, bundleSet);
@@ -363,7 +367,7 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
     const safeTitle = read.title ? redactField(read.title) : '';
     const heading = `### Issue #${issueNumber}${safeTitle ? `: ${safeTitle}` : ''}`;
     if (read.status === 'unavailable') { sections.push('', heading, '', `unavailable: ${redactField(read.reason)}`); continue; }
-    const safeBody = redactField(read.body).trim();
+    const safeBody = redactedBodyByIssue.get(issueNumber)!.trim();
     sections.push('', heading, '', '#### Body', '', safeBody === '' ? '(empty issue body)' : safeBody, '', '#### Relevant Comments', '');
     if (read.comments == null) { sections.push('unavailable: issue comments not available'); continue; }
     if (read.comments.truncated) sections.push(`unavailable: older comments truncated; run \`gh issue view ${issueNumber} --comments\` for full history`);

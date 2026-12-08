@@ -2683,8 +2683,8 @@ test('dispatch-input delegates secret redaction exclusively to canonical redactR
     '',
     'Trailing comment paragraph stays intact.',
   ].join('\n');
-  const issue101VerifyCmd = 'API_TOKEN="dummy" bun run check:type';
   const issue101CurlCmd = 'curl -u alice:curl-secret https://example.invalid';
+  const issue101VerifyCmd = 'API_TOKEN="dummy" bun run check:type';
   const issue101Body = [
     '## Goal',
     'First bundled child body text.',
@@ -2692,8 +2692,8 @@ test('dispatch-input delegates secret redaction exclusively to canonical redactR
     'Token literal: ghp_abcdefghijklmnopqrstuvwxyz123456',
     '',
     '## Acceptance',
-    `- Verify: \`${issue101VerifyCmd}\``,
     `- Test: \`${issue101CurlCmd}\``,
+    `- Verify: \`${issue101VerifyCmd}\``,
   ].join('\n');
 
   const started = await executeDispatch(plan, { ...context, parent_comments: parentComments }, {
@@ -2754,8 +2754,8 @@ test('dispatch-input delegates secret redaction exclusively to canonical redactR
   }
   // Exact parity with canonical `redactReviewInputText` per source field, with field isolation preserving bundled siblings.
   expect(doc).toContain(`- #103: ${redactReviewInputText('waits for API_TOKEN="hold-dummy" confirmation')}`);
-  expect(doc).toContain(`- #101: \`${redactReviewInputText(issue101VerifyCmd).trim()}\``);
   expect(doc).toContain(`- #101: \`${redactReviewInputText(issue101CurlCmd).trim()}\``);
+  expect(doc).toContain('API_TOKEN=[REDACTED]');
   expect(doc).toContain('- #102: `bun run check:state-boundaries`');
   expect(doc).toContain(redactReviewInputText(issue101Body).trim());
   expect(doc).toContain('machine example.invalid login alice password [REDACTED]');
@@ -2933,4 +2933,47 @@ test('dispatch-input validates comment authority, AST verification extraction wi
   expect(verifySection).not.toContain('tests/unit/.test.ts');
   expect(verifySection).not.toContain('fake-in-html-comment');
   expect(verifySection).not.toContain('fake-in-list-fence');
+});
+
+test('dispatch-input extracts verification commands from the redacted issue body so split code spans preserve credential context (#4183 R1 P1-verification-credential-context)', () => {
+  const splitCases: readonly (readonly [string, string])[] = [
+    ['adjacent 2-span assignment trigger', '- Test: `API_TOKEN=` `fixture-secret ./verify.sh`'],
+    ['adjacent 3-span assignment', '- Test: `API_TOKEN=` `fixture-secret` `./verify.sh`'],
+    ['semicolon-separated assignment', '- Test: `API_TOKEN=`; `fixture-secret`; `./verify.sh`'],
+    ['HTML-comment-separated assignment (tight)', '- Test: `API_TOKEN=`<!-- split -->`fixture-secret` `./verify.sh`'],
+    ['HTML-comment-separated assignment (spaced)', '- Test: `API_TOKEN=` <!-- split --> `fixture-secret`'],
+    ['adjacent Authorization Bearer', '- Test: `Authorization:` `Bearer fixture-secret`'],
+    ['adjacent Authorization: Bearer split before token', '- Test: `Authorization: Bearer` `fixture-secret`'],
+    ['adjacent Authorization Basic', '- Test: `Authorization:` `Basic fixture-secret`'],
+    ['semicolon-separated Authorization', '- Test: `Authorization:`; `Bearer fixture-secret`'],
+    ['HTML-comment-separated Authorization', '- Test: `Authorization:`<!-- split -->`Bearer fixture-secret`'],
+    ['Markdown-escaped assignment redacted after AST unescaping', '- Test: API\\_TOKEN=fixture-secret'],
+  ];
+
+  for (const [label, line] of splitCases) {
+    const doc = renderDispatchInputDocument({
+      parent: 4180,
+      lead_issue: 4183,
+      bundle_issues: [4183],
+      route_class: 'important_deep',
+      tier: 'medium',
+      branch: 'feat/4183',
+      claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
+      plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
+      issues: [{
+        status: 'observed',
+        issue: 4183,
+        title: label,
+        body: `## Acceptance\n${line}`,
+        comments: { truncated: false, comments: [] },
+      }],
+      adr_paths: [],
+    });
+    expect(isHarnessOwnedDispatchInput(doc, 4183), label).toBe(true);
+    const verifySection = doc.slice(doc.indexOf('## Verification Commands'), doc.indexOf('## Bundle Issues'));
+    const bodySection = doc.slice(doc.indexOf('#### Body'));
+    expect(doc, `${label} leaked credential`).not.toContain('fixture-secret');
+    expect(verifySection, `${label} Verification Commands missing [REDACTED]`).toContain('[REDACTED]');
+    expect(bodySection, `${label} Body missing [REDACTED]`).toContain('[REDACTED]');
+  }
 });
