@@ -2,6 +2,28 @@
 
 All notable changes to this skill are documented here.
 
+## [0.41.0] - 2026-12-08
+
+### Changed
+
+- Every desktop screen now uses the `app/ui` shadcn/ui kit, and the earlier `app/legacy-ui` components are deleted; `bun run check:ui` fails a screen that imports `app/legacy-ui` or reaches it through the app modules it imports (the walk stops at the kit, and a helper that no screen imports is not checked). Card counts sit beside long titles instead of over them, repository rows show their whole names and remotes, a long flow name still ends in an ellipsis but its PR-impact marker stays visible, the Tools and CLI links and the cleanup archive-PR link are read as links, the Settings and cleanup choices run as horizontal radio groups, and status badges, links and the Select chevron keep their contrast on hovered and pressed rows (#4110).
+- `bun run check:ui` now fails any Tailwind arbitrary-value class literal (the `-[...]` form, string literal types included) in every `.ts`/`.tsx` file under `desktop/app` except the `app/ui` kit and `.d.ts` files, in place of the class-value flow resolver. A label that only looks like a class needs a one-literal allow comment with a reason (#4144).
+
+### Fixed
+
+- Make step 4 of `scripts/release-owner-steps.sh` (`tag <version> <sha>`) skip tag creation and retry only `git push` when the local tag already peels to the bound release SHA, and fail closed with both SHAs and a recovery command when it resolves to another SHA (#4127).
+- Replace per-call Windows `powershell.exe` ACL spawns in `herdr-notify-install` and `slack-review-collector` with native Win32 FFI (`src/effects/git/windows-private-acl.ts`) and classify ACL-probe errors as `slack_unavailable` while keeping invalid ACLs fail-closed as `slack_config_invalid` (#4140).
+- Bound native Windows private-file ACL staging and Slack ACL reads with a 10 s supervised child-process deadline (off the operator event loop for Slack reads; non-waiting kill on expiry for notify staging) using an isolated allowlisted environment, `--no-env-file`, `--config=<devNull>`, and a non-checkout working directory; permit non-redirecting regular-file reparse tags (Cloud Files, Dedup, WOF) before DACL verification; and require `SE_DACL_PROTECTED` on ACL reads (a hand-made `slack.local.json` on Windows needs its DACL inheritance removed) (#4142).
+- Refuse non-absolute paths (and dot segments in `\\?\` and `\\?\UNC\` extended paths) in the parent before serializing or spawning Windows private ACL staging and read requests, settle async ACL reads on `close` or deadline instead of a 50 ms post-exit drain timer, close the abort-listener registration race window, and align the staging deadline comments with the `deadline + 5 s` supervisor watchdog; a timed-out staging can leave an empty owner-only `.notify-*` file (#4146).
+
+### Removed
+
+- Remove the one-shot `rh update` CodeGraph host-config retirement migration, its `--dry-run` preview hooks, and retired CodeGraph host-config selectors; each recorded host (`codex`, `claude`, `antigravity`) now passes install and update only when the ledger carries `codegraph_retired.<host>` and holds no intact `rh`-recorded CodeGraph entry, failing closed before any write with the `0.40.2` recovery command (`bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2`) (#4102).
+
+### Upgrade
+
+- Update to `0.40.2` before `0.41.0` on any host that runs `0.34.x` to `0.40.1`: only `0.40.2` runs the CodeGraph host-config retirement and records the `codegraph_retired.<host>` marker that `0.41.0` requires. A host without the marker stops before any write with the recovery command `bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2`. Then install `0.41.0` and run `rh update` (#4102).
+
 ## [0.40.2] - 2026-12-07
 
 ### Added
