@@ -13,6 +13,11 @@ import {
   type PullRequestReadinessInput,
   type PublicationReadinessInput,
 } from '../../src/effects/publication/merge-readiness';
+import {
+  observeCommitChecks,
+  protectedChecks,
+} from '../../src/effects/publication/merge-readiness-checks';
+import { createProviderReader } from '../../src/effects/publication/merge-readiness-transport';
 
 const HEAD = 'a'.repeat(40);
 const BASE = 'b'.repeat(40);
@@ -1360,5 +1365,249 @@ describe('App-pinned commit status checks', () => {
     });
     expect(userSpoofedOverFailure.ready).toBe(false);
     expect(userSpoofedOverFailure.blockers.map(blocker => blocker.code)).toContain('checks_failed');
+  });
+});
+
+describe('Superseding same-workflow Actions check runs', () => {
+  interface ActionsCheckFixture {
+    readonly id: number;
+    readonly name?: string;
+    readonly run_id: number;
+    readonly job_id: number;
+    readonly check_suite_id: number;
+    readonly status: 'completed' | 'in_progress' | 'queued';
+    readonly conclusion: string | null;
+    readonly started_at?: string | null;
+    readonly completed_at?: string | null;
+    readonly app?: { readonly id: number; readonly slug: string } | null;
+    readonly link?: string;
+    readonly workflow_id: number | null;
+    readonly path: string;
+    readonly event: string;
+    readonly created_at?: string | null;
+    readonly pull_requests?: readonly { readonly number: number; readonly head: { readonly sha: string }; readonly base: { readonly sha: string } }[];
+  }
+
+  function multiRunGh(
+    fixtures: readonly ActionsCheckFixture[],
+    options: { readonly calls?: string[][] } = {},
+  ): NonNullable<PublicationReadinessInput['gh_runner']> {
+    const base = passingGh();
+    const runById = new Map(fixtures.map(fixture => [fixture.run_id, fixture]));
+    return (args) => {
+      options.calls?.push([...args]);
+      const path = args[1] ?? '';
+      if (isCheckRead(args)) {
+        return json([{
+          total_count: fixtures.length,
+          check_runs: fixtures.map(fixture => ({
+            id: fixture.id,
+            name: fixture.name ?? REQUIRED_CI,
+            head_sha: HEAD,
+            status: fixture.status,
+            conclusion: fixture.conclusion,
+            started_at: fixture.started_at ?? fixture.created_at ?? null,
+            completed_at: fixture.completed_at ?? (fixture.status === 'completed' ? fixture.created_at ?? null : null),
+            check_suite: { id: fixture.check_suite_id },
+            details_url: fixture.link ?? `https://github.com/example/repo-harness/actions/runs/${fixture.run_id}/job/${fixture.job_id}`,
+            app: fixture.app === undefined ? { id: 15368, slug: 'github-actions' } : fixture.app,
+          })),
+        }]);
+      }
+      const runMatch = /^repos\/example\/repo-harness\/actions\/runs\/(\d+)$/u.exec(path);
+      if (runMatch) {
+        const fixture = runById.get(Number(runMatch[1]));
+        if (fixture !== undefined) {
+          return json({
+            id: fixture.run_id,
+            workflow_id: fixture.workflow_id,
+            path: fixture.path,
+            event: fixture.event,
+            head_sha: HEAD,
+            status: fixture.status,
+            conclusion: fixture.conclusion,
+            run_attempt: 1,
+            ...(fixture.created_at === undefined ? {} : { created_at: fixture.created_at }),
+            pull_requests: fixture.pull_requests ?? [{ number: receipt.pr_number, head: { sha: HEAD }, base: { sha: BASE } }],
+          });
+        }
+      }
+      const jobsMatch = /^repos\/example\/repo-harness\/actions\/runs\/(\d+)\/attempts\/1\/jobs\?per_page=100$/u.exec(path);
+      if (jobsMatch) {
+        const fixture = runById.get(Number(jobsMatch[1]));
+        if (fixture !== undefined) {
+          return json({
+            total_count: 1,
+            jobs: [{
+              id: fixture.job_id,
+              name: fixture.name ?? REQUIRED_CI,
+              status: fixture.status,
+              conclusion: fixture.conclusion,
+              steps: [{ name: 'Verify', number: 1, status: fixture.status, conclusion: fixture.conclusion }],
+              check_run_url: null,
+            }],
+          });
+        }
+      }
+      return base(args);
+    };
+  }
+
+  const draftFail: ActionsCheckFixture = {
+    id: 9001,
+    run_id: 101,
+    job_id: 1001,
+    check_suite_id: 5001,
+    status: 'completed',
+    conclusion: 'failure',
+    workflow_id: 10,
+    path: '.github/workflows/ci.yml',
+    event: 'pull_request',
+    created_at: '2026-12-08T12:31:00Z',
+  };
+
+  const readyPass: ActionsCheckFixture = {
+    id: 9002,
+    run_id: 102,
+    job_id: 1002,
+    check_suite_id: 5002,
+    status: 'completed',
+    conclusion: 'success',
+    workflow_id: 10,
+    path: '.github/workflows/ci.yml',
+    event: 'pull_request',
+    created_at: '2026-12-08T12:57:00Z',
+  };
+
+  test('1. draft-then-ready supersede (reproduction of #4173): newer same-workflow pass supersedes older draft failure without redundant run reads', () => {
+    const calls: string[][] = [];
+    const verdict = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: multiRunGh([draftFail, readyPass], { calls }),
+    });
+    expect(verdict.ready).toBe(true);
+    expect(verdict.blockers).toEqual([]);
+    expect(verdict.check_failures).toEqual([]);
+    // Each run payload is fetched once and reused by collectRequiredCheckFailures.
+    expect(calls.filter(args => args[1] === 'repos/example/repo-harness/actions/runs/101')).toHaveLength(1);
+    expect(calls.filter(args => args[1] === 'repos/example/repo-harness/actions/runs/102')).toHaveLength(1);
+    expect(calls.some(args => args[1]?.includes('/attempts/'))).toBe(false);
+
+    // Fast path: single check run makes zero /actions/runs calls inside protectedChecks.
+    const singleCalls: string[][] = [];
+    const singleGh = passingGh();
+    const reader = createProviderReader(
+      { ...input, gh_runner: args => { singleCalls.push([...args]); return singleGh(args); } },
+      (code, message, cause, detail) => { throw new MergeReadinessError(code, message, cause, detail); },
+    );
+    const rollup = observeCommitChecks(providerIdentity, reader);
+    const survived = protectedChecks(providerIdentity, rollup, undefined, reader);
+    expect(survived).toHaveLength(1);
+    expect(singleCalls.some(args => args[1]?.includes('/actions/runs/'))).toBe(false);
+  });
+
+  test('2. newer failure overrides older pass on the same workflow and event (never "any pass wins")', () => {
+    const olderPass: ActionsCheckFixture = { ...draftFail, conclusion: 'success' };
+    const newerFail: ActionsCheckFixture = { ...readyPass, conclusion: 'failure' };
+    const verdict = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: multiRunGh([olderPass, newerFail]),
+    });
+    expect(verdict.ready).toBe(false);
+    expect(verdict.blockers.map(blocker => blocker.code)).toEqual(['checks_failed']);
+    expect(verdict.check_failures).toHaveLength(1);
+    expect(verdict.check_failures[0]?.failed.run_id).toBe(newerFail.run_id);
+  });
+
+  test('3. newer pending overrides older failure on the same workflow and event', () => {
+    const newerPending: ActionsCheckFixture = {
+      ...readyPass,
+      status: 'in_progress',
+      conclusion: null,
+      completed_at: null,
+    };
+    const verdict = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: multiRunGh([draftFail, newerPending]),
+    });
+    expect(verdict.ready).toBe(false);
+    expect(verdict.blockers).toEqual([{ code: 'checks_pending', attention_owner: 'external' }]);
+    expect(verdict.check_failures).toEqual([]);
+  });
+
+  test('4. different workflow_id, different path, or null workflow_id never supersedes a failing required check', () => {
+    for (const [label, override] of [
+      ['different workflow_id and path', { workflow_id: 20, path: '.github/workflows/other.yml' }],
+      ['same workflow_id different path', { workflow_id: 10, path: '.github/workflows/other.yml' }],
+      ['null workflow_id', { workflow_id: null, path: '.github/workflows/ci.yml' }],
+    ] as const) {
+      const verdict = collectPullRequestMergeReadiness({
+        ...input,
+        gh_runner: multiRunGh([draftFail, { ...readyPass, ...override }]),
+      });
+      expect(verdict.ready, label).toBe(false);
+      expect(verdict.blockers.map(blocker => blocker.code), label).toContain('checks_failed');
+    }
+  });
+
+  test('5. different event or different app_id never supersedes a failing required check', () => {
+    const differentEvent = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: multiRunGh([draftFail, { ...readyPass, event: 'workflow_dispatch' }]),
+    });
+    expect(differentEvent.ready).toBe(false);
+    expect(differentEvent.blockers.map(blocker => blocker.code)).toContain('checks_failed');
+
+    const differentAppIdSameSlug = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: multiRunGh([draftFail, { ...readyPass, app: { id: 99999, slug: 'github-actions' } }]),
+    });
+    expect(differentAppIdSameSlug.ready).toBe(false);
+    expect(differentAppIdSameSlug.blockers.map(blocker => blocker.code)).toContain('checks_failed');
+
+    const nonActionsApp = collectPullRequestMergeReadiness({
+      ...input,
+      gh_runner: multiRunGh([draftFail, { ...readyPass, app: { id: 99999, slug: 'other-ci' }, link: 'https://ci.example.com/build/2' }]),
+    });
+    expect(nonActionsApp.ready).toBe(false);
+    expect(nonActionsApp.blockers.map(blocker => blocker.code)).toContain('checks_failed');
+  });
+
+  test('6. unbound newer passing run (or unbound older failing run) fails closed and never supersedes', () => {
+    const unboundCases = [
+      ['empty pull_requests', []],
+      ['wrong pr_number', [{ number: 999, head: { sha: HEAD }, base: { sha: BASE } }]],
+      ['wrong head_sha', [{ number: receipt.pr_number, head: { sha: 'f'.repeat(40) }, base: { sha: BASE } }]],
+      ['wrong base_sha', [{ number: receipt.pr_number, head: { sha: HEAD }, base: { sha: '9'.repeat(40) } }]],
+    ] as const;
+
+    for (const [label, pullRequests] of unboundCases) {
+      const gh = multiRunGh([draftFail, { ...readyPass, pull_requests: pullRequests }]);
+      // protectedChecks keeps both runs: the unbound pass never collapses the older failure.
+      const reader = createProviderReader(
+        { ...input, gh_runner: gh },
+        (code, message, cause, detail) => { throw new MergeReadinessError(code, message, cause, detail); },
+      );
+      const survived = protectedChecks(providerIdentity, observeCommitChecks(providerIdentity, reader), undefined, reader);
+      expect(survived.map(check => check.bucket), label).toEqual(['fail', 'pass']);
+
+      const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner: gh });
+      expect(verdict.ready, label).toBe(false);
+      expect(verdict.blockers, label).toEqual([{
+        code: 'provider_data_incomplete',
+        attention_owner: 'external',
+        detail: 'required check run does not bind this PR/head/base',
+      }]);
+    }
+
+    // Reverse: an older unbound failing run is never dropped by a newer bound pass.
+    const reverseGh = multiRunGh([{ ...draftFail, pull_requests: [] }, readyPass]);
+    const reverseVerdict = collectPullRequestMergeReadiness({ ...input, gh_runner: reverseGh });
+    expect(reverseVerdict.ready).toBe(false);
+    expect(reverseVerdict.blockers).toEqual([{
+      code: 'provider_data_incomplete',
+      attention_owner: 'external',
+      detail: 'required check run does not bind this PR/head/base',
+    }]);
   });
 });

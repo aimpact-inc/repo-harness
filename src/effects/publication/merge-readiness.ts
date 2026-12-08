@@ -14,6 +14,7 @@ import {
   collectRequiredCheckFailures,
   observeCommitChecks,
   protectedChecks,
+  type CachedRequiredCheckRun,
 } from './merge-readiness-checks';
 import { observeBasePolicyFacts } from './merge-readiness-policy';
 import {
@@ -137,8 +138,9 @@ export function observeProviderReadinessFacts(
   const reader = existingReader ?? readerFor(input);
   if (receipt.pr_number !== identity.pr_number) reader.fail('provider_data_incomplete', 'review target does not match the selected PR');
   const rollup = observeCommitChecks(identity, reader);
-  const checks = protectedChecks(identity, rollup, input.required_status_checks_at_base, reader);
-  const checkFailures = collectRequiredCheckFailures(identity, checks, reader);
+  const cachedRuns = new Map<string, CachedRequiredCheckRun>();
+  const checks = protectedChecks(identity, rollup, input.required_status_checks_at_base, reader, cachedRuns);
+  const checkFailures = collectRequiredCheckFailures(identity, checks, reader, cachedRuns);
   const { coverage, generated } = observeBasePolicyFacts(identity, input, rollup, reader);
   const boundary = observeRollbackBoundary(identity, reader);
   return parseProviderReadinessFacts(

@@ -6,6 +6,11 @@ import {
 } from '../../core/evidence/required-check-evidence';
 import type { RequiredCheckTestExecutionV1 } from '../../core/evidence/test-execution-evidence';
 import { parseWorkflowGraph, placeFailedJobs } from '../../core/evidence/workflow-needs';
+import {
+  parseIsoTimestampMs,
+  selectSupersedingRequiredChecks,
+  type SupersedingCheckCandidate,
+} from '../../core/publication/merge-readiness-checks';
 import type { RequiredCheckBucketV1 } from '../../core/publication/merge-readiness';
 import type { ProviderIdentityData, ProviderReader, ProviderRequest } from './merge-readiness-transport';
 
@@ -18,15 +23,32 @@ export interface ProviderCheck {
   readonly workflow: string;
 }
 
-interface CommitCheck extends ProviderCheck {
+export interface CommitCheck extends ProviderCheck {
   readonly kind: 'check_run' | 'status';
   readonly app_id: number | null;
   readonly app_slug: string | null;
+  readonly id: number | null;
+  readonly started_at: string | null;
+  readonly completed_at: string | null;
+  readonly check_suite_id: number | null;
 }
 
 const GITHUB_APP_URL = /^https:\/\/github\.com\/apps\/([A-Za-z0-9_.-]+)$/u;
 const GITHUB_APP_SLUG = /^[A-Za-z0-9_.-]+$/u;
 const MAX_COMMIT_STATUS_PAGES = 30;
+
+function positiveSafeIntOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+function nonEmptyStringOrNull(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() !== '' ? value : null;
+}
+
+function checkSuiteId(value: unknown): number | null {
+  if (value === null || value === undefined || typeof value !== 'object' || Array.isArray(value)) return null;
+  return positiveSafeIntOrNull((value as Record<string, unknown>).id);
+}
 
 function checkBucket(state: unknown, reader: ProviderReader): ProviderCheckBucket {
   switch (state) {
@@ -72,6 +94,10 @@ export function observeCommitChecks(identity: ProviderIdentityData, reader: Prov
         workflow: appSlug === 'github-actions' ? 'GitHub Actions' : '',
         app_id: app === null ? null : Number(app.id),
         app_slug: appSlug,
+        id: positiveSafeIntOrNull(run.id),
+        started_at: nonEmptyStringOrNull(run.started_at),
+        completed_at: nonEmptyStringOrNull(run.completed_at),
+        check_suite_id: checkSuiteId(run.check_suite),
       };
     }),
     ...statuses.map(status => ({
@@ -82,6 +108,10 @@ export function observeCommitChecks(identity: ProviderIdentityData, reader: Prov
       workflow: '',
       app_id: null,
       app_slug: null,
+      id: null,
+      started_at: null,
+      completed_at: null,
+      check_suite_id: null,
     })),
   ];
 }
@@ -162,6 +192,10 @@ function resolvePinnedCommitStatuses(
         workflow: '',
         app_id: appId,
         app_slug: slug,
+        id: null,
+        started_at: null,
+        completed_at: null,
+        check_suite_id: null,
       });
       remaining.delete(key);
       if (remaining.size === 0) return resolved;
@@ -174,11 +208,74 @@ function resolvePinnedCommitStatuses(
   return resolved;
 }
 
+function isRepositoryActionsCheckRun(
+  identity: ProviderIdentityData,
+  check: CommitCheck,
+): RequiredCheckLink | null {
+  if (check.kind !== 'check_run' || check.app_slug !== 'github-actions') return null;
+  const parsed = parseCheckLink(identity, check.link);
+  return parsed.ok ? parsed.link : null;
+}
+
+function supersedeRequiredActionsCheckRuns(
+  identity: ProviderIdentityData,
+  matches: readonly CommitCheck[],
+  reader: ProviderReader,
+  cachedRuns: Map<string, CachedRequiredCheckRun>,
+): readonly CommitCheck[] {
+  if (matches.length <= 1) return matches;
+  const linked = matches.map(check => ({ check, link: isRepositoryActionsCheckRun(identity, check) }));
+  // Fast path: <= 1 repository Actions check run requires zero additional GitHub API requests.
+  if (linked.filter(entry => entry.link !== null).length <= 1) return matches;
+
+  const candidates: SupersedingCheckCandidate<CommitCheck>[] = linked.map(({ check, link }) => {
+    if (link === null) {
+      return {
+        check,
+        kind: check.kind,
+        name: check.name,
+        app_id: check.app_id,
+        app_slug: check.app_slug,
+        id: check.id,
+        started_at: check.started_at,
+        completed_at: check.completed_at,
+        actions_run: null,
+      };
+    }
+    let cached = cachedRuns.get(link.run_api_path);
+    if (cached === undefined) {
+      cached = parseRequiredCheckRunFacts(identity, reader.gh(['api', link.run_api_path]), 'required check run');
+      cachedRuns.set(link.run_api_path, cached);
+    }
+    return {
+      check,
+      kind: check.kind,
+      name: check.name,
+      app_id: check.app_id,
+      app_slug: check.app_slug,
+      id: check.id,
+      started_at: check.started_at,
+      completed_at: check.completed_at,
+      actions_run: cached.ok
+        ? {
+          run_id: link.run_id,
+          workflow_id: cached.facts.workflow_id,
+          path: cached.facts.path,
+          event: cached.facts.event,
+          created_at: cached.facts.created_at,
+        }
+        : null,
+    };
+  });
+  return selectSupersedingRequiredChecks(candidates);
+}
+
 export function protectedChecks(
   identity: ProviderIdentityData,
   rollup: readonly CommitCheck[],
   requiredStatusChecksAtBase: unknown,
   reader: ProviderReader,
+  cachedRuns: Map<string, CachedRequiredCheckRun> = new Map(),
 ): ProviderCheck[] {
   const required = requiredStatusChecksAtBase === undefined
     ? reader.object(
@@ -246,7 +343,7 @@ export function protectedChecks(
         ];
       if (matches.length === 0) reader.fail('provider_data_incomplete', `protected check context is missing: ${name}`,
         undefined, 'a base protection required_status_checks context is missing from the required checks');
-      for (const check of matches) checks.add(check);
+      for (const check of supersedeRequiredActionsCheckRuns(identity, matches, reader, cachedRuns)) checks.add(check);
     }
   }
   return [...checks];
@@ -259,54 +356,93 @@ interface RequiredCheckLink {
   readonly job_url: string;
 }
 
-function checkLink(identity: ProviderIdentityData, link: string, reader: ProviderReader): RequiredCheckLink {
+type CheckLinkParseResult =
+  | { readonly ok: true; readonly link: RequiredCheckLink }
+  | { readonly ok: false; readonly message: string };
+
+function parseCheckLink(identity: ProviderIdentityData, link: string): CheckLinkParseResult {
   let url: URL;
-  try { url = new URL(link); } catch { reader.fail('provider_data_incomplete', 'required Actions check URL unavailable'); }
+  try { url = new URL(link); } catch { return { ok: false, message: 'required Actions check URL unavailable' }; }
   const segments = url.pathname.split('/').filter(Boolean);
   const [owner, repo] = identity.repo_name_with_owner.split('/');
   if (url.protocol !== 'https:' || url.hostname !== 'github.com' || segments.length !== 7
     || segments[0] !== owner || segments[1] !== repo || segments[2] !== 'actions'
     || segments[3] !== 'runs' || segments[5] !== 'job' || !/^\d+$/.test(segments[4]!) || !/^\d+$/.test(segments[6]!)) {
-    reader.fail('provider_data_incomplete', 'required check is not a repository Actions check');
+    return { ok: false, message: 'required check is not a repository Actions check' };
   }
-  return Object.freeze({
-    run_id: Number(segments[4]),
-    job_id: Number(segments[6]),
-    run_api_path: `repos/${identity.repo_name_with_owner}/actions/runs/${segments[4]}`,
-    job_url: link,
-  });
+  const runId = Number(segments[4]);
+  const jobId = Number(segments[6]);
+  if (!Number.isSafeInteger(runId) || runId < 1 || !Number.isSafeInteger(jobId) || jobId < 1) {
+    return { ok: false, message: 'required check is not a repository Actions check' };
+  }
+  return {
+    ok: true,
+    link: Object.freeze({
+      run_id: runId,
+      job_id: jobId,
+      run_api_path: `repos/${identity.repo_name_with_owner}/actions/runs/${segments[4]}`,
+      job_url: link,
+    }),
+  };
 }
 
-interface RequiredCheckRunFacts {
+function checkLink(identity: ProviderIdentityData, link: string, reader: ProviderReader): RequiredCheckLink {
+  const parsed = parseCheckLink(identity, link);
+  if (!parsed.ok) reader.fail('provider_data_incomplete', parsed.message);
+  return parsed.link;
+}
+
+export interface RequiredCheckRunFacts {
   readonly path: string;
+  readonly event: string;
+  readonly created_at: string | null;
   readonly head_sha: string;
   readonly run_attempt: number;
   readonly workflow_id: number | null;
 }
 
-function requiredCheckRunFacts(
+export type CachedRequiredCheckRun =
+  | { readonly ok: true; readonly facts: RequiredCheckRunFacts }
+  | { readonly ok: false; readonly message: string };
+
+function parseRequiredCheckRunFacts(
   identity: ProviderIdentityData,
   value: unknown,
   label: string,
-  reader: ProviderReader,
-): RequiredCheckRunFacts {
-  const run = reader.object(value, label);
-  if (typeof run.path !== 'string' || run.path.trim() === '' || typeof run.event !== 'string'
+): CachedRequiredCheckRun {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return { ok: false, message: `${label} must be an object` };
+  }
+  const run = value as Record<string, unknown>;
+  if (typeof run.path !== 'string' || run.path.trim() === ''
+    || typeof run.event !== 'string' || run.event.trim() === ''
     || run.head_sha !== identity.head_sha
     || !Array.isArray(run.pull_requests) || !run.pull_requests.some(pr => pr?.number === identity.pr_number
       && pr.head?.sha === identity.head_sha && pr.base?.sha === identity.base_sha)) {
-    reader.fail('provider_data_incomplete', `${label} does not bind this PR/head/base`);
+    return { ok: false, message: `${label} does not bind this PR/head/base` };
   }
   const attempt = run.run_attempt === undefined ? 1 : run.run_attempt;
   if (!Number.isSafeInteger(attempt) || Number(attempt) < 1) {
-    reader.fail('provider_data_incomplete', `${label} attempt is invalid`);
+    return { ok: false, message: `${label} attempt is invalid` };
   }
-  return Object.freeze({
-    path: run.path,
-    head_sha: run.head_sha,
-    run_attempt: Number(attempt),
-    workflow_id: Number.isSafeInteger(run.workflow_id) && Number(run.workflow_id) > 0 ? Number(run.workflow_id) : null,
-  });
+  let createdAt: string | null = null;
+  if (run.created_at !== undefined && run.created_at !== null) {
+    if (typeof run.created_at !== 'string' || parseIsoTimestampMs(run.created_at) === null) {
+      return { ok: false, message: `${label} created_at is invalid` };
+    }
+    createdAt = run.created_at;
+  }
+  return {
+    ok: true,
+    facts: Object.freeze({
+      path: run.path,
+      event: run.event,
+      created_at: createdAt,
+      head_sha: run.head_sha,
+      run_attempt: Number(attempt),
+      workflow_id: Number.isSafeInteger(run.workflow_id) && Number(run.workflow_id) > 0 ? Number(run.workflow_id) : null,
+    }),
+  };
 }
 
 type AttemptConclusion = 'success' | 'failure' | 'timed_out' | 'cancelled' | 'skipped' | 'unknown';
@@ -570,17 +706,23 @@ function* requiredCheckFailures(
   identity: ProviderIdentityData,
   checks: readonly ProviderCheck[],
   reader: ProviderReader,
+  cachedRuns?: Map<string, CachedRequiredCheckRun>,
 ): Generator<ProviderRequest, RequiredCheckFailureEvidenceV1[], unknown> {
-  const evidence: RequiredCheckFailureEvidenceV1[] = [];
-  const runs = new Map<string, RequiredCheckRunFacts>();
+  const runs = cachedRuns ?? new Map<string, CachedRequiredCheckRun>();
+  const resolved: { readonly check: ProviderCheck; readonly link: RequiredCheckLink; readonly run: RequiredCheckRunFacts }[] = [];
   for (const check of checks) {
     if (check.workflow === '' && !/^https?:\/\/github\.com\/[^/]+\/[^/]+\/actions\//u.test(check.link)) continue;
     const link = checkLink(identity, check.link, reader);
-    let run = runs.get(link.run_api_path);
-    if (run === undefined) {
-      run = requiredCheckRunFacts(identity, yield { args: ['api', link.run_api_path] }, 'required check run', reader);
-      runs.set(link.run_api_path, run);
+    let cached = runs.get(link.run_api_path);
+    if (cached === undefined) {
+      cached = parseRequiredCheckRunFacts(identity, yield { args: ['api', link.run_api_path] }, 'required check run');
+      runs.set(link.run_api_path, cached);
     }
+    if (!cached.ok) reader.fail('provider_data_incomplete', cached.message);
+    resolved.push({ check, link, run: cached.facts });
+  }
+  const evidence: RequiredCheckFailureEvidenceV1[] = [];
+  for (const { check, link, run } of resolved) {
     const failure = yield* checkEvidence(identity, check, run, link, reader);
     if (failure) evidence.push(failure);
   }
@@ -591,6 +733,7 @@ export function collectRequiredCheckFailures(
   identity: ProviderIdentityData,
   checks: readonly ProviderCheck[],
   reader: ProviderReader,
+  cachedRuns?: Map<string, CachedRequiredCheckRun>,
 ): RequiredCheckFailureEvidenceV1[] {
-  return reader.driveRequests(requiredCheckFailures(identity, checks, reader));
+  return reader.driveRequests(requiredCheckFailures(identity, checks, reader, cachedRuns));
 }
