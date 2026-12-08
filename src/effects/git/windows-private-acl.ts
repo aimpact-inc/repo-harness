@@ -3,8 +3,9 @@
 // Both public operations run inside a short-lived supervised Bun child process launched with an explicit
 // allowlisted environment, --no-env-file, --config=<devNull>, a fixed non-checkout cwd, and a per-call
 // stdin/stdout nonce. readPrivateWindowsAclAsync runs asynchronously off the operator event loop;
-// stagePrivateWindowsFile blocks its synchronous caller up to the deadline through a clean supervisor child
-// that kills the ACL child on expiry and exits immediately without waiting for the ACL child to exit.
+// stagePrivateWindowsFile runs a clean supervisor child via spawnSync (outer watchdog timeout: deadline + 5 s,
+// 15 s by default); on inner deadline expiry (10 s by default), the supervisor kills the ACL child and exits
+// without waiting for stalled Windows kernel I/O in the ACL child to unwind.
 
 import { dlopen, ptr, toArrayBuffer, type Pointer } from 'bun:ffi';
 import { spawn, spawnSync } from 'node:child_process';
@@ -15,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 export const WINDOWS_ACL_DEADLINE_MS = 10_000;
 const WINDOWS_ACL_MAX_OUTPUT_BYTES = 64 * 1024;
-const EXIT_DRAIN_GRACE_MS = 50;
+const POST_KILL_REAP_MS = 200;
 const SUPERVISOR_SAFETY_MARGIN_MS = 5_000;
 const HELPER_SCRIPT_PATH = resolve(fileURLToPath(new URL(import.meta.url)));
 
@@ -223,8 +224,30 @@ function currentUser(): { readonly bytes: Buffer; readonly sid: string } {
   }
 }
 
+const WINDOWS_DRIVE_ABSOLUTE = /^[A-Za-z]:[\\/]/;
+const WINDOWS_EXTENDED_ABSOLUTE = /^\\\\\?\\(?:[A-Za-z]:\\|UNC\\[^\\/]+\\[^\\/]+)/i;
+const WINDOWS_UNC_ABSOLUTE = /^(?:\\\\|\/\/)(?!\.{1,2}(?:[\\/]|$))[^\\/?][^\\/]*[\\/][^\\/]+/;
+
+function isAbsoluteWindowsPath(path: string): boolean {
+  return WINDOWS_DRIVE_ABSOLUTE.test(path)
+    || WINDOWS_EXTENDED_ABSOLUTE.test(path)
+    || WINDOWS_UNC_ABSOLUTE.test(path);
+}
+
+function assertAbsoluteAclPath(path: string, allowNonWindows = false): void {
+  if (!path || path.includes('\0')) {
+    throw new WindowsPrivateAclInvalidError('Windows path is invalid.');
+  }
+  const absolute = process.platform === 'win32'
+    ? isAbsoluteWindowsPath(path)
+    : (isAbsoluteWindowsPath(path) || (allowNonWindows && path.startsWith('/')));
+  if (!absolute) {
+    throw new WindowsPrivateAclInvalidError('Windows private ACL path must be an absolute path.');
+  }
+}
+
 function namespacedPath(path: string): Buffer {
-  if (!path || path.includes('\0')) throw new WindowsPrivateAclInvalidError('Windows path is invalid.');
+  assertAbsoluteAclPath(path, process.platform !== 'win32');
   return wide(win32.toNamespacedPath(win32.resolve(path)));
 }
 
@@ -476,6 +499,7 @@ function runAclChildAsync(
     readonly deadlineMs: number;
     readonly signal?: AbortSignal;
     readonly helperArgv?: readonly string[];
+    readonly postKillReapMs?: number;
   },
 ): Promise<WindowsAclHelperResponse> {
   return new Promise((resolvePromise, reject) => {
@@ -502,11 +526,9 @@ function runAclChildAsync(
     let bytes = 0;
     let settled = false;
     let exited: { readonly code: number | null; readonly signal: NodeJS.Signals | null } | null = null;
-    let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
 
     const cleanup = (): void => {
       clearTimeout(timer);
-      if (exitDrainTimer !== undefined) clearTimeout(exitDrainTimer);
       options.signal?.removeEventListener('abort', onAbort);
     };
     const detachAndKill = (kill: boolean): void => {
@@ -521,8 +543,27 @@ function runAclChildAsync(
       if (settled) return;
       settled = true;
       cleanup();
-      detachAndKill(kill);
-      reject(error);
+      const postKillReapMs = options.postKillReapMs ?? 0;
+      if (!kill || exited || child.pid === undefined || postKillReapMs <= 0) {
+        detachAndKill(kill);
+        reject(error);
+        return;
+      }
+      child.stdin?.destroy();
+      child.stdout?.destroy();
+      try { child.kill('SIGKILL'); } catch { /* already exited */ }
+      let finished = false;
+      const done = (): void => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(reapTimer);
+        child.removeListener('exit', done);
+        child.unref();
+        reject(error);
+      };
+      const reapTimer = setTimeout(done, postKillReapMs);
+      child.once('exit', done);
+      if (exited) done();
     };
     const settleFromOutput = (code: number | null, signal: NodeJS.Signals | null): void => {
       if (settled) return;
@@ -576,9 +617,14 @@ function runAclChildAsync(
         : 'Windows ACL probe timed out.'), true),
       options.deadlineMs,
     );
-    options.signal?.addEventListener('abort', onAbort, { once: true });
-
     child.stdin!.on('error', () => { /* child may exit before consuming stdin */ });
+    child.once('error', () => fail(new Error('Windows ACL helper process failed.'), true));
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    if (options.signal?.aborted) {
+      onAbort();
+      return;
+    }
+
     child.stdin!.end(JSON.stringify({ op, path, nonce }));
 
     child.stdout!.on('data', (chunk: Buffer) => {
@@ -590,17 +636,10 @@ function runAclChildAsync(
       }
       chunks.push(chunk);
     });
-    child.once('error', () => fail(new Error('Windows ACL helper process failed.'), true));
+    // Match async-child.ts: record { code, signal } on 'exit' and settle from 'close' (after stdout drains)
+    // or from the deadline timer, without a fixed drain-grace truncation timer.
     child.once('exit', (code, signal) => {
       exited = { code, signal };
-      if (settled) return;
-      if (code !== 0 || signal !== null) {
-        settleFromOutput(code, signal);
-        return;
-      }
-      // Match async-child.ts: if the helper exits 0 while a descendant holds stdout open,
-      // settle after a short drain grace instead of waiting for the full deadline.
-      exitDrainTimer = setTimeout(() => settleFromOutput(code, signal), EXIT_DRAIN_GRACE_MS);
     });
     child.once('close', (code, signal) => {
       exited ??= { code, signal };
@@ -616,6 +655,7 @@ function runStagePrivateWindowsFile(
 ): void {
   const deadlineMs = validateDeadline(options.deadlineMs ?? WINDOWS_ACL_DEADLINE_MS);
   assertSupportedRuntime(testOverrides);
+  assertAbsoluteAclPath(path, Boolean(testOverrides?.allowNonWindows));
   const nonce = randomBytes(16).toString('hex');
   const supervisorInput = testOverrides?.helperArgv
     ? { op: 'supervise-stage-test', path, nonce, deadlineMs, helperArgv: testOverrides.helperArgv }
@@ -659,8 +699,9 @@ function runStagePrivateWindowsFile(
 
 /**
  * Create and verify a private Windows staging file inside a deadline-bounded child process.
- * Blocks the synchronous caller up to the deadline through a clean supervisor child that kills
- * the ACL child on expiry without waiting for child exit, failing closed before any credential bytes are written.
+ * Runs a clean supervisor child via spawnSync with an outer watchdog timeout of deadline + 5 s (15 s default);
+ * on inner deadline expiry (10 s default), the supervisor kills the ACL child without waiting for stalled
+ * kernel I/O to unwind, failing closed before any credential bytes are written.
  */
 export function stagePrivateWindowsFile(path: string, options: WindowsAclSubprocessOptions = {}): void {
   runStagePrivateWindowsFile(path, options);
@@ -681,6 +722,7 @@ async function runReadPrivateWindowsAclAsync(
 ): Promise<WindowsAclSnapshot> {
   const deadlineMs = validateDeadline(options.deadlineMs ?? WINDOWS_ACL_DEADLINE_MS);
   assertSupportedRuntime(testOverrides);
+  assertAbsoluteAclPath(path, Boolean(testOverrides?.allowNonWindows));
   const response = await runAclChildAsync('read', path, {
     deadlineMs,
     signal: options.signal,
@@ -733,13 +775,18 @@ async function runHelperCli(): Promise<void> {
       await writeHelperResponse({ ok: false, nonce, kind: 'error', message: 'Invalid ACL helper path.' });
       return;
     }
+    assertAbsoluteAclPath(path, process.platform !== 'win32');
     if (op === 'supervise-stage' || op === 'supervise-stage-test') {
       const bound = validateDeadline(typeof deadlineMs === 'number' ? deadlineMs : WINDOWS_ACL_DEADLINE_MS);
       const innerArgv = op === 'supervise-stage-test' && Array.isArray(helperArgv)
         && helperArgv.every((item): item is string => typeof item === 'string')
         ? helperArgv : undefined;
       try {
-        await runAclChildAsync('stage', path, { deadlineMs: bound, helperArgv: innerArgv });
+        await runAclChildAsync('stage', path, {
+          deadlineMs: bound,
+          helperArgv: innerArgv,
+          postKillReapMs: POST_KILL_REAP_MS,
+        });
         await writeHelperResponse({ ok: true, nonce });
       } catch (error) {
         await writeHelperResponse({

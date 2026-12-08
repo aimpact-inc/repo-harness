@@ -278,6 +278,56 @@ describe('Dot review collector', () => {
       })),
       readConfig: async () => { configReads += 1; return '{}'; },
     })).rejects.toThrow('slack_unavailable');
+    // Non-absolute paths are refused in the parent before serializing or spawning a child.
+    const relativeReadMarker = join(injectDir, 'relative-read-spawned.txt');
+    for (const nonAbsolute of ['relative/slack.local.json', './slack.local.json', 'C:slack.local.json', '\\slack.local.json']) {
+      await expect(readPrivateWindowsAclAsyncForTests(nonAbsolute, {
+        allowNonWindows: true,
+        helperArgv: ['-e', `require("node:fs").writeFileSync(${JSON.stringify(relativeReadMarker)}, "SPAWNED")`],
+      })).rejects.toThrow(WindowsPrivateAclInvalidError);
+    }
+    expect(existsSync(relativeReadMarker)).toBe(false);
+    // Stdout arriving after 'exit' (beyond the removed 50 ms grace) is still accepted on 'close';
+    // a response truncated by 'close' fails closed.
+    const slackConfigPath = join(env.REPO_HARNESS_HOME!, 'slack.local.json');
+    const delayedGrandchildScript = [
+      'const { spawn } = require("node:child_process");',
+      'const { devNull } = require("node:os");',
+      'const req = JSON.parse(await Bun.stdin.text());',
+      `const payload = JSON.stringify({ ok: true, nonce: req.nonce, acl: ${JSON.stringify(ownerOnly)} }) + "\\n";`,
+      'const gc = spawn(process.execPath, ["--no-env-file", "--config=" + devNull, "-e", "setTimeout(() => process.stdout.write(process.env.ACL_PAYLOAD, () => process.exit(0)), 120)"], { env: { ...process.env, ACL_PAYLOAD: payload }, stdio: ["ignore", "inherit", "ignore"], windowsHide: true });',
+      'gc.unref();',
+      'process.exit(0);',
+    ].join(' ');
+    expect(await readPrivateWindowsAclAsyncForTests(slackConfigPath, {
+      deadlineMs: 5_000,
+      allowNonWindows: true,
+      helperArgv: ['-e', delayedGrandchildScript],
+    })).toEqual(ownerOnly);
+    await expect(readSlackReviewThreads({
+      env, fetch, platform: 'win32',
+      readAcl: async (path) => JSON.stringify(await readPrivateWindowsAclAsyncForTests(path, {
+        allowNonWindows: true,
+        helperArgv: ['-e', 'await Bun.stdin.text(); process.stdout.write(`{"ok":true,"nonce":`);'],
+      })),
+      readConfig: async () => { configReads += 1; return '{}'; },
+    })).rejects.toThrow('slack_unavailable');
+    // Abort firing in the window between the initial aborted check and listener registration still stops the probe.
+    const abortWindowController = new AbortController();
+    const abortWindowSignal = abortWindowController.signal;
+    const origAddEventListener = abortWindowSignal.addEventListener.bind(abortWindowSignal);
+    abortWindowSignal.addEventListener = ((...args: Parameters<AbortSignal['addEventListener']>) => {
+      abortWindowController.abort();
+      return origAddEventListener(...args);
+    }) as AbortSignal['addEventListener'];
+    const abortStartedAt = Date.now();
+    await expect(readPrivateWindowsAclAsyncForTests(slackConfigPath, {
+      deadlineMs: 10_000,
+      signal: abortWindowSignal,
+      allowNonWindows: true,
+      helperArgv: ['-e', 'setTimeout(() => {}, 60_000)'],
+    })).rejects.toThrow('Windows ACL probe aborted.');
+    expect(Date.now() - abortStartedAt).toBeLessThan(3_000);
     expect(configReads).toBe(0);
     expect(calls).toHaveLength(0);
     // Binary SID formatting: decimal below 2^32 and for sub-authorities; 0x + 12 hex digits at/above 2^32 (MS-DTYP).
@@ -368,6 +418,7 @@ describe('Dot review collector', () => {
     writePrivateFile(path, JSON.stringify({ protocol: 1, token: TOKEN, channel_id: CHANNEL }));
 
     const stdout = await readWindowsAcl(path);
+    await expect(readWindowsAcl('\\slack.local.json')).rejects.toThrow(WindowsPrivateAclInvalidError);
     let acl: Record<string, unknown> | null;
     try { acl = JSON.parse(stdout); }
     catch { throw new Error(`Windows ACL PowerShell returned invalid JSON: ${JSON.stringify(stdout)}`); }

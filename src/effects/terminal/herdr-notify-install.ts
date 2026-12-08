@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { chmodSync, closeSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { retryWindowsSharingRace } from '../atomic-append.ts';
-import { stagePrivateWindowsFile } from '../git/windows-private-acl.ts';
+import { stagePrivateWindowsFile, WindowsPrivateAclTimeoutError } from '../git/windows-private-acl.ts';
 import { RH_NOTIFY_RELAY } from './herdr-labels.ts';
 import { NOTIFY_INSTALL_RECORD_KIND, notifyInstallRecordPath } from './notify-read.ts';
 
@@ -14,9 +14,26 @@ interface PrivateFileOptions {
   readonly stageWindowsFile?: (path: string) => void;
 }
 
+const MAX_PENDING_STAGED_TEMP_CLEANUP = 32;
+const pendingStagedTempCleanup = new Set<string>();
+
+function drainPendingStagedTempCleanup(): void {
+  for (const stale of [...pendingStagedTempCleanup]) {
+    try {
+      unlinkSync(stale);
+      pendingStagedTempCleanup.delete(stale);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        pendingStagedTempCleanup.delete(stale);
+      }
+    }
+  }
+}
+
 /** Atomic private write. A symlink at the directory or the target is refused. */
 export function writePrivateFile(target: string, text: string, options: PrivateFileOptions = {}): void {
   const windows = (options.platform ?? process.platform) === 'win32';
+  if (windows) drainPendingStagedTempCleanup();
   const dir = dirname(target);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stat = lstatSync(dir);
@@ -28,6 +45,7 @@ export function writePrivateFile(target: string, text: string, options: PrivateF
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
   const temporary = join(dir, `.notify-${randomUUID()}`);
   let failed = false;
+  let stagingTimedOut = false;
   try {
     // Set the DACL at creation so a broader inherited ACL can never grant an early read handle.
     if (windows) (options.stageWindowsFile ?? stagePrivateWindowsFile)(temporary);
@@ -40,10 +58,22 @@ export function writePrivateFile(target: string, text: string, options: PrivateF
     retryWindowsSharingRace(() => renameSync(temporary, target));
   } catch (error) {
     failed = true;
+    stagingTimedOut = error instanceof WindowsPrivateAclTimeoutError;
     throw error;
   } finally {
     try { retryWindowsSharingRace(() => unlinkSync(temporary)); }
-    catch (error) { if (!failed && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+    catch (error) {
+      if (stagingTimedOut) {
+        // A killed Windows ACL child can create this call's unique .notify-<uuid> after unlinkSync sees ENOENT.
+        // Remember only this call's own temp path so a later writePrivateFile call in this process can remove it.
+        if (pendingStagedTempCleanup.size >= MAX_PENDING_STAGED_TEMP_CLEANUP) {
+          const oldest = pendingStagedTempCleanup.values().next().value;
+          if (oldest !== undefined) pendingStagedTempCleanup.delete(oldest);
+        }
+        pendingStagedTempCleanup.add(temporary);
+      }
+      if (!failed && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   }
 }
 
