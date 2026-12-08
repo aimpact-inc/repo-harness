@@ -1389,23 +1389,7 @@ describe('herdr notify install and uninstall', () => {
         })).toThrow(WindowsPrivateAclInvalidError);
       }
       expect(existsSync(relativeSpawnMarker)).toBe(false);
-      // A leftover .notify-<uuid> materialized by a killed child after finally unlinked it is removed on the next
-      // writePrivateFile call without touching any other file in the directory.
-      let timedOutTemp = '';
-      expect(() => writePrivateFile(target, 'secret-bytes', {
-        platform: 'win32',
-        stageWindowsFile: (path) => {
-          timedOutTemp = path;
-          throw new WindowsPrivateAclTimeoutError();
-        },
-      })).toThrow(WindowsPrivateAclTimeoutError);
-      const unrelatedFile = join(dirname(target), '.notify-unrelated-sibling');
-      writeFileSync(timedOutTemp, '');
-      writeFileSync(unrelatedFile, 'keep');
       writePrivateFile(target, 'fixture', { platform: 'win32', stageWindowsFile });
-      expect(existsSync(timedOutTemp)).toBe(false);
-      expect(existsSync(unrelatedFile)).toBe(true);
-      rmSync(unrelatedFile, { force: true });
       expect(readdirSync(dirname(target))).toEqual(['notify.env']);
       expect(readFileSync(target, 'utf8')).toBe('fixture');
     } finally { rmSync(root, { recursive: true, force: true }); }

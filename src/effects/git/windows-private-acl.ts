@@ -226,13 +226,19 @@ function currentUser(): { readonly bytes: Buffer; readonly sid: string } {
 }
 
 const WINDOWS_DRIVE_ABSOLUTE = /^[A-Za-z]:[\\/]/;
+const WINDOWS_EXTENDED_PREFIX = /^\\\\\?\\/;
 const WINDOWS_EXTENDED_ABSOLUTE = /^\\\\\?\\(?:[A-Za-z]:\\|UNC\\[^\\/]+\\[^\\/]+)/i;
 const WINDOWS_UNC_ABSOLUTE = /^(?:\\\\|\/\/)(?!\.{1,2}(?:[\\/]|$))[^\\/?][^\\/]*[\\/][^\\/]+/;
 
+function hasDotSegment(path: string): boolean {
+  return path.split(/[\\/]/).some(segment => segment === '.' || segment === '..');
+}
+
 function isAbsoluteWindowsPath(path: string): boolean {
-  return WINDOWS_DRIVE_ABSOLUTE.test(path)
-    || WINDOWS_EXTENDED_ABSOLUTE.test(path)
-    || WINDOWS_UNC_ABSOLUTE.test(path);
+  if (WINDOWS_EXTENDED_PREFIX.test(path)) {
+    return WINDOWS_EXTENDED_ABSOLUTE.test(path) && !hasDotSegment(path.slice(4));
+  }
+  return WINDOWS_DRIVE_ABSOLUTE.test(path) || WINDOWS_UNC_ABSOLUTE.test(path);
 }
 
 function assertAbsoluteAclPath(path: string, allowNonWindows = false): void {

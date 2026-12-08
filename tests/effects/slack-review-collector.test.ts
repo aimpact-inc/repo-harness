@@ -280,13 +280,26 @@ describe('Dot review collector', () => {
       })),
       readConfig: async () => { configReads += 1; return '{}'; },
     })).rejects.toThrow('slack_unavailable');
-    // Non-absolute paths are refused in the parent before serializing or spawning a child.
+    // Non-absolute paths and extended \\?\ / \\?\UNC\ paths with dot segments are refused before resolve or spawn.
     const relativeReadMarker = join(injectDir, 'relative-read-spawned.txt');
-    for (const nonAbsolute of ['relative/slack.local.json', './slack.local.json', 'C:slack.local.json', '\\slack.local.json']) {
+    for (const nonAbsolute of [
+      'relative/slack.local.json',
+      './slack.local.json',
+      'C:slack.local.json',
+      '\\slack.local.json',
+      '\\\\?\\C:\\a\\.\\slack.local.json',
+      '\\\\?\\C:\\a\\..\\slack.local.json',
+      '\\\\?\\UNC\\srv\\sh\\.\\slack.local.json',
+      '\\\\?\\UNC\\srv\\sh\\..\\..\\other',
+    ]) {
       await expect(readPrivateWindowsAclAsyncForTests(nonAbsolute, {
         allowNonWindows: true,
         helperArgv: ['-e', `require("node:fs").writeFileSync(${JSON.stringify(relativeReadMarker)}, "SPAWNED")`],
       })).rejects.toThrow(WindowsPrivateAclInvalidError);
+      expect(() => readPrivateWindowsAcl(nonAbsolute, {
+        user: fakeUser,
+        api: { CreateFileW: () => { throw new Error('CreateFileW must not run'); } },
+      })).toThrow(WindowsPrivateAclInvalidError);
     }
     expect(existsSync(relativeReadMarker)).toBe(false);
     // Stdout arriving after 'exit' (beyond the removed 50 ms grace) is still accepted on 'close';
