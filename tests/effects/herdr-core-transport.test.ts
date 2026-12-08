@@ -695,12 +695,13 @@ posixTest('resolveRepositorySpace selects the space by folder repository, never 
 
 posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and refuses conflicting spaces (#4174)', () => {
   const repoX = realpathSync(tmpWorkspace('herdr-space-x-'));
+  const repoX2 = realpathSync(tmpWorkspace('herdr-space-x2-'));
   const repoY = realpathSync(tmpWorkspace('herdr-space-y-'));
   const nonGit = realpathSync(tmpWorkspace('herdr-space-home-'));
   const worktreeX = join(tmpWorkspace('herdr-space-x-wt-'), 'wt');
   const worktreeY = join(tmpWorkspace('herdr-space-y-wt-'), 'wt');
-  roots.push(repoX, repoY, nonGit, join(worktreeX, '..'), join(worktreeY, '..'));
-  for (const dir of [repoX, repoY]) {
+  roots.push(repoX, repoX2, repoY, nonGit, join(worktreeX, '..'), join(worktreeY, '..'));
+  for (const dir of [repoX, repoX2, repoY]) {
     initGitRepo(dir);
     writeFileSync(join(dir, 'README.md'), 'main\n');
     commitAll(dir, 'init');
@@ -963,10 +964,40 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       ],
       expectedSpaceId: 'sp-x',
     },
+    {
+      label: 'foreground-visit-overrides-target-seat-label: two independent clones X/X2 with HOME-launched X-labeled tab visiting Y still select X over visiting Y space',
+      spaces: [
+        mkSpace('sp-x', 'repo-x', repoX, ['t10', 't11']),
+        mkSpace('sp-x2', 'repo-x2', repoX2, ['t12']),
+        mkSpace('sp-y', 'repo-y', repoY, ['t13'], true),
+      ],
+      terminals: [
+        liveTerm('t10', { cwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t12', { cwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t13', { cwd: repoY, foregroundCwd: repoX }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
   ];
   for (const tc of p1Cases) {
     expect(resolveLive(tc.spaces, tc.terminals, repoX).id, tc.label).toBe(tc.expectedSpaceId);
   }
+  // Without the Y fallback space, the two-clone X/X2 layout with a HOME-launched X-labeled tab visiting Y still resolves to sp-x (no conflict).
+  expect(
+    resolveLive(
+      [
+        mkSpace('sp-x', 'repo-x', repoX, ['t10', 't11']),
+        mkSpace('sp-x2', 'repo-x2', repoX2, ['t12']),
+      ],
+      [
+        liveTerm('t10', { cwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t12', { cwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+      ],
+      repoX,
+    ).id,
+  ).toBe('sp-x');
   // Without sp-x, the HOME space carrying a Y-labeled shell proven foreign by the /tmp-launched Y shell fails closed with conflict.
   const fgForeignConflict = failLive(
     [

@@ -414,8 +414,6 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
   };
   const isForeignLaunch = (term: ObservedLiveTerminal): boolean =>
     term.launchCommonDir !== null && term.launchCommonDir !== target;
-  const isForeignEffective = (term: ObservedLiveTerminal): boolean =>
-    term.effectiveCommonDir !== null && term.effectiveCommonDir !== target;
 
   const candidates: Array<{
     readonly space: HerdrAppSpace;
@@ -438,7 +436,7 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
         ? labeledTerminals.filter(term => term.repoId !== inferredRepoId || isForeignLaunch(term))
         : distinctRepoIds.size > 1
           ? labeledTerminals
-          : labeledTerminals.filter(term => isForeignEffective(term) || isKnownForeignRepoId(term.repoId!));
+          : labeledTerminals.filter(term => isForeignLaunch(term) || isKnownForeignRepoId(term.repoId!));
 
     const targetSeats = explicitRepoId !== null
       ? labeledTerminals.filter(term => term.repoId === explicitRepoId)
