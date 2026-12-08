@@ -3,7 +3,7 @@ import { readParkedItem } from './merge';
 import { PlanBlockError, canonicalSubjectKey, decodePlanBlock, parsePlanEntrySubject, planOrderUnits, type PlanBlockV3 } from './plan-block';
 import { activeCloudIssueClaim } from './protocol-comments';
 import type { QuotaAccount } from './quota';
-import { tierOf } from './review-rules';
+import { tierOf, type BoardTier } from './review-rules';
 import type { SeatOverridesV1 } from './seat-overrides';
 import { effectiveSeatConfig, seatAccount, selectSeatRoute, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatModelCheck, type SeatRouteV1, type SeatSubstitution } from './seat-routing';
 import { ROUTING_CLASSES, isWorkerSeat, type RoutingClass, type SeatId, type SeatsConfigV1 } from './seats-settings';
@@ -28,7 +28,18 @@ export class DispatchError extends Error {
 export type DispatchSkipReason = 'not_sub_issue' | 'closed' | 'held' | 'parked' | 'blocked' | 'claimed' | 'kind_label_invalid' | 'tier_invalid' | 'tier_mixed' | 'route_conflict' | 'no_route' | 'over_limit';
 
 export type DispatchDecisionV1 =
-  | { readonly issue: number; readonly action: 'dispatch'; readonly title: string; readonly route_class: RoutingClass; readonly credentials: boolean; readonly seat: SeatId; readonly route_line: string; readonly substitution?: SeatSubstitution }
+  | {
+    readonly issue: number;
+    readonly action: 'dispatch';
+    readonly title: string;
+    readonly route_class: RoutingClass;
+    readonly tier?: BoardTier | null;
+    readonly modules?: readonly string[];
+    readonly credentials: boolean;
+    readonly seat: SeatId;
+    readonly route_line: string;
+    readonly substitution?: SeatSubstitution;
+  }
   | { readonly issue: number; readonly action: 'skip'; readonly reason: DispatchSkipReason; readonly detail: string };
 
 /** A live terminal with its hc status and raw labels, as the board host reads it. */
@@ -56,6 +67,7 @@ export interface DispatchInputV1 {
 
 export interface DispatchPlanV1 {
   readonly plan: PlanBlockV3;
+  readonly plan_comment_url?: string | null;
   /** The `--issues` set of the input. Its decisions follow the order of its plan unit. */
   readonly bundle: readonly number[] | null;
   /** The ready units in plan order, each its open members: one seat, one worktree and one pull request for each. */
@@ -258,6 +270,23 @@ function runningWorkersFromTerminals(
   return counts;
 }
 
+function issueModules(labels: readonly string[]): readonly string[] {
+  return Object.freeze([...new Set(
+    labels
+      .filter(label => label.startsWith('module:'))
+      .map(label => label.slice('module:'.length).trim())
+      .filter(Boolean),
+  )].sort());
+}
+
+function issueTier(labels: readonly string[]): BoardTier | null {
+  try {
+    return tierOf(labels);
+  } catch {
+    return null;
+  }
+}
+
 export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
   const { parent, seats, quota } = input;
   const bundle = input.bundle ?? null;
@@ -388,11 +417,30 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     const route_line = earlyStart ? `${route.line} (early start)` : route.line;
     for (const entry of checked) {
       decisions.push('issue' in entry
-        ? { issue: entry.number, action: 'dispatch', title: entry.issue.title, route_class: kind, credentials, seat: route.id, route_line,
-          ...(route.substitution === undefined ? {} : { substitution: route.substitution }) }
+        ? {
+          issue: entry.number,
+          action: 'dispatch',
+          title: entry.issue.title,
+          route_class: kind,
+          tier: issueTier(entry.issue.labels),
+          modules: issueModules(entry.issue.labels),
+          credentials,
+          seat: route.id,
+          route_line,
+          ...(route.substitution === undefined ? {} : { substitution: route.substitution }),
+        }
         : { issue: entry.number, action: 'skip', ...CLOSED });
     }
     ready.push(Object.freeze(open.map(entry => entry.number)));
   }
-  return Object.freeze({ plan, bundle, units: Object.freeze(ready), live_workers: counts.live, coordinator: coordinator?.url ?? null, parent_comments_truncated: comments.truncated, decisions: Object.freeze(decisions) });
+  return Object.freeze({
+    plan,
+    plan_comment_url: planComment.url,
+    bundle,
+    units: Object.freeze(ready),
+    live_workers: counts.live,
+    coordinator: coordinator?.url ?? null,
+    parent_comments_truncated: comments.truncated,
+    decisions: Object.freeze(decisions),
+  });
 }

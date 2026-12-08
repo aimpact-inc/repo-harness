@@ -1,11 +1,25 @@
+import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import { DispatchError, planDispatch, type DispatchDecisionV1, type DispatchPlanV1 } from '../../core/board/dispatch';
+import {
+  DISPATCH_INPUT_MARKER,
+  dispatchExecutionModeLine,
+  dispatchInputRelativePath,
+  matchModuleAdrPaths,
+  renderDispatchInputDocument,
+  resolveUnitTier,
+  type DispatchAdrSourceV1,
+  type DispatchIssueDocumentV1,
+} from '../../core/board/dispatch-input';
+import { tierOf, type BoardTier } from '../../core/board/review-rules';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import type { BoardHostPortsV1 } from '../../core/board/board';
 import { disabledAgySeat, effectiveSeatConfig, formatSeatSubstitution, isSeatProviderUnavailable, rankWorkerPoolFallback, seatAccountQuotas, seatSubstitution, selectSeatRoute, shownModel, workerQuotaEligible, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatRouteV1, type SeatSubstitution } from '../../core/board/seat-routing';
 import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { withSeatLine } from '../../core/board/seat-line';
-import { renderBundleLine } from '../../core/board/source';
+import { renderBundleLine, type BoardCommentPageV1 } from '../../core/board/source';
 import { isRoutingClassSubstitutionEligible, isWorkerSeat, seatConfigField, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
+import { isPathInside } from '../path-containment';
 import {
   HERDR_APP_NOT_SENT, HERDR_SPACE_MISSING_CODE, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
   planHerdrPlacement, recordPendingTabPlacement, resolveRepositorySpace, withPendingTabPlacements,
@@ -22,6 +36,7 @@ import type { BoardCollectInput } from './collect';
 import { BoardCollectError, runGhText } from './collect-gh';
 import { readIssueComments, readRepositoryId } from './collect-github';
 import { readParent } from './collect-parent';
+import { ensureWorktreeInputFile } from './worktree-input-file';
 
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
 type SkippedV1 = Extract<DispatchDecisionV1, { action: 'skip' }>;
@@ -72,7 +87,7 @@ export interface DispatchInput {
   readonly bundle: readonly number[] | null;
   readonly earlyStart?: boolean;
   readonly gh_runner?: BoardCollectInput['gh_runner'];
-  readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'resolveSpace' | 'placePane'>>;
+  readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'resolveSpace' | 'placePane' | 'readIssueDocument' | 'writeDispatchInputFile'>>;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -81,6 +96,10 @@ export interface DispatchPorts {
   readonly startWorktree: (issue: number) => { readonly path: string; readonly branch: string };
   /** Posts an issue comment and returns its URL. */
   readonly comment: (issue: number, body: string) => string;
+  /** Read one dispatched issue's verified body, labels, and comments for the offline dispatch-input bundle. */
+  readonly readIssueDocument?: (issue: number) => DispatchIssueDocumentV1;
+  /** Write `.repo-harness/dispatch-input/<leadIssue>.md` safely into the worktree and return its absolute path. */
+  readonly writeDispatchInputFile?: (worktreePath: string, leadIssue: number, content: string) => string;
   /** The Herdr.app space of the repository that holds `folder`, with its current tabs (#4067). */
   readonly resolveSpace: (folder: string) => Pick<HerdrAppSpace, 'id' | 'tabs'>;
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
@@ -141,16 +160,67 @@ function claimBody(decision: DispatchedV1, unit: readonly DispatchedV1[], branch
  */
 export const WORKER_AUTHORITY = 'implement, push the PR branch as soon as checks pass, open the PR, run your own fix rounds. No merge, no deletion outside the issue, no credentials.';
 
+/** Write `<worktree>/.repo-harness/dispatch-input/<leadIssue>.md`, verifying ownership, symlink containment, and git ignore cleanliness. */
+export function ensureWorktreeDispatchInputFile(worktreePath: string, leadIssue: number, content: string): string {
+  if (!Number.isSafeInteger(leadIssue) || leadIssue < 1) {
+    throw new BoardCollectError(`invalid issue number for dispatch-input path: #${leadIssue}`);
+  }
+  return ensureWorktreeInputFile({
+    worktreePath,
+    subdirectory: 'dispatch-input',
+    filename: `${leadIssue}.md`,
+    content,
+    harnessMarker: DISPATCH_INPUT_MARKER,
+  });
+}
+
+function safeTierOf(labels: readonly string[]): BoardTier | null {
+  try {
+    return tierOf(labels);
+  } catch {
+    return null;
+  }
+}
+
+/** Discover matching `docs/adr/ADR-*.md` paths inside `worktreePath` for the declared `module:` labels without following symlinks. */
+export function discoverWorktreeModuleAdrPaths(worktreePath: string, modules: readonly string[]): readonly string[] {
+  if (modules.length === 0) return [];
+  const rootStat = lstatSync(worktreePath, { throwIfNoEntry: false });
+  if (rootStat === undefined || !rootStat.isDirectory()) return [];
+  const realRoot = realpathSync.native(worktreePath);
+  const docsDir = join(realRoot, 'docs');
+  const adrDir = join(docsDir, 'adr');
+  for (const candidate of [docsDir, adrDir]) {
+    const stat = lstatSync(candidate, { throwIfNoEntry: false });
+    if (stat === undefined || stat.isSymbolicLink() || !stat.isDirectory()) return [];
+    if (!isPathInside(realRoot, realpathSync.native(candidate))) return [];
+  }
+  const realAdrDir = realpathSync.native(adrDir);
+  const sources: DispatchAdrSourceV1[] = [];
+  for (const entry of readdirSync(realAdrDir, { withFileTypes: true })) {
+    if (!/^ADR-.*\.md$/u.test(entry.name) || entry.isSymbolicLink() || !entry.isFile()) continue;
+    const absPath = join(realAdrDir, entry.name);
+    const stat = lstatSync(absPath, { throwIfNoEntry: false });
+    if (stat === undefined || stat.isSymbolicLink() || !stat.isFile()) continue;
+    if (!isPathInside(realAdrDir, realpathSync.native(absPath))) continue;
+    sources.push({ path: `docs/adr/${entry.name}`, content: readFileSync(absPath, 'utf8') });
+  }
+  return matchModuleAdrPaths(sources, modules);
+}
+
 function packet(unit: readonly DispatchedV1[], worktree: string, claimUrls: readonly string[]): string {
+  const lead = unit[0]!;
+  const inputPath = dispatchInputRelativePath(lead.issue);
+  const modeLine = dispatchExecutionModeLine(lead.route_class);
   const authority = `Work as the writer of repo-harness-issue-flow and report to the orchestrator when done. Authority: ${WORKER_AUTHORITY}`;
   if (unit.length === 1) {
-    const [decision] = unit;
-    return `Task: issue #${decision!.issue} (${decision!.title}). Worktree: ${worktree}. Claim: ${claimUrls[0]}. Read the issue body and every comment first: gh issue view ${decision!.issue} --comments. ${authority}`;
+    return `Task: issue #${lead.issue} (${lead.title}). Worktree: ${worktree}. Claim: ${claimUrls[0]}. Read ${inputPath} first (online fallback: gh issue view ${lead.issue} --comments). ${authority}\n${modeLine}`;
   }
   // `Closes #a, #b` closes only #a (parseClosingReferences), so the packet asks for one closing line per issue.
+  const fallback = unit.map(decision => `gh issue view ${decision.issue} --comments`).join('; ');
   return `Task: one pull request for the bundle ${unit.map(decision => `#${decision.issue} (${decision.title})`).join(', ')}. Worktree: ${worktree}. Claims: ${claimUrls.join(' ')}. `
-    + `Read each issue body and every comment first: ${unit.map(decision => `gh issue view ${decision.issue} --comments`).join('; ')}. `
-    + `The pull request body has one line for each issue: ${unit.map(decision => `Closes #${decision.issue}`).join(' / ')}. ${authority}`;
+    + `Read ${inputPath} first (online fallback: ${fallback}). `
+    + `The pull request body has one line for each issue: ${unit.map(decision => `Closes #${decision.issue}`).join(' / ')}. ${authority}\n${modeLine}`;
 }
 
 function releaseClaims(ports: DispatchPorts, claims: readonly { readonly issue: number; readonly url: string }[]): void {
@@ -179,6 +249,7 @@ function units(plan: DispatchPlanV1): DispatchedV1[][] {
 export async function executeDispatch(plan: DispatchPlanV1, context: { readonly repositoryId: string; readonly parent: number; readonly repo_root: string; readonly dry_run: boolean; readonly model: (seat: SeatId) => string | null;
   readonly route?: (decision: DispatchedV1) => SeatRouteV1 | undefined;
   readonly alternatives?: (decision: DispatchedV1, attempted: Extract<SeatRouteV1, { id: SeatId }>, reason: string) => readonly Extract<SeatRouteV1, { id: SeatId }>[];
+  readonly parent_comments?: BoardCommentPageV1 | null;
 }, ports: DispatchPorts): Promise<DispatchResultV1['started']> {
   const started: Array<DispatchResultV1['started'][number]> = [];
   if (plan.decisions.some(decision => decision.action === 'dispatch') && plan.coordinator === null) throw new DispatchError(`#${context.parent} has no active coordinator claim${plan.parent_comments_truncated ? ' in the comments that were read; older parent comments were not read' : ''}; nothing was started`);
@@ -226,6 +297,49 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
           claimBody(decision, unit, worktree.branch, resolvedTab, launch.runtime, model, plan.coordinator!, substitution)) });
       } catch (error) {
         // No tab opened yet, so the claims of a bundle that posted only in part hold no seat.
+        releaseClaims(ports, claims);
+        throw error;
+      }
+      try {
+        const issueDocs: DispatchIssueDocumentV1[] = unit.map(decision => (
+          ports.readIssueDocument !== undefined
+            ? ports.readIssueDocument(decision.issue)
+            : { status: 'unavailable', issue: decision.issue, title: decision.title, reason: 'issue document reader unavailable' }
+        ));
+        const modules = [...new Set([
+          ...unit.flatMap(decision => decision.modules ?? []),
+          ...issueDocs.flatMap(doc => (
+            doc.status === 'observed'
+              ? (doc.labels ?? [])
+                  .filter(label => label.startsWith('module:'))
+                  .map(label => label.slice('module:'.length).trim())
+                  .filter(Boolean)
+              : []
+          )),
+        ])].sort();
+        const adrPaths = discoverWorktreeModuleAdrPaths(worktree.path, modules);
+        const tier = resolveUnitTier([
+          ...unit.map(decision => decision.tier),
+          ...issueDocs.map(doc => (doc.status === 'observed' && doc.labels !== undefined ? safeTierOf(doc.labels) : null)),
+        ]);
+        const dispatchInputDoc = renderDispatchInputDocument({
+          parent: context.parent,
+          lead_issue: lead.issue,
+          bundle_issues: unit.map(decision => decision.issue),
+          route_class: lead.route_class,
+          tier,
+          branch: worktree.branch,
+          claim_urls: claims,
+          coordinator: plan.coordinator,
+          plan: plan.plan,
+          plan_comment_url: plan.plan_comment_url ?? null,
+          parent_comments: context.parent_comments ?? null,
+          issues: issueDocs,
+          adr_paths: adrPaths,
+        });
+        (ports.writeDispatchInputFile ?? ensureWorktreeDispatchInputFile)(worktree.path, lead.issue, dispatchInputDoc);
+      } catch (error) {
+        // Offline dispatch-input write failed closed before opening a tab; release posted claims and abort.
         releaseClaims(ports, claims);
         throw error;
       }
@@ -279,7 +393,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
 /** Plan the dispatch of one parent and, unless `dry_run`, execute it. */
 export async function runDispatch(input: DispatchInput): Promise<DispatchResultV1> {
   const env = input.env ?? process.env;
-  const { parent } = readParent(input);
+  const { parent, bodies } = readParent(input);
   const repositoryId = String(readRepositoryId(input));
   const terminals = input.host.seatTerminals(repositoryId);
   if (terminals.status === 'unavailable') throw new BoardCollectError(`hc could not list the seat terminals: ${terminals.reason}`);
@@ -294,10 +408,15 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
       : seatModelBlock(id, seat, seats, probes));
   const plannedRoutes = new Map<number, SeatRouteV1>();
   const plannedRunning = new Map<number, RunningWorkersByAccount>();
+  const fullThreads = new Map<number, BoardCommentPageV1>();
   const plan = planDispatch({ parent,
     terminals: terminals.terminals.map(({ state, status, labels }) => ({ state, status, labels })),
     seats, overrides, quota, earlyStart: input.earlyStart,
-    readIssueThread: (repository, number) => readIssueComments(input, repository, number),
+    readIssueThread: (repository, number) => {
+      const page = readIssueComments(input, repository, number);
+      if (repository.toLowerCase() === parent.repository.name_with_owner.toLowerCase()) fullThreads.set(number, page);
+      return page;
+    },
     route: (kind, credentials, runningWorkers, leadIssue) => {
       const route = selectSeatRoute(kind, seats, quota, credentials ? seat => seat.runtime !== 'pi' : undefined,
         modelBlock, overrides,
@@ -313,10 +432,38 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
       return route;
     },
     ...(input.bundle === null ? {} : { bundle: input.bundle }) });
+  const subIssuesByNumber = new Map(parent.sub_issues.map(issue => [issue.number, issue] as const));
+  const defaultReadIssueDocument = (issueNumber: number): DispatchIssueDocumentV1 => {
+    const sub = subIssuesByNumber.get(issueNumber);
+    const body = bodies.get(issueNumber);
+    if (sub === undefined || body === undefined) {
+      return {
+        status: 'unavailable',
+        issue: issueNumber,
+        ...(sub === undefined ? {} : { title: sub.title }),
+        reason: `issue #${issueNumber} body is unavailable in parent read`,
+      };
+    }
+    const cachedThread = fullThreads.get(issueNumber);
+    const comments = cachedThread !== undefined
+      ? cachedThread
+      : sub.comments.truncated
+        ? readIssueComments(input, parent.repository.name_with_owner, issueNumber)
+        : sub.comments;
+    return {
+      status: 'observed',
+      issue: issueNumber,
+      title: sub.title,
+      body,
+      labels: sub.labels,
+      comments,
+    };
+  };
   const started = await executeDispatch(plan, { repositoryId, parent: input.parent, repo_root: input.repo_root, dry_run: input.dry_run,
     // The same projection that `seatLaunch` uses for the argv, so the claim names the model that runs.
     model: seat => effectiveSeatConfig(seat, seats, quota, overrides)?.model ?? null,
     route: decision => plannedRoutes.get(decision.issue),
+    parent_comments: parent.parent.comments,
     alternatives: (decision, attempted, reason) => {
       const configured = effectiveSeatConfig(attempted.id, seats, quota, overrides)!;
       const eligible = seatPoolRoutes(attempted.id, configured, configuration, probes, quota)
@@ -330,6 +477,8 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
   }, {
     startWorktree: input.ports?.startWorktree ?? (issue => startWorktree(input, issue)),
     comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
+    readIssueDocument: input.ports?.readIssueDocument ?? defaultReadIssueDocument,
+    ...(input.ports?.writeDispatchInputFile === undefined ? {} : { writeDispatchInputFile: input.ports.writeDispatchInputFile }),
     resolveSpace: input.ports?.resolveSpace ?? (folder => resolveRepositorySpace(folder, { env })),
     placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
     launch: (seat, labels, cwd, route) => input.launch(seat, labels, cwd, {

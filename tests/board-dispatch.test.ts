@@ -1,12 +1,24 @@
 import { expect, mock, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, join } from 'node:path';
 import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/dispatch';
+import {
+  DEEP_EXECUTION_MODE_LINE,
+  DISPATCH_INPUT_MARKER,
+  FAST_EXECUTION_MODE_LINE,
+  dispatchExecutionModeLine,
+  dispatchInputRelativePath,
+  extractIssueVerificationCommands,
+  matchModuleAdrPaths,
+  renderDispatchInputDocument,
+} from '../src/core/board/dispatch-input';
 import { ADVISOR_PLAN_HEADER, decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/desk';
+import { BoardCollectError } from '../src/effects/board/collect-gh';
 import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/dispatch';
+import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { seatLaunch } from '../src/cli/commands/seats';
 import { repoHarnessRepoIdFor } from '../src/effects/repo-registry';
 import { withSeatLine } from '../src/core/board/seat-line';
@@ -887,6 +899,7 @@ function ports(overrides: Partial<DispatchPorts> = {}) {
   const base: DispatchPorts = {
     startWorktree: issueNumber => { calls.push(`worktree ${issueNumber}`); return { path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }; },
     comment: (issueNumber, body) => { calls.push(`comment ${issueNumber}: ${body.split('\n')[0]} ${body.split('\n').find(line => line.startsWith('Status:'))}`); return `https://example.test/claim-${issueNumber}`; },
+    writeDispatchInputFile: (worktreePath, leadIssue) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
     resolveSpace: () => ({ id: 's1', tabs: [] }),
     placePane: placement => { calls.push(`tab ${placement.command === 'tab.new' ? String(placement.args.folder) : placement.folder}`); },
     launch: async () => ({ argv: ['agent'], tab: 'tab-name', runtime: 'claude' }),
@@ -1453,6 +1466,7 @@ test('executeDispatch records dispatch telemetry per confirmed unit start before
   const runPorts = {
     startWorktree: (issueNumber: number) => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
     comment: (issueNumber: number) => `https://example.test/claim-${issueNumber}`,
+    writeDispatchInputFile: (worktreePath: string, leadIssue: number) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
     resolveSpace: () => ({ id: 's1', tabs: [] }),
     placePane: () => {
       placedUnits += 1;
@@ -1660,6 +1674,7 @@ test('planDispatch and executeDispatch pick a custom worker seat from seats.cust
   }, {
     startWorktree: number => ({ path: `/tmp/wt-${number}`, branch: `feat/${number}` }),
     comment: (number, body) => { comments.push({ issue: number, body }); return `https://github.com/o/r/issues/${number}#issuecomment-1`; },
+    writeDispatchInputFile: (worktreePath, leadIssue) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
     resolveSpace: () => ({ id: 's1', tabs: [] }),
     placePane: () => ({ tab: 'tb-1', terminal: 't1' }),
     launch: async (seat) => ({ argv: ['agy', '--model', 'claude-opus-5-5-high'], tab: '#1', runtime: seat === 'worker-claude' ? 'agy' : 'pi' }),
@@ -1773,6 +1788,7 @@ test('planDispatch and executeDispatch spread a five-issue wave across accounts 
   }, {
     startWorktree: number => ({ path: `/tmp/wt-${number}`, branch: `feat/${number}` }),
     comment: (number, body) => { claimBodies.push(body); return `https://example.test/claim-${number}`; },
+    writeDispatchInputFile: (worktreePath, leadIssue) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
     resolveSpace: () => ({ id: 's1', tabs: [] }),
     placePane: () => ({ tab: 'tb1', terminal: 't1' }),
     launch: async (seat) => ({ argv: ['codex'], tab: '#1', runtime: seat === 'worker-neon-deep' ? 'agy' : 'codex' }),
@@ -2253,5 +2269,315 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });
+  }
+});
+
+test('renderDispatchInputDocument renders deterministic, redacted offline dispatch-input with metadata, plan slice, ADRs, verification commands, and filtered comments (#4183)', () => {
+  expect(dispatchInputRelativePath(4183)).toBe('.repo-harness/dispatch-input/4183.md');
+  expect(dispatchExecutionModeLine('important_deep')).toBe(DEEP_EXECUTION_MODE_LINE);
+  expect(dispatchExecutionModeLine('simple_deep')).toBe(DEEP_EXECUTION_MODE_LINE);
+  expect(dispatchExecutionModeLine('important_fast')).toBe(FAST_EXECUTION_MODE_LINE);
+  expect(dispatchExecutionModeLine('simple_fast')).toBe(FAST_EXECUTION_MODE_LINE);
+  expect(dispatchExecutionModeLine('frontend')).toBe(FAST_EXECUTION_MODE_LINE);
+
+  expect(matchModuleAdrPaths([
+    { path: 'docs/adr/ADR-0006-board.md', content: '---\nschemaVersion: archcontext.adr/v1\nappliesTo:\n  - capability.organization.board\n---\n# ADR-0006\n' },
+    { path: 'docs/adr/ADR-0001-other.md', content: '---\nschemaVersion: archcontext.adr/v1\nappliesTo: [capability.runtime-mcp.general-repo-access]\n---\n# ADR-0001\n' },
+  ], ['capability.organization.board'])).toEqual(['docs/adr/ADR-0006-board.md']);
+
+  const body = [
+    '## Goal',
+    'Bundle offline dispatch input.',
+    'API_KEY=sk-live-secret-12345678901234567890',
+    '```sh',
+    'Test: should-be-ignored-inside-fence',
+    '```',
+    '## Acceptance',
+    '- Verify: `bun run check:type && bun run test:files tests/board-dispatch.test.ts`',
+  ].join('\n');
+  expect(extractIssueVerificationCommands(body)).toEqual([
+    'bun run check:type && bun run test:files tests/board-dispatch.test.ts',
+  ]);
+
+  const input = {
+    parent: 4180,
+    lead_issue: 4183,
+    bundle_issues: [4183, 4184],
+    route_class: 'important_deep' as const,
+    tier: 'medium' as const,
+    branch: 'feat/4183-dispatch-input',
+    claim_urls: [
+      { issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-11' },
+      { issue: 4184, url: 'https://github.com/o/r/issues/4184#issuecomment-12' },
+    ],
+    coordinator: 'https://github.com/o/r/issues/4180#issuecomment-1',
+    plan: {
+      protocol: 3 as const,
+      kind: 'repo-harness.plan' as const,
+      merge_order: [4181, [4183, 4184], 4185] as const,
+      holds: [{ issue: 4185, reason: 'waits for owner API_TOKEN=hold-secret-999' }],
+      seat_limits: { worker: 4 },
+    },
+    plan_comment_url: 'https://github.com/o/r/issues/4180#issuecomment-2',
+    parent_comments: {
+      truncated: false,
+      comments: [
+        {
+          url: 'https://github.com/o/r/issues/4180#issuecomment-5',
+          created_at: '2026-12-09T01:00:00Z',
+          author_association: 'OWNER',
+          body: 'repo-harness decision\nRe: parent\nDecision: keep shared helper under src/effects/board\nWhy: reuse review-input guards\nApplies to: #4183',
+        },
+        {
+          url: 'https://github.com/o/r/issues/4180#issuecomment-6',
+          created_at: '2026-12-09T01:05:00Z',
+          author_association: 'OWNER',
+          body: 'repo-harness decision\nRe: parent\nDecision: unrelated\nWhy: other issue\nApplies to: #4185',
+        },
+      ],
+    },
+    issues: [
+      {
+        status: 'observed' as const,
+        issue: 4183,
+        title: 'Pre-bundle dispatch input',
+        body,
+        comments: {
+          truncated: false,
+          comments: [
+            {
+              url: 'https://github.com/o/r/issues/4183#issuecomment-1',
+              created_at: '2026-12-09T01:10:00Z',
+              author_association: 'OWNER',
+              body: 'repo-harness issue claim\nStatus: active\nRole: writer',
+            },
+            {
+              url: 'https://github.com/o/r/issues/4183#issuecomment-2',
+              created_at: '2026-12-09T01:11:00Z',
+              author_association: 'MEMBER',
+              body: 'repo-harness scope change\nRe: coordinator decision\nChanged: Do -> redact ghp_abcdefghijklmnopqrstuvwxyz123456\nWhy: I1\nAffects: #4183',
+            },
+            {
+              url: 'https://github.com/o/r/issues/4183#issuecomment-3',
+              created_at: '2026-12-09T01:12:00Z',
+              author_association: 'OWNER',
+              body: 'Bot progress comment that must be excluded',
+              performed_via_github_app: { slug: 'github-actions' },
+            },
+            {
+              url: 'https://github.com/o/r/issues/4183#issuecomment-4',
+              created_at: '2026-12-09T01:13:00Z',
+              author_association: 'NONE',
+              body: 'Untrusted third-party chatter that must be excluded',
+            },
+          ],
+        },
+      },
+      { status: 'unavailable' as const, issue: 4184, title: 'Peer issue', reason: 'gh read failed' },
+    ],
+    adr_paths: ['docs/adr/ADR-0006-board.md'],
+  };
+
+  const doc = renderDispatchInputDocument(input);
+  expect(doc).toBe(renderDispatchInputDocument(input));
+  expect(doc.split('\n', 1)[0]).toBe(DISPATCH_INPUT_MARKER);
+  expect(doc).toContain('- Lead issue: #4183');
+  expect(doc).toContain('- Bundle issues: #4183, #4184');
+  expect(doc).toContain('- Route class: important_deep');
+  expect(doc).toContain('- Tier: medium');
+  expect(doc).toContain('- Branch: feat/4183-dispatch-input');
+  expect(doc).toContain('https://github.com/o/r/issues/4183#issuecomment-11');
+  expect(doc).toContain('- Merge order position: 2 of 3');
+  expect(doc).toContain('- Merge order: #4181, **[#4183, #4184]**, #4185');
+  expect(doc).toContain('- #4185: waits for owner API_TOKEN=[REDACTED]');
+  expect(doc).toContain('keep shared helper under src/effects/board');
+  expect(doc).not.toContain('unrelated');
+  expect(doc).toContain('- `docs/adr/ADR-0006-board.md`');
+  expect(doc).toContain('- #4183: `bun run check:type && bun run test:files tests/board-dispatch.test.ts`');
+  expect(doc).toContain('[scope change]');
+  expect(doc).toContain('ghp_[REDACTED]');
+  expect(doc).toContain('API_KEY=[REDACTED]');
+  expect(doc).not.toContain('sk-live-secret-12345678901234567890');
+  expect(doc).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz123456');
+  expect(doc).not.toContain('hold-secret-999');
+  expect(doc).not.toContain('Bot progress comment');
+  expect(doc).not.toContain('Untrusted third-party chatter');
+  expect(doc).not.toContain('repo-harness issue claim');
+  expect(doc).toContain('unavailable: gh read failed');
+});
+
+test('executeDispatch writes ignored offline dispatch-input into a real Git worktree, emits tier-aware packets, and fails closed on unsafe paths or dry_run (#4183)', async () => {
+  const gitEnv = withoutRepositorySelectingGitEnv();
+  const gitIn = (cwd: string, ...args: readonly string[]) => {
+    const res = run('git', ['-C', cwd, ...args], cwd, gitEnv);
+    expect(res.status, res.stderr).toBe(0);
+    return res.stdout;
+  };
+  const makeLinkedWorktree = () => {
+    const base = mkdtempSync(join(tmpdir(), 'rh-wt-dispatch-input-'));
+    const primary = join(base, 'primary');
+    const worktree = join(base, 'linked-wt');
+    mkdirSync(join(primary, 'docs', 'adr'), { recursive: true });
+    writeFileSync(join(primary, 'docs', 'adr', 'ADR-0006-board.md'), '---\nschemaVersion: archcontext.adr/v1\nappliesTo:\n  - capability.organization.board\n---\n# ADR-0006\n');
+    writeFileSync(join(primary, 'docs', 'adr', 'ADR-0001-other.md'), '---\nschemaVersion: archcontext.adr/v1\nappliesTo:\n  - capability.runtime-mcp.general-repo-access\n---\n# ADR-0001\n');
+    writeFileSync(join(primary, 'src.ts'), 'export const value = 1;\n');
+    gitIn(primary, 'init', '-b', 'main');
+    gitIn(primary, 'add', '.');
+    gitIn(primary, '-c', 'user.email=test@example.com', '-c', 'user.name=Test', 'commit', '-m', 'init');
+    gitIn(primary, 'worktree', 'add', '-b', 'feat/1', worktree, 'HEAD');
+    expect(lstatSync(join(worktree, '.git')).isFile()).toBe(true);
+    return { base, primary, worktree };
+  };
+
+  // Positive: non-dry-run executeDispatch writes dispatch-input in a real linked worktree, keeps git status clean, and emits tier-aware packets.
+  const positive = makeLinkedWorktree();
+  try {
+    const subIssues = [
+      issue(1, { labels: ['route:important_deep', 'tier:medium', 'module:capability.organization.board'] }),
+      issue(3, { labels: ['route:important_fast', 'tier:medium', 'module:capability.organization.board'] }),
+      issue(4, { labels: ['route:simple_fast', 'tier:low'] }),
+    ];
+    const parentRead = read(subIssues, 4, [1, 2, 3, 4]);
+    const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: parentRead });
+    const placedTasks: { readonly issue: number; readonly task: string }[] = [];
+    const started = await executeDispatch(plan, { ...context, repo_root: positive.primary }, {
+      startWorktree: issueNumber => ({ path: positive.worktree, branch: `feat/${issueNumber}` }),
+      comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-100`,
+      readIssueDocument: issueNumber => ({
+        status: 'observed',
+        issue: issueNumber,
+        title: `issue ${issueNumber}`,
+        body: `## Goal\nImplement #${issueNumber}.\n\n## Acceptance\n- Verify: \`bun run test:files tests/board-dispatch.test.ts\``,
+        comments: {
+          truncated: false,
+          comments: [
+            {
+              url: `https://github.com/o/r/issues/${issueNumber}#issuecomment-50`,
+              created_at: '2026-12-09T01:00:00Z',
+              author_association: 'OWNER',
+              body: 'repo-harness decision\nRe: parent\nDecision: keep demo_secret_token=secret-abc-123 redacted\nWhy: I1\nApplies to: #1',
+            },
+          ],
+        },
+      }),
+      resolveSpace: () => ({ id: 's1', tabs: [] }),
+      placePane: placement => {
+        if (placement.command === 'tab.new') {
+          const task = String(placement.args.task);
+          const match = /#(\d+)/u.exec(task);
+          placedTasks.push({ issue: Number(match?.[1]), task });
+        }
+      },
+      launch: async () => ({ argv: ['agent'], tab: 'tab', runtime: 'claude' }),
+    });
+    expect(started.map(entry => entry.issue)).toEqual([1, 3, 4]);
+    const written1 = readFileSync(join(positive.worktree, dispatchInputRelativePath(1)), 'utf8');
+    expect(written1.startsWith(`${DISPATCH_INPUT_MARKER}\n`)).toBe(true);
+    expect(written1).toContain('Implement #1.');
+    expect(written1).toContain('https://github.com/o/r/issues/1#issuecomment-100');
+    expect(written1).toContain('- Merge order position: 1 of 4');
+    expect(written1).toContain('- #2: owner first');
+    expect(written1).toContain('- `docs/adr/ADR-0006-board.md`');
+    expect(written1).not.toContain('ADR-0001-other.md');
+    expect(written1).toContain('demo_secret_token=[REDACTED]');
+    expect(written1).not.toContain('secret-abc-123');
+    expect(gitIn(positive.worktree, 'status', '--porcelain')).toBe('');
+    expect(gitIn(positive.primary, 'status', '--porcelain')).toBe('');
+
+    const byIssue = new Map(placedTasks.map(entry => [entry.issue, entry.task] as const));
+    expect(byIssue.get(1)).toContain('Read .repo-harness/dispatch-input/1.md first (online fallback: gh issue view 1 --comments).');
+    expect(byIssue.get(1)).toContain(DEEP_EXECUTION_MODE_LINE);
+    expect(byIssue.get(3)).toContain('Read .repo-harness/dispatch-input/3.md first (online fallback: gh issue view 3 --comments).');
+    expect(byIssue.get(3)).toContain(FAST_EXECUTION_MODE_LINE);
+    expect(byIssue.get(4)).toContain('Read .repo-harness/dispatch-input/4.md first (online fallback: gh issue view 4 --comments).');
+    expect(byIssue.get(4)).toContain(FAST_EXECUTION_MODE_LINE);
+  } finally {
+    rmSync(positive.base, { recursive: true, force: true });
+  }
+
+  // Negative 1: symlink escaping worktree at .repo-harness/dispatch-input fails closed with BoardCollectError, releases claim, and does not launch.
+  const symlinkCase = makeLinkedWorktree();
+  try {
+    const outside = join(symlinkCase.base, 'outside');
+    mkdirSync(outside, { recursive: true });
+    mkdirSync(join(symlinkCase.worktree, '.repo-harness'), { recursive: true });
+    symlinkSync(outside, join(symlinkCase.worktree, '.repo-harness', 'dispatch-input'));
+    const posted: string[] = [];
+    let launched = false;
+    await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: symlinkCase.primary }, {
+      startWorktree: () => ({ path: symlinkCase.worktree, branch: 'feat/1' }),
+      comment: (_issue, body) => { posted.push(body); return 'https://github.com/o/r/issues/1#issuecomment-1'; },
+      resolveSpace: () => ({ id: 's1', tabs: [] }),
+      placePane: () => { launched = true; },
+      launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
+    })).rejects.toBeInstanceOf(BoardCollectError);
+    expect(launched).toBe(false);
+    expect(posted).toHaveLength(2);
+    expect(posted[1]).toContain('Claim: https://github.com/o/r/issues/1#issuecomment-1\nStatus: released');
+  } finally {
+    rmSync(symlinkCase.base, { recursive: true, force: true });
+  }
+
+  // Negative 2: pre-existing non-harness file at .repo-harness/dispatch-input/<leadIssue>.md fails closed with BoardCollectError, releases claim, and does not launch.
+  const collisionCase = makeLinkedWorktree();
+  try {
+    const target = join(collisionCase.worktree, dispatchInputRelativePath(1));
+    mkdirSync(join(collisionCase.worktree, '.repo-harness', 'dispatch-input'), { recursive: true });
+    writeFileSync(target, '# user-owned local notes\n', 'utf8');
+    const posted: string[] = [];
+    let launched = false;
+    await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: collisionCase.primary }, {
+      startWorktree: () => ({ path: collisionCase.worktree, branch: 'feat/1' }),
+      comment: (_issue, body) => { posted.push(body); return 'https://github.com/o/r/issues/1#issuecomment-2'; },
+      resolveSpace: () => ({ id: 's1', tabs: [] }),
+      placePane: () => { launched = true; },
+      launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
+    })).rejects.toBeInstanceOf(BoardCollectError);
+    expect(launched).toBe(false);
+    expect(readFileSync(target, 'utf8')).toBe('# user-owned local notes\n');
+    expect(posted).toHaveLength(2);
+    expect(posted[1]).toContain('Claim: https://github.com/o/r/issues/1#issuecomment-2\nStatus: released');
+  } finally {
+    rmSync(collisionCase.base, { recursive: true, force: true });
+  }
+
+  // Negative 3: tracked file collision at .repo-harness/dispatch-input/<leadIssue>.md fails closed with BoardCollectError, releases claim, and does not launch.
+  const trackedCase = makeLinkedWorktree();
+  try {
+    const target = join(trackedCase.worktree, dispatchInputRelativePath(1));
+    mkdirSync(join(trackedCase.worktree, '.repo-harness', 'dispatch-input'), { recursive: true });
+    writeFileSync(target, `${DISPATCH_INPUT_MARKER}\ntracked\n`, 'utf8');
+    gitIn(trackedCase.worktree, 'add', '-f', dispatchInputRelativePath(1));
+    const posted: string[] = [];
+    let launched = false;
+    await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: trackedCase.primary }, {
+      startWorktree: () => ({ path: trackedCase.worktree, branch: 'feat/1' }),
+      comment: (_issue, body) => { posted.push(body); return 'https://github.com/o/r/issues/1#issuecomment-3'; },
+      resolveSpace: () => ({ id: 's1', tabs: [] }),
+      placePane: () => { launched = true; },
+      launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
+    })).rejects.toBeInstanceOf(BoardCollectError);
+    expect(launched).toBe(false);
+    expect(posted).toHaveLength(2);
+    expect(posted[1]).toContain('Claim: https://github.com/o/r/issues/1#issuecomment-3\nStatus: released');
+  } finally {
+    rmSync(trackedCase.base, { recursive: true, force: true });
+  }
+
+  // Negative 4: dry_run: true writes no .repo-harness/dispatch-input/ directory or file.
+  const dryCase = makeLinkedWorktree();
+  try {
+    const started = await executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: dryCase.primary, dry_run: true }, {
+      startWorktree: () => ({ path: dryCase.worktree, branch: 'feat/1' }),
+      comment: () => { throw new Error('dry_run must not comment'); },
+      resolveSpace: () => ({ id: 's1', tabs: [] }),
+      placePane: () => { throw new Error('dry_run must not placePane'); },
+      launch: async () => { throw new Error('dry_run must not launch'); },
+    });
+    expect(started).toEqual([]);
+    expect(existsSync(join(dryCase.worktree, '.repo-harness', 'dispatch-input'))).toBe(false);
+    expect(existsSync(join(dryCase.worktree, dispatchInputRelativePath(1)))).toBe(false);
+  } finally {
+    rmSync(dryCase.base, { recursive: true, force: true });
   }
 });

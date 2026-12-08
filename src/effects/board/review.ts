@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, constants, existsSync, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { mkdirSync, realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
 import { collectBoard, type BoardCollectInput } from './collect';
 import { BoardCollectError, runGh, runGhText } from './collect-gh';
 import { readIssueComments, readRepositoryId } from './collect-github';
-import { isPathInside } from '../path-containment';
 import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
 import {
   extractOpenReviewPublishThreads,
@@ -14,7 +13,6 @@ import {
   planReview,
   renderReviewInputDocument,
   reviewGateSkip,
-  reviewInputRelativePath,
   reviewPacket,
   reviewPacketHeader,
   REVIEW_LAUNCH_LINE,
@@ -49,6 +47,7 @@ import { disabledAgySeat, effectiveGatekeeper, formatSeatSubstitution, isSeatPro
 import { collectSeatPoolProbes, readSeatsConfiguration, readSeatsConfigurationWithProbes } from './seats-configuration';
 import { readQuotaReport } from './quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
+import { ensureWorktreeInputExclude, ensureWorktreeInputFile } from './worktree-input-file';
 
 type StartDecision = Extract<ReviewDecisionV1, { action: 'start' }>;
 type ReviewRoutes = Readonly<Record<ReviewSeatStartV1['seat'], SeatRouteV1>>;
@@ -426,8 +425,6 @@ function worktreeAt(input: Pick<ReviewInput, 'repo_root'>, headRef: string, head
   return head.stdout.trim() === headSha ? { path } : { refusal: `the worktree of ${headRef} is at ${head.stdout.trim()}, not at the PR head ${headSha}` };
 }
 
-const REVIEW_INPUT_IGNORE_ENTRY = '.repo-harness/review-input/';
-
 export function readGhPullRequestBody(input: ReviewGhInput, pr: number): ReviewTextReadV1 {
   try {
     const raw = reviewGhText(input, ['api', '--hostname', 'github.com', `repos/{owner}/{repo}/pulls/${pr}`]);
@@ -455,47 +452,6 @@ export function readGhIssueBody(input: ReviewGhInput, issue: number): ReviewIssu
   }
 }
 
-function assertSafeWorktreeDirectory(realRoot: string, dirPath: string, label: string): string {
-  const existing = lstatSync(dirPath, { throwIfNoEntry: false });
-  if (existing !== undefined) {
-    if (existing.isSymbolicLink() || !existing.isDirectory()) {
-      throw new BoardCollectError(`unsafe review-input path: ${label} must be a regular directory inside the worktree`);
-    }
-  } else {
-    mkdirSync(dirPath, { recursive: true });
-  }
-  const realDir = realpathSync.native(dirPath);
-  if (!isPathInside(realRoot, realDir)) {
-    throw new BoardCollectError(`unsafe review-input path: ${label} resolves outside the worktree`);
-  }
-  return realDir;
-}
-
-function isSafeRelativeReviewInputPath(relativeTargetPath: string): boolean {
-  if (relativeTargetPath === '' || relativeTargetPath.startsWith('/') || relativeTargetPath.includes('\0')) return false;
-  const segments = relativeTargetPath.replace(/\\/gu, '/').split('/');
-  return segments.every(seg => seg !== '' && seg !== '.' && seg !== '..');
-}
-
-function isGitPathIgnored(worktreePath: string, env: NodeJS.ProcessEnv, relativeTargetPath: string): boolean {
-  const check = gitSpawnSync(['-C', worktreePath, 'check-ignore', '-v', '-z', '--stdin'], {
-    env,
-    encoding: 'utf8',
-    input: `${relativeTargetPath}\0`,
-  });
-  if (check.error !== undefined) {
-    throw new BoardCollectError(`git check-ignore failed in ${worktreePath}: ${check.error.message}`);
-  }
-  if (check.status === 1) return false;
-  if (check.status !== 0) {
-    throw new BoardCollectError(`git check-ignore exited ${String(check.status)} in ${worktreePath}: ${(check.stderr ?? '').trim()}`);
-  }
-  // `-v -z --stdin` emits `<source>\0<linenum>\0<pattern>\0<pathname>\0`; negated patterns (`!...`) leave the path visible.
-  const parts = check.stdout.split('\0');
-  const pattern = parts.length >= 4 ? parts[2]! : '';
-  return pattern !== '' && !pattern.startsWith('!');
-}
-
 /**
  * Ensure `<worktree>/<relativeTargetPath>` is untracked and ignored by git without assuming `<worktree>/.git` is a directory,
  * without mutating shared `info/exclude` when already ignored, and failing closed if still unignored afterward.
@@ -504,61 +460,7 @@ export function ensureReviewInputExclude(
   worktreePath: string,
   relativeTargetPath: string,
 ): { readonly excludeModified: boolean; readonly excludePath: string | null } {
-  if (!isSafeRelativeReviewInputPath(relativeTargetPath)) {
-    throw new BoardCollectError(`invalid relative review-input path: ${relativeTargetPath}`);
-  }
-  const env = withoutRepositorySelectingGitEnv();
-  const lsFiles = gitSpawnSync(['-C', worktreePath, 'ls-files', '--error-unmatch', '--', relativeTargetPath], { env, encoding: 'utf8' });
-  if (lsFiles.error !== undefined) {
-    throw new BoardCollectError(`git ls-files failed in ${worktreePath}: ${lsFiles.error.message}`);
-  }
-  if (lsFiles.status === 0) {
-    throw new BoardCollectError(`refusing tracked review-input path in ${worktreePath}: ${relativeTargetPath}`);
-  }
-  if (lsFiles.status !== 1) {
-    throw new BoardCollectError(`git ls-files exited ${String(lsFiles.status)} in ${worktreePath}: ${(lsFiles.stderr ?? '').trim()}`);
-  }
-  if (isGitPathIgnored(worktreePath, env, relativeTargetPath)) {
-    return { excludeModified: false, excludePath: null };
-  }
-  const revParse = gitSpawnSync(['-C', worktreePath, 'rev-parse', '--path-format=absolute', '--git-path', 'info/exclude'], { env, encoding: 'utf8' });
-  if (revParse.error !== undefined || revParse.status !== 0 || revParse.stdout.trim() === '') {
-    throw new BoardCollectError(`git rev-parse --git-path info/exclude failed in ${worktreePath}: ${(revParse.stderr ?? revParse.error?.message ?? '').trim()}`);
-  }
-  const excludePath = revParse.stdout.trim();
-  const stat = lstatSync(excludePath, { throwIfNoEntry: false });
-  if (stat !== undefined && (stat.isSymbolicLink() || !stat.isFile())) {
-    throw new BoardCollectError(`refusing non-regular git exclude file at ${excludePath}`);
-  }
-  mkdirSync(dirname(excludePath), { recursive: true });
-  const existingBuf = existsSync(excludePath) ? readFileSync(excludePath) : Buffer.alloc(0);
-  const alreadyListed = existingBuf.toString('latin1').split(/\r?\n/u).some(line => line.trim() === REVIEW_INPUT_IGNORE_ENTRY || line.trim() === '.repo-harness/review-input');
-  let excludeModified = false;
-  if (!alreadyListed) {
-    const prefix = existingBuf.length === 0 || existingBuf[existingBuf.length - 1] === 0x0a ? '' : '\n';
-    const nofollow = constants.O_NOFOLLOW ?? 0;
-    const appendFd = openSync(excludePath, constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | nofollow, 0o666);
-    try {
-      if (!fstatSync(appendFd).isFile()) {
-        throw new BoardCollectError(`refusing non-regular git exclude file at ${excludePath}`);
-      }
-      writeAllSync(appendFd, Buffer.from(`${prefix}${REVIEW_INPUT_IGNORE_ENTRY}\n`, 'utf8'));
-    } finally {
-      closeSync(appendFd);
-    }
-    excludeModified = true;
-  }
-  if (!isGitPathIgnored(worktreePath, env, relativeTargetPath)) {
-    throw new BoardCollectError(`refusing visible review-input destination in ${worktreePath}: ${relativeTargetPath} remains unignored by Git`);
-  }
-  return { excludeModified, excludePath };
-}
-
-function writeAllSync(fd: number, data: Buffer): void {
-  let offset = 0;
-  while (offset < data.length) {
-    offset += writeSync(fd, data, offset, data.length - offset);
-  }
+  return ensureWorktreeInputExclude(worktreePath, 'review-input', relativeTargetPath);
 }
 
 /** Write `<worktree>/.repo-harness/review-input/<pr>-<round>.md`, verifying ownership, symlink containment, and git ignore cleanliness. */
@@ -566,77 +468,13 @@ export function ensureWorktreeReviewInputFile(worktreePath: string, pr: number, 
   if (!Number.isSafeInteger(pr) || pr < 1 || !Number.isSafeInteger(round) || round < 1) {
     throw new BoardCollectError(`invalid PR or round for review-input path: PR #${pr}, round ${round}`);
   }
-  const worktreeStat = lstatSync(worktreePath, { throwIfNoEntry: false });
-  if (worktreeStat === undefined || !worktreeStat.isDirectory()) {
-    throw new BoardCollectError(`worktree directory does not exist for review-input: ${worktreePath}`);
-  }
-  const realRoot = realpathSync.native(worktreePath);
-  const relativePath = reviewInputRelativePath(pr, round);
-  const dotHarnessDir = join(realRoot, '.repo-harness');
-  const reviewInputDir = join(dotHarnessDir, 'review-input');
-  for (const [candidate, label] of [[dotHarnessDir, '.repo-harness'], [reviewInputDir, '.repo-harness/review-input']] as const) {
-    const existingStat = lstatSync(candidate, { throwIfNoEntry: false });
-    if (existingStat !== undefined && (existingStat.isSymbolicLink() || !existingStat.isDirectory())) {
-      throw new BoardCollectError(`unsafe review-input path: ${label} must be a regular directory inside the worktree`);
-    }
-  }
-  ensureReviewInputExclude(realRoot, relativePath);
-  assertSafeWorktreeDirectory(realRoot, dotHarnessDir, '.repo-harness');
-  const realInputDir = assertSafeWorktreeDirectory(realRoot, reviewInputDir, '.repo-harness/review-input');
-  const filePath = join(realInputDir, `${pr}-${round}.md`);
-  const nofollow = constants.O_NOFOLLOW ?? 0;
-  const tmpPath = join(realInputDir, `.${pr}-${round}.${process.pid}.${randomUUID()}.tmp`);
-  let tmpExists = false;
-  const tmpFd = openSync(tmpPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | nofollow, 0o600);
-  tmpExists = true;
-  try {
-    try {
-      if (!fstatSync(tmpFd).isFile()) {
-        throw new BoardCollectError(`unsafe review-input file: ${tmpPath} must be a regular file`);
-      }
-      writeAllSync(tmpFd, Buffer.from(content, 'utf8'));
-    } finally {
-      closeSync(tmpFd);
-    }
-    try {
-      linkSync(tmpPath, filePath);
-      return filePath;
-    } catch (error) {
-      const code = isRecord(error) ? error.code : undefined;
-      if (code !== 'EEXIST') throw error;
-    }
-    const fileStat = lstatSync(filePath, { throwIfNoEntry: false });
-    if (fileStat === undefined || fileStat.isSymbolicLink() || !fileStat.isFile()) {
-      throw new BoardCollectError(`unsafe review-input file: ${filePath} must not be a symlink or directory`);
-    }
-    if (!isPathInside(realInputDir, realpathSync.native(filePath))) {
-      throw new BoardCollectError(`unsafe review-input path: ${filePath} resolves outside the worktree`);
-    }
-    const readFd = openSync(filePath, constants.O_RDONLY | nofollow);
-    let existing: string;
-    try {
-      if (!fstatSync(readFd).isFile()) {
-        throw new BoardCollectError(`unsafe review-input file: ${filePath} must be a regular file`);
-      }
-      existing = readFileSync(readFd, 'utf8');
-    } finally {
-      closeSync(readFd);
-    }
-    if (!isHarnessOwnedReviewInput(existing, pr, round)) {
-      throw new BoardCollectError(`refusing to overwrite non-harness or locally modified review-input file: ${relativePath}`);
-    }
-    renameSync(tmpPath, filePath);
-    tmpExists = false;
-    return filePath;
-  } finally {
-    if (tmpExists) {
-      try {
-        unlinkSync(tmpPath);
-      } catch {
-        // Best-effort temp cleanup.
-      }
-    }
-  }
+  return ensureWorktreeInputFile({
+    worktreePath,
+    subdirectory: 'review-input',
+    filename: `${pr}-${round}.md`,
+    content,
+    harnessMarker: existing => isHarnessOwnedReviewInput(existing, pr, round),
+  });
 }
 
 function markerBody(decision: StartDecision, start: ReviewSeatStartV1): string {
