@@ -1,4 +1,4 @@
-import { isCouncilSeat, isReviewSeat, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
+import { isCouncilSeat, isReviewSeat, isWorkerSeat, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
 import { isPiAntigravityAcpModel } from './antigravity-acp-models';
 import type { SeatLimitV1 } from './seat-launch';
 
@@ -27,7 +27,7 @@ function advisorParagraphs(config: SeatConfigV1, fleet: readonly string[], name:
     ].join(' ');
   const hasGh = config.tools.includes('gh');
   const ghRule = hasGh
-    ? 'You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, `rh board post release-set-go`, and `gh issue create` (never run raw `gh api`, `gh issue comment`, `gh pr comment`, `rh board --parent`, `rh board attention start`, `rh board dispatch`, `rh board merge`, `rh board closeout`, `rh board reap`, `rh board triage-apply`, or `rh board post plan|release|disposition|question`). Do not commit, push, merge, close or reopen, label, edit issue or PR bodies, review, or release.'
+    ? 'You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, `rh board post release-set-go`, and `gh issue create`. Other board writes fail closed. Claude and native Antigravity also enforce GitHub command denials. Do not commit.'
     : 'You do not commit or write to GitHub.';
   const editRule = config.tools.includes('edit')
     ? (hasGh
@@ -103,7 +103,7 @@ function acpExecutionDiscipline(seat: LaunchSeatId, config: SeatConfigV1): strin
   const tools = ['pi_read'];
   if (config.tools.includes('shell')) tools.push('pi_bash');
   if (config.tools.includes('edit') && !isReviewSeat(seat) && !isCouncilSeat(seat)) tools.push('pi_edit', 'pi_write');
-  return `Antigravity ACP runtime discipline: prefer Pi bridged tools (${tools.join(', ')}, and any active Pi batch/code tools such as pi_codemode when available) over Antigravity native tools so Pi hooks and full-file reads apply; batch independent read-only shell probes into one compound command instead of serial single-command calls; do not re-read a file or rerun a probe whose output is already in context.`;
+  return `Antigravity ACP runtime discipline: prefer Pi bridged tools (${tools.join(', ')}, and any active Pi batch/code tools such as pi_codemode when available) over Antigravity native tools so Pi hooks and full-file reads apply.`;
 }
 
 const KEEP_YOURSELF = {
@@ -121,6 +121,12 @@ export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly 
       && !((isCouncilSeat(seat) || (seat === 'orchestrator' && config.runtime === 'agy')) && limit.subject === 'edit') ? [GROUP_TEXT[limit.subject]] : []));
     return groups.length === 0 ? [] : [`${KEEP_YOURSELF[level]} ${groups.join(' ')}`];
   });
-  const discipline = acpExecutionDiscipline(seat, config);
-  return [...roleParagraphs(seat, config, fleet, name), ...(discipline === null ? [] : [discipline]), ...kept].join('\n\n');
+  const acpDiscipline = acpExecutionDiscipline(seat, config);
+  return [
+    ...roleParagraphs(seat, config, fleet, name),
+    ...(acpDiscipline === null ? [] : [acpDiscipline]),
+    ...(isWorkerSeat(seat) || isCouncilSeat(seat) || acpDiscipline !== null
+      ? ['Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.'] : []),
+    ...kept,
+  ].join('\n\n');
 }

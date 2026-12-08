@@ -1,4 +1,4 @@
-import { isCouncilSeat, isReviewSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
+import { isCouncilSeat, isReviewSeat, isWorkerSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
 import { isPiAntigravityAcpModel, PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS } from './antigravity-acp-models';
@@ -238,6 +238,10 @@ export function codexLaunch(
   };
 }
 
+export function usesExplicitPiExtensions(seat: LaunchSeatId): boolean {
+  return isReviewSeat(seat) || isWorkerSeat(seat) || isCouncilSeat(seat);
+}
+
 export function piLaunch(
   seat: LaunchSeatId,
   config: SeatConfigV1,
@@ -247,9 +251,13 @@ export function piLaunch(
   piExtraAgentDirsEnv: string,
   roleName: RoleName,
   providerExtension?: string,
+  subagentsExtension?: string,
   sandboxEnv?: readonly string[],
 ): RuntimeLaunch {
   const review = isReviewSeat(seat);
+  const explicitExtensions = usesExplicitPiExtensions(seat);
+  const disableMcp = explicitExtensions && !config.tools.includes('mcp');
+  const fleetExtension = config.fleet.length > 0 && roleDirectory !== undefined ? subagentsExtension : undefined;
   const excludeEdits = review || isCouncilSeat(seat);
   const excludedTools = [
     ...(excludeEdits ? ['edit', 'write'] : []),
@@ -257,13 +265,12 @@ export function piLaunch(
   ];
   // Pi's denylist blocks the edit/write tools; shell paths stay open. pi-subagents does not refuse a role outside the fleet.
   const limits: SeatLimitV1[] = [
-    ...OFF_GROUPS(config).map(group => ({
-      subject: group,
-      level: excludeEdits && group === 'edit' ? pathLevel(group, 'enforced', true) : 'instructions_only' as const,
-    })),
+    ...OFF_GROUPS(config).map((group): SeatLimitV1 => {
+      if (group === 'mcp' && disableMcp) return { subject: group, level: 'enforced' };
+      return { subject: group, level: excludeEdits && group === 'edit' ? pathLevel(group, 'enforced', true) : 'instructions_only' };
+    }),
     ...(seatTakesFleet(config) ? [{ subject: 'fleet' as const, level: 'instructions_only' as const }] : []),
-    // `--no-extensions` drops the rh hook bridge; the explicit `-e` brings it back, so the PreToolUse routes run in the seat.
-    ...(review ? [{ subject: 'hook' as const, level: 'enforced' as const }] : []),
+    ...(explicitExtensions && hookExtension !== undefined ? [{ subject: 'hook' as const, level: 'enforced' as const }] : []),
   ];
   const text = brief(seat, config, config.fleet, limits, roleName);
   const slash = config.model?.indexOf('/') ?? -1;
@@ -284,10 +291,15 @@ export function piLaunch(
     argv: [...seatEnv(env, piExtraAgentDirsEnv), 'pi', ...(config.model === null ? [] : ['--provider', config.model.slice(0, slash), '--model', config.model.slice(slash + 1)]),
       ...(config.effort === null ? [] : ['--thinking', config.effort]),
       ...(excludedTools.length > 0 ? ['--exclude-tools', excludedTools.join(',')] : []),
-      ...(review ? ['--no-extensions',
-      ...(hookExtension === undefined ? [] : ['-e', hookExtension]),
-      ...(providerExtension === undefined ? [] : ['-e', providerExtension]), '--no-skills',
-      '--no-prompt-templates', '--no-context-files', '--no-mcp'] : []), '--append-system-prompt', text],
+      ...(explicitExtensions ? [
+        '--no-extensions',
+        ...[hookExtension, providerExtension, fleetExtension].flatMap(extension => extension === undefined ? [] : ['-e', extension]),
+        ...(review ? ['--no-skills'] : []),
+        '--no-prompt-templates',
+        ...(review ? ['--no-context-files'] : []),
+        ...(disableMcp ? ['--no-mcp'] : ['-e', 'builtin:mcp']),
+      ] : []),
+      '--append-system-prompt', text],
     brief: text, limits,
   };
 }

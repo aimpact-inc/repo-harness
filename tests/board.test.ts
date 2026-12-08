@@ -61,7 +61,8 @@ import { advisorTurnState } from '../src/core/board/advisor-turn-state';
 import { decodeBoardParents, decodeBoardSeats, projectBoardSeats, joinBoardParents, type BoardParentsV1 } from '../src/core/board/parents';
 import { BoardSourceError } from '../src/core/board/source';
 import { planDispatch } from '../src/core/board/dispatch';
-import { DEFAULT_SEATS_CONFIG, type SeatsConfigV1 } from '../src/core/board/seats-settings';
+import { agySeatBrief, buildSeatLaunch } from '../src/core/board/seat-launch';
+import { DEFAULT_SEATS_CONFIG, defaultSeatsConfig } from '../src/core/board/seats-settings';
 import { buildQuotaReport, decodeClaudeQuotaCapture, unknownQuotaReading } from '../src/core/board/quota';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { BoardParentsError, collectBoardParents, collectBoardParentsWithRepository } from '../src/effects/board/parents';
@@ -1220,6 +1221,19 @@ test('attention rules use worker seats and delivery windows also count review se
     expect(attention.findings.filter(finding => finding.rule === 'A3' || finding.rule === 'A4').map(finding => finding.rule)).toEqual(worker ? ['A3', 'A4'] : []);
     expect(planAttentionDeliveries(candidate, attention, 0).window_ms).toBe(worker || review ? WINDOW_WITH_WORKERS_MS : WINDOW_WITHOUT_WORKERS_MS);
   }
+});
+
+test('worker and council briefs batch read-only probes across runtimes', () => {
+  const native = DEFAULT_SEATS_CONFIG;
+  const magpie = defaultSeatsConfig('magpie');
+  const instructions = 'Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.';
+  for (const brief of [
+    buildSeatLaunch('worker-opus', native['worker-opus'], 'defaults', []).brief,
+    buildSeatLaunch('worker', native.worker, 'defaults', []).brief,
+    agySeatBrief('worker-neon', native['worker-neon']),
+    buildSeatLaunch('worker-light', magpie['worker-light']!, 'defaults', []).brief,
+    buildSeatLaunch('council', { ...native.reviewer, model: 'fable' }, 'seats', []).brief,
+  ]) expect(brief).toContain(instructions);
 });
 
 test('the room counts follow the recorded PRs and the plan: queue and worker limit', () => {

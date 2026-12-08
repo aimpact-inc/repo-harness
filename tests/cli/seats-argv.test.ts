@@ -1170,7 +1170,7 @@ try {
       { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: AGY_ADVISOR_ALLOWED_SEAT_TOOLS, fleet: [] },
     ] as const) {
       const result = buildSeatLaunch("advisor", config, "seats", [], config.runtime === "agy" ? { agy: agyInput } : {});
-      expect(result.brief).toContain("You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, `rh board post release-set-go`, and `gh issue create` (never run raw `gh api`, `gh issue comment`, `gh pr comment`");
+      expect(result.brief).toContain("You may write to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, `rh board post release-set-go`, and `gh issue create`. Other board writes fail closed. Claude and native Antigravity also enforce GitHub command denials. Do not commit.");
       expect(result.brief).toContain("`[[#a, #b]]` batch execution via `rh board cluster`");
       expect(result.brief).toContain("direct sequential merge in plan merge order via `rh board merge` / `rh publication merge`");
       expect(result.brief).toContain("with no `batch/*` integration branch, no new PR, and no new CI run");
@@ -1179,7 +1179,8 @@ try {
       expect(result.brief).toContain("Deliver closed-parent batch retros inline via `hc send` to the orchestrator for posting on the closed parent issue instead of local files.");
       expect(result.brief).toContain("Send only pointer-only notices via `hc send` to the orchestrator");
       expect(result.brief).toContain("start the advisor timer when needed (`rh board advisor-timer start`)");
-      expect(result.brief).toContain("Do not commit, push, merge, close or reopen, label, edit issue or PR bodies, review, or release.");
+      expect(result.brief).not.toContain("gh issue comment");
+      expect(result.brief).not.toContain("gh pr comment");
       expect(result.brief).not.toContain("/tmp/repo-harness-advisor/plans/");
       expect(result.brief).not.toContain("You do not commit or write to GitHub.");
       expect(result.brief).not.toContain("Do not write to GitHub.");
@@ -1653,11 +1654,13 @@ describe("rh seats argv", () => {
     }
   });
 
-  test("a Pi review seat refuses to launch without the installed Pi extension", () => {
-    withHome({ ...DEFAULT_SEATS_CONFIG, reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "pi", model: null, effort: null } }, home => {
+  test("Pi review and worker seats refuse to launch without the installed hook extension", () => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "pi", model: null, effort: null }, "worker-light": PI_WORKER_LIGHT }, home => {
       rmSync(join(home, ".bun"), { recursive: true });
-      const result = argv(home, "reviewer", "--pr", "1928", "--json");
-      expect([result.status, JSON.parse(result.stderr).error]).toEqual([1, "pi_extension_missing"]);
+      for (const [seat, ...labels] of [["reviewer", "--pr", "1928"], ["worker-light"]] as const) {
+        const result = argv(home, seat, ...labels, "--json");
+        expect([result.status, JSON.parse(result.stderr).error]).toEqual([1, "pi_extension_missing"]);
+      }
     });
   });
 
@@ -1682,13 +1685,35 @@ describe("rh seats argv", () => {
     for (const seat of ["worker", "reviewer"] as const) {
       const config = { ...DEFAULT_SEATS_CONFIG[seat], runtime: "pi", model: "magpie/cursor/deepseek-v41-flash-1017", effort: null, fleet: [] };
       withHome({ ...DEFAULT_SEATS_CONFIG, [seat]: config }, home => {
+        const magpie = join(home, ".pi", "agent", "extensions", "magpie.ts");
+        mkdirSync(dirname(magpie));
+        writeFileSync(magpie, "");
         const result = argv(home, seat, ...(seat === "reviewer" ? ["--pr", "1950"] : []), "--json");
         expect(result.status, result.stderr).toBe(0);
         const value = JSON.parse(result.stdout);
-        expect(bare(value.argv).slice(0, 5)).toEqual(["pi", "--provider", "magpie", "--model", "cursor/deepseek-v41-flash-1017"]);
-        if (seat === "reviewer") expect(bare(value.argv).slice(5, 14)).toEqual(["--exclude-tools", "edit,write", "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"), "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp"]);
+        const review = seat === "reviewer";
+        expect(bare(value.argv)).toEqual([
+          "pi", "--provider", "magpie", "--model", "cursor/deepseek-v41-flash-1017",
+          ...(review ? ["--exclude-tools", "edit,write"] : []),
+          "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"), "-e", magpie,
+          ...(review ? ["--no-skills"] : []), "--no-prompt-templates", ...(review ? ["--no-context-files"] : []),
+          "--no-mcp", "--append-system-prompt", value.brief,
+        ]);
       });
     }
+  });
+
+  test.each([false, true])("Pi worker-light keeps project context and enables MCP only by opt-in (mcp=%s)", mcp => {
+    const workerLight = mcp ? { ...PI_WORKER_LIGHT, tools: [...PI_WORKER_LIGHT.tools, "mcp"].sort() } : PI_WORKER_LIGHT;
+    withHome({ ...DEFAULT_SEATS_CONFIG, "worker-light": workerLight }, home => {
+      const light = launch(home, "worker-light");
+      expect(bare(light.argv)).toEqual([
+        "pi", "--provider", "zai", "--model", "glm-5.3-flash",
+        "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
+        "--no-prompt-templates", ...(mcp ? ["-e", "builtin:mcp"] : ["--no-mcp"]), "--append-system-prompt", light.brief,
+      ]);
+      expect(light.brief).toContain("You have no sub-agents.");
+    });
   });
 
   test.each([
@@ -1745,7 +1770,14 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         const args = bare(JSON.parse(result.stdout).argv);
         expect(args.slice(args.indexOf("--provider"), args.indexOf("--provider") + 6))
           .toEqual(["--provider", "antigravity-acp", "--model", model, "--thinking", thinking]);
-        expect(args).not.toContain("--no-extensions");
+        if (seat === "advisor") {
+          expect(args).not.toContain("--no-extensions");
+        } else {
+          expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
+            "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
+            "-e", join(home, ".pi", "agent", "npm", "node_modules", "pi-subagents"), "--no-prompt-templates", "--no-mcp",
+          ]);
+        }
       }
       expect(existsSync(log)).toBe(false);
     });
@@ -1780,9 +1812,6 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       expect(overridden).not.toBe(directory);
       expect(readFileSync(join(overridden, "rh-explorer.md"), "utf8")).toContain(`model: ${JSON.stringify(override)}\n`);
       expect(readFileSync(join(overridden, "rh-deep-reasoner.md"), "utf8")).toBe(reasoner);
-      const light = launch(home, "worker-light");
-      expect(bare(light.argv)[0]).toBe("pi");
-      expect(light.brief).toContain("You have no sub-agents.");
     });
   });
 
@@ -1797,8 +1826,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     const scope = seat === "advisor" ? ["REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", `REPO_HARNESS_SEAT_TOOLS=${tools.join(",")}`] : [];
     expect(argv.slice(0, UNSET_SEAT.length + scope.length + 2)).toEqual([...UNSET_SEAT, ...scope, ACP_IDLE_ASSIGNMENT, "pi"]);
     expect(brief).toContain(`Antigravity ACP runtime discipline: prefer Pi bridged tools (${preferred}, and any active Pi batch/code tools`);
-    expect(brief).toContain("batch independent read-only shell probes into one compound command");
-    expect(brief).toContain("do not re-read a file or rerun a probe whose output is already in context");
+    expect(brief.split("Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.")).toHaveLength(2);
   });
 
   test.each([
@@ -2066,10 +2094,11 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
     });
   });
 
-  test("the Claude opus worker blocks retired roles and the evaluator by name", () => {
+  test("the default Claude Opus worker excludes task and MCP tools and blocks other agent roles by name", () => {
     withHome(DEFAULT_SEATS_CONFIG, home => {
       const worker = launch(home, "worker-opus");
-      expect(tools(worker.argv)).toContain("Agent");
+      expect(worker.argv).toContain("--strict-mcp-config");
+      expect(tools(worker.argv)).toEqual(["Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Read", "Glob", "Grep", "Bash", "Monitor", "TaskStop", "Agent"]);
       expect(denied(worker.argv)).toEqual(expect.arrayContaining([
         "Agent(deep-reasoner)", "Agent(deep-worker)", "Agent(fast-worker)", "Agent(gatekeeper)", "Agent(harness-evaluator)", "Agent(root-cause-prover)",
       ]));
@@ -2087,10 +2116,14 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       expect(tools(advisor.argv)).not.toContain("Agent");
       expect(denied(advisor.argv).some((rule: string) => rule.startsWith("Agent("))).toBe(false);
       const worker = launch(home, "worker");
-      expect(bare(worker.argv)).toEqual(["pi", "--append-system-prompt", worker.brief]);
+      expect(bare(worker.argv)).toEqual([
+        "pi", "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
+        "--no-prompt-templates", "--no-mcp", "--append-system-prompt", worker.brief,
+      ]);
       expect(worker.brief).toContain("You have no sub-agents.");
       expect(worker.limits).toContainEqual({ subject: "gh", level: "instructions_only" });
-      expect(worker.brief).toContain("These limits are instructions only; the host does not enforce them. Keep them yourself. Do not use the network. Do not use the task list tools. Do not use MCP tools. Do not write to GitHub.");
+      expect(worker.limits).toContainEqual({ subject: "mcp", level: "enforced" });
+      expect(worker.brief).toContain("These limits are instructions only; the host does not enforce them. Keep them yourself. Do not use the network. Do not use the task list tools. Do not write to GitHub.");
     });
   });
 
@@ -2530,7 +2563,10 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         if (runtime === "pi") {
           expect(args.slice(1, 7)).toEqual([ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-carbon"]);
           expect(values(args, "--exclude-tools")).toEqual(["edit,write"]);
-          expect(args).not.toContain("--no-extensions");
+          expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
+            "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
+            "-e", join(home, ".pi", "agent", "npm", "node_modules", "pi-subagents"), "--no-prompt-templates", "--no-mcp",
+          ]);
           expect(value.brief).toContain("`rh-explorer` in parallel");
           const directory = args[0]!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
           expect(directory).not.toBe(args[0]);

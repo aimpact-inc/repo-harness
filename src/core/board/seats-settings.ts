@@ -318,7 +318,7 @@ export function allowedSeatFleetRoles(id: SeatId): readonly SeatScaffoldSubAgent
   return isBuiltinSeatId(id) ? ALLOWED_SEAT_FLEET_ROLES[id] : EXPLORER_ONLY_FLEET;
 }
 
-export const WORKER_TOOLS: readonly SeatTool[] = Object.freeze(['edit', 'gh', 'mcp', 'net', 'read', 'shell', 'tasks'] as const);
+export const WORKER_TOOLS: readonly SeatTool[] = Object.freeze(['edit', 'gh', 'net', 'read', 'shell'] as const);
 export const RETIRED_SEAT_FLEET_ROLES = Object.freeze(['deep-worker', 'fast-worker', 'gatekeeper', 'root-cause-prover'] as const);
 const isRetiredFleetRole = (id: SeatId, role: unknown): boolean =>
   RETIRED_SEAT_FLEET_ROLES.some(retired => retired === role)

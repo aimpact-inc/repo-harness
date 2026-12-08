@@ -1681,16 +1681,19 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     };
 
     const fromDefaults = await fetchSettings(harness);
-    expect(fromDefaults.defaults.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' });
-    expect(fromDefaults.defaults['worker-light']).toMatchObject({ runtime: 'pi', model: 'zai/glm-5.3-flash' });
-    expect(fromDefaults.config.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' });
+    const slimTools = ['edit', 'gh', 'net', 'read', 'shell'];
+    expect(fromDefaults.defaults.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', tools: slimTools });
+    expect(fromDefaults.defaults['worker-light']).toMatchObject({ runtime: 'pi', model: 'zai/glm-5.3-flash', tools: slimTools });
+    expect(fromDefaults.config.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', tools: slimTools });
+    expect(fromDefaults.ranges.seats.worker.tools).toEqual(expect.arrayContaining(['mcp', 'tasks']));
 
-    const saved = await startHarness({ agents: PANE_AGENTS, seats: DEFAULT_SEATS_CONFIG });
+    const storedTools = ['edit', 'gh', 'mcp', 'net', 'read', 'shell', 'tasks'];
+    const saved = await startHarness({ agents: PANE_AGENTS, seats: { ...DEFAULT_SEATS_CONFIG, worker: { ...DEFAULT_SEATS_CONFIG.worker, tools: storedTools } } });
     mkdirSync(join(saved.home, '.repo-harness', 'seats'), { recursive: true });
     writeFileSync(join(saved.home, '.repo-harness', 'seats', 'pool.json'), JSON.stringify(report));
     const withSavedSeats = await fetchSettings(saved);
-    expect(withSavedSeats.config.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.2-sol' });
-    expect(withSavedSeats.defaults.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' });
+    expect(withSavedSeats.config.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.2-sol', tools: storedTools });
+    expect(withSavedSeats.defaults.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', tools: slimTools });
   });
   test('a frontend route with a Pi Neon worker saves and reads back', async () => {
     const harness = await startHarness({ agents: ALL_PANE_AGENTS });

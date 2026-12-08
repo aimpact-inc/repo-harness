@@ -2,7 +2,7 @@ import { realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seat-launch';
-import { AGY_GATEWAY_ENV_PREFIX } from '../../core/board/seat-launch-runtimes';
+import { AGY_GATEWAY_ENV_PREFIX, usesExplicitPiExtensions } from '../../core/board/seat-launch-runtimes';
 import type { SeatLaunchOverrideV1 } from '../../core/board/seat-overrides';
 import { SeatPaneNameError, seatPaneName, seatTabName } from '../../core/board/seat-pane-name';
 import {
@@ -190,9 +190,11 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     ? [...MANAGED_AGENTS, ...RETIRED_SEAT_FLEET_ROLES, ...CLAUDE_BUILTIN_AGENT_TYPES, ...claudeHostAgentTypes(env)]
     : [];
   const piRoleDirectory = prepareFleet && effective.runtime === 'pi' && effective.fleet.length > 0 ? writePiFleetRoles(effective.fleet, env, seats.pi_sub_agent_models) : undefined;
-  const piHookExtension = effective.runtime === 'pi' && isReviewSeat(id) ? installedPiExtension(env) : undefined;
-  const piProviderExtension = effective.runtime === 'pi' && isReviewSeat(id)
-    ? installedPiProviderExtension(effective.model, env, poolPiAntigravityPath)
+  const explicitPiExtensions = effective.runtime === 'pi' && usesExplicitPiExtensions(id);
+  const piHookExtension = explicitPiExtensions ? installedPiExtension(env) : undefined;
+  const piProviderExtension = explicitPiExtensions ? installedPiProviderExtension(effective.model, env, poolPiAntigravityPath) : undefined;
+  const piSubagentsExtension = explicitPiExtensions && piRoleDirectory !== undefined
+    ? join(env.PI_CODING_AGENT_DIR || join(env.HOME ?? homedir(), '.pi', 'agent'), 'npm', 'node_modules', 'pi-subagents')
     : undefined;
   const agy = effective.runtime === 'agy'
     ? { executable: prepareFleet ? agyProbe!.installation.command : 'agy', cwd }
@@ -276,7 +278,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     sandboxWrap = wrapper.wrapArgv;
   }
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
-    paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, claudeSaving, agy, extraUnsetEnv,
+    paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
     outerSeatbelt, sandboxEnv,
   });
   const argv = [...launch.argv];
