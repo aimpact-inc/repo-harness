@@ -16,7 +16,7 @@ import {
   HOOK_EVENT_TELEMETRY_PROTOCOL,
   type HookEventTelemetryRecord,
 } from '../src/cli/hook/event-telemetry';
-import { renderGlobalRulesBlock, reportLanguageFromFlag } from '../src/cli/installer/global-context';
+import { preflightGlobalContextRefresh } from '../src/cli/installer/global-context';
 import { readSegmentedLog } from '../src/effects/segmented-log';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -239,9 +239,8 @@ function parseArgs(argv: string[]): CliOptions {
 }
 
 export function loadAblationRule(rulePath: string, root = ROOT): LoadedAblationRule {
-  const trimmed = rulePath.trim();
-  if (!trimmed) throw new Error('ablation rule path is required');
-  const resolvedPath = resolve(trimmed);
+  if (rulePath.trim().length === 0) throw new Error('ablation rule path is required');
+  const resolvedPath = resolve(rulePath);
   let stats: ReturnType<typeof statSync>;
   try {
     stats = statSync(resolvedPath);
@@ -1243,36 +1242,53 @@ export function computeCodexAblationProjectDocMaxBytes(treatmentDocBytes: number
   return Math.max(CODEX_DEFAULT_PROJECT_DOC_MAX_BYTES, treatmentDocBytes);
 }
 
-function renderDryRunGlobalRules(root: string): string | null {
-  const globalRulesTemplate = join(root, 'assets/reference-configs/global-working-rules.md');
-  if (!existsSync(globalRulesTemplate)) return null;
-  return renderGlobalRulesBlock(root, reportLanguageFromFlag('follow'));
+function projectDryRunFreshHomeGlobalRules(root: string, provider: BenchmarkProvider): string | null {
+  // Mirror projectHarnessBase (`rh install ... --target <provider>` without --report-language on a fresh HOME).
+  const freshHome = join(tmpdir(), `repo-harness-dry-run-fresh-home-${randomUUID()}`);
+  const plan = preflightGlobalContextRefresh(root, freshHome, [provider], undefined);
+  const filePlan = plan.files[0];
+  return filePlan && filePlan.outcome === 'write' ? filePlan.block : null;
 }
 
 function estimateDryRunTreatmentDocBytes(root: string, seed: string, rule: LoadedAblationRule): number {
   const workspaceDocs = collectCodexWorkspaceDocPaths(seed);
   const rootTemplate = join(root, 'assets/templates/root-context.md');
-  const renderedGlobalRules = renderDryRunGlobalRules(root);
+  const projectedGlobalRules = projectDryRunFreshHomeGlobalRules(root, 'codex');
   let total = 0;
   let docCount = 0;
-  if (renderedGlobalRules !== null) {
-    total += Buffer.byteLength(renderedGlobalRules, 'utf-8');
+  if (projectedGlobalRules !== null) {
+    total += Buffer.byteLength(projectedGlobalRules, 'utf-8');
     docCount += 1;
   }
   for (const docPath of workspaceDocs) {
     total += readFileSync(docPath).byteLength + (docCount > 0 ? 2 : 0);
     docCount += 1;
   }
-  if (selectCodexDocInDirectory(seed) === null && existsSync(rootTemplate)) {
+  const rootAgentsPath = join(seed, 'AGENTS.md');
+  const rootSelected = selectCodexDocInDirectory(seed);
+  const rootAgentsExists = pathEntryExists(rootAgentsPath);
+  const installsRootTemplate = rootSelected === null && !rootAgentsExists && existsSync(rootTemplate);
+  if (installsRootTemplate) {
     total += readFileSync(rootTemplate).byteLength + (docCount > 0 ? 2 : 0);
     docCount += 1;
   }
-  total += Buffer.byteLength(`\n\n${renderAblationRuleBlock(rule)}`, 'utf-8');
+  const block = renderAblationRuleBlock(rule);
+  if (rootSelected !== null || installsRootTemplate) {
+    total += Buffer.byteLength(`\n\n${block}`, 'utf-8');
+  } else {
+    const existing = rootAgentsExists ? readRegularFileNoFollowIfExists(rootAgentsPath) : '';
+    const updated = existing.length > 0 ? `${existing.trimEnd()}\n\n${block}` : block;
+    total += Buffer.byteLength(updated, 'utf-8') + (docCount > 0 ? 2 : 0);
+  }
   return total;
 }
 
 const MAX_CLAUDE_IMPORT_DEPTH = 5;
-const CLAUDE_IMPORT_TEXT_EXTENSION_PATTERN = '(?:md|markdown|mdx|txt|text|rst|adoc|json|ya?ml|toml)';
+const CLAUDE_IMPORT_TEXT_EXTENSIONS = new Set([
+  'md', 'markdown', 'mdx', 'txt', 'text', 'rst', 'adoc',
+  'json', 'yaml', 'yml', 'toml', 'xml', 'csv', 'tsv', 'ini', 'cfg', 'conf',
+  'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'mts', 'cts', 'py', 'sh', 'bash', 'zsh', 'sql', 'html', 'css',
+]);
 
 type MdastNode = {
   type: string;
@@ -1283,6 +1299,18 @@ type MdastNode = {
     end?: { offset?: number };
   };
 };
+
+function isSupportedClaudeImportPath(candidate: string): boolean {
+  if (!candidate || candidate.endsWith('/')) return false;
+  const slashIndex = candidate.lastIndexOf('/');
+  const base = slashIndex >= 0 ? candidate.slice(slashIndex + 1) : candidate;
+  if (!base || base === '.' || base === '..' || base.startsWith('.')) return false;
+  if (!/[A-Za-z0-9]/.test(base)) return false;
+  const dotIndex = base.lastIndexOf('.');
+  if (dotIndex < 0) return true;
+  const ext = base.slice(dotIndex + 1).toLowerCase();
+  return CLAUDE_IMPORT_TEXT_EXTENSIONS.has(ext);
+}
 
 export function extractClaudeMarkdownImports(content: string): string[] {
   const parts: string[] = [];
@@ -1346,13 +1374,11 @@ export function extractClaudeMarkdownImports(content: string): string[] {
   const stripped = parts.join('');
   const imports: string[] = [];
   const seen = new Set<string>();
-  const importRe = new RegExp(
-    `(?:^|[\\s([>:])@([^\\s)\\]>,;"'\`\\\\]+?\\.${CLAUDE_IMPORT_TEXT_EXTENSION_PATTERN})(?=$|[\\s)\\],;:!?"']|\\.(?=$|[\\s)\\],;:!?"']))`,
-    'gi',
-  );
+  const importRe = /(?:^|[\s([>:])@([^\s)\]>,;"'`\\]+)/g;
   let match: RegExpExecArray | null;
   while ((match = importRe.exec(stripped)) !== null) {
-    const candidate = match[1]!;
+    const candidate = match[1]!.replace(/[.,;:!?]+$/, '');
+    if (!isSupportedClaudeImportPath(candidate)) continue;
     if (!seen.has(candidate)) {
       seen.add(candidate);
       imports.push(candidate);
@@ -1374,7 +1400,16 @@ function readSafeRegularTextInsideRoot(
   if (!isPathInsideRoot(realPath, allowedRootReal)) return null;
   try {
     if (!statSync(realPath).isFile()) return null;
-    const content = readRegularFileNoFollowIfExists(realPath);
+    const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+    const fd = openSync(realPath, constants.O_RDONLY | noFollow);
+    let raw: Buffer;
+    try {
+      raw = readFileSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    if (raw.includes(0)) return null;
+    const content = new TextDecoder('utf-8', { fatal: true }).decode(raw);
     return { realPath, content };
   } catch {
     return null;
@@ -1388,6 +1423,7 @@ function collectClaudeDirectoryInstructionDocs(
     primaryRelativePaths: readonly string[];
     rulesRelativeDir: string;
     fallbackRootTemplate?: string;
+    includeNestedMemory?: boolean;
   },
 ): Array<{ label: string; content: string }> {
   if (!existsSync(rootDir)) return [];
@@ -1398,17 +1434,21 @@ function collectClaudeDirectoryInstructionDocs(
     return [];
   }
   const docs: Array<{ label: string; content: string }> = [];
-  const visitedRealPaths = new Set<string>();
+  const minVisitedDepth = new Map<string, number>();
 
   const loadFileAndImports = (candidatePath: string, depth: number): void => {
     const loaded = readSafeRegularTextInsideRoot(candidatePath, rootReal);
-    if (!loaded || visitedRealPaths.has(loaded.realPath)) return;
-    visitedRealPaths.add(loaded.realPath);
-    const rel = relative(rootReal, loaded.realPath).replaceAll('\\', '/');
-    docs.push({
-      label: `${options.labelPrefix}${rel}`,
-      content: loaded.content,
-    });
+    if (!loaded) return;
+    const previousDepth = minVisitedDepth.get(loaded.realPath);
+    if (previousDepth !== undefined && previousDepth <= depth) return;
+    minVisitedDepth.set(loaded.realPath, depth);
+    if (previousDepth === undefined) {
+      const rel = relative(rootReal, loaded.realPath).replaceAll('\\', '/');
+      docs.push({
+        label: `${options.labelPrefix}${rel}`,
+        content: loaded.content,
+      });
+    }
     if (depth >= MAX_CLAUDE_IMPORT_DEPTH) return;
     const baseDir = dirname(loaded.realPath);
     for (const importRef of extractClaudeMarkdownImports(loaded.content)) {
@@ -1419,8 +1459,7 @@ function collectClaudeDirectoryInstructionDocs(
   const [firstPrimary, ...otherPrimaries] = options.primaryRelativePaths;
   if (firstPrimary) {
     const firstPath = join(rootDir, firstPrimary);
-    const loadedFirst = readSafeRegularTextInsideRoot(firstPath, rootReal);
-    if (loadedFirst) {
+    if (pathEntryExists(firstPath)) {
       loadFileAndImports(firstPath, 0);
     } else if (options.fallbackRootTemplate && existsSync(options.fallbackRootTemplate)) {
       const templateContent = readFileSync(options.fallbackRootTemplate, 'utf-8');
@@ -1457,16 +1496,79 @@ function collectClaudeDirectoryInstructionDocs(
         if (!isPathInsideRoot(dirReal, rootReal) || visitedDirs.has(dirReal)) return;
         visitedDirs.add(dirReal);
         for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+          if (entry.name === '.git' || entry.name === 'node_modules') continue;
           const full = join(dir, entry.name);
           if (entry.isDirectory()) {
             walkRules(full);
-          } else if (/\.md$/i.test(entry.name) && (entry.isFile() || entry.isSymbolicLink())) {
+          } else if (entry.isSymbolicLink()) {
+            let targetReal: string;
+            try {
+              targetReal = realpathSync(full);
+            } catch {
+              continue;
+            }
+            if (!isPathInsideRoot(targetReal, rootReal)) continue;
+            let targetStat: ReturnType<typeof statSync>;
+            try {
+              targetStat = statSync(targetReal);
+            } catch {
+              continue;
+            }
+            if (targetStat.isDirectory()) {
+              // Skip ancestor symlink loops (such as `.claude/rules/loop -> ..`) while following in-root rules dirs.
+              if (!isPathInsideRoot(dirReal, targetReal)) walkRules(targetReal);
+            } else if (/\.md$/i.test(entry.name) && targetStat.isFile()) {
+              loadFileAndImports(full, 0);
+            }
+          } else if (/\.md$/i.test(entry.name) && entry.isFile()) {
             loadFileAndImports(full, 0);
           }
         }
       };
       walkRules(rulesRootReal);
     }
+  }
+
+  if (options.includeNestedMemory) {
+    const visitedNestedDirs = new Set<string>([rootReal]);
+    const walkNestedMemory = (dir: string, isRoot: boolean): void => {
+      let dirReal: string;
+      try {
+        dirReal = realpathSync(dir);
+      } catch {
+        return;
+      }
+      if (!isPathInsideRoot(dirReal, rootReal)) return;
+      if (!isRoot) {
+        if (visitedNestedDirs.has(dirReal)) return;
+        visitedNestedDirs.add(dirReal);
+        for (const relPath of ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'] as const) {
+          loadFileAndImports(join(dirReal, relPath), 0);
+        }
+      }
+      for (const entry of readdirSync(dirReal, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (entry.name === '.git' || entry.name === 'node_modules') continue;
+        if (entry.name === '.claude') continue;
+        const full = join(dirReal, entry.name);
+        if (entry.isDirectory()) {
+          walkNestedMemory(full, false);
+        } else if (entry.isSymbolicLink()) {
+          let targetReal: string;
+          try {
+            targetReal = realpathSync(full);
+          } catch {
+            continue;
+          }
+          if (!isPathInsideRoot(targetReal, rootReal) || isPathInsideRoot(dirReal, targetReal)) continue;
+          try {
+            if (statSync(targetReal).isDirectory()) walkNestedMemory(targetReal, false);
+          } catch {
+            continue;
+          }
+        }
+      }
+    };
+    walkNestedMemory(rootReal, true);
   }
 
   return docs;
@@ -1520,6 +1622,7 @@ export function collectControlInstructionDocs(
       labelPrefix: '',
       primaryRelativePaths: ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'],
       rulesRelativeDir: '.claude/rules',
+      includeNestedMemory: true,
     }));
   }
   return docs;
@@ -1531,11 +1634,11 @@ function collectDryRunControlInstructionDocs(
   seed: string,
 ): Array<{ label: string; content: string }> {
   const docs: Array<{ label: string; content: string }> = [];
-  const renderedGlobalRules = renderDryRunGlobalRules(root);
-  if (renderedGlobalRules !== null) {
+  const projectedGlobalRules = projectDryRunFreshHomeGlobalRules(root, provider);
+  if (projectedGlobalRules !== null) {
     docs.push({
-      label: 'assets/reference-configs/global-working-rules.md (rendered)',
-      content: renderedGlobalRules,
+      label: 'assets/reference-configs/global-working-rules.md (projected)',
+      content: projectedGlobalRules,
     });
   }
   const rootTemplate = join(root, 'assets/templates/root-context.md');
@@ -1547,7 +1650,7 @@ function collectDryRunControlInstructionDocs(
         content: readFileSync(docPath, 'utf-8'),
       });
     }
-    if (selectCodexDocInDirectory(seed) === null && existsSync(rootTemplate)) {
+    if (selectCodexDocInDirectory(seed) === null && !pathEntryExists(join(seed, 'AGENTS.md')) && existsSync(rootTemplate)) {
       docs.push({ label: 'AGENTS.md (root-context.md)', content: readFileSync(rootTemplate, 'utf-8') });
     }
   } else {
@@ -1556,6 +1659,7 @@ function collectDryRunControlInstructionDocs(
       primaryRelativePaths: ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'],
       rulesRelativeDir: '.claude/rules',
       fallbackRootTemplate: rootTemplate,
+      includeNestedMemory: true,
     }));
   }
   return docs;
