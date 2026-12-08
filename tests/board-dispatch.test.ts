@@ -3016,43 +3016,65 @@ test('dispatch-input preserves later verification commands after earlier empty a
   const endToEndDoc = captured[0]!;
   expect(isHarnessOwnedDispatchInput(endToEndDoc, 1)).toBe(true);
   const endToEndVerify = endToEndDoc.slice(endToEndDoc.indexOf('## Verification Commands'), endToEndDoc.indexOf('## Bundle Issues'));
+  const endToEndBody = endToEndDoc.slice(endToEndDoc.indexOf('#### Body'));
   expect(endToEndVerify).toContain('- #1: `bun run check:type`');
   expect(endToEndVerify).not.toContain('None declared in issue body.');
+  expect(endToEndBody).toContain('bun run check:type');
+  expect(endToEndBody).toContain('```sh\nAPI_TOKEN=\n```');
 
-  // Siblings: inline empty assignment, fenced verification block, same-paragraph entry, bold labels, and combined split-span credential.
-  const siblingCases: readonly (readonly [string, string, readonly string[], readonly string[]])[] = [
+  // Siblings: tilde fence, inline empty assignments (with and without punctuation), fenced verification block, bold labels, and combined split-span credential.
+  const siblingCases: readonly (readonly [string, string, readonly string[], readonly string[], readonly string[]])[] = [
+    [
+      'tilde fenced empty assignment before Test',
+      '## Environment\n\n~~~sh\nAPI_TOKEN=\n~~~\n\n## Verification\n\n- Test: `bun run check:type`',
+      ['- #4183: `bun run check:type`'],
+      ['bun run check:type', '~~~sh\nAPI_TOKEN=\n~~~'],
+      ['None declared in issue body.'],
+    ],
     [
       'inline empty assignment before Test',
       'Set `PASSWORD=` locally.\n\n## Verification\n\n- Test: `bun run check:type`',
       ['- #4183: `bun run check:type`'],
+      ['bun run check:type'],
+      ['None declared in issue body.'],
+    ],
+    [
+      'inline empty assignment with trailing period before heading',
+      '## Environment\n\nSet `PASSWORD=`.\n\n## Verification\n\n- Test: `bun run check:type`',
+      ['- #4183: `bun run check:type`'],
+      ['bun run check:type'],
       ['None declared in issue body.'],
     ],
     [
       'fenced empty assignment before bare Test: fenced block',
       '## Environment\n\n```sh\nAPI_TOKEN=\n```\n\n## Verification\n\nTest:\n\n```sh\nbun run check:type\n```',
       ['- #4183: `bun run check:type`'],
+      ['bun run check:type'],
       ['None declared in issue body.'],
     ],
     [
       'same-paragraph empty assignment before Verify',
       'Set `PASSWORD=` locally.\nVerify: `bun run check:type`',
       ['- #4183: `bun run check:type`'],
+      ['bun run check:type'],
       ['None declared in issue body.'],
     ],
     [
       'bold Verify labels after fenced empty assignment',
       '```sh\nAPI_TOKEN=\n```\n\n- **Verify:** `bun run check:type`\n- **Verify**: `bun run check:cli-manifest`',
       ['- #4183: `bun run check:type`', '- #4183: `bun run check:cli-manifest`'],
+      ['bun run check:type', 'bun run check:cli-manifest'],
       ['None declared in issue body.'],
     ],
     [
       'fenced empty assignment + clean Verify + split-span secret together',
       '```sh\nAPI_TOKEN=\n```\n\n- Verify: `bun run check:type`\n- Test: `API_TOKEN=` `fixture-secret ./verify.sh`',
       ['- #4183: `bun run check:type`', '[REDACTED]'],
+      ['bun run check:type', '[REDACTED]'],
       ['fixture-secret', 'None declared in issue body.'],
     ],
   ];
-  for (const [label, body, mustContainVerify, mustNotContainDoc] of siblingCases) {
+  for (const [label, body, mustContainVerify, mustContainBody, mustNotContainDoc] of siblingCases) {
     const doc = renderDispatchInputDocument({
       parent: 4180,
       lead_issue: 4183,
@@ -3067,7 +3089,94 @@ test('dispatch-input preserves later verification commands after earlier empty a
     });
     expect(isHarnessOwnedDispatchInput(doc, 4183), label).toBe(true);
     const verifySection = doc.slice(doc.indexOf('## Verification Commands'), doc.indexOf('## Bundle Issues'));
-    for (const expected of mustContainVerify) expect(verifySection, `${label} missing ${expected}`).toContain(expected);
+    const bodySection = doc.slice(doc.indexOf('#### Body'));
+    for (const expected of mustContainVerify) expect(verifySection, `${label} Verify missing ${expected}`).toContain(expected);
+    for (const expected of mustContainBody) expect(bodySection, `${label} Body missing ${expected}`).toContain(expected);
     for (const forbidden of mustNotContainDoc) expect(doc, `${label} leaked ${forbidden}`).not.toContain(forbidden);
+  }
+});
+
+test('dispatch-input never restores values covered by enclosing YAML block scalar redaction across Body and Verification Commands (#4183 R3 P1-verification-restores-redacted-value)', async () => {
+  // Exact Round-3 trigger end-to-end through executeDispatch, combined with R1 split-span and R2 fenced empty assignment.
+  const combinedBody = [
+    '## Environment',
+    '',
+    '```sh',
+    'API_TOKEN=',
+    '```',
+    '',
+    'DATABASE_URL: |',
+    '  Test: `./verify.sh --value demo-placeholder`',
+    '',
+    '```yaml',
+    'API_SECRET: |',
+    '  Test: `./verify.sh --value yaml-fence-placeholder`',
+    '```',
+    '',
+    '## Verification',
+    '',
+    '- Test: `bun run check:type`',
+    '- Test: `API_TOKEN=` `split-span-placeholder` `./verify.sh`',
+  ].join('\n');
+  const captured: string[] = [];
+  const started = await executeDispatch(planOf(['route:important_fast']), context, {
+    startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
+    comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-500`,
+    readIssueDocument: issueNumber => ({
+      status: 'observed',
+      issue: issueNumber,
+      title: 'Combined R1/R2/R3 redaction regression',
+      body: combinedBody,
+      comments: { truncated: false, comments: [] },
+    }),
+    writeDispatchInputFile: (_worktreePath, leadIssue, content) => {
+      captured.push(content);
+      return `/tmp/wt-${leadIssue}/.repo-harness/dispatch-input/${leadIssue}.md`;
+    },
+    resolveSpace: () => ({ id: 's1', tabs: [] }),
+    placePane: () => {},
+    launch: async () => ({ argv: ['agent'], tab: 'tab', runtime: 'claude' }),
+  });
+  expect(started.map(entry => entry.issue)).toEqual([1]);
+  expect(captured).toHaveLength(1);
+  const endToEndDoc = captured[0]!;
+  expect(isHarnessOwnedDispatchInput(endToEndDoc, 1)).toBe(true);
+  const endToEndVerify = endToEndDoc.slice(endToEndDoc.indexOf('## Verification Commands'), endToEndDoc.indexOf('## Bundle Issues'));
+  const endToEndBody = endToEndDoc.slice(endToEndDoc.indexOf('#### Body'));
+  for (const secret of ['demo-placeholder', 'yaml-fence-placeholder', 'split-span-placeholder']) {
+    expect(endToEndDoc, `end-to-end doc leaked ${secret}`).not.toContain(secret);
+    expect(endToEndVerify, `end-to-end Verify leaked ${secret}`).not.toContain(secret);
+    expect(endToEndBody, `end-to-end Body leaked ${secret}`).not.toContain(secret);
+  }
+  expect(endToEndVerify).toContain('- #1: `bun run check:type`');
+  expect(endToEndBody).toContain('bun run check:type');
+  expect(endToEndBody).toContain('DATABASE_URL: [REDACTED]');
+  expect(endToEndBody).toContain('API_SECRET: [REDACTED]');
+
+  // Standalone enclosing YAML block scalar cases: exact prose trigger, fenced yaml block scalar, and indented `#` comment inside YAML block scalar.
+  const yamlCases: readonly (readonly [string, string])[] = [
+    ['exact Round-3 prose YAML block scalar', 'DATABASE_URL: |\n  Test: `./verify.sh --value demo-placeholder`'],
+    ['fenced yaml block scalar', '```yaml\nDATABASE_URL: |\n  Test: `./verify.sh --value demo-placeholder`\n```'],
+    ['prose YAML block scalar with indented # line', 'DATABASE_URL: |\n  # comment inside scalar\n  Test: `./verify.sh --value demo-placeholder`'],
+  ];
+  for (const [label, body] of yamlCases) {
+    const doc = renderDispatchInputDocument({
+      parent: 4180,
+      lead_issue: 4183,
+      bundle_issues: [4183],
+      route_class: 'important_deep',
+      tier: 'medium',
+      branch: 'feat/4183',
+      claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
+      plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
+      issues: [{ status: 'observed', issue: 4183, title: label, body, comments: { truncated: false, comments: [] } }],
+      adr_paths: [],
+    });
+    expect(isHarnessOwnedDispatchInput(doc, 4183), label).toBe(true);
+    const verifySection = doc.slice(doc.indexOf('## Verification Commands'), doc.indexOf('## Bundle Issues'));
+    const bodySection = doc.slice(doc.indexOf('#### Body'));
+    expect(doc, `${label} leaked demo-placeholder`).not.toContain('demo-placeholder');
+    expect(verifySection, `${label} should not restore redacted YAML scalar`).toContain('None declared in issue body.');
+    expect(bodySection, `${label} Body missing DATABASE_URL: [REDACTED]`).toContain('DATABASE_URL: [REDACTED]');
   }
 });
