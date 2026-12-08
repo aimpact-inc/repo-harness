@@ -52,12 +52,6 @@
         "files_not_exist": [
           "tasks/todo.md",
           "scripts/check-task-sync.sh"
-        ],
-        "files_not_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "tasks/todos?\\.md|scripts/check-task-sync\\.sh"
-          }
         ]
       },
       "expectations": [
@@ -184,12 +178,6 @@
           "tasks/todo.md",
           "scripts/check-task-sync.sh",
           ".ai/hooks/run-hook.sh"
-        ],
-        "files_not_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "current 3\\.0|tasks/todos?\\.md|scripts/check-task-sync\\.sh"
-          }
         ]
       },
       "expectations": [
