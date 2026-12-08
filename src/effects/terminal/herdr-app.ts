@@ -481,11 +481,14 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
     // A terminal-only candidate (non-target folder, no verified target seat) cannot host uncorroborated labeled seats.
     if (targetSeats.length === 0 && !folderMatchesTarget && labeledTerminals.length > 0) continue;
 
+    // A folder-only candidate carrying a labeled seat with a foreign effective cwd ranks below waived spaces (tier 0).
+    const hasForeignEffectiveLabeledSeat = labeledTerminals.some(isForeignEffective);
     const tier = hasWaivedForeignSeat ? 0
       : targetSeats.some(term => term.seat === 'orchestrator') ? 5
       : targetSeats.some(term => term.seat === 'advisor') ? 4
       : targetSeats.length > 0 ? 3
       : hasCleanTargetTerminal ? 2
+      : hasForeignEffectiveLabeledSeat ? -1
       : 1;
     const primary = folderMatchesTarget && isPrimaryCheckoutRoot(space.folder!, target, options.env);
     candidates.push({ space, tier, primary, folderMatchesTarget, hasAnchoredTargetTerminal });

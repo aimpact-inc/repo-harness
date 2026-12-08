@@ -1431,6 +1431,51 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
   for (const tc of waivedForeignRankingCases) {
     expect(resolveLive(tc.spaces, tc.terminals, repoX).id, tc.label).toBe('sp-a');
   }
+  // Round-3 P1 (#4201 waiver-demotion-promotes-foreign-seat): a folder-only candidate carrying a labeled terminal whose
+  // effective cwd resolves to a foreign Git checkout must rank below a waived target-anchored candidate.
+  const foreignEffectiveLabeledRankingCases: ReadonlyArray<{
+    readonly label: string;
+    readonly spaces: readonly unknown[];
+    readonly terminals: readonly unknown[];
+    readonly expectedSpaceId: string;
+  }> = [
+    {
+      label: 'primary A with HOME-launched <A-id> advisor in A beats linked worktree W hosting HOME-launched <B-id> advisor in B (no other B seats)',
+      spaces: [
+        mkSpace('sp-w', 'wt-a', worktreeX, ['t32', 't33'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t30', 't34']),
+        mkSpace('sp-a2', 'repo-a2', repoX2, ['t31']),
+        mkSpace('sp-b', 'repo-b', repoY, ['t35']),
+      ],
+      terminals: [
+        liveTerm('t30', { cwd: repoX, foregroundCwd: repoX }),
+        liveTerm('t34', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t31', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
+        liveTerm('t32', { cwd: worktreeX, foregroundCwd: worktreeX }),
+        liveTerm('t33', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t35', { cwd: repoY, foregroundCwd: repoY }),
+      ],
+      expectedSpaceId: 'sp-a',
+    },
+    {
+      label: 'waived worktree space beats primary folder-only space carrying uncorroborated HOME-launched labeled seat in B',
+      spaces: [
+        mkSpace('sp-primary-foreign', 'repo-a', repoX, ['t32', 't33'], true),
+        mkSpace('sp-wt-waived', 'wt-a', worktreeX, ['t34']),
+        mkSpace('sp-a2', 'repo-a2', repoX2, ['t31']),
+      ],
+      terminals: [
+        liveTerm('t34', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t31', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
+        liveTerm('t32', { cwd: repoX, foregroundCwd: repoX }),
+        liveTerm('t33', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+      ],
+      expectedSpaceId: 'sp-wt-waived',
+    },
+  ];
+  for (const tc of foreignEffectiveLabeledRankingCases) {
+    expect(resolveLive(tc.spaces, tc.terminals, repoX).id, tc.label).toBe(tc.expectedSpaceId);
+  }
   // Negative guard: if the HOME-launched seat in a stale target-foldered space sits in HOME (not target foreground),
   // another space's foreign seat with the same ID still proves conflict.
   expect(
