@@ -1768,6 +1768,114 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         ablationRule: utcRulePath,
       });
       expect(indentReport.records).toHaveLength(8);
+
+      // 2d. HTML comments, escaped @imports, adjacent inline code, and supported text extensions (.txt).
+      const importEdgeCases: Array<[string, string[]]> = [
+        ['<!-- generated header --> @docs/utc.md', ['docs/utc.md']],
+        ['<!-- generated header -->@docs/utc.md', ['docs/utc.md']],
+        ['<!-- generated header -->    @docs/utc.md', ['docs/utc.md']],
+        ['<!-- @docs/utc.md -->', []],
+        ['<!-- multi\n@docs/ignored.md\n--> @docs/utc.md', ['docs/utc.md']],
+        ['<!-- unclosed @docs/ignored.md\n@docs/also-ignored.md', []],
+        ['<!-- a --> @docs/one.md <!-- @docs/ignored.md --> @docs/two.txt', ['docs/one.md', 'docs/two.txt']],
+        ['<!-- header --> `see @docs/ignored.md` @docs/utc.md', ['docs/utc.md']],
+        ['<!-- header --> \\@docs/escaped.md', []],
+        ['<!-- header -->\n    @docs/indented.md', []],
+        ['See <!-- @docs/ignored.md -->@docs/utc.md', ['docs/utc.md']],
+        ['Example: \\@docs/utc.md', []],
+        ['\\@docs/utc.md', []],
+        ['See **\\@docs/escaped.md** and **@docs/active.md**', ['docs/active.md']],
+        ['&#64;docs/entity.md', []],
+        ['`usage`@docs/utc.md', ['docs/utc.md']],
+        ['`usage`@docs/utc.txt', ['docs/utc.txt']],
+        ['`usage`\\@docs/escaped.md', []],
+        ['See @docs/utc.txt.', ['docs/utc.txt']],
+        ['See @docs/utc.txt.bak and @docs/photo.png and @.env', []],
+      ];
+      for (const [markdown, expectedImports] of importEdgeCases) {
+        expect(extractClaudeMarkdownImports(markdown), markdown).toEqual(expectedImports);
+      }
+
+      const edgeSeedDir = join(repoScratch, 'claude-import-edge-seed');
+      cpSync(resolve(ROOT, 'evals/fixtures/harness-regressions'), edgeSeedDir, { recursive: true });
+      mkdirSync(join(edgeSeedDir, 'docs'), { recursive: true });
+      writeFileSync(join(edgeSeedDir, 'docs/utc.md'), utcRuleText);
+      writeFileSync(join(edgeSeedDir, 'docs/utc.txt'), utcRuleText);
+      symlinkSync(outsideSecret, join(edgeSeedDir, 'docs/escape-link.txt'));
+      const edgeManifestPath = join(repoScratch, 'claude-import-edge-manifest.json');
+      writeFileSync(edgeManifestPath, JSON.stringify({ ...baseManifest, seed: relative(ROOT, edgeSeedDir).replaceAll('\\', '/') }, null, 2));
+
+      // HTML comment followed by active import on same line rejects redundant ablation; commented-out import stays ignored.
+      writeFileSync(join(edgeSeedDir, 'CLAUDE.md'), '<!-- generated header --> @docs/utc.md\n');
+      expect(collectControlInstructionDocs('claude', edgeSeedDir).map((doc) => doc.label)).toEqual(['CLAUDE.md', 'docs/utc.md']);
+      await expect(runHarnessProfileBenchmark({
+        execute: false,
+        provider: 'claude',
+        scenario: [],
+        manifest: edgeManifestPath,
+        report: join(dir, 'comment-import.json'),
+        ablationRule: utcRulePath,
+      })).rejects.toThrow('already occurs in control instructions (docs/utc.md)');
+
+      writeFileSync(join(edgeSeedDir, 'CLAUDE.md'), '<!-- @docs/utc.md -->\n');
+      expect(collectControlInstructionDocs('claude', edgeSeedDir).map((doc) => doc.label)).toEqual(['CLAUDE.md']);
+      const commentedOnlyReport = await runHarnessProfileBenchmark({
+        execute: false,
+        provider: 'claude',
+        scenario: [],
+        manifest: edgeManifestPath,
+        report: join(dir, 'commented-only.json'),
+        ablationRule: utcRulePath,
+      });
+      expect(commentedOnlyReport.records).toHaveLength(8);
+
+      // Backslash-escaped @import example stays ignored so valid ablation passes.
+      writeFileSync(join(edgeSeedDir, 'CLAUDE.md'), 'Example: \\@docs/utc.md\n');
+      expect(collectControlInstructionDocs('claude', edgeSeedDir).map((doc) => doc.label)).toEqual(['CLAUDE.md']);
+      const escapedImportReport = await runHarnessProfileBenchmark({
+        execute: false,
+        provider: 'claude',
+        scenario: [],
+        manifest: edgeManifestPath,
+        report: join(dir, 'escaped-import.json'),
+        ablationRule: utcRulePath,
+      });
+      expect(escapedImportReport.records).toHaveLength(8);
+
+      // Inline code immediately followed by @path detects the active import.
+      writeFileSync(join(edgeSeedDir, 'CLAUDE.md'), '`usage`@docs/utc.md\n');
+      expect(collectControlInstructionDocs('claude', edgeSeedDir).map((doc) => doc.label)).toEqual(['CLAUDE.md', 'docs/utc.md']);
+      await expect(runHarnessProfileBenchmark({
+        execute: false,
+        provider: 'claude',
+        scenario: [],
+        manifest: edgeManifestPath,
+        report: join(dir, 'inline-code-adjacent-import.json'),
+        ablationRule: utcRulePath,
+      })).rejects.toThrow('already occurs in control instructions (docs/utc.md)');
+
+      // Supported .txt import rejects redundant ablation while keeping symlink-escape checks intact.
+      writeFileSync(join(edgeSeedDir, 'CLAUDE.md'), '@docs/utc.txt\n@docs/escape-link.txt\n');
+      const txtDocs = collectControlInstructionDocs('claude', edgeSeedDir);
+      expect(txtDocs.map((doc) => doc.label)).toEqual(['CLAUDE.md', 'docs/utc.txt']);
+      expect(txtDocs.some((doc) => doc.content.includes('OUTSIDE_SECRET_RULE_NEVER_READ'))).toBe(false);
+      await expect(runHarnessProfileBenchmark({
+        execute: false,
+        provider: 'claude',
+        scenario: [],
+        manifest: edgeManifestPath,
+        report: join(dir, 'txt-import.json'),
+        ablationRule: utcRulePath,
+      })).rejects.toThrow('already occurs in control instructions (docs/utc.txt)');
+      const txtEscapeReport = await runHarnessProfileBenchmark({
+        execute: false,
+        provider: 'claude',
+        scenario: [],
+        manifest: edgeManifestPath,
+        report: join(dir, 'txt-escape-safe.json'),
+        ablationRule: outsideRulePath,
+      });
+      expect(txtEscapeReport.records).toHaveLength(8);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(repoScratch, { recursive: true, force: true });

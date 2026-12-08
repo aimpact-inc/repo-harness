@@ -1272,42 +1272,84 @@ function estimateDryRunTreatmentDocBytes(root: string, seed: string, rule: Loade
 }
 
 const MAX_CLAUDE_IMPORT_DEPTH = 5;
+const CLAUDE_IMPORT_TEXT_EXTENSION_PATTERN = '(?:md|markdown|mdx|txt|text|rst|adoc|json|ya?ml|toml)';
+
+type MdastNode = {
+  type: string;
+  value?: unknown;
+  children?: unknown[];
+  position?: {
+    start?: { offset?: number };
+    end?: { offset?: number };
+  };
+};
 
 export function extractClaudeMarkdownImports(content: string): string[] {
-  const tree = fromMarkdown(content);
   const parts: string[] = [];
   const blockTypes = new Set(['root', 'paragraph', 'heading', 'blockquote', 'list', 'listItem']);
-  const collectText = (node: { type: string; value?: unknown; children?: unknown[] }): void => {
-    if (node.type === 'code' || node.type === 'html') return;
-    if (node.type === 'inlineCode') {
-      // Preserve a non-boundary separator so text directly adjacent to inline code never synthesizes a boundary.
-      parts.push('\u0000');
-      return;
-    }
-    if (node.type === 'break') {
-      parts.push('\n');
-      return;
-    }
-    if (node.type === 'text' && typeof node.value === 'string') {
-      parts.push(node.value);
-      return;
-    }
-    if (Array.isArray(node.children)) {
-      if (blockTypes.has(node.type)) parts.push('\n');
-      for (const child of node.children) {
-        if (child && typeof child === 'object') {
-          collectText(child as { type: string; value?: unknown; children?: unknown[] });
-        }
+
+  const collectFromMarkdown = (source: string): void => {
+    const tree = fromMarkdown(source) as unknown as MdastNode;
+    const collectText = (node: MdastNode): void => {
+      if (node.type === 'code') return;
+      if (node.type === 'inlineCode') {
+        // Inline code breaks adjacent tokens in Claude's Markdown tokenizer so `usage`@path stays an active import.
+        parts.push(' ');
+        return;
       }
-      if (blockTypes.has(node.type)) parts.push('\n');
-    }
+      if (node.type === 'html') {
+        const raw = typeof node.value === 'string' ? node.value : '';
+        // CommonMark Type-2 HTML comment blocks consume the rest of the closing line; strip the comment and
+        // re-parse any trailing non-comment text on that line without treating post-comment spaces as indented code.
+        const commentMatch = /^[ \t]*<!--(?:-?>|[\s\S]*?(?:-->|$))/.exec(raw);
+        if (commentMatch) {
+          parts.push(' ');
+          const remainder = raw.slice(commentMatch[0].length);
+          if (remainder.trim().length > 0) {
+            collectFromMarkdown(remainder.replace(/^[ \t]+/gm, ''));
+          }
+          return;
+        }
+        parts.push(' ');
+        return;
+      }
+      if (node.type === 'break') {
+        parts.push('\n');
+        return;
+      }
+      if (node.type === 'text') {
+        // Read raw source offsets so Markdown backslash escapes (\@docs/utc.md) and entities (&#64;) stay literal.
+        const start = node.position?.start?.offset;
+        const end = node.position?.end?.offset;
+        if (typeof start === 'number' && typeof end === 'number') {
+          parts.push(source.slice(start, end));
+        } else if (typeof node.value === 'string') {
+          parts.push(node.value);
+        }
+        return;
+      }
+      if (Array.isArray(node.children)) {
+        if (blockTypes.has(node.type)) parts.push('\n');
+        for (const child of node.children) {
+          if (child && typeof child === 'object') {
+            collectText(child as MdastNode);
+          }
+        }
+        if (blockTypes.has(node.type)) parts.push('\n');
+      }
+    };
+    collectText(tree);
   };
-  collectText(tree as unknown as { type: string; value?: unknown; children?: unknown[] });
+
+  collectFromMarkdown(content.replace(/\r\n?/g, '\n'));
 
   const stripped = parts.join('');
   const imports: string[] = [];
   const seen = new Set<string>();
-  const importRe = /(?:^|[\s([>:])@([^\s)\]>,;"'`\u0000]+?\.md)(?=$|[\s)\],;:!?"'\u0000]|\.(?=$|[\s)\],;:!?"'\u0000]))/gi;
+  const importRe = new RegExp(
+    `(?:^|[\\s([>:])@([^\\s)\\]>,;"'\`\\\\]+?\\.${CLAUDE_IMPORT_TEXT_EXTENSION_PATTERN})(?=$|[\\s)\\],;:!?"']|\\.(?=$|[\\s)\\],;:!?"']))`,
+    'gi',
+  );
   let match: RegExpExecArray | null;
   while ((match = importRe.exec(stripped)) !== null) {
     const candidate = match[1]!;
@@ -1319,7 +1361,7 @@ export function extractClaudeMarkdownImports(content: string): string[] {
   return imports;
 }
 
-function readSafeRegularMarkdownInsideRoot(
+function readSafeRegularTextInsideRoot(
   candidatePath: string,
   allowedRootReal: string,
 ): { realPath: string; content: string } | null {
@@ -1359,7 +1401,7 @@ function collectClaudeDirectoryInstructionDocs(
   const visitedRealPaths = new Set<string>();
 
   const loadFileAndImports = (candidatePath: string, depth: number): void => {
-    const loaded = readSafeRegularMarkdownInsideRoot(candidatePath, rootReal);
+    const loaded = readSafeRegularTextInsideRoot(candidatePath, rootReal);
     if (!loaded || visitedRealPaths.has(loaded.realPath)) return;
     visitedRealPaths.add(loaded.realPath);
     const rel = relative(rootReal, loaded.realPath).replaceAll('\\', '/');
@@ -1377,7 +1419,7 @@ function collectClaudeDirectoryInstructionDocs(
   const [firstPrimary, ...otherPrimaries] = options.primaryRelativePaths;
   if (firstPrimary) {
     const firstPath = join(rootDir, firstPrimary);
-    const loadedFirst = readSafeRegularMarkdownInsideRoot(firstPath, rootReal);
+    const loadedFirst = readSafeRegularTextInsideRoot(firstPath, rootReal);
     if (loadedFirst) {
       loadFileAndImports(firstPath, 0);
     } else if (options.fallbackRootTemplate && existsSync(options.fallbackRootTemplate)) {
