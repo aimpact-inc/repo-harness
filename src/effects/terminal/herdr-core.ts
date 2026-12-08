@@ -637,6 +637,43 @@ export function hcReadLiveChildParents(candidates: readonly string[], options: H
   }
 }
 
+export interface HcLocalLiveTerminal {
+  readonly address: string;
+  readonly labels: HcLabels;
+  readonly cwd: string | null;
+  readonly foregroundCwd: string | null;
+}
+
+/**
+ * Narrow read-only live local terminal inventory for Herdr space selection (#4174): lists live local terminals in one
+ * `hc connect` `terminal.list` RPC without requiring repo-harness labels (spaces may hold unlabeled user terminals).
+ * Remote and finished terminals are skipped; malformed local rows fail closed with `HerdrCoreError`.
+ */
+export function hcReadLocalLiveTerminals(options: HerdrCoreOptions = {}): HcLocalLiveTerminal[] {
+  const list = hcConnect('terminal.list', { all: false }, options);
+  if (!Array.isArray(list.terminals)) throw invalidResponse('terminal.list has no terminals array');
+  const terminals: HcLocalLiveTerminal[] = [];
+  for (const row of list.terminals) {
+    if (isRemoteTerminal(row)) continue;
+    if (!isRecord(row) || !isString(row.address) || !isHcAddress(row.address) || (row.state !== 'live' && row.state !== 'finished')) {
+      throw invalidResponse('terminal.list row is missing a valid address or state');
+    }
+    if (row.state !== 'live') continue;
+    const where = `terminal ${row.address}`;
+    const { labels } = row;
+    if (!isRecord(labels) || !Object.values(labels).every(isString)) throw invalidResponse(`${where} has invalid labels`);
+    const cwd = optional(row, 'cwd', orNull(isString), where) ?? null;
+    const foreground = optional(row, 'foreground', orNull(isForeground), where) ?? null;
+    terminals.push({
+      address: row.address,
+      labels: labels as HcLabels,
+      cwd,
+      foregroundCwd: foreground?.cwd ?? null,
+    });
+  }
+  return terminals;
+}
+
 /**
  * Read-only Herdr inventory for the capacity snapshot (#3976). Runs one `hc connect` `terminal.list` RPC first and
  * invokes `readSpaceNames` only after it succeeds so unavailable `hc` returns `null` without calling `herdr-app`.

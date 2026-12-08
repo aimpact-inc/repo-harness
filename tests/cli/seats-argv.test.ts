@@ -2573,6 +2573,11 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       writeFileSync(join(bin, "hc"), `#!${process.execPath}
 const fs = require('node:fs');
 const sub = process.argv[2];
+if (sub === 'connect') {
+  const req = JSON.parse(fs.readFileSync(0, 'utf8').trim());
+  console.log(JSON.stringify({ jsonrpc: '2.0', id: req.id, result: { hidden_finished: 0, machines: [], terminals: [] } }));
+  process.exit(0);
+}
 if (sub === 'run') {
   const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
   const args = process.argv.slice(3);

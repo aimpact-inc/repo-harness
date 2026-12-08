@@ -4,17 +4,17 @@ import { chmodSync, mkdirSync, readFileSync, realpathSync, rmSync, watch, writeF
 import { basename, delimiter, join } from 'path';
 import { commitAll, initGitRepo, run as runCmd, tmpWorkspace } from '../helpers/repo-fixture';
 import {
-  HERDR_APP_NOT_SENT, HerdrSpaceMissingError, MAX_PANES_PER_TAB,
+  HERDR_APP_NOT_SENT, HERDR_SPACE_CONFLICT_CODE, HerdrSpaceConflictError, HerdrSpaceMissingError, MAX_PANES_PER_TAB,
   buildHerdrSeatPlacement, executeHerdrSeatPlacement, herdrAppCommand, herdrAppDo,
   herdrAppList, planHerdrPlacement, prepareSplitArgv, recordPendingTabPlacement, resolveRepositorySpace,
-  seatLoginShell, withPendingTabPlacements, type HerdrAppTab,
+  seatLoginShell, withPendingTabPlacements, type HerdrAppTab, type ResolveRepositorySpaceOptions,
 } from '../../src/effects/terminal/herdr-app';
 import {
   advisorTimerHostPorts, attentionHostPorts, boardHostPorts, boardSeatTerminals,
 } from '../../src/effects/terminal/herdr-board-ports';
 import {
   HerdrCoreError, hcEvents, hcGet, hcKill, hcLabel, hcList, hcListAsync, hcListTerminals,
-  hcRead, hcReadCapacityObservation, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, type HcStreamItem,
+  hcRead, hcReadCapacityObservation, hcReadLocalLiveTerminals, hcRm, hcRun, hcKeys, hcSend, hcServerStatusAsync, hcWait, type HcStreamItem,
 } from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
@@ -691,6 +691,197 @@ posixTest('resolveRepositorySpace selects the space by folder repository, never 
   }
   // A seat folder outside any git repository fails closed too.
   expect(missing([right], nonGit)).toBeInstanceOf(HerdrSpaceMissingError);
+});
+
+posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and refuses conflicting spaces (#4174)', () => {
+  const repoX = realpathSync(tmpWorkspace('herdr-space-x-'));
+  const repoY = realpathSync(tmpWorkspace('herdr-space-y-'));
+  const nonGit = realpathSync(tmpWorkspace('herdr-space-home-'));
+  const worktreeX = join(tmpWorkspace('herdr-space-x-wt-'), 'wt');
+  const worktreeY = join(tmpWorkspace('herdr-space-y-wt-'), 'wt');
+  roots.push(repoX, repoY, nonGit, join(worktreeX, '..'), join(worktreeY, '..'));
+  for (const dir of [repoX, repoY]) {
+    initGitRepo(dir);
+    writeFileSync(join(dir, 'README.md'), 'main\n');
+    commitAll(dir, 'init');
+  }
+  expect(runCmd('git', ['worktree', 'add', '-b', 'feat/x', worktreeX], repoX).status).toBe(0);
+  expect(runCmd('git', ['worktree', 'add', '-b', 'feat/y', worktreeY], repoY).status).toBe(0);
+
+  const mkSpace = (
+    id: string,
+    name: string,
+    folder: string | null,
+    terminals: readonly string[] = [],
+    active = false,
+    machine: string | null = null,
+  ) => ({
+    id,
+    name,
+    folder,
+    machine,
+    active,
+    tabs: terminals.length === 0
+      ? []
+      : [{
+          id: `${id}-tb`,
+          name: '1',
+          active: true,
+          terminals: terminals.map((terminal, idx) => ({ terminal, pane: `${id}-p${idx + 1}`, name: null, status: null, app: null })),
+        }],
+  });
+
+  const liveTerm = (
+    address: string,
+    opts: {
+      readonly state?: 'live' | 'finished';
+      readonly cwd?: string | null;
+      readonly foregroundCwd?: string | null;
+      readonly labels?: Readonly<Record<string, string>>;
+    } = {},
+  ) => ({
+    address,
+    state: opts.state ?? 'live',
+    labels: opts.labels ?? {},
+    cwd: opts.cwd ?? null,
+    foreground: opts.foregroundCwd === undefined || opts.foregroundCwd === null
+      ? null
+      : { pid: 10, name: 'zsh', argv: ['zsh'], cwd: opts.foregroundCwd },
+  });
+
+  const resolveLive = (
+    spaces: readonly unknown[],
+    terminals: readonly unknown[],
+    folder: string,
+    extra: Partial<ResolveRepositorySpaceOptions> & { readonly connectReply?: unknown } = {},
+  ) => {
+    const { connectReply, ...resolveOpts } = extra;
+    const ok = fake('ok', { spaces }, {
+      connect: connectReply ?? { jsonrpc: '2.0', id: 1, result: { hidden_finished: 0, machines: [], terminals } },
+    });
+    const env = { ...ok.env, PATH: `${ok.env.PATH}${delimiter}${process.env.PATH ?? '/usr/bin:/bin'}`, GIT_DIR: join(repoY, '.git') };
+    return resolveRepositorySpace(folder, { ...resolveOpts, env });
+  };
+
+  const failLive = (
+    spaces: readonly unknown[],
+    terminals: readonly unknown[],
+    folder: string,
+    extra: Partial<ResolveRepositorySpaceOptions> & { readonly connectReply?: unknown } = {},
+  ) => {
+    try { resolveLive(spaces, terminals, folder, extra); } catch (error) { return error; }
+    return undefined;
+  };
+
+  // AC 1a: Space A has generic $HOME folder and an unlabeled live terminal with cwd (or foreground cwd) in Repo X;
+  // Space B has stale folder pointing to Repo X while hosting live Repo Y orchestrator/advisor seats.
+  const spaceACwd = mkSpace('sp-a', 'repo-x', nonGit, ['t1']);
+  const spaceBConflict = mkSpace('sp-b', 'repo-y', repoX, ['t2', 't3'], true);
+  const termsACwd = [
+    liveTerm('t1', { cwd: nonGit, foregroundCwd: worktreeX }),
+    liveTerm('t2', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
+    liveTerm('t3', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+  ];
+  expect(resolveLive([spaceBConflict, spaceACwd], termsACwd, repoX).id).toBe('sp-a');
+  expect(resolveLive([spaceBConflict, spaceACwd], termsACwd, worktreeX).id).toBe('sp-a');
+
+  // AC 1b: Space A has generic $HOME folder and live Repo X advisor seat; beats Space C with Repo X workers and refuses Space B.
+  const spaceAAdvisor = mkSpace('sp-a-adv', 'x-home', nonGit, ['t1']);
+  const spaceCWorkers = mkSpace('sp-c-wrk', 'x-workers', repoX, ['t4'], true);
+  const termsWithSeats = [
+    liveTerm('t1', { cwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+    liveTerm('t2', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
+    liveTerm('t3', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+    liveTerm('t4', { cwd: worktreeX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+  ];
+  expect(resolveLive([spaceBConflict, spaceCWorkers, spaceAAdvisor], termsWithSeats, worktreeX).id).toBe('sp-a-adv');
+
+  // Explicit repositoryId resolves a space labeled for Repo X even when seat cwd is non-git, and refuses Space B with non-git Repo Y seat.
+  const termsLabelOnly = [
+    liveTerm('t1', { cwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
+    liveTerm('t2', { cwd: null, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
+  ];
+  expect(resolveLive([spaceBConflict, spaceAAdvisor], termsLabelOnly, repoX, { repositoryId: '100' }).id).toBe('sp-a-adv');
+
+  // A space with stale folder pointing to Repo Y but hosting ONLY live Repo X seats is selected for Repo X and refused for Repo Y.
+  const spaceStaleY = mkSpace('sp-stale-y', 'actual-x', repoY, ['t1']);
+  const termsOnlyX = [liveTerm('t1', { cwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } })];
+  expect(resolveLive([spaceStaleY], termsOnlyX, repoX).id).toBe('sp-stale-y');
+  const conflictForY = failLive([spaceStaleY], termsOnlyX, repoY);
+  expect(conflictForY).toBeInstanceOf(HerdrSpaceConflictError);
+  expect((conflictForY as HerdrSpaceConflictError).code).toBe(HERDR_SPACE_CONFLICT_CODE);
+
+  // AC 2: When only Space B exists (stale folder matching Repo X, live labeled seats belong to Repo Y),
+  // resolveRepositorySpace fails closed with an explicit conflict error naming space, folder, and live seat mismatch.
+  const onlyConflict = failLive([spaceBConflict], termsACwd.slice(1), worktreeX);
+  expect(onlyConflict).toBeInstanceOf(HerdrSpaceConflictError);
+  expect(onlyConflict).toBeInstanceOf(HerdrSpaceMissingError);
+  expect((onlyConflict as HerdrSpaceConflictError).code).toBe('seat_space_conflict');
+  expect((onlyConflict as Error).message).toContain('sp-b');
+  expect((onlyConflict as Error).message).toContain('"repo-y"');
+  expect((onlyConflict as Error).message).toContain(`folder=${repoX}`);
+  expect((onlyConflict as Error).message).toContain('repo-harness.repository=200 (t2[orchestrator], t3[advisor])');
+
+  // A pre-existing mixed space (Repo X orchestrator + misrouted Repo Y worker) is never selected; fails closed when no clean space exists.
+  const spaceMixed = mkSpace('sp-mixed', 'mixed', repoX, ['t1', 't5'], true);
+  const termsMixed = [
+    liveTerm('t1', { cwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
+    liveTerm('t5', { cwd: worktreeY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker-deep' } }),
+  ];
+  const mixedError = failLive([spaceMixed], termsMixed, repoX);
+  expect(mixedError).toBeInstanceOf(HerdrSpaceConflictError);
+  expect((mixedError as Error).message).toContain('repo-harness.repository=100');
+  expect((mixedError as Error).message).toContain('repo-harness.repository=200 (t5[worker-deep])');
+
+  // A Repo Y labeled seat whose foreground momentarily visits Repo X still counts as Repo Y (launch cwd is Repo Y).
+  const termsFgVisit = [
+    liveTerm('t2', { cwd: repoY, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
+  ];
+  expect(failLive([mkSpace('sp-b', 'repo-y', repoX, ['t2'])], termsFgVisit, repoX)).toBeInstanceOf(HerdrSpaceConflictError);
+
+  // Fallback: space.folder === target with no conflicting live labeled seats (e.g. finished foreign pane or unlabeled $HOME shell) is selected.
+  const spaceFallback = mkSpace('sp-fb', 'fb', repoX, ['t8', 't9']);
+  const termsFallback = [
+    liveTerm('t8', { state: 'finished', cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
+    liveTerm('t9', { cwd: repoY, foregroundCwd: nonGit }),
+  ];
+  expect(resolveLive([spaceFallback], termsFallback, worktreeX).id).toBe('sp-fb');
+
+  // AC 3: Preserve #4067 invariants with live terminals: name alone never selects a space of Repo Y, and remote spaces never match.
+  const misnamedLive = mkSpace('sp-named', basename(repoX), repoY, ['t2'], true);
+  const remoteLive = mkSpace('mini-cf/sp-rem', 'remote-x', repoX, ['mini-cf/t1'], true, 'mini-cf');
+  const missingErr = failLive([misnamedLive, remoteLive], [liveTerm('t2', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } })], worktreeX);
+  expect(missingErr).toBeInstanceOf(HerdrSpaceMissingError);
+  expect(missingErr).not.toBeInstanceOf(HerdrSpaceConflictError);
+  expect((missingErr as HerdrSpaceMissingError).code).toBe('seat_space_missing');
+
+  // Fail closed when spaces hold live panes and `hc connect` fails or returns malformed data (never silently trust stale space.folder).
+  const hcFailed = failLive([spaceBConflict], [], repoX, { connectReply: { bad: true } });
+  expect(hcFailed).toBeInstanceOf(HerdrCoreError);
+  expect((hcFailed as HerdrCoreError).program).toBe('hc');
+  expect((hcFailed as HerdrCoreError).reason).toBe('invalid_response');
+
+  // hcReadLocalLiveTerminals skips remote and finished rows, keeps unlabeled rows, and fails closed on invalid local rows.
+  const okList = fake('ok', {}, {
+    connect: {
+      jsonrpc: '2.0',
+      id: 1,
+      result: {
+        terminals: [
+          liveTerm('t1', { cwd: nonGit, foregroundCwd: repoX }),
+          liveTerm('t2', { state: 'finished', cwd: repoY }),
+          { address: 'mini-cf/t7', state: 'live', labels: null },
+        ],
+      },
+    },
+  });
+  expect(hcReadLocalLiveTerminals({ env: okList.env })).toEqual([
+    { address: 't1', labels: {}, cwd: nonGit, foregroundCwd: repoX },
+  ]);
+  const badList = fake('ok', {}, {
+    connect: { jsonrpc: '2.0', id: 1, result: { terminals: [{ address: 't1', state: 'live', labels: 'bad' }] } },
+  });
+  expect(failure(() => hcReadLocalLiveTerminals({ env: badList.env })).reason).toBe('invalid_response');
 });
 
 test('planHerdrPlacement packs up to 3 panes via rightmost pane.split and suffixes overflow tabs', () => {
