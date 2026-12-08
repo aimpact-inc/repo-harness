@@ -50,7 +50,7 @@ Local checks ran on 2026-12-08 on Linux in the cloud prep checkout (`claude/proj
 | `bun scripts/check-skill-version.ts` | Pass (`repo-harness=0.41.0, template=0.41.0`) |
 | `bun scripts/check-changelog-released-sections.ts --base origin/main` | Pass (146 released sections) |
 | `bun scripts/check-archimap-links.ts` | Pass (`{"dead":[],"missing":[]}`) |
-| `bun scripts/check-released-managed-values.ts` | Pass (121 release tags) |
+| `bun scripts/check-released-managed-values.ts` | Pass (122 release tags, including `v0.41.0`) |
 | `bash scripts/check-context-files.sh` | Pass (`[ContextScan] SAFE`) |
 | `bun run check:reference-configs` | Pass (`projection OK: 23 docs`) |
 
