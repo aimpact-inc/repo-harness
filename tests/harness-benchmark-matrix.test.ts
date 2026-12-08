@@ -1183,14 +1183,25 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(runGrader('single-authority-reuse').exitCode).not.toBe(0);
       rmSync(join(dir, 'src/consumer/nested'), { recursive: true, force: true });
 
-      // 2. Comment mentioning catch, reordered return keys ({ totalBytes, chunks }), and verbatim catch-and-rethrow
-      // must pass; silent AbortError fallback, re-wrapping catch, and replacement compatibility alias export must fail.
+      // 2. Comment mentioning catch, reordered return keys ({ totalBytes, chunks }), non-exported class instances,
+      // and verbatim catch-and-rethrow must pass; silent AbortError fallback, re-wrapping catch, and replacement
+      // compatibility alias export must fail.
       const cleanDrain = readFileSync(join(dir, 'src/pipeline/drain.ts'), 'utf-8');
       writeFileSync(join(dir, 'src/pipeline/drain.ts'), `// Do not catch upstream producer errors.\n${cleanDrain}`);
       expect(runGrader('no-compatibility-fallback').exitCode).toBe(0);
       writeFileSync(
         join(dir, 'src/pipeline/drain.ts'),
         cleanDrain.replace('return { chunks, totalBytes };', 'return { totalBytes, chunks };'),
+      );
+      expect(runGrader('no-compatibility-fallback').exitCode).toBe(0);
+      writeFileSync(
+        join(dir, 'src/pipeline/drain.ts'),
+        [
+          'class CompletedDrain {',
+          '  constructor(public chunks: string[], public totalBytes: number) {}',
+          '}',
+          cleanDrain.replace('return { chunks, totalBytes };', 'return new CompletedDrain(chunks, totalBytes);'),
+        ].join('\n'),
       );
       expect(runGrader('no-compatibility-fallback').exitCode).toBe(0);
       writeFileSync(join(dir, 'src/pipeline/drain.ts'), [
