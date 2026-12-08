@@ -1775,11 +1775,42 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         } else {
           expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
             "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
-            "-e", join(home, ".pi", "agent", "npm", "node_modules", "pi-subagents"), "--no-prompt-templates", "--no-mcp",
+            "--no-prompt-templates", "--no-mcp",
           ]);
         }
       }
       expect(existsSync(log)).toBe(false);
+    });
+  });
+
+  test.each([
+    ["npm:pi-subagents@0.89.1", "npm/node_modules/pi-subagents", true],
+    ["git:github.com/nicobailon/pi-subagents", "git/github.com/nicobailon/pi-subagents", true],
+    ["./fleet-package", "fleet-package", true],
+    ["npm:pi-subagents", "npm/node_modules/pi-subagents", false],
+  ] as const)("a Pi worker resolves %s at %s only when installed (%s)", (source, relativePath, installed) => {
+    const worker = { ...DEFAULT_SEATS_CONFIG.worker, runtime: "pi", model: "zai/glm-5.3-flash" };
+    withHome({ ...DEFAULT_SEATS_CONFIG, worker }, home => {
+      const agentDir = join(home, "worker-pi");
+      mkdirSync(agentDir);
+      writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ shellPath: join(home, "good-shell") }));
+      const packagePath = join(agentDir, relativePath);
+      if (installed) {
+        mkdirSync(packagePath, { recursive: true });
+        writeFileSync(join(packagePath, "package.json"), JSON.stringify({ name: "pi-subagents" }));
+      }
+      const list = `User packages:\n  ${source}\n    ${packagePath}\n`;
+      writeFileSync(join(home, ".quota-bin", "pi"), `#!${process.execPath}
+if (process.argv[2] !== 'list' || process.env.PI_CODING_AGENT_DIR !== ${JSON.stringify(agentDir)}) process.exit(1);
+process.stdout.write(${JSON.stringify(list)});
+`, { mode: 0o755 });
+      const result = run({ HOME: home, PI_CODING_AGENT_DIR: "~/worker-pi" }, ["worker", "--json"]);
+      expect(result.status, result.stderr).toBe(0);
+      const args = bare(JSON.parse(result.stdout).argv) as string[];
+      expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
+        "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
+        ...(installed ? ["-e", packagePath] : []), "--no-prompt-templates", "--no-mcp",
+      ]);
     });
   });
 
@@ -2551,6 +2582,16 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
       const council = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime, model, fleet: ["explorer"] };
       withHome({ ...DEFAULT_SEATS_CONFIG, council }, home => withRepository(home, "rh", (_repo, worktree) => {
         writeFileSync(join(home, ".quota-bin", "agy"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
+        const councilPackage = join(worktree, ".pi", "npm", "node_modules", "pi-subagents");
+        if (runtime === "pi") {
+          mkdirSync(councilPackage, { recursive: true });
+          writeFileSync(join(councilPackage, "package.json"), JSON.stringify({ name: "pi-subagents" }));
+          const list = `Project packages:\n  npm:pi-subagents\n    ${councilPackage}\n`;
+          writeFileSync(join(home, ".quota-bin", "pi"), `#!${process.execPath}
+if (process.argv[2] !== 'list' || process.cwd() !== ${JSON.stringify(worktree)}) process.exit(1);
+process.stdout.write(${JSON.stringify(list)});
+`, { mode: 0o755 });
+        }
         const result = run(registryEnv(home), ["council", "--repository-id", "1", "--issue", "42", "--parent", "5", "--qualifier", "fable", "--json"], worktree);
         expect(result.status, result.stderr).toBe(0);
         const value = JSON.parse(result.stdout);
@@ -2565,7 +2606,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
           expect(values(args, "--exclude-tools")).toEqual(["edit,write"]);
           expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
             "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
-            "-e", join(home, ".pi", "agent", "npm", "node_modules", "pi-subagents"), "--no-prompt-templates", "--no-mcp",
+            "-e", councilPackage, "--no-prompt-templates", "--no-mcp",
           ]);
           expect(value.brief).toContain("`rh-explorer` in parallel");
           const directory = args[0]!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");

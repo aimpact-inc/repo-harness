@@ -1,6 +1,7 @@
-import { realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
+import { parseJsonText } from '../../core/evidence/file-syntax';
 import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seat-launch';
 import { AGY_GATEWAY_ENV_PREFIX, usesExplicitPiExtensions } from '../../core/board/seat-launch-runtimes';
 import type { SeatLaunchOverrideV1 } from '../../core/board/seat-overrides';
@@ -23,6 +24,8 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settin
 import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/claude-agent-types';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
+import { piAgentDir } from '../../effects/pi-agent-dir';
+import { runPiAsync } from '../../effects/pi-host-probe';
 import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
 import {
@@ -91,6 +94,25 @@ function canonicalPosixTmp(): string | null {
   } catch {
     return null;
   }
+}
+
+async function installedPiSubagentsExtension(env: NodeJS.ProcessEnv, cwd: string): Promise<string | undefined> {
+  // Pi resolves npm, git and local sources, including trusted project packages.
+  const packages = await runPiAsync(['list'], { ...env, PI_OFFLINE: '1' }, { cwd }).catch(() => '');
+  // Installed paths are indented by four spaces. Pi lists project packages last.
+  for (const line of packages.split(/\r?\n/).reverse()) {
+    if (!line.startsWith('    ')) continue;
+    const path = line.slice(4);
+    if (!isAbsolute(path) || !existsSync(path)) continue;
+    const manifest = join(path, 'package.json');
+    try {
+      const pkg = parseJsonText(readFileSync(manifest, 'utf8'), manifest) as { name?: unknown } | null;
+      if (pkg?.name === 'pi-subagents') return path;
+    } catch {
+      // A listing without a readable package manifest proves no package identity.
+    }
+  }
+  return undefined;
 }
 
 /** The launch and the effective seat config that it starts. */
@@ -179,7 +201,11 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     const reason = unavailablePiSeat(effective, seats.routing);
     if (reason !== null) throw new SeatsCommandError('seat_provider_unavailable', `The ${id} seat cannot launch: ${reason}. See the quota routes.`);
   }
-  if (effective.runtime === 'pi') await assertPiShell(env, cwd);
+  const explicitPiExtensions = effective.runtime === 'pi' && usesExplicitPiExtensions(id);
+  const piEnv = explicitPiExtensions
+    ? { ...env, PI_CODING_AGENT_DIR: piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), env) }
+    : env;
+  if (effective.runtime === 'pi') await assertPiShell(piEnv, cwd);
   // The pane name needs the registry prefix, so it comes only with the seat labels; the base tab name does not.
   const name = labels.repositoryId === undefined ? null : seatPaneName({
     prefix: panePrefix(cwd, env), seat: id, issue: isWorkerSeat(id) || isCouncilSeat(id) ? labels.issue : undefined,
@@ -190,11 +216,10 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     ? [...MANAGED_AGENTS, ...RETIRED_SEAT_FLEET_ROLES, ...CLAUDE_BUILTIN_AGENT_TYPES, ...claudeHostAgentTypes(env)]
     : [];
   const piRoleDirectory = prepareFleet && effective.runtime === 'pi' && effective.fleet.length > 0 ? writePiFleetRoles(effective.fleet, env, seats.pi_sub_agent_models) : undefined;
-  const explicitPiExtensions = effective.runtime === 'pi' && usesExplicitPiExtensions(id);
   const piHookExtension = explicitPiExtensions ? installedPiExtension(env) : undefined;
-  const piProviderExtension = explicitPiExtensions ? installedPiProviderExtension(effective.model, env, poolPiAntigravityPath) : undefined;
+  const piProviderExtension = explicitPiExtensions ? installedPiProviderExtension(effective.model, piEnv, poolPiAntigravityPath) : undefined;
   const piSubagentsExtension = explicitPiExtensions && piRoleDirectory !== undefined
-    ? join(env.PI_CODING_AGENT_DIR || join(env.HOME ?? homedir(), '.pi', 'agent'), 'npm', 'node_modules', 'pi-subagents')
+    ? await installedPiSubagentsExtension(piEnv, cwd)
     : undefined;
   const agy = effective.runtime === 'agy'
     ? { executable: prepareFleet ? agyProbe!.installation.command : 'agy', cwd }
