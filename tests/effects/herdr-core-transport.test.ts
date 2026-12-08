@@ -838,6 +838,116 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
     liveTerm('t2', { cwd: repoY, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
   ];
   expect(failLive([mkSpace('sp-b', 'repo-y', repoX, ['t2'])], termsFgVisit, repoX)).toBeInstanceOf(HerdrSpaceConflictError);
+  // In Repo Y's own space (folder=repoY), a Y seat briefly visiting X is neither a match nor a conflict for X.
+  const foreignVisitOnly = failLive([mkSpace('sp-y', 'repo-y', repoY, ['t2'])], termsFgVisit, repoX);
+  expect(foreignVisitOnly).toBeInstanceOf(HerdrSpaceMissingError);
+  expect(foreignVisitOnly).not.toBeInstanceOf(HerdrSpaceConflictError);
+
+  // Round-1 P1 regressions (#4174): inferred repositoryId poisoning and unlabeled foreground visits from foreign spaces.
+  const p1Cases: ReadonlyArray<{
+    readonly label: string;
+    readonly spaces: readonly unknown[];
+    readonly terminals: readonly unknown[];
+    readonly expectedSpaceId: string;
+  }> = [
+    {
+      label: 'inferred-repository-id-misroutes: mislabeled worker in X never promotes Y orchestrator or non-git Y advisor',
+      spaces: [
+        mkSpace('sp-y', 'repo-y', repoY, ['t10'], true),
+        mkSpace('sp-z', 'y-home', nonGit, ['t11'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t12']),
+      ],
+      terminals: [
+        liveTerm('t10', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
+        liveTerm('t11', { cwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t12', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
+    {
+      label: 'inferred-repository-id-misroutes: non-git labeled shell in Y visiting X foreground never seeds inference',
+      spaces: [
+        mkSpace('sp-y', 'repo-y', repoY, ['t10', 't11'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t12']),
+      ],
+      terminals: [
+        liveTerm('t10', { cwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'orchestrator' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t12', { cwd: nonGit, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
+    {
+      label: 'inferred-repository-id-misroutes: solo non-git labeled shell in Y space visiting X never beats clean X folder',
+      spaces: [
+        mkSpace('sp-y', 'repo-y', repoY, ['t11'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t12']),
+      ],
+      terminals: [
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t12', { cwd: nonGit, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
+    {
+      label: 'unlabeled-foreground-visit-misroutes: Y space with shell in Y and second Y-launched shell visiting X loses to X folder',
+      spaces: [
+        mkSpace('sp-y', 'repo-y', repoY, ['t10', 't11'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t12']),
+      ],
+      terminals: [
+        liveTerm('t10', { cwd: repoY, foregroundCwd: repoY }),
+        liveTerm('t11', { cwd: repoY, foregroundCwd: repoX }),
+        liveTerm('t12', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
+    {
+      label: 'unlabeled-foreground-visit-misroutes: $HOME space with shell in Y and another visiting X loses to clean X folder',
+      spaces: [
+        mkSpace('sp-y', 'mixed-home', nonGit, ['t10', 't11'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t12']),
+      ],
+      terminals: [
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: repoY }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX }),
+        liveTerm('t12', { cwd: nonGit, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
+    {
+      label: 'unlabeled-foreground-visit-misroutes: single Y-launched shell visiting X in Y space loses to clean X folder',
+      spaces: [
+        mkSpace('sp-y', 'repo-y', repoY, ['t11'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t12']),
+      ],
+      terminals: [
+        liveTerm('t11', { cwd: repoY, foregroundCwd: repoX }),
+        liveTerm('t12', { cwd: nonGit, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
+    {
+      label: 'unlabeled-foreground-visit fallback: when no X space exists, stale Y folder with shell cd-d into X still resolves',
+      spaces: [mkSpace('sp-y-only', 'fresh-x', repoY, ['t11'])],
+      terminals: [liveTerm('t11', { cwd: repoY, foregroundCwd: repoX })],
+      expectedSpaceId: 'sp-y-only',
+    },
+  ];
+  for (const tc of p1Cases) {
+    expect(resolveLive(tc.spaces, tc.terminals, repoX).id, tc.label).toBe(tc.expectedSpaceId);
+  }
+  // When no X space exists, a Y space with an active Y shell plus a second visiting shell fails closed as missing (never invades Y).
+  const noXSpaceErr = failLive(
+    [mkSpace('sp-y', 'repo-y', repoY, ['t10', 't11'], true)],
+    [
+      liveTerm('t10', { cwd: repoY, foregroundCwd: repoY }),
+      liveTerm('t11', { cwd: repoY, foregroundCwd: repoX }),
+    ],
+    repoX,
+  );
+  expect(noXSpaceErr).toBeInstanceOf(HerdrSpaceMissingError);
+  expect(noXSpaceErr).not.toBeInstanceOf(HerdrSpaceConflictError);
 
   // Fallback: space.folder === target with no conflicting live labeled seats (e.g. finished foreign pane or unlabeled $HOME shell) is selected.
   const spaceFallback = mkSpace('sp-fb', 'fb', repoX, ['t8', 't9']);

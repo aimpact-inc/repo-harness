@@ -252,7 +252,10 @@ interface ObservedLiveTerminal {
   readonly repoId: string | null;
   readonly seat: string | null;
   readonly herdrSpace: string | null;
-  readonly commonDir: string | null;
+  readonly launchCommonDir: string | null;
+  readonly fgCommonDir: string | null;
+  readonly hasForegroundCwd: boolean;
+  readonly effectiveCommonDir: string | null;
 }
 
 interface ConflictingSpace {
@@ -272,12 +275,23 @@ function observeLiveTerminal(
   const herdrSpace = nonEmptyString(terminal.labels[HERDR_APP_LABEL.space]);
   const fgCwd = terminal.foregroundCwd !== null && terminal.foregroundCwd.trim() !== '' ? terminal.foregroundCwd : null;
   const launchCwd = terminal.cwd !== null && terminal.cwd.trim() !== '' ? terminal.cwd : null;
+  const launchCommonDir = commonDirOf(launchCwd);
+  const fgCommonDir = commonDirOf(fgCwd);
   // Labeled seats carry their checkout/worktree as launch cwd (a foreground command may briefly visit another repo).
   // Unlabeled user shells often start in $HOME or another repo and `cd` into the target repo, so foreground cwd wins.
-  const commonDir = repoId !== null
-    ? (commonDirOf(launchCwd) ?? commonDirOf(fgCwd))
-    : (fgCwd !== null ? commonDirOf(fgCwd) : commonDirOf(launchCwd));
-  return { address: terminal.address, repoId, seat, herdrSpace, commonDir };
+  const effectiveCommonDir = repoId !== null
+    ? (launchCommonDir ?? fgCommonDir)
+    : (fgCwd !== null ? fgCommonDir : launchCommonDir);
+  return {
+    address: terminal.address,
+    repoId,
+    seat,
+    herdrSpace,
+    launchCommonDir,
+    fgCommonDir,
+    hasForegroundCwd: fgCwd !== null,
+    effectiveCommonDir,
+  };
 }
 
 function formatSpaceConflictDetail(conflict: ConflictingSpace): string {
@@ -311,10 +325,11 @@ function formatSpaceConflictDetail(conflict: ConflictingSpace): string {
  * the name and the caller's own space are never read and live terminals in local spaces are cross-checked via `hc`.
  * A local space hosting live `repo-harness.repository` seats of another repository is never selected, even when its
  * `space.folder` points to `folder`. Clean local spaces rank by live target `orchestrator`, then `advisor`, then other
- * live target-labeled seats, then live terminals whose cwd resolves to the target git common directory, then
- * `space.folder` matching the target git common directory; ties break by primary checkout root folder, matching folder,
- * active space, then lowest id. Remote spaces never match. Conflicting matches with no clean space fail closed with
- * `HerdrSpaceConflictError`; no match fails closed with `HerdrSpaceMissingError`.
+ * live target-labeled seats, then clean live target terminals (without contrary foreign-checkout evidence), then
+ * `space.folder` matching the target git common directory, then visiting foreground terminals; ties break by primary
+ * checkout root folder, matching folder, anchored target terminal, active space, then lowest id. Remote spaces never
+ * match. Conflicting matches with no clean space fail closed with `HerdrSpaceConflictError`; no match fails closed
+ * with `HerdrSpaceMissingError`.
  */
 export function resolveRepositorySpace(folder: string, options: ResolveRepositorySpaceOptions = {}): HerdrAppSpace {
   if (options.repositoryId !== undefined && options.repositoryId.trim() === '') {
@@ -349,35 +364,47 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
     : hcReadLocalLiveTerminals(options).map(terminal => observeLiveTerminal(terminal, commonDirOf));
 
   const repoIdsAtTarget = new Set<string>();
-  const commonDirsByRepoId = new Map<string, Set<string>>();
+  const launchCommonDirsByRepoId = new Map<string, Set<string>>();
   const terminalsBySpaceId = new Map<string, ObservedLiveTerminal[]>();
   for (const space of localSpaces) terminalsBySpaceId.set(space.id, []);
 
   for (const terminal of observedTerminals) {
-    if (terminal.repoId !== null && terminal.commonDir !== null) {
-      if (terminal.commonDir === target) repoIdsAtTarget.add(terminal.repoId);
-      let dirs = commonDirsByRepoId.get(terminal.repoId);
+    // Infer repository identity only from labeled terminals with a Git-resolving launch cwd, never foreground visits.
+    if (terminal.repoId !== null && terminal.launchCommonDir !== null) {
+      if (terminal.launchCommonDir === target) repoIdsAtTarget.add(terminal.repoId);
+      let dirs = launchCommonDirsByRepoId.get(terminal.repoId);
       if (dirs === undefined) {
         dirs = new Set<string>();
-        commonDirsByRepoId.set(terminal.repoId, dirs);
+        launchCommonDirsByRepoId.set(terminal.repoId, dirs);
       }
-      dirs.add(terminal.commonDir);
+      dirs.add(terminal.launchCommonDir);
     }
     const spaceId = listedSpaceByAddress.get(terminal.address) ?? terminal.herdrSpace;
     if (spaceId !== null) terminalsBySpaceId.get(spaceId)?.push(terminal);
   }
 
-  const targetRepoId = explicitRepoId ?? (repoIdsAtTarget.size === 1 ? [...repoIdsAtTarget][0]! : null);
+  // Only infer a repository ID when a single ID is launched at `target` and nowhere in a foreign Git checkout.
+  const inferredRepoId = explicitRepoId === null && repoIdsAtTarget.size === 1
+    ? (() => {
+        const candidate = [...repoIdsAtTarget][0]!;
+        const dirs = launchCommonDirsByRepoId.get(candidate);
+        return dirs !== undefined && dirs.size === 1 && dirs.has(target) ? candidate : null;
+      })()
+    : null;
+  const targetRepoId = explicitRepoId ?? inferredRepoId;
   const isKnownForeignRepoId = (repoId: string): boolean => {
-    const dirs = commonDirsByRepoId.get(repoId);
+    const dirs = launchCommonDirsByRepoId.get(repoId);
     return dirs !== undefined && dirs.size > 0 && !dirs.has(target);
   };
+  const isForeignLaunch = (term: ObservedLiveTerminal): boolean =>
+    term.launchCommonDir !== null && term.launchCommonDir !== target;
 
   const candidates: Array<{
     readonly space: HerdrAppSpace;
     readonly tier: number;
     readonly primary: boolean;
     readonly folderMatchesTarget: boolean;
+    readonly hasAnchoredTargetTerminal: boolean;
   }> = [];
   const conflicts: ConflictingSpace[] = [];
 
@@ -386,34 +413,53 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
     const labeledTerminals = spaceTerminals.filter(term => term.repoId !== null);
     const distinctRepoIds = new Set(labeledTerminals.map(term => term.repoId!));
 
-    const foreignSeats = targetRepoId !== null
-      ? labeledTerminals.filter(term => term.repoId !== targetRepoId)
-      : distinctRepoIds.size > 1
-        ? labeledTerminals
-        : labeledTerminals.filter(term => (term.commonDir !== null && term.commonDir !== target) || isKnownForeignRepoId(term.repoId!));
+    const foreignSeats = explicitRepoId !== null
+      ? labeledTerminals.filter(term => term.repoId !== explicitRepoId)
+      : inferredRepoId !== null
+        // With an inferred ID, a resolved foreign launch directory still proves the pane belongs to another repo.
+        ? labeledTerminals.filter(term => term.repoId !== inferredRepoId || isForeignLaunch(term))
+        : distinctRepoIds.size > 1
+          ? labeledTerminals
+          : labeledTerminals.filter(term => isForeignLaunch(term) || isKnownForeignRepoId(term.repoId!));
 
-    const targetSeats = targetRepoId !== null
-      ? labeledTerminals.filter(term => term.repoId === targetRepoId)
-      : distinctRepoIds.size > 1
-        ? []
-        : labeledTerminals.filter(term => term.commonDir === target);
+    const targetSeats = explicitRepoId !== null
+      ? labeledTerminals.filter(term => term.repoId === explicitRepoId)
+      : inferredRepoId !== null
+        ? labeledTerminals.filter(term => term.repoId === inferredRepoId && !isForeignLaunch(term))
+        : distinctRepoIds.size > 1
+          ? []
+          : labeledTerminals.filter(term => term.launchCommonDir === target);
 
-    const hasTargetTerminal = spaceTerminals.some(term => term.commonDir === target);
-    const folderMatchesTarget = space.folder !== null && space.folder.trim() !== '' && commonDirOf(space.folder) === target;
-    if (targetSeats.length === 0 && !hasTargetTerminal && !folderMatchesTarget) continue;
+    const folderCommonDir = commonDirOf(space.folder);
+    const folderMatchesTarget = folderCommonDir === target;
+    const folderIsForeignRepo = folderCommonDir !== null && folderCommonDir !== target;
+    const hasAnchoredTargetTerminal = spaceTerminals.some(term =>
+      term.launchCommonDir === target && (term.repoId !== null || !term.hasForegroundCwd || term.fgCommonDir === target));
+    const hasTargetVisit = spaceTerminals.some(term =>
+      term.fgCommonDir === target && (term.repoId === null || !isForeignLaunch(term)));
+    const hasActiveForeignTerminal = spaceTerminals.some(term =>
+      term.effectiveCommonDir !== null && term.effectiveCommonDir !== target);
+    const hasEligibleTargetTerminal = hasAnchoredTargetTerminal || (hasTargetVisit && !hasActiveForeignTerminal);
+    const hasForeignCheckoutEvidence = folderIsForeignRepo
+      || hasActiveForeignTerminal
+      || spaceTerminals.some(isForeignLaunch);
+    const hasCleanTargetTerminal = !hasForeignCheckoutEvidence && hasEligibleTargetTerminal;
+
+    if (targetSeats.length === 0 && !hasEligibleTargetTerminal && !folderMatchesTarget) continue;
 
     if (foreignSeats.length > 0) {
       conflicts.push({ space, foreignSeats });
       continue;
     }
 
-    const tier = targetSeats.some(term => term.seat === 'orchestrator') ? 5
-      : targetSeats.some(term => term.seat === 'advisor') ? 4
-      : targetSeats.length > 0 ? 3
-      : hasTargetTerminal ? 2
+    const tier = targetSeats.some(term => term.seat === 'orchestrator') ? 6
+      : targetSeats.some(term => term.seat === 'advisor') ? 5
+      : targetSeats.length > 0 ? 4
+      : hasCleanTargetTerminal ? 3
+      : folderMatchesTarget ? 2
       : 1;
     const primary = folderMatchesTarget && isPrimaryCheckoutRoot(space.folder!, target, options.env);
-    candidates.push({ space, tier, primary, folderMatchesTarget });
+    candidates.push({ space, tier, primary, folderMatchesTarget, hasAnchoredTargetTerminal });
   }
 
   if (candidates.length === 0) {
@@ -434,6 +480,7 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
   candidates.sort((a, b) => b.tier - a.tier
     || Number(b.primary) - Number(a.primary)
     || Number(b.folderMatchesTarget) - Number(a.folderMatchesTarget)
+    || Number(b.hasAnchoredTargetTerminal) - Number(a.hasAnchoredTargetTerminal)
     || Number(b.space.active) - Number(a.space.active)
     || (a.space.id < b.space.id ? -1 : a.space.id > b.space.id ? 1 : 0));
   return candidates[0]!.space;
