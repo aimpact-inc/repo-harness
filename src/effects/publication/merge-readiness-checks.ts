@@ -603,6 +603,7 @@ function* checkEvidence(
   const linked = pages.flat().find(job => job.id === link.job_id);
   if (!linked) reader.fail('provider_data_incomplete', 'required check job link does not resolve');
   const linkedJobs = pages.map((page, index) => page.find(job => job.id === link.job_id)
+    ?? page.find(job => job.name === linked.name && jobFailed(job))
     ?? page.find(job => job.name === linked.name)
     ?? (index + 1 === run.run_attempt ? linked : undefined));
   if (linkedJobs.some(job => job === undefined)) {
@@ -611,8 +612,12 @@ function* checkEvidence(
   const attemptsJobs = linkedJobs as AttemptJob[];
   const checkFailed = attemptsJobs.some(jobFailed);
   const succeededEveryAttempt = !checkFailed && attemptsJobs.every(job => job.conclusion === 'success');
+  // Omit same-name sibling failures when this check's own selected attempts all
+  // succeeded: the sibling has its own check run and failure evidence.
   const otherFailed = pages.flatMap((page, index) =>
-    page.filter(job => job.id !== attemptsJobs[index]!.id && FAILED_ATTEMPT_CONCLUSIONS.has(job.conclusion)));
+    page.filter(job => job.id !== attemptsJobs[index]!.id
+      && FAILED_ATTEMPT_CONCLUSIONS.has(job.conclusion)
+      && !(succeededEveryAttempt && job.name === linked.name)));
 
   let association: 'direct' | 'declared_needs' | 'unknown' = 'direct';
   const childAssociations = new Map<string, 'declared_needs' | 'unknown'>();

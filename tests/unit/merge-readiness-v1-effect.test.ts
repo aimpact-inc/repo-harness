@@ -1699,4 +1699,85 @@ describe('Superseding same-workflow Actions check runs', () => {
     expect(verdict.check_failures).toHaveLength(1);
     expect(verdict.check_failures[0]?.failed.run_id).toBe(101);
   });
+
+  test.each([
+    ['attempt-1 fail-first, partial attempt-2', true, false],
+    ['attempt-1 fail-first, full attempt-2', true, true],
+    ['attempt-1 pass-first, partial attempt-2', false, false],
+  ] as const)(
+    '9. partial rerun of one failing same-name sibling stays ready and keeps only the rerun sibling failure evidence (%s)',
+    (_label, failFirstInAttempt1, includeOriginalPassInAttempt2) => {
+      const base = passingGh();
+      const job = (id: number, conclusion: 'failure' | 'success') => ({
+        id,
+        name: REQUIRED_CI,
+        status: 'completed',
+        conclusion,
+        steps: [{ name: 'Verify', number: 1, status: 'completed', conclusion }],
+        check_run_url: null,
+      });
+      const attempt1Jobs = failFirstInAttempt1
+        ? [job(4001, 'failure'), job(4002, 'success')]
+        : [job(4002, 'success'), job(4001, 'failure')];
+      const attempt2Jobs = includeOriginalPassInAttempt2
+        ? [job(5001, 'success'), job(4002, 'success')]
+        : [job(5001, 'success')];
+      const verdict = collectPullRequestMergeReadiness({
+        ...input,
+        test_execution_reader: () => ({ status: 'unavailable' }),
+        gh_runner: (args) => {
+          const path = args[1] ?? '';
+          if (isCheckRead(args)) {
+            return json([{
+              total_count: 2,
+              check_runs: [
+                {
+                  id: 7002, name: REQUIRED_CI, head_sha: HEAD, status: 'completed', conclusion: 'success',
+                  started_at: '2026-12-08T12:31:00Z', completed_at: '2026-12-08T12:32:00Z',
+                  check_suite: { id: 301 },
+                  details_url: 'https://github.com/example/repo-harness/actions/runs/101/job/4002',
+                  app: { id: 15368, slug: 'github-actions' },
+                },
+                {
+                  id: 7003, name: REQUIRED_CI, head_sha: HEAD, status: 'completed', conclusion: 'success',
+                  started_at: '2026-12-08T12:40:00Z', completed_at: '2026-12-08T12:41:00Z',
+                  check_suite: { id: 301 },
+                  details_url: 'https://github.com/example/repo-harness/actions/runs/101/job/5001',
+                  app: { id: 15368, slug: 'github-actions' },
+                },
+              ],
+            }]);
+          }
+          if (path === 'repos/example/repo-harness/actions/runs/101') {
+            return json({
+              id: 101, workflow_id: 10, path: '.github/workflows/ci.yml', event: 'pull_request',
+              head_sha: HEAD, status: 'completed', conclusion: 'success', run_attempt: 2,
+              created_at: '2026-12-08T12:31:00Z',
+              pull_requests: [{ number: receipt.pr_number, head: { sha: HEAD }, base: { sha: BASE } }],
+            });
+          }
+          if (path === 'repos/example/repo-harness/actions/runs/101/attempts/1/jobs?per_page=100') {
+            return json({ total_count: attempt1Jobs.length, jobs: attempt1Jobs });
+          }
+          if (path === 'repos/example/repo-harness/actions/runs/101/attempts/2/jobs?per_page=100') {
+            return json({ total_count: attempt2Jobs.length, jobs: attempt2Jobs });
+          }
+          if (path.startsWith('repos/example/repo-harness/contents/.github/workflows/ci.yml?ref=')) {
+            const workflow = [
+              'name: CI', 'on:', '  pull_request:', 'jobs:',
+              '  one:', '    name: Required / CI',
+              '  two:', '    name: Required / CI',
+            ].join('\n');
+            return json({ type: 'file', path: '.github/workflows/ci.yml', encoding: 'base64', content: Buffer.from(workflow).toString('base64') });
+          }
+          return base(args);
+        },
+      });
+      expect(verdict.ready).toBe(true);
+      expect(verdict.blockers).toEqual([]);
+      expect(verdict.check_failures).toHaveLength(1);
+      expect(verdict.check_failures[0]?.failed).toMatchObject({ run_id: 101, attempt: 1, job_id: 4001 });
+      expect(verdict.check_failures[0]?.retry.latest).toMatchObject({ run_id: 101, attempt: 2, job_id: 5001 });
+    },
+  );
 });
