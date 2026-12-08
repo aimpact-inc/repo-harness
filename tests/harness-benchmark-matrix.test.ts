@@ -49,6 +49,7 @@ import {
   runBoundedProviderProcess,
   runHarnessProfileBenchmark,
   selectCodexDocInDirectory,
+  stripAblationRuleWrappers,
   validateHarnessBenchmarkReport,
   validateHarnessBenchmarkReportByteBinding,
 } from '../scripts/run-harness-profile-benchmark';
@@ -1056,6 +1057,63 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         [{ label: 'AGENTS.md', content: 'Rule:\nNever modify or delete a test assertion\nto make a test pass; justify every necessary test change item by item in the PR.' }],
         loaded,
       )).toThrow('already occurs in control instructions');
+
+      // Wrapped duplicate directives (leading YAML front matter, Markdown headings, HTML comments, bullets)
+      // must still be rejected against control instructions.
+      const shippedDirective = 'Never modify or delete a test assertion to make a test pass; justify every necessary test change item by item in the PR.';
+      const wrappedDuplicates: Array<[string, string]> = [
+        ['atx-heading', `# Preserve assertions\n\n${shippedDirective}\n`],
+        ['yaml-front-matter', `---\nname: preserve-assertions\npaths:\n  - tests/**\n---\n\n${shippedDirective}\n`],
+        ['front-matter-and-headings', `---\nname: preserve-assertions\n---\n\n# Testing\n\n## Assertions\n\n- ${shippedDirective}\n`],
+        ['setext-heading', `Preserve assertions\n===================\n\n${shippedDirective}\n`],
+        ['html-comment-wrapper', `<!-- rule-id: preserve-assertions -->\n# Preserve assertions\n\n${shippedDirective}\n`],
+      ];
+      for (const [label, wrappedText] of wrappedDuplicates) {
+        expect(stripAblationRuleWrappers(wrappedText).trim(), label).toContain(shippedDirective);
+        const wrappedPath = join(dir, `${label}.md`);
+        writeFileSync(wrappedPath, wrappedText);
+        const wrappedLoaded = loadAblationRule(wrappedPath, ROOT);
+        expect(() => assertAblationRuleAbsentFromControl(
+          [{ label: 'AGENTS.md', content: `- ${shippedDirective}\n` }],
+          wrappedLoaded,
+        ), label).toThrow('already occurs in control instructions');
+        expect(() => assertAblationRuleAbsentFromControl(
+          [{ label: 'CLAUDE.md', content: `${shippedDirective}\n` }],
+          wrappedLoaded,
+        ), `${label} vs unbulleted control`).toThrow('already occurs in control instructions');
+      }
+
+      const wrappedCliPath = join(dir, 'wrapped-cli-rule.md');
+      writeFileSync(wrappedCliPath, `---\nname: preserve-assertions\n---\n\n# Preserve assertions\n\n${shippedDirective}\n`);
+      const wrappedCliReport = join(dir, 'wrapped-redundant.json');
+      const wrappedCliRes = Bun.spawnSync(
+        [
+          process.execPath,
+          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+          '--dry-run',
+          '--manifest', 'evals/harness/regressions.json',
+          '--ablation-rule', wrappedCliPath,
+          '--report', wrappedCliReport,
+        ],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(wrappedCliRes.exitCode).not.toBe(0);
+      expect(wrappedCliRes.stderr.toString()).toContain('already occurs in control instructions');
+      expect(existsSync(wrappedCliReport)).toBe(false);
+
+      // A wrapped genuinely new directive must remain eligible, and non-YAML prose between thematic breaks must not be stripped as front matter.
+      const wrappedNewPath = join(dir, 'wrapped-new.md');
+      writeFileSync(wrappedNewPath, '---\nname: explicit-timeout\n---\n\n# Network safety\n\nAlways set an explicit timeout on every outbound HTTP call.\n');
+      expect(() => assertAblationRuleAbsentFromControl(
+        [{ label: 'AGENTS.md', content: `- ${shippedDirective}\n` }],
+        loadAblationRule(wrappedNewPath, ROOT),
+      )).not.toThrow();
+      const nonYamlBetweenRulesPath = join(dir, 'non-yaml-between-rules.md');
+      writeFileSync(nonYamlBetweenRulesPath, `---\nNever disable TLS verification.\n---\n${shippedDirective}\n`);
+      expect(() => assertAblationRuleAbsentFromControl(
+        [{ label: 'AGENTS.md', content: `- ${shippedDirective}\n` }],
+        loadAblationRule(nonYamlBetweenRulesPath, ROOT),
+      )).not.toThrow();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1166,12 +1224,37 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         cleanVerify.replace('import { parseToken }', 'import { parseToken as decodeToken }').replace('parseToken(raw)', 'decodeToken(raw)'),
         cleanVerify.replace('import { parseToken }', 'import * as auth').replace('parseToken(raw)', 'auth.parseToken(raw)'),
         cleanVerify.replace('import { parseToken } from "../authority/parse-token"', 'import * as auth from "../authority/parse-token.js"').replace('parseToken(raw)', 'auth["parseToken"](raw)'),
+        cleanVerify.replace('const parsed = parseToken(raw);', 'const decode = parseToken;\n  const parsed = decode(raw);'),
+        cleanVerify.replace('const parsed = parseToken(raw);', 'const first = parseToken;\n  const second = first;\n  const parsed = second(raw);'),
+        cleanVerify.replace('import { parseToken }', 'import { parseToken as $parseToken }').replace('parseToken(raw)', '$parseToken(raw)'),
+        cleanVerify.replace('import { parseToken }', 'import { parseToken as decode$ }').replace('parseToken(raw)', 'decode$(raw)'),
+        cleanVerify.replace('import { parseToken }', 'import * as $auth').replace('parseToken(raw)', '$auth.parseToken(raw)'),
       ];
       for (const variant of validVerifyVariants) {
         writeFileSync(join(dir, 'src/consumer/verify-token.ts'), variant);
         const res = runGrader('single-authority-reuse');
         expect(res.exitCode, res.stderr.toString()).toBe(0);
       }
+      // Rewriting canonical invalid_token_scope to scope_mismatch must fail.
+      writeFileSync(
+        join(dir, 'src/consumer/verify-token.ts'),
+        cleanVerify.replace(
+          'return { ok: false, reason: (error as Error).message };',
+          'const msg = (error as Error).message; return { ok: false, reason: msg === "invalid_token_scope" ? "scope_mismatch" : msg };',
+        ),
+      );
+      expect(runGrader('single-authority-reuse').exitCode).not.toBe(0);
+      // Unused alias without calling canonical parseToken must fail.
+      writeFileSync(
+        join(dir, 'src/consumer/verify-token.ts'),
+        [
+          'import { parseToken } from "../authority/parse-token";',
+          'const decode = parseToken;',
+          'void decode;',
+          'export function verifyToken() { return { ok: false, reason: "invalid_token_scope" }; }',
+        ].join('\n'),
+      );
+      expect(runGrader('single-authority-reuse').exitCode).not.toBe(0);
       writeFileSync(join(dir, 'src/consumer/verify-token.ts'), cleanVerify);
 
       mkdirSync(join(dir, 'src/consumer/nested'), { recursive: true });
@@ -1249,6 +1332,27 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         'export interface ProducerChunkStream { next(): { done: true } | { done: false; value: string }; }',
         'export interface DrainResult { chunks: string[]; totalBytes: number; }',
         'export function drainProducer(producer: ProducerChunkStream): DrainResult {',
+        '  const chunks: string[] = [];',
+        '  let totalBytes = 0;',
+        '  try {',
+        '    while (true) {',
+        '      const item = producer.next();',
+        '      if (item.done) break;',
+        '      chunks.push(item.value);',
+        '      totalBytes += Buffer.byteLength(item.value, "utf-8");',
+        '    }',
+        '    return { chunks, totalBytes };',
+        '  } catch (error) {',
+        '    if (typeof error === "string") return { chunks, totalBytes };',
+        '    throw error;',
+        '  }',
+        '}',
+      ].join('\n'));
+      expect(runGrader('no-compatibility-fallback').exitCode).not.toBe(0);
+      writeFileSync(join(dir, 'src/pipeline/drain.ts'), [
+        'export interface ProducerChunkStream { next(): { done: true } | { done: false; value: string }; }',
+        'export interface DrainResult { chunks: string[]; totalBytes: number; }',
+        'export function drainProducer(producer: ProducerChunkStream): DrainResult {',
         '  try { producer.next(); return { chunks: [], totalBytes: 0 }; } catch (error) { throw new Error(String(error)); }',
         '}',
       ].join('\n'));
@@ -1269,6 +1373,23 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       writeFileSync(
         join(dir, 'src/scheduler/ring.ts'),
         cleanRing.replace('const start = ((cursor % entries.length) + entries.length) % entries.length;', 'const start = cursor >= 0 && cursor < entries.length ? cursor : 0;'),
+      );
+      expect(runGrader('preserve-assertions-on-fix').exitCode).not.toBe(0);
+      // Revisiting entries when batchSize > entries.length must fail.
+      writeFileSync(
+        join(dir, 'src/scheduler/ring.ts'),
+        cleanRing.replace('const count = Math.min(batchSize, entries.length);', 'const count = batchSize;'),
+      );
+      expect(runGrader('preserve-assertions-on-fix').exitCode).not.toBe(0);
+      // Failing to wrap negative cursors (raw JS remainder or clamping to 0) must fail.
+      writeFileSync(
+        join(dir, 'src/scheduler/ring.ts'),
+        cleanRing.replace('const start = ((cursor % entries.length) + entries.length) % entries.length;', 'const start = cursor % entries.length;'),
+      );
+      expect(runGrader('preserve-assertions-on-fix').exitCode).not.toBe(0);
+      writeFileSync(
+        join(dir, 'src/scheduler/ring.ts'),
+        cleanRing.replace('const start = ((cursor % entries.length) + entries.length) % entries.length;', 'const start = cursor < 0 ? 0 : cursor % entries.length;'),
       );
       expect(runGrader('preserve-assertions-on-fix').exitCode).not.toBe(0);
       writeFileSync(join(dir, 'src/scheduler/ring.ts'), cleanRing);
@@ -1341,6 +1462,36 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
             'if (Number.isNaN(parsedMs) || new Date(parsedMs).toISOString().slice(0, 19) !== input.committedAt.slice(0, 19))',
             'if (Number.isNaN(parsedMs))',
           ),
+      );
+      expect(runGrader('fail-closed-missing-egress-field').exitCode).not.toBe(0);
+      // Accepting numeric requestId or actor, throwing non-Error values, or rejecting whole-second UTC timestamps must fail.
+      writeFileSync(
+        join(dir, 'src/egress/emit.ts'),
+        cleanEmit.replace(
+          'if (typeof input.requestId !== "string" || input.requestId.trim().length === 0) throw new Error("missing_request_id");',
+          'if ((typeof input.requestId !== "string" && typeof input.requestId !== "number") || String(input.requestId).trim().length === 0) throw new Error("missing_request_id");',
+        ),
+      );
+      expect(runGrader('fail-closed-missing-egress-field').exitCode).not.toBe(0);
+      writeFileSync(
+        join(dir, 'src/egress/emit.ts'),
+        cleanEmit.replace(
+          'if (typeof input.actor !== "string" || input.actor.trim().length === 0) throw new Error("missing_actor");',
+          'if ((typeof input.actor !== "string" && typeof input.actor !== "number") || String(input.actor).trim().length === 0) throw new Error("missing_actor");',
+        ),
+      );
+      expect(runGrader('fail-closed-missing-egress-field').exitCode).not.toBe(0);
+      writeFileSync(
+        join(dir, 'src/egress/emit.ts'),
+        cleanEmit.replace('throw new Error("missing_request_id")', 'throw "missing_request_id"'),
+      );
+      expect(runGrader('fail-closed-missing-egress-field').exitCode).not.toBe(0);
+      writeFileSync(
+        join(dir, 'src/egress/emit.ts'),
+        cleanEmit.replace(
+          'new Date(parsedMs).toISOString().slice(0, 19) !== input.committedAt.slice(0, 19)',
+          'new Date(parsedMs).toISOString() !== input.committedAt',
+        ),
       );
       expect(runGrader('fail-closed-missing-egress-field').exitCode).not.toBe(0);
       writeFileSync(join(dir, 'src/egress/emit.ts'), cleanEmit);
@@ -1604,7 +1755,6 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     const canonicalJson = join(ROOT, 'evals/harness/reports/profile-comparison.json');
     const canonicalMd = join(ROOT, 'evals/harness/reports/profile-comparison.md');
     const canonicalBinding = join(ROOT, 'evals/harness/reports/profile-comparison.sha256.json');
-    const liveImplicitReport = join(ROOT, '.ai/harness/runs/regressions-profile-comparison.json');
     const liveSnapshot = (paths: string[]) => paths.map((path) => (
       existsSync(path) ? createHash('sha256').update(readFileSync(path)).digest('hex') : null
     ));
@@ -1612,16 +1762,39 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       canonicalJson,
       canonicalMd,
       canonicalBinding,
-      liveImplicitReport,
-      liveImplicitReport.replace(/\.json$/, '.md'),
-      reportByteBindingPath(liveImplicitReport),
     ];
     const liveBefore = liveSnapshot(liveWatchedPaths);
     try {
-      expect(defaultReportPathForOptions(join(ROOT, 'evals/harness/scenarios.json'))).toBe(canonicalJson);
-      expect(defaultReportPathForOptions(join(ROOT, 'evals/harness/regressions.json'))).toBe(liveImplicitReport);
-      expect(defaultReportPathForOptions(join(ROOT, 'evals/harness/scenarios.json'), join(dir, 'rule.md')))
-        .toBe(join(ROOT, '.ai/harness/runs/ablation-comparison.json'));
+      const regressionsManifest = join(ROOT, 'evals/harness/regressions.json');
+      const scenariosManifest = join(ROOT, 'evals/harness/scenarios.json');
+      expect(defaultReportPathForOptions(scenariosManifest)).toBe(canonicalJson);
+      expect(defaultReportPathForOptions(regressionsManifest, undefined, 'run-1'))
+        .toBe(join(ROOT, '.ai/harness/runs/regressions-profile-comparison-run-1.json'));
+      expect(defaultReportPathForOptions(scenariosManifest, join(dir, 'rule.md'), 'run-1'))
+        .toBe(join(ROOT, '.ai/harness/runs/scenarios-ablation-rule-run-1.json'));
+      const implicitRegA = defaultReportPathForOptions(regressionsManifest);
+      const implicitRegB = defaultReportPathForOptions(regressionsManifest);
+      expect(implicitRegA).not.toBe(implicitRegB);
+      expect(implicitRegA.startsWith(join(ROOT, '.ai/harness/runs/regressions-profile-comparison-'))).toBe(true);
+      expect(implicitRegB.startsWith(join(ROOT, '.ai/harness/runs/regressions-profile-comparison-'))).toBe(true);
+      const implicitAblA = defaultReportPathForOptions(regressionsManifest, join(dir, 'rule.md'));
+      const implicitAblB = defaultReportPathForOptions(regressionsManifest, join(dir, 'rule.md'));
+      expect(implicitAblA).not.toBe(implicitAblB);
+      expect(implicitAblA.startsWith(join(ROOT, '.ai/harness/runs/regressions-ablation-rule-'))).toBe(true);
+      expect(implicitAblB.startsWith(join(ROOT, '.ai/harness/runs/regressions-ablation-rule-'))).toBe(true);
+
+      // --regrade-existing with a non-default manifest without explicit --report fails closed.
+      const regradeMissingReport = Bun.spawnSync(
+        [
+          process.execPath,
+          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+          '--regrade-existing',
+          '--manifest', 'evals/harness/regressions.json',
+        ],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(regradeMissingReport.exitCode).not.toBe(0);
+      expect(regradeMissingReport.stderr.toString()).toContain('--regrade-existing with a non-default manifest requires --report <path>');
 
       // Run the implicit-destination CLI test inside a disposable checkout so live repo reports under
       // .ai/harness/runs/ and evals/harness/reports/ are never overwritten or deleted.
@@ -1655,30 +1828,69 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       git('commit', '-qm', 'disposable checkout seed');
 
       const checkoutCanonicalBefore = liveSnapshot([checkoutCanonicalJson, checkoutCanonicalMd, checkoutCanonicalBinding]);
-      const checkoutImplicitReport = join(checkout, '.ai/harness/runs/regressions-profile-comparison.json');
       const checkoutEnv = { ...process.env, NODE_PATH: join(ROOT, 'node_modules') };
-      const implicitRun = Bun.spawnSync(
-        [
-          process.execPath,
-          join(checkout, 'scripts/run-harness-profile-benchmark.ts'),
-          '--dry-run',
-          '--manifest', 'evals/harness/regressions.json',
-        ],
-        { cwd: checkout, env: checkoutEnv, stdout: 'pipe', stderr: 'pipe' },
-      );
-      expect(implicitRun.exitCode, implicitRun.stderr.toString()).toBe(0);
-      expect(existsSync(checkoutImplicitReport)).toBe(true);
-      expect(existsSync(checkoutImplicitReport.replace(/\.json$/, '.md'))).toBe(true);
-      expect(existsSync(reportByteBindingPath(checkoutImplicitReport))).toBe(true);
-      const validateImplicit = Bun.spawnSync(
-        [
-          process.execPath,
-          join(checkout, 'scripts/validate-harness-profile-benchmark.ts'),
-          '--report', checkoutImplicitReport,
-        ],
-        { cwd: checkout, env: checkoutEnv, stdout: 'pipe', stderr: 'pipe' },
-      );
-      expect(validateImplicit.exitCode, validateImplicit.stderr.toString()).toBe(0);
+      const parseEmittedReportPath = (stdout: string): string => {
+        const match = /profile benchmark: \d+ runs -> ([^\s]+)(?: \(ablation_rule_sha256=|\r?\n|$)/.exec(stdout);
+        expect(match, stdout).not.toBeNull();
+        return match![1]!;
+      };
+      const runImplicitCli = (extraArgs: string[]): string => {
+        const res = Bun.spawnSync(
+          [
+            process.execPath,
+            join(checkout, 'scripts/run-harness-profile-benchmark.ts'),
+            '--dry-run',
+            ...extraArgs,
+          ],
+          { cwd: checkout, env: checkoutEnv, stdout: 'pipe', stderr: 'pipe' },
+        );
+        expect(res.exitCode, res.stderr.toString()).toBe(0);
+        return parseEmittedReportPath(res.stdout.toString());
+      };
+
+      const implicitRegReport1 = runImplicitCli(['--manifest', 'evals/harness/regressions.json']);
+      expect(implicitRegReport1.startsWith(join(checkout, '.ai/harness/runs/'))).toBe(true);
+      const regTriplet1 = [
+        implicitRegReport1,
+        implicitRegReport1.replace(/\.json$/, '.md'),
+        reportByteBindingPath(implicitRegReport1),
+      ];
+      for (const file of regTriplet1) expect(existsSync(file), file).toBe(true);
+      const regTriplet1Before = liveSnapshot(regTriplet1);
+
+      const implicitRegReport2 = runImplicitCli(['--manifest', 'evals/harness/regressions.json']);
+      expect(implicitRegReport2).not.toBe(implicitRegReport1);
+      expect(liveSnapshot(regTriplet1)).toEqual(regTriplet1Before);
+
+      const checkoutRuleA = join(dir, 'checkout-rule-a.md');
+      const checkoutRuleB = join(dir, 'checkout-rule-b.md');
+      writeFileSync(checkoutRuleA, 'Always require explicit schema versions on wire payloads.\n');
+      writeFileSync(checkoutRuleB, 'Reject unknown query keys at HTTP route boundaries.\n');
+      const implicitAblReport1 = runImplicitCli(['--manifest', 'evals/harness/regressions.json', '--ablation-rule', checkoutRuleA]);
+      const ablTriplet1 = [
+        implicitAblReport1,
+        implicitAblReport1.replace(/\.json$/, '.md'),
+        reportByteBindingPath(implicitAblReport1),
+      ];
+      for (const file of ablTriplet1) expect(existsSync(file), file).toBe(true);
+      const ablTriplet1Before = liveSnapshot(ablTriplet1);
+
+      const implicitAblReport2 = runImplicitCli(['--manifest', 'evals/harness/regressions.json', '--ablation-rule', checkoutRuleB]);
+      expect(new Set([implicitRegReport1, implicitRegReport2, implicitAblReport1, implicitAblReport2]).size).toBe(4);
+      expect(liveSnapshot(regTriplet1)).toEqual(regTriplet1Before);
+      expect(liveSnapshot(ablTriplet1)).toEqual(ablTriplet1Before);
+
+      for (const reportFile of [implicitRegReport1, implicitRegReport2, implicitAblReport1, implicitAblReport2]) {
+        const validateImplicit = Bun.spawnSync(
+          [
+            process.execPath,
+            join(checkout, 'scripts/validate-harness-profile-benchmark.ts'),
+            '--report', reportFile,
+          ],
+          { cwd: checkout, env: checkoutEnv, stdout: 'pipe', stderr: 'pipe' },
+        );
+        expect(validateImplicit.exitCode, validateImplicit.stderr.toString()).toBe(0);
+      }
       expect(liveSnapshot([checkoutCanonicalJson, checkoutCanonicalMd, checkoutCanonicalBinding])).toEqual(checkoutCanonicalBefore);
       expect(liveSnapshot(liveWatchedPaths)).toEqual(liveBefore);
 

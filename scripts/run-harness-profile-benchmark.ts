@@ -22,7 +22,7 @@ import { readSegmentedLog } from '../src/effects/segmented-log';
 const ROOT = resolve(import.meta.dir, '..');
 const DEFAULT_MANIFEST = join(ROOT, 'evals/harness/scenarios.json');
 const DEFAULT_REPORT = join(ROOT, 'evals/harness/reports/profile-comparison.json');
-const DEFAULT_ABLATION_REPORT = join(ROOT, '.ai/harness/runs/ablation-comparison.json');
+const IMPLICIT_RUNS_DIR = join(ROOT, '.ai/harness/runs');
 export const BENCHMARK_PROFILES = ['no-harness', 'adaptive-lite', 'strict-harness'] as const;
 export type BenchmarkProfile = (typeof BENCHMARK_PROFILES)[number];
 export const ABLATION_PROFILES = ['without-rule', 'with-rule'] as const;
@@ -233,6 +233,9 @@ function parseArgs(argv: string[]): CliOptions {
     throw new Error('--ablation-rule cannot be combined with --regrade-existing; pass --report <path> to select an existing ablation report');
   }
   if (!reportSpecified) {
+    if (options.regradeExisting && !isDefaultManifestPath(options.manifest)) {
+      throw new Error('--regrade-existing with a non-default manifest requires --report <path> to select an existing report');
+    }
     options.report = defaultReportPathForOptions(options.manifest, options.ablationRule);
   }
   return options;
@@ -1126,14 +1129,36 @@ export function isDefaultManifestPath(manifestPath: string): boolean {
   return existsSync(DEFAULT_MANIFEST) && sameFilesystemTarget(manifestPath, DEFAULT_MANIFEST);
 }
 
-export function defaultReportPathForOptions(manifestPath: string, ablationRule?: string): string {
-  if (ablationRule !== undefined) return DEFAULT_ABLATION_REPORT;
-  if (isDefaultManifestPath(manifestPath)) return DEFAULT_REPORT;
-  const stem = basename(manifestPath)
-    .replace(/\.json$/i, '')
+function sanitizeReportPathSegment(value: string, fallback: string, maxLength = 48): string {
+  const cleaned = value
     .replace(/[^a-zA-Z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'custom';
-  return join(ROOT, '.ai/harness/runs', `${stem}-profile-comparison.json`);
+    .replace(/^[-.]+|[-.]+$/g, '')
+    .slice(0, maxLength)
+    .replace(/^[-.]+|[-.]+$/g, '');
+  return cleaned || fallback;
+}
+
+function defaultImplicitInvocationId(): string {
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  return `${stamp}-${randomUUID().replaceAll('-', '').slice(0, 12)}`;
+}
+
+export function defaultReportPathForOptions(
+  manifestPath: string,
+  ablationRule?: string,
+  invocationId?: string,
+): string {
+  if (ablationRule === undefined && isDefaultManifestPath(manifestPath)) return DEFAULT_REPORT;
+  const manifestStem = sanitizeReportPathSegment(basename(manifestPath).replace(/\.json$/i, ''), 'custom');
+  const suffix = sanitizeReportPathSegment(invocationId ?? defaultImplicitInvocationId(), randomUUID().replaceAll('-', '').slice(0, 12));
+  if (ablationRule !== undefined) {
+    const ruleBase = basename(ablationRule);
+    const dotIndex = ruleBase.lastIndexOf('.');
+    const ruleName = dotIndex > 0 ? ruleBase.slice(0, dotIndex) : ruleBase;
+    const ruleStem = sanitizeReportPathSegment(ruleName, 'rule');
+    return join(IMPLICIT_RUNS_DIR, `${manifestStem}-ablation-${ruleStem}-${suffix}.json`);
+  }
+  return join(IMPLICIT_RUNS_DIR, `${manifestStem}-profile-comparison-${suffix}.json`);
 }
 
 function isCanonicalReportPath(reportPath: string): boolean {
@@ -1578,17 +1603,70 @@ function normalizeInstructionText(value: string): string {
   return value.replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim();
 }
 
+function isYamlFrontMatterBody(body: string): boolean {
+  const lines = body.split('\n');
+  for (const line of lines) {
+    if (line.trim().length === 0 || /^[ \t]*#/.test(line)) continue;
+    if (!/^(?:[A-Za-z0-9_.-]+[ \t]*:|[ \t]+\S)/.test(line)) return false;
+  }
+  return true;
+}
+
+export function stripAblationRuleWrappers(content: string): string {
+  let remaining = content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const frontMatter = /^(?:[ \t]*\n)*---[ \t]*\n(?:([\s\S]*?)\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(remaining);
+  if (frontMatter && isYamlFrontMatterBody(frontMatter[1] ?? '')) {
+    remaining = remaining.slice(frontMatter[0].length);
+  }
+  while (true) {
+    const trimmedBlank = remaining.replace(/^(?:[ \t]*\n)+/, '');
+    if (trimmedBlank !== remaining) {
+      remaining = trimmedBlank;
+      continue;
+    }
+    const htmlComment = /^[ \t]*<!--(?:-?>|[\s\S]*?-->)[ \t]*(?:\n|$)/.exec(remaining);
+    if (htmlComment) {
+      remaining = remaining.slice(htmlComment[0].length);
+      continue;
+    }
+    const atxHeading = /^[ \t]{0,3}#{1,6}(?:[ \t]+[^\n]*|[ \t]*)(?:\n|$)/.exec(remaining);
+    if (atxHeading) {
+      remaining = remaining.slice(atxHeading[0].length);
+      continue;
+    }
+    const setextHeading = /^[ \t]{0,3}(?![ \t]*(?:[-*+]|\d+[.)])[ \t])(?![ \t]*>)(?!```|~~~)[^\n]+\n[ \t]{0,3}={2,}[ \t]*(?:\n|$)/.exec(remaining);
+    if (setextHeading && remaining.slice(setextHeading[0].length).trim().length > 0) {
+      remaining = remaining.slice(setextHeading[0].length);
+      continue;
+    }
+    break;
+  }
+  return remaining;
+}
+
 export function assertAblationRuleAbsentFromControl(
   controlDocs: ReadonlyArray<{ label: string; content: string }>,
   rule: LoadedAblationRule,
 ): void {
-  const normalizedRule = normalizeInstructionText(rule.content);
-  if (!normalizedRule) return;
+  const candidates = new Set<string>();
+  const normalizedFull = normalizeInstructionText(rule.content);
+  if (normalizedFull) candidates.add(normalizedFull);
+  const stripped = stripAblationRuleWrappers(rule.content);
+  const normalizedStripped = normalizeInstructionText(stripped);
+  if (normalizedStripped) {
+    candidates.add(normalizedStripped);
+    const unbulleted = normalizeInstructionText(stripped.replace(/^[ \t]*[-*+][ \t]+/, ''));
+    if (unbulleted) candidates.add(unbulleted);
+  }
+  if (candidates.size === 0) return;
   for (const doc of controlDocs) {
-    if (normalizeInstructionText(doc.content).includes(normalizedRule)) {
-      throw new Error(
-        `ablation rule text already occurs in control instructions (${doc.label}); refusing redundant ablation`,
-      );
+    const normalizedDoc = normalizeInstructionText(doc.content);
+    for (const candidate of candidates) {
+      if (normalizedDoc.includes(candidate)) {
+        throw new Error(
+          `ablation rule text already occurs in control instructions (${doc.label}); refusing redundant ablation`,
+        );
+      }
     }
   }
 }
