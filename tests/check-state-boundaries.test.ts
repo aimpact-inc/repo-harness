@@ -675,4 +675,79 @@ describe('state architecture boundary checker', () => {
       ]),
     );
   });
+
+  test('enforces HOST_CLI_DIRECT_SPAWN outside owning launcher modules and names the owner', async () => {
+    const { result } = await checkWith((root) => {
+      write(
+        root,
+        'src/cli/commands/example.ts',
+        [
+          "import { execFile, execSync, spawnSync } from 'node:child_process';",
+          "import { promisify } from 'node:util';",
+          'declare function findCommandOnPath(name: string): string;',
+          'declare function resolvePiPathTarget(env: Record<string, string>): { command: string; args: string[] };',
+          'const runAcp = promisify(execFile);',
+          'export function directSpawns(env: Record<string, string>, piParam: NonNullable<ReturnType<typeof resolvePiPathTarget>>): void {',
+          "  spawnSync('hc', ['--version']);",
+          "  spawnSync('agy', ['--version']);",
+          "  const codexBin = findCommandOnPath('codex');",
+          "  spawnSync(codexBin, ['--version']);",
+          '  const pi = resolvePiPathTarget(env);',
+          "  execFile(pi.command, ['--offline']);",
+          "  void runAcp(piParam.command, ['--offline']);",
+          "  Bun.spawn(['claude', '--version']);",
+          "  execSync('herdr-app --version');",
+          "  spawnSync('git', ['status']);",
+          "  /hc/.exec('hc');",
+          '}',
+          '',
+        ].join('\n'),
+      );
+      write(
+        root,
+        'src/effects/terminal/herdr-core.ts',
+        [
+          "import { spawnSync } from 'node:child_process';",
+          "export const ok = () => spawnSync('hc', ['--skill']);",
+          '',
+        ].join('\n'),
+      );
+      write(
+        root,
+        'src/effects/pi-host-probe.ts',
+        [
+          "import { execFile } from 'node:child_process';",
+          'declare function resolvePiPathTarget(): { command: string; args: string[] };',
+          "export const ok = () => { const pi = resolvePiPathTarget(); execFile(pi.command, ['--offline']); };",
+          '',
+        ].join('\n'),
+      );
+      write(
+        root,
+        'src/effects/board/seats-catalog.ts',
+        [
+          "import { spawnSync } from 'node:child_process';",
+          "export const ok = () => spawnSync('agy', ['--version']);",
+          '',
+        ].join('\n'),
+      );
+    });
+    const hostViolations = result.violations.filter((item) => item.code === 'HOST_CLI_DIRECT_SPAWN');
+    expect(hostViolations.map((item) => item.file)).toEqual(Array(7).fill('src/cli/commands/example.ts'));
+    expect(hostViolations.map((item) => item.message)).toEqual([
+      expect.stringContaining('src/effects/terminal/herdr-core.ts'),
+      expect.stringContaining('src/effects/board/seats-catalog.ts'),
+      expect.stringContaining('src/effects/board/seats-catalog.ts'),
+      expect.stringContaining('src/effects/pi-host-probe.ts'),
+      expect.stringContaining('src/effects/pi-host-probe.ts'),
+      expect.stringContaining('src/effects/board/seats-catalog.ts'),
+      expect.stringContaining('src/effects/terminal/herdr-core.ts'),
+    ]);
+  });
+
+  test('passes with zero violations on the live repository', async () => {
+    const result = await checkStateBoundaries(ROOT);
+    expect(result.ok).toBe(true);
+    expect(result.violations).toEqual([]);
+  }, 30_000);
 });

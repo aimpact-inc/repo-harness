@@ -1,11 +1,12 @@
-import { spawnSync } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stripVTControlCharacters } from 'node:util';
+import { promisify, stripVTControlCharacters } from 'node:util';
 import { parseJsonText } from '../core/evidence/file-syntax';
 import { piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../pi/compat';
 import { resolvePiLaunchTarget, resolvePiPathTarget, type PiResolutionOptions } from './pi-executable';
+import type { WindowsLaunchTarget } from './process-windows-launcher.mjs';
 
 export interface InstalledPi { version: string; state: PiCapability['state']; code?: PiHostUnavailableCode }
 
@@ -108,11 +109,48 @@ export function antigravityNpmSpec(source: string): RegExpExecArray | null {
 }
 
 function cleanPiEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const clean: NodeJS.ProcessEnv = { NO_COLOR: '1', FORCE_COLOR: '0' };
+  const clean: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(env)) {
     if (value !== undefined) clean[key] = value;
   }
+  clean.NO_COLOR = '1';
+  clean.FORCE_COLOR = '0';
   return clean;
+}
+
+const execFileAsync = promisify(execFile);
+
+export interface RunPiAsyncOptions {
+  readonly cwd?: string;
+  readonly timeoutMs?: number;
+  readonly maxBuffer?: number;
+  readonly target?: WindowsLaunchTarget;
+  readonly resolution?: PiResolutionOptions;
+}
+
+/** Run `pi` asynchronously through the shared Windows launch target and sanitized Pi environment. */
+export async function runPiAsync(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv = process.env,
+  options?: RunPiAsyncOptions,
+): Promise<string> {
+  const target = options?.target ?? resolvePiPathTarget(env, {
+    ...options?.resolution,
+    failOnRefusal: true,
+    requireDirectLaunch: true,
+  });
+  if (target === null) throw new Error('pi not found on PATH');
+  if (target.launchError !== null) throw new Error(target.launchError);
+  const { stdout } = await execFileAsync(target.command, [...target.args, ...args], {
+    cwd: options?.cwd ?? env.HOME ?? env.USERPROFILE,
+    env: cleanPiEnv(env),
+    encoding: 'utf8',
+    timeout: options?.timeoutMs ?? 10_000,
+    killSignal: 'SIGKILL',
+    maxBuffer: options?.maxBuffer ?? 64 * 1024,
+    windowsHide: true,
+  });
+  return stripVTControlCharacters(stdout).trim();
 }
 
 /** Package commands run at HOME so project settings cannot supply ownership. */

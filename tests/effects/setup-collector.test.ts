@@ -26,6 +26,7 @@ import { readHookUsage, readTailLines } from '../../src/effects/setup/hook-usage
 import { FAILURE_LOG_FILE } from '../../src/effects/state/resolve-effective-state';
 import { parseSkillSurfaceCatalog } from '../../src/core/skill-surface/catalog';
 import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
+import { agyProbeEnvOverlay } from '../../src/effects/board/seats-catalog';
 import { agyCatalogScript } from '../helpers/agy-cli-fixture';
 
 function snapshot(collectedAt: string): SetupSnapshotV2 {
@@ -231,18 +232,42 @@ setInterval(() => {}, 1000);
       writeFileSync(agy, `#!${process.execPath}
 require('node:fs').writeFileSync(process.env.AGY_PROBE_OBSERVED, JSON.stringify({
   update: process.env.AGY_CLI_DISABLE_AUTO_UPDATE,
-  keys: ${JSON.stringify(apiKeys)}.filter(name => process.env[name] !== undefined),
+  keys: [...new Set([...${JSON.stringify(apiKeys)}, ...Object.keys(process.env).filter(name => name.startsWith('AGY_LLM_GATEWAY_'))])].filter(name => process.env[name] !== undefined),
 }));
 ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       process.env.OAR_ANTIGRAVITY_BIN = agy;
       process.env.AGY_PROBE_OBSERVED = observed;
       process.env.AGY_CLI_DISABLE_AUTO_UPDATE = 'false';
       for (const name of apiKeys) process.env[name] = `synthetic-${name}`;
+      const agyRuntime = registryRuntimes().find(runtime => runtime.id === 'antigravity');
+      expect(agyRuntime?.installation).toBeDefined();
       const probe = await probeAgentRuntimes({
-        runtimes: registryRuntimes().filter(runtime => runtime.id === 'antigravity'),
+        runtimes: [agyRuntime!],
         host_dependencies: [],
       });
       expect(probe.entries).toEqual([{ id: 'antigravity', group: 'default', installation: { kind: 'available', via: 'executable', version: '1.5.12' } }]);
+      expect(JSON.parse(readFileSync(observed, 'utf8'))).toEqual({ update: 'true', keys: [] });
+
+      // Caller-supplied option overrides also pass through the shared seats-catalog overlay.
+      const callerOverlay = agyProbeEnvOverlay({ AGY_LLM_GATEWAY_EXTRA: 'override' });
+      expect(callerOverlay).toMatchObject({
+        AGY_CLI_DISABLE_AUTO_UPDATE: 'true',
+        GEMINI_API_KEY: null,
+        GOOGLE_API_KEY: null,
+        AGY_LLM_GATEWAY_URL: null,
+        AGY_LLM_GATEWAY_API_KEY: null,
+        AGY_LLM_GATEWAY_CUSTOM: null,
+        AGY_LLM_GATEWAY_EXTRA: null,
+      });
+      const direct = await agyRuntime!.installation!({
+        env: {
+          AGY_CLI_DISABLE_AUTO_UPDATE: 'false',
+          GEMINI_API_KEY: 'caller-gemini',
+          GOOGLE_API_KEY: 'caller-google',
+          AGY_LLM_GATEWAY_EXTRA: 'caller-gateway',
+        },
+      });
+      expect(direct).toMatchObject({ kind: 'available', via: 'executable', version: '1.5.12' });
       expect(JSON.parse(readFileSync(observed, 'utf8'))).toEqual({ update: 'true', keys: [] });
     } finally {
       for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }

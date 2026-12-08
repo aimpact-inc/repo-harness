@@ -297,6 +297,29 @@ export function hcVersion(options: HerdrCoreOptions = {}): string {
   return match[1]!;
 }
 
+export const HC_SKILL_TIMEOUT_MS = 5_000;
+
+export type HcSkillManualResult =
+  | { readonly ok: true; readonly stdout: string }
+  | { readonly ok: false; readonly reason: string };
+
+/** `hc --skill`: read the upstream hc manual through the shared sanitized environment and bounded timeout. */
+export function readHcSkillManual(options: HerdrCoreOptions = {}): HcSkillManualResult {
+  let result: SpawnSyncReturns<Buffer>;
+  try {
+    result = run('hc', ['--skill'], { ...options, timeoutMs: options.timeoutMs ?? HC_SKILL_TIMEOUT_MS });
+  } catch (error) {
+    if (error instanceof HerdrCoreError) return { ok: false, reason: error.message };
+    throw error;
+  }
+  if (result.status !== 0) {
+    const stderr = result.stderr.toString('utf8').trim();
+    const reason = stderr || (result.signal ? `signal ${result.signal}` : `exit ${result.status}`);
+    return { ok: false, reason };
+  }
+  return { ok: true, stdout: result.stdout.toString('utf8') };
+}
+
 /** `hc get`: one terminal by its `t<n>` address. A terminal without a repo-harness label is refused (`unowned`). */
 export function hcGet(terminalAddress: string, options: HerdrCoreOptions = {}): HcTerminal {
   return ownedTerminal(hc('get', ['--', address(terminalAddress)], options));

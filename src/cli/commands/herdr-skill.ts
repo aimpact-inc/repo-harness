@@ -1,6 +1,6 @@
 import { renderHerdrSkill } from "./herdr-skill-render.mjs";
 import { sha256Prefixed } from "../../core/evidence/sha256";
-import { spawnSync } from "node:child_process";
+import { readHcSkillManual } from "../../effects/terminal/herdr-core";
 import { lstatSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { requireHome } from "../../effects/repo-harness-home";
 import { join } from "node:path";
@@ -25,13 +25,12 @@ export function configureRequiredHerdrSkill(
   let home: string;
   try { home = requireHome(env); }
   catch (error) { return { step: STEP, status: 'failed', detail: (error as Error).message }; }
-  const result = spawnSync("hc", ["--skill"], { env, encoding: "utf8", timeout: 5_000 });
-  if (result.status !== 0) {
-    const why = result.error?.message ?? (result.stderr?.trim() || (result.signal ? 'signal ' + result.signal : 'exit ' + result.status));
-    return { step: STEP, status: "failed", detail: 'hc --skill failed: ' + why };
+  const manual = readHcSkillManual({ env });
+  if (!manual.ok) {
+    return { step: STEP, status: "failed", detail: 'hc --skill failed: ' + manual.reason };
   }
   try {
-    const content = renderHerdrSkill(result.stdout);
+    const content = renderHerdrSkill(manual.stdout);
     const hosts: readonly SkillHost[] = target === "both" ? SKILL_HOSTS.filter(host => includePi || host !== "pi")
       : target === "antigravity" ? [] : [target];
     const antigravity = target === "antigravity" || hasRecordedAntigravityState(env, false);

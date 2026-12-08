@@ -1,11 +1,13 @@
 import type { ExecutableInstallation } from '@botiverse/oar/browser';
 import type { antigravityRuntime } from '@botiverse/oar/runtimes/antigravity';
+import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { AGY_DISABLE_AUTO_UPDATE_ENV, AGY_GATEWAY_ENV_PREFIX, AGY_GATEWAY_ENV_VARS } from '../../core/board/seat-launch-runtimes';
 import { catalogProbeModelIds, emptySeatPoolProbe, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { seatModelShapeValid, type AgyCatalogModel } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
+import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 
 export const SEAT_POOL_MEMBER_MS = 15_000;
 // Codex installation can run both a readiness and a version check. Leave time for OAR to close its processes.
@@ -89,21 +91,111 @@ function routingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 /**
- * OAR merges this overlay into the inherited session and drops every `null`. The explicit nulls keep
- * vendor keys and every `AGY_LLM_GATEWAY_*` override out even when the caller passes one that `process.env` does not hold.
+ * Shared Antigravity probe-env overlay: pins auto-update off and explicitly nulls
+ * vendor API keys plus every `AGY_LLM_GATEWAY_*` variable present in `process.env` or `env` (#3970).
  */
-export function agyEnvironment(env: NodeJS.ProcessEnv): Record<string, string | null> {
+export function agyProbeEnvOverlay(
+  env: Readonly<Record<string, string | null | undefined>> = process.env,
+): Record<string, string | null> {
   const gatewayNulls = Object.fromEntries(
-    [...new Set([...AGY_GATEWAY_ENV_VARS, ...Object.keys(env).filter(key => key.startsWith(AGY_GATEWAY_ENV_PREFIX))])]
-      .map(key => [key, null] as const),
+    [...new Set([
+      ...AGY_GATEWAY_ENV_VARS,
+      ...Object.keys(process.env).filter(key => key.startsWith(AGY_GATEWAY_ENV_PREFIX)),
+      ...Object.keys(env).filter(key => key.startsWith(AGY_GATEWAY_ENV_PREFIX)),
+    ])].map(key => [key, null] as const),
   );
   return {
-    ...Object.fromEntries(Object.keys(process.env).map(key => [key, null])),
-    ...Object.fromEntries(Object.entries(agyProbeEnv(env)).map(([key, value]) => [key, value ?? null])),
+    [AGY_DISABLE_AUTO_UPDATE_ENV]: 'true',
     GEMINI_API_KEY: null,
     GOOGLE_API_KEY: null,
     ...gatewayNulls,
   };
+}
+
+/**
+ * OAR merges this overlay into the inherited session and drops every `null`. The explicit nulls keep
+ * vendor keys and every `AGY_LLM_GATEWAY_*` override out even when the caller passes one that `process.env` does not hold.
+ */
+export function agyEnvironment(env: NodeJS.ProcessEnv): Record<string, string | null> {
+  return {
+    ...Object.fromEntries(Object.keys(process.env).map(key => [key, null])),
+    ...Object.fromEntries(Object.entries(agyProbeEnv(env)).map(([key, value]) => [key, value ?? null])),
+    ...agyProbeEnvOverlay(env),
+  };
+}
+
+const HOST_CLI_VERSION_TIMEOUT_MS = 5_000;
+
+export type HostCliVersionProbeResult =
+  | { readonly status: 'missing' }
+  | { readonly status: 'launch_error'; readonly path: string; readonly error: string }
+  | { readonly status: 'failed'; readonly path: string; readonly error: string }
+  | { readonly status: 'ok'; readonly path: string; readonly stdout: string };
+
+const CODEX_PROBE_PASSTHROUGH_KEYS = new Set([
+  'HOME',
+  'USERPROFILE',
+  'LOCALAPPDATA',
+  'APPDATA',
+  'PATH',
+  'PATHEXT',
+  'TMPDIR',
+  'TEMP',
+  'TMP',
+  'SYSTEMROOT',
+  'WINDIR',
+]);
+
+function codexProbeEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
+  const child: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (value === undefined) continue;
+    const canonical = platform === 'win32' ? key.toUpperCase() : key;
+    if (CODEX_PROBE_PASSTHROUGH_KEYS.has(canonical)) child[key] = value;
+  }
+  if (child.HOME === undefined) child.HOME = homedir();
+  if (child.PATH === undefined && child.Path === undefined) child.PATH = '';
+  child.NO_COLOR = '1';
+  child.TERM = 'dumb';
+  return child;
+}
+
+function probeHostCliVersion(
+  command: 'agy' | 'codex',
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  childEnv: NodeJS.ProcessEnv,
+): HostCliVersionProbeResult {
+  const target = resolveWindowsPathCommand(command, { env, platform });
+  if (target === null) return { status: 'missing' };
+  if (target.launchError !== null) return { status: 'launch_error', path: target.path, error: target.launchError };
+  const result = spawnSync(target.command, [...target.args, '--version'], {
+    encoding: 'utf8',
+    timeout: HOST_CLI_VERSION_TIMEOUT_MS,
+    env: childEnv,
+    windowsHide: true,
+  });
+  if (result.status !== 0 || result.error) {
+    const error = result.stderr || result.stdout || String(result.error?.message ?? result.error ?? `${command} --version failed`);
+    return { status: 'failed', path: target.path, error: error.trim() };
+  }
+  return { status: 'ok', path: target.path, stdout: result.stdout.trim() };
+}
+
+/** Probe `agy --version` through Windows shim resolution and the sanitized `agyProbeEnv`. */
+export function probeAgyVersion(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): HostCliVersionProbeResult {
+  return probeHostCliVersion('agy', env, platform, agyProbeEnv(env));
+}
+
+/** Probe `codex --version` through Windows shim resolution and a minimal non-secret probe env. */
+export function probeCodexVersion(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): HostCliVersionProbeResult {
+  return probeHostCliVersion('codex', env, platform, codexProbeEnv(env, platform));
 }
 
 export function isAgyCatalogModel(row: unknown): row is AgyCatalogModel {

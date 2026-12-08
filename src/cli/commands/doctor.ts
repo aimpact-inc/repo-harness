@@ -27,7 +27,7 @@ import { PI_ANTIGRAVITY_VERSION, piPackagePresent } from '../installer/pi-packag
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
 import { PiProbeTimeoutError, piAntigravityPackages, probeInstalledPi } from '../../effects/pi-host-probe';
 import { piAgentDir } from '../../effects/pi-agent-dir';
-import { agyProbeEnv } from '../../effects/board/seats-catalog';
+import { probeAgyVersion, probeCodexVersion } from '../../effects/board/seats-catalog';
 
 import * as fs from 'fs';
 import { isRepoHarnessManagedHookCommand } from '../../core/adoption/managed-hook-config';
@@ -48,7 +48,6 @@ import { architecturePort, isArchitectureUnavailable } from '../../core/architec
 import { globalArchitectureSectionPresent, readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { capabilitySourceMode, loadRegistryAuthority, readWorkflowPolicy } from '../../effects/state/resolve-effective-state';
 import { readText } from '../../effects/state/collect-state-inputs';
-import { resolveWindowsPathCommand } from '../../effects/process-windows-launcher.mjs';
 import { hcList } from '../../effects/terminal/herdr-core';
 import { readNotifyInstallRecord, relayIsLive } from '../../effects/terminal/notify-read';
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record';
@@ -292,24 +291,22 @@ export function checkRetiredPiExtension(env: NodeJS.ProcessEnv = process.env, no
     `Retired extension: ${file}. It calls repo-harness-hook with the old --route argv protocol; each call waits for its timeout and fails open. The repo-harness pi package replaces it. Run: mv -n ${quote(file)} ${quote(path.join(agentDir, `${path.basename(file)}.legacy-${stamp}`))}`).join('\n') };
 }
 
-export function checkAgyHost(): DoctorCheckResult[] {
-  const executable = findCommandOnPath('agy');
+export function checkAgyHost(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): DoctorCheckResult[] {
   const pathCheck = { id: 'agy-path', describe: 'Antigravity CLI on PATH' };
   const versionCheck = { id: 'agy-cli-version', describe: 'Antigravity CLI version' };
-  if (!executable) {
+  const probe = probeAgyVersion(env, platform);
+  if (probe.status === 'missing') {
     return [pathCheck, versionCheck].map(check => ({ ...check, status: 'na', detail: 'agy not found on PATH' }));
   }
 
-  const found: DoctorCheckResult = { ...pathCheck, status: 'ok', detail: executable };
-  const result = spawnSync(executable, ['--version'], {
-    encoding: 'utf8',
-    timeout: 5000,
-    env: agyProbeEnv(process.env),
-  });
-  if (result.status !== 0 || result.error) {
+  const found: DoctorCheckResult = { ...pathCheck, status: 'ok', detail: probe.path };
+  if (probe.status === 'launch_error') {
+    return [found, { ...versionCheck, status: 'warn', detail: probe.error }];
+  }
+  if (probe.status === 'failed') {
     return [found, { ...versionCheck, status: 'warn', detail: 'agy --version failed.' }];
   }
-  const version = /^(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/u.exec(result.stdout.trim())?.[1];
+  const version = /^(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/u.exec(probe.stdout)?.[1];
   if (version === undefined) {
     return [found, { ...versionCheck, status: 'warn', detail: 'agy --version did not return a release version.' }];
   }
@@ -320,27 +317,19 @@ function checkVersion(): DoctorCheckResult {
   return { id: 'cli-version', describe: 'repo-harness CLI version', status: 'ok', detail: CLI_VERSION };
 }
 
-export function checkCodexCliVersion(env = process.env, platform = process.platform): DoctorCheckResult {
+export function checkCodexCliVersion(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): DoctorCheckResult {
   const id = 'codex-cli-version';
   const describe = `Codex CLI supports generated GPT-5.6 agent profiles (>= ${MIN_CODEX_CLI_VERSION})`;
-  const target = platform === 'win32' ? resolveWindowsPathCommand('codex', { env, platform }) : undefined;
-  const resolved = target === undefined ? findCommandOnPath('codex', env) : target?.path;
-  if (!resolved) {
+  const probe = probeCodexVersion(env, platform);
+  if (probe.status === 'missing') {
     return { id, describe, status: 'na', detail: 'codex not found on PATH' };
   }
-  if (target?.launchError) return { id, describe, status: 'warn', detail: target.launchError };
-
-  const result = spawnSync(target?.command ?? resolved, [...(target?.args ?? []), '--version'], {
-    encoding: 'utf-8',
-    timeout: 5000,
-    env,
-  });
-  if (result.status !== 0 || result.error) {
-    const error = result.stderr || result.stdout || String(result.error?.message ?? result.error ?? 'codex --version failed');
-    return { id, describe, status: 'warn', detail: `path=${resolved}; ${error.trim()}` };
+  if (probe.status === 'launch_error') return { id, describe, status: 'warn', detail: probe.error };
+  if (probe.status === 'failed') {
+    return { id, describe, status: 'warn', detail: `path=${probe.path}; ${probe.error}` };
   }
 
-  const output = result.stdout.trim();
+  const output = probe.stdout;
   const match = output.match(/^codex-cli (\d+\.\d+\.\d+)$/);
   const version = match?.[1] ?? '';
   const comparison = compareVersions(version, MIN_CODEX_CLI_VERSION);
@@ -349,7 +338,7 @@ export function checkCodexCliVersion(env = process.env, platform = process.platf
       id,
       describe,
       status: 'warn',
-      detail: `path=${resolved}; unable to parse version from ${JSON.stringify(output)}`,
+      detail: `path=${probe.path}; unable to parse version from ${JSON.stringify(output)}`,
     };
   }
   if (comparison < 0) {
@@ -357,7 +346,7 @@ export function checkCodexCliVersion(env = process.env, platform = process.platf
       id,
       describe,
       status: 'warn',
-      detail: `path=${resolved}; current=${version}; minimum=${MIN_CODEX_CLI_VERSION}`,
+      detail: `path=${probe.path}; current=${version}; minimum=${MIN_CODEX_CLI_VERSION}`,
       version,
     };
   }
@@ -365,7 +354,7 @@ export function checkCodexCliVersion(env = process.env, platform = process.platf
     id,
     describe,
     status: 'ok',
-    detail: `path=${resolved}; current=${version}; minimum=${MIN_CODEX_CLI_VERSION}`,
+    detail: `path=${probe.path}; current=${version}; minimum=${MIN_CODEX_CLI_VERSION}`,
     version,
   };
 }

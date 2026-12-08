@@ -1,8 +1,6 @@
-import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { accessSync, closeSync, constants, existsSync, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, parse, resolve } from 'node:path';
-import { promisify, stripVTControlCharacters } from 'node:util';
 import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderPassResult } from '../../effects/operator/diagram-readback';
 import { fileURLToPath } from 'node:url';
 import { hostConfigurationRoot, assertConfigurationPath } from '../installer/configuration-ownership';
@@ -25,7 +23,7 @@ import { hcGet, hcKeys, hcLabel, hcVersion } from '../../effects/terminal/herdr-
 import { isHcAddress, RH_LABEL, RH_ROLE } from '../../effects/terminal/herdr-labels';
 import { piAgentDir } from '../../effects/pi-agent-dir';
 import { piExecutable, resolvePiPathTarget } from '../../effects/pi-executable';
-import { piAntigravityPackages, runPi } from '../../effects/pi-host-probe';
+import { piAntigravityPackages, runPi, runPiAsync } from '../../effects/pi-host-probe';
 import {
   installPiAntigravityPackage, PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, recordedPiPackages,
 } from '../installer/pi-package';
@@ -271,7 +269,6 @@ function acpToolActivityStatus(path: () => string): AntigravityAcpStatusV1['tool
   }
 }
 
-const runAcpProbe = promisify(execFile);
 const ACP_MODEL_COLUMNS = /^provider\s+model\s+context\s+max-out\s+thinking\s+images$/u;
 const ACP_MODEL_ROW = /^antigravity-acp\s+([A-Za-z0-9][A-Za-z0-9._+-]{0,127})\s+\d+(?:\.\d+)?[KM]?\s+\d+(?:\.\d+)?[KM]?\s+(?:yes|no)\s+(?:yes|no)$/u;
 const VERSION_TEXT = /^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/u;
@@ -284,11 +281,13 @@ async function probeAcpAuth(
   pi: NonNullable<ReturnType<typeof resolvePiPathTarget>>, home: string, env: NodeJS.ProcessEnv,
 ): Promise<AntigravityAcpStatusV1['auth']> {
   try {
-    const { stdout } = await runAcpProbe(pi.command, [...pi.args, '--offline', '--list-models', 'antigravity-acp'], {
-      cwd: home, env: { ...env, NO_COLOR: '1', FORCE_COLOR: '0' },
-      timeout: 10_000, killSignal: 'SIGKILL', maxBuffer: 64 * 1024, windowsHide: true,
+    const stdout = await runPiAsync(['--offline', '--list-models', 'antigravity-acp'], env, {
+      target: pi,
+      cwd: home,
+      timeoutMs: 10_000,
+      maxBuffer: 64 * 1024,
     });
-    const lines = stripVTControlCharacters(stdout).trim().split(/\r?\n/u).map(line => line.trim());
+    const lines = stdout.split(/\r?\n/u).map(line => line.trim());
     const header = lines.findIndex(line => ACP_MODEL_COLUMNS.test(line));
     if (header < 0 && !lines.some(line => line === '' || line === 'No models matching "antigravity-acp"' || line.startsWith('No models available.'))) {
       return acpAuthUnknown('Pi returned an unrecognized model list.');

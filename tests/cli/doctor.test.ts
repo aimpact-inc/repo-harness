@@ -175,6 +175,42 @@ test.skipIf(process.platform === 'win32')('doctor measures agy on PATH with a ve
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
+test('checkAgyHost resolves a Windows .cmd shim through its interpreter and sanitizes probe env', () => {
+  const { root, fakeBin, home } = setupFakeEnvironment('doctor-agy-cmd');
+  const shim = path.join(fakeBin, 'agy.cmd');
+  try {
+    fs.writeFileSync(shim, `@"${process.execPath}" "%~dp0agy.cjs" %*\r\n`);
+    fs.writeFileSync(
+      path.join(fakeBin, 'agy.cjs'),
+      [
+        "if (process.argv[2] !== '--version') process.exit(2);",
+        "if (process.env.AGY_CLI_DISABLE_AUTO_UPDATE !== 'true') process.exit(3);",
+        "if (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || process.env.AGY_LLM_GATEWAY_API_KEY) process.exit(4);",
+        "console.log('1.5.17');",
+      ].join('\n'),
+    );
+    expect(
+      checkAgyHost(
+        {
+          PATH: fakeBin,
+          PATHEXT: '.cmd',
+          HOME: home,
+          AGY_CLI_DISABLE_AUTO_UPDATE: 'false',
+          GEMINI_API_KEY: 'secret-1',
+          GOOGLE_API_KEY: 'secret-2',
+          AGY_LLM_GATEWAY_API_KEY: 'secret-3',
+        },
+        'win32',
+      ),
+    ).toMatchObject([
+      { id: 'agy-path', status: 'ok', detail: shim },
+      { id: 'agy-cli-version', status: 'ok', version: '1.5.17', detail: '1.5.17' },
+    ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(process.platform === 'win32')('doctor measures the installed Antigravity Bash command separately from native activation', () => {
   const { root, home, fakeBin } = setupFakeEnvironment('rh-antigravity-doctor');
   try {
@@ -980,14 +1016,24 @@ describe('doctor command (Phase 1C)', () => {
     });
   }, DOCTOR_CHECK_TIMEOUT_MS);
 
-  test('codex-cli-version runs a Windows .cmd shim through its interpreter', () => {
+  test('codex-cli-version runs a Windows .cmd shim through its interpreter and strips vendor secrets', () => {
     const { root, fakeBin, home } = setupFakeEnvironment('doctor-codex-cmd');
     const shim = path.join(fakeBin, 'codex.cmd');
     try {
       fs.writeFileSync(shim, `@"${process.execPath}" "%~dp0codex.cjs" %*\r\n`);
-      fs.writeFileSync(path.join(fakeBin, 'codex.cjs'),
-        `if (process.argv[2] === '--version') console.log('codex-cli 0.144.0');`);
-      expect(checkCodexCliVersion({ PATH: fakeBin, PATHEXT: '.cmd', HOME: home }, 'win32')).toMatchObject({
+      fs.writeFileSync(
+        path.join(fakeBin, 'codex.cjs'),
+        [
+          "if (process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY) process.exit(4);",
+          "if (process.argv[2] === '--version') console.log('codex-cli 0.144.0');",
+        ].join('\n'),
+      );
+      expect(
+        checkCodexCliVersion(
+          { PATH: fakeBin, PATHEXT: '.cmd', HOME: home, OPENAI_API_KEY: 'secret-openai', CODEX_API_KEY: 'secret-codex' },
+          'win32',
+        ),
+      ).toMatchObject({
         status: 'ok', version: '0.144.0', detail: expect.stringContaining(`path=${shim}`),
       });
     } finally {

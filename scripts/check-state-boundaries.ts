@@ -11,16 +11,24 @@ import { readArchitectureNativeContext } from '../src/effects/architecture/archi
 import {
   NodeFlags,
   SyntaxKind,
+  isArrayLiteralExpression,
+  isArrowFunction,
+  isAsExpression,
   isAssignmentOperator,
   isArrayBindingPattern,
   isAwaitExpression,
   isBinaryExpression,
+  isBlock,
   isCallExpression,
+  isCaseClause,
   isClassDeclaration,
+  isConditionalExpression,
+  isDefaultClause,
   isEnumDeclaration,
   isExportDeclaration,
   isExternalModuleReference,
   isFunctionDeclaration,
+  isFunctionExpression,
   isForInStatement,
   isForOfStatement,
   isIdentifier,
@@ -30,20 +38,29 @@ import {
   isInterfaceDeclaration,
   isLiteralTypeNode,
   isMethodDeclaration,
+  isModuleBlock,
   isNamedImports,
   isNamespaceImport,
   isNewExpression,
+  isNonNullExpression,
   isObjectBindingPattern,
+  isObjectLiteralExpression,
+  isParenthesizedExpression,
   isPropertyAccessExpression,
   isPropertyAssignment,
   isPrefixUnaryExpression,
   isPostfixUnaryExpression,
+  isQualifiedName,
   isRegularExpressionLiteral,
+  isSatisfiesExpression,
   isShorthandPropertyAssignment,
+  isSourceFile,
   isStringLiteralLikeNode,
   isStringLiteral,
   isTaggedTemplateExpression,
+  isTemplateExpression,
   isTypeAliasDeclaration,
+  isTypeQueryNode,
   isVariableDeclaration,
   isVariableStatement,
   isYieldExpression,
@@ -51,7 +68,9 @@ import {
   type CallExpression,
   type Identifier,
   type Node,
+  type ParameterDeclaration,
   type SourceFile,
+  type VariableDeclaration,
 } from 'typescript/unstable/ast';
 
 const CORE_ROOTS = ['src/core'] as const;
@@ -169,6 +188,36 @@ const PROCESS_EXECUTION_CALLS = new Set([
   'spawn',
   'spawnSync',
 ]);
+
+type HostCliName = 'agy' | 'codex' | 'claude' | 'pi' | 'hc' | 'herdr-app';
+
+const HOST_CLI_NAMES = new Set<HostCliName>(['agy', 'codex', 'claude', 'pi', 'hc', 'herdr-app']);
+
+const HOST_CLI_OWNERS: Readonly<Record<HostCliName, string>> = {
+  hc: 'src/effects/terminal/herdr-core.ts',
+  'herdr-app': 'src/effects/terminal/herdr-core.ts',
+  pi: 'src/effects/pi-host-probe.ts',
+  agy: 'src/effects/board/seats-catalog.ts',
+  codex: 'src/effects/board/seats-catalog.ts',
+  claude: 'src/effects/board/seats-catalog.ts',
+};
+
+const HOST_CLI_LAUNCHER_OWNERS = new Set<string>([
+  'src/effects/terminal/herdr-core.ts',
+  'src/effects/terminal/herdr-connect.ts',
+  'src/effects/pi-host-probe.ts',
+  'src/effects/board/quota.ts',
+  'src/effects/board/seats-catalog.ts',
+  'src/effects/setup/cli-inventory.ts',
+  'src/cli/commands/seats-runtime.ts',
+]);
+
+const CHILD_PROCESS_SPECIFIERS = new Set(['child_process', 'node:child_process']);
+const CHILD_PROCESS_SPAWN_FUNCS = new Set(['spawn', 'spawnSync', 'execFile', 'execFileSync', 'exec', 'execSync']);
+const BUN_SPAWN_CALLS = new Set(['Bun.spawn', 'Bun.spawnSync']);
+const PI_RESOLVER_FUNCS = new Set(['resolvePiPathTarget', 'resolvePiLaunchTarget', 'piExecutable']);
+const PATH_LOOKUP_FUNCS = new Set(['findCommandOnPath', 'resolveWindowsPathCommand', 'resolveWindowsLaunchTarget']);
+const LAUNCH_TARGET_PROPS = new Set(['command', 'path', 'entryPath']);
 
 const CLI_AUTHORITY_NAME = /^(?:(?:calculate|compute|derive|parse|validate|match|resolve).*WorkflowProfile|(?:parse|validate|match|resolve).*Capability(?:Registry|Path|Paths)|(?:extract|parse).*(?:AllowedPaths|ArtifactAuthority|WorkflowArtifact)|(?:get|parse|resolve).*PlanStatus|artifactStemFromPlan(?:Path)?|evidenceContractComplete|markdown(?:Header|Bullet|Section|SectionHeader)|firstOpenTask|parseIsoOrLocalTimestamp)$/i;
 const SNAPSHOT_AUTHORITY_NAME = /(?:markdown|allowedpaths|parseiso|firstopentask|state(?:lock|cache|version)|git(?:common|dir|head|rev|status)|readfilesync|writefilesync|renameSync|spawnSync|execSync)/i;
@@ -449,6 +498,322 @@ function reverseLayerImport(repoRoot: string, source: SourceFile, specifier: str
     if (target === forbidden || target.startsWith(`${forbidden}/`)) return forbidden;
   }
   return null;
+}
+
+function unwrapExpression(node: Node): Node {
+  let current = node;
+  while (true) {
+    if (
+      isParenthesizedExpression(current) ||
+      isAsExpression(current) ||
+      isNonNullExpression(current) ||
+      isSatisfiesExpression(current)
+    ) {
+      current = current.expression;
+      continue;
+    }
+    return current;
+  }
+}
+
+function hostCliFromExecutableText(raw: string): HostCliName | null {
+  const trimmed = raw.trim().replace(/^["']|["']$/g, '');
+  if (trimmed === '') return null;
+  const segment = trimmed.split(/[\\/]/).at(-1) ?? '';
+  const stem = segment.replace(/\.(?:exe|cmd|bat|com)$/i, '').toLowerCase();
+  return HOST_CLI_NAMES.has(stem as HostCliName) ? (stem as HostCliName) : null;
+}
+
+function hostCliFromShellCommand(raw: string): HostCliName | null {
+  const trimmed = raw.trimStart();
+  if (trimmed === '') return null;
+  const match = /^(?:"([^"]+)"|'([^']+)'|(\S+))/u.exec(trimmed);
+  const firstToken = match?.[1] ?? match?.[2] ?? match?.[3] ?? '';
+  return hostCliFromExecutableText(firstToken);
+}
+
+function hostCliFromTypeNode(typeNode: Node): HostCliName | null {
+  let found: HostCliName | null = null;
+  visit(typeNode, (node) => {
+    if (found !== null || !isTypeQueryNode(node)) return;
+    const name = isIdentifier(node.exprName)
+      ? node.exprName.text
+      : isQualifiedName(node.exprName)
+        ? node.exprName.right.text
+        : null;
+    if (name !== null && PI_RESOLVER_FUNCS.has(name)) found = 'pi';
+  });
+  return found;
+}
+
+type LexicalBinding =
+  | { readonly kind: 'var'; readonly decl: VariableDeclaration; readonly prop?: string }
+  | { readonly kind: 'param'; readonly decl: ParameterDeclaration; readonly prop?: string };
+
+function findLexicalBinding(scopeNode: Node, name: string): LexicalBinding | null {
+  let current: Node | undefined = scopeNode;
+  while (current) {
+    if (
+      isFunctionDeclaration(current) ||
+      isFunctionExpression(current) ||
+      isArrowFunction(current) ||
+      isMethodDeclaration(current)
+    ) {
+      for (const param of current.parameters) {
+        if (isIdentifier(param.name) && param.name.text === name) {
+          return { kind: 'param', decl: param };
+        }
+        if (isObjectBindingPattern(param.name)) {
+          for (const element of param.name.elements) {
+            if (element.name && isIdentifier(element.name) && element.name.text === name) {
+              const prop = element.propertyName
+                ? (isIdentifier(element.propertyName) ? element.propertyName.text : undefined)
+                : element.name.text;
+              return { kind: 'param', decl: param, prop };
+            }
+          }
+        }
+      }
+    }
+    if (
+      isBlock(current) ||
+      isCaseClause(current) ||
+      isDefaultClause(current) ||
+      isModuleBlock(current) ||
+      isSourceFile(current)
+    ) {
+      for (const statement of current.statements) {
+        if (!isVariableStatement(statement)) continue;
+        for (const decl of statement.declarationList.declarations) {
+          if (isIdentifier(decl.name) && decl.name.text === name) {
+            return { kind: 'var', decl };
+          }
+          if (isObjectBindingPattern(decl.name)) {
+            for (const element of decl.name.elements) {
+              if (element.name && isIdentifier(element.name) && element.name.text === name) {
+                const prop = element.propertyName
+                  ? (isIdentifier(element.propertyName) ? element.propertyName.text : undefined)
+                  : element.name.text;
+                return { kind: 'var', decl, prop };
+              }
+            }
+          }
+        }
+      }
+    }
+    current = current.parent;
+  }
+  return null;
+}
+
+function resolveHostCliExpr(
+  node: Node,
+  scopeNode: Node,
+  shellMode: boolean,
+  visited: Set<Node>,
+): HostCliName | null {
+  const expr = unwrapExpression(node);
+  if (isStringLiteralLikeNode(expr)) {
+    return shellMode ? hostCliFromShellCommand(expr.text) : hostCliFromExecutableText(expr.text);
+  }
+  if (isTemplateExpression(expr)) {
+    if (shellMode) return hostCliFromShellCommand(expr.head.text);
+    const tail = expr.templateSpans.at(-1)?.literal.text ?? '';
+    const separator = Math.max(tail.lastIndexOf('/'), tail.lastIndexOf('\\'));
+    if (separator >= 0) return hostCliFromExecutableText(tail.slice(separator + 1));
+    return null;
+  }
+  if (isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind;
+    if (op === SyntaxKind.QuestionQuestionToken || op === SyntaxKind.BarBarToken) {
+      return resolveHostCliExpr(expr.left, scopeNode, shellMode, visited)
+        ?? resolveHostCliExpr(expr.right, scopeNode, shellMode, visited);
+    }
+    return null;
+  }
+  if (isConditionalExpression(expr)) {
+    return resolveHostCliExpr(expr.whenTrue, scopeNode, shellMode, visited)
+      ?? resolveHostCliExpr(expr.whenFalse, scopeNode, shellMode, visited);
+  }
+  if (isCallExpression(expr)) {
+    const callee = callName(unwrapExpression(expr.expression));
+    const fnName = callee?.split('.').at(-1);
+    if (fnName && PI_RESOLVER_FUNCS.has(fnName)) return 'pi';
+    if (fnName && PATH_LOOKUP_FUNCS.has(fnName) && expr.arguments[0]) {
+      return resolveHostCliExpr(expr.arguments[0], scopeNode, false, visited);
+    }
+    if (
+      (callee === 'join' || callee === 'path.join' || callee === 'resolve' || callee === 'path.resolve') &&
+      expr.arguments.length > 0
+    ) {
+      return resolveHostCliExpr(expr.arguments[expr.arguments.length - 1]!, scopeNode, false, visited);
+    }
+    return null;
+  }
+  if (isPropertyAccessExpression(expr)) {
+    if (LAUNCH_TARGET_PROPS.has(expr.name.text)) {
+      return resolveHostCliExpr(expr.expression, scopeNode, false, visited);
+    }
+    return null;
+  }
+  if (isIdentifier(expr)) {
+    const binding = findLexicalBinding(scopeNode, expr.text);
+    if (!binding || visited.has(binding.decl)) return null;
+    if (binding.prop !== undefined && !LAUNCH_TARGET_PROPS.has(binding.prop)) return null;
+    visited.add(binding.decl);
+    try {
+      if (binding.kind === 'param') {
+        const fromType = binding.decl.type ? hostCliFromTypeNode(binding.decl.type) : null;
+        if (fromType) return fromType;
+        return binding.decl.initializer
+          ? resolveHostCliExpr(binding.decl.initializer, binding.decl, binding.prop !== undefined ? false : shellMode, visited)
+          : null;
+      }
+      const fromInit = binding.decl.initializer
+        ? resolveHostCliExpr(binding.decl.initializer, binding.decl, binding.prop !== undefined ? false : shellMode, visited)
+        : null;
+      if (fromInit) return fromInit;
+      return binding.decl.type ? hostCliFromTypeNode(binding.decl.type) : null;
+    } finally {
+      visited.delete(binding.decl);
+    }
+  }
+  return null;
+}
+
+function resolveBunSpawnTarget(node: Node, scopeNode: Node, visited: Set<Node>): HostCliName | null {
+  const expr = unwrapExpression(node);
+  if (isArrayLiteralExpression(expr)) {
+    const first = expr.elements[0];
+    return first ? resolveHostCliExpr(first, scopeNode, false, visited) : null;
+  }
+  if (isObjectLiteralExpression(expr)) {
+    for (const prop of expr.properties) {
+      if (isPropertyAssignment(prop) && isIdentifier(prop.name) && prop.name.text === 'cmd') {
+        return resolveBunSpawnTarget(prop.initializer, scopeNode, visited);
+      }
+      if (isShorthandPropertyAssignment(prop) && isIdentifier(prop.name) && prop.name.text === 'cmd') {
+        return resolveBunSpawnTarget(prop.name, scopeNode, visited);
+      }
+    }
+    return null;
+  }
+  if (isIdentifier(expr)) {
+    const binding = findLexicalBinding(scopeNode, expr.text);
+    if (!binding || binding.kind !== 'var' || !binding.decl.initializer || visited.has(binding.decl)) return null;
+    visited.add(binding.decl);
+    try {
+      return resolveBunSpawnTarget(binding.decl.initializer, binding.decl, visited);
+    } finally {
+      visited.delete(binding.decl);
+    }
+  }
+  return null;
+}
+
+function checkHostCliDirectSpawns(
+  repoRoot: string,
+  files: Iterable<string>,
+  sources: ReadonlyMap<string, SourceFile>,
+  violations: StateBoundaryViolation[],
+): void {
+  for (const file of files) {
+    if (HOST_CLI_LAUNCHER_OWNERS.has(file)) continue;
+    const source = sources.get(file);
+    if (!source) continue;
+
+    const cpAliases = new Map<string, string>();
+    const cpNamespaces = new Set<string>();
+
+    for (const statement of source.statements) {
+      if (isImportDeclaration(statement) && isStringLiteralLikeNode(statement.moduleSpecifier)) {
+        if (!CHILD_PROCESS_SPECIFIERS.has(statement.moduleSpecifier.text)) continue;
+        const clause = statement.importClause;
+        if (!clause) continue;
+        if (clause.name) cpNamespaces.add(clause.name.text);
+        const bindings = clause.namedBindings;
+        if (bindings && isNamespaceImport(bindings)) {
+          cpNamespaces.add(bindings.name.text);
+        } else if (bindings && isNamedImports(bindings)) {
+          for (const element of bindings.elements) {
+            const imported = element.propertyName?.text ?? element.name.text;
+            if (CHILD_PROCESS_SPAWN_FUNCS.has(imported)) cpAliases.set(element.name.text, imported);
+          }
+        }
+      } else if (
+        isImportEqualsDeclaration(statement) &&
+        isExternalModuleReference(statement.moduleReference) &&
+        statement.moduleReference.expression &&
+        isStringLiteralLikeNode(statement.moduleReference.expression) &&
+        CHILD_PROCESS_SPECIFIERS.has(statement.moduleReference.expression.text)
+      ) {
+        cpNamespaces.add(statement.name.text);
+      }
+    }
+
+    const resolveSpawnKind = (exprNode: Node, scopeNode: Node, visited: Set<Node>): string | null => {
+      const expr = unwrapExpression(exprNode);
+      if (isCallExpression(expr) && expr.arguments[0]) {
+        const callee = callName(unwrapExpression(expr.expression));
+        if (callee === 'promisify' || callee === 'util.promisify') {
+          return resolveSpawnKind(expr.arguments[0], scopeNode, visited);
+        }
+        return null;
+      }
+      if (isBinaryExpression(expr)) {
+        const op = expr.operatorToken.kind;
+        if (op === SyntaxKind.QuestionQuestionToken || op === SyntaxKind.BarBarToken) {
+          return resolveSpawnKind(expr.left, scopeNode, visited)
+            ?? resolveSpawnKind(expr.right, scopeNode, visited);
+        }
+        return null;
+      }
+      if (isPropertyAccessExpression(expr)) {
+        const full = callName(expr);
+        if (full && BUN_SPAWN_CALLS.has(full)) return full;
+        if (isIdentifier(expr.expression) && cpNamespaces.has(expr.expression.text) && CHILD_PROCESS_SPAWN_FUNCS.has(expr.name.text)) {
+          return expr.name.text;
+        }
+        return null;
+      }
+      if (isIdentifier(expr)) {
+        const aliased = cpAliases.get(expr.text);
+        if (aliased) return aliased;
+        const binding = findLexicalBinding(scopeNode, expr.text);
+        if (binding && binding.kind === 'var' && binding.prop === undefined && binding.decl.initializer && !visited.has(binding.decl)) {
+          visited.add(binding.decl);
+          try {
+            const resolved = resolveSpawnKind(binding.decl.initializer, binding.decl, visited);
+            if (resolved) return resolved;
+          } finally {
+            visited.delete(binding.decl);
+          }
+        }
+        if (CHILD_PROCESS_SPAWN_FUNCS.has(expr.text)) return expr.text;
+      }
+      return null;
+    };
+
+    visit(source, (node) => {
+      if (!isCallExpression(node) || node.arguments.length === 0) return;
+      const spawnKind = resolveSpawnKind(node.expression, node, new Set<Node>());
+      if (!spawnKind) return;
+      const firstArg = node.arguments[0]!;
+      const visited = new Set<Node>();
+      const cli = BUN_SPAWN_CALLS.has(spawnKind)
+        ? resolveBunSpawnTarget(firstArg, node, visited)
+        : resolveHostCliExpr(firstArg, node, spawnKind === 'exec' || spawnKind === 'execSync', visited);
+      if (!cli) return;
+      const owner = HOST_CLI_OWNERS[cli];
+      violations.push(nodeViolation(
+        repoRoot,
+        source,
+        node,
+        'HOST_CLI_DIRECT_SPAWN',
+        `direct spawn of host CLI "${cli}" via ${spawnKind} is forbidden outside owning launcher modules; use ${owner} for ${cli}`,
+      ));
+    });
+  }
 }
 
 function checkCoreDependencies(
@@ -1321,6 +1686,7 @@ export async function checkStateBoundaries(
       const source = parsed.sources.get(file);
       if (source) checkSrcScriptImports(repoRoot, source, parsed.references.get(source)!, violations);
     }
+    checkHostCliDirectSpawns(repoRoot, [...cliSet, ...effectsSet], parsed.sources, violations);
     checkIntraLayerCycles(repoRoot, layerSources, parsed.references, intraLayerCycleAllowances, violations);
     checkCanonicalDeclarations(repoRoot, layerSources, violations);
     checkCoreTierImports(repoRoot, tierFiles, parsed.sources, parsed.references, violations);
