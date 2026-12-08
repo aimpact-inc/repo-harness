@@ -546,7 +546,7 @@ describe('Pi context batch pruning (#4186)', () => {
     return { role: 'user', content: [{ type: 'text', text }], timestamp: 1 };
   }
 
-  function toolPair(id: string, name: string, args: ToolCall['arguments'], outputBytes: number): ContextMessages {
+  function toolPair(id: string, name: string, args: ToolCall['arguments'], outputBytes: number, isError = false): ContextMessages {
     return [
       assistant([{ type: 'toolCall', id, name, arguments: args }], 'toolUse'),
       {
@@ -554,10 +554,14 @@ describe('Pi context batch pruning (#4186)', () => {
         toolCallId: id,
         toolName: name,
         content: [{ type: 'text', text: 'x'.repeat(outputBytes) }],
-        isError: false,
+        isError,
         timestamp: 2,
       },
     ];
+  }
+
+  function systemMessage(content: string, sections?: Record<string, string | null>): ContextMessages[number] {
+    return { role: 'system', content, ...(sections ? { sections } : {}), timestamp: 1 };
   }
 
   function tailMessages(count = PI_PRUNE_PROTECTED_TAIL_MESSAGES): ContextMessages {
@@ -571,7 +575,8 @@ describe('Pi context batch pruning (#4186)', () => {
 
     const f = await fixture();
     try {
-      expect(f.session.extensionRunner.hasHandlers('context')).toBe(true);
+      expect(f.session.extensionRunner.hasHandlers('context_with_system')).toBe(true);
+      expect(f.session.extensionRunner.hasHandlers('context')).toBe(false);
 
       // Negative: 40 KiB of stale tool outputs (< 64 KiB) leaves every prior message byte-identical.
       const belowThreshold: ContextMessages = [
@@ -587,7 +592,9 @@ describe('Pi context batch pruning (#4186)', () => {
 
       // Positive: 5 stale toolResult entries totaling 70 KiB outside the 12-message tail fold in a single batch.
       const eachBytes = 14 * 1024;
+      const headSystem = systemMessage('base prompt', { status: 'initial' });
       const staleFive: ContextMessages = [
+        headSystem,
         ...toolPair('stale-1', 'bash', { command: 'bun run build 1' }, eachBytes),
         ...toolPair('stale-2', 'bash', { command: 'bun run build 2' }, eachBytes),
         ...toolPair('stale-3', 'bash', { command: 'bun run build 3' }, eachBytes),
@@ -597,6 +604,7 @@ describe('Pi context batch pruning (#4186)', () => {
       ];
       const pruned = await f.session.extensionRunner.emitContext(staleFive);
       expect(f.pruneStats()).toEqual({ prunedBytes: 5 * eachBytes, prunedCount: 5, batchCount: 1 });
+      expect(pruned[0]).toEqual(headSystem);
       for (const id of ['stale-1', 'stale-2', 'stale-3', 'stale-4', 'stale-5']) {
         const entry = pruned.find(message => message.role === 'toolResult' && message.toolCallId === id);
         expect(entry).toMatchObject({
@@ -619,22 +627,26 @@ describe('Pi context batch pruning (#4186)', () => {
       expect(nextOut).toEqual(nextTurnAlreadyPruned);
       expect(f.pruneStats()).toEqual({ prunedBytes: 5 * eachBytes, prunedCount: 5, batchCount: 1 });
 
-      // Real Pi Agent re-passes raw unpruned session history on the next turn: previously pruned ids stay
-      // deterministically folded (preserving KV prefix) while the new 14 KiB entry (< 64 KiB) stays verbatim.
+      // Real Pi Agent re-passes raw unpruned session history + mid-conversation system update:
+      // context_with_system preserves headSystem unchanged and keeps the mid-conversation system update in place.
+      const midSystem = systemMessage('', { status: 'wave-2' });
       const nextTurnRawHistory: ContextMessages = [
         ...staleFive.slice(0, -PI_PRUNE_PROTECTED_TAIL_MESSAGES),
+        midSystem,
         ...toolPair('next-1', 'bash', { command: 'bun run build 6' }, eachBytes),
         ...tailMessages(),
       ];
       const replayOut = await f.session.extensionRunner.emitContext(nextTurnRawHistory);
-      expect(replayOut.slice(0, 10)).toEqual(pruned.slice(0, 10));
+      expect(replayOut[0]).toEqual(headSystem);
+      expect(replayOut[11]).toEqual(midSystem);
+      expect(replayOut.slice(0, 11)).toEqual(pruned.slice(0, 11));
       const newEntry = replayOut.find(message => message.role === 'toolResult' && message.toolCallId === 'next-1');
       expect(newEntry?.role === 'toolResult' && newEntry.content[0]?.type === 'text' ? newEntry.content[0].text.length : 0).toBe(eachBytes);
       expect(f.pruneStats()).toEqual({ prunedBytes: 5 * eachBytes, prunedCount: 5, batchCount: 1 });
     } finally { await f.close(); }
   });
 
-  test('protects < 8 KiB results, the 12-message tail, open/unmatched pairs, and the newest result of each distinct read-only command', async () => {
+  test('protects < 8 KiB results, the 12-message tail, open/unmatched pairs, read-only shell forms, and newest read-only failures', async () => {
     const f = await fixture();
     try {
       // 10 results of 7 KiB each = 70 KiB total, but every individual result is < 8 KiB -> zero mutation.
@@ -645,6 +657,18 @@ describe('Pi context batch pruning (#4186)', () => {
       expect(await f.session.extensionRunner.emitContext(smallMany)).toEqual(smallMany);
       expect(f.pruneStats()).toEqual({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
 
+      // Read-only shell forms (git grep, sed -n, PowerShell Get-Content) whose newest results sit outside the tail stay verbatim.
+      const readOnlyForms: ContextMessages = [
+        ...toolPair('git-grep-latest', 'bash', { command: "git grep -n -e 'expect(' -- tests | head -c 40000" }, 40_000),
+        ...toolPair('sed-latest', 'bash', { command: "sed -n '1,600p' tests/pi-extension.test.ts" }, 30_000),
+        ...toolPair('ps-get-content', 'powershell', { command: 'Get-Content -Path tests/pi-extension.test.ts -TotalCount 600' }, 30_000),
+        ...tailMessages(),
+      ];
+      expect(await f.session.extensionRunner.emitContext(readOnlyForms)).toEqual(readOnlyForms);
+      expect(f.pruneStats()).toEqual({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
+
+      // Failure variant: older success + older error of the same read-only command (70 KiB) prune while the newest error stays verbatim.
+      const diffCmd = 'head -c 35000 docs/CHANGELOG.md && git diff --exit-code -- docs/CHANGELOG.md';
       const chunk = 14 * 1024;
       const tailTool = toolPair('tail-call', 'bash', { command: 'bun run tail-log' }, 20 * 1024);
       const messages: ContextMessages = [
@@ -656,9 +680,21 @@ describe('Pi context batch pruning (#4186)', () => {
         ...toolPair('board-5', 'bash', { command: 'rh board read --json' }, chunk),
         // Newest run of `rh board read --json` outside the tail -> MUST stay verbatim.
         ...toolPair('board-6', 'bash', { command: 'rh board read --json' }, chunk),
+        // Older success + older error of diffCmd (70_000 bytes) -> prunable; newest error -> MUST stay verbatim.
+        ...toolPair('diff-ok', 'bash', { command: diffCmd }, 35_000, false),
+        ...toolPair('diff-err-1', 'bash', { command: diffCmd }, 35_000, true),
+        ...toolPair('diff-err-2', 'bash', { command: diffCmd }, 35_000, true),
         // Distinct read-only commands outside the tail -> MUST stay verbatim.
         ...toolPair('read-latest', 'read', { path: 'src/pi/extension.ts' }, chunk),
         ...toolPair('git-latest', 'bash', { command: 'git status --short' }, chunk),
+        ...toolPair('git-grep-keep', 'bash', { command: "git grep -n -e 'expect(' -- tests | head -c 40000" }, 40_000),
+        ...toolPair('sed-keep', 'bash', { command: "sed -n '1,600p' tests/pi-extension.test.ts" }, 30_000),
+        ...toolPair('ps-keep', 'powershell', { command: 'Get-Content -Path C:\\repo\\tests\\pi-extension.test.ts -TotalCount 600' }, 30_000),
+        // Mutating sed/awk/PowerShell variants are NOT read-only -> prunable.
+        ...toolPair('sed-mut', 'bash', { command: "sed -i 's/a/b/g' file.txt" }, chunk),
+        ...toolPair('sed-write', 'bash', { command: "sed 's/a/b/w out.txt' file.txt" }, chunk),
+        ...toolPair('awk-mut', 'bash', { command: 'awk \'{print > "out.txt"}\' file.txt' }, chunk),
+        ...toolPair('ps-mut', 'powershell', { command: 'Get-Content a.txt | Set-Content b.txt' }, chunk),
         // Unmatched orphan toolResult (no preceding toolCall) -> MUST stay verbatim.
         {
           role: 'toolResult',
@@ -687,31 +723,90 @@ describe('Pi context batch pruning (#4186)', () => {
       ];
 
       const out = await f.session.extensionRunner.emitContext(messages);
-      expect(f.pruneStats()).toEqual({ prunedBytes: 5 * chunk, prunedCount: 5, batchCount: 1 });
+      const expectedPrunedBytes = 5 * chunk + 2 * 35_000 + 4 * chunk;
+      expect(f.pruneStats()).toEqual({ prunedBytes: expectedPrunedBytes, prunedCount: 11, batchCount: 1 });
 
       const resultText = (id: string) => {
         const entry = out.find(message => message.role === 'toolResult' && message.toolCallId === id);
         if (!entry || entry.role !== 'toolResult' || entry.content[0]?.type !== 'text') throw new Error(`missing ${id}`);
         return entry.content[0].text;
       };
-      for (const id of ['board-1', 'board-2', 'board-3', 'board-4', 'board-5']) {
+      for (const id of ['board-1', 'board-2', 'board-3', 'board-4', 'board-5', 'sed-mut', 'sed-write', 'awk-mut']) {
         expect(resultText(id)).toBe(`[pruned stale toolResult: bash, ${chunk} bytes]`);
       }
+      expect(resultText('ps-mut')).toBe(`[pruned stale toolResult: powershell, ${chunk} bytes]`);
+      expect(resultText('diff-ok')).toBe('[pruned stale toolResult: bash, 35000 bytes]');
+      expect(resultText('diff-err-1')).toBe('[pruned stale toolResult: bash, 35000 bytes]');
+      expect(resultText('diff-err-2').length).toBe(35_000);
       expect(resultText('board-6').length).toBe(chunk);
       expect(resultText('read-latest').length).toBe(chunk);
       expect(resultText('git-latest').length).toBe(chunk);
+      expect(resultText('git-grep-keep').length).toBe(40_000);
+      expect(resultText('sed-keep').length).toBe(30_000);
+      expect(resultText('ps-keep').length).toBe(30_000);
       expect(resultText('orphan-1').length).toBe(20 * 1024);
       expect(resultText('open-1').length).toBe(20 * 1024);
       expect(resultText('tail-call').length).toBe(20 * 1024);
     } finally { await f.close(); }
   });
 
-  test('skips batch pruning cleanly when the Pi runtime lacks the context event hook or repo is inactive', async () => {
+  test('delivers non-blocking Pi Stop soft-watermark advisory without continuing the run in agent_before_settle and agent_settled fallback (#4186)', async () => {
+    const advisory = '[ContextMeter] seat=advisor transcript_mib=18.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.';
+    let stopCalls = 0;
+    class SoftWarnBridge extends ObservedBridge {
+      override async call(request: PiHookRequest): Promise<BridgeHookOutput> {
+        this.requests.push(request);
+        const output: BridgeHookOutput = request.event === 'Stop'
+          ? {
+            protocol: 1, event: 'Stop', route_id: 'default', exit_code: 0, reason: 'ok',
+            decision: 'none', additional_context: ++stopCalls <= 2 ? advisory : null, system_message: null, diagnostics: '',
+          }
+          : {
+            protocol: 1, event: request.event, route_id: request.routeId, exit_code: 0, reason: 'ok',
+            decision: 'none', additional_context: null, system_message: null, diagnostics: '',
+          };
+        this.outputs.push(output);
+        return output;
+      }
+    }
+
+    const f = await fixture({ bridge: env => new SoftWarnBridge({ env }) });
+    try {
+      // 1) Normal settle path (agent_before_settle): appends custom_message entry WITHOUT setting continue: true.
+      const boundary = await f.session.extensionRunner.emitBoundary(
+        { type: 'agent_before_settle', outcome: 'completed' },
+        () => ({ contextEntries: [], contextMessages: [], llmMessages: [], pendingMessages: [], canContinue: true }),
+      );
+      expect(boundary.continue).toBe(false);
+      expect(boundary.entries).toEqual([
+        { type: 'custom_message', customType: 'repo-harness', content: advisory, display: false },
+      ]);
+
+      // 2) Settled fallback path (agent_settled when aborted / agent_before_settle did not settle): delivers via sendMessage without triggering a turn.
+      await f.session.extensionRunner.emit({ type: 'agent_settled', aborted: true });
+      const delivered = customMessages(f.session).filter(message => message.role === 'custom' && message.content === advisory);
+      expect(delivered).toHaveLength(1);
+      expect(delivered[0]).toMatchObject({ role: 'custom', customType: 'repo-harness', content: advisory, display: false });
+      expect(f.providerContexts).toHaveLength(0);
+    } finally { await f.close(); }
+  });
+
+  test('falls back from context_with_system to context and skips pruning cleanly when neither hook is supported or repo is inactive', async () => {
+    const fallbackHandlers = new Map<string, (...args: unknown[]) => unknown>();
+    registerPiHooks({
+      on(event: string, handler: (...args: unknown[]) => unknown) {
+        if (event === 'context_with_system') throw new Error('unsupported event: context_with_system');
+        fallbackHandlers.set(event, handler);
+      },
+    } as unknown as ExtensionAPI);
+    expect(fallbackHandlers.has('context_with_system')).toBe(false);
+    expect(fallbackHandlers.has('context')).toBe(true);
+
     const handlers = new Map<string, (...args: unknown[]) => unknown>();
     let readStats: () => PiContextPruneStats = () => ({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
     registerPiHooks({
       on(event: string, handler: (...args: unknown[]) => unknown) {
-        if (event === 'context') throw new Error('unsupported event: context');
+        if (event === 'context_with_system' || event === 'context') throw new Error(`unsupported event: ${event}`);
         handlers.set(event, handler);
       },
     } as unknown as ExtensionAPI, {
@@ -719,6 +814,7 @@ describe('Pi context batch pruning (#4186)', () => {
     });
     expect(handlers.has('session_start')).toBe(true);
     expect(handlers.has('tool_call')).toBe(true);
+    expect(handlers.has('context_with_system')).toBe(false);
     expect(handlers.has('context')).toBe(false);
     expect(readStats()).toEqual({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
     // Fail-closed tool_call guard remains intact without the context event.

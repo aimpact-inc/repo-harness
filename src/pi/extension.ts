@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import {
-  VERSION, getPackageDir,
+  ExtensionRunner, VERSION, getPackageDir,
   type ContextEvent, type ContextEventResult, type ExtensionAPI, type ExtensionContext,
 } from '@earendil-works/pi-coding-agent';
 import { probePiCapability, type PiCapability } from './compat';
@@ -50,12 +50,26 @@ const READ_ONLY_TOOLS = new Set(['read', 'grep', 'find', 'ls']);
 const READ_ONLY_SHELL_BINS = new Set([
   'cat', 'head', 'tail', 'ls', 'll', 'rg', 'grep', 'egrep', 'fgrep', 'fd', 'wc', 'stat', 'file',
   'tree', 'pwd', 'which', 'type', 'readlink', 'realpath', 'diff', 'cmp', 'shasum', 'sha256sum',
-  'md5sum', 'du', 'df', 'env', 'printenv', 'jq', 'uniq', 'cut', 'tr',
+  'md5sum', 'sha1sum', 'sha512sum', 'b2sum', 'cksum', 'du', 'df', 'env', 'printenv', 'jq', 'uniq',
+  'cut', 'tr', 'nl', 'tac', 'rev', 'fold', 'fmt', 'column', 'comm', 'join', 'paste', 'strings',
+  'od', 'hexdump', 'xxd', 'basename', 'dirname', 'id', 'whoami', 'uname', 'hostname', 'date',
+  'lsblk', 'lsof', 'ps', 'pgrep', 'less', 'more', 'bat', 'ag', 'ack',
+]);
+const READ_ONLY_POWERSHELL_CMDS = new Set([
+  'get-content', 'gc', 'select-string', 'sls', 'get-item', 'gi', 'get-itemproperty', 'gp',
+  'get-itempropertyvalue', 'gpv', 'get-childitem', 'gci', 'dir', 'test-path', 'resolve-path',
+  'rvpa', 'split-path', 'join-path', 'convert-path', 'cvpa', 'get-filehash', 'select-object',
+  'select', 'where-object', 'where', '?', 'measure-object', 'measure', 'sort-object',
+  'group-object', 'group', 'format-table', 'ft', 'format-list', 'fl', 'format-wide', 'fw',
+  'out-string', 'convertto-json', 'convertfrom-json', 'convertto-csv', 'convertfrom-csv',
+  'get-location', 'gl', 'get-date', 'get-command', 'gcm', 'get-help', 'get-process', 'gps',
+  'get-variable', 'gv',
 ]);
 const READ_ONLY_GIT_SUBCOMMANDS = new Set([
-  'status', 'diff', 'log', 'show', 'rev-parse', 'ls-files', 'ls-tree', 'describe', 'merge-base',
-  'blame', 'shortlog', 'check-ignore', 'merge-tree', 'cat-file', 'rev-list', 'for-each-ref',
-  'name-rev', 'show-ref',
+  'status', 'diff', 'log', 'show', 'grep', 'rev-parse', 'ls-files', 'ls-tree', 'ls-remote',
+  'describe', 'merge-base', 'blame', 'annotate', 'shortlog', 'check-ignore', 'check-attr',
+  'merge-tree', 'cat-file', 'rev-list', 'for-each-ref', 'name-rev', 'show-ref', 'show-branch',
+  'whatchanged', 'count-objects', 'verify-commit', 'verify-tag',
 ]);
 const FIND_MUTATING_FLAGS = new Set([
   '-delete', '-exec', '-execdir', '-ok', '-okdir', '-fls', '-fprint', '-fprint0', '-fprintf',
@@ -65,6 +79,10 @@ const GIT_BRANCH_MUTATING_FLAGS = new Set([
   '-d', '-D', '-m', '-M', '-c', '-C', '--delete', '--move', '--copy', '--set-upstream-to', '--unset-upstream',
 ]);
 const GIT_TAG_MUTATING_FLAGS = new Set(['-d', '-a', '-s', '-u', '-f', '-m', '--delete', '--annotate', '--sign', '--force']);
+const GIT_CONFIG_READ_FLAGS = new Set(['--get', '--get-all', '--get-regexp', '--get-urlmatch', '--list', '-l']);
+const GIT_CONFIG_MUTATING_FLAGS = new Set([
+  '--unset', '--unset-all', '--add', '--replace-all', '--remove-section', '--rename-section', '--edit', '-e',
+]);
 const ENV_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/u;
 
 function canonicalJson(value: unknown): string {
@@ -76,7 +94,7 @@ function canonicalJson(value: unknown): string {
   return `{${entries.map(([key, entryValue]) => `${JSON.stringify(key)}:${canonicalJson(entryValue)}`).join(',')}}`;
 }
 
-function splitShellSegments(command: string): string[][] | null {
+function splitShellSegments(command: string, isPowerShell: boolean): string[][] | null {
   const segments: string[][] = [];
   let currentSegment: string[] = [];
   let currentToken = '';
@@ -104,12 +122,12 @@ function splitShellSegments(command: string): string[][] | null {
       continue;
     }
     if (quote === '"') {
-      if (ch === '\\' && next !== undefined) {
+      if (!isPowerShell && ch === '\\' && next !== undefined) {
         currentToken += next;
         i += 1;
       } else if (ch === '"') {
         quote = null;
-      } else if (ch === '`' || (ch === '$' && next === '(')) {
+      } else if ((!isPowerShell && ch === '`') || (ch === '$' && next === '(')) {
         return null;
       } else {
         currentToken += ch;
@@ -121,13 +139,13 @@ function splitShellSegments(command: string): string[][] | null {
       hasToken = true;
       continue;
     }
-    if (ch === '\\' && next !== undefined) {
+    if (!isPowerShell && ch === '\\' && next !== undefined) {
       currentToken += next;
       hasToken = true;
       i += 1;
       continue;
     }
-    if (ch === '`' || (ch === '$' && next === '(') || ((ch === '<' || ch === '>') && next === '(')) {
+    if ((!isPowerShell && ch === '`') || (ch === '$' && next === '(') || ((ch === '<' || ch === '>') && next === '(')) {
       return null;
     }
     if (ch === '>') {
@@ -142,6 +160,12 @@ function splitShellSegments(command: string): string[][] | null {
         currentToken = '';
         hasToken = false;
         i += 9;
+        continue;
+      }
+      if (currentToken === '2' && command.slice(i + 1, i + 6).toLowerCase() === '$null' && boundary(i + 6)) {
+        currentToken = '';
+        hasToken = false;
+        i += 5;
         continue;
       }
       return null;
@@ -203,18 +227,193 @@ function isReadOnlyGitArgs(args: readonly string[]): boolean {
     if (subArgs.some(arg => GIT_TAG_MUTATING_FLAGS.has(arg))) return false;
     return subArgs.length === 0 || subArgs.every(arg => arg.startsWith('-')) || subArgs.includes('--list') || subArgs.includes('-l');
   }
+  if (subcommand === 'reflog') {
+    const first = subArgs.find(arg => !arg.startsWith('-'));
+    return first === undefined || first === 'show';
+  }
+  if (subcommand === 'config') {
+    if (subArgs.some(arg => GIT_CONFIG_MUTATING_FLAGS.has(arg))) return false;
+    return subArgs.some(arg => GIT_CONFIG_READ_FLAGS.has(arg));
+  }
   return false;
 }
 
-function isReadOnlySegment(tokens: readonly string[]): boolean {
+function skipSedDelimited(script: string, start: number, delimiter: string): number {
+  for (let i = start; i < script.length; i += 1) {
+    if (script[i] === '\\' && i + 1 < script.length) {
+      i += 1;
+      continue;
+    }
+    if (script[i] === delimiter) return i + 1;
+  }
+  return -1;
+}
+
+/** Accept read-only sed scripts (print, delete, quit, line-number, non-writing substitute); reject w/W/e. */
+function isReadOnlySedScript(script: string): boolean {
+  let i = 0;
+  while (i < script.length) {
+    while (i < script.length && /[\s;{}]/u.test(script[i]!)) i += 1;
+    if (i >= script.length) break;
+    if (script[i] === '#') {
+      const newline = script.indexOf('\n', i);
+      if (newline === -1) break;
+      i = newline + 1;
+      continue;
+    }
+    // Skip address specs: line numbers, $, /, \%, commas, offsets, and negation (!).
+    while (i < script.length) {
+      while (i < script.length && /\s/u.test(script[i]!)) i += 1;
+      const ch = script[i];
+      if (ch === undefined) break;
+      if (/[0-9$,+~!-]/u.test(ch)) {
+        i += 1;
+        continue;
+      }
+      if (ch === '/') {
+        const end = skipSedDelimited(script, i + 1, '/');
+        if (end === -1) return false;
+        i = end;
+        while (i < script.length && /[IimM]/u.test(script[i]!)) i += 1;
+        continue;
+      }
+      if (ch === '\\' && i + 1 < script.length) {
+        const delimiter = script[i + 1]!;
+        const end = skipSedDelimited(script, i + 2, delimiter);
+        if (end === -1) return false;
+        i = end;
+        while (i < script.length && /[IimM]/u.test(script[i]!)) i += 1;
+        continue;
+      }
+      break;
+    }
+    if (i >= script.length || script[i] === '}' || script[i] === ';') continue;
+    const cmd = script[i]!;
+    i += 1;
+    if (cmd === '{') continue;
+    if (cmd === 'w' || cmd === 'W' || cmd === 'e') return false;
+    if (cmd === 's' || cmd === 'y') {
+      const delimiter = script[i];
+      if (delimiter === undefined || /\s/u.test(delimiter)) return false;
+      const afterPattern = skipSedDelimited(script, i + 1, delimiter);
+      if (afterPattern === -1) return false;
+      const afterReplacement = skipSedDelimited(script, afterPattern, delimiter);
+      if (afterReplacement === -1) return false;
+      i = afterReplacement;
+      if (cmd === 's') {
+        while (i < script.length && !/[\s;}\n]/u.test(script[i]!)) {
+          const flag = script[i]!;
+          if (flag === 'w' || flag === 'W' || flag === 'e') return false;
+          i += 1;
+        }
+      }
+      continue;
+    }
+    if (['p', 'P', 'd', 'D', 'q', 'Q', '=', 'n', 'N', 'h', 'H', 'g', 'G', 'x', 'l', 'z'].includes(cmd)) {
+      while (i < script.length && /[0-9 \t]/u.test(script[i]!)) i += 1;
+      continue;
+    }
+    if (cmd === 'b' || cmd === 't' || cmd === 'T' || cmd === ':') {
+      while (i < script.length && !/[;\n}]/u.test(script[i]!)) i += 1;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
+function isReadOnlySedArgs(args: readonly string[]): boolean {
+  const scripts: string[] = [];
+  let hasExplicitScript = false;
+  let endOfFlags = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (!endOfFlags && arg === '--') {
+      endOfFlags = true;
+      continue;
+    }
+    if (!endOfFlags && arg.startsWith('-')) {
+      if (arg === '-i' || arg.startsWith('-i') || arg === '--in-place' || arg.startsWith('--in-place=')) return false;
+      if (arg === '-f' || arg.startsWith('-f') || arg === '--file' || arg.startsWith('--file=')) return false;
+      if (arg === '-e' || arg === '--expression') {
+        const expr = args[i + 1];
+        if (expr === undefined) return false;
+        scripts.push(expr);
+        hasExplicitScript = true;
+        i += 1;
+        continue;
+      }
+      if (arg.startsWith('--expression=')) {
+        scripts.push(arg.slice('--expression='.length));
+        hasExplicitScript = true;
+        continue;
+      }
+      if (!arg.startsWith('--')) {
+        const flags = arg.slice(1);
+        if (flags.includes('i') || flags.includes('f')) return false;
+        const exprIndex = flags.indexOf('e');
+        if (exprIndex !== -1) {
+          const inlineExpr = flags.slice(exprIndex + 1);
+          const expr = inlineExpr || args[i + 1];
+          if (expr === undefined) return false;
+          scripts.push(expr);
+          hasExplicitScript = true;
+          if (!inlineExpr) i += 1;
+        }
+      }
+      continue;
+    }
+    if (!hasExplicitScript) {
+      scripts.push(arg);
+      hasExplicitScript = true;
+    }
+  }
+  return scripts.length > 0 && scripts.every(isReadOnlySedScript);
+}
+
+function isReadOnlyAwkArgs(args: readonly string[]): boolean {
+  let program: string | null = null;
+  let endOfFlags = false;
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (!endOfFlags && arg === '--') {
+      endOfFlags = true;
+      continue;
+    }
+    if (!endOfFlags && arg.startsWith('-')) {
+      if (arg === '-i' || arg.startsWith('-i') || arg === '--include' || arg.startsWith('--include=')) return false;
+      if (arg === '-f' || arg.startsWith('-f') || arg === '--file' || arg.startsWith('--file=')) return false;
+      if (arg === '-F' || arg === '-v') {
+        i += 1;
+      }
+      continue;
+    }
+    if (program === null) program = arg;
+  }
+  if (program === null) return false;
+  return !/\bsystem\s*\(|\bgetline\b|>>|\bprintf?\b[^;{}]*>|(?<![|])\|(?![|])/u.test(program);
+}
+
+function isReadOnlySegment(tokens: readonly string[], isPowerShell: boolean): boolean {
   let index = 0;
   while (index < tokens.length && ENV_ASSIGNMENT.test(tokens[index]!)) index += 1;
   const rawCommand = tokens[index];
   if (!rawCommand) return false;
-  const command = rawCommand.split('/').at(-1)!;
+  const baseCommand = rawCommand.split(/[\\/]/u).at(-1)!;
+  const command = isPowerShell ? baseCommand.toLowerCase().replace(/\.exe$/u, '') : baseCommand;
   const args = tokens.slice(index + 1);
+  if (isPowerShell && READ_ONLY_POWERSHELL_CMDS.has(command)) {
+    // Reject mutating script-block operations inside Where-Object / Select-Object pipelines.
+    if (command === 'where-object' || command === 'where' || command === '?') {
+      return !args.some(arg => /\b(?:set|remove|new|add|clear|out-file|start|stop|invoke)-/iu.test(arg));
+    }
+    return true;
+  }
   if (READ_ONLY_SHELL_BINS.has(command)) return true;
   if (command === 'sort') return !args.some(arg => arg === '-o' || arg.startsWith('--output'));
+  if (command === 'yq') return !args.some(arg => arg === '-i' || arg === '--inplace' || arg.startsWith('--inplace='));
+  if (command === 'sed') return isReadOnlySedArgs(args);
+  if (command === 'awk' || command === 'gawk' || command === 'mawk' || command === 'nawk') return isReadOnlyAwkArgs(args);
   if (command === 'find') return !args.some(arg => FIND_MUTATING_FLAGS.has(arg));
   if (command === 'git') return isReadOnlyGitArgs(args);
   if (command === 'gh') {
@@ -244,11 +443,11 @@ function isReadOnlySegment(tokens: readonly string[]): boolean {
   return false;
 }
 
-function isReadOnlyShellCommand(command: string): boolean {
+function isReadOnlyShellCommand(command: string, isPowerShell: boolean): boolean {
   const trimmed = command.trim();
   if (!trimmed) return false;
-  const segments = splitShellSegments(trimmed);
-  return segments !== null && segments.every(isReadOnlySegment);
+  const segments = splitShellSegments(trimmed, isPowerShell);
+  return segments !== null && segments.every(segment => isReadOnlySegment(segment, isPowerShell));
 }
 
 function readOnlyCommandKey(call: PiToolCallBlock): string | null {
@@ -257,7 +456,7 @@ function readOnlyCommandKey(call: PiToolCallBlock): string | null {
   }
   if (call.name === 'bash' || call.name === 'powershell') {
     const command = typeof call.arguments?.command === 'string' ? call.arguments.command.trim() : '';
-    return isReadOnlyShellCommand(command) ? `${call.name}:${command}` : null;
+    return isReadOnlyShellCommand(command, call.name === 'powershell') ? `${call.name}:${command}` : null;
   }
   return null;
 }
@@ -286,11 +485,22 @@ function alreadyMatchesPlaceholder(message: PiToolResultMessage, placeholder: st
     && message.content[0].text === placeholder;
 }
 
+/** Exclusive upper bound before the newest 12 conversation (non-system) messages. */
+function protectedTailStart(messages: readonly PiContextMessage[]): number {
+  let conversationCount = 0;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]!.role === 'system') continue;
+    conversationCount += 1;
+    if (conversationCount === PI_PRUNE_PROTECTED_TAIL_MESSAGES) return index;
+  }
+  return 0;
+}
+
 function applyContextBatchPruning(
   messages: readonly PiContextMessage[],
   state: Pick<Session, 'prunedBytes' | 'prunedCount' | 'pruneBatches' | 'prunedPlaceholders'>,
 ): ContextEventResult | undefined {
-  const prunableEnd = messages.length - PI_PRUNE_PROTECTED_TAIL_MESSAGES;
+  const prunableEnd = protectedTailStart(messages);
   if (prunableEnd <= 0) return undefined;
 
   const assistantCallIds = new Map<number, string[]>();
@@ -328,8 +538,7 @@ function applyContextBatchPruning(
   }
 
   const matchedCallsByIndex = new Map<number, PiToolCallBlock>();
-  const newestReadOnlySuccessIndex = new Map<string, number>();
-  const newestReadOnlyAnyIndex = new Map<string, number>();
+  const newestReadOnlyIndex = new Map<string, number>();
   for (let index = 0; index < messages.length; index += 1) {
     const message = messages[index]!;
     if (message.role !== 'toolResult' || typeof message.toolCallId !== 'string') continue;
@@ -337,14 +546,8 @@ function applyContextBatchPruning(
     if (!info || !closedAssistants.has(info.assistantIndex) || info.assistantIndex >= index) continue;
     matchedCallsByIndex.set(index, info.call);
     const key = readOnlyCommandKey(info.call);
-    if (key !== null) {
-      newestReadOnlyAnyIndex.set(key, index);
-      if (!message.isError) newestReadOnlySuccessIndex.set(key, index);
-    }
+    if (key !== null) newestReadOnlyIndex.set(key, index);
   }
-
-  const protectedReadOnlyIndex = (key: string): number | undefined =>
-    newestReadOnlySuccessIndex.get(key) ?? newestReadOnlyAnyIndex.get(key);
 
   const replayIndices: number[] = [];
   const newCandidates: Array<{ readonly index: number; readonly toolCallId: string; readonly toolName: string; readonly bytes: number }> = [];
@@ -356,7 +559,7 @@ function applyContextBatchPruning(
     const matchedCall = matchedCallsByIndex.get(index);
     if (!matchedCall) continue;
     const key = readOnlyCommandKey(matchedCall);
-    if (key !== null && protectedReadOnlyIndex(key) === index) continue;
+    if (key !== null && newestReadOnlyIndex.get(key) === index) continue;
     const existingPlaceholder = state.prunedPlaceholders.get(message.toolCallId);
     if (existingPlaceholder !== undefined) {
       if (!alreadyMatchesPlaceholder(message, existingPlaceholder)) {
@@ -391,6 +594,11 @@ function applyContextBatchPruning(
     state.pruneBatches += 1;
   }
   return { messages: nextMessages };
+}
+
+function sdkSupportsContextWithSystem(): boolean {
+  const emitContext = ExtensionRunner?.prototype?.emitContext;
+  return typeof emitContext === 'function' && Function.prototype.toString.call(emitContext).includes('context_with_system');
 }
 
 function probeRepoOptIn(cwd: string): 'opted-in' | 'inactive' | 'unknown' {
@@ -553,6 +761,7 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
         stop_hook_active: state.stopBlocked,
         ...(sessionFile ? { transcript_path: sessionFile } : {}),
       });
+      if (!active(state, ctx)) return;
       state.stopSettled = true;
       if (output.decision === 'block') {
         state.stopBlocked = true;
@@ -560,6 +769,12 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
         return {
           entries: [...event.entries, { type: 'custom_message' as const, customType: 'repo-harness', content, display: false }],
           continue: true,
+        };
+      }
+      const advisory = output.exit_code === 0 ? output.additional_context?.trimEnd() : undefined;
+      if (advisory) {
+        return {
+          entries: [...event.entries, { type: 'custom_message' as const, customType: 'repo-harness', content: advisory, display: false }],
         };
       }
     } catch { /* Stop is advisory. Never retry an uncertain effect. */ }
@@ -575,10 +790,15 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
     state.stopSettled = false;
     try {
       const sessionFile = ctx.sessionManager.getSessionFile();
-      await call(state, ctx, 'Stop', 'default', {
+      const output = await call(state, ctx, 'Stop', 'default', {
         aborted: event.aborted,
         ...(sessionFile ? { transcript_path: sessionFile } : {}),
       });
+      if (!active(state, ctx)) return;
+      const advisory = output.exit_code === 0 ? output.additional_context?.trimEnd() : undefined;
+      if (advisory && typeof pi.sendMessage === 'function') {
+        pi.sendMessage({ customType: 'repo-harness', content: advisory, display: false }, { triggerTurn: false });
+      }
     }
     catch { /* Stop is advisory. Never retry an uncertain effect. */ }
   });
@@ -587,15 +807,27 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
   });
 
   if (typeof pi.on === 'function') {
-    try {
-      pi.on('context', (event, ctx) => {
-        const state = current;
-        if (!state || !active(state, ctx) || state.capability.state !== 'ready') return;
-        if (!event || !Array.isArray(event.messages)) return;
-        return applyContextBatchPruning(event.messages, state);
-      });
-    } catch {
-      // Skip batch pruning cleanly when the host Pi runtime lacks the context event hook.
+    const pruneHandler = (event: { readonly messages?: readonly PiContextMessage[] }, ctx: ExtensionContext): ContextEventResult | undefined => {
+      const state = current;
+      if (!state || !active(state, ctx) || state.capability.state !== 'ready') return;
+      if (!event || !Array.isArray(event.messages)) return;
+      return applyContextBatchPruning(event.messages, state);
+    };
+    let registered = false;
+    if (sdkSupportsContextWithSystem()) {
+      try {
+        pi.on('context_with_system', pruneHandler);
+        registered = true;
+      } catch {
+        // Fall through to the plain context hook when the host API rejects context_with_system.
+      }
+    }
+    if (!registered) {
+      try {
+        pi.on('context', pruneHandler);
+      } catch {
+        // Skip batch pruning cleanly when the host Pi runtime lacks both context hooks.
+      }
     }
   }
 }

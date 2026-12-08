@@ -316,6 +316,39 @@ describe('Stop seat reset (#1972)', () => {
     expect(workerResult).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(existsSync(dir)).toBe(false);
   });
+
+  test('soft-watermark marker is isolated per session/transcript and ignores unrelated session.json replacements (#4186)', () => {
+    const cwd = fixture();
+    const mib = 1024 * 1024;
+    const transcriptA = join(cwd, 'orch-a.jsonl');
+    const transcriptB = join(cwd, 'orch-b.jsonl');
+    writeSparseTranscript(transcriptA, `${assistant(50_000)}\n`, 18 * mib);
+    writeSparseTranscript(transcriptB, `${assistant(50_000)}\n`, 19 * mib);
+    const stopFor = (sessionId: string, transcriptPath: string, at: Date) => runStopHandler({
+      collector: collector(cwd),
+      identity: hookIdentity({ host: 'claude', sessionId }),
+      payload: { stop_hook_active: false, session_id: sessionId, transcript_path: transcriptPath },
+      dependencies: { now: () => at },
+      env: { REPO_HARNESS_SEAT: 'orchestrator', REPO_HARNESS_SEAT_REPOSITORY: repository },
+    });
+
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'session.json'), JSON.stringify({
+      session_id: 'orch-a', transcript_path: transcriptA, source: 'startup', started_at: now.toISOString(),
+    }));
+    expect(stopFor('orch-a', transcriptA, new Date(now.getTime() + 1_000)).stdout).toContain('transcript_mib=18.0');
+
+    // A second orchestrator session launches and replaces session.json with its own session and transcript.
+    writeFileSync(join(dir, 'session.json'), JSON.stringify({
+      session_id: 'orch-b', transcript_path: transcriptB, source: 'startup', started_at: new Date(now.getTime() + 2_000).toISOString(),
+    }));
+    // Session A's next Stop must stay silent despite session.json now holding Session B.
+    expect(stopFor('orch-a', transcriptA, new Date(now.getTime() + 3_000))).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    // Session B emits its advisory once, and alternating Stops between A and B never clobber or repeat.
+    expect(stopFor('orch-b', transcriptB, new Date(now.getTime() + 4_000)).stdout).toContain('transcript_mib=19.0');
+    expect(stopFor('orch-a', transcriptA, new Date(now.getTime() + 5_000))).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(stopFor('orch-b', transcriptB, new Date(now.getTime() + 6_000))).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
@@ -453,6 +486,79 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
       expect(invoke('Stop', { executionNum: 0, transcriptPath: path })).toBe(continuation);
       expect(JSON.parse(readFileSync(request, 'utf8')).transcript_path).toBe(path);
     }
+  });
+
+  test('delivers pending Antigravity soft-watermark advisory once through PreInvocation and ignores subagents (#4186)', () => {
+    const root = tmpWorkspace('rh-agy-soft-warn');
+    fixtures.push(root);
+    const home = join(root, 'home');
+    const bin = join(root, 'bin');
+    const bunInstall = join(root, 'bun-install');
+    const cwd = join(root, 'repo');
+    const conversationId = 'agy-advisor-soft-warn';
+    const logs = join(home, '.gemini/antigravity-cli/brain', conversationId, '.system_generated/logs');
+    for (const dir of [bin, bunInstall, cwd, logs]) mkdirSync(dir, { recursive: true });
+    const identity = { seat: 'advisor', repository: String(9_240_000_000 + process.pid) } as const;
+    fixtures.push(dirname(seatResetDirectory(identity)));
+    const baseEnv = [`HOME=${home}`, `PATH=${bin}`, `BUN_INSTALL=${bunInstall}`, `TMPDIR=${root}`];
+    const env = [...baseEnv, `REPO_HARNESS_SEAT=${identity.seat}`, `REPO_HARNESS_SEAT_REPOSITORY=${identity.repository}`];
+    const gitBin = Bun.which('git');
+    if (!gitBin) throw new Error('git is required for the Antigravity fixture');
+    const init = spawnSync('/usr/bin/env', ['-i', ...env, gitBin, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
+    expect(init.status, init.stderr).toBe(0);
+    mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
+    writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+    const transcriptPath = join(logs, 'transcript_full.jsonl');
+    const mib = 1024 * 1024;
+    writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 1000 })}\n`, 18 * mib);
+
+    const entry = join(import.meta.dir, '../src/cli/hook-entry.ts');
+    function invoke(
+      event: 'SessionStart' | 'Stop' | 'UserPromptSubmit',
+      routeId: 'default' | 'inbox',
+      payload: Record<string, unknown> = {},
+    ) {
+      const command = renderAntigravityHookCommand(process.execPath, entry, event, routeId);
+      const result = spawnSync('/usr/bin/env', ['-i', ...env, '/bin/sh', '-c', command], {
+        cwd: root, env: {}, encoding: 'utf8',
+        input: JSON.stringify({ cwd, conversationId, transcriptPath, ...payload }),
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toBe('');
+      return result.stdout;
+    }
+
+    invoke('SessionStart', 'default');
+    // First Stop at 18 MiB stays non-blocking (empty Antigravity Stop output, no request.json) and queues pending advisory.
+    expect(invoke('Stop', 'default', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN' })).toBe('');
+    expect(existsSync(seatResetRequestPath(identity))).toBe(false);
+
+    // Subagent and unrelated conversation PreInvocation must NOT consume the advisor's pending advisory.
+    expect(invoke('UserPromptSubmit', 'inbox', {
+      hookEventName: 'PreInvocation', conversationId: 'child-conv', parentConversationId: conversationId, transcriptPath: undefined,
+    })).toBe('');
+    expect(invoke('UserPromptSubmit', 'inbox', {
+      hookEventName: 'PreInvocation', conversationId: 'other-conv', transcriptPath: undefined,
+    })).toBe('');
+
+    // Next foreground PreInvocation (even without transcriptPath) delivers the advisory once via injectSteps.
+    const injected = invoke('UserPromptSubmit', 'inbox', {
+      hookEventName: 'PreInvocation', invocationNum: 0, transcriptPath: undefined,
+    });
+    expect(JSON.parse(injected)).toEqual({
+      injectSteps: [{
+        systemMessage: {
+          systemMessage: '[ContextMeter] seat=advisor transcript_mib=18.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+        },
+      }],
+    });
+
+    // Subsequent PreInvocation and Stop in the same segment stay silent.
+    expect(invoke('UserPromptSubmit', 'inbox', { hookEventName: 'PreInvocation', invocationNum: 1 })).toBe('');
+    writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 2000 })}\n`, 20 * mib);
+    expect(invoke('Stop', 'default', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN' })).toBe('');
+    expect(invoke('UserPromptSubmit', 'inbox', { hookEventName: 'PreInvocation', invocationNum: 2 })).toBe('');
+    expect(existsSync(seatResetRequestPath(identity))).toBe(false);
   });
 
   test('suppresses non-idle, ERROR, and subagent lineage while preserving resumed/forked foreground Stop', () => {

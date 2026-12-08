@@ -1,17 +1,22 @@
 /** Stop publishes the evidence checkpoint and reports notices; it never grants publication permission. */
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { createHash } from 'crypto';
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { join, relative } from 'path';
 import { HOST_ADAPTERS } from './host-adapter';
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
 import { collectProtectedPathNotice } from './protected-path-notice';
 import { publishCheckpointFromLedger } from '../../effects/evidence/checkpoint-store';
 import type { StateInputCollector } from '../../effects/loop/state-input-collector';
+import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
 import {
   SEAT_RESET_TRANSCRIPT_BYTES, seatResetDirectory, seatResetIdentity, seatResetReason,
   type ResetSeat, type SeatResetIdentity,
 } from '../../core/board/seat-reset';
-import { readSeatSession, readTranscriptBytes, seatResetRequestState, writeSeatResetRequest } from '../../effects/board/seat-reset';
+import {
+  readSeatSession, readTranscriptBytes, seatResetRequestState, writeSeatResetRequest,
+  type SeatSessionRecord,
+} from '../../effects/board/seat-reset';
 
 const MIB = 1024 * 1024;
 
@@ -73,7 +78,7 @@ export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
   const { handoff } = HOST_ADAPTERS[opts.identity.host].capabilities;
   if (!handoff) return codexNotices(repoRoot, env);
   const relaunch = handoff === 'relaunch';
-  const reset = seatReset(opts.payload, env, now, relaunch, opts.identity.host);
+  const reset = seatReset(opts.payload, env, now, relaunch, opts.identity.host, opts.identity.sessionId);
   if ('block' in reset) return reset.block;
   return claudeNotices(repoRoot, env, reset.notices);
 }
@@ -89,10 +94,20 @@ interface SoftWarnMarker {
   readonly warned_at: string;
   readonly session_started_at: string | null;
   readonly session_id: string | null;
+  readonly delivered_at: string | null;
+  readonly pending_advisory: string | null;
 }
 
-function softWarnMarkerPath(identity: SeatResetIdentity): string {
-  return `${seatResetDirectory(identity)}/soft-warn.json`;
+const SOFT_WARN_PREFIX = 'soft-warn-';
+const SOFT_WARN_SUFFIX = '.json';
+
+function softWarnMarkerKey(transcript: string, sessionId: string | null): string {
+  const input = sessionId ? `${transcript}\0${sessionId}` : transcript;
+  return createHash('sha256').update(input).digest('hex').slice(0, 16);
+}
+
+function softWarnMarkerPath(identity: SeatResetIdentity, transcript: string, sessionId: string | null): string {
+  return `${seatResetDirectory(identity)}/${SOFT_WARN_PREFIX}${softWarnMarkerKey(transcript, sessionId)}${SOFT_WARN_SUFFIX}`;
 }
 
 function isSafeSeatDirectory(directory: string): boolean {
@@ -104,9 +119,7 @@ function isSafeSeatDirectory(directory: string): boolean {
   }
 }
 
-function readSoftWarnMarker(identity: SeatResetIdentity): SoftWarnMarker | null {
-  const path = softWarnMarkerPath(identity);
-  if (!isSafeSeatDirectory(seatResetDirectory(identity))) return null;
+function parseSoftWarnMarker(path: string): SoftWarnMarker | null {
   if (lstatSync(path, { throwIfNoEntry: false })?.isFile() !== true) return null;
   let value: unknown;
   try {
@@ -120,12 +133,16 @@ function readSoftWarnMarker(identity: SeatResetIdentity): SoftWarnMarker | null 
     warned_at: warnedAt,
     session_started_at: sessionStartedAt = null,
     session_id: sessionId = null,
+    delivered_at: deliveredAt = null,
+    pending_advisory: pendingAdvisory = null,
   } = value as Record<string, unknown>;
   if (
     typeof transcriptPath !== 'string' || transcriptPath === ''
     || typeof warnedAt !== 'string' || !Number.isFinite(Date.parse(warnedAt))
     || (sessionStartedAt !== null && (typeof sessionStartedAt !== 'string' || !Number.isFinite(Date.parse(sessionStartedAt))))
     || (sessionId !== null && typeof sessionId !== 'string')
+    || (deliveredAt !== null && (typeof deliveredAt !== 'string' || !Number.isFinite(Date.parse(deliveredAt))))
+    || (pendingAdvisory !== null && typeof pendingAdvisory !== 'string')
   ) {
     return null;
   }
@@ -134,39 +151,63 @@ function readSoftWarnMarker(identity: SeatResetIdentity): SoftWarnMarker | null 
     warned_at: warnedAt,
     session_started_at: sessionStartedAt,
     session_id: sessionId,
+    delivered_at: deliveredAt,
+    pending_advisory: pendingAdvisory,
   };
 }
 
-/** True when the soft-watermark advisory was already emitted in the active session segment for this transcript. */
-function softWarnEmittedForSegment(identity: SeatResetIdentity, transcript: string): boolean {
-  const marker = readSoftWarnMarker(identity);
-  if (marker === null || marker.transcript_path !== transcript) return false;
+function readSoftWarnMarkerAt(identity: SeatResetIdentity, path: string): SoftWarnMarker | null {
+  if (!isSafeSeatDirectory(seatResetDirectory(identity))) return null;
+  return parseSoftWarnMarker(path);
+}
+
+/** Match session.json only when it belongs to this Stop's own transcript and session. */
+function matchingSegmentSession(
+  identity: SeatResetIdentity,
+  transcript: string,
+  sessionId: string | null,
+): SeatSessionRecord | null {
   const session = readSeatSession(identity);
+  if (session === null || session.transcriptPath !== transcript) return null;
+  if (sessionId !== null && sessionId !== '' && session.sessionId !== null && session.sessionId !== '' && session.sessionId !== sessionId) {
+    return null;
+  }
+  return session;
+}
+
+function isMarkerActiveForSegment(
+  identity: SeatResetIdentity,
+  marker: SoftWarnMarker,
+  transcript: string,
+  sessionId: string | null,
+): boolean {
+  if (marker.transcript_path !== transcript) return false;
+  if (sessionId !== null && sessionId !== '' && marker.session_id !== null && marker.session_id !== '' && marker.session_id !== sessionId) {
+    return false;
+  }
+  const session = matchingSegmentSession(identity, transcript, sessionId);
   if (session !== null) {
-    if (marker.session_started_at !== null && marker.session_id !== session.sessionId) return false;
     const reference = marker.session_started_at ?? marker.warned_at;
     if (Date.parse(session.startedAt) > Date.parse(reference)) return false;
   }
   return true;
 }
 
-function recordSoftWarnMarker(identity: SeatResetIdentity, transcript: string, now: Date): void {
+/** True when the soft-watermark advisory was already recorded in the active segment for this transcript and session. */
+function softWarnRecordedForSegment(identity: SeatResetIdentity, transcript: string, sessionId: string | null): boolean {
+  const marker = readSoftWarnMarkerAt(identity, softWarnMarkerPath(identity, transcript, sessionId));
+  return marker !== null && isMarkerActiveForSegment(identity, marker, transcript, sessionId);
+}
+
+function writeSoftWarnMarkerAt(identity: SeatResetIdentity, path: string, record: SoftWarnMarker): void {
   const directory = seatResetDirectory(identity);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (!isSafeSeatDirectory(directory)) {
     throw new Error('The seat reset directory has a symbolic link.');
   }
-  const path = softWarnMarkerPath(identity);
   if (lstatSync(path, { throwIfNoEntry: false })?.isFile() === false) {
     throw new Error('The seat soft-warn marker path is not a regular file.');
   }
-  const session = readSeatSession(identity);
-  const record: SoftWarnMarker = {
-    transcript_path: transcript,
-    warned_at: now.toISOString(),
-    session_started_at: session?.startedAt ?? null,
-    session_id: session?.sessionId ?? null,
-  };
   const temporaryDirectory = mkdtempSync(join(directory, '.soft-warn-'));
   const temporary = join(temporaryDirectory, 'soft-warn.json');
   try {
@@ -174,6 +215,108 @@ function recordSoftWarnMarker(identity: SeatResetIdentity, transcript: string, n
     renameSync(temporary, path);
   } finally {
     rmSync(temporaryDirectory, { recursive: true, force: true });
+  }
+}
+
+function recordSoftWarnMarker(
+  identity: SeatResetIdentity,
+  transcript: string,
+  sessionId: string | null,
+  now: Date,
+  options: { readonly pendingAdvisory: string | null },
+): void {
+  const session = matchingSegmentSession(identity, transcript, sessionId);
+  const path = softWarnMarkerPath(identity, transcript, sessionId);
+  const record: SoftWarnMarker = {
+    transcript_path: transcript,
+    warned_at: now.toISOString(),
+    session_started_at: session?.startedAt ?? null,
+    session_id: sessionId || null,
+    delivered_at: options.pendingAdvisory === null ? now.toISOString() : null,
+    pending_advisory: options.pendingAdvisory,
+  };
+  writeSoftWarnMarkerAt(identity, path, record);
+}
+
+function findPendingAntigravityMarker(
+  identity: SeatResetIdentity,
+  transcript: string,
+  sessionId: string | null,
+): { readonly path: string; readonly marker: SoftWarnMarker } | null {
+  const directory = seatResetDirectory(identity);
+  if (!isSafeSeatDirectory(directory)) return null;
+  if (transcript !== '') {
+    const directPath = softWarnMarkerPath(identity, transcript, sessionId);
+    const direct = parseSoftWarnMarker(directPath);
+    if (
+      direct !== null
+      && direct.delivered_at === null
+      && direct.pending_advisory !== null
+      && isMarkerActiveForSegment(identity, direct, transcript, sessionId)
+    ) {
+      return { path: directPath, marker: direct };
+    }
+  }
+  if (!sessionId) return null;
+  let entries: string[];
+  try {
+    entries = readdirSync(directory);
+  } catch {
+    return null;
+  }
+  for (const name of entries.sort()) {
+    if (!name.startsWith(SOFT_WARN_PREFIX) || !name.endsWith(SOFT_WARN_SUFFIX)) continue;
+    const candidatePath = `${directory}/${name}`;
+    const marker = parseSoftWarnMarker(candidatePath);
+    if (
+      marker !== null
+      && marker.session_id === sessionId
+      && marker.delivered_at === null
+      && marker.pending_advisory !== null
+      && isMarkerActiveForSegment(identity, marker, marker.transcript_path, sessionId)
+    ) {
+      return { path: candidatePath, marker };
+    }
+  }
+  return null;
+}
+
+/**
+ * Antigravity Stop protocol does not inject non-blocking context, so Stop queues one pending
+ * soft-watermark advisory per segment and PreInvocation (UserPromptSubmit.inbox) delivers and
+ * marks it delivered once. All other hosts return immediately without touching disk.
+ */
+export function consumeAntigravitySoftWarnAdvisory(
+  context: Pick<HookHandlerContext, 'identity' | 'payload' | 'env' | 'now'>,
+): HookHandlerResult {
+  if (context.identity.host !== 'antigravity') return { exitCode: 0 };
+  const sessionId = payloadString(context.payload, 'session_id') || context.identity.sessionId || null;
+  const parentConversationId = payloadString(context.payload, 'parent_conversation_id');
+  const rootConversationId = payloadString(context.payload, 'root_conversation_id');
+  if (
+    parentConversationId !== ''
+    || (rootConversationId !== '' && rootConversationId !== (sessionId ?? ''))
+  ) {
+    return { exitCode: 0 };
+  }
+  try {
+    const identity = seatResetIdentity(context.env);
+    if (identity === null) return { exitCode: 0 };
+    const transcript = payloadString(context.payload, 'transcript_path');
+    const found = findPendingAntigravityMarker(identity, transcript, sessionId);
+    if (found === null) return { exitCode: 0 };
+    const { state } = seatResetRequestState(identity, found.marker.transcript_path);
+    if (state !== 'closed') return { exitCode: 0 };
+    const advisory = found.marker.pending_advisory!;
+    writeSoftWarnMarkerAt(identity, found.path, {
+      ...found.marker,
+      delivered_at: context.now.toISOString(),
+      pending_advisory: null,
+    });
+    return { exitCode: 0, additionalContext: advisory };
+  } catch {
+    // Advisory delivery on PreInvocation must never block a turn.
+    return { exitCode: 0 };
   }
 }
 
@@ -187,10 +330,18 @@ function formatContextMeterAdvisory(seat: ResetSeat, transcriptBytes: number): s
 /**
  * A reset seat whose transcript reaches the 32 MiB size bound records a request and asks for a handoff.
  * Between 16 MiB and 32 MiB, it emits one non-blocking ContextMeter advisory per session segment without
- * writing request.json. Claude and Pi ask once per session segment; Antigravity repeats an open hard-reset
- * request once per user turn until the peer releases it or the seat starts a new segment.
+ * writing request.json. Claude and Pi deliver at Stop; Antigravity queues a pending advisory at Stop and
+ * delivers it on the next foreground PreInvocation. Antigravity repeats an open hard-reset request once
+ * per user turn until the peer releases it or the seat starts a new segment.
  */
-function seatReset(payload: HookPayload, env: NodeJS.ProcessEnv, now: Date, relaunch: boolean, host: HookIdentity['host']): { readonly block: StopHandlerResult } | { readonly notices: readonly StopNotice[] } {
+function seatReset(
+  payload: HookPayload,
+  env: NodeJS.ProcessEnv,
+  now: Date,
+  relaunch: boolean,
+  host: HookIdentity['host'],
+  identitySessionId: string | null,
+): { readonly block: StopHandlerResult } | { readonly notices: readonly StopNotice[] } {
   const resetHost = host === 'codex' ? 'claude' : host;
   try {
     const identity = seatResetIdentity(env);
@@ -198,8 +349,9 @@ function seatReset(payload: HookPayload, env: NodeJS.ProcessEnv, now: Date, rela
     if (identity === null || transcript === '') return { notices: [] };
     const { state } = seatResetRequestState(identity, transcript);
     if (state === 'released' || (state === 'open' && !relaunch)) return { notices: [] };
+    const sessionId = payloadString(payload, 'session_id') || identitySessionId || null;
     const bytes = relaunch
-      ? readAntigravityTranscriptBytes(payloadString(payload, 'session_id'), transcript, env)
+      ? readAntigravityTranscriptBytes(sessionId ?? '', transcript, env)
       : readTranscriptBytes(transcript);
     if (bytes === null) return { notices: [] };
     if (bytes >= SEAT_RESET_TRANSCRIPT_BYTES) {
@@ -208,9 +360,12 @@ function seatReset(payload: HookPayload, env: NodeJS.ProcessEnv, now: Date, rela
       return { block: { exitCode: 2, stdout: '', stderr: `${message}\n` } };
     }
     if (bytes >= SEAT_RESET_SOFT_WARN_BYTES && state === 'closed') {
-      if (softWarnEmittedForSegment(identity, transcript)) return { notices: [] };
-      recordSoftWarnMarker(identity, transcript, now);
-      return { notices: [{ content: formatContextMeterAdvisory(identity.seat, bytes) }] };
+      if (softWarnRecordedForSegment(identity, transcript, sessionId)) return { notices: [] };
+      const advisory = formatContextMeterAdvisory(identity.seat, bytes);
+      recordSoftWarnMarker(identity, transcript, sessionId, now, {
+        pendingAdvisory: relaunch ? advisory : null,
+      });
+      return { notices: [{ content: advisory }] };
     }
     return { notices: [] };
   } catch (error) {

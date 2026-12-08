@@ -1,7 +1,7 @@
 import { buildSessionStartSections, EDIT_GUARD_SCOPE_SECTION } from './session-context';
 import { runMutationGuard } from './mutation-guard';
 import { runBashMutationGuard } from './mutation-bash';
-import { runStopHandler } from './stop-handler';
+import { consumeAntigravitySoftWarnAdvisory, runStopHandler } from './stop-handler';
 import { HOST_ADAPTERS } from './host-adapter';
 import { runReturnChannel } from './return-channel';
 import { runQuestionGuard } from './question-guard';
@@ -167,8 +167,8 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
     }),
   },
   // The inbox route stays installed: removing it changes the Codex adapter entry order, which asks for trust again.
-  // The architecture notice runs once at SessionStart, so a prompt turn does no work.
-  noop: { id: 'noop', run: () => ({ exitCode: 0 }) },
+  // Claude/Codex/Pi do no work here; Antigravity PreInvocation delivers any pending soft-watermark Stop advisory once.
+  noop: { id: 'noop', run: (context: HookHandlerContext) => consumeAntigravitySoftWarnAdvisory(context) },
   stop: {
     id: 'stop',
     run: (context: HookHandlerContext) => textResult(runStopHandler({
