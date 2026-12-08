@@ -301,8 +301,8 @@ A local Herdr Bot runs `rh publication merge` in its shell. A cloud-only Bot run
 
 ## Hooks
 
-The installed adapter binds 6 public hook routes: Claude installs 5 and Codex
-installs 5. The route tuple `event + routeId + matcher` is
+`src/cli/hook/route-registry.ts` defines the public hook routes. Claude and
+Antigravity install 7, Pi installs 6 and Codex installs 5. The route tuple `event + routeId + matcher` is
 the stable contract; each tuple binds exactly one typed in-process handler. The
 route table, with a Host column, is in
 [`docs/reference-configs/hook-operations.md`](reference-configs/hook-operations.md#hook-authority-map).
@@ -463,8 +463,10 @@ with `core`; `obsidian-memory` installs with `strategy-memory`, and
 `repo-harness-architecture` installs with `architecture`. Both host switches
 prohibit implicit invocation, so a model runs an explicit-only skill only when
 the operator names it.
-External runtime skills remain user-owned. `mermaid` supplies diagram review.
-repo-harness does not vendor or edit it. The seven fleet personas remain separate from skills.
+`mermaid` is an external skill for diagram review. rh stages it, records its
+copies and projects its host links, and does not edit its content. The three
+fleet roles (`explorer`, `deep-reasoner`, `harness-evaluator`) remain separate
+from skills.
 Ordinary tasks use a scoped brief and PR description. PRD/Sprint/Goal are optional
 product workflows. `merge-gate` is a CLI judge and has no packaged SKILL.md.
 
