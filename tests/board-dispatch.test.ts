@@ -9,8 +9,10 @@ import {
   FAST_EXECUTION_MODE_LINE,
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
+  extractAdrAppliesTo,
   extractIssueVerificationCommands,
   matchModuleAdrPaths,
+  redactDispatchVerificationCommand,
   renderDispatchInputDocument,
 } from '../src/core/board/dispatch-input';
 import { ADVISOR_PLAN_HEADER, decodeIssueComments } from '../src/core/board/source';
@@ -2580,4 +2582,301 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
   } finally {
     rmSync(dryCase.base, { recursive: true, force: true });
   }
+});
+
+test('dispatch-input redacts .netrc passwords across body/comments/parent and preserves bundled sections after quoted shell assignments (#4183 R1)', async () => {
+  expect(redactDispatchVerificationCommand('API_TOKEN="dummy" bun run check:type')).toBe('API_TOKEN=[REDACTED] bun run check:type');
+  expect(redactDispatchVerificationCommand("API_TOKEN='a b' SECRET_KEY=\"x\\\"y\" bun test --timeout 60000")).toBe(
+    'API_TOKEN=[REDACTED] SECRET_KEY=[REDACTED] bun test --timeout 60000',
+  );
+  expect(redactDispatchVerificationCommand('API_TOKEN=unquoted_secret bun run check:type')).toBe('API_TOKEN=[REDACTED] bun run check:type');
+  expect(redactDispatchVerificationCommand('curl -H "X-API-Key: header-secret" https://example.invalid')).toBe(
+    'curl -H "X-API-Key: [REDACTED]" https://example.invalid',
+  );
+
+  // P1-dispatch-netrc-password + P1-dispatch-redaction-truncates-brief end-to-end through executeDispatch on a bundled unit.
+  const capturedDocs: string[] = [];
+  const bundlePlanComment = comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
+    protocol: 3,
+    kind: 'repo-harness.plan',
+    merge_order: [[101, 102], 103],
+    holds: [{ issue: 103, reason: 'waits for API_TOKEN="hold-dummy" confirmation' }],
+    seat_limits: { worker: 2 },
+  })}\n\`\`\``);
+  const bundleParent: BoardParentReadV1 = {
+    repository: { database_id: 1, name_with_owner: 'o/r', default_branch: 'main' },
+    parent: {
+      number: 100,
+      title: 'parent',
+      url: '',
+      state: 'open',
+      labels: [],
+      milestone: null,
+      comments: { truncated: false, comments: [coordinator, bundlePlanComment] },
+    },
+    sub_issues: [
+      issue(101, { labels: ['route:important_deep', 'tier:medium', 'module:capability.organization.board'] }),
+      issue(102, { labels: ['route:important_deep', 'tier:medium', 'module:capability.organization.board'] }),
+      issue(103, { labels: ['route:important_deep', 'tier:medium', 'module:capability.organization.board'] }),
+    ],
+    repair_candidates: [],
+  };
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: bundleParent });
+  const parentComments = {
+    truncated: false,
+    comments: [
+      {
+        url: 'https://github.com/o/r/issues/10#issuecomment-801',
+        created_at: '2026-12-09T01:00:00Z',
+        author_association: 'OWNER',
+        body: [
+          'repo-harness decision',
+          'Re: parent',
+          'Decision: reject machine example.invalid login alice password synthetic-parent-netrc and run API_TOKEN="parent-dummy" bun run check:type',
+          'Why: I1 redaction parity',
+          'Applies to: #101, #102',
+        ].join('\n'),
+      },
+    ],
+  };
+
+  const started = await executeDispatch(plan, { ...context, parent_comments: parentComments }, {
+    startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
+    comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-200`,
+    readIssueDocument: issueNumber => (
+      issueNumber === 101
+        ? {
+          status: 'observed',
+          issue: 101,
+          title: 'First bundled child',
+          body: [
+            '## Goal',
+            'First bundled child body text.',
+            'machine example.invalid login alice password synthetic-body-netrc',
+            '',
+            '## Acceptance',
+            '- Verify: `API_TOKEN="dummy" bun run check:type`',
+            '- Keep subsequent acceptance bullets intact.',
+            '',
+            '## Out of scope',
+            '- Keep #101 out-of-scope intact.',
+          ].join('\n'),
+          comments: {
+            truncated: false,
+            comments: [
+              {
+                url: 'https://github.com/o/r/issues/101#issuecomment-901',
+                created_at: '2026-12-09T01:05:00Z',
+                author_association: 'OWNER',
+                body: [
+                  'Note with .netrc stanza:',
+                  'machine example.invalid',
+                  'login alice',
+                  'password synthetic-child-netrc',
+                  '',
+                  'Set API_TOKEN="comment-dummy" locally before running tests.',
+                  '',
+                  'Trailing comment paragraph stays intact.',
+                ].join('\n'),
+              },
+            ],
+          },
+        }
+        : {
+          status: 'observed',
+          issue: 102,
+          title: 'Second bundled child',
+          body: '## Goal\nSecond bundled child body text.\n\n## Acceptance\n- Verify: `bun run check:state-boundaries`',
+          comments: { truncated: false, comments: [] },
+        }
+    ),
+    writeDispatchInputFile: (_worktreePath, leadIssue, content) => {
+      capturedDocs.push(content);
+      return `/tmp/wt-${leadIssue}/.repo-harness/dispatch-input/${leadIssue}.md`;
+    },
+    resolveSpace: () => ({ id: 's1', tabs: [] }),
+    placePane: () => {},
+    launch: async () => ({ argv: ['agent'], tab: 'tab', runtime: 'claude' }),
+  });
+
+  expect(started.map(entry => entry.issue)).toEqual([101, 102]);
+  expect(capturedDocs).toHaveLength(1);
+  const doc = capturedDocs[0]!;
+  for (const secret of [
+    'synthetic-body-netrc',
+    'synthetic-child-netrc',
+    'synthetic-parent-netrc',
+    '"dummy"',
+    'hold-dummy',
+    'parent-dummy',
+    'comment-dummy',
+  ]) {
+    expect(doc).not.toContain(secret);
+  }
+  expect(doc).toContain('machine example.invalid login alice password [REDACTED]');
+  expect(doc).toContain('password [REDACTED]');
+  expect(doc).toContain('- #103: waits for API_TOKEN=[REDACTED] confirmation');
+  expect(doc).toContain('- #101: `API_TOKEN=[REDACTED] bun run check:type`');
+  expect(doc).toContain('- #102: `bun run check:state-boundaries`');
+  expect(doc).toContain('## Bundle Issues');
+  expect(doc).toContain('### Issue #101: First bundled child');
+  expect(doc).toContain('First bundled child body text.');
+  expect(doc).toContain('- Keep subsequent acceptance bullets intact.');
+  expect(doc).toContain('- Keep #101 out-of-scope intact.');
+  expect(doc).toContain('Set API_TOKEN=[REDACTED] locally before running tests.');
+  expect(doc).toContain('Trailing comment paragraph stays intact.');
+  expect(doc).toContain('### Issue #102: Second bundled child');
+  expect(doc).toContain('Second bundled child body text.');
+  expect(doc).toContain('Why: I1 redaction parity');
+});
+
+test('dispatch-input validates comment authority, AST verification extraction, and YAML ADR frontmatter (#4183 R1 P2)', () => {
+  // P2-dispatch-adr-frontmatter: quoted appliesTo keys and multiline flow lists parse identically to YAML frontmatter.
+  const quotedKeyAdr = '---\nschemaVersion: archcontext.adr/v1\n"appliesTo":\n  - capability.organization.board\n---\n# Quoted\n';
+  const multilineFlowAdr = [
+    '---',
+    'schemaVersion: archcontext.adr/v1',
+    "'appliesTo': [",
+    '  capability.organization.board,',
+    '  capability.verification.evals-checks',
+    ']',
+    '---',
+    '# Flow',
+  ].join('\n');
+  const invalidScalarAdr = '---\nschemaVersion: archcontext.adr/v1\nappliesTo: capability.organization.board\n---\n# Invalid\n';
+  expect(extractAdrAppliesTo(quotedKeyAdr)).toEqual(['capability.organization.board']);
+  expect(extractAdrAppliesTo(multilineFlowAdr)).toEqual(['capability.organization.board', 'capability.verification.evals-checks']);
+  expect(extractAdrAppliesTo(invalidScalarAdr)).toEqual([]);
+  expect(matchModuleAdrPaths([
+    { path: 'docs/adr/ADR-0010-quoted.md', content: quotedKeyAdr },
+    { path: 'docs/adr/ADR-0011-flow.md', content: multilineFlowAdr },
+    { path: 'docs/adr/ADR-0012-scalar.md', content: invalidScalarAdr },
+  ], ['capability.organization.board'])).toEqual([
+    'docs/adr/ADR-0010-quoted.md',
+    'docs/adr/ADR-0011-flow.md',
+  ]);
+
+  // P2-dispatch-verification-extraction: label + fenced shell block extracted; list-nested fences and HTML comments ignored.
+  const mdBody = [
+    '<!--',
+    'Test: fake-in-html-comment',
+    '-->',
+    '<!-- Verify: fake-inline-html -->',
+    '- Example log:',
+    '',
+    '  ```text',
+    '  Test: fake-in-list-fence',
+    '  Verify: also-fake-in-list-fence',
+    '  ```',
+    '',
+    'Test:',
+    '',
+    '```bash',
+    'bun run check:type',
+    '```',
+    '',
+    '- **Verify:**',
+    '  ```sh',
+    '  API_TOKEN="dummy" bun run test:files tests/board-dispatch.test.ts',
+    '  ```',
+  ].join('\n');
+  expect(extractIssueVerificationCommands(mdBody)).toEqual([
+    'bun run check:type',
+    'API_TOKEN="dummy" bun run test:files tests/board-dispatch.test.ts',
+  ]);
+
+  // P2-dispatch-comment-authority: validate child decision/scope-change fields + bundle coverage and mark unverified/advisor authority.
+  const doc = renderDispatchInputDocument({
+    parent: 4180,
+    lead_issue: 4183,
+    bundle_issues: [4183],
+    route_class: 'important_deep',
+    tier: 'medium',
+    branch: 'feat/4183',
+    claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
+    coordinator: 'https://github.com/o/r/issues/4180#issuecomment-1',
+    plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
+    parent_comments: {
+      truncated: false,
+      comments: [
+        {
+          url: 'https://github.com/o/r/issues/4180#issuecomment-20',
+          created_at: '2026-12-09T01:00:00Z',
+          author_association: 'OWNER',
+          body: 'repo-harness decision\nRe: parent\nDecision: advisor proposed split\nWhy: waiting for coordinator\nApplies to: #4183\nSeat: advisor t62a',
+        },
+        {
+          url: 'https://github.com/o/r/issues/4180#issuecomment-21',
+          created_at: '2026-12-09T01:01:00Z',
+          author_association: 'OWNER',
+          body: 'repo-harness decision\nRe: parent\nDecision: keep single helper\nWhy: reuse guards\nApplies to: #4183',
+        },
+      ],
+    },
+    issues: [
+      {
+        status: 'observed',
+        issue: 4183,
+        title: 'Authority checks',
+        body: mdBody,
+        comments: {
+          truncated: false,
+          comments: [
+            {
+              url: 'https://github.com/o/r/issues/4183#issuecomment-30',
+              created_at: '2026-12-09T01:02:00Z',
+              author_association: 'OWNER',
+              body: 'repo-harness decision\nRe: parent\nDecision: advisor child proposal\nWhy: advisory only\nApplies to: #4183\nSeat: advisor t62a',
+            },
+            {
+              url: 'https://github.com/o/r/issues/4183#issuecomment-31',
+              created_at: '2026-12-09T01:03:00Z',
+              author_association: 'OWNER',
+              body: 'repo-harness decision\nDecision: missing required Re/Why/Applies to',
+            },
+            {
+              url: 'https://github.com/o/r/issues/4183#issuecomment-32',
+              created_at: '2026-12-09T01:04:00Z',
+              author_association: 'OWNER',
+              body: 'repo-harness decision\nRe: parent\nDecision: unrelated bundle\nWhy: wrong issue\nApplies to: #9999',
+            },
+            {
+              url: 'https://github.com/o/r/issues/4183#issuecomment-33',
+              created_at: '2026-12-09T01:05:00Z',
+              author_association: 'OWNER',
+              body: 'repo-harness scope change\nDelta: malformed without protocol fields',
+            },
+            {
+              url: 'https://github.com/o/r/issues/4183#issuecomment-34',
+              created_at: '2026-12-09T01:06:00Z',
+              author_association: 'OWNER',
+              body: 'repo-harness scope change\nRe: coordinator decision\nChanged: Do -> other issue\nWhy: unrelated\nAffects: #9999',
+            },
+            {
+              url: 'https://github.com/o/r/issues/4183#issuecomment-35',
+              created_at: '2026-12-09T01:07:00Z',
+              author_association: 'OWNER',
+              body: 'repo-harness scope change\nRe: coordinator decision\nChanged: Do -> narrow scope\nWhy: verified\nAffects: #4183',
+            },
+          ],
+        },
+      },
+    ],
+    adr_paths: [],
+  });
+
+  expect(doc).toContain('- [advisor proposal] [coordinator authority unverified] 2026-12-09T01:00:00Z (https://github.com/o/r/issues/4180#issuecomment-20)');
+  expect(doc).toContain('- [decision] [coordinator authority unverified] 2026-12-09T01:01:00Z (https://github.com/o/r/issues/4180#issuecomment-21)');
+  expect(doc).toContain('- [advisor proposal] [coordinator authority unverified] 2026-12-09T01:02:00Z (https://github.com/o/r/issues/4183#issuecomment-30)');
+  expect(doc).toContain('- [scope change] [coordinator authority unverified] 2026-12-09T01:07:00Z (https://github.com/o/r/issues/4183#issuecomment-35)');
+  expect(doc).not.toContain('missing required Re/Why/Applies to');
+  expect(doc).not.toContain('unrelated bundle');
+  expect(doc).not.toContain('malformed without protocol fields');
+  expect(doc).not.toContain('Do -> other issue');
+
+  const verifySection = doc.slice(doc.indexOf('## Verification Commands'), doc.indexOf('## Bundle Issues'));
+  expect(verifySection).toContain('- #4183: `bun run check:type`');
+  expect(verifySection).toContain('- #4183: `API_TOKEN=[REDACTED] bun run test:files tests/board-dispatch.test.ts`');
+  expect(verifySection).not.toContain('fake-in-html-comment');
+  expect(verifySection).not.toContain('fake-in-list-fence');
 });
