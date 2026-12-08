@@ -35,6 +35,7 @@ describe('verify command', () => {
       }
       for (const [route, args] of [
         [[], ['--test', 'tests/a b.test.ts', '--base', 'plan', '--help', '-h']],
+        [[], ['--compact', '--test', 'tests/a b.test.ts']],
         [[], []],
         [['plan'], ['validate', '--repo', root, '--help']],
         [['plan'], ['evaluate', '--report-file', 'a b.json', '-h']],
