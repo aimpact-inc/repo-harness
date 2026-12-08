@@ -111,6 +111,7 @@ export function matchModuleAdrPaths(adrs: readonly DispatchAdrSourceV1[], module
 const VERIFY_LABEL_PREFIX = /^\s*(?:test|verify|verification|验证|测试)\s*[:：]\s*/iu;
 const VERIFY_BARE_LABEL = /^\s*(?:test|verify|verification|验证|测试)\s*$/iu;
 type PhrasingSegment = { readonly kind: 'text' | 'code'; readonly value: string };
+interface ParagraphLine { readonly segments: PhrasingSegment[]; start: number; end: number; }
 
 function plainTextOf(node: Nodes): string {
   if (node.type === 'text' || node.type === 'inlineCode') return node.value;
@@ -118,31 +119,57 @@ function plainTextOf(node: Nodes): string {
   return 'children' in node ? node.children.map(plainTextOf).join('') : '';
 }
 
-function paragraphLines(paragraph: Paragraph, source: string): readonly (readonly PhrasingSegment[])[] {
-  const lines: PhrasingSegment[][] = [[]];
-  const pushText = (raw: string): void => {
+function markLineSpan(line: ParagraphLine, start: number | undefined, end: number | undefined): void {
+  if (start === undefined || end === undefined || end <= start) return;
+  if (line.start === -1 || start < line.start) line.start = start;
+  if (end > line.end) line.end = end;
+}
+
+function paragraphLines(paragraph: Paragraph, source: string): readonly ParagraphLine[] {
+  const newLine = (): ParagraphLine => ({ segments: [], start: -1, end: -1 });
+  const lines: ParagraphLine[] = [newLine()];
+  const pushText = (raw: string, start?: number, end?: number): void => {
     const parts = raw.split('\n');
+    const rawSlice = start !== undefined && end !== undefined && end > start ? source.slice(start, end) : null;
+    const rawParts = rawSlice === null ? null : rawSlice.split('\n');
+    const exactOffsets = rawParts !== null && rawParts.length === parts.length;
+    let rawCursor = start ?? -1;
     for (let i = 0; i < parts.length; i += 1) {
-      if (i > 0) lines.push([]);
-      if (parts[i] !== '') lines[lines.length - 1]!.push({ kind: 'text', value: parts[i]! });
+      if (i > 0) lines.push(newLine());
+      const partStart = exactOffsets ? rawCursor : start;
+      const partEnd = exactOffsets ? rawCursor + rawParts![i]!.length : end;
+      if (exactOffsets) rawCursor = partEnd! + 1;
+      if (parts[i] !== '') {
+        const current = lines[lines.length - 1]!;
+        current.segments.push({ kind: 'text', value: parts[i]! });
+        markLineSpan(current, partStart, partEnd);
+      }
     }
   };
   const visit = (node: Nodes): void => {
-    if (node.type === 'html') { const visible = node.value.replace(/<!--[\s\S]*?(?:-->|$)/gu, ''); if (visible !== '') pushText(visible); return; }
-    if (node.type === 'text') { pushText(node.value); return; }
-    if (node.type === 'break') { lines.push([]); return; }
-    if (node.type === 'inlineCode') { lines[lines.length - 1]!.push({ kind: 'code', value: node.value }); return; }
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (node.type === 'html') { const visible = node.value.replace(/<!--[\s\S]*?(?:-->|$)/gu, ''); if (visible !== '') pushText(visible, start, end); return; }
+    if (node.type === 'text') { pushText(node.value, start, end); return; }
+    if (node.type === 'break') { lines.push(newLine()); return; }
+    if (node.type === 'inlineCode') {
+      const current = lines[lines.length - 1]!;
+      current.segments.push({ kind: 'code', value: node.value });
+      markLineSpan(current, start, end);
+      return;
+    }
     if (node.type === 'emphasis' || node.type === 'strong') {
-      const atLineStart = lines[lines.length - 1]!.every(seg => seg.kind === 'text' && seg.value.trim() === '');
+      const current = lines[lines.length - 1]!;
+      const atLineStart = current.segments.every(seg => seg.kind === 'text' && seg.value.trim() === '');
       const plain = atLineStart ? plainTextOf(node) : '';
       const formatsLabel = atLineStart && (VERIFY_LABEL_PREFIX.test(plain) || VERIFY_BARE_LABEL.test(plain));
       const delimLen = node.type === 'strong' ? 2 : 1;
-      const start = node.position?.start.offset;
-      const end = node.position?.end.offset;
-      if (!formatsLabel && start !== undefined && end !== undefined && end - start >= delimLen * 2) {
-        pushText(source.slice(start, start + delimLen));
+      if (formatsLabel) {
+        markLineSpan(current, start, end);
+      } else if (start !== undefined && end !== undefined && end - start >= delimLen * 2) {
+        pushText(source.slice(start, start + delimLen), start, start + delimLen);
         for (const child of node.children) visit(child);
-        pushText(source.slice(end - delimLen, end));
+        pushText(source.slice(end - delimLen, end), end - delimLen, end);
         return;
       }
     }
@@ -177,39 +204,72 @@ function parseVerificationLine(
   return joined === '' ? { kind: 'bare-label' } : { kind: 'commands', commands: [joined] };
 }
 
+function walkVerificationBlocks(
+  body: string,
+  onLine: (line: ParagraphLine, commands: readonly string[], normalized: string) => void,
+  onCode: (value: string) => void,
+): void {
+  const normalized = body.replace(/\r\n/gu, '\n');
+  if (normalized.trim() === '') return;
+  const tree = fromMarkdown(normalized);
+  const walk = (blocks: readonly Nodes[]): void => {
+    for (let i = 0; i < blocks.length; i += 1) {
+      const node = blocks[i]!;
+      if (node.type === 'paragraph') {
+        let trailingBareLabel = false;
+        for (const line of paragraphLines(node, normalized)) {
+          if (line.segments.every(seg => seg.kind === 'text' && seg.value.trim() === '')) continue;
+          const parsed = parseVerificationLine(line.segments);
+          trailingBareLabel = false;
+          if (parsed?.kind === 'bare-label') trailingBareLabel = true;
+          else if (parsed?.kind === 'commands') onLine(line, parsed.commands, normalized);
+        }
+        if (trailingBareLabel && blocks[i + 1]?.type === 'code') {
+          onCode((blocks[i + 1] as Extract<Nodes, { type: 'code' }>).value.replace(/\r\n/gu, '\n'));
+          i += 1;
+        }
+      } else if (node.type === 'list') {
+        for (const item of node.children) walk(item.children);
+      }
+    }
+  };
+  walk(tree.children);
+}
+
 /** Extract visible `Test:` / `Verify:` commands (inline or immediately following code blocks), ignoring code fences and HTML comments. */
 export function extractIssueVerificationCommands(body: string): readonly string[] {
-  const normalized = body.replace(/\r\n/gu, '\n');
-  if (normalized.trim() === '') return [];
-  const tree = fromMarkdown(normalized);
   const commands: string[] = [];
   const seen = new Set<string>();
   const addCommand = (raw: string): void => {
     const command = raw.trim();
     if (command !== '' && !seen.has(command)) { seen.add(command); commands.push(command); }
   };
-  const walkBlocks = (blocks: readonly Nodes[]): void => {
-    for (let i = 0; i < blocks.length; i += 1) {
-      const node = blocks[i]!;
-      if (node.type === 'paragraph') {
-        let trailingBareLabel = false;
-        for (const line of paragraphLines(node, normalized)) {
-          if (line.every(seg => seg.kind === 'text' && seg.value.trim() === '')) continue;
-          const parsed = parseVerificationLine(line);
-          trailingBareLabel = false;
-          if (parsed?.kind === 'bare-label') trailingBareLabel = true;
-          else if (parsed?.kind === 'commands') for (const cmd of parsed.commands) addCommand(cmd);
-        }
-        if (trailingBareLabel && blocks[i + 1]?.type === 'code') {
-          addCommand((blocks[i + 1] as Extract<Nodes, { type: 'code' }>).value.replace(/\r\n/gu, '\n'));
-          i += 1;
-        }
-      } else if (node.type === 'list') {
-        for (const item of node.children) walkBlocks(item.children);
-      }
-    }
+  walkVerificationBlocks(body, (_line, parsed) => { for (const cmd of parsed) addCommand(cmd); }, addCommand);
+  return Object.freeze(commands);
+}
+
+/**
+ * Identify verification entry source spans from raw Markdown before whole-body redaction, redact each complete entry
+ * via canonical `redactReviewInputText` before splitting its inline code spans into commands, and redact each extracted
+ * command after parsing so earlier unrelated empty assignments cannot drop later verification entries while split-span
+ * credentials retain full redaction context.
+ */
+function extractRedactedVerificationCommands(body: string): readonly string[] {
+  const commands: string[] = [];
+  const seen = new Set<string>();
+  const addCommand = (raw: string): void => {
+    const sanitized = redactField(raw).trim();
+    if (sanitized !== '' && !seen.has(sanitized)) { seen.add(sanitized); commands.push(sanitized); }
   };
-  walkBlocks(tree.children);
+  walkVerificationBlocks(
+    body,
+    (line, parsed, normalized) => {
+      const rawSource = line.start !== -1 && line.end > line.start ? normalized.slice(line.start, line.end).trim() : '';
+      if (rawSource === '') { for (const cmd of parsed) addCommand(cmd); return; }
+      for (const cmd of extractIssueVerificationCommands(redactField(rawSource))) addCommand(cmd);
+    },
+    addCommand,
+  );
   return Object.freeze(commands);
 }
 
@@ -322,13 +382,11 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
   const unitPosition = orderUnits.findIndex(unit => unit.includes(input.lead_issue) || unit.some(issue => bundleSet.has(issue)));
   const formattedOrder = orderUnits.map((unit, idx) => (idx === unitPosition ? `**${formatPlanUnit(unit)}**` : formatPlanUnit(unit)));
   const issueByNumber = new Map(input.issues.map(entry => [entry.issue, entry] as const));
-  const redactedBodyByIssue = new Map<number, string>();
-  for (const [issueNumber, read] of issueByNumber) {
-    if (read.status === 'observed') redactedBodyByIssue.set(issueNumber, redactField(read.body));
-  }
   const verificationLines = bundleIssues.flatMap((n) => {
-    const safeBody = redactedBodyByIssue.get(n);
-    return safeBody === undefined ? [] : extractIssueVerificationCommands(safeBody).flatMap(cmd => renderVerificationEntry(n, cmd));
+    const read = issueByNumber.get(n);
+    return read?.status === 'observed'
+      ? extractRedactedVerificationCommands(read.body).flatMap(cmd => renderVerificationEntry(n, cmd))
+      : [];
   });
   const adrPaths = [...new Set(input.adr_paths)].sort((l, r) => (l < r ? -1 : l > r ? 1 : 0)).map(redactField);
   const parentNotes = relevantParentComments(input.parent_comments, bundleSet);
@@ -367,7 +425,7 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
     const safeTitle = read.title ? redactField(read.title) : '';
     const heading = `### Issue #${issueNumber}${safeTitle ? `: ${safeTitle}` : ''}`;
     if (read.status === 'unavailable') { sections.push('', heading, '', `unavailable: ${redactField(read.reason)}`); continue; }
-    const safeBody = redactedBodyByIssue.get(issueNumber)!.trim();
+    const safeBody = redactField(read.body).trim();
     sections.push('', heading, '', '#### Body', '', safeBody === '' ? '(empty issue body)' : safeBody, '', '#### Relevant Comments', '');
     if (read.comments == null) { sections.push('unavailable: issue comments not available'); continue; }
     if (read.comments.truncated) sections.push(`unavailable: older comments truncated; run \`gh issue view ${issueNumber} --comments\` for full history`);
