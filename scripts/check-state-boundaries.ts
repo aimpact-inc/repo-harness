@@ -233,6 +233,9 @@ const WINDOWS_LAUNCHER_FUNCS = new Set(['resolveWindowsPathCommand', 'resolveWin
 const PI_EXECUTABLE_SPECIFIER = /(?:^|[\\/])pi-executable(?:\.[cm]?[jt]s)?$/;
 const WINDOWS_LAUNCHER_SPECIFIER = /(?:^|[\\/])process-windows-launcher(?:\.[cm]?[jt]s)?$/;
 const LAUNCH_TARGET_PROPS = new Set(['command', 'path', 'entryPath']);
+const POSIX_SHELL_NAMES = new Set(['sh', 'bash', 'zsh', 'dash', 'ash', 'ksh', 'mksh', 'csh', 'tcsh', 'fish']);
+const CMD_SHELL_NAMES = new Set(['cmd']);
+const MAX_STRING_COMBINATIONS = 64;
 const HOST_CLI_SOURCE_EXT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
 const DECLARATION_SOURCE_EXT = /\.d\.[cm]?ts$/;
 
@@ -530,84 +533,48 @@ function reverseLayerImport(repoRoot: string, source: SourceFile, specifier: str
   return null;
 }
 
-function unwrapExpression(node: Node): Node {
+function unwrapExpression(node: Node, unwrapAwait = false): Node {
   let current = node;
-  while (true) {
-    if (
-      isParenthesizedExpression(current) ||
-      isAsExpression(current) ||
-      isNonNullExpression(current) ||
-      isSatisfiesExpression(current)
-    ) {
-      current = current.expression;
-      continue;
-    }
-    return current;
+  while (
+    isParenthesizedExpression(current) || isAsExpression(current) || isNonNullExpression(current) ||
+    isSatisfiesExpression(current) || (unwrapAwait && isAwaitExpression(current))
+  ) {
+    current = current.expression;
   }
+  return current;
 }
 
-function unwrapValueExpression(node: Node): Node {
-  let current = node;
-  while (true) {
-    if (
-      isParenthesizedExpression(current) ||
-      isAsExpression(current) ||
-      isNonNullExpression(current) ||
-      isSatisfiesExpression(current) ||
-      isAwaitExpression(current)
-    ) {
-      current = current.expression;
-      continue;
-    }
-    return current;
-  }
-}
+const unwrapValueExpression = (node: Node): Node => unwrapExpression(node, true);
 
-function hasDeclareModifier(node: { readonly modifiers?: readonly Node[] }): boolean {
-  return node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.DeclareKeyword) === true;
-}
+const hasDeclareModifier = (node: { readonly modifiers?: readonly Node[] }): boolean =>
+  node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.DeclareKeyword) === true;
 
-function isFunctionLikeNode(node: Node): boolean {
-  return (
-    isFunctionDeclaration(node) ||
-    isFunctionExpression(node) ||
-    isArrowFunction(node) ||
-    isMethodDeclaration(node) ||
-    isGetAccessorDeclaration(node) ||
-    isSetAccessorDeclaration(node) ||
-    isConstructorDeclaration(node)
-  );
-}
+const isFunctionLikeNode = (node: Node): boolean =>
+  isFunctionDeclaration(node) || isFunctionExpression(node) || isArrowFunction(node) ||
+  isMethodDeclaration(node) || isGetAccessorDeclaration(node) || isSetAccessorDeclaration(node) ||
+  isConstructorDeclaration(node);
 
-function isStatementContainerNode(node: Node): node is Node & { readonly statements: readonly Node[] } {
-  return (
-    isBlock(node) ||
-    isCaseClause(node) ||
-    isDefaultClause(node) ||
-    isModuleBlock(node) ||
-    isSourceFile(node)
-  );
-}
+const isStatementContainerNode = (node: Node): node is Node & { readonly statements: readonly Node[] } =>
+  isBlock(node) || isCaseClause(node) || isDefaultClause(node) || isModuleBlock(node) || isSourceFile(node);
 
-function isLoopStatementNode(node: Node): boolean {
-  return (
-    isForStatement(node) ||
-    isForInStatement(node) ||
-    isForOfStatement(node) ||
-    isWhileStatement(node) ||
-    isDoStatement(node)
-  );
-}
+const isLoopStatementNode = (node: Node): boolean =>
+  isForStatement(node) || isForInStatement(node) || isForOfStatement(node) || isWhileStatement(node) || isDoStatement(node);
 
-function hostCliFromExecutableText(raw: string): HostCliName | null {
-  const trimmed = raw.trim().replace(/^["']|["']$/g, '');
+type ShellDialect = 'posix' | 'cmd' | 'both';
+
+function hostCliFromExecutableText(raw: string, stripQuotes: 'both' | 'none' = 'both'): HostCliName | null {
+  const trimmed = stripQuotes === 'both' ? raw.trim().replace(/^["']|["']$/g, '') : raw.trim();
   if (trimmed === '') return null;
   const segment = trimmed.split(/[\\/]/).at(-1) ?? '';
   const stem = segment.replace(/\.(?:exe|cmd|bat|com)$/i, '').toLowerCase();
   return HOST_CLI_NAMES.has(stem as HostCliName) ? (stem as HostCliName) : null;
 }
 
-function splitUnquotedShellCommands(raw: string): string[] {
+function isPosixWordBoundary(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '<' || ch === '>' || ch === '(' || ch === ')';
+}
+
+function splitUnquotedPosixCommands(raw: string): string[] {
   const commands: string[] = [];
   let current = '';
   let quote: '"' | "'" | null = null;
@@ -615,81 +582,157 @@ function splitUnquotedShellCommands(raw: string): string[] {
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i]!;
     if (quote !== null) {
-      if (ch === '\\' && quote === '"' && i + 1 < raw.length) {
-        current += ch + raw[i + 1]!;
-        i += 1;
-        continue;
-      }
+      if (ch === '\\' && quote === '"' && i + 1 < raw.length) { current += ch + raw[++i]!; continue; }
       if (ch === quote) quote = null;
       current += ch;
       continue;
     }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      inWord = true;
-      current += ch;
-      continue;
-    }
+    if (ch === '"' || ch === "'") { quote = ch; inWord = true; current += ch; continue; }
     if (ch === '\\' && i + 1 < raw.length) {
-      inWord = true;
-      current += ch + raw[i + 1]!;
-      i += 1;
-      continue;
+      if (raw[i + 1] === '\n') { i += 1; continue; } // POSIX line continuation preserves word state.
+      inWord = true; current += ch + raw[++i]!; continue;
     }
     if (ch === '#' && !inWord) {
-      // In POSIX shells, an unquoted `#` at the start of a word comments out through the end of the line.
-      while (i + 1 < raw.length && raw[i + 1] !== '\n' && raw[i + 1] !== '\r') i += 1;
+      while (i + 1 < raw.length && raw[i + 1] !== '\n') i += 1;
       continue;
     }
-    if (ch === ';' || ch === '&' || ch === '|' || ch === '\n' || ch === '\r') {
-      if (current.trim() !== '') commands.push(current);
-      current = '';
-      inWord = false;
-      continue;
+    if (ch === ';' || ch === '&' || ch === '|' || ch === '\n') {
+      if (current.replace(/^[ \t]+|[ \t]+$/g, '') !== '') commands.push(current);
+      current = ''; inWord = false; continue;
     }
-    if (/\s|[<>()]/u.test(ch)) {
-      inWord = false;
-    } else {
-      inWord = true;
-    }
+    inWord = !isPosixWordBoundary(ch);
     current += ch;
   }
-  if (current.trim() !== '') commands.push(current);
+  if (current.replace(/^[ \t]+|[ \t]+$/g, '') !== '') commands.push(current);
   return commands;
 }
 
-function hostCliFromShellCommand(raw: string): HostCliName | null {
-  for (const segment of splitUnquotedShellCommands(raw)) {
-    let rest = segment.trimStart();
-    while (/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|<>()]*)\s+/u.test(rest)) {
-      rest = rest.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;&|<>()]*)\s+/u, '');
+function extractFirstPosixWord(rest: string): string {
+  let token = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < rest.length; i += 1) {
+    const ch = rest[i]!;
+    if (quote !== null) {
+      if (ch === '\\' && quote === '"' && i + 1 < rest.length) {
+        const next = rest[i + 1]!;
+        if (next === '"' || next === '\\' || next === '$' || next === '`') { token += next; i += 1; continue; }
+        if (next === '\n') { i += 1; continue; }
+      }
+      if (ch === quote) { quote = null; continue; }
+      token += ch; continue;
+    }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '\\' && i + 1 < rest.length) {
+      if (rest[i + 1] === '\n') { i += 1; continue; }
+      token += rest[++i]!; continue;
+    }
+    if (isPosixWordBoundary(ch) || ch === ';' || ch === '&' || ch === '|' || ch === '\n') break;
+    token += ch;
+  }
+  return token;
+}
+
+function hostCliFromPosixCommand(raw: string): HostCliName | null {
+  for (const segment of splitUnquotedPosixCommands(raw)) {
+    let rest = segment.replace(/^[ \t]+/, '');
+    while (rest.startsWith('(') || /^[{!][ \t]+/.test(rest)) rest = rest.slice(1).replace(/^[ \t]+/, '');
+    while (/^[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"])*"|'[^']*'|[^ \t;&|<>()]*)[ \t]+/u.test(rest)) {
+      rest = rest.replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"])*"|'[^']*'|[^ \t;&|<>()]*)[ \t]+/u, '');
     }
     if (rest === '') continue;
-    const match = /^(?:"([^"]+)"|'([^']+)'|([^\s;&|<>()]+))/u.exec(rest);
-    const firstToken = match?.[1] ?? match?.[2] ?? match?.[3] ?? '';
-    const cli = hostCliFromExecutableText(firstToken);
+    const cli = hostCliFromExecutableText(extractFirstPosixWord(rest), 'none');
     if (cli !== null) return cli;
   }
   return null;
 }
 
+function splitUnquotedCmdCommands(raw: string): string[] {
+  const commands: string[] = [];
+  let current = '';
+  let inQuote = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]!;
+    if (ch === '"') { inQuote = !inQuote; current += ch; continue; }
+    if (inQuote) { current += ch; continue; }
+    if (ch === '^' && i + 1 < raw.length) { current += ch + raw[++i]!; continue; }
+    if (/^[ \t\r(@]*$/.test(current) && /^rem(?=[ \t\r\n]|$)/i.test(raw.slice(i))) {
+      while (i + 1 < raw.length && raw[i + 1] !== '\n') i += 1;
+      continue;
+    }
+    if (ch === '&' || ch === '|' || ch === '\n') {
+      if (current.replace(/^[ \t\r]+|[ \t\r]+$/g, '') !== '') commands.push(current);
+      current = ''; continue;
+    }
+    current += ch;
+  }
+  if (current.replace(/^[ \t\r]+|[ \t\r]+$/g, '') !== '') commands.push(current);
+  return commands;
+}
+
+function extractFirstCmdWord(rest: string): string {
+  let token = '';
+  let inQuote = false;
+  for (let i = 0; i < rest.length; i += 1) {
+    const ch = rest[i]!;
+    if (ch === '"') { inQuote = !inQuote; continue; }
+    if (inQuote) { token += ch; continue; }
+    if (ch === '^' && i + 1 < rest.length) { token += rest[++i]!; continue; }
+    if (/[ \t\r\n&|<>()=,;]/.test(ch)) break;
+    token += ch;
+  }
+  return token;
+}
+
+function hostCliFromCmdCommand(raw: string): HostCliName | null {
+  for (const segment of splitUnquotedCmdCommands(raw)) {
+    const rest = segment.replace(/^[ \t\r(@]+/, '');
+    if (rest === '') continue;
+    const cli = hostCliFromExecutableText(extractFirstCmdWord(rest), 'none');
+    if (cli !== null) return cli;
+  }
+  return null;
+}
+
+function hostCliFromShellCommand(raw: string, dialect: ShellDialect = 'both'): HostCliName | null {
+  if (dialect === 'posix') return hostCliFromPosixCommand(raw);
+  if (dialect === 'cmd') return hostCliFromCmdCommand(raw);
+  return hostCliFromPosixCommand(raw) ?? hostCliFromCmdCommand(raw);
+}
+
+function shellDialectFromPath(raw: string): ShellDialect {
+  const stem = (raw.trim().split(/[\\/]/).at(-1) ?? '').replace(/\.(?:exe|cmd|bat|com)$/i, '').toLowerCase();
+  if (POSIX_SHELL_NAMES.has(stem)) return 'posix';
+  if (CMD_SHELL_NAMES.has(stem)) return 'cmd';
+  return 'both';
+}
+
 type LexicalBinding =
-  | { readonly kind: 'var'; readonly decl: VariableDeclaration; readonly prop?: string; readonly isAmbient: boolean }
-  | { readonly kind: 'param'; readonly decl: ParameterDeclaration; readonly prop?: string }
+  | { readonly kind: 'var'; readonly decl: VariableDeclaration; readonly props?: readonly string[]; readonly isAmbient: boolean }
+  | { readonly kind: 'param'; readonly decl: ParameterDeclaration; readonly props?: readonly string[] }
   | { readonly kind: 'func'; readonly decl: Node; readonly isAmbient: boolean }
   | { readonly kind: 'import_named'; readonly decl: Node; readonly specifier: string; readonly importedName: string }
   | { readonly kind: 'import_default' | 'import_namespace'; readonly decl: Node; readonly specifier: string }
   | { readonly kind: 'other'; readonly decl: Node };
 
-function bindingElementPropertyKey(
-  propertyName: Node | undefined,
-  localName: Identifier,
+function matchBindingPattern(
+  pattern: BindingName,
+  name: string,
   scopeNode: Node,
   source: SourceFile,
   visited: Set<Node>,
-): string | undefined {
-  if (!propertyName) return localName.text;
-  return propertyKeyName(propertyName, scopeNode, source, visited) ?? undefined;
+): { readonly matched: true; readonly props?: readonly string[] } | null {
+  if (isIdentifier(pattern)) return pattern.text === name ? { matched: true } : null;
+  if (isObjectBindingPattern(pattern)) {
+    for (const element of pattern.elements) {
+      if (element.name && isIdentifier(element.name) && element.name.text === name) {
+        const props = element.propertyName
+          ? propertyKeyNames(element.propertyName, scopeNode, source, visited)
+          : [element.name.text];
+        return { matched: true, props };
+      }
+    }
+  }
+  return null;
 }
 
 function findLexicalBinding(
@@ -701,26 +744,13 @@ function findLexicalBinding(
   let current: Node | undefined = scopeNode;
   while (current) {
     if (
-      isFunctionDeclaration(current) ||
-      isFunctionExpression(current) ||
-      isArrowFunction(current) ||
-      isMethodDeclaration(current) ||
-      isGetAccessorDeclaration(current) ||
-      isSetAccessorDeclaration(current) ||
+      isFunctionDeclaration(current) || isFunctionExpression(current) || isArrowFunction(current) ||
+      isMethodDeclaration(current) || isGetAccessorDeclaration(current) || isSetAccessorDeclaration(current) ||
       isConstructorDeclaration(current)
     ) {
       for (const param of current.parameters) {
-        if (isIdentifier(param.name) && param.name.text === name) {
-          return { kind: 'param', decl: param };
-        }
-        if (isObjectBindingPattern(param.name)) {
-          for (const element of param.name.elements) {
-            if (element.name && isIdentifier(element.name) && element.name.text === name) {
-              const prop = bindingElementPropertyKey(element.propertyName, element.name, param, source, visited);
-              return { kind: 'param', decl: param, prop };
-            }
-          }
-        }
+        const hit = matchBindingPattern(param.name, name, param, source, visited);
+        if (hit) return { kind: 'param', decl: param, ...(hit.props ? { props: hit.props } : {}) };
       }
       if (isFunctionExpression(current) && current.name?.text === name) {
         return { kind: 'func', decl: current, isAmbient: false };
@@ -728,35 +758,16 @@ function findLexicalBinding(
     }
     if (isCatchClause(current) && current.variableDeclaration) {
       const decl = current.variableDeclaration;
-      if (isIdentifier(decl.name) && decl.name.text === name) {
-        return { kind: 'var', decl, isAmbient: false };
-      }
-      if (isObjectBindingPattern(decl.name)) {
-        for (const element of decl.name.elements) {
-          if (element.name && isIdentifier(element.name) && element.name.text === name) {
-            const prop = bindingElementPropertyKey(element.propertyName, element.name, decl, source, visited);
-            return { kind: 'var', decl, prop, isAmbient: false };
-          }
-        }
-      }
+      const hit = matchBindingPattern(decl.name, name, decl, source, visited);
+      if (hit) return { kind: 'var', decl, isAmbient: false, ...(hit.props ? { props: hit.props } : {}) };
     }
     if (
       (isForStatement(current) || isForInStatement(current) || isForOfStatement(current)) &&
-      current.initializer &&
-      isVariableDeclarationList(current.initializer)
+      current.initializer && isVariableDeclarationList(current.initializer)
     ) {
       for (const decl of current.initializer.declarations) {
-        if (isIdentifier(decl.name) && decl.name.text === name) {
-          return { kind: 'var', decl, isAmbient: false };
-        }
-        if (isObjectBindingPattern(decl.name)) {
-          for (const element of decl.name.elements) {
-            if (element.name && isIdentifier(element.name) && element.name.text === name) {
-              const prop = bindingElementPropertyKey(element.propertyName, element.name, decl, source, visited);
-              return { kind: 'var', decl, prop, isAmbient: false };
-            }
-          }
-        }
+        const hit = matchBindingPattern(decl.name, name, decl, source, visited);
+        if (hit) return { kind: 'var', decl, isAmbient: false, ...(hit.props ? { props: hit.props } : {}) };
       }
     }
     if (isStatementContainerNode(current)) {
@@ -764,17 +775,8 @@ function findLexicalBinding(
         if (isVariableStatement(statement)) {
           const isAmbient = hasDeclareModifier(statement);
           for (const decl of statement.declarationList.declarations) {
-            if (isIdentifier(decl.name) && decl.name.text === name) {
-              return { kind: 'var', decl, isAmbient };
-            }
-            if (isObjectBindingPattern(decl.name)) {
-              for (const element of decl.name.elements) {
-                if (element.name && isIdentifier(element.name) && element.name.text === name) {
-                  const prop = bindingElementPropertyKey(element.propertyName, element.name, decl, source, visited);
-                  return { kind: 'var', decl, prop, isAmbient };
-                }
-              }
-            }
+            const hit = matchBindingPattern(decl.name, name, decl, source, visited);
+            if (hit) return { kind: 'var', decl, isAmbient, ...(hit.props ? { props: hit.props } : {}) };
           }
         } else if (isFunctionDeclaration(statement) && statement.name?.text === name) {
           return { kind: 'func', decl: statement, isAmbient: statement.body === undefined || hasDeclareModifier(statement) };
@@ -784,9 +786,7 @@ function findLexicalBinding(
           const specifier = statement.moduleSpecifier.text;
           const clause = statement.importClause;
           if (!clause) continue;
-          if (clause.name?.text === name) {
-            return { kind: 'import_default', decl: statement, specifier };
-          }
+          if (clause.name?.text === name) return { kind: 'import_default', decl: statement, specifier };
           const bindings = clause.namedBindings;
           if (bindings && isNamespaceImport(bindings) && bindings.name.text === name) {
             return { kind: 'import_namespace', decl: statement, specifier };
@@ -794,27 +794,16 @@ function findLexicalBinding(
           if (bindings && isNamedImports(bindings)) {
             for (const element of bindings.elements) {
               if (element.name.text === name) {
-                return {
-                  kind: 'import_named',
-                  decl: element,
-                  specifier,
-                  importedName: element.propertyName?.text ?? element.name.text,
-                };
+                return { kind: 'import_named', decl: element, specifier, importedName: element.propertyName?.text ?? element.name.text };
               }
             }
           }
         } else if (
-          isImportEqualsDeclaration(statement) &&
-          statement.name.text === name &&
-          isExternalModuleReference(statement.moduleReference) &&
-          statement.moduleReference.expression &&
+          isImportEqualsDeclaration(statement) && statement.name.text === name &&
+          isExternalModuleReference(statement.moduleReference) && statement.moduleReference.expression &&
           isStringLiteralLikeNode(statement.moduleReference.expression)
         ) {
-          return {
-            kind: 'import_namespace',
-            decl: statement,
-            specifier: statement.moduleReference.expression.text,
-          };
+          return { kind: 'import_namespace', decl: statement, specifier: statement.moduleReference.expression.text };
         }
       }
     }
@@ -824,16 +813,8 @@ function findLexicalBinding(
 }
 
 function bindingOwnerScope(decl: VariableDeclaration | ParameterDeclaration, source: SourceFile): Node {
-  if (!isVariableDeclaration(decl)) {
-    let current: Node | undefined = decl.parent;
-    while (current) {
-      if (isFunctionLikeNode(current)) return current;
-      current = current.parent;
-    }
-    return source;
-  }
-  const list = decl.parent;
-  const isBlockScoped = isVariableDeclarationList(list) && (list.flags & (NodeFlags.Const | NodeFlags.Let)) !== 0;
+  const isBlockScoped = isVariableDeclaration(decl) && isVariableDeclarationList(decl.parent)
+    && (decl.parent.flags & (NodeFlags.Const | NodeFlags.Let)) !== 0;
   let current: Node | undefined = decl.parent;
   while (current) {
     if (isBlockScoped ? isStatementContainerNode(current) : (isFunctionLikeNode(current) || isSourceFile(current))) {
@@ -844,12 +825,16 @@ function bindingOwnerScope(decl: VariableDeclaration | ParameterDeclaration, sou
   return source;
 }
 
+type VariableWriteKind = 'assign' | 'plus_assign' | 'logical_assign' | 'other_compound';
+
 interface VariableWrite {
   readonly pos: number;
-  readonly statement: Node | null;
+  readonly endPos: number;
   readonly container: Node | null;
+  readonly enclosingFunction: Node | null;
   readonly rhs: Node | null;
-  readonly mustKill: boolean;
+  readonly kind: VariableWriteKind;
+  readonly mustExecuteInContainer: boolean;
   readonly loops: ReadonlySet<Node>;
 }
 
@@ -865,199 +850,334 @@ function collectWritesToDecl(
     if (findLexicalBinding(node, targetName, source)?.decl !== decl) return;
 
     const loops = new Set<Node>();
-    let cursor: Node | undefined = node.parent;
-    while (cursor && cursor !== ownerScope) {
+    let enclosingFunction: Node | null = null;
+    for (let cursor = node.parent; cursor && cursor !== ownerScope; cursor = cursor.parent) {
       if (isLoopStatementNode(cursor)) loops.add(cursor);
-      cursor = cursor.parent;
+      if (enclosingFunction === null && isFunctionLikeNode(cursor)) enclosingFunction = cursor;
     }
 
-    const parent = node.parent;
+    let lhs: Node = node;
+    while (lhs.parent && (isParenthesizedExpression(lhs.parent) || isNonNullExpression(lhs.parent))) lhs = lhs.parent;
+    const parent = lhs.parent;
     let rhs: Node | null = null;
-    let isPlainEquals = false;
-    let isCompoundNonKill = false;
-    if (parent && isBinaryExpression(parent) && parent.left === node) {
+    let kind: VariableWriteKind = 'other_compound';
+    if (parent && isBinaryExpression(parent) && parent.left === lhs) {
       const op = parent.operatorToken.kind;
-      if (op === SyntaxKind.EqualsToken) {
-        rhs = parent.right;
-        isPlainEquals = true;
-      } else if (
+      if (op === SyntaxKind.EqualsToken) { rhs = parent.right; kind = 'assign'; }
+      else if (op === SyntaxKind.PlusEqualsToken) { rhs = parent.right; kind = 'plus_assign'; }
+      else if (
         op === SyntaxKind.QuestionQuestionEqualsToken ||
         op === SyntaxKind.BarBarEqualsToken ||
         op === SyntaxKind.AmpersandAmpersandEqualsToken
-      ) {
-        rhs = parent.right;
-        isCompoundNonKill = true;
-      } else {
-        // Append (`+=`) or other compound updates preserve prior reaching values when unresolved.
-        isCompoundNonKill = true;
-      }
+      ) { rhs = parent.right; kind = 'logical_assign'; }
     }
 
-    // Only a direct ExpressionStatement in a statement container executes unconditionally for that container.
-    let statement: Node | null = null;
-    let container: Node | null = null;
     let exprNode: Node = node;
     while (exprNode.parent) {
       const next = exprNode.parent;
-      if (isBinaryExpression(next) && isAssignmentOperator(next.operatorToken.kind)) {
-        exprNode = next;
-        break;
-      }
+      if (isBinaryExpression(next) && isAssignmentOperator(next.operatorToken.kind)) { exprNode = next; break; }
       if (
-        isParenthesizedExpression(next) ||
-        isNonNullExpression(next) ||
-        isPropertyAssignment(next) ||
-        isShorthandPropertyAssignment(next) ||
-        isObjectLiteralExpression(next) ||
-        isArrayLiteralExpression(next) ||
-        next.kind === SyntaxKind.SpreadElement ||
-        next.kind === SyntaxKind.SpreadAssignment
-      ) {
-        exprNode = next;
-        continue;
-      }
+        isParenthesizedExpression(next) || isNonNullExpression(next) || isPropertyAssignment(next) ||
+        isShorthandPropertyAssignment(next) || isObjectLiteralExpression(next) || isArrayLiteralExpression(next) ||
+        next.kind === SyntaxKind.SpreadElement || next.kind === SyntaxKind.SpreadAssignment
+      ) { exprNode = next; continue; }
       exprNode = next;
       break;
     }
     while (exprNode.parent && isParenthesizedExpression(exprNode.parent)) exprNode = exprNode.parent;
-    if (exprNode.parent && isExpressionStatement(exprNode.parent)) {
-      statement = exprNode.parent;
-      if (statement.parent && isStatementContainerNode(statement.parent)) {
-        container = statement.parent;
-      }
-    }
+    const statement = exprNode.parent && isExpressionStatement(exprNode.parent) ? exprNode.parent : null;
+    const container = statement?.parent && isStatementContainerNode(statement.parent) ? statement.parent : null;
 
-    const mustKill = statement !== null && container !== null && !isCompoundNonKill && isPlainEquals;
     writes.push({
-      pos: (statement ?? node).getStart(source),
-      statement,
+      pos: (statement ?? exprNode).getStart(source),
+      endPos: (statement ?? exprNode).getEnd(),
       container,
+      enclosingFunction,
       rhs,
-      mustKill,
+      kind,
+      mustExecuteInContainer: statement !== null && container !== null,
       loops,
     });
   });
   return writes;
 }
 
-function reachingExpressions(
+type ReachingValue =
+  | { readonly kind: 'expr'; readonly node: Node; readonly fromDestructuredInitializer?: boolean }
+  | { readonly kind: 'string'; readonly value: string }
+  | { readonly kind: 'unknown' };
+
+interface StringResolution {
+  readonly values: readonly string[];
+  readonly complete: boolean;
+}
+
+function objectLiteralPropertyValues(
+  obj: Node,
+  props: readonly string[],
+  scopeNode: Node,
+  source: SourceFile,
+  visited: Set<Node>,
+): Node[] {
+  const expr = unwrapValueExpression(obj);
+  if (!isObjectLiteralExpression(expr) || props.length === 0) return [];
+  const wanted = new Set(props);
+  const matched: Node[] = [];
+  for (const prop of expr.properties) {
+    if (isPropertyAssignment(prop)) {
+      if (propertyKeyNames(prop.name, scopeNode, source, visited).some((name) => wanted.has(name))) {
+        matched.push(prop.initializer);
+      }
+    } else if (isShorthandPropertyAssignment(prop) && isIdentifier(prop.name) && wanted.has(prop.name.text)) {
+      matched.push(prop.name);
+    }
+  }
+  return matched;
+}
+
+function initializerReachingValues(
+  initializer: Node | undefined,
+  destructuredProps: readonly string[] | undefined,
+  source: SourceFile,
+  visited: Set<Node>,
+): ReachingValue[] {
+  if (!initializer) return [];
+  if (destructuredProps !== undefined) {
+    const unwrapped = unwrapValueExpression(initializer);
+    if (isObjectLiteralExpression(unwrapped)) {
+      return objectLiteralPropertyValues(unwrapped, destructuredProps, unwrapped, source, visited)
+        .map((node) => ({ kind: 'expr', node } as const));
+    }
+    return [{ kind: 'expr', node: initializer, fromDestructuredInitializer: true }];
+  }
+  return [{ kind: 'expr', node: initializer }];
+}
+
+function dedupeReachingValues(values: readonly ReachingValue[]): ReachingValue[] {
+  const seen = new Set<string>();
+  return values.filter((v) => {
+    const key = v.kind === 'string'
+      ? `s:${v.value}`
+      : v.kind === 'unknown'
+        ? 'u'
+        : `${v.fromDestructuredInitializer ? 'd' : 'e'}:${v.node.pos}:${v.node.end}:${v.node.kind}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function reachingValues(
   decl: VariableDeclaration | ParameterDeclaration,
   targetName: string,
   useNode: Node,
   source: SourceFile,
-): Node[] {
-  if (
-    isVariableDeclaration(decl) &&
-    isVariableDeclarationList(decl.parent) &&
-    (decl.parent.flags & NodeFlags.Const) !== 0
-  ) {
-    return decl.initializer ? [decl.initializer] : [];
+  visited: Set<Node>,
+  destructuredProps?: readonly string[],
+): ReachingValue[] {
+  if (isVariableDeclaration(decl) && isVariableDeclarationList(decl.parent) && (decl.parent.flags & NodeFlags.Const) !== 0) {
+    return initializerReachingValues(decl.initializer, destructuredProps, source, visited);
   }
-
   const ownerScope = bindingOwnerScope(decl, source);
   const writes = collectWritesToDecl(decl, targetName, ownerScope, source);
-  if (writes.length === 0) {
-    return decl.initializer ? [decl.initializer] : [];
-  }
+  if (writes.length === 0) return initializerReachingValues(decl.initializer, destructuredProps, source, visited);
 
   const usePos = useNode.getStart(source);
   const ancestorContainers = new Set<Node>();
   const ancestorLoops = new Set<Node>();
+  const ancestorFunctions = new Set<Node>();
   let crossedNestedFunction = false;
-  let cursor: Node | undefined = useNode;
-  while (cursor) {
+  for (let cursor: Node | undefined = useNode; cursor; cursor = cursor.parent) {
     if (!crossedNestedFunction && isStatementContainerNode(cursor)) ancestorContainers.add(cursor);
     if (isLoopStatementNode(cursor)) ancestorLoops.add(cursor);
     if (cursor === ownerScope) break;
-    if (isFunctionLikeNode(cursor)) {
-      crossedNestedFunction = true;
-    }
-    cursor = cursor.parent;
+    if (isFunctionLikeNode(cursor)) { ancestorFunctions.add(cursor); crossedNestedFunction = true; }
   }
 
   let latestKill: VariableWrite | null = null;
   for (const write of writes) {
-    if (!write.mustKill || !write.container || !ancestorContainers.has(write.container)) continue;
-    if (write.pos >= usePos) continue;
+    if (write.kind !== 'assign' || !write.mustExecuteInContainer || !write.container || !ancestorContainers.has(write.container)) continue;
+    if (write.endPos > usePos) continue;
     if (latestKill === null || write.pos > latestKill.pos) latestKill = write;
   }
 
   const killPos = latestKill ? latestKill.pos : -1;
-  const candidates: Node[] = [];
-  if (latestKill !== null) {
-    if (latestKill.rhs) candidates.push(latestKill.rhs);
-  } else if (decl.initializer) {
-    candidates.push(decl.initializer);
-  }
+  let values: ReachingValue[] = latestKill !== null
+    ? (latestKill.rhs ? [{ kind: 'expr', node: latestKill.rhs }] : [])
+    : initializerReachingValues(decl.initializer, destructuredProps, source, visited);
 
+  const sequentialWrites: VariableWrite[] = [];
+  const unorderedWrites: VariableWrite[] = [];
   for (const write of writes) {
-    if (write === latestKill || !write.rhs) continue;
+    if (write === latestKill) continue;
     const sharesLoop = [...write.loops].some((loop) => ancestorLoops.has(loop));
-    if ((write.pos > killPos && write.pos < usePos) || sharesLoop || (crossedNestedFunction && latestKill === null)) {
-      candidates.push(write.rhs);
+    const inNestedOtherFunction = write.enclosingFunction !== null && !ancestorFunctions.has(write.enclosingFunction);
+    if (write.pos > killPos && write.endPos <= usePos) {
+      (inNestedOtherFunction ? unorderedWrites : sequentialWrites).push(write);
+    } else if (sharesLoop || (crossedNestedFunction && latestKill === null)) {
+      unorderedWrites.push(write);
     }
   }
-  return candidates;
+  sequentialWrites.sort((left, right) => left.pos - right.pos);
+  unorderedWrites.sort((left, right) => left.pos - right.pos);
+
+  const resolveNodeStrings = (node: Node): StringResolution =>
+    visited.has(node) ? { values: [], complete: false } : withVisited(visited, node, () => resolvePossibleStrings(node, node, source, visited));
+
+  const applyPlusAssign = (write: VariableWrite, isDefinite: boolean): void => {
+    if (!write.rhs) { values.push({ kind: 'unknown' }); return; }
+    const rhsRes = resolveNodeStrings(write.rhs);
+    const baseStrings = (v: ReachingValue): StringResolution | null => (
+      v.kind === 'string' ? { values: [v.value], complete: true }
+        : v.kind === 'expr' && !v.fromDestructuredInitializer ? resolveNodeStrings(v.node) : null
+    );
+    if (isDefinite && rhsRes.complete && rhsRes.values.length > 0) {
+      const next: ReachingValue[] = [];
+      let overflowed = false;
+      for (const existing of values) {
+        const base = baseStrings(existing);
+        const folded = base && base.complete ? combineStringLists(base, rhsRes) : null;
+        if (folded && folded.complete && next.length + folded.values.length <= MAX_STRING_COMBINATIONS) {
+          for (const value of folded.values) next.push({ kind: 'string', value });
+        } else {
+          if (folded && !folded.complete) overflowed = true;
+          next.push(existing);
+        }
+      }
+      if (overflowed) next.push({ kind: 'unknown' });
+      values = dedupeReachingValues(next);
+      return;
+    }
+    if (rhsRes.values.length > 0) {
+      for (const existing of [...values]) {
+        const base = baseStrings(existing);
+        if (!base) continue;
+        for (const value of combineStringLists(base, rhsRes).values) values.push({ kind: 'string', value });
+      }
+    }
+    if (!rhsRes.complete) values.push({ kind: 'unknown' });
+    values = dedupeReachingValues(values);
+  };
+
+  for (const write of sequentialWrites) {
+    if (write.kind === 'plus_assign') {
+      applyPlusAssign(write, write.mustExecuteInContainer && write.container !== null && ancestorContainers.has(write.container));
+    } else {
+      values.push(write.rhs ? { kind: 'expr', node: write.rhs } : { kind: 'unknown' });
+    }
+  }
+  for (const write of unorderedWrites) {
+    if (write.kind === 'plus_assign') applyPlusAssign(write, false);
+    else values.push(write.rhs ? { kind: 'expr', node: write.rhs } : { kind: 'unknown' });
+  }
+  return dedupeReachingValues(values);
 }
 
-function resolveStringConstant(
-  node: Node,
-  scopeNode: Node,
-  source: SourceFile,
-  visited: Set<Node>,
-): string | null {
+function combineStringLists(left: StringResolution, right: StringResolution): StringResolution {
+  if (left.values.length === 0 || right.values.length === 0) return { values: [], complete: false };
+  const combined: string[] = [];
+  let overflowed = false;
+  for (const a of left.values) {
+    for (const b of right.values) {
+      if (combined.length >= MAX_STRING_COMBINATIONS) { overflowed = true; break; }
+      combined.push(a + b);
+    }
+    if (overflowed) break;
+  }
+  return { values: [...new Set(combined)], complete: left.complete && right.complete && !overflowed };
+}
+
+function resolvePossibleStrings(node: Node, scopeNode: Node, source: SourceFile, visited: Set<Node>): StringResolution {
   const expr = unwrapExpression(node);
-  if (isStringLiteralLikeNode(expr)) return expr.text;
+  if (isStringLiteralLikeNode(expr)) return { values: [expr.text], complete: true };
+  if (isConditionalExpression(expr)) {
+    const a = resolvePossibleStrings(expr.whenTrue, scopeNode, source, visited);
+    const b = resolvePossibleStrings(expr.whenFalse, scopeNode, source, visited);
+    return { values: [...new Set([...a.values, ...b.values])], complete: a.complete && b.complete };
+  }
+  if (isBinaryExpression(expr)) {
+    const op = expr.operatorToken.kind;
+    if (op === SyntaxKind.QuestionQuestionToken || op === SyntaxKind.BarBarToken) {
+      const a = resolvePossibleStrings(expr.left, scopeNode, source, visited);
+      const b = resolvePossibleStrings(expr.right, scopeNode, source, visited);
+      return { values: [...new Set([...a.values, ...b.values])], complete: a.complete && b.complete };
+    }
+    if (op === SyntaxKind.PlusToken) {
+      return combineStringLists(
+        resolvePossibleStrings(expr.left, scopeNode, source, visited),
+        resolvePossibleStrings(expr.right, scopeNode, source, visited),
+      );
+    }
+    return { values: [], complete: false };
+  }
+  if (isTemplateExpression(expr)) {
+    let acc: StringResolution = { values: [expr.head.text], complete: true };
+    for (const span of expr.templateSpans) {
+      acc = combineStringLists(acc, resolvePossibleStrings(span.expression, scopeNode, source, visited));
+      if (acc.values.length === 0) return { values: [], complete: false };
+      acc = { values: acc.values.map((value) => value + span.literal.text), complete: acc.complete };
+    }
+    return { values: [...new Set(acc.values)], complete: acc.complete && acc.values.length > 0 };
+  }
   if (isIdentifier(expr)) {
     const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (!binding || (binding.kind !== 'var' && binding.kind !== 'param') || binding.prop !== undefined) return null;
-    if (visited.has(binding.decl)) return null;
-    visited.add(binding.decl);
-    try {
-      const exprs = reachingExpressions(binding.decl, expr.text, scopeNode, source);
-      if (exprs.length !== 1) return null;
-      return resolveStringConstant(exprs[0]!, exprs[0]!, source, visited);
-    } finally {
-      visited.delete(binding.decl);
+    if (!binding || (binding.kind !== 'var' && binding.kind !== 'param')) return { values: [], complete: false };
+    const candidates = reachingValues(binding.decl, expr.text, scopeNode, source, visited, binding.props);
+    if (candidates.length === 0) return { values: [], complete: false };
+    const collected: string[] = [];
+    let complete = true;
+    for (const candidate of candidates) {
+      if (candidate.kind === 'string') { collected.push(candidate.value); continue; }
+      if (candidate.kind === 'unknown' || candidate.fromDestructuredInitializer || visited.has(candidate.node)) {
+        complete = false; continue;
+      }
+      visited.add(candidate.node);
+      try {
+        const res = resolvePossibleStrings(candidate.node, candidate.node, source, visited);
+        collected.push(...res.values);
+        if (!res.complete) complete = false;
+      } finally { visited.delete(candidate.node); }
     }
+    const unique = [...new Set(collected)];
+    return { values: unique, complete: complete && unique.length > 0 };
   }
-  return null;
+  return { values: [], complete: false };
 }
 
-function propertyKeyName(
-  nameNode: Node,
-  scopeNode: Node,
-  source: SourceFile,
-  visited: Set<Node>,
-): string | null {
-  if (isIdentifier(nameNode)) return nameNode.text;
-  if (isStringLiteralLikeNode(nameNode)) return nameNode.text;
-  if (isComputedPropertyName(nameNode)) return resolveStringConstant(nameNode.expression, scopeNode, source, visited);
-  return null;
+function propertyKeyNames(nameNode: Node, scopeNode: Node, source: SourceFile, visited: Set<Node>): readonly string[] {
+  if (isIdentifier(nameNode) || isStringLiteralLikeNode(nameNode)) return [nameNode.text];
+  if (isComputedPropertyName(nameNode)) return resolvePossibleStrings(nameNode.expression, scopeNode, source, visited).values;
+  return [];
 }
 
-function staticPropertyName(
+function staticPropertyNames(
   expr: Node,
   scopeNode: Node,
   source: SourceFile,
   visited: Set<Node>,
-): { readonly object: Node; readonly name: string } | null {
-  if (isPropertyAccessExpression(expr)) {
-    return { object: expr.expression, name: expr.name.text };
-  }
+): { readonly object: Node; readonly names: readonly string[] } | null {
+  if (isPropertyAccessExpression(expr)) return { object: expr.expression, names: [expr.name.text] };
   if (isElementAccessExpression(expr) && expr.argumentExpression) {
-    const name = resolveStringConstant(expr.argumentExpression, scopeNode, source, visited);
-    return name === null ? null : { object: expr.expression, name };
+    const names = resolvePossibleStrings(expr.argumentExpression, scopeNode, source, visited).values;
+    return names.length === 0 ? null : { object: expr.expression, names };
   }
   return null;
 }
 
-function isUnshadowedGlobalBun(
-  node: Node,
-  scopeNode: Node,
-  source: SourceFile,
-  visited: Set<Node>,
-): boolean {
+function unwrapReceiverOnlyBind(expr: Node, scopeNode: Node, source: SourceFile, visited: Set<Node>): Node | null {
+  if (!isCallExpression(expr) || expr.arguments.length > 1 || expr.arguments.some((a) => a.kind === SyntaxKind.SpreadElement)) {
+    return null;
+  }
+  const access = staticPropertyNames(unwrapValueExpression(expr.expression), scopeNode, source, visited);
+  return access && access.names.includes('bind') ? access.object : null;
+}
+
+function withVisited<T>(visited: Set<Node>, node: Node, fn: () => T): T {
+  visited.add(node);
+  try { return fn(); } finally { visited.delete(node); }
+}
+
+function isUnshadowedGlobalBun(node: Node, scopeNode: Node, source: SourceFile, visited: Set<Node>): boolean {
   const expr = unwrapExpression(node);
   if (isIdentifier(expr)) {
     if (expr.text === 'Bun') {
@@ -1065,357 +1185,162 @@ function isUnshadowedGlobalBun(
       return binding === null || (binding.kind === 'var' && binding.isAmbient);
     }
     const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (!binding || binding.kind !== 'var' || binding.prop !== undefined || visited.has(binding.decl)) return false;
-    visited.add(binding.decl);
-    try {
-      const exprs = reachingExpressions(binding.decl, expr.text, scopeNode, source);
-      return exprs.some((candidate) => isUnshadowedGlobalBun(candidate, candidate, source, visited));
-    } finally {
-      visited.delete(binding.decl);
-    }
+    if (!binding || binding.kind !== 'var') return false;
+    return reachingValues(binding.decl, expr.text, scopeNode, source, visited, binding.props).some((c) => (
+      c.kind === 'expr' && !c.fromDestructuredInitializer && !visited.has(c.node)
+        && withVisited(visited, c.node, () => isUnshadowedGlobalBun(c.node, c.node, source, visited))
+    ));
   }
-  const access = staticPropertyName(expr, scopeNode, source, visited);
-  if (access && access.name === 'Bun' && isIdentifier(unwrapExpression(access.object))) {
-    const rootName = (unwrapExpression(access.object) as Identifier).text;
-    if (rootName === 'globalThis') {
-      return findLexicalBinding(scopeNode, 'globalThis', source, visited) === null;
-    }
+  const access = staticPropertyNames(expr, scopeNode, source, visited);
+  if (access && access.names.includes('Bun') && isIdentifier(unwrapExpression(access.object))) {
+    return (unwrapExpression(access.object) as Identifier).text === 'globalThis'
+      && findLexicalBinding(scopeNode, 'globalThis', source, visited) === null;
   }
   return false;
 }
 
-function resolveThenModuleSpecifier(
-  param: ParameterDeclaration,
-  source: SourceFile,
-  visited: Set<Node>,
-): string | null {
+function resolveThenModuleSpecifiers(param: ParameterDeclaration, source: SourceFile, visited: Set<Node>): readonly string[] {
   const fn = param.parent;
-  if (!fn || (!isArrowFunction(fn) && !isFunctionExpression(fn)) || fn.parameters[0] !== param) return null;
+  if (!fn || (!isArrowFunction(fn) && !isFunctionExpression(fn)) || fn.parameters[0] !== param) return [];
   const call = fn.parent;
-  if (!call || !isCallExpression(call) || call.arguments[0] !== fn) return null;
-  const access = staticPropertyName(unwrapExpression(call.expression), call, source, visited);
-  if (!access || access.name !== 'then') return null;
-  return resolveModuleSpecifier(access.object, call, source, visited);
+  if (!call || !isCallExpression(call) || call.arguments[0] !== fn) return [];
+  const access = staticPropertyNames(unwrapExpression(call.expression), call, source, visited);
+  return access && access.names.includes('then') ? resolveModuleSpecifiers(access.object, call, source, visited) : [];
 }
 
-function isCreateRequireExpr(
+interface ExportMatcher {
+  readonly names: ReadonlySet<string>;
+  readonly matchesModule: (specifier: string) => boolean;
+  readonly allowAmbient?: boolean;
+  readonly allowUnbound?: boolean;
+  readonly allowAnyModuleName?: string;
+  readonly allowUnboundObject?: string;
+  readonly allowGlobalBun?: boolean;
+}
+
+function matchesModuleExport(
   node: Node,
   scopeNode: Node,
   source: SourceFile,
   visited: Set<Node>,
+  matcher: ExportMatcher,
 ): boolean {
   const expr = unwrapValueExpression(node);
-  const access = staticPropertyName(expr, scopeNode, source, visited);
-  if (access && access.name === 'createRequire') {
-    const spec = resolveModuleSpecifier(access.object, scopeNode, source, visited);
-    return spec !== null && MODULE_SPECIFIERS.has(spec);
-  }
-  if (isIdentifier(expr)) {
-    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (!binding || visited.has(binding.decl)) return false;
-    if (binding.kind === 'import_named') {
-      return MODULE_SPECIFIERS.has(binding.specifier) && binding.importedName === 'createRequire';
-    }
-    if (binding.kind === 'var') {
-      visited.add(binding.decl);
-      try {
-        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
-            if (binding.prop !== 'createRequire') continue;
-            const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
-            if (spec !== null && MODULE_SPECIFIERS.has(spec)) return true;
-            continue;
-          }
-          if (isCreateRequireExpr(candidate, candidate, source, visited)) return true;
-        }
-        return false;
-      } finally {
-        visited.delete(binding.decl);
-      }
-    }
-    if (binding.kind === 'param' && binding.prop === 'createRequire') {
-      const spec = resolveThenModuleSpecifier(binding.decl, source, visited);
-      return spec !== null && MODULE_SPECIFIERS.has(spec);
-    }
-  }
-  return false;
-}
-
-function isRequireFunctionExpr(
-  node: Node,
-  scopeNode: Node,
-  source: SourceFile,
-  visited: Set<Node>,
-): boolean {
-  const expr = unwrapValueExpression(node);
-  if (isCallExpression(expr)) {
-    return isCreateRequireExpr(expr.expression, scopeNode, source, visited);
-  }
-  if (isIdentifier(expr)) {
-    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (binding === null) return expr.text === 'require';
-    if (visited.has(binding.decl)) return false;
-    if (binding.kind === 'func') return binding.isAmbient && expr.text === 'require';
-    if (binding.kind === 'var') {
-      if (binding.isAmbient && binding.prop === undefined) return expr.text === 'require';
-      visited.add(binding.decl);
-      try {
-        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-          if (binding.prop !== undefined && candidate === binding.decl.initializer) continue;
-          if (isRequireFunctionExpr(candidate, candidate, source, visited)) return true;
-        }
-        return false;
-      } finally {
-        visited.delete(binding.decl);
-      }
-    }
-  }
-  return false;
-}
-
-function resolveModuleSpecifier(
-  node: Node,
-  scopeNode: Node,
-  source: SourceFile,
-  visited: Set<Node>,
-): string | null {
-  const expr = unwrapValueExpression(node);
-  const access = staticPropertyName(expr, scopeNode, source, visited);
-  if (access && access.name === 'default') {
-    return resolveModuleSpecifier(access.object, scopeNode, source, visited);
-  }
-  if (isCallExpression(expr) && expr.arguments[0]) {
-    if (expr.expression.kind === SyntaxKind.ImportKeyword) {
-      return resolveStringConstant(expr.arguments[0], scopeNode, source, visited);
-    }
-    if (isRequireFunctionExpr(expr.expression, scopeNode, source, visited)) {
-      return resolveStringConstant(expr.arguments[0], scopeNode, source, visited);
-    }
-    return null;
-  }
-  if (isIdentifier(expr)) {
-    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (!binding || visited.has(binding.decl)) return null;
-    if (binding.kind === 'import_default' || binding.kind === 'import_namespace') {
-      return binding.specifier;
-    }
-    if (binding.kind === 'param') {
-      if (binding.prop !== undefined && binding.prop !== 'default') return null;
-      visited.add(binding.decl);
-      try {
-        return resolveThenModuleSpecifier(binding.decl, source, visited);
-      } finally {
-        visited.delete(binding.decl);
-      }
-    }
-    if (binding.kind === 'var') {
-      visited.add(binding.decl);
-      try {
-        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-          if (binding.prop !== undefined && candidate === binding.decl.initializer && binding.prop !== 'default') continue;
-          const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
-          if (spec) return spec;
-        }
-      } finally {
-        visited.delete(binding.decl);
-      }
-    }
-  }
-  return null;
-}
-
-function isPromisifyExpr(
-  node: Node,
-  scopeNode: Node,
-  source: SourceFile,
-  visited: Set<Node>,
-): boolean {
-  const expr = unwrapValueExpression(node);
-  const access = staticPropertyName(expr, scopeNode, source, visited);
-  if (access && access.name === 'promisify') {
-    const spec = resolveModuleSpecifier(access.object, scopeNode, source, visited);
-    if (spec && UTIL_SPECIFIERS.has(spec)) return true;
-    const obj = unwrapExpression(access.object);
-    if (isIdentifier(obj) && obj.text === 'util') {
-      const binding = findLexicalBinding(scopeNode, 'util', source, visited);
-      return binding === null || (binding.kind === 'var' && binding.isAmbient);
-    }
-    return false;
-  }
-  if (isIdentifier(expr)) {
-    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (binding === null) return expr.text === 'promisify';
-    if (visited.has(binding.decl)) return false;
-    if (binding.kind === 'import_named') {
-      return UTIL_SPECIFIERS.has(binding.specifier) && binding.importedName === 'promisify';
-    }
-    if (binding.kind === 'func') return binding.isAmbient && expr.text === 'promisify';
-    if (binding.kind === 'var') {
-      if (binding.isAmbient && binding.prop === undefined) return expr.text === 'promisify';
-      visited.add(binding.decl);
-      try {
-        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
-            if (binding.prop !== 'promisify') continue;
-            const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
-            if (spec !== null && UTIL_SPECIFIERS.has(spec)) return true;
-            continue;
-          }
-          if (isPromisifyExpr(candidate, candidate, source, visited)) return true;
-        }
-        return false;
-      } finally {
-        visited.delete(binding.decl);
-      }
-    }
-  }
-  return false;
-}
-
-function isPiResolverExpr(
-  node: Node,
-  scopeNode: Node,
-  source: SourceFile,
-  visited: Set<Node>,
-): boolean {
-  const expr = unwrapValueExpression(node);
-  const access = staticPropertyName(expr, scopeNode, source, visited);
-  if (access && PI_RESOLVER_FUNCS.has(access.name)) {
-    const spec = resolveModuleSpecifier(access.object, scopeNode, source, visited);
-    return spec !== null && PI_EXECUTABLE_SPECIFIER.test(spec);
-  }
-  if (isIdentifier(expr)) {
-    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (!binding) return false;
-    if (visited.has(binding.decl)) return false;
-    if (binding.kind === 'import_named') {
-      return PI_EXECUTABLE_SPECIFIER.test(binding.specifier) && PI_RESOLVER_FUNCS.has(binding.importedName);
-    }
-    if (binding.kind === 'func') {
-      return binding.isAmbient && PI_RESOLVER_FUNCS.has(expr.text);
-    }
-    if (binding.kind === 'var') {
-      if (binding.isAmbient && binding.prop === undefined) return PI_RESOLVER_FUNCS.has(expr.text);
-      visited.add(binding.decl);
-      try {
-        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
-            if (!PI_RESOLVER_FUNCS.has(binding.prop)) continue;
-            const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
-            if (spec !== null && PI_EXECUTABLE_SPECIFIER.test(spec)) return true;
-            continue;
-          }
-          if (isPiResolverExpr(candidate, candidate, source, visited)) return true;
-        }
-        return false;
-      } finally {
-        visited.delete(binding.decl);
-      }
-    }
-    if (binding.kind === 'param' && binding.prop !== undefined && PI_RESOLVER_FUNCS.has(binding.prop)) {
-      const spec = resolveThenModuleSpecifier(binding.decl, source, visited);
-      return spec !== null && PI_EXECUTABLE_SPECIFIER.test(spec);
-    }
-  }
-  return false;
-}
-
-function isBunWhichExpr(
-  node: Node,
-  scopeNode: Node,
-  source: SourceFile,
-  visited: Set<Node>,
-): boolean {
-  const expr = unwrapValueExpression(node);
-  const access = staticPropertyName(expr, scopeNode, source, visited);
-  if (access && access.name === 'which') {
-    return isUnshadowedGlobalBun(access.object, scopeNode, source, visited);
-  }
-  if (isIdentifier(expr)) {
-    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (!binding || binding.kind !== 'var' || visited.has(binding.decl)) return false;
-    visited.add(binding.decl);
-    try {
-      for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-        if (binding.prop !== undefined && candidate === binding.decl.initializer) {
-          if (binding.prop === 'which' && isUnshadowedGlobalBun(candidate, candidate, source, visited)) return true;
-          continue;
-        }
-        if (isBunWhichExpr(candidate, candidate, source, visited)) return true;
-      }
-      return false;
-    } finally {
-      visited.delete(binding.decl);
-    }
-  }
-  return false;
-}
-
-function isPathLookupExpr(
-  node: Node,
-  scopeNode: Node,
-  source: SourceFile,
-  visited: Set<Node>,
-): boolean {
-  if (isBunWhichExpr(node, scopeNode, source, visited)) return true;
-  const expr = unwrapValueExpression(node);
-  const access = staticPropertyName(expr, scopeNode, source, visited);
+  const bound = unwrapReceiverOnlyBind(expr, scopeNode, source, visited);
+  if (bound) return matchesModuleExport(bound, bound, source, visited, matcher);
+  const nameHit = (n: string) => matcher.names.has(n) || n === matcher.allowAnyModuleName;
+  const access = staticPropertyNames(expr, scopeNode, source, visited);
   if (access) {
-    if (access.name === 'findCommandOnPath') return true;
-    if (WINDOWS_LAUNCHER_FUNCS.has(access.name)) {
-      const spec = resolveModuleSpecifier(access.object, scopeNode, source, visited);
-      return spec !== null && WINDOWS_LAUNCHER_SPECIFIER.test(spec);
+    if (matcher.allowAnyModuleName && access.names.includes(matcher.allowAnyModuleName)) return true;
+    if (!access.names.some((n) => matcher.names.has(n))) return false;
+    if (matcher.allowGlobalBun && isUnshadowedGlobalBun(access.object, scopeNode, source, visited)) return true;
+    if (resolveModuleSpecifiers(access.object, scopeNode, source, visited).some(matcher.matchesModule)) return true;
+    if (matcher.allowUnboundObject) {
+      const obj = unwrapExpression(access.object);
+      if (isIdentifier(obj) && obj.text === matcher.allowUnboundObject) {
+        const b = findLexicalBinding(scopeNode, matcher.allowUnboundObject, source, visited);
+        return b === null || (b.kind === 'var' && b.isAmbient);
+      }
     }
     return false;
   }
-  if (isIdentifier(expr)) {
-    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (!binding) return expr.text === 'findCommandOnPath';
-    if (visited.has(binding.decl)) return false;
-    if (binding.kind === 'import_named') {
-      if (binding.importedName === 'findCommandOnPath') return true;
-      return WINDOWS_LAUNCHER_SPECIFIER.test(binding.specifier) && WINDOWS_LAUNCHER_FUNCS.has(binding.importedName);
-    }
-    if (binding.kind === 'func') {
-      if (expr.text === 'findCommandOnPath') return true;
-      return binding.isAmbient && WINDOWS_LAUNCHER_FUNCS.has(expr.text);
-    }
-    if (binding.kind === 'var') {
-      if (binding.isAmbient && binding.prop === undefined) {
-        return expr.text === 'findCommandOnPath' || WINDOWS_LAUNCHER_FUNCS.has(expr.text);
-      }
-      visited.add(binding.decl);
-      try {
-        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
-            if (binding.prop === 'findCommandOnPath') return true;
-            if (!WINDOWS_LAUNCHER_FUNCS.has(binding.prop)) continue;
-            const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
-            if (spec !== null && WINDOWS_LAUNCHER_SPECIFIER.test(spec)) return true;
-            continue;
-          }
-          if (isPathLookupExpr(candidate, candidate, source, visited)) return true;
+  if (!isIdentifier(expr)) return false;
+  const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
+  if (!binding) return Boolean((matcher.allowUnbound && matcher.names.has(expr.text)) || expr.text === matcher.allowAnyModuleName);
+  if (binding.kind === 'import_named') {
+    if (binding.importedName === matcher.allowAnyModuleName) return true;
+    return matcher.names.has(binding.importedName) && matcher.matchesModule(binding.specifier);
+  }
+  if (binding.kind === 'func') {
+    return expr.text === matcher.allowAnyModuleName || Boolean(matcher.allowAmbient && binding.isAmbient && matcher.names.has(expr.text));
+  }
+  if (binding.kind === 'param') {
+    if (!binding.props?.some((p) => matcher.names.has(p)) || visited.has(binding.decl)) return false;
+    return withVisited(visited, binding.decl, () => resolveThenModuleSpecifiers(binding.decl, source, visited).some(matcher.matchesModule));
+  }
+  if (binding.kind === 'var') {
+    if (binding.isAmbient && binding.props === undefined && matcher.allowAmbient && nameHit(expr.text)) return true;
+    return reachingValues(binding.decl, expr.text, scopeNode, source, visited, binding.props).some((c) => {
+      if (c.kind !== 'expr' || visited.has(c.node)) return false;
+      return withVisited(visited, c.node, () => {
+        if (c.fromDestructuredInitializer) {
+          if (matcher.allowAnyModuleName && binding.props?.includes(matcher.allowAnyModuleName)) return true;
+          if (!binding.props?.some((p) => matcher.names.has(p))) return false;
+          if (matcher.allowGlobalBun && isUnshadowedGlobalBun(c.node, c.node, source, visited)) return true;
+          return resolveModuleSpecifiers(c.node, c.node, source, visited).some(matcher.matchesModule);
         }
-        return false;
-      } finally {
-        visited.delete(binding.decl);
-      }
-    }
+        return matchesModuleExport(c.node, c.node, source, visited, matcher);
+      });
+    });
   }
   return false;
+}
+
+const CREATE_REQUIRE_MATCHER: ExportMatcher = { names: new Set(['createRequire']), matchesModule: (s) => MODULE_SPECIFIERS.has(s) };
+const PROMISIFY_MATCHER: ExportMatcher = { names: new Set(['promisify']), matchesModule: (s) => UTIL_SPECIFIERS.has(s), allowAmbient: true, allowUnbound: true, allowUnboundObject: 'util' };
+const PI_RESOLVER_MATCHER: ExportMatcher = { names: PI_RESOLVER_FUNCS, matchesModule: (s) => PI_EXECUTABLE_SPECIFIER.test(s), allowAmbient: true };
+const BUN_WHICH_MATCHER: ExportMatcher = { names: new Set(['which']), matchesModule: () => false, allowGlobalBun: true };
+const PATH_LOOKUP_MATCHER: ExportMatcher = { names: WINDOWS_LAUNCHER_FUNCS, matchesModule: (s) => WINDOWS_LAUNCHER_SPECIFIER.test(s), allowAmbient: true, allowAnyModuleName: 'findCommandOnPath' };
+
+function isRequireFunctionExpr(node: Node, scopeNode: Node, source: SourceFile, visited: Set<Node>): boolean {
+  const expr = unwrapValueExpression(node);
+  const bound = unwrapReceiverOnlyBind(expr, scopeNode, source, visited);
+  if (bound) return isRequireFunctionExpr(bound, bound, source, visited);
+  if (isCallExpression(expr)) return matchesModuleExport(expr.expression, scopeNode, source, visited, CREATE_REQUIRE_MATCHER);
+  if (!isIdentifier(expr)) return false;
+  const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
+  if (binding === null) return expr.text === 'require';
+  if (binding.kind === 'func') return binding.isAmbient && expr.text === 'require';
+  if (binding.kind === 'var') {
+    if (binding.isAmbient && binding.props === undefined) return expr.text === 'require';
+    return reachingValues(binding.decl, expr.text, scopeNode, source, visited, binding.props).some((c) => (
+      c.kind === 'expr' && !c.fromDestructuredInitializer && !visited.has(c.node)
+        && withVisited(visited, c.node, () => isRequireFunctionExpr(c.node, c.node, source, visited))
+    ));
+  }
+  return false;
+}
+
+function resolveModuleSpecifiers(node: Node, scopeNode: Node, source: SourceFile, visited: Set<Node>): readonly string[] {
+  const expr = unwrapValueExpression(node);
+  const access = staticPropertyNames(expr, scopeNode, source, visited);
+  if (access && access.names.includes('default')) return resolveModuleSpecifiers(access.object, scopeNode, source, visited);
+  if (isCallExpression(expr) && expr.arguments[0]) {
+    if (expr.expression.kind === SyntaxKind.ImportKeyword || isRequireFunctionExpr(expr.expression, scopeNode, source, visited)) {
+      return resolvePossibleStrings(expr.arguments[0], scopeNode, source, visited).values;
+    }
+    return [];
+  }
+  if (!isIdentifier(expr)) return [];
+  const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
+  if (!binding) return [];
+  if (binding.kind === 'import_default' || binding.kind === 'import_namespace') return [binding.specifier];
+  if (binding.kind === 'param') {
+    if ((binding.props !== undefined && !binding.props.includes('default')) || visited.has(binding.decl)) return [];
+    return withVisited(visited, binding.decl, () => resolveThenModuleSpecifiers(binding.decl, source, visited));
+  }
+  if (binding.kind === 'var') {
+    const specs: string[] = [];
+    for (const c of reachingValues(binding.decl, expr.text, scopeNode, source, visited, binding.props)) {
+      if (c.kind !== 'expr' || visited.has(c.node) || (c.fromDestructuredInitializer && !binding.props?.includes('default'))) continue;
+      specs.push(...withVisited(visited, c.node, () => resolveModuleSpecifiers(c.node, c.node, source, visited)));
+    }
+    return [...new Set(specs)];
+  }
+  return [];
 }
 
 function hostCliFromTypeNode(typeNode: Node, scopeNode: Node, source: SourceFile): HostCliName | null {
   let found: HostCliName | null = null;
   visit(typeNode, (node) => {
     if (found !== null || !isTypeQueryNode(node)) return;
-    if (isIdentifier(node.exprName)) {
-      if (isPiResolverExpr(node.exprName, scopeNode, source, new Set())) found = 'pi';
-    } else if (isQualifiedName(node.exprName) && PI_RESOLVER_FUNCS.has(node.exprName.right.text)) {
-      if (isIdentifier(node.exprName.left)) {
-        const spec = resolveModuleSpecifier(node.exprName.left, scopeNode, source, new Set());
-        if (spec && PI_EXECUTABLE_SPECIFIER.test(spec)) found = 'pi';
-      }
+    if (isIdentifier(node.exprName) && matchesModuleExport(node.exprName, scopeNode, source, new Set(), PI_RESOLVER_MATCHER)) {
+      found = 'pi';
+    } else if (
+      isQualifiedName(node.exprName) && PI_RESOLVER_FUNCS.has(node.exprName.right.text) && isIdentifier(node.exprName.left)
+      && resolveModuleSpecifiers(node.exprName.left, scopeNode, source, new Set()).some((s) => PI_EXECUTABLE_SPECIFIER.test(s))
+    ) {
+      found = 'pi';
     }
   });
   return found;
@@ -1423,44 +1348,34 @@ function hostCliFromTypeNode(typeNode: Node, scopeNode: Node, source: SourceFile
 
 function resolveObjectPropertyHostCli(
   objectNode: Node,
-  propName: string,
+  propNames: readonly string[],
   scopeNode: Node,
   source: SourceFile,
   visited: Set<Node>,
 ): HostCliName | null {
   const expr = unwrapValueExpression(objectNode);
   if (isObjectLiteralExpression(expr)) {
-    for (const prop of expr.properties) {
-      if (isPropertyAssignment(prop) && propertyKeyName(prop.name, scopeNode, source, visited) === propName) {
-        return resolveHostCliExpr(prop.initializer, scopeNode, source, false, visited);
-      }
-      if (isShorthandPropertyAssignment(prop) && isIdentifier(prop.name) && prop.name.text === propName) {
-        return resolveHostCliExpr(prop.name, scopeNode, source, false, visited);
-      }
+    for (const init of objectLiteralPropertyValues(expr, propNames, scopeNode, source, visited)) {
+      const resolved = resolveHostCliExpr(init, scopeNode, source, false, 'both', visited);
+      if (resolved) return resolved;
     }
     return null;
   }
   if (isIdentifier(expr)) {
     const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (!binding || (binding.kind !== 'var' && binding.kind !== 'param') || binding.prop !== undefined || visited.has(binding.decl)) {
+    if (!binding || (binding.kind !== 'var' && binding.kind !== 'param')) return null;
+    const candidates = reachingValues(binding.decl, expr.text, scopeNode, source, visited, binding.props);
+    if (candidates.length > 0) {
+      for (const c of candidates) {
+        if (c.kind !== 'expr' || c.fromDestructuredInitializer || visited.has(c.node)) continue;
+        const resolved = withVisited(visited, c.node, () => resolveObjectPropertyHostCli(c.node, propNames, c.node, source, visited));
+        if (resolved) return resolved;
+      }
       return null;
     }
-    visited.add(binding.decl);
-    try {
-      const candidates = reachingExpressions(binding.decl, expr.text, scopeNode, source);
-      if (candidates.length > 0) {
-        for (const candidate of candidates) {
-          const resolved = resolveObjectPropertyHostCli(candidate, propName, candidate, source, visited);
-          if (resolved) return resolved;
-        }
-        return null;
-      }
-      return binding.decl.type ? hostCliFromTypeNode(binding.decl.type, binding.decl, source) : null;
-    } finally {
-      visited.delete(binding.decl);
-    }
+    return binding.props === undefined && binding.decl.type ? hostCliFromTypeNode(binding.decl.type, binding.decl, source) : null;
   }
-  return resolveHostCliExpr(objectNode, scopeNode, source, false, visited);
+  return resolveHostCliExpr(objectNode, scopeNode, source, false, 'both', visited);
 }
 
 function resolveHostCliExpr(
@@ -1468,203 +1383,225 @@ function resolveHostCliExpr(
   scopeNode: Node,
   source: SourceFile,
   shellMode: boolean,
+  shellDialect: ShellDialect,
   visited: Set<Node>,
 ): HostCliName | null {
   const expr = unwrapValueExpression(node);
-  if (isStringLiteralLikeNode(expr)) {
-    return shellMode ? hostCliFromShellCommand(expr.text) : hostCliFromExecutableText(expr.text);
-  }
+  const checkText = (text: string) => (shellMode ? hostCliFromShellCommand(text, shellDialect) : hostCliFromExecutableText(text));
+  if (isStringLiteralLikeNode(expr)) return checkText(expr.text);
   if (isTemplateExpression(expr)) {
-    if (shellMode) return hostCliFromShellCommand(expr.head.text);
+    const resolved = resolvePossibleStrings(expr, scopeNode, source, visited);
+    for (const value of resolved.values) { const cli = checkText(value); if (cli) return cli; }
+    if (resolved.complete) return null;
+    if (shellMode) return hostCliFromShellCommand(expr.head.text, shellDialect);
     const tail = expr.templateSpans.at(-1)?.literal.text ?? '';
-    const separator = Math.max(tail.lastIndexOf('/'), tail.lastIndexOf('\\'));
-    if (separator >= 0) return hostCliFromExecutableText(tail.slice(separator + 1));
-    return null;
+    const sep = Math.max(tail.lastIndexOf('/'), tail.lastIndexOf('\\'));
+    return sep >= 0 ? hostCliFromExecutableText(tail.slice(sep + 1)) : null;
   }
   if (isBinaryExpression(expr)) {
     const op = expr.operatorToken.kind;
     if (op === SyntaxKind.QuestionQuestionToken || op === SyntaxKind.BarBarToken) {
-      return resolveHostCliExpr(expr.left, scopeNode, source, shellMode, visited)
-        ?? resolveHostCliExpr(expr.right, scopeNode, source, shellMode, visited);
+      return resolveHostCliExpr(expr.left, scopeNode, source, shellMode, shellDialect, visited)
+        ?? resolveHostCliExpr(expr.right, scopeNode, source, shellMode, shellDialect, visited);
+    }
+    if (op === SyntaxKind.PlusToken) {
+      for (const value of resolvePossibleStrings(expr, scopeNode, source, visited).values) {
+        const cli = checkText(value); if (cli) return cli;
+      }
     }
     return null;
   }
   if (isConditionalExpression(expr)) {
-    return resolveHostCliExpr(expr.whenTrue, scopeNode, source, shellMode, visited)
-      ?? resolveHostCliExpr(expr.whenFalse, scopeNode, source, shellMode, visited);
+    return resolveHostCliExpr(expr.whenTrue, scopeNode, source, shellMode, shellDialect, visited)
+      ?? resolveHostCliExpr(expr.whenFalse, scopeNode, source, shellMode, shellDialect, visited);
   }
   if (isCallExpression(expr)) {
-    if (isPiResolverExpr(expr.expression, scopeNode, source, visited)) return 'pi';
-    if (isPathLookupExpr(expr.expression, scopeNode, source, visited) && expr.arguments[0]) {
-      return resolveHostCliExpr(expr.arguments[0], scopeNode, source, false, visited);
+    if (matchesModuleExport(expr.expression, scopeNode, source, visited, PI_RESOLVER_MATCHER)) return 'pi';
+    if (
+      (matchesModuleExport(expr.expression, scopeNode, source, visited, BUN_WHICH_MATCHER)
+        || matchesModuleExport(expr.expression, scopeNode, source, visited, PATH_LOOKUP_MATCHER))
+      && expr.arguments[0]
+    ) {
+      return resolveHostCliExpr(expr.arguments[0], scopeNode, source, false, 'both', visited);
     }
     const callee = callName(unwrapExpression(expr.expression));
-    if (
-      (callee === 'join' || callee === 'path.join' || callee === 'resolve' || callee === 'path.resolve') &&
-      expr.arguments.length > 0
-    ) {
-      return resolveHostCliExpr(expr.arguments[expr.arguments.length - 1]!, scopeNode, source, false, visited);
+    if ((callee === 'join' || callee === 'path.join' || callee === 'resolve' || callee === 'path.resolve') && expr.arguments.length > 0) {
+      return resolveHostCliExpr(expr.arguments[expr.arguments.length - 1]!, scopeNode, source, false, 'both', visited);
     }
     return null;
   }
-  const access = staticPropertyName(expr, scopeNode, source, visited);
+  const access = staticPropertyNames(expr, scopeNode, source, visited);
   if (access) {
-    if (LAUNCH_TARGET_PROPS.has(access.name)) {
-      return resolveObjectPropertyHostCli(access.object, access.name, scopeNode, source, visited);
-    }
-    return null;
+    const launchProps = access.names.filter((n) => LAUNCH_TARGET_PROPS.has(n));
+    return launchProps.length > 0 ? resolveObjectPropertyHostCli(access.object, launchProps, scopeNode, source, visited) : null;
   }
   if (isIdentifier(expr)) {
     const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (!binding || (binding.kind !== 'var' && binding.kind !== 'param') || visited.has(binding.decl)) return null;
-    visited.add(binding.decl);
-    try {
-      const candidates = reachingExpressions(binding.decl, expr.text, scopeNode, source);
-      if (candidates.length > 0) {
-        for (const candidate of candidates) {
-          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
-            if (!LAUNCH_TARGET_PROPS.has(binding.prop)) continue;
-            const resolved = resolveObjectPropertyHostCli(candidate, binding.prop, candidate, source, visited);
-            if (resolved) return resolved;
-            continue;
+    if (!binding || (binding.kind !== 'var' && binding.kind !== 'param')) return null;
+    const candidates = reachingValues(binding.decl, expr.text, scopeNode, source, visited, binding.props);
+    if (candidates.length > 0) {
+      for (const c of candidates) {
+        if (c.kind === 'string') { const cli = checkText(c.value); if (cli) return cli; continue; }
+        if (c.kind !== 'expr' || visited.has(c.node)) continue;
+        const resolved = withVisited(visited, c.node, () => {
+          if (c.fromDestructuredInitializer) {
+            const launchProps = (binding.props ?? []).filter((p) => LAUNCH_TARGET_PROPS.has(p));
+            return launchProps.length > 0 ? resolveObjectPropertyHostCli(c.node, launchProps, c.node, source, visited) : null;
           }
-          const resolved = resolveHostCliExpr(candidate, candidate, source, shellMode, visited);
-          if (resolved) return resolved;
-        }
-        return null;
-      }
-      if (binding.prop !== undefined && !LAUNCH_TARGET_PROPS.has(binding.prop)) return null;
-      return binding.decl.type ? hostCliFromTypeNode(binding.decl.type, binding.decl, source) : null;
-    } finally {
-      visited.delete(binding.decl);
-    }
-  }
-  return null;
-}
-
-function resolveBunSpawnTarget(
-  node: Node,
-  scopeNode: Node,
-  source: SourceFile,
-  visited: Set<Node>,
-): HostCliName | null {
-  const expr = unwrapValueExpression(node);
-  if (isArrayLiteralExpression(expr)) {
-    const first = expr.elements[0];
-    return first ? resolveHostCliExpr(first, scopeNode, source, false, visited) : null;
-  }
-  if (isObjectLiteralExpression(expr)) {
-    for (const prop of expr.properties) {
-      if (isPropertyAssignment(prop) && propertyKeyName(prop.name, scopeNode, source, visited) === 'cmd') {
-        return resolveBunSpawnTarget(prop.initializer, scopeNode, source, visited);
-      }
-      if (isShorthandPropertyAssignment(prop) && isIdentifier(prop.name) && prop.name.text === 'cmd') {
-        return resolveBunSpawnTarget(prop.name, scopeNode, source, visited);
-      }
-    }
-    return null;
-  }
-  if (isIdentifier(expr)) {
-    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (!binding || (binding.kind !== 'var' && binding.kind !== 'param') || binding.prop !== undefined || visited.has(binding.decl)) {
-      return null;
-    }
-    visited.add(binding.decl);
-    try {
-      for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-        const resolved = resolveBunSpawnTarget(candidate, candidate, source, visited);
+          return resolveHostCliExpr(c.node, c.node, source, shellMode, shellDialect, visited);
+        });
         if (resolved) return resolved;
       }
-    } finally {
-      visited.delete(binding.decl);
+      return null;
+    }
+    if (binding.props !== undefined && !binding.props.some((p) => LAUNCH_TARGET_PROPS.has(p))) return null;
+    return binding.decl.type ? hostCliFromTypeNode(binding.decl.type, binding.decl, source) : null;
+  }
+  return null;
+}
+
+function resolveBunSpawnTarget(node: Node, scopeNode: Node, source: SourceFile, visited: Set<Node>): HostCliName | null {
+  const expr = unwrapValueExpression(node);
+  if (isArrayLiteralExpression(expr)) {
+    return expr.elements[0] ? resolveHostCliExpr(expr.elements[0], scopeNode, source, false, 'both', visited) : null;
+  }
+  if (isObjectLiteralExpression(expr)) {
+    for (const init of objectLiteralPropertyValues(expr, ['cmd'], scopeNode, source, visited)) {
+      const resolved = resolveBunSpawnTarget(init, scopeNode, source, visited);
+      if (resolved) return resolved;
+    }
+    return null;
+  }
+  if (isIdentifier(expr)) {
+    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
+    if (!binding || (binding.kind !== 'var' && binding.kind !== 'param')) return null;
+    for (const c of reachingValues(binding.decl, expr.text, scopeNode, source, visited, binding.props)) {
+      if (c.kind !== 'expr' || c.fromDestructuredInitializer || visited.has(c.node)) continue;
+      const resolved = withVisited(visited, c.node, () => resolveBunSpawnTarget(c.node, c.node, source, visited));
+      if (resolved) return resolved;
     }
   }
   return null;
 }
 
-function resolveSpawnKind(
-  exprNode: Node,
+interface ScopedArg { readonly node: Node; readonly scope: Node; }
+interface ResolvedSpawnTarget { readonly kind: string; readonly boundArgs: readonly ScopedArg[]; }
+
+function dedupeSpawnTargets(targets: readonly ResolvedSpawnTarget[]): ResolvedSpawnTarget[] {
+  const seen = new Set<string>();
+  return targets.filter((t) => {
+    const key = `${t.kind}:${t.boundArgs.map((a) => `${a.node.pos}:${a.node.end}`).join(',')}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function spawnTargetsForProps(
+  objectNode: Node,
+  props: readonly string[],
   scopeNode: Node,
   source: SourceFile,
   visited: Set<Node>,
-): string | null {
+): ResolvedSpawnTarget[] {
+  const found: ResolvedSpawnTarget[] = [];
+  const bunProps = props.filter((p) => p === 'spawn' || p === 'spawnSync');
+  if (bunProps.length > 0 && isUnshadowedGlobalBun(objectNode, scopeNode, source, visited)) {
+    for (const prop of bunProps) found.push({ kind: `Bun.${prop}`, boundArgs: [] });
+  }
+  const cpProps = props.filter((p) => CHILD_PROCESS_SPAWN_FUNCS.has(p));
+  if (cpProps.length > 0 && resolveModuleSpecifiers(objectNode, scopeNode, source, visited).some((s) => CHILD_PROCESS_SPECIFIERS.has(s))) {
+    for (const prop of cpProps) found.push({ kind: prop, boundArgs: [] });
+  }
+  return found;
+}
+
+function resolveSpawnTargets(exprNode: Node, scopeNode: Node, source: SourceFile, visited: Set<Node>): ResolvedSpawnTarget[] {
   const expr = unwrapValueExpression(exprNode);
-  if (isCallExpression(expr) && expr.arguments[0]) {
-    if (isPromisifyExpr(expr.expression, scopeNode, source, visited)) {
-      return resolveSpawnKind(expr.arguments[0], scopeNode, source, visited);
+  if (isCallExpression(expr)) {
+    if (expr.arguments[0] && matchesModuleExport(expr.expression, scopeNode, source, visited, PROMISIFY_MATCHER)) {
+      return resolveSpawnTargets(expr.arguments[0], expr.arguments[0], source, visited);
     }
-    return null;
+    const bindAccess = staticPropertyNames(unwrapValueExpression(expr.expression), scopeNode, source, visited);
+    if (bindAccess && bindAccess.names.includes('bind') && !expr.arguments.some((a) => a.kind === SyntaxKind.SpreadElement)) {
+      const inner = resolveSpawnTargets(bindAccess.object, bindAccess.object, source, visited);
+      if (expr.arguments.length <= 1) return inner;
+      const appended: ScopedArg[] = expr.arguments.slice(1).map((arg) => ({ node: arg, scope: arg }));
+      return dedupeSpawnTargets(inner.map((t) => ({ kind: t.kind, boundArgs: [...t.boundArgs, ...appended] })));
+    }
+    return [];
   }
   if (isBinaryExpression(expr)) {
     const op = expr.operatorToken.kind;
     if (op === SyntaxKind.QuestionQuestionToken || op === SyntaxKind.BarBarToken) {
-      return resolveSpawnKind(expr.left, scopeNode, source, visited)
-        ?? resolveSpawnKind(expr.right, scopeNode, source, visited);
+      return dedupeSpawnTargets([...resolveSpawnTargets(expr.left, scopeNode, source, visited), ...resolveSpawnTargets(expr.right, scopeNode, source, visited)]);
     }
-    return null;
+    return [];
   }
   if (isConditionalExpression(expr)) {
-    return resolveSpawnKind(expr.whenTrue, scopeNode, source, visited)
-      ?? resolveSpawnKind(expr.whenFalse, scopeNode, source, visited);
+    return dedupeSpawnTargets([...resolveSpawnTargets(expr.whenTrue, scopeNode, source, visited), ...resolveSpawnTargets(expr.whenFalse, scopeNode, source, visited)]);
   }
-  const access = staticPropertyName(expr, scopeNode, source, visited);
-  if (access) {
-    if ((access.name === 'spawn' || access.name === 'spawnSync') && isUnshadowedGlobalBun(access.object, scopeNode, source, visited)) {
-      return `Bun.${access.name}`;
-    }
-    if (CHILD_PROCESS_SPAWN_FUNCS.has(access.name)) {
-      const spec = resolveModuleSpecifier(access.object, scopeNode, source, visited);
-      if (spec && CHILD_PROCESS_SPECIFIERS.has(spec)) return access.name;
-    }
-    return null;
+  const access = staticPropertyNames(expr, scopeNode, source, visited);
+  if (access) return dedupeSpawnTargets(spawnTargetsForProps(access.object, access.names, scopeNode, source, visited));
+  if (!isIdentifier(expr)) return [];
+  const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
+  if (binding === null) return CHILD_PROCESS_SPAWN_FUNCS.has(expr.text) ? [{ kind: expr.text, boundArgs: [] }] : [];
+  if (binding.kind === 'import_named') {
+    return CHILD_PROCESS_SPECIFIERS.has(binding.specifier) && CHILD_PROCESS_SPAWN_FUNCS.has(binding.importedName)
+      ? [{ kind: binding.importedName, boundArgs: [] }] : [];
   }
-  if (isIdentifier(expr)) {
-    const binding = findLexicalBinding(scopeNode, expr.text, source, visited);
-    if (binding === null) {
-      return CHILD_PROCESS_SPAWN_FUNCS.has(expr.text) ? expr.text : null;
-    }
-    if (visited.has(binding.decl)) return null;
-    if (binding.kind === 'import_named') {
-      return CHILD_PROCESS_SPECIFIERS.has(binding.specifier) && CHILD_PROCESS_SPAWN_FUNCS.has(binding.importedName)
-        ? binding.importedName
-        : null;
-    }
-    if (binding.kind === 'func') {
-      return binding.isAmbient && CHILD_PROCESS_SPAWN_FUNCS.has(expr.text) ? expr.text : null;
-    }
-    if (binding.kind === 'param') {
-      if (binding.prop !== undefined && CHILD_PROCESS_SPAWN_FUNCS.has(binding.prop)) {
-        const spec = resolveThenModuleSpecifier(binding.decl, source, visited);
-        if (spec && CHILD_PROCESS_SPECIFIERS.has(spec)) return binding.prop;
-      }
-      return null;
-    }
-    if (binding.kind === 'var') {
-      if (binding.isAmbient && binding.prop === undefined) {
-        return CHILD_PROCESS_SPAWN_FUNCS.has(expr.text) ? expr.text : null;
-      }
-      visited.add(binding.decl);
-      try {
-        for (const candidate of reachingExpressions(binding.decl, expr.text, scopeNode, source)) {
-          if (binding.prop !== undefined && candidate === binding.decl.initializer) {
-            if ((binding.prop === 'spawn' || binding.prop === 'spawnSync') && isUnshadowedGlobalBun(candidate, candidate, source, visited)) {
-              return `Bun.${binding.prop}`;
-            }
-            if (CHILD_PROCESS_SPAWN_FUNCS.has(binding.prop)) {
-              const spec = resolveModuleSpecifier(candidate, candidate, source, visited);
-              if (spec && CHILD_PROCESS_SPECIFIERS.has(spec)) return binding.prop;
-            }
-            continue;
-          }
-          const resolved = resolveSpawnKind(candidate, candidate, source, visited);
-          if (resolved) return resolved;
-        }
-      } finally {
-        visited.delete(binding.decl);
-      }
-    }
+  if (binding.kind === 'func') return binding.isAmbient && CHILD_PROCESS_SPAWN_FUNCS.has(expr.text) ? [{ kind: expr.text, boundArgs: [] }] : [];
+  if (binding.kind === 'param') {
+    const cpProps = (binding.props ?? []).filter((p) => CHILD_PROCESS_SPAWN_FUNCS.has(p));
+    if (cpProps.length === 0 || visited.has(binding.decl)) return [];
+    return withVisited(visited, binding.decl, () => (
+      resolveThenModuleSpecifiers(binding.decl, source, visited).some((s) => CHILD_PROCESS_SPECIFIERS.has(s))
+        ? cpProps.map((prop) => ({ kind: prop, boundArgs: [] })) : []
+    ));
   }
-  return null;
+  if (binding.kind === 'var') {
+    if (binding.isAmbient && binding.props === undefined) {
+      return CHILD_PROCESS_SPAWN_FUNCS.has(expr.text) ? [{ kind: expr.text, boundArgs: [] }] : [];
+    }
+    const found: ResolvedSpawnTarget[] = [];
+    for (const c of reachingValues(binding.decl, expr.text, scopeNode, source, visited, binding.props)) {
+      if (c.kind !== 'expr' || visited.has(c.node)) continue;
+      found.push(...withVisited(visited, c.node, () => (
+        c.fromDestructuredInitializer
+          ? spawnTargetsForProps(c.node, binding.props ?? [], c.node, source, visited)
+          : resolveSpawnTargets(c.node, c.node, source, visited)
+      )));
+    }
+    return dedupeSpawnTargets(found);
+  }
+  return [];
+}
+
+function resolveShellDialect(optionsArg: ScopedArg | undefined, source: SourceFile, visited: Set<Node>): ShellDialect {
+  if (!optionsArg) return 'both';
+  const expr = unwrapValueExpression(optionsArg.node);
+  if (isObjectLiteralExpression(expr)) {
+    const props = objectLiteralPropertyValues(expr, ['shell'], optionsArg.scope, source, visited);
+    if (props.length === 0 || expr.properties.some((p) => p.kind === SyntaxKind.SpreadAssignment)) return 'both';
+    const dialects = new Set<ShellDialect>();
+    for (const propNode of props) {
+      const res = resolvePossibleStrings(unwrapValueExpression(propNode), optionsArg.scope, source, visited);
+      if (!res.complete || res.values.length === 0) return 'both';
+      for (const value of res.values) dialects.add(shellDialectFromPath(value));
+    }
+    return dialects.size === 1 ? [...dialects][0]! : 'both';
+  }
+  if (!isIdentifier(expr)) return 'both';
+  const binding = findLexicalBinding(optionsArg.scope, expr.text, source, visited);
+  if (!binding || (binding.kind !== 'var' && binding.kind !== 'param')) return 'both';
+  const candidates = reachingValues(binding.decl, expr.text, optionsArg.scope, source, visited, binding.props);
+  if (candidates.length === 0) return 'both';
+  const dialects = new Set<ShellDialect>();
+  for (const c of candidates) {
+    if (c.kind !== 'expr' || c.fromDestructuredInitializer || visited.has(c.node)) return 'both';
+    dialects.add(withVisited(visited, c.node, () => resolveShellDialect({ node: c.node, scope: c.node }, source, visited)));
+  }
+  return dialects.size === 1 ? [...dialects][0]! : 'both';
 }
 
 function checkHostCliDirectSpawns(
@@ -1677,25 +1614,37 @@ function checkHostCliDirectSpawns(
     if (HOST_CLI_LAUNCHER_OWNERS.has(file)) continue;
     const source = sources.get(file);
     if (!source) continue;
-
     visit(source, (node) => {
-      if (!isCallExpression(node) || node.arguments.length === 0) return;
-      const spawnKind = resolveSpawnKind(node.expression, node, source, new Set<Node>());
-      if (!spawnKind) return;
-      const firstArg = node.arguments[0]!;
-      const visited = new Set<Node>();
-      const cli = BUN_SPAWN_CALLS.has(spawnKind)
-        ? resolveBunSpawnTarget(firstArg, node, source, visited)
-        : resolveHostCliExpr(firstArg, node, source, spawnKind === 'exec' || spawnKind === 'execSync', visited);
-      if (!cli) return;
-      const owner = HOST_CLI_OWNERS[cli];
-      violations.push(nodeViolation(
-        repoRoot,
-        source,
-        node,
-        'HOST_CLI_DIRECT_SPAWN',
-        `direct spawn of host CLI "${cli}" via ${spawnKind} is forbidden outside owning launcher modules; use ${owner} for ${cli}`,
-      ));
+      if (!isCallExpression(node)) return;
+      const targets = resolveSpawnTargets(node.expression, node, source, new Set<Node>());
+      if (targets.length === 0) return;
+      const callArgs: readonly ScopedArg[] = node.arguments.map((arg) => ({ node: arg, scope: node }));
+      for (const target of targets) {
+        const effectiveArgs = [...target.boundArgs, ...callArgs];
+        const firstArg = effectiveArgs[0];
+        if (!firstArg) continue;
+        const cli = BUN_SPAWN_CALLS.has(target.kind)
+          ? resolveBunSpawnTarget(firstArg.node, firstArg.scope, source, new Set<Node>())
+          : resolveHostCliExpr(
+            firstArg.node,
+            firstArg.scope,
+            source,
+            target.kind === 'exec' || target.kind === 'execSync',
+            target.kind === 'exec' || target.kind === 'execSync'
+              ? resolveShellDialect(effectiveArgs[1], source, new Set<Node>())
+              : 'both',
+            new Set<Node>(),
+          );
+        if (!cli) continue;
+        violations.push(nodeViolation(
+          repoRoot,
+          source,
+          node,
+          'HOST_CLI_DIRECT_SPAWN',
+          `direct spawn of host CLI "${cli}" via ${target.kind} is forbidden outside owning launcher modules; use ${HOST_CLI_OWNERS[cli]} for ${cli}`,
+        ));
+        return;
+      }
     });
   }
 }

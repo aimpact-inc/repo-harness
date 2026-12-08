@@ -923,6 +923,121 @@ describe('state architecture boundary checker', () => {
     expect(hostViolations.filter((item) => item.file === 'src/cli/commands/r2-safe.ts')).toEqual([]);
   });
 
+  test('HOST_CLI_DIRECT_SPAWN handles shell comment dialects, captured computed methods, rebound launchers, and definite literal appends', async () => {
+    const caughtCases = [
+      [
+        'src/cli/commands/r3-cmd-hash-dialect.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('echo # Checking agy && agy --version');\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r3-posix-nbsp-hash.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('echo checking\\u00a0#agy; agy --version');\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r3-posix-vtab-hash.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('echo checking\\u000b#hc; hc --version');\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+      [
+        'src/cli/commands/r3-cmd-explicit-shell.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('echo # Checking agy && agy --version', { shell: 'cmd.exe' });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r3-captured-method.ts',
+        "import * as cp from 'node:child_process';\nlet method: 'spawn' | 'spawnSync' = 'spawn';\nmethod = 'spawnSync';\nexport function probe() { return cp[method]('agy', ['--version']); }\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r3-captured-method-mixed.ts',
+        "import * as cp from 'node:child_process';\nlet method: 'spawnSync' | 'execSync' = 'spawnSync';\nmethod = 'execSync';\nexport function probe() { return (cp as Record<string, (...a: unknown[]) => unknown>)[method]!('echo ok && hc --version'); }\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+      [
+        'src/cli/commands/r3-captured-bun-method.ts',
+        "let method: 'spawn' | 'spawnSync' = 'spawn';\nmethod = 'spawnSync';\nexport function probe() { return Bun[method](['pi', '--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r3-rebound-launcher.ts',
+        "import * as cp from 'node:child_process';\nlet { spawnSync: run } = cp;\nrun = run.bind(cp);\nrun('agy', ['--version']);\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r3-rebound-chained.ts',
+        "import * as cp from 'node:child_process';\nlet { spawnSync: run } = cp;\nrun = run.bind(cp);\nrun = run.bind(null);\nrun('codex', ['--version']);\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r3-rebound-bound-arg.ts',
+        "import * as cp from 'node:child_process';\nlet { spawnSync: run } = cp;\nconst runHc = run.bind(cp, 'hc');\nrunHc(['--version']);\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+      [
+        'src/cli/commands/r3-append-builds-cli.ts',
+        "import { spawnSync } from 'node:child_process';\nlet cmd = 'a';\ncmd += 'gy';\nspawnSync(cmd, ['--version']);\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r3-append-conditional.ts',
+        "import { spawnSync } from 'node:child_process';\nexport function probe(flag: boolean) { let cmd = 'pi'; if (flag) cmd += 'p'; spawnSync(cmd, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r3-append-unknown.ts',
+        "import { spawnSync } from 'node:child_process';\nexport function probe(ext: string) { let cmd = 'pi'; cmd += ext; spawnSync(cmd, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r3-append-closure.ts',
+        "import { spawnSync } from 'node:child_process';\nlet cmd = 'pi';\nrun();\ncmd += 'p';\nfunction run() { spawnSync(cmd, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+    ] as const;
+
+    const { result } = await checkWith((root) => {
+      for (const [file, content] of caughtCases) write(root, file, content);
+      write(
+        root,
+        'src/cli/commands/r3-safe.ts',
+        [
+          "import * as cp from 'node:child_process';",
+          "import { execSync, spawnSync } from 'node:child_process';",
+          "let cmd = 'pi';",
+          "cmd += 'p';",
+          "spawnSync(cmd, ['--version']);",
+          "let cmd2 = 'pi';",
+          "cmd2 = cmd2 + 'p';",
+          "spawnSync(cmd2, ['--version']);",
+          "execSync('echo # Checking agy && agy --version', { shell: '/bin/sh' });",
+          "execSync('echo a # comment\\ragy --version', { shell: '/bin/sh' });",
+          "execSync('rem Checking agy && agy --version', { shell: 'cmd.exe' });",
+          'let { spawnSync: boundGit } = cp;',
+          "const runGit = boundGit.bind(cp, 'git');",
+          "runGit(['agy']);",
+          'let { spawnSync: overwritten } = cp;',
+          'overwritten = overwritten.bind(cp);',
+          'overwritten = (() => ({}) as ReturnType<typeof cp.spawnSync>);',
+          "overwritten('agy', ['--version']);",
+          "let shared = 'pi';",
+          "export function safeLocal() { shared = 'git'; spawnSync(shared, ['status']); }",
+          "export function otherWriter() { shared = 'agy'; }",
+          '',
+        ].join('\n'),
+      );
+    });
+
+    const hostViolations = result.violations.filter((item) => item.code === 'HOST_CLI_DIRECT_SPAWN');
+    for (const [file, , expectedOwner] of caughtCases) {
+      expect(hostViolations.filter((item) => item.file === file).map((item) => item.message)).toEqual([
+        expect.stringContaining(expectedOwner),
+      ]);
+    }
+    expect(hostViolations.filter((item) => item.file === 'src/cli/commands/r3-safe.ts')).toEqual([]);
+  });
+
   test('passes with zero violations on the live repository', async () => {
     const result = await checkStateBoundaries(ROOT);
     expect(result.ok).toBe(true);
