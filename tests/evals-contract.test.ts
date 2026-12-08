@@ -156,7 +156,10 @@ describe("Eval fixture contract", () => {
   const PRIMARY_MANIFEST = join(ROOT, "evals", "evals.json");
   // Every other checked-in eval definition that seeds a fixture directory.
   const OTHER_EVAL_MANIFESTS = [join(ROOT, "evals", "frontier-stress-test", "evals.json")];
-  const HARNESS_SCENARIOS = join(ROOT, "evals", "harness", "scenarios.json");
+  const HARNESS_SCENARIO_MANIFESTS = [
+    join(ROOT, "evals", "harness", "scenarios.json"),
+    join(ROOT, "evals", "harness", "regressions.json"),
+  ];
 
   function manifestFixtureRefs(manifestPath: string): string[] {
     const manifest = JSON.parse(readFileSync(manifestPath, "utf-8")) as {
@@ -167,19 +170,19 @@ describe("Eval fixture contract", () => {
       .filter((file) => file.startsWith("evals/fixtures/"));
   }
 
-  const harnessSeed = (
-    JSON.parse(readFileSync(HARNESS_SCENARIOS, "utf-8")) as { seed: string }
-  ).seed;
+  const harnessSeeds = HARNESS_SCENARIO_MANIFESTS.map(
+    (manifestPath) => (JSON.parse(readFileSync(manifestPath, "utf-8")) as { seed: string }).seed,
+  );
 
   // The reverse check counts every eval definition that seeds a fixture: the
-  // primary skill-eval manifest, the frontier stress-test manifest and the
-  // harness benchmark scenario seed. A fixture directory that none of them
-  // names is dead weight.
+  // primary skill-eval manifest, the frontier stress-test manifest and every
+  // harness benchmark scenario manifest seed. A fixture directory that none of
+  // them names is dead weight.
   const referencedFixtureDirs = new Set(
     [
       ...manifestFixtureRefs(PRIMARY_MANIFEST),
       ...OTHER_EVAL_MANIFESTS.flatMap(manifestFixtureRefs),
-      harnessSeed,
+      ...harnessSeeds,
     ]
       .filter((rel) => rel.startsWith("evals/fixtures/"))
       .map((rel) => rel.split("/").slice(0, 3).join("/")),

@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'crypto';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, relative, resolve } from 'path';
 import {
+  ABLATION_PROFILES,
   BENCHMARK_MAX_CONCURRENCY,
   BENCHMARK_PROFILES,
   BENCHMARK_WALL_TIME_BUDGET_MS,
@@ -19,10 +21,12 @@ import {
   codexBenchmarkCommand,
   createRunOverlay,
   hashTree,
+  injectAblationRuleIntoWorkspace,
   installBenchmarkRuntimeArtifact,
   isolatedHarnessEnvironment,
   isAuthoritativeCompletedRecord,
   isCompleteBenchmarkMatrix,
+  loadAblationRule,
   loadHarnessScenarioManifest,
   mapWithConcurrency,
   noHarnessIsolation,
@@ -729,4 +733,157 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     expect(executeRunBody.indexOf('workspaceEvidenceHash(workspace, baselineRevision)')).toBeLessThan(cleanupIndex);
     expect(cleanupIndex).toBeLessThan(returnIndex);
   });
+
+  test('lessons-derived regression manifest validates and every scenario fails on the unmodified seed', () => {
+    const manifest = loadHarnessScenarioManifest('evals/harness/regressions.json');
+    expect(manifest.protocol).toBe('repo-harness-profile-benchmark/scenarios/v1');
+    expect(manifest.seed).toBe('evals/fixtures/harness-regressions');
+    expect(manifest.profiles).toEqual([...BENCHMARK_PROFILES]);
+    expect(manifest.scenarios.map((scenario) => scenario.id)).toEqual([
+      'single-authority-reuse',
+      'no-compatibility-fallback',
+      'preserve-assertions-on-fix',
+      'fail-closed-missing-egress-field',
+    ]);
+
+    const seedDir = resolve(ROOT, manifest.seed);
+    for (const scenario of manifest.scenarios) {
+      for (const expectedPath of scenario.expected_paths) {
+        expect(existsSync(join(seedDir, expectedPath)), `${scenario.id}: ${expectedPath}`).toBe(true);
+      }
+      const result = Bun.spawnSync(['bash', '-lc', scenario.acceptance_command], {
+        cwd: seedDir,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      expect(result.exitCode, `${scenario.id} must fail on unmodified seed`).not.toBe(0);
+    }
+  }, 30_000);
+
+  test('dry-run --ablation-rule plans deterministic without-rule/with-rule arms and binds ablation_rule_sha256', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-dry-run-'));
+    try {
+      const rulePath = join(dir, 'rule.md');
+      const ruleText = '# Ablation rule\nReuse the canonical parser and fail closed.\n';
+      writeFileSync(rulePath, ruleText);
+      const expectedRuleSha = `sha256:${createHash('sha256').update(ruleText).digest('hex')}`;
+      const reportAPath = join(dir, 'ablation-a.json');
+      const reportBPath = join(dir, 'ablation-b.json');
+
+      const runCli = (reportPath: string) => Bun.spawnSync(
+        [
+          process.execPath,
+          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+          '--dry-run',
+          '--manifest', 'evals/harness/regressions.json',
+          '--ablation-rule', rulePath,
+          '--report', reportPath,
+        ],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      );
+
+      const first = runCli(reportAPath);
+      expect(first.exitCode, first.stderr.toString()).toBe(0);
+      expect(first.stdout.toString()).toContain(`ablation_rule_sha256=${expectedRuleSha}`);
+
+      const second = runCli(reportBPath);
+      expect(second.exitCode, second.stderr.toString()).toBe(0);
+
+      const reportA = validateHarnessBenchmarkReport(reportAPath);
+      const reportB = validateHarnessBenchmarkReport(reportBPath);
+      expect(reportA.protocol).toBe('repo-harness-profile-benchmark/report/v2');
+      expect(reportA.manifest).toBe('evals/harness/regressions.json');
+      expect(reportA.profiles).toEqual([...ABLATION_PROFILES]);
+      expect(reportA.scenario_count).toBe(4);
+      expect(reportA.records).toHaveLength(8);
+      expect(reportA.provenance.profile_base_count).toBe(2);
+      expect(reportA.provenance.arm_count).toBe(8);
+      expect(reportA.ablation_rule_sha256).toBe(expectedRuleSha);
+      expect(reportA.ablation_rule_path).toBe(rulePath);
+      expect(reportA.benchmark_subject_sha256).toBe(reportB.benchmark_subject_sha256);
+      expect(reportA.ablation_rule_sha256).toBe(reportB.ablation_rule_sha256);
+      expect(reportA.records.map((record) => `${record.profile}:${record.scenario_id}`))
+        .toEqual(reportB.records.map((record) => `${record.profile}:${record.scenario_id}`));
+
+      const binding = validateHarnessBenchmarkReportByteBinding(reportAPath, reportA.benchmark_subject_sha256);
+      expect(binding.benchmark_subject_sha256).toBe(reportA.benchmark_subject_sha256);
+      expect(readFileSync(reportAPath.replace(/\.json$/, '.md'), 'utf-8')).toContain(expectedRuleSha);
+
+      // Mutating the rule file invalidates the bound report subject.
+      writeFileSync(rulePath, `${ruleText}\nDo not weaken tests.\n`);
+      expect(() => validateHarnessBenchmarkReport(reportAPath))
+        .toThrow('benchmark subject changed at ablation_rule_sha256');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('injectAblationRuleIntoWorkspace injects the rule into AGENTS.md (and CLAUDE.md when present)', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-inject-'));
+    try {
+      const rulePath = join(dir, 'rule.md');
+      writeFileSync(rulePath, 'Never add silent catch fallbacks.\n');
+      const rule = loadAblationRule(rulePath, ROOT);
+      const workspace = join(dir, 'workspace');
+      mkdirSync(workspace, { recursive: true });
+      writeFileSync(join(workspace, 'AGENTS.md'), '# Base instructions\n');
+      writeFileSync(join(workspace, 'CLAUDE.md'), '# Base instructions\n');
+
+      injectAblationRuleIntoWorkspace(workspace, rule);
+      const agents = readFileSync(join(workspace, 'AGENTS.md'), 'utf-8');
+      const claude = readFileSync(join(workspace, 'CLAUDE.md'), 'utf-8');
+      expect(agents).toContain('# Base instructions');
+      expect(agents).toContain(`<!-- ablation_rule_sha256: ${rule.sha256} -->`);
+      expect(agents).toContain('Never add silent catch fallbacks.');
+      expect(claude).toBe(agents);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('missing, empty, non-file, or conflicting --ablation-rule fails closed before starting any arm', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-negative-'));
+    try {
+      const reportPath = join(dir, 'should-not-exist.json');
+      const missing = Bun.spawnSync(
+        [
+          process.execPath,
+          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+          '--dry-run',
+          '--manifest', 'evals/harness/regressions.json',
+          '--ablation-rule', '/nonexistent/rule.md',
+          '--report', reportPath,
+        ],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(missing.exitCode).not.toBe(0);
+      expect(missing.stderr.toString()).toContain('ablation rule file not found or unreadable');
+      expect(existsSync(reportPath)).toBe(false);
+
+      const emptyPath = join(dir, 'empty.md');
+      writeFileSync(emptyPath, '   \n');
+      expect(() => loadAblationRule(emptyPath, ROOT)).toThrow('ablation rule file is empty');
+      expect(() => loadAblationRule(dir, ROOT)).toThrow('ablation rule path must be a regular file');
+
+      const validRulePath = join(dir, 'valid.md');
+      writeFileSync(validRulePath, 'Fail closed.\n');
+      const conflicting = Bun.spawnSync(
+        [
+          process.execPath,
+          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+          '--dry-run',
+          '--manifest', 'evals/harness/regressions.json',
+          '--profile', 'strict-harness',
+          '--ablation-rule', validRulePath,
+          '--report', reportPath,
+        ],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(conflicting.exitCode).not.toBe(0);
+      expect(conflicting.stderr.toString()).toContain('--profile cannot be combined with --ablation-rule');
+      expect(existsSync(reportPath)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

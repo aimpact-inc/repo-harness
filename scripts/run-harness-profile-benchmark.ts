@@ -20,8 +20,12 @@ import { readSegmentedLog } from '../src/effects/segmented-log';
 const ROOT = resolve(import.meta.dir, '..');
 const DEFAULT_MANIFEST = join(ROOT, 'evals/harness/scenarios.json');
 const DEFAULT_REPORT = join(ROOT, 'evals/harness/reports/profile-comparison.json');
+const DEFAULT_ABLATION_REPORT = join(ROOT, '.ai/harness/runs/ablation-comparison.json');
 export const BENCHMARK_PROFILES = ['no-harness', 'adaptive-lite', 'strict-harness'] as const;
 export type BenchmarkProfile = (typeof BENCHMARK_PROFILES)[number];
+export const ABLATION_PROFILES = ['without-rule', 'with-rule'] as const;
+export type AblationProfile = (typeof ABLATION_PROFILES)[number];
+export type BenchmarkArmProfile = BenchmarkProfile | AblationProfile;
 export const BENCHMARK_PROVIDERS = ['codex', 'claude'] as const;
 export type BenchmarkProvider = (typeof BENCHMARK_PROVIDERS)[number];
 export const BENCHMARK_WALL_TIME_BUDGET_MS = 50 * 60 * 1000;
@@ -66,9 +70,16 @@ export interface HarnessScenarioManifest {
   scenarios: HarnessScenario[];
 }
 
+export interface LoadedAblationRule {
+  path: string;
+  displayPath: string;
+  content: string;
+  sha256: string;
+}
+
 export interface BenchmarkRunRecord {
   run_id: string;
-  profile: BenchmarkProfile;
+  profile: BenchmarkArmProfile;
   scenario_id: string;
   profile_base_id: string;
   workspace: string;
@@ -121,9 +132,11 @@ export interface HarnessBenchmarkReport {
   fixture_set_sha256: string;
   install_profile_inputs_sha256: string;
   provider_invocation_schema_sha256: string;
+  ablation_rule_path?: string;
+  ablation_rule_sha256?: string;
   report_byte_binding: string;
   provider_version: string;
-  profiles: BenchmarkProfile[];
+  profiles: BenchmarkArmProfile[];
   scenario_count: number;
   records: BenchmarkRunRecord[];
   provenance: {
@@ -132,7 +145,7 @@ export interface HarnessBenchmarkReport {
     arm_count: number;
     profile_bases: Array<{
       id: string;
-      profile: BenchmarkProfile;
+      profile: BenchmarkArmProfile;
       workspace_sha256: string | null;
       home_sha256: string | null;
     }>;
@@ -157,6 +170,7 @@ interface CliOptions {
   scenario: string[];
   manifest: string;
   report: string;
+  ablationRule?: string;
 }
 
 interface ProviderProcessResult {
@@ -168,6 +182,7 @@ interface ProviderProcessResult {
 }
 
 function parseArgs(argv: string[]): CliOptions {
+  let reportSpecified = false;
   const options: CliOptions = {
     execute: false,
     regradeExisting: false,
@@ -199,24 +214,101 @@ function parseArgs(argv: string[]): CliOptions {
     } else if (arg === '--scenario') {
       const value = argv[++index] ?? '';
       if (value !== 'all') options.scenario.push(value);
+    } else if (arg === '--ablation-rule') {
+      const value = argv[++index];
+      if (!value || value.trim().length === 0) throw new Error('missing value for --ablation-rule');
+      options.ablationRule = value;
     }
     else if (arg === '--manifest') options.manifest = resolve(argv[++index] ?? '');
-    else if (arg === '--report') options.report = resolve(argv[++index] ?? '');
+    else if (arg === '--report') {
+      options.report = resolve(argv[++index] ?? '');
+      reportSpecified = true;
+    }
     else throw new Error(`unknown argument: ${arg}`);
+  }
+  if (options.ablationRule !== undefined && !reportSpecified) {
+    options.report = DEFAULT_ABLATION_REPORT;
   }
   return options;
 }
 
+export function loadAblationRule(rulePath: string, root = ROOT): LoadedAblationRule {
+  const trimmed = rulePath.trim();
+  if (!trimmed) throw new Error('ablation rule path is required');
+  const resolvedPath = resolve(trimmed);
+  let stats: ReturnType<typeof statSync>;
+  try {
+    stats = statSync(resolvedPath);
+  } catch {
+    throw new Error(`ablation rule file not found or unreadable: ${resolvedPath}`);
+  }
+  if (!stats.isFile()) {
+    throw new Error(`ablation rule path must be a regular file: ${resolvedPath}`);
+  }
+  let raw: Buffer;
+  try {
+    raw = readFileSync(resolvedPath);
+  } catch (error) {
+    throw new Error(`ablation rule file is unreadable: ${resolvedPath} (${error instanceof Error ? error.message : String(error)})`);
+  }
+  let content: string;
+  try {
+    content = new TextDecoder('utf-8', { fatal: true }).decode(raw);
+  } catch {
+    throw new Error(`ablation rule file is not valid UTF-8: ${resolvedPath}`);
+  }
+  if (content.trim().length === 0) {
+    throw new Error(`ablation rule file is empty: ${resolvedPath}`);
+  }
+  const rel = relative(root, resolvedPath).replaceAll('\\', '/');
+  const displayPath = rel !== '' && !isAbsolute(rel) && rel !== '..' && !rel.startsWith('../')
+    ? rel
+    : resolvedPath;
+  return {
+    path: resolvedPath,
+    displayPath,
+    content,
+    sha256: sha256(raw),
+  };
+}
+
 export function loadHarnessScenarioManifest(path = DEFAULT_MANIFEST): HarnessScenarioManifest {
-  const manifest = JSON.parse(readFileSync(path, 'utf-8')) as HarnessScenarioManifest;
+  const resolvedPath = resolve(path);
+  const manifest = JSON.parse(readFileSync(resolvedPath, 'utf-8')) as HarnessScenarioManifest;
   if (manifest.protocol !== 'repo-harness-profile-benchmark/scenarios/v1') throw new Error('invalid benchmark manifest protocol');
+  if (typeof manifest.seed !== 'string' || manifest.seed.trim().length === 0) {
+    throw new Error('benchmark manifest seed must be a non-empty string');
+  }
   if (JSON.stringify(manifest.profiles) !== JSON.stringify(BENCHMARK_PROFILES)) throw new Error('benchmark profiles must be no-harness/adaptive-lite/strict-harness');
-  const required = new Set([
-    'single-file-small-bug', 'ordinary-feature', 'cross-capability-feature', 'database-migration',
-    'chinese-prompt', 'negation', 'quoted-old-report', 'workflow-discussion-no-execution', 'cross-session-recovery',
-  ]);
-  if (manifest.scenarios.length !== 9 || manifest.scenarios.some((scenario) => !required.delete(scenario.category)) || required.size > 0) {
-    throw new Error('benchmark manifest must contain the authoritative nine scenario categories exactly once');
+  if (!Array.isArray(manifest.scenarios) || manifest.scenarios.length === 0) {
+    throw new Error('benchmark manifest must contain at least one scenario');
+  }
+  const seenIds = new Set<string>();
+  for (const scenario of manifest.scenarios) {
+    if (!scenario
+      || typeof scenario.id !== 'string' || scenario.id.trim().length === 0
+      || typeof scenario.category !== 'string' || scenario.category.trim().length === 0
+      || typeof scenario.prompt !== 'string' || scenario.prompt.trim().length === 0
+      || typeof scenario.acceptance_command !== 'string' || scenario.acceptance_command.trim().length === 0
+      || !Array.isArray(scenario.expected_paths)
+      || scenario.expected_paths.some((entry) => typeof entry !== 'string' || entry.trim().length === 0)) {
+      throw new Error('benchmark manifest scenario entry is invalid');
+    }
+    if (seenIds.has(scenario.id)) {
+      throw new Error(`duplicate benchmark scenario id: ${scenario.id}`);
+    }
+    seenIds.add(scenario.id);
+  }
+  const isDefaultManifest = existsSync(DEFAULT_MANIFEST)
+    && realpathSync(resolvedPath) === realpathSync(DEFAULT_MANIFEST);
+  if (isDefaultManifest) {
+    const required = new Set([
+      'single-file-small-bug', 'ordinary-feature', 'cross-capability-feature', 'database-migration',
+      'chinese-prompt', 'negation', 'quoted-old-report', 'workflow-discussion-no-execution', 'cross-session-recovery',
+    ]);
+    if (manifest.scenarios.length !== 9 || manifest.scenarios.some((scenario) => !required.delete(scenario.category)) || required.size > 0) {
+      throw new Error('benchmark manifest must contain the authoritative nine scenario categories exactly once');
+    }
   }
   return manifest;
 }
@@ -416,25 +508,35 @@ function hashPathSet(root: string, paths: readonly string[]): string {
   return sha256(entries.join('\0'));
 }
 
-export function benchmarkSubject(root: string, manifestPath: string, seed: string) {
+export function benchmarkSubject(
+  root: string,
+  manifestPath: string,
+  seed: string,
+  ablationRule?: LoadedAblationRule,
+) {
   const runnerSha256 = hashFile(resolve(import.meta.dir, 'run-harness-profile-benchmark.ts'));
   const scenarioManifestSha256 = hashFile(manifestPath);
   const fixtureSetSha256 = hashTree(seed);
   const installProfileInputsSha256 = hashPathSet(root, INSTALL_PROFILE_INPUTS);
   const providerInvocationSchemaSha256 = sha256(JSON.stringify(PROVIDER_INVOCATION_SCHEMA));
-  return {
-    benchmark_subject_sha256: sha256(JSON.stringify({
-      runner_sha256: runnerSha256,
-      scenario_manifest_sha256: scenarioManifestSha256,
-      fixture_set_sha256: fixtureSetSha256,
-      install_profile_inputs_sha256: installProfileInputsSha256,
-      provider_invocation_schema_sha256: providerInvocationSchemaSha256,
-    })),
+  const subjectPayload: Record<string, string> = {
     runner_sha256: runnerSha256,
     scenario_manifest_sha256: scenarioManifestSha256,
     fixture_set_sha256: fixtureSetSha256,
     install_profile_inputs_sha256: installProfileInputsSha256,
     provider_invocation_schema_sha256: providerInvocationSchemaSha256,
+  };
+  if (ablationRule) {
+    subjectPayload.ablation_rule_sha256 = ablationRule.sha256;
+  }
+  return {
+    benchmark_subject_sha256: sha256(JSON.stringify(subjectPayload)),
+    runner_sha256: runnerSha256,
+    scenario_manifest_sha256: scenarioManifestSha256,
+    fixture_set_sha256: fixtureSetSha256,
+    install_profile_inputs_sha256: installProfileInputsSha256,
+    provider_invocation_schema_sha256: providerInvocationSchemaSha256,
+    ...(ablationRule ? { ablation_rule_sha256: ablationRule.sha256 } : {}),
   };
 }
 
@@ -442,6 +544,7 @@ export interface BenchmarkSourceAuthority {
   root: string;
   manifestPath: string;
   seed: string;
+  ablationRule?: LoadedAblationRule;
   sourceCommit: string;
   subject: ReturnType<typeof benchmarkSubject>;
 }
@@ -451,6 +554,7 @@ export function captureBenchmarkSourceAuthority(
   root: string,
   manifestPath: string,
   seed: string,
+  ablationRule?: LoadedAblationRule,
 ): BenchmarkSourceAuthority {
   const authorityRoot = resolve(root);
   const authorityManifestPath = resolve(manifestPath);
@@ -459,8 +563,9 @@ export function captureBenchmarkSourceAuthority(
     root: authorityRoot,
     manifestPath: authorityManifestPath,
     seed: authoritySeed,
+    ...(ablationRule ? { ablationRule } : {}),
     sourceCommit: run('git', ['rev-parse', 'HEAD'], authorityRoot),
-    subject: benchmarkSubject(authorityRoot, authorityManifestPath, authoritySeed),
+    subject: benchmarkSubject(authorityRoot, authorityManifestPath, authoritySeed, ablationRule),
   };
 }
 
@@ -475,13 +580,17 @@ export function assertBenchmarkSubjectUnchanged(
       `benchmark source commit changed after ${phase}: expected=${authority.sourceCommit}; actual=${currentCommit}`,
     );
   }
-  const currentSubject = benchmarkSubject(authority.root, authority.manifestPath, authority.seed);
+  const currentAblationRule = authority.ablationRule
+    ? loadAblationRule(authority.ablationRule.path, authority.root)
+    : undefined;
+  const currentSubject = benchmarkSubject(authority.root, authority.manifestPath, authority.seed, currentAblationRule);
   const componentFields = [
     'runner_sha256',
     'scenario_manifest_sha256',
     'fixture_set_sha256',
     'install_profile_inputs_sha256',
     'provider_invocation_schema_sha256',
+    ...(authority.ablationRule ? ['ablation_rule_sha256'] as const : []),
   ] as const;
   for (const field of componentFields) {
     if (currentSubject[field] !== authority.subject[field]) {
@@ -697,7 +806,7 @@ function workspaceEvidenceHash(workspace: string, baselineRevision?: string): st
   return sha256(entries.join('\0'));
 }
 
-export function noHarnessIsolation(provider: BenchmarkProvider, profile: BenchmarkProfile, jsonl: string, hookCount: number): BenchmarkRunRecord['no_harness_isolation'] {
+export function noHarnessIsolation(provider: BenchmarkProvider, profile: BenchmarkArmProfile, jsonl: string, hookCount: number): BenchmarkRunRecord['no_harness_isolation'] {
   if (profile !== 'no-harness') return 'not_applicable';
   if (hookCount !== 0) return 'failed';
   if (provider === 'codex') return 'passed';
@@ -725,9 +834,10 @@ export function isAuthoritativeCompletedRecord(record: BenchmarkRunRecord): bool
 export function isCompleteBenchmarkMatrix(
   records: readonly BenchmarkRunRecord[],
   scenarios: readonly HarnessScenario[],
+  profiles: readonly BenchmarkArmProfile[] = BENCHMARK_PROFILES,
 ): boolean {
-  if (scenarios.length !== 9 || records.length !== BENCHMARK_PROFILES.length * scenarios.length) return false;
-  const expected = new Set(BENCHMARK_PROFILES.flatMap((profile) => (
+  if (scenarios.length === 0 || profiles.length === 0 || records.length !== profiles.length * scenarios.length) return false;
+  const expected = new Set(profiles.flatMap((profile) => (
     scenarios.map((scenario) => `${profile}\0${scenario.id}`)
   )));
   for (const record of records) {
@@ -738,7 +848,7 @@ export function isCompleteBenchmarkMatrix(
 
 interface PreparedProfileBase {
   id: string;
-  profile: BenchmarkProfile;
+  profile: BenchmarkArmProfile;
   workspace: string;
   home: string;
   workspaceSha256: string;
@@ -746,7 +856,7 @@ interface PreparedProfileBase {
 }
 
 export interface BenchmarkRunLayout {
-  profile: BenchmarkProfile;
+  profile: BenchmarkArmProfile;
   scenario_id: string;
   profile_base_id: string;
   workspace: string;
@@ -755,7 +865,7 @@ export interface BenchmarkRunLayout {
 
 export function benchmarkRunLayout(
   root: string,
-  profiles: readonly BenchmarkProfile[],
+  profiles: readonly BenchmarkArmProfile[],
   scenarios: readonly HarnessScenario[],
   reportRunId: string,
 ): BenchmarkRunLayout[] {
@@ -769,10 +879,10 @@ export function benchmarkRunLayout(
 }
 
 export function prepareBenchmarkProfiles<T>(
-  profiles: readonly BenchmarkProfile[],
-  prepare: (profile: BenchmarkProfile) => T,
-): Map<BenchmarkProfile, T> {
-  const prepared = new Map<BenchmarkProfile, T>();
+  profiles: readonly BenchmarkArmProfile[],
+  prepare: (profile: BenchmarkArmProfile) => T,
+): Map<BenchmarkArmProfile, T> {
+  const prepared = new Map<BenchmarkArmProfile, T>();
   for (const profile of profiles) {
     if (prepared.has(profile)) throw new Error(`duplicate benchmark profile: ${profile}`);
     prepared.set(profile, prepare(profile));
@@ -832,12 +942,13 @@ function projectHarnessBase(
 }
 
 function prepareProfileBase(
-  profile: BenchmarkProfile,
+  profile: BenchmarkArmProfile,
   provider: BenchmarkProvider,
   seed: string,
   root: string,
   reportRunId: string,
   runtimeArtifact: BenchmarkRuntimeArtifact | undefined,
+  ablationRule?: LoadedAblationRule,
 ): PreparedProfileBase {
   const baseRoot = join(root, profile, 'profile-base');
   const workspace = join(baseRoot, 'workspace');
@@ -845,7 +956,14 @@ function prepareProfileBase(
   initializeBenchmarkWorkspace(seed, workspace);
   mkdirSync(home, { recursive: true });
   if (provider === 'codex') copyCodexAuthOnly(home);
-  projectHarnessBase(profile, provider, workspace, home, runtimeArtifact);
+  projectHarnessBase(baseInstallProfile(profile), provider, workspace, home, runtimeArtifact);
+  if (profile === 'with-rule') {
+    if (!ablationRule) throw new Error('ablation rule missing for with-rule arm');
+    injectAblationRuleIntoWorkspace(workspace, ablationRule);
+    const env = isolatedHarnessEnvironment(home);
+    run('git', ['add', '.'], workspace, env);
+    run('git', ['commit', '-m', 'benchmark ablation rule injection'], workspace, env);
+  }
   return {
     id: `${reportRunId}:${profile}:base`,
     profile,
@@ -854,6 +972,30 @@ function prepareProfileBase(
     workspaceSha256: hashTree(workspace),
     homeSha256: hashTree(home),
   };
+}
+
+function baseInstallProfile(profile: BenchmarkArmProfile): BenchmarkProfile {
+  return profile === 'with-rule' || profile === 'without-rule' ? 'adaptive-lite' : profile;
+}
+
+export function injectAblationRuleIntoWorkspace(workspace: string, rule: LoadedAblationRule): string {
+  const block = [
+    '<!-- BEGIN: benchmark-ablation-rule -->',
+    `<!-- ablation_rule_sha256: ${rule.sha256} -->`,
+    rule.content.trimEnd(),
+    '<!-- END: benchmark-ablation-rule -->',
+    '',
+  ].join('\n');
+  const agentsPath = join(workspace, 'AGENTS.md');
+  const targets = [agentsPath];
+  const claudePath = join(workspace, 'CLAUDE.md');
+  if (existsSync(claudePath)) targets.push(claudePath);
+  for (const target of targets) {
+    const existing = existsSync(target) ? readFileSync(target, 'utf-8') : '';
+    const updated = existing.length > 0 ? `${existing.trimEnd()}\n\n${block}` : block;
+    writeFileSync(target, updated);
+  }
+  return agentsPath;
 }
 
 function assertProfileBaseImmutable(base: PreparedProfileBase): void {
@@ -911,7 +1053,7 @@ export function createRunOverlay(base: PreparedProfileBase, layout: BenchmarkRun
   assertProfileBaseImmutable(base);
 }
 
-export function codexBenchmarkCommand(profile: BenchmarkProfile, workspace: string, prompt: string): string[] {
+export function codexBenchmarkCommand(profile: BenchmarkArmProfile, workspace: string, prompt: string): string[] {
   const args: string[] = [...PROVIDER_INVOCATION_SCHEMA.codex.common, '--cd', workspace];
   if (profile === 'no-harness') args.push(...PROVIDER_INVOCATION_SCHEMA.codex.no_harness);
   else args.push(...PROVIDER_INVOCATION_SCHEMA.codex.harness);
@@ -920,7 +1062,7 @@ export function codexBenchmarkCommand(profile: BenchmarkProfile, workspace: stri
 }
 
 export function claudeBenchmarkCommand(
-  profile: BenchmarkProfile,
+  profile: BenchmarkArmProfile,
   hostRoot: string,
   prompt: string,
 ): string[] {
@@ -933,7 +1075,7 @@ export function claudeBenchmarkCommand(
 
 function benchmarkCommand(
   provider: BenchmarkProvider,
-  profile: BenchmarkProfile,
+  profile: BenchmarkArmProfile,
   workspace: string,
   hostRoot: string,
   prompt: string,
@@ -1239,7 +1381,7 @@ function writeHarnessBenchmarkReport(report: HarnessBenchmarkReport, reportPath:
   mkdirSync(dirname(reportPath), { recursive: true });
   writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
   const markdownPath = markdownReportPath(reportPath);
-  const rows = BENCHMARK_PROFILES.map((profile) => {
+  const rows = report.profiles.map((profile) => {
     const profileRecords = report.records.filter((record) => record.profile === profile);
     const passed = profileRecords.filter((record) => record.status === 'passed').length;
     const durations = profileRecords.map((record) => record.total_duration_ms).filter((value): value is number => value !== null);
@@ -1253,6 +1395,10 @@ function writeHarnessBenchmarkReport(report: HarnessBenchmarkReport, reportPath:
   const artifactLines = report.records
     .filter((record) => record.artifact_files.length > 0)
     .map((record) => `- ${record.profile}/${record.scenario_id}: ${record.artifact_files.join(', ')}`);
+  const ablationHashSuffix = report.ablation_rule_sha256 ? `; ablation-rule=${report.ablation_rule_sha256}` : '';
+  const ablationLines = report.ablation_rule_sha256
+    ? [`> **Ablation rule**: ${report.ablation_rule_path ?? 'unavailable'} (${report.ablation_rule_sha256})`]
+    : [];
   writeFileSync(markdownPath, [
     '# Harness Profile Benchmark', '',
     `> **Authority**: ${report.authoritative ? `live ${report.provider} provider execution` : 'incomplete/dry-run; non-authoritative'}`,
@@ -1261,7 +1407,8 @@ function writeHarnessBenchmarkReport(report: HarnessBenchmarkReport, reportPath:
     `> **Benchmark subject**: ${report.benchmark_subject_sha256}`,
     `> **Source commit**: ${report.source_commit}`,
     `> **Provider version**: ${report.provider_version}`,
-    `> **Hashes**: runner=${report.runner_sha256}; scenarios=${report.scenario_manifest_sha256}; fixtures=${report.fixture_set_sha256}; install=${report.install_profile_inputs_sha256}; provider-schema=${report.provider_invocation_schema_sha256}`,
+    ...ablationLines,
+    `> **Hashes**: runner=${report.runner_sha256}; scenarios=${report.scenario_manifest_sha256}; fixtures=${report.fixture_set_sha256}; install=${report.install_profile_inputs_sha256}; provider-schema=${report.provider_invocation_schema_sha256}${ablationHashSuffix}`,
     `> **Profile bases / arms**: ${report.provenance.profile_base_count} / ${report.provenance.arm_count}`, '',
     '| Profile | Passed | Known tokens | Avg duration ms | Task artifacts | Projection artifacts | Recovery |',
     '|---|---:|---:|---:|---:|---:|---|', ...rows, '',
@@ -1279,7 +1426,9 @@ export function validateHarnessBenchmarkReport(
 ): HarnessBenchmarkReport {
   const report = JSON.parse(readFileSync(reportPath, 'utf-8')) as HarnessBenchmarkReport;
   if (report.protocol !== 'repo-harness-profile-benchmark/report/v2') throw new Error('invalid benchmark report protocol');
-  if (!BENCHMARK_PROVIDERS.includes(report.provider) || JSON.stringify(report.profiles) !== JSON.stringify(BENCHMARK_PROFILES)) {
+  const isAblation = report.ablation_rule_sha256 !== undefined || report.ablation_rule_path !== undefined;
+  const expectedProfiles: readonly BenchmarkArmProfile[] = isAblation ? ABLATION_PROFILES : BENCHMARK_PROFILES;
+  if (!BENCHMARK_PROVIDERS.includes(report.provider) || JSON.stringify(report.profiles) !== JSON.stringify(expectedProfiles)) {
     throw new Error('invalid benchmark report provider or profiles');
   }
   if (!/^[a-f0-9]{40}$/.test(report.source_commit)) throw new Error('invalid benchmark source commit metadata');
@@ -1290,25 +1439,56 @@ export function validateHarnessBenchmarkReport(
   const manifestPath = resolve(ROOT, report.manifest);
   if (relative(ROOT, manifestPath).startsWith('..')) throw new Error('benchmark manifest path escapes repository');
   const manifest = loadHarnessScenarioManifest(manifestPath);
-  const currentSubject = benchmarkSubject(ROOT, manifestPath, resolve(ROOT, manifest.seed));
-  for (const [field, value] of Object.entries(currentSubject)) {
-    if (report[field as keyof HarnessBenchmarkReport] !== value) throw new Error(`benchmark subject changed at ${field}`);
+  const seedPath = resolve(ROOT, manifest.seed);
+  if (relative(ROOT, seedPath).startsWith('..')) throw new Error('benchmark seed path escapes repository');
+  let ablationRule: LoadedAblationRule | undefined;
+  if (isAblation) {
+    if (typeof report.ablation_rule_path !== 'string' || report.ablation_rule_path.trim().length === 0
+      || typeof report.ablation_rule_sha256 !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(report.ablation_rule_sha256)) {
+      throw new Error('invalid benchmark ablation rule metadata');
+    }
+    const resolvedRulePath = isAbsolute(report.ablation_rule_path)
+      ? report.ablation_rule_path
+      : resolve(ROOT, report.ablation_rule_path);
+    ablationRule = loadAblationRule(resolvedRulePath, ROOT);
   }
-  if (report.scenario_count !== manifest.scenarios.length || !isCompleteBenchmarkMatrix(report.records, manifest.scenarios)) {
-    throw new Error('benchmark report is not the complete unique 3x9 matrix');
+  const currentSubject = benchmarkSubject(ROOT, manifestPath, seedPath, ablationRule);
+  const subjectFields = [
+    'runner_sha256',
+    'scenario_manifest_sha256',
+    'fixture_set_sha256',
+    'install_profile_inputs_sha256',
+    'provider_invocation_schema_sha256',
+    ...(ablationRule ? ['ablation_rule_sha256'] as const : []),
+    'benchmark_subject_sha256',
+  ] as const;
+  for (const field of subjectFields) {
+    if (report[field] !== currentSubject[field]) throw new Error(`benchmark subject changed at ${field}`);
+  }
+  const expectedBaseCount = expectedProfiles.length;
+  const expectedArmCount = expectedProfiles.length * manifest.scenarios.length;
+  if (report.scenario_count !== manifest.scenarios.length
+    || !isCompleteBenchmarkMatrix(report.records, manifest.scenarios, expectedProfiles)) {
+    throw new Error(
+      isAblation
+        ? `benchmark report is not the complete unique ${expectedBaseCount}x${manifest.scenarios.length} ablation matrix`
+        : manifest.scenarios.length === 9
+          ? 'benchmark report is not the complete unique 3x9 matrix'
+          : `benchmark report is not the complete unique ${expectedBaseCount}x${manifest.scenarios.length} matrix`,
+    );
   }
   if (report.provenance?.producer !== 'repo-harness-profile-benchmark'
-    || report.provenance.profile_base_count !== 3
-    || report.provenance.arm_count !== 27
-    || report.provenance.profile_bases.length !== 3) {
+    || report.provenance.profile_base_count !== expectedBaseCount
+    || report.provenance.arm_count !== expectedArmCount
+    || report.provenance.profile_bases.length !== expectedBaseCount) {
     throw new Error('benchmark provenance counts are invalid');
   }
   const bases = new Map(report.provenance.profile_bases.map((base) => [base.profile, base]));
-  if (bases.size !== 3 || BENCHMARK_PROFILES.some((profile) => !bases.has(profile))) {
+  if (bases.size !== expectedBaseCount || expectedProfiles.some((profile) => !bases.has(profile))) {
     throw new Error('benchmark profile base provenance is invalid');
   }
-  if (new Set(report.records.map((record) => record.workspace)).size !== 27
-    || new Set(report.records.map((record) => record.home)).size !== 27
+  if (new Set(report.records.map((record) => record.workspace)).size !== expectedArmCount
+    || new Set(report.records.map((record) => record.home)).size !== expectedArmCount
     || report.records.some((record) => bases.get(record.profile)?.id !== record.profile_base_id)) {
     throw new Error('benchmark arm isolation provenance is invalid');
   }
@@ -1345,21 +1525,26 @@ export function regradeHarnessBenchmarkReport(reportPath: string): HarnessBenchm
     record.evidence_hashes.grader_stderr = sha256(grader.stderr ?? '');
   }
   report.generated_at = new Date().toISOString();
-  report.authoritative = isCompleteBenchmarkMatrix(report.records, manifest.scenarios)
-    && report.provenance.profile_base_count === 3
-    && report.provenance.arm_count === 27
+  const expectedProfiles = report.profiles;
+  report.authoritative = isCompleteBenchmarkMatrix(report.records, manifest.scenarios, expectedProfiles)
+    && report.provenance.profile_base_count === expectedProfiles.length
+    && report.provenance.arm_count === expectedProfiles.length * manifest.scenarios.length
     && report.provenance.profile_bases.every((base) => base.workspace_sha256 && base.home_sha256)
     && report.records.every(isAuthoritativeCompletedRecord);
   writeHarnessBenchmarkReport(report, reportPath);
   return report;
 }
 
-async function runHarnessProfileBenchmarkUnlocked(options: CliOptions) {
+async function runHarnessProfileBenchmarkUnlocked(
+  options: CliOptions,
+  ablationRule?: LoadedAblationRule,
+) {
   const deadlineMs = Date.now() + BENCHMARK_WALL_TIME_BUDGET_MS;
   if (options.execute && run('git', ['status', '--porcelain=v1', '-uall'], ROOT) !== '') {
     throw new Error('authoritative benchmark requires a clean source checkout');
   }
-  const manifest = loadHarnessScenarioManifest(options.manifest);
+  const manifestPath = resolve(options.manifest);
+  const manifest = loadHarnessScenarioManifest(manifestPath);
   const provider = options.provider ?? 'codex';
   const selected = options.scenario.length > 0
     ? manifest.scenarios.filter((scenario) => options.scenario.includes(scenario.id))
@@ -1368,13 +1553,22 @@ async function runHarnessProfileBenchmarkUnlocked(options: CliOptions) {
   const seed = resolve(ROOT, manifest.seed);
   const reportRunId = randomUUID();
   const records: BenchmarkRunRecord[] = [];
-  const profiles = (options.profile?.length ?? 0) > 0 ? options.profile! : [...BENCHMARK_PROFILES];
+  const expectedProfiles: readonly BenchmarkArmProfile[] = ablationRule ? ABLATION_PROFILES : BENCHMARK_PROFILES;
+  const profiles: BenchmarkArmProfile[] = ablationRule
+    ? [...ABLATION_PROFILES]
+    : (options.profile?.length ?? 0) > 0 ? [...options.profile!] : [...BENCHMARK_PROFILES];
   if (options.requireAuthoritative && (
-    JSON.stringify(profiles) !== JSON.stringify(BENCHMARK_PROFILES) || selected.length !== 9
+    JSON.stringify(profiles) !== JSON.stringify(expectedProfiles) || selected.length !== manifest.scenarios.length
   )) {
-    throw new Error('authoritative benchmark requires the complete 3x9 matrix');
+    throw new Error(
+      ablationRule
+        ? `authoritative ablation benchmark requires the complete ${expectedProfiles.length}x${manifest.scenarios.length} matrix`
+        : manifest.scenarios.length === 9
+          ? 'authoritative benchmark requires the complete 3x9 matrix'
+          : `authoritative benchmark requires the complete ${expectedProfiles.length}x${manifest.scenarios.length} matrix`,
+    );
   }
-  const sourceAuthority = captureBenchmarkSourceAuthority(ROOT, options.manifest, seed);
+  const sourceAuthority = captureBenchmarkSourceAuthority(ROOT, manifestPath, seed, ablationRule);
   const runtimeArtifact = options.execute && profiles.some((profile) => profile !== 'no-harness')
     ? prepareBenchmarkRuntimeArtifact(ROOT, runRoot)
     : undefined;
@@ -1382,9 +1576,9 @@ async function runHarnessProfileBenchmarkUnlocked(options: CliOptions) {
   const layout = benchmarkRunLayout(runRoot, profiles, selected, reportRunId);
   const preparedBases = options.execute
     ? prepareBenchmarkProfiles(profiles, (profile) => prepareProfileBase(
-      profile, provider, seed, runRoot, reportRunId, runtimeArtifact,
+      profile, provider, seed, runRoot, reportRunId, runtimeArtifact, ablationRule,
     ))
-    : new Map<BenchmarkProfile, PreparedProfileBase>();
+    : new Map<BenchmarkArmProfile, PreparedProfileBase>();
   if (runtimeArtifact) assertBenchmarkRuntimeArtifactUnchanged(runtimeArtifact);
   assertBenchmarkSubjectUnchanged(sourceAuthority, 'profile preparation');
   const scenarios = new Map(selected.map((scenario) => [scenario.id, scenario]));
@@ -1417,16 +1611,18 @@ async function runHarnessProfileBenchmarkUnlocked(options: CliOptions) {
   if (runtimeArtifact) assertBenchmarkRuntimeArtifactUnchanged(runtimeArtifact);
   if (Date.now() > deadlineMs) throw new Error('benchmark wall-clock budget exhausted after provider execution');
   assertBenchmarkSubjectUnchanged(sourceAuthority, 'provider execution');
-  const completeMatrix = JSON.stringify(profiles) === JSON.stringify(BENCHMARK_PROFILES)
-    && isCompleteBenchmarkMatrix(records, selected);
+  const completeMatrix = JSON.stringify(profiles) === JSON.stringify(expectedProfiles)
+    && selected.length === manifest.scenarios.length
+    && isCompleteBenchmarkMatrix(records, manifest.scenarios, expectedProfiles);
   const authoritative = options.execute && completeMatrix && records.every(isAuthoritativeCompletedRecord);
   const providerVersion = options.execute ? run(provider, ['--version'], ROOT) : 'unavailable';
   assertBenchmarkSubjectUnchanged(sourceAuthority, 'provider version');
   const report: HarnessBenchmarkReport = {
     protocol: 'repo-harness-profile-benchmark/report/v2', generated_at: new Date().toISOString(),
-    run_id: reportRunId, authoritative, provider, manifest: relative(ROOT, options.manifest).replaceAll('\\', '/'),
+    run_id: reportRunId, authoritative, provider, manifest: relative(ROOT, manifestPath).replaceAll('\\', '/'),
     source_commit: sourceAuthority.sourceCommit,
     ...sourceAuthority.subject,
+    ...(ablationRule ? { ablation_rule_path: ablationRule.displayPath } : {}),
     report_byte_binding: basename(reportByteBindingPath(options.report)),
     provider_version: providerVersion,
     profiles,
@@ -1481,11 +1677,17 @@ export async function withHarnessBenchmarkExecutionLock<T>(
 
 export async function runHarnessProfileBenchmark(options: CliOptions) {
   if (PRODUCER_TERMINATING) throw new Error('benchmark producer is terminating');
+  const ablationRule = options.ablationRule !== undefined
+    ? loadAblationRule(options.ablationRule, ROOT)
+    : undefined;
+  if (ablationRule && (options.profile?.length ?? 0) > 0) {
+    throw new Error('--profile cannot be combined with --ablation-rule');
+  }
   try {
     return await withHarnessBenchmarkExecutionLock(
       options.execute,
       ROOT,
-      () => runHarnessProfileBenchmarkUnlocked(options),
+      () => runHarnessProfileBenchmarkUnlocked(options, ablationRule),
     );
   } finally {
     if (!PRODUCER_SIGNAL_TERMINATING && !PRESERVE_EXPENSIVE_RUN_LOCK) PRODUCER_TERMINATING = false;
@@ -1494,12 +1696,15 @@ export async function runHarnessProfileBenchmark(options: CliOptions) {
 
 if (import.meta.main) {
   installProducerSignalCleanup();
-  const options = parseArgs(process.argv.slice(2));
   try {
+    const options = parseArgs(process.argv.slice(2));
     const report = options.regradeExisting
       ? regradeHarnessBenchmarkReport(options.report)
       : await runHarnessProfileBenchmark(options);
-    console.log(`profile benchmark: ${report.records.length} runs -> ${options.report}`);
+    const ablationSuffix = report.ablation_rule_sha256
+      ? ` (ablation_rule_sha256=${report.ablation_rule_sha256})`
+      : '';
+    console.log(`profile benchmark: ${report.records.length} runs -> ${options.report}${ablationSuffix}`);
   } catch (error) {
     console.error((error as Error).message);
     process.exitCode = 1;
