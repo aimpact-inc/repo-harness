@@ -1648,6 +1648,43 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
     const opts = tc.repositoryId === undefined ? {} : { repositoryId: tc.repositoryId };
     expect(resolveLive(tc.spaces, tc.terminals, repoX, opts).id, tc.label).toBe(tc.expectedSpaceId);
   }
+  // Round-2 P1 (#4207 foreign-checkout-outranks-target-space): an unlabeled folder-match candidate with live foreign
+  // checkout evidence (tier -2) must rank below target spaces holding a HOME-launched A-labeled advisor or a verified
+  // A-labeled advisor with a visiting shell (tier -1) in both inferred and explicit modes.
+  const unlabeledForeignCheckoutRankingCases: ReadonlyArray<{
+    readonly label: string;
+    readonly spaces: readonly unknown[];
+    readonly terminals: readonly unknown[];
+  }> = [
+    {
+      label: 'primary A with live A shell + HOME-launched A-labeled advisor beats linked worktree W whose only shell is in foreign B',
+      spaces: [
+        mkSpace('sp-w', 'wt-a', worktreeX, ['t60'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t61', 't62']),
+      ],
+      terminals: [
+        liveTerm('t60', { cwd: worktreeX, foregroundCwd: repoY }),
+        liveTerm('t61', { cwd: repoX, foregroundCwd: repoX }),
+        liveTerm('t62', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+      ],
+    },
+    {
+      label: 'primary A with verified A-labeled advisor + shell visiting foreign B beats linked worktree W whose only shell is in foreign B',
+      spaces: [
+        mkSpace('sp-w', 'wt-a', worktreeX, ['t60'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t61', 't62']),
+      ],
+      terminals: [
+        liveTerm('t60', { cwd: worktreeX, foregroundCwd: repoY }),
+        liveTerm('t61', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t62', { cwd: repoX, foregroundCwd: repoY }),
+      ],
+    },
+  ];
+  for (const tc of unlabeledForeignCheckoutRankingCases) {
+    expect(resolveLive(tc.spaces, tc.terminals, repoX).id, `${tc.label} (inferred)`).toBe('sp-a');
+    expect(resolveLive(tc.spaces, tc.terminals, repoX, { repositoryId: '100' }).id, `${tc.label} (explicit)`).toBe('sp-a');
+  }
   // Negative guard: if the HOME-launched seat in a stale target-foldered space sits in HOME (not target foreground),
   // another space's foreign seat with the same ID still proves conflict.
   expect(

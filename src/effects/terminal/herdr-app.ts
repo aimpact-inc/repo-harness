@@ -489,7 +489,7 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
         : targetSeats.length > 0 ? 3
         : hasCleanTargetTerminal ? 2
         : 1)
-      : labeledTerminals.length === 0 ? 0
+      : labeledTerminals.length === 0 ? -2
       : targetSeats.length === 0 && hasForeignEffectiveLabeledSeat ? -3
       : !hasLiveForeignCheckout || targetSeats.length > 0 ? -1
       : -2;
