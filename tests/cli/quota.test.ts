@@ -1236,6 +1236,12 @@ function launchSeat(seat: string, env: Record<string, string>) {
     { cwd: ROOT, env: { ...env, REPO_HARNESS_GIT_BIN: Bun.which('git')! }, encoding: 'utf8', timeout: 40_000 });
 }
 
+function seedPiHookFixture(bunInstall: string): void {
+  const extensionDir = join(bunInstall, 'install', 'global', 'node_modules', 'repo-harness', 'src', 'pi');
+  mkdirSync(extensionDir, { recursive: true });
+  writeFileSync(join(extensionDir, 'extension.ts'), '');
+}
+
 function fixtureHerdr(env: Record<string, string>, log: string): void {
   writeFileSync(join(env.PATH!.split(delimiter)[0]!, 'herdr-app'), `#!${process.execPath}
 if (process.argv[2] === 'ls') {
@@ -1361,6 +1367,7 @@ process.exit(1);
 
   test.skipIf(process.platform === 'win32').each(['default', 'override'])('a Magpie launch checks the %s agent path without executing Pi', (source) => {
     const f = poolFixture('pi');
+    seedPiHookFixture(f.env.BUN_INSTALL);
     const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-light': { ...PI_ACP_SEATS['worker-light'], model: 'magpie/group/deepseek-v4.1-flash' } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const agentDirectory = source === 'override' ? join(f.home, 'pi-override') : join(f.home, '.pi', 'agent');
@@ -1502,9 +1509,7 @@ describe.skipIf(process.platform === 'win32')('rh seats launch Pi early exit che
       repos: [{ id: repoHarnessRepoIdFor(repo), path: repo, accessMode: 'read_only', source: 'manual', registeredAt: at, lastSeenAt: at, panePrefix: 'rh' }],
     }));
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify(options.config ?? { seats: defaultSeatsConfig('magpie') }));
-    const piExtDir = join(f.env.BUN_INSTALL, 'install', 'global', 'node_modules', 'repo-harness', 'src', 'pi');
-    mkdirSync(piExtDir, { recursive: true });
-    writeFileSync(join(piExtDir, 'extension.ts'), '');
+    seedPiHookFixture(f.env.BUN_INSTALL);
     mkdirSync(join(f.home, '.pi', 'agent', 'extensions'), { recursive: true });
     writeFileSync(join(f.home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
     const shell = join(f.home, 'shell');
@@ -1583,7 +1588,7 @@ ${options.hcScript}
       })}));`,
     });
     const piCalls = () => existsSync(f.env.SEAT_POOL_LOG)
-      ? readFileSync(f.env.SEAT_POOL_LOG, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { id: string }).filter(entry => entry.id === 'pi')
+      ? readFileSync(f.env.SEAT_POOL_LOG, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as { id: string; call: string; cwd: string }).filter(entry => entry.id === 'pi')
       : [];
     const started = f.runLaunch(['gatekeeper', '--repository-id', '1', '--pr', '12', '--cwd', f.repo, '--task', 'Review PR', '--json']);
     expect(started.status, started.stderr).toBe(0);
@@ -1599,6 +1604,7 @@ ${options.hcScript}
     const unlabeled = f.runLaunch(['worker', '--cwd', f.repo, '--task', 'No labels', '--json']);
     expect(unlabeled.status, unlabeled.stderr).toBe(0);
     expect(f.readLog(f.hcLog)).toEqual([]);
+    expect(piCalls()).toEqual([{ id: 'pi', call: 'list', cwd: f.repo }]);
 
     // Non-Pi labeled launch (reviewer defaults to claude): no hc get check (only reviewPreferredWorkers hc ls).
     writeFileSync(f.hcLog, '');
@@ -1608,6 +1614,7 @@ ${options.hcScript}
 
     // Reset in an existing terminal: no hc check and zero Pi calls.
     writeFileSync(f.hcLog, '');
+    writeFileSync(f.env.SEAT_POOL_LOG, '');
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
       seats: { ...DEFAULT_SEATS_CONFIG, advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: 'high' } },
     }));
