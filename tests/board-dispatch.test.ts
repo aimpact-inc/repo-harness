@@ -3082,6 +3082,7 @@ test('dispatch-input redacts bare multiline credentials, unquoted heredoc contin
     ['inline JS single-quoted + concat', "Example: `const PASSWORD='prefix' + 'fixture-secret';`\n\n## Acceptance\n- Keep.", ['`const PASSWORD=[REDACTED]`', '## Acceptance'], ['fixture-secret']],
     ['fenced JS double-quoted and empty + concat', '```js\nconst PASSWORD="prefix" + "fixture-secret";\n```\n```js\nconst API_KEY=\'\' + \'fixture-secret\';\n```', ['const PASSWORD=[REDACTED]', 'const API_KEY=[REDACTED]'], ['fixture-secret']],
     ['fenced multiline trailing and leading + concat', "```js\nconst PASSWORD='prefix' +\n  'fixture-secret';\n```\n```js\nconst API_KEY='prefix'\n  + 'fixture-secret';\n```", ['const PASSWORD=[REDACTED]', 'const API_KEY=[REDACTED]'], ['fixture-secret']],
+    ['fenced adjacent quoted string concat', "```py\nPASSWORD='prefix' 'fixture-secret'\n```", ['PASSWORD=[REDACTED]'], ['fixture-secret']],
   ];
 
   for (const [label, body, mustContain, mustNotContain] of cases) {
@@ -3198,6 +3199,176 @@ test('dispatch-input preserves quoted commands after shell-expanded assignments 
       'Run \'curl\' \'--user\'=$(printf %s demo:demo-placeholder) https://example.invalid now.',
       ['Run \'curl\' \'--user\'=[REDACTED] https://example.invalid now.'],
       ['demo-placeholder'],
+    ],
+  ];
+
+  for (const [label, body, mustContain, mustNotContain] of cases) {
+    const doc = renderOne(body);
+    expect(isHarnessOwnedDispatchInput(doc, 4183), `${label} ownership marker`).toBe(true);
+    for (const expected of mustContain) expect(doc, `${label} missing ${expected}`).toContain(expected);
+    for (const forbidden of mustNotContain) expect(doc, `${label} leaked ${forbidden}`).not.toContain(forbidden);
+  }
+});
+
+test('dispatch-input redacts concatenated Python adjacent strings, JS template-literal + chains, and nested curl credentials while keeping quoted shell commands (#4183 PR #4208 R3)', () => {
+  const renderOne = (body: string) => renderDispatchInputDocument({
+    parent: 4180,
+    lead_issue: 4183,
+    bundle_issues: [4183],
+    route_class: 'important_deep',
+    tier: 'medium',
+    branch: 'feat/4183',
+    claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
+    plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
+    issues: [{ status: 'observed', issue: 4183, title: 'R3 redaction', body, comments: { truncated: false, comments: [] } }],
+    adr_paths: [],
+  });
+
+  const cases: readonly (readonly [string, string, readonly string[], readonly string[]])[] = [
+    // P1-dispatch-concatenated-credential-regression: Python adjacent literals + JS template-literal `+` chains + siblings
+    [
+      'R3 P1-1 exact trigger: Verify fenced python adjacent string concat',
+      "Verify:\n\n```python\nPASSWORD='prefix' 'fixture-secret'\n```\n\n## Acceptance\n- Keep.",
+      ['- #4183: `PASSWORD=[REDACTED]`', '```python\nPASSWORD=[REDACTED]\n```', '## Acceptance'],
+      ['fixture-secret'],
+    ],
+    [
+      'R3 P1-1 Python adjacent string siblings (mixed quotes, 3-part, empty-first, prefixed, backslash continuation, trailing comment/next line, prose)',
+      [
+        '```py',
+        'PASSWORD="prefix" \'fixture-secret\'',
+        'API_TOKEN=\'a\' "b" \'fixture-secret\'',
+        "SECRET_KEY='' 'fixture-secret'",
+        "AUTH_TOKEN=r'prefix' r'fixture-secret'",
+        "PASSWD='prefix' \\",
+        "  'fixture-secret'",
+        "DB_PASSWORD='prefix' 'fixture-secret'  # keep comment",
+        'print("keep-next-line")',
+        '```',
+        "Set PASSWORD='prefix' 'fixture-secret'.",
+        '',
+        '## Acceptance',
+        '- Keep.',
+      ].join('\n'),
+      [
+        'PASSWORD=[REDACTED]',
+        'API_TOKEN=[REDACTED]',
+        'SECRET_KEY=[REDACTED]',
+        'AUTH_TOKEN=[REDACTED]',
+        'PASSWD=[REDACTED]',
+        'DB_PASSWORD=[REDACTED]  # keep comment',
+        'print("keep-next-line")',
+        'Set PASSWORD=[REDACTED].',
+        '## Acceptance',
+      ],
+      ['fixture-secret'],
+    ],
+    [
+      'R3 P1-1 JS template-literal + concatenation and siblings',
+      [
+        'Verify:',
+        '',
+        '```js',
+        "const TOKEN=`prefix` + 'fixture-secret';",
+        "const API_KEY=`prefix-${env}` + 'fixture-secret';",
+        "const AUTH_TOKEN=`prefix-${`inner`}` + 'fixture-secret';",
+        "const SECRET_KEY=`line1\nline2` + 'fixture-secret';",
+        "const PASSWD=`prefix` +\n  'fixture-secret';",
+        "const DB_TOKEN=`prefix`\n  + 'fixture-secret';",
+        "const CLIENT_SECRET=`` + 'fixture-secret';",
+        "const ACCESS_TOKEN=`prefix`+ 'fixture-secret';",
+        "const SIGNING_SECRET=`prefix` + parts[0] + 'fixture-secret';",
+        'const KEEP_NEXT = "ok";',
+        '```',
+        "Run const TOKEN=`prefix` + 'fixture-secret';",
+        '',
+        '## Acceptance',
+        '- Keep.',
+      ].join('\n'),
+      [
+        'const TOKEN=[REDACTED]',
+        'const API_KEY=[REDACTED]',
+        'const AUTH_TOKEN=[REDACTED]',
+        'const SECRET_KEY=[REDACTED]',
+        'const PASSWD=[REDACTED]',
+        'const DB_TOKEN=[REDACTED]',
+        'const CLIENT_SECRET=[REDACTED]',
+        'const ACCESS_TOKEN=[REDACTED]',
+        'const SIGNING_SECRET=[REDACTED]',
+        'const KEEP_NEXT = "ok";',
+        'Run const TOKEN=[REDACTED];',
+        '## Acceptance',
+      ],
+      ['fixture-secret'],
+    ],
+    [
+      'R3 P1-1 mixed adjacent + plus and quoted shell commands stay preserved',
+      [
+        '```py',
+        "PASSWORD='prefix' 'mid' + 'fixture-secret'",
+        "API_TOKEN='prefix' + 'mid' 'fixture-secret'",
+        '```',
+        '```sh',
+        'TOKEN="$(printf \'%s\' ";fixture-secret")" \'bun\' run check:type',
+        'SECRET_KEY=";fixture-secret" \'bun\' run check:type',
+        'API_TOKEN="" \'bun\' run check:type',
+        'AUTH_TOKEN="fixture-secret" \'bun\' && echo ok',
+        '```',
+      ].join('\n'),
+      [
+        'PASSWORD=[REDACTED]',
+        'API_TOKEN=[REDACTED]',
+        'TOKEN=[REDACTED] \'bun\' run check:type',
+        'SECRET_KEY=[REDACTED] \'bun\' run check:type',
+        'API_TOKEN="" \'bun\' run check:type',
+        'AUTH_TOKEN=[REDACTED] \'bun\' && echo ok',
+      ],
+      ['fixture-secret'],
+    ],
+    // P1-dispatch-nested-curl-credential: exact trigger + siblings
+    [
+      'R3 P1-2 exact trigger: Verify fenced sh nested curl credential',
+      'Verify:\n\n```sh\ncurl $(curl --user $(printf %s admin:fixture-secret) https://example.invalid/endpoint)\n```\n\n## Acceptance\n- Keep.',
+      [
+        '- #4183: `curl $(curl --user [REDACTED] https://example.invalid/endpoint)`',
+        '```sh\ncurl $(curl --user [REDACTED] https://example.invalid/endpoint)\n```',
+        '## Acceptance',
+      ],
+      ['admin:fixture-secret', 'fixture-secret'],
+    ],
+    [
+      'R3 P1-2 nested curl siblings (outer+inner, triple-nested, backticks, process sub, redir+quoted opt, double-quoted plain, bare prose, negative boundaries)',
+      [
+        'Verify:',
+        '',
+        '```sh',
+        'curl $(curl --user $(printf %s inner:fixture-secret) https://a.invalid) --user $(printf %s outer:fixture-secret) https://b.invalid',
+        'curl --user $(printf %s outer:fixture-secret) $(curl --user $(printf %s inner:fixture-secret) https://a.invalid) https://b.invalid',
+        'curl --user $(curl --user $(printf %s inner:fixture-secret) https://a.invalid) https://b.invalid',
+        'curl $(curl $(curl --user $(printf %s deep:fixture-secret) https://c.invalid) https://b.invalid)',
+        'curl `curl https://a.invalid --user $(printf %s admin:fixture-secret)` https://b.invalid',
+        'curl -d @<(curl --user $(printf %s admin:fixture-secret) https://a.invalid) https://b.invalid',
+        'curl $(curl 2>/dev/null \'--user\'=$(printf %s admin:fixture-secret) https://a.invalid)',
+        'curl --data="$(curl --user admin:fixture-secret https://a.invalid)" https://b.invalid',
+        'curl $(echo https://a.invalid) && grep -u keep-me file.txt',
+        'curl $(curl --user "" https://a.invalid) https://b.invalid',
+        '```',
+        'Run curl $(curl --user $(printf %s inner:fixture-secret) https://a.invalid) --user $(printf %s outer:fixture-secret) https://b.invalid now.',
+      ].join('\n'),
+      [
+        'curl $(curl --user [REDACTED] https://a.invalid) --user [REDACTED] https://b.invalid',
+        'curl --user [REDACTED] $(curl --user [REDACTED] https://a.invalid) https://b.invalid',
+        'curl --user [REDACTED] https://b.invalid',
+        'curl $(curl $(curl --user [REDACTED] https://c.invalid) https://b.invalid)',
+        'curl `curl https://a.invalid --user [REDACTED]` https://b.invalid',
+        'curl -d @<(curl --user [REDACTED] https://a.invalid) https://b.invalid',
+        'curl $(curl 2>/dev/null \'--user\'=[REDACTED] https://a.invalid)',
+        'curl --data="$(curl --user [REDACTED] https://a.invalid)" https://b.invalid',
+        'curl $(echo https://a.invalid) && grep -u keep-me file.txt',
+        'curl $(curl --user "" https://a.invalid) https://b.invalid',
+        'Run curl $(curl --user [REDACTED] https://a.invalid) --user [REDACTED] https://b.invalid now.',
+      ],
+      ['fixture-secret'],
     ],
   ];
 
