@@ -46,6 +46,32 @@ describe("check-context-files helper integration", () => {
     });
   });
 
+  test.each([
+    { flag: "--max-bytes", limit: "4", oversized: "éé\n", trimmed: "é\n" },
+    { flag: "--max-lines", limit: "1", oversized: "one\ntwo\n", trimmed: "one\n" },
+  ])("applies $flag to only the first md block, even without root context files", ({ flag, limit, oversized, trimmed }) => {
+    withTempRepo("helper-check-context-files-managed-block", (cwd) => {
+      copyHelpers(cwd);
+      const referenceDir = join(cwd, "assets", "reference-configs");
+      mkdirSync(referenceDir, { recursive: true });
+      const template = join(referenceDir, "global-working-rules.md");
+      const example = "```md\nOpt-in profile can exceed both limits.\n```\n";
+      const fence = "```";
+      const document = (body: string) => `Intro can exceed both limits.\n\n${fence}md\n${body}${fence}\n\n${example}`;
+      const args = [script, flag, limit];
+
+      writeFileSync(template, document(oversized));
+      const failed = run("bash", args, cwd, defaultBudgetEnv);
+      expect(failed.status).toBe(1);
+      expect(failed.stdout).toContain("[ContextScan] size-budget: assets/reference-configs/global-working-rules.md (managed block)");
+
+      writeFileSync(template, document(trimmed));
+      const passed = run("bash", args, cwd, defaultBudgetEnv);
+      expect(passed.status).toBe(0);
+      expect(passed.stdout).toContain("[ContextScan] SAFE");
+    });
+  });
+
   test("uses environment budgets unless the corresponding CLI flags are set", () => {
     withTempRepo("helper-check-context-files-env", (cwd) => {
       copyHelpers(cwd);

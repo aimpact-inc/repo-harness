@@ -22,8 +22,8 @@ import { initGitRepo } from '../helpers/repo-fixture';
 import { HC_MIN_VERSION } from '../../src/core/terminal/herdr-pin';
 
 const ROOT = join(import.meta.dir, '..', '..');
-// The current template is a released template, so its sections are released legacy sections.
-const RELEASED_SECTIONS = new Map(legacySections(readFileSync(join(ROOT, 'assets/reference-configs/global-working-rules.md'), 'utf8').replace(/\r\n/g, '\n').match(/```md\n([\s\S]*?)\n```/)![1]!));
+const releasedTemplate = readFileSync(join(ROOT, 'tests/fixtures/global-rules/released-v0.41.0-template.md'), 'utf8').replace(/\r\n/g, '\n');
+const RELEASED_SECTIONS = new Map(legacySections(releasedTemplate.match(/```md\n([\s\S]*?)\n```/)![1]!));
 const CLI = join(ROOT, 'src/cli/index.ts');
 
 // Doctor readiness runs `hc --version`; a fake hc first on PATH keeps the developer's hc out of every test.

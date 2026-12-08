@@ -23,6 +23,9 @@ describe("released managed values", () => {
     expect(built.hookRenderings.entries).toContainEqual({ event: "Stop", block: {}, hook: { command: "bash {{shim}} finalize-handoff.sh", type: "command" } });
     expect(built.fleet["claude/explorer.md"]?.length).toBeGreaterThan(0);
     expect(built.fleet["codex/explorer.toml"]?.length).toBeGreaterThan(0);
+    for (const title of ["Sub-agent Delegation", "Peer Harness Collaboration", "Review Trigger Discipline"]) {
+      expect(built.globalRulesBlock.legacySections[`## ${title}`]?.length).toBeGreaterThan(0);
+    }
     expect(renderReleasedManagedValues(built)).toBe(readFileSync(join(REPO_ROOT, RELEASED_MANAGED_VALUES_PATH), "utf8"));
   }, 180_000);
 

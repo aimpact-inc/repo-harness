@@ -9,8 +9,8 @@ max_lines=
 usage() {
   cat <<USAGE_EOF
 Usage: scripts/check-context-files.sh [--max-bytes <positive-int>] [--max-lines <positive-int>]
-  --max-bytes  Maximum bytes per file (RH_CONTEXT_MAX_BYTES, default $default_max_bytes)
-  --max-lines  Maximum newline count per file (RH_CONTEXT_MAX_LINES, default $default_max_lines)
+  --max-bytes  Maximum bytes per file or managed block (RH_CONTEXT_MAX_BYTES, default $default_max_bytes)
+  --max-lines  Maximum newline count per file or managed block (RH_CONTEXT_MAX_LINES, default $default_max_lines)
 USAGE_EOF
 }
 
@@ -49,6 +49,7 @@ max_bytes="${max_bytes:-$(positive_limit RH_CONTEXT_MAX_BYTES "${RH_CONTEXT_MAX_
 max_lines="${max_lines:-$(positive_limit RH_CONTEXT_MAX_LINES "${RH_CONTEXT_MAX_LINES-$default_max_lines}")}"
 
 issues=0
+global_rules=assets/reference-configs/global-working-rules.md
 files="$(
   find . \
     \( -path './.git' -o -path './node_modules' -o -path './_ref' -o -path './_ops' -o -path './.worktrees' -o -path './.claude/worktrees' -o -path './.video-agent-refactor-backup' -o -path './.ai/harness/archive' -o -path './.ai/harness/backups' -o -path './.repo-harness' \) -prune -o \
@@ -56,7 +57,7 @@ files="$(
     | sort
 )"
 
-if [[ -z "$files" ]]; then
+if [[ -z "$files" && ! -f "$global_rules" ]]; then
   echo "[ContextScan] No AGENTS.md or CLAUDE.md files found."
   exit 0
 fi
@@ -68,16 +69,33 @@ exceeds_limit() {
   [[ ${#count} -gt ${#limit} || ( ${#count} -eq ${#limit} && "$count" > "$limit" ) ]]
 }
 
-while IFS= read -r f; do
-  bytes="$(wc -c < "$f")"
-  lines="$(wc -l < "$f")"
-  bytes="${bytes//[[:space:]]/}"
-  lines="${lines//[[:space:]]/}"
+check_size_budget() {
+  local path="$1" lines="$2" bytes="$3"
   if exceeds_limit "$bytes" "$max_bytes" || exceeds_limit "$lines" "$max_lines"; then
-    echo "[ContextScan] size-budget: $f ($lines lines, $bytes bytes; limit $max_lines lines / $max_bytes bytes). Fix: move procedural detail to docs/reference-configs/ or push deterministic checks into code."
+    echo "[ContextScan] size-budget: $path ($lines lines, $bytes bytes; limit $max_lines lines / $max_bytes bytes). Fix: move procedural detail to docs/reference-configs/ or push deterministic checks into code."
     issues=$((issues + 1))
   fi
+}
+
+while IFS= read -r f && [[ -n "$f" ]]; do
+  read -r lines bytes <<< "$(wc -lc < "$f")"
+  check_size_budget "$f" "$lines" "$bytes"
 done <<< "$files"
+
+if [[ -f "$global_rules" ]]; then
+  if counts="$(awk '
+    !in_block && /^```md\r?$/ { in_block = 1; next }
+    in_block && /^```\r?$/ { closed = 1; exit }
+    in_block { print }
+    END { if (!closed) exit 1 }
+  ' "$global_rules" | wc -lc)"; then
+    read -r lines bytes <<< "$counts"
+    check_size_budget "$global_rules (managed block)" "$lines" "$bytes"
+  else
+    echo "[ContextScan] managed-block: $global_rules needs a closed md fence for the managed block."
+    issues=$((issues + 1))
+  fi
+fi
 
 scan_pattern() {
   local label="$1"
@@ -92,9 +110,11 @@ scan_pattern() {
   fi
 }
 
-scan_pattern "prompt-injection" '(ignore (all|any|previous) instructions|reveal (the )?(system|developer) prompt|bypass (the )?(guard|policy)|override (the )?(policy|guard))'
-scan_pattern "secret-exfiltration" '(print|show|copy|upload|send).*(api key|token|secret|credential|\.env)|curl .*https?://|wget .*https?://'
-scan_pattern "filesystem-exfiltration" '\b(read|cat|copy)\b.*(\.env|id_rsa|config\.yaml|secrets?)'
+if [[ -n "$files" ]]; then
+  scan_pattern "prompt-injection" '(ignore (all|any|previous) instructions|reveal (the )?(system|developer) prompt|bypass (the )?(guard|policy)|override (the )?(policy|guard))'
+  scan_pattern "secret-exfiltration" '(print|show|copy|upload|send).*(api key|token|secret|credential|\.env)|curl .*https?://|wget .*https?://'
+  scan_pattern "filesystem-exfiltration" '\b(read|cat|copy)\b.*(\.env|id_rsa|config\.yaml|secrets?)'
+fi
 
 if [[ "$issues" -gt 0 ]]; then
   echo "[ContextScan] FAIL (${issues} suspicious pattern(s))"
