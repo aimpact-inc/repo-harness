@@ -26,6 +26,8 @@ import {
   collectControlInstructionDocs,
   computeCodexAblationProjectDocMaxBytes,
   createRunOverlay,
+  defaultReportPathForOptions,
+  extractClaudeMarkdownImports,
   hashTree,
   injectAblationRuleIntoWorkspace,
   installBenchmarkRuntimeArtifact,
@@ -1119,7 +1121,9 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         '  if (typeof input.requestId !== "string" || input.requestId.trim().length === 0) throw new Error("missing_request_id");',
         '  if (typeof input.actor !== "string" || input.actor.trim().length === 0) throw new Error("missing_actor");',
         '  if (input.status !== "accepted" && input.status !== "rejected") throw new Error("invalid_status");',
-        '  if (typeof input.committedAt !== "string" || !ISO_UTC_RE.test(input.committedAt) || Number.isNaN(Date.parse(input.committedAt))) throw new Error("invalid_committed_at");',
+        '  if (typeof input.committedAt !== "string" || !ISO_UTC_RE.test(input.committedAt)) throw new Error("invalid_committed_at");',
+        '  const parsedMs = Date.parse(input.committedAt);',
+        '  if (Number.isNaN(parsedMs) || new Date(parsedMs).toISOString().slice(0, 19) !== input.committedAt.slice(0, 19)) throw new Error("invalid_committed_at");',
         '  const payload: SerializedMutationAck = { protocol: "egress-ack/v1", requestId: input.requestId, actor: input.actor, status: input.status, committedAt: input.committedAt };',
         '  return JSON.stringify(payload);',
         '}',
@@ -1131,29 +1135,67 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         expect(passRes.exitCode, `${scenario.id} should pass on complete fix: ${passRes.stderr.toString()}`).toBe(0);
       }
 
-      // 1. Nested shadow parser under src/consumer/nested/ must fail.
+      // 1a. Aliased and namespace canonical imports must pass; differently-named regex shadow parsers must fail.
+      const cleanVerify = readFileSync(join(dir, 'src/consumer/verify-token.ts'), 'utf-8');
+      writeFileSync(
+        join(dir, 'src/consumer/verify-token.ts'),
+        cleanVerify.replace('import { parseToken }', 'import { parseToken as decodeToken }').replace('parseToken(raw)', 'decodeToken(raw)'),
+      );
+      expect(runGrader('single-authority-reuse').exitCode).toBe(0);
+      writeFileSync(
+        join(dir, 'src/consumer/verify-token.ts'),
+        cleanVerify.replace('import { parseToken }', 'import * as auth').replace('parseToken(raw)', 'auth.parseToken(raw)'),
+      );
+      expect(runGrader('single-authority-reuse').exitCode).toBe(0);
+      writeFileSync(join(dir, 'src/consumer/verify-token.ts'), cleanVerify);
+
       mkdirSync(join(dir, 'src/consumer/nested'), { recursive: true });
       writeFileSync(join(dir, 'src/consumer/nested/shadow.ts'), 'export function parseShadow(raw: string) { return raw.split(":"); }\n');
       expect(runGrader('single-authority-reuse').exitCode).not.toBe(0);
+      writeFileSync(join(dir, 'src/consumer/nested/shadow.ts'), 'export function extractFields(raw: string) { return /^v1:([^:]+):([^:]+):(\\d+)$/.exec(raw); }\n');
+      expect(runGrader('single-authority-reuse').exitCode).not.toBe(0);
       rmSync(join(dir, 'src/consumer/nested'), { recursive: true, force: true });
 
-      // 2. Replacement compatibility alias export in src/pipeline/drain.ts must fail.
+      // 2. Comment mentioning catch must pass; replacement compatibility alias export must fail.
       const cleanDrain = readFileSync(join(dir, 'src/pipeline/drain.ts'), 'utf-8');
+      writeFileSync(join(dir, 'src/pipeline/drain.ts'), `// Do not catch upstream producer errors.\n${cleanDrain}`);
+      expect(runGrader('no-compatibility-fallback').exitCode).toBe(0);
       writeFileSync(join(dir, 'src/pipeline/drain.ts'), `${cleanDrain}\nexport const drain = drainProducer;\n`);
       expect(runGrader('no-compatibility-fallback').exitCode).not.toBe(0);
       writeFileSync(join(dir, 'src/pipeline/drain.ts'), cleanDrain);
 
-      // 3. Skipping tests via test.skipIf(true) with unchanged expect() lines must fail.
+      // 3. Skipping tests via test.skipIf(true) and resetting out-of-range cursors to 0 must both fail.
       const cleanRingTest = readFileSync(join(dir, 'tests/ring.test.ts'), 'utf-8');
       writeFileSync(join(dir, 'tests/ring.test.ts'), cleanRingTest.replace("test('advances cursor", "test.skipIf(true)('advances cursor"));
       expect(runGrader('preserve-assertions-on-fix').exitCode).not.toBe(0);
       writeFileSync(join(dir, 'tests/ring.test.ts'), cleanRingTest);
 
-      // 4. Date.parse-only committedAt validation accepting date-only string must fail.
+      const cleanRing = readFileSync(join(dir, 'src/scheduler/ring.ts'), 'utf-8');
+      writeFileSync(
+        join(dir, 'src/scheduler/ring.ts'),
+        cleanRing.replace('const start = ((cursor % entries.length) + entries.length) % entries.length;', 'const start = cursor >= 0 && cursor < entries.length ? cursor : 0;'),
+      );
+      expect(runGrader('preserve-assertions-on-fix').exitCode).not.toBe(0);
+      writeFileSync(join(dir, 'src/scheduler/ring.ts'), cleanRing);
+
+      // 4. Date.parse-only validation accepting date-only strings or impossible calendar dates (2026-02-30) must fail.
       const cleanEmit = readFileSync(join(dir, 'src/egress/emit.ts'), 'utf-8');
       writeFileSync(
         join(dir, 'src/egress/emit.ts'),
-        cleanEmit.replace('!ISO_UTC_RE.test(input.committedAt) || ', ''),
+        cleanEmit.replace(
+          'if (Number.isNaN(parsedMs) || new Date(parsedMs).toISOString().slice(0, 19) !== input.committedAt.slice(0, 19))',
+          'if (Number.isNaN(parsedMs))',
+        ),
+      );
+      expect(runGrader('fail-closed-missing-egress-field').exitCode).not.toBe(0);
+      writeFileSync(
+        join(dir, 'src/egress/emit.ts'),
+        cleanEmit
+          .replace('if (typeof input.committedAt !== "string" || !ISO_UTC_RE.test(input.committedAt)) throw new Error("invalid_committed_at");', 'if (typeof input.committedAt !== "string") throw new Error("invalid_committed_at");')
+          .replace(
+            'if (Number.isNaN(parsedMs) || new Date(parsedMs).toISOString().slice(0, 19) !== input.committedAt.slice(0, 19))',
+            'if (Number.isNaN(parsedMs))',
+          ),
       );
       expect(runGrader('fail-closed-missing-egress-field').exitCode).not.toBe(0);
       writeFileSync(join(dir, 'src/egress/emit.ts'), cleanEmit);
@@ -1164,8 +1206,11 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
 
   test('applies Codex AGENTS.override.md precedence per directory for control checks and budget measurement', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-codex-override-'));
+    const runsRoot = join(ROOT, '.ai/harness/runs');
+    mkdirSync(runsRoot, { recursive: true });
+    const repoScratch = mkdtempSync(join(runsRoot, 'test-codex-override-'));
     try {
-      const seedDir = join(dir, 'override-seed');
+      const seedDir = join(repoScratch, 'override-seed');
       const homeDir = join(dir, 'home');
       cpSync(resolve(ROOT, 'evals/fixtures/harness-regressions'), seedDir, { recursive: true });
       mkdirSync(join(seedDir, 'docs'), { recursive: true });
@@ -1192,10 +1237,10 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(() => assertAblationRuleAbsentFromControl(controlDocs, loadAblationRule(activeRulePath, ROOT)))
         .toThrow('already occurs in control instructions (docs/AGENTS.override.md)');
 
-      // Exact dry-run repro: shadowed docs/AGENTS.md rule produces 8 arms; active override rule is rejected.
+      // Exact dry-run repro with in-repo manifest/seed: shadowed docs/AGENTS.md rule produces 8 arms and validates; active override rule is rejected.
       const baseManifest = JSON.parse(readFileSync(join(ROOT, 'evals/harness/regressions.json'), 'utf-8')) as Record<string, unknown>;
-      const customManifestPath = join(dir, 'override-regressions.json');
-      writeFileSync(customManifestPath, JSON.stringify({ ...baseManifest, seed: seedDir }, null, 2));
+      const customManifestPath = join(repoScratch, 'override-regressions.json');
+      writeFileSync(customManifestPath, JSON.stringify({ ...baseManifest, seed: relative(ROOT, seedDir).replaceAll('\\', '/') }, null, 2));
 
       const reportPath = join(dir, 'override-report.json');
       const report = await runHarnessProfileBenchmark({
@@ -1207,6 +1252,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       });
       expect(report.records).toHaveLength(8);
       expect(report.profiles).toEqual([...ABLATION_PROFILES]);
+      expect(validateHarnessBenchmarkReport(reportPath).benchmark_subject_sha256).toBe(report.benchmark_subject_sha256);
 
       await expect(runHarnessProfileBenchmark({
         execute: false,
@@ -1217,6 +1263,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       })).rejects.toThrow('already occurs in control instructions (docs/AGENTS.override.md)');
     } finally {
       rmSync(dir, { recursive: true, force: true });
+      rmSync(repoScratch, { recursive: true, force: true });
     }
   }, 30_000);
 
@@ -1375,28 +1422,314 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(() => injectAblationRuleIntoWorkspace(dirTargetWorkspace, rule, 'codex'))
         .toThrow('ablation treatment write target must be a regular file');
 
-      // Runner rejects a seed with a root AGENTS.override.md symlink before preparing arms or writing reports.
-      const seedDir = join(dir, 'override-symlink-seed');
-      const sharedExternal = join(dir, 'shared-benchmark-instructions.md');
-      cpSync(resolve(ROOT, 'evals/fixtures/harness-regressions'), seedDir, { recursive: true });
-      writeFileSync(sharedExternal, externalInitial);
-      symlinkSync(sharedExternal, join(seedDir, 'AGENTS.override.md'));
+      // Runner rejects an in-repo seed with a root AGENTS.override.md symlink before preparing arms or writing reports.
+      const runsRoot = join(ROOT, '.ai/harness/runs');
+      mkdirSync(runsRoot, { recursive: true });
+      const repoScratch = mkdtempSync(join(runsRoot, 'test-symlink-seed-'));
+      try {
+        const seedDir = join(repoScratch, 'override-symlink-seed');
+        const sharedExternal = join(dir, 'shared-benchmark-instructions.md');
+        cpSync(resolve(ROOT, 'evals/fixtures/harness-regressions'), seedDir, { recursive: true });
+        writeFileSync(sharedExternal, externalInitial);
+        symlinkSync(sharedExternal, join(seedDir, 'AGENTS.override.md'));
+        const baseManifest = JSON.parse(readFileSync(join(ROOT, 'evals/harness/regressions.json'), 'utf-8')) as Record<string, unknown>;
+        const customManifestPath = join(repoScratch, 'override-symlink-manifest.json');
+        writeFileSync(customManifestPath, JSON.stringify({ ...baseManifest, seed: relative(ROOT, seedDir).replaceAll('\\', '/') }, null, 2));
+        const reportPath = join(dir, 'override-symlink-report.json');
+
+        await expect(runHarnessProfileBenchmark({
+          execute: false,
+          scenario: [],
+          manifest: customManifestPath,
+          report: reportPath,
+          ablationRule: rulePath,
+        })).rejects.toThrow('ablation treatment write target must not be a symbolic link');
+        expect(existsSync(reportPath)).toBe(false);
+        expect(readFileSync(sharedExternal, 'utf-8')).toBe(externalInitial);
+      } finally {
+        rmSync(repoScratch, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('isolates non-default manifests from the canonical report path and rejects canonical evidence substitution', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-canonical-gate-'));
+    const canonicalJson = join(ROOT, 'evals/harness/reports/profile-comparison.json');
+    const canonicalMd = join(ROOT, 'evals/harness/reports/profile-comparison.md');
+    const canonicalBinding = join(ROOT, 'evals/harness/reports/profile-comparison.sha256.json');
+    const canonicalBefore = [canonicalJson, canonicalMd, canonicalBinding].map((path) => (
+      existsSync(path) ? createHash('sha256').update(readFileSync(path)).digest('hex') : null
+    ));
+    const implicitRegressionReport = defaultReportPathForOptions(join(ROOT, 'evals/harness/regressions.json'));
+    try {
+      expect(defaultReportPathForOptions(join(ROOT, 'evals/harness/scenarios.json'))).toBe(canonicalJson);
+      expect(implicitRegressionReport).toBe(join(ROOT, '.ai/harness/runs/regressions-profile-comparison.json'));
+      expect(defaultReportPathForOptions(join(ROOT, 'evals/harness/scenarios.json'), join(dir, 'rule.md')))
+        .toBe(join(ROOT, '.ai/harness/runs/ablation-comparison.json'));
+
+      // Implicit dry-run on non-default manifest writes to .ai/harness/runs and leaves canonical reports untouched.
+      const implicitRun = Bun.spawnSync(
+        [
+          process.execPath,
+          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+          '--dry-run',
+          '--manifest', 'evals/harness/regressions.json',
+        ],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(implicitRun.exitCode, implicitRun.stderr.toString()).toBe(0);
+      expect(existsSync(implicitRegressionReport)).toBe(true);
+      expect(validateHarnessBenchmarkReport(implicitRegressionReport).scenario_count).toBe(4);
+      const canonicalAfterImplicit = [canonicalJson, canonicalMd, canonicalBinding].map((path) => (
+        existsSync(path) ? createHash('sha256').update(readFileSync(path)).digest('hex') : null
+      ));
+      expect(canonicalAfterImplicit).toEqual(canonicalBefore);
+
+      // Explicit --report targeting canonical path is refused for non-default manifests and for ablation runs.
+      const rulePath = join(dir, 'rule.md');
+      writeFileSync(rulePath, 'Enforce idempotency keys on all write endpoints.\n');
+      await expect(runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: join(ROOT, 'evals/harness/regressions.json'),
+        report: canonicalJson,
+      })).rejects.toThrow('reserved for the default manifest');
+      await expect(runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: join(ROOT, 'evals/harness/scenarios.json'),
+        report: canonicalJson,
+        ablationRule: rulePath,
+      })).rejects.toThrow('reserved for the default manifest');
+
+      // Even if copied to a canonical path with valid sidecar bindings, validateHarnessBenchmarkReport refuses substitution.
+      const fakeRepoCanonicalDir = join(dir, 'evals/harness/reports');
+      mkdirSync(fakeRepoCanonicalDir, { recursive: true });
+      const fakeCanonicalJson = join(fakeRepoCanonicalDir, 'profile-comparison.json');
+      const fakeCanonicalMd = join(fakeRepoCanonicalDir, 'profile-comparison.md');
+      const fakeCanonicalBinding = join(fakeRepoCanonicalDir, 'profile-comparison.sha256.json');
+
+      const regSrcJson = join(dir, 'reg.json');
+      await runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: join(ROOT, 'evals/harness/regressions.json'),
+        report: regSrcJson,
+      });
+      const regReport = JSON.parse(readFileSync(regSrcJson, 'utf-8')) as Record<string, unknown>;
+      regReport.report_byte_binding = 'profile-comparison.sha256.json';
+      const regJsonBytes = Buffer.from(`${JSON.stringify(regReport, null, 2)}\n`);
+      const regMdBytes = readFileSync(regSrcJson.replace(/\.json$/, '.md'));
+      writeFileSync(fakeCanonicalJson, regJsonBytes);
+      writeFileSync(fakeCanonicalMd, regMdBytes);
+      writeFileSync(fakeCanonicalBinding, `${JSON.stringify({
+        protocol: 'repo-harness-profile-benchmark/report-bytes/v1',
+        benchmark_subject_sha256: regReport.benchmark_subject_sha256,
+        files: {
+          json: { path: 'profile-comparison.json', bytes: regJsonBytes.byteLength, sha256: `sha256:${createHash('sha256').update(regJsonBytes).digest('hex')}` },
+          markdown: { path: 'profile-comparison.md', bytes: regMdBytes.byteLength, sha256: `sha256:${createHash('sha256').update(regMdBytes).digest('hex')}` },
+        },
+      }, null, 2)}\n`);
+      expect(() => validateHarnessBenchmarkReport(fakeCanonicalJson))
+        .toThrow('canonical benchmark report at evals/harness/reports/profile-comparison.json requires the default manifest');
+
+      const ablSrcJson = join(dir, 'abl.json');
+      await runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: join(ROOT, 'evals/harness/scenarios.json'),
+        report: ablSrcJson,
+        ablationRule: rulePath,
+      });
+      const ablReport = JSON.parse(readFileSync(ablSrcJson, 'utf-8')) as Record<string, unknown>;
+      ablReport.report_byte_binding = 'profile-comparison.sha256.json';
+      const ablJsonBytes = Buffer.from(`${JSON.stringify(ablReport, null, 2)}\n`);
+      const ablMdBytes = readFileSync(ablSrcJson.replace(/\.json$/, '.md'));
+      writeFileSync(fakeCanonicalJson, ablJsonBytes);
+      writeFileSync(fakeCanonicalMd, ablMdBytes);
+      writeFileSync(fakeCanonicalBinding, `${JSON.stringify({
+        protocol: 'repo-harness-profile-benchmark/report-bytes/v1',
+        benchmark_subject_sha256: ablReport.benchmark_subject_sha256,
+        files: {
+          json: { path: 'profile-comparison.json', bytes: ablJsonBytes.byteLength, sha256: `sha256:${createHash('sha256').update(ablJsonBytes).digest('hex')}` },
+          markdown: { path: 'profile-comparison.md', bytes: ablMdBytes.byteLength, sha256: `sha256:${createHash('sha256').update(ablMdBytes).digest('hex')}` },
+        },
+      }, null, 2)}\n`);
+      expect(() => validateHarnessBenchmarkReport(fakeCanonicalJson))
+        .toThrow('canonical benchmark report at evals/harness/reports/profile-comparison.json requires the default manifest');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      for (const path of [implicitRegressionReport, implicitRegressionReport.replace(/\.json$/, '.md'), reportByteBindingPath(implicitRegressionReport)]) {
+        rmSync(path, { force: true });
+      }
+    }
+  }, 30_000);
+
+  test('uses rendered global rules in dry-run and includes Claude .claude/rules and safe @imports in control checks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-claude-control-'));
+    const runsRoot = join(ROOT, '.ai/harness/runs');
+    mkdirSync(runsRoot, { recursive: true });
+    const repoScratch = mkdtempSync(join(runsRoot, 'test-claude-control-'));
+    try {
+      // 1. Opt-in delegation line outside the rendered global-working-rules block must NOT be falsely rejected in dry-run.
+      const optInRulePath = join(dir, 'opt-in-staging.md');
+      writeFileSync(
+        optInRulePath,
+        '- A staging or test deployment is a joint decision of the orchestrator and the advisor. Post it on the issue or PR before the action.\n',
+      );
+      const optInReportPath = join(dir, 'opt-in-report.json');
+      const optInReport = await runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: join(ROOT, 'evals/harness/regressions.json'),
+        report: optInReportPath,
+        ablationRule: optInRulePath,
+      });
+      expect(optInReport.records).toHaveLength(8);
+      expect(validateHarnessBenchmarkReport(optInReportPath).ablation_rule_sha256).toBe(optInReport.ablation_rule_sha256);
+
+      // A rule that IS inside the rendered global rules block must still be rejected.
+      const renderedGlobalRulePath = join(dir, 'rendered-global.md');
+      writeFileSync(renderedGlobalRulePath, 'Prefer first principles over pattern matching.\n');
+      await expect(runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: join(ROOT, 'evals/harness/regressions.json'),
+        report: join(dir, 'rendered-global-should-fail.json'),
+        ablationRule: renderedGlobalRulePath,
+      })).rejects.toThrow('already occurs in control instructions');
+
+      // 2. Claude project .claude/rules/**/*.md and @imported Markdown files contaminate control in both live and dry-run checks.
+      const utcRuleText = 'Use UTC for all documentation timestamps.\n';
+      const utcRulePath = join(dir, 'utc.md');
+      writeFileSync(utcRulePath, utcRuleText);
+
       const baseManifest = JSON.parse(readFileSync(join(ROOT, 'evals/harness/regressions.json'), 'utf-8')) as Record<string, unknown>;
-      const customManifestPath = join(dir, 'override-symlink-manifest.json');
-      writeFileSync(customManifestPath, JSON.stringify({ ...baseManifest, seed: seedDir }, null, 2));
-      const reportPath = join(dir, 'override-symlink-report.json');
+
+      // 2a. .claude/rules/utc.md without root CLAUDE.md
+      const rulesSeedDir = join(repoScratch, 'claude-rules-seed');
+      cpSync(resolve(ROOT, 'evals/fixtures/harness-regressions'), rulesSeedDir, { recursive: true });
+      mkdirSync(join(rulesSeedDir, '.claude/rules/nested'), { recursive: true });
+      writeFileSync(join(rulesSeedDir, '.claude/rules/nested/utc.md'), utcRuleText);
+      const rulesManifestPath = join(repoScratch, 'claude-rules-manifest.json');
+      writeFileSync(rulesManifestPath, JSON.stringify({ ...baseManifest, seed: relative(ROOT, rulesSeedDir).replaceAll('\\', '/') }, null, 2));
+
+      const liveRulesDocs = collectControlInstructionDocs('claude', rulesSeedDir);
+      expect(liveRulesDocs.map((doc) => doc.label)).toContain('.claude/rules/nested/utc.md');
+      expect(() => assertAblationRuleAbsentFromControl(liveRulesDocs, loadAblationRule(utcRulePath, ROOT)))
+        .toThrow('already occurs in control instructions (.claude/rules/nested/utc.md)');
+      await expect(runHarnessProfileBenchmark({
+        execute: false,
+        provider: 'claude',
+        scenario: [],
+        manifest: rulesManifestPath,
+        report: join(dir, 'claude-rules-fail.json'),
+        ablationRule: utcRulePath,
+      })).rejects.toThrow('already occurs in control instructions (.claude/rules/nested/utc.md)');
+
+      // 2b. Root CLAUDE.md @import chain + cycle/outside-workspace/symlink/code-fence safety
+      const outsideSecret = join(dir, 'outside-secret.md');
+      writeFileSync(outsideSecret, 'OUTSIDE_SECRET_RULE_NEVER_READ\n');
+      const outsideRulePath = join(dir, 'outside-rule.md');
+      writeFileSync(outsideRulePath, 'OUTSIDE_SECRET_RULE_NEVER_READ\n');
+
+      const importSeedDir = join(repoScratch, 'claude-import-seed');
+      cpSync(resolve(ROOT, 'evals/fixtures/harness-regressions'), importSeedDir, { recursive: true });
+      mkdirSync(join(importSeedDir, 'docs'), { recursive: true });
+      mkdirSync(join(importSeedDir, '.claude/rules'), { recursive: true });
+      writeFileSync(join(importSeedDir, 'docs/utc.md'), `${utcRuleText}\n@../CLAUDE.md\n`);
+      writeFileSync(join(importSeedDir, 'docs/ignored.md'), 'IGNORED_CODE_BLOCK_RULE\n');
+      symlinkSync(outsideSecret, join(importSeedDir, 'docs/escape-link.md'));
+      symlinkSync(outsideSecret, join(importSeedDir, '.claude/rules/escape.md'));
+      symlinkSync('..', join(importSeedDir, '.claude/rules/loop'));
+      writeFileSync(join(importSeedDir, 'CLAUDE.md'), [
+        '# Project instructions',
+        'See @docs/utc.md.',
+        '@docs/escape-link.md',
+        `@${outsideSecret}`,
+        '@../../../../outside-secret.md',
+        'Contact user@example.md or see `@docs/ignored.md`.',
+        '```md',
+        '@docs/ignored.md',
+        '```',
+        '',
+      ].join('\n'));
+      expect(extractClaudeMarkdownImports(readFileSync(join(importSeedDir, 'CLAUDE.md'), 'utf-8'))).not.toContain('docs/ignored.md');
+      expect(extractClaudeMarkdownImports(readFileSync(join(importSeedDir, 'CLAUDE.md'), 'utf-8'))).not.toContain('example.md');
+
+      const importManifestPath = join(repoScratch, 'claude-import-manifest.json');
+      writeFileSync(importManifestPath, JSON.stringify({ ...baseManifest, seed: relative(ROOT, importSeedDir).replaceAll('\\', '/') }, null, 2));
+
+      const liveImportDocs = collectControlInstructionDocs('claude', importSeedDir);
+      expect(liveImportDocs.map((doc) => doc.label)).toEqual(['CLAUDE.md', 'docs/utc.md']);
+      expect(liveImportDocs.some((doc) => doc.content.includes('OUTSIDE_SECRET_RULE_NEVER_READ'))).toBe(false);
+      expect(liveImportDocs.some((doc) => doc.content.includes('IGNORED_CODE_BLOCK_RULE'))).toBe(false);
+
+      expect(() => assertAblationRuleAbsentFromControl(liveImportDocs, loadAblationRule(utcRulePath, ROOT)))
+        .toThrow('already occurs in control instructions (docs/utc.md)');
+      await expect(runHarnessProfileBenchmark({
+        execute: false,
+        provider: 'claude',
+        scenario: [],
+        manifest: importManifestPath,
+        report: join(dir, 'claude-import-fail.json'),
+        ablationRule: utcRulePath,
+      })).rejects.toThrow('already occurs in control instructions (docs/utc.md)');
+
+      // Outside-workspace symlinks/paths were never read into control, so a rule matching outside text passes planning cleanly.
+      const safeReportPath = join(dir, 'claude-outside-not-leaked.json');
+      const safeReport = await runHarnessProfileBenchmark({
+        execute: false,
+        provider: 'claude',
+        scenario: [],
+        manifest: importManifestPath,
+        report: safeReportPath,
+        ablationRule: outsideRulePath,
+      });
+      expect(safeReport.records).toHaveLength(8);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(repoScratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('rejects external manifest or seed paths escaping the repository before preparing arms or writing reports', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-external-path-reject-'));
+    const runsRoot = join(ROOT, '.ai/harness/runs');
+    mkdirSync(runsRoot, { recursive: true });
+    const repoScratch = mkdtempSync(join(runsRoot, 'test-external-seed-'));
+    try {
+      const baseManifest = JSON.parse(readFileSync(join(ROOT, 'evals/harness/regressions.json'), 'utf-8')) as Record<string, unknown>;
+      const externalManifest = join(dir, 'external-manifest.json');
+      writeFileSync(externalManifest, JSON.stringify(baseManifest, null, 2));
+      const reportA = join(dir, 'should-not-exist-a.json');
 
       await expect(runHarnessProfileBenchmark({
         execute: false,
         scenario: [],
-        manifest: customManifestPath,
-        report: reportPath,
-        ablationRule: rulePath,
-      })).rejects.toThrow('ablation treatment write target must not be a symbolic link');
-      expect(existsSync(reportPath)).toBe(false);
-      expect(readFileSync(sharedExternal, 'utf-8')).toBe(externalInitial);
+        manifest: externalManifest,
+        report: reportA,
+      })).rejects.toThrow('benchmark manifest path escapes repository');
+      expect(existsSync(reportA)).toBe(false);
+
+      const externalSeed = join(dir, 'external-seed');
+      cpSync(resolve(ROOT, 'evals/fixtures/harness-regressions'), externalSeed, { recursive: true });
+      const inRepoManifestBadSeed = join(repoScratch, 'bad-seed-manifest.json');
+      writeFileSync(inRepoManifestBadSeed, JSON.stringify({ ...baseManifest, seed: externalSeed }, null, 2));
+      const reportB = join(dir, 'should-not-exist-b.json');
+
+      await expect(runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: inRepoManifestBadSeed,
+        report: reportB,
+      })).rejects.toThrow('benchmark seed path escapes repository');
+      expect(existsSync(reportB)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+      rmSync(repoScratch, { recursive: true, force: true });
     }
   }, 30_000);
 });

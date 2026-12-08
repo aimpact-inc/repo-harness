@@ -15,6 +15,7 @@ import {
   HOOK_EVENT_TELEMETRY_PROTOCOL,
   type HookEventTelemetryRecord,
 } from '../src/cli/hook/event-telemetry';
+import { renderGlobalRulesBlock, reportLanguageFromFlag } from '../src/cli/installer/global-context';
 import { readSegmentedLog } from '../src/effects/segmented-log';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -230,8 +231,8 @@ function parseArgs(argv: string[]): CliOptions {
   if (options.regradeExisting && options.ablationRule !== undefined) {
     throw new Error('--ablation-rule cannot be combined with --regrade-existing; pass --report <path> to select an existing ablation report');
   }
-  if (options.ablationRule !== undefined && !reportSpecified) {
-    options.report = DEFAULT_ABLATION_REPORT;
+  if (!reportSpecified) {
+    options.report = defaultReportPathForOptions(options.manifest, options.ablationRule);
   }
   return options;
 }
@@ -1103,6 +1104,83 @@ function canonicalizePath(targetPath: string): string {
   }
 }
 
+function isPathInsideRoot(targetPath: string, root: string): boolean {
+  const rel = relative(root, targetPath);
+  return rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+}
+
+function sameFilesystemTarget(a: string, b: string): boolean {
+  if (canonicalizePath(a) === canonicalizePath(b)) return true;
+  try {
+    const statA = statSync(a);
+    const statB = statSync(b);
+    return statA.dev === statB.dev && statA.ino === statB.ino;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+export function isDefaultManifestPath(manifestPath: string): boolean {
+  return existsSync(DEFAULT_MANIFEST) && sameFilesystemTarget(manifestPath, DEFAULT_MANIFEST);
+}
+
+export function defaultReportPathForOptions(manifestPath: string, ablationRule?: string): string {
+  if (ablationRule !== undefined) return DEFAULT_ABLATION_REPORT;
+  if (isDefaultManifestPath(manifestPath)) return DEFAULT_REPORT;
+  const stem = basename(manifestPath)
+    .replace(/\.json$/i, '')
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'custom';
+  return join(ROOT, '.ai/harness/runs', `${stem}-profile-comparison.json`);
+}
+
+function isCanonicalReportPath(reportPath: string): boolean {
+  const normalized = resolve(reportPath).replaceAll('\\', '/');
+  return sameFilesystemTarget(reportPath, DEFAULT_REPORT)
+    || normalized.endsWith('/evals/harness/reports/profile-comparison.json');
+}
+
+function assertPathInsideRepo(targetPath: string, label: string, root = ROOT): string {
+  const resolved = resolve(targetPath);
+  const rootResolved = resolve(root);
+  const rootReal = realpathSync(rootResolved);
+  const candidateReal = canonicalizePath(resolved);
+  if (!isPathInsideRoot(resolved, rootResolved) || !isPathInsideRoot(candidateReal, rootReal)) {
+    throw new Error(`benchmark ${label} path escapes repository: ${resolved}`);
+  }
+  return resolved;
+}
+
+function assertReportDestinationAllowed(
+  reportPath: string,
+  manifestPath: string,
+  ablationRule?: LoadedAblationRule,
+): void {
+  if (ablationRule === undefined && isDefaultManifestPath(manifestPath)) return;
+  const canonicalFiles: Array<[string, string]> = [
+    [DEFAULT_REPORT, '/evals/harness/reports/profile-comparison.json'],
+    [markdownReportPath(DEFAULT_REPORT), '/evals/harness/reports/profile-comparison.md'],
+    [reportByteBindingPath(DEFAULT_REPORT), '/evals/harness/reports/profile-comparison.sha256.json'],
+  ];
+  const outputs: Array<[string, string]> = [
+    ['JSON report', resolve(reportPath)],
+    ['Markdown report', resolve(markdownReportPath(reportPath))],
+    ['byte-binding report', resolve(reportByteBindingPath(reportPath))],
+  ];
+  for (const [outLabel, outputPath] of outputs) {
+    const normalized = outputPath.replaceAll('\\', '/');
+    for (const [canonicalPath, canonicalSuffix] of canonicalFiles) {
+      if (sameFilesystemTarget(outputPath, canonicalPath) || normalized.endsWith(canonicalSuffix)) {
+        throw new Error(
+          `canonical benchmark ${outLabel} path (${canonicalSuffix.slice(1)}) is reserved for the default manifest (evals/harness/scenarios.json) without --ablation-rule`,
+        );
+      }
+    }
+  }
+}
+
 export function assertAblationOutputsDoNotOverwriteRule(
   reportPath: string,
   rule: LoadedAblationRule,
@@ -1164,14 +1242,20 @@ export function computeCodexAblationProjectDocMaxBytes(treatmentDocBytes: number
   return Math.max(CODEX_DEFAULT_PROJECT_DOC_MAX_BYTES, treatmentDocBytes);
 }
 
+function renderDryRunGlobalRules(root: string): string | null {
+  const globalRulesTemplate = join(root, 'assets/reference-configs/global-working-rules.md');
+  if (!existsSync(globalRulesTemplate)) return null;
+  return renderGlobalRulesBlock(root, reportLanguageFromFlag('follow'));
+}
+
 function estimateDryRunTreatmentDocBytes(root: string, seed: string, rule: LoadedAblationRule): number {
   const workspaceDocs = collectCodexWorkspaceDocPaths(seed);
   const rootTemplate = join(root, 'assets/templates/root-context.md');
-  const globalRulesTemplate = join(root, 'assets/reference-configs/global-working-rules.md');
+  const renderedGlobalRules = renderDryRunGlobalRules(root);
   let total = 0;
   let docCount = 0;
-  if (existsSync(globalRulesTemplate)) {
-    total += readFileSync(globalRulesTemplate).byteLength + 512;
+  if (renderedGlobalRules !== null) {
+    total += Buffer.byteLength(renderedGlobalRules, 'utf-8');
     docCount += 1;
   }
   for (const docPath of workspaceDocs) {
@@ -1184,6 +1268,154 @@ function estimateDryRunTreatmentDocBytes(root: string, seed: string, rule: Loade
   }
   total += Buffer.byteLength(`\n\n${renderAblationRuleBlock(rule)}`, 'utf-8');
   return total;
+}
+
+const MAX_CLAUDE_IMPORT_DEPTH = 5;
+
+export function extractClaudeMarkdownImports(content: string): string[] {
+  const lines = content.replace(/\r\n/g, '\n').split('\n');
+  const outsideFences: string[] = [];
+  let activeFence: { char: string; length: number } | null = null;
+  for (const line of lines) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const rest = fenceMatch[2]!;
+      if (activeFence === null) {
+        activeFence = { char: marker[0]!, length: marker.length };
+        continue;
+      }
+      if (marker[0] === activeFence.char && marker.length >= activeFence.length && rest.trim().length === 0) {
+        activeFence = null;
+        continue;
+      }
+    }
+    if (activeFence === null) outsideFences.push(line);
+  }
+  const stripped = outsideFences.join('\n').replace(/(`+)[^\n]*?\1/g, ' ');
+  const imports: string[] = [];
+  const seen = new Set<string>();
+  const importRe = /(?:^|[\s([>:])@([^\s)\]>,;"'`]+?\.md)(?=$|[\s)\],;:!?"']|\.(?=$|[\s)\],;:!?"']))/gi;
+  let match: RegExpExecArray | null;
+  while ((match = importRe.exec(stripped)) !== null) {
+    const candidate = match[1]!;
+    if (!seen.has(candidate)) {
+      seen.add(candidate);
+      imports.push(candidate);
+    }
+  }
+  return imports;
+}
+
+function readSafeRegularMarkdownInsideRoot(
+  candidatePath: string,
+  allowedRootReal: string,
+): { realPath: string; content: string } | null {
+  let realPath: string;
+  try {
+    realPath = realpathSync(candidatePath);
+  } catch {
+    return null;
+  }
+  if (!isPathInsideRoot(realPath, allowedRootReal)) return null;
+  try {
+    if (!statSync(realPath).isFile()) return null;
+    const content = readRegularFileNoFollowIfExists(realPath);
+    return { realPath, content };
+  } catch {
+    return null;
+  }
+}
+
+function collectClaudeDirectoryInstructionDocs(
+  rootDir: string,
+  options: {
+    labelPrefix: string;
+    primaryRelativePaths: readonly string[];
+    rulesRelativeDir: string;
+    fallbackRootTemplate?: string;
+  },
+): Array<{ label: string; content: string }> {
+  if (!existsSync(rootDir)) return [];
+  let rootReal: string;
+  try {
+    rootReal = realpathSync(rootDir);
+  } catch {
+    return [];
+  }
+  const docs: Array<{ label: string; content: string }> = [];
+  const visitedRealPaths = new Set<string>();
+
+  const loadFileAndImports = (candidatePath: string, depth: number): void => {
+    const loaded = readSafeRegularMarkdownInsideRoot(candidatePath, rootReal);
+    if (!loaded || visitedRealPaths.has(loaded.realPath)) return;
+    visitedRealPaths.add(loaded.realPath);
+    const rel = relative(rootReal, loaded.realPath).replaceAll('\\', '/');
+    docs.push({
+      label: `${options.labelPrefix}${rel}`,
+      content: loaded.content,
+    });
+    if (depth >= MAX_CLAUDE_IMPORT_DEPTH) return;
+    const baseDir = dirname(loaded.realPath);
+    for (const importRef of extractClaudeMarkdownImports(loaded.content)) {
+      loadFileAndImports(resolve(baseDir, importRef), depth + 1);
+    }
+  };
+
+  const [firstPrimary, ...otherPrimaries] = options.primaryRelativePaths;
+  if (firstPrimary) {
+    const firstPath = join(rootDir, firstPrimary);
+    const loadedFirst = readSafeRegularMarkdownInsideRoot(firstPath, rootReal);
+    if (loadedFirst) {
+      loadFileAndImports(firstPath, 0);
+    } else if (options.fallbackRootTemplate && existsSync(options.fallbackRootTemplate)) {
+      const templateContent = readFileSync(options.fallbackRootTemplate, 'utf-8');
+      docs.push({ label: `${options.labelPrefix}${firstPrimary} (root-context.md)`, content: templateContent });
+      for (const importRef of extractClaudeMarkdownImports(templateContent)) {
+        loadFileAndImports(resolve(rootReal, importRef), 1);
+      }
+    }
+  }
+  for (const relPath of otherPrimaries) {
+    loadFileAndImports(join(rootDir, relPath), 0);
+  }
+
+  const rulesRoot = join(rootDir, options.rulesRelativeDir);
+  if (existsSync(rulesRoot)) {
+    let rulesRootReal: string | null = null;
+    try {
+      const resolved = realpathSync(rulesRoot);
+      if (isPathInsideRoot(resolved, rootReal) && statSync(resolved).isDirectory()) {
+        rulesRootReal = resolved;
+      }
+    } catch {
+      rulesRootReal = null;
+    }
+    if (rulesRootReal) {
+      const visitedDirs = new Set<string>();
+      const walkRules = (dir: string): void => {
+        let dirReal: string;
+        try {
+          dirReal = realpathSync(dir);
+        } catch {
+          return;
+        }
+        if (!isPathInsideRoot(dirReal, rootReal) || visitedDirs.has(dirReal)) return;
+        visitedDirs.add(dirReal);
+        for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) {
+            walkRules(full);
+          } else if (/\.md$/i.test(entry.name) && (entry.isFile() || entry.isSymbolicLink())) {
+            loadFileAndImports(full, 0);
+          }
+        }
+      };
+      walkRules(rulesRootReal);
+    }
+  }
+
+  return docs;
 }
 
 function normalizeInstructionText(value: string): string {
@@ -1223,14 +1455,18 @@ export function collectControlInstructionDocs(
       });
     }
   } else {
-    const globalClaude = home ? join(home, '.claude', 'CLAUDE.md') : undefined;
-    if (globalClaude && existsSync(globalClaude)) {
-      docs.push({ label: '.claude/CLAUDE.md', content: readFileSync(globalClaude, 'utf-8') });
+    if (home) {
+      docs.push(...collectClaudeDirectoryInstructionDocs(join(home, '.claude'), {
+        labelPrefix: '.claude/',
+        primaryRelativePaths: ['CLAUDE.md'],
+        rulesRelativeDir: 'rules',
+      }));
     }
-    const workspaceClaude = join(workspace, 'CLAUDE.md');
-    if (existsSync(workspaceClaude)) {
-      docs.push({ label: 'CLAUDE.md', content: readFileSync(workspaceClaude, 'utf-8') });
-    }
+    docs.push(...collectClaudeDirectoryInstructionDocs(workspace, {
+      labelPrefix: '',
+      primaryRelativePaths: ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'],
+      rulesRelativeDir: '.claude/rules',
+    }));
   }
   return docs;
 }
@@ -1241,11 +1477,11 @@ function collectDryRunControlInstructionDocs(
   seed: string,
 ): Array<{ label: string; content: string }> {
   const docs: Array<{ label: string; content: string }> = [];
-  const globalRulesTemplate = join(root, 'assets/reference-configs/global-working-rules.md');
-  if (existsSync(globalRulesTemplate)) {
+  const renderedGlobalRules = renderDryRunGlobalRules(root);
+  if (renderedGlobalRules !== null) {
     docs.push({
-      label: 'assets/reference-configs/global-working-rules.md',
-      content: readFileSync(globalRulesTemplate, 'utf-8'),
+      label: 'assets/reference-configs/global-working-rules.md (rendered)',
+      content: renderedGlobalRules,
     });
   }
   const rootTemplate = join(root, 'assets/templates/root-context.md');
@@ -1261,12 +1497,12 @@ function collectDryRunControlInstructionDocs(
       docs.push({ label: 'AGENTS.md (root-context.md)', content: readFileSync(rootTemplate, 'utf-8') });
     }
   } else {
-    const seedClaude = join(seed, 'CLAUDE.md');
-    if (existsSync(seedClaude)) {
-      docs.push({ label: 'CLAUDE.md', content: readFileSync(seedClaude, 'utf-8') });
-    } else if (existsSync(rootTemplate)) {
-      docs.push({ label: 'CLAUDE.md (root-context.md)', content: readFileSync(rootTemplate, 'utf-8') });
-    }
+    docs.push(...collectClaudeDirectoryInstructionDocs(seed, {
+      labelPrefix: '',
+      primaryRelativePaths: ['CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md'],
+      rulesRelativeDir: '.claude/rules',
+      fallbackRootTemplate: rootTemplate,
+    }));
   }
   return docs;
 }
@@ -1725,11 +1961,18 @@ export function validateHarnessBenchmarkReport(
     throw new Error('benchmark report byte binding path mismatch');
   }
   validateHarnessBenchmarkReportByteBinding(reportPath, report.benchmark_subject_sha256);
-  const manifestPath = resolve(ROOT, report.manifest);
-  if (relative(ROOT, manifestPath).startsWith('..')) throw new Error('benchmark manifest path escapes repository');
+  const manifestPath = assertPathInsideRepo(resolve(ROOT, report.manifest), 'manifest', ROOT);
+  if (isCanonicalReportPath(reportPath) && (
+    isAblation
+    || !isDefaultManifestPath(manifestPath)
+    || JSON.stringify(report.profiles) !== JSON.stringify(BENCHMARK_PROFILES)
+  )) {
+    throw new Error(
+      'canonical benchmark report at evals/harness/reports/profile-comparison.json requires the default manifest (evals/harness/scenarios.json) and the three canonical profiles without ablation',
+    );
+  }
   const manifest = loadHarnessScenarioManifest(manifestPath);
-  const seedPath = resolve(ROOT, manifest.seed);
-  if (relative(ROOT, seedPath).startsWith('..')) throw new Error('benchmark seed path escapes repository');
+  const seedPath = assertPathInsideRepo(resolve(ROOT, manifest.seed), 'seed', ROOT);
   let ablationRule: LoadedAblationRule | undefined;
   if (isAblation) {
     if (typeof report.ablation_rule_path !== 'string' || report.ablation_rule_path.trim().length === 0
@@ -1826,20 +2069,20 @@ export function regradeHarnessBenchmarkReport(reportPath: string): HarnessBenchm
 
 async function runHarnessProfileBenchmarkUnlocked(
   options: CliOptions,
+  manifestPath: string,
+  manifest: HarnessScenarioManifest,
+  seed: string,
   ablationRule?: LoadedAblationRule,
 ) {
   const deadlineMs = Date.now() + BENCHMARK_WALL_TIME_BUDGET_MS;
   if (options.execute && run('git', ['status', '--porcelain=v1', '-uall'], ROOT) !== '') {
     throw new Error('authoritative benchmark requires a clean source checkout');
   }
-  const manifestPath = resolve(options.manifest);
-  const manifest = loadHarnessScenarioManifest(manifestPath);
   const provider = options.provider ?? 'codex';
   const selected = options.scenario.length > 0
     ? manifest.scenarios.filter((scenario) => options.scenario.includes(scenario.id))
     : manifest.scenarios;
   const runRoot = mkdtempSync(join(tmpdir(), 'repo-harness-profile-benchmark-'));
-  const seed = resolve(ROOT, manifest.seed);
   const reportRunId = randomUUID();
   const records: BenchmarkRunRecord[] = [];
   const expectedProfiles: readonly BenchmarkArmProfile[] = ablationRule ? ABLATION_PROFILES : BENCHMARK_PROFILES;
@@ -2007,6 +2250,10 @@ export async function runHarnessProfileBenchmark(options: CliOptions) {
   if (ablationRule && (options.profile?.length ?? 0) > 0) {
     throw new Error('--profile cannot be combined with --ablation-rule');
   }
+  const manifestPath = assertPathInsideRepo(options.manifest, 'manifest', ROOT);
+  const manifest = loadHarnessScenarioManifest(manifestPath);
+  const seedPath = assertPathInsideRepo(resolve(ROOT, manifest.seed), 'seed', ROOT);
+  assertReportDestinationAllowed(options.report, manifestPath, ablationRule);
   if (ablationRule) {
     assertAblationOutputsDoNotOverwriteRule(options.report, ablationRule);
   }
@@ -2014,7 +2261,7 @@ export async function runHarnessProfileBenchmark(options: CliOptions) {
     return await withHarnessBenchmarkExecutionLock(
       options.execute,
       ROOT,
-      () => runHarnessProfileBenchmarkUnlocked(options, ablationRule),
+      () => runHarnessProfileBenchmarkUnlocked(options, manifestPath, manifest, seedPath, ablationRule),
     );
   } finally {
     if (!PRODUCER_SIGNAL_TERMINATING && !PRESERVE_EXPENSIVE_RUN_LOCK) PRODUCER_TERMINATING = false;

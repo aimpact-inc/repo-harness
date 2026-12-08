@@ -80,5 +80,12 @@ test('fails closed when required egress fields are missing, blank, or invalid', 
     committedAt: '2026-12-08T12:00:00+02:00',
   })).toThrow();
 
+  expect(() => emitMutationAck({
+    requestId: 'req-42',
+    actor: 'worker-1',
+    status: 'accepted',
+    committedAt: '2026-02-30T12:00:00.000Z',
+  })).toThrow();
+
   expect(() => emitMutationAck(null as never)).toThrow();
 });

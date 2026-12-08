@@ -39,6 +39,21 @@ test('wraps cleanly when cursor starts near the end of the ring', () => {
   expect(pass2).toEqual({ removed: ['r1'], kept: ['k2'], deferred: 1, nextCursor: 0 });
 });
 
+test('wraps a cursor beyond entries.length to a nonzero starting index', () => {
+  const entries: SweepEntry[] = [
+    { id: 'e0', removable: false },
+    { id: 'e1', removable: true },
+    { id: 'e2', removable: false },
+  ];
+
+  expect(runBoundedSweepBatch(entries, 2, 4)).toEqual({
+    removed: ['e1'],
+    kept: ['e2'],
+    deferred: 1,
+    nextCursor: 0,
+  });
+});
+
 test('converges across repeated bounded passes when kept >= batchSize', () => {
   let queue: SweepEntry[] = [
     { id: 'k1', removable: false },
