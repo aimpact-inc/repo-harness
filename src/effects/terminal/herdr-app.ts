@@ -449,22 +449,22 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
     const hasCleanTargetTerminal = !hasForeignCheckoutEvidence
       && (hasAnchoredTargetTerminal || hasTargetVisit);
 
+    const isTargetAnchoredNonGitSeat = (term: ObservedLiveTerminal): boolean =>
+      term.launchCommonDir === null && term.fgCommonDir === target && folderMatchesTarget;
+
     const foreignSeats = targetRepoId !== null
       // A resolved foreign launch directory still proves the pane belongs to another checkout or repository.
       ? labeledTerminals.filter(term => term.repoId !== targetRepoId || isForeignLaunch(term))
       : distinctRepoIds.size > 1
         ? labeledTerminals
-        : labeledTerminals.filter(term => isForeignLaunch(term) || isKnownForeignRepoId(term.repoId!));
+        : labeledTerminals.filter(term =>
+            isForeignLaunch(term)
+            || (isKnownForeignRepoId(term.repoId!) && !isTargetAnchoredNonGitSeat(term)));
 
-    // With an explicit repositoryId, exclude seats whose checkout resolves outside `target` (for example an
-    // independent clone or distinct repository) and unanchored non-Git seats in spaces with contrary checkout
-    // evidence. Without an explicit repositoryId, only seats launched in `target` count as verified target seats so
-    // an inferred ID never promotes an unanchored HOME-launched pane in another space over checkout evidence.
+    // Only seats with a target Git launch directory count as verified target seats so a HOME-launched labeled pane
+    // never raises a space's rank or establishes a match outside a target-foldered space.
     const targetSeats = explicitRepoId !== null
-      ? labeledTerminals.filter(term =>
-          term.repoId === explicitRepoId
-          && !isForeignEffective(term)
-          && (term.effectiveCommonDir === target || folderMatchesTarget || !hasForeignCheckoutEvidence))
+      ? labeledTerminals.filter(term => term.repoId === explicitRepoId && term.launchCommonDir === target)
       : distinctRepoIds.size > 1
         ? []
         : labeledTerminals.filter(term => term.launchCommonDir === target);

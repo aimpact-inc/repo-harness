@@ -2835,6 +2835,25 @@ if (cmd === 'tab.new') {
         const onlyClone2 = seats({ ...layout(spClone2), FAKE_HC_CONNECT_JSON: clone2ConnectReply }, ["launch", ...launchArgs]);
         expect([onlyClone2.status, onlyClone2.error]).toEqual([1, "seat_space_missing"]);
         expect(onlyClone2.calls.some(line => line.startsWith("herdr-app do"))).toBe(false);
+
+        // Round-1 P1 (#4201): a HOME-launched matching-ID advisor in clone2 visiting repoX must not outrank sp-clean-x.
+        const clone2HomeVisitReply = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            hidden_finished: 0,
+            machines: [],
+            terminals: [
+              { address: "t1", state: "live", labels: {}, cwd: repo, foreground: { pid: 21, name: "zsh", argv: ["zsh"], cwd: repo } },
+              { address: "t4", state: "live", labels: { "repo-harness.repository": "1186405141", "repo-harness.seat": "advisor" }, cwd: home, foreground: { pid: 24, name: "zsh", argv: ["zsh"], cwd: repo } },
+            ],
+          },
+        });
+        const keptOverHomeVisit = seats({ ...layout(spClone2, spCleanX), FAKE_HC_CONNECT_JSON: clone2HomeVisitReply }, ["launch", ...launchArgs]);
+        expect([keptOverHomeVisit.status, keptOverHomeVisit.status === 0 ? JSON.parse(keptOverHomeVisit.stdout).space : keptOverHomeVisit.error]).toEqual([0, "sp-clean-x"]);
+        const onlyClone2HomeVisit = seats({ ...layout(spClone2), FAKE_HC_CONNECT_JSON: clone2HomeVisitReply }, ["launch", ...launchArgs]);
+        expect([onlyClone2HomeVisit.status, onlyClone2HomeVisit.error]).toEqual([1, "seat_space_missing"]);
+        expect(onlyClone2HomeVisit.calls.some(line => line.startsWith("herdr-app do"))).toBe(false);
       });
     });
   });
