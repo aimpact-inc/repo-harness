@@ -929,10 +929,62 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       expectedSpaceId: 'sp-x',
     },
     {
-      label: 'unlabeled-foreground-visit fallback: when no X space exists, stale Y folder with shell cd-d into X still resolves',
-      spaces: [mkSpace('sp-y-only', 'fresh-x', repoY, ['t11'])],
-      terminals: [liveTerm('t11', { cwd: repoY, foregroundCwd: repoX })],
-      expectedSpaceId: 'sp-y-only',
+      label: 'seat-repository-id-ignored (1a): HOME-launched Y-labeled advisor visiting X never beats clean X-folder space',
+      spaces: [
+        mkSpace('sp-home', 'home-y', nonGit, ['t11'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t12']),
+      ],
+      terminals: [
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t12', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
+    {
+      label: 'seat-repository-id-ignored (1a sibling): HOME space with uncorroborated Y-labeled advisor plus unlabeled shell in X never beats clean X-folder space',
+      spaces: [
+        mkSpace('sp-home', 'home-y', nonGit, ['t10', 't11'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t12']),
+      ],
+      terminals: [
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX }),
+        liveTerm('t12', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
+    {
+      label: 'seat-repository-id-ignored (1b): single HOME-launched X-labeled advisor visiting Y in X-folder space does not unilaterally conflict',
+      spaces: [mkSpace('sp-x', 'repo-x', repoX, ['t11'])],
+      terminals: [
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
+    {
+      label: 'seat-repository-id-ignored (1c): single mislabeled X pane seeding inferred repoId never lets HOME-launched advisor in non-X space outrank X-folder space',
+      spaces: [
+        mkSpace('sp-home', 'home-y', nonGit, ['t10'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t11']),
+      ],
+      terminals: [
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t11', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
+    {
+      label: 'seat-repository-id-ignored (1c sibling): inferred repoId in HOME space with advisor + unlabeled X shell still loses to X-folder space',
+      spaces: [
+        mkSpace('sp-home', 'home-y', nonGit, ['t10', 't12'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t11']),
+      ],
+      terminals: [
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t12', { cwd: nonGit, foregroundCwd: repoX }),
+        liveTerm('t11', { cwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+      ],
+      expectedSpaceId: 'sp-x',
     },
     {
       label: 'foreground-foreign-repository-evidence-lost: /tmp-launched Y-labeled shell in Y marks Y-id foreign and excludes HOME space hosting another Y-labeled shell',
@@ -1014,17 +1066,70 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
   expect(fgForeignConflict).toBeInstanceOf(HerdrSpaceConflictError);
   expect((fgForeignConflict as Error).message).toContain('sp-home');
   expect((fgForeignConflict as Error).message).toContain('repo-harness.repository=200 (t10[worker])');
-  // When no X space exists, a Y space with an active Y shell plus a second visiting shell fails closed as missing (never invades Y).
-  const noXSpaceErr = failLive(
-    [mkSpace('sp-y', 'repo-y', repoY, ['t10', 't11'], true)],
-    [
-      liveTerm('t10', { cwd: repoY, foregroundCwd: repoY }),
-      liveTerm('t11', { cwd: repoY, foregroundCwd: repoX }),
-    ],
-    repoX,
-  );
-  expect(noXSpaceErr).toBeInstanceOf(HerdrSpaceMissingError);
-  expect(noXSpaceErr).not.toBeInstanceOf(HerdrSpaceConflictError);
+  // Terminal-only candidates (no matching space.folder and no verified target seat) fail closed as missing whenever
+  // any contrary checkout evidence or uncorroborated labeled seat exists (#4174 Round-1 P1s on PR #4199).
+  const missingTerminalOnlyCases: ReadonlyArray<{
+    readonly label: string;
+    readonly spaces: readonly unknown[];
+    readonly terminals: readonly unknown[];
+  }> = [
+    {
+      label: 'foreign-checkout-admitted-by-terminal-evidence: Y-folder space with active Y shell plus visiting shell',
+      spaces: [mkSpace('sp-y', 'repo-y', repoY, ['t10', 't11'], true)],
+      terminals: [
+        liveTerm('t10', { cwd: repoY, foregroundCwd: repoY }),
+        liveTerm('t11', { cwd: repoY, foregroundCwd: repoX }),
+      ],
+    },
+    {
+      label: 'foreign-checkout-admitted-by-terminal-evidence: Y-folder space with only Y-launched unlabeled shell visiting X',
+      spaces: [mkSpace('sp-y-only', 'repo-y', repoY, ['t11'])],
+      terminals: [liveTerm('t11', { cwd: repoY, foregroundCwd: repoX })],
+    },
+    {
+      label: 'foreign-checkout-admitted-by-terminal-evidence: Y-folder space with HOME-launched unlabeled shell visiting X',
+      spaces: [mkSpace('sp-y-folder', 'repo-y', repoY, ['t11'])],
+      terminals: [liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX })],
+    },
+    {
+      label: 'foreign-checkout-admitted-by-terminal-evidence: Y-folder space with X-launched unlabeled shell',
+      spaces: [mkSpace('sp-y-folder-x', 'repo-y', repoY, ['t11'])],
+      terminals: [liveTerm('t11', { cwd: repoX, foregroundCwd: repoX })],
+    },
+    {
+      label: 'foreign-checkout-admitted-by-terminal-evidence: generic space with Y-launched unlabeled shell visiting X',
+      spaces: [mkSpace('sp-home-yl', 'home', nonGit, ['t11'])],
+      terminals: [liveTerm('t11', { cwd: repoY, foregroundCwd: repoX })],
+    },
+    {
+      label: 'foreign-checkout-admitted-by-terminal-evidence: generic space with live Y shell and separate X-launched unlabeled shell',
+      spaces: [mkSpace('sp-home-mixed', 'home', nonGit, ['t10', 't11'])],
+      terminals: [
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: repoY }),
+        liveTerm('t11', { cwd: repoX, foregroundCwd: repoX }),
+      ],
+    },
+    {
+      label: 'seat-repository-id-ignored (1a no-X): HOME space with uncorroborated Y-labeled advisor visiting X fails closed when no X space exists',
+      spaces: [mkSpace('sp-home-y', 'home-y', nonGit, ['t11'])],
+      terminals: [
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+      ],
+    },
+    {
+      label: 'seat-repository-id-ignored (1a no-X sibling): HOME space with uncorroborated Y-labeled advisor plus unlabeled X shell fails closed when no X space exists',
+      spaces: [mkSpace('sp-home-y2', 'home-y', nonGit, ['t10', 't11'])],
+      terminals: [
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX }),
+      ],
+    },
+  ];
+  for (const tc of missingTerminalOnlyCases) {
+    const err = failLive(tc.spaces, tc.terminals, repoX);
+    expect(err, tc.label).toBeInstanceOf(HerdrSpaceMissingError);
+    expect(err, tc.label).not.toBeInstanceOf(HerdrSpaceConflictError);
+  }
 
   // Fallback: space.folder === target with no conflicting live labeled seats (e.g. finished foreign pane or unlabeled $HOME shell) is selected.
   const spaceFallback = mkSpace('sp-fb', 'fb', repoX, ['t8', 't9']);

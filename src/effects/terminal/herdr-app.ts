@@ -324,9 +324,9 @@ function formatSpaceConflictDetail(conflict: ConflictingSpace): string {
  * every placement path. Herdr names a space after its first terminal and freezes `space.folder` at creation time, so
  * the name and the caller's own space are never read and live terminals in local spaces are cross-checked via `hc`.
  * A local space hosting live `repo-harness.repository` seats of another repository is never selected, even when its
- * `space.folder` points to `folder`. Clean local spaces rank by live target `orchestrator`, then `advisor`, then other
- * live target-labeled seats, then clean live target terminals (without contrary foreign-checkout evidence), then
- * `space.folder` matching the target git common directory, then visiting foreground terminals; ties break by primary
+ * `space.folder` points to `folder`. Clean local spaces rank by live verified target `orchestrator`, then `advisor`,
+ * then other live verified target seats, then clean live target terminals (zero foreign checkout evidence and zero
+ * uncorroborated labeled seats), then `space.folder` matching the target git common directory; ties break by primary
  * checkout root folder, matching folder, anchored target terminal, active space, then lowest id. Remote spaces never
  * match. Conflicting matches with no clean space fail closed with `HerdrSpaceConflictError`; no match fails closed
  * with `HerdrSpaceMissingError`.
@@ -349,8 +349,10 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
   };
 
   const localSpaces = herdrAppList(options).spaces.filter(space => space.machine === null);
+  const spaceFolderCommonDirById = new Map<string, string | null>();
   const listedSpaceByAddress = new Map<string, string>();
   for (const space of localSpaces) {
+    spaceFolderCommonDirById.set(space.id, commonDirOf(space.folder));
     for (const tab of space.tabs) {
       for (const term of tab.terminals) {
         if (isHcAddress(term.terminal)) listedSpaceByAddress.set(term.terminal, space.id);
@@ -379,18 +381,19 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
   };
 
   for (const terminal of observedTerminals) {
+    const spaceId = listedSpaceByAddress.get(terminal.address) ?? terminal.herdrSpace;
+    const spaceFolderCommonDir = spaceId === null ? null : spaceFolderCommonDirById.get(spaceId) ?? null;
     // Infer repository identity only from labeled terminals with a Git-resolving launch cwd, never foreground visits.
     if (terminal.repoId !== null) {
       if (terminal.launchCommonDir !== null) {
         if (terminal.launchCommonDir === target) repoIdsAtTarget.add(terminal.repoId);
         recordRepoCommonDir(launchCommonDirsByRepoId, terminal.repoId, terminal.launchCommonDir);
-      }
-      // Track effective Git common dirs separately so non-Git-launched labeled shells in a foreign repo still prove foreign ownership.
-      if (terminal.effectiveCommonDir !== null) {
-        recordRepoCommonDir(effectiveCommonDirsByRepoId, terminal.repoId, terminal.effectiveCommonDir);
+        recordRepoCommonDir(effectiveCommonDirsByRepoId, terminal.repoId, terminal.launchCommonDir);
+      } else if (terminal.fgCommonDir !== null && spaceFolderCommonDir !== target) {
+        // Non-Git-launched labeled shells outside a target-foldered space still prove foreign ownership via foreground cwd.
+        recordRepoCommonDir(effectiveCommonDirsByRepoId, terminal.repoId, terminal.fgCommonDir);
       }
     }
-    const spaceId = listedSpaceByAddress.get(terminal.address) ?? terminal.herdrSpace;
     if (spaceId !== null) terminalsBySpaceId.get(spaceId)?.push(terminal);
   }
 
@@ -438,41 +441,44 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
           ? labeledTerminals
           : labeledTerminals.filter(term => isForeignLaunch(term) || isKnownForeignRepoId(term.repoId!));
 
+    // Without an explicit repositoryId, only seats launched in `target` count as verified target seats so an inferred
+    // ID never promotes an unanchored HOME-launched pane in another space over checkout evidence.
     const targetSeats = explicitRepoId !== null
       ? labeledTerminals.filter(term => term.repoId === explicitRepoId)
-      : inferredRepoId !== null
-        ? labeledTerminals.filter(term => term.repoId === inferredRepoId && !isForeignLaunch(term))
-        : distinctRepoIds.size > 1
-          ? []
-          : labeledTerminals.filter(term => term.launchCommonDir === target);
+      : distinctRepoIds.size > 1
+        ? []
+        : labeledTerminals.filter(term => term.launchCommonDir === target);
 
-    const folderCommonDir = commonDirOf(space.folder);
+    const folderCommonDir = spaceFolderCommonDirById.get(space.id) ?? null;
     const folderMatchesTarget = folderCommonDir === target;
     const folderIsForeignRepo = folderCommonDir !== null && folderCommonDir !== target;
     const hasAnchoredTargetTerminal = spaceTerminals.some(term =>
       term.launchCommonDir === target && (term.repoId !== null || !term.hasForegroundCwd || term.fgCommonDir === target));
+    // Foreground-only visits count only for unlabeled shells; an uncorroborated labeled seat never proves target ownership.
     const hasTargetVisit = spaceTerminals.some(term =>
-      term.fgCommonDir === target && (term.repoId === null || !isForeignLaunch(term)));
+      term.repoId === null && term.fgCommonDir === target);
     const hasActiveForeignTerminal = spaceTerminals.some(term =>
       term.effectiveCommonDir !== null && term.effectiveCommonDir !== target);
-    const hasEligibleTargetTerminal = hasAnchoredTargetTerminal || (hasTargetVisit && !hasActiveForeignTerminal);
     const hasForeignCheckoutEvidence = folderIsForeignRepo
       || hasActiveForeignTerminal
       || spaceTerminals.some(isForeignLaunch);
-    const hasCleanTargetTerminal = !hasForeignCheckoutEvidence && hasEligibleTargetTerminal;
+    const hasCleanTargetTerminal = !hasForeignCheckoutEvidence
+      && (hasAnchoredTargetTerminal || hasTargetVisit);
 
-    if (targetSeats.length === 0 && !hasEligibleTargetTerminal && !folderMatchesTarget) continue;
+    if (targetSeats.length === 0 && !hasCleanTargetTerminal && !folderMatchesTarget) continue;
 
     if (foreignSeats.length > 0) {
       conflicts.push({ space, foreignSeats });
       continue;
     }
 
-    const tier = targetSeats.some(term => term.seat === 'orchestrator') ? 6
-      : targetSeats.some(term => term.seat === 'advisor') ? 5
-      : targetSeats.length > 0 ? 4
-      : hasCleanTargetTerminal ? 3
-      : folderMatchesTarget ? 2
+    // A terminal-only candidate (non-target folder, no verified target seat) cannot host uncorroborated labeled seats.
+    if (targetSeats.length === 0 && !folderMatchesTarget && labeledTerminals.length > 0) continue;
+
+    const tier = targetSeats.some(term => term.seat === 'orchestrator') ? 5
+      : targetSeats.some(term => term.seat === 'advisor') ? 4
+      : targetSeats.length > 0 ? 3
+      : hasCleanTargetTerminal ? 2
       : 1;
     const primary = folderMatchesTarget && isPrimaryCheckoutRoot(space.folder!, target, options.env);
     candidates.push({ space, tier, primary, folderMatchesTarget, hasAnchoredTargetTerminal });
