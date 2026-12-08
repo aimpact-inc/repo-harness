@@ -2,18 +2,18 @@
 
 # repo-harness
 
-### 把 GitHub issue 交给 AI agent，拿回一个真正能 review 的 PR
+### 在云端驱动 agent，在自己的机器上运行，最后 review PR
 
 [![npm version](https://img.shields.io/npm/v/repo-harness.svg)](https://www.npmjs.com/package/repo-harness)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Runtime: Bun](https://img.shields.io/badge/runtime-Bun%20%E2%89%A5%201.4.0-black.svg)](https://bun.sh)
-[![Hosts](https://img.shields.io/badge/hosts-Claude%20%C2%B7%20Codex%20%C2%B7%20Pi-6b4fbb.svg)](README.md#supported-hosts)
+[![Hosts](https://img.shields.io/badge/hosts-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](README.md#supported-hosts)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
 </div>
 
-`repo-harness` 是一套 CLI、hooks 和 skills，包在现有仓库外层，让 **Claude、Codex 和 Pi** 跨会话、跨机器、跨 worktree 执行长周期工程任务，并留下几分钟就能 review 的证据。GitHub issue 和 PR 管理任务范围、状态和验收，人只做一件事：**决定是否接受变更。**
+`repo-harness`（`rh`）是云端优先的 agent 开发与本地机器之间的桥梁。你在 Claude 云端线程里驱动工作，常常用手机或平板。本地机器提供云端没有的东西：你的密钥、已登录的 agent CLI（Claude、Codex、Antigravity、Pi）和算力。GitHub issue 和 PR 在两端之间承载任务。`rh` 是一套 CLI、hooks 和 skills，每个变更都以带证据的 PR 结束，人只做一件事：**决定是否接受变更。**
 
 ## 安装
 

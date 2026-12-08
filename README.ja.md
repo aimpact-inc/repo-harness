@@ -2,18 +2,18 @@
 
 # repo-harness
 
-### AI エージェントに GitHub issue を渡す。実際にレビューできる PR が返ってくる。
+### クラウドからエージェントを動かし、自分のマシンで実行し、PR をレビューする。
 
 [![npm version](https://img.shields.io/npm/v/repo-harness.svg)](https://www.npmjs.com/package/repo-harness)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Runtime: Bun](https://img.shields.io/badge/runtime-Bun%20%E2%89%A5%201.4.0-black.svg)](https://bun.sh)
-[![Hosts](https://img.shields.io/badge/hosts-Claude%20%C2%B7%20Codex%20%C2%B7%20Pi-6b4fbb.svg)](README.md#supported-hosts)
+[![Hosts](https://img.shields.io/badge/hosts-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](README.md#supported-hosts)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
 </div>
 
-`repo-harness` は既存リポジトリを包み込む CLI、hooks、skills のセットです。**Claude、Codex、Pi** がセッション、マシン、worktree をまたいで長期のエンジニアリング作業を進め、人間が数分でレビューできる証跡を PR に残せます。GitHub issue と PR がタスクの正本を持ち、人間は変更を受け入れるかどうかの判断に集中できます。
+`repo-harness`（`rh`）は、クラウドファーストのエージェント開発とローカルマシンをつなぐブリッジです。作業は Claude のクラウドスレッドから、多くはスマートフォンやタブレットで指示します。ローカルマシンはクラウドにないものを提供します。シークレット、ログイン済みのエージェント CLI（Claude、Codex、Antigravity、Pi）、そして計算資源です。GitHub issue と PR が両者の間でタスクを運びます。`rh` は CLI、hooks、skills のセットで、各変更は証跡付きの PR で終わり、人間は変更を受け入れるかどうかだけを判断します。
 
 ## インストール
 

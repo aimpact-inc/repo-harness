@@ -2,18 +2,18 @@
 
 # repo-harness
 
-### Yapay zekâ ajanına bir GitHub issue verin. Gerçekten inceleyebileceğiniz bir PR alın.
+### Ajanları buluttan yönetin. Kendi makinenizde çalıştırın. PR'ı inceleyin.
 
 [![npm version](https://img.shields.io/npm/v/repo-harness.svg)](https://www.npmjs.com/package/repo-harness)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Runtime: Bun](https://img.shields.io/badge/runtime-Bun%20%E2%89%A5%201.4.0-black.svg)](https://bun.sh)
-[![Hosts](https://img.shields.io/badge/hosts-Claude%20%C2%B7%20Codex%20%C2%B7%20Pi-6b4fbb.svg)](README.md#supported-hosts)
+[![Hosts](https://img.shields.io/badge/hosts-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](README.md#supported-hosts)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
 </div>
 
-`repo-harness`, mevcut bir depoyu sarmalayan bir CLI, hook seti ve skill setidir. **Claude, Codex ve Pi** ajanlarının oturumlar, makineler ve worktree'ler boyunca uzun soluklu mühendislik işleri yürütmesini ve dakikalar içinde incelenebilir kanıt bırakmasını sağlar. Görev kapsamı, durum ve kabul kayıtları GitHub issue ile PR üzerinde tutulur; insana tek bir iş kalır: **değişikliği kabul edip etmemeye karar vermek.**
+`repo-harness` (`rh`), bulut öncelikli ajan geliştirme ile yerel makineniz arasındaki köprüdür. İşi bir Claude bulut iş parçacığından, çoğu zaman telefon veya tabletten yönetirsiniz. Yerel makine bulutta olmayanı sağlar: sırlarınız, oturum açılmış ajan CLI'larınız (Claude, Codex, Antigravity, Pi) ve işlem gücü. GitHub issue ve PR görevi ikisi arasında taşır. `rh` bir CLI, hook seti ve skill setidir; her değişiklik kanıtlı bir PR ile biter ve insana tek bir iş kalır: **değişikliği kabul edip etmemeye karar vermek.**
 
 ## Kurulum
 

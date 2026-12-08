@@ -2,18 +2,18 @@
 
 # repo-harness
 
-### Entrega una issue de GitHub a un agente de IA. Recibe una PR que puedas revisar de verdad.
+### Dirige agentes desde la nube. Ejecútalos en tu máquina. Revisa la PR.
 
 [![npm version](https://img.shields.io/npm/v/repo-harness.svg)](https://www.npmjs.com/package/repo-harness)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Runtime: Bun](https://img.shields.io/badge/runtime-Bun%20%E2%89%A5%201.4.0-black.svg)](https://bun.sh)
-[![Hosts](https://img.shields.io/badge/hosts-Claude%20%C2%B7%20Codex%20%C2%B7%20Pi-6b4fbb.svg)](README.md#supported-hosts)
+[![Hosts](https://img.shields.io/badge/hosts-Claude%20%C2%B7%20Codex%20%C2%B7%20Antigravity%20%C2%B7%20Pi-6b4fbb.svg)](README.md#supported-hosts)
 
 [English](README.md) | [简体中文](README.zh-CN.md) | [日本語](README.ja.md) | [Français](README.fr.md) | [Español](README.es.md) | [Türkçe](README.tr.md)
 
 </div>
 
-`repo-harness` es un CLI con hooks y skills que envuelve un repositorio existente para que **Claude, Codex y Pi** hagan trabajo de ingeniería continuo entre sesiones, máquinas y worktrees, dejando evidencia revisable en minutos. La issue y la PR de GitHub son dueñas de la tarea; la persona solo decide si aceptar el cambio.
+`repo-harness` (`rh`) es el puente entre el desarrollo con agentes dirigido desde la nube y tu máquina local. Diriges el trabajo desde un hilo de Claude en la nube, a menudo desde un teléfono o una tableta. La máquina local aporta lo que la nube no tiene: tus secretos, tus CLI de agentes con sesión iniciada (Claude, Codex, Antigravity, Pi) y su cómputo. La issue y la PR de GitHub llevan la tarea entre ambos. `rh` es un CLI con hooks y skills; cada cambio termina en una PR con evidencia, y la persona solo decide si acepta el cambio.
 
 ## Instalación
 
