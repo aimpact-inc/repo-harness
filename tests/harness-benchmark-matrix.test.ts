@@ -1459,33 +1459,83 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     const canonicalJson = join(ROOT, 'evals/harness/reports/profile-comparison.json');
     const canonicalMd = join(ROOT, 'evals/harness/reports/profile-comparison.md');
     const canonicalBinding = join(ROOT, 'evals/harness/reports/profile-comparison.sha256.json');
-    const canonicalBefore = [canonicalJson, canonicalMd, canonicalBinding].map((path) => (
+    const liveImplicitReport = join(ROOT, '.ai/harness/runs/regressions-profile-comparison.json');
+    const liveSnapshot = (paths: string[]) => paths.map((path) => (
       existsSync(path) ? createHash('sha256').update(readFileSync(path)).digest('hex') : null
     ));
-    const implicitRegressionReport = defaultReportPathForOptions(join(ROOT, 'evals/harness/regressions.json'));
+    const liveWatchedPaths = [
+      canonicalJson,
+      canonicalMd,
+      canonicalBinding,
+      liveImplicitReport,
+      liveImplicitReport.replace(/\.json$/, '.md'),
+      reportByteBindingPath(liveImplicitReport),
+    ];
+    const liveBefore = liveSnapshot(liveWatchedPaths);
     try {
       expect(defaultReportPathForOptions(join(ROOT, 'evals/harness/scenarios.json'))).toBe(canonicalJson);
-      expect(implicitRegressionReport).toBe(join(ROOT, '.ai/harness/runs/regressions-profile-comparison.json'));
+      expect(defaultReportPathForOptions(join(ROOT, 'evals/harness/regressions.json'))).toBe(liveImplicitReport);
       expect(defaultReportPathForOptions(join(ROOT, 'evals/harness/scenarios.json'), join(dir, 'rule.md')))
         .toBe(join(ROOT, '.ai/harness/runs/ablation-comparison.json'));
 
-      // Implicit dry-run on non-default manifest writes to .ai/harness/runs and leaves canonical reports untouched.
+      // Run the implicit-destination CLI test inside a disposable checkout so live repo reports under
+      // .ai/harness/runs/ and evals/harness/reports/ are never overwritten or deleted.
+      const checkout = join(dir, 'disposable-checkout');
+      mkdirSync(join(checkout, 'scripts'), { recursive: true });
+      mkdirSync(join(checkout, 'evals/harness/reports'), { recursive: true });
+      mkdirSync(join(checkout, 'evals/fixtures'), { recursive: true });
+      cpSync(join(ROOT, 'package.json'), join(checkout, 'package.json'));
+      cpSync(join(ROOT, 'scripts/run-harness-profile-benchmark.ts'), join(checkout, 'scripts/run-harness-profile-benchmark.ts'));
+      cpSync(join(ROOT, 'scripts/validate-harness-profile-benchmark.ts'), join(checkout, 'scripts/validate-harness-profile-benchmark.ts'));
+      cpSync(join(ROOT, 'src'), join(checkout, 'src'), { recursive: true });
+      cpSync(join(ROOT, 'assets'), join(checkout, 'assets'), { recursive: true });
+      cpSync(join(ROOT, 'evals/harness/scenarios.json'), join(checkout, 'evals/harness/scenarios.json'));
+      cpSync(join(ROOT, 'evals/harness/regressions.json'), join(checkout, 'evals/harness/regressions.json'));
+      cpSync(join(ROOT, 'evals/fixtures/harness-regressions'), join(checkout, 'evals/fixtures/harness-regressions'), { recursive: true });
+      const checkoutCanonicalJson = join(checkout, 'evals/harness/reports/profile-comparison.json');
+      const checkoutCanonicalMd = join(checkout, 'evals/harness/reports/profile-comparison.md');
+      const checkoutCanonicalBinding = join(checkout, 'evals/harness/reports/profile-comparison.sha256.json');
+      writeFileSync(checkoutCanonicalJson, '{"sentinel":"canonical-json"}\n');
+      writeFileSync(checkoutCanonicalMd, '# Sentinel canonical markdown\n');
+      writeFileSync(checkoutCanonicalBinding, '{"sentinel":"canonical-binding"}\n');
+      writeFileSync(join(checkout, '.gitignore'), '.ai/harness/runs/\n');
+      const git = (...args: string[]) => {
+        const res = Bun.spawnSync(['git', '-c', 'maintenance.auto=false', ...args], { cwd: checkout, stdout: 'pipe', stderr: 'pipe' });
+        expect(res.exitCode, res.stderr.toString()).toBe(0);
+      };
+      git('init', '-q', '-b', 'main');
+      git('config', 'user.email', 'benchmark-test@example.com');
+      git('config', 'user.name', 'Benchmark Test');
+      git('add', '.');
+      git('commit', '-qm', 'disposable checkout seed');
+
+      const checkoutCanonicalBefore = liveSnapshot([checkoutCanonicalJson, checkoutCanonicalMd, checkoutCanonicalBinding]);
+      const checkoutImplicitReport = join(checkout, '.ai/harness/runs/regressions-profile-comparison.json');
+      const checkoutEnv = { ...process.env, NODE_PATH: join(ROOT, 'node_modules') };
       const implicitRun = Bun.spawnSync(
         [
           process.execPath,
-          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+          join(checkout, 'scripts/run-harness-profile-benchmark.ts'),
           '--dry-run',
           '--manifest', 'evals/harness/regressions.json',
         ],
-        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+        { cwd: checkout, env: checkoutEnv, stdout: 'pipe', stderr: 'pipe' },
       );
       expect(implicitRun.exitCode, implicitRun.stderr.toString()).toBe(0);
-      expect(existsSync(implicitRegressionReport)).toBe(true);
-      expect(validateHarnessBenchmarkReport(implicitRegressionReport).scenario_count).toBe(4);
-      const canonicalAfterImplicit = [canonicalJson, canonicalMd, canonicalBinding].map((path) => (
-        existsSync(path) ? createHash('sha256').update(readFileSync(path)).digest('hex') : null
-      ));
-      expect(canonicalAfterImplicit).toEqual(canonicalBefore);
+      expect(existsSync(checkoutImplicitReport)).toBe(true);
+      expect(existsSync(checkoutImplicitReport.replace(/\.json$/, '.md'))).toBe(true);
+      expect(existsSync(reportByteBindingPath(checkoutImplicitReport))).toBe(true);
+      const validateImplicit = Bun.spawnSync(
+        [
+          process.execPath,
+          join(checkout, 'scripts/validate-harness-profile-benchmark.ts'),
+          '--report', checkoutImplicitReport,
+        ],
+        { cwd: checkout, env: checkoutEnv, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(validateImplicit.exitCode, validateImplicit.stderr.toString()).toBe(0);
+      expect(liveSnapshot([checkoutCanonicalJson, checkoutCanonicalMd, checkoutCanonicalBinding])).toEqual(checkoutCanonicalBefore);
+      expect(liveSnapshot(liveWatchedPaths)).toEqual(liveBefore);
 
       // Explicit --report targeting canonical path is refused for non-default manifests and for ablation runs.
       const rulePath = join(dir, 'rule.md');
@@ -1559,11 +1609,9 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       }, null, 2)}\n`);
       expect(() => validateHarnessBenchmarkReport(fakeCanonicalJson))
         .toThrow('canonical benchmark report at evals/harness/reports/profile-comparison.json requires the default manifest');
+      expect(liveSnapshot(liveWatchedPaths)).toEqual(liveBefore);
     } finally {
       rmSync(dir, { recursive: true, force: true });
-      for (const path of [implicitRegressionReport, implicitRegressionReport.replace(/\.json$/, '.md'), reportByteBindingPath(implicitRegressionReport)]) {
-        rmSync(path, { force: true });
-      }
     }
   }, 30_000);
 
@@ -1689,6 +1737,37 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         ablationRule: outsideRulePath,
       });
       expect(safeReport.records).toHaveLength(8);
+
+      // 2c. Indented Markdown code blocks (4 spaces, tab, blockquote/list indented code) must NOT trigger @imports,
+      // while paragraph continuation and list @imports remain active.
+      expect(extractClaudeMarkdownImports('# Example\n\n    @docs/utc.md\n')).toEqual([]);
+      expect(extractClaudeMarkdownImports('# Example\n\n\t@docs/utc.md\n')).toEqual([]);
+      expect(extractClaudeMarkdownImports('>     @docs/utc.md\n> @docs/active.md\n')).toEqual(['docs/active.md']);
+      expect(extractClaudeMarkdownImports('- item\n\n      @docs/utc.md\n\n  @docs/active.md\n')).toEqual(['docs/active.md']);
+      expect(extractClaudeMarkdownImports('Paragraph\n    @docs/continuation.md\n- @docs/list.md\n')).toEqual([
+        'docs/continuation.md',
+        'docs/list.md',
+      ]);
+
+      const indentSeedDir = join(repoScratch, 'claude-indent-code-seed');
+      cpSync(resolve(ROOT, 'evals/fixtures/harness-regressions'), indentSeedDir, { recursive: true });
+      mkdirSync(join(indentSeedDir, 'docs'), { recursive: true });
+      writeFileSync(join(indentSeedDir, 'docs/utc.md'), utcRuleText);
+      writeFileSync(join(indentSeedDir, 'CLAUDE.md'), '# Instructions\n\n    @docs/utc.md\n');
+      const indentManifestPath = join(repoScratch, 'claude-indent-code-manifest.json');
+      writeFileSync(indentManifestPath, JSON.stringify({ ...baseManifest, seed: relative(ROOT, indentSeedDir).replaceAll('\\', '/') }, null, 2));
+
+      expect(collectControlInstructionDocs('claude', indentSeedDir).map((doc) => doc.label)).toEqual(['CLAUDE.md']);
+      const indentReportPath = join(dir, 'indent-example.json');
+      const indentReport = await runHarnessProfileBenchmark({
+        execute: false,
+        provider: 'claude',
+        scenario: [],
+        manifest: indentManifestPath,
+        report: indentReportPath,
+        ablationRule: utcRulePath,
+      });
+      expect(indentReport.records).toHaveLength(8);
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(repoScratch, { recursive: true, force: true });

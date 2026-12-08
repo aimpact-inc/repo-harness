@@ -7,6 +7,7 @@ import { tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { spawnSync } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
+import { fromMarkdown } from 'mdast-util-from-markdown';
 import { acquireExpensiveRunLock } from '../src/effects/expensive-run-lock';
 import { terminateProcessGroup } from '../src/effects/process-group-termination';
 import type { ExclusiveDirectoryLockHandle } from '../src/effects/locking/exclusive-directory-lock';
@@ -1273,29 +1274,40 @@ function estimateDryRunTreatmentDocBytes(root: string, seed: string, rule: Loade
 const MAX_CLAUDE_IMPORT_DEPTH = 5;
 
 export function extractClaudeMarkdownImports(content: string): string[] {
-  const lines = content.replace(/\r\n/g, '\n').split('\n');
-  const outsideFences: string[] = [];
-  let activeFence: { char: string; length: number } | null = null;
-  for (const line of lines) {
-    const fenceMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!;
-      const rest = fenceMatch[2]!;
-      if (activeFence === null) {
-        activeFence = { char: marker[0]!, length: marker.length };
-        continue;
-      }
-      if (marker[0] === activeFence.char && marker.length >= activeFence.length && rest.trim().length === 0) {
-        activeFence = null;
-        continue;
-      }
+  const tree = fromMarkdown(content);
+  const parts: string[] = [];
+  const blockTypes = new Set(['root', 'paragraph', 'heading', 'blockquote', 'list', 'listItem']);
+  const collectText = (node: { type: string; value?: unknown; children?: unknown[] }): void => {
+    if (node.type === 'code' || node.type === 'html') return;
+    if (node.type === 'inlineCode') {
+      // Preserve a non-boundary separator so text directly adjacent to inline code never synthesizes a boundary.
+      parts.push('\u0000');
+      return;
     }
-    if (activeFence === null) outsideFences.push(line);
-  }
-  const stripped = outsideFences.join('\n').replace(/(`+)[^\n]*?\1/g, ' ');
+    if (node.type === 'break') {
+      parts.push('\n');
+      return;
+    }
+    if (node.type === 'text' && typeof node.value === 'string') {
+      parts.push(node.value);
+      return;
+    }
+    if (Array.isArray(node.children)) {
+      if (blockTypes.has(node.type)) parts.push('\n');
+      for (const child of node.children) {
+        if (child && typeof child === 'object') {
+          collectText(child as { type: string; value?: unknown; children?: unknown[] });
+        }
+      }
+      if (blockTypes.has(node.type)) parts.push('\n');
+    }
+  };
+  collectText(tree as unknown as { type: string; value?: unknown; children?: unknown[] });
+
+  const stripped = parts.join('');
   const imports: string[] = [];
   const seen = new Set<string>();
-  const importRe = /(?:^|[\s([>:])@([^\s)\]>,;"'`]+?\.md)(?=$|[\s)\],;:!?"']|\.(?=$|[\s)\],;:!?"']))/gi;
+  const importRe = /(?:^|[\s([>:])@([^\s)\]>,;"'`\u0000]+?\.md)(?=$|[\s)\],;:!?"'\u0000]|\.(?=$|[\s)\],;:!?"'\u0000]))/gi;
   let match: RegExpExecArray | null;
   while ((match = importRe.exec(stripped)) !== null) {
     const candidate = match[1]!;
