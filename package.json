@@ -1,7 +1,7 @@
 {
   "name": "repo-harness",
   "version": "0.41.0",
-  "description": "Installs, migrates, audits, and repairs repo-local agentic development harnesses",
+  "description": "Bridge between cloud-first agent development and your local machine: drive Claude, Codex, Antigravity and Pi from GitHub issues, run them in sandboxed local seats, review the PR.",
   "license": "MIT",
   "repository": {
     "type": "git",
