@@ -6,14 +6,8 @@ import { redactReviewInputText } from './review';
 import type { BoardTier } from './review-rules';
 import type { RoutingClass } from './seats-settings';
 import {
-  BOUNDARY_QUESTION_HEADER,
-  DECISION_HEADER,
-  WRITE_ACCESS,
-  commentId,
-  field,
-  parseDecisionComment,
-  type BoardCommentPageV1,
-  type BoardCommentV1,
+  BOUNDARY_QUESTION_HEADER, DECISION_HEADER, WRITE_ACCESS, commentId, field, parseDecisionComment,
+  type BoardCommentPageV1, type BoardCommentV1,
 } from './source';
 import { ABSENT_ASSIGNMENT_VALUE, isSecretFieldName } from '../security/secret-patterns';
 
@@ -29,13 +23,8 @@ export const FAST_EXECUTION_MODE_LINE =
 /** Tier-aware execution framing appended to the initial worker dispatch packet. */
 export function dispatchExecutionModeLine(routeClass: RoutingClass): string {
   switch (routeClass) {
-    case 'important_deep':
-    case 'simple_deep':
-      return DEEP_EXECUTION_MODE_LINE;
-    case 'important_fast':
-    case 'simple_fast':
-    case 'frontend':
-      return FAST_EXECUTION_MODE_LINE;
+    case 'important_deep': case 'simple_deep': return DEEP_EXECUTION_MODE_LINE;
+    case 'important_fast': case 'simple_fast': case 'frontend': return FAST_EXECUTION_MODE_LINE;
   }
 }
 
@@ -71,49 +60,41 @@ const INLINE_QUOTED_ASSIGN_HEADER = new RegExp(
   'giu',
 );
 const SHELL_SECRET_ASSIGN_WORD = /^((?:--)?([A-Za-z_][A-Za-z0-9_-]*)=)([\s\S]*)$/u;
+const BARE_SHELL_SUBST_ASSIGN = /(?<![A-Za-z0-9_-])((?:--)?([A-Za-z_][A-Za-z0-9_-]*)=)(?=\$\(|\$\{|`|")/gu;
 
 function isSecretAssignmentKey(rawKey: string): boolean {
   const trimmed = rawKey.replace(/[:=]$/u, '').trim();
   return isSecretFieldName(trimmed) || MULTI_WORD_SECRET_LABEL_EXACT.test(trimmed);
 }
 
-function makeMaskSentinelPrefix(text: string): string {
+const pushMask = (prefix: string, replacements: string[], value: string): string => {
+  const index = replacements.length;
+  replacements.push(value);
+  return `${prefix}${index}\uE001`;
+};
+
+const makeMaskSentinelPrefix = (text: string): string => {
   let salt = 0;
   let prefix = '\uE000RHMASK0_';
-  while (text.includes(prefix)) {
-    salt += 1;
-    prefix = `\uE000RHMASK${salt}_`;
-  }
+  while (text.includes(prefix)) prefix = `\uE000RHMASK${++salt}_`;
   return prefix;
-}
+};
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-}
-
-function restoreMaskSentinels(text: string, prefix: string, replacements: readonly string[]): string {
-  if (replacements.length === 0) return text;
-  const pattern = new RegExp(`${escapeRegExp(prefix)}(\\d+)\uE001`, 'gu');
-  return text.replace(pattern, (_match, indexText: string) => replacements[Number(indexText)] ?? '');
-}
+const restoreMaskSentinels = (text: string, prefix: string, replacements: readonly string[]): string =>
+  replacements.length === 0
+    ? text
+    : text.replace(new RegExp(`${prefix.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}(\\d+)\uE001`, 'gu'), (_m, idx: string) => replacements[Number(idx)] ?? '');
 
 function hasUnclosedQuote(line: string): boolean {
   let quote: '"' | "'" | null = null;
   for (let i = 0; i < line.length; i += 1) {
     const ch = line[i]!;
     if (quote === '"') {
-      if (ch === '\\' && i + 1 < line.length) {
-        i += 1;
-        continue;
-      }
-      if (ch === '"') quote = null;
-      continue;
-    }
-    if (quote === "'") {
+      if (ch === '\\' && i + 1 < line.length) i += 1;
+      else if (ch === '"') quote = null;
+    } else if (quote === "'") {
       if (ch === "'") quote = null;
-      continue;
-    }
-    if (ch === '"') {
+    } else if (ch === '"') {
       quote = '"';
     } else if (ch === "'" && (i === 0 || !/[A-Za-z0-9_]/u.test(line[i - 1]!))) {
       quote = "'";
@@ -127,15 +108,10 @@ function scanClosedSingleLineQuote(line: string, openIndex: number): number {
   if (quote !== '"' && quote !== "'") return -1;
   for (let i = openIndex + 1; i < line.length; i += 1) {
     const ch = line[i]!;
-    if (ch === '\\' && i + 1 < line.length) {
-      i += 1;
-      continue;
-    }
+    if (ch === '\\' && i + 1 < line.length) { i += 1; continue; }
     if (quote === '"' && ch === '$' && (line[i + 1] === '(' || line[i + 1] === '{')) {
       const nestedEnd = scanBalancedShellGroup(line, i + 2, line[i + 1] === '(' ? ')' : '}');
-      if (nestedEnd === -1) return -1;
-      i = nestedEnd - 1;
-      continue;
+      if (nestedEnd !== -1) { i = nestedEnd - 1; continue; }
     }
     if (ch === quote) return i;
   }
@@ -145,22 +121,9 @@ function scanClosedSingleLineQuote(line: string, openIndex: number): number {
 function isProseTokenBoundary(line: string, index: number, enclosingQuote?: '"' | "'"): boolean {
   if (index >= line.length) return true;
   const ch = line[index]!;
-  if (
-    ch === ' ' || ch === '\t' || ch === '`' || ch === ';' || ch === ',' || ch === ')' || ch === ']' || ch === '}'
-    || ch === '&' || ch === '|' || ch === '<' || ch === '>'
-  ) {
-    return true;
-  }
-  if (
-    (ch === '.' || ch === '!' || ch === '?')
-    && (index + 1 >= line.length || line[index + 1] === ' ' || line[index + 1] === '\t' || line[index + 1] === '`')
-  ) {
-    return true;
-  }
-  if (enclosingQuote !== undefined && ch === enclosingQuote && isProseTokenBoundary(line, index + 1)) {
-    return true;
-  }
-  return false;
+  if (/[ \t`;,)\]}&|<>]/u.test(ch)) return true;
+  if ((ch === '.' || ch === '!' || ch === '?') && (index + 1 >= line.length || /[ \t`]/u.test(line[index + 1]!))) return true;
+  return enclosingQuote !== undefined && ch === enclosingQuote && isProseTokenBoundary(line, index + 1);
 }
 
 function scanAdjacentSingleLineValueEnd(line: string, start: number, outerQuote: '"' | "'"): number {
@@ -174,34 +137,113 @@ function scanAdjacentSingleLineValueEnd(line: string, start: number, outerQuote:
       i = close + 1;
       continue;
     }
-    if (ch === '\\' && i + 1 < line.length) {
-      i += 2;
-      continue;
-    }
-    i += 1;
+    i += ch === '\\' && i + 1 < line.length ? 2 : 1;
   }
   return i;
 }
 
-/**
- * Redact one source field (issue body, title, comment, hold reason, or metadata) using the shared
- * `redactReviewInputText` pipeline (assignments, token literals, curl auth, and `.netrc` passwords)
- * while preserving trailing commands/prose after single-line closed quoted assignments.
- */
-export function redactDispatchInputText(text: string): string {
+function redactMarkdownCodeNodes(text: string, prefix: string, replacements: string[]): string {
+  if (!text.includes('`') && !text.includes('~') && !text.includes('\n')) return text;
+  const tree = fromMarkdown(text);
+  const spans: Array<{ readonly start: number; readonly end: number; readonly replacement: string }> = [];
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const walk = (node: Nodes): void => {
+    if (node.type === 'code' || node.type === 'inlineCode') {
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (start === undefined || end === undefined || end <= start) return;
+      const redacted = redactDispatchVerificationCommand(node.value);
+      if (redacted === node.value) return;
+      if (node.type === 'inlineCode') {
+        spans.push({ start, end, replacement: formatInlineCodeSpan(redacted) });
+        return;
+      }
+      const rawSlice = text.slice(start, end);
+      const lineStart = text.lastIndexOf('\n', start - 1) + 1;
+      const linePrefix = text.slice(lineStart, start).replace(/(?:[-*+]|\d+[.)])([ \t]+)/gu, m => ' '.repeat(m.length));
+      const firstNl = rawSlice.indexOf('\n');
+      const openLine = (firstNl === -1 ? rawSlice : rawSlice.slice(0, firstNl)).replace(/\r$/u, '');
+      const openFence = /^(`{3,}|~{3,})/u.exec(openLine);
+      const redactedLines = redacted === '' ? [] : redacted.split('\n');
+      if (openFence !== null) {
+        const safeOpen = redactReviewInputText(openLine);
+        const lastNl = rawSlice.lastIndexOf('\n');
+        const lastLine = lastNl === -1 ? '' : rawSlice.slice(lastNl + 1).replace(/\r$/u, '');
+        const strippedClose = lastLine.startsWith(linePrefix) ? lastLine.slice(linePrefix.length) : lastLine.replace(/^[ \t>]*/u, '');
+        const hasClose = lastNl >= firstNl && firstNl !== -1
+          && new RegExp(`^ {0,3}${openFence[1]![0]!}{${openFence[1]!.length},}[ \\t]*$`, 'u').test(strippedClose);
+        const bodyPart = redactedLines.map(line => (line === '' ? linePrefix.trimEnd() : `${linePrefix}${line}`)).join(eol);
+        const rebuilt = hasClose
+          ? `${safeOpen}${eol}${bodyPart === '' ? '' : `${bodyPart}${eol}`}${lastLine}`
+          : `${safeOpen}${bodyPart === '' ? '' : `${eol}${bodyPart}`}`;
+        spans.push({ start, end, replacement: rebuilt });
+      } else {
+        const firstIndent = /^(?: {4}|\t)/u.exec(rawSlice)?.[0] ?? '    ';
+        const rebuilt = redactedLines
+          .map((line, idx) => (line === '' ? '' : `${idx === 0 ? firstIndent : `${linePrefix}${firstIndent}`}${line}`))
+          .join(eol);
+        spans.push({ start, end, replacement: rebuilt });
+      }
+      return;
+    }
+    if ('children' in node) for (const child of node.children) walk(child);
+  };
+  walk(tree);
+  if (spans.length === 0) return text;
+  spans.sort((a, b) => a.start - b.start);
+  let out = '';
+  let cursor = 0;
+  for (const span of spans) {
+    if (span.start < cursor) continue;
+    out += text.slice(cursor, span.start) + pushMask(prefix, replacements, span.replacement);
+    cursor = span.end;
+  }
+  return out + text.slice(cursor);
+}
+
+function redactBareShellSubstAssignments(text: string, prefix: string, replacements: string[]): string {
+  if (!text.includes('=')) return text;
+  const regex = new RegExp(BARE_SHELL_SUBST_ASSIGN.source, BARE_SHELL_SUBST_ASSIGN.flags);
+  let out = '';
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index < cursor || !isSecretFieldName(match[2]!)) continue;
+    const valueStart = match.index + match[0].length;
+    if (text[valueStart] === '"') {
+      const lineStart = text.lastIndexOf('\n', match.index - 1) + 1;
+      const lf = text.indexOf('\n', valueStart);
+      const line = text.slice(lineStart, lf === -1 ? text.length : lf).replace(/\r$/u, '');
+      if (!hasUnclosedQuote(line) || (!line.includes('$(') && !line.includes('${') && !line.includes('`'))) continue;
+    }
+    const scanned = scanShellWord(text, match.index);
+    if (scanned.unclosed && !scanned.sawHeredoc) continue;
+    const rawValue = text.slice(valueStart, scanned.end);
+    const replacement = !scanned.unclosed && ABSENT_ASSIGNMENT_VALUE.test(rawValue)
+      ? text.slice(match.index, scanned.end)
+      : `${match[1]}[REDACTED]`;
+    out += text.slice(cursor, match.index) + pushMask(prefix, replacements, replacement);
+    cursor = scanned.end;
+    regex.lastIndex = scanned.end;
+  }
+  return cursor === 0 ? text : out + text.slice(cursor);
+}
+
+function redactDispatchInputTextInternal(text: string, redactCodeBlocks: boolean): string {
   if (text === '') return '';
   const prefix = makeMaskSentinelPrefix(text);
   const replacements: string[] = [];
+  const afterCode = redactCodeBlocks ? redactMarkdownCodeNodes(text, prefix, replacements) : text;
+  const afterSubst = redactBareShellSubstAssignments(afterCode, prefix, replacements);
   const lineParts: string[] = [];
   let lineStart = 0;
 
-  while (lineStart <= text.length) {
-    const lf = text.indexOf('\n', lineStart);
-    const rawLineEnd = lf === -1 ? text.length : lf;
-    const hasCr = rawLineEnd > lineStart && text[rawLineEnd - 1] === '\r';
-    const contentEnd = hasCr ? rawLineEnd - 1 : rawLineEnd;
-    const line = text.slice(lineStart, contentEnd);
-    const eol = lf === -1 ? '' : text.slice(contentEnd, lf + 1);
+  while (lineStart <= afterSubst.length) {
+    const lf = afterSubst.indexOf('\n', lineStart);
+    const rawLineEnd = lf === -1 ? afterSubst.length : lf;
+    const contentEnd = rawLineEnd > lineStart && afterSubst[rawLineEnd - 1] === '\r' ? rawLineEnd - 1 : rawLineEnd;
+    const line = afterSubst.slice(lineStart, contentEnd);
+    const eol = lf === -1 ? '' : afterSubst.slice(contentEnd, lf + 1);
 
     if (line !== '' && (line.includes('"') || line.includes("'")) && !hasUnclosedQuote(line)) {
       const header = new RegExp(INLINE_QUOTED_ASSIGN_HEADER.source, INLINE_QUOTED_ASSIGN_HEADER.flags);
@@ -209,25 +251,19 @@ export function redactDispatchInputText(text: string): string {
       let cursor = 0;
       let match: RegExpExecArray | null;
       while ((match = header.exec(line)) !== null) {
-        const keyText = match[2] ?? match[4] ?? match[5] ?? '';
-        if (!isSecretAssignmentKey(keyText)) continue;
+        if (!isSecretAssignmentKey(match[2] ?? match[4] ?? match[5] ?? '')) continue;
         const valueStart = match.index + match[0].length;
-        const quote = line[valueStart] as '"' | "'";
         const closeIndex = scanClosedSingleLineQuote(line, valueStart);
         if (closeIndex === -1) continue;
-        const oppositeQuote: '"' | "'" = quote === '"' ? "'" : '"';
+        const oppositeQuote: '"' | "'" = line[valueStart] === '"' ? "'" : '"';
         const valueEnd = isProseTokenBoundary(line, closeIndex + 1, oppositeQuote)
           ? closeIndex + 1
           : scanAdjacentSingleLineValueEnd(line, closeIndex + 1, oppositeQuote);
         if (valueEnd === -1 || /^[ \t]*\+/u.test(line.slice(valueEnd))) continue;
-
-        const rawValue = line.slice(valueStart, valueEnd);
-        const replacement = ABSENT_ASSIGNMENT_VALUE.test(rawValue)
+        const replacement = ABSENT_ASSIGNMENT_VALUE.test(line.slice(valueStart, valueEnd))
           ? line.slice(match.index, valueEnd)
           : `${match[0]}[REDACTED]`;
-        const sentinel = `${prefix}${replacements.length}\uE001`;
-        replacements.push(replacement);
-        out += line.slice(cursor, match.index) + sentinel;
+        out += line.slice(cursor, match.index) + pushMask(prefix, replacements, replacement);
         cursor = valueEnd;
         header.lastIndex = valueEnd;
       }
@@ -235,7 +271,6 @@ export function redactDispatchInputText(text: string): string {
     } else {
       lineParts.push(line, eol);
     }
-
     if (lf === -1) break;
     lineStart = lf + 1;
   }
@@ -244,113 +279,231 @@ export function redactDispatchInputText(text: string): string {
   return restoreMaskSentinels(redactReviewInputText(substituted), prefix, replacements);
 }
 
-function isShellSeparator(ch: string): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n'
-    || ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')' || ch === '<' || ch === '>';
+/**
+ * Redact one source field (issue body, title, comment, hold reason, or metadata) using the shared
+ * `redactReviewInputText` pipeline (assignments, token literals, curl auth, and `.netrc` passwords)
+ * while redacting shell code blocks/substitutions and preserving trailing commands/prose after closed quoted assignments.
+ */
+export function redactDispatchInputText(text: string): string {
+  return redactDispatchInputTextInternal(text, true);
 }
 
+const isShellSeparator = (ch: string): boolean => /[ \t\r\n;&|()<>]/u.test(ch);
 const SHELL_COMMAND_KEYWORDS = new Set(['then', 'do', 'else', 'elif', '{', 'in']);
 
-function scanShellQuotedSegment(command: string, start: number, nesting: number): number {
+interface PendingHeredoc {
+  readonly delimiter: string;
+  readonly stripTabs: boolean;
+  readonly quoted: boolean;
+}
+
+interface ShellScanState {
+  sawHeredoc: boolean;
+}
+
+function parseHeredocOperator(
+  command: string,
+  start: number,
+): { readonly status: 'unclosed' } | (PendingHeredoc & { readonly status: 'ok'; readonly end: number }) | null {
+  const stripTabs = command[start + 2] === '-';
+  let i = start + (stripTabs ? 3 : 2);
+  while (i < command.length && (command[i] === ' ' || command[i] === '\t')) i += 1;
+  let delimiter = '';
+  let hasToken = false;
+  let quoted = false;
+  while (i < command.length && !isShellSeparator(command[i]!)) {
+    const ch = command[i]!;
+    if (ch === "'" || ch === '"') {
+      hasToken = true;
+      quoted = true;
+      i += 1;
+      let closed = false;
+      while (i < command.length) {
+        const cur = command[i]!;
+        if (ch === '"' && cur === '\\' && i + 1 < command.length && (command[i + 1] === '"' || command[i + 1] === '\\' || command[i + 1] === '\n')) {
+          if (command[i + 1] !== '\n') delimiter += command[i + 1]!;
+          i += 2;
+          continue;
+        }
+        if (cur === ch) { i += 1; closed = true; break; }
+        if (cur === '\n' || cur === '\r') return { status: 'unclosed' };
+        delimiter += cur;
+        i += 1;
+      }
+      if (!closed) return { status: 'unclosed' };
+      continue;
+    }
+    if (ch === '\\' && i + 1 < command.length && command[i + 1] !== '\n' && command[i + 1] !== '\r') {
+      hasToken = true;
+      quoted = true;
+      delimiter += command[i + 1]!;
+      i += 2;
+      continue;
+    }
+    hasToken = true;
+    delimiter += ch;
+    i += 1;
+  }
+  return hasToken ? { status: 'ok', end: i, delimiter, stripTabs, quoted } : null;
+}
+
+function consumePendingHeredocs(command: string, start: number, heredocs: readonly PendingHeredoc[]): number {
+  let pos = start;
+  for (const heredoc of heredocs) {
+    let closed = false;
+    while (pos <= command.length) {
+      const lf = command.indexOf('\n', pos);
+      const rawEnd = lf === -1 ? command.length : lf;
+      const lineEnd = rawEnd > pos && command[rawEnd - 1] === '\r' ? rawEnd - 1 : rawEnd;
+      let line = command.slice(pos, lineEnd);
+      if (heredoc.stripTabs) line = line.replace(/^\t+/u, '');
+      pos = lf === -1 ? command.length + 1 : lf + 1;
+      if (line === heredoc.delimiter) { closed = true; break; }
+      if (lf === -1) break;
+    }
+    if (!closed) return -1;
+  }
+  return Math.min(pos, command.length);
+}
+
+function tryQueueHeredoc(
+  command: string,
+  index: number,
+  pending: PendingHeredoc[],
+  state?: ShellScanState,
+): number | null {
+  if (command[index] !== '<' || command[index + 1] !== '<') return null;
+  if (command[index + 2] === '<') return index + 3;
+  const heredoc = parseHeredocOperator(command, index);
+  if (heredoc === null) return null;
+  if (heredoc.status === 'unclosed') return -1;
+  pending.push(heredoc);
+  if (state !== undefined) state.sawHeredoc = true;
+  return heredoc.end;
+}
+
+function scanShellQuotedSegment(command: string, start: number, nesting: number, state?: ShellScanState): number {
   const isAnsiSingle = command[start] === '$' && command[start + 1] === "'";
   const quote = isAnsiSingle ? "'" : (command[start] as '"' | "'" | '`');
   const allowsEscape = isAnsiSingle || quote === '"' || quote === '`';
+  const pendingHeredocs: PendingHeredoc[] = [];
   let i = isAnsiSingle ? start + 2 : start + 1;
   while (i < command.length) {
     const cur = command[i]!;
     if (allowsEscape && cur === '\\' && i + 1 < command.length) {
-      i += 2;
+      i += command[i + 1] === '\r' && command[i + 2] === '\n' ? 3 : 2;
       continue;
     }
     if (quote === '"' && !isAnsiSingle && cur === '$' && (command[i + 1] === '(' || command[i + 1] === '{')) {
-      const nestedEnd = scanBalancedShellGroup(command, i + 2, command[i + 1] === '(' ? ')' : '}', nesting + 1);
+      const nestedEnd = scanBalancedShellGroup(command, i + 2, command[i + 1] === '(' ? ')' : '}', nesting + 1, state);
       if (nestedEnd === -1) return -1;
       i = nestedEnd;
       continue;
     }
-    if (cur === quote) return i + 1;
+    if (quote === '`') {
+      const next = tryQueueHeredoc(command, i, pendingHeredocs, state);
+      if (next !== null) { if (next === -1) return -1; i = next; continue; }
+      if (cur === '\n' && pendingHeredocs.length > 0) {
+        const after = consumePendingHeredocs(command, i + 1, pendingHeredocs);
+        if (after === -1) return -1;
+        pendingHeredocs.length = 0;
+        i = after;
+        continue;
+      }
+    }
+    if (cur === quote) {
+      if (quote === '`' && pendingHeredocs.length > 0 && command.indexOf('\n', i + 1) !== -1) return -1;
+      return i + 1;
+    }
     i += 1;
   }
   return -1;
 }
 
-function scanBalancedShellGroup(command: string, start: number, closeChar: ')' | '}', nesting = 0): number {
+function scanBalancedShellGroup(
+  command: string,
+  start: number,
+  closeChar: ')' | '}',
+  nesting = 0,
+  state?: ShellScanState,
+): number {
   if (nesting > 64) return -1;
   const openChar = closeChar === ')' ? '(' : '{';
   let depth = 1;
   let caseDepth = 0;
   let atCommandStart = closeChar === ')';
+  const pendingHeredocs: PendingHeredoc[] = [];
   let i = start;
   while (i < command.length) {
     const ch = command[i]!;
     if (closeChar === ')' && ch === '#' && (i === start || /[\s;&|(]/u.test(command[i - 1]!))) {
       const nl = command.indexOf('\n', i + 1);
       if (nl === -1) return -1;
-      i = nl + 1;
-      atCommandStart = true;
+      i = nl;
       continue;
     }
     if (ch === '\\' && i + 1 < command.length) {
-      i += 2;
+      i += command[i + 1] === '\r' && command[i + 2] === '\n' ? 3 : 2;
       atCommandStart = false;
       continue;
     }
     if ((ch === '$' && command[i + 1] === "'") || ch === '"' || ch === "'" || ch === '`') {
-      const end = scanShellQuotedSegment(command, i, nesting);
+      const end = scanShellQuotedSegment(command, i, nesting, state);
       if (end === -1) return -1;
       i = end;
       atCommandStart = false;
       continue;
     }
     if (ch === '$' && (command[i + 1] === '(' || command[i + 1] === '{')) {
-      const nestedEnd = scanBalancedShellGroup(command, i + 2, command[i + 1] === '(' ? ')' : '}', nesting + 1);
+      const nestedEnd = scanBalancedShellGroup(command, i + 2, command[i + 1] === '(' ? ')' : '}', nesting + 1, state);
       if (nestedEnd === -1) return -1;
       i = nestedEnd;
       atCommandStart = false;
       continue;
     }
-    if (ch === openChar) {
-      depth += 1;
-      i += 1;
-      if (closeChar === ')') atCommandStart = true;
-      continue;
+    if (closeChar === ')') {
+      const next = tryQueueHeredoc(command, i, pendingHeredocs, state);
+      if (next !== null) { if (next === -1) return -1; i = next; atCommandStart = false; continue; }
     }
+    if (ch === openChar) { depth += 1; i += 1; if (closeChar === ')') atCommandStart = true; continue; }
     if (ch === closeChar) {
-      if (closeChar === ')' && depth === 1 && caseDepth > 0) {
-        i += 1;
-        atCommandStart = true;
-        continue;
-      }
+      if (closeChar === ')' && depth === 1 && caseDepth > 0) { i += 1; atCommandStart = true; continue; }
       depth -= 1;
       i += 1;
-      if (depth === 0) return i;
+      if (depth === 0) {
+        if (closeChar === ')' && pendingHeredocs.length > 0 && command.indexOf('\n', i) !== -1) {
+          const arithmeticClose = command[start] === '(' && i >= start + 2 && command[i - 2] === ')'
+            && pendingHeredocs.every(entry => !entry.quoted);
+          if (!arithmeticClose) return -1;
+        }
+        return i;
+      }
       atCommandStart = false;
       continue;
     }
     if (closeChar === ')') {
-      if (ch === ';' || ch === '&' || ch === '|' || ch === '\n' || ch === '\r') {
+      if (ch === '\n') {
         atCommandStart = true;
+        if (pendingHeredocs.length > 0) {
+          const after = consumePendingHeredocs(command, i + 1, pendingHeredocs);
+          if (after === -1) return -1;
+          pendingHeredocs.length = 0;
+          i = after;
+          continue;
+        }
         i += 1;
         continue;
       }
-      if (ch === ' ' || ch === '\t') {
-        i += 1;
-        continue;
-      }
+      if (ch === ';' || ch === '&' || ch === '|' || ch === '\r') { atCommandStart = true; i += 1; continue; }
+      if (ch === ' ' || ch === '\t') { i += 1; continue; }
       if (/[A-Za-z_]/u.test(ch)) {
         const wordStart = i;
         while (i < command.length && /[A-Za-z0-9_]/u.test(command[i]!)) i += 1;
         const word = command.slice(wordStart, i);
         if (depth === 1 && (i >= command.length || /[\s;&|)]/u.test(command[i]!))) {
-          if (atCommandStart && word === 'case') {
-            caseDepth += 1;
-            atCommandStart = false;
-          } else if (caseDepth > 0 && word === 'esac') {
-            caseDepth -= 1;
-            atCommandStart = false;
-          } else {
-            atCommandStart = SHELL_COMMAND_KEYWORDS.has(word);
-          }
+          if (atCommandStart && word === 'case') { caseDepth += 1; atCommandStart = false; }
+          else if (caseDepth > 0 && word === 'esac') { caseDepth -= 1; atCommandStart = false; }
+          else atCommandStart = SHELL_COMMAND_KEYWORDS.has(word);
         } else {
           atCommandStart = false;
         }
@@ -363,31 +516,36 @@ function scanBalancedShellGroup(command: string, start: number, closeChar: ')' |
   return -1;
 }
 
-function scanShellWord(command: string, start: number): { readonly end: number; readonly unclosed: boolean; readonly singleQuotedSpan: boolean } {
+function scanShellWord(
+  command: string,
+  start: number,
+): { readonly end: number; readonly unclosed: boolean; readonly singleQuotedSpan: boolean; readonly sawHeredoc: boolean } {
+  const state: ShellScanState = { sawHeredoc: false };
   let i = start;
   let singleQuotedSpan = false;
   let quoteSegments = 0;
   let hasUnquotedChars = false;
+  const failUnclosed = () => ({ end: command.length, unclosed: true, singleQuotedSpan: false, sawHeredoc: state.sawHeredoc });
   while (i < command.length) {
     const ch = command[i]!;
     if (ch === '$' && (command[i + 1] === '(' || command[i + 1] === '{')) {
       hasUnquotedChars = true;
-      const groupEnd = scanBalancedShellGroup(command, i + 2, command[i + 1] === '(' ? ')' : '}');
-      if (groupEnd === -1) return { end: command.length, unclosed: true, singleQuotedSpan: false };
+      const groupEnd = scanBalancedShellGroup(command, i + 2, command[i + 1] === '(' ? ')' : '}', 0, state);
+      if (groupEnd === -1) return failUnclosed();
       i = groupEnd;
       continue;
     }
     if (ch === '$' && command[i + 1] === "'") {
       hasUnquotedChars = true;
-      const end = scanShellQuotedSegment(command, i, 0);
-      if (end === -1) return { end: command.length, unclosed: true, singleQuotedSpan: false };
+      const end = scanShellQuotedSegment(command, i, 0, state);
+      if (end === -1) return failUnclosed();
       i = end;
       continue;
     }
     if (i > start && (((ch === '<' || ch === '>') && command[i + 1] === '(') || (ch === '(' && command[i - 1] === '='))) {
       hasUnquotedChars = true;
-      const groupEnd = scanBalancedShellGroup(command, ch === '(' ? i + 1 : i + 2, ')');
-      if (groupEnd === -1) return { end: command.length, unclosed: true, singleQuotedSpan: false };
+      const groupEnd = scanBalancedShellGroup(command, ch === '(' ? i + 1 : i + 2, ')', 0, state);
+      if (groupEnd === -1) return failUnclosed();
       i = groupEnd;
       continue;
     }
@@ -395,23 +553,17 @@ function scanShellWord(command: string, start: number): { readonly end: number; 
     if (ch === '"' || ch === "'" || ch === '`') {
       const openAtStart = i === start;
       quoteSegments += 1;
-      const end = scanShellQuotedSegment(command, i, 0);
-      if (end === -1) return { end: command.length, unclosed: true, singleQuotedSpan: false };
+      const end = scanShellQuotedSegment(command, i, 0, state);
+      if (end === -1) return failUnclosed();
       i = end;
-      if (openAtStart && (i >= command.length || isShellSeparator(command[i]!))) {
-        singleQuotedSpan = ch === '"' || ch === "'";
-      }
+      if (openAtStart && (i >= command.length || isShellSeparator(command[i]!))) singleQuotedSpan = ch === '"' || ch === "'";
       continue;
     }
-    if (ch === '\\' && i + 1 < command.length) {
-      hasUnquotedChars = true;
-      i += 2;
-      continue;
-    }
+    if (ch === '\\' && i + 1 < command.length) { hasUnquotedChars = true; i += 2; continue; }
     hasUnquotedChars = true;
     i += 1;
   }
-  return { end: i, unclosed: false, singleQuotedSpan: singleQuotedSpan && quoteSegments === 1 && !hasUnquotedChars };
+  return { end: i, unclosed: false, singleQuotedSpan: singleQuotedSpan && quoteSegments === 1 && !hasUnquotedChars, sawHeredoc: state.sawHeredoc };
 }
 
 /**
@@ -426,134 +578,86 @@ export function redactDispatchVerificationCommand(command: string): string {
   let i = 0;
 
   while (i < command.length) {
-    if (isShellSeparator(command[i]!)) {
-      out += command[i]!;
-      i += 1;
+    if (isShellSeparator(command[i]!)) { out += command[i]!; i += 1; continue; }
+    if (command[i] === '#') {
+      const nl = command.indexOf('\n', i + 1);
+      const commentEnd = nl === -1 ? command.length : nl;
+      out += command.slice(i, commentEnd);
+      i = commentEnd;
       continue;
     }
     const wordStart = i;
     const scanned = scanShellWord(command, wordStart);
     const word = command.slice(wordStart, scanned.end);
-    i = scanned.end;
 
     const assignMatch = SHELL_SECRET_ASSIGN_WORD.exec(word);
     if (assignMatch !== null && isSecretFieldName(assignMatch[2]!)) {
-      const keyPrefix = assignMatch[1]!;
-      const rawValue = assignMatch[3]!;
-      const replacement = !scanned.unclosed && (rawValue === '' || ABSENT_ASSIGNMENT_VALUE.test(rawValue))
+      i = scanned.end;
+      const replacement = !scanned.unclosed && (assignMatch[3] === '' || ABSENT_ASSIGNMENT_VALUE.test(assignMatch[3]!))
         ? word
-        : `${keyPrefix}[REDACTED]`;
-      const sentinel = `${prefix}${replacements.length}\uE001`;
-      replacements.push(replacement);
-      out += sentinel;
+        : `${assignMatch[1]}[REDACTED]`;
+      out += pushMask(prefix, replacements, replacement);
       continue;
     }
-
+    if (scanned.unclosed) {
+      let plainEnd = wordStart + 1;
+      while (plainEnd < command.length && !isShellSeparator(command[plainEnd]!)) plainEnd += 1;
+      out += command.slice(wordStart, plainEnd);
+      i = plainEnd;
+      continue;
+    }
+    i = scanned.end;
     if (scanned.singleQuotedSpan && word.length >= 2) {
-      const quote = word[0]!;
       const inner = word.slice(1, -1);
-      const redactedInner = redactDispatchInputText(inner);
+      const redactedInner = redactDispatchInputTextInternal(inner, false);
       if (redactedInner !== inner) {
-        const sentinel = `${prefix}${replacements.length}\uE001`;
-        replacements.push(`${quote}${redactedInner}${quote}`);
-        out += sentinel;
+        out += pushMask(prefix, replacements, `${word[0]!}${redactedInner}${word[0]!}`);
         continue;
       }
     }
-
     out += word;
   }
-
   return restoreMaskSentinels(redactReviewInputText(out), prefix, replacements);
 }
 
-export interface DispatchIssueCommentV1 extends BoardCommentV1 {
-  readonly author_login?: string | null;
-}
-
+export interface DispatchIssueCommentV1 extends BoardCommentV1 { readonly author_login?: string | null; }
 export type DispatchIssueDocumentV1 =
   | {
-    readonly status: 'observed';
-    readonly issue: number;
-    readonly title: string;
-    readonly body: string;
+    readonly status: 'observed'; readonly issue: number; readonly title: string; readonly body: string;
     readonly labels?: readonly string[];
-    readonly comments?: {
-      readonly truncated: boolean;
-      readonly comments: readonly DispatchIssueCommentV1[];
-    } | null;
+    readonly comments?: { readonly truncated: boolean; readonly comments: readonly DispatchIssueCommentV1[] } | null;
   }
-  | {
-    readonly status: 'unavailable';
-    readonly issue: number;
-    readonly title?: string;
-    readonly reason: string;
-  };
-
-export interface DispatchClaimUrlV1 {
-  readonly issue: number;
-  readonly url: string;
-}
-
-export interface DispatchAdrSourceV1 {
-  readonly path: string;
-  readonly content: string;
-}
-
+  | { readonly status: 'unavailable'; readonly issue: number; readonly title?: string; readonly reason: string };
+export interface DispatchClaimUrlV1 { readonly issue: number; readonly url: string; }
+export interface DispatchAdrSourceV1 { readonly path: string; readonly content: string; }
 export interface DispatchInputDocumentV1 {
-  readonly parent?: number;
-  readonly lead_issue: number;
-  readonly bundle_issues: readonly number[];
-  readonly route_class: RoutingClass;
-  readonly tier: BoardTier | null;
-  readonly branch: string;
-  readonly claim_urls: readonly DispatchClaimUrlV1[];
-  readonly coordinator?: string | null;
-  readonly plan: PlanBlockV3;
-  readonly plan_comment_url?: string | null;
+  readonly parent?: number; readonly lead_issue: number; readonly bundle_issues: readonly number[];
+  readonly route_class: RoutingClass; readonly tier: BoardTier | null; readonly branch: string;
+  readonly claim_urls: readonly DispatchClaimUrlV1[]; readonly coordinator?: string | null;
+  readonly plan: PlanBlockV3; readonly plan_comment_url?: string | null;
   readonly parent_comments?: BoardCommentPageV1 | null;
-  readonly issues: readonly DispatchIssueDocumentV1[];
-  readonly adr_paths: readonly string[];
+  readonly issues: readonly DispatchIssueDocumentV1[]; readonly adr_paths: readonly string[];
 }
 
 /** Highest tier across a unit's members (`high` > `medium` > `low`), or null when unlabeled. */
-export function resolveUnitTier(tiers: readonly (BoardTier | null | undefined)[]): BoardTier | null {
-  if (tiers.includes('high')) return 'high';
-  if (tiers.includes('medium')) return 'medium';
-  if (tiers.includes('low')) return 'low';
-  return null;
-}
+export const resolveUnitTier = (tiers: readonly (BoardTier | null | undefined)[]): BoardTier | null =>
+  tiers.includes('high') ? 'high' : tiers.includes('medium') ? 'medium' : tiers.includes('low') ? 'low' : null;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** Extract validated `appliesTo` architecture node IDs from an `archcontext.adr/v1` YAML frontmatter block. */
 export function extractAdrAppliesTo(content: string): readonly string[] {
   const lines = content.replace(/^\uFEFF/u, '').replace(/\r\n/gu, '\n').split('\n');
   if (lines.length === 0 || !/^--- *$/u.test(lines[0]!)) return [];
-  let closeIndex = -1;
-  for (let i = 1; i < lines.length; i += 1) {
-    if (/^(?:---|\.\.\.) *$/u.test(lines[i]!)) {
-      closeIndex = i;
-      break;
-    }
-  }
+  const closeIndex = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.) *$/u.test(line));
   if (closeIndex < 0) return [];
   let parsed: unknown;
-  try {
-    parsed = Bun.YAML.parse(lines.slice(1, closeIndex).join('\n'));
-  } catch {
-    return [];
-  }
+  try { parsed = Bun.YAML.parse(lines.slice(1, closeIndex).join('\n')); } catch { return []; }
   if (!isPlainRecord(parsed) || !Array.isArray(parsed.appliesTo)) return [];
-  const entries: string[] = [];
-  for (const item of parsed.appliesTo) {
-    if (typeof item === 'string' && item.trim().length > 0 && !/[\r\n]/u.test(item)) {
-      entries.push(item.trim());
-    }
-  }
-  return Object.freeze([...new Set(entries)]);
+  return Object.freeze([...new Set(
+    parsed.appliesTo.filter((item): item is string => typeof item === 'string' && item.trim().length > 0 && !/[\r\n]/u.test(item)).map(item => item.trim()),
+  )]);
 }
 
 function moduleMatchesAppliesTo(rawModule: string, appliesTo: readonly string[]): boolean {
@@ -563,14 +667,9 @@ function moduleMatchesAppliesTo(rawModule: string, appliesTo: readonly string[])
   if (targets.includes(normalized)) return true;
   if (!normalized.startsWith('capability.') && normalized.includes('/')) {
     const [domain, capability, ...rest] = normalized.split('/');
-    if (rest.length === 0 && domain !== '' && capability !== '' && targets.includes(`capability.${domain}.${capability}`)) {
-      return true;
-    }
+    if (rest.length === 0 && domain !== '' && capability !== '' && targets.includes(`capability.${domain}.${capability}`)) return true;
   }
-  if (!normalized.includes('.') && !normalized.includes('/')) {
-    return targets.some(target => target === normalized || target.endsWith(`.${normalized}`));
-  }
-  return false;
+  return !normalized.includes('.') && !normalized.includes('/') && targets.some(t => t === normalized || t.endsWith(`.${normalized}`));
 }
 
 /** Return sorted `docs/adr/ADR-*.md` paths whose frontmatter `appliesTo` matches any declared `module:` label. */
@@ -579,94 +678,76 @@ export function matchModuleAdrPaths(adrs: readonly DispatchAdrSourceV1[], module
   const matched = new Set<string>();
   for (const adr of adrs) {
     const appliesTo = extractAdrAppliesTo(adr.content);
-    if (appliesTo.length === 0) continue;
-    if (modules.some(moduleLabel => moduleMatchesAppliesTo(moduleLabel, appliesTo))) {
-      matched.add(adr.path);
-    }
+    if (appliesTo.length > 0 && modules.some(label => moduleMatchesAppliesTo(label, appliesTo))) matched.add(adr.path);
   }
-  return Object.freeze([...matched].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)));
+  return Object.freeze([...matched].sort((l, r) => (l < r ? -1 : l > r ? 1 : 0)));
 }
 
 const VERIFY_LABEL_PREFIX = /^\s*(?:test|verify|verification|验证|测试)\s*[:：]\s*/iu;
+const VERIFY_BARE_LABEL = /^\s*(?:test|verify|verification|验证|测试)\s*$/iu;
+type PhrasingSegment = { readonly kind: 'text' | 'code'; readonly value: string };
 
-type PhrasingSegment =
-  | { readonly kind: 'text'; readonly value: string }
-  | { readonly kind: 'code'; readonly value: string };
+function plainTextOf(node: Nodes): string {
+  if (node.type === 'text' || node.type === 'inlineCode') return node.value;
+  if (node.type === 'html') return node.value.replace(/<!--[\s\S]*?(?:-->|$)/gu, '');
+  return 'children' in node ? node.children.map(plainTextOf).join('') : '';
+}
 
-function paragraphLines(paragraph: Paragraph): readonly (readonly PhrasingSegment[])[] {
+function paragraphLines(paragraph: Paragraph, source: string): readonly (readonly PhrasingSegment[])[] {
   const lines: PhrasingSegment[][] = [[]];
   const pushText = (raw: string): void => {
     const parts = raw.split('\n');
     for (let i = 0; i < parts.length; i += 1) {
       if (i > 0) lines.push([]);
-      const part = parts[i]!;
-      if (part !== '') lines[lines.length - 1]!.push({ kind: 'text', value: part });
+      if (parts[i] !== '') lines[lines.length - 1]!.push({ kind: 'text', value: parts[i]! });
     }
   };
   const visit = (node: Nodes): void => {
-    if (node.type === 'html') {
-      const visible = node.value.replace(/<!--[\s\S]*?(?:-->|$)/gu, '');
-      if (visible !== '') pushText(visible);
-      return;
+    if (node.type === 'html') { const visible = node.value.replace(/<!--[\s\S]*?(?:-->|$)/gu, ''); if (visible !== '') pushText(visible); return; }
+    if (node.type === 'text') { pushText(node.value); return; }
+    if (node.type === 'break') { lines.push([]); return; }
+    if (node.type === 'inlineCode') { lines[lines.length - 1]!.push({ kind: 'code', value: node.value }); return; }
+    if (node.type === 'emphasis' || node.type === 'strong') {
+      const atLineStart = lines[lines.length - 1]!.every(seg => seg.kind === 'text' && seg.value.trim() === '');
+      const plain = atLineStart ? plainTextOf(node) : '';
+      const formatsLabel = atLineStart && (VERIFY_LABEL_PREFIX.test(plain) || VERIFY_BARE_LABEL.test(plain));
+      const delimLen = node.type === 'strong' ? 2 : 1;
+      const start = node.position?.start.offset;
+      const end = node.position?.end.offset;
+      if (!formatsLabel && start !== undefined && end !== undefined && end - start >= delimLen * 2) {
+        pushText(source.slice(start, start + delimLen));
+        for (const child of node.children) visit(child);
+        pushText(source.slice(end - delimLen, end));
+        return;
+      }
     }
-    if (node.type === 'text') {
-      pushText(node.value);
-      return;
-    }
-    if (node.type === 'break') {
-      lines.push([]);
-      return;
-    }
-    if (node.type === 'inlineCode') {
-      lines[lines.length - 1]!.push({ kind: 'code', value: node.value });
-      return;
-    }
-    if ('children' in node) {
-      for (const child of node.children) visit(child);
-    }
+    if ('children' in node) for (const child of node.children) visit(child);
   };
   for (const child of paragraph.children) visit(child);
   return lines;
 }
 
-function mergeTextSegments(segments: readonly PhrasingSegment[]): readonly PhrasingSegment[] {
-  const merged: PhrasingSegment[] = [];
-  for (const segment of segments) {
-    const previous = merged[merged.length - 1];
-    if (segment.kind === 'text' && previous?.kind === 'text') {
-      merged[merged.length - 1] = { kind: 'text', value: previous.value + segment.value };
-    } else {
-      merged.push(segment);
-    }
-  }
-  return merged;
-}
-
 function parseVerificationLine(
   rawSegments: readonly PhrasingSegment[],
 ): { readonly kind: 'bare-label' } | { readonly kind: 'commands'; readonly commands: readonly string[] } | null {
-  const segments = mergeTextSegments(rawSegments);
+  const segments: PhrasingSegment[] = [];
+  for (const seg of rawSegments) {
+    const prev = segments[segments.length - 1];
+    if (seg.kind === 'text' && prev?.kind === 'text') segments[segments.length - 1] = { kind: 'text', value: prev.value + seg.value };
+    else segments.push(seg);
+  }
   const first = segments[0];
-  if (first === undefined || first.kind !== 'text') return null;
+  if (first?.kind !== 'text') return null;
   const labelMatch = VERIFY_LABEL_PREFIX.exec(first.value);
   if (labelMatch === null) return null;
-
-  const rest: PhrasingSegment[] = [];
   const remainder = first.value.slice(labelMatch[0].length);
-  if (remainder !== '') rest.push({ kind: 'text', value: remainder });
-  for (let i = 1; i < segments.length; i += 1) rest.push(segments[i]!);
-
-  const nonEmpty = rest.filter(seg => seg.kind === 'code' || seg.value.trim() !== '');
-  if (nonEmpty.length === 0) return { kind: 'bare-label' };
-
+  const rest: PhrasingSegment[] = [...(remainder === '' ? [] : [{ kind: 'text' as const, value: remainder }]), ...segments.slice(1)];
+  if (!rest.some(seg => seg.kind === 'code' || seg.value.trim() !== '')) return { kind: 'bare-label' };
   const codeSegments = rest.filter(seg => seg.kind === 'code');
-  const onlySeparatedCode = codeSegments.length > 0
-    && rest.every(seg => seg.kind === 'code' || /^[\s;；]*$/u.test(seg.value));
-  if (onlySeparatedCode) {
+  if (codeSegments.length > 0 && rest.every(seg => seg.kind === 'code' || /^[\s;；]*$/u.test(seg.value))) {
     const commands = codeSegments.map(seg => seg.value.trim()).filter(Boolean);
     return commands.length === 0 ? { kind: 'bare-label' } : { kind: 'commands', commands };
   }
-
   const joined = rest.map(seg => seg.value).join('').trim();
   return joined === '' ? { kind: 'bare-label' } : { kind: 'commands', commands: [joined] };
 }
@@ -680,208 +761,128 @@ export function extractIssueVerificationCommands(body: string): readonly string[
   const seen = new Set<string>();
   const addCommand = (raw: string): void => {
     const command = raw.trim();
-    if (command !== '' && !seen.has(command)) {
-      seen.add(command);
-      commands.push(command);
-    }
+    if (command !== '' && !seen.has(command)) { seen.add(command); commands.push(command); }
   };
-
   const walkBlocks = (blocks: readonly Nodes[]): void => {
     for (let i = 0; i < blocks.length; i += 1) {
       const node = blocks[i]!;
-      if (node.type === 'blockquote' || node.type === 'html' || node.type === 'code' || node.type === 'heading') {
-        continue;
-      }
       if (node.type === 'paragraph') {
         let trailingBareLabel = false;
-        for (const line of paragraphLines(node)) {
+        for (const line of paragraphLines(node, normalized)) {
           if (line.every(seg => seg.kind === 'text' && seg.value.trim() === '')) continue;
           const parsed = parseVerificationLine(line);
           trailingBareLabel = false;
-          if (parsed === null) continue;
-          if (parsed.kind === 'bare-label') {
-            trailingBareLabel = true;
-          } else {
-            for (const cmd of parsed.commands) addCommand(cmd);
-          }
+          if (parsed?.kind === 'bare-label') trailingBareLabel = true;
+          else if (parsed?.kind === 'commands') for (const cmd of parsed.commands) addCommand(cmd);
         }
-        if (trailingBareLabel) {
-          const next = blocks[i + 1];
-          if (next !== undefined && next.type === 'code') {
-            addCommand(next.value.replace(/\r\n/gu, '\n'));
-            i += 1;
-          }
+        if (trailingBareLabel && blocks[i + 1]?.type === 'code') {
+          addCommand((blocks[i + 1] as Extract<Nodes, { type: 'code' }>).value.replace(/\r\n/gu, '\n'));
+          i += 1;
         }
-        continue;
-      }
-      if (node.type === 'list') {
-        for (const item of node.children) {
-          walkBlocks(item.children);
-        }
+      } else if (node.type === 'list') {
+        for (const item of node.children) walkBlocks(item.children);
       }
     }
   };
-
   walkBlocks(tree.children);
   return Object.freeze(commands);
 }
 
-function isBotComment(comment: DispatchIssueCommentV1): boolean {
-  if (comment.performed_via_github_app !== undefined && comment.performed_via_github_app !== null) {
-    return true;
-  }
-  return typeof comment.author_login === 'string' && comment.author_login.toLowerCase().endsWith('[bot]');
-}
+const isBotComment = (comment: DispatchIssueCommentV1): boolean =>
+  comment.performed_via_github_app != null || (typeof comment.author_login === 'string' && comment.author_login.toLowerCase().endsWith('[bot]'));
 
 const ISSUE_REF_LIST = /^#[1-9][0-9]*(?:,\s*#[1-9][0-9]*)*$/u;
 
 function parseScopeChangeComment(comment: BoardCommentV1): { readonly affects: readonly number[] } | null {
-  const header = comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim();
-  if (header !== SCOPE_CHANGE_HEADER) return null;
+  if (comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim() !== SCOPE_CHANGE_HEADER) return null;
   const rawRe = field(comment.body, 'Re');
   const changed = field(comment.body, 'Changed');
   const why = field(comment.body, 'Why');
   const rawAffects = field(comment.body, 'Affects');
-  if (rawRe === null || changed === null || changed === '' || why === null || why === '' || rawAffects === null) {
-    return null;
-  }
+  if (!rawRe || !changed || !why || !rawAffects) return null;
   if (rawRe !== 'coordinator decision' && commentId(rawRe) === null) return null;
   if (!ISSUE_REF_LIST.test(rawAffects)) return null;
   const affects = rawAffects.split(/,\s*/u).map(entry => Number(entry.slice(1)));
-  if (affects.some(number => !Number.isSafeInteger(number) || number <= 0) || new Set(affects).size !== affects.length) {
-    return null;
-  }
-  return { affects: Object.freeze(affects) };
+  return affects.some(n => !Number.isSafeInteger(n) || n <= 0) || new Set(affects).size !== affects.length
+    ? null
+    : { affects: Object.freeze(affects) };
 }
 
-function hasAdvisorSeatTrace(body: string): boolean {
-  for (const rawLine of body.replace(/\r\n/gu, '\n').split('\n')) {
-    const match = /^Seat:\s+(\S+)(?:\s+\S+)?\s*$/u.exec(rawLine.trim());
-    if (match !== null && match[1]!.toLowerCase() === 'advisor') return true;
-  }
-  return false;
-}
+const hasAdvisorSeatTrace = (body: string): boolean =>
+  body.replace(/\r\n/gu, '\n').split('\n').some(line => /^Seat:\s+advisor(?:\s+\S+)?\s*$/iu.test(line.trim()));
 
 type RelevantCommentKind = 'scope change' | 'decision' | 'advisor proposal' | 'boundary question' | 'comment';
+interface ClassifiedCommentEntry { readonly kind: RelevantCommentKind; readonly authority_note: string | null; readonly comment: BoardCommentV1; }
 
-interface ClassifiedCommentEntry {
-  readonly kind: RelevantCommentKind;
-  readonly authority_note: string | null;
-  readonly comment: BoardCommentV1;
-}
-
-function classifyAuthorityProtocolComment(
-  comment: BoardCommentV1,
-  bundleSet: ReadonlySet<number>,
-): ClassifiedCommentEntry | null {
+function classifyAuthorityProtocolComment(comment: BoardCommentV1, bundleSet: ReadonlySet<number>): ClassifiedCommentEntry | null {
   const firstLine = comment.body.replace(/\r\n/gu, '\n').split('\n', 1)[0]!.trim();
-  if (firstLine === DECISION_HEADER) {
-    const parsed = parseDecisionComment(comment);
-    if (parsed === null || !parsed.applies_to.some(issue => bundleSet.has(issue))) return null;
-    const isAdvisor = hasAdvisorSeatTrace(comment.body);
-    return {
-      kind: isAdvisor ? 'advisor proposal' : 'decision',
-      authority_note: 'coordinator authority unverified',
-      comment,
-    };
-  }
-  if (firstLine === SCOPE_CHANGE_HEADER) {
-    const parsed = parseScopeChangeComment(comment);
-    if (parsed === null || !parsed.affects.some(issue => bundleSet.has(issue))) return null;
-    const isAdvisor = hasAdvisorSeatTrace(comment.body);
-    return {
-      kind: isAdvisor ? 'advisor proposal' : 'scope change',
-      authority_note: 'coordinator authority unverified',
-      comment,
-    };
-  }
-  return null;
+  const isDecision = firstLine === DECISION_HEADER;
+  if (!isDecision && firstLine !== SCOPE_CHANGE_HEADER) return null;
+  const issues = isDecision ? parseDecisionComment(comment)?.applies_to : parseScopeChangeComment(comment)?.affects;
+  if (issues === undefined || !issues.some(issue => bundleSet.has(issue))) return null;
+  return {
+    kind: hasAdvisorSeatTrace(comment.body) ? 'advisor proposal' : (isDecision ? 'decision' : 'scope change'),
+    authority_note: 'coordinator authority unverified',
+    comment,
+  };
 }
 
-function classifyRelevantIssueComment(
-  comment: DispatchIssueCommentV1,
-  bundleSet: ReadonlySet<number>,
-): ClassifiedCommentEntry | null {
+function classifyRelevantIssueComment(comment: DispatchIssueCommentV1, bundleSet: ReadonlySet<number>): ClassifiedCommentEntry | null {
   if (!WRITE_ACCESS.has(comment.author_association) || isBotComment(comment)) return null;
   const trimmed = comment.body.replace(/\r\n/gu, '\n').trim();
   if (trimmed === '') return null;
   const firstLine = trimmed.split('\n', 1)[0]!.trim();
-  if (firstLine === DECISION_HEADER || firstLine === SCOPE_CHANGE_HEADER) {
-    return classifyAuthorityProtocolComment(comment, bundleSet);
-  }
-  if (firstLine === BOUNDARY_QUESTION_HEADER) {
-    return { kind: 'boundary question', authority_note: null, comment };
-  }
-  if (firstLine.startsWith('repo-harness ')) return null;
-  return { kind: 'comment', authority_note: null, comment };
+  if (firstLine === DECISION_HEADER || firstLine === SCOPE_CHANGE_HEADER) return classifyAuthorityProtocolComment(comment, bundleSet);
+  if (firstLine === BOUNDARY_QUESTION_HEADER) return { kind: 'boundary question', authority_note: null, comment };
+  return firstLine.startsWith('repo-harness ') ? null : { kind: 'comment', authority_note: null, comment };
 }
 
-function relevantParentComments(
-  parentComments: BoardCommentPageV1 | null | undefined,
-  bundleSet: ReadonlySet<number>,
-): readonly ClassifiedCommentEntry[] {
+function relevantParentComments(parentComments: BoardCommentPageV1 | null | undefined, bundleSet: ReadonlySet<number>): readonly ClassifiedCommentEntry[] {
   if (parentComments == null) return [];
-  const relevant: ClassifiedCommentEntry[] = [];
-  for (const comment of parentComments.comments) {
-    if (!WRITE_ACCESS.has(comment.author_association) || isBotComment(comment)) continue;
+  return parentComments.comments.flatMap((comment) => {
+    if (!WRITE_ACCESS.has(comment.author_association) || isBotComment(comment)) return [];
     const classified = classifyAuthorityProtocolComment(comment, bundleSet);
-    if (classified !== null) relevant.push(classified);
-  }
-  return relevant;
+    return classified === null ? [] : [classified];
+  });
 }
 
-function formatPlanUnit(unit: readonly number[]): string {
-  return unit.length === 1 ? `#${unit[0]}` : `[${unit.map(n => `#${n}`).join(', ')}]`;
-}
+const formatPlanUnit = (unit: readonly number[]): string => (unit.length === 1 ? `#${unit[0]}` : `[${unit.map(n => `#${n}`).join(', ')}]`);
 
 function formatInlineCodeSpan(code: string): string {
   let maxRun = 0;
-  for (const match of code.matchAll(/`+/gu)) {
-    if (match[0].length > maxRun) maxRun = match[0].length;
-  }
+  for (const match of code.matchAll(/`+/gu)) if (match[0].length > maxRun) maxRun = match[0].length;
   const ticks = '`'.repeat(maxRun + 1);
-  const needsPadding = code.startsWith('`')
-    || code.endsWith('`')
-    || (code.startsWith(' ') && code.endsWith(' ') && code.trim() !== '');
-  return needsPadding ? `${ticks} ${code} ${ticks}` : `${ticks}${code}${ticks}`;
+  const pad = code.startsWith('`') || code.endsWith('`') || (code.startsWith(' ') && code.endsWith(' ') && code.trim() !== '');
+  return pad ? `${ticks} ${code} ${ticks}` : `${ticks}${code}${ticks}`;
 }
 
 function renderVerificationEntry(issue: number, rawCommand: string): readonly string[] {
   const sanitized = redactDispatchVerificationCommand(rawCommand).replace(/\r\n/gu, '\n').trim();
   if (sanitized === '') return [];
-  if (!sanitized.includes('\n')) {
-    return [`- #${issue}: ${formatInlineCodeSpan(sanitized)}`];
-  }
+  if (!sanitized.includes('\n')) return [`- #${issue}: ${formatInlineCodeSpan(sanitized)}`];
   let maxTicks = 2;
-  for (const match of sanitized.matchAll(/`+/gu)) {
-    if (match[0].length > maxTicks) maxTicks = match[0].length;
-  }
+  for (const match of sanitized.matchAll(/`+/gu)) if (match[0].length > maxTicks) maxTicks = match[0].length;
   const fence = '`'.repeat(maxTicks + 1);
-  return [
-    `- #${issue}:`,
-    `  ${fence}sh`,
-    ...sanitized.split('\n').map(line => (line === '' ? '' : `  ${line}`)),
-    `  ${fence}`,
-  ];
+  return [`- #${issue}:`, `  ${fence}sh`, ...sanitized.split('\n').map(line => (line === '' ? '' : `  ${line}`)), `  ${fence}`];
 }
 
 function renderCommentEntry(entry: ClassifiedCommentEntry): readonly string[] {
   const safeUrl = redactDispatchInputText(entry.comment.url).replace(/\r\n/gu, '\n').trim();
   const safeBody = redactDispatchInputText(entry.comment.body).replace(/\r\n/gu, '\n').trim();
-  const bodyLines = safeBody.split('\n');
   const authoritySuffix = entry.authority_note === null ? '' : ` [${entry.authority_note}]`;
   return [
     `- [${entry.kind}]${authoritySuffix} ${entry.comment.created_at} (${safeUrl})`,
-    ...bodyLines.map(line => (line === '' ? '' : `  ${line}`)),
+    ...safeBody.split('\n').map(line => (line === '' ? '' : `  ${line}`)),
   ];
 }
 
 /**
- * Render a deterministic, secret-redacted `.repo-harness/dispatch-input/<leadIssue>.md` bundle
- * prefixed with `<!-- repo-harness:dispatch-input v1 -->`. Each source field is redacted individually
- * before Markdown assembly so redaction inside one field cannot truncate subsequent sections.
+ * Render a deterministic, secret-redacted `.repo-harness/dispatch-input/<leadIssue>.md` bundle prefixed with
+ * `<!-- repo-harness-dispatch-input:v1 issue=<leadIssue> sha256=<sha256> -->`. Each source field is redacted
+ * individually before Markdown assembly so redaction inside one field cannot truncate subsequent sections.
  */
 export function renderDispatchInputDocument(input: DispatchInputDocumentV1): string {
+  const clean = (value: string): string => redactDispatchInputText(value).replace(/\r\n/gu, '\n');
   const bundleIssues = input.bundle_issues.length > 0 ? input.bundle_issues : [input.lead_issue];
   const bundleSet = new Set(bundleIssues);
   const titleLabel = bundleIssues.length === 1
@@ -892,86 +893,61 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
     : 'fast (bounded)';
 
   const claimsByIssue = new Map(input.claim_urls.map(entry => [entry.issue, entry.url] as const));
-  const orderedClaims: DispatchClaimUrlV1[] = [];
-  const seenClaimIssues = new Set<number>();
-  for (const issue of bundleIssues) {
-    const url = claimsByIssue.get(issue);
-    if (url !== undefined) {
-      orderedClaims.push({ issue, url });
-      seenClaimIssues.add(issue);
-    }
-  }
-  for (const entry of input.claim_urls) {
-    if (!seenClaimIssues.has(entry.issue)) orderedClaims.push(entry);
-  }
+  const orderedClaims: DispatchClaimUrlV1[] = [
+    ...bundleIssues.flatMap(issue => {
+      const url = claimsByIssue.get(issue);
+      return url === undefined ? [] : [{ issue, url }];
+    }),
+    ...input.claim_urls.filter(entry => !bundleSet.has(entry.issue)),
+  ];
 
   const orderUnits = planOrderUnits(input.plan);
   const unitPosition = orderUnits.findIndex(unit => unit.includes(input.lead_issue) || unit.some(issue => bundleSet.has(issue)));
-  const formattedOrder = orderUnits.map((unit, index) => (
-    index === unitPosition ? `**${formatPlanUnit(unit)}**` : formatPlanUnit(unit)
-  ));
+  const formattedOrder = orderUnits.map((unit, index) => (index === unitPosition ? `**${formatPlanUnit(unit)}**` : formatPlanUnit(unit)));
 
   const issueByNumber = new Map(input.issues.map(entry => [entry.issue, entry] as const));
-  const verificationLines: string[] = [];
-  for (const issueNumber of bundleIssues) {
+  const verificationLines = bundleIssues.flatMap((issueNumber) => {
     const read = issueByNumber.get(issueNumber);
-    if (read?.status !== 'observed') continue;
-    for (const command of extractIssueVerificationCommands(read.body)) {
-      verificationLines.push(...renderVerificationEntry(issueNumber, command));
-    }
-  }
+    return read?.status === 'observed'
+      ? extractIssueVerificationCommands(read.body).flatMap(cmd => renderVerificationEntry(issueNumber, cmd))
+      : [];
+  });
 
-  const adrPaths = [...new Set(input.adr_paths)]
-    .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-    .map(path => redactDispatchInputText(path).replace(/\r\n/gu, '\n'));
+  const adrPaths = [...new Set(input.adr_paths)].sort((l, r) => (l < r ? -1 : l > r ? 1 : 0)).map(clean);
   const parentNotes = relevantParentComments(input.parent_comments, bundleSet);
-
-  const safeBranch = redactDispatchInputText(input.branch).replace(/\r\n/gu, '\n');
-  const safeCoordinator = input.coordinator == null ? null : redactDispatchInputText(input.coordinator).replace(/\r\n/gu, '\n');
-  const safePlanCommentUrl = input.plan_comment_url == null ? null : redactDispatchInputText(input.plan_comment_url).replace(/\r\n/gu, '\n');
+  const safeCoordinator = input.coordinator == null ? null : clean(input.coordinator);
+  const safePlanCommentUrl = input.plan_comment_url == null ? null : clean(input.plan_comment_url);
 
   const sections: string[] = [
-    `# Dispatch Input: ${titleLabel}`,
-    '',
-    '## Unit Metadata',
-    '',
+    `# Dispatch Input: ${titleLabel}`, '', '## Unit Metadata', '',
     `- Lead issue: #${input.lead_issue}`,
     `- Bundle issues: ${bundleIssues.map(issue => `#${issue}`).join(', ')}`,
     ...(input.parent === undefined ? [] : [`- Parent: #${input.parent}`]),
     `- Route class: ${input.route_class}`,
     `- Execution mode: ${executionModeLabel}`,
     `- Tier: ${input.tier ?? 'unknown'}`,
-    `- Branch: ${safeBranch}`,
+    `- Branch: ${clean(input.branch)}`,
     ...(safeCoordinator === null ? [] : [`- Coordinator: ${safeCoordinator}`]),
     '- Claim URLs:',
-    ...(orderedClaims.length === 0
-      ? ['  - (none)']
-      : orderedClaims.map(claim => `  - #${claim.issue}: ${redactDispatchInputText(claim.url).replace(/\r\n/gu, '\n')}`)),
-    '',
-    '## Parent Plan Slice',
-    '',
+    ...(orderedClaims.length === 0 ? ['  - (none)'] : orderedClaims.map(claim => `  - #${claim.issue}: ${clean(claim.url)}`)),
+    '', '## Parent Plan Slice', '',
     ...(safePlanCommentUrl === null ? [] : [`- Plan comment: ${safePlanCommentUrl}`]),
     `- Merge order position: ${unitPosition === -1 ? 'unlisted' : `${unitPosition + 1} of ${orderUnits.length}`}`,
     `- Merge order: ${formattedOrder.length === 0 ? '(empty)' : formattedOrder.join(', ')}`,
     ...(input.plan.holds.length === 0
       ? ['- Active holds: none']
-      : ['- Active holds:', ...input.plan.holds.map(hold => `  - #${hold.issue}: ${redactDispatchInputText(hold.reason).replace(/\r\n/gu, '\n')}`)]),
+      : ['- Active holds:', ...input.plan.holds.map(hold => `  - #${hold.issue}: ${clean(hold.reason)}`)]),
     ...(input.parent_comments?.truncated === true
       ? [`- Parent comments: unavailable: older parent comments truncated${input.parent === undefined ? '' : `; run \`gh issue view ${input.parent} --comments\` for full history`}`]
       : []),
     ...(parentNotes.length === 0
       ? []
       : ['', '### Relevant Parent Decisions and Scope Changes', '', ...parentNotes.flatMap(entry => renderCommentEntry(entry))]),
-    '',
-    '## Matching ADRs',
-    '',
+    '', '## Matching ADRs', '',
     ...(adrPaths.length === 0 ? ['None.'] : adrPaths.map(path => `- ${formatInlineCodeSpan(path)}`)),
-    '',
-    '## Verification Commands',
-    '',
+    '', '## Verification Commands', '',
     ...(verificationLines.length === 0 ? ['None declared in issue body.'] : verificationLines),
-    '',
-    '## Bundle Issues',
+    '', '## Bundle Issues',
   ];
 
   for (const issueNumber of bundleIssues) {
@@ -980,33 +956,26 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
       sections.push('', `### Issue #${issueNumber}`, '', 'unavailable: issue document not available');
       continue;
     }
-    const safeTitle = read.title ? redactDispatchInputText(read.title).replace(/\r\n/gu, '\n') : '';
+    const safeTitle = read.title ? clean(read.title) : '';
+    const heading = `### Issue #${issueNumber}${safeTitle ? `: ${safeTitle}` : ''}`;
     if (read.status === 'unavailable') {
-      const safeReason = redactDispatchInputText(read.reason).replace(/\r\n/gu, '\n');
-      sections.push('', `### Issue #${issueNumber}${safeTitle ? `: ${safeTitle}` : ''}`, '', `unavailable: ${safeReason}`);
+      sections.push('', heading, '', `unavailable: ${clean(read.reason)}`);
       continue;
     }
-    sections.push('', `### Issue #${issueNumber}${safeTitle ? `: ${safeTitle}` : ''}`, '', '#### Body', '');
-    const safeBody = redactDispatchInputText(read.body).replace(/\r\n/gu, '\n').trim();
-    sections.push(safeBody === '' ? '(empty issue body)' : safeBody);
-    sections.push('', '#### Relevant Comments', '');
+    const safeBody = clean(read.body).trim();
+    sections.push('', heading, '', '#### Body', '', safeBody === '' ? '(empty issue body)' : safeBody, '', '#### Relevant Comments', '');
     if (read.comments == null) {
       sections.push('unavailable: issue comments not available');
-    } else {
-      if (read.comments.truncated) {
-        sections.push(`unavailable: older comments truncated; run \`gh issue view ${issueNumber} --comments\` for full history`);
-      }
-      const relevant = read.comments.comments
-        .map(comment => classifyRelevantIssueComment(comment, bundleSet))
-        .filter((entry): entry is ClassifiedCommentEntry => entry !== null);
-      if (relevant.length === 0) {
-        sections.push('None.');
-      } else {
-        for (const entry of relevant) {
-          sections.push(...renderCommentEntry(entry));
-        }
-      }
+      continue;
     }
+    if (read.comments.truncated) {
+      sections.push(`unavailable: older comments truncated; run \`gh issue view ${issueNumber} --comments\` for full history`);
+    }
+    const relevant = read.comments.comments
+      .map(comment => classifyRelevantIssueComment(comment, bundleSet))
+      .filter((entry): entry is ClassifiedCommentEntry => entry !== null);
+    if (relevant.length === 0) sections.push('None.');
+    else for (const entry of relevant) sections.push(...renderCommentEntry(entry));
   }
 
   sections.push('');

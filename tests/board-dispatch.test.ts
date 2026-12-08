@@ -2939,3 +2939,101 @@ test('dispatch-input validates comment authority, AST verification extraction, a
   expect(verifySection).not.toContain('fake-in-html-comment');
   expect(verifySection).not.toContain('fake-in-list-fence');
 });
+
+test('dispatch-input preserves sections after unmatched prose expansions, redacts heredoc substitutions in verification and body, and keeps verification globs (#4183)', async () => {
+  // (1) P1-dispatch-prose-expansion-truncates-issue: unmatched `${` / `$(` inside closed quoted prose never truncates subsequent sections.
+  // (2) P1-dispatch-heredoc-credential-fragment: here-documents inside `$(...)` / backticks consume through their closing delimiter in both verification and body copies.
+  // (3) P2-dispatch-verification-globs: unquoted Markdown verification commands preserve literal `*`, `**`, and `_` glob punctuation.
+  const heredocCases: readonly (readonly [string, string, string])[] = [
+    ['quoted EOF heredoc', "DEMO_PASSWORD=$(cat <<'EOF'\ndemo) example_value_tail\nEOF\n) bun run check:type", 'DEMO_PASSWORD=[REDACTED] bun run check:type'],
+    ['tab-stripped heredoc', "DEMO_PASSWORD=$(cat <<-'EOF'\n\tdemo) tab_tail\n\tEOF\n) bun run check:type", 'DEMO_PASSWORD=[REDACTED] bun run check:type'],
+    ['double-quoted + escaped multi-heredoc + comment', "# don't stop\nDEMO_PASSWORD=$(cat <<\"A\" <<\\B # comment )\nsec1) tail1\nA\nsec2) tail2\nB\n) bun run check:type", "# don't stop\nDEMO_PASSWORD=[REDACTED] bun run check:type"],
+    ['backtick heredoc', "DEMO_PASSWORD=`cat <<'EOF'\ndemo` bt_tail\nEOF\n` bun run check:type", 'DEMO_PASSWORD=[REDACTED] bun run check:type'],
+    ['unterminated heredoc fails closed', "DEMO_PASSWORD=$(cat <<'EOF'\ndemo) leaked_tail\n) bun run check:type", 'DEMO_PASSWORD=[REDACTED]'],
+    ['early ) before heredoc body fails closed', "DEMO_PASSWORD=$(cat <<'EOF')\ndemo) early_tail\nEOF\nbun run check:type", 'DEMO_PASSWORD=[REDACTED]'],
+    ['arithmetic shift and here-string stay bounded', "DEMO_PASSWORD=$((1 << 2)) API_TOKEN=$(cat <<<'hstr_secret') bun run check:type", 'DEMO_PASSWORD=[REDACTED] API_TOKEN=[REDACTED] bun run check:type'],
+  ];
+  for (const [label, command, expected] of heredocCases) {
+    expect(redactDispatchVerificationCommand(command), label).toBe(expected);
+  }
+
+  expect(extractIssueVerificationCommands([
+    '- Verify: bun test tests/unit/*.test.ts tests/cli/*.test.ts',
+    '- **Verify:** bun test tests/**/*.test.ts src/**/*.ts',
+    '- Test: bun test tests/unit/_a_ _b_',
+  ].join('\n'))).toEqual([
+    'bun test tests/unit/*.test.ts tests/cli/*.test.ts',
+    'bun test tests/**/*.test.ts src/**/*.ts',
+    'bun test tests/unit/_a_ _b_',
+  ]);
+
+  const captured: string[] = [];
+  const started = await executeDispatch(planOf(['route:important_deep']), context, {
+    startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
+    comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-300`,
+    readIssueDocument: issueNumber => ({
+      status: 'observed',
+      issue: issueNumber,
+      title: 'Heredoc, unmatched prose expansion, and globs',
+      body: [
+        'The example value was DEMO_PASSWORD="demo${sample".',
+        'Another prose value was API_TOKEN="demo$(sample".',
+        'Pass `API_KEY`: "backtick-key-secret" via env.',
+        '',
+        'Verify:',
+        '',
+        '```sh',
+        "DEMO_PASSWORD=$(cat <<'EOF'",
+        'demo) example_value_tail',
+        'EOF',
+        ') bun run check:type',
+        '```',
+        '',
+        'Bare snippet:',
+        "SECRET_TOKEN=$(cat <<'END'",
+        'bare) bare_value_tail',
+        'END',
+        ') bun run check:cli-manifest',
+        '',
+        '## Acceptance',
+        '- Keep the existing storage layout.',
+        '- Verify: bun test tests/unit/*.test.ts tests/cli/*.test.ts',
+        '',
+        '## Out of scope',
+        '- Production schema changes.',
+      ].join('\n'),
+      comments: { truncated: false, comments: [] },
+    }),
+    writeDispatchInputFile: (_worktreePath, leadIssue, content) => {
+      captured.push(content);
+      return `/tmp/wt-${leadIssue}/.repo-harness/dispatch-input/${leadIssue}.md`;
+    },
+    resolveSpace: () => ({ id: 's1', tabs: [] }),
+    placePane: () => {},
+    launch: async () => ({ argv: ['agent'], tab: 'tab', runtime: 'claude' }),
+  });
+
+  expect(started.map(entry => entry.issue)).toEqual([1]);
+  expect(captured).toHaveLength(1);
+  const doc = captured[0]!;
+  expect(isHarnessOwnedDispatchInput(doc, 1)).toBe(true);
+  for (const leaked of ['demo${sample', 'demo$(sample', 'backtick-key-secret', 'demo)', 'example_value_tail', 'bare)', 'bare_value_tail']) {
+    expect(doc).not.toContain(leaked);
+  }
+  expect(doc).toContain('The example value was DEMO_PASSWORD=[REDACTED].');
+  expect(doc).toContain('Another prose value was API_TOKEN=[REDACTED].');
+  expect(doc).toContain('Pass `API_KEY`: [REDACTED] via env.');
+  expect(doc).toContain('SECRET_TOKEN=[REDACTED] bun run check:cli-manifest');
+  expect(doc).toContain('## Acceptance');
+  expect(doc).toContain('- Keep the existing storage layout.');
+  expect(doc).toContain('## Out of scope');
+  expect(doc).toContain('- Production schema changes.');
+
+  const verifySection = doc.slice(doc.indexOf('## Verification Commands'), doc.indexOf('## Bundle Issues'));
+  expect(verifySection).toContain('- #1: `DEMO_PASSWORD=[REDACTED] bun run check:type`');
+  expect(verifySection).toContain('- #1: `bun test tests/unit/*.test.ts tests/cli/*.test.ts`');
+  expect(verifySection).not.toContain('tests/unit/.test.ts');
+
+  const bodySection = doc.slice(doc.indexOf('#### Body'));
+  expect(bodySection).toContain('```sh\nDEMO_PASSWORD=[REDACTED] bun run check:type\n```');
+});
