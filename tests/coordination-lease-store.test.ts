@@ -1112,3 +1112,439 @@ exec /usr/bin/git "$@"
     } finally { f.cleanup(); }
   }, 15000);
 });
+
+import {
+  WORKTREE_SWEEP_BATCH_SIZE,
+  boundSweepSteps,
+  nextSweepCursor,
+  sweepBatch,
+  sweepQueueOrder,
+  sweepQueueSizes,
+  type SweepBatchItem,
+  type WorktreeSweepCursor,
+  type WorktreeSweepPlan,
+  type WorktreeSweepPlanItem,
+  type WorktreeSweepQueue,
+} from '../src/core/state/worktree-sweep-schedule';
+
+describe('worktree sweep schedule model-based simulation', () => {
+  type ModelEntryState = 'removable' | 'kept_dirty' | 'kept_locked' | 'kept_marked' | 'kept_unmerged';
+  interface ModelEntry { readonly key: string; readonly state: ModelEntryState; readonly registration: string }
+  type BatchSelector = <T>(items: readonly T[], keyOf: (item: T) => string, after: string, size: number) => SweepBatchItem<T>[];
+  const KEPT_STATES: readonly ModelEntryState[] = ['kept_dirty', 'kept_locked', 'kept_marked', 'kept_unmerged'];
+
+  function mulberry32(seed: number): () => number {
+    let state = seed >>> 0;
+    return () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 0x100000000;
+    };
+  }
+  const randInt = (rng: () => number, min: number, max: number) => min + Math.floor(rng() * (max - min + 1));
+  const pick = <T>(rng: () => number, list: readonly T[]) => list[randInt(rng, 0, list.length - 1)]!;
+
+  function assertBoundPlanSafety(entries: readonly ModelEntry[], queue: WorktreeSweepQueue, targetOid: string): Set<string> {
+    const plan: WorktreeSweepPlan = {
+      target_oid: targetOid,
+      items: entries.map(entry => entry.state === 'removable'
+        ? { action: queue === 'live' ? 'remove' : 'cleanup_pruned', path: entry.key, registration: entry.registration }
+        : { action: 'keep', path: entry.key, registration: entry.registration, reason: entry.state }),
+    };
+    const bound = boundSweepSteps(plan);
+    const byKey = new Map(entries.map(entry => [entry.key, entry]));
+    const removableCount = entries.filter(entry => entry.state === 'removable').length;
+    expect(bound.steps).toHaveLength(removableCount);
+    expect(bound.target_oid).toBe(removableCount > 0 ? targetOid : null);
+    const allowed = new Set<string>();
+    for (const step of bound.steps) {
+      expect(byKey.get(step.path)?.state).toBe('removable');
+      expect(step.action).not.toBe('keep');
+      expect('reason' in step).toBe(false);
+      allowed.add(step.path);
+    }
+    for (const entry of entries) {
+      if (entry.state !== 'removable') expect(allowed.has(entry.key)).toBe(false);
+    }
+    return allowed;
+  }
+
+  const brokenNonRotatingBatch: BatchSelector = (items, keyOf, _after, size) => {
+    if (size <= 0) return [];
+    const ordered = items.map(item => ({ key: keyOf(item), item }));
+    ordered.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+    return ordered.slice(0, size);
+  };
+
+  function makeEntries(
+    rng: () => number,
+    count: number,
+    batchSize: number,
+    forceHeadOfLineKept: boolean,
+    keyFor: (index: number) => string,
+    regPrefix: string,
+  ): ModelEntry[] {
+    const keptFrontCount = forceHeadOfLineKept && count > batchSize
+      ? randInt(rng, batchSize, Math.min(count - 1, batchSize + 10))
+      : 0;
+    return Array.from({ length: count }, (_, i) => {
+      const state: ModelEntryState = keptFrontCount > 0 && i < keptFrontCount
+        ? pick(rng, KEPT_STATES)
+        : keptFrontCount > 0 && i === count - 1
+          ? 'removable'
+          : rng() < 0.45 ? 'removable' : pick(rng, KEPT_STATES);
+      return { key: keyFor(i), state, registration: `/repo/.git/worktrees/${regPrefix}-${i}@1:${1000 + i}` };
+    });
+  }
+
+  function runSingleQueueSimulation(input: {
+    readonly entries: readonly ModelEntry[];
+    readonly batchSize: number;
+    readonly minBudget: number;
+    readonly initialCursor: string;
+    readonly selectBatch: BatchSelector;
+    readonly rng: () => number;
+    readonly allowCursorDeletions: boolean;
+    readonly midRunInsertions: readonly ModelEntry[];
+  }) {
+    const queue = new Map(input.entries.map(entry => [entry.key, entry]));
+    const expectedKept = new Set(input.entries.filter(entry => entry.state !== 'removable').map(entry => entry.key));
+    const initialRemovable = new Set(input.entries.filter(entry => entry.state === 'removable').map(entry => entry.key));
+    const effectiveBatch = Math.min(input.batchSize, input.minBudget);
+    const maxAllowedRounds = Math.ceil((input.entries.length + input.midRunInsertions.length) / effectiveBatch) + 1;
+    let cursor: WorktreeSweepCursor = { pending: '', live: input.initialCursor, first: 'live' };
+    let insertedIndex = 0;
+    let deletedKeptCount = 0;
+    let roundsToClearInitial = initialRemovable.size === 0 ? 0 : -1;
+    let roundsRun = 0;
+
+    const simulationCap = maxAllowedRounds + (input.midRunInsertions.length > 0 ? 4 : 0);
+    for (let round = 1; round <= simulationCap; round++) {
+      if (insertedIndex < input.midRunInsertions.length && round <= 2) {
+        const nextEntry = input.midRunInsertions[insertedIndex++]!;
+        queue.set(nextEntry.key, nextEntry);
+        if (nextEntry.state !== 'removable') expectedKept.add(nextEntry.key);
+      }
+      if (input.allowCursorDeletions && cursor.live !== '' && queue.has(cursor.live) && input.rng() < 0.45) {
+        const sortedBefore = [...queue.keys()].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+        const cursorIdx = sortedBefore.indexOf(cursor.live);
+        const expectedNext = sortedBefore.length > 1 ? sortedBefore[(cursorIdx + 1) % sortedBefore.length]! : null;
+        const removedKey = cursor.live;
+        queue.delete(removedKey);
+        expectedKept.delete(removedKey);
+        initialRemovable.delete(removedKey);
+        if (expectedNext !== null && input.selectBatch === sweepBatch) {
+          expect(sweepBatch([...queue.values()], entry => entry.key, removedKey, input.batchSize)[0]?.key).toBe(expectedNext);
+        }
+      }
+      if (roundsToClearInitial === -1 && [...initialRemovable].every(key => !queue.has(key))) roundsToClearInitial = roundsRun;
+      if ([...queue.values()].every(entry => entry.state !== 'removable') && insertedIndex >= input.midRunInsertions.length) break;
+
+      roundsRun = round;
+      const snapshot = [...queue.values()];
+      const boundRemovable = assertBoundPlanSafety(snapshot, 'live', `oid-${round}`);
+      const batch = input.selectBatch(snapshot, entry => entry.key, cursor.live, input.batchSize);
+      const roundBudget = randInt(input.rng, input.minBudget, input.batchSize);
+      const persistProgress = snapshot.length > 1;
+      let visited = 0;
+      for (const { key, item } of batch) {
+        if (visited >= roundBudget) break;
+        if (persistProgress) cursor = nextSweepCursor(cursor, 'live', key, 'live');
+        visited++;
+        if (boundRemovable.has(key)) {
+          if (item.state !== 'removable') deletedKeptCount++;
+          queue.delete(key);
+        }
+      }
+      for (const keptKey of expectedKept) {
+        if (!queue.has(keptKey)) deletedKeptCount++;
+      }
+      expect(deletedKeptCount).toBe(0);
+      if (roundsToClearInitial === -1 && [...initialRemovable].every(key => !queue.has(key))) roundsToClearInitial = round;
+    }
+
+    const remainingInitialRemovable = [...initialRemovable].filter(key => queue.has(key)).length;
+    const remainingAnyRemovable = [...queue.values()].filter(entry => entry.state === 'removable').length;
+    const converged = remainingInitialRemovable === 0 && roundsToClearInitial !== -1 && roundsToClearInitial <= maxAllowedRounds;
+    return { converged, roundsToClearInitial, maxAllowedRounds, remainingInitialRemovable, remainingAnyRemovable, deletedKeptCount };
+  }
+
+  test('240 seeded single-queue simulations prove safety, liveness under kept_count >= batchSize, deadline truncation, and deleted-cursor continuity', () => {
+    for (let seed = 1; seed <= 240; seed++) {
+      const rng = mulberry32(0x51a70000 + seed);
+      const total = randInt(rng, 1, 60);
+      const batchSize = seed % 3 === 0 ? WORKTREE_SWEEP_BATCH_SIZE : randInt(rng, 1, 12);
+      const minBudget = seed % 2 === 0 ? randInt(rng, 1, batchSize) : batchSize;
+      const entries = makeEntries(rng, total, batchSize, seed % 2 === 1, i => `/tmp/managed/wt-${String(i).padStart(3, '0')}`, 'wt');
+      const midRunInsertions: ModelEntry[] = seed % 4 === 0
+        ? Array.from({ length: randInt(rng, 1, 4) }, (_, j) => ({
+            key: `/tmp/managed/wt-${String(randInt(rng, 0, total)).padStart(3, '0')}-ins-${j}`,
+            state: rng() < 0.5 ? 'removable' : pick(rng, KEPT_STATES),
+            registration: `/repo/.git/worktrees/ins-${j}@1:${5000 + j}`,
+          }))
+        : [];
+      const cursorModes = [
+        '',
+        pick(rng, entries).key,
+        `/tmp/managed/wt-${String(randInt(rng, 0, total)).padStart(3, '0')}-deleted-cursor`,
+        entries[entries.length - 1]!.key,
+        entries[0]!.key,
+      ] as const;
+
+      const result = runSingleQueueSimulation({
+        entries,
+        batchSize,
+        minBudget,
+        initialCursor: cursorModes[seed % cursorModes.length]!,
+        selectBatch: sweepBatch,
+        rng,
+        allowCursorDeletions: seed % 3 !== 1,
+        midRunInsertions,
+      });
+
+      expect(result.deletedKeptCount, `seed=${seed} violated safety`).toBe(0);
+      expect(result.remainingInitialRemovable, `seed=${seed} stranded removable entries`).toBe(0);
+      expect(result.remainingAnyRemovable, `seed=${seed} stranded mid-run inserted removable entries`).toBe(0);
+      expect(result.roundsToClearInitial, `seed=${seed} exceeded liveness bound`).toBeLessThanOrEqual(result.maxAllowedRounds);
+      expect(result.converged, `seed=${seed} failed to converge`).toBe(true);
+    }
+  });
+
+  test('240 seeded two-queue simulations prove production sweepQueueOrder/sweepQueueSizes/nextSweepCursor safety and liveness', () => {
+    for (let seed = 1; seed <= 240; seed++) {
+      const rng = mulberry32(0x72020000 + seed);
+      const total = randInt(rng, 1, 60);
+      const pendingCount = seed % 10 === 0 ? 0 : seed % 10 === 1 ? total : randInt(rng, 0, total);
+      const liveCount = total - pendingCount;
+      const batchSize = seed % 2 === 0 ? WORKTREE_SWEEP_BATCH_SIZE : randInt(rng, 1, 12);
+      const minBudget = seed % 3 === 0 ? randInt(rng, 1, batchSize) : batchSize;
+
+      const pendingInit = makeEntries(rng, pendingCount, batchSize, seed % 2 === 1,
+        i => JSON.stringify([`/tmp/managed/pending-${String(i).padStart(3, '0')}`, `branch-${i}`, 'a'.repeat(40)]), 'pending');
+      const liveInit = makeEntries(rng, liveCount, batchSize, seed % 2 === 1,
+        i => `/tmp/managed/live-${String(i).padStart(3, '0')}`, 'live');
+
+      const queues: Record<WorktreeSweepQueue, Map<string, ModelEntry>> = {
+        pending: new Map(pendingInit.map(entry => [entry.key, entry])),
+        live: new Map(liveInit.map(entry => [entry.key, entry])),
+      };
+      const expectedKept: Record<WorktreeSweepQueue, Set<string>> = {
+        pending: new Set(pendingInit.filter(e => e.state !== 'removable').map(e => e.key)),
+        live: new Set(liveInit.filter(e => e.state !== 'removable').map(e => e.key)),
+      };
+      const initialRemovable: Record<WorktreeSweepQueue, Set<string>> = {
+        pending: new Set(pendingInit.filter(e => e.state === 'removable').map(e => e.key)),
+        live: new Set(liveInit.filter(e => e.state === 'removable').map(e => e.key)),
+      };
+
+      const insertPending: ModelEntry[] = seed % 5 === 0
+        ? [{ key: JSON.stringify(['/tmp/managed/pending-ins', 'branch-ins', 'a'.repeat(40)]), state: 'removable', registration: '/repo/.git/worktrees/p-ins@2:9001' }]
+        : [];
+      const insertLive: ModelEntry[] = seed % 5 === 0
+        ? [{ key: '/tmp/managed/live-ins', state: pick(rng, KEPT_STATES), registration: '/repo/.git/worktrees/l-ins@2:9002' }]
+        : [];
+      let cursor: WorktreeSweepCursor = { pending: '', live: '', first: seed % 2 === 0 ? 'pending' : 'live' };
+
+      const maxPending = pendingCount + insertPending.length;
+      const maxLive = liveCount + insertLive.length;
+      const bothActive = maxPending > 0 && maxLive > 0;
+      const maxQueue = Math.max(maxPending, maxLive);
+      const maxAllowedRounds = !bothActive
+        ? Math.ceil((maxPending + maxLive) / Math.min(batchSize, minBudget)) + 1
+        : (minBudget >= batchSize && batchSize >= 2)
+          ? Math.ceil(maxQueue / Math.floor(batchSize / 2)) + 1
+          : 2 * Math.ceil(maxQueue / Math.min(Math.ceil(batchSize / 2), minBudget)) + 1;
+
+      let roundsToClearInitial = (initialRemovable.pending.size + initialRemovable.live.size) === 0 ? 0 : -1;
+      let inserted = false;
+      for (let round = 1; round <= maxAllowedRounds; round++) {
+        if (!inserted && round === 1 && (insertPending.length > 0 || insertLive.length > 0)) {
+          inserted = true;
+          for (const entry of insertPending) { queues.pending.set(entry.key, entry); if (entry.state !== 'removable') expectedKept.pending.add(entry.key); }
+          for (const entry of insertLive) { queues.live.set(entry.key, entry); if (entry.state !== 'removable') expectedKept.live.add(entry.key); }
+        }
+        for (const q of ['pending', 'live'] as const) {
+          if (seed % 3 === 0 && cursor[q] !== '' && queues[q].has(cursor[q]) && rng() < 0.35) {
+            const removed = cursor[q];
+            queues[q].delete(removed); expectedKept[q].delete(removed); initialRemovable[q].delete(removed);
+          }
+        }
+        if (roundsToClearInitial === -1
+          && [...initialRemovable.pending].every(k => !queues.pending.has(k))
+          && [...initialRemovable.live].every(k => !queues.live.has(k))) {
+          roundsToClearInitial = round - 1;
+          break;
+        }
+
+        const pendingItems = [...queues.pending.values()];
+        const liveItems = [...queues.live.values()];
+        const totalNow = pendingItems.length + liveItems.length;
+        if (totalNow === 0) break;
+
+        const allowedByQueue: Record<WorktreeSweepQueue, Set<string>> = {
+          pending: assertBoundPlanSafety(pendingItems, 'pending', `target-p-${round}`),
+          live: assertBoundPlanSafety(liveItems, 'live', `target-l-${round}`),
+        };
+        const order = sweepQueueOrder(cursor.first);
+        const [first] = order;
+        const sizes = sweepQueueSizes(first, pendingItems.length, liveItems.length, batchSize);
+        const batches: Record<WorktreeSweepQueue, SweepBatchItem<ModelEntry>[]> = {
+          pending: sweepBatch(pendingItems, entry => entry.key, cursor.pending, sizes.pending),
+          live: sweepBatch(liveItems, entry => entry.key, cursor.live, sizes.live),
+        };
+        expect(batches.pending.length + batches.live.length).toBeLessThanOrEqual(batchSize);
+
+        const persistProgress = totalNow > 1;
+        const roundBudget = randInt(rng, minBudget, batchSize);
+        let visited = 0;
+        roundLoop: for (const queue of order) {
+          for (const { key, item } of batches[queue]) {
+            if (visited >= roundBudget) break roundLoop;
+            if (persistProgress) cursor = nextSweepCursor(cursor, queue, key, first);
+            visited++;
+            if (allowedByQueue[queue].has(key)) { expect(item.state).toBe('removable'); queues[queue].delete(key); }
+            else expect(item.state).not.toBe('removable');
+          }
+        }
+        for (const q of ['pending', 'live'] as const) {
+          for (const keptKey of expectedKept[q]) {
+            expect(queues[q].has(keptKey), `seed=${seed} round=${round} deleted kept ${q}:${keptKey}`).toBe(true);
+          }
+        }
+        if (roundsToClearInitial === -1
+          && [...initialRemovable.pending].every(k => !queues.pending.has(k))
+          && [...initialRemovable.live].every(k => !queues.live.has(k))) {
+          roundsToClearInitial = round;
+          break;
+        }
+      }
+
+      expect([...initialRemovable.pending].filter(k => queues.pending.has(k))).toHaveLength(0);
+      expect([...initialRemovable.live].filter(k => queues.live.has(k))).toHaveLength(0);
+      expect(roundsToClearInitial, `seed=${seed} exceeded two-queue liveness bound`).toBeGreaterThanOrEqual(0);
+      expect(roundsToClearInitial, `seed=${seed} exceeded two-queue liveness bound`).toBeLessThanOrEqual(maxAllowedRounds);
+    }
+  });
+
+  test('cursor-removal continuity never resets to index 0 or skips the immediately following key', () => {
+    const rng = mulberry32(0xc0a50001);
+    for (let trial = 0; trial < 120; trial++) {
+      const size = randInt(rng, 2, 60);
+      const batchCap = randInt(rng, 1, 12);
+      const keys = Array.from({ length: size }, (_, i) => `k-${String(i * 10).padStart(4, '0')}`);
+      const cursorIndex = trial === 0 ? 0 : trial === 1 ? size - 1 : randInt(rng, 0, size - 1);
+      const cursorKey = keys[cursorIndex]!;
+      const remaining = keys.filter(key => key !== cursorKey);
+      const isLast = cursorIndex === size - 1;
+      const expectedFirst = isLast ? remaining[0]! : keys[cursorIndex + 1]!;
+
+      const batch = sweepBatch(remaining, key => key, cursorKey, batchCap);
+      expect(batch[0]?.key).toBe(expectedFirst);
+      if (!isLast && cursorIndex > 0) expect(batch[0]?.key).not.toBe(remaining[0]);
+
+      const batchAfterInsert = sweepBatch(['a-before', ...remaining], key => key, cursorKey, batchCap);
+      expect(batchAfterInsert[0]?.key).toBe(isLast ? 'a-before' : expectedFirst);
+
+      if (!isLast) {
+        const between = `k-${String(cursorIndex * 10 + 5).padStart(4, '0')}`;
+        const batchBetween = sweepBatch([...remaining, between], key => key, cursorKey, Math.max(2, batchCap));
+        expect(batchBetween[0]?.key).toBe(between);
+        expect(batchBetween[1]?.key).toBe(expectedFirst);
+      }
+    }
+  });
+
+  test('boundSweepSteps never binds keep steps or live removals missing a registration', () => {
+    expect(boundSweepSteps(null)).toEqual({ target_oid: null, steps: [] });
+    const rng = mulberry32(0xb00d0001);
+    const actions: readonly WorktreeSweepPlanItem['action'][] = ['keep', 'remove', 'prune', 'cleanup_pruned', 'resume', 'discard_approval'];
+    for (let trial = 0; trial < 60; trial++) {
+      const items: WorktreeSweepPlanItem[] = [];
+      let expectedBoundCount = 0;
+      for (let i = 0; i < randInt(rng, 1, 30); i++) {
+        const action = pick(rng, actions);
+        const hasRegistration = rng() < 0.6;
+        items.push({
+          action,
+          path: `/tmp/managed/w-${i}`,
+          branch: `b-${i}`,
+          head: 'b'.repeat(40),
+          registration: hasRegistration ? `/repo/.git/worktrees/w-${i}@1:${i + 1}` : undefined,
+          reason: action === 'keep' ? pick(rng, KEPT_STATES) : undefined,
+        });
+        if (action !== 'keep' && (action !== 'remove' || hasRegistration)) expectedBoundCount++;
+      }
+      const plan: WorktreeSweepPlan = { target_oid: 'c'.repeat(40), items };
+      const bound = boundSweepSteps(plan);
+      expect(bound.steps).toHaveLength(expectedBoundCount);
+      expect(bound.target_oid).toBe(expectedBoundCount > 0 ? plan.target_oid : null);
+      for (const step of bound.steps) {
+        expect(step.action).not.toBe('keep');
+        if (step.action === 'remove') expect(step.registration).toBeTruthy();
+        expect('reason' in step).toBe(false);
+      }
+    }
+  });
+
+  test('negative: a broken non-rotating slice(0, size) scheduler fails liveness immediately under kept_count >= batchSize', () => {
+    const counterexample: ModelEntry[] = [
+      ...Array.from({ length: 8 }, (_, i): ModelEntry => ({
+        key: `/tmp/managed/wt-a-kept-${String(i).padStart(2, '0')}`,
+        state: KEPT_STATES[i % KEPT_STATES.length]!,
+        registration: `/repo/.git/worktrees/kept-${i}@1:${100 + i}`,
+      })),
+      ...Array.from({ length: 4 }, (_, i): ModelEntry => ({
+        key: `/tmp/managed/wt-z-rem-${String(i).padStart(2, '0')}`,
+        state: 'removable',
+        registration: `/repo/.git/worktrees/rem-${i}@1:${200 + i}`,
+      })),
+    ];
+
+    const brokenResult = runSingleQueueSimulation({
+      entries: counterexample, batchSize: WORKTREE_SWEEP_BATCH_SIZE, minBudget: WORKTREE_SWEEP_BATCH_SIZE,
+      initialCursor: '', selectBatch: brokenNonRotatingBatch, rng: mulberry32(3555), allowCursorDeletions: false, midRunInsertions: [],
+    });
+    expect(brokenResult.converged).toBe(false);
+    expect(brokenResult.remainingInitialRemovable).toBe(4);
+    expect(brokenResult.roundsToClearInitial).toBe(-1);
+
+    const rotatingResult = runSingleQueueSimulation({
+      entries: counterexample, batchSize: WORKTREE_SWEEP_BATCH_SIZE, minBudget: WORKTREE_SWEEP_BATCH_SIZE,
+      initialCursor: '', selectBatch: sweepBatch, rng: mulberry32(3555), allowCursorDeletions: false, midRunInsertions: [],
+    });
+    expect(rotatingResult.converged).toBe(true);
+    expect(rotatingResult.remainingInitialRemovable).toBe(0);
+    expect(rotatingResult.roundsToClearInitial).toBe(2);
+    expect(rotatingResult.deletedKeptCount).toBe(0);
+
+    for (let seed = 1; seed <= 25; seed++) {
+      const rng = mulberry32(0xdead0000 + seed);
+      const batchSize = randInt(rng, 2, 10);
+      const keptCount = randInt(rng, batchSize, batchSize + 10);
+      const removableCount = randInt(rng, 1, 10);
+      const entries: ModelEntry[] = [
+        ...Array.from({ length: keptCount }, (_, i): ModelEntry => ({
+          key: `/tmp/managed/a-${String(i).padStart(3, '0')}`, state: pick(rng, KEPT_STATES), registration: `/repo/.git/worktrees/k-${i}@1:${300 + i}`,
+        })),
+        ...Array.from({ length: removableCount }, (_, i): ModelEntry => ({
+          key: `/tmp/managed/z-${String(i).padStart(3, '0')}`, state: 'removable', registration: `/repo/.git/worktrees/r-${i}@1:${400 + i}`,
+        })),
+      ];
+      const broken = runSingleQueueSimulation({
+        entries, batchSize, minBudget: batchSize, initialCursor: '', selectBatch: brokenNonRotatingBatch,
+        rng: mulberry32(seed), allowCursorDeletions: false, midRunInsertions: [],
+      });
+      expect(broken.converged, `seed=${seed} broken scheduler should fail liveness`).toBe(false);
+      expect(broken.remainingInitialRemovable).toBe(removableCount);
+
+      const rotating = runSingleQueueSimulation({
+        entries, batchSize, minBudget: batchSize, initialCursor: '', selectBatch: sweepBatch,
+        rng: mulberry32(seed), allowCursorDeletions: false, midRunInsertions: [],
+      });
+      expect(rotating.converged, `seed=${seed} rotating scheduler must converge`).toBe(true);
+      expect(rotating.remainingInitialRemovable).toBe(0);
+      expect(rotating.deletedKeptCount).toBe(0);
+    }
+  });
+});

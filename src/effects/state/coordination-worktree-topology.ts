@@ -12,6 +12,17 @@ import { tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'path';
 import { publishFileByRename, syncDirectoryDurably } from '../atomic-append';
 import { readPrunedWorktreeIntents, writePrunedWorktreeIntents, prunedIntentKey, readPrunedWorktreeSweepState, advanceWorktreeSweepCursor, type PrunedWorktreeIntent } from './pruned-worktree-intents';
+import {
+  boundSweepSteps,
+  isBoundSweepStep,
+  nextSweepCursor,
+  sweepBatch,
+  sweepQueueOrder,
+  sweepQueueSizes,
+  type WorktreeSweepPlan,
+  type WorktreeSweepPlanItem,
+} from '../../core/state/worktree-sweep-schedule';
+export { boundSweepSteps, type WorktreeSweepPlan, type WorktreeSweepPlanItem };
 import { readWorkflowPolicyDocument } from './resolve-effective-state';
 import { POLICY_ABSENT, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
 import { configuredGitBinary, resolveGitCommonDirectory, resolveGitCommonDirectoryAsync } from '../git/common-directory';
@@ -1350,37 +1361,6 @@ function createSweepContext(root: string, callerCwd: string, env: NodeJS.Process
   return { main, cwd, env, common, managedRoot, managed, limits, trashDeadline, options, processes };
 }
 
-/**
- * One planned sweep step. `path` is the checkout path, or the trash directory for
- * `resume` and `discard_approval`. `registration` is the Git admin directory and
- * its inode. `resume` finishes an earlier removal whose receipt is already on disk.
- * `prune` drops the registration of a missing checkout, and `cleanup_pruned`
- * finishes an earlier prune; both delete the branch only when its merge is proven.
- */
-export interface WorktreeSweepPlanItem {
-  readonly action: 'resume' | 'discard_approval' | 'cleanup_pruned' | 'prune' | 'remove' | 'keep';
-  readonly path: string;
-  readonly branch?: string;
-  readonly head?: string;
-  readonly registration?: string;
-  readonly reason?: string;
-}
-export interface WorktreeSweepPlan {
-  /** The merge-back target OID that the `remove`, `prune` and `cleanup_pruned` steps are judged against. */
-  readonly target_oid: string | null;
-  readonly items: readonly WorktreeSweepPlanItem[];
-}
-
-const isBoundSweepStep = (step: WorktreeSweepPlanItem): boolean => step.action !== 'keep'
-  && (step.action !== 'remove' || !!step.registration);
-
-/** The part of a plan that binds a run. A live removal requires a Git registration identity. */
-export function boundSweepSteps(plan: WorktreeSweepPlan | null): { readonly target_oid: string | null; readonly steps: readonly WorktreeSweepPlanItem[] } {
-  const steps = (plan?.items ?? []).filter(isBoundSweepStep)
-    .map(({ action, path, branch, head, registration }) => ({ action, path, branch, head, registration }));
-  return { target_oid: steps.length ? plan!.target_oid : null, steps };
-}
-
 const NOT_IN_PREVIEW = 'not in the preview';
 type SweepApproval = { readonly target_oid: string | null; readonly allows: (step: WorktreeSweepPlanItem) => boolean };
 const stepKey = (step: WorktreeSweepPlanItem) => JSON.stringify([step.action, step.path, step.branch ?? null, step.head ?? null, step.registration ?? null]);
@@ -1682,14 +1662,6 @@ export function planManagedWorktreeSweep(root: string, callerCwd: string, env: N
   };
 }
 
-function sweepBatch<T>(items: readonly T[], keyOf: (item: T) => string, after: string, size: number) {
-  const ordered = items.map(item => ({ key: keyOf(item), item }));
-  ordered.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
-  const start = ordered.findIndex(({ key }) => key > after);
-  // A removed cursor entry still marks a position in the ring.
-  return (start > 0 ? [...ordered.slice(start), ...ordered.slice(0, start)] : ordered).slice(0, size);
-}
-
 /**
  * Local refs and this clone's Git inventory are the only live worktree inputs.
  * `contract-worktree start` runs this before it creates a checkout. Every
@@ -1812,22 +1784,23 @@ export function sweepManagedWorktrees(root: string, callerCwd: string, env: Node
     // The intent store requires POSIX ownership proof.
     const persistProgress = total > 1 && worktreeUid() !== undefined;
     let cursor = savedCursor;
-    const first = cursor.first;
-    const second = first === 'pending' ? 'live' : 'pending';
-    const pendingBatch = sweepBatch(pending, prunedIntentKey, cursor.pending, 8 - Math.min(4, live.length));
-    const liveBatch = sweepBatch(live, entry => entry.path, cursor.live, 8 - pendingBatch.length);
+    const order = sweepQueueOrder(cursor.first);
+    const [first] = order;
+    const sizes = sweepQueueSizes(first, pending.length, live.length);
+    const pendingBatch = sweepBatch(pending, prunedIntentKey, cursor.pending, sizes.pending);
+    const liveBatch = sweepBatch(live, entry => entry.path, cursor.live, sizes.live);
     const batches = {
       pending: pendingBatch.map(({ key, item }) => ({ key, visit: () => sweepIntent(item) })),
       live: liveBatch.map(({ key, item }) => ({ key, visit: () => sweepLive(item) })),
     };
     let inspected = 0;
-    queues: for (const queue of [first, second] as const) {
+    queues: for (const queue of order) {
       for (const { key, visit } of batches[queue]) {
         if (Date.now() >= limits.deadline) break queues;
         // Record each visit before its proof can use the remaining time. Alternate
         // the first queue so a slow proof cannot monopolize successive runs.
         if (persistProgress) {
-          const next: typeof cursor = { ...cursor, [queue]: key, first: second };
+          const next = nextSweepCursor(cursor, queue, key, first);
           try {
             const advanced = withExclusiveDirectoryLock(common, WORKTREE_TOPOLOGY_LOCK, () => advanceWorktreeSweepCursor(common, cursor, next),
               { waitTimeoutMs: topologyLockWait(limits) });

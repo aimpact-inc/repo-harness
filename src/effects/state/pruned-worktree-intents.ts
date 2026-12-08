@@ -3,6 +3,8 @@ import { randomUUID } from 'crypto';
 import { existsSync, lstatSync, readFileSync, readdirSync, unlinkSync } from 'fs';
 import { dirname, isAbsolute, join, resolve } from 'path';
 import { publishFileByRename, syncDirectoryDurably } from '../atomic-append';
+import type { WorktreeSweepCursor } from '../../core/state/worktree-sweep-schedule';
+export type { WorktreeSweepCursor };
 
 export interface PrunedWorktreeIntent {
   readonly worktree: string;
@@ -28,12 +30,6 @@ function assertFile(path: string): void {
   const uid = worktreeUid();
   if (!stat.isFile() || stat.isSymbolicLink() || uid === undefined || stat.uid !== uid || (stat.mode & 0o002)) throw new Error('pruned worktree intent file is unsafe');
 }
-export interface WorktreeSweepCursor {
-  readonly pending: string;
-  readonly live: string;
-  readonly first: 'pending' | 'live';
-}
-
 interface PrunedWorktreeState {
   readonly entries: PrunedWorktreeIntent[];
   readonly sweepCursor?: unknown;
