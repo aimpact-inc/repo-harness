@@ -13,10 +13,11 @@ export const PURE_ROOT_FORBIDDEN_BUN_MODULES: ReadonlySet<string> = new Set(['bu
 export const PURE_ROOT_PROCESS_EXECUTION_SINKS: ReadonlySet<string> = new Set(['Bun.spawn', 'Bun.spawnSync', 'Bun.$', 'Deno.Command', 'spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync']);
 
 const STRIP_EXTENSIONS = ['.d.ts', '.d.mts', '.d.cts', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'] as const;
-const TS_EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.mts', '.d.mts', '.cts', '.d.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'] as const;
+const TS_VALUE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json', '.d.ts', '.d.mts', '.d.cts'] as const;
+const TS_TYPE_EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.mts', '.d.mts', '.cts', '.d.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'] as const;
 const JS_CJS_EXTENSIONS = ['.js', '.json', '.cjs', '.jsx', '.mjs', '.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts'] as const;
 const JS_ESM_EXTENSIONS = ['.js', '.mjs', '.jsx', '.cjs', '.json', '.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts'] as const;
-const TS_ESM_REWRITES: Readonly<Record<string, readonly string[]>> = { '.js': ['.ts', '.tsx', '.d.ts', '.mts', '.d.mts', '.cts', '.d.cts'], '.jsx': ['.tsx', '.d.ts'], '.mjs': ['.mts', '.d.mts'], '.cjs': ['.cts', '.d.cts'] };
+const TS_ESM_REWRITES: Readonly<Record<string, readonly string[]>> = { '.js': ['.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts'], '.jsx': ['.tsx', '.d.ts'], '.mjs': ['.mts', '.d.mts'], '.cjs': ['.cts', '.d.cts'] };
 const CONFIG_KEYS: Readonly<Record<'enabled' | keyof CodeBoundariesParameters, true>> = WORKFLOW_POLICY_KEYS.rules.CodeBoundaries;
 const FORBID_IMPORT_RULE_KEYS = { from: true, to: true, fix: true } as const;
 
@@ -132,7 +133,7 @@ export const isPureRootForbiddenSpecifier = (specifier: string): boolean =>
   PURE_ROOT_FORBIDDEN_BUN_MODULES.has(specifier) || PURE_ROOT_FORBIDDEN_NODE_MODULES.has(specifier.startsWith('node:') ? specifier.slice(5) : specifier);
 const isTypeScriptPath = (path: string): boolean => /\.(?:[cm]?ts|tsx)$/u.test(path);
 const extensionOrderFor = (fromFile: string, kind: ImportReferenceKind): readonly string[] =>
-  isTypeScriptPath(fromFile) || kind === 'type-import' ? TS_EXTENSIONS : kind === 'require-call' ? JS_CJS_EXTENSIONS : JS_ESM_EXTENSIONS;
+  kind === 'type-import' ? TS_TYPE_EXTENSIONS : isTypeScriptPath(fromFile) ? TS_VALUE_EXTENSIONS : kind === 'require-call' ? JS_CJS_EXTENSIONS : JS_ESM_EXTENSIONS;
 
 function joinPosixRelative(baseDirSegments: readonly string[], relTarget: string): string | null {
   if (relTarget.startsWith('/') || relTarget.includes('\\') || relTarget.includes('\0')) return null;

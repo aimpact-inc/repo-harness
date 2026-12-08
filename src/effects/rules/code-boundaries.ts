@@ -9,30 +9,15 @@ import {
 import { gitSpawnSync } from '../git/runner';
 import { readWorkflowPolicyFile } from '../state/policy-file';
 
-const SOURCE_FILE_PATTERN = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/u;
-const IGNORED_DIRECTORY_NAMES = new Set(['.git', 'node_modules', 'dist']);
-const JSX_SYNTHETIC_RUNTIME_SPECIFIERS = new Set(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime']);
+const SOURCE_FILE_PATTERN = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/u, UNICODE_ID_START = /^[$_\p{ID_Start}]/u, UNICODE_ID_PART = /^[$\u200C\u200D\p{ID_Continue}]/u;
+const IGNORED_DIRECTORY_NAMES = new Set(['.git', 'node_modules', 'dist']), CONTROL_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+const JSX_SYNTHETIC_RUNTIME_SPECIFIERS = new Set(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime']), VAR_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'switch', 'catch']);
 const BARE_PROCESS_EXECUTION_SINKS = new Set(['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync']);
 const BUN_SINK_EXPORTS: ReadonlyMap<string, string> = new Map([['spawn', 'Bun.spawn'], ['spawnSync', 'Bun.spawnSync'], ['$', 'Bun.$']]);
-const CONTROL_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
-const VAR_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'switch', 'catch']);
-const EXPR_PRECEDING_KEYWORDS = new Set([
-  'return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void',
-  'delete', 'new', 'yield', 'await', 'of', 'else', 'do', 'export', 'default',
-]);
-const BINARY_OPS = new Set([
-  '=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '^=', '|=', '&&=', '||=', '??=',
-  '||', '&&', '??', '|', '^', '&', '==', '!=', '===', '!==', '<', '>', '<=', '>=',
-  '<<', '>>', '>>>', '+', '-', '*', '/', '%', '**', 'in', 'instanceof',
-]);
-const MULTI_CHAR_PUNCTS = [
-  '>>>=', '===', '!==', '<<=', '>>=', '&&=', '||=', '??=', '**=', '>>>', '...',
-  '?.', '=>', '++', '--', '&&', '||', '??', '==', '!=', '<=', '>=', '<<', '>>', '**',
-  '+=', '-=', '*=', '/=', '%=', '&=', '^=', '|=',
-] as const;
-const UNICODE_ID_START = /^[$_\p{ID_Start}]/u;
-const UNICODE_ID_PART = /^[$\u200C\u200D\p{ID_Continue}]/u;
 const SIMPLE_ESCAPES: ReadonlyMap<string, string> = new Map([['n', '\n'], ['r', '\r'], ['t', '\t'], ['b', '\b'], ['f', '\f'], ['v', '\v']]);
+const EXPR_PRECEDING_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'of', 'else', 'do', 'export', 'default']);
+const BINARY_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '^=', '|=', '&&=', '||=', '??=', '||', '&&', '??', '|', '^', '&', '==', '!=', '===', '!==', '<', '>', '<=', '>=', '<<', '>>', '>>>', '+', '-', '*', '/', '%', '**', 'in', 'instanceof']);
+const MULTI_CHAR_PUNCTS = ['>>>=', '===', '!==', '<<=', '>>=', '&&=', '||=', '??=', '**=', '>>>', '...', '?.', '=>', '++', '--', '&&', '||', '??', '==', '!=', '<=', '>=', '<<', '>>', '**', '+=', '-=', '*=', '/=', '%=', '&=', '^=', '|='] as const;
 
 type TranspilerLoader = 'ts' | 'tsx' | 'jsx';
 // Bun runtime accepts `macro: false` to block macro execution during transformSync; bun-types 1.4.4 omits `| false`.
@@ -49,22 +34,21 @@ type BindingSet = ReadonlySet<string>;
 interface LocalFnInfo {
   readonly parentScope: Scope; readonly bindName?: string; readonly paramStart: number; readonly paramEnd: number;
   readonly singleParam?: string; readonly bodyStart: number; readonly bodyEnd: number; readonly isBlock: boolean;
+  readonly isAsync?: boolean; readonly isGenerator?: boolean;
 }
+type FnCandidate = LocalFnInfo | null;
 interface Scope {
-  readonly bindings: Map<string, BindingSet>; readonly fns: Map<string, readonly LocalFnInfo[]>;
-  readonly parent: Scope | null; readonly isVarScope?: boolean; readonly captured?: ReadonlyMap<string, BindingSet>;
+  readonly bindings: Map<string, BindingSet>; readonly fns: Map<string, readonly FnCandidate[]>;
+  readonly parent: Scope | null; readonly isVarScope?: boolean; readonly captured?: ReadonlyMap<string, BindingSet>; readonly catchParam?: string;
 }
 type PathInspection = 'missing' | 'symlink_ancestor' | 'symlink_leaf' | 'file' | 'directory' | 'other';
 
-const EMPTY_BINDING: BindingSet = new Set();
-const BIND_BUN: BindingSet = new Set(['ns:bun']), BIND_DENO: BindingSet = new Set(['ns:deno']);
-const BIND_CHILD_PROCESS: BindingSet = new Set(['ns:child_process']), BIND_MODULE: BindingSet = new Set(['ns:module']);
-const BIND_REQUIRE: BindingSet = new Set(['fn:require']);
+const EMPTY_BINDING: BindingSet = new Set(), BIND_BUN: BindingSet = new Set(['ns:bun']), BIND_DENO: BindingSet = new Set(['ns:deno']);
+const BIND_CHILD_PROCESS: BindingSet = new Set(['ns:child_process']), BIND_MODULE: BindingSet = new Set(['ns:module']), BIND_REQUIRE: BindingSet = new Set(['fn:require']);
 const GLOBAL_BINDINGS: ReadonlyMap<string, BindingSet> = new Map<string, BindingSet>([
   ['Bun', BIND_BUN], ['Deno', BIND_DENO], ['globalThis', new Set(['ns:global'])], ['require', BIND_REQUIRE],
   ...[...BARE_PROCESS_EXECUTION_SINKS].map((name): [string, BindingSet] => [name, new Set([`sink:${name}`])]),
 ]);
-
 const firstErrorLine = (error: unknown): string => error instanceof Error && error.message.trim().length > 0 ? error.message.split('\n')[0]!.trim() : String(error);
 const normalizePosixRelative = (repoRoot: string, absolutePath: string): string => relative(repoRoot, absolutePath).replaceAll('\\', '/');
 const compareStrings = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
@@ -74,15 +58,10 @@ const isMemberPunct = (tok: Token | undefined): boolean => tok?.kind === 'punct'
 
 function inspectPathWithinRepo(repoRoot: string, repoRelativePath: string): PathInspection {
   const segments = repoRelativePath.split('/').filter(Boolean);
-  let current = repoRoot;
-  for (let i = 0; i < segments.length; i += 1) {
+  for (let i = 0, current = repoRoot; i < segments.length; i += 1) {
     current = resolve(current, segments[i]!);
     let stat;
-    try { stat = lstatSync(current); } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing';
-      throw error;
-    }
+    try { stat = lstatSync(current); } catch (error) { const code = (error as NodeJS.ErrnoException).code; if (code === 'ENOENT' || code === 'ENOTDIR') return 'missing'; throw error; }
     const isLast = i === segments.length - 1;
     if (stat.isSymbolicLink()) return isLast ? 'symlink_leaf' : 'symlink_ancestor';
     if (!isLast) { if (!stat.isDirectory()) return 'missing'; continue; }
@@ -90,7 +69,6 @@ function inspectPathWithinRepo(repoRoot: string, repoRelativePath: string): Path
   }
   return 'missing';
 }
-
 function collectSourceFilesUnderRoot(repoRoot: string, relativeRoot: string, collected: Set<string>): void {
   if (hasExcludedSegment(relativeRoot)) return;
   const kind = inspectPathWithinRepo(repoRoot, relativeRoot);
@@ -106,7 +84,6 @@ function collectSourceFilesUnderRoot(repoRoot: string, relativeRoot: string, col
     }
   }
 }
-
 function filterGitIgnoredFiles(repoRoot: string, files: readonly string[]): readonly string[] {
   if (files.length === 0) return files;
   const inside = gitSpawnSync(['-C', repoRoot, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -120,21 +97,17 @@ function filterGitIgnoredFiles(repoRoot: string, files: readonly string[]): read
   const ignored = new Set(check.stdout.split('\0').filter(Boolean));
   return files.filter((entry) => !ignored.has(entry));
 }
-
 function createCheckoutResolverFs(repoRoot: string): RelativeImportResolverFs {
   const fileCache = new Map<string, boolean>(), textCache = new Map<string, string | null>();
   const isFile = (path: string): boolean => { let ok = fileCache.get(path); if (ok === undefined) fileCache.set(path, ok = inspectPathWithinRepo(repoRoot, path) === 'file'); return ok; };
   const readFile = (path: string): string | null => { let text = textCache.get(path); if (text === undefined) textCache.set(path, text = isFile(path) ? readFileSync(resolve(repoRoot, path), 'utf8') : null); return text; };
   return { isFile, readFile };
 }
-
 function readIdentAt(source: string, start: number): number {
-  const firstCp = source.codePointAt(start);
-  if (firstCp === undefined) return start;
-  const first = String.fromCodePoint(firstCp);
-  if (!UNICODE_ID_START.test(first)) return start;
+  const firstCp = source.codePointAt(start); if (firstCp === undefined) return start;
+  const first = String.fromCodePoint(firstCp); if (!UNICODE_ID_START.test(first)) return start;
   let i = start + first.length;
-  while (i < source.length) { const ch = String.fromCodePoint(source.codePointAt(i)!); if (!UNICODE_ID_PART.test(ch)) break; i += ch.length; }
+  for (let ch; i < source.length && UNICODE_ID_PART.test(ch = String.fromCodePoint(source.codePointAt(i)!)); ) i += ch.length;
   return i;
 }
 
@@ -413,10 +386,12 @@ function extractSourceImportsAndLineHints(tokens: readonly Token[]): { readonly 
 }
 
 const mergeBinding = (a: BindingSet, b: BindingSet): BindingSet => a.size === 0 ? b : b.size === 0 ? a : a === b ? a : new Set([...a, ...b]);
-const mergeFns = (a?: readonly LocalFnInfo[], b?: readonly LocalFnInfo[]): readonly LocalFnInfo[] | undefined =>
-  !a?.length ? (b?.length ? b : undefined) : !b?.length ? a : [...a, ...b.filter((fn) => !a.some((x) => x.bodyStart === fn.bodyStart))];
-const makeScope = (parent: Scope | null, isVarScope = false, captured?: ReadonlyMap<string, BindingSet>): Scope => ({ bindings: new Map(), fns: new Map(), parent, isVarScope, captured });
-const varScopeOf = (scope: Scope): Scope => { for (let c: Scope | null = scope; c !== null; c = c.parent) if (c.isVarScope) return c; return scope; };
+const mergeFns = (a?: readonly FnCandidate[], b?: readonly FnCandidate[]): readonly FnCandidate[] | undefined =>
+  !a?.length ? (b?.length ? b : undefined) : !b?.length ? a : [...a, ...b.filter((fn) => !a.some((x) => (x?.bodyStart ?? -1) === (fn?.bodyStart ?? -1)))];
+const combineFns = (a?: readonly FnCandidate[], b?: readonly FnCandidate[]): readonly FnCandidate[] | undefined =>
+  !a?.length && !b?.length ? undefined : mergeFns(a?.length ? a : [null], b?.length ? b : [null]);
+const makeScope = (parent: Scope | null, isVarScope = false, captured?: ReadonlyMap<string, BindingSet>, catchParam?: string): Scope => ({ bindings: new Map(), fns: new Map(), parent, isVarScope, captured, catchParam });
+const varTargetScope = (scope: Scope, name: string): Scope => { for (let c: Scope | null = scope; c !== null; c = c.parent) if (c.catchParam === name || c.isVarScope) return c; return scope; };
 const moduleNamespaceBinding = (spec: string): BindingSet => spec === 'bun' ? BIND_BUN : spec === 'child_process' || spec === 'node:child_process' ? BIND_CHILD_PROCESS : spec === 'module' || spec === 'node:module' ? BIND_MODULE : EMPTY_BINDING;
 
 function memberBinding(base: BindingSet, prop: string): BindingSet {
@@ -432,25 +407,20 @@ function memberBinding(base: BindingSet, prop: string): BindingSet {
   }
   return out ?? EMPTY_BINDING;
 }
-
 function lookupScope(scope: Scope, name: string): BindingSet {
   let extra: BindingSet = EMPTY_BINDING;
   for (let c: Scope | null = scope; c !== null; c = c.parent) {
     const f = c.bindings.get(name); if (f !== undefined) return mergeBinding(f, extra);
     const cap = c.captured?.get(name); if (cap !== undefined) extra = mergeBinding(extra, cap);
   }
-  const g = GLOBAL_BINDINGS.get(name);
-  return g !== undefined ? mergeBinding(g, extra) : extra;
+  const g = GLOBAL_BINDINGS.get(name); return g !== undefined ? mergeBinding(g, extra) : extra;
 }
-
-function lookupFns(scope: Scope, name: string): readonly LocalFnInfo[] | undefined {
+function lookupFns(scope: Scope, name: string): readonly FnCandidate[] | undefined {
   for (let c: Scope | null = scope; c !== null; c = c.parent) { const f = c.fns.get(name); if (f !== undefined) return f; if (c.bindings.has(name)) return undefined; }
   return undefined;
 }
-
 function captureBindings(scope: Scope): ReadonlyMap<string, BindingSet> | undefined {
-  const seen = new Set<string>();
-  let captured: Map<string, BindingSet> | undefined;
+  const seen = new Set<string>(); let captured: Map<string, BindingSet> | undefined;
   for (let c: Scope | null = scope; c !== null; c = c.parent) {
     for (const [k, v] of c.bindings) if (!seen.has(k)) { seen.add(k); if (v.size > 0) (captured ??= new Map()).set(k, v); }
     if (c.captured) for (const [k, v] of c.captured) if (!seen.has(k) && v.size > 0) (captured ??= new Map()).set(k, mergeBinding(captured?.get(k) ?? EMPTY_BINDING, v));
@@ -466,12 +436,13 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
   const emittedSinks = new Map<number, { readonly sinks: Set<string>; readonly hintKey: string; readonly rankToken: number }>();
   const allCallTokens = new Map<string, Set<number>>(), preParsedImports = new Map<number, number>(), activeFns = new Set<number>();
   const deferredBodies: Array<{ readonly scope: Scope; readonly start: number; readonly end: number }> = [];
-  let pos = 0, limit = tokens.length, weakDepth = 0, inlineCount = 0;
-  let activeRootScope: Scope | null = null, currentReturn: ExprVal | null = null, bindMode: 'decl' | 'assign' | 'var' = 'decl';
+  let pos = 0, limit = tokens.length, weakDepth = 0, inlineCount = 0, awaitingTopCall = false, inUnawaitedAsync = false;
+  let activeRootScope: Scope | null = null, currentReturn: ExprVal | null = null, bindMode: 'decl' | 'assign' | 'var' | 'param' = 'decl';
+  let activeExitSnapshots: ScopeSnapshot[] | null = null, inlineSnapRoots: readonly (Scope | null | undefined)[] = [];
 
-  type ExprVal = { readonly binding: BindingSet; readonly hintKey: string; readonly recv: string; readonly identName?: string; readonly elements?: readonly ExprVal[]; readonly fns?: readonly LocalFnInfo[]; readonly chainedToken?: number };
-  const NONE: ExprVal = { binding: EMPTY_BINDING, hintKey: '', recv: '' };
-  type ScopeSnapshot = Map<Scope, { readonly b: Map<string, BindingSet>; readonly f: Map<string, readonly LocalFnInfo[]> }>;
+  type ExprVal = { readonly binding: BindingSet; readonly hintKey: string; readonly recv: string; readonly identName?: string; readonly elements?: readonly ExprVal[]; readonly fns?: readonly FnCandidate[]; readonly chainedToken?: number };
+  const NONE: ExprVal = { binding: EMPTY_BINDING, hintKey: '', recv: '' }, UNSET_RETURN: ExprVal = { binding: EMPTY_BINDING, hintKey: '', recv: '' };
+  type ScopeSnapshot = Map<Scope, { readonly b: Map<string, BindingSet>; readonly f: Map<string, readonly FnCandidate[]> }>;
 
   const peek = (offset = 0): Token | undefined => tokens[pos + offset];
   const isPunct = (v: string, offset = 0): boolean => peek(offset)?.kind === 'punct' && peek(offset)!.value === v;
@@ -485,24 +456,33 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
     return limit;
   };
   const withBound = <T>(bound: number, fn: () => T): T => { const prev = limit; limit = bound; try { return fn(); } finally { limit = prev; } };
-  const withBindMode = <T>(mode: 'decl' | 'assign' | 'var', fn: () => T): T => { const prev = bindMode; bindMode = mode; try { return fn(); } finally { bindMode = prev; } };
+  const withBindMode = <T>(mode: 'decl' | 'assign' | 'var' | 'param', fn: () => T): T => { const prev = bindMode; bindMode = mode; try { return fn(); } finally { bindMode = prev; } };
   const inDelimited = (open: string, close: string, fn: () => void): void => { const c = matchClose(open, close); pos += 1; withBound(c, fn); pos = Math.min(c + 1, limit); };
-  const snapshotScopes = (scope: Scope): ScopeSnapshot => { const s: ScopeSnapshot = new Map(); for (let c: Scope | null = scope; c !== null; c = c.parent) s.set(c, { b: new Map(c.bindings), f: new Map(c.fns) }); return s; };
+  const snapshotScopes = (...roots: Array<Scope | null | undefined>): ScopeSnapshot => {
+    const s: ScopeSnapshot = new Map();
+    for (const root of roots) for (let c: Scope | null = root ?? null; c !== null && !s.has(c); c = c.parent) s.set(c, { b: new Map(c.bindings), f: new Map(c.fns) });
+    return s;
+  };
   const restoreScopes = (snap: ScopeSnapshot): void => { for (const [s, sv] of snap) { s.bindings.clear(); for (const [k, v] of sv.b) s.bindings.set(k, v); s.fns.clear(); for (const [k, v] of sv.f) s.fns.set(k, v); } };
   const mergeScopes = (snap: ScopeSnapshot): void => {
     for (const [s, sv] of snap) {
-      for (const [k, v] of sv.b) { const cur = s.bindings.get(k); s.bindings.set(k, cur !== undefined ? mergeBinding(cur, v) : v); }
-      for (const [k, v] of sv.f) { const m = mergeFns(s.fns.get(k), v); if (m) s.fns.set(k, m); }
+      for (const k of new Set([...s.bindings.keys(), ...sv.b.keys()])) {
+        const curB = s.bindings.get(k), snapB = sv.b.get(k);
+        if (curB !== undefined && snapB !== undefined) s.bindings.set(k, mergeBinding(curB, snapB));
+        else if (snapB !== undefined) s.bindings.set(k, snapB);
+        const cf = combineFns(s.fns.get(k), sv.f.get(k));
+        if (cf) s.fns.set(k, cf);
+      }
     }
   };
   const isInsideActiveRoot = (target: Scope): boolean => { if (activeRootScope === null) return true; for (let c: Scope | null = target; c !== null; c = c.parent) if (c === activeRootScope) return true; return false; };
-  const writeBinding = (target: Scope, name: string, binding: BindingSet, fns: readonly LocalFnInfo[] | undefined, weak: boolean): void => {
+  const writeBinding = (target: Scope, name: string, binding: BindingSet, fns: readonly FnCandidate[] | undefined, weak: boolean): void => {
     const prev = target.bindings.get(name), isWeak = weak || weakDepth > 0 || !isInsideActiveRoot(target);
     target.bindings.set(name, isWeak && prev !== undefined ? mergeBinding(prev, binding) : binding);
-    const nextFns = isWeak ? mergeFns(target.fns.get(name), fns) : fns;
-    if (nextFns && nextFns.length > 0) target.fns.set(name, nextFns); else if (!isWeak) target.fns.delete(name);
+    const nextFns = isWeak ? (prev !== undefined ? combineFns(target.fns.get(name), fns) : fns) : fns;
+    if (nextFns?.length) target.fns.set(name, nextFns); else if (!isWeak) target.fns.delete(name);
   };
-  const updateScopeBinding = (scope: Scope, name: string, binding: BindingSet, weak = false, fns?: readonly LocalFnInfo[]): void => {
+  const updateScopeBinding = (scope: Scope, name: string, binding: BindingSet, weak = false, fns?: readonly FnCandidate[]): void => {
     for (let c: Scope | null = scope; c !== null; c = c.parent) if (c.bindings.has(name)) { writeBinding(c, name, binding, fns, weak); return; }
   };
   const recordCallToken = (hintKey: string, tokIdx: number): void => { if (!hintKey) return; let s = allCallTokens.get(hintKey); if (!s) allCallTokens.set(hintKey, s = new Set()); s.add(tokIdx); };
@@ -518,36 +498,41 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
     return args;
   };
   const combineExpr = (a: ExprVal, b: ExprVal, preferB: boolean): ExprVal => ({
-    binding: mergeBinding(a.binding, b.binding), hintKey: preferB ? (b.binding.size > 0 ? b.hintKey : a.hintKey) : (a.binding.size > 0 ? a.hintKey : b.hintKey), recv: '', fns: mergeFns(a.fns, b.fns),
+    binding: mergeBinding(a.binding, b.binding), hintKey: preferB ? (b.binding.size > 0 ? b.hintKey : a.hintKey) : (a.binding.size > 0 ? a.hintKey : b.hintKey), recv: '', fns: combineFns(a.fns, b.fns),
   });
 
-  const bindPattern = (scope: Scope, src: ExprVal): void => {
+  const bindPattern = (scope: Scope, src: ExprVal, nested = false): void => {
     const isRest = isPunct('...'); if (isRest) pos += 1;
     const tok = peek(); if (!tok || pos >= limit) return;
-    const evalDef = (): ExprVal => withBindMode('decl', () => parseExpression(scope, false));
-    const assignOrSet = (name: string, b: BindingSet, fns?: readonly LocalFnInfo[]): void => {
+    const evalDef = (cond: boolean): ExprVal => {
+      const pre = cond ? snapshotScopes(scope) : null;
+      const v = withBindMode('decl', () => parseExpression(scope, false));
+      if (pre !== null) mergeScopes(pre);
+      return v;
+    };
+    const assignOrSet = (name: string, b: BindingSet, fns?: readonly FnCandidate[]): void => {
       if (bindMode === 'assign') updateScopeBinding(scope, name, b, false, fns);
-      else if (bindMode === 'var') writeBinding(varScopeOf(scope), name, b, fns, false);
-      else { scope.bindings.set(name, b); if (fns && fns.length > 0) scope.fns.set(name, fns); else scope.fns.delete(name); }
+      else if (bindMode === 'var') writeBinding(varTargetScope(scope, name), name, b, fns, false);
+      else { scope.bindings.set(name, b); if (fns?.length) scope.fns.set(name, fns); else scope.fns.delete(name); }
     };
     if (tok.kind === 'ident') {
-      if (bindMode === 'assign' && (isPunct('.', 1) || isPunct('[', 1))) { withBindMode('decl', () => { parseMemberChain(scope, false); if (pos < limit && isPunct('=')) { pos += 1; parseExpression(scope, false); } }); return; }
+      if (bindMode === 'assign' && (isPunct('.', 1) || isPunct('[', 1))) { withBindMode('decl', () => { parseMemberChain(scope, false); if (pos < limit && isPunct('=')) { pos += 1; evalDef(true); } }); return; }
       pos += 1; let effB = src.binding, effFns = src.fns;
-      if (pos < limit && isPunct('=')) { pos += 1; const def = evalDef(); effB = mergeBinding(effB, def.binding); effFns = mergeFns(effFns, def.fns); }
+      if (pos < limit && isPunct('=')) { pos += 1; const isDef = nested || bindMode === 'param', def = evalDef(isDef); effB = mergeBinding(effB, def.binding); effFns = isDef ? combineFns(effFns, def.fns) : def.fns; }
       assignOrSet(tok.value, effB, effFns); return;
     }
     if (!isPunct('{') && !isPunct('[')) return;
     const isObj = isPunct('{'), close = matchClose(isObj ? '{' : '[', isObj ? '}' : ']');
     let effB = src.binding, effElems = src.elements, afterDef = -1;
     if (close + 1 < limit && tokens[close + 1]?.kind === 'punct' && tokens[close + 1]!.value === '=') {
-      const saved = pos; pos = close + 2; const def = evalDef(); afterDef = pos; pos = saved;
+      const saved = pos; pos = close + 2; const def = evalDef(nested || bindMode === 'param'); afterDef = pos; pos = saved;
       effB = mergeBinding(effB, def.binding); effElems = def.elements ?? effElems;
     }
     if (isObj) {
       inDelimited('{', '}', () => {
         while (pos < limit) {
           const b = pos;
-          if (isPunct('...')) { pos += 1; bindPattern(scope, NONE); }
+          if (isPunct('...')) { pos += 1; bindPattern(scope, NONE, true); }
           else {
             let propName: string | null = null;
             if (isPunct('[')) {
@@ -557,14 +542,14 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
             } else if (peek()?.kind === 'ident' || peek()?.kind === 'string' || peek()?.kind === 'number') { propName = peek()!.value; pos += 1; }
             else { pos += 1; continue; }
             const member = propName !== null ? memberBinding(effB, propName) : EMPTY_BINDING;
-            if (isPunct(':')) { pos += 1; bindPattern(scope, { ...NONE, binding: member }); }
+            if (isPunct(':')) { pos += 1; bindPattern(scope, { ...NONE, binding: member }, true); }
             else if (propName !== null) {
-              let mb = member, mf: readonly LocalFnInfo[] | undefined;
-              if (isPunct('=')) { pos += 1; const def = evalDef(); mb = mergeBinding(mb, def.binding); mf = def.fns; }
+              let mb = member, mf: readonly FnCandidate[] | undefined;
+              if (isPunct('=')) { pos += 1; const def = evalDef(true); mb = mergeBinding(mb, def.binding); mf = combineFns(undefined, def.fns); }
               assignOrSet(propName, mb, mf);
             }
           }
-          if (isPunct('=')) { pos += 1; evalDef(); }
+          if (isPunct('=')) { pos += 1; evalDef(true); }
           if (isPunct(',')) pos += 1;
           if (pos === b) pos += 1;
         }
@@ -574,9 +559,9 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
         for (let elemIdx = 0; pos < limit; ) {
           const b = pos;
           if (isPunct(',')) { pos += 1; elemIdx += 1; continue; }
-          bindPattern(scope, isRest ? NONE : (effElems?.[elemIdx] ?? NONE));
+          bindPattern(scope, isRest ? NONE : (effElems?.[elemIdx] ?? NONE), true);
           elemIdx += 1;
-          if (isPunct('=')) { pos += 1; evalDef(); }
+          if (isPunct('=')) { pos += 1; evalDef(true); }
           if (isPunct(',')) pos += 1;
           if (pos === b) pos += 1;
         }
@@ -590,51 +575,59 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
     if (fnInfo.singleParam !== undefined) { const a = args?.[0]; fnScope.bindings.set(fnInfo.singleParam, a?.binding ?? EMPTY_BINDING); if (a?.fns) fnScope.fns.set(fnInfo.singleParam, a.fns); return; }
     if (fnInfo.paramStart < 0) return;
     const savedPos = pos;
-    withBound(fnInfo.paramEnd, () => withBindMode('decl', () => {
+    withBound(fnInfo.paramEnd, () => withBindMode('param', () => {
       pos = fnInfo.paramStart;
       for (let argIdx = 0; pos < limit; argIdx += 1) { const b = pos; bindPattern(fnScope, args?.[argIdx] ?? NONE); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; }
     }));
     pos = savedPos;
   };
 
-  const deferFunction = (parentScope: Scope, bindName?: string, singleParam?: string): LocalFnInfo => {
+  const deferFunction = (parentScope: Scope, bindName?: string, singleParam?: string, isAsync = false, isGenerator = false): LocalFnInfo => {
     let paramStart = -1, paramEnd = -1;
     if (singleParam === undefined && isPunct('(')) { paramStart = pos + 1; paramEnd = matchClose('(', ')'); pos = Math.min(paramEnd + 1, limit); }
     if (isPunct('=>')) pos += 1;
     const isBlock = isPunct('{'), fnScope = makeScope(parentScope, true, captureBindings(parentScope));
-    if (isBlock) {
-      const close = matchClose('{', '}'), bodyStart = pos + 1; pos = Math.min(close + 1, limit);
-      const info: LocalFnInfo = { parentScope, bindName, paramStart, paramEnd, singleParam, bodyStart, bodyEnd: close, isBlock: true };
-      bindParams(fnScope, info); deferredBodies.push({ scope: fnScope, start: bodyStart, end: close }); return info;
-    }
-    const bodyStart = pos, stub: LocalFnInfo = { parentScope, bindName, paramStart, paramEnd, singleParam, bodyStart, bodyEnd: pos, isBlock: false };
-    bindParams(fnScope, stub);
-    const prevRoot = activeRootScope, prevRet = currentReturn; activeRootScope = fnScope; currentReturn = null;
-    try { parseExpression(fnScope, false); } finally { activeRootScope = prevRoot; currentReturn = prevRet; }
-    return { ...stub, bodyEnd: pos };
+    const snap = snapshotScopes(parentScope, ...inlineSnapRoots), prevRoot = activeRootScope, prevRet = currentReturn, prevExit = activeExitSnapshots, prevAsync = inUnawaitedAsync;
+    activeRootScope = fnScope; currentReturn = null; activeExitSnapshots = null; inUnawaitedAsync = false;
+    try {
+      if (isBlock) {
+        const close = matchClose('{', '}'), bodyStart = pos + 1; pos = Math.min(close + 1, limit);
+        const info: LocalFnInfo = { parentScope, bindName, paramStart, paramEnd, singleParam, bodyStart, bodyEnd: close, isBlock: true, isAsync, isGenerator };
+        bindParams(fnScope, info); deferredBodies.push({ scope: fnScope, start: bodyStart, end: close }); return info;
+      }
+      const bodyStart = pos, stub: LocalFnInfo = { parentScope, bindName, paramStart, paramEnd, singleParam, bodyStart, bodyEnd: pos, isBlock: false, isAsync, isGenerator };
+      bindParams(fnScope, stub); parseExpression(fnScope, false);
+      return { ...stub, bodyEnd: pos };
+    } finally { restoreScopes(snap); activeRootScope = prevRoot; currentReturn = prevRet; activeExitSnapshots = prevExit; inUnawaitedAsync = prevAsync; }
   };
 
-  const invokeLocalFn = (fnInfo: LocalFnInfo, args: readonly ExprVal[]): ExprVal => {
-    if (activeFns.has(fnInfo.bodyStart) || activeFns.size >= 4 || inlineCount >= 64) return NONE;
+  const invokeLocalFn = (fnInfo: LocalFnInfo, args: readonly ExprVal[], callerScope: Scope, isAwaited: boolean): ExprVal => {
+    if (fnInfo.isGenerator || activeFns.has(fnInfo.bodyStart) || activeFns.size >= 4 || inlineCount >= 64) return NONE;
     activeFns.add(fnInfo.bodyStart); inlineCount += 1;
-    const savedPos = pos, prevRet = currentReturn, callScope = makeScope(fnInfo.parentScope, true, captureBindings(fnInfo.parentScope));
+    const savedPos = pos, prevRet = currentReturn, prevExit = activeExitSnapshots, prevRoots = inlineSnapRoots, prevAsync = inUnawaitedAsync;
+    const callScope = makeScope(fnInfo.parentScope, true, captureBindings(fnInfo.parentScope)), exitSnaps: ScopeSnapshot[] = [];
     let ret: ExprVal = NONE;
+    activeExitSnapshots = exitSnaps; inlineSnapRoots = [callerScope, fnInfo.parentScope]; inUnawaitedAsync = Boolean(fnInfo.isAsync && !isAwaited);
     try {
       bindParams(callScope, fnInfo, args);
-      if (fnInfo.isBlock) { currentReturn = NONE; parseStatementList(callScope, fnInfo.bodyStart, fnInfo.bodyEnd); ret = currentReturn; }
+      if (fnInfo.isBlock) { currentReturn = UNSET_RETURN; parseStatementList(callScope, fnInfo.bodyStart, fnInfo.bodyEnd); ret = currentReturn === UNSET_RETURN ? NONE : currentReturn; }
       else { currentReturn = null; withBound(fnInfo.bodyEnd, () => { pos = fnInfo.bodyStart; ret = parseExpression(callScope, false); }); }
-    } finally { pos = savedPos; currentReturn = prevRet; activeFns.delete(fnInfo.bodyStart); }
-    return ret;
+      for (const snap of exitSnaps) mergeScopes(snap);
+    } finally { pos = savedPos; currentReturn = prevRet; activeExitSnapshots = prevExit; inlineSnapRoots = prevRoots; inUnawaitedAsync = prevAsync; activeFns.delete(fnInfo.bodyStart); }
+    return fnInfo.isAsync && !isAwaited ? NONE : ret;
   };
 
-  const skipMemberModifiers = (allowStatic: boolean): void => {
+  const skipMemberModifiers = (allowStatic: boolean): boolean => {
+    let sawStatic = false;
     while (pos < limit) {
       if (isPunct('*')) { pos += 1; continue; }
-      const isMod = (allowStatic && isIdent('static')) || isIdent('async') || isIdent('get') || isIdent('set');
+      const isStatic = allowStatic && isIdent('static'), isMod = isStatic || isIdent('async') || isIdent('get') || isIdent('set');
       if (!isMod || isPunct('(', 1) || isPunct('=', 1) || isPunct(';', 1) || isPunct('}', 1) || isPunct(':', 1) || isPunct(',', 1)) break;
       if (isIdent('async') && peek(1) !== undefined && peek(1)!.line !== peek()!.line) break;
+      if (isStatic) sawStatic = true;
       pos += 1;
     }
+    return sawStatic;
   };
 
   const parseClassBody = (parentScope: Scope): void => {
@@ -644,11 +637,12 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
       while (pos < limit) {
         const b = pos; if (isPunct(';')) { pos += 1; continue; }
         if (isIdent('static') && isPunct('{', 1)) { pos += 1; const sb = matchClose('{', '}'); deferredBodies.push({ scope: makeScope(parentScope, true, captureBindings(parentScope)), start: pos + 1, end: sb }); pos = Math.min(sb + 1, limit); continue; }
-        skipMemberModifiers(true);
+        const isStatic = skipMemberModifiers(true);
         if (isPunct('[')) inDelimited('[', ']', () => scanExprSpan(parentScope));
         else if (peek()?.kind === 'ident' || peek()?.kind === 'string' || peek()?.kind === 'number' || isPunct('#')) { if (isPunct('#')) pos += 1; if (pos < limit) pos += 1; }
         else { pos += 1; continue; }
-        if (isPunct('(')) deferFunction(parentScope); else if (isPunct('=')) { pos += 1; parseExpression(parentScope, false); }
+        if (isPunct('(')) deferFunction(parentScope);
+        else if (isPunct('=')) { pos += 1; const snap = isStatic ? null : snapshotScopes(parentScope, ...inlineSnapRoots); try { parseExpression(parentScope, false); } finally { if (snap) restoreScopes(snap); } }
         if (pos === b) pos += 1;
       }
     });
@@ -669,15 +663,15 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
   const parsePrimary = (scope: Scope): ExprVal => {
     const tok = peek(); if (!tok || pos >= limit) return NONE;
     if (isArrowStart()) {
-      if (isIdent('async')) pos += 1;
-      if (peek()?.kind === 'ident' && isPunct('=>', 1)) { const p = peek()!.value; pos += 1; return { ...NONE, fns: [deferFunction(scope, undefined, p)] }; }
-      return { ...NONE, fns: [deferFunction(scope)] };
+      const isAsync = isIdent('async'); if (isAsync) pos += 1;
+      if (peek()?.kind === 'ident' && isPunct('=>', 1)) { const p = peek()!.value; pos += 1; return { ...NONE, fns: [deferFunction(scope, undefined, p, isAsync)] }; }
+      return { ...NONE, fns: [deferFunction(scope, undefined, undefined, isAsync)] };
     }
     if ((isIdent('async') && isIdent('function', 1)) || isIdent('function')) {
-      if (isIdent('async')) pos += 1;
-      pos += 1; if (isPunct('*')) pos += 1;
+      const isAsync = isIdent('async'); if (isAsync) pos += 1;
+      pos += 1; const isGen = isPunct('*'); if (isGen) pos += 1;
       const fnName = peek()?.kind === 'ident' ? (pos += 1, tokens[pos - 1]!.value) : undefined;
-      return { ...NONE, fns: [deferFunction(scope, fnName)] };
+      return { ...NONE, fns: [deferFunction(scope, fnName, undefined, isAsync, isGen)] };
     }
     if (isIdent('class')) { pos += 1; const cs = makeScope(scope); if (peek()?.kind === 'ident' && !isIdent('extends')) { cs.bindings.set(peek()!.value, EMPTY_BINDING); pos += 1; } parseClassBody(cs); return NONE; }
     if (isIdent('new')) {
@@ -688,8 +682,12 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
       return NONE;
     }
     if (isIdent('await') || isIdent('typeof') || isIdent('void') || isIdent('delete') || isIdent('yield')) {
-      const keep = isIdent('await'); pos += 1; if (isPunct('*')) pos += 1;
-      const inner = parseUnaryAndPostfix(scope); return keep ? inner : NONE;
+      const isAwait = isIdent('await'); pos += 1; if (isPunct('*')) pos += 1;
+      const prevAw = awaitingTopCall; awaitingTopCall = isAwait;
+      let inner: ExprVal;
+      try { inner = parseUnaryAndPostfix(scope); } finally { awaitingTopCall = prevAw; }
+      if (isAwait && inUnawaitedAsync && activeExitSnapshots !== null) activeExitSnapshots.push(snapshotScopes(...inlineSnapRoots));
+      return isAwait ? inner : NONE;
     }
     if (isPunct('(')) {
       let last: ExprVal = NONE;
@@ -737,7 +735,7 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
   };
 
   const parseMemberChain = (scope: Scope, allowCalls: boolean): ExprVal => {
-    const startToken = peek();
+    const startToken = peek(), awaitedChain = awaitingTopCall; awaitingTopCall = false;
     let current = parsePrimary(scope), isBareImport = startToken?.kind === 'ident' && startToken.value === 'import';
     while (pos < limit) {
       if ((isPunct('.') || isPunct('?.')) && peek(1)?.kind === 'ident') {
@@ -753,13 +751,26 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
         const callTok = pos, close = matchClose('(', ')'), firstArg = tokens[pos + 1], rankTok = current.chainedToken ?? callTok;
         const firstArgLit = (firstArg?.kind === 'string' || firstArg?.kind === 'template') && (pos + 2 === close || (tokens[pos + 2]?.kind === 'punct' && tokens[pos + 2]!.value === ',')) ? firstArg.value : null;
         if (current.chainedToken === undefined) recordCallToken(current.hintKey, callTok);
-        let callBinding: BindingSet = EMPTY_BINDING, nextHint = '', nextChained: number | undefined, callFns: readonly LocalFnInfo[] | undefined, callElems: readonly ExprVal[] | undefined;
+        let callBinding: BindingSet = EMPTY_BINDING, nextHint = '', nextChained: number | undefined, callFns: readonly FnCandidate[] | undefined, callElems: readonly ExprVal[] | undefined;
         if (isBareImport && firstArgLit !== null) { runtimeCallByToken.set(callTok, { specifier: firstArgLit, kind: 'dynamic-import', hintKey: '', rankToken: callTok }); callBinding = mergeBinding(callBinding, moduleNamespaceBinding(firstArgLit)); }
         if (current.binding.has('fn:require') && firstArgLit !== null) { runtimeCallByToken.set(callTok, { specifier: firstArgLit, kind: 'require-call', hintKey: current.hintKey, rankToken: rankTok }); callBinding = mergeBinding(callBinding, moduleNamespaceBinding(firstArgLit)); }
         if (current.binding.has('fn:createRequire')) { callBinding = mergeBinding(callBinding, BIND_REQUIRE); nextHint = current.hintKey; nextChained = rankTok; }
         emitSinkCalls(current.binding, current.hintKey, callTok, rankTok);
         let args: ExprVal[] = []; inDelimited('(', ')', () => { args = collectArgExprs(scope); });
-        if (current.fns) for (const fnInfo of current.fns) { const rv = invokeLocalFn(fnInfo, args); callBinding = mergeBinding(callBinding, rv.binding); callFns = mergeFns(callFns, rv.fns); if (rv.elements) callElems = rv.elements; }
+        if (current.fns?.length) {
+          const isAwaited = awaitedChain && !inUnawaitedAsync && !(isPunct('.') || isPunct('?.') || isPunct('[') || isPunct('(') || peek()?.kind === 'template' || peek()?.kind === 'template_head');
+          const snapRoots = [scope, ...current.fns.map((f) => f?.parentScope)];
+          const pre = current.fns.length > 1 ? snapshotScopes(...snapRoots) : null, postSnaps: ScopeSnapshot[] = [];
+          let firstFn = true;
+          for (const fnInfo of current.fns) {
+            if (pre !== null) restoreScopes(pre);
+            const rv = fnInfo !== null ? invokeLocalFn(fnInfo, args, scope, isAwaited) : NONE;
+            callBinding = mergeBinding(callBinding, rv.binding); callFns = firstFn ? rv.fns : combineFns(callFns, rv.fns); firstFn = false;
+            if (rv.elements) callElems = rv.elements;
+            if (pre !== null) postSnaps.push(snapshotScopes(...snapRoots));
+          }
+          if (postSnaps.length > 0) { restoreScopes(postSnaps[0]!); for (let i = 1; i < postSnaps.length; i += 1) mergeScopes(postSnaps[i]!); }
+        }
         current = { binding: callBinding, hintKey: nextHint, recv: '', elements: callElems, fns: callFns, chainedToken: nextChained };
       } else if (allowCalls && (peek()?.kind === 'template' || peek()?.kind === 'template_head')) {
         const callTok = pos, rankTok = current.chainedToken ?? callTok, isHead = peek()!.kind === 'template_head';
@@ -894,7 +905,7 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
       const isVar = isIdent('var'); pos += 1;
       while (pos < limit && !isPunct(';')) {
         const patStart = pos;
-        if (isVar && peek()?.kind === 'ident' && !isPunct('=', 1)) { const t = varScopeOf(scope); if (!t.bindings.has(peek()!.value)) t.bindings.set(peek()!.value, EMPTY_BINDING); pos += 1; }
+        if (isVar && peek()?.kind === 'ident' && !isPunct('=', 1)) { const t = varTargetScope(scope, peek()!.value); if (!t.bindings.has(peek()!.value)) t.bindings.set(peek()!.value, EMPTY_BINDING); pos += 1; }
         else withBindMode(isVar ? 'var' : 'decl', () => bindPattern(scope, NONE));
         if (pos === patStart) pos += 1;
         if (isPunct(',')) pos += 1; else break;
@@ -903,17 +914,20 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
       return;
     }
     if ((isIdent('async') && isIdent('function', 1)) || isIdent('function')) {
-      if (isIdent('async')) pos += 1;
-      pos += 1; if (isPunct('*')) pos += 1;
-      const fnName = peek()?.kind === 'ident' ? (pos += 1, tokens[pos - 1]!.value) : undefined, info = deferFunction(scope);
+      const isAsync = isIdent('async'); if (isAsync) pos += 1;
+      pos += 1; const isGen = isPunct('*'); if (isGen) pos += 1;
+      const fnName = peek()?.kind === 'ident' ? (pos += 1, tokens[pos - 1]!.value) : undefined, info = deferFunction(scope, undefined, undefined, isAsync, isGen);
       if (fnName) { scope.bindings.set(fnName, EMPTY_BINDING); scope.fns.set(fnName, [info]); }
       return;
     }
     if (isIdent('class')) { pos += 1; if (peek()?.kind === 'ident' && !isIdent('extends')) { scope.bindings.set(peek()!.value, EMPTY_BINDING); pos += 1; } parseClassBody(scope); return; }
     if (isPunct('{')) { const c = matchClose('{', '}'); parseStatementList(makeScope(scope), pos + 1, c); pos = Math.min(c + 1, limit); return; }
     if (isIdent('for') || isIdent('catch')) {
-      const isCatch = isIdent('catch'); pos += 1; if (!isCatch && isIdent('await')) pos += 1;
-      const pre = isCatch ? null : snapshotScopes(scope), inner = makeScope(scope);
+      const isCatch = isIdent('catch'); pos += 1;
+      if (!isCatch && isIdent('await')) { pos += 1; if (inUnawaitedAsync && activeExitSnapshots !== null) activeExitSnapshots.push(snapshotScopes(...inlineSnapRoots)); }
+      const pre = isCatch ? null : snapshotScopes(scope);
+      const catchParam = isCatch && isPunct('(') && peek(1)?.kind === 'ident' && isPunct(')', 2) ? peek(1)!.value : undefined;
+      const inner = makeScope(scope, false, undefined, catchParam);
       if (isPunct('(')) {
         if (isCatch) inDelimited('(', ')', () => { while (pos < limit) { const b = pos; withBindMode('decl', () => bindPattern(inner, NONE)); if (pos === b) pos += 1; } });
         else { const c = matchClose('(', ')'); parseStatementList(inner, pos + 1, c); pos = Math.min(c + 1, limit); }
@@ -943,10 +957,13 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
     }
     if (isIdent('do')) { pos += 1; if (pos < limit) parseOneStatement(scope); if (isIdent('while')) { pos += 1; if (isPunct('(')) inDelimited('(', ')', () => scanExprSpan(scope)); } if (isPunct(';')) pos += 1; return; }
     if (isIdent('else') || isIdent('finally') || isIdent('default') || isIdent('debugger') || isIdent('break') || isIdent('continue') || isIdent('case') || isIdent('return') || isIdent('throw')) {
-      const isRet = isIdent('return'), takesExpr = isRet || isIdent('case') || isIdent('throw'), takesLabel = isIdent('break') || isIdent('continue');
+      const kwLine = peek()!.line, isRet = isIdent('return'), isThrow = isIdent('throw'), takesExpr = isRet || isThrow || isIdent('case'), takesLabel = isIdent('break') || isIdent('continue');
       pos += 1;
-      if (takesExpr && !isPunct(';') && !isPunct('}') && !isPunct(':')) { const val = parseExpression(scope, true); if (isRet && currentReturn !== null) currentReturn = combineExpr(currentReturn, val, true); }
-      else if (takesLabel && peek()?.kind === 'ident') pos += 1;
+      let val: ExprVal = NONE;
+      if (takesExpr && !isPunct(';') && !isPunct('}') && !isPunct(':') && (!(isRet || isThrow) || peek()?.line === kwLine)) val = parseExpression(scope, true);
+      else if (takesLabel && peek()?.kind === 'ident' && peek()!.line === kwLine) pos += 1;
+      if (isRet && currentReturn !== null) currentReturn = currentReturn === UNSET_RETURN ? val : combineExpr(currentReturn, val, true);
+      if ((isRet || isThrow) && activeExitSnapshots !== null) activeExitSnapshots.push(snapshotScopes(...inlineSnapRoots));
       if (isPunct(':') || isPunct(';')) pos += 1;
       return;
     }
@@ -972,12 +989,13 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
         else if (scope.parent === null && t.kind === 'ident' && t.value === 'import' && !isMemberPunct(tokens[scan - 1]) && tokens[scan + 1]?.value !== '(' && tokens[scan + 1]?.value !== '.') {
           pos = scan; parseImportStatement(scope); preParsedImports.set(scan, pos); scan = Math.max(scan, pos - 1);
         } else if (t.kind === 'ident' && t.value === 'function' && isDeclStart(scan, true)) {
-          const nIdx = tokens[scan + 1]?.value === '*' ? scan + 2 : scan + 1;
+          const isAsync = scan > start && tokens[scan - 1]?.kind === 'ident' && tokens[scan - 1]!.value === 'async' && tokens[scan - 1]!.line === t.line;
+          const isGenerator = tokens[scan + 1]?.kind === 'punct' && tokens[scan + 1]!.value === '*', nIdx = isGenerator ? scan + 2 : scan + 1;
           if (tokens[nIdx]?.kind === 'ident') {
             const name = tokens[nIdx]!.value, pOpen = nIdx + 1; scope.bindings.set(name, EMPTY_BINDING);
             if (tokens[pOpen]?.value === '(') {
               const pEnd = matchClose('(', ')', pOpen), bOpen = pEnd + 1;
-              if (tokens[bOpen]?.value === '{') scope.fns.set(name, [{ parentScope: scope, paramStart: pOpen + 1, paramEnd: pEnd, bodyStart: bOpen + 1, bodyEnd: matchClose('{', '}', bOpen), isBlock: true }]);
+              if (tokens[bOpen]?.value === '{') scope.fns.set(name, [{ parentScope: scope, paramStart: pOpen + 1, paramEnd: pEnd, bodyStart: bOpen + 1, bodyEnd: matchClose('{', '}', bOpen), isBlock: true, isAsync, isGenerator }]);
             }
           }
         } else if (t.kind === 'ident' && t.value === 'class' && isDeclStart(scan, false) && tokens[scan + 1]?.kind === 'ident' && tokens[scan + 1]!.value !== 'extends') {
@@ -1005,57 +1023,39 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
     if (!arr) sortedCallTokens.set(hintKey, arr = [...(allCallTokens.get(hintKey) ?? [])].sort((a, b) => a - b));
     return { rank: arr.indexOf(tokIdx), total: arr.length };
   };
-  const runtimeImports: RuntimeImportCall[] = [
-    ...staticImports,
-    ...[...runtimeCallByToken.keys()].sort((a, b) => a - b).map((k) => { const e = runtimeCallByToken.get(k)!; return { specifier: e.specifier, kind: e.kind, hintKey: e.hintKey, ...rankOf(e.hintKey, e.rankToken) }; }),
-  ];
+  const runtimeImports: RuntimeImportCall[] = [...staticImports, ...[...runtimeCallByToken.keys()].sort((a, b) => a - b).map((k) => { const e = runtimeCallByToken.get(k)!; return { specifier: e.specifier, kind: e.kind, hintKey: e.hintKey, ...rankOf(e.hintKey, e.rankToken) }; })];
   const processCalls: DetectedSinkCall[] = [...emittedSinks.keys()].sort((a, b) => a - b).map((k) => { const e = emittedSinks.get(k)!; return { sinks: [...e.sinks], hintKey: e.hintKey, ...rankOf(e.hintKey, e.rankToken) }; });
   return { runtimeImports, processCalls };
 }
-
-const mapTranspilerKind = (kind: string): ImportReferenceKind =>
-  kind === 'require-call' ? 'require-call' : kind === 'dynamic-import' ? 'dynamic-import' : 'import-statement';
+const mapTranspilerKind = (kind: string): ImportReferenceKind => kind === 'require-call' ? 'require-call' : kind === 'dynamic-import' ? 'dynamic-import' : 'import-statement';
 
 /** Run the declarative `CodeBoundaries` rule against a repository checkout. */
 export function runCodeBoundariesCheck(input: { readonly cwd: string }): { readonly result: CodeBoundariesResult; readonly lines: readonly string[] } {
-  const finish = (result: CodeBoundariesResult) => ({ result, lines: describeCodeBoundaries(result) });
-  const repoRoot = resolve(input.cwd);
+  const finish = (result: CodeBoundariesResult) => ({ result, lines: describeCodeBoundaries(result) }), repoRoot = resolve(input.cwd);
   try { if (!statSync(repoRoot).isDirectory()) return finish(codeBoundariesError(`repository path is not a directory: ${input.cwd}`, 'repository_unavailable')); }
   catch (error) { return finish(codeBoundariesError(`repository path is unavailable: ${input.cwd} (${firstErrorLine(error)})`, 'repository_unavailable')); }
-
   let policy;
-  try { policy = readWorkflowPolicyFile(repoRoot); } catch (error) {
-    const message = firstErrorLine(error);
-    return finish(codeBoundariesError(message, message.startsWith('invalid workflow policy JSON') ? 'policy_invalid' : 'policy_unreadable'));
-  }
+  try { policy = readWorkflowPolicyFile(repoRoot); } catch (error) { const msg = firstErrorLine(error); return finish(codeBoundariesError(msg, msg.startsWith('invalid workflow policy JSON') ? 'policy_invalid' : 'policy_unreadable')); }
   const configRead = readCodeBoundariesConfig(policy);
   if (configRead.status === 'absent') return finish(codeBoundariesSkipped('no rules.CodeBoundaries configuration in .ai/harness/policy.json'));
   if (configRead.status === 'invalid') return finish(codeBoundariesError(configRead.message, configRead.code));
   const { config } = configRead;
   if (!config.enabled) return finish(codeBoundariesSkipped('rules.CodeBoundaries.enabled is false in .ai/harness/policy.json'));
-
   try {
-    const scanRoots = new Set<string>([...config.pure_roots, ...config.forbid_imports.map((r) => r.from), ...config.no_intra_layer_cycles]);
-    const scannedFileSet = new Set<string>();
+    const scanRoots = new Set<string>([...config.pure_roots, ...config.forbid_imports.map((r) => r.from), ...config.no_intra_layer_cycles]), scannedFileSet = new Set<string>();
     for (const root of scanRoots) collectSourceFilesUnderRoot(repoRoot, root, scannedFileSet);
-    const files = filterGitIgnoredFiles(repoRoot, [...scannedFileSet].sort(compareStrings));
-    const checkoutFs = createCheckoutResolverFs(repoRoot);
+    const files = filterGitIgnoredFiles(repoRoot, [...scannedFileSet].sort(compareStrings)), checkoutFs = createCheckoutResolverFs(repoRoot);
     const imports: CodeBoundariesImportEdge[] = [], processCalls: CodeBoundariesProcessCall[] = [];
-
     for (const file of files) {
       const source = readFileSync(resolve(repoRoot, file), 'utf8'), loader = loaderForFile(file), transpiler = TRANSPILERS[loader];
       let scannedByTranspiler, transpiledJs: string;
       try { scannedByTranspiler = transpiler.scanImports(source); transpiledJs = transpiler.transformSync(source); }
       catch (error) { return finish(codeBoundariesError(`failed to scan imports in ${file}: ${firstErrorLine(error)}`, 'scan_failed')); }
-
-      const inPureRoot = config.pure_roots.some((root) => pathMatchesPrefix(file, root));
-      const analyzed = analyzeTranspiledJs(transpiledJs, inPureRoot);
+      const inPureRoot = config.pure_roots.some((root) => pathMatchesPrefix(file, root)), analyzed = analyzeTranspiledJs(transpiledJs, inPureRoot);
       const { imports: sourceImports, lineHints } = extractSourceImportsAndLineHints(tokenizeJs(source, loader !== 'ts'));
-      const sourceBuckets = new Map<string, number[]>(), runtimeCounts = new Map<string, number>();
+      const sourceBuckets = new Map<string, number[]>(), runtimeCounts = new Map<string, number>(), hintCursors = new Map<string, number>(), consumed = new Set<number>();
       sourceImports.forEach((entry, idx) => { const b = sourceBuckets.get(entry.specifier); if (b) b.push(idx); else sourceBuckets.set(entry.specifier, [idx]); });
       for (const entry of analyzed.runtimeImports) if (entry.kind !== 'require-call') runtimeCounts.set(entry.specifier, (runtimeCounts.get(entry.specifier) ?? 0) + 1);
-
-      const hintCursors = new Map<string, number>(), consumed = new Set<number>();
       const nextHintLine = (hintKey: string, rank = -1, total = 0): number | null => {
         if (!hintKey) return null;
         const key = lineHints.has(`call:${hintKey}`) ? `call:${hintKey}` : hintKey, candidates = lineHints.get(key);
@@ -1066,7 +1066,6 @@ export function runCodeBoundariesCheck(input: { readonly cwd: string }): { reado
         hintCursors.set(key, cursor + 1); return candidates[cursor]!;
       };
       const pushImport = (specifier: string, refKind: ImportReferenceKind, line: number | null): void => { imports.push({ file, specifier, resolved_path: resolveRelativeImportPath(file, specifier, checkoutFs, refKind), line }); };
-
       for (const entry of scannedByTranspiler) {
         const refKind = mapTranspilerKind(entry.kind), remainingRuntime = runtimeCounts.get(entry.path) ?? 0;
         if (refKind === 'require-call' || (JSX_SYNTHETIC_RUNTIME_SPECIFIERS.has(entry.path) && !(sourceBuckets.get(entry.path)?.length) && remainingRuntime <= 0)) continue;
@@ -1078,7 +1077,6 @@ export function runCodeBoundariesCheck(input: { readonly cwd: string }): { reado
       for (const entry of analyzed.runtimeImports) if (entry.kind === 'require-call') pushImport(entry.specifier, 'require-call', nextHintLine(entry.hintKey ?? '', entry.rank, entry.total));
       if (inPureRoot) for (const call of analyzed.processCalls) { const line = nextHintLine(call.hintKey, call.rank, call.total); for (const sink of call.sinks) processCalls.push({ file, sink, line }); }
     }
-
     const existingRetiredPaths = config.retired_paths.filter((p) => { const k = inspectPathWithinRepo(repoRoot, p); return k === 'file' || k === 'directory' || k === 'symlink_leaf' || k === 'other'; });
     return finish(evaluateCodeBoundaries(config, { files, imports, process_calls: processCalls, existing_retired_paths: existingRetiredPaths }));
   } catch (error) { return finish(codeBoundariesError(`CodeBoundaries scan failed: ${firstErrorLine(error)}`, 'scan_failed')); }
