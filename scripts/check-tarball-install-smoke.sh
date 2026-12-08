@@ -1007,17 +1007,10 @@ const failed = checks.filter(row => row.status === 'fail');
 if (failed.length) throw new Error(`cloud doctor failed checks: ${failed.map(row => `${row.id}: ${row.detail}`).join('; ')}`);
 const dispatch = await Bun.file(join(tmp, 'cloud-dispatch.err')).text();
 if (dispatchStatus !== '1' || !dispatch.includes('remote_only: rh board dispatch')) throw new Error(`cloud board dispatch did not fail closed (${dispatchStatus}): ${dispatch}`);
-const settings = await Bun.file(join(home, '.claude', 'settings.json')).json();
-const command = settings.hooks.SessionStart?.[0]?.hooks?.[0]?.command;
-const hook = Bun.spawnSync(['/bin/sh', '-c', command], {
-  cwd: repo,
-  stdin: Buffer.from(JSON.stringify({ session_id: 'tarball-smoke-cloud', hook_event_name: 'SessionStart', source: 'startup', cwd: repo })),
-});
-if (hook.exitCode !== 0 || !hook.stdout.toString().includes('[HarnessState]')) {
-  throw new Error(`cloud SessionStart hook failed (${hook.exitCode}): ${hook.stderr.toString()}`);
-}
+// The cloud profile installs no host hook adapters (#4072), so a clean HOME gets no Claude settings file.
+if (await Bun.file(join(home, '.claude', 'settings.json')).exists()) throw new Error('cloud install wrote ~/.claude/settings.json');
 JS_EOF
-    echo '[tarball-smoke] OK: cloud profile install, doctor, remote-only refusal and hook route.'
+    echo '[tarball-smoke] OK: cloud profile install, doctor, remote-only refusal and no hook settings.'
   )
 fi
 
