@@ -3656,10 +3656,11 @@ describe('Global Working Rules refresh during install and update', () => {
   const userAfter = '## Disk hygiene on the Mac mini\n\n- Keep the disk clean.\n';
   // A block that v0.23.1 wrote: it records no reporting language.
   const releasedUnrecorded = readFileSync(join(ROOT, 'tests/fixtures/global-rules/released-v0.23.1-en.md'), 'utf8');
-  // Sync replaces only released text; read the released v0.23.1 Progressive Due Diligence section rather than the unreleased template edit.
   const releasedV0231 = new Map(legacySections(releasedUnrecorded.replace(/^<!--[\s\S]*?-->\n/gm, '')));
+  const releasedTemplate = spawnSync('git', ['show', 'v0.41.0:assets/reference-configs/global-working-rules.md'], { cwd: ROOT, encoding: 'utf8' });
+  if (releasedTemplate.status !== 0) throw new Error(`Cannot read the v0.41.0 rules template: ${releasedTemplate.stderr}`);
   const released = new Map([
-    ...legacySections(readFileSync(join(ROOT, 'assets/reference-configs/global-working-rules.md'), 'utf8').match(/```md\n([\s\S]*?)\n```/)![1]!),
+    ...legacySections(releasedTemplate.stdout.match(/```md\n([\s\S]*?)\n```/)![1]!),
     ['## Progressive Due Diligence', releasedV0231.get('## Progressive Due Diligence')!],
   ]);
   const mixedLegacy = [
