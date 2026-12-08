@@ -1131,6 +1131,116 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
     expect(err, tc.label).not.toBeInstanceOf(HerdrSpaceConflictError);
   }
 
+  // Explicit repositoryId must not let a seat anchored in an independent clone (X2) or distinct repo (Y) outrank X
+  // (#4174 Round-3 P1 explicit-repository-id-overrides-checkout).
+  const explicitIdCheckoutCases: ReadonlyArray<{
+    readonly label: string;
+    readonly repositoryId: string;
+    readonly folder: string;
+    readonly spaces: readonly unknown[];
+    readonly terminals: readonly unknown[];
+    readonly expectedSpaceId: string;
+    readonly foreignOnlySpaces: readonly unknown[];
+    readonly foreignOnlyConflict: boolean;
+  }> = [
+    {
+      label: 'independent clone X2 with X2-launched advisor labeled <X-id> never outranks clean X space',
+      repositoryId: '100',
+      folder: repoX,
+      spaces: [
+        mkSpace('sp-x2', 'repo-x2', repoX2, ['t20'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t21']),
+      ],
+      terminals: [
+        liveTerm('t20', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t21', { cwd: repoX, foregroundCwd: repoX }),
+      ],
+      expectedSpaceId: 'sp-x',
+      foreignOnlySpaces: [mkSpace('sp-x2', 'repo-x2', repoX2, ['t20'], true)],
+      foreignOnlyConflict: false,
+    },
+    {
+      label: 'distinct repo Y with Y-launched advisor never outranks X when launch accidentally passes Y repositoryId',
+      repositoryId: '200',
+      folder: repoX,
+      spaces: [
+        mkSpace('sp-y', 'repo-y', repoY, ['t20'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t21']),
+      ],
+      terminals: [
+        liveTerm('t20', { cwd: repoY, foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t21', { cwd: repoX, foregroundCwd: repoX }),
+      ],
+      expectedSpaceId: 'sp-x',
+      foreignOnlySpaces: [mkSpace('sp-y', 'repo-y', repoY, ['t20'], true)],
+      foreignOnlyConflict: false,
+    },
+    {
+      label: 'HOME-launched advisor working in X2 foreground never outranks clean X space under explicit <X-id>',
+      repositoryId: '100',
+      folder: repoX,
+      spaces: [
+        mkSpace('sp-x2-home', 'x2-home', nonGit, ['t20'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t21']),
+      ],
+      terminals: [
+        liveTerm('t20', { cwd: nonGit, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t21', { cwd: repoX, foregroundCwd: repoX }),
+      ],
+      expectedSpaceId: 'sp-x',
+      foreignOnlySpaces: [mkSpace('sp-x2-home', 'x2-home', nonGit, ['t20'], true)],
+      foreignOnlyConflict: false,
+    },
+    {
+      label: 'unanchored HOME-launched advisor inside X2-foldered space never outranks clean X space under explicit <X-id>',
+      repositoryId: '100',
+      folder: repoX,
+      spaces: [
+        mkSpace('sp-x2', 'repo-x2', repoX2, ['t20', 't22'], true),
+        mkSpace('sp-x', 'repo-x', repoX, ['t21']),
+      ],
+      terminals: [
+        liveTerm('t20', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t22', { cwd: repoX2, foregroundCwd: repoX2 }),
+        liveTerm('t21', { cwd: repoX, foregroundCwd: repoX }),
+      ],
+      expectedSpaceId: 'sp-x',
+      foreignOnlySpaces: [mkSpace('sp-x2', 'repo-x2', repoX2, ['t20', 't22'], true)],
+      foreignOnlyConflict: false,
+    },
+    {
+      label: 'stale X-foldered space hosting X2-launched advisor labeled <X-id> is rejected as conflict in favor of clean worktree space',
+      repositoryId: '100',
+      folder: worktreeX,
+      spaces: [
+        mkSpace('sp-stale-x2', 'stale-x2', repoX, ['t20'], true),
+        mkSpace('sp-wt', 'wt-x', worktreeX, ['t21']),
+      ],
+      terminals: [
+        liveTerm('t20', { cwd: repoX2, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t21', { cwd: worktreeX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-wt',
+      foreignOnlySpaces: [mkSpace('sp-stale-x2', 'stale-x2', repoX, ['t20'], true)],
+      foreignOnlyConflict: true,
+    },
+  ];
+  for (const tc of explicitIdCheckoutCases) {
+    expect(resolveLive(tc.spaces, tc.terminals, tc.folder, { repositoryId: tc.repositoryId }).id, tc.label).toBe(tc.expectedSpaceId);
+    const onlyErr = failLive(tc.foreignOnlySpaces, tc.terminals, tc.folder, { repositoryId: tc.repositoryId });
+    expect(onlyErr, tc.label).toBeInstanceOf(tc.foreignOnlyConflict ? HerdrSpaceConflictError : HerdrSpaceMissingError);
+    if (!tc.foreignOnlyConflict) expect(onlyErr, tc.label).not.toBeInstanceOf(HerdrSpaceConflictError);
+  }
+  // Positive control: stale Y-foldered space hosting a HOME-launched X-labeled advisor with foreground cwd in X still matches under explicit <X-id>.
+  expect(
+    resolveLive(
+      [mkSpace('sp-stale-y-adv', 'actual-x', repoY, ['t20'])],
+      [liveTerm('t20', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } })],
+      repoX,
+      { repositoryId: '100' },
+    ).id,
+  ).toBe('sp-stale-y-adv');
+
   // Fallback: space.folder === target with no conflicting live labeled seats (e.g. finished foreign pane or unlabeled $HOME shell) is selected.
   const spaceFallback = mkSpace('sp-fb', 'fb', repoX, ['t8', 't9']);
   const termsFallback = [

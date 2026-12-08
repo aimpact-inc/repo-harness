@@ -2810,6 +2810,31 @@ if (cmd === 'tab.new') {
         const onlyForeignAdvisor = seats({ ...layout(spWt2), FAKE_HC_CONNECT_JSON: connectReply }, ["launch", ...launchArgs]);
         expect([onlyForeignAdvisor.status, onlyForeignAdvisor.error]).toEqual([1, "seat_space_conflict"]);
         expect(onlyForeignAdvisor.calls.some(line => line.startsWith("herdr-app do"))).toBe(false);
+
+        // Round-3 P1 (#4174): explicit --repository-id forwarding must not let a matching advisor launched in an
+        // independent clone X2 outrank the clean X space when `seats launch --repository-id <X-id> --cwd <X>` runs.
+        const clone2 = join(home, "rh-clone2");
+        mkdirSync(clone2);
+        git(clone2, "init");
+        const spCleanX = { id: "sp-clean-x", name: "rh", folder: repo, machine: null, active: false, tabs: tabOf("tb-clean-x", ["t1"]) };
+        const spClone2 = { id: "sp-clone2", name: "rh-clone2", folder: clone2, machine: null, active: true, tabs: tabOf("tb-clone2", ["t4"]) };
+        const clone2ConnectReply = JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            hidden_finished: 0,
+            machines: [],
+            terminals: [
+              { address: "t1", state: "live", labels: {}, cwd: repo, foreground: { pid: 21, name: "zsh", argv: ["zsh"], cwd: repo } },
+              { address: "t4", state: "live", labels: { "repo-harness.repository": "1186405141", "repo-harness.seat": "advisor" }, cwd: clone2, foreground: { pid: 24, name: "zsh", argv: ["zsh"], cwd: clone2 } },
+            ],
+          },
+        });
+        const keptTargetCheckout = seats({ ...layout(spClone2, spCleanX), FAKE_HC_CONNECT_JSON: clone2ConnectReply }, ["launch", ...launchArgs]);
+        expect([keptTargetCheckout.status, keptTargetCheckout.status === 0 ? JSON.parse(keptTargetCheckout.stdout).space : keptTargetCheckout.error]).toEqual([0, "sp-clean-x"]);
+        const onlyClone2 = seats({ ...layout(spClone2), FAKE_HC_CONNECT_JSON: clone2ConnectReply }, ["launch", ...launchArgs]);
+        expect([onlyClone2.status, onlyClone2.error]).toEqual([1, "seat_space_missing"]);
+        expect(onlyClone2.calls.some(line => line.startsWith("herdr-app do"))).toBe(false);
       });
     });
   });

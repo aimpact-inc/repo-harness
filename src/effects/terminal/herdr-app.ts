@@ -417,6 +417,8 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
   };
   const isForeignLaunch = (term: ObservedLiveTerminal): boolean =>
     term.launchCommonDir !== null && term.launchCommonDir !== target;
+  const isForeignEffective = (term: ObservedLiveTerminal): boolean =>
+    term.effectiveCommonDir !== null && term.effectiveCommonDir !== target;
 
   const candidates: Array<{
     readonly space: HerdrAppSpace;
@@ -432,23 +434,6 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
     const labeledTerminals = spaceTerminals.filter(term => term.repoId !== null);
     const distinctRepoIds = new Set(labeledTerminals.map(term => term.repoId!));
 
-    const foreignSeats = explicitRepoId !== null
-      ? labeledTerminals.filter(term => term.repoId !== explicitRepoId)
-      : inferredRepoId !== null
-        // With an inferred ID, a resolved foreign launch directory still proves the pane belongs to another repo.
-        ? labeledTerminals.filter(term => term.repoId !== inferredRepoId || isForeignLaunch(term))
-        : distinctRepoIds.size > 1
-          ? labeledTerminals
-          : labeledTerminals.filter(term => isForeignLaunch(term) || isKnownForeignRepoId(term.repoId!));
-
-    // Without an explicit repositoryId, only seats launched in `target` count as verified target seats so an inferred
-    // ID never promotes an unanchored HOME-launched pane in another space over checkout evidence.
-    const targetSeats = explicitRepoId !== null
-      ? labeledTerminals.filter(term => term.repoId === explicitRepoId)
-      : distinctRepoIds.size > 1
-        ? []
-        : labeledTerminals.filter(term => term.launchCommonDir === target);
-
     const folderCommonDir = spaceFolderCommonDirById.get(space.id) ?? null;
     const folderMatchesTarget = folderCommonDir === target;
     const folderIsForeignRepo = folderCommonDir !== null && folderCommonDir !== target;
@@ -457,13 +442,32 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
     // Foreground-only visits count only for unlabeled shells; an uncorroborated labeled seat never proves target ownership.
     const hasTargetVisit = spaceTerminals.some(term =>
       term.repoId === null && term.fgCommonDir === target);
-    const hasActiveForeignTerminal = spaceTerminals.some(term =>
-      term.effectiveCommonDir !== null && term.effectiveCommonDir !== target);
+    const hasActiveForeignTerminal = spaceTerminals.some(isForeignEffective);
     const hasForeignCheckoutEvidence = folderIsForeignRepo
       || hasActiveForeignTerminal
       || spaceTerminals.some(isForeignLaunch);
     const hasCleanTargetTerminal = !hasForeignCheckoutEvidence
       && (hasAnchoredTargetTerminal || hasTargetVisit);
+
+    const foreignSeats = targetRepoId !== null
+      // A resolved foreign launch directory still proves the pane belongs to another checkout or repository.
+      ? labeledTerminals.filter(term => term.repoId !== targetRepoId || isForeignLaunch(term))
+      : distinctRepoIds.size > 1
+        ? labeledTerminals
+        : labeledTerminals.filter(term => isForeignLaunch(term) || isKnownForeignRepoId(term.repoId!));
+
+    // With an explicit repositoryId, exclude seats whose checkout resolves outside `target` (for example an
+    // independent clone or distinct repository) and unanchored non-Git seats in spaces with contrary checkout
+    // evidence. Without an explicit repositoryId, only seats launched in `target` count as verified target seats so
+    // an inferred ID never promotes an unanchored HOME-launched pane in another space over checkout evidence.
+    const targetSeats = explicitRepoId !== null
+      ? labeledTerminals.filter(term =>
+          term.repoId === explicitRepoId
+          && !isForeignEffective(term)
+          && (term.effectiveCommonDir === target || folderMatchesTarget || !hasForeignCheckoutEvidence))
+      : distinctRepoIds.size > 1
+        ? []
+        : labeledTerminals.filter(term => term.launchCommonDir === target);
 
     if (targetSeats.length === 0 && !hasCleanTargetTerminal && !folderMatchesTarget) continue;
 
