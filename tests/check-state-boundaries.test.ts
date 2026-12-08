@@ -1038,6 +1038,358 @@ describe('state architecture boundary checker', () => {
     expect(hostViolations.filter((item) => item.file === 'src/cli/commands/r3-safe.ts')).toEqual([]);
   });
 
+  test('HOST_CLI_DIRECT_SPAWN detects shell-enabled spawn/execFile overloads, POSIX/cmd forms, and spread-preserved shell dialects', async () => {
+    const caughtCases = [
+      [
+        'src/cli/commands/r4-shell-spawnsync.ts',
+        "import { spawnSync } from 'node:child_process';\nspawnSync('agy --version', [], { shell: true });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-shell-spawn.ts',
+        "import { spawn } from 'node:child_process';\nspawn('codex --version', [], { shell: true });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-shell-spawn-2arg.ts',
+        "import { spawn } from 'node:child_process';\nspawn('claude --version', { shell: '/bin/sh' });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-shell-execfile-4arg.ts',
+        "import { execFile } from 'node:child_process';\nexecFile('hc --version', [], { shell: true }, () => {});\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+      [
+        'src/cli/commands/r4-shell-execfile-3arg.ts',
+        "import { execFile } from 'node:child_process';\nexecFile('herdr-app commands', { shell: true }, () => {});\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+      [
+        'src/cli/commands/r4-shell-execfilesync.ts',
+        "import { execFileSync } from 'node:child_process';\nexecFileSync('pi --version', [], { shell: 'cmd.exe' });\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-shell-args-join.ts',
+        "import { spawnSync } from 'node:child_process';\nspawnSync('echo', ['ok', '&&', 'agy', '--version'], { shell: true });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-posix-then.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('if true; then agy --version; fi', { shell: '/bin/sh' });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-posix-exec.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('exec -a fake codex --version', { shell: '/bin/sh' });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-posix-command.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('command -p hc --version', { shell: '/bin/sh' });\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+      [
+        'src/cli/commands/r4-posix-redir.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('2>&1 </dev/null pi --version', { shell: '/bin/sh' });\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-posix-subst.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('echo \"$(agy --version)\"', { shell: '/bin/sh' });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-posix-backtick.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('echo `claude --version`', { shell: '/bin/sh' });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-cmd-call.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('call agy --version', { shell: 'cmd.exe' });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-cmd-if-exist.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('if exist C:\\\\bin\\\\agy.exe agy --version', { shell: 'cmd.exe' });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-cmd-if-else.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('if exist foo.txt (echo ok) else (hc --version)', { shell: 'cmd.exe' });\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+      [
+        'src/cli/commands/r4-cmd-redir.ts',
+        "import { execSync } from 'node:child_process';\nexecSync('2>&1 codex --version', { shell: 'cmd.exe' });\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-spread-conditional-shell.ts',
+        "import { execSync } from 'node:child_process';\nexport function run(flag: boolean) { const maybe = flag ? { shell: '/bin/sh' } : {}; execSync('echo # agy && agy --version', { shell: 'cmd.exe', ...maybe }); }\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+    ] as const;
+
+    const { result } = await checkWith((root) => {
+      for (const [file, content] of caughtCases) write(root, file, content);
+      write(
+        root,
+        'src/cli/commands/r4-shell-safe.ts',
+        [
+          "import { execSync, spawnSync } from 'node:child_process';",
+          "const extra = { encoding: 'utf8' as const };",
+          "execSync('echo # agy && agy --version', { shell: '/bin/sh', ...extra });",
+          "const posixBase = { shell: '/bin/sh' };",
+          "execSync('echo # agy && agy --version', { ...posixBase, encoding: 'utf8' });",
+          'export function withUnknownSpread(opts: Record<string, unknown>) {',
+          "  execSync('echo # agy && agy --version', { ...opts, shell: '/bin/sh' });",
+          '}',
+          "spawnSync('agy --version', [], { shell: false });",
+          "execSync('command -v agy', { shell: '/bin/sh' });",
+          "execSync(\"echo '$(agy --version)'\", { shell: '/bin/sh' });",
+          "execSync('echo # $(agy --version)', { shell: '/bin/sh' });",
+          '',
+        ].join('\n'),
+      );
+    });
+
+    const hostViolations = result.violations.filter((item) => item.code === 'HOST_CLI_DIRECT_SPAWN');
+    for (const [file, , expectedOwner] of caughtCases) {
+      expect(hostViolations.filter((item) => item.file === file).map((item) => item.message)).toEqual([
+        expect.stringContaining(expectedOwner),
+      ]);
+    }
+    expect(hostViolations.filter((item) => item.file === 'src/cli/commands/r4-shell-safe.ts')).toEqual([]);
+  });
+
+  test('HOST_CLI_DIRECT_SPAWN resolves destructuring, var hoisting, for-of, spreads, and definite nested-block/switch kills', async () => {
+    const caughtCases = [
+      [
+        'src/cli/commands/r4-array-destruct.ts',
+        "import { spawnSync } from 'node:child_process';\nconst [command] = ['agy'];\nspawnSync(command, ['--version']);\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-array-default.ts',
+        "import { spawnSync } from 'node:child_process';\nconst [, bin = 'codex'] = ['git', undefined];\nspawnSync(bin, ['--version']);\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-obj-alias-destruct.ts',
+        "import { spawnSync } from 'node:child_process';\nconst spec = { command: 'hc' };\nconst { command } = spec;\nspawnSync(command, ['--version']);\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+      [
+        'src/cli/commands/r4-obj-reassign.ts',
+        "import { spawnSync } from 'node:child_process';\nlet command = 'git';\n({ command } = { command: 'pi' });\nspawnSync(command, ['--version']);\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-arr-reassign.ts',
+        "import { spawnSync } from 'node:child_process';\nlet command = 'git';\n[command] = ['claude'];\nspawnSync(command, ['--version']);\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-block-var.ts',
+        "import { spawnSync } from 'node:child_process';\nexport function probe(flag: boolean) { if (flag) { var command = 'agy'; } spawnSync(command!, ['--version']); }\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-block-var-redecl.ts',
+        "import { spawnSync } from 'node:child_process';\nexport function probe(flag: boolean) { var command = 'git'; if (flag) { var command = 'agy'; } spawnSync(command, ['--version']); }\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-for-of.ts',
+        "import { spawnSync } from 'node:child_process';\nfor (const cmd of ['git', 'herdr-app']) { spawnSync(cmd, ['--version']); }\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+      [
+        'src/cli/commands/r4-for-of-assign.ts',
+        "import { spawnSync } from 'node:child_process';\nlet cmd = 'git';\nfor (cmd of ['codex']) { spawnSync(cmd, ['--version']); }\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-tuple-spread.ts',
+        "import { spawnSync } from 'node:child_process';\nconst tuple = ['agy', ['--version']] as const;\nspawnSync(...tuple);\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-tuple-spread-shell.ts',
+        "import { execFileSync } from 'node:child_process';\nconst tuple = ['hc --version', [], { shell: true }] as const;\nexecFileSync(...tuple);\n",
+        'src/effects/terminal/herdr-core.ts',
+      ],
+      [
+        'src/cli/commands/r4-bun-spread.ts',
+        "const prefix = ['pi'];\nBun.spawn([...prefix, '--version']);\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-bun-conditional.ts',
+        "export function probe(flag: boolean) { Bun.spawnSync(flag ? ['git', 'status'] : ['agy', '--version']); }\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+      [
+        'src/cli/commands/r4-switch-nonexhaustive.ts',
+        "import { spawnSync } from 'node:child_process';\nexport function probe(mode: string) { let cmd = 'pi'; switch (mode) { case 'a': cmd = 'git'; break; } spawnSync(cmd, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-labeled-block-break.ts',
+        "import { spawnSync } from 'node:child_process';\nexport function probe(flag: boolean) { let cmd = 'agy'; outer: { if (flag) break outer; cmd = 'git'; } spawnSync(cmd, ['--version']); }\n",
+        'src/effects/board/seats-catalog.ts',
+      ],
+    ] as const;
+
+    const { result } = await checkWith((root) => {
+      for (const [file, content] of caughtCases) write(root, file, content);
+      write(
+        root,
+        'src/cli/commands/r4-bindings-safe.ts',
+        [
+          "import { spawnSync } from 'node:child_process';",
+          "let cmd = 'pi';",
+          "{ cmd = 'git'; }",
+          "spawnSync(cmd, ['status']);",
+          "let cmd2 = 'agy';",
+          "{ { cmd2 = 'git'; } }",
+          "spawnSync(cmd2, ['status']);",
+          'export function exhaustiveSwitch(mode: string) {',
+          "  let s = 'pi';",
+          '  switch (mode) {',
+          "    case 'a':",
+          "    case 'b': s = 'git'; break;",
+          "    case 'c': return;",
+          "    default: s = 'ls';",
+          '  }',
+          "  spawnSync(s, ['status']);",
+          '}',
+          'export function exhaustiveBlockSwitch(mode: string) {',
+          "  let s = 'agy';",
+          '  switch (mode) {',
+          "    case 'a': { const x = 'git'; s = x; break; }",
+          "    default: { s = 'ls'; break; }",
+          '  }',
+          "  spawnSync(s, ['status']);",
+          '}',
+          "let d = 'pi';",
+          "({ d } = { d: 'git' });",
+          "spawnSync(d, ['status']);",
+          "const safeArgv = ['git', 'status'];",
+          "Bun.spawn([...safeArgv, 'agy']);",
+          'export function hoistedVarOverwritten() {',
+          "  var v = 'pi';",
+          "  { var v = 'git'; }",
+          "  spawnSync(v, ['status']);",
+          '}',
+          '',
+        ].join('\n'),
+      );
+    });
+
+    const hostViolations = result.violations.filter((item) => item.code === 'HOST_CLI_DIRECT_SPAWN');
+    for (const [file, , expectedOwner] of caughtCases) {
+      expect(hostViolations.filter((item) => item.file === file).map((item) => item.message)).toEqual([
+        expect.stringContaining(expectedOwner),
+      ]);
+    }
+    expect(hostViolations.filter((item) => item.file === 'src/cli/commands/r4-bindings-safe.ts')).toEqual([]);
+  });
+
+  test('HOST_CLI_DIRECT_SPAWN preserves Pi resolver provenance across type aliases, re-exports, &&, and property boundaries', async () => {
+    const caughtCases = [
+      [
+        'src/cli/commands/r4-pi-local-alias.ts',
+        "import { execFile } from 'node:child_process';\nimport { resolvePiPathTarget } from '../../effects/pi-executable';\ntype PiTarget = NonNullable<ReturnType<typeof resolvePiPathTarget>>;\nexport function probe(pi: PiTarget) { execFile(pi.command, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-pi-imported-alias.ts',
+        "import { execFile } from 'node:child_process';\nimport type { SharedPiTarget } from './pi-types';\nexport function probe(pi: SharedPiTarget) { const target = pi; execFile(target.command, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-pi-reexport-named.ts',
+        "import { execFile } from 'node:child_process';\nimport { findPi } from '../../effects/pi-reexport-named';\nexport function probe(env: Record<string, string>) { const pi = findPi(env); if (pi) execFile(pi.command, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-pi-reexport-star.ts',
+        "import { execFile } from 'node:child_process';\nimport { resolvePiPathTarget } from '../../effects/pi-reexport-star';\ntype T = NonNullable<ReturnType<typeof resolvePiPathTarget>>;\nexport function probe(pi: T) { execFile(pi.command, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-pi-reexport-local.ts',
+        "import { execFile } from 'node:child_process';\nimport { resolvePiPathTarget } from '../../effects/pi-reexport-local';\nexport function probe(env: Record<string, string>) { const pi = resolvePiPathTarget(env); if (pi) execFile(pi.command, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-pi-and-call.ts',
+        "import { execFile } from 'node:child_process';\nimport { resolvePiPathTarget } from '../../effects/pi-executable';\nexport function probe(env: Record<string, string>) { const pi = resolvePiPathTarget(env); const cmd = pi && pi.command; if (cmd) execFile(cmd, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-pi-and-type.ts',
+        "import { execFile } from 'node:child_process';\nimport { resolvePiPathTarget } from '../../effects/pi-executable';\ntype PiTarget = ReturnType<typeof resolvePiPathTarget>;\nexport function probe(pi: PiTarget) { const cmd = pi && pi.command; if (cmd) execFile(cmd, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-pi-nested-config.ts',
+        "import { execFile } from 'node:child_process';\nimport { resolvePiPathTarget } from '../../effects/pi-executable';\nexport function probe(config: { pi: NonNullable<ReturnType<typeof resolvePiPathTarget>>; command: string }) { execFile(config.pi.command, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+      [
+        'src/cli/commands/r4-pi-destruct-config.ts',
+        "import { execFile } from 'node:child_process';\nimport { resolvePiPathTarget } from '../../effects/pi-executable';\nexport function probe(config: { pi: NonNullable<ReturnType<typeof resolvePiPathTarget>>; command: string }) { const { pi } = config; execFile(pi.command, ['--version']); }\n",
+        'src/effects/pi-host-probe.ts',
+      ],
+    ] as const;
+
+    const { result } = await checkWith((root) => {
+      write(root, 'src/effects/pi-executable.ts', 'export function resolvePiPathTarget(_env: Record<string, string>) { return { command: "pi", args: [] as string[] } as { command: string; args: string[] } | null; }\n');
+      write(root, 'src/effects/pi-reexport-named.ts', "export { resolvePiPathTarget as findPi } from './pi-executable';\n");
+      write(root, 'src/effects/pi-reexport-star.ts', "export * from './pi-executable';\n");
+      write(root, 'src/effects/pi-reexport-local.ts', "import { resolvePiPathTarget } from './pi-executable';\nexport { resolvePiPathTarget };\n");
+      write(root, 'src/cli/commands/pi-types.ts', "import { resolvePiPathTarget } from '../../effects/pi-executable';\nexport type SharedPiTarget = NonNullable<ReturnType<typeof resolvePiPathTarget>>;\n");
+      for (const [file, content] of caughtCases) write(root, file, content);
+      write(
+        root,
+        'src/cli/commands/r4-pi-safe.ts',
+        [
+          "import { execFile } from 'node:child_process';",
+          "import { resolvePiPathTarget } from '../../effects/pi-executable';",
+          'type PiTarget = ReturnType<typeof resolvePiPathTarget>;',
+          'interface ProbeConfig { pi: PiTarget; command: string; }',
+          'export function probeInline(config: { pi: ReturnType<typeof resolvePiPathTarget>; command: string }) {',
+          "  execFile(config.command, ['--version']);",
+          '  const { command } = config;',
+          "  execFile(command, ['--version']);",
+          '}',
+          'export function probeInterface(config: ProbeConfig | null) {',
+          "  if (config) execFile(config.command, ['--version']);",
+          '  const cmd = config && config.command;',
+          "  if (cmd) execFile(cmd, ['--version']);",
+          '}',
+          'export function probeAndSafe(pi: PiTarget) {',
+          "  const cmd = pi && 'git';",
+          "  if (cmd) execFile(cmd, ['status']);",
+          '}',
+          '',
+        ].join('\n'),
+      );
+    });
+
+    const hostViolations = result.violations.filter((item) => item.code === 'HOST_CLI_DIRECT_SPAWN');
+    for (const [file, , expectedOwner] of caughtCases) {
+      expect(hostViolations.filter((item) => item.file === file).map((item) => item.message)).toEqual([
+        expect.stringContaining(expectedOwner),
+      ]);
+    }
+    expect(hostViolations.filter((item) => item.file === 'src/cli/commands/r4-pi-safe.ts')).toEqual([]);
+  });
+
   test('passes with zero violations on the live repository', async () => {
     const result = await checkStateBoundaries(ROOT);
     expect(result.ok).toBe(true);
