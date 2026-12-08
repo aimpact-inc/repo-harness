@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import {
-  chmodSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync,
+  chmodSync, closeSync, constants, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync,
   renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync,
 } from 'fs';
 import { tmpdir } from 'os';
@@ -1009,21 +1009,85 @@ export function selectCodexDocInDirectory(dir: string): string | null {
   return null;
 }
 
+function pathEntryExists(filePath: string): boolean {
+  try {
+    lstatSync(filePath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+function assertSafeAblationWriteTarget(targetPath: string): void {
+  let stats: ReturnType<typeof lstatSync>;
+  try {
+    stats = lstatSync(targetPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw error;
+  }
+  if (stats.isSymbolicLink()) {
+    throw new Error(`ablation treatment write target must not be a symbolic link: ${targetPath}`);
+  }
+  if (!stats.isFile()) {
+    throw new Error(`ablation treatment write target must be a regular file: ${targetPath}`);
+  }
+}
+
+function readRegularFileNoFollowIfExists(filePath: string): string {
+  const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+  let fd: number;
+  try {
+    fd = openSync(filePath, constants.O_RDONLY | noFollow);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    throw error;
+  }
+  try {
+    return readFileSync(fd, 'utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function writeRegularFileNoFollow(filePath: string, content: string): void {
+  const noFollow = typeof constants.O_NOFOLLOW === 'number' ? constants.O_NOFOLLOW : 0;
+  const fd = openSync(filePath, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | noFollow, 0o644);
+  try {
+    writeFileSync(fd, content, 'utf-8');
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function resolveAblationWriteTargets(
+  workspace: string,
+  provider: BenchmarkProvider = 'codex',
+): { primaryTarget: string; targets: string[] } {
+  const claudePath = join(workspace, 'CLAUDE.md');
+  const primaryTarget = provider === 'claude'
+    ? claudePath
+    : (selectCodexDocInDirectory(workspace) ?? join(workspace, 'AGENTS.md'));
+  const targets = new Set<string>([primaryTarget]);
+  if (provider === 'codex' && pathEntryExists(claudePath)) targets.add(claudePath);
+  for (const target of targets) {
+    assertSafeAblationWriteTarget(target);
+  }
+  return { primaryTarget, targets: [...targets] };
+}
+
 export function injectAblationRuleIntoWorkspace(
   workspace: string,
   rule: LoadedAblationRule,
   provider: BenchmarkProvider = 'codex',
 ): string {
   const block = renderAblationRuleBlock(rule);
-  const codexTarget = selectCodexDocInDirectory(workspace) ?? join(workspace, 'AGENTS.md');
-  const claudePath = join(workspace, 'CLAUDE.md');
-  const primaryTarget = provider === 'claude' ? claudePath : codexTarget;
-  const targets = new Set<string>([primaryTarget]);
-  if (provider === 'codex' && existsSync(claudePath)) targets.add(claudePath);
+  const { primaryTarget, targets } = resolveAblationWriteTargets(workspace, provider);
   for (const target of targets) {
-    const existing = existsSync(target) ? readFileSync(target, 'utf-8') : '';
+    const existing = readRegularFileNoFollowIfExists(target);
     const updated = existing.length > 0 ? `${existing.trimEnd()}\n\n${block}` : block;
-    writeFileSync(target, updated);
+    writeRegularFileNoFollow(target, updated);
   }
   return primaryTarget;
 }
@@ -1794,6 +1858,9 @@ async function runHarnessProfileBenchmarkUnlocked(
     );
   }
   const sourceAuthority = captureBenchmarkSourceAuthority(ROOT, manifestPath, seed, ablationRule);
+  if (ablationRule) {
+    resolveAblationWriteTargets(seed, provider);
+  }
   const runtimeArtifact = options.execute && profiles.some((profile) => profile !== 'no-harness')
     ? prepareBenchmarkRuntimeArtifact(ROOT, runRoot)
     : undefined;

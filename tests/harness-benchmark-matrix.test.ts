@@ -43,6 +43,7 @@ import {
   rebaseAbsoluteSymlinks,
   readHookMetrics,
   reportByteBindingPath,
+  resolveAblationWriteTargets,
   runBoundedProviderProcess,
   runHarnessProfileBenchmark,
   selectCodexDocInDirectory,
@@ -1252,4 +1253,150 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test('rejects symlink and non-regular ablation treatment write targets before writing any file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-symlink-target-'));
+    try {
+      const rulePath = join(dir, 'retries.md');
+      writeFileSync(rulePath, 'Use transaction IDs as the source of truth for retries.\n');
+      const rule = loadAblationRule(rulePath, ROOT);
+      const externalInitial = 'Use UTC for documentation timestamps.\n';
+
+      const symlinkCases: Array<{
+        name: string;
+        provider: 'codex' | 'claude';
+        setup: (workspace: string, externalPath: string) => void;
+        externalExistsBefore: boolean;
+        regularAgentsBefore?: string;
+      }> = [
+        {
+          name: 'codex root AGENTS.override.md symlink to external file',
+          provider: 'codex',
+          setup: (workspace, externalPath) => {
+            writeFileSync(externalPath, externalInitial);
+            writeFileSync(join(workspace, 'AGENTS.md'), '# Regular workspace AGENTS.md\n');
+            symlinkSync(externalPath, join(workspace, 'AGENTS.override.md'));
+          },
+          externalExistsBefore: true,
+          regularAgentsBefore: '# Regular workspace AGENTS.md\n',
+        },
+        {
+          name: 'codex root AGENTS.md symlink to non-empty external file',
+          provider: 'codex',
+          setup: (workspace, externalPath) => {
+            writeFileSync(externalPath, externalInitial);
+            symlinkSync(externalPath, join(workspace, 'AGENTS.md'));
+          },
+          externalExistsBefore: true,
+        },
+        {
+          name: 'codex root AGENTS.md symlink to empty external file',
+          provider: 'codex',
+          setup: (workspace, externalPath) => {
+            writeFileSync(externalPath, '');
+            symlinkSync(externalPath, join(workspace, 'AGENTS.md'));
+          },
+          externalExistsBefore: true,
+        },
+        {
+          name: 'codex root AGENTS.md dangling symlink',
+          provider: 'codex',
+          setup: (workspace, externalPath) => {
+            symlinkSync(externalPath, join(workspace, 'AGENTS.md'));
+          },
+          externalExistsBefore: false,
+        },
+        {
+          name: 'codex root CLAUDE.md symlink does not mutate regular AGENTS.md or external target',
+          provider: 'codex',
+          setup: (workspace, externalPath) => {
+            writeFileSync(externalPath, externalInitial);
+            writeFileSync(join(workspace, 'AGENTS.md'), '# Regular workspace AGENTS.md\n');
+            symlinkSync(externalPath, join(workspace, 'CLAUDE.md'));
+          },
+          externalExistsBefore: true,
+          regularAgentsBefore: '# Regular workspace AGENTS.md\n',
+        },
+        {
+          name: 'codex root CLAUDE.md dangling symlink does not mutate regular AGENTS.md or create external target',
+          provider: 'codex',
+          setup: (workspace, externalPath) => {
+            writeFileSync(join(workspace, 'AGENTS.md'), '# Regular workspace AGENTS.md\n');
+            symlinkSync(externalPath, join(workspace, 'CLAUDE.md'));
+          },
+          externalExistsBefore: false,
+          regularAgentsBefore: '# Regular workspace AGENTS.md\n',
+        },
+        {
+          name: 'claude root CLAUDE.md symlink to external file',
+          provider: 'claude',
+          setup: (workspace, externalPath) => {
+            writeFileSync(externalPath, externalInitial);
+            symlinkSync(externalPath, join(workspace, 'CLAUDE.md'));
+          },
+          externalExistsBefore: true,
+        },
+        {
+          name: 'claude root CLAUDE.md dangling symlink',
+          provider: 'claude',
+          setup: (workspace, externalPath) => {
+            symlinkSync(externalPath, join(workspace, 'CLAUDE.md'));
+          },
+          externalExistsBefore: false,
+        },
+      ];
+
+      for (let index = 0; index < symlinkCases.length; index += 1) {
+        const entry = symlinkCases[index]!;
+        const workspace = join(dir, `ws-${index}`);
+        const externalPath = join(dir, `external-${index}.md`);
+        mkdirSync(workspace, { recursive: true });
+        entry.setup(workspace, externalPath);
+        const beforeContent = entry.externalExistsBefore ? readFileSync(externalPath, 'utf-8') : null;
+
+        expect(() => resolveAblationWriteTargets(workspace, entry.provider), entry.name)
+          .toThrow('ablation treatment write target must not be a symbolic link');
+        expect(() => injectAblationRuleIntoWorkspace(workspace, rule, entry.provider), entry.name)
+          .toThrow('ablation treatment write target must not be a symbolic link');
+
+        if (entry.externalExistsBefore) {
+          expect(readFileSync(externalPath, 'utf-8'), entry.name).toBe(beforeContent!);
+        } else {
+          expect(existsSync(externalPath), entry.name).toBe(false);
+        }
+        if (entry.regularAgentsBefore !== undefined) {
+          expect(readFileSync(join(workspace, 'AGENTS.md'), 'utf-8'), entry.name).toBe(entry.regularAgentsBefore);
+        }
+      }
+
+      // Non-regular target (directory) also fails closed before writing.
+      const dirTargetWorkspace = join(dir, 'ws-dir-target');
+      mkdirSync(join(dirTargetWorkspace, 'AGENTS.md'), { recursive: true });
+      expect(() => injectAblationRuleIntoWorkspace(dirTargetWorkspace, rule, 'codex'))
+        .toThrow('ablation treatment write target must be a regular file');
+
+      // Runner rejects a seed with a root AGENTS.override.md symlink before preparing arms or writing reports.
+      const seedDir = join(dir, 'override-symlink-seed');
+      const sharedExternal = join(dir, 'shared-benchmark-instructions.md');
+      cpSync(resolve(ROOT, 'evals/fixtures/harness-regressions'), seedDir, { recursive: true });
+      writeFileSync(sharedExternal, externalInitial);
+      symlinkSync(sharedExternal, join(seedDir, 'AGENTS.override.md'));
+      const baseManifest = JSON.parse(readFileSync(join(ROOT, 'evals/harness/regressions.json'), 'utf-8')) as Record<string, unknown>;
+      const customManifestPath = join(dir, 'override-symlink-manifest.json');
+      writeFileSync(customManifestPath, JSON.stringify({ ...baseManifest, seed: seedDir }, null, 2));
+      const reportPath = join(dir, 'override-symlink-report.json');
+
+      await expect(runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: customManifestPath,
+        report: reportPath,
+        ablationRule: rulePath,
+      })).rejects.toThrow('ablation treatment write target must not be a symbolic link');
+      expect(existsSync(reportPath)).toBe(false);
+      expect(readFileSync(sharedExternal, 'utf-8')).toBe(externalInitial);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
