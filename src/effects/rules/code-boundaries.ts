@@ -527,96 +527,95 @@ function analyzeTranspiledJs(
   const runtimeImports: { readonly specifier: string; readonly kind: ImportReferenceKind }[] = [];
   const processCalls: DetectedSinkCall[] = [];
   const deferredBodies: Array<{ readonly scope: Scope; readonly start: number; readonly end: number }> = [];
-  let pos = 0;
+  let pos = 0, limit = tokens.length;
 
   const peek = (offset = 0): Token | undefined => tokens[pos + offset];
   const isPunct = (value: string, offset = 0): boolean => peek(offset)?.kind === 'punct' && peek(offset)!.value === value;
   const isIdent = (value: string, offset = 0): boolean => peek(offset)?.kind === 'ident' && peek(offset)!.value === value;
 
-  const findMatching = (openPos: number, openVal: string, closeVal: string): number => {
+  const matchClose = (openVal: string, closeVal: string, start = pos): number => {
     let depth = 0;
-    for (let i = openPos; i < tokens.length; i += 1) {
+    for (let i = start; i < limit; i += 1) {
       const t = tokens[i]!;
       if (t.kind === 'punct' && t.value === openVal) depth += 1;
       else if (t.kind === 'punct' && t.value === closeVal && --depth === 0) return i;
     }
-    return tokens.length;
+    return limit;
   };
+  const withBound = <T>(bound: number, fn: () => T): T => { const prev = limit; limit = bound; try { return fn(); } finally { limit = prev; } };
 
   type ExprVal = { readonly binding: SinkBinding | null; readonly hintKey: string; readonly recv: string; readonly identName?: string };
   const NONE: ExprVal = { binding: null, hintKey: '', recv: '' };
 
-  const scanExprSpan = (scope: Scope, stop: number): void => {
-    while (pos < stop) { const b = pos; parseExpression(scope, stop, true); if (pos === b) pos += 1; }
-  };
+  const scanExprSpan = (scope: Scope, stop: number): void => withBound(stop, () => {
+    while (pos < limit) { const b = pos; parseExpression(scope, true); if (pos === b) pos += 1; }
+  });
 
-  const scanCommaExprs = (scope: Scope, close: number): void => {
-    while (pos < close) { const b = pos; if (isPunct(',')) { pos += 1; continue; } if (isPunct('...')) pos += 1; parseExpression(scope, close, false); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; }
-  };
+  const scanCommaExprs = (scope: Scope, stop: number): void => withBound(stop, () => {
+    while (pos < limit) { const b = pos; if (isPunct(',')) { pos += 1; continue; } if (isPunct('...')) pos += 1; parseExpression(scope, false); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; }
+  });
 
-  const bindPattern = (scope: Scope, sourceBinding: SinkBinding | null, limit: number): void => {
+  const bindPattern = (scope: Scope, sourceBinding: SinkBinding | null): void => {
     if (isPunct('...')) pos += 1;
     const tok = peek();
     if (!tok || pos >= limit) return;
     if (tok.kind === 'ident') { scope.bindings.set(tok.value, sourceBinding ?? { kind: 'local' }); pos += 1; }
     else if (isPunct('{')) {
-      const close = Math.min(findMatching(pos, '{', '}'), limit);
-      pos += 1;
-      while (pos < close) {
-        const b = pos;
-        if (isPunct('...')) { pos += 1; bindPattern(scope, null, close); }
-        else {
-          let propName: string | null = null;
-          if (isPunct('[')) {
-            const cb = Math.min(findMatching(pos, '[', ']'), close);
-            if (cb === pos + 2 && (tokens[pos + 1]?.kind === 'string' || tokens[pos + 1]?.kind === 'template')) propName = tokens[pos + 1]!.value;
-            pos += 1; scanExprSpan(scope, cb); pos = Math.min(cb + 1, close);
-          } else if (peek()?.kind === 'ident' || peek()?.kind === 'string' || peek()?.kind === 'number') { propName = peek()!.value; pos += 1; }
-          else { pos += 1; continue; }
-          const member = propName !== null ? resolveMemberBinding(sourceBinding, propName) : null;
-          if (isPunct(':')) { pos += 1; bindPattern(scope, member, close); }
-          else if (propName !== null) scope.bindings.set(propName, member ?? { kind: 'local' });
+      const close = matchClose('{', '}'); pos += 1;
+      withBound(close, () => {
+        while (pos < limit) {
+          const b = pos;
+          if (isPunct('...')) { pos += 1; bindPattern(scope, null); }
+          else {
+            let propName: string | null = null;
+            if (isPunct('[')) {
+              const cb = matchClose('[', ']');
+              if (cb === pos + 2 && (tokens[pos + 1]?.kind === 'string' || tokens[pos + 1]?.kind === 'template')) propName = tokens[pos + 1]!.value;
+              pos += 1; scanExprSpan(scope, cb); pos = Math.min(cb + 1, limit);
+            } else if (peek()?.kind === 'ident' || peek()?.kind === 'string' || peek()?.kind === 'number') { propName = peek()!.value; pos += 1; }
+            else { pos += 1; continue; }
+            const member = propName !== null ? resolveMemberBinding(sourceBinding, propName) : null;
+            if (isPunct(':')) { pos += 1; bindPattern(scope, member); }
+            else if (propName !== null) scope.bindings.set(propName, member ?? { kind: 'local' });
+          }
+          if (isPunct('=')) { pos += 1; parseExpression(scope, false); }
+          if (isPunct(',')) pos += 1;
+          if (pos === b) pos += 1;
         }
-        if (isPunct('=')) { pos += 1; parseExpression(scope, close, false); }
-        if (isPunct(',')) pos += 1;
-        if (pos === b) pos += 1;
-      }
+      });
       pos = Math.min(close + 1, limit);
     } else if (isPunct('[')) {
-      const close = Math.min(findMatching(pos, '[', ']'), limit);
-      pos += 1;
-      while (pos < close) {
-        const b = pos;
-        if (isPunct(',')) { pos += 1; continue; }
-        bindPattern(scope, null, close);
-        if (isPunct('=')) { pos += 1; parseExpression(scope, close, false); }
-        if (isPunct(',')) pos += 1;
-        if (pos === b) pos += 1;
-      }
+      const close = matchClose('[', ']'); pos += 1;
+      withBound(close, () => {
+        while (pos < limit) {
+          const b = pos;
+          if (isPunct(',')) { pos += 1; continue; }
+          bindPattern(scope, null);
+          if (isPunct('=')) { pos += 1; parseExpression(scope, false); }
+          if (isPunct(',')) pos += 1;
+          if (pos === b) pos += 1;
+        }
+      });
       pos = Math.min(close + 1, limit);
     }
-    if (pos < limit && isPunct('=')) { pos += 1; parseExpression(scope, limit, false); }
+    if (pos < limit && isPunct('=')) { pos += 1; parseExpression(scope, false); }
   };
 
-  const deferFunction = (parentScope: Scope, limit: number, bindName?: string): void => {
+  const deferFunction = (parentScope: Scope, bindName?: string): void => {
     const fnScope: Scope = { bindings: new Map(), parent: parentScope };
     if (bindName) fnScope.bindings.set(bindName, { kind: 'local' });
     if (isPunct('(')) {
-      const close = Math.min(findMatching(pos, '(', ')'), limit);
-      pos += 1;
-      while (pos < close) { const b = pos; bindPattern(fnScope, null, close); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; }
+      const close = matchClose('(', ')'); pos += 1;
+      withBound(close, () => { while (pos < limit) { const b = pos; bindPattern(fnScope, null); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; } });
       pos = Math.min(close + 1, limit);
     }
     if (isPunct('=>')) pos += 1;
-    if (isPunct('{')) {
-      const close = Math.min(findMatching(pos, '{', '}'), limit);
-      deferredBodies.push({ scope: fnScope, start: pos + 1, end: close });
-      pos = Math.min(close + 1, limit);
-    } else parseExpression(fnScope, limit, false);
+    if (isPunct('{')) { const close = matchClose('{', '}'); deferredBodies.push({ scope: fnScope, start: pos + 1, end: close }); pos = Math.min(close + 1, limit); }
+    else parseExpression(fnScope, false);
   };
 
-  const skipMemberModifiers = (stop: number, allowStatic: boolean): void => {
-    while (pos < stop) {
+  const skipMemberModifiers = (allowStatic: boolean): void => {
+    while (pos < limit) {
       if (isPunct('*')) { pos += 1; continue; }
       const isMod = (allowStatic && isIdent('static')) || isIdent('async') || isIdent('get') || isIdent('set');
       if (!isMod || isPunct('(', 1) || isPunct('=', 1) || isPunct(';', 1) || isPunct('}', 1) || isPunct(':', 1) || isPunct(',', 1)) break;
@@ -625,124 +624,125 @@ function analyzeTranspiledJs(
     }
   };
 
-  const parseClassBody = (parentScope: Scope, limit: number): void => {
-    if (isIdent('extends')) { pos += 1; parseExpression(parentScope, limit, false); }
+  const parseClassBody = (parentScope: Scope): void => {
+    if (isIdent('extends')) { pos += 1; parseExpression(parentScope, false); }
     if (!isPunct('{')) return;
-    const close = Math.min(findMatching(pos, '{', '}'), limit);
-    pos += 1;
-    while (pos < close) {
-      const b = pos;
-      if (isPunct(';')) { pos += 1; continue; }
-      if (isIdent('static') && isPunct('{', 1)) {
-        pos += 1;
-        const sb = Math.min(findMatching(pos, '{', '}'), close);
-        deferredBodies.push({ scope: { bindings: new Map(), parent: parentScope }, start: pos + 1, end: sb });
-        pos = Math.min(sb + 1, close);
-        continue;
+    const close = matchClose('{', '}'); pos += 1;
+    withBound(close, () => {
+      while (pos < limit) {
+        const b = pos;
+        if (isPunct(';')) { pos += 1; continue; }
+        if (isIdent('static') && isPunct('{', 1)) {
+          pos += 1; const sb = matchClose('{', '}');
+          deferredBodies.push({ scope: { bindings: new Map(), parent: parentScope }, start: pos + 1, end: sb });
+          pos = Math.min(sb + 1, limit); continue;
+        }
+        skipMemberModifiers(true);
+        if (isPunct('[')) { const cb = matchClose('[', ']'); pos += 1; scanExprSpan(parentScope, cb); pos = Math.min(cb + 1, limit); }
+        else if (peek()?.kind === 'ident' || peek()?.kind === 'string' || peek()?.kind === 'number' || isPunct('#')) { if (isPunct('#')) pos += 1; if (pos < limit) pos += 1; }
+        else { pos += 1; continue; }
+        if (isPunct('(')) deferFunction(parentScope);
+        else if (isPunct('=')) { pos += 1; parseExpression(parentScope, false); }
+        if (pos === b) pos += 1;
       }
-      skipMemberModifiers(close, true);
-      if (isPunct('[')) { const cb = Math.min(findMatching(pos, '[', ']'), close); pos += 1; scanExprSpan(parentScope, cb); pos = Math.min(cb + 1, close); }
-      else if (peek()?.kind === 'ident' || peek()?.kind === 'string' || peek()?.kind === 'number' || isPunct('#')) { if (isPunct('#')) pos += 1; if (pos < close) pos += 1; }
-      else { pos += 1; continue; }
-      if (isPunct('(')) deferFunction(parentScope, close);
-      else if (isPunct('=')) { pos += 1; parseExpression(parentScope, close, false); }
-      if (pos === b) pos += 1;
-    }
+    });
     pos = Math.min(close + 1, limit);
   };
 
-  const isArrowStart = (limit: number): boolean => {
+  const isArrowStart = (): boolean => {
     const off = isIdent('async') ? 1 : 0;
     if (peek(off)?.kind === 'ident' && isPunct('=>', off + 1)) return true;
     if (!isPunct('(', off)) return false;
-    const close = findMatching(pos + off, '(', ')');
+    const close = matchClose('(', ')', pos + off);
     return close < limit && tokens[close + 1]?.kind === 'punct' && tokens[close + 1]!.value === '=>';
   };
 
-  const parseTemplateRest = (scope: Scope, limit: number): void => {
+  const parseTemplateRest = (scope: Scope): void => {
     while (pos < limit) {
-      parseExpression(scope, limit, true);
+      parseExpression(scope, true);
       if (peek()?.kind === 'template_middle') { pos += 1; continue; }
       if (peek()?.kind === 'template_tail') pos += 1;
       break;
     }
   };
 
-  const parsePrimary = (scope: Scope, limit: number): ExprVal => {
+  const parsePrimary = (scope: Scope): ExprVal => {
     const tok = peek();
     if (!tok || pos >= limit) return NONE;
-    if (isArrowStart(limit)) {
+    if (isArrowStart()) {
       if (isIdent('async')) pos += 1;
       if (peek()?.kind === 'ident' && isPunct('=>', 1)) {
         const fnScope: Scope = { bindings: new Map([[peek()!.value, { kind: 'local' }]]), parent: scope };
         pos += 2;
-        if (isPunct('{')) { const c = Math.min(findMatching(pos, '{', '}'), limit); deferredBodies.push({ scope: fnScope, start: pos + 1, end: c }); pos = Math.min(c + 1, limit); }
-        else parseExpression(fnScope, limit, false);
+        if (isPunct('{')) { const c = matchClose('{', '}'); deferredBodies.push({ scope: fnScope, start: pos + 1, end: c }); pos = Math.min(c + 1, limit); }
+        else parseExpression(fnScope, false);
         return NONE;
       }
-      deferFunction(scope, limit); return NONE;
+      deferFunction(scope); return NONE;
     }
     if ((isIdent('async') && isIdent('function', 1)) || isIdent('function')) {
       if (isIdent('async')) pos += 1;
       pos += 1;
       if (isPunct('*')) pos += 1;
       const fnName = peek()?.kind === 'ident' ? (pos += 1, tokens[pos - 1]!.value) : undefined;
-      deferFunction(scope, limit, fnName); return NONE;
+      deferFunction(scope, fnName); return NONE;
     }
     if (isIdent('class')) {
       pos += 1;
       const classScope: Scope = { bindings: new Map(), parent: scope };
       if (peek()?.kind === 'ident' && !isIdent('extends')) { classScope.bindings.set(peek()!.value, { kind: 'local' }); pos += 1; }
-      parseClassBody(classScope, limit); return NONE;
+      parseClassBody(classScope); return NONE;
     }
     if (isIdent('new')) {
       if (isPunct('.', 1)) { pos += 3; return NONE; }
       pos += 1;
-      const ctor = parseMemberChain(scope, limit, false);
+      const ctor = parseMemberChain(scope, false);
       if (collectProcessCalls && ctor.binding?.kind === 'sink') processCalls.push({ sink: ctor.binding.name, hintKey: ctor.hintKey });
-      if (isPunct('(')) { const c = Math.min(findMatching(pos, '(', ')'), limit); pos += 1; scanCommaExprs(scope, c); pos = Math.min(c + 1, limit); }
+      if (isPunct('(')) { const c = matchClose('(', ')'); pos += 1; scanCommaExprs(scope, c); pos = Math.min(c + 1, limit); }
       return NONE;
     }
     if (isIdent('await') || isIdent('typeof') || isIdent('void') || isIdent('delete') || isIdent('yield')) {
       const keep = isIdent('await'); pos += 1;
       if (isPunct('*')) pos += 1;
-      const inner = parseUnaryAndPostfix(scope, limit);
+      const inner = parseUnaryAndPostfix(scope);
       return keep ? inner : NONE;
     }
     if (isPunct('(')) {
-      const close = Math.min(findMatching(pos, '(', ')'), limit); pos += 1;
+      const close = matchClose('(', ')'); pos += 1;
       let last: ExprVal = NONE;
-      while (pos < close) { const b = pos; last = parseExpression(scope, close, false); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; }
+      withBound(close, () => { while (pos < limit) { const b = pos; last = parseExpression(scope, false); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; } });
       pos = Math.min(close + 1, limit);
       return { binding: last.binding, hintKey: last.hintKey, recv: '' };
     }
-    if (isPunct('[')) { const c = Math.min(findMatching(pos, '[', ']'), limit); pos += 1; scanCommaExprs(scope, c); pos = Math.min(c + 1, limit); return NONE; }
+    if (isPunct('[')) { const c = matchClose('[', ']'); pos += 1; scanCommaExprs(scope, c); pos = Math.min(c + 1, limit); return NONE; }
     if (isPunct('{')) {
-      const close = Math.min(findMatching(pos, '{', '}'), limit); pos += 1;
-      while (pos < close) {
-        const b = pos;
-        if (isPunct('...')) { pos += 1; parseExpression(scope, close, false); }
-        else {
-          skipMemberModifiers(close, false);
-          if (isPunct('[')) { const cb = Math.min(findMatching(pos, '[', ']'), close); pos += 1; scanExprSpan(scope, cb); pos = Math.min(cb + 1, close); }
-          else if (peek()?.kind === 'ident' || peek()?.kind === 'string' || peek()?.kind === 'number') pos += 1;
-          else { pos += 1; continue; }
-          if (isPunct('(')) deferFunction(scope, close);
-          else if (isPunct(':')) { pos += 1; parseExpression(scope, close, false); }
+      const close = matchClose('{', '}'); pos += 1;
+      withBound(close, () => {
+        while (pos < limit) {
+          const b = pos;
+          if (isPunct('...')) { pos += 1; parseExpression(scope, false); }
+          else {
+            skipMemberModifiers(false);
+            if (isPunct('[')) { const cb = matchClose('[', ']'); pos += 1; scanExprSpan(scope, cb); pos = Math.min(cb + 1, limit); }
+            else if (peek()?.kind === 'ident' || peek()?.kind === 'string' || peek()?.kind === 'number') pos += 1;
+            else { pos += 1; continue; }
+            if (isPunct('(')) deferFunction(scope);
+            else if (isPunct(':')) { pos += 1; parseExpression(scope, false); }
+          }
+          if (isPunct(',')) pos += 1;
+          if (pos === b) pos += 1;
         }
-        if (isPunct(',')) pos += 1;
-        if (pos === b) pos += 1;
-      }
+      });
       pos = Math.min(close + 1, limit); return NONE;
     }
-    if (tok.kind === 'template_head') { pos += 1; parseTemplateRest(scope, limit); return NONE; }
+    if (tok.kind === 'template_head') { pos += 1; parseTemplateRest(scope); return NONE; }
     if (tok.kind === 'ident') { pos += 1; return { binding: lookupScope(scope, tok.value), hintKey: `id:${tok.value}`, recv: tok.value, identName: tok.value }; }
     pos += 1; return NONE;
   };
 
-  const parseMemberChain = (scope: Scope, limit: number, allowCalls: boolean): ExprVal => {
+  const parseMemberChain = (scope: Scope, allowCalls: boolean): ExprVal => {
     const startToken = peek();
-    let current = parsePrimary(scope, limit);
+    let current = parsePrimary(scope);
     let isBareImport = startToken?.kind === 'ident' && startToken.value === 'import';
     let isBareRequire = startToken?.kind === 'ident' && startToken.value === 'require' && !hasLocalBinding(scope, 'require');
 
@@ -752,13 +752,13 @@ function analyzeTranspiledJs(
         current = { binding: resolveMemberBinding(current.binding, prop), hintKey: `mem:${current.recv}.${prop}`, recv: prop };
       } else if (isPunct('[') || (isPunct('?.') && isPunct('[', 1))) {
         if (isPunct('?.')) pos += 1;
-        const close = Math.min(findMatching(pos, '[', ']'), limit);
+        const close = matchClose('[', ']');
         const lit = close === pos + 2 && (tokens[pos + 1]?.kind === 'string' || tokens[pos + 1]?.kind === 'template') ? tokens[pos + 1]!.value : null;
         pos += 1; scanExprSpan(scope, close); pos = Math.min(close + 1, limit);
         current = { binding: lit !== null ? resolveMemberBinding(current.binding, lit) : null, hintKey: lit !== null ? `key:${current.recv}.${lit}` : current.hintKey, recv: '' };
       } else if (allowCalls && (isPunct('(') || (isPunct('?.') && isPunct('(', 1)))) {
         if (isPunct('?.')) pos += 1;
-        const close = Math.min(findMatching(pos, '(', ')'), limit);
+        const close = matchClose('(', ')');
         const firstArg = tokens[pos + 1];
         const firstArgLit = (firstArg?.kind === 'string' || firstArg?.kind === 'template')
           && (pos + 2 === close || (tokens[pos + 2]?.kind === 'punct' && tokens[pos + 2]!.value === ',')) ? firstArg.value : null;
@@ -771,7 +771,7 @@ function analyzeTranspiledJs(
       } else if (allowCalls && (peek()?.kind === 'template' || peek()?.kind === 'template_head')) {
         if (collectProcessCalls && current.binding?.kind === 'sink') processCalls.push({ sink: current.binding.name, hintKey: current.hintKey });
         const isHead = peek()!.kind === 'template_head'; pos += 1;
-        if (isHead) parseTemplateRest(scope, limit);
+        if (isHead) parseTemplateRest(scope);
         current = NONE;
       } else break;
       isBareImport = false; isBareRequire = false;
@@ -779,33 +779,33 @@ function analyzeTranspiledJs(
     return current;
   };
 
-  const parseUnaryAndPostfix = (scope: Scope, limit: number): ExprVal => {
+  const parseUnaryAndPostfix = (scope: Scope): ExprVal => {
     while (pos < limit && peek()?.kind === 'punct' && (peek()!.value === '!' || peek()!.value === '~' || peek()!.value === '+' || peek()!.value === '-' || peek()!.value === '++' || peek()!.value === '--')) pos += 1;
-    const res = parseMemberChain(scope, limit, true);
+    const res = parseMemberChain(scope, true);
     if (pos < limit && (isPunct('++') || isPunct('--'))) pos += 1;
     return res;
   };
 
-  const parseExpression = (scope: Scope, limit: number, allowComma: boolean): ExprVal => {
-    let result = parseUnaryAndPostfix(scope, limit);
+  const parseExpression = (scope: Scope, allowComma: boolean): ExprVal => {
+    let result = parseUnaryAndPostfix(scope);
     while (pos < limit) {
       const tok = peek();
       if (!tok || tok.kind === 'template_middle' || tok.kind === 'template_tail') break;
       if (tok.kind === 'punct' && (tok.value === ';' || tok.value === ')' || tok.value === ']' || tok.value === '}' || tok.value === ':')) break;
-      if (tok.kind === 'punct' && tok.value === ',') { if (!allowComma) break; pos += 1; result = parseUnaryAndPostfix(scope, limit); continue; }
-      if (tok.kind === 'punct' && tok.value === '?') { pos += 1; parseExpression(scope, limit, true); if (isPunct(':')) { pos += 1; parseExpression(scope, limit, false); } result = NONE; continue; }
+      if (tok.kind === 'punct' && tok.value === ',') { if (!allowComma) break; pos += 1; result = parseUnaryAndPostfix(scope); continue; }
+      if (tok.kind === 'punct' && tok.value === '?') { pos += 1; parseExpression(scope, true); if (isPunct(':')) { pos += 1; parseExpression(scope, false); } result = NONE; continue; }
       if (tok.kind === 'punct' && tok.value === '=') {
-        pos += 1; const rhs = parseExpression(scope, limit, false);
+        pos += 1; const rhs = parseExpression(scope, false);
         if (result.identName) updateScopeBinding(scope, result.identName, rhs.binding ?? { kind: 'local' });
         result = rhs; continue;
       }
-      if ((tok.kind === 'punct' || tok.kind === 'ident') && BINARY_OPS.has(tok.value)) { pos += 1; parseUnaryAndPostfix(scope, limit); result = NONE; continue; }
+      if ((tok.kind === 'punct' || tok.kind === 'ident') && BINARY_OPS.has(tok.value)) { pos += 1; parseUnaryAndPostfix(scope); result = NONE; continue; }
       break;
     }
     return result;
   };
 
-  const parseImportStatement = (scope: Scope, limit: number): void => {
+  const parseImportStatement = (scope: Scope): void => {
     pos += 1;
     if (peek()?.kind === 'string') { runtimeImports.push({ specifier: peek()!.value, kind: 'import-statement' }); pos += 1; return; }
     let defaultLocal: string | null = null, nsLocal: string | null = null;
@@ -836,42 +836,41 @@ function analyzeTranspiledJs(
     }
   };
 
-  const parseOneStatement = (scope: Scope, end: number): void => {
+  const parseOneStatement = (scope: Scope): void => {
     if (isPunct(';')) { pos += 1; return; }
-    if (isIdent('import') && !isPunct('(', 1) && !isPunct('.', 1)) { parseImportStatement(scope, end); return; }
+    if (isIdent('import') && !isPunct('(', 1) && !isPunct('.', 1)) { parseImportStatement(scope); return; }
     if (isIdent('export')) {
       pos += 1;
       if (isIdent('default')) {
         pos += 1;
         if ((isIdent('async') && isIdent('function', 1)) || isIdent('function') || isIdent('class')) return;
-        parseExpression(scope, end, true);
+        parseExpression(scope, true);
       } else if (isPunct('*')) {
         pos += 1;
         if (isIdent('as') && (peek(1)?.kind === 'ident' || peek(1)?.kind === 'string')) pos += 2;
         if (isIdent('from') && peek(1)?.kind === 'string') { runtimeImports.push({ specifier: peek(1)!.value, kind: 'import-statement' }); pos += 2; }
       } else if (isPunct('{')) {
-        pos = Math.min(findMatching(pos, '{', '}') + 1, end);
+        pos = Math.min(matchClose('{', '}') + 1, limit);
         if (isIdent('from') && peek(1)?.kind === 'string') { runtimeImports.push({ specifier: peek(1)!.value, kind: 'import-statement' }); pos += 2; }
       }
       return;
     }
     if (isIdent('const') || isIdent('let') || isIdent('var')) {
       pos += 1;
-      while (pos < end && !isPunct(';')) {
+      while (pos < limit && !isPunct(';')) {
         const patStart = pos;
         if (peek()?.kind === 'ident' && isPunct('=', 1)) {
-          const name = peek()!.value;
-          pos += 2;
-          scope.bindings.set(name, parseExpression(scope, end, false).binding ?? { kind: 'local' });
+          const name = peek()!.value; pos += 2;
+          scope.bindings.set(name, parseExpression(scope, false).binding ?? { kind: 'local' });
         } else if (isPunct('{') || isPunct('[')) {
-          const close = findMatching(pos, peek()!.value, isPunct('{') ? '}' : ']');
+          const close = matchClose(peek()!.value, isPunct('{') ? '}' : ']');
           if (tokens[close + 1]?.kind === 'punct' && tokens[close + 1]!.value === '=') {
             const saved = pos; pos = close + 2;
-            const initBinding = parseExpression(scope, end, false).binding;
+            const initBinding = parseExpression(scope, false).binding;
             const afterInit = pos; pos = saved;
-            bindPattern(scope, initBinding, end); pos = afterInit;
-          } else bindPattern(scope, null, end);
-        } else bindPattern(scope, null, end);
+            bindPattern(scope, initBinding); pos = afterInit;
+          } else bindPattern(scope, null);
+        } else bindPattern(scope, null);
         if (pos === patStart) pos += 1;
         if (isPunct(',')) pos += 1; else break;
       }
@@ -883,75 +882,75 @@ function analyzeTranspiledJs(
       pos += 1;
       if (isPunct('*')) pos += 1;
       if (peek()?.kind === 'ident') { scope.bindings.set(peek()!.value, { kind: 'local' }); pos += 1; }
-      deferFunction(scope, end); return;
+      deferFunction(scope); return;
     }
     if (isIdent('class')) {
       pos += 1;
       if (peek()?.kind === 'ident' && !isIdent('extends')) { scope.bindings.set(peek()!.value, { kind: 'local' }); pos += 1; }
-      parseClassBody(scope, end); return;
+      parseClassBody(scope); return;
     }
-    if (isPunct('{')) { const c = Math.min(findMatching(pos, '{', '}'), end); parseStatementList({ bindings: new Map(), parent: scope }, pos + 1, c); pos = Math.min(c + 1, end); return; }
+    if (isPunct('{')) { const c = matchClose('{', '}'); parseStatementList({ bindings: new Map(), parent: scope }, pos + 1, c); pos = Math.min(c + 1, limit); return; }
     if (isIdent('for') || isIdent('catch')) {
-      const isCatch = isIdent('catch');
-      pos += 1;
+      const isCatch = isIdent('catch'); pos += 1;
       if (!isCatch && isIdent('await')) pos += 1;
       const inner: Scope = { bindings: new Map(), parent: scope };
       if (isPunct('(')) {
-        const c = Math.min(findMatching(pos, '(', ')'), end);
-        if (isCatch) { pos += 1; while (pos < c) { const b = pos; bindPattern(inner, null, c); if (pos === b) pos += 1; } } else parseStatementList(inner, pos + 1, c);
-        pos = Math.min(c + 1, end);
+        const c = matchClose('(', ')');
+        if (isCatch) { pos += 1; withBound(c, () => { while (pos < limit) { const b = pos; bindPattern(inner, null); if (pos === b) pos += 1; } }); }
+        else parseStatementList(inner, pos + 1, c);
+        pos = Math.min(c + 1, limit);
       }
-      if (isPunct('{')) { const c = Math.min(findMatching(pos, '{', '}'), end); parseStatementList(inner, pos + 1, c); pos = Math.min(c + 1, end); }
-      else if (!isCatch && pos < end) parseOneStatement(inner, end);
+      if (isPunct('{')) { const c = matchClose('{', '}'); parseStatementList(inner, pos + 1, c); pos = Math.min(c + 1, limit); }
+      else if (!isCatch && pos < limit) parseOneStatement(inner);
       return;
     }
     if (isIdent('if') || isIdent('while') || isIdent('with') || isIdent('switch')) {
-      const isIf = isIdent('if');
-      pos += 1;
-      if (isPunct('(')) { const c = Math.min(findMatching(pos, '(', ')'), end); pos += 1; scanExprSpan(scope, c); pos = Math.min(c + 1, end); }
-      if (pos < end) parseOneStatement(scope, end);
-      if (isIf && isIdent('else')) { pos += 1; if (pos < end) parseOneStatement(scope, end); }
+      const isIf = isIdent('if'); pos += 1;
+      if (isPunct('(')) { const c = matchClose('(', ')'); pos += 1; scanExprSpan(scope, c); pos = Math.min(c + 1, limit); }
+      if (pos < limit) parseOneStatement(scope);
+      if (isIf && isIdent('else')) { pos += 1; if (pos < limit) parseOneStatement(scope); }
       return;
     }
     if (isIdent('else') || isIdent('do') || isIdent('try') || isIdent('finally') || isIdent('default') || isIdent('debugger') || isIdent('break') || isIdent('continue') || isIdent('case') || isIdent('return') || isIdent('throw')) {
       const takesExpr = isIdent('case') || isIdent('return') || isIdent('throw'), takesLabel = isIdent('break') || isIdent('continue');
       pos += 1;
-      if (takesExpr && !isPunct(';') && !isPunct('}') && !isPunct(':')) parseExpression(scope, end, true);
+      if (takesExpr && !isPunct(';') && !isPunct('}') && !isPunct(':')) parseExpression(scope, true);
       else if (takesLabel && peek()?.kind === 'ident') pos += 1;
       if (isPunct(':') || isPunct(';')) pos += 1;
       return;
     }
     if (peek()?.kind === 'ident' && isPunct(':', 1)) { pos += 2; return; }
     const before = pos;
-    parseExpression(scope, end, true);
+    parseExpression(scope, true);
     if (pos === before) pos += 1;
     if (isPunct(';')) pos += 1;
   };
 
   const parseStatementList = (scope: Scope, start: number, end: number): void => {
     const savedPos = pos;
-    const isDeclStart = (kwIdx: number, allowAsync: boolean): boolean => {
-      let head = kwIdx;
-      if (allowAsync && head > start && tokens[head - 1]?.kind === 'ident' && tokens[head - 1]!.value === 'async' && tokens[head - 1]!.line === tokens[kwIdx]!.line) head -= 1;
-      if (head > start + 1 && tokens[head - 1]?.kind === 'ident' && tokens[head - 1]!.value === 'default' && tokens[head - 2]?.kind === 'ident' && tokens[head - 2]!.value === 'export') head -= 2;
-      else if (head > start && tokens[head - 1]?.kind === 'ident' && tokens[head - 1]!.value === 'export') head -= 1;
-      const prev = head > start ? tokens[head - 1] : undefined;
-      return prev === undefined || (prev.kind === 'punct' && (prev.value === ';' || prev.value === '}'));
-    };
-    for (let scan = start; scan < end; scan += 1) {
-      const t = tokens[scan]!;
-      if (t.kind === 'punct' && (t.value === '{' || t.value === '(' || t.value === '[')) {
-        scan = Math.min(findMatching(scan, t.value, t.value === '{' ? '}' : t.value === '(' ? ')' : ']'), end);
-      } else if (t.kind === 'ident' && t.value === 'function' && isDeclStart(scan, true)) {
-        const nIdx = tokens[scan + 1]?.value === '*' ? scan + 2 : scan + 1;
-        if (tokens[nIdx]?.kind === 'ident') scope.bindings.set(tokens[nIdx]!.value, { kind: 'local' });
-      } else if (t.kind === 'ident' && t.value === 'class' && isDeclStart(scan, false) && tokens[scan + 1]?.kind === 'ident' && tokens[scan + 1]!.value !== 'extends') {
-        scope.bindings.set(tokens[scan + 1]!.value, { kind: 'local' });
+    withBound(end, () => {
+      const isDeclStart = (kwIdx: number, allowAsync: boolean): boolean => {
+        let head = kwIdx;
+        if (allowAsync && head > start && tokens[head - 1]?.kind === 'ident' && tokens[head - 1]!.value === 'async' && tokens[head - 1]!.line === tokens[kwIdx]!.line) head -= 1;
+        if (head > start + 1 && tokens[head - 1]?.kind === 'ident' && tokens[head - 1]!.value === 'default' && tokens[head - 2]?.kind === 'ident' && tokens[head - 2]!.value === 'export') head -= 2;
+        else if (head > start && tokens[head - 1]?.kind === 'ident' && tokens[head - 1]!.value === 'export') head -= 1;
+        const prev = head > start ? tokens[head - 1] : undefined;
+        return prev === undefined || (prev.kind === 'punct' && (prev.value === ';' || prev.value === '}'));
+      };
+      for (let scan = start; scan < limit; scan += 1) {
+        const t = tokens[scan]!;
+        if (t.kind === 'punct' && (t.value === '{' || t.value === '(' || t.value === '[')) {
+          scan = matchClose(t.value, t.value === '{' ? '}' : t.value === '(' ? ')' : ']', scan);
+        } else if (t.kind === 'ident' && t.value === 'function' && isDeclStart(scan, true)) {
+          const nIdx = tokens[scan + 1]?.value === '*' ? scan + 2 : scan + 1;
+          if (tokens[nIdx]?.kind === 'ident') scope.bindings.set(tokens[nIdx]!.value, { kind: 'local' });
+        } else if (t.kind === 'ident' && t.value === 'class' && isDeclStart(scan, false) && tokens[scan + 1]?.kind === 'ident' && tokens[scan + 1]!.value !== 'extends') {
+          scope.bindings.set(tokens[scan + 1]!.value, { kind: 'local' });
+        }
       }
-    }
-
-    pos = start;
-    while (pos < end) { const b = pos; parseOneStatement(scope, end); if (pos === b) pos += 1; }
+      pos = start;
+      while (pos < limit) { const b = pos; parseOneStatement(scope); if (pos === b) pos += 1; }
+    });
     pos = savedPos;
   };
 
