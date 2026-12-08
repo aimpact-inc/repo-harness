@@ -684,7 +684,7 @@ describe('seat settings contract without transport', () => {
         ? [
             opus,
             { runtime: 'agy', model: 'gemini-4-neon-xhigh' },
-            neon,
+            { ...neon, effort: 'xhigh' },
             { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium' },
           ]
         : [
@@ -1013,6 +1013,64 @@ describe('seat settings contract without transport', () => {
     });
     expect([(await applySeatsSettings({ expected_revision: saved.config_revision, seats: { ...stored, advisor: { ...stored.advisor, effort: 'medium' } } }, env)).changed_keys,
       JSON.parse(readFileSync(path, 'utf8')).seats.advisor.effort]).toEqual([['seats.advisor.effort'], 'medium']);
+  });
+
+  test('readSeatsSettings preserves active owner overrides on cached default routing and decodes override-only worker-deep (#4181 R1)', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'seats-cached-overrides-'));
+    cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+    const dir = join(home, '.repo-harness');
+    const poolDir = join(dir, 'seats');
+    mkdirSync(poolDir, { recursive: true });
+    // Seed a cached pool built before overrides (Claude + Codex only, no Antigravity or Pi).
+    const cachedPool = buildSeatPool(
+      DEFAULT_SEATS_CONFIG,
+      [
+        { id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
+        { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }, { id: 'gpt-6.2-astra', disabled: false }] },
+        emptySeatPoolProbe('agy', 'not_installed'),
+        emptySeatPoolProbe('pi', 'not_installed'),
+      ],
+      new Date().toISOString(),
+    );
+    writeFileSync(join(poolDir, 'pool.json'), JSON.stringify(cachedPool), { mode: 0o600 });
+    const agents = { enabled: ['claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null };
+    const env = { HOME: home };
+
+    // Without active overrides, unavailable optional seats are pruned from cached default chains.
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ agents }));
+    const unoverridden = await readSeatsSettings(env);
+    expect(unoverridden.defaults.routing.important_deep).toEqual(['worker-opus']);
+    expect(unoverridden.defaults.routing.simple_deep).toEqual(['worker-opus']);
+    expect(unoverridden.defaults.routing.simple_fast).toEqual(['worker']);
+
+    // Active owner overrides on worker-deep, worker-neon-deep, and worker-light decode cleanly and stay in cached default chains.
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      agents,
+      seat_overrides: {
+        'worker-deep': { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Astra deep' },
+        'worker-neon-deep': { runtime: 'claude', model: 'opus', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Opus neon deep' },
+        'worker-light': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Sol light' },
+      },
+    }));
+    const withOverrides = await readSeatsSettings(env);
+    expect(withOverrides.defaults.routing.important_deep).toEqual(['worker-opus', 'worker-neon-deep']);
+    expect(withOverrides.defaults.routing.simple_deep).toEqual(['worker-neon-deep', 'worker-opus']);
+    expect(withOverrides.defaults.routing.simple_fast).toEqual(['worker-light', 'worker']);
+    expect(withOverrides.config.routing.simple_deep).toEqual(['worker-neon-deep', 'worker-opus']);
+    expect(withOverrides.config.routing.simple_fast).toEqual(['worker-light', 'worker']);
+    expect(readSeatOverridesSettings(env).overrides['worker-deep']?.model).toBe('gpt-6.2-astra');
+
+    // Inactive overrides stay pruned from cached default chains.
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      agents,
+      seat_overrides: {
+        'worker-neon-deep': { runtime: 'claude', model: 'opus', effort: 'high', active: false, authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Inactive' },
+        'worker-light': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', active: false, authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Inactive' },
+      },
+    }));
+    const withInactive = await readSeatsSettings(env);
+    expect(withInactive.defaults.routing.simple_deep).toEqual(['worker-opus']);
+    expect(withInactive.defaults.routing.simple_fast).toEqual(['worker']);
   });
 });
 

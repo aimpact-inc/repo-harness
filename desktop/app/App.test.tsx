@@ -523,6 +523,27 @@ describe("Batch 3B pure helpers", () => {
     });
     expect(starter).toMatchObject({ runtime: "claude", model: "opus", fleet: ["explorer"] });
     expect(starter?.tools).toContain("edit");
+    const piStarter = workerDeepStarter({
+      ...ranges,
+      runtimes: [{ id: "pi", enabled: true, effort: true, fleet: true }],
+      seats: {
+        ...ranges.seats,
+        "worker-deep": {
+          models: [
+            { runtime: "claude", model: "opus" },
+            { runtime: "pi", model: "antigravity-acp/gemini-4-neon", effort: "xhigh" },
+          ],
+          fleet: ["explorer"],
+          tools: ["read", "edit", "shell"],
+        },
+      },
+    });
+    expect(piStarter).toMatchObject({
+      runtime: "pi",
+      model: "antigravity-acp/gemini-4-neon",
+      effort: "xhigh",
+      fleet: ["explorer"],
+    });
     const cleared = setOptionalSeat(
       {
         ...DEFAULT_SEATS_CONFIG,

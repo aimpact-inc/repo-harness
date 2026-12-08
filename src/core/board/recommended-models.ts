@@ -53,7 +53,8 @@ const WORKER = Object.freeze([
 ]);
 const NATIVE_ASTRA_WORKER = Object.freeze({ ...ASTRA, effort: 'medium' });
 const BACKEND_WORKER = Object.freeze([...WORKER, NATIVE_ASTRA_WORKER]);
-const DEEP_WORKER = Object.freeze([OPUS, AGY_NEON_XHIGH_ENTRY, NEON, NATIVE_ASTRA_WORKER]);
+const PI_NEON_DEEP = Object.freeze({ ...NEON, effort: 'xhigh' });
+const DEEP_WORKER = Object.freeze([OPUS, AGY_NEON_XHIGH_ENTRY, PI_NEON_DEEP, NATIVE_ASTRA_WORKER]);
 const REVIEW = Object.freeze([
   PI_SOL,
   SOL,

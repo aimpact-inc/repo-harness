@@ -259,6 +259,7 @@ export function configuredSeats(
         ...(providedPiAntigravityPath === undefined ? {} : { pi_antigravity_path: providedPiAntigravityPath }),
       };
     }
+    const { overrides: activeOverrides } = decodeEffectiveSeats(config);
     const snapshot = providedProbes === undefined
       ? collectSeatPoolSnapshot(env, enabled_runtimes.includes(seatHostId('agy')))
       : {
@@ -266,7 +267,7 @@ export function configuredSeats(
         ...(providedAgyProbe === undefined ? {} : { agy_probe: providedAgyProbe }),
         ...(providedPiAntigravityPath === undefined ? {} : { pi_antigravity_path: providedPiAntigravityPath }),
       };
-    const defaults = resolveDefaultSeats(snapshot.probes, { enabledRuntimes: enabled_runtimes });
+    const defaults = resolveDefaultSeats(snapshot.probes, { enabledRuntimes: enabled_runtimes, overrides: activeOverrides });
     const resolved = decodeEffectiveSeatsWithBase(config, defaults.seats, false, DEFAULT_SEATS_CONFIG);
     return {
       revision, config, seats: resolved.seats, base_seats: resolved.base_seats, overrides: resolved.overrides,

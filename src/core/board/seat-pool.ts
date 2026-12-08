@@ -228,6 +228,8 @@ export interface DefaultSeatResolutionOptions {
   /** Enabled hosts from `config.agents.enabled` (when known). Native `agy` requires `'antigravity'` to be enabled. */
   readonly enabledRuntimes?: readonly string[];
   readonly routing?: SeatRoutingV1;
+  /** Active owner overrides from `config.seat_overrides` so overridden optional seats stay in derived default chains. */
+  readonly overrides?: SeatOverridesV1;
 }
 
 export type DefaultSeatResolution =
@@ -302,13 +304,32 @@ export function resolveDefaultSeatRoute(
     : { status: 'unavailable', seat: null, reason: result.reason };
 }
 
+function hasActiveOverride(id: SeatId, overrides: SeatOverridesV1 | undefined): boolean {
+  const override = overrides?.[id];
+  return override !== undefined && override.active !== false;
+}
+
+function poolRowHasActiveOverride(pool: SeatPoolV1 | undefined, id: BuiltinSeatId): boolean {
+  const row = pool?.seats.find(entry => entry.seat === id);
+  if (row === undefined || row.configured.reason === 'no_model') return false;
+  return row.pool.some(entry => entry.selector === 'owner') || row.excluded.some(entry => entry.selector === 'owner');
+}
+
 function deriveDefaultRouting(
   routing: SeatRoutingV1,
   resolved: Readonly<Record<BuiltinSeatId, DefaultSeatResolution>>,
+  overrides: SeatOverridesV1 | undefined,
+  pool?: SeatPoolV1,
 ): SeatRoutingV1 {
   const routes = Object.fromEntries(ROUTING_CLASSES.map(task => [
     task,
-    Object.freeze(routing[task].filter(id => !(isBuiltinSeatId(id) && isOptionalSeat(id) && resolved[id].status !== 'resolved'))),
+    Object.freeze(routing[task].filter(id => !(
+      isBuiltinSeatId(id)
+      && isOptionalSeat(id)
+      && resolved[id].status !== 'resolved'
+      && !hasActiveOverride(id, overrides)
+      && (overrides !== undefined || !poolRowHasActiveOverride(pool, id))
+    ))),
   ])) as Pick<SeatRoutingV1, RoutingClass>;
   return Object.freeze({ ...routing, ...routes });
 }
@@ -338,7 +359,7 @@ export function resolveDefaultSeats(
   const resolved = Object.freeze(resolvedEntries as Record<BuiltinSeatId, DefaultSeatResolution>);
   return Object.freeze({
     resolved,
-    seats: Object.freeze({ ...(seatValues as Pick<SeatsConfigV1, BuiltinSeatId>), routing: deriveDefaultRouting(routing, resolved) }),
+    seats: Object.freeze({ ...(seatValues as Pick<SeatsConfigV1, BuiltinSeatId>), routing: deriveDefaultRouting(routing, resolved, options.overrides) }),
     unavailable: Object.freeze(unavailable),
   });
 }
@@ -393,7 +414,7 @@ export function resolveDefaultSeatsFromPool(
   const resolved = Object.freeze(resolvedEntries as Record<BuiltinSeatId, DefaultSeatResolution>);
   return Object.freeze({
     resolved,
-    seats: Object.freeze({ ...(seatValues as Pick<SeatsConfigV1, BuiltinSeatId>), routing: deriveDefaultRouting(routing, resolved) }),
+    seats: Object.freeze({ ...(seatValues as Pick<SeatsConfigV1, BuiltinSeatId>), routing: deriveDefaultRouting(routing, resolved, options.overrides, pool) }),
     unavailable: Object.freeze(unavailable),
   });
 }

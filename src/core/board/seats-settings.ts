@@ -158,6 +158,40 @@ export function frontendSeatModelFamily(seat: Pick<SeatConfigV1, 'runtime' | 'mo
   return seat.runtime === 'agy' && seat.model === AGY_OPUS_HIGH_MODEL ? 'agy opus' : null;
 }
 
+export const isDeepRoutingClass = (task: RoutingClass): boolean =>
+  task === 'important_deep' || task === 'simple_deep';
+
+/** Tier-S model and effort eligibility for automatic pool substitutions on `*_deep` routes (#4181). */
+export function isDeepSeatModelEligible(seat: Pick<SeatConfigV1, 'runtime' | 'model' | 'effort'>): boolean {
+  if (seat.runtime === 'claude') {
+    return (seat.model === 'opus' || seat.model?.startsWith('claude-opus-') === true)
+      && (seat.effort === null || seat.effort === 'high' || seat.effort === 'xhigh');
+  }
+  if (seat.runtime === 'agy') {
+    if (seat.model === AGY_OPUS_HIGH_MODEL) return seat.effort === null || seat.effort === 'high' || seat.effort === 'xhigh';
+    if (seat.model === AGY_NEON_XHIGH_MODEL) return seat.effort === null || seat.effort === 'xhigh';
+    return seat.model === AGY_NEON_MODEL && seat.effort === 'xhigh';
+  }
+  if (seat.runtime === 'pi') {
+    return seat.model === PI_NEON_MODEL && seat.effort === 'xhigh';
+  }
+  if (seat.runtime === 'codex') {
+    return seat.model === ASTRA_MODEL
+      && (seat.effort === null || seat.effort === 'medium' || seat.effort === 'high' || seat.effort === 'xhigh');
+  }
+  return false;
+}
+
+/** Shared routing-class model and effort eligibility for automatic pool substitutions during dispatch and retry. */
+export function isRoutingClassSubstitutionEligible(
+  task: RoutingClass,
+  seat: Pick<SeatConfigV1, 'runtime' | 'model' | 'effort'>,
+): boolean {
+  if (task === 'frontend') return frontendSeatModelFamily(seat) !== null;
+  if (isDeepRoutingClass(task)) return isDeepSeatModelEligible(seat);
+  return true;
+}
+
 /** Fleet access depends on the seat's role range, independent of the model that the runtime runs. */
 export const seatTakesFleet = (seat: { readonly runtime: SeatRuntime }): boolean => seat.runtime !== 'agy';
 

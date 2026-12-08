@@ -2,7 +2,7 @@ import { accountCoveredByCredits, fiveHourQuotaState, weeklyQuotaPace, weeklyQuo
 import { catalogSeatAccount } from './model-catalog';
 import { SHIPPED_MODEL_IDS } from './recommended-models';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { ROUTING_CLASSES, SEAT_RUNTIMES, frontendSeatModelFamily, getSeatConfig, isBuiltinSeatId, isCouncilSeat, isReviewSeat, isSeatId, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type CodexCreditMode, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
+import { ROUTING_CLASSES, SEAT_RUNTIMES, frontendSeatModelFamily, getSeatConfig, isBuiltinSeatId, isCouncilSeat, isReviewSeat, isRoutingClassSubstitutionEligible, isSeatId, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type CodexCreditMode, type OptionalSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatRoutingV1, type SeatsConfigV1 } from './seats-settings';
 
 /** Built-in seats with no detected host when `config.seats` is absent (#4031). */
 export type UnavailableDefaultSeats = Readonly<Partial<Record<BuiltinSeatId, string>>>;
@@ -355,7 +355,7 @@ export function selectSeatRoute(task: RoutingClass, seats: SeatsConfigV1, quota:
     const frontendAllowed = (seat: SeatConfigV1) => task !== 'frontend' || frontendSeatModelFamily(seat) !== null;
     const blocked = modelBlock(id, configured);
     const replacement = blocked === null ? undefined
-      : fallback?.(id, configured, seat => allow(seat) && frontendAllowed(seat) && workerQuotaEligible(id, seat, quota));
+      : fallback?.(id, configured, seat => allow(seat) && isRoutingClassSubstitutionEligible(task, seat) && workerQuotaEligible(id, seat, quota));
     const seat = replacement ?? configured;
     if (!allow(seat)) return [];
     const blockReason = replacement !== undefined ? null : overrides?.[id] === undefined && !frontendAllowed(seat)

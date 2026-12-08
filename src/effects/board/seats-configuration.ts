@@ -203,8 +203,9 @@ function resolveSeatsConfiguration(
       ...(providedSnapshot?.pi_antigravity_path === undefined ? {} : { pi_antigravity_path: providedSnapshot.pi_antigravity_path }),
     };
   }
+  const { overrides: activeOverrides } = decodeEffectiveSeatsDocument(document.config, false);
   const snapshot = providedSnapshot ?? collectSeatPoolSnapshot(env, enabled_runtimes.includes(seatHostId('agy')));
-  const defaults = resolveDefaultSeats(snapshot.probes, { enabledRuntimes: enabled_runtimes });
+  const defaults = resolveDefaultSeats(snapshot.probes, { enabledRuntimes: enabled_runtimes, overrides: activeOverrides });
   const resolved = decodeEffectiveSeatsDocument(document.config, false, defaults.seats, DEFAULT_SEATS_CONFIG);
   return {
     revision: document.revision,
@@ -839,7 +840,7 @@ export async function applySeatOverride(
         instruction,
       };
       const nextOverrides = decodeSeatOverridesForEditing({ ...currentOverrides, [request.seat]: override });
-      applySeatOverrides(base, nextOverrides);
+      decodeEffectiveSeatsWithBase({ ...config, seat_overrides: nextOverrides }, base, true);
       return { config: { ...config, seat_overrides: nextOverrides }, value: override.authorized_at };
     }, { expectedRevision: request.expected_revision, render: renderJsonObjectUpdate });
     return decodeSeatOverrideResult({

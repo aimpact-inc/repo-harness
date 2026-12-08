@@ -5,7 +5,7 @@ import { disabledAgySeat, effectiveSeatConfig, formatSeatSubstitution, isSeatPro
 import { seatModelBlock, seatPoolRoutes, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seat-pool';
 import { withSeatLine } from '../../core/board/seat-line';
 import { renderBundleLine } from '../../core/board/source';
-import { frontendSeatModelFamily, isWorkerSeat, seatConfigField, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
+import { isRoutingClassSubstitutionEligible, isWorkerSeat, seatConfigField, seatHostId, type SeatConfigV1, type SeatId } from '../../core/board/seats-settings';
 import {
   HERDR_APP_NOT_SENT, HERDR_SPACE_MISSING_CODE, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement,
   planHerdrPlacement, recordPendingTabPlacement, resolveRepositorySpace, withPendingTabPlacements,
@@ -322,7 +322,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
       const eligible = seatPoolRoutes(attempted.id, configured, configuration, probes, quota)
         .filter(seat => (seat.runtime !== attempted.seat.runtime || seat.model !== attempted.seat.model)
           && (!decision.credentials || seat.runtime !== 'pi')
-          && (decision.route_class !== 'frontend' || frontendSeatModelFamily(seat) !== null)
+          && isRoutingClassSubstitutionEligible(decision.route_class, seat)
           && workerQuotaEligible(attempted.id, seat, quota));
       return rankWorkerPoolFallback(attempted.id, eligible, quota, plannedRunning.get(decision.issue))
         .map(seat => ({ id: attempted.id, seat, line: attempted.line, substitution: seatSubstitution(attempted.id, configured, seat, reason) }));

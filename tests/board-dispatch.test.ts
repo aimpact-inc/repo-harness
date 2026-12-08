@@ -17,7 +17,7 @@ import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/boar
 import { issueClaim } from '../src/core/board/protocol-comments';
 import { seatAccountQuotas, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1 } from '../src/core/board/seat-routing';
 import { emptySeatPoolProbe, resolveDefaultSeats, seatModelBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../src/core/board/seat-pool';
-import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, getSeatConfig, unavailablePiSeat } from '../src/core/board/seats-settings';
+import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, getSeatConfig, isDeepSeatModelEligible, isRoutingClassSubstitutionEligible, unavailablePiSeat } from '../src/core/board/seats-settings';
 import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../src/core/board/source';
 import parentFixture from './fixtures/board/parent-1474.graphql.json';
 import { agyCatalogScript } from './helpers/agy-cli-fixture';
@@ -1268,18 +1268,16 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
     });
     expect(result.plan.decisions).toEqual([
       expect.objectContaining({
-        action: 'dispatch',
+        action: 'skip',
         issue: 1,
-        seat: 'worker-neon-deep',
-        route_class: 'simple_deep',
-        substitution: expect.objectContaining({ seat: 'worker-neon-deep', configured: expect.stringMatching(/^agy /u), used: 'pi magpie/codex/gpt-6.2-sol' }),
+        reason: 'no_route',
+        detail: expect.stringContaining('Antigravity is disabled in Hosts'),
       }),
       expect.objectContaining({
-        action: 'dispatch',
+        action: 'skip',
         issue: 2,
-        seat: 'worker-opus',
-        route_class: 'important_deep',
-        substitution: expect.objectContaining({ seat: 'worker-opus', configured: expect.stringMatching(/^claude /u), used: 'pi magpie/codex/gpt-6.2-sol' }),
+        reason: 'no_route',
+        detail: expect.stringContaining('Antigravity is disabled in Hosts'),
       }),
       expect.objectContaining({
         action: 'dispatch',
@@ -1293,6 +1291,35 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
         issue: 4,
         reason: 'no_route',
         detail: expect.stringContaining('Antigravity is disabled in Hosts'),
+      }),
+    ]);
+
+    // Non-deep classes (important_fast) still substitute an available pool route for the disabled agy seat.
+    const magpieSeats = defaultSeatsConfig('magpie');
+    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
+      agents: { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+      seats: { ...magpieSeats, routing: { ...magpieSeats.routing, important_fast: ['worker-neon'] } },
+    }));
+    const fastSubstituted = await runDispatch({
+      repo_root: home,
+      repository: 'o/r',
+      parent: 100,
+      host,
+      launch: async () => ({ argv: ['pi'], tab: '#100', runtime: 'pi' as const }),
+      dry_run: true,
+      bundle: null,
+      gh_runner: routeDispatchGh(['route:important_fast'], `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
+        protocol: 3, kind: 'repo-harness.plan', merge_order: [1], holds: [], seat_limits: { worker: 4 },
+      })}\n\`\`\``),
+      env,
+    });
+    expect(fastSubstituted.plan.decisions).toEqual([
+      expect.objectContaining({
+        action: 'dispatch',
+        issue: 1,
+        seat: 'worker-neon',
+        route_class: 'important_fast',
+        substitution: expect.objectContaining({ seat: 'worker-neon', configured: expect.stringMatching(/^agy /u), used: 'pi magpie/codex/gpt-6.2-sol' }),
       }),
     ]);
   } finally {
@@ -1931,4 +1958,206 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
   expect(plan.decisions[0]).toMatchObject({ issue: 1, action: 'skip', reason: 'no_route' });
   expect(plan.decisions[1]).toMatchObject({ issue: 3, action: 'dispatch', seat: 'worker', route_class: 'important_fast' });
   expect(plan.decisions[2]).toMatchObject({ issue: 4, action: 'dispatch', seat: 'worker', route_class: 'simple_fast' });
+
+  // Deep pool substitution eligibility admits only Tier-S models at qualifying effort (#4181 R1).
+  for (const allowed of [
+    { runtime: 'claude', model: 'opus', effort: null },
+    { runtime: 'claude', model: 'opus', effort: 'high' },
+    { runtime: 'claude', model: 'claude-opus-5-5', effort: 'xhigh' },
+    { runtime: 'agy', model: 'claude-opus-5-5-high', effort: null },
+    { runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null },
+    { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', effort: 'xhigh' },
+    { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium' },
+  ] as const) {
+    expect(isDeepSeatModelEligible(allowed), JSON.stringify(allowed)).toBe(true);
+    expect(isRoutingClassSubstitutionEligible('important_deep', allowed)).toBe(true);
+    expect(isRoutingClassSubstitutionEligible('simple_deep', allowed)).toBe(true);
+  }
+  for (const rejected of [
+    { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high' },
+    { runtime: 'codex', model: 'gpt-6.2-sol', effort: null },
+    { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', effort: 'high' },
+    { runtime: 'pi', model: 'zai/glm-5.3-flash', effort: null },
+    { runtime: 'pi', model: 'magpie/zcode/GLM-5.4', effort: null },
+    { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash', effort: null },
+    { runtime: 'agy', model: 'gemini-4-neon-low', effort: null },
+    { runtime: 'agy', model: 'gemini-4-neon-medium', effort: null },
+    { runtime: 'agy', model: 'gemini-4-neon-high', effort: null },
+    { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', effort: null },
+    { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', effort: 'high' },
+    { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null },
+    { runtime: 'pi', model: 'antigravity-acp/gemini-4-hydrogen', effort: 'high' },
+    { runtime: 'claude', model: 'opus', effort: 'medium' },
+    { runtime: 'claude', model: 'fable', effort: 'high' },
+    { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'low' },
+  ] as const) {
+    expect(isDeepSeatModelEligible(rejected), JSON.stringify(rejected)).toBe(false);
+    expect(isRoutingClassSubstitutionEligible('important_deep', rejected)).toBe(false);
+    expect(isRoutingClassSubstitutionEligible('simple_deep', rejected)).toBe(false);
+  }
+});
+
+test.skipIf(process.platform === 'win32')('runDispatch enforces Tier-S pool substitution eligibility for deep classes on initial plan and Pi startup retry (#4181 R1)', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'dispatch-deep-pool-'));
+  const repo = tmpWorkspace('dispatch-deep-pool-repo-');
+  try {
+    initGitRepo(repo);
+    const bin = join(home, 'bin');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(home, '.repo-harness'), { recursive: true });
+    const fakeCodex = `#!${process.execPath}
+const args = process.argv.slice(2).join(' ');
+if (args === '--version') { console.log('codex-cli 99.0.0'); process.exit(0); }
+if (args === 'app-server --help') { console.log('Usage: codex app-server'); process.exit(0); }
+if (args === 'login status') { console.error('Logged in using ChatGPT'); process.exit(0); }
+if (args !== 'app-server --listen stdio://' && args !== 'app-server') process.exit(9);
+const out = (payload) => process.stdout.write(JSON.stringify(payload) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line);
+  if (message.method === 'initialize') out({ id: message.id, result: {} });
+  else if (message.method === 'model/list') out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }, { model: 'gpt-6.2-astra' }], nextCursor: null } });
+  else if (message.method === 'config/read') out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } });
+  else if (message.method === 'account/rateLimits/read') {
+    out({ id: message.id, result: { rateLimits: {
+      primary: { usedPercent: 10, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 4 * 3600 },
+      secondary: { usedPercent: 20, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 48 * 3600 },
+      credits: { hasCredits: false, unlimited: false, balance: null },
+      planType: 'pro',
+      rateLimitReachedType: null,
+    } } });
+  }
+});
+`;
+    writeFileSync(join(bin, 'codex'), fakeCodex, { mode: 0o755 });
+    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
+      agents: { enabled: ['codex'], uses: { docs: [], review: [] }, default_docs: null },
+    }));
+    const env: NodeJS.ProcessEnv = { HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter), TMPDIR: home };
+    const threePlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
+      protocol: 3, kind: 'repo-harness.plan', merge_order: [1, 2, 3], holds: [], seat_limits: { worker: 4 },
+    })}\n\`\`\``;
+    const codexOnlyDryRun = await runDispatch({
+      repo_root: repo,
+      repository: 'o/r',
+      parent: 100,
+      host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
+      launch: async () => { throw new Error('dry_run must not launch'); },
+      dry_run: true,
+      bundle: null,
+      gh_runner: routeDispatchGh(['route:important_deep', 'route:simple_deep', 'route:important_fast'], threePlan),
+      env,
+    });
+    expect(codexOnlyDryRun.plan.decisions).toEqual([
+      expect.objectContaining({ issue: 1, action: 'skip', reason: 'no_route' }),
+      expect.objectContaining({ issue: 2, action: 'skip', reason: 'no_route' }),
+      expect.objectContaining({ issue: 3, action: 'dispatch', seat: 'worker', route_class: 'important_fast' }),
+    ]);
+
+    // Pi unknown-provider startup retry rejects non-Tier-S pool candidates (Sol, Flash, lower-effort Neon, Hydrogen)
+    // and only retries onto a qualifying Tier-S candidate (e.g. agy gemini-4-neon-xhigh).
+    const piAgentDir = join(home, '.pi', 'agent');
+    mkdirSync(join(piAgentDir, 'extensions'), { recursive: true });
+    writeFileSync(join(piAgentDir, 'extensions', 'magpie.ts'), '// magpie fixture\n');
+    writeFileSync(join(piAgentDir, 'auth.json'), JSON.stringify({ zai: { type: 'api_key', key: 'fixture' } }));
+    writeFileSync(join(piAgentDir, 'settings.json'), JSON.stringify({ packages: ['pi-antigravity-acp-provider'] }));
+    mkdirSync(join(piAgentDir, 'npm', 'node_modules', 'pi-antigravity-acp-provider'), { recursive: true });
+    writeFileSync(join(bin, 'pi'), `#!${process.execPath}\nif (process.argv[2] === '--version') { console.log('0.70.0'); process.exit(0); }\nprocess.exit(0);\n`, { mode: 0o755 });
+    const agyBin = join(bin, 'agy');
+    const writeAgy = (models: readonly string[]) => {
+      writeFileSync(agyBin, `#!${process.execPath}\n${agyCatalogScript(models, undefined, "process.exit(command === 'models' ? 0 : 93);")}`, { mode: 0o755 });
+    };
+    writeAgy(['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-hydrogen-high']);
+    writeFileSync(join(bin, 'hc'), `#!${process.execPath}
+const cmd = process.argv[2];
+if (cmd === '--version') { console.log(${JSON.stringify(`hc ${HC_MIN_VERSION}`)}); process.exit(0); }
+if (cmd === 'get') {
+  console.log(JSON.stringify({ address: 't9', name: null, state: 'finished', turn: 0, status: null, pid: null, reason: 'exited', foreground: null,
+    labels: { 'repo-harness.repository': '1', 'repo-harness.seat': 'worker-neon-deep', 'repo-harness.issue': '1' } }));
+  process.exit(0);
+}
+if (cmd === 'read') {
+  console.log(JSON.stringify({ text: 'Error: Unknown provider "antigravity-acp"', complete: true, why: null }));
+  process.exit(0);
+}
+process.exit(1);
+`, { mode: 0o755 });
+    const retrySeats = {
+      ...DEFAULT_SEATS_CONFIG,
+      'worker-neon-deep': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', effort: 'xhigh' },
+      routing: {
+        ...DEFAULT_SEATS_CONFIG.routing,
+        important_deep: ['worker-neon-deep'] as const,
+        simple_deep: ['worker-neon-deep'] as const,
+      },
+    };
+    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
+      agents: { enabled: ['antigravity', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+      seats: retrySeats,
+    }));
+    const onePlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
+      protocol: 3, kind: 'repo-harness.plan', merge_order: [1], holds: [], seat_limits: { worker: 2 },
+    })}\n\`\`\``;
+    const retryEnv: NodeJS.ProcessEnv = { ...env, PI_CODING_AGENT_DIR: piAgentDir, OAR_ANTIGRAVITY_BIN: agyBin };
+    for (const routeLabel of ['route:important_deep', 'route:simple_deep'] as const) {
+      const attemptedModels: Array<string | null | undefined> = [];
+      const err = await runDispatch({
+        repo_root: repo,
+        repository: 'o/r',
+        parent: 100,
+        host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
+        launch: async (_seat, _labels, _cwd, preflight) => {
+          attemptedModels.push(preflight.route?.id === null ? null : preflight.route?.seat.model);
+          return { argv: ['pi'], tab: '#1', runtime: preflight.route?.id === null ? 'pi' : (preflight.route?.seat.runtime ?? 'pi') };
+        },
+        dry_run: false,
+        bundle: null,
+        gh_runner: routeDispatchGh([routeLabel], onePlan),
+        ports: {
+          startWorktree: () => ({ path: repo, branch: 'feat/issue-1' }),
+          comment: () => 'https://github.com/o/r/issues/1#issuecomment-1',
+          resolveSpace: () => ({ id: 's1', tabs: [] }),
+          placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+        },
+        env: retryEnv,
+      }).catch((error: unknown) => error);
+      expect(err, routeLabel).toBeInstanceOf(DispatchError);
+      expect(attemptedModels, routeLabel).toEqual(['antigravity-acp/gemini-4-neon']);
+    }
+
+    // Adding a Tier-S route (gemini-4-neon-xhigh) lets startup retry substitute only that Tier-S route.
+    writeAgy(['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-hydrogen-high']);
+    const retriedRoutes: Array<{ runtime: string; model: string | null }> = [];
+    const recovered = await runDispatch({
+      repo_root: repo,
+      repository: 'o/r',
+      parent: 100,
+      host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
+      launch: async (_seat, _labels, _cwd, preflight) => {
+        const seat = preflight.route !== undefined && preflight.route.id !== null ? preflight.route.seat : retrySeats['worker-neon-deep'];
+        retriedRoutes.push({ runtime: seat.runtime, model: seat.model });
+        return { argv: [seat.runtime], tab: '#1', runtime: seat.runtime };
+      },
+      dry_run: false,
+      bundle: null,
+      gh_runner: routeDispatchGh(['route:simple_deep'], onePlan),
+      ports: {
+        startWorktree: () => ({ path: repo, branch: 'feat/issue-1' }),
+        comment: () => 'https://github.com/o/r/issues/1#issuecomment-1',
+        resolveSpace: () => ({ id: 's1', tabs: [] }),
+        placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+      },
+      env: retryEnv,
+    });
+    expect(retriedRoutes).toEqual([
+      { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon' },
+      { runtime: 'agy', model: 'gemini-4-neon-xhigh' },
+    ]);
+    expect(recovered.started[0]?.substitution).toMatchObject({
+      seat: 'worker-neon-deep',
+      used: 'agy gemini-4-neon-xhigh',
+    });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+    rmSync(repo, { recursive: true, force: true });
+  }
 });
