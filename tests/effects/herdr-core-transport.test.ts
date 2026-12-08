@@ -1685,26 +1685,74 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
     expect(resolveLive(tc.spaces, tc.terminals, repoX).id, `${tc.label} (inferred)`).toBe('sp-a');
     expect(resolveLive(tc.spaces, tc.terminals, repoX, { repositoryId: '100' }).id, `${tc.label} (explicit)`).toBe('sp-a');
   }
-  // Round-3 P1 (#4207 foreign-space-wins-after-misplaced-seat): a foreign-folder space carrying a live foreign-launched
-  // pane plus a misplaced verified target seat (tier -3) must rank below the target-folder space whose sole unlabeled
-  // shell is visiting that foreign repository (tier -2) in both inferred and explicit modes.
-  const foreignSpaceWithMisplacedSeatSpaces = [
-    mkSpace('sp-b', 'repo-b', repoY, ['t70', 't71'], true),
-    mkSpace('sp-a', 'repo-a', repoX, ['t72']),
+  // Round-1 P1 (#4210 foreign-space-remains-eligible) + Round-3 P1 (#4207 foreign-space-wins-after-misplaced-seat):
+  // any nonmatching-folder space carrying live foreign launch or effective checkout evidence is excluded even when it
+  // hosts a misplaced verified target seat (refused alone, and loses to A-folder space whose sole shell is visiting B)
+  // in both inferred and explicit repositoryId modes; a stale B-folder space with zero live foreign panes stays clean.
+  const nonMatchingFolderLiveForeignCheckoutCases: ReadonlyArray<{
+    readonly label: string;
+    readonly mixedSpace: unknown;
+    readonly mixedTerminals: readonly unknown[];
+  }> = [
+    {
+      label: 'B-folder space with live B-launched shell + misplaced verified A orchestrator',
+      mixedSpace: mkSpace('sp-b', 'repo-b', repoY, ['t70', 't71'], true),
+      mixedTerminals: [
+        liveTerm('t70', { cwd: repoY, foregroundCwd: repoY }),
+        liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
+      ],
+    },
+    {
+      label: 'B-folder space with HOME-launched shell currently in B + misplaced verified A worker',
+      mixedSpace: mkSpace('sp-b', 'repo-b', repoY, ['t70', 't71'], true),
+      mixedTerminals: [
+        liveTerm('t70', { cwd: nonGit, foregroundCwd: repoY }),
+        liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+      ],
+    },
+    {
+      label: 'generic HOME-folder space with B-launched shell + misplaced verified A orchestrator',
+      mixedSpace: mkSpace('sp-home', 'home', nonGit, ['t70', 't71'], true),
+      mixedTerminals: [
+        liveTerm('t70', { cwd: repoY, foregroundCwd: repoY }),
+        liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
+      ],
+    },
+    {
+      label: 'generic HOME-folder space with HOME-launched shell currently in B + misplaced verified A worker',
+      mixedSpace: mkSpace('sp-home', 'home', nonGit, ['t70', 't71'], true),
+      mixedTerminals: [
+        liveTerm('t70', { cwd: nonGit, foregroundCwd: repoY }),
+        liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+      ],
+    },
+    {
+      label: 'generic HOME-folder space with B-launched shell visiting A + misplaced verified A worker',
+      mixedSpace: mkSpace('sp-home', 'home', nonGit, ['t70', 't71'], true),
+      mixedTerminals: [
+        liveTerm('t70', { cwd: repoY, foregroundCwd: repoX }),
+        liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+      ],
+    },
   ];
-  const foreignSpaceWithMisplacedSeatTerminals = [
-    liveTerm('t70', { cwd: repoY, foregroundCwd: repoY }),
-    liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
-    liveTerm('t72', { cwd: repoX, foregroundCwd: repoY }),
-  ];
-  expect(
-    resolveLive(foreignSpaceWithMisplacedSeatSpaces, foreignSpaceWithMisplacedSeatTerminals, repoX).id,
-    'foreign space B with B-launched shell + misplaced verified A worker loses to space A whose sole shell is visiting B (inferred)',
-  ).toBe('sp-a');
-  expect(
-    resolveLive(foreignSpaceWithMisplacedSeatSpaces, foreignSpaceWithMisplacedSeatTerminals, repoX, { repositoryId: '100' }).id,
-    'foreign space B with B-launched shell + misplaced verified A worker loses to space A whose sole shell is visiting B (explicit)',
-  ).toBe('sp-a');
+  for (const tc of nonMatchingFolderLiveForeignCheckoutCases) {
+    for (const [mode, opts] of [['inferred', {}], ['explicit', { repositoryId: '100' }]] as const) {
+      const aloneErr = failLive([tc.mixedSpace], tc.mixedTerminals, repoX, opts);
+      expect(aloneErr, `${tc.label} alone (${mode})`).toBeInstanceOf(HerdrSpaceMissingError);
+      expect(aloneErr, `${tc.label} alone (${mode})`).not.toBeInstanceOf(HerdrSpaceConflictError);
+      const pairedSpaces = [tc.mixedSpace, mkSpace('sp-a', 'repo-a', repoX, ['t72'])];
+      const pairedTerminals = [...tc.mixedTerminals, liveTerm('t72', { cwd: repoX, foregroundCwd: repoY })];
+      expect(
+        resolveLive(pairedSpaces, pairedTerminals, repoX, opts).id,
+        `${tc.label} vs A-folder space visiting B (${mode})`,
+      ).toBe('sp-a');
+    }
+  }
+  // Positive control: stale B-folder space with verified A seat and zero live foreign checkout panes remains selectable alone.
+  const staleBOnlySpace = [mkSpace('sp-stale-b', 'actual-a', repoY, ['t71'])];
+  const staleBOnlyTerms = [liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } })];
+  expect(resolveLive(staleBOnlySpace, staleBOnlyTerms, repoX).id).toBe('sp-stale-b');
+  expect(resolveLive(staleBOnlySpace, staleBOnlyTerms, repoX, { repositoryId: '100' }).id).toBe('sp-stale-b');
   // Negative guard: if the HOME-launched seat in a stale target-foldered space sits in HOME (not target foreground),
   // another space's foreign seat with the same ID still proves conflict.
   expect(

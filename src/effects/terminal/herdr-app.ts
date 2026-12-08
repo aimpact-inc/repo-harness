@@ -476,6 +476,9 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
       continue;
     }
 
+    // A non-target-folder space carrying live foreign launch or effective checkout evidence is never eligible, even with verified target seats.
+    if (!folderMatchesTarget && hasLiveForeignCheckout) continue;
+
     // A terminal-only candidate (non-target folder, no verified target seat) cannot host uncorroborated labeled seats.
     if (targetSeats.length === 0 && !folderMatchesTarget && labeledTerminals.length > 0) continue;
 
@@ -489,7 +492,6 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
         : targetSeats.length > 0 ? 3
         : hasCleanTargetTerminal ? 2
         : 1)
-      : folderIsForeignRepo && spaceTerminals.some(isForeignLaunch) ? -3
       : labeledTerminals.length === 0 ? -2
       : targetSeats.length === 0 && hasForeignEffectiveLabeledSeat ? -3
       : !hasLiveForeignCheckout || targetSeats.length > 0 ? -1
