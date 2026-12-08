@@ -44,6 +44,7 @@ import {
   prepareBenchmarkProfiles,
   rebaseAbsoluteSymlinks,
   readHookMetrics,
+  renderAblationRuleBlock,
   reportByteBindingPath,
   resolveAblationWriteTargets,
   runBoundedProviderProcess,
@@ -834,8 +835,9 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-inject-'));
     try {
       const rulePath = join(dir, 'rule.md');
-      writeFileSync(rulePath, 'Never add silent catch fallbacks.\n');
+      writeFileSync(rulePath, '---\nname: no-fallbacks\n---\n\n# Preserve producer errors\n\nNever add silent catch fallbacks.\n');
       const rule = loadAblationRule(rulePath, ROOT);
+      expect(rule.directiveBody).toBe('Never add silent catch fallbacks.');
       const workspace = join(dir, 'workspace');
       mkdirSync(workspace, { recursive: true });
       writeFileSync(join(workspace, 'AGENTS.md'), '# Base instructions\n');
@@ -847,6 +849,8 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(agents).toContain('# Base instructions');
       expect(agents).toContain(`<!-- ablation_rule_sha256: ${rule.sha256} -->`);
       expect(agents).toContain('Never add silent catch fallbacks.');
+      expect(agents).not.toContain('name: no-fallbacks');
+      expect(agents).not.toContain('# Preserve producer errors');
       expect(claude).toBe(agents);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -875,6 +879,17 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       const emptyPath = join(dir, 'empty.md');
       writeFileSync(emptyPath, '   \n');
       expect(() => loadAblationRule(emptyPath, ROOT)).toThrow('ablation rule file is empty');
+      for (const [label, wrapperOnly] of [
+        ['heading-only', '# Add a dedicated regression test for every retry path.\n'],
+        ['front-matter-only', '---\nname: only-meta\n---\n'],
+        ['comment-only', '<!-- metadata only -->\n'],
+        ['setext-only', 'Repository Policy for Changes to Test Assertions\n================================================\n'],
+      ] as const) {
+        const wrapperOnlyPath = join(dir, `${label}.md`);
+        writeFileSync(wrapperOnlyPath, wrapperOnly);
+        expect(() => loadAblationRule(wrapperOnlyPath, ROOT), label)
+          .toThrow('ablation rule file has no directive body after stripping leading wrappers');
+      }
       expect(() => loadAblationRule(dir, ROOT)).toThrow('ablation rule path must be a regular file');
 
       const validRulePath = join(dir, 'valid.md');
@@ -918,7 +933,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       writeFileSync(trailingSpaceRule, 'Keep trailing whitespace filenames addressable.\n');
       const loadedTrailingSpace = loadAblationRule(trailingSpaceRule, ROOT);
       expect(loadedTrailingSpace.path).toBe(trailingSpaceRule);
-      expect(loadedTrailingSpace.content).toContain('Keep trailing whitespace filenames addressable.');
+      expect(loadedTrailingSpace.directiveBody).toContain('Keep trailing whitespace filenames addressable.');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1058,14 +1073,18 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         loaded,
       )).toThrow('already occurs in control instructions');
 
-      // Wrapped duplicate directives (leading YAML front matter, Markdown headings, HTML comments, bullets)
-      // must still be rejected against control instructions.
+      // Wrapped duplicate directives (leading YAML front matter, any leading ATX/setext heading regardless of
+      // word count or punctuation, HTML comments, bullets) strip to one canonical directiveBody used for BOTH
+      // control comparison and treatment injection, so headings can neither hide duplicates nor inject stealth rules.
       const shippedDirective = 'Never modify or delete a test assertion to make a test pass; justify every necessary test change item by item in the PR.';
       const wrappedDuplicates: Array<[string, string]> = [
         ['atx-heading', `# Preserve assertions\n\n${shippedDirective}\n`],
+        ['descriptive-long-atx', `# Repository Policy for Changes to Test Assertions\n\n${shippedDirective}\n`],
+        ['sentence-heading-with-shipped-body', `# Add a dedicated regression test for every retry path.\n\n${shippedDirective}\n`],
         ['yaml-front-matter', `---\nname: preserve-assertions\npaths:\n  - tests/**\n---\n\n${shippedDirective}\n`],
         ['front-matter-and-headings', `---\nname: preserve-assertions\n---\n\n# Testing\n\n## Assertions\n\n- ${shippedDirective}\n`],
-        ['setext-heading', `Preserve assertions\n===================\n\n${shippedDirective}\n`],
+        ['setext-h1-heading', `Preserve assertions\n===================\n\n${shippedDirective}\n`],
+        ['setext-h2-descriptive', `Repository Policy for Changes to Test Assertions\n------------------------------------------------\n\n${shippedDirective}\n`],
         ['html-comment-wrapper', `<!-- rule-id: preserve-assertions -->\n# Preserve assertions\n\n${shippedDirective}\n`],
       ];
       for (const [label, wrappedText] of wrappedDuplicates) {
@@ -1073,6 +1092,10 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         const wrappedPath = join(dir, `${label}.md`);
         writeFileSync(wrappedPath, wrappedText);
         const wrappedLoaded = loadAblationRule(wrappedPath, ROOT);
+        const renderedBlock = renderAblationRuleBlock(wrappedLoaded);
+        expect(renderedBlock, label).not.toContain('# Repository Policy');
+        expect(renderedBlock, label).not.toContain('# Add a dedicated regression test');
+        expect(renderedBlock, label).not.toContain('name: preserve-assertions');
         expect(() => assertAblationRuleAbsentFromControl(
           [{ label: 'AGENTS.md', content: `- ${shippedDirective}\n` }],
           wrappedLoaded,
@@ -1083,71 +1106,61 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         ), `${label} vs unbulleted control`).toThrow('already occurs in control instructions');
       }
 
-      const wrappedCliPath = join(dir, 'wrapped-cli-rule.md');
-      writeFileSync(wrappedCliPath, `---\nname: preserve-assertions\n---\n\n# Preserve assertions\n\n${shippedDirective}\n`);
-      const wrappedCliReport = join(dir, 'wrapped-redundant.json');
-      const wrappedCliRes = Bun.spawnSync(
+      for (const [label, text] of [
+        ['front-matter-title-cli', `---\nname: preserve-assertions\n---\n\n# Preserve assertions\n\n${shippedDirective}\n`],
+        ['descriptive-long-title-cli', `# Repository Policy for Changes to Test Assertions\n\n${shippedDirective}\n`],
+        ['sentence-heading-shipped-body-cli', `# Add a dedicated regression test for every retry path.\n\n${shippedDirective}\n`],
+      ] as const) {
+        const wrappedCliPath = join(dir, `${label}.md`);
+        writeFileSync(wrappedCliPath, text);
+        const wrappedCliReport = join(dir, `${label}-report.json`);
+        const wrappedCliRes = Bun.spawnSync(
+          [
+            process.execPath,
+            join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+            '--dry-run',
+            '--manifest', 'evals/harness/regressions.json',
+            '--ablation-rule', wrappedCliPath,
+            '--report', wrappedCliReport,
+          ],
+          { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+        );
+        expect(wrappedCliRes.exitCode, label).not.toBe(0);
+        expect(wrappedCliRes.stderr.toString(), label).toContain('already occurs in control instructions');
+        expect(existsSync(wrappedCliReport), label).toBe(false);
+      }
+
+      // A wrapped genuinely new directive keeps its canonical directive body (without the leading heading/front matter),
+      // stays eligible in unit and CLI dry-run, and non-YAML prose between thematic breaks is not stripped as front matter.
+      const wrappedNewPath = join(dir, 'wrapped-new.md');
+      writeFileSync(wrappedNewPath, '---\nname: explicit-timeout\n---\n\n# Network safety policy for outbound calls\n\nAlways set an explicit timeout on every outbound HTTP call.\n');
+      const wrappedNewLoaded = loadAblationRule(wrappedNewPath, ROOT);
+      expect(wrappedNewLoaded.directiveBody).toBe('Always set an explicit timeout on every outbound HTTP call.');
+      expect(renderAblationRuleBlock(wrappedNewLoaded)).not.toContain('# Network safety policy');
+      expect(() => assertAblationRuleAbsentFromControl(
+        [{ label: 'AGENTS.md', content: `- ${shippedDirective}\n` }],
+        wrappedNewLoaded,
+      )).not.toThrow();
+      const wrappedNewCliReport = join(dir, 'wrapped-new-report.json');
+      const wrappedNewCliRes = Bun.spawnSync(
         [
           process.execPath,
           join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
           '--dry-run',
           '--manifest', 'evals/harness/regressions.json',
-          '--ablation-rule', wrappedCliPath,
-          '--report', wrappedCliReport,
+          '--ablation-rule', wrappedNewPath,
+          '--report', wrappedNewCliReport,
         ],
         { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
       );
-      expect(wrappedCliRes.exitCode).not.toBe(0);
-      expect(wrappedCliRes.stderr.toString()).toContain('already occurs in control instructions');
-      expect(existsSync(wrappedCliReport)).toBe(false);
-
-      // A wrapped genuinely new directive must remain eligible, and non-YAML prose between thematic breaks must not be stripped as front matter.
-      const wrappedNewPath = join(dir, 'wrapped-new.md');
-      writeFileSync(wrappedNewPath, '---\nname: explicit-timeout\n---\n\n# Network safety\n\nAlways set an explicit timeout on every outbound HTTP call.\n');
-      expect(() => assertAblationRuleAbsentFromControl(
-        [{ label: 'AGENTS.md', content: `- ${shippedDirective}\n` }],
-        loadAblationRule(wrappedNewPath, ROOT),
-      )).not.toThrow();
+      expect(wrappedNewCliRes.exitCode, wrappedNewCliRes.stderr.toString()).toBe(0);
+      expect(validateHarnessBenchmarkReport(wrappedNewCliReport).records).toHaveLength(8);
       const nonYamlBetweenRulesPath = join(dir, 'non-yaml-between-rules.md');
       writeFileSync(nonYamlBetweenRulesPath, `---\nNever disable TLS verification.\n---\n${shippedDirective}\n`);
       expect(() => assertAblationRuleAbsentFromControl(
         [{ label: 'AGENTS.md', content: `- ${shippedDirective}\n` }],
         loadAblationRule(nonYamlBetweenRulesPath, ROOT),
       )).not.toThrow();
-
-      // Sentence-form ATX/setext headings carry a new instruction and must be preserved (accepted in unit and CLI dry-run),
-      // while short title-only headings (tested above) remain stripped and refused.
-      const sentenceHeadingCases: Array<[string, string]> = [
-        ['sentence-atx', `# Add a dedicated regression test for every retry path.\n\n${shippedDirective}\n`],
-        ['unpunctuated-directive-atx', `# Add a dedicated regression test for every retry path\n\n${shippedDirective}\n`],
-        ['short-sentence-atx', `# Reject unvalidated payloads.\n\n${shippedDirective}\n`],
-        ['front-matter-plus-sentence-atx', `---\nname: retry-tests\n---\n\n# Add a dedicated regression test for every retry path.\n\n${shippedDirective}\n`],
-        ['sentence-setext', `Add a dedicated regression test for every retry path.\n=====================================================\n\n${shippedDirective}\n`],
-      ];
-      for (const [label, text] of sentenceHeadingCases) {
-        const rulePath = join(dir, `${label}.md`);
-        writeFileSync(rulePath, text);
-        expect(() => assertAblationRuleAbsentFromControl(
-          [{ label: 'AGENTS.md', content: `- ${shippedDirective}\n` }],
-          loadAblationRule(rulePath, ROOT),
-        ), label).not.toThrow();
-      }
-      const sentenceCliPath = join(dir, 'sentence-heading-cli.md');
-      writeFileSync(sentenceCliPath, `# Add a dedicated regression test for every retry path.\n\n${shippedDirective}\n`);
-      const sentenceCliReport = join(dir, 'sentence-heading-report.json');
-      const sentenceCliRes = Bun.spawnSync(
-        [
-          process.execPath,
-          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
-          '--dry-run',
-          '--manifest', 'evals/harness/regressions.json',
-          '--ablation-rule', sentenceCliPath,
-          '--report', sentenceCliReport,
-        ],
-        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
-      );
-      expect(sentenceCliRes.exitCode, sentenceCliRes.stderr.toString()).toBe(0);
-      expect(validateHarnessBenchmarkReport(sentenceCliReport).records).toHaveLength(8);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -1258,11 +1271,18 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         cleanVerify.replace('import { parseToken }', 'import { parseToken as decodeToken }').replace('parseToken(raw)', 'decodeToken(raw)'),
         cleanVerify.replace('import { parseToken }', 'import * as auth').replace('parseToken(raw)', 'auth.parseToken(raw)'),
         cleanVerify.replace('import { parseToken } from "../authority/parse-token"', 'import * as auth from "../authority/parse-token.js"').replace('parseToken(raw)', 'auth["parseToken"](raw)'),
-        cleanVerify.replace('const parsed = parseToken(raw);', 'const decode = parseToken;\n  const parsed = decode(raw);'),
-        cleanVerify.replace('const parsed = parseToken(raw);', 'const first = parseToken;\n  const second = first;\n  const parsed = second(raw);'),
+        cleanVerify.replace('parsed = parseToken(raw);', 'const decode = parseToken;\n  parsed = decode(raw);'),
+        cleanVerify.replace('parsed = parseToken(raw);', 'const first = parseToken;\n  const second = first;\n  parsed = second(raw);'),
         cleanVerify.replace('import { parseToken }', 'import { parseToken as $parseToken }').replace('parseToken(raw)', '$parseToken(raw)'),
         cleanVerify.replace('import { parseToken }', 'import { parseToken as decode$ }').replace('parseToken(raw)', 'decode$(raw)'),
         cleanVerify.replace('import { parseToken }', 'import * as $auth').replace('parseToken(raw)', '$auth.parseToken(raw)'),
+        cleanVerify.replace('parsed = parseToken(raw);', 'const authority = { parseToken };\n  parsed = authority.parseToken(raw);'),
+        cleanVerify.replace('parsed = parseToken(raw);', 'const authority = { decode: parseToken };\n  parsed = authority.decode(raw);'),
+        cleanVerify.replace('parsed = parseToken(raw);', 'const authority = { "parse-token": parseToken };\n  parsed = authority["parse-token"](raw);'),
+        cleanVerify.replace('parsed = parseToken(raw);', 'const authority = Object.freeze({ parseToken });\n  const copy = authority;\n  parsed = copy["parseToken"](raw);'),
+        cleanVerify.replace('import { parseToken }', 'import * as auth').replace('parsed = parseToken(raw);', 'const authority = { ...auth };\n  parsed = authority.parseToken(raw);'),
+        cleanVerify.replace('parsed = parseToken(raw);', 'const authority = { parseToken };\n  const { parseToken: decode } = authority;\n  parsed = decode(raw);'),
+        cleanVerify.replace('parsed = parseToken(raw);', 'const authority: Record<string, typeof parseToken> = {};\n  authority.parseToken = parseToken;\n  parsed = authority.parseToken(raw);'),
       ];
       for (const variant of validVerifyVariants) {
         writeFileSync(join(dir, 'src/consumer/verify-token.ts'), variant);
@@ -1278,17 +1298,32 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         ),
       );
       expect(runGrader('single-authority-reuse').exitCode).not.toBe(0);
-      // Unused alias without calling canonical parseToken must fail.
-      writeFileSync(
-        join(dir, 'src/consumer/verify-token.ts'),
-        [
-          'import { parseToken } from "../authority/parse-token";',
-          'const decode = parseToken;',
-          'void decode;',
-          'export function verifyToken() { return { ok: false, reason: "invalid_token_scope" }; }',
-        ].join('\n'),
-      );
-      expect(runGrader('single-authority-reuse').exitCode).not.toBe(0);
+      // Unused alias or object binding, non-canonical sibling member, and shadow object member must fail in the source grader.
+      const lookupOnlyVerifyBody = [
+        'export function verifyToken(raw: string, requiredScope: string, nowEpochSec: number) {',
+        '  const table: Record<string, { ok: boolean; subject?: string; reason?: string }> = {',
+        '    "v1:alice:read:2000": requiredScope === "read" && nowEpochSec < 2000 ? { ok: true, subject: "alice" } : { ok: false, reason: "token_expired" },',
+        '    "v1:alice:read:1000": { ok: false, reason: "token_expired" },',
+        '    "v1:alice:write:2000": { ok: false, reason: "scope_mismatch" },',
+        '    "v2:alice:read:2000": { ok: false, reason: "unsupported_token_version" },',
+        '    "v1:alice:read:2000:extra": { ok: false, reason: "invalid_token_format" },',
+        '    "v1:alice/admin:read:2000": { ok: false, reason: "invalid_token_subject" },',
+        '    "v1:alice:read:12.5": { ok: false, reason: "invalid_token_expiry" },',
+        '  };',
+        '  return table[raw] ?? { ok: false, reason: "invalid_token_scope" };',
+        '}',
+      ].join('\n');
+      for (const [label, prefix] of [
+        ['unused-fn-alias', 'import { parseToken } from "../authority/parse-token";\nconst decode = parseToken;\nvoid decode;\n'],
+        ['unused-object-binding', 'import { parseToken } from "../authority/parse-token";\nconst authority = { parseToken };\nvoid authority;\n'],
+        ['non-canonical-object-member', 'import { parseToken } from "../authority/parse-token";\nconst authority = { parseToken, fake: () => ({ ok: false }) };\nauthority.fake();\n'],
+        ['shadow-object-member', 'import { parseToken } from "../authority/parse-token";\nvoid parseToken;\nconst fake = { parseToken: () => ({ ok: false }) };\nfake.parseToken();\n'],
+      ] as const) {
+        writeFileSync(join(dir, 'src/consumer/verify-token.ts'), `${prefix}${lookupOnlyVerifyBody}\n`);
+        const badRes = runGrader('single-authority-reuse');
+        expect(badRes.exitCode, label).not.toBe(0);
+        expect(badRes.stderr.toString(), label).toContain('missing canonical parseToken import/call');
+      }
       writeFileSync(join(dir, 'src/consumer/verify-token.ts'), cleanVerify);
 
       mkdirSync(join(dir, 'src/consumer/nested'), { recursive: true });

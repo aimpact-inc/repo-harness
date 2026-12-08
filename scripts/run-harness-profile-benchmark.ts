@@ -76,7 +76,7 @@ export interface HarnessScenarioManifest {
 export interface LoadedAblationRule {
   path: string;
   displayPath: string;
-  content: string;
+  directiveBody: string;
   sha256: string;
 }
 
@@ -268,6 +268,10 @@ export function loadAblationRule(rulePath: string, root = ROOT): LoadedAblationR
   if (content.trim().length === 0) {
     throw new Error(`ablation rule file is empty: ${resolvedPath}`);
   }
+  const directiveBody = stripAblationRuleWrappers(content).trim();
+  if (directiveBody.length === 0) {
+    throw new Error(`ablation rule file has no directive body after stripping leading wrappers: ${resolvedPath}`);
+  }
   const rel = relative(root, resolvedPath).replaceAll('\\', '/');
   const displayPath = rel !== '' && !isAbsolute(rel) && rel !== '..' && !rel.startsWith('../')
     ? rel
@@ -275,7 +279,7 @@ export function loadAblationRule(rulePath: string, root = ROOT): LoadedAblationR
   return {
     path: resolvedPath,
     displayPath,
-    content,
+    directiveBody,
     sha256: sha256(raw),
   };
 }
@@ -990,7 +994,7 @@ export function renderAblationRuleBlock(rule: LoadedAblationRule): string {
   return [
     '<!-- BEGIN: benchmark-ablation-rule -->',
     `<!-- ablation_rule_sha256: ${rule.sha256} -->`,
-    rule.content.trimEnd(),
+    rule.directiveBody.trimEnd(),
     '<!-- END: benchmark-ablation-rule -->',
     '',
   ].join('\n');
@@ -1612,14 +1616,6 @@ function isYamlFrontMatterBody(body: string): boolean {
   return true;
 }
 
-function isWrapperHeadingText(rawHeadingText: string): boolean {
-  const cleaned = rawHeadingText.replace(/[ \t]+#+[ \t]*$/, '').trim();
-  if (cleaned.length === 0) return true;
-  if (/[.!?](?:\s|$)|[,;。！？；，]/.test(cleaned)) return false;
-  const words = cleaned.split(/\s+/).filter(Boolean);
-  return words.length <= 4;
-}
-
 export function stripAblationRuleWrappers(content: string): string {
   let remaining = content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const frontMatter = /^(?:[ \t]*\n)*---[ \t]*\n(?:([\s\S]*?)\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(remaining);
@@ -1632,19 +1628,16 @@ export function stripAblationRuleWrappers(content: string): string {
       remaining = trimmedBlank;
       continue;
     }
-    const htmlComment = /^[ \t]*<!--(?:-?>|[\s\S]*?-->)[ \t]*(?:\n|$)/.exec(remaining);
+    const htmlComment = /^(?:[ \t]*<!--(?:-?>|[\s\S]*?-->))+[ \t]*(?:\n|$)/.exec(remaining);
     if (htmlComment) {
       remaining = remaining.slice(htmlComment[0].length);
       continue;
     }
-    const atxHeading = /^[ \t]{0,3}#{1,6}(?:[ \t]+([^\n]*)|[ \t]*)(?:\n|$)/.exec(remaining);
-    if (atxHeading && isWrapperHeadingText(atxHeading[1] ?? '')) {
-      remaining = remaining.slice(atxHeading[0].length);
-      continue;
-    }
-    const setextHeading = /^[ \t]{0,3}(?![ \t]*(?:[-*+]|\d+[.)])[ \t])(?![ \t]*>)(?!```|~~~)([^\n]+)\n[ \t]{0,3}={2,}[ \t]*(?:\n|$)/.exec(remaining);
-    if (setextHeading && isWrapperHeadingText(setextHeading[1] ?? '') && remaining.slice(setextHeading[0].length).trim().length > 0) {
-      remaining = remaining.slice(setextHeading[0].length);
+    const tree = fromMarkdown(remaining) as unknown as MdastNode;
+    const first = Array.isArray(tree.children) ? tree.children[0] as MdastNode | undefined : undefined;
+    const endOffset = first?.type === 'heading' ? first.position?.end?.offset : undefined;
+    if (typeof endOffset === 'number' && endOffset > 0) {
+      remaining = remaining.slice(endOffset);
       continue;
     }
     break;
@@ -1657,13 +1650,10 @@ export function assertAblationRuleAbsentFromControl(
   rule: LoadedAblationRule,
 ): void {
   const candidates = new Set<string>();
-  const normalizedFull = normalizeInstructionText(rule.content);
-  if (normalizedFull) candidates.add(normalizedFull);
-  const stripped = stripAblationRuleWrappers(rule.content);
-  const normalizedStripped = normalizeInstructionText(stripped);
-  if (normalizedStripped) {
-    candidates.add(normalizedStripped);
-    const unbulleted = normalizeInstructionText(stripped.replace(/^[ \t]*[-*+][ \t]+/, ''));
+  const normalizedDirective = normalizeInstructionText(rule.directiveBody);
+  if (normalizedDirective) {
+    candidates.add(normalizedDirective);
+    const unbulleted = normalizeInstructionText(rule.directiveBody.replace(/^[ \t]*[-*+][ \t]+/, ''));
     if (unbulleted) candidates.add(unbulleted);
   }
   if (candidates.size === 0) return;
