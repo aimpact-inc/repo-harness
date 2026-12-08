@@ -1,5 +1,5 @@
 # verification/evals-checks 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-evals-checks" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:388a91152b77564a952a94d02fe5c79080e4a83db22de1982108fa7272b63572" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-evals-checks" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:51a89881711c0e0a09d4110aff6fc41c02e1a9f23a3556c63ff795284f2dd202" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.verification.evals-checks`(kind `capability`)
 > **Matched Prefixes**:`tests/**`、`evals/**`、`scripts/run-skill-evals.ts`、`scripts/run-harness-profile-benchmark.ts`、`scripts/validate-harness-profile-benchmark.ts`、`scripts/verify-sprint.sh`、`scripts/check-agent-tooling.sh`、`bunfig.toml`、`.github/**`、`scripts/verification-plan.ts`、`scripts/check-ci.sh`、`scripts/host-test-queue.ts`、`scripts/check-protected-paths.ts`、`scripts/select-ci-coverage.ts`、`scripts/replay-ci-coverage.ts`、`scripts/report-ci.ts`、`scripts/check-archimap-links.ts`、`scripts/check-ledger-enforcement.ts`、`scripts/select-test-suite.ts`、`scripts/ci-documentation-consumers.ts`、`scripts/harness-trace-grade.sh`、`src/cli/commands/rules.ts`、`src/cli/commands/verify.ts`
@@ -121,7 +121,7 @@ flowchart LR
 | `component.evals-checks.evals-and-benchmarks` | Evals And Benchmarks | `2–5` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.evals-checks.evals-and-benchmarks-tests` | Evals And Benchmarks (tests) | `50–100` 個文件 / `10k–20k` 行 | 未宣告 |
 | `component.evals-checks.primary` | Verification Check Execution | `2–5` 個文件 / `100–200` 行 | 未宣告 |
-| `component.evals-checks.rules-cli` | Rule Check (cli) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
+| `component.evals-checks.rules-cli` | Rule Check (cli) | `1–2` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.evals-checks.rules-effects` | Rules Promotion Effects | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.evals-checks.test-suite` | Test Suite | `500–1000` 個文件 / `200k–500k` 行 | 未宣告 |
 | `component.evals-checks.verify-cli` | Verification Commands (cli) | `1–2` 個文件 / `20–50` 行 | 未宣告 |

@@ -1,6 +1,6 @@
 # runtime-harness/global-runtime-reconciliation 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:efc860828ccf56095c48b048c40af21358d306912b8e3dc4d9c142faa8f0351e" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:a2e6ba894d6510d8f2ceda2ceaf119b50ec55660aa75099e8f718b48e2a25f5d" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.global-runtime-reconciliation`(kind `capability`)
 > **Matched Prefixes**:`package.json`、`bun.lock`、`scripts/check-managed-runtime.ts`、`scripts/sync-codex-installed-copies.sh`、`assets/reference-configs/external-tooling.md`、`docs/reference-configs/external-tooling.md`、`docs/reference-configs/install-profiles.md`、`src/effects/upgrade/**`、`src/effects/runtime/node-candidates.ts`、`src/effects/runtime/protected-helper-platform.ts`、`src/effects/skill-tree-integrity.ts`、`src/effects/configuration/**`、`src/core/release/**`、`src/effects/release/**`、`scripts/check-npm-release.sh`、`scripts/check-release-published.sh`、`scripts/check-tarball-install-smoke.sh`、`scripts/check-release-upgrade-rehearsal.sh`、`scripts/check-pi-package-smoke.ts`、`scripts/runtime-evidence-receipt.ts`、`install.sh`、`install.ps1`、`tsconfig.json`、`src/effects/runtime/node-runtime.ts`
@@ -173,7 +173,7 @@ flowchart LR
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
-| `component.global-runtime-reconciliation.cli-diagnostics` | CLI Diagnostics and Shared Options | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.global-runtime-reconciliation.cli-diagnostics` | CLI Diagnostics and Shared Options | `2–5` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.cli-layer` | Global Runtime Reconciliation (cli) | `2–5` 個文件 / `50–100` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.cli-root` | CLI Composition Root | `10–20` 個文件 / `1000–2000` 行 | `entrypoint.global-runtime-reconciliation.cli-root`、`entrypoint.global-runtime-reconciliation.cli-root-program` |
 | `component.global-runtime-reconciliation.global-configuration` | Global Configuration Store | `1–2` 個文件 / `100–200` 行 | 未宣告 |
@@ -181,7 +181,7 @@ flowchart LR
 | `component.global-runtime-reconciliation.primary` | Global Runtime Reconciler | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.primary-cli` | Global Runtime Reconciler (cli) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.primary-scripts` | Global Runtime Reconciler (scripts) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
-| `component.global-runtime-reconciliation.release-packaging` | Release Packaging | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.global-runtime-reconciliation.release-packaging` | Release Packaging | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.release-packaging-assets` | Release Packaging (assets) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.release-packaging-core` | Release Packaging (core) | `1–2` 個文件 / `10–20` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.release-packaging-effects` | Release Packaging (effects) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
