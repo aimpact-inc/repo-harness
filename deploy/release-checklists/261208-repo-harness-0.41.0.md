@@ -34,7 +34,9 @@
 ## Acceptance environment
 
 - Upgrade rehearsal workflow (`probe.yml`, `lane=release-rehearsal`, `runner=ubuntu-latest`) on the prep branch: pending.
-- macOS tarball smoke and a `0.40.2 -> 0.41.0` rehearsal on the owner's Mac mini: pending.
+- macOS tarball smoke on the owner's Mac mini (macOS 26.5, Bun 1.4.5) at `752f9c0be`, with a clean PATH (Bun, Node, npm and an `hc` link only): `bash scripts/check-tarball-install-smoke.sh` passed with `[tarball-smoke] OK: repo-harness-0.41.0.tgz installs, serves the packaged Operator, and packaged CLI bins start.`
+- macOS upgrade rehearsal `0.40.2 -> 0.41.0` on the owner's Mac mini at `752f9c0be`: `scripts/check-release-upgrade-rehearsal.sh` in a disposable short HOME (`/tmp/rh410/hp3`, own `RUNNER_TEMP`, no real HOME state) passed with `[rehearsal] OK: 0.40.2 -> 0.41.0` and `TARBALL SERVED repo-harness 0.41.0`. After the `0.40.2` install and update, the ledger held `codegraph_retired` for codex, claude and antigravity (release `0.40.2`). After the update the markers stayed. `rh --version` gave `0.41.0`, and `rh doctor` gave `8 ok, 3 warn, 0 fail, 19 n/a` (`codegraph-retirement: recorded for codex (0.40.2), claude (0.40.2)`). The 3 warnings come from the scratch HOME: no magpie CLI, no Codex trust hashes, and the legacy project hook adapter finding in the scratch `.claude/settings.json`.
+- macOS negative rehearsal `0.40.1 -> 0.41.0` on the owner's Mac mini at `752f9c0be`: the same script with the parent pinned to `0.40.1`, in a second disposable HOME. `update --version 0.41.0` exited 1 at `reconcile installed candidate runtime` with `CodeGraph host-config retirement is incomplete for hosts (codex, claude) ... run: bun add -g repo-harness@0.40.2 --no-cache && rh update --version 0.40.2, then update to this release`. A file snapshot of `.repo-harness`, `.claude`, `.codex`, `.gemini`, `.pi` and `.agents` (49 entries, path and SHA-256) was identical before and after, and `rh --version` still gave `0.40.1`.
 - Consumer architecture smoke: covered by `tests/hook-runtime.test.ts` ("a registry consumer without code facts or a projection manifest gets one architecture line (#850)").
 
 ## Verification
