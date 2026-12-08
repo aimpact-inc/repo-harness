@@ -10,14 +10,20 @@ export const CODE_BOUNDARIES_RESULT_SCHEMA = 'repo-harness.rule-result.code-boun
 export const DEFAULT_FORBIDDEN_IMPORT_FIX = 'move or import through the owning module';
 export const PURE_ROOT_FORBIDDEN_NODE_MODULES: ReadonlySet<string> = new Set(['fs', 'fs/promises', 'path', 'child_process', 'os', 'process', 'net', 'http', 'https', 'dgram']);
 export const PURE_ROOT_FORBIDDEN_BUN_MODULES: ReadonlySet<string> = new Set(['bun:sqlite']);
-export const PURE_ROOT_PROCESS_EXECUTION_SINKS: ReadonlySet<string> = new Set(['Bun.spawn', 'Bun.spawnSync', 'Bun.$', 'Deno.Command', 'spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync']);
+export const PURE_ROOT_PROCESS_EXECUTION_SINKS: ReadonlySet<string> = new Set([
+  'Bun', 'Bun[...]', 'Bun.spawn', 'Bun.spawnSync', 'Bun.$',
+  'Deno', 'Deno[...]', 'Deno.Command',
+  'process[...]', 'process.abort', 'process.chdir', 'process.exit', 'process.kill',
+  'spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork', '$',
+]);
 
 const STRIP_EXTENSIONS = ['.d.ts', '.d.mts', '.d.cts', '.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'] as const;
 const TS_VALUE_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json', '.d.ts', '.d.mts', '.d.cts'] as const;
 const TS_TYPE_EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.mts', '.d.mts', '.cts', '.d.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'] as const;
 const JS_CJS_EXTENSIONS = ['.js', '.json', '.cjs', '.jsx', '.mjs', '.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts'] as const;
 const JS_ESM_EXTENSIONS = ['.js', '.mjs', '.jsx', '.cjs', '.json', '.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts'] as const;
-const TS_ESM_REWRITES: Readonly<Record<string, readonly string[]>> = { '.js': ['.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts'], '.jsx': ['.tsx', '.d.ts'], '.mjs': ['.mts', '.d.mts'], '.cjs': ['.cts', '.d.cts'] };
+const TS_ESM_VALUE_REWRITES: Readonly<Record<string, readonly string[]>> = { '.js': ['.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts'], '.jsx': ['.tsx', '.d.ts'], '.mjs': ['.mts', '.d.mts'], '.cjs': ['.cts', '.d.cts'] };
+const TS_ESM_TYPE_REWRITES: Readonly<Record<string, readonly string[]>> = { '.js': ['.ts', '.tsx', '.d.ts', '.mts', '.d.mts', '.cts', '.d.cts'], '.jsx': ['.tsx', '.d.ts'], '.mjs': ['.mts', '.d.mts'], '.cjs': ['.cts', '.d.cts'] };
 const CONFIG_KEYS: Readonly<Record<'enabled' | keyof CodeBoundariesParameters, true>> = WORKFLOW_POLICY_KEYS.rules.CodeBoundaries;
 const FORBID_IMPORT_RULE_KEYS = { from: true, to: true, fix: true } as const;
 
@@ -145,9 +151,9 @@ function joinPosixRelative(baseDirSegments: readonly string[], relTarget: string
   return segments.join('/');
 }
 
-function probeCandidateFile(joined: string, fs: RelativeImportResolverFs, extensions: readonly string[], allowTsRewrite: boolean): string | null {
+function probeCandidateFile(joined: string, fs: RelativeImportResolverFs, extensions: readonly string[], tsRewrites: Readonly<Record<string, readonly string[]>> | null): string | null {
   if (joined.length > 0 && fs.isFile(joined)) return joined;
-  if (allowTsRewrite) for (const [jsExt, tsCands] of Object.entries(TS_ESM_REWRITES)) {
+  if (tsRewrites !== null) for (const [jsExt, tsCands] of Object.entries(tsRewrites)) {
     if (!joined.endsWith(jsExt)) continue;
     const stem = joined.slice(0, -jsExt.length);
     for (const c of tsCands) if (fs.isFile(`${stem}${c}`)) return `${stem}${c}`;
@@ -162,14 +168,14 @@ const probeDirectoryIndex = (joined: string, fs: RelativeImportResolverFs, exten
   return null;
 };
 
-function resolvePackageMain(dirJoined: string, fs: RelativeImportResolverFs, extensions: readonly string[], allowTsRewrite: boolean): string | null {
+function resolvePackageMain(dirJoined: string, fs: RelativeImportResolverFs, extensions: readonly string[], tsRewrites: Readonly<Record<string, readonly string[]>> | null): string | null {
   const text = fs.readFile?.(dirJoined.length === 0 ? 'package.json' : `${dirJoined}/package.json`) ?? null;
   if (text === null) return null;
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return null; }
   if (!isPolicyObject(parsed) || typeof parsed.main !== 'string' || parsed.main.trim().length === 0) return null;
   const resolvedMain = joinPosixRelative(dirJoined.length === 0 ? [] : dirJoined.split('/'), parsed.main.trim());
-  return resolvedMain === null ? null : probeCandidateFile(resolvedMain, fs, extensions, allowTsRewrite) ?? probeDirectoryIndex(resolvedMain, fs, extensions);
+  return resolvedMain === null ? null : probeCandidateFile(resolvedMain, fs, extensions, tsRewrites) ?? probeDirectoryIndex(resolvedMain, fs, extensions);
 }
 
 const isRelativeTarget = (spec: string): boolean => spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../');
@@ -200,10 +206,11 @@ export function resolveRelativeImportPath(
   const fs: RelativeImportResolverFs = 'isFile' in resolverOrFiles ? resolverOrFiles : { isFile: (path) => resolverOrFiles.has(path) };
   const joined = joinPosixRelative(fromFile.split('/').slice(0, -1), relTarget);
   if (joined === null) return null;
-  const allowTsRewrite = isTypeScriptPath(fromFile) || kind === 'type-import', extensions = extensionOrderFor(fromFile, kind);
+  const tsRewrites = kind === 'type-import' ? TS_ESM_TYPE_REWRITES : isTypeScriptPath(fromFile) ? TS_ESM_VALUE_REWRITES : null;
+  const extensions = extensionOrderFor(fromFile, kind);
   const dirOnly = relTarget === '.' || relTarget === '..' || relTarget.endsWith('/') || relTarget.endsWith('/.') || relTarget.endsWith('/..');
-  return (!dirOnly ? probeCandidateFile(joined, fs, extensions, allowTsRewrite) : null)
-    ?? resolvePackageMain(joined, fs, extensions, allowTsRewrite)
+  return (!dirOnly ? probeCandidateFile(joined, fs, extensions, tsRewrites) : null)
+    ?? resolvePackageMain(joined, fs, extensions, tsRewrites)
     ?? probeDirectoryIndex(joined, fs, extensions)
     ?? (joined.length > 0 ? joined : null);
 }
@@ -249,7 +256,13 @@ export function evaluateCodeBoundaries(config: CodeBoundariesConfig, scanInput: 
     }
     for (const call of sortedProcessCalls) {
       const root = matchingPureRoot(call.file, config.pure_roots);
-      if (root !== null && PURE_ROOT_PROCESS_EXECUTION_SINKS.has(call.sink)) violations.push({ code: 'PURE_ROOT_FORBIDDEN_IMPORT', file: call.file, line: call.line, reason: `pure root "${root}" cannot call process-execution sink "${call.sink}"`, fix: `move process execution out of ${root} into an effect adapter and pass results as arguments` });
+      if (root === null || !PURE_ROOT_PROCESS_EXECUTION_SINKS.has(call.sink)) continue;
+      const reason = call.sink === 'Bun' || call.sink === 'Deno'
+        ? `pure root "${root}" cannot escape runtime sink "${call.sink}"`
+        : call.sink.endsWith('[...]')
+          ? `pure root "${root}" cannot dynamically index runtime sink "${call.sink}"`
+          : `pure root "${root}" cannot access or call process-execution sink "${call.sink}"`;
+      violations.push({ code: 'PURE_ROOT_FORBIDDEN_IMPORT', file: call.file, line: call.line, reason, fix: `move process execution out of ${root} into an effect adapter and pass results as arguments` });
     }
   }
   for (const edge of sortedImports) for (const rule of config.forbid_imports) {

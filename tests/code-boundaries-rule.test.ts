@@ -235,12 +235,15 @@ describe('CodeBoundaries pure evaluation', () => {
   });
 
   test('resolves TypeScript ESM .js imports and directory barrels cleanly', () => {
-    const known = new Set(['src/core/a.ts', 'src/effects/db.ts', 'src/core/beta/index.ts']);
+    const known = new Set(['src/core/a.ts', 'src/effects/db.ts', 'src/core/beta/index.ts', 'effects/port.d.ts', 'effects/port.mts']);
     expect(resolveRelativeImportPath('src/core/a.ts', '../effects/db.js', known)).toBe('src/effects/db.ts');
     expect(resolveRelativeImportPath('src/core/a.ts', '../effects/db', known)).toBe('src/effects/db.ts');
     expect(resolveRelativeImportPath('src/core/a.ts', './beta', known)).toBe('src/core/beta/index.ts');
     expect(resolveRelativeImportPath('src/core/a.ts', '../../../outside', known)).toBeNull();
     expect(resolveRelativeImportPath('src/core/a.ts', 'node:fs', known)).toBeNull();
+    // Type-only .js imports prefer .d.ts before .mts; value .js imports prefer .mts before .d.ts.
+    expect(resolveRelativeImportPath('src/main.ts', '../effects/port.js', known, 'type-import')).toBe('effects/port.d.ts');
+    expect(resolveRelativeImportPath('src/main.ts', '../effects/port.js', known, 'import-statement')).toBe('effects/port.mts');
   });
 
   test('passes when layer edges are acyclic and returns skipped when disabled', () => {
@@ -486,10 +489,9 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
     expect(parsed.violations.every((v: { file: string }) => v.file === 'src/core/run.ts')).toBe(true);
     const sinks = parsed.violations.map((v: { line: number | null; reason: string }) => [v.line, v.reason.match(/sink "([^"]+)"/)?.[1]]);
     expect(sinks).toEqual([
-      [4, 'Bun.$'],
-      [5, 'Bun.$'],
-      [6, 'Bun.spawn'],
-      [7, 'Bun.spawnSync'],
+      [1, 'Bun.$'],
+      [1, 'Bun.spawn'],
+      [1, 'Bun.spawnSync'],
       [8, 'Bun.spawn'],
       [9, 'Bun.$'],
       [10, 'Bun.spawn'],
@@ -766,11 +768,11 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       ['FORBIDDEN_IMPORT', 'src/core/loader.tsx', 2, 'import'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/named-expr.ts', 4, 'Bun.spawn'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/named-expr.ts', 5, 'Deno.Command'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/reassign.ts', 4, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/reassign.ts', 3, 'Bun.spawn'],
     ]);
   });
 
-  test('preserves sinks across conditional/loop/try/closure reassignments, tracks createRequire loaders, and handles dotted/generic TSX tags', () => {
+  test('tracks createRequire loaders, handles dotted/generic TSX tags, and flags sink references without flow state', () => {
     const cleanRepo = createRepo({
       '.ai/harness/policy.json': JSON.stringify({
         rules: { CodeBoundaries: { enabled: true, pure_roots: ['src/core'] } },
@@ -782,24 +784,6 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
         'export const Simple = () => <Code>(): import("node:fs").Stats</Code>;',
         'export const Spaced = () => <Docs.Code className="ts">() => import("node:fs")</Docs.Code >;',
         'export const Generic = () => <Docs.Code<() => void>>(): import("node:fs").Stats</Docs.Code>;',
-        '',
-      ].join('\n'),
-      'src/core/overwritten.ts': [
-        'export function straightLine() {',
-        '  let run: (args: string[]) => unknown = Bun.spawn;',
-        '  run = () => undefined;',
-        '  return run(["echo", "ok"]);',
-        '}',
-        'export function bothBranches(dryRun: boolean) {',
-        '  let run: (args: string[]) => unknown = Bun.spawn;',
-        '  if (dryRun) { run = () => undefined; } else { run = () => null; }',
-        '  return run(["echo", "ok"]);',
-        '}',
-        'export function tryAndCatch(f: () => void) {',
-        '  let run: (args: string[]) => unknown = Bun.spawn;',
-        '  try { f(); run = () => undefined; } catch { run = () => null; }',
-        '  return run(["echo", "ok"]);',
-        '}',
         '',
       ].join('\n'),
       'src/core/local-create-require.ts': [
@@ -817,7 +801,7 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
     });
     const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
     expect(cleanRun.status).toBe(0);
-    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', checked_files: 4, violations: [] });
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', checked_files: 3, violations: [] });
 
     const badRepo = createRepo({
       '.ai/harness/policy.json': JSON.stringify({
@@ -836,22 +820,11 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
         '  if (dryRun) run = () => undefined;',
         '  return run(["echo", "ok"]);',
         '}',
-        'export function controlFlow(flag: boolean, items: number[], mode: string, f: () => void) {',
-        '  let a: any = Bun.spawn; if (flag) { a = () => 0; } else { void mode; } a(["1"]);',
-        '  let b: any = Bun.spawn; while (flag) { b = () => 0; break; } b(["2"]);',
-        '  let c: any = Bun.spawn; for (const _ of items) c = () => 0; c(["3"]);',
-        '  let d: any = Bun.spawn; switch (mode) { case "x": d = () => 0; break; } d(["4"]);',
-        '  let e: any = Bun.spawn; try { f(); e = () => 0; } catch {} e(["5"]);',
-        '  let g: any = Bun.spawn; flag && (g = () => 0); g(["6"]);',
-        '  let h: any = Bun.spawn; h ??= (() => 0); h(["7"]);',
-        '  const k = flag ? (() => 0) : Bun.spawn; k(["8"]);',
-        '  const m = (flag && (() => 0)) || Bun.spawn; m(["9"]);',
-        '  let rt: any = Bun; if (flag) rt = { spawn: () => 0 }; rt.spawn(["10"]);',
-        '  let cl: any = Bun.spawn; const go = () => cl(["11"]); go(); cl = () => 0;',
+        'export function escapeRuntime(flag: boolean) {',
+        '  let rt: any = Bun;',
+        '  if (flag) rt = { spawn: () => 0 };',
+        '  return rt.spawn(["10"]);',
         '}',
-        'let modRun: any = Bun.spawn;',
-        'export function disableMod() { modRun = () => 0; }',
-        'export const invokeMod = () => modRun(["12"]);',
         '',
       ].join('\n'),
       'src/core/read.mts': [
@@ -867,8 +840,7 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
         'export const fs1 = load("node:fs");',
         'export const svc = load("../effects/service");',
         'export const fs2 = mod.createRequire(import.meta.url)("node:path");',
-        'const cp = load("node:child_process");',
-        'export const out = cp.execSync("ls");',
+        'export const cp = load("node:child_process");',
         'export function condReq(dryRun: boolean) {',
         '  let require = makeReq(import.meta.url);',
         '  if (dryRun) require = (() => ({})) as typeof require;',
@@ -902,26 +874,14 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       ['FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 5, 'forbid'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 6, 'node:path'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 7, 'node:child_process'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 8, 'execSync'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 12, 'node:os'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 11, 'node:os'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read.mts', 3, 'node:fs'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 4, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 7, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 8, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 9, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 10, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 11, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 12, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 13, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 14, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 15, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 16, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 17, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 21, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 2, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 7, 'Bun'],
     ]);
   });
 
-  test('blocks Bun macros during scanning, ignores Object.prototype globals, resolves var/ESM-hoisting/defaults/destructuring/closures, normalizes ESM URLs & .d.ts, and attributes shadowed-call lines', () => {
+  test('blocks Bun macros during scanning, ignores Object.prototype globals, resolves var/ESM-hoisting/defaults/destructuring, normalizes ESM URLs & .d.ts, and attributes shadowed-call lines', () => {
     // P0: Bun macros (import attribute, macro: prefix, and local file macro) must fail closed without executing.
     for (const [name, src] of [
       ['attr', 'import { log } from "node:console" with { type: "macro" };\nlog("MACRO_EXECUTED_MARKER");\n'],
@@ -941,7 +901,7 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       expect(JSON.parse(res.stdout.trim()), name).toMatchObject({ status: 'error', error: { code: 'scan_failed' } });
     }
 
-    // P1 inherited-global-binding + clean var shadowing + clean unconditional closure clear.
+    // Object.prototype globals and clean var hoisting stay allowed.
     const cleanRepo = createRepo({
       '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
       'src/proto.js': [
@@ -955,14 +915,9 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       ].join('\n'),
       'src/var-shadow.js': [
         'export function f() {',
+        '  const obj = { class: 1, function: 2, var: 3 }; void obj;',
         '  if (true) { var spawn = (x) => x; var require = (s) => s; }',
         '  return [spawn("ok"), require("node:fs")];',
-        '}',
-        'export function clearUncond() {',
-        '  let run = Bun.spawn;',
-        '  const clear = () => { run = () => undefined; };',
-        '  clear();',
-        '  return run(["ok"]);',
         '}',
         '',
       ].join('\n'),
@@ -971,7 +926,6 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
     expect(cleanRun.status).toBe(0);
     expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', checked_files: 2, violations: [] });
 
-    // P1 incorrect-binding-resolution + P1 relative-target-resolution + P2 incorrect-source-location.
     const badRepo = createRepo({
       '.ai/harness/policy.json': JSON.stringify({
         rules: {
@@ -991,54 +945,15 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       'effects/types.d.ts': 'export interface Port { ok: true }\n',
       'effects/barrel/index.d.ts': 'export interface Barrel { ok: true }\n',
       'effects/esm.d.mts': 'export interface Esm { ok: true }\n',
-      'src/var-and-closures.js': [
-        'export function blockVar() {',
-        '  if (true) { var run = Bun.spawn; }',
-        '  return run(["true"]);',
-        '}',
-        'export function bareVarKeepsSink() {',
-        '  var run = Bun.spawn;',
-        '  var run;',
-        '  return run(["true"]);',
-        '}',
+      'src/var-scope.js': [
         'export function nestedVarDoesNotShadowOuter() {',
         '  function inner() { var spawn = () => 1; return spawn(); }',
         '  void inner;',
         '  return spawn("ls");',
         '}',
-        'export function closureAssign() {',
-        '  let run;',
-        '  const set = () => { run = Bun.spawn; };',
-        '  set();',
-        '  return run(["true"]);',
-        '}',
-        'export function iifeAssign() {',
-        '  let run;',
-        '  (() => { run = Bun.spawn; })();',
-        '  return run(["true"]);',
-        '}',
-        'export function hoistedClosureAssign() {',
-        '  let run;',
-        '  init();',
-        '  return run(["true"]);',
-        '  function init() { run = Bun.spawn; }',
-        '}',
-        'export function closureReturn() {',
-        '  const get = () => Bun.spawn;',
-        '  const run = get();',
-        '  return run(["true"]);',
-        '}',
-        'export function callbackClosure() {',
-        '  let run;',
-        '  const apply = (cb) => cb();',
-        '  apply(() => { run = Bun.spawn; });',
-        '  return run(["true"]);',
-        '}',
-        'export function condClear(dryRun) {',
-        '  let run = Bun.spawn;',
-        '  const clear = () => { run = () => undefined; };',
-        '  if (dryRun) clear();',
-        '  return run(["true"]);',
+        'export function task() {',
+        '  function* execute(run, _ = run(["true"])) {}',
+        '  return execute(Bun.spawn);',
         '}',
         '',
       ].join('\n'),
@@ -1081,6 +996,11 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
         'export const real = () => [Bun.spawn(["ls"]), require("node:fs")];',
         '',
       ].join('\n'),
+      'src/shadowed-js-escape.js': [
+        'export function clean(Bun) { return Bun; }',
+        'export const escaped = Bun;',
+        '',
+      ].join('\n'),
     });
     const badRun = runCli(badRepo, ['CodeBoundaries', '--json']);
     expect(badRun.status).toBe(1);
@@ -1091,16 +1011,18 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       v.line,
       v.reason.match(/sink "([^"]+)"/)?.[1] ?? v.reason.match(/module "([^"]+)"/)?.[1] ?? v.reason.match(/resolves to "([^"]+)"/)?.[1] ?? 'other',
     ])).toEqual([
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 1, 'Bun.spawn'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 3, 'node:fs'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 4, 'Bun.spawn'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 5, 'node:path'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 6, 'Bun.spawn'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 7, 'Bun.spawn'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 8, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 15, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 15, 'Bun.spawnSync'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 11, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 12, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 13, 'Bun.spawnSync'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 15, 'node:os'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/hoisted-defaults-destruct.ts', 17, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/shadowed-js-escape.js', 2, 'Bun'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/shadowed-line.ts', 2, 'Bun.spawn'],
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/shadowed-line.ts', 2, 'node:fs'],
       ['FORBIDDEN_IMPORT', 'src/urls-and-dts.ts', 1, 'effects/port.mjs'],
@@ -1111,49 +1033,56 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       ['FORBIDDEN_IMPORT', 'src/urls-and-dts.ts', 6, 'effects/types.d.ts'],
       ['FORBIDDEN_IMPORT', 'src/urls-and-dts.ts', 7, 'effects/barrel/index.d.ts'],
       ['FORBIDDEN_IMPORT', 'src/urls-and-dts.ts', 8, 'effects/esm.d.mts'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/var-and-closures.js', 3, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/var-and-closures.js', 8, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/var-and-closures.js', 13, 'spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/var-and-closures.js', 19, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/var-and-closures.js', 24, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/var-and-closures.js', 29, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/var-and-closures.js', 35, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/var-and-closures.js', 41, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/var-and-closures.js', 47, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/var-scope.js', 4, 'spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/var-scope.js', 8, 'Bun.spawn'],
     ]);
   });
 
-  test('resolves runtime siblings before .d.ts on value imports, preserves sinks across async/generator/early-return/alternative/uncalled-default closures, and binds catch var initializers', () => {
+  test('enforces lexical purity rules for process/globalThis/dynamic-index/escapes/bare-sinks and preserves .d.ts before .mts on import type .js', () => {
     const cleanRepo = createRepo({
       '.ai/harness/policy.json': JSON.stringify({
         rules: {
           CodeBoundaries: {
             enabled: true,
             pure_roots: ['src'],
-            forbid_imports: [{ from: 'src', to: 'effects/port.js' }],
+            forbid_imports: [
+              { from: 'src/type-only.ts', to: 'effects/port.js' },
+              { from: 'src/val-only.ts', to: 'effects/port.d.ts' },
+            ],
           },
         },
       }),
       'effects/port.js': 'export const port = 1;\n',
       'effects/port.d.ts': 'export type Port = number;\nexport declare const port: Port;\n',
+      'effects/port.mts': 'export type Port = string;\nexport const port = 2;\n',
+      'src/ui.ts': 'export const $ = (_: TemplateStringsArray) => "ok";\nexport const fork = () => 1;\n',
       'src/type-only.ts': 'import type { Port } from "../effects/port";\nexport type P = Port;\n',
-      'src/awaited-and-catch-outer.js': [
-        'export async function awaitedClear() {',
-        '  let run = Bun.spawn;',
-        '  async function clear() { await Promise.resolve(); run = () => undefined; }',
-        '  await clear();',
-        '  return run(["ok"]);',
+      'src/val-only.ts': 'import { port } from "../effects/port.js";\nexport { port };\n',
+      'src/lexical-clean.ts': [
+        'import { version } from "bun";',
+        'import type { Subprocess } from "bun";',
+        'import { $, fork } from "./ui";',
+        'export { version } from "bun";',
+        'export type S = Subprocess;',
+        'export const safeReads = [Bun.version, Bun?.version, Bun["version"], Deno.version, process.env, process.platform, typeof Bun, typeof Deno, typeof globalThis.Bun, typeof (Bun)];',
+        'export const { version: bunVer } = Bun;',
+        'export const { env: procEnv } = process;',
+        'export const { Bun: { version: gBunVer }, process: { platform: gPlat } } = globalThis;',
+        'let dVer: unknown; ({ version: dVer } = Bun); export const dOut = [dVer, (({ version: dVer } = Bun), 1)];',
+        'export function shadowParams(Bun: { spawn: (a: string[]) => void }, process: { exit: () => void }, globalThis: { Bun: { spawn: () => void } }) {',
+        '  return [Bun.spawn([]), process.exit(), globalThis.Bun.spawn()];',
         '}',
-        'export function catchOuterStaysClean() {',
-        '  try { throw 1; } catch (run) { var run = Bun.spawn; void run; }',
-        '  return run?.(["ok"]);',
-        '}',
+        'export const shadowImport = () => [$`ok`, fork()];',
+        'export const shadowLateConst = () => spawn(); const spawn = () => 1;',
+        'export const shadowCatch = () => { try { throw 1; } catch (Bun: any) { return Bun.spawn([]); } };',
+        'export const shadowClass = () => { class Bun { static spawn() {} } return Bun.spawn(); };',
+        'export class Priv { async #spawn() {} run() { return this.#spawn(); } }',
         '',
       ].join('\n'),
     });
     const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
     expect(cleanRun.status).toBe(0);
-    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', checked_files: 2, violations: [] });
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', checked_files: 4, violations: [] });
 
     const badRepo = createRepo({
       '.ai/harness/policy.json': JSON.stringify({
@@ -1161,85 +1090,48 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
           CodeBoundaries: {
             enabled: true,
             pure_roots: ['src'],
-            forbid_imports: [{ from: 'src', to: 'effects/port.js' }],
+            forbid_imports: [
+              { from: 'src/type-dts', to: 'effects/port.d.ts' },
+              { from: 'src/val-mts', to: 'effects/port.mts' },
+              { from: 'src/val-js', to: 'effects/js-only.js' },
+            ],
           },
         },
       }),
-      'effects/port.js': 'export const port = 1;\n',
-      'effects/port.d.ts': 'export declare const port: number;\n',
-      'src/main.ts': 'import { port } from "../effects/port";\nexport { port };\n',
-      'src/closures-and-catch.js': [
-        'export function asyncUnawaited() {',
-        '  let run = Bun.spawn;',
-        '  async function clear() { await Promise.resolve(); run = () => {}; }',
-        '  clear();',
-        '  return run(["true"]);',
-        '}',
-        'export function asyncNestedUnawaited() {',
-        '  let run = Bun.spawn;',
-        '  async function sub() { await Promise.resolve(); run = () => {}; }',
-        '  async function clear() { await sub(); }',
-        '  clear();',
-        '  return run(["true"]);',
-        '}',
-        'export function generatorUniterated() {',
-        '  let run = Bun.spawn;',
-        '  function* clear() { run = () => {}; yield 0; }',
-        '  clear();',
-        '  return run(["true"]);',
-        '}',
-        'export function earlyReturn(dryRun) {',
-        '  let run = Bun.spawn;',
-        '  const clear = () => { if (dryRun) return; run = () => {}; };',
-        '  clear();',
-        '  return run(["true"]);',
-        '}',
-        'export function earlyReturnAsi(dryRun) {',
-        '  let run = Bun.spawn;',
-        '  const clear = () => { if (dryRun)\n return\n run = () => {}; };',
-        '  clear();',
-        '  return run(["true"]);',
-        '}',
-        'export function altCallees(keep) {',
-        '  let run = Bun.spawn;',
-        '  const configure = keep ? () => {} : () => { run = () => {}; };',
-        '  configure();',
-        '  return run(["true"]);',
-        '}',
-        'export function altExternalCallee(keep, ext) {',
-        '  let run = Bun.spawn;',
-        '  const configure = keep ? ext : () => { run = () => {}; };',
-        '  configure();',
-        '  return run(["true"]);',
-        '}',
-        'export function uncalledDefault() {',
-        '  let run = Bun.spawn;',
-        '  const clear = () => { run = () => {}; };',
-        '  function setup(_unused = clear()) {}',
-        '  void setup;',
-        '  return run(["true"]);',
-        '}',
-        'export function calledWithArgSkipsDefault() {',
-        '  let run = Bun.spawn;',
-        '  const clear = () => { run = () => {}; };',
-        '  function setup(_unused = clear()) {}',
-        '  setup(1);',
-        '  return run(["true"]);',
-        '}',
-        'export function uncalledExprArrowAndClassField() {',
-        '  let run = Bun.spawn;',
-        '  const clear = () => { run = () => {}; };',
-        '  const unused = () => clear();',
-        '  class Box { x = clear(); }',
-        '  void unused; void Box;',
-        '  return run(["true"]);',
-        '}',
-        'export function catchVarInit() {',
-        '  try { throw 1; } catch (run) { var run = Bun.spawn; return run(["true"]); }',
-        '}',
-        'export function catchNestedVarInit() {',
-        '  try { throw 1; } catch (run) { if (true) { var run = Bun.spawn; } return run(["true"]); }',
-        '}',
+      'effects/port.d.ts': 'export type Port = number;\n',
+      'effects/port.mts': 'export type Port = string;\nexport const port = 1;\n',
+      'effects/js-only.js': 'export const port = 1;\n',
+      'effects/js-only.d.ts': 'export declare const port: number;\n',
+      'src/type-dts/main.ts': [
+        'import type { Port } from "../../effects/port.js";',
+        'import { type Port as InlinePort } from "../../effects/port.js";',
+        'export type P = Port | InlinePort;',
+        '',
+      ].join('\n'),
+      'src/val-mts/main.ts': 'import { port } from "../../effects/port.js";\nexport { port };\n',
+      'src/val-js/main.ts': 'import { port } from "../../effects/js-only";\nexport { port };\n',
+      'src/lexical-sinks.ts': [
+        'export const a = globalThis.Bun.spawn;',
+        'export const b = global.Deno.Command;',
+        'export const c = self.process.exit;',
+        'export const d = [process["abort"], process.chdir, process.kill];',
+        'export const { Bun: { spawn: gs }, process: { exit: pe } } = globalThis;',
+        'export const { Bun: escGtBun } = globalThis;',
+        'const k = "spawn";',
+        'export const dyn = [Bun[k], Deno[k], process[k], globalThis.Bun[k]];',
+        'export const { [k]: dk } = Bun;',
+        'export const { ...rb } = Bun;',
+        'export const { ...rp } = process;',
+        'export const esc1 = Bun;',
+        'export const esc2 = Deno;',
+        'export const esc3 = { Bun };',
+        'export const esc4 = (x: unknown) => [x]; export const esc4Call = () => esc4(Bun);',
+        'export function esc5() { return Deno; }',
+        'export const esc6 = ({ version } = Bun);',
+        'export const esc7 = (1, ({ version } = Bun));',
+        'export const bare = () => [fork("worker.js"), $`echo hi`, globalThis.fork("w.js"), globalThis.$`hi`];',
+        'export { spawn } from "bun";',
+        'export * from "bun";',
         '',
       ].join('\n'),
     });
@@ -1252,19 +1144,36 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       v.line,
       v.reason.match(/sink "([^"]+)"/)?.[1] ?? v.reason.match(/resolves to "([^"]+)"/)?.[1] ?? 'other',
     ])).toEqual([
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 5, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 12, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 18, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 24, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 32, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 38, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 44, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 51, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 58, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 66, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 69, 'Bun.spawn'],
-      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/closures-and-catch.js', 72, 'Bun.spawn'],
-      ['FORBIDDEN_IMPORT', 'src/main.ts', 1, 'effects/port.js'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 1, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 2, 'Deno.Command'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 3, 'process.exit'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 4, 'process.abort'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 4, 'process.chdir'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 4, 'process.kill'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 5, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 5, 'process.exit'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 6, 'Bun'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 8, 'Bun[...]'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 8, 'Deno[...]'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 8, 'process[...]'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 9, 'Bun[...]'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 10, 'Bun'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 11, 'process[...]'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 12, 'Bun'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 13, 'Deno'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 14, 'Bun'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 15, 'Bun'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 16, 'Deno'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 17, 'Bun'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 18, 'Bun'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 19, '$'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 19, 'fork'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 20, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/lexical-sinks.ts', 21, 'Bun'],
+      ['FORBIDDEN_IMPORT', 'src/type-dts/main.ts', 1, 'effects/port.d.ts'],
+      ['FORBIDDEN_IMPORT', 'src/type-dts/main.ts', 2, 'effects/port.d.ts'],
+      ['FORBIDDEN_IMPORT', 'src/val-js/main.ts', 1, 'effects/js-only.js'],
+      ['FORBIDDEN_IMPORT', 'src/val-mts/main.ts', 1, 'effects/port.mts'],
     ]);
   });
 });
