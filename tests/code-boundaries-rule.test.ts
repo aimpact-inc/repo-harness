@@ -677,4 +677,96 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
     expect(dataRow).toContain('\\n::notice::spoof');
     expect(summary).not.toContain('\n::notice::spoof');
   });
+
+  test('handles Unicode params, contextual class/object method names, named expressions, TSX generic types, receiver-qualified lines, shadowed require, and reassigned sinks', () => {
+    const cleanRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: { CodeBoundaries: { enabled: true, pure_roots: ['src/core'] } },
+      }),
+      'src/core/greeting.ts': 'export function greet(café: string, 变量 = "ok") { return café + 变量; }\n',
+      'src/core/client.ts': [
+        'export class Client {',
+        '  get = 1;',
+        '  static = 2;',
+        '  get() { return String("ok"); }',
+        '  set() { return String("ok"); }',
+        '  async() { return String("ok"); }',
+        '  static() { return String("ok"); }',
+        '}',
+        'export const obj = { get() { return String("ok"); }, set() { return 1; }, async() { return 2; } };',
+        '',
+      ].join('\n'),
+      'src/core/jsx-parens.tsx': [
+        'export const Doc = () => <code>() => Bun.spawn()</code>;',
+        'export const Note = () => <p>(note): Bun.spawn()</p>;',
+        '',
+      ].join('\n'),
+      'src/core/shadowed-req.ts': 'export function f(require: (s: string) => string) { return require("node:fs"); }\n',
+      'src/core/inner-expr.ts': 'export const rec = function spawn(n: number): number { return n > 0 ? spawn(n - 1) : 0; };\n',
+    });
+    const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', checked_files: 5, violations: [] });
+
+    const violationRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            pure_roots: ['src/core'],
+            forbid_imports: [{ from: 'src/core', to: 'src/effects' }],
+          },
+        },
+      }),
+      'src/core/named-expr.ts': [
+        'const fake = function Bun() {};',
+        'const fakeCls = class Deno {};',
+        'void fake; void fakeCls;',
+        'export const run = () => Bun.spawn(["echo", "ok"]);',
+        'export const run2 = () => new Deno.Command("echo");',
+        '',
+      ].join('\n'),
+      'src/core/class-bad.ts': 'export class Bad { get() { return Bun.spawn(["ls"]); } }\n',
+      'src/core/loader.tsx': [
+        'export type Loader = <T>() => import("../effects/service").Service<T>;',
+        'export interface Api { <T>(x: T): import("../effects/service").Service<T>; }',
+        'export const T = ({ children }: { children: string }) => <div>{children}</div>;',
+        'export const Demo = () => <T>hello</T>;',
+        '',
+      ].join('\n'),
+      'src/effects/service.ts': 'export type Service<T> = { value: T };\n',
+      'src/core/lines.ts': [
+        'const numbers = { spawn: () => 0, spawnSync: () => 0 };',
+        'export const a = [numbers.spawn(), numbers["spawnSync"]()];',
+        'export const b = [Bun.spawn(["echo", "ok"]), Bun["spawnSync"](["ok"])];',
+        '',
+      ].join('\n'),
+      'src/core/reassign.ts': [
+        'export function f() {',
+        '  let run: typeof Bun.spawn;',
+        '  run = Bun.spawn;',
+        '  return run(["ls"]);',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    const badRun = runCli(violationRepo, ['CodeBoundaries', '--json']);
+    expect(badRun.status).toBe(1);
+    const parsed = JSON.parse(badRun.stdout.trim());
+    expect(parsed.violations.map((v: { code: string; file: string; line: number | null; reason: string }) => [
+      v.code,
+      v.file,
+      v.line,
+      v.reason.match(/sink "([^"]+)"/)?.[1] ?? 'import',
+    ])).toEqual([
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/class-bad.ts', 1, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/lines.ts', 3, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/lines.ts', 3, 'Bun.spawnSync'],
+      ['FORBIDDEN_IMPORT', 'src/core/loader.tsx', 1, 'import'],
+      ['FORBIDDEN_IMPORT', 'src/core/loader.tsx', 2, 'import'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/named-expr.ts', 4, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/named-expr.ts', 5, 'Deno.Command'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/reassign.ts', 4, 'Bun.spawn'],
+    ]);
+  });
 });
