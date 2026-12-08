@@ -9,7 +9,10 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { createAssistantMessageEventStream, type AssistantMessage, type ToolCall } from '@earendil-works/pi-ai';
 import { probePiCapability, type PiCapability } from '../src/pi/compat';
-import { registerPiHooks } from '../src/pi/extension';
+import {
+  PI_PRUNE_BATCH_THRESHOLD_BYTES, PI_PRUNE_PROTECTED_TAIL_MESSAGES, PI_PRUNE_RESULT_MIN_BYTES,
+  registerPiHooks, type PiContextPruneStats,
+} from '../src/pi/extension';
 import {
   PiHookBridge, piHookEnvironment, PI_HOOK_INPUT_BYTES, PI_HOOK_OUTPUT_BYTES, type PiHookRequest,
 } from '../src/pi/hook-bridge';
@@ -125,6 +128,7 @@ async function fixture(options: {
     },
   });
   const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
+  let readPruneStats: () => PiContextPruneStats = () => ({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
   const loader = new DefaultResourceLoader({
     cwd: root, agentDir, settingsManager, noExtensions: true, noSkills: true, noPromptTemplates: true,
     noThemes: true, noContextFiles: true,
@@ -137,6 +141,7 @@ async function fixture(options: {
           bridges.push(bridge);
           return bridge;
         },
+        onPruneStats: (read) => { readPruneStats = read; },
       })]),
       createCodemodeExtension({ models: false }),
       ...(options.extraExtensions ?? []),
@@ -168,6 +173,7 @@ async function fixture(options: {
   let counter = 0;
   return {
     root, home, session, bridges, providerContexts, protected: protectedFile, script,
+    pruneStats: () => readPruneStats(),
     async tool(name: string, args: ToolCall['arguments']) {
       const id = `fixture-${++counter}`;
       script.push(assistant([{ type: 'toolCall', id, name, arguments: args }], 'toolUse'));
@@ -530,6 +536,209 @@ describe('Pi real SDK with scripted provider fixture', () => {
       await f.tool('write', { path: 'normal.txt', content: 'new runtime' });
       expect(readFileSync(join(f.root, 'normal.txt'), 'utf8')).toBe('new runtime');
     } finally { release(); await f.close(); }
+  });
+});
+
+describe('Pi context batch pruning (#4186)', () => {
+  type ContextMessages = Parameters<AgentSession['extensionRunner']['emitContext']>[0];
+
+  function userMessage(text: string): ContextMessages[number] {
+    return { role: 'user', content: [{ type: 'text', text }], timestamp: 1 };
+  }
+
+  function toolPair(id: string, name: string, args: ToolCall['arguments'], outputBytes: number): ContextMessages {
+    return [
+      assistant([{ type: 'toolCall', id, name, arguments: args }], 'toolUse'),
+      {
+        role: 'toolResult',
+        toolCallId: id,
+        toolName: name,
+        content: [{ type: 'text', text: 'x'.repeat(outputBytes) }],
+        isError: false,
+        timestamp: 2,
+      },
+    ];
+  }
+
+  function tailMessages(count = PI_PRUNE_PROTECTED_TAIL_MESSAGES): ContextMessages {
+    return Array.from({ length: count }, (_, index) => userMessage(`tail-${index}`));
+  }
+
+  test('below 64 KiB leaves every prior message byte-identical; at 70 KiB folds 5 stale results in one batch and keeps the next turn unmodified', async () => {
+    expect(PI_PRUNE_PROTECTED_TAIL_MESSAGES).toBe(12);
+    expect(PI_PRUNE_BATCH_THRESHOLD_BYTES).toBe(64 * 1024);
+    expect(PI_PRUNE_RESULT_MIN_BYTES).toBe(8 * 1024);
+
+    const f = await fixture();
+    try {
+      expect(f.session.extensionRunner.hasHandlers('context')).toBe(true);
+
+      // Negative: 40 KiB of stale tool outputs (< 64 KiB) leaves every prior message byte-identical.
+      const belowThreshold: ContextMessages = [
+        ...toolPair('below-1', 'bash', { command: 'bun test a' }, 10 * 1024),
+        ...toolPair('below-2', 'bash', { command: 'bun test b' }, 10 * 1024),
+        ...toolPair('below-3', 'bash', { command: 'bun test c' }, 10 * 1024),
+        ...toolPair('below-4', 'bash', { command: 'bun test d' }, 10 * 1024),
+        ...tailMessages(),
+      ];
+      const belowOut = await f.session.extensionRunner.emitContext(belowThreshold);
+      expect(belowOut).toEqual(belowThreshold);
+      expect(f.pruneStats()).toEqual({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
+
+      // Positive: 5 stale toolResult entries totaling 70 KiB outside the 12-message tail fold in a single batch.
+      const eachBytes = 14 * 1024;
+      const staleFive: ContextMessages = [
+        ...toolPair('stale-1', 'bash', { command: 'bun run build 1' }, eachBytes),
+        ...toolPair('stale-2', 'bash', { command: 'bun run build 2' }, eachBytes),
+        ...toolPair('stale-3', 'bash', { command: 'bun run build 3' }, eachBytes),
+        ...toolPair('stale-4', 'bash', { command: 'bun run build 4' }, eachBytes),
+        ...toolPair('stale-5', 'bash', { command: 'bun run build 5' }, eachBytes),
+        ...tailMessages(),
+      ];
+      const pruned = await f.session.extensionRunner.emitContext(staleFive);
+      expect(f.pruneStats()).toEqual({ prunedBytes: 5 * eachBytes, prunedCount: 5, batchCount: 1 });
+      for (const id of ['stale-1', 'stale-2', 'stale-3', 'stale-4', 'stale-5']) {
+        const entry = pruned.find(message => message.role === 'toolResult' && message.toolCallId === id);
+        expect(entry).toMatchObject({
+          role: 'toolResult',
+          toolCallId: id,
+          toolName: 'bash',
+          content: [{ type: 'text', text: `[pruned stale toolResult: bash, ${eachBytes} bytes]` }],
+        });
+      }
+      // Protected 12-message tail stays verbatim.
+      expect(pruned.slice(-PI_PRUNE_PROTECTED_TAIL_MESSAGES)).toEqual(staleFive.slice(-PI_PRUNE_PROTECTED_TAIL_MESSAGES));
+
+      // Subsequent turn below 64 KiB returns the message array unmodified.
+      const nextTurnAlreadyPruned: ContextMessages = [
+        ...pruned.slice(0, -PI_PRUNE_PROTECTED_TAIL_MESSAGES),
+        ...toolPair('next-1', 'bash', { command: 'bun run build 6' }, eachBytes),
+        ...tailMessages(),
+      ];
+      const nextOut = await f.session.extensionRunner.emitContext(nextTurnAlreadyPruned);
+      expect(nextOut).toEqual(nextTurnAlreadyPruned);
+      expect(f.pruneStats()).toEqual({ prunedBytes: 5 * eachBytes, prunedCount: 5, batchCount: 1 });
+
+      // Real Pi Agent re-passes raw unpruned session history on the next turn: previously pruned ids stay
+      // deterministically folded (preserving KV prefix) while the new 14 KiB entry (< 64 KiB) stays verbatim.
+      const nextTurnRawHistory: ContextMessages = [
+        ...staleFive.slice(0, -PI_PRUNE_PROTECTED_TAIL_MESSAGES),
+        ...toolPair('next-1', 'bash', { command: 'bun run build 6' }, eachBytes),
+        ...tailMessages(),
+      ];
+      const replayOut = await f.session.extensionRunner.emitContext(nextTurnRawHistory);
+      expect(replayOut.slice(0, 10)).toEqual(pruned.slice(0, 10));
+      const newEntry = replayOut.find(message => message.role === 'toolResult' && message.toolCallId === 'next-1');
+      expect(newEntry?.role === 'toolResult' && newEntry.content[0]?.type === 'text' ? newEntry.content[0].text.length : 0).toBe(eachBytes);
+      expect(f.pruneStats()).toEqual({ prunedBytes: 5 * eachBytes, prunedCount: 5, batchCount: 1 });
+    } finally { await f.close(); }
+  });
+
+  test('protects < 8 KiB results, the 12-message tail, open/unmatched pairs, and the newest result of each distinct read-only command', async () => {
+    const f = await fixture();
+    try {
+      // 10 results of 7 KiB each = 70 KiB total, but every individual result is < 8 KiB -> zero mutation.
+      const smallMany: ContextMessages = [
+        ...Array.from({ length: 10 }, (_, idx) => toolPair(`small-${idx}`, 'bash', { command: `bun test ${idx}` }, 7 * 1024)).flat(),
+        ...tailMessages(),
+      ];
+      expect(await f.session.extensionRunner.emitContext(smallMany)).toEqual(smallMany);
+      expect(f.pruneStats()).toEqual({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
+
+      const chunk = 14 * 1024;
+      const tailTool = toolPair('tail-call', 'bash', { command: 'bun run tail-log' }, 20 * 1024);
+      const messages: ContextMessages = [
+        // 5 superseded runs of `rh board read --json` (70 KiB) -> prunable.
+        ...toolPair('board-1', 'bash', { command: 'rh board read --json' }, chunk),
+        ...toolPair('board-2', 'bash', { command: 'rh board read --json' }, chunk),
+        ...toolPair('board-3', 'bash', { command: 'rh board read --json' }, chunk),
+        ...toolPair('board-4', 'bash', { command: 'rh board read --json' }, chunk),
+        ...toolPair('board-5', 'bash', { command: 'rh board read --json' }, chunk),
+        // Newest run of `rh board read --json` outside the tail -> MUST stay verbatim.
+        ...toolPair('board-6', 'bash', { command: 'rh board read --json' }, chunk),
+        // Distinct read-only commands outside the tail -> MUST stay verbatim.
+        ...toolPair('read-latest', 'read', { path: 'src/pi/extension.ts' }, chunk),
+        ...toolPair('git-latest', 'bash', { command: 'git status --short' }, chunk),
+        // Unmatched orphan toolResult (no preceding toolCall) -> MUST stay verbatim.
+        {
+          role: 'toolResult',
+          toolCallId: 'orphan-1',
+          toolName: 'bash',
+          content: [{ type: 'text', text: 'o'.repeat(20 * 1024) }],
+          isError: false,
+          timestamp: 2,
+        },
+        // Open pair: assistant requested open-1 and open-2, only open-1 has a result -> MUST stay verbatim.
+        assistant([
+          { type: 'toolCall', id: 'open-1', name: 'bash', arguments: { command: 'bun run open-a' } },
+          { type: 'toolCall', id: 'open-2', name: 'bash', arguments: { command: 'bun run open-b' } },
+        ], 'toolUse'),
+        {
+          role: 'toolResult',
+          toolCallId: 'open-1',
+          toolName: 'bash',
+          content: [{ type: 'text', text: 'p'.repeat(20 * 1024) }],
+          isError: false,
+          timestamp: 2,
+        },
+        // Protected 12-message tail containing an oversized 20 KiB toolResult -> MUST stay verbatim.
+        ...tailTool,
+        ...tailMessages(PI_PRUNE_PROTECTED_TAIL_MESSAGES - tailTool.length),
+      ];
+
+      const out = await f.session.extensionRunner.emitContext(messages);
+      expect(f.pruneStats()).toEqual({ prunedBytes: 5 * chunk, prunedCount: 5, batchCount: 1 });
+
+      const resultText = (id: string) => {
+        const entry = out.find(message => message.role === 'toolResult' && message.toolCallId === id);
+        if (!entry || entry.role !== 'toolResult' || entry.content[0]?.type !== 'text') throw new Error(`missing ${id}`);
+        return entry.content[0].text;
+      };
+      for (const id of ['board-1', 'board-2', 'board-3', 'board-4', 'board-5']) {
+        expect(resultText(id)).toBe(`[pruned stale toolResult: bash, ${chunk} bytes]`);
+      }
+      expect(resultText('board-6').length).toBe(chunk);
+      expect(resultText('read-latest').length).toBe(chunk);
+      expect(resultText('git-latest').length).toBe(chunk);
+      expect(resultText('orphan-1').length).toBe(20 * 1024);
+      expect(resultText('open-1').length).toBe(20 * 1024);
+      expect(resultText('tail-call').length).toBe(20 * 1024);
+    } finally { await f.close(); }
+  });
+
+  test('skips batch pruning cleanly when the Pi runtime lacks the context event hook or repo is inactive', async () => {
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    let readStats: () => PiContextPruneStats = () => ({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
+    registerPiHooks({
+      on(event: string, handler: (...args: unknown[]) => unknown) {
+        if (event === 'context') throw new Error('unsupported event: context');
+        handlers.set(event, handler);
+      },
+    } as unknown as ExtensionAPI, {
+      onPruneStats: (read) => { readStats = read; },
+    });
+    expect(handlers.has('session_start')).toBe(true);
+    expect(handlers.has('tool_call')).toBe(true);
+    expect(handlers.has('context')).toBe(false);
+    expect(readStats()).toEqual({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
+    // Fail-closed tool_call guard remains intact without the context event.
+    const toolCallHandler = handlers.get('tool_call')!;
+    const blocked = await toolCallHandler(
+      { type: 'tool_call', toolCallId: 'c1', toolName: 'write', input: { path: 'a.txt', content: 'x' } },
+      { cwd: process.cwd(), sessionManager: { getSessionId: () => 'missing' } },
+    );
+    expect(blocked).toEqual({ block: true, reason: 'PI_HOOK_STALE_SESSION' });
+
+    // Inactive (non-opt-in) repo skips context pruning.
+    const inactive = await fixture({ optIn: false });
+    try {
+      const messages: ContextMessages = [
+        ...Array.from({ length: 5 }, (_, idx) => toolPair(`inactive-${idx}`, 'bash', { command: `bun run build ${idx}` }, 14 * 1024)).flat(),
+        ...tailMessages(),
+      ];
+      expect(await inactive.session.extensionRunner.emitContext(messages)).toEqual(messages);
+      expect(inactive.pruneStats()).toEqual({ prunedBytes: 0, prunedCount: 0, batchCount: 0 });
+    } finally { await inactive.close(); }
   });
 });
 

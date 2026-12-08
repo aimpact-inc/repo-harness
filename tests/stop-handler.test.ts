@@ -4,7 +4,7 @@ import { spawnSync } from 'child_process';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
-import { runStopHandler as runStopHandlerRuntime } from '../src/cli/hook/stop-handler';
+import { runStopHandler as runStopHandlerRuntime, SEAT_RESET_SOFT_WARN_BYTES } from '../src/cli/hook/stop-handler';
 import { runMutationGuard } from '../src/cli/hook/mutation-guard';
 import { seatHandoffPath, seatResetDirectory, seatResetLogPath, seatResetReason, seatResetRequestPath, seatSessionPath } from '../src/core/board/seat-reset';
 import { HOST_ADAPTERS, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
@@ -156,6 +156,11 @@ describe('Stop seat reset (#1972)', () => {
     const transcript = join(cwd, 'claude-below.jsonl');
     writeSparseTranscript(transcript, `${assistant(128_000)}\n`, bound - 1);
     expect(statSync(transcript).size).toBe(bound - 1);
+    expect(seatStop(cwd, transcript)).toEqual({
+      exitCode: 0,
+      stdout: '[ContextMeter] seat=orchestrator transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stderr: '',
+    });
     expect(seatStop(cwd, transcript)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(existsSync(seatResetRequestPath(identity))).toBe(false);
   });
@@ -164,6 +169,11 @@ describe('Stop seat reset (#1972)', () => {
     const cwd = fixture();
     const below = join(cwd, 'pi-below.jsonl');
     writeSparseTranscript(below, `${piAssistant(200_000, 300_000)}\n`, bound - 1);
+    expect(seatStop(cwd, below, false, 'pi')).toEqual({
+      exitCode: 0,
+      stdout: '[ContextMeter] seat=orchestrator transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stderr: '',
+    });
     expect(seatStop(cwd, below, false, 'pi')).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(existsSync(seatResetRequestPath(identity))).toBe(false);
 
@@ -241,6 +251,71 @@ describe('Stop seat reset (#1972)', () => {
     const denied = process.platform === 'win32' ? 'EPERM: operation not permitted' : 'EACCES: permission denied';
     expect(stop(false, next)).toMatchObject({ exitCode: 0, systemMessage: expect.stringContaining(`seat reset skipped: ${denied}, open '${seatResetRequestPath(identity)}'`) });
   });
+
+  test('soft watermark at 16 MiB emits ContextMeter once per session segment without blocking or writing request.json (#4186)', () => {
+    expect(SEAT_RESET_SOFT_WARN_BYTES).toBe(16 * 1024 * 1024);
+    const cwd = fixture();
+    const transcript = join(cwd, 'soft-warn.jsonl');
+    const mib = 1024 * 1024;
+
+    // 18 MiB (>= 16 MiB, < 32 MiB): single non-blocking advisory, no request.json.
+    writeSparseTranscript(transcript, `${assistant(50_000)}\n`, 18 * mib);
+    const first = seatStop(cwd, transcript);
+    expect(first).toEqual({
+      exitCode: 0,
+      stdout: '[ContextMeter] seat=orchestrator transcript_mib=18.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stderr: '',
+    });
+    expect(existsSync(seatResetRequestPath(identity))).toBe(false);
+
+    // Second Stop in the same session segment does not repeat the advisory even as the transcript grows.
+    writeSparseTranscript(transcript, `${assistant(60_000)}\n`, 20 * mib);
+    expect(seatStop(cwd, transcript)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(existsSync(seatResetRequestPath(identity))).toBe(false);
+
+    // Host compact record does not start a new segment; a newer clear segment re-arms the once-per-segment advisory.
+    writeFileSync(join(dir, 'session.json'), JSON.stringify({
+      session_id: 's', transcript_path: transcript, source: 'compact', started_at: new Date(now.getTime() + 1).toISOString(),
+    }));
+    expect(seatStop(cwd, transcript)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    writeFileSync(join(dir, 'session.json'), JSON.stringify({
+      session_id: 's', transcript_path: transcript, source: 'clear', started_at: new Date(now.getTime() + 2).toISOString(),
+    }));
+    expect(seatStop(cwd, transcript)).toEqual({
+      exitCode: 0,
+      stdout: '[ContextMeter] seat=orchestrator transcript_mib=20.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stderr: '',
+    });
+    expect(seatStop(cwd, transcript)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(existsSync(seatResetRequestPath(identity))).toBe(false);
+
+    // Crossing 32 MiB still triggers the hard reset block and writes request.json.
+    writeSparseTranscript(transcript, `${assistant(70_000)}\n`, bound);
+    const blocked = seatStop(cwd, transcript);
+    expect(blocked.exitCode).toBe(2);
+    expect(existsSync(seatResetRequestPath(identity))).toBe(true);
+  });
+
+  test('soft watermark stays silent below 16 MiB and on non-reset seats (#4186)', () => {
+    const cwd = fixture();
+    const mib = 1024 * 1024;
+    const smallTranscript = join(cwd, 'ten-mib.jsonl');
+    writeSparseTranscript(smallTranscript, `${assistant(50_000)}\n`, 10 * mib);
+    expect(seatStop(cwd, smallTranscript)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(existsSync(dir)).toBe(false);
+
+    const workerTranscript = join(cwd, 'worker-twenty-mib.jsonl');
+    writeSparseTranscript(workerTranscript, `${assistant(50_000)}\n`, 20 * mib);
+    const workerResult = runStopHandler({
+      collector: collector(cwd),
+      identity: hookIdentity({ host: 'claude' }),
+      payload: { stop_hook_active: false, transcript_path: workerTranscript },
+      dependencies: { now: () => now },
+      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository },
+    });
+    expect(workerResult).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(existsSync(dir)).toBe(false);
+  });
 });
 
 describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
@@ -264,6 +339,11 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
 
     writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 130_000, cache_read_tokens: 370_000 })}\n`, agyBound - 1);
     expect(statSync(transcriptPath).size).toBe(agyBound - 1);
+    expect(stopAgy()).toEqual({
+      exitCode: 0,
+      stdout: '[ContextMeter] seat=advisor transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stderr: '',
+    });
     expect(stopAgy()).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(existsSync(seatResetRequestPath(identity))).toBe(false);
 
