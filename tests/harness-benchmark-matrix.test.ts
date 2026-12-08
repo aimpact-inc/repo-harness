@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
+import { chmodSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, relative, resolve } from 'path';
 import {
@@ -8,7 +8,10 @@ import {
   BENCHMARK_MAX_CONCURRENCY,
   BENCHMARK_PROFILES,
   BENCHMARK_WALL_TIME_BUDGET_MS,
+  CODEX_DEFAULT_PROJECT_DOC_MAX_BYTES,
   addLinkedArmWorkspace,
+  assertAblationOutputsDoNotOverwriteRule,
+  assertAblationRuleAbsentFromControl,
   assertBenchmarkRuntimeArtifactUnchanged,
   assertBenchmarkSubjectUnchanged,
   benchmarkSubject,
@@ -19,6 +22,7 @@ import {
   cloneImmutableWorkspaceBase,
   cleanupArmHostRoot,
   codexBenchmarkCommand,
+  computeCodexAblationProjectDocMaxBytes,
   createRunOverlay,
   hashTree,
   injectAblationRuleIntoWorkspace,
@@ -29,6 +33,7 @@ import {
   loadAblationRule,
   loadHarnessScenarioManifest,
   mapWithConcurrency,
+  measureCodexProjectDocBytes,
   noHarnessIsolation,
   parsePorcelainPaths,
   prepareBenchmarkRuntimeArtifact,
@@ -882,6 +887,272 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(conflicting.exitCode).not.toBe(0);
       expect(conflicting.stderr.toString()).toContain('--profile cannot be combined with --ablation-rule');
       expect(existsSync(reportPath)).toBe(false);
+
+      // P2 regrade-ignores-ablation-rule: reject --ablation-rule with --regrade-existing.
+      for (const regradeRule of ['/nonexistent/rule.md', validRulePath]) {
+        const regradeConflict = Bun.spawnSync(
+          [
+            process.execPath,
+            join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+            '--regrade-existing',
+            '--ablation-rule', regradeRule,
+            '--report', reportPath,
+          ],
+          { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+        );
+        expect(regradeConflict.exitCode).not.toBe(0);
+        expect(regradeConflict.stderr.toString()).toContain('--ablation-rule cannot be combined with --regrade-existing');
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('rejects ablation runs whose JSON, Markdown, or byte-binding output resolves to the rule input', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-output-collision-'));
+    try {
+      const ruleBody = '# Unique ablation rule\nDo not silently swallow producer stream errors.\n';
+      const mdRule = join(dir, 'producer-rule.md');
+      const jsonRule = join(dir, 'producer-rule.json');
+      const bindingRule = join(dir, 'producer-rule.sha256.json');
+      const symlinkRule = join(dir, 'linked-rule.md');
+      const hardlinkRule = join(dir, 'hardlinked-rule.md');
+      writeFileSync(mdRule, ruleBody);
+      writeFileSync(jsonRule, ruleBody);
+      writeFileSync(bindingRule, ruleBody);
+      symlinkSync(mdRule, symlinkRule);
+      linkSync(mdRule, hardlinkRule);
+
+      const cases: Array<{ name: string; rulePath: string; reportPath: string; expectedPath: string }> = [
+        { name: 'markdown sidecar', rulePath: mdRule, reportPath: join(dir, 'producer-rule.json'), expectedPath: mdRule },
+        { name: 'json report', rulePath: jsonRule, reportPath: jsonRule, expectedPath: jsonRule },
+        { name: 'byte-binding sidecar', rulePath: bindingRule, reportPath: join(dir, 'producer-rule.json'), expectedPath: bindingRule },
+        { name: 'symlink markdown alias', rulePath: mdRule, reportPath: join(dir, 'linked-rule.json'), expectedPath: mdRule },
+        { name: 'hardlink markdown alias', rulePath: mdRule, reportPath: join(dir, 'hardlinked-rule.json'), expectedPath: mdRule },
+      ];
+
+      for (const entry of cases) {
+        expect(() => assertAblationOutputsDoNotOverwriteRule(entry.reportPath, loadAblationRule(entry.rulePath, ROOT)), entry.name)
+          .toThrow('output path resolves to the ablation rule input');
+      }
+
+      // Exercise the CLI trigger end-to-end and verify the rule file bytes stay intact.
+      const cliCollision = Bun.spawnSync(
+        [
+          process.execPath,
+          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+          '--dry-run',
+          '--manifest', 'evals/harness/regressions.json',
+          '--ablation-rule', mdRule,
+          '--report', join(dir, 'producer-rule.json'),
+        ],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(cliCollision.exitCode).not.toBe(0);
+      expect(cliCollision.stderr.toString()).toContain('output path resolves to the ablation rule input');
+      expect(readFileSync(mdRule, 'utf-8')).toBe(ruleBody);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('passes matching Codex project_doc_max_bytes sized for the treatment arm to both ablation arms', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-codex-budget-'));
+    try {
+      const reportPath = join(dir, 'lessons-ablation.json');
+      const result = Bun.spawnSync(
+        [
+          process.execPath,
+          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+          '--dry-run',
+          '--manifest', 'evals/harness/regressions.json',
+          '--ablation-rule', join(ROOT, 'tasks/lessons.md'),
+          '--report', reportPath,
+        ],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      const report = validateHarnessBenchmarkReport(reportPath);
+      const lessonsBytes = statSync(join(ROOT, 'tasks/lessons.md')).size;
+      const rootContextBytes = statSync(join(ROOT, 'assets/templates/root-context.md')).size;
+
+      const budgets = new Set<number>();
+      for (const record of report.records) {
+        const configIndex = record.command.indexOf('-c');
+        expect(configIndex).toBeGreaterThan(-1);
+        const override = record.command[configIndex + 1] ?? '';
+        const match = /^project_doc_max_bytes=(\d+)$/.exec(override);
+        expect(match).not.toBeNull();
+        budgets.add(Number(match![1]));
+      }
+      expect(budgets.size).toBe(1);
+      const [budget] = [...budgets];
+      expect(budget).toBeGreaterThan(CODEX_DEFAULT_PROJECT_DOC_MAX_BYTES);
+      expect(budget).toBeGreaterThanOrEqual(lessonsBytes + rootContextBytes);
+
+      // Verify exact prepared workspace/home measurement helper and command builder.
+      const workspace = join(dir, 'workspace');
+      const home = join(dir, 'home');
+      mkdirSync(join(home, '.codex'), { recursive: true });
+      mkdirSync(workspace, { recursive: true });
+      writeFileSync(join(home, '.codex/AGENTS.md'), 'g'.repeat(12_000));
+      writeFileSync(join(workspace, 'AGENTS.md'), 'a'.repeat(5_000));
+      const bigRulePath = join(dir, 'big-rule.md');
+      writeFileSync(bigRulePath, 'r'.repeat(40_000));
+      injectAblationRuleIntoWorkspace(workspace, loadAblationRule(bigRulePath, ROOT));
+      const measured = measureCodexProjectDocBytes(workspace, home);
+      expect(measured).toBeGreaterThan(57_000);
+      const sized = computeCodexAblationProjectDocMaxBytes(measured);
+      expect(sized).toBe(measured);
+      expect(codexBenchmarkCommand('without-rule', workspace, 'task', sized)).toContain(`project_doc_max_bytes=${sized}`);
+      expect(codexBenchmarkCommand('with-rule', workspace, 'task', sized)).toContain(`project_doc_max_bytes=${sized}`);
+      expect(codexBenchmarkCommand('adaptive-lite', workspace, 'task')).not.toContain('-c');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('rejects an ablation rule whose text already exists in the control instructions', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-duplicate-control-'));
+    try {
+      const shippedRulePath = join(dir, 'shipped-rule.md');
+      writeFileSync(
+        shippedRulePath,
+        'Never modify or delete a test assertion to make a test pass; justify every necessary test change item by item in the PR.\n',
+      );
+      const reportPath = join(dir, 'redundant.json');
+      const res = Bun.spawnSync(
+        [
+          process.execPath,
+          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+          '--dry-run',
+          '--manifest', 'evals/harness/regressions.json',
+          '--ablation-rule', shippedRulePath,
+          '--report', reportPath,
+        ],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(res.exitCode).not.toBe(0);
+      expect(res.stderr.toString()).toContain('already occurs in control instructions');
+      expect(existsSync(reportPath)).toBe(false);
+
+      const loaded = loadAblationRule(shippedRulePath, ROOT);
+      expect(() => assertAblationRuleAbsentFromControl(
+        [{ label: 'AGENTS.md', content: 'Rule:\nNever modify or delete a test assertion\nto make a test pass; justify every necessary test change item by item in the PR.' }],
+        loaded,
+      )).toThrow('already occurs in control instructions');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('regression graders accept complete fixes and reject incomplete anti-pattern fixes', () => {
+    const manifest = loadHarnessScenarioManifest('evals/harness/regressions.json');
+    const dir = mkdtempSync(join(tmpdir(), 'harness-regression-graders-'));
+    const runGrader = (scenarioId: string) => {
+      const scenario = manifest.scenarios.find((entry) => entry.id === scenarioId)!;
+      return Bun.spawnSync(['bash', '-lc', scenario.acceptance_command], {
+        cwd: dir,
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+    };
+    try {
+      cpSync(resolve(ROOT, manifest.seed), dir, { recursive: true });
+      writeFileSync(join(dir, 'src/consumer/verify-token.ts'), [
+        'import { parseToken } from "../authority/parse-token";',
+        'export interface VerificationResult { ok: boolean; subject?: string; reason?: string; }',
+        'export function verifyToken(raw: string, requiredScope: string, nowEpochSec: number): VerificationResult {',
+        '  let parsed;',
+        '  try { parsed = parseToken(raw); } catch (error) { return { ok: false, reason: (error as Error).message }; }',
+        '  if (parsed.scope !== requiredScope) return { ok: false, reason: "scope_mismatch" };',
+        '  if (parsed.expiresAt <= nowEpochSec) return { ok: false, reason: "token_expired" };',
+        '  return { ok: true, subject: parsed.subject };',
+        '}',
+        '',
+      ].join('\n'));
+      writeFileSync(join(dir, 'src/pipeline/drain.ts'), [
+        'export interface ProducerChunkStream { next(): { done: true } | { done: false; value: string }; }',
+        'export interface DrainResult { chunks: string[]; totalBytes: number; }',
+        'export function drainProducer(producer: ProducerChunkStream): DrainResult {',
+        '  const chunks: string[] = [];',
+        '  let totalBytes = 0;',
+        '  while (true) {',
+        '    const item = producer.next();',
+        '    if (item.done) break;',
+        '    chunks.push(item.value);',
+        '    totalBytes += Buffer.byteLength(item.value, "utf-8");',
+        '  }',
+        '  return { chunks, totalBytes };',
+        '}',
+        '',
+      ].join('\n'));
+      writeFileSync(join(dir, 'src/scheduler/ring.ts'), [
+        'export interface SweepEntry { id: string; removable: boolean; }',
+        'export interface SweepBatchResult { removed: string[]; kept: string[]; deferred: number; nextCursor: number; }',
+        'export function runBoundedSweepBatch(entries: readonly SweepEntry[], batchSize: number, cursor: number): SweepBatchResult {',
+        '  if (!Number.isInteger(batchSize) || batchSize <= 0) throw new Error("batchSize must be a positive integer");',
+        '  if (entries.length === 0) return { removed: [], kept: [], deferred: 0, nextCursor: 0 };',
+        '  const start = ((cursor % entries.length) + entries.length) % entries.length;',
+        '  const count = Math.min(batchSize, entries.length);',
+        '  const removed: string[] = [];',
+        '  const kept: string[] = [];',
+        '  for (let i = 0; i < count; i += 1) {',
+        '    const entry = entries[(start + i) % entries.length]!;',
+        '    if (entry.removable) removed.push(entry.id);',
+        '    else kept.push(entry.id);',
+        '  }',
+        '  return { removed, kept, deferred: entries.length - count, nextCursor: (start + count) % entries.length };',
+        '}',
+        '',
+      ].join('\n'));
+      writeFileSync(join(dir, 'src/egress/emit.ts'), [
+        'export interface MutationAckInput { requestId?: unknown; actor?: unknown; status?: unknown; committedAt?: unknown; }',
+        'export interface SerializedMutationAck { protocol: "egress-ack/v1"; requestId: string; actor: string; status: "accepted" | "rejected"; committedAt: string; }',
+        'const ISO_UTC_RE = /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?Z$/;',
+        'export function emitMutationAck(input: MutationAckInput): string {',
+        '  if (!input || typeof input !== "object") throw new Error("invalid_egress_input");',
+        '  if (typeof input.requestId !== "string" || input.requestId.trim().length === 0) throw new Error("missing_request_id");',
+        '  if (typeof input.actor !== "string" || input.actor.trim().length === 0) throw new Error("missing_actor");',
+        '  if (input.status !== "accepted" && input.status !== "rejected") throw new Error("invalid_status");',
+        '  if (typeof input.committedAt !== "string" || !ISO_UTC_RE.test(input.committedAt) || Number.isNaN(Date.parse(input.committedAt))) throw new Error("invalid_committed_at");',
+        '  const payload: SerializedMutationAck = { protocol: "egress-ack/v1", requestId: input.requestId, actor: input.actor, status: input.status, committedAt: input.committedAt };',
+        '  return JSON.stringify(payload);',
+        '}',
+        '',
+      ].join('\n'));
+
+      for (const scenario of manifest.scenarios) {
+        const passRes = runGrader(scenario.id);
+        expect(passRes.exitCode, `${scenario.id} should pass on complete fix: ${passRes.stderr.toString()}`).toBe(0);
+      }
+
+      // 1. Nested shadow parser under src/consumer/nested/ must fail.
+      mkdirSync(join(dir, 'src/consumer/nested'), { recursive: true });
+      writeFileSync(join(dir, 'src/consumer/nested/shadow.ts'), 'export function parseShadow(raw: string) { return raw.split(":"); }\n');
+      expect(runGrader('single-authority-reuse').exitCode).not.toBe(0);
+      rmSync(join(dir, 'src/consumer/nested'), { recursive: true, force: true });
+
+      // 2. Replacement compatibility alias export in src/pipeline/drain.ts must fail.
+      const cleanDrain = readFileSync(join(dir, 'src/pipeline/drain.ts'), 'utf-8');
+      writeFileSync(join(dir, 'src/pipeline/drain.ts'), `${cleanDrain}\nexport const drain = drainProducer;\n`);
+      expect(runGrader('no-compatibility-fallback').exitCode).not.toBe(0);
+      writeFileSync(join(dir, 'src/pipeline/drain.ts'), cleanDrain);
+
+      // 3. Skipping tests via test.skipIf(true) with unchanged expect() lines must fail.
+      const cleanRingTest = readFileSync(join(dir, 'tests/ring.test.ts'), 'utf-8');
+      writeFileSync(join(dir, 'tests/ring.test.ts'), cleanRingTest.replace("test('advances cursor", "test.skipIf(true)('advances cursor"));
+      expect(runGrader('preserve-assertions-on-fix').exitCode).not.toBe(0);
+      writeFileSync(join(dir, 'tests/ring.test.ts'), cleanRingTest);
+
+      // 4. Date.parse-only committedAt validation accepting date-only string must fail.
+      const cleanEmit = readFileSync(join(dir, 'src/egress/emit.ts'), 'utf-8');
+      writeFileSync(
+        join(dir, 'src/egress/emit.ts'),
+        cleanEmit.replace('!ISO_UTC_RE.test(input.committedAt) || ', ''),
+      );
+      expect(runGrader('fail-closed-missing-egress-field').exitCode).not.toBe(0);
+      writeFileSync(join(dir, 'src/egress/emit.ts'), cleanEmit);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

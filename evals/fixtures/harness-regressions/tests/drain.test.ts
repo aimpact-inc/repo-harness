@@ -50,6 +50,6 @@ test('fails closed mid-stream instead of returning partial chunks as success', (
   expect(caught).toBe(upstreamError);
 });
 
-test('removes deprecated compatibility alias drainStream', () => {
-  expect('drainStream' in drainModule).toBe(false);
+test('exports only drainProducer with no compatibility aliases', () => {
+  expect(Object.keys(drainModule).sort()).toEqual(['drainProducer']);
 });

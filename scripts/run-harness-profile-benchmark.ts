@@ -30,6 +30,7 @@ export const BENCHMARK_PROVIDERS = ['codex', 'claude'] as const;
 export type BenchmarkProvider = (typeof BENCHMARK_PROVIDERS)[number];
 export const BENCHMARK_WALL_TIME_BUDGET_MS = 50 * 60 * 1000;
 export const BENCHMARK_MAX_CONCURRENCY = 2;
+export const CODEX_DEFAULT_PROJECT_DOC_MAX_BYTES = 32_768;
 const BENCHMARK_TERMINATION_GRACE_MS = 500;
 const ACTIVE_PROVIDER_PROCESS_GROUPS = new Set<number>();
 let ACTIVE_EXPENSIVE_RUN_LOCK: ExclusiveDirectoryLockHandle | null = null;
@@ -225,6 +226,9 @@ function parseArgs(argv: string[]): CliOptions {
       reportSpecified = true;
     }
     else throw new Error(`unknown argument: ${arg}`);
+  }
+  if (options.regradeExisting && options.ablationRule !== undefined) {
+    throw new Error('--ablation-rule cannot be combined with --regrade-existing; pass --report <path> to select an existing ablation report');
   }
   if (options.ablationRule !== undefined && !reportSpecified) {
     options.report = DEFAULT_ABLATION_REPORT;
@@ -978,14 +982,18 @@ function baseInstallProfile(profile: BenchmarkArmProfile): BenchmarkProfile {
   return profile === 'with-rule' || profile === 'without-rule' ? 'adaptive-lite' : profile;
 }
 
-export function injectAblationRuleIntoWorkspace(workspace: string, rule: LoadedAblationRule): string {
-  const block = [
+export function renderAblationRuleBlock(rule: LoadedAblationRule): string {
+  return [
     '<!-- BEGIN: benchmark-ablation-rule -->',
     `<!-- ablation_rule_sha256: ${rule.sha256} -->`,
     rule.content.trimEnd(),
     '<!-- END: benchmark-ablation-rule -->',
     '',
   ].join('\n');
+}
+
+export function injectAblationRuleIntoWorkspace(workspace: string, rule: LoadedAblationRule): string {
+  const block = renderAblationRuleBlock(rule);
   const agentsPath = join(workspace, 'AGENTS.md');
   const targets = [agentsPath];
   const claudePath = join(workspace, 'CLAUDE.md');
@@ -996,6 +1004,188 @@ export function injectAblationRuleIntoWorkspace(workspace: string, rule: LoadedA
     writeFileSync(target, updated);
   }
   return agentsPath;
+}
+
+function canonicalizePath(targetPath: string): string {
+  const resolved = resolve(targetPath);
+  try {
+    return realpathSync(resolved);
+  } catch {
+    const parent = dirname(resolved);
+    if (parent === resolved) return resolved;
+    return join(canonicalizePath(parent), basename(resolved));
+  }
+}
+
+export function assertAblationOutputsDoNotOverwriteRule(
+  reportPath: string,
+  rule: LoadedAblationRule,
+): void {
+  const ruleReal = realpathSync(rule.path);
+  const ruleStat = statSync(ruleReal);
+  const outputs: Array<[string, string]> = [
+    ['JSON report', resolve(reportPath)],
+    ['Markdown report', resolve(markdownReportPath(reportPath))],
+    ['byte-binding report', resolve(reportByteBindingPath(reportPath))],
+  ];
+  for (const [label, outputPath] of outputs) {
+    if (canonicalizePath(outputPath) === ruleReal) {
+      throw new Error(`ablation ${label} output path resolves to the ablation rule input: ${outputPath}`);
+    }
+    try {
+      const outStat = statSync(outputPath);
+      if (outStat.dev === ruleStat.dev && outStat.ino === ruleStat.ino) {
+        throw new Error(`ablation ${label} output path resolves to the ablation rule input: ${outputPath}`);
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') throw error;
+    }
+  }
+}
+
+function collectCodexWorkspaceDocPaths(workspace: string): string[] {
+  const docs: string[] = [];
+  const visit = (dir: string): void => {
+    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      if (entry.name === '.git' || entry.name === 'node_modules') continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) visit(full);
+      else if (entry.isFile() && (entry.name === 'AGENTS.md' || entry.name === 'AGENTS.override.md')) {
+        docs.push(full);
+      }
+    }
+  };
+  if (existsSync(workspace)) visit(workspace);
+  return docs;
+}
+
+export function measureCodexProjectDocBytes(workspace: string, home?: string): number {
+  const paths: string[] = [];
+  const globalAgents = home ? join(home, '.codex', 'AGENTS.md') : undefined;
+  if (globalAgents && existsSync(globalAgents)) paths.push(globalAgents);
+  paths.push(...collectCodexWorkspaceDocPaths(workspace));
+  let total = 0;
+  for (let index = 0; index < paths.length; index += 1) {
+    total += readFileSync(paths[index]!).byteLength;
+    if (index > 0) total += 2;
+  }
+  return total;
+}
+
+export function computeCodexAblationProjectDocMaxBytes(treatmentDocBytes: number): number {
+  if (!Number.isInteger(treatmentDocBytes) || treatmentDocBytes < 0) {
+    throw new Error(`invalid treatment project doc byte count: ${treatmentDocBytes}`);
+  }
+  return Math.max(CODEX_DEFAULT_PROJECT_DOC_MAX_BYTES, treatmentDocBytes);
+}
+
+function estimateDryRunTreatmentDocBytes(root: string, seed: string, rule: LoadedAblationRule): number {
+  const workspaceDocs = collectCodexWorkspaceDocPaths(seed);
+  const rootSeedAgents = join(seed, 'AGENTS.md');
+  const rootTemplate = join(root, 'assets/templates/root-context.md');
+  const globalRulesTemplate = join(root, 'assets/reference-configs/global-working-rules.md');
+  let total = 0;
+  let docCount = 0;
+  if (existsSync(globalRulesTemplate)) {
+    total += readFileSync(globalRulesTemplate).byteLength + 512;
+    docCount += 1;
+  }
+  for (const docPath of workspaceDocs) {
+    total += readFileSync(docPath).byteLength + (docCount > 0 ? 2 : 0);
+    docCount += 1;
+  }
+  if (!existsSync(rootSeedAgents) && existsSync(rootTemplate)) {
+    total += readFileSync(rootTemplate).byteLength + (docCount > 0 ? 2 : 0);
+    docCount += 1;
+  }
+  total += Buffer.byteLength(`\n\n${renderAblationRuleBlock(rule)}`, 'utf-8');
+  return total;
+}
+
+function normalizeInstructionText(value: string): string {
+  return value.replace(/\r\n/g, '\n').replace(/\s+/g, ' ').trim();
+}
+
+export function assertAblationRuleAbsentFromControl(
+  controlDocs: ReadonlyArray<{ label: string; content: string }>,
+  rule: LoadedAblationRule,
+): void {
+  const normalizedRule = normalizeInstructionText(rule.content);
+  if (!normalizedRule) return;
+  for (const doc of controlDocs) {
+    if (normalizeInstructionText(doc.content).includes(normalizedRule)) {
+      throw new Error(
+        `ablation rule text already occurs in control instructions (${doc.label}); refusing redundant ablation`,
+      );
+    }
+  }
+}
+
+function collectControlInstructionDocs(
+  provider: BenchmarkProvider,
+  workspace: string,
+  home?: string,
+): Array<{ label: string; content: string }> {
+  const docs: Array<{ label: string; content: string }> = [];
+  if (provider === 'codex') {
+    const globalAgents = home ? join(home, '.codex', 'AGENTS.md') : undefined;
+    if (globalAgents && existsSync(globalAgents)) {
+      docs.push({ label: '.codex/AGENTS.md', content: readFileSync(globalAgents, 'utf-8') });
+    }
+    for (const docPath of collectCodexWorkspaceDocPaths(workspace)) {
+      docs.push({
+        label: relative(workspace, docPath).replaceAll('\\', '/'),
+        content: readFileSync(docPath, 'utf-8'),
+      });
+    }
+  } else {
+    const globalClaude = home ? join(home, '.claude', 'CLAUDE.md') : undefined;
+    if (globalClaude && existsSync(globalClaude)) {
+      docs.push({ label: '.claude/CLAUDE.md', content: readFileSync(globalClaude, 'utf-8') });
+    }
+    const workspaceClaude = join(workspace, 'CLAUDE.md');
+    if (existsSync(workspaceClaude)) {
+      docs.push({ label: 'CLAUDE.md', content: readFileSync(workspaceClaude, 'utf-8') });
+    }
+  }
+  return docs;
+}
+
+function collectDryRunControlInstructionDocs(
+  root: string,
+  provider: BenchmarkProvider,
+  seed: string,
+): Array<{ label: string; content: string }> {
+  const docs: Array<{ label: string; content: string }> = [];
+  const globalRulesTemplate = join(root, 'assets/reference-configs/global-working-rules.md');
+  if (existsSync(globalRulesTemplate)) {
+    docs.push({
+      label: 'assets/reference-configs/global-working-rules.md',
+      content: readFileSync(globalRulesTemplate, 'utf-8'),
+    });
+  }
+  const rootTemplate = join(root, 'assets/templates/root-context.md');
+  if (provider === 'codex') {
+    const seedDocs = collectCodexWorkspaceDocPaths(seed);
+    for (const docPath of seedDocs) {
+      docs.push({
+        label: relative(seed, docPath).replaceAll('\\', '/'),
+        content: readFileSync(docPath, 'utf-8'),
+      });
+    }
+    if (!existsSync(join(seed, 'AGENTS.md')) && existsSync(rootTemplate)) {
+      docs.push({ label: 'AGENTS.md (root-context.md)', content: readFileSync(rootTemplate, 'utf-8') });
+    }
+  } else {
+    const seedClaude = join(seed, 'CLAUDE.md');
+    if (existsSync(seedClaude)) {
+      docs.push({ label: 'CLAUDE.md', content: readFileSync(seedClaude, 'utf-8') });
+    } else if (existsSync(rootTemplate)) {
+      docs.push({ label: 'CLAUDE.md (root-context.md)', content: readFileSync(rootTemplate, 'utf-8') });
+    }
+  }
+  return docs;
 }
 
 function assertProfileBaseImmutable(base: PreparedProfileBase): void {
@@ -1053,10 +1243,18 @@ export function createRunOverlay(base: PreparedProfileBase, layout: BenchmarkRun
   assertProfileBaseImmutable(base);
 }
 
-export function codexBenchmarkCommand(profile: BenchmarkArmProfile, workspace: string, prompt: string): string[] {
+export function codexBenchmarkCommand(
+  profile: BenchmarkArmProfile,
+  workspace: string,
+  prompt: string,
+  projectDocMaxBytes?: number,
+): string[] {
   const args: string[] = [...PROVIDER_INVOCATION_SCHEMA.codex.common, '--cd', workspace];
   if (profile === 'no-harness') args.push(...PROVIDER_INVOCATION_SCHEMA.codex.no_harness);
   else args.push(...PROVIDER_INVOCATION_SCHEMA.codex.harness);
+  if (projectDocMaxBytes !== undefined) {
+    args.push('-c', `project_doc_max_bytes=${projectDocMaxBytes}`);
+  }
   args.push(prompt);
   return ['codex', ...args];
 }
@@ -1079,10 +1277,11 @@ function benchmarkCommand(
   workspace: string,
   hostRoot: string,
   prompt: string,
+  codexProjectDocMaxBytes?: number,
 ): string[] {
   return provider === 'claude'
     ? claudeBenchmarkCommand(profile, hostRoot, prompt)
-    : codexBenchmarkCommand(profile, workspace, prompt);
+    : codexBenchmarkCommand(profile, workspace, prompt, codexProjectDocMaxBytes);
 }
 
 function percentile(values: number[], quantile: number): number | null {
@@ -1236,13 +1435,14 @@ async function executeRun(
   layout: BenchmarkRunLayout,
   reportRunId: string,
   deadlineMs: number,
+  codexProjectDocMaxBytes?: number,
 ): Promise<BenchmarkRunRecord> {
   const runRoot = dirname(layout.workspace);
   createRunOverlay(base, layout, scenario);
   const workspace = realpathSync(layout.workspace);
   const hostRoot = realpathSync(layout.home);
   const baselineRevision = run('git', ['rev-parse', 'HEAD'], workspace);
-  const command = benchmarkCommand(provider, base.profile, workspace, hostRoot, scenario.prompt);
+  const command = benchmarkCommand(provider, base.profile, workspace, hostRoot, scenario.prompt, codexProjectDocMaxBytes);
   const started = Date.now();
   let firstEdit: number | null = null;
   const providerPromise = runBoundedProviderProcess(command, workspace, {
@@ -1306,13 +1506,19 @@ async function executeRun(
   };
 }
 
-function dryRunRecord(provider: BenchmarkProvider, scenario: HarnessScenario, layout: BenchmarkRunLayout, reportRunId: string): BenchmarkRunRecord {
+function dryRunRecord(
+  provider: BenchmarkProvider,
+  scenario: HarnessScenario,
+  layout: BenchmarkRunLayout,
+  reportRunId: string,
+  codexProjectDocMaxBytes?: number,
+): BenchmarkRunRecord {
   const { profile, workspace, home } = layout;
   return {
     run_id: `${reportRunId}:${profile}:${scenario.id}`,
     profile, scenario_id: scenario.id, profile_base_id: layout.profile_base_id, workspace, home,
     baseline_revision: null,
-    command: benchmarkCommand(provider, profile, workspace, home, scenario.prompt), status: 'dry-run',
+    command: benchmarkCommand(provider, profile, workspace, home, scenario.prompt, codexProjectDocMaxBytes), status: 'dry-run',
     provider_exit_code: null, usage_authority: 'unavailable', provider_unavailable_reason: 'dry-run', input_tokens: null, cached_input_tokens: null, output_tokens: null,
     model_call_count: null, subagent_call_count: null, time_to_first_edit_ms: null, total_duration_ms: null,
     hook_invocation_count: 0, hook_total_duration_ms: 0, hook_p50_ms: null, hook_p95_ms: null, hook_p99_ms: null,
@@ -1581,6 +1787,35 @@ async function runHarnessProfileBenchmarkUnlocked(
     : new Map<BenchmarkArmProfile, PreparedProfileBase>();
   if (runtimeArtifact) assertBenchmarkRuntimeArtifactUnchanged(runtimeArtifact);
   assertBenchmarkSubjectUnchanged(sourceAuthority, 'profile preparation');
+  let codexProjectDocMaxBytes: number | undefined;
+  if (ablationRule) {
+    if (options.execute) {
+      const controlBase = preparedBases.get('without-rule');
+      const treatmentBase = preparedBases.get('with-rule');
+      if (!controlBase || !treatmentBase) {
+        throw new Error('ablation requires both without-rule and with-rule prepared bases');
+      }
+      assertAblationRuleAbsentFromControl(
+        collectControlInstructionDocs(provider, controlBase.workspace, controlBase.home),
+        ablationRule,
+      );
+      if (provider === 'codex') {
+        codexProjectDocMaxBytes = computeCodexAblationProjectDocMaxBytes(
+          measureCodexProjectDocBytes(treatmentBase.workspace, treatmentBase.home),
+        );
+      }
+    } else {
+      assertAblationRuleAbsentFromControl(
+        collectDryRunControlInstructionDocs(ROOT, provider, seed),
+        ablationRule,
+      );
+      if (provider === 'codex') {
+        codexProjectDocMaxBytes = computeCodexAblationProjectDocMaxBytes(
+          estimateDryRunTreatmentDocBytes(ROOT, seed, ablationRule),
+        );
+      }
+    }
+  }
   const scenarios = new Map(selected.map((scenario) => [scenario.id, scenario]));
   const executeArm = async (arm: BenchmarkRunLayout, index: number): Promise<BenchmarkRunRecord> => {
     try {
@@ -1589,7 +1824,7 @@ async function runHarnessProfileBenchmarkUnlocked(
       if (options.execute) {
         const base = preparedBases.get(arm.profile);
         if (!base) throw new Error(`benchmark profile base missing: ${arm.profile}`);
-        const record = await executeRun(provider, base, scenario, arm, reportRunId, deadlineMs);
+        const record = await executeRun(provider, base, scenario, arm, reportRunId, deadlineMs, codexProjectDocMaxBytes);
         assertProfileBaseImmutable(base);
         process.stdout.write(`benchmark arm ${index + 1}/${layout.length}: ${arm.profile}/${arm.scenario_id} -> ${record.status}\n`);
         if (options.requireAuthoritative && !isAuthoritativeCompletedRecord(record)) {
@@ -1597,7 +1832,7 @@ async function runHarnessProfileBenchmarkUnlocked(
         }
         return record;
       }
-      return dryRunRecord(provider, scenario, arm, reportRunId);
+      return dryRunRecord(provider, scenario, arm, reportRunId, codexProjectDocMaxBytes);
     } catch (error) {
       if (options.requireAuthoritative) await terminateActiveProviderGroups();
       throw error;
@@ -1677,11 +1912,17 @@ export async function withHarnessBenchmarkExecutionLock<T>(
 
 export async function runHarnessProfileBenchmark(options: CliOptions) {
   if (PRODUCER_TERMINATING) throw new Error('benchmark producer is terminating');
+  if (options.regradeExisting && options.ablationRule !== undefined) {
+    throw new Error('--ablation-rule cannot be combined with --regrade-existing; pass --report <path> to select an existing ablation report');
+  }
   const ablationRule = options.ablationRule !== undefined
     ? loadAblationRule(options.ablationRule, ROOT)
     : undefined;
   if (ablationRule && (options.profile?.length ?? 0) > 0) {
     throw new Error('--profile cannot be combined with --ablation-rule');
+  }
+  if (ablationRule) {
+    assertAblationOutputsDoNotOverwriteRule(options.report, ablationRule);
   }
   try {
     return await withHarnessBenchmarkExecutionLock(
