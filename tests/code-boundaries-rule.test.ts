@@ -1,13 +1,15 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
   CODE_BOUNDARIES_RESULT_SCHEMA,
   DEFAULT_FORBIDDEN_IMPORT_FIX,
   describeCodeBoundaries,
   evaluateCodeBoundaries,
+  isPureRootForbiddenSpecifier,
   readCodeBoundariesConfig,
+  renderCodeBoundariesSummary,
   resolveRelativeImportPath,
   type CodeBoundariesConfig,
 } from '../src/core/ci/code-boundaries';
@@ -438,5 +440,241 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
     const adrNoBase = runCli(unknownField, ['AdrContract']);
     expect(adrNoBase.status).toBe(2);
     expect(adrNoBase.stderr).toContain("required option '--base <rev>' not specified");
+  });
+
+  test('recognizes Bun exports/aliases, optional/bracket/paren/TS-generic calls, and ignores locally shadowed helpers', () => {
+    const repo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src/core'] } } }),
+      'src/core/run.ts': [
+        'import { $, $ as sh, spawn as sp, spawnSync as sps } from "bun";',
+        'import * as b from "bun";',
+        'export async function runAll() {',
+        '  await $`echo ok`;',
+        '  await sh`echo ok`;',
+        '  sp(["ls"]);',
+        '  sps(["ls"]);',
+        '  b.spawn(["ls"]);',
+        '  b["$"]`echo`;',
+        '  Bun.spawn?.<string>(["ls"]);',
+        '  Bun["spawnSync"](["ls"]);',
+        '  (Bun.spawn)(["ls"]);',
+        '  (0, Bun.spawn!<string>)(["ls"]);',
+        '  new (Deno["Command"]!)("ls");',
+        '  new Deno.Command<string>("ls");',
+        '  exec("ls")',
+        '  { const afterBlock = 1; void afterBlock; }',
+        '}',
+        '',
+      ].join('\n'),
+      'src/core/local-pure.ts': [
+        'const obj = { spawn: 1 }; void obj;',
+        'export const pureCall = () => spawn(1);',
+        'function spawn(x: number) { return x + 1; }',
+        'export const paramShadow = (execSync: (s: string) => number) => execSync("ok");',
+        'export const constShadow = () => { const spawn = () => 42; return spawn(); };',
+        'export const loopShadow = (fns: Array<() => void>, ok: boolean) => { for (const spawn of fns) if (ok) spawn(); else spawn(); };',
+        'export default function exec(v: string) { return v.trim(); }',
+        'export const defaultSelf = exec("ok");',
+        '',
+      ].join('\n'),
+    });
+
+    const run = runCli(repo, ['CodeBoundaries', '--json']);
+    expect(run.status).toBe(1);
+    const parsed = JSON.parse(run.stdout.trim());
+    expect(parsed.status).toBe('violation');
+    expect(parsed.violations.every((v: { file: string }) => v.file === 'src/core/run.ts')).toBe(true);
+    const sinks = parsed.violations.map((v: { line: number | null; reason: string }) => [v.line, v.reason.match(/sink "([^"]+)"/)?.[1]]);
+    expect(sinks).toEqual([
+      [4, 'Bun.$'],
+      [5, 'Bun.$'],
+      [6, 'Bun.spawn'],
+      [7, 'Bun.spawnSync'],
+      [8, 'Bun.spawn'],
+      [9, 'Bun.$'],
+      [10, 'Bun.spawn'],
+      [11, 'Bun.spawnSync'],
+      [12, 'Bun.spawn'],
+      [13, 'Bun.spawn'],
+      [14, 'Deno.Command'],
+      [15, 'Deno.Command'],
+      [16, 'exec'],
+    ]);
+  });
+
+  test('ignores JSX text and control-flow regexes while catching JSX expressions and escaped TS type imports', () => {
+    const repo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            pure_roots: ['src/core'],
+            forbid_imports: [{ from: 'src/core', to: 'src/effects' }],
+          },
+        },
+      }),
+      'src/core/example.tsx': 'export const Example = () => <code>Bun.spawn()</code>;\n',
+      'src/core/regex.ts': 'export const ok = (x: boolean, y: string) => { if (x) /Bun.spawn()/.test(y); while (false) /execSync()/.test(y); };\n',
+      'src/core/apo.tsx': "export const Apo = (cond: boolean) => <p>don't {cond ? <code>Bun.spawn()</code> : <span>{Bun.spawn(['ls'])}</span>}</p>;\n",
+      'src/core/escaped.tsx': [
+        "export const Label = () => <p>don't</p>;",
+        'import type { X } from "..\\u002feffects\\x2fdb";',
+        'export type { Y } from "..\\u{2f}effects/db";',
+        'export type Z = import("..\\u002feffects/db").X;',
+        'export type W = X | Y | Z;',
+        '',
+      ].join('\n'),
+      'src/effects/db.ts': 'export interface X { a: 1 }\nexport interface Y { b: 2 }\n',
+    });
+
+    const run = runCli(repo, ['CodeBoundaries', '--json']);
+    expect(run.status).toBe(1);
+    const parsed = JSON.parse(run.stdout.trim());
+    expect(parsed.violations.map((v: { code: string; file: string; line: number | null }) => ({
+      code: v.code,
+      file: v.file,
+      line: v.line,
+    }))).toEqual([
+      { code: 'PURE_ROOT_FORBIDDEN_IMPORT', file: 'src/core/apo.tsx', line: 1 },
+      { code: 'FORBIDDEN_IMPORT', file: 'src/core/escaped.tsx', line: 2 },
+      { code: 'FORBIDDEN_IMPORT', file: 'src/core/escaped.tsx', line: 3 },
+      { code: 'FORBIDDEN_IMPORT', file: 'src/core/escaped.tsx', line: 4 },
+    ]);
+  });
+
+  test('resolves relative imports against checkout candidates by importer and kind (CJS, exact .js, sibling vs index, JSON, package.json main)', () => {
+    const repo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            pure_roots: ['src/service'],
+            forbid_imports: [
+              { from: 'src/client', to: 'src/service/db.js' },
+              { from: 'src/client', to: 'src/service/cfg.json' },
+              { from: 'src/client', to: 'src/service/pkg/entry.cjs' },
+              { from: 'src/ts-client', to: 'src/other/db.ts' },
+              { from: 'src/ts-client', to: 'src/other/foo/index.ts' },
+              { from: 'src/dir-client', to: 'src/other/foo/index.ts' },
+            ],
+          },
+        },
+      }),
+      'src/client/a.cjs': 'module.exports = [require("../service/db"), require("../service/cfg"), require("../service/pkg")];\n',
+      'src/dir-client/d.ts': 'import dirFoo from "../other/foo/";\nexport { dirFoo };\n',
+      'src/service/db.js': 'module.exports = 1;\n',
+      'src/service/db.ts': 'export const db = 1;\n',
+      'src/service/cfg.json': '{"ok":true}\n',
+      'src/service/pkg/package.json': '{"main":"./entry"}\n',
+      'src/service/pkg/entry.cjs': 'module.exports = 2;\n',
+      // Exact existing .js wins over .ts rewrite; sibling foo.js wins over foo/index.ts even outside policy roots.
+      'src/ts-client/clean.ts': 'import db from "../other/db.js";\nimport foo from "../other/foo";\nexport { db, foo };\n',
+      'src/other/db.js': 'export default 1;\n',
+      'src/other/db.ts': 'export default 2;\n',
+      'src/other/foo.js': 'export default 3;\n',
+      'src/other/foo/index.ts': 'export default 4;\n',
+    });
+
+    const run = runCli(repo, ['CodeBoundaries', '--json']);
+    expect(run.status).toBe(1);
+    const parsed = JSON.parse(run.stdout.trim());
+    expect(parsed.violations.map((v: { file: string; reason: string }) => [v.file, v.reason])).toEqual([
+      ['src/client/a.cjs', expect.stringContaining('resolves to "src/service/cfg.json"')],
+      ['src/client/a.cjs', expect.stringContaining('resolves to "src/service/db.js"')],
+      ['src/client/a.cjs', expect.stringContaining('resolves to "src/service/pkg/entry.cjs"')],
+      ['src/dir-client/d.ts', expect.stringContaining('resolves to "src/other/foo/index.ts"')],
+    ]);
+  });
+
+  test('applies .gitignore, excludes explicit dist/node_modules roots and symlink ancestors, and reports retired symlink leaf', () => {
+    const repo = createRepo({
+      '.gitignore': '/src/core/.generated/\n',
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            pure_roots: ['src/core', 'dist/sub', 'node_modules/pkg', 'src/anc-link/core'],
+            retired_paths: ['src/retired-link', 'src/anc-link/target.ts'],
+          },
+        },
+      }),
+      'src/core/.generated/out.js': 'Bun.spawn(["echo", "ok"]);\n',
+      'src/core/clean.ts': 'export const ok = 1;\n',
+      'dist/sub/bad.js': 'Bun.spawn(["echo"]);\n',
+      'node_modules/pkg/bad.js': 'Bun.spawn(["echo"]);\n',
+    });
+    expect(spawnSync('git', ['-C', repo, 'init', '-q']).status).toBe(0);
+
+    const outside = createRepo({ 'target.ts': 'export const x = 1;\n', 'core/bad.ts': 'Bun.spawn(["ls"]);\n' });
+    symlinkSync(outside, join(repo, 'src/anc-link'));
+    symlinkSync(join(outside, 'target.ts'), join(repo, 'src/retired-link'));
+
+    const run = runCli(repo, ['CodeBoundaries', '--json']);
+    expect(run.status).toBe(1);
+    const parsed = JSON.parse(run.stdout.trim());
+    expect(parsed.violations.map((v: { code: string; file: string }) => ({ code: v.code, file: v.file }))).toEqual([
+      { code: 'RETIRED_PATH_PRESENT', file: 'src/retired-link' },
+    ]);
+  });
+
+  test('uses JSX-capable JS loader and drops synthetic react runtime imports in Preact checkouts while catching explicit react imports', () => {
+    const preactRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: { CodeBoundaries: { enabled: true, forbid_imports: [{ from: 'src/ui', to: 'react' }] } },
+      }),
+      'tsconfig.json': JSON.stringify({ compilerOptions: { jsx: 'react-jsx', jsxImportSource: 'preact' } }),
+      'src/ui/App.tsx': 'export const App = () => <main>ok</main>;\n',
+      'src/ui/Card.js': 'export const Card = () => <div>ok</div>;\n',
+    });
+    const cleanRun = runCli(preactRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', checked_files: 2, violations: [] });
+
+    writeFiles(preactRepo, { 'src/ui/Explicit.tsx': 'import React from "react";\nexport const Explicit = () => <main>{String(Boolean(React))}</main>;\n' });
+    const explicitRun = runCli(preactRepo, ['CodeBoundaries', '--json']);
+    expect(explicitRun.status).toBe(1);
+    const parsed = JSON.parse(explicitRun.stdout.trim());
+    expect(parsed.violations).toHaveLength(1);
+    expect(parsed.violations[0]).toMatchObject({ code: 'FORBIDDEN_IMPORT', file: 'src/ui/Explicit.tsx', line: 1 });
+  });
+
+  test('matches pure_roots runtime builtins by exact membership and escapes control chars and Markdown delimiters in reports', () => {
+    expect(isPureRootForbiddenSpecifier('process/browser')).toBe(false);
+    expect(isPureRootForbiddenSpecifier('fs/promises')).toBe(true);
+    expect(isPureRootForbiddenSpecifier('node:fs/promises')).toBe(true);
+    expect(isPureRootForbiddenSpecifier('bun:sqlite')).toBe(true);
+    expect(isPureRootForbiddenSpecifier('bun:sqlite/extra')).toBe(false);
+
+    const evaluated = evaluateCodeBoundaries(
+      {
+        enabled: true,
+        pure_roots: ['src/core'],
+        forbid_imports: [{ from: 'src/ui', to: 'evil' }],
+        no_intra_layer_cycles: [],
+        retired_paths: [],
+      },
+      {
+        files: ['src/core/shim.ts', 'src/ui/a|b`c.ts'],
+        imports: [
+          { file: 'src/core/shim.ts', specifier: 'process/browser', resolved_path: null, line: 1 },
+          { file: 'src/ui/a|b`c.ts', specifier: 'evil/x\n::notice::spoof', resolved_path: null, line: 2 },
+        ],
+        process_calls: [],
+        existing_retired_paths: [],
+      },
+    );
+    expect(evaluated.status).toBe('violation');
+    expect(evaluated.violations).toHaveLength(1);
+
+    const humanLines = describeCodeBoundaries(evaluated);
+    expect(humanLines.every((line) => !/[\r\n]/.test(line))).toBe(true);
+    expect(humanLines.some((line) => line.includes('\\n::notice::spoof'))).toBe(true);
+
+    const summary = renderCodeBoundariesSummary(evaluated);
+    const dataRow = summary.split('\n').find((line) => line.startsWith('| FORBIDDEN_IMPORT |'))!;
+    expect(dataRow).toBeDefined();
+    expect(dataRow).toContain('src/ui/a\\|b\\`c.ts:2');
+    expect(dataRow).toContain('\\n::notice::spoof');
+    expect(summary).not.toContain('\n::notice::spoof');
   });
 });
