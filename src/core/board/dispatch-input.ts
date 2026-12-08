@@ -121,6 +121,12 @@ function scanClosedSingleLineQuote(line: string, openIndex: number): number {
       i += 1;
       continue;
     }
+    if (quote === '"' && ch === '$' && (line[i + 1] === '(' || line[i + 1] === '{')) {
+      const nestedEnd = scanBalancedShellGroup(line, i + 2, line[i + 1] === '(' ? ')' : '}');
+      if (nestedEnd === -1) return -1;
+      i = nestedEnd - 1;
+      continue;
+    }
     if (ch === quote) return i;
   }
   return -1;
@@ -233,6 +239,120 @@ function isShellSeparator(ch: string): boolean {
     || ch === ';' || ch === '&' || ch === '|' || ch === '(' || ch === ')' || ch === '<' || ch === '>';
 }
 
+const SHELL_COMMAND_KEYWORDS = new Set(['then', 'do', 'else', 'elif', '{', 'in']);
+
+function scanShellQuotedSegment(command: string, start: number, nesting: number): number {
+  const isAnsiSingle = command[start] === '$' && command[start + 1] === "'";
+  const quote = isAnsiSingle ? "'" : (command[start] as '"' | "'" | '`');
+  const allowsEscape = isAnsiSingle || quote === '"' || quote === '`';
+  let i = isAnsiSingle ? start + 2 : start + 1;
+  while (i < command.length) {
+    const cur = command[i]!;
+    if (allowsEscape && cur === '\\' && i + 1 < command.length) {
+      i += 2;
+      continue;
+    }
+    if (quote === '"' && !isAnsiSingle && cur === '$' && (command[i + 1] === '(' || command[i + 1] === '{')) {
+      const nestedEnd = scanBalancedShellGroup(command, i + 2, command[i + 1] === '(' ? ')' : '}', nesting + 1);
+      if (nestedEnd === -1) return -1;
+      i = nestedEnd;
+      continue;
+    }
+    if (cur === quote) return i + 1;
+    i += 1;
+  }
+  return -1;
+}
+
+function scanBalancedShellGroup(command: string, start: number, closeChar: ')' | '}', nesting = 0): number {
+  if (nesting > 64) return -1;
+  const openChar = closeChar === ')' ? '(' : '{';
+  let depth = 1;
+  let caseDepth = 0;
+  let atCommandStart = closeChar === ')';
+  let i = start;
+  while (i < command.length) {
+    const ch = command[i]!;
+    if (closeChar === ')' && ch === '#' && (i === start || /[\s;&|(]/u.test(command[i - 1]!))) {
+      const nl = command.indexOf('\n', i + 1);
+      if (nl === -1) return -1;
+      i = nl + 1;
+      atCommandStart = true;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < command.length) {
+      i += 2;
+      atCommandStart = false;
+      continue;
+    }
+    if ((ch === '$' && command[i + 1] === "'") || ch === '"' || ch === "'" || ch === '`') {
+      const end = scanShellQuotedSegment(command, i, nesting);
+      if (end === -1) return -1;
+      i = end;
+      atCommandStart = false;
+      continue;
+    }
+    if (ch === '$' && (command[i + 1] === '(' || command[i + 1] === '{')) {
+      const nestedEnd = scanBalancedShellGroup(command, i + 2, command[i + 1] === '(' ? ')' : '}', nesting + 1);
+      if (nestedEnd === -1) return -1;
+      i = nestedEnd;
+      atCommandStart = false;
+      continue;
+    }
+    if (ch === openChar) {
+      depth += 1;
+      i += 1;
+      if (closeChar === ')') atCommandStart = true;
+      continue;
+    }
+    if (ch === closeChar) {
+      if (closeChar === ')' && depth === 1 && caseDepth > 0) {
+        i += 1;
+        atCommandStart = true;
+        continue;
+      }
+      depth -= 1;
+      i += 1;
+      if (depth === 0) return i;
+      atCommandStart = false;
+      continue;
+    }
+    if (closeChar === ')') {
+      if (ch === ';' || ch === '&' || ch === '|' || ch === '\n' || ch === '\r') {
+        atCommandStart = true;
+        i += 1;
+        continue;
+      }
+      if (ch === ' ' || ch === '\t') {
+        i += 1;
+        continue;
+      }
+      if (/[A-Za-z_]/u.test(ch)) {
+        const wordStart = i;
+        while (i < command.length && /[A-Za-z0-9_]/u.test(command[i]!)) i += 1;
+        const word = command.slice(wordStart, i);
+        if (depth === 1 && (i >= command.length || /[\s;&|)]/u.test(command[i]!))) {
+          if (atCommandStart && word === 'case') {
+            caseDepth += 1;
+            atCommandStart = false;
+          } else if (caseDepth > 0 && word === 'esac') {
+            caseDepth -= 1;
+            atCommandStart = false;
+          } else {
+            atCommandStart = SHELL_COMMAND_KEYWORDS.has(word);
+          }
+        } else {
+          atCommandStart = false;
+        }
+        continue;
+      }
+      atCommandStart = false;
+    }
+    i += 1;
+  }
+  return -1;
+}
+
 function scanShellWord(command: string, start: number): { readonly end: number; readonly unclosed: boolean; readonly singleQuotedSpan: boolean } {
   let i = start;
   let singleQuotedSpan = false;
@@ -240,31 +360,36 @@ function scanShellWord(command: string, start: number): { readonly end: number; 
   let hasUnquotedChars = false;
   while (i < command.length) {
     const ch = command[i]!;
+    if (ch === '$' && (command[i + 1] === '(' || command[i + 1] === '{')) {
+      hasUnquotedChars = true;
+      const groupEnd = scanBalancedShellGroup(command, i + 2, command[i + 1] === '(' ? ')' : '}');
+      if (groupEnd === -1) return { end: command.length, unclosed: true, singleQuotedSpan: false };
+      i = groupEnd;
+      continue;
+    }
+    if (ch === '$' && command[i + 1] === "'") {
+      hasUnquotedChars = true;
+      const end = scanShellQuotedSegment(command, i, 0);
+      if (end === -1) return { end: command.length, unclosed: true, singleQuotedSpan: false };
+      i = end;
+      continue;
+    }
+    if (i > start && (((ch === '<' || ch === '>') && command[i + 1] === '(') || (ch === '(' && command[i - 1] === '='))) {
+      hasUnquotedChars = true;
+      const groupEnd = scanBalancedShellGroup(command, ch === '(' ? i + 1 : i + 2, ')');
+      if (groupEnd === -1) return { end: command.length, unclosed: true, singleQuotedSpan: false };
+      i = groupEnd;
+      continue;
+    }
     if (isShellSeparator(ch)) break;
     if (ch === '"' || ch === "'" || ch === '`') {
       const openAtStart = i === start;
-      const quote = ch;
       quoteSegments += 1;
-      i += 1;
-      let closed = false;
-      while (i < command.length) {
-        const cur = command[i]!;
-        if ((quote === '"' || quote === '`') && cur === '\\' && i + 1 < command.length) {
-          i += 2;
-          continue;
-        }
-        if (cur === quote) {
-          i += 1;
-          closed = true;
-          break;
-        }
-        i += 1;
-      }
-      if (!closed) {
-        return { end: command.length, unclosed: true, singleQuotedSpan: false };
-      }
+      const end = scanShellQuotedSegment(command, i, 0);
+      if (end === -1) return { end: command.length, unclosed: true, singleQuotedSpan: false };
+      i = end;
       if (openAtStart && (i >= command.length || isShellSeparator(command[i]!))) {
-        singleQuotedSpan = quote === '"' || quote === "'";
+        singleQuotedSpan = ch === '"' || ch === "'";
       }
       continue;
     }

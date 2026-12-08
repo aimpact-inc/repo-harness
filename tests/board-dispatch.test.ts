@@ -2593,6 +2593,34 @@ test('dispatch-input redacts .netrc passwords across body/comments/parent and pr
   expect(redactDispatchVerificationCommand('curl -H "X-API-Key: header-secret" https://example.invalid')).toBe(
     'curl -H "X-API-Key: [REDACTED]" https://example.invalid',
   );
+  // P1-dispatch-command-substitution-secret: consume complete $(), backtick, ${}, $'...', and nested/unclosed substitutions as one assignment value.
+  expect(redactDispatchVerificationCommand("API_TOKEN=$(printf '%s' 'synthetic-secret') bun run check:type")).toBe(
+    'API_TOKEN=[REDACTED] bun run check:type',
+  );
+  expect(redactDispatchVerificationCommand("API_TOKEN=$(echo \"$(printf '%s' 'nested-secret')\") bun run check:type")).toBe(
+    'API_TOKEN=[REDACTED] bun run check:type',
+  );
+  expect(redactDispatchVerificationCommand("API_TOKEN=\"$(printf '%s' \"nested dq secret\")\" bun run check:type")).toBe(
+    'API_TOKEN=[REDACTED] bun run check:type',
+  );
+  expect(redactDispatchVerificationCommand("API_TOKEN=`printf '%s' 'backtick-secret'` bun run check:type")).toBe(
+    'API_TOKEN=[REDACTED] bun run check:type',
+  );
+  expect(redactDispatchVerificationCommand('API_TOKEN=${TOKEN:-"param-secret"} bun run check:type')).toBe(
+    'API_TOKEN=[REDACTED] bun run check:type',
+  );
+  expect(redactDispatchVerificationCommand("API_TOKEN=${TOKEN:-$(printf '%s' 'sub-in-param')} bun run check:type")).toBe(
+    'API_TOKEN=[REDACTED] bun run check:type',
+  );
+  expect(redactDispatchVerificationCommand("API_TOKEN=$(case x in a) printf '%s' 'case-secret';; esac) bun run check:type")).toBe(
+    'API_TOKEN=[REDACTED] bun run check:type',
+  );
+  expect(redactDispatchVerificationCommand("API_TOKEN=$'ansi\\'secret' bun run check:type")).toBe(
+    'API_TOKEN=[REDACTED] bun run check:type',
+  );
+  expect(redactDispatchVerificationCommand("API_TOKEN=$(printf '%s' 'unclosed-secret' bun run check:type")).toBe(
+    'API_TOKEN=[REDACTED]',
+  );
 
   // P1-dispatch-netrc-password + P1-dispatch-redaction-truncates-brief end-to-end through executeDispatch on a bundled unit.
   const capturedDocs: string[] = [];
@@ -2656,6 +2684,7 @@ test('dispatch-input redacts .netrc passwords across body/comments/parent and pr
             '',
             '## Acceptance',
             '- Verify: `API_TOKEN="dummy" bun run check:type`',
+            '- Test: `API_TOKEN=$(printf \'%s\' \'synthetic-subshell-secret\') bun run check:type`',
             '- Keep subsequent acceptance bullets intact.',
             '',
             '## Out of scope',
@@ -2706,6 +2735,7 @@ test('dispatch-input redacts .netrc passwords across body/comments/parent and pr
     'synthetic-body-netrc',
     'synthetic-child-netrc',
     'synthetic-parent-netrc',
+    'synthetic-subshell-secret',
     '"dummy"',
     'hold-dummy',
     'parent-dummy',
