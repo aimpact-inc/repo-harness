@@ -1091,7 +1091,7 @@ describe('seat settings routes', () => {
     expect(() => readSeatsConfiguration(env)).toThrow('seats.worker.model');
     expect((await readSeatsSettings(env)).config.worker.model).toBe(forbidden);
     expect(readSeatOverridesSettings(env).overrides['worker-light']?.model).toBe(forbidden);
-    await setSeat('worker-deep', { runtime: 'codex', model: 'gpt-6.2-sol' }, env);
+    await setSeat('worker-deep', { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium' }, env);
     const { revision, ...section } = (await readSeatsSettings(env)).config;
     const saved = await seatsSettingsWriteRoute(env).decode({
       expected_revision: revision, seats: { ...section, worker: PI_ACP_SEATS.worker },
@@ -1102,7 +1102,7 @@ describe('seat settings routes', () => {
     const first = revokeSeatOverride({ expected_revision: config_revision, seat: 'worker', owner_approved: true }, env);
     revokeSeatOverride({ expected_revision: first.config_revision, seat: 'worker-light', owner_approved: true }, env);
     expect(readSeatsConfiguration(env).seats.worker).toEqual(PI_ACP_SEATS.worker);
-    expect(readSeatsConfiguration(env).seats['worker-deep']?.model).toBe('gpt-6.2-sol');
+    expect(readSeatsConfiguration(env).seats['worker-deep']?.model).toBe('gpt-6.2-astra');
   });
 
   test.each([
