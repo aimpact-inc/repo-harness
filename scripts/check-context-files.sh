@@ -1,21 +1,57 @@
 #!/bin/bash
 set -euo pipefail
 
+default_max_bytes=8192
+default_max_lines=120
+max_bytes=
+max_lines=
+
 usage() {
-  cat <<'USAGE_EOF'
-Usage: scripts/check-context-files.sh
+  cat <<USAGE_EOF
+Usage: scripts/check-context-files.sh [--max-bytes <positive-int>] [--max-lines <positive-int>]
+  --max-bytes  Maximum bytes per file (RH_CONTEXT_MAX_BYTES, default $default_max_bytes)
+  --max-lines  Maximum newline count per file (RH_CONTEXT_MAX_LINES, default $default_max_lines)
 USAGE_EOF
 }
 
-if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-  usage
-  exit 0
-fi
+usage_error() {
+  printf '[ContextScan] %s\n' "$1" >&2
+  usage >&2
+  exit 2
+}
+
+positive_limit() {
+  local name="$1" value="$2"
+  local LC_ALL=C
+  [[ "$value" =~ ^0*[1-9][0-9]*$ ]] || usage_error "$name requires a positive integer."
+  printf '%s\n' "${value#"${value%%[!0]*}"}"
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --max-bytes)
+      max_bytes="$(positive_limit "$1" "${2-}")"
+      shift 2
+      ;;
+    --max-lines)
+      max_lines="$(positive_limit "$1" "${2-}")"
+      shift 2
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *) usage_error "Unknown argument: $1" ;;
+  esac
+done
+
+max_bytes="${max_bytes:-$(positive_limit RH_CONTEXT_MAX_BYTES "${RH_CONTEXT_MAX_BYTES-$default_max_bytes}")}"
+max_lines="${max_lines:-$(positive_limit RH_CONTEXT_MAX_LINES "${RH_CONTEXT_MAX_LINES-$default_max_lines}")}"
 
 issues=0
 files="$(
   find . \
-    \( -path './.git' -o -path './node_modules' -o -path './_ref' -o -path './_ops' -o -path './.worktrees' -o -path './.video-agent-refactor-backup' -o -path './.ai/harness/archive' -o -path './.ai/harness/backups' -o -path './.repo-harness' \) -prune -o \
+    \( -path './.git' -o -path './node_modules' -o -path './_ref' -o -path './_ops' -o -path './.worktrees' -o -path './.claude/worktrees' -o -path './.video-agent-refactor-backup' -o -path './.ai/harness/archive' -o -path './.ai/harness/backups' -o -path './.repo-harness' \) -prune -o \
     -type f \( -name 'AGENTS.md' -o -name 'CLAUDE.md' \) -print \
     | sort
 )"
@@ -24,6 +60,24 @@ if [[ -z "$files" ]]; then
   echo "[ContextScan] No AGENTS.md or CLAUDE.md files found."
   exit 0
 fi
+
+exceeds_limit() {
+  local count="$1" limit="$2"
+  local LC_ALL=C
+  # Compare decimal digits directly so large limits cannot overflow shell arithmetic.
+  [[ ${#count} -gt ${#limit} || ( ${#count} -eq ${#limit} && "$count" > "$limit" ) ]]
+}
+
+while IFS= read -r f; do
+  bytes="$(wc -c < "$f")"
+  lines="$(wc -l < "$f")"
+  bytes="${bytes//[[:space:]]/}"
+  lines="${lines//[[:space:]]/}"
+  if exceeds_limit "$bytes" "$max_bytes" || exceeds_limit "$lines" "$max_lines"; then
+    echo "[ContextScan] size-budget: $f ($lines lines, $bytes bytes; limit $max_lines lines / $max_bytes bytes). Fix: move procedural detail to docs/reference-configs/ or push deterministic checks into code."
+    issues=$((issues + 1))
+  fi
+done <<< "$files"
 
 scan_pattern() {
   local label="$1"
