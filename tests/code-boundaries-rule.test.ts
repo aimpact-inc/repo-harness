@@ -769,4 +769,155 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/reassign.ts', 4, 'Bun.spawn'],
     ]);
   });
+
+  test('preserves sinks across conditional/loop/try/closure reassignments, tracks createRequire loaders, and handles dotted/generic TSX tags', () => {
+    const cleanRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: { CodeBoundaries: { enabled: true, pure_roots: ['src/core'] } },
+      }),
+      'src/core/Docs.tsx': [
+        'const Docs = { Code: <T = string>({ children }: { children: string; className?: string; tag?: T }) => <code>{children}</code> };',
+        'const Code = ({ children }: { children: string }) => <code>{children}</code>;',
+        'export const Example = () => <Docs.Code>(): import("node:fs").Stats</Docs.Code>;',
+        'export const Simple = () => <Code>(): import("node:fs").Stats</Code>;',
+        'export const Spaced = () => <Docs.Code className="ts">() => import("node:fs")</Docs.Code >;',
+        'export const Generic = () => <Docs.Code<() => void>>(): import("node:fs").Stats</Docs.Code>;',
+        '',
+      ].join('\n'),
+      'src/core/overwritten.ts': [
+        'export function straightLine() {',
+        '  let run: (args: string[]) => unknown = Bun.spawn;',
+        '  run = () => undefined;',
+        '  return run(["echo", "ok"]);',
+        '}',
+        'export function bothBranches(dryRun: boolean) {',
+        '  let run: (args: string[]) => unknown = Bun.spawn;',
+        '  if (dryRun) { run = () => undefined; } else { run = () => null; }',
+        '  return run(["echo", "ok"]);',
+        '}',
+        'export function tryAndCatch(f: () => void) {',
+        '  let run: (args: string[]) => unknown = Bun.spawn;',
+        '  try { f(); run = () => undefined; } catch { run = () => null; }',
+        '  return run(["echo", "ok"]);',
+        '}',
+        '',
+      ].join('\n'),
+      'src/core/local-create-require.ts': [
+        'function createRequire(_url: string) { return (_s: string) => ({}); }',
+        'const require = createRequire("file:///local");',
+        'export const ok = require("node:fs");',
+        '',
+      ].join('\n'),
+      'src/core/shadowed-with-import.ts': [
+        'import { createRequire } from "node:module";',
+        'void createRequire;',
+        'export function fake(require: (s: string) => string) { return require("node:fs"); }',
+        '',
+      ].join('\n'),
+    });
+    const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', checked_files: 4, violations: [] });
+
+    const badRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            pure_roots: ['src/core'],
+            forbid_imports: [{ from: 'src/core', to: 'src/effects' }],
+          },
+        },
+      }),
+      'src/effects/service.ts': 'export type Service<T> = { value: T };\nexport const svc = 1;\n',
+      'src/core/run.ts': [
+        'export function runCommand(dryRun: boolean) {',
+        '  let run: (args: string[]) => unknown = Bun.spawn;',
+        '  if (dryRun) run = () => undefined;',
+        '  return run(["echo", "ok"]);',
+        '}',
+        'export function controlFlow(flag: boolean, items: number[], mode: string, f: () => void) {',
+        '  let a: any = Bun.spawn; if (flag) { a = () => 0; } else { void mode; } a(["1"]);',
+        '  let b: any = Bun.spawn; while (flag) { b = () => 0; break; } b(["2"]);',
+        '  let c: any = Bun.spawn; for (const _ of items) c = () => 0; c(["3"]);',
+        '  let d: any = Bun.spawn; switch (mode) { case "x": d = () => 0; break; } d(["4"]);',
+        '  let e: any = Bun.spawn; try { f(); e = () => 0; } catch {} e(["5"]);',
+        '  let g: any = Bun.spawn; flag && (g = () => 0); g(["6"]);',
+        '  let h: any = Bun.spawn; h ??= (() => 0); h(["7"]);',
+        '  const k = flag ? (() => 0) : Bun.spawn; k(["8"]);',
+        '  const m = (flag && (() => 0)) || Bun.spawn; m(["9"]);',
+        '  let rt: any = Bun; if (flag) rt = { spawn: () => 0 }; rt.spawn(["10"]);',
+        '  let cl: any = Bun.spawn; const go = () => cl(["11"]); go(); cl = () => 0;',
+        '}',
+        'let modRun: any = Bun.spawn;',
+        'export function disableMod() { modRun = () => 0; }',
+        'export const invokeMod = () => modRun(["12"]);',
+        '',
+      ].join('\n'),
+      'src/core/read.mts': [
+        'import { createRequire } from "node:module";',
+        'const require = createRequire(import.meta.url);',
+        'export const fs = require("node:fs");',
+        '',
+      ].join('\n'),
+      'src/core/read-variants.ts': [
+        'import { createRequire as makeReq } from "module";',
+        'import mod from "node:module";',
+        'const load = makeReq(import.meta.url);',
+        'export const fs1 = load("node:fs");',
+        'export const svc = load("../effects/service");',
+        'export const fs2 = mod.createRequire(import.meta.url)("node:path");',
+        'const cp = load("node:child_process");',
+        'export const out = cp.execSync("ls");',
+        'export function condReq(dryRun: boolean) {',
+        '  let require = makeReq(import.meta.url);',
+        '  if (dryRun) require = (() => ({})) as typeof require;',
+        '  return require("node:os");',
+        '}',
+        '',
+      ].join('\n'),
+      'src/core/DocsBad.tsx': [
+        'const Docs = { Code: <T = string>({ children, onClick }: { children: unknown; onClick?: () => void; t?: T }) => <code onClick={onClick}>{String(children)}</code> };',
+        'export const A = () => <Docs.Code>{() => Bun.spawn(["ls"])}</Docs.Code>;',
+        'export const B = () => <Docs.Code<() => void> onClick={() => Bun.spawn(["ls"])}>(): import("node:fs").Stats</Docs.Code>;',
+        'export type C = <const T>() => import("../effects/service").Service<T>;',
+        'export type D = <T, U extends string>() => import("../effects/service").Service<T>;',
+        '',
+      ].join('\n'),
+    });
+    const badRun = runCli(badRepo, ['CodeBoundaries', '--json']);
+    expect(badRun.status).toBe(1);
+    const parsed = JSON.parse(badRun.stdout.trim());
+    expect(parsed.violations.map((v: { code: string; file: string; line: number | null; reason: string }) => [
+      v.code,
+      v.file,
+      v.line,
+      v.reason.match(/sink "([^"]+)"/)?.[1] ?? v.reason.match(/module "([^"]+)"/)?.[1] ?? 'forbid',
+    ])).toEqual([
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/DocsBad.tsx', 2, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/DocsBad.tsx', 3, 'Bun.spawn'],
+      ['FORBIDDEN_IMPORT', 'src/core/DocsBad.tsx', 4, 'forbid'],
+      ['FORBIDDEN_IMPORT', 'src/core/DocsBad.tsx', 5, 'forbid'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 4, 'node:fs'],
+      ['FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 5, 'forbid'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 6, 'node:path'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 7, 'node:child_process'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 8, 'execSync'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read-variants.ts', 12, 'node:os'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/read.mts', 3, 'node:fs'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 4, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 7, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 8, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 9, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 10, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 11, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 12, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 13, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 14, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 15, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 16, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 17, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/run.ts', 21, 'Bun.spawn'],
+    ]);
+  });
 });

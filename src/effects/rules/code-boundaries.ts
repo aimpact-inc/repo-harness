@@ -37,25 +37,29 @@ const TRANSPILERS: Record<TranspilerLoader, Bun.Transpiler> = { ts: makeTranspil
 type TokenKind = 'ident' | 'string' | 'template' | 'template_head' | 'template_middle' | 'template_tail' | 'number' | 'regex' | 'jsx' | 'punct';
 interface Token { readonly kind: TokenKind; readonly value: string; readonly line: number; }
 interface ScannedSourceImport { readonly specifier: string; readonly kind: ImportReferenceKind; readonly line: number; }
-interface DetectedSinkCall { readonly sink: string; readonly hintKey: string; }
-type SinkBinding =
-  | { readonly kind: 'bun_namespace' | 'deno_namespace' | 'child_process_namespace' | 'global_object' | 'local' }
-  | { readonly kind: 'sink'; readonly name: string };
-interface Scope { readonly bindings: Map<string, SinkBinding>; readonly parent: Scope | null; }
+interface DetectedSinkCall { readonly sinks: readonly string[]; readonly hintKey: string; }
+interface RuntimeImportCall { readonly specifier: string; readonly kind: ImportReferenceKind; readonly hintKey?: string; }
+type BindingSet = ReadonlySet<string>;
+interface Scope { readonly bindings: Map<string, BindingSet>; readonly parent: Scope | null; readonly captured?: ReadonlyMap<string, BindingSet>; }
 type PathInspection = 'missing' | 'symlink_ancestor' | 'symlink_leaf' | 'file' | 'directory' | 'other';
 
-const firstErrorLine = (error: unknown): string =>
-  error instanceof Error && error.message.trim().length > 0 ? error.message.split('\n')[0]!.trim() : String(error);
-const normalizePosixRelative = (repoRoot: string, absolutePath: string): string =>
-  relative(repoRoot, absolutePath).replaceAll('\\', '/');
+const EMPTY_BINDING: BindingSet = new Set();
+const BIND_BUN: BindingSet = new Set(['ns:bun']), BIND_DENO: BindingSet = new Set(['ns:deno']);
+const BIND_CHILD_PROCESS: BindingSet = new Set(['ns:child_process']), BIND_MODULE: BindingSet = new Set(['ns:module']);
+const BIND_CREATE_REQUIRE: BindingSet = new Set(['fn:createRequire']), BIND_REQUIRE: BindingSet = new Set(['fn:require']);
+const GLOBAL_BINDINGS: Readonly<Record<string, BindingSet>> = {
+  Bun: BIND_BUN, Deno: BIND_DENO, globalThis: new Set(['ns:global']), require: BIND_REQUIRE,
+  ...Object.fromEntries([...BARE_PROCESS_EXECUTION_SINKS].map((name) => [name, new Set([`sink:${name}`])])),
+};
+
+const firstErrorLine = (error: unknown): string => error instanceof Error && error.message.trim().length > 0 ? error.message.split('\n')[0]!.trim() : String(error);
+const normalizePosixRelative = (repoRoot: string, absolutePath: string): string => relative(repoRoot, absolutePath).replaceAll('\\', '/');
 const compareStrings = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
 const hasExcludedSegment = (path: string): boolean => path.split('/').some((seg) => IGNORED_DIRECTORY_NAMES.has(seg));
-const loaderForFile = (path: string): TranspilerLoader =>
-  path.endsWith('.tsx') ? 'tsx' : /\.(?:[cm]?ts)$/u.test(path) ? 'ts' : 'jsx';
+const loaderForFile = (path: string): TranspilerLoader => path.endsWith('.tsx') ? 'tsx' : /\.(?:[cm]?ts)$/u.test(path) ? 'ts' : 'jsx';
 
 function inspectPathWithinRepo(repoRoot: string, repoRelativePath: string): PathInspection {
   const segments = repoRelativePath.split('/').filter(Boolean);
-  if (segments.length === 0) return 'missing';
   let current = repoRoot;
   for (let i = 0; i < segments.length; i += 1) {
     current = resolve(current, segments[i]!);
@@ -94,14 +98,9 @@ function filterGitIgnoredFiles(repoRoot: string, files: readonly string[]): read
   if (files.length === 0) return files;
   const inside = gitSpawnSync(['-C', repoRoot, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   if (inside.error) throw new Error(`git rev-parse failed: ${inside.error.message}`);
-  if (inside.status !== 0) {
-    if (/not a git repository/i.test(inside.stderr ?? '')) return files;
-    throw new Error(`git rev-parse exited ${inside.status}: ${(inside.stderr ?? '').trim()}`);
-  }
+  if (inside.status !== 0) { if (/not a git repository/i.test(inside.stderr ?? '')) return files; throw new Error(`git rev-parse exited ${inside.status}: ${(inside.stderr ?? '').trim()}`); }
   if (inside.stdout.trim() !== 'true') return files;
-  const check = gitSpawnSync(['-C', repoRoot, 'check-ignore', '-z', '--stdin'], {
-    input: `${files.join('\0')}\0`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024,
-  });
+  const check = gitSpawnSync(['-C', repoRoot, 'check-ignore', '-z', '--stdin'], { input: `${files.join('\0')}\0`, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
   if (check.error) throw new Error(`git check-ignore failed: ${check.error.message}`);
   if (check.status === 1) return files;
   if (check.status !== 0) throw new Error(`git check-ignore exited ${check.status}: ${(check.stderr ?? '').trim()}`);
@@ -110,18 +109,9 @@ function filterGitIgnoredFiles(repoRoot: string, files: readonly string[]): read
 }
 
 function createCheckoutResolverFs(repoRoot: string): RelativeImportResolverFs {
-  const fileCache = new Map<string, boolean>();
-  const textCache = new Map<string, string | null>();
-  const isFile = (path: string): boolean => {
-    let ok = fileCache.get(path);
-    if (ok === undefined) { ok = inspectPathWithinRepo(repoRoot, path) === 'file'; fileCache.set(path, ok); }
-    return ok;
-  };
-  const readFile = (path: string): string | null => {
-    let text = textCache.get(path);
-    if (text === undefined) { text = isFile(path) ? readFileSync(resolve(repoRoot, path), 'utf8') : null; textCache.set(path, text); }
-    return text;
-  };
+  const fileCache = new Map<string, boolean>(), textCache = new Map<string, string | null>();
+  const isFile = (path: string): boolean => { let ok = fileCache.get(path); if (ok === undefined) fileCache.set(path, ok = inspectPathWithinRepo(repoRoot, path) === 'file'); return ok; };
+  const readFile = (path: string): string | null => { let text = textCache.get(path); if (text === undefined) textCache.set(path, text = isFile(path) ? readFileSync(resolve(repoRoot, path), 'utf8') : null); return text; };
   return { isFile, readFile };
 }
 
@@ -139,12 +129,9 @@ function readIdentAt(source: string, start: number): number {
   return i;
 }
 
-function canStartExprLiteral(prev: Token | undefined, prevWasControl: boolean): boolean {
-  if (prev === undefined) return true;
-  if (prev.kind === 'ident') return EXPR_PRECEDING_KEYWORDS.has(prev.value);
-  if (prev.kind !== 'punct') return false;
-  return prev.value === ')' ? prevWasControl : prev.value !== ']' && prev.value !== '++' && prev.value !== '--';
-}
+const canStartExprLiteral = (prev: Token | undefined, prevWasControl: boolean): boolean =>
+  prev === undefined ? true : prev.kind === 'ident' ? EXPR_PRECEDING_KEYWORDS.has(prev.value)
+    : prev.kind === 'punct' && (prev.value === ')' ? prevWasControl : prev.value !== ']' && prev.value !== '++' && prev.value !== '--');
 
 function tokenizeJs(source: string, allowJsx: boolean): Token[] {
   const tokens: Token[] = [];
@@ -212,15 +199,28 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
     return depth === 0 ? p : -1;
   };
 
+  const readJsxTagNameEnd = (start: number): number => {
+    let scan = readIdentAt(source, start);
+    if (scan === start) return start;
+    while (scan < length) {
+      const ch = String.fromCodePoint(source.codePointAt(scan)!);
+      if (!('.:-'.includes(ch) || UNICODE_ID_PART.test(ch))) break;
+      scan += ch.length;
+    }
+    return scan;
+  };
+
   const hasUnmatchedCloseTag = (startPos: number, tag: string): boolean => {
-    const openPrefix = `<${tag}`;
-    const closeTag = `</${tag}>`;
+    if (tag.length === 0) return false;
     let depth = 0;
     for (let p = startPos; p < length; p += 1) {
-      if (source.startsWith(closeTag, p)) { if (depth === 0) return true; depth -= 1; p += closeTag.length - 1; }
-      else if (source.startsWith(openPrefix, p)) {
-        const after = source[p + openPrefix.length] ?? '';
-        if (after === '>' || after === '/' || /\s/.test(after)) {
+      if (source[p] !== '<') continue;
+      if (source[p + 1] === '/') {
+        const ns = skipWs(p + 2), ne = readJsxTagNameEnd(ns), gt = skipWs(ne);
+        if (source[gt] === '>' && source.slice(ns, ne) === tag) { if (depth === 0) return true; depth -= 1; p = gt; }
+      } else {
+        const ne = readJsxTagNameEnd(p + 1), after = source[ne] ?? '';
+        if (source.slice(p + 1, ne) === tag && (after === '>' || after === '/' || after === '<' || /\s/.test(after))) {
           const end = skipBalanced(p, '<', '>');
           if (end > p && !source.startsWith('/>', end - 2)) depth += 1;
           if (end > p) p = end - 1;
@@ -232,31 +232,27 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
 
   const isTsGenericFuncType = (pos: number): boolean => {
     if (source[pos + 1] === '>' || source[pos + 1] === '/') return false;
-    const nameEnd = readIdentAt(source, pos + 1);
-    const afterGt = nameEnd > pos + 1 ? skipBalanced(pos, '<', '>') : -1;
-    const openParen = afterGt >= 0 ? skipWs(afterGt) : -1;
+    let tp = skipWs(pos + 1);
+    for (let m = 0; m < 3; m += 1) {
+      const e = readIdentAt(source, tp), w = source.slice(tp, e);
+      if ((w === 'const' || w === 'in' || w === 'out') && e < length && /\s/.test(source[e]!)) { tp = skipWs(e); continue; }
+      break;
+    }
+    const idEnd = readIdentAt(source, tp), afterId = skipWs(idEnd), chAfter = source[afterId];
+    if (idEnd === tp || !(chAfter === '>' || chAfter === ',' || chAfter === '=' || (afterId > idEnd && source.slice(afterId, readIdentAt(source, afterId)) === 'extends'))) return false;
+    const afterGt = skipBalanced(pos, '<', '>'), openParen = afterGt >= 0 ? skipWs(afterGt) : -1;
     const afterParen = openParen >= 0 && source[openParen] === '(' ? skipBalanced(openParen, '(', ')') : -1;
     if (afterParen < 0) return false;
-    const afterSig = skipWs(afterParen);
+    const afterSig = skipWs(afterParen), tagEnd = readJsxTagNameEnd(pos + 1);
     return (source.startsWith('=>', afterSig) || source[afterSig] === ':')
-      && !hasUnmatchedCloseTag(afterSig, source.slice(pos + 1, nameEnd));
+      && !hasUnmatchedCloseTag(afterSig, source.slice(pos + 1, tagEnd));
   };
 
   const peekJsxTagStart = (pos: number): boolean => {
     if (source[pos + 1] === '>') return true;
-    let scan = readIdentAt(source, pos + 1);
+    let scan = readJsxTagNameEnd(pos + 1);
     if (scan === pos + 1) return false;
-    while (scan < length) {
-      const ch = String.fromCodePoint(source.codePointAt(scan)!);
-      if (!('.:-'.includes(ch) || UNICODE_ID_PART.test(ch))) break;
-      scan += ch.length;
-    }
-    if (source[scan] === '<') {
-      let depth = 1;
-      for (scan += 1; scan < length && depth > 0; scan += 1) {
-        if (source[scan] === '<') depth += 1; else if (source[scan] === '>') depth -= 1; else if (source[scan] === '\n' || source[scan] === ';') return false;
-      }
-    }
+    if (source[scan] === '<') { scan = skipBalanced(scan, '<', '>'); if (scan < 0) return false; }
     if (source[scan] === '>' || source.startsWith('/>', scan)) return true;
     if (!/\s/.test(source[scan] ?? '')) return false;
     while (scan < length && /\s/.test(source[scan]!)) scan += 1;
@@ -266,6 +262,7 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
   };
 
   const continueJsxOpenTag = (): 'self_closing' | 'opened' | 'in_attr_expr' => {
+    let angle = 0;
     while (index < length) {
       const ch = source[index]!;
       if (ch === '\n') { line += 1; index += 1; continue; }
@@ -274,13 +271,19 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
         if (index < length) index += 1;
         continue;
       }
-      if (ch === '{') { index += 1; braceExitStack.push({ depth: braceDepth, mode: 'jsx_attr', savedJsxDepth: jsxTagDepth }); jsxTagDepth = 0; return 'in_attr_expr'; }
+      if (angle === 0 && ch === '{') { index += 1; braceExitStack.push({ depth: braceDepth, mode: 'jsx_attr', savedJsxDepth: jsxTagDepth }); jsxTagDepth = 0; return 'in_attr_expr'; }
+      if (source.startsWith('=>', index)) { index += 2; continue; }
+      if (ch === '<') { angle += 1; index += 1; continue; }
+      if (angle > 0 && ch === '>') { angle -= 1; index += 1; continue; }
       if (source.startsWith('/>', index)) { index += 2; return 'self_closing'; }
       if (ch === '>') { index += 1; jsxTagDepth += 1; return 'opened'; }
       index += 1;
     }
     return 'self_closing';
   };
+
+  const openJsxTag = (): 'self_closing' | 'opened' | 'in_attr_expr' =>
+    source[index] === '>' ? (index += 1, jsxTagDepth += 1, 'opened') : continueJsxOpenTag();
 
   const consumeJsxChildren = (): void => {
     while (index < length && jsxTagDepth > 0) {
@@ -293,12 +296,7 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
         if (--jsxTagDepth === 0) tokens.push({ kind: 'jsx', value: '', line });
         continue;
       }
-      if (ch === '<' && peekJsxTagStart(index)) {
-        index += 1;
-        const out = source[index] === '>' ? (index += 1, jsxTagDepth += 1, 'opened' as const) : continueJsxOpenTag();
-        if (out === 'in_attr_expr') return;
-        continue;
-      }
+      if (ch === '<' && peekJsxTagStart(index)) { index += 1; if (openJsxTag() === 'in_attr_expr') return; continue; }
       index += 1;
     }
   };
@@ -309,19 +307,13 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
     if (/\s/.test(ch) || ch === '\uFEFF') { index += 1; continue; }
     if (source.startsWith('//', index)) { index += 2; while (index < length && source[index] !== '\n') index += 1; continue; }
     if (source.startsWith('/*', index)) {
-      index += 2;
-      while (index < length && !source.startsWith('*/', index)) { if (source[index] === '\n') line += 1; index += 1; }
-      index = Math.min(index + 2, length);
-      continue;
+      for (index += 2; index < length && !source.startsWith('*/', index); index += 1) if (source[index] === '\n') line += 1;
+      index = Math.min(index + 2, length); continue;
     }
-
-    const prevWasControl = lastParenWasControl;
-    lastParenWasControl = false;
+    const prevWasControl = lastParenWasControl; lastParenWasControl = false;
 
     if (ch === '\'' || ch === '"') {
-      const startLine = line;
-      index += 1;
-      let value = '';
+      const startLine = line; index += 1; let value = '';
       while (index < length) {
         const c = source[index]!;
         if (c === '\\') { value += readJsEscape(); continue; }
@@ -329,14 +321,11 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
         if (c === '\n') { line += 1; index += 1; break; }
         value += c; index += 1;
       }
-      tokens.push({ kind: 'string', value, line: startLine });
-      continue;
+      tokens.push({ kind: 'string', value, line: startLine }); continue;
     }
     if (ch === '`') { index += 1; readTemplateChunk(true); continue; }
     if (allowJsx && ch === '<' && canStartExprLiteral(tokens[tokens.length - 1], prevWasControl) && !isTsGenericFuncType(index) && peekJsxTagStart(index)) {
-      const startLine = line;
-      index += 1;
-      const out = source[index] === '>' ? (index += 1, jsxTagDepth += 1, 'opened' as const) : continueJsxOpenTag();
+      const startLine = line; index += 1; const out = openJsxTag();
       if (out === 'self_closing') tokens.push({ kind: 'jsx', value: '', line: startLine });
       else if (out === 'opened') consumeJsxChildren();
       continue;
@@ -348,16 +337,12 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
         if (c === '\n' || c === '\r') break;
         if (c === '\\') { scan += 2; continue; }
         if (c === '[') inClass = true; else if (c === ']') inClass = false;
-        else if (c === '/' && !inClass) { closed = true; scan += 1; while (scan < length && /[A-Za-z]/.test(source[scan]!)) scan += 1; break; }
+        else if (c === '/' && !inClass) { closed = true; for (scan += 1; scan < length && /[A-Za-z]/.test(source[scan]!); scan += 1) { /* flags */ } break; }
         scan += 1;
       }
       if (closed) { tokens.push({ kind: 'regex', value: source.slice(index, scan), line }); index = scan; continue; }
     }
-    if (ch >= '0' && ch <= '9') {
-      const start = index;
-      for (index += 1; index < length && /[0-9A-Za-z_.]/.test(source[index]!); index += 1) { /* scan */ }
-      tokens.push({ kind: 'number', value: source.slice(start, index), line }); continue;
-    }
+    if (ch >= '0' && ch <= '9') { const start = index; for (index += 1; index < length && /[0-9A-Za-z_.]/.test(source[index]!); index += 1) { /* num */ } tokens.push({ kind: 'number', value: source.slice(start, index), line }); continue; }
     const identEnd = readIdentAt(source, index);
     if (identEnd > index) { tokens.push({ kind: 'ident', value: source.slice(index, identEnd), line }); index = identEnd; continue; }
     if (ch === '(') {
@@ -373,11 +358,7 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
         braceExitStack.pop(); jsxTagDepth = topExit.savedJsxDepth; index += 1;
         if (topExit.mode === 'template') readTemplateChunk(false);
         else if (topExit.mode === 'jsx_child') consumeJsxChildren();
-        else {
-          const out = continueJsxOpenTag();
-          if (out === 'self_closing') { if (jsxTagDepth === 0) tokens.push({ kind: 'jsx', value: '', line }); else consumeJsxChildren(); }
-          else if (out === 'opened') consumeJsxChildren();
-        }
+        else { const out = continueJsxOpenTag(); if (out === 'self_closing') { if (jsxTagDepth === 0) tokens.push({ kind: 'jsx', value: '', line }); else consumeJsxChildren(); } else if (out === 'opened') consumeJsxChildren(); }
         continue;
       }
       if (braceDepth > 0) braceDepth -= 1;
@@ -469,11 +450,8 @@ function extractSourceImportsAndLineHints(tokens: readonly Token[]): { readonly 
     if (!skipIndices.has(i)) {
       const nextTok = tokens[i + 1];
       if (tok.kind === 'ident') {
-        if (isMember) {
-          const base = `mem:${recvBefore(i - 2, false)}.${tok.value}`;
-          if (isCallSite(tokens, i)) pushHint(`call:${base}`, tok.line);
-          pushHint(base, tok.line);
-        } else {
+        if (isMember) { const base = `mem:${recvBefore(i - 2, false)}.${tok.value}`; if (isCallSite(tokens, i)) pushHint(`call:${base}`, tok.line); pushHint(base, tok.line); }
+        else {
           if (isCallSite(tokens, i)) pushHint(`call:id:${tok.value}`, tok.line);
           if (!(prev?.kind === 'ident' && (prev.value === 'function' || prev.value === 'const' || prev.value === 'let' || prev.value === 'var' || prev.value === 'class')) && !(nextTok?.kind === 'punct' && (nextTok.value === ':' || nextTok.value === '='))) pushHint(`id:${tok.value}`, tok.line);
         }
@@ -487,52 +465,63 @@ function extractSourceImportsAndLineHints(tokens: readonly Token[]): { readonly 
   return { imports, lineHints };
 }
 
-function resolveMemberBinding(base: SinkBinding | null, prop: string): SinkBinding | null {
-  if (base === null) return null;
-  if (base.kind === 'bun_namespace') return BUN_SINK_EXPORTS[prop] ? { kind: 'sink', name: BUN_SINK_EXPORTS[prop]! } : null;
-  if (base.kind === 'deno_namespace') return prop === 'Command' ? { kind: 'sink', name: 'Deno.Command' } : null;
-  if (base.kind === 'child_process_namespace') return BARE_PROCESS_EXECUTION_SINKS.has(prop) ? { kind: 'sink', name: prop } : null;
-  if (base.kind === 'global_object') {
-    return prop === 'Bun' ? { kind: 'bun_namespace' } : prop === 'Deno' ? { kind: 'deno_namespace' }
-      : BARE_PROCESS_EXECUTION_SINKS.has(prop) ? { kind: 'sink', name: prop } : null;
+const mergeBinding = (a: BindingSet, b: BindingSet): BindingSet => a.size === 0 ? b : b.size === 0 ? a : a === b ? a : new Set([...a, ...b]);
+
+function memberBinding(base: BindingSet, prop: string): BindingSet {
+  if (base.size === 0) return EMPTY_BINDING;
+  let out: Set<string> | null = null;
+  const add = (tag: string): void => { (out ??= new Set()).add(tag); };
+  for (const tag of base) {
+    if (tag === 'ns:bun') { const s = BUN_SINK_EXPORTS[prop]; if (s) add(`sink:${s}`); }
+    else if (tag === 'ns:deno') { if (prop === 'Command') add('sink:Deno.Command'); }
+    else if (tag === 'ns:child_process') { if (BARE_PROCESS_EXECUTION_SINKS.has(prop)) add(`sink:${prop}`); }
+    else if (tag === 'ns:module') { if (prop === 'createRequire') add('fn:createRequire'); }
+    else if (tag === 'ns:global') { if (prop === 'Bun') add('ns:bun'); else if (prop === 'Deno') add('ns:deno'); else if (BARE_PROCESS_EXECUTION_SINKS.has(prop)) add(`sink:${prop}`); }
   }
-  return null;
+  return out ?? EMPTY_BINDING;
 }
 
-const moduleNamespaceBinding = (specifier: string): SinkBinding | null =>
-  specifier === 'bun' ? { kind: 'bun_namespace' }
-    : specifier === 'child_process' || specifier === 'node:child_process' ? { kind: 'child_process_namespace' } : null;
+const moduleNamespaceBinding = (specifier: string): BindingSet =>
+  specifier === 'bun' ? BIND_BUN : specifier === 'child_process' || specifier === 'node:child_process' ? BIND_CHILD_PROCESS
+    : specifier === 'module' || specifier === 'node:module' ? BIND_MODULE : EMPTY_BINDING;
 
-function lookupScope(scope: Scope, name: string): SinkBinding | null {
-  for (let c: Scope | null = scope; c !== null; c = c.parent) { const f = c.bindings.get(name); if (f !== undefined) return f; }
-  return name === 'Bun' ? { kind: 'bun_namespace' } : name === 'Deno' ? { kind: 'deno_namespace' }
-    : name === 'globalThis' ? { kind: 'global_object' } : BARE_PROCESS_EXECUTION_SINKS.has(name) ? { kind: 'sink', name } : null;
+function lookupScope(scope: Scope, name: string): BindingSet {
+  let extra: BindingSet = EMPTY_BINDING;
+  for (let c: Scope | null = scope; c !== null; c = c.parent) {
+    const f = c.bindings.get(name);
+    if (f !== undefined) return mergeBinding(f, extra);
+    const cap = c.captured?.get(name);
+    if (cap !== undefined) extra = mergeBinding(extra, cap);
+  }
+  const g = GLOBAL_BINDINGS[name];
+  return g !== undefined ? mergeBinding(g, extra) : extra;
 }
 
-const hasLocalBinding = (scope: Scope, name: string): boolean => {
-  for (let c: Scope | null = scope; c !== null; c = c.parent) if (c.bindings.has(name)) return true;
-  return false;
-};
-
-const updateScopeBinding = (scope: Scope, name: string, binding: SinkBinding): void => {
-  for (let c: Scope | null = scope; c !== null; c = c.parent) if (c.bindings.has(name)) { c.bindings.set(name, binding); return; }
-};
+function captureBindings(scope: Scope): ReadonlyMap<string, BindingSet> | undefined {
+  const seen = new Set<string>();
+  let captured: Map<string, BindingSet> | undefined;
+  for (let c: Scope | null = scope; c !== null; c = c.parent) {
+    for (const [k, v] of c.bindings) { if (!seen.has(k)) { seen.add(k); if (v.size > 0) (captured ??= new Map()).set(k, v); } }
+    if (c.captured) for (const [k, v] of c.captured) if (!seen.has(k) && v.size > 0) (captured ??= new Map()).set(k, mergeBinding(captured?.get(k) ?? EMPTY_BINDING, v));
+  }
+  return captured;
+}
 
 /** Syntax-directed scope & expression analyzer over clean ES JS from `Bun.Transpiler#transformSync`. */
 function analyzeTranspiledJs(
   jsCode: string,
   collectProcessCalls: boolean,
-): { readonly runtimeImports: readonly { readonly specifier: string; readonly kind: ImportReferenceKind }[]; readonly processCalls: readonly DetectedSinkCall[] } {
+): { readonly runtimeImports: readonly RuntimeImportCall[]; readonly processCalls: readonly DetectedSinkCall[] } {
   const tokens = tokenizeJs(jsCode, false);
-  const runtimeImports: { readonly specifier: string; readonly kind: ImportReferenceKind }[] = [];
+  const runtimeImports: RuntimeImportCall[] = [];
   const processCalls: DetectedSinkCall[] = [];
   const deferredBodies: Array<{ readonly scope: Scope; readonly start: number; readonly end: number }> = [];
-  let pos = 0, limit = tokens.length;
+  let pos = 0, limit = tokens.length, weakDepth = 0;
+  let activeRootScope: Scope | null = null;
 
   const peek = (offset = 0): Token | undefined => tokens[pos + offset];
   const isPunct = (value: string, offset = 0): boolean => peek(offset)?.kind === 'punct' && peek(offset)!.value === value;
   const isIdent = (value: string, offset = 0): boolean => peek(offset)?.kind === 'ident' && peek(offset)!.value === value;
-
   const matchClose = (openVal: string, closeVal: string, start = pos): number => {
     let depth = 0;
     for (let i = start; i < limit; i += 1) {
@@ -543,75 +532,76 @@ function analyzeTranspiledJs(
     return limit;
   };
   const withBound = <T>(bound: number, fn: () => T): T => { const prev = limit; limit = bound; try { return fn(); } finally { limit = prev; } };
+  const inDelimited = (open: string, close: string, fn: () => void): void => { const c = matchClose(open, close); pos += 1; withBound(c, fn); pos = Math.min(c + 1, limit); };
 
-  type ExprVal = { readonly binding: SinkBinding | null; readonly hintKey: string; readonly recv: string; readonly identName?: string };
-  const NONE: ExprVal = { binding: null, hintKey: '', recv: '' };
+  type ScopeSnapshot = Map<Scope, Map<string, BindingSet>>;
+  const snapshotScopes = (scope: Scope): ScopeSnapshot => { const s: ScopeSnapshot = new Map(); for (let c: Scope | null = scope; c !== null; c = c.parent) s.set(c, new Map(c.bindings)); return s; };
+  const restoreScopes = (snap: ScopeSnapshot): void => { for (const [s, saved] of snap) { s.bindings.clear(); for (const [k, v] of saved) s.bindings.set(k, v); } };
+  const mergeScopes = (snap: ScopeSnapshot): void => { for (const [s, saved] of snap) for (const [k, v] of saved) { const cur = s.bindings.get(k); s.bindings.set(k, cur !== undefined ? mergeBinding(cur, v) : v); } };
+  const isInsideActiveRoot = (target: Scope): boolean => { if (activeRootScope === null) return true; for (let c: Scope | null = target; c !== null; c = c.parent) if (c === activeRootScope) return true; return false; };
+  const updateScopeBinding = (scope: Scope, name: string, binding: BindingSet, weak = false): void => {
+    for (let c: Scope | null = scope; c !== null; c = c.parent) {
+      const prev = c.bindings.get(name);
+      if (prev !== undefined) { c.bindings.set(name, weak || weakDepth > 0 || !isInsideActiveRoot(c) ? mergeBinding(prev, binding) : binding); return; }
+    }
+  };
+  const emitSinkCalls = (binding: BindingSet, hintKey: string): void => {
+    if (!collectProcessCalls || binding.size === 0) return;
+    const sinks: string[] = [];
+    for (const tag of binding) if (tag.startsWith('sink:')) sinks.push(tag.slice(5));
+    if (sinks.length > 0) processCalls.push({ sinks, hintKey });
+  };
+  const parseFunctionBody = (fnScope: Scope): void => {
+    if (isPunct('{')) { const c = matchClose('{', '}'); deferredBodies.push({ scope: fnScope, start: pos + 1, end: c }); pos = Math.min(c + 1, limit); }
+    else { const prevRoot = activeRootScope; activeRootScope = fnScope; try { parseExpression(fnScope, false); } finally { activeRootScope = prevRoot; } }
+  };
 
-  const scanExprSpan = (scope: Scope, stop: number): void => withBound(stop, () => {
-    while (pos < limit) { const b = pos; parseExpression(scope, true); if (pos === b) pos += 1; }
-  });
+  type ExprVal = { readonly binding: BindingSet; readonly hintKey: string; readonly recv: string; readonly identName?: string };
+  const NONE: ExprVal = { binding: EMPTY_BINDING, hintKey: '', recv: '' };
+  const scanExprSpan = (scope: Scope): void => { while (pos < limit) { const b = pos; parseExpression(scope, true); if (pos === b) pos += 1; } };
+  const scanCommaExprs = (scope: Scope): void => { while (pos < limit) { const b = pos; if (isPunct(',')) { pos += 1; continue; } if (isPunct('...')) pos += 1; parseExpression(scope, false); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; } };
 
-  const scanCommaExprs = (scope: Scope, stop: number): void => withBound(stop, () => {
-    while (pos < limit) { const b = pos; if (isPunct(',')) { pos += 1; continue; } if (isPunct('...')) pos += 1; parseExpression(scope, false); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; }
-  });
-
-  const bindPattern = (scope: Scope, sourceBinding: SinkBinding | null): void => {
+  const bindPattern = (scope: Scope, sourceBinding: BindingSet): void => {
     if (isPunct('...')) pos += 1;
     const tok = peek();
     if (!tok || pos >= limit) return;
-    if (tok.kind === 'ident') { scope.bindings.set(tok.value, sourceBinding ?? { kind: 'local' }); pos += 1; }
+    if (tok.kind === 'ident') { scope.bindings.set(tok.value, sourceBinding); pos += 1; }
     else if (isPunct('{')) {
-      const close = matchClose('{', '}'); pos += 1;
-      withBound(close, () => {
+      inDelimited('{', '}', () => {
         while (pos < limit) {
           const b = pos;
-          if (isPunct('...')) { pos += 1; bindPattern(scope, null); }
+          if (isPunct('...')) { pos += 1; bindPattern(scope, EMPTY_BINDING); }
           else {
             let propName: string | null = null;
             if (isPunct('[')) {
               const cb = matchClose('[', ']');
               if (cb === pos + 2 && (tokens[pos + 1]?.kind === 'string' || tokens[pos + 1]?.kind === 'template')) propName = tokens[pos + 1]!.value;
-              pos += 1; scanExprSpan(scope, cb); pos = Math.min(cb + 1, limit);
+              inDelimited('[', ']', () => scanExprSpan(scope));
             } else if (peek()?.kind === 'ident' || peek()?.kind === 'string' || peek()?.kind === 'number') { propName = peek()!.value; pos += 1; }
             else { pos += 1; continue; }
-            const member = propName !== null ? resolveMemberBinding(sourceBinding, propName) : null;
+            const member = propName !== null ? memberBinding(sourceBinding, propName) : EMPTY_BINDING;
             if (isPunct(':')) { pos += 1; bindPattern(scope, member); }
-            else if (propName !== null) scope.bindings.set(propName, member ?? { kind: 'local' });
+            else if (propName !== null) scope.bindings.set(propName, member);
           }
           if (isPunct('=')) { pos += 1; parseExpression(scope, false); }
           if (isPunct(',')) pos += 1;
           if (pos === b) pos += 1;
         }
       });
-      pos = Math.min(close + 1, limit);
     } else if (isPunct('[')) {
-      const close = matchClose('[', ']'); pos += 1;
-      withBound(close, () => {
-        while (pos < limit) {
-          const b = pos;
-          if (isPunct(',')) { pos += 1; continue; }
-          bindPattern(scope, null);
-          if (isPunct('=')) { pos += 1; parseExpression(scope, false); }
-          if (isPunct(',')) pos += 1;
-          if (pos === b) pos += 1;
-        }
+      inDelimited('[', ']', () => {
+        while (pos < limit) { const b = pos; if (isPunct(',')) { pos += 1; continue; } bindPattern(scope, EMPTY_BINDING); if (isPunct('=')) { pos += 1; parseExpression(scope, false); } if (isPunct(',')) pos += 1; if (pos === b) pos += 1; }
       });
-      pos = Math.min(close + 1, limit);
     }
     if (pos < limit && isPunct('=')) { pos += 1; parseExpression(scope, false); }
   };
 
   const deferFunction = (parentScope: Scope, bindName?: string): void => {
-    const fnScope: Scope = { bindings: new Map(), parent: parentScope };
-    if (bindName) fnScope.bindings.set(bindName, { kind: 'local' });
-    if (isPunct('(')) {
-      const close = matchClose('(', ')'); pos += 1;
-      withBound(close, () => { while (pos < limit) { const b = pos; bindPattern(fnScope, null); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; } });
-      pos = Math.min(close + 1, limit);
-    }
+    const fnScope: Scope = { bindings: new Map(), parent: parentScope, captured: captureBindings(parentScope) };
+    if (bindName) fnScope.bindings.set(bindName, EMPTY_BINDING);
+    if (isPunct('(')) inDelimited('(', ')', () => { while (pos < limit) { const b = pos; bindPattern(fnScope, EMPTY_BINDING); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; } });
     if (isPunct('=>')) pos += 1;
-    if (isPunct('{')) { const close = matchClose('{', '}'); deferredBodies.push({ scope: fnScope, start: pos + 1, end: close }); pos = Math.min(close + 1, limit); }
-    else parseExpression(fnScope, false);
+    parseFunctionBody(fnScope);
   };
 
   const skipMemberModifiers = (allowStatic: boolean): void => {
@@ -627,18 +617,17 @@ function analyzeTranspiledJs(
   const parseClassBody = (parentScope: Scope): void => {
     if (isIdent('extends')) { pos += 1; parseExpression(parentScope, false); }
     if (!isPunct('{')) return;
-    const close = matchClose('{', '}'); pos += 1;
-    withBound(close, () => {
+    inDelimited('{', '}', () => {
       while (pos < limit) {
         const b = pos;
         if (isPunct(';')) { pos += 1; continue; }
         if (isIdent('static') && isPunct('{', 1)) {
           pos += 1; const sb = matchClose('{', '}');
-          deferredBodies.push({ scope: { bindings: new Map(), parent: parentScope }, start: pos + 1, end: sb });
+          deferredBodies.push({ scope: { bindings: new Map(), parent: parentScope, captured: captureBindings(parentScope) }, start: pos + 1, end: sb });
           pos = Math.min(sb + 1, limit); continue;
         }
         skipMemberModifiers(true);
-        if (isPunct('[')) { const cb = matchClose('[', ']'); pos += 1; scanExprSpan(parentScope, cb); pos = Math.min(cb + 1, limit); }
+        if (isPunct('[')) inDelimited('[', ']', () => scanExprSpan(parentScope));
         else if (peek()?.kind === 'ident' || peek()?.kind === 'string' || peek()?.kind === 'number' || isPunct('#')) { if (isPunct('#')) pos += 1; if (pos < limit) pos += 1; }
         else { pos += 1; continue; }
         if (isPunct('(')) deferFunction(parentScope);
@@ -646,7 +635,6 @@ function analyzeTranspiledJs(
         if (pos === b) pos += 1;
       }
     });
-    pos = Math.min(close + 1, limit);
   };
 
   const isArrowStart = (): boolean => {
@@ -658,12 +646,7 @@ function analyzeTranspiledJs(
   };
 
   const parseTemplateRest = (scope: Scope): void => {
-    while (pos < limit) {
-      parseExpression(scope, true);
-      if (peek()?.kind === 'template_middle') { pos += 1; continue; }
-      if (peek()?.kind === 'template_tail') pos += 1;
-      break;
-    }
+    while (pos < limit) { parseExpression(scope, true); if (peek()?.kind === 'template_middle') { pos += 1; continue; } if (peek()?.kind === 'template_tail') pos += 1; break; }
   };
 
   const parsePrimary = (scope: Scope): ExprVal => {
@@ -672,58 +655,47 @@ function analyzeTranspiledJs(
     if (isArrowStart()) {
       if (isIdent('async')) pos += 1;
       if (peek()?.kind === 'ident' && isPunct('=>', 1)) {
-        const fnScope: Scope = { bindings: new Map([[peek()!.value, { kind: 'local' }]]), parent: scope };
-        pos += 2;
-        if (isPunct('{')) { const c = matchClose('{', '}'); deferredBodies.push({ scope: fnScope, start: pos + 1, end: c }); pos = Math.min(c + 1, limit); }
-        else parseExpression(fnScope, false);
-        return NONE;
+        const fnScope: Scope = { bindings: new Map([[peek()!.value, EMPTY_BINDING]]), parent: scope, captured: captureBindings(scope) };
+        pos += 2; parseFunctionBody(fnScope); return NONE;
       }
       deferFunction(scope); return NONE;
     }
     if ((isIdent('async') && isIdent('function', 1)) || isIdent('function')) {
       if (isIdent('async')) pos += 1;
-      pos += 1;
-      if (isPunct('*')) pos += 1;
+      pos += 1; if (isPunct('*')) pos += 1;
       const fnName = peek()?.kind === 'ident' ? (pos += 1, tokens[pos - 1]!.value) : undefined;
       deferFunction(scope, fnName); return NONE;
     }
     if (isIdent('class')) {
-      pos += 1;
-      const classScope: Scope = { bindings: new Map(), parent: scope };
-      if (peek()?.kind === 'ident' && !isIdent('extends')) { classScope.bindings.set(peek()!.value, { kind: 'local' }); pos += 1; }
+      pos += 1; const classScope: Scope = { bindings: new Map(), parent: scope };
+      if (peek()?.kind === 'ident' && !isIdent('extends')) { classScope.bindings.set(peek()!.value, EMPTY_BINDING); pos += 1; }
       parseClassBody(classScope); return NONE;
     }
     if (isIdent('new')) {
       if (isPunct('.', 1)) { pos += 3; return NONE; }
-      pos += 1;
-      const ctor = parseMemberChain(scope, false);
-      if (collectProcessCalls && ctor.binding?.kind === 'sink') processCalls.push({ sink: ctor.binding.name, hintKey: ctor.hintKey });
-      if (isPunct('(')) { const c = matchClose('(', ')'); pos += 1; scanCommaExprs(scope, c); pos = Math.min(c + 1, limit); }
+      pos += 1; const ctor = parseMemberChain(scope, false);
+      emitSinkCalls(ctor.binding, ctor.hintKey);
+      if (isPunct('(')) inDelimited('(', ')', () => scanCommaExprs(scope));
       return NONE;
     }
     if (isIdent('await') || isIdent('typeof') || isIdent('void') || isIdent('delete') || isIdent('yield')) {
-      const keep = isIdent('await'); pos += 1;
-      if (isPunct('*')) pos += 1;
-      const inner = parseUnaryAndPostfix(scope);
-      return keep ? inner : NONE;
+      const keep = isIdent('await'); pos += 1; if (isPunct('*')) pos += 1;
+      const inner = parseUnaryAndPostfix(scope); return keep ? inner : NONE;
     }
     if (isPunct('(')) {
-      const close = matchClose('(', ')'); pos += 1;
       let last: ExprVal = NONE;
-      withBound(close, () => { while (pos < limit) { const b = pos; last = parseExpression(scope, false); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; } });
-      pos = Math.min(close + 1, limit);
+      inDelimited('(', ')', () => { while (pos < limit) { const b = pos; last = parseExpression(scope, false); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; } });
       return { binding: last.binding, hintKey: last.hintKey, recv: '' };
     }
-    if (isPunct('[')) { const c = matchClose('[', ']'); pos += 1; scanCommaExprs(scope, c); pos = Math.min(c + 1, limit); return NONE; }
+    if (isPunct('[')) { inDelimited('[', ']', () => scanCommaExprs(scope)); return NONE; }
     if (isPunct('{')) {
-      const close = matchClose('{', '}'); pos += 1;
-      withBound(close, () => {
+      inDelimited('{', '}', () => {
         while (pos < limit) {
           const b = pos;
           if (isPunct('...')) { pos += 1; parseExpression(scope, false); }
           else {
             skipMemberModifiers(false);
-            if (isPunct('[')) { const cb = matchClose('[', ']'); pos += 1; scanExprSpan(scope, cb); pos = Math.min(cb + 1, limit); }
+            if (isPunct('[')) inDelimited('[', ']', () => scanExprSpan(scope));
             else if (peek()?.kind === 'ident' || peek()?.kind === 'string' || peek()?.kind === 'number') pos += 1;
             else { pos += 1; continue; }
             if (isPunct('(')) deferFunction(scope);
@@ -733,7 +705,7 @@ function analyzeTranspiledJs(
           if (pos === b) pos += 1;
         }
       });
-      pos = Math.min(close + 1, limit); return NONE;
+      return NONE;
     }
     if (tok.kind === 'template_head') { pos += 1; parseTemplateRest(scope); return NONE; }
     if (tok.kind === 'ident') { pos += 1; return { binding: lookupScope(scope, tok.value), hintKey: `id:${tok.value}`, recv: tok.value, identName: tok.value }; }
@@ -742,39 +714,36 @@ function analyzeTranspiledJs(
 
   const parseMemberChain = (scope: Scope, allowCalls: boolean): ExprVal => {
     const startToken = peek();
-    let current = parsePrimary(scope);
-    let isBareImport = startToken?.kind === 'ident' && startToken.value === 'import';
-    let isBareRequire = startToken?.kind === 'ident' && startToken.value === 'require' && !hasLocalBinding(scope, 'require');
-
+    let current = parsePrimary(scope), isBareImport = startToken?.kind === 'ident' && startToken.value === 'import';
     while (pos < limit) {
       if ((isPunct('.') || isPunct('?.')) && peek(1)?.kind === 'ident') {
         const prop = peek(1)!.value; pos += 2;
-        current = { binding: resolveMemberBinding(current.binding, prop), hintKey: `mem:${current.recv}.${prop}`, recv: prop };
+        current = { binding: memberBinding(current.binding, prop), hintKey: `mem:${current.recv}.${prop}`, recv: prop };
       } else if (isPunct('[') || (isPunct('?.') && isPunct('[', 1))) {
         if (isPunct('?.')) pos += 1;
         const close = matchClose('[', ']');
         const lit = close === pos + 2 && (tokens[pos + 1]?.kind === 'string' || tokens[pos + 1]?.kind === 'template') ? tokens[pos + 1]!.value : null;
-        pos += 1; scanExprSpan(scope, close); pos = Math.min(close + 1, limit);
-        current = { binding: lit !== null ? resolveMemberBinding(current.binding, lit) : null, hintKey: lit !== null ? `key:${current.recv}.${lit}` : current.hintKey, recv: '' };
+        inDelimited('[', ']', () => scanExprSpan(scope));
+        current = { binding: lit !== null ? memberBinding(current.binding, lit) : EMPTY_BINDING, hintKey: lit !== null ? `key:${current.recv}.${lit}` : current.hintKey, recv: '' };
       } else if (allowCalls && (isPunct('(') || (isPunct('?.') && isPunct('(', 1)))) {
         if (isPunct('?.')) pos += 1;
-        const close = matchClose('(', ')');
-        const firstArg = tokens[pos + 1];
+        const close = matchClose('(', ')'), firstArg = tokens[pos + 1];
         const firstArgLit = (firstArg?.kind === 'string' || firstArg?.kind === 'template')
           && (pos + 2 === close || (tokens[pos + 2]?.kind === 'punct' && tokens[pos + 2]!.value === ',')) ? firstArg.value : null;
-        let callBinding: SinkBinding | null = null;
-        if (isBareImport && firstArgLit !== null) { runtimeImports.push({ specifier: firstArgLit, kind: 'dynamic-import' }); callBinding = moduleNamespaceBinding(firstArgLit); }
-        else if (isBareRequire && firstArgLit !== null) { runtimeImports.push({ specifier: firstArgLit, kind: 'require-call' }); callBinding = moduleNamespaceBinding(firstArgLit); }
-        else if (collectProcessCalls && current.binding?.kind === 'sink') processCalls.push({ sink: current.binding.name, hintKey: current.hintKey });
-        pos += 1; scanCommaExprs(scope, close); pos = Math.min(close + 1, limit);
-        current = { binding: callBinding, hintKey: '', recv: '' };
+        let callBinding: BindingSet = EMPTY_BINDING, nextHint = '';
+        if (isBareImport && firstArgLit !== null) { runtimeImports.push({ specifier: firstArgLit, kind: 'dynamic-import' }); callBinding = mergeBinding(callBinding, moduleNamespaceBinding(firstArgLit)); }
+        if (current.binding.has('fn:require') && firstArgLit !== null) { runtimeImports.push({ specifier: firstArgLit, kind: 'require-call', hintKey: current.hintKey }); callBinding = mergeBinding(callBinding, moduleNamespaceBinding(firstArgLit)); }
+        if (current.binding.has('fn:createRequire')) { callBinding = mergeBinding(callBinding, BIND_REQUIRE); nextHint = current.hintKey; }
+        emitSinkCalls(current.binding, current.hintKey);
+        inDelimited('(', ')', () => scanCommaExprs(scope));
+        current = { binding: callBinding, hintKey: nextHint, recv: '' };
       } else if (allowCalls && (peek()?.kind === 'template' || peek()?.kind === 'template_head')) {
-        if (collectProcessCalls && current.binding?.kind === 'sink') processCalls.push({ sink: current.binding.name, hintKey: current.hintKey });
+        emitSinkCalls(current.binding, current.hintKey);
         const isHead = peek()!.kind === 'template_head'; pos += 1;
         if (isHead) parseTemplateRest(scope);
         current = NONE;
       } else break;
-      isBareImport = false; isBareRequire = false;
+      isBareImport = false;
     }
     return current;
   };
@@ -793,11 +762,27 @@ function analyzeTranspiledJs(
       if (!tok || tok.kind === 'template_middle' || tok.kind === 'template_tail') break;
       if (tok.kind === 'punct' && (tok.value === ';' || tok.value === ')' || tok.value === ']' || tok.value === '}' || tok.value === ':')) break;
       if (tok.kind === 'punct' && tok.value === ',') { if (!allowComma) break; pos += 1; result = parseUnaryAndPostfix(scope); continue; }
-      if (tok.kind === 'punct' && tok.value === '?') { pos += 1; parseExpression(scope, true); if (isPunct(':')) { pos += 1; parseExpression(scope, false); } result = NONE; continue; }
-      if (tok.kind === 'punct' && tok.value === '=') {
-        pos += 1; const rhs = parseExpression(scope, false);
-        if (result.identName) updateScopeBinding(scope, result.identName, rhs.binding ?? { kind: 'local' });
-        result = rhs; continue;
+      if (tok.kind === 'punct' && tok.value === '?') {
+        pos += 1; const pre = snapshotScopes(scope), whenTrue = parseExpression(scope, true), afterTrue = snapshotScopes(scope);
+        restoreScopes(pre);
+        const whenFalse = isPunct(':') ? (pos += 1, parseExpression(scope, false)) : NONE;
+        mergeScopes(afterTrue);
+        result = { binding: mergeBinding(whenTrue.binding, whenFalse.binding), hintKey: whenTrue.binding.size > 0 ? whenTrue.hintKey : whenFalse.hintKey, recv: '' };
+        continue;
+      }
+      if (tok.kind === 'punct' && (tok.value === '=' || tok.value === '&&=' || tok.value === '||=' || tok.value === '??=')) {
+        const isCond = tok.value !== '='; pos += 1;
+        const pre = isCond ? snapshotScopes(scope) : null, rhs = parseExpression(scope, false);
+        if (pre !== null) mergeScopes(pre);
+        if (result.identName) updateScopeBinding(scope, result.identName, rhs.binding, isCond);
+        result = isCond ? { binding: mergeBinding(result.binding, rhs.binding), hintKey: rhs.binding.size > 0 ? rhs.hintKey : result.hintKey, recv: '' } : rhs;
+        continue;
+      }
+      if (tok.kind === 'punct' && (tok.value === '&&' || tok.value === '||' || tok.value === '??')) {
+        pos += 1; const pre = snapshotScopes(scope), rhs = parseUnaryAndPostfix(scope);
+        mergeScopes(pre);
+        result = { binding: mergeBinding(result.binding, rhs.binding), hintKey: rhs.binding.size > 0 ? rhs.hintKey : result.hintKey, recv: '' };
+        continue;
       }
       if ((tok.kind === 'punct' || tok.kind === 'ident') && BINARY_OPS.has(tok.value)) { pos += 1; parseUnaryAndPostfix(scope); result = NONE; continue; }
       break;
@@ -812,22 +797,19 @@ function analyzeTranspiledJs(
     const named: Array<{ imported: string; local: string }> = [];
     while (pos < limit && !isPunct(';')) {
       if (isIdent('from') && peek(1)?.kind === 'string') {
-        const spec = peek(1)!.value; pos += 2;
-        runtimeImports.push({ specifier: spec, kind: 'import-statement' });
+        const spec = peek(1)!.value; pos += 2; runtimeImports.push({ specifier: spec, kind: 'import-statement' });
         const nsBinding = moduleNamespaceBinding(spec);
-        if (defaultLocal) scope.bindings.set(defaultLocal, nsBinding ?? { kind: 'local' });
-        if (nsLocal) scope.bindings.set(nsLocal, nsBinding ?? { kind: 'local' });
-        for (const item of named) scope.bindings.set(item.local, resolveMemberBinding(nsBinding, item.imported) ?? { kind: 'local' });
+        if (defaultLocal) scope.bindings.set(defaultLocal, nsBinding);
+        if (nsLocal) scope.bindings.set(nsLocal, nsBinding);
+        for (const item of named) scope.bindings.set(item.local, memberBinding(nsBinding, item.imported));
         return;
       }
       if (isPunct('*') && isIdent('as', 1) && peek(2)?.kind === 'ident') { nsLocal = peek(2)!.value; pos += 3; }
       else if (isPunct('{')) {
         for (pos += 1; pos < limit && !isPunct('}'); ) {
           const impTok = peek();
-          if (impTok?.kind === 'ident' || impTok?.kind === 'string') {
-            pos += 1;
-            named.push({ imported: impTok.value, local: isIdent('as') && peek(1)?.kind === 'ident' ? (pos += 2, tokens[pos - 1]!.value) : impTok.value });
-          } else pos += 1;
+          if (impTok?.kind === 'ident' || impTok?.kind === 'string') { pos += 1; named.push({ imported: impTok.value, local: isIdent('as') && peek(1)?.kind === 'ident' ? (pos += 2, tokens[pos - 1]!.value) : impTok.value }); }
+          else pos += 1;
           if (isPunct(',')) pos += 1;
         }
         if (isPunct('}')) pos += 1;
@@ -842,12 +824,10 @@ function analyzeTranspiledJs(
     if (isIdent('export')) {
       pos += 1;
       if (isIdent('default')) {
-        pos += 1;
-        if ((isIdent('async') && isIdent('function', 1)) || isIdent('function') || isIdent('class')) return;
+        pos += 1; if ((isIdent('async') && isIdent('function', 1)) || isIdent('function') || isIdent('class')) return;
         parseExpression(scope, true);
       } else if (isPunct('*')) {
-        pos += 1;
-        if (isIdent('as') && (peek(1)?.kind === 'ident' || peek(1)?.kind === 'string')) pos += 2;
+        pos += 1; if (isIdent('as') && (peek(1)?.kind === 'ident' || peek(1)?.kind === 'string')) pos += 2;
         if (isIdent('from') && peek(1)?.kind === 'string') { runtimeImports.push({ specifier: peek(1)!.value, kind: 'import-statement' }); pos += 2; }
       } else if (isPunct('{')) {
         pos = Math.min(matchClose('{', '}') + 1, limit);
@@ -859,18 +839,14 @@ function analyzeTranspiledJs(
       pos += 1;
       while (pos < limit && !isPunct(';')) {
         const patStart = pos;
-        if (peek()?.kind === 'ident' && isPunct('=', 1)) {
-          const name = peek()!.value; pos += 2;
-          scope.bindings.set(name, parseExpression(scope, false).binding ?? { kind: 'local' });
-        } else if (isPunct('{') || isPunct('[')) {
+        if (peek()?.kind === 'ident' && isPunct('=', 1)) { const name = peek()!.value; pos += 2; scope.bindings.set(name, parseExpression(scope, false).binding); }
+        else if (isPunct('{') || isPunct('[')) {
           const close = matchClose(peek()!.value, isPunct('{') ? '}' : ']');
           if (tokens[close + 1]?.kind === 'punct' && tokens[close + 1]!.value === '=') {
-            const saved = pos; pos = close + 2;
-            const initBinding = parseExpression(scope, false).binding;
-            const afterInit = pos; pos = saved;
-            bindPattern(scope, initBinding); pos = afterInit;
-          } else bindPattern(scope, null);
-        } else bindPattern(scope, null);
+            const saved = pos; pos = close + 2; const initBinding = parseExpression(scope, false).binding, afterInit = pos;
+            pos = saved; bindPattern(scope, initBinding); pos = afterInit;
+          } else bindPattern(scope, EMPTY_BINDING);
+        } else bindPattern(scope, EMPTY_BINDING);
         if (pos === patStart) pos += 1;
         if (isPunct(',')) pos += 1; else break;
       }
@@ -879,39 +855,50 @@ function analyzeTranspiledJs(
     }
     if ((isIdent('async') && isIdent('function', 1)) || isIdent('function')) {
       if (isIdent('async')) pos += 1;
-      pos += 1;
-      if (isPunct('*')) pos += 1;
-      if (peek()?.kind === 'ident') { scope.bindings.set(peek()!.value, { kind: 'local' }); pos += 1; }
+      pos += 1; if (isPunct('*')) pos += 1;
+      if (peek()?.kind === 'ident') { scope.bindings.set(peek()!.value, EMPTY_BINDING); pos += 1; }
       deferFunction(scope); return;
     }
-    if (isIdent('class')) {
-      pos += 1;
-      if (peek()?.kind === 'ident' && !isIdent('extends')) { scope.bindings.set(peek()!.value, { kind: 'local' }); pos += 1; }
-      parseClassBody(scope); return;
-    }
+    if (isIdent('class')) { pos += 1; if (peek()?.kind === 'ident' && !isIdent('extends')) { scope.bindings.set(peek()!.value, EMPTY_BINDING); pos += 1; } parseClassBody(scope); return; }
     if (isPunct('{')) { const c = matchClose('{', '}'); parseStatementList({ bindings: new Map(), parent: scope }, pos + 1, c); pos = Math.min(c + 1, limit); return; }
     if (isIdent('for') || isIdent('catch')) {
-      const isCatch = isIdent('catch'); pos += 1;
-      if (!isCatch && isIdent('await')) pos += 1;
-      const inner: Scope = { bindings: new Map(), parent: scope };
+      const isCatch = isIdent('catch'); pos += 1; if (!isCatch && isIdent('await')) pos += 1;
+      const pre = isCatch ? null : snapshotScopes(scope), inner: Scope = { bindings: new Map(), parent: scope };
       if (isPunct('(')) {
-        const c = matchClose('(', ')');
-        if (isCatch) { pos += 1; withBound(c, () => { while (pos < limit) { const b = pos; bindPattern(inner, null); if (pos === b) pos += 1; } }); }
-        else parseStatementList(inner, pos + 1, c);
-        pos = Math.min(c + 1, limit);
+        if (isCatch) inDelimited('(', ')', () => { while (pos < limit) { const b = pos; bindPattern(inner, EMPTY_BINDING); if (pos === b) pos += 1; } });
+        else { const c = matchClose('(', ')'); parseStatementList(inner, pos + 1, c); pos = Math.min(c + 1, limit); }
       }
       if (isPunct('{')) { const c = matchClose('{', '}'); parseStatementList(inner, pos + 1, c); pos = Math.min(c + 1, limit); }
       else if (!isCatch && pos < limit) parseOneStatement(inner);
+      if (pre !== null) mergeScopes(pre);
       return;
     }
     if (isIdent('if') || isIdent('while') || isIdent('with') || isIdent('switch')) {
-      const isIf = isIdent('if'); pos += 1;
-      if (isPunct('(')) { const c = matchClose('(', ')'); pos += 1; scanExprSpan(scope, c); pos = Math.min(c + 1, limit); }
-      if (pos < limit) parseOneStatement(scope);
-      if (isIf && isIdent('else')) { pos += 1; if (pos < limit) parseOneStatement(scope); }
+      const kw = peek()!.value; pos += 1;
+      if (isPunct('(')) inDelimited('(', ')', () => scanExprSpan(scope));
+      if (kw === 'if') {
+        const pre = snapshotScopes(scope);
+        if (pos < limit) parseOneStatement(scope);
+        if (isIdent('else')) { const afterThen = snapshotScopes(scope); restoreScopes(pre); pos += 1; if (pos < limit) parseOneStatement(scope); mergeScopes(afterThen); }
+        else mergeScopes(pre);
+      } else if (kw === 'switch') { weakDepth += 1; try { if (pos < limit) parseOneStatement(scope); } finally { weakDepth -= 1; } }
+      else { const pre = kw === 'while' ? snapshotScopes(scope) : null; if (pos < limit) parseOneStatement(scope); if (pre !== null) mergeScopes(pre); }
       return;
     }
-    if (isIdent('else') || isIdent('do') || isIdent('try') || isIdent('finally') || isIdent('default') || isIdent('debugger') || isIdent('break') || isIdent('continue') || isIdent('case') || isIdent('return') || isIdent('throw')) {
+    if (isIdent('try')) {
+      pos += 1; const pre = snapshotScopes(scope);
+      if (isPunct('{')) { const c = matchClose('{', '}'); parseStatementList({ bindings: new Map(), parent: scope }, pos + 1, c); pos = Math.min(c + 1, limit); }
+      if (isIdent('catch')) { const afterTry = snapshotScopes(scope); mergeScopes(pre); parseOneStatement(scope); mergeScopes(afterTry); } else mergeScopes(pre);
+      if (isIdent('finally')) { pos += 1; if (pos < limit) parseOneStatement(scope); }
+      return;
+    }
+    if (isIdent('do')) {
+      pos += 1; if (pos < limit) parseOneStatement(scope);
+      if (isIdent('while')) { pos += 1; if (isPunct('(')) inDelimited('(', ')', () => scanExprSpan(scope)); }
+      if (isPunct(';')) pos += 1;
+      return;
+    }
+    if (isIdent('else') || isIdent('finally') || isIdent('default') || isIdent('debugger') || isIdent('break') || isIdent('continue') || isIdent('case') || isIdent('return') || isIdent('throw')) {
       const takesExpr = isIdent('case') || isIdent('return') || isIdent('throw'), takesLabel = isIdent('break') || isIdent('continue');
       pos += 1;
       if (takesExpr && !isPunct(';') && !isPunct('}') && !isPunct(':')) parseExpression(scope, true);
@@ -920,10 +907,7 @@ function analyzeTranspiledJs(
       return;
     }
     if (peek()?.kind === 'ident' && isPunct(':', 1)) { pos += 2; return; }
-    const before = pos;
-    parseExpression(scope, true);
-    if (pos === before) pos += 1;
-    if (isPunct(';')) pos += 1;
+    const before = pos; parseExpression(scope, true); if (pos === before) pos += 1; if (isPunct(';')) pos += 1;
   };
 
   const parseStatementList = (scope: Scope, start: number, end: number): void => {
@@ -943,9 +927,9 @@ function analyzeTranspiledJs(
           scan = matchClose(t.value, t.value === '{' ? '}' : t.value === '(' ? ')' : ']', scan);
         } else if (t.kind === 'ident' && t.value === 'function' && isDeclStart(scan, true)) {
           const nIdx = tokens[scan + 1]?.value === '*' ? scan + 2 : scan + 1;
-          if (tokens[nIdx]?.kind === 'ident') scope.bindings.set(tokens[nIdx]!.value, { kind: 'local' });
+          if (tokens[nIdx]?.kind === 'ident') scope.bindings.set(tokens[nIdx]!.value, EMPTY_BINDING);
         } else if (t.kind === 'ident' && t.value === 'class' && isDeclStart(scan, false) && tokens[scan + 1]?.kind === 'ident' && tokens[scan + 1]!.value !== 'extends') {
-          scope.bindings.set(tokens[scan + 1]!.value, { kind: 'local' });
+          scope.bindings.set(tokens[scan + 1]!.value, EMPTY_BINDING);
         }
       }
       pos = start;
@@ -957,8 +941,10 @@ function analyzeTranspiledJs(
   parseStatementList({ bindings: new Map(), parent: null }, 0, tokens.length);
   for (let i = 0; i < deferredBodies.length; i += 1) {
     const body = deferredBodies[i]!;
+    activeRootScope = body.scope;
     parseStatementList(body.scope, body.start, body.end);
   }
+  activeRootScope = null;
   return { runtimeImports, processCalls };
 }
 
@@ -1000,9 +986,7 @@ export function runCodeBoundariesCheck(input: { readonly cwd: string }): { reado
     const processCalls: CodeBoundariesProcessCall[] = [];
 
     for (const file of files) {
-      const source = readFileSync(resolve(repoRoot, file), 'utf8');
-      const loader = loaderForFile(file);
-      const transpiler = TRANSPILERS[loader];
+      const source = readFileSync(resolve(repoRoot, file), 'utf8'), loader = loaderForFile(file), transpiler = TRANSPILERS[loader];
       let scannedByTranspiler, transpiledJs: string;
       try { scannedByTranspiler = transpiler.scanImports(source); transpiledJs = transpiler.transformSync(source); }
       catch (error) { return finish(codeBoundariesError(`failed to scan imports in ${file}: ${firstErrorLine(error)}`, 'scan_failed')); }
@@ -1010,46 +994,47 @@ export function runCodeBoundariesCheck(input: { readonly cwd: string }): { reado
       const inPureRoot = config.pure_roots.some((root) => pathMatchesPrefix(file, root));
       const analyzed = analyzeTranspiledJs(transpiledJs, inPureRoot);
       const { imports: sourceImports, lineHints } = extractSourceImportsAndLineHints(tokenizeJs(source, loader !== 'ts'));
-      const sourceBuckets = new Map<string, number[]>(), runtimeCounts = new Map<string, number>(), runtimeRequireCounts = new Map<string, number>();
+      const sourceBuckets = new Map<string, number[]>(), runtimeCounts = new Map<string, number>(), runtimeRequireIdx = new Map<string, number[]>();
       sourceImports.forEach((entry, idx) => { const b = sourceBuckets.get(entry.specifier); if (b) b.push(idx); else sourceBuckets.set(entry.specifier, [idx]); });
-      for (const entry of analyzed.runtimeImports) {
+      analyzed.runtimeImports.forEach((entry, idx) => {
         runtimeCounts.set(entry.specifier, (runtimeCounts.get(entry.specifier) ?? 0) + 1);
-        if (entry.kind === 'require-call') runtimeRequireCounts.set(entry.specifier, (runtimeRequireCounts.get(entry.specifier) ?? 0) + 1);
-      }
-
-      const consumed = new Set<number>();
-      for (const entry of scannedByTranspiler) {
-        const refKind = mapTranspilerKind(entry.kind), remainingRuntime = runtimeCounts.get(entry.path) ?? 0;
-        if (refKind === 'require-call') {
-          const remainingReq = runtimeRequireCounts.get(entry.path) ?? 0;
-          if (remainingReq <= 0) continue;
-          runtimeRequireCounts.set(entry.path, remainingReq - 1);
-        } else if (JSX_SYNTHETIC_RUNTIME_SPECIFIERS.has(entry.path) && !(sourceBuckets.get(entry.path)?.length) && remainingRuntime <= 0) continue;
-        if (remainingRuntime > 0) runtimeCounts.set(entry.path, remainingRuntime - 1);
-        const bucket = sourceBuckets.get(entry.path), matchedIdx = bucket && bucket.length > 0 ? bucket.shift()! : -1;
-        const line = matchedIdx >= 0 ? (consumed.add(matchedIdx), sourceImports[matchedIdx]!.line) : null;
-        imports.push({ file, specifier: entry.path, resolved_path: resolveRelativeImportPath(file, entry.path, checkoutFs, refKind), line });
-      }
-      sourceImports.forEach((entry, idx) => {
-        if (consumed.has(idx)) return;
-        if (entry.kind === 'require-call') {
-          const remainingReq = runtimeRequireCounts.get(entry.specifier) ?? 0;
-          if (remainingReq <= 0) return;
-          runtimeRequireCounts.set(entry.specifier, remainingReq - 1);
-        }
-        imports.push({ file, specifier: entry.specifier, resolved_path: resolveRelativeImportPath(file, entry.specifier, checkoutFs, entry.kind), line: entry.line });
+        if (entry.kind === 'require-call') { const q = runtimeRequireIdx.get(entry.specifier); if (q) q.push(idx); else runtimeRequireIdx.set(entry.specifier, [idx]); }
       });
 
-      if (inPureRoot) {
-        const cursors = new Map<string, number>();
-        for (const call of analyzed.processCalls) {
-          const key = lineHints.has(`call:${call.hintKey}`) ? `call:${call.hintKey}` : call.hintKey;
-          const candidates = lineHints.get(key), cursor = cursors.get(key) ?? 0;
-          const line = candidates && cursor < candidates.length ? candidates[cursor]! : null;
-          if (line !== null) cursors.set(key, cursor + 1);
-          processCalls.push({ file, sink: call.sink, line });
-        }
+      const hintCursors = new Map<string, number>(), consumed = new Set<number>(), consumedRuntime = new Set<number>();
+      const nextHintLine = (hintKey: string): number | null => {
+        if (!hintKey) return null;
+        const key = lineHints.has(`call:${hintKey}`) ? `call:${hintKey}` : hintKey;
+        const candidates = lineHints.get(key), cursor = hintCursors.get(key) ?? 0;
+        if (!candidates || cursor >= candidates.length) return null;
+        hintCursors.set(key, cursor + 1);
+        return candidates[cursor]!;
+      };
+      const consumeRequire = (specifier: string): boolean => {
+        const reqQueue = runtimeRequireIdx.get(specifier);
+        if (!reqQueue || reqQueue.length === 0) return false;
+        consumedRuntime.add(reqQueue.shift()!);
+        return true;
+      };
+      const pushImport = (specifier: string, refKind: ImportReferenceKind, line: number | null): void => {
+        imports.push({ file, specifier, resolved_path: resolveRelativeImportPath(file, specifier, checkoutFs, refKind), line });
+      };
+
+      for (const entry of scannedByTranspiler) {
+        const refKind = mapTranspilerKind(entry.kind), remainingRuntime = runtimeCounts.get(entry.path) ?? 0;
+        if (refKind === 'require-call') { if (!consumeRequire(entry.path)) continue; }
+        else if (JSX_SYNTHETIC_RUNTIME_SPECIFIERS.has(entry.path) && !(sourceBuckets.get(entry.path)?.length) && remainingRuntime <= 0) continue;
+        if (remainingRuntime > 0) runtimeCounts.set(entry.path, remainingRuntime - 1);
+        const bucket = sourceBuckets.get(entry.path), matchedIdx = bucket && bucket.length > 0 ? bucket.shift()! : -1;
+        pushImport(entry.path, refKind, matchedIdx >= 0 ? (consumed.add(matchedIdx), sourceImports[matchedIdx]!.line) : null);
       }
+      sourceImports.forEach((entry, idx) => {
+        if (!consumed.has(idx) && (entry.kind !== 'require-call' || consumeRequire(entry.specifier))) pushImport(entry.specifier, entry.kind, entry.line);
+      });
+      analyzed.runtimeImports.forEach((entry, idx) => {
+        if (entry.kind === 'require-call' && !consumedRuntime.has(idx)) pushImport(entry.specifier, 'require-call', nextHintLine(entry.hintKey ?? ''));
+      });
+      if (inPureRoot) for (const call of analyzed.processCalls) { const line = nextHintLine(call.hintKey); for (const sink of call.sinks) processCalls.push({ file, sink, line }); }
     }
 
     const existingRetiredPaths = config.retired_paths.filter((retiredPath) => {
