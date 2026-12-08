@@ -27,12 +27,8 @@ export interface WorktreeInputFileOptions {
   readonly subdirectory: WorktreeInputSubdirectory;
   readonly filename: string;
   readonly content: string;
-  /**
-   * Ownership check run before overwriting an existing file:
-   * - `string`: exact required first-line harness header marker (after CRLF normalization);
-   * - `(existingContent: string) => boolean`: custom ownership verifier (e.g. SHA-256-bound review-input marker).
-   */
-  readonly harnessMarker: string | ((existingContent: string) => boolean);
+  /** Integrity-bound ownership verifier run before overwriting an existing file. */
+  readonly harnessMarker: (existingContent: string) => boolean;
 }
 
 function isSafeRelativeWorktreeInputPath(relativeTargetPath: string): boolean {
@@ -44,13 +40,6 @@ function isSafeRelativeWorktreeInputPath(relativeTargetPath: string): boolean {
 function isSafeWorktreeInputFilename(filename: string): boolean {
   if (filename === '' || filename === '.' || filename === '..' || filename.startsWith('.')) return false;
   return !filename.includes('/') && !filename.includes('\\') && !filename.includes('\0');
-}
-
-function hasHarnessHeaderMarker(content: string, marker: string): boolean {
-  const normalized = content.replace(/\r\n/gu, '\n');
-  const newline = normalized.indexOf('\n');
-  const firstLine = newline === -1 ? normalized : normalized.slice(0, newline);
-  return firstLine === marker;
 }
 
 function assertSafeWorktreeDirectory(
@@ -228,10 +217,7 @@ export function ensureWorktreeInputFile(options: WorktreeInputFileOptions): stri
     } finally {
       closeSync(readFd);
     }
-    const owned = typeof harnessMarker === 'function'
-      ? harnessMarker(existing)
-      : hasHarnessHeaderMarker(existing, harnessMarker);
-    if (!owned) {
+    if (!harnessMarker(existing)) {
       throw new BoardCollectError(`refusing to overwrite non-harness or locally modified ${subdirectory} file: ${relativePath}`);
     }
     renameSync(tmpPath, filePath);

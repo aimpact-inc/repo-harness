@@ -1,5 +1,6 @@
 import type { Nodes, Paragraph } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
+import { sha256Hex } from '../evidence/sha256';
 import { planOrderUnits, type PlanBlockV3 } from './plan-block';
 import { redactReviewInputText } from './review';
 import type { BoardTier } from './review-rules';
@@ -16,7 +17,7 @@ import {
 } from './source';
 import { ABSENT_ASSIGNMENT_VALUE, isSecretFieldName } from '../security/secret-patterns';
 
-export const DISPATCH_INPUT_MARKER = '<!-- repo-harness:dispatch-input v1 -->';
+const DISPATCH_INPUT_MARKER = /^<!-- repo-harness-dispatch-input:v1 issue=(?<issue>[1-9][0-9]*) sha256=(?<sha>[0-9a-f]{64}) -->$/u;
 export const SCOPE_CHANGE_HEADER = 'repo-harness scope change';
 
 export const DEEP_EXECUTION_MODE_LINE =
@@ -42,12 +43,21 @@ export function dispatchInputRelativePath(leadIssue: number): string {
   return `.repo-harness/dispatch-input/${leadIssue}.md`;
 }
 
-/** True only when `content` starts with the `<!-- repo-harness:dispatch-input v1 -->` header line. */
-export function isHarnessOwnedDispatchInput(content: string): boolean {
+/** Prefix dispatch-input packets with an integrity-bound ownership marker so existing user/edited files are never overwritten. */
+export function withDispatchInputOwnershipMarker(leadIssue: number, body: string): string {
+  const normalizedBody = body.replace(/\r\n/gu, '\n');
+  return `<!-- repo-harness-dispatch-input:v1 issue=${leadIssue} sha256=${sha256Hex(normalizedBody)} -->\n${normalizedBody}`;
+}
+
+/** True only when `content` carries a matching `repo-harness-dispatch-input:v1` header whose SHA-256 matches lines 2..end verbatim. */
+export function isHarnessOwnedDispatchInput(content: string, leadIssue: number): boolean {
   const normalized = content.replace(/\r\n/gu, '\n');
   const newline = normalized.indexOf('\n');
-  const firstLine = newline === -1 ? normalized : normalized.slice(0, newline);
-  return firstLine === DISPATCH_INPUT_MARKER;
+  if (newline === -1) return false;
+  const match = DISPATCH_INPUT_MARKER.exec(normalized.slice(0, newline));
+  if (match === null) return false;
+  const body = normalized.slice(newline + 1);
+  return Number(match.groups?.issue) === leadIssue && match.groups?.sha === sha256Hex(body);
 }
 
 const MULTI_WORD_SECRET_LABEL_SOURCE = '(?:API|ACCESS|SECRET|AUTH|PRIVATE)[ \\t]+KEY|PASS[ \\t]+PHRASE|(?:DATABASE|POSTGRES|REDIS)[ \\t]+URL|MONGODB[ \\t]+URI';
@@ -1000,5 +1010,5 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
   }
 
   sections.push('');
-  return `${DISPATCH_INPUT_MARKER}\n${sections.join('\n')}`;
+  return withDispatchInputOwnershipMarker(input.lead_issue, sections.join('\n'));
 }

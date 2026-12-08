@@ -2,9 +2,9 @@ import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { DispatchError, planDispatch, type DispatchDecisionV1, type DispatchPlanV1 } from '../../core/board/dispatch';
 import {
-  DISPATCH_INPUT_MARKER,
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
+  isHarnessOwnedDispatchInput,
   matchModuleAdrPaths,
   renderDispatchInputDocument,
   resolveUnitTier,
@@ -170,7 +170,7 @@ export function ensureWorktreeDispatchInputFile(worktreePath: string, leadIssue:
     subdirectory: 'dispatch-input',
     filename: `${leadIssue}.md`,
     content,
-    harnessMarker: DISPATCH_INPUT_MARKER,
+    harnessMarker: existing => isHarnessOwnedDispatchInput(existing, leadIssue),
   });
 }
 

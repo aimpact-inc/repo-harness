@@ -5,15 +5,16 @@ import { basename, delimiter, join } from 'node:path';
 import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/dispatch';
 import {
   DEEP_EXECUTION_MODE_LINE,
-  DISPATCH_INPUT_MARKER,
   FAST_EXECUTION_MODE_LINE,
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
   extractAdrAppliesTo,
   extractIssueVerificationCommands,
+  isHarnessOwnedDispatchInput,
   matchModuleAdrPaths,
   redactDispatchVerificationCommand,
   renderDispatchInputDocument,
+  withDispatchInputOwnershipMarker,
 } from '../src/core/board/dispatch-input';
 import { ADVISOR_PLAN_HEADER, decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
@@ -2382,7 +2383,9 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
 
   const doc = renderDispatchInputDocument(input);
   expect(doc).toBe(renderDispatchInputDocument(input));
-  expect(doc.split('\n', 1)[0]).toBe(DISPATCH_INPUT_MARKER);
+  expect(doc.split('\n', 1)[0]).toMatch(/^<!-- repo-harness-dispatch-input:v1 issue=4183 sha256=[0-9a-f]{64} -->$/u);
+  expect(isHarnessOwnedDispatchInput(doc, 4183)).toBe(true);
+  expect(isHarnessOwnedDispatchInput(doc, 4184)).toBe(false);
   expect(doc).toContain('- Lead issue: #4183');
   expect(doc).toContain('- Bundle issues: #4183, #4184');
   expect(doc).toContain('- Route class: important_deep');
@@ -2474,7 +2477,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     });
     expect(started.map(entry => entry.issue)).toEqual([1, 3, 4]);
     const written1 = readFileSync(join(positive.worktree, dispatchInputRelativePath(1)), 'utf8');
-    expect(written1.startsWith(`${DISPATCH_INPUT_MARKER}\n`)).toBe(true);
+    expect(isHarnessOwnedDispatchInput(written1, 1)).toBe(true);
     expect(written1).toContain('Implement #1.');
     expect(written1).toContain('https://github.com/o/r/issues/1#issuecomment-100');
     expect(written1).toContain('- Merge order position: 1 of 4');
@@ -2493,6 +2496,32 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     expect(byIssue.get(3)).toContain(FAST_EXECUTION_MODE_LINE);
     expect(byIssue.get(4)).toContain('Read .repo-harness/dispatch-input/4.md first (online fallback: gh issue view 4 --comments).');
     expect(byIssue.get(4)).toContain(FAST_EXECUTION_MODE_LINE);
+
+    // Integrity check (I2): unmodified harness-generated file replaces cleanly on retry, while user-appended notes fail closed and stay preserved.
+    const dispatchFile1 = join(positive.worktree, dispatchInputRelativePath(1));
+    await executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: positive.primary }, {
+      startWorktree: () => ({ path: positive.worktree, branch: 'feat/1' }),
+      comment: () => 'https://github.com/o/r/issues/1#issuecomment-101',
+      readIssueDocument: () => ({ status: 'observed', issue: 1, title: 'issue 1', body: '## Goal\nUpdated #1.', comments: { truncated: false, comments: [] } }),
+      resolveSpace: () => ({ id: 's1', tabs: [] }),
+      placePane: () => {},
+      launch: async () => ({ argv: ['agent'], tab: 'tab', runtime: 'claude' }),
+    });
+    const editedContent = `${readFileSync(dispatchFile1, 'utf8')}\nUser local note that must survive.\n`;
+    writeFileSync(dispatchFile1, editedContent, 'utf8');
+    expect(isHarnessOwnedDispatchInput(editedContent, 1)).toBe(false);
+    const postedEdited: string[] = [];
+    let launchedEdited = false;
+    await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: positive.primary }, {
+      startWorktree: () => ({ path: positive.worktree, branch: 'feat/1' }),
+      comment: (_issue, body) => { postedEdited.push(body); return 'https://github.com/o/r/issues/1#issuecomment-102'; },
+      resolveSpace: () => ({ id: 's1', tabs: [] }),
+      placePane: () => { launchedEdited = true; },
+      launch: async () => ({ argv: ['agent'], tab: 'tab', runtime: 'claude' }),
+    })).rejects.toBeInstanceOf(BoardCollectError);
+    expect(launchedEdited).toBe(false);
+    expect(readFileSync(dispatchFile1, 'utf8')).toBe(editedContent);
+    expect(postedEdited[1]).toContain('Claim: https://github.com/o/r/issues/1#issuecomment-102\nStatus: released');
   } finally {
     rmSync(positive.base, { recursive: true, force: true });
   }
@@ -2548,7 +2577,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
   try {
     const target = join(trackedCase.worktree, dispatchInputRelativePath(1));
     mkdirSync(join(trackedCase.worktree, '.repo-harness', 'dispatch-input'), { recursive: true });
-    writeFileSync(target, `${DISPATCH_INPUT_MARKER}\ntracked\n`, 'utf8');
+    writeFileSync(target, withDispatchInputOwnershipMarker(1, 'tracked\n'), 'utf8');
     gitIn(trackedCase.worktree, 'add', '-f', dispatchInputRelativePath(1));
     const posted: string[] = [];
     let launched = false;
