@@ -833,14 +833,37 @@ export function noHarnessIsolation(provider: BenchmarkProvider, profile: Benchma
   return 'unavailable';
 }
 
+const SHA256_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
+
+function isAblationProfile(profile: BenchmarkArmProfile): profile is AblationProfile {
+  return profile === 'without-rule' || profile === 'with-rule';
+}
+
+function hasCompleteEvidenceHashes(record: BenchmarkRunRecord): boolean {
+  const hashes = record.evidence_hashes;
+  if (!hashes || typeof hashes !== 'object') return false;
+  return typeof hashes.provider_stream === 'string' && SHA256_DIGEST_RE.test(hashes.provider_stream)
+    && typeof hashes.provider_stderr === 'string' && SHA256_DIGEST_RE.test(hashes.provider_stderr)
+    && typeof hashes.grader_stdout === 'string' && SHA256_DIGEST_RE.test(hashes.grader_stdout)
+    && typeof hashes.grader_stderr === 'string' && SHA256_DIGEST_RE.test(hashes.grader_stderr)
+    && typeof hashes.workspace === 'string' && SHA256_DIGEST_RE.test(hashes.workspace);
+}
+
 export function isAuthoritativeCompletedRecord(record: BenchmarkRunRecord): boolean {
-  return typeof record.baseline_revision === 'string'
+  const baseValid = typeof record.baseline_revision === 'string'
     && /^[a-f0-9]{40}$/.test(record.baseline_revision)
     && record.provider_exit_code === 0
     && record.usage_authority === 'structured-provider'
-    && record.status === 'passed'
-    && record.grader_acceptance === 'passed'
     && (record.profile !== 'no-harness' || record.no_harness_isolation === 'passed');
+  if (!baseValid) return false;
+  if (isAblationProfile(record.profile)) {
+    const gradeMatchesStatus = (record.grader_acceptance === 'passed' && record.status === 'passed')
+      || (record.grader_acceptance === 'failed' && record.status === 'failed');
+    return gradeMatchesStatus
+      && record.no_harness_isolation === 'not_applicable'
+      && hasCompleteEvidenceHashes(record);
+  }
+  return record.status === 'passed' && record.grader_acceptance === 'passed';
 }
 
 export function isCompleteBenchmarkMatrix(
@@ -1669,6 +1692,15 @@ export function assertAblationRuleAbsentFromControl(
   }
 }
 
+export function collectScenarioPromptControlDocs(
+  scenarios: readonly HarnessScenario[],
+): Array<{ label: string; content: string }> {
+  return scenarios.map((scenario) => ({
+    label: `scenario prompt (${scenario.id})`,
+    content: scenario.prompt,
+  }));
+}
+
 export function collectControlInstructionDocs(
   provider: BenchmarkProvider,
   workspace: string,
@@ -2352,6 +2384,7 @@ async function runHarnessProfileBenchmarkUnlocked(
   assertBenchmarkSubjectUnchanged(sourceAuthority, 'profile preparation');
   let codexProjectDocMaxBytes: number | undefined;
   if (ablationRule) {
+    const scenarioPromptDocs = collectScenarioPromptControlDocs(selected);
     if (options.execute) {
       const controlBase = preparedBases.get('without-rule');
       const treatmentBase = preparedBases.get('with-rule');
@@ -2359,7 +2392,10 @@ async function runHarnessProfileBenchmarkUnlocked(
         throw new Error('ablation requires both without-rule and with-rule prepared bases');
       }
       assertAblationRuleAbsentFromControl(
-        collectControlInstructionDocs(provider, controlBase.workspace, controlBase.home),
+        [
+          ...collectControlInstructionDocs(provider, controlBase.workspace, controlBase.home),
+          ...scenarioPromptDocs,
+        ],
         ablationRule,
       );
       if (provider === 'codex') {
@@ -2369,7 +2405,10 @@ async function runHarnessProfileBenchmarkUnlocked(
       }
     } else {
       assertAblationRuleAbsentFromControl(
-        collectDryRunControlInstructionDocs(ROOT, provider, seed),
+        [
+          ...collectDryRunControlInstructionDocs(ROOT, provider, seed),
+          ...scenarioPromptDocs,
+        ],
         ablationRule,
       );
       if (provider === 'codex') {

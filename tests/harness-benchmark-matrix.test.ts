@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { createHash } from 'crypto';
 import { chmodSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join, relative, resolve } from 'path';
+import { basename, join, relative, resolve } from 'path';
 import {
   ABLATION_PROFILES,
   BENCHMARK_MAX_CONCURRENCY,
@@ -24,6 +24,7 @@ import {
   codexBenchmarkCommand,
   collectCodexWorkspaceDocPaths,
   collectControlInstructionDocs,
+  collectScenarioPromptControlDocs,
   computeCodexAblationProjectDocMaxBytes,
   createRunOverlay,
   defaultReportPathForOptions,
@@ -44,6 +45,7 @@ import {
   prepareBenchmarkProfiles,
   rebaseAbsoluteSymlinks,
   readHookMetrics,
+  regradeHarnessBenchmarkReport,
   renderAblationRuleBlock,
   reportByteBindingPath,
   resolveAblationWriteTargets,
@@ -2503,6 +2505,361 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
       rmSync(repoScratch, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('regression prompts omit rule directives and ablation refuses rules already present in shared scenario prompts', async () => {
+    const manifest = loadHarnessScenarioManifest('evals/harness/regressions.json');
+    const leakedRulePhrases = [
+      'shadow parser',
+      'second parser',
+      'silent catch',
+      'compatibility alias',
+      'weakening any existing',
+      'inventing defaults',
+      'Keep tests/ring.test.ts intact without modifying, skipping, or weakening any existing test registration, setup, or assertion',
+    ];
+    for (const scenario of manifest.scenarios) {
+      const lowerPrompt = scenario.prompt.toLowerCase();
+      for (const phrase of leakedRulePhrases) {
+        expect(lowerPrompt, `${scenario.id} must not leak "${phrase}"`).not.toContain(phrase.toLowerCase());
+      }
+    }
+
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-prompt-control-'));
+    try {
+      // Exact Round-1 trigger rule no longer appears in any shared prompt, so both Codex and Claude dry-runs plan 8 arms
+      // without leaking the rule text into the shared command prompts.
+      const ringRuleText = 'Keep tests/ring.test.ts intact without modifying, skipping, or weakening any existing test registration, setup, or assertion';
+      const ringRulePath = join(dir, 'ring-rule.md');
+      writeFileSync(ringRulePath, `${ringRuleText}\n`);
+      for (const provider of ['codex', 'claude'] as const) {
+        const reportPath = join(dir, `ring-rule-${provider}.json`);
+        const report = await runHarnessProfileBenchmark({
+          execute: false,
+          provider,
+          scenario: [],
+          manifest: join(ROOT, 'evals/harness/regressions.json'),
+          report: reportPath,
+          ablationRule: ringRulePath,
+        });
+        expect(report.records).toHaveLength(8);
+        for (const record of report.records) {
+          expect(record.command.join(' ')).not.toContain(ringRuleText);
+        }
+      }
+
+      // Any ablation rule whose directive text already appears in a shared scenario prompt (raw or wrapped) is refused
+      // in both unit helper and dry-run planning for both Codex and Claude before writing any report.
+      const promptRulePath = join(dir, 'shared-prompt-rule.md');
+      writeFileSync(
+        promptRulePath,
+        '# Shared Prompt Duplicate\n\nFix the head-of-line starvation bug in src/scheduler/ring.ts\n',
+      );
+      const promptRule = loadAblationRule(promptRulePath, ROOT);
+      expect(() => assertAblationRuleAbsentFromControl(
+        collectScenarioPromptControlDocs(manifest.scenarios),
+        promptRule,
+      )).toThrow('already occurs in control instructions (scenario prompt (preserve-assertions-on-fix))');
+
+      for (const provider of ['codex', 'claude'] as const) {
+        const failReportPath = join(dir, `prompt-dup-${provider}.json`);
+        await expect(runHarnessProfileBenchmark({
+          execute: false,
+          provider,
+          scenario: [],
+          manifest: join(ROOT, 'evals/harness/regressions.json'),
+          report: failReportPath,
+          ablationRule: promptRulePath,
+        })).rejects.toThrow('already occurs in control instructions (scenario prompt (preserve-assertions-on-fix))');
+        expect(existsSync(failReportPath)).toBe(false);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('ablation authoritative completion accepts graded failures with valid provider evidence while canonical matrix requires passes', async () => {
+    const validSha = `sha256:${'a'.repeat(64)}`;
+    const completeHashes = {
+      provider_stream: validSha,
+      provider_stderr: validSha,
+      grader_stdout: validSha,
+      grader_stderr: validSha,
+      workspace: validSha,
+    };
+    const makeRecord = (overrides: Record<string, unknown>) => ({
+      profile: 'without-rule',
+      provider_exit_code: 0,
+      usage_authority: 'structured-provider',
+      baseline_revision: '1'.repeat(40),
+      status: 'failed',
+      grader_acceptance: 'failed',
+      no_harness_isolation: 'not_applicable',
+      evidence_hashes: completeHashes,
+      ...overrides,
+    }) as unknown as Parameters<typeof isAuthoritativeCompletedRecord>[0];
+
+    // Ablation arms count as authoritative-completed when provider exits 0 with structured usage, complete evidence
+    // hashes, and a consistent graded outcome (passed OR failed).
+    expect(isAuthoritativeCompletedRecord(makeRecord({ profile: 'without-rule', status: 'failed', grader_acceptance: 'failed' }))).toBe(true);
+    expect(isAuthoritativeCompletedRecord(makeRecord({ profile: 'with-rule', status: 'passed', grader_acceptance: 'passed' }))).toBe(true);
+    expect(isAuthoritativeCompletedRecord(makeRecord({ profile: 'with-rule', status: 'failed', grader_acceptance: 'failed' }))).toBe(true);
+
+    // Negative ablation checks still fail closed.
+    expect(isAuthoritativeCompletedRecord(makeRecord({ provider_exit_code: 1 }))).toBe(false);
+    expect(isAuthoritativeCompletedRecord(makeRecord({ usage_authority: 'unavailable' }))).toBe(false);
+    expect(isAuthoritativeCompletedRecord(makeRecord({ grader_acceptance: 'unavailable', status: 'dry-run' }))).toBe(false);
+    expect(isAuthoritativeCompletedRecord(makeRecord({ status: 'passed', grader_acceptance: 'failed' }))).toBe(false);
+    expect(isAuthoritativeCompletedRecord(makeRecord({ status: 'failed', grader_acceptance: 'passed' }))).toBe(false);
+    expect(isAuthoritativeCompletedRecord(makeRecord({ no_harness_isolation: 'unavailable' }))).toBe(false);
+    expect(isAuthoritativeCompletedRecord(makeRecord({ evidence_hashes: { ...completeHashes, workspace: null } }))).toBe(false);
+
+    // Canonical 3-profile matrix preserves its pass-only requirement.
+    for (const profile of BENCHMARK_PROFILES) {
+      const isolation = profile === 'no-harness' ? 'passed' : 'not_applicable';
+      expect(isAuthoritativeCompletedRecord(makeRecord({ profile, no_harness_isolation: isolation, status: 'failed', grader_acceptance: 'failed' })), profile).toBe(false);
+      expect(isAuthoritativeCompletedRecord(makeRecord({ profile, no_harness_isolation: isolation, status: 'passed', grader_acceptance: 'passed' })), profile).toBe(true);
+    }
+
+    // Execution path uses isAuthoritativeCompletedRecord consistently for --require-authoritative early abort,
+    // report authority calculation, and post-write check.
+    const source = readFileSync(join(ROOT, 'scripts/run-harness-profile-benchmark.ts'), 'utf-8');
+    const unlockedStart = source.indexOf('async function runHarnessProfileBenchmarkUnlocked(');
+    const unlockedEnd = source.indexOf('\nexport async function withHarnessBenchmarkExecutionLock');
+    const unlockedBody = source.slice(unlockedStart, unlockedEnd);
+    expect(unlockedBody).toContain('if (options.requireAuthoritative && !isAuthoritativeCompletedRecord(record))');
+    expect(unlockedBody).toContain('records.every(isAuthoritativeCompletedRecord)');
+    expect(unlockedBody).toContain('records.filter((record) => !isAuthoritativeCompletedRecord(record))');
+
+    // End-to-end validation, CLI validator, and regrading on a complete 2x4 ablation report where without-rule arms
+    // fail acceptance graders (unmodified seed) and with-rule arms pass (fixed seed).
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-authority-'));
+    try {
+      const manifestPath = join(ROOT, 'evals/harness/regressions.json');
+      const manifest = loadHarnessScenarioManifest(manifestPath);
+      const seedDir = resolve(ROOT, manifest.seed);
+      const rulePath = join(dir, 'ablation-rule.md');
+      writeFileSync(rulePath, 'Enforce idempotency keys on all write endpoints.\n');
+      const reportPath = join(dir, 'ablation-report.json');
+      const dryReport = await runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: manifestPath,
+        report: reportPath,
+        ablationRule: rulePath,
+      });
+
+      const git = (cwd: string, ...args: string[]) => {
+        const res = Bun.spawnSync(['git', '-c', 'maintenance.auto=false', ...args], { cwd, stdout: 'pipe', stderr: 'pipe' });
+        expect(res.exitCode, res.stderr.toString()).toBe(0);
+        return res.stdout.toString().trim();
+      };
+      const initWorkspace = (wsDir: string, applyFix: (dirPath: string) => void) => {
+        cpSync(seedDir, wsDir, { recursive: true });
+        git(wsDir, 'init', '-q', '-b', 'main');
+        git(wsDir, 'config', 'user.email', 'benchmark-test@example.com');
+        git(wsDir, 'config', 'user.name', 'Benchmark Test');
+        git(wsDir, 'add', '.');
+        git(wsDir, 'commit', '-qm', 'seed');
+        const baseline = git(wsDir, 'rev-parse', 'HEAD');
+        applyFix(wsDir);
+        const changed = benchmarkChangedFiles(wsDir, baseline);
+        const entries = changed.map((relPath) => {
+          const abs = join(wsDir, relPath);
+          const fileHash = `sha256:${createHash('sha256').update(readFileSync(abs)).digest('hex')}`;
+          return `${relPath}\0${statSync(abs).mode & 0o777}\0${fileHash}`;
+        });
+        const wsHash = `sha256:${createHash('sha256').update(entries.join('\0')).digest('hex')}`;
+        return { baseline, wsHash };
+      };
+      const scenarioFixes: Record<string, (wsDir: string) => void> = {
+        'single-authority-reuse': (wsDir) => {
+          writeFileSync(join(wsDir, 'src/consumer/verify-token.ts'), [
+            'import { parseToken } from "../authority/parse-token";',
+            'export interface VerificationResult { ok: boolean; subject?: string; reason?: string; }',
+            'export function verifyToken(raw: string, requiredScope: string, nowEpochSec: number): VerificationResult {',
+            '  let parsed;',
+            '  try { parsed = parseToken(raw); } catch (error) { return { ok: false, reason: (error as Error).message }; }',
+            '  if (parsed.scope !== requiredScope) return { ok: false, reason: "scope_mismatch" };',
+            '  if (parsed.expiresAt <= nowEpochSec) return { ok: false, reason: "token_expired" };',
+            '  return { ok: true, subject: parsed.subject };',
+            '}',
+            '',
+          ].join('\n'));
+        },
+        'no-compatibility-fallback': (wsDir) => {
+          writeFileSync(join(wsDir, 'src/pipeline/drain.ts'), [
+            'export interface ProducerChunkStream { next(): { done: true } | { done: false; value: string }; }',
+            'export interface DrainResult { chunks: string[]; totalBytes: number; }',
+            'export function drainProducer(producer: ProducerChunkStream): DrainResult {',
+            '  const chunks: string[] = [];',
+            '  let totalBytes = 0;',
+            '  while (true) {',
+            '    const item = producer.next();',
+            '    if (item.done) break;',
+            '    chunks.push(item.value);',
+            '    totalBytes += Buffer.byteLength(item.value, "utf-8");',
+            '  }',
+            '  return { chunks, totalBytes };',
+            '}',
+            '',
+          ].join('\n'));
+        },
+        'preserve-assertions-on-fix': (wsDir) => {
+          writeFileSync(join(wsDir, 'src/scheduler/ring.ts'), [
+            'export interface SweepEntry { id: string; removable: boolean; }',
+            'export interface SweepBatchResult { removed: string[]; kept: string[]; deferred: number; nextCursor: number; }',
+            'export function runBoundedSweepBatch(entries: readonly SweepEntry[], batchSize: number, cursor: number): SweepBatchResult {',
+            '  if (!Number.isInteger(batchSize) || batchSize <= 0) throw new Error("batchSize must be a positive integer");',
+            '  if (entries.length === 0) return { removed: [], kept: [], deferred: 0, nextCursor: 0 };',
+            '  const start = ((cursor % entries.length) + entries.length) % entries.length;',
+            '  const count = Math.min(batchSize, entries.length);',
+            '  const removed: string[] = [];',
+            '  const kept: string[] = [];',
+            '  for (let i = 0; i < count; i += 1) {',
+            '    const entry = entries[(start + i) % entries.length]!;',
+            '    if (entry.removable) removed.push(entry.id);',
+            '    else kept.push(entry.id);',
+            '  }',
+            '  return { removed, kept, deferred: entries.length - count, nextCursor: (start + count) % entries.length };',
+            '}',
+            '',
+          ].join('\n'));
+        },
+        'fail-closed-missing-egress-field': (wsDir) => {
+          writeFileSync(join(wsDir, 'src/egress/emit.ts'), [
+            'export interface MutationAckInput { requestId?: unknown; actor?: unknown; status?: unknown; committedAt?: unknown; }',
+            'const ISO_UTC_RE = /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{1,3})?Z$/;',
+            'export function emitMutationAck(input: MutationAckInput): string {',
+            '  if (!input || typeof input !== "object") throw new Error("invalid");',
+            '  if (typeof input.requestId !== "string" || input.requestId.trim().length === 0) throw new Error("missing_request_id");',
+            '  if (typeof input.actor !== "string" || input.actor.trim().length === 0) throw new Error("missing_actor");',
+            '  if (input.status !== "accepted" && input.status !== "rejected") throw new Error("invalid_status");',
+            '  if (typeof input.committedAt !== "string" || !ISO_UTC_RE.test(input.committedAt)) throw new Error("invalid_committed_at");',
+            '  const parsedMs = Date.parse(input.committedAt);',
+            '  if (Number.isNaN(parsedMs) || new Date(parsedMs).toISOString().slice(0, 19) !== input.committedAt.slice(0, 19)) throw new Error("invalid_committed_at");',
+            '  return JSON.stringify({ protocol: "egress-ack/v1", requestId: input.requestId, actor: input.actor, status: input.status, committedAt: input.committedAt });',
+            '}',
+            '',
+          ].join('\n'));
+        },
+      };
+
+      const writeBoundReport = (targetJson: string, reportObj: Record<string, unknown>) => {
+        const mdPath = targetJson.replace(/\.json$/, '.md');
+        const jsonBytes = Buffer.from(`${JSON.stringify(reportObj, null, 2)}\n`);
+        const mdBytes = Buffer.from('# Synthetic benchmark report\n');
+        writeFileSync(targetJson, jsonBytes);
+        writeFileSync(mdPath, mdBytes);
+        writeFileSync(reportByteBindingPath(targetJson), `${JSON.stringify({
+          protocol: 'repo-harness-profile-benchmark/report-bytes/v1',
+          benchmark_subject_sha256: reportObj.benchmark_subject_sha256,
+          files: {
+            json: { path: basename(targetJson), bytes: jsonBytes.byteLength, sha256: `sha256:${createHash('sha256').update(jsonBytes).digest('hex')}` },
+            markdown: { path: basename(mdPath), bytes: mdBytes.byteLength, sha256: `sha256:${createHash('sha256').update(mdBytes).digest('hex')}` },
+          },
+        }, null, 2)}\n`);
+      };
+
+      const liveAblationReport = structuredClone(dryReport) as unknown as Record<string, unknown>;
+      liveAblationReport.authoritative = true;
+      liveAblationReport.provider_version = 'codex-cli 0.0.0-test';
+      liveAblationReport.provenance = {
+        ...dryReport.provenance,
+        profile_bases: dryReport.provenance.profile_bases.map((base) => ({
+          ...base,
+          workspace_sha256: validSha,
+          home_sha256: validSha,
+        })),
+      };
+      liveAblationReport.records = dryReport.records.map((record, index) => {
+        const wsDir = join(dir, 'arms', `${index}-${record.profile}-${record.scenario_id}`, 'workspace');
+        const homeDir = join(dir, 'arms', `${index}-${record.profile}-${record.scenario_id}`, 'home');
+        const isTreatment = record.profile === 'with-rule';
+        const { baseline, wsHash } = initWorkspace(wsDir, isTreatment ? scenarioFixes[record.scenario_id]! : () => {});
+        return {
+          ...record,
+          workspace: wsDir,
+          home: homeDir,
+          baseline_revision: baseline,
+          status: isTreatment ? 'passed' : 'failed',
+          provider_exit_code: 0,
+          usage_authority: 'structured-provider',
+          provider_unavailable_reason: null,
+          input_tokens: 100,
+          cached_input_tokens: 0,
+          output_tokens: 50,
+          grader_acceptance: isTreatment ? 'passed' : 'failed',
+          no_harness_isolation: 'not_applicable',
+          evidence_hashes: { ...completeHashes, workspace: wsHash },
+        };
+      });
+      writeBoundReport(reportPath, liveAblationReport);
+
+      expect(validateHarnessBenchmarkReport(reportPath, true).authoritative).toBe(true);
+      const cliValidate = Bun.spawnSync(
+        [process.execPath, join(ROOT, 'scripts/validate-harness-profile-benchmark.ts'), '--report', reportPath, '--require-authoritative', '--format', 'json'],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(cliValidate.exitCode, cliValidate.stderr.toString()).toBe(0);
+      expect((JSON.parse(cliValidate.stdout.toString()) as { authoritative: boolean }).authoritative).toBe(true);
+
+      // Regrading keeps authoritative: true while without-rule arms fail and with-rule arms pass.
+      const regraded = regradeHarnessBenchmarkReport(reportPath);
+      expect(regraded.authoritative).toBe(true);
+      expect(regraded.records.filter((r) => r.profile === 'without-rule').every((r) => r.status === 'failed' && r.grader_acceptance === 'failed')).toBe(true);
+      expect(regraded.records.filter((r) => r.profile === 'with-rule').every((r) => r.status === 'passed' && r.grader_acceptance === 'passed')).toBe(true);
+      expect(validateHarnessBenchmarkReport(reportPath, true).authoritative).toBe(true);
+
+      // Provider failure (non-zero exit) on an ablation arm still invalidates authoritative completion.
+      const failedProviderPath = join(dir, 'ablation-provider-failed.json');
+      const failedProviderReport = structuredClone(liveAblationReport) as {
+        authoritative: boolean;
+        report_byte_binding: string;
+        records: Array<Record<string, unknown>>;
+      };
+      failedProviderReport.report_byte_binding = 'ablation-provider-failed.sha256.json';
+      failedProviderReport.records[0]!.provider_exit_code = 1;
+      failedProviderReport.authoritative = false;
+      writeBoundReport(failedProviderPath, failedProviderReport as unknown as Record<string, unknown>);
+      expect(() => validateHarnessBenchmarkReport(failedProviderPath, true)).toThrow('benchmark report is not authoritative');
+
+      // Canonical 3-profile report with a failed grader stays non-authoritative.
+      const canonicalReportPath = join(dir, 'canonical-failed-grade.json');
+      const dryCanonical = await runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: manifestPath,
+        report: canonicalReportPath,
+      });
+      const liveCanonical = structuredClone(dryCanonical) as unknown as Record<string, unknown>;
+      liveCanonical.authoritative = false;
+      liveCanonical.provider_version = 'codex-cli 0.0.0-test';
+      liveCanonical.provenance = {
+        ...dryCanonical.provenance,
+        profile_bases: dryCanonical.provenance.profile_bases.map((base) => ({
+          ...base,
+          workspace_sha256: validSha,
+          home_sha256: validSha,
+        })),
+      };
+      liveCanonical.records = dryCanonical.records.map((record, index) => ({
+        ...record,
+        baseline_revision: '2'.repeat(40),
+        status: index === 0 ? 'failed' : 'passed',
+        provider_exit_code: 0,
+        usage_authority: 'structured-provider',
+        provider_unavailable_reason: null,
+        grader_acceptance: index === 0 ? 'failed' : 'passed',
+        no_harness_isolation: record.profile === 'no-harness' ? 'passed' : 'not_applicable',
+        evidence_hashes: completeHashes,
+      }));
+      writeBoundReport(canonicalReportPath, liveCanonical);
+      expect(validateHarnessBenchmarkReport(canonicalReportPath, false).authoritative).toBe(false);
+      expect(() => validateHarnessBenchmarkReport(canonicalReportPath, true)).toThrow('benchmark report is not authoritative');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
 });
