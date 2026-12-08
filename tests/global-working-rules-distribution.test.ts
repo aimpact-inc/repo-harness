@@ -18,7 +18,8 @@ import {
 import { AntigravityHooksPathError } from "../src/effects/host-config/gate";
 import { legacySections } from "../scripts/check-released-managed-values";
 import { insertMarkedBlock, removeMarkedBlock } from "../src/core/host-config/marked-block";
-import { run, withTempRepo } from "./helpers/repo-fixture";
+import { isReleasedGlobalRulesSection } from "../src/effects/upgrade/released-values";
+import { withTempRepo } from "./helpers/repo-fixture";
 
 const ROOT = join(import.meta.dir, "..");
 const TEMPLATE_PATH = "assets/reference-configs/global-working-rules.md";
@@ -207,15 +208,19 @@ describe("global working rules distribution", () => {
     expect(merged.content).toBe(duplicated);
   });
 
-  const releasedTemplate = run("git", ["show", `v0.41.0:${TEMPLATE_PATH}`], ROOT);
-  if (releasedTemplate.status !== 0) throw new Error(`Cannot read the v0.41.0 rules template: ${releasedTemplate.stderr}`);
-  const released = new Map(legacySections(releasedTemplate.stdout.match(/```md\n([\s\S]*?)\n```/)![1]!));
+  const releasedTemplate = readFileSync(join(ROOT, "tests/fixtures/global-rules/released-v0.41.0-template.md"), "utf-8").replace(/\r\n/g, "\n");
+  const released = new Map(legacySections(releasedTemplate.match(/```md\n([\s\S]*?)\n```/)![1]!));
+
+  test("the tracked v0.41.0 template contains only release-ledger sections", () => {
+    expect(released.has(`# ${SHIPPED_GLOBAL_RULES_H1}`)).toBe(true);
+    for (const [heading, text] of released) expect(isReleasedGlobalRulesSection(heading, text), heading).toBe(true);
+  });
 
   test.each([false, true])("syncs a v0.41.0 file only if the released block is intact (edited=%s)", (edited) => {
     withTempRepo("rh-released-global-rules", (fixture) => {
       const templatePath = join(fixture, TEMPLATE_PATH);
       mkdirSync(join(fixture, "assets/reference-configs"), { recursive: true });
-      writeFileSync(templatePath, releasedTemplate.stdout);
+      writeFileSync(templatePath, releasedTemplate);
       const language = { preset: "en", instruction: "Use English to report to user." } as const;
       const oldBlock = renderGlobalRulesBlock(fixture, language);
       const newBlock = renderGlobalRulesBlock(ROOT, language);

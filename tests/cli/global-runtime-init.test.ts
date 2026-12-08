@@ -3657,10 +3657,9 @@ describe('Global Working Rules refresh during install and update', () => {
   // A block that v0.23.1 wrote: it records no reporting language.
   const releasedUnrecorded = readFileSync(join(ROOT, 'tests/fixtures/global-rules/released-v0.23.1-en.md'), 'utf8');
   const releasedV0231 = new Map(legacySections(releasedUnrecorded.replace(/^<!--[\s\S]*?-->\n/gm, '')));
-  const releasedTemplate = spawnSync('git', ['show', 'v0.41.0:assets/reference-configs/global-working-rules.md'], { cwd: ROOT, encoding: 'utf8' });
-  if (releasedTemplate.status !== 0) throw new Error(`Cannot read the v0.41.0 rules template: ${releasedTemplate.stderr}`);
+  const releasedTemplate = readFileSync(join(ROOT, 'tests/fixtures/global-rules/released-v0.41.0-template.md'), 'utf8').replace(/\r\n/g, '\n');
   const released = new Map([
-    ...legacySections(releasedTemplate.stdout.match(/```md\n([\s\S]*?)\n```/)![1]!),
+    ...legacySections(releasedTemplate.match(/```md\n([\s\S]*?)\n```/)![1]!),
     ['## Progressive Due Diligence', releasedV0231.get('## Progressive Due Diligence')!],
   ]);
   const mixedLegacy = [
