@@ -449,7 +449,7 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     for (const scheme of ["light", "dark"] as const) {
       await app.setColorScheme(scheme);
       await app.hover("id:item-wash");
-      const washed = bg("item-wash") !== undefined;
+      const washed = bg("item-wash") != null;
       const badge = layeredColors(
         app.spanStyle("id:badge-on-wash >> text:Unpromoted").color,
         [bg("wash-card"), bg("item-wash"), bg("badge-on-wash")],

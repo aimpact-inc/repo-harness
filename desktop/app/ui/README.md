@@ -16,8 +16,14 @@ control asks the kit for it and styles nothing of its own.
 | Screens | `app/shell/`, `app/features/`, `app/desktop/` | the kit, app components, `nsh` layout (`View`, `Text`, `Scroll`, `List`) | Layout classes only (`flex-*`, `gap-*`, `p-*`, `w-*`) and the semantic text colors. No `nsh/base` control (window chrome `TitleBar` excepted), no hex, no arbitrary `-[…]` class. |
 
 `bun run check:ui` (`scripts/check-ui.mjs`, the desktop CI's first step) holds the screen rules for every screen. It
-also fails a screen that imports `app/legacy-ui` (the earlier `Rh*` components, now deleted) or reaches it through the
-app modules the screen imports. The walk stops at the kit, and a helper module that no screen imports is not checked.
+strict-scans every string and template literal (including string literal types) in every `.ts`/`.tsx` source file under
+`app/` except the kit (`app/ui/`) and `*.d.ts` (screens, `app/App.tsx`, `app/theme/`, shared modules, fixtures,
+`app/test-entries/` and `*.test.*` included) for arbitrary `-[…]` / `[prop:value]` class tokens, and scans screen files
+for hex literals and `rgb()` colors; a non-class display literal that matches an arbitrary class token must carry a
+standalone `// check-ui-allow-arbitrary: <reason>` comment on the immediately preceding line (one literal only, never a
+block or file). It also fails a screen that imports `app/legacy-ui` (the earlier `Rh*` components, now deleted) or
+reaches it through the app modules the screen imports. The walk stops at the kit, and a helper module that no screen
+imports is not checked for legacy taint.
 
 ## Tokens
 

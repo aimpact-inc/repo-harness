@@ -61,7 +61,7 @@ describe("desktop check-ui layering gate", () => {
     expect(await checkUi.ruleViolations(`const a = <Text>https://x.y</Text>;\nconst b = <View class="w-[1px]" />;`)).toContain(arbitrary);
     expect(await checkUi.ruleViolations(`const re = /[/*]+/;\nconst b = <View class="w-[1px]" />;`)).toContain(arbitrary);
     expect(await checkUi.ruleViolations(`const s = 'import{Button}from"nsh/base"';`)).toEqual([]);
-    expect(await checkUi.ruleViolations(`const label = 'Array-shaped example: v2-[build-id]';`)).toEqual([]);
+    expect(await checkUi.ruleViolations(`const label = 'Array-shaped example: v2-[build-id]';`)).toContain(arbitrary);
   });
 
   test("passes tuple types and colors named in comments", async () => {
@@ -125,23 +125,62 @@ describe("desktop check-ui layering gate", () => {
       expect(await checkUi.ruleViolations(destructured)).toContain(arbitrary);
     });
 
-    test("passes a local component's prop that reaches no class", async () => {
-      const src = `function Tag(props: { text: string; tone: string }) { return <View class={props.tone}><Text>{props.text}</Text></View>; }\nconst a = <Tag text="v2-[build-id]" tone="p-2" />;`;
-      expect(await checkUi.ruleViolations(src)).toEqual([]);
-    });
-
     test("reads a reassigned variable", async () => {
       expect(await checkUi.ruleViolations(`let c = "p-2";\nc = "w-[1px]";\nconst a = <View class={c} />;`)).toContain(arbitrary);
     });
 
-    test("reads a constant of another scanned file", async () => {
+    test("rejects an arbitrary class constant defined in a scanned screen module", async () => {
       const sources = {
         "app/features/demo/styles.ts": `export const BOX = "w-[42px]";`,
         "app/features/demo/Page.tsx": `import { BOX } from "./styles";\nexport const Page = () => <View class={BOX} />;`,
       };
       expect(await checkUi.layeringFailures(sources)).toEqual([
-        `app/features/demo/Page.tsx: ${arbitrary} (compose app/ui instead)`,
+        `app/features/demo/styles.ts: ${arbitrary} (compose app/ui instead)`,
       ]);
+    });
+
+    test("rejects arbitrary class literals in theme modules, App.tsx, fixtures, test-entries and *.test.* files", async () => {
+      expect(
+        await checkUi.layeringFailures({
+          "app/theme/shared-layout.ts": `export const PANEL_WIDTH = "w-[42px]";`,
+          "app/features/demo/Page.tsx": `import { View } from "nsh";\nimport { PANEL_WIDTH } from "../../theme/shared-layout";\nexport const Page = () => <View class={PANEL_WIDTH} />;`,
+        }),
+      ).toEqual([`app/theme/shared-layout.ts: ${arbitrary} (compose app/ui instead)`]);
+      expect(
+        await checkUi.layeringFailures({
+          "app/App.tsx": `import { View } from "nsh";\nexport const App = () => <View class="w-[42px]" />;`,
+        }),
+      ).toEqual([`app/App.tsx: ${arbitrary} (compose app/ui instead)`]);
+      expect(
+        await checkUi.layeringFailures({
+          "app/features/worktrees/panel-layout.fixture.ts": `export const PANEL_WIDTH = "w-[42px]";`,
+          "app/features/worktrees/WorktreesPage.tsx": `import { View } from "nsh";\nimport { PANEL_WIDTH } from "./panel-layout.fixture";\nexport const WorktreesPage = () => <View class={PANEL_WIDTH} />;`,
+        }),
+      ).toEqual([`app/features/worktrees/panel-layout.fixture.ts: ${arbitrary} (compose app/ui instead)`]);
+      expect(
+        await checkUi.layeringFailures({
+          "app/theme/panel-layout.fixture.ts": `export const PANEL_WIDTH = "w-[42px]";`,
+          "app/features/demo/Page.tsx": `import { View } from "nsh";\nimport { PANEL_WIDTH } from "../../theme/panel-layout.fixture";\nexport const Page = () => <View class={PANEL_WIDTH} />;`,
+        }),
+      ).toEqual([`app/theme/panel-layout.fixture.ts: ${arbitrary} (compose app/ui instead)`]);
+      expect(
+        await checkUi.layeringFailures({
+          "app/test-entries/panel-layout.ts": `export const PANEL_WIDTH = "w-[42px]";`,
+          "app/features/worktrees/WorktreesPage.tsx": `import { View } from "nsh";\nimport { PANEL_WIDTH } from "../../test-entries/panel-layout";\nexport const WorktreesPage = () => <View class={PANEL_WIDTH} />;`,
+        }),
+      ).toEqual([`app/test-entries/panel-layout.ts: ${arbitrary} (compose app/ui instead)`]);
+      expect(
+        await checkUi.layeringFailures({
+          "app/features/demo/panel.test.ts": `export const PANEL_WIDTH = "w-[42px]";`,
+          "app/features/demo/Page.tsx": `import { View } from "nsh";\nimport { PANEL_WIDTH } from "./panel.test";\nexport const Page = () => <View class={PANEL_WIDTH} />;`,
+        }),
+      ).toEqual([`app/features/demo/panel.test.ts: ${arbitrary} (compose app/ui instead)`]);
+      expect(
+        await checkUi.layeringFailures({
+          "app/ui/button.tsx": `export const cls = "w-[42px]";`,
+          "app/contracts/shims/ambient.d.ts": `export type Width = "w-[42px]";`,
+        }),
+      ).toEqual([]);
     });
 
     test("reads a class a component forwards through a render helper, a default or an assignment to its props", async () => {
@@ -158,9 +197,33 @@ describe("desktop check-ui layering gate", () => {
       expect(await checkUi.ruleViolations(`function Box(props: { tone: string }) { var props: { tone: string }; return <View class={props.tone} />; }\nconst a = <Box tone="w-[1px]" />;`)).toContain(arbitrary);
     });
 
-    test("reads only the part of a literal initializer a destructured name selects", async () => {
-      expect(await checkUi.ruleViolations(`const { cls } = { cls: "p-2", label: "v2-[build-id]" };\nconst a = <View class={cls} />;`)).toEqual([]);
-      expect(await checkUi.ruleViolations(`const [cls] = ["p-2", "v2-[build-id]"];\nconst a = <View class={cls} />;`)).toEqual([]);
+    test("follows the body-bearing implementation of an overloaded local component", async () => {
+      const src = `function Box(props: { tone: string }): JSX.Element;\nfunction Box(props: { tone: string }) { return <View class={props.tone} />; }\nconst a = <Box tone="w-[1px]" />;`;
+      expect(await checkUi.ruleViolations(src)).toContain(arbitrary);
+    });
+
+    test("carries an unresolved selection through nested rest and computed destructuring", async () => {
+      const rest = `function Box(props: { tone: string }) { const [, ...[cls]] = ["p-2", props.tone]; return <View class={cls} />; }\nconst a = <Box tone="w-[1px]" />;`;
+      const computed = `function Box(props: { tone: string; k: "a" | "b" }) { const { [props.k]: { cls } } = { cls: "p-2", b: { cls: props.tone } }; return <View class={cls} />; }\nconst a = <Box tone="w-[1px]" k="b" />;`;
+      expect(await checkUi.ruleViolations(rest)).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(computed)).toContain(arbitrary);
+    });
+
+    test("rejects arbitrary classes routed through argument member writes, inherited __proto__ or destructuring defaults", async () => {
+      const box = (renderBody: string, call = `render({ fallback })`) =>
+        `${renderBody}\nfunction Box({ fallback }: { fallback: string }) { return ${call}; }\nexport const Page = () => <Box fallback="w-[1px]" />;`;
+      expect(await checkUi.ruleViolations(box(`function render(opts: { tone?: string; fallback: string }) { opts.tone ??= opts.fallback; return <View class={opts.tone} />; }`))).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(box(`function render(opts: { tone?: string; fallback: string }) { opts.tone = opts.fallback; return <View class={opts.tone} />; }`))).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(box(`function render(opts: { tone?: string; fallback: string }) { opts["tone"] = opts.fallback; return <View class={opts.tone} />; }`))).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(box(`function render(opts: { tone?: string; fallback: string }) { const a = opts; a.tone = opts.fallback; return <View class={opts.tone} />; }`))).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(box(`function render(opts: { tone?: string; fallback: string }) { Object.assign(opts, { tone: opts.fallback }); return <View class={opts.tone} />; }`))).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(box(`function render({ style, fallback }: { style: { tone?: string }; fallback: string }) { style.tone = fallback; return <View class={style.tone} />; }`, `render({ style: {}, fallback })`))).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(box(`function render({ style }: { style: { tone?: string; fallback: string } }) { style.tone = style.fallback; return <View class={style.tone} />; }`, `render({ style: { fallback } })`))).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(`function render(opts: { tone?: string }, _init: unknown) { return <View class={opts.tone} />; }\nfunction Box({ fallback }: { fallback: string }) { const o: { tone?: string } = {}; return render(o, (o.tone = fallback)); }\nexport const Page = () => <Box fallback="w-[1px]" />;`)).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(box(`function render(opts: { tone?: string }) { return <View class={opts.tone} />; }`, `render({ __proto__: { tone: fallback } } as { tone?: string })`))).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(box(`function render({ tone }: { tone?: string }) { return <View class={tone} />; }`, `render({ __proto__: { tone: fallback } } as { tone?: string })`))).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(`const render = ({ tone, label }: { tone: string; label: string }) => <View class={tone}><Text>{label}</Text></View>;\nconst a = render({ tone: "w-[1px]", label: "ok" });`)).toContain(arbitrary);
+      expect(await checkUi.ruleViolations(`const Box = ({ tone = "w-[1px]" }: { tone?: string }) => <View class={tone} />;`)).toContain(arbitrary);
     });
 
     test("reads the binding each class name sees", async () => {
@@ -168,8 +231,78 @@ describe("desktop check-ui layering gate", () => {
       const siblings = `function A() { const cls = "w-[42px]"; return <View class={cls} />; }\nfunction B() { const cls = "p-2"; return <View class={cls} />; }`;
       expect(await checkUi.ruleViolations(outer)).toContain(arbitrary);
       expect(await checkUi.ruleViolations(siblings)).toContain(arbitrary);
-      const shadowed = `const label = "v2-[build-id]";\nfunction B() { const label = "p-2"; return <View class={label} />; }`;
-      expect(await checkUi.ruleViolations(shadowed)).toEqual([]);
+    });
+  });
+
+  describe("narrow allow comment for non-class arbitrary-shaped literals", () => {
+    const arbitrary = "writes an arbitrary [...] class";
+
+    test("allows only the single matching literal on the next line when a reason is given", async () => {
+      expect(
+        await checkUi.ruleViolations(
+          `// check-ui-allow-arbitrary: display label\nconst label = 'Array-shaped example: v2-[build-id]';`,
+        ),
+      ).toEqual([]);
+      expect(
+        await checkUi.ruleViolations(
+          `const a = <Tag\n  // check-ui-allow-arbitrary: display label\n  text="v2-[build-id]"\n  tone="p-2"\n/>;`,
+        ),
+      ).toEqual([]);
+      expect(
+        await checkUi.ruleViolations(
+          "// check-ui-allow-arbitrary: example token\nconst s = `v2-[${id}]`;",
+        ),
+      ).toEqual([]);
+    });
+
+    test("cannot cover a following unrelated literal, a second literal on the same line, a block, JSX text or a whole file", async () => {
+      expect(
+        await checkUi.ruleViolations(
+          `// check-ui-allow-arbitrary: display label\nconst label = "v2-[build-id]";\nconst bad = <View class="w-[1px]" />;`,
+        ),
+      ).toContain(arbitrary);
+      expect(
+        await checkUi.ruleViolations(
+          `// check-ui-allow-arbitrary: display label\n\nconst label = "v2-[build-id]";`,
+        ),
+      ).toContain(arbitrary);
+      expect(
+        await checkUi.ruleViolations(
+          `// check-ui-allow-arbitrary: display label\nconst a = "v2-[build-id]", b = "w-[1px]";`,
+        ),
+      ).toContain(arbitrary);
+      expect(
+        await checkUi.ruleViolations(
+          `// check-ui-allow-arbitrary: whole file\nimport { View } from "nsh";\nconst bad = <View class="w-[1px]" />;`,
+        ),
+      ).toContain(arbitrary);
+      expect(
+        await checkUi.ruleViolations(
+          `/* check-ui-allow-arbitrary: block */\nconst label = "v2-[build-id]";`,
+        ),
+      ).toContain(arbitrary);
+      expect(
+        await checkUi.ruleViolations(
+          `const a = <Text>\n// check-ui-allow-arbitrary: fake\n{"w-[1px]"}</Text>;`,
+        ),
+      ).toContain(arbitrary);
+      expect(
+        await checkUi.ruleViolations(
+          `const s = "// check-ui-allow-arbitrary: fake";\nconst bad = "w-[1px]";`,
+        ),
+      ).toContain(arbitrary);
+    });
+
+    test("rejects an allow comment without a reason", async () => {
+      expect(
+        await checkUi.ruleViolations(`// check-ui-allow-arbitrary:\nconst label = "v2-[build-id]";`),
+      ).toContain(arbitrary);
+      expect(
+        await checkUi.ruleViolations(`// check-ui-allow-arbitrary:   \nconst label = "v2-[build-id]";`),
+      ).toContain(arbitrary);
+      expect(
+        await checkUi.ruleViolations(`// check-ui-allow-arbitrary\nconst label = "v2-[build-id]";`),
+      ).toContain(arbitrary);
     });
   });
 

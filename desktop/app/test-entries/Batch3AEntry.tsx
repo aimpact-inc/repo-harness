@@ -368,7 +368,7 @@ function Batch3ATestRoot() {
               {k}
             </Button>
           ))}
-          <Text testID="investigation-poll-count" class="text-[12px] text-muted-foreground">
+          <Text testID="investigation-poll-count" class="text-xs text-muted-foreground">
             {`polls:${investigationPollCount()}`}
           </Text>
           <Button

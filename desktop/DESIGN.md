@@ -61,7 +61,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 - `Icon` draws a Lucide SVG as a template image tinted like the text beside it. The carrot mark is a brand image (`app/components/BrandMark`), not an icon.
 - Status never rests on color alone: an icon or dot sits beside its words.
 - Lists inside a card are rows separated by `hairline` rules, not nested bordered sub-cards.
-- Every screen composes the kit only. A look the kit lacks becomes a kit variant first. `scripts/check-ui.mjs` fails a screen that imports `app/legacy-ui` or reaches it through the app modules it imports (the walk stops at the kit).
+- Every screen composes the kit only. A look the kit lacks becomes a kit variant first. `scripts/check-ui.mjs` strict-scans every string and template literal (including string literal types) in every `.ts`/`.tsx` source file under `app/` except the kit (`app/ui/`) and `*.d.ts` (screens, `app/App.tsx`, `app/theme/`, shared modules, fixtures, `app/test-entries/` and `*.test.*` included) for arbitrary `-[…]` / `[prop:value]` class tokens (a non-class literal that matches one requires a standalone `// check-ui-allow-arbitrary: <reason>` comment on the line immediately above it, covering that one literal only), scans screens for hex literals and `rgb()` colors, and fails a screen that imports `app/legacy-ui` or reaches it through the app modules it imports (the walk stops at the kit).
 
 ## 5. Motion & Reduced Motion Policy
 
@@ -181,7 +181,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Clean confirmation | `showAlertDialog`: the platform's own sheet | The platform's |
 | Disk bar, judgment and outcome badges, cleanup results, refusal alerts | Instant re-render on the next snapshot or answer; a refusal `Alert` is `live` (announced) | Identical |
 | List and plan review swap (Review plan, Back) | Instant swap inside the page's `Scroll` | Identical |
-| Copy feedback on a command line (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label and icon swap (`copy` → `check`) | Identical |
+| Copy feedback on a command line (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label swap; on success, the icon swaps `copy` → `check` | Identical |
 
 ### Home, Repositories, Tests, Bots and Antigravity ACP motion inventory (#4110 b7)
 
