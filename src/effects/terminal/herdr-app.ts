@@ -365,19 +365,30 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
 
   const repoIdsAtTarget = new Set<string>();
   const launchCommonDirsByRepoId = new Map<string, Set<string>>();
+  const effectiveCommonDirsByRepoId = new Map<string, Set<string>>();
   const terminalsBySpaceId = new Map<string, ObservedLiveTerminal[]>();
   for (const space of localSpaces) terminalsBySpaceId.set(space.id, []);
 
+  const recordRepoCommonDir = (map: Map<string, Set<string>>, repoId: string, commonDir: string): void => {
+    let dirs = map.get(repoId);
+    if (dirs === undefined) {
+      dirs = new Set<string>();
+      map.set(repoId, dirs);
+    }
+    dirs.add(commonDir);
+  };
+
   for (const terminal of observedTerminals) {
     // Infer repository identity only from labeled terminals with a Git-resolving launch cwd, never foreground visits.
-    if (terminal.repoId !== null && terminal.launchCommonDir !== null) {
-      if (terminal.launchCommonDir === target) repoIdsAtTarget.add(terminal.repoId);
-      let dirs = launchCommonDirsByRepoId.get(terminal.repoId);
-      if (dirs === undefined) {
-        dirs = new Set<string>();
-        launchCommonDirsByRepoId.set(terminal.repoId, dirs);
+    if (terminal.repoId !== null) {
+      if (terminal.launchCommonDir !== null) {
+        if (terminal.launchCommonDir === target) repoIdsAtTarget.add(terminal.repoId);
+        recordRepoCommonDir(launchCommonDirsByRepoId, terminal.repoId, terminal.launchCommonDir);
       }
-      dirs.add(terminal.launchCommonDir);
+      // Track effective Git common dirs separately so non-Git-launched labeled shells in a foreign repo still prove foreign ownership.
+      if (terminal.effectiveCommonDir !== null) {
+        recordRepoCommonDir(effectiveCommonDirsByRepoId, terminal.repoId, terminal.effectiveCommonDir);
+      }
     }
     const spaceId = listedSpaceByAddress.get(terminal.address) ?? terminal.herdrSpace;
     if (spaceId !== null) terminalsBySpaceId.get(spaceId)?.push(terminal);
@@ -393,11 +404,18 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
     : null;
   const targetRepoId = explicitRepoId ?? inferredRepoId;
   const isKnownForeignRepoId = (repoId: string): boolean => {
-    const dirs = launchCommonDirsByRepoId.get(repoId);
-    return dirs !== undefined && dirs.size > 0 && !dirs.has(target);
+    if (repoIdsAtTarget.has(repoId)) return false;
+    const dirs = effectiveCommonDirsByRepoId.get(repoId);
+    if (dirs === undefined) return false;
+    for (const dir of dirs) {
+      if (dir !== target) return true;
+    }
+    return false;
   };
   const isForeignLaunch = (term: ObservedLiveTerminal): boolean =>
     term.launchCommonDir !== null && term.launchCommonDir !== target;
+  const isForeignEffective = (term: ObservedLiveTerminal): boolean =>
+    term.effectiveCommonDir !== null && term.effectiveCommonDir !== target;
 
   const candidates: Array<{
     readonly space: HerdrAppSpace;
@@ -420,7 +438,7 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
         ? labeledTerminals.filter(term => term.repoId !== inferredRepoId || isForeignLaunch(term))
         : distinctRepoIds.size > 1
           ? labeledTerminals
-          : labeledTerminals.filter(term => isForeignLaunch(term) || isKnownForeignRepoId(term.repoId!));
+          : labeledTerminals.filter(term => isForeignEffective(term) || isKnownForeignRepoId(term.repoId!));
 
     const targetSeats = explicitRepoId !== null
       ? labeledTerminals.filter(term => term.repoId === explicitRepoId)

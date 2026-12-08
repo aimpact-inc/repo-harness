@@ -933,10 +933,56 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       terminals: [liveTerm('t11', { cwd: repoY, foregroundCwd: repoX })],
       expectedSpaceId: 'sp-y-only',
     },
+    {
+      label: 'foreground-foreign-repository-evidence-lost: /tmp-launched Y-labeled shell in Y marks Y-id foreign and excludes HOME space hosting another Y-labeled shell',
+      spaces: [
+        mkSpace('sp-home', 'home-mixed', nonGit, ['t10', 't11'], true),
+        mkSpace('sp-tmp', 'tmp-y', join(worktreeY, '..'), ['t12']),
+        mkSpace('sp-x', 'repo-x', repoX, ['t13']),
+      ],
+      terminals: [
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX }),
+        liveTerm('t12', { cwd: join(worktreeY, '..'), foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t13', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
+    {
+      label: 'foreground-foreign-repository-evidence-lost sibling: same 3-space layout even when HOME Y-labeled shell visits X foreground',
+      spaces: [
+        mkSpace('sp-home', 'home-mixed', nonGit, ['t10', 't11'], true),
+        mkSpace('sp-tmp', 'tmp-y', join(worktreeY, '..'), ['t12']),
+        mkSpace('sp-x', 'repo-x', repoX, ['t13']),
+      ],
+      terminals: [
+        liveTerm('t10', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX }),
+        liveTerm('t12', { cwd: join(worktreeY, '..'), foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t13', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-x',
+    },
   ];
   for (const tc of p1Cases) {
     expect(resolveLive(tc.spaces, tc.terminals, repoX).id, tc.label).toBe(tc.expectedSpaceId);
   }
+  // Without sp-x, the HOME space carrying a Y-labeled shell proven foreign by the /tmp-launched Y shell fails closed with conflict.
+  const fgForeignConflict = failLive(
+    [
+      mkSpace('sp-home', 'home-mixed', nonGit, ['t10', 't11'], true),
+      mkSpace('sp-tmp', 'tmp-y', join(worktreeY, '..'), ['t12']),
+    ],
+    [
+      liveTerm('t10', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+      liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX }),
+      liveTerm('t12', { cwd: join(worktreeY, '..'), foregroundCwd: repoY, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'worker' } }),
+    ],
+    repoX,
+  );
+  expect(fgForeignConflict).toBeInstanceOf(HerdrSpaceConflictError);
+  expect((fgForeignConflict as Error).message).toContain('sp-home');
+  expect((fgForeignConflict as Error).message).toContain('repo-harness.repository=200 (t10[worker])');
   // When no X space exists, a Y space with an active Y shell plus a second visiting shell fails closed as missing (never invades Y).
   const noXSpaceErr = failLive(
     [mkSpace('sp-y', 'repo-y', repoY, ['t10', 't11'], true)],
