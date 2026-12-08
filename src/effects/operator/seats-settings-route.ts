@@ -76,7 +76,11 @@ export async function readSeatsSettings(env?: NodeJS.ProcessEnv): Promise<SeatsS
   const defaults = pool === null
     ? DEFAULT_SEATS_CONFIG
     : resolveDefaultSeatsFromPool(pool.report, { enabledRuntimes: enabled_runtimes, overrides }).seats;
-  const displayedSeats = has_stored_seats ? base_seats : defaults;
+  const displayedSeats = has_stored_seats
+    ? base_seats
+    : base_seats['worker-deep'] !== null && defaults['worker-deep'] === null
+      ? { ...defaults, 'worker-deep': base_seats['worker-deep'] }
+      : defaults;
   const settings = decodeSeatsSettings({ protocol: 1, kind: 'operator_seats_settings', config: { revision, ...displayedSeats },
     defaults, ranges: seatsRanges(enabled_runtimes, agyModels, displayedSeats) });
   return pool === null ? settings : { ...settings, model_pool: pool };

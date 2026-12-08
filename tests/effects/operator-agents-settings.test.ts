@@ -1053,12 +1053,48 @@ describe('seat settings contract without transport', () => {
       },
     }));
     const withOverrides = await readSeatsSettings(env);
+    expect(withOverrides.defaults['worker-deep']).toBeNull();
+    expect(withOverrides.config['worker-deep']).toEqual(DEFAULT_SEATS_CONFIG.worker);
     expect(withOverrides.defaults.routing.important_deep).toEqual(['worker-opus', 'worker-neon-deep']);
     expect(withOverrides.defaults.routing.simple_deep).toEqual(['worker-neon-deep', 'worker-opus']);
     expect(withOverrides.defaults.routing.simple_fast).toEqual(['worker-light', 'worker']);
     expect(withOverrides.config.routing.simple_deep).toEqual(['worker-neon-deep', 'worker-opus']);
     expect(withOverrides.config.routing.simple_fast).toEqual(['worker-light', 'worker']);
     expect(readSeatOverridesSettings(env).overrides['worker-deep']?.model).toBe('gpt-6.2-astra');
+
+    // Editing an unrelated seat effort from the returned Settings draft validates without seat_override_active (#4181 R2).
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      agents: ALL_PANE_AGENTS,
+      seat_overrides: {
+        'worker-deep': { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Astra deep' },
+      },
+    }));
+    const legacyDeepSettings = await readSeatsSettings(env);
+    expect(legacyDeepSettings.defaults['worker-deep']).toBeNull();
+    expect(legacyDeepSettings.config['worker-deep']).toEqual(DEFAULT_SEATS_CONFIG.worker);
+    const { revision: overrideRevision, ...editableDraft } = legacyDeepSettings.config;
+    const editedDraft = { ...editableDraft, worker: { ...editableDraft.worker, effort: 'medium' } };
+    expect(seatsSettingsWriteRoute(env).decode({ expected_revision: overrideRevision, seats: editedDraft }, []).operation).toBe('settings_seats');
+    const validatedEdit = await applySeatsSettings({ expected_revision: overrideRevision, seats: editedDraft }, env, { dry_run: true });
+    expect(validatedEdit.changed_keys).toContain('seats.worker.effort');
+    await expect(applySeatsSettings({
+      expected_revision: overrideRevision,
+      seats: { ...editedDraft, 'worker-deep': null },
+    }, env, { dry_run: true })).rejects.toMatchObject({ code: 'seat_override_active' });
+
+    // Non-Tier-S active override on worker-neon-deep (codex gpt-6.2-sol) is pruned from cached deep chains (#4181 R2).
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({
+      agents,
+      seat_overrides: {
+        'worker-neon-deep': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Sol neon deep' },
+        'worker-light': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Sol light' },
+      },
+    }));
+    const withNonTierSDeep = await readSeatsSettings(env);
+    expect(withNonTierSDeep.defaults.routing.important_deep).toEqual(['worker-opus']);
+    expect(withNonTierSDeep.defaults.routing.simple_deep).toEqual(['worker-opus']);
+    expect(withNonTierSDeep.config.routing.simple_deep).toEqual(['worker-opus']);
+    expect(withNonTierSDeep.defaults.routing.simple_fast).toEqual(['worker-light', 'worker']);
 
     // Inactive overrides stay pruned from cached default chains.
     writeFileSync(join(dir, 'config.json'), JSON.stringify({

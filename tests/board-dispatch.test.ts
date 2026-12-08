@@ -2156,6 +2156,100 @@ process.exit(1);
       seat: 'worker-neon-deep',
       used: 'agy gemini-4-neon-xhigh',
     });
+
+    // Exact Round-2 P1 trigger: Claude + Codex enabled (no Antigravity/Pi), Codex at surplus, Claude at normal,
+    // default seats + active non-Tier-S override (codex gpt-6.2-sol high) on worker-neon-deep must prune
+    // worker-neon-deep from simple_deep and important_deep and select worker-opus (claude opus high) (#4181 R2).
+    const claudeCodexHome = mkdtempSync(join(tmpdir(), 'dispatch-deep-override-sol-'));
+    try {
+      const ccBin = join(claudeCodexHome, 'bin');
+      mkdirSync(ccBin, { recursive: true });
+      mkdirSync(join(claudeCodexHome, '.repo-harness', 'quota'), { recursive: true });
+      const nowSec = Math.floor(Date.now() / 1000);
+      writeFileSync(join(claudeCodexHome, '.repo-harness', 'quota', 'claude.json'), JSON.stringify({
+        observed_at: new Date().toISOString(),
+        rate_limits: {
+          five_hour: { used_percentage: 10, resets_at: nowSec + 4 * 3600 },
+          seven_day: { used_percentage: 50, resets_at: nowSec + 84 * 3600 },
+        },
+      }));
+      const fakeClaude = `#!${process.execPath}
+const args = process.argv.slice(2).join(' ');
+if (args === '--version') { console.log('99.0.0 (Claude Code)'); process.exit(0); }
+if (args === 'auth status --json') { console.log(JSON.stringify({ loggedIn: true, email: 'fixture@example.invalid' })); process.exit(0); }
+if (!args.startsWith('-p --input-format stream-json')) process.exit(9);
+const out = (payload) => process.stdout.write(JSON.stringify(payload) + '\\n');
+require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line);
+  if (message.request.subtype === 'list_models') {
+    out({ type: 'control_response', response: { request_id: message.request_id, subtype: 'success', response: { models: [{ value: 'opus' }] } } });
+  }
+});
+`;
+      writeFileSync(join(ccBin, 'claude'), fakeClaude, { mode: 0o755 });
+      writeFileSync(join(ccBin, 'codex'), fakeCodex, { mode: 0o755 });
+      writeFileSync(join(claudeCodexHome, '.repo-harness', 'config.json'), JSON.stringify({
+        agents: { enabled: ['claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null },
+        seat_overrides: {
+          'worker-neon-deep': {
+            runtime: 'codex',
+            model: 'gpt-6.2-sol',
+            effort: 'high',
+            authorized_at: '2026-12-08T12:00:00.000Z',
+            instruction: 'Sol override on Neon deep',
+          },
+        },
+      }));
+      const ccEnv: NodeJS.ProcessEnv = { HOME: claudeCodexHome, PATH: [ccBin, '/usr/bin', '/bin'].join(delimiter), TMPDIR: claudeCodexHome };
+      const twoDeepPlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
+        protocol: 3, kind: 'repo-harness.plan', merge_order: [1, 2], holds: [], seat_limits: { worker: 4 },
+      })}\n\`\`\``;
+      const solOverrideDryRun = await runDispatch({
+        repo_root: repo,
+        repository: 'o/r',
+        parent: 100,
+        host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
+        launch: async () => { throw new Error('dry_run must not launch'); },
+        dry_run: true,
+        bundle: null,
+        gh_runner: routeDispatchGh(['route:simple_deep', 'route:important_deep'], twoDeepPlan),
+        env: ccEnv,
+      });
+      expect(solOverrideDryRun.plan.decisions).toEqual([
+        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-opus', route_class: 'simple_deep', route_line: expect.stringContaining('claude opus high') }),
+        expect.objectContaining({ issue: 2, action: 'dispatch', seat: 'worker-opus', route_class: 'important_deep', route_line: expect.stringContaining('claude opus high') }),
+      ]);
+
+      // Replacing with a qualifying Tier-S override (claude opus high) retains worker-neon-deep in simple_deep.
+      writeFileSync(join(claudeCodexHome, '.repo-harness', 'config.json'), JSON.stringify({
+        agents: { enabled: ['claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null },
+        seat_overrides: {
+          'worker-neon-deep': {
+            runtime: 'claude',
+            model: 'opus',
+            effort: 'high',
+            authorized_at: '2026-12-08T12:00:00.000Z',
+            instruction: 'Tier-S Opus override on Neon deep',
+          },
+        },
+      }));
+      const opusOverrideDryRun = await runDispatch({
+        repo_root: repo,
+        repository: 'o/r',
+        parent: 100,
+        host: { seatTerminals: () => ({ status: 'observed', terminals: [] }) } as unknown as Parameters<typeof runDispatch>[0]['host'],
+        launch: async () => { throw new Error('dry_run must not launch'); },
+        dry_run: true,
+        bundle: null,
+        gh_runner: routeDispatchGh(['route:simple_deep'], onePlan),
+        env: ccEnv,
+      });
+      expect(opusOverrideDryRun.plan.decisions).toEqual([
+        expect.objectContaining({ issue: 1, action: 'dispatch', seat: 'worker-neon-deep', route_class: 'simple_deep', route_line: expect.stringContaining('claude opus high; owner override') }),
+      ]);
+    } finally {
+      rmSync(claudeCodexHome, { recursive: true, force: true });
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
     rmSync(repo, { recursive: true, force: true });

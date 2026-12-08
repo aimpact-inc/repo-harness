@@ -5031,22 +5031,41 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     expect(inactiveDefaults.seats.routing.important_deep).toEqual(["worker-opus"]);
     expect(inactiveDefaults.seats.routing.simple_deep).toEqual(["worker-opus"]);
     expect(inactiveDefaults.seats.routing.simple_fast).toEqual(["worker"]);
-    const overriddenPool = buildSeatPool(
-      decodeEffectiveSeats({ seat_overrides: activeOverrides }).seats,
-      claudeCodexProbes,
-      "2026-12-09T00:00:00.000Z",
-      activeOverrides,
-      overriddenDefaults.unavailable,
-    );
+    // Non-Tier-S active overrides (e.g. codex gpt-6.2-sol or reduced-effort Opus) do NOT keep unavailable
+    // optional seats in derived deep chains, while non-deep overrides (worker-light) still stay (#4181 R2).
+    const solNeonDeepOverride = {
+      runtime: "codex" as const,
+      model: "gpt-6.2-sol",
+      effort: "high",
+      authorized_at: "2026-12-08T12:00:00.000Z",
+      instruction: "Authorize Codex Sol for worker-neon-deep",
+    };
+    const nonTierSDeepDefaults = resolveDefaultSeats(claudeCodexProbes, {
+      enabledRuntimes: ["claude", "codex"],
+      overrides: { "worker-neon-deep": solNeonDeepOverride, "worker-light": solLightOverride },
+    });
+    expect(nonTierSDeepDefaults.seats.routing.important_deep).toEqual(["worker-opus"]);
+    expect(nonTierSDeepDefaults.seats.routing.simple_deep).toEqual(["worker-opus"]);
+    expect(nonTierSDeepDefaults.seats.routing.simple_fast).toEqual(["worker-light", "worker"]);
+    const reducedEffortOpusDefaults = resolveDefaultSeats(claudeCodexProbes, {
+      enabledRuntimes: ["claude", "codex"],
+      overrides: { "worker-neon-deep": { ...opusNeonDeepOverride, effort: "medium" } },
+    });
+    expect(reducedEffortOpusDefaults.seats.routing.important_deep).toEqual(["worker-opus"]);
+    expect(reducedEffortOpusDefaults.seats.routing.simple_deep).toEqual(["worker-opus"]);
     const cachedWithOverrides = resolveDefaultSeatsFromPool(solDeepPool, {
       enabledRuntimes: ["claude", "codex"],
       overrides: activeOverrides,
     });
     expect(cachedWithOverrides.seats.routing.simple_deep).toEqual(["worker-neon-deep", "worker-opus"]);
     expect(cachedWithOverrides.seats.routing.simple_fast).toEqual(["worker-light", "worker"]);
-    const cachedFromPoolReport = resolveDefaultSeatsFromPool(overriddenPool, { enabledRuntimes: ["claude", "codex"] });
-    expect(cachedFromPoolReport.seats.routing.simple_deep).toEqual(["worker-neon-deep", "worker-opus"]);
-    expect(cachedFromPoolReport.seats.routing.simple_fast).toEqual(["worker-light", "worker"]);
+    const cachedWithSolDeepOverride = resolveDefaultSeatsFromPool(solDeepPool, {
+      enabledRuntimes: ["claude", "codex"],
+      overrides: { "worker-neon-deep": solNeonDeepOverride, "worker-light": solLightOverride },
+    });
+    expect(cachedWithSolDeepOverride.seats.routing.important_deep).toEqual(["worker-opus"]);
+    expect(cachedWithSolDeepOverride.seats.routing.simple_deep).toEqual(["worker-opus"]);
+    expect(cachedWithSolDeepOverride.seats.routing.simple_fast).toEqual(["worker-light", "worker"]);
 
     // End-to-end readSeatsConfiguration (quota path) + rh seats argv worker/worker-deep on override-only default configs (#4181 R1).
     const overrideHome = mkdtempSync(join(tmpdir(), "seats-default-overrides-"));
