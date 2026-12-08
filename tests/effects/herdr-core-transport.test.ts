@@ -1685,6 +1685,26 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
     expect(resolveLive(tc.spaces, tc.terminals, repoX).id, `${tc.label} (inferred)`).toBe('sp-a');
     expect(resolveLive(tc.spaces, tc.terminals, repoX, { repositoryId: '100' }).id, `${tc.label} (explicit)`).toBe('sp-a');
   }
+  // Round-3 P1 (#4207 foreign-space-wins-after-misplaced-seat): a foreign-folder space carrying a live foreign-launched
+  // pane plus a misplaced verified target seat (tier -3) must rank below the target-folder space whose sole unlabeled
+  // shell is visiting that foreign repository (tier -2) in both inferred and explicit modes.
+  const foreignSpaceWithMisplacedSeatSpaces = [
+    mkSpace('sp-b', 'repo-b', repoY, ['t70', 't71'], true),
+    mkSpace('sp-a', 'repo-a', repoX, ['t72']),
+  ];
+  const foreignSpaceWithMisplacedSeatTerminals = [
+    liveTerm('t70', { cwd: repoY, foregroundCwd: repoY }),
+    liveTerm('t71', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+    liveTerm('t72', { cwd: repoX, foregroundCwd: repoY }),
+  ];
+  expect(
+    resolveLive(foreignSpaceWithMisplacedSeatSpaces, foreignSpaceWithMisplacedSeatTerminals, repoX).id,
+    'foreign space B with B-launched shell + misplaced verified A worker loses to space A whose sole shell is visiting B (inferred)',
+  ).toBe('sp-a');
+  expect(
+    resolveLive(foreignSpaceWithMisplacedSeatSpaces, foreignSpaceWithMisplacedSeatTerminals, repoX, { repositoryId: '100' }).id,
+    'foreign space B with B-launched shell + misplaced verified A worker loses to space A whose sole shell is visiting B (explicit)',
+  ).toBe('sp-a');
   // Negative guard: if the HOME-launched seat in a stale target-foldered space sits in HOME (not target foreground),
   // another space's foreign seat with the same ID still proves conflict.
   expect(

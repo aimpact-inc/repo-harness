@@ -489,6 +489,7 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
         : targetSeats.length > 0 ? 3
         : hasCleanTargetTerminal ? 2
         : 1)
+      : folderIsForeignRepo && spaceTerminals.some(isForeignLaunch) ? -3
       : labeledTerminals.length === 0 ? -2
       : targetSeats.length === 0 && hasForeignEffectiveLabeledSeat ? -3
       : !hasLiveForeignCheckout || targetSeats.length > 0 ? -1
