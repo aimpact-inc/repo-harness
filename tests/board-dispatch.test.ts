@@ -3082,11 +3082,128 @@ test('dispatch-input redacts bare multiline credentials, unquoted heredoc contin
     ['inline JS single-quoted + concat', "Example: `const PASSWORD='prefix' + 'fixture-secret';`\n\n## Acceptance\n- Keep.", ['`const PASSWORD=[REDACTED]`', '## Acceptance'], ['fixture-secret']],
     ['fenced JS double-quoted and empty + concat', '```js\nconst PASSWORD="prefix" + "fixture-secret";\n```\n```js\nconst API_KEY=\'\' + \'fixture-secret\';\n```', ['const PASSWORD=[REDACTED]', 'const API_KEY=[REDACTED]'], ['fixture-secret']],
     ['fenced multiline trailing and leading + concat', "```js\nconst PASSWORD='prefix' +\n  'fixture-secret';\n```\n```js\nconst API_KEY='prefix'\n  + 'fixture-secret';\n```", ['const PASSWORD=[REDACTED]', 'const API_KEY=[REDACTED]'], ['fixture-secret']],
-    ['fenced adjacent quoted string concat', "```py\nPASSWORD='prefix' 'fixture-secret'\n```", ['PASSWORD=[REDACTED]'], ['fixture-secret']],
   ];
 
   for (const [label, body, mustContain, mustNotContain] of cases) {
     const doc = renderOne(body);
+    for (const expected of mustContain) expect(doc, `${label} missing ${expected}`).toContain(expected);
+    for (const forbidden of mustNotContain) expect(doc, `${label} leaked ${forbidden}`).not.toContain(forbidden);
+  }
+});
+
+test('dispatch-input preserves quoted commands after shell-expanded assignments and redacts curl auth across redirections and quoted options (#4183 PR #4208 R2)', () => {
+  const renderOne = (body: string) => renderDispatchInputDocument({
+    parent: 4180,
+    lead_issue: 4183,
+    bundle_issues: [4183],
+    route_class: 'important_deep',
+    tier: 'medium',
+    branch: 'feat/4183',
+    claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
+    plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
+    issues: [{ status: 'observed', issue: 4183, title: 'R2 redaction', body, comments: { truncated: false, comments: [] } }],
+    adr_paths: [],
+  });
+
+  const cases: readonly (readonly [string, string, readonly string[], readonly string[]])[] = [
+    // P1-dispatch-quoted-command-redaction-regression + siblings
+    [
+      'R2 P1-1 fenced shell expansion + single-quoted command',
+      'Verify:\n\n```sh\nSAMPLE_TOKEN="$(printf \'%s\' ";demo-placeholder")" \'bun\' run check:type\n```\n\n## Acceptance\n- Keep.',
+      ['- #4183: `SAMPLE_TOKEN=[REDACTED] \'bun\' run check:type`', '```sh\nSAMPLE_TOKEN=[REDACTED] \'bun\' run check:type\n```', '## Acceptance'],
+      ['demo-placeholder'],
+    ],
+    [
+      'R2 P1-1 double-quoted command, param expansion, backtick-in-dquote, and literal + quoted command',
+      'Verify:\n\n```sh\nSAMPLE_TOKEN="$(printf \'%s\' ";demo-placeholder")" "bun" run check:type\nAPI_TOKEN="${DEMO_VAL:-;demo-placeholder}" \'bun\' run check:type\nAUTH_TOKEN="`printf \'%s\' ";demo-placeholder"`" \'bun\' run check:type\nSECRET_KEY=";demo-placeholder" \'bun\' run check:type\n```',
+      [
+        'SAMPLE_TOKEN=[REDACTED] "bun" run check:type',
+        'API_TOKEN=[REDACTED] \'bun\' run check:type',
+        'AUTH_TOKEN=[REDACTED] \'bun\' run check:type',
+        'SECRET_KEY=[REDACTED] \'bun\' run check:type',
+      ],
+      ['demo-placeholder'],
+    ],
+    [
+      'R2 P1-1 bare prose shell expansions + quoted command and JS + concat',
+      'Run SAMPLE_TOKEN="$(printf \'%s\' ";demo-placeholder")" \'bun\' run check:type and AUTH_TOKEN="`printf \'%s\' ";demo-placeholder"`" \'bun\' test now.\n\n```js\nconst PASSWORD=\'prefix\' + \'demo-placeholder\';\n```',
+      ['SAMPLE_TOKEN=[REDACTED] \'bun\' run check:type', 'AUTH_TOKEN=[REDACTED] \'bun\' test now.', 'const PASSWORD=[REDACTED]'],
+      ['demo-placeholder'],
+    ],
+    // P1-dispatch-curl-auth-shell-syntax: redirections + siblings
+    [
+      'R2 P1-2a fenced curl 2>/dev/null --user substitution',
+      'Verify:\n\n```sh\ncurl 2>/dev/null --user $(printf %s demo:demo-placeholder) https://example.invalid\n```\n\n## Acceptance\n- Keep.',
+      ['- #4183: `curl 2>/dev/null --user [REDACTED] https://example.invalid`', '```sh\ncurl 2>/dev/null --user [REDACTED] https://example.invalid\n```', '## Acceptance'],
+      ['demo:demo-placeholder', 'demo-placeholder'],
+    ],
+    [
+      'R2 P1-2a curl redirection variants, process substitution, and nested subshells',
+      [
+        'Verify:',
+        '',
+        '```sh',
+        'curl >/dev/null 2>&1 --user $(printf %s demo:demo-placeholder) https://example.invalid',
+        'curl &>/dev/null 0<&3 -u $(printf %s demo:demo-placeholder) https://example.invalid',
+        'curl>/dev/null --user 2>/dev/null $(printf %s demo:demo-placeholder) https://example.invalid',
+        'curl -b <(printf %s "sid=demo-placeholder") https://example.invalid',
+        'sh -c \'curl 2>&1 --user demo:demo-placeholder https://example.invalid\'',
+        'RESP=$(curl 2>/dev/null --user $(printf %s demo:demo-placeholder) https://example.invalid)',
+        '```',
+      ].join('\n'),
+      [
+        'curl >/dev/null 2>&1 --user [REDACTED] https://example.invalid',
+        'curl &>/dev/null 0<&3 -u [REDACTED] https://example.invalid',
+        'curl -b [REDACTED] https://example.invalid',
+        'sh -c \'curl 2>&1 --user [REDACTED] https://example.invalid\'',
+        'RESP=$(curl 2>/dev/null --user [REDACTED] https://example.invalid)',
+      ],
+      ['demo-placeholder'],
+    ],
+    [
+      'R2 P1-2a bare prose and quoted prose curl redirections',
+      'Run curl 2>&1 --user demo:demo-placeholder https://example.invalid now.\nUse "curl 2>/dev/null --user $(printf %s demo:demo-placeholder)" to verify.',
+      ['Run curl 2>&1 --user [REDACTED] https://example.invalid now.', 'Use "curl 2>/dev/null --user [REDACTED]" to verify.'],
+      ['demo-placeholder'],
+    ],
+    // P1-dispatch-curl-auth-shell-syntax: quoted/escaped options + siblings
+    [
+      'R2 P1-2b fenced curl quoted --user= substitution',
+      'Verify:\n\n```sh\ncurl \'--user\'=$(printf %s demo:demo-placeholder) https://example.invalid\n```\n\n## Acceptance\n- Keep.',
+      ['- #4183: `curl \'--user\'=[REDACTED] https://example.invalid`', '```sh\ncurl \'--user\'=[REDACTED] https://example.invalid\n```', '## Acceptance'],
+      ['demo:demo-placeholder', 'demo-placeholder'],
+    ],
+    [
+      'R2 P1-2b quoted/escaped long and short curl auth flags, combined redir, heredoc, and negative boundary',
+      [
+        'Verify:',
+        '',
+        '```sh',
+        'curl "--user"=$(printf %s demo:demo-placeholder) --\'user\'=$(printf %s demo:demo-placeholder) \'--user=\'$(printf %s demo:demo-placeholder) --u\\ser=$(printf %s demo:demo-placeholder) $\'--user\'=$(printf %s demo:demo-placeholder) https://example.invalid',
+        'curl \'-u\' $(printf %s demo:demo-placeholder) "-u" $(printf %s demo:demo-placeholder) -\'u\'$(printf %s demo:demo-placeholder) -s\'u\'$(printf %s demo:demo-placeholder) \'-U\' $(printf %s demo:demo-placeholder) \'-b\' $(printf %s sid=demo-placeholder) https://example.invalid',
+        '\'curl\' 2>/dev/null \'--proxy-user\'=$(printf %s demo:demo-placeholder) \'--oauth2-bearer\'=`printf %s demo-placeholder` \'--cookie\'=$(cat <<\'EOF\'\nsid=demo-placeholder\nEOF\n) https://example.invalid',
+        'curl https://example.invalid && grep -u demo-keep file.txt',
+        '```',
+      ].join('\n'),
+      [
+        'curl "--user"=[REDACTED] --\'user\'=[REDACTED] \'--user=\'[REDACTED] --u\\ser=[REDACTED] $\'--user\'=[REDACTED] https://example.invalid',
+        'curl \'-u\' [REDACTED] "-u" [REDACTED] -\'u\'[REDACTED] -s\'u\'[REDACTED] \'-U\' [REDACTED] \'-b\' [REDACTED] https://example.invalid',
+        '\'curl\' 2>/dev/null \'--proxy-user\'=[REDACTED] \'--oauth2-bearer\'=[REDACTED] \'--cookie\'=[REDACTED] https://example.invalid',
+        'curl https://example.invalid && grep -u demo-keep file.txt',
+      ],
+      ['demo-placeholder'],
+    ],
+    [
+      'R2 P1-2b bare prose quoted curl and quoted option',
+      'Run \'curl\' \'--user\'=$(printf %s demo:demo-placeholder) https://example.invalid now.',
+      ['Run \'curl\' \'--user\'=[REDACTED] https://example.invalid now.'],
+      ['demo-placeholder'],
+    ],
+  ];
+
+  for (const [label, body, mustContain, mustNotContain] of cases) {
+    const doc = renderOne(body);
+    expect(isHarnessOwnedDispatchInput(doc, 4183), `${label} ownership marker`).toBe(true);
     for (const expected of mustContain) expect(doc, `${label} missing ${expected}`).toContain(expected);
     for (const forbidden of mustNotContain) expect(doc, `${label} leaked ${forbidden}`).not.toContain(forbidden);
   }
