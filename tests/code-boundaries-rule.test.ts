@@ -1459,4 +1459,262 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       [2, 'Bun.spawnSync'],
     ]);
   });
+
+  test('classifies spread-preceded object literals as expressions while preserving switch-clause blocks (CB-12)', () => {
+    const cleanRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/clean.mjs': [
+        'export function check(tag, text) {',
+        '  switch (tag) { default: {} /Bun.spawn()/.test(text); }',
+        '  return',
+        '  {} /Bun.spawnSync()/.test(text);',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', violations: [] });
+
+    const badRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/metrics.mjs': [
+        'export const metrics = { ...{ seconds: { valueOf: () => 120 } / Bun.spawnSync(["echo", "2"]).stdout.toString() / 60 } };',
+        'export const spreadArr = [...{ [Symbol.iterator]: () => [][Symbol.iterator]() } / Bun.spawn([]) / 2];',
+        '',
+      ].join('\n'),
+    });
+    const badRun = runCli(badRepo, ['CodeBoundaries', '--json']);
+    expect(badRun.status).toBe(1);
+    const parsed = JSON.parse(badRun.stdout.trim());
+    expect(parsed.violations.map((v: { line: number | null; reason: string }) => [
+      v.line,
+      v.reason.match(/sink "([^"]+)"/)?.[1],
+    ])).toEqual([
+      [1, 'Bun.spawnSync'],
+      [2, 'Bun.spawn'],
+    ]);
+  });
+
+  test('preserves pending namespace kinds across Promise.all destructuring and flags unawaited pending-bun escapes (CB-13)', () => {
+    const cleanRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/settings.mjs': 'export const command = ["echo", "ok"];\n',
+      'src/clean.mjs': [
+        'export async function run() {',
+        '  const [{ version }] = await Promise.all([import("bun")]);',
+        '  const [{ version: v2 }, settings] = await Promise.all([import("bun"), import("./settings.mjs")]);',
+        '  const ready = import("bun");',
+        '  const [{ version: v3 }] = await Promise.all([ready]);',
+        '  const pending = Promise.all([import("bun"), import("./settings.mjs")]);',
+        '  const [{ version: v4 }, s2] = await pending;',
+        '  const { 0: { version: v5 } } = await Promise.all([import("bun")]);',
+        '  const v6 = (await Promise.all([import("bun")]))[0].version;',
+        '  const p = Promise.resolve(import("bun"));',
+        '  const v7 = (await p).version;',
+        '  let reassigned; reassigned = import("bun");',
+        '  const v8 = (await reassigned).version;',
+        '  return [version, v2, settings, v3, v4, s2, v5, v6, v7, v8];',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', violations: [] });
+
+    const badRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/settings.mjs': 'export const command = ["echo", "ok"];\n',
+      'src/run.mjs': [
+        'export async function run() {',
+        '  const [{ spawn }, settings] = await Promise.all([import("bun"), import("./settings.mjs")]);',
+        '  return spawn(settings.command);',
+        '}',
+        'export async function modViaPromiseAll() {',
+        '  const [, { createRequire }] = await Promise.all([import("./settings.mjs"), import("node:module")]);',
+        '  return createRequire(import.meta.url)("node:fs");',
+        '}',
+        'export async function storedAndEscapes() {',
+        '  const pending = Promise.all([import("bun")]);',
+        '  const [{ spawn }] = await pending;',
+        '  const [bunMod] = await Promise.all([import("bun")]);',
+        '  const [s, ...rest] = await Promise.all([import("./settings.mjs"), import("bun")]);',
+        '  const idxSink = (await Promise.all([import("bun")]))[0].spawn([]);',
+        '  const { 0: { spawn: objSpawn } } = await Promise.all([import("bun")]);',
+        '  return [spawn, bunMod, s, rest, idxSink, objSpawn];',
+        '}',
+        '',
+      ].join('\n'),
+      'src/escapes.mjs': [
+        'export const leaked = import("bun");',
+        'export function retDirect() { return import("bun"); }',
+        'export function retVar() { const p = import("bun"); return p; }',
+        'export function viaThen() { return import("bun").then((b) => b.spawn([])); }',
+        'export function retTuple() { const p = Promise.all([import("bun")]); return p; }',
+        'export async function settled() { const [r] = await Promise.allSettled([import("bun")]); return r; }',
+        'export function inArr() { return [import("bun")]; }',
+        'export function assignOr() { let b; return (b = import("bun")) || null; }',
+        '',
+      ].join('\n'),
+    });
+    const badRun = runCli(badRepo, ['CodeBoundaries', '--json']);
+    expect(badRun.status).toBe(1);
+    const parsed = JSON.parse(badRun.stdout.trim());
+    expect(parsed.violations.map((v: { file: string; line: number | null; reason: string }) => [
+      v.file,
+      v.line,
+      v.reason.match(/sink "([^"]+)"/)?.[1] ?? v.reason.match(/module "([^"]+)"/)?.[1] ?? 'other',
+    ])).toEqual([
+      ['src/escapes.mjs', 1, 'Bun'],
+      ['src/escapes.mjs', 2, 'Bun'],
+      ['src/escapes.mjs', 3, 'Bun'],
+      ['src/escapes.mjs', 4, 'Bun'],
+      ['src/escapes.mjs', 5, 'Bun'],
+      ['src/escapes.mjs', 6, 'Bun'],
+      ['src/escapes.mjs', 7, 'Bun'],
+      ['src/escapes.mjs', 8, 'Bun'],
+      ['src/run.mjs', 2, 'Bun.spawn'],
+      ['src/run.mjs', 7, 'node:fs'],
+      ['src/run.mjs', 10, 'Bun.spawn'],
+      ['src/run.mjs', 12, 'Bun'],
+      ['src/run.mjs', 13, 'Bun'],
+      ['src/run.mjs', 14, 'Bun.spawn'],
+      ['src/run.mjs', 15, 'Bun.spawn'],
+    ]);
+  });
+
+  test('clears tracked module bindings on unconditional direct reassignment without hiding conditional or closure uses (CB-11)', () => {
+    const cleanRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/reassigned.cjs': [
+        'let mod = require("node:module");',
+        'mod = { createRequire: () => (name) => name };',
+        'module.exports = mod.createRequire()("node:fs");',
+        '',
+      ].join('\n'),
+      'src/fn-reassigned.mjs': [
+        'export function clean() {',
+        '  let mod = require("node:module");',
+        '  mod = { createRequire: () => (name) => name };',
+        '  return mod.createRequire()("node:fs");',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', violations: [] });
+
+    const badRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/cond-if.cjs': [
+        'let mod = require("node:module");',
+        'if (globalThis.flag) { mod = { createRequire: () => (n) => n }; }',
+        'module.exports = mod.createRequire(__filename)("node:fs");',
+        '',
+      ].join('\n'),
+      'src/cond-short.cjs': [
+        'let mod = require("node:module");',
+        'globalThis.flag && (mod = { createRequire: () => (n) => n });',
+        'module.exports = mod.createRequire(__filename)("node:path");',
+        '',
+      ].join('\n'),
+      'src/cond-assign.cjs': [
+        'let mod = require("node:module");',
+        'mod &&= { createRequire: () => (n) => n };',
+        'module.exports = mod.createRequire(__filename)("node:os");',
+        '',
+      ].join('\n'),
+      'src/cond-ternary.cjs': [
+        'let mod = require("node:module");',
+        'mod = globalThis.flag ? mod : { createRequire: () => (n) => n };',
+        'module.exports = mod.createRequire(__filename)("node:net");',
+        '',
+      ].join('\n'),
+      'src/closure-before-clear.cjs': [
+        'let mod = require("node:module");',
+        'const run = () => mod.createRequire(__filename)("node:dgram");',
+        'run();',
+        'mod = { createRequire: () => (n) => n };',
+        '',
+      ].join('\n'),
+    });
+    const badRun = runCli(badRepo, ['CodeBoundaries', '--json']);
+    expect(badRun.status).toBe(1);
+    const parsed = JSON.parse(badRun.stdout.trim());
+    expect(parsed.violations.map((v: { file: string; reason: string }) => [
+      v.file,
+      v.reason.match(/module "([^"]+)"/)?.[1],
+    ])).toEqual([
+      ['src/closure-before-clear.cjs', 'node:dgram'],
+      ['src/cond-assign.cjs', 'node:os'],
+      ['src/cond-if.cjs', 'node:fs'],
+      ['src/cond-short.cjs', 'node:path'],
+      ['src/cond-ternary.cjs', 'node:net'],
+    ]);
+  });
+
+  test('carries static createRequire URL anchors into relative import and intra-layer cycle resolution (CB-6)', () => {
+    const cleanRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: { CodeBoundaries: { enabled: true, forbid_imports: [{ from: 'src', to: 'effects' }] } },
+      }),
+      'effects/ok.cjs': 'module.exports = 1;\n',
+      'safe/ok.cjs': 'module.exports = 2;\n',
+      'src/index.mjs': [
+        'import { createRequire } from "node:module";',
+        'const load = createRequire(new URL("../safe/package.json", import.meta.url));',
+        'export const ok = load("./ok.cjs");',
+        '',
+      ].join('\n'),
+    });
+    const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', violations: [] });
+
+    const badRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            forbid_imports: [{ from: 'src/direct', to: 'effects' }],
+            no_intra_layer_cycles: ['src/layers'],
+          },
+        },
+      }),
+      'effects/port.cjs': 'module.exports = 1;\n',
+      'src/direct/index.mjs': [
+        'import { createRequire } from "node:module";',
+        'const load = createRequire(new URL("../../effects/package.json", import.meta.url));',
+        'const base = new URL("../../effects/", import.meta.url);',
+        'const load2 = createRequire(new URL("./package.json", base).href);',
+        'export const a = load("./port.cjs");',
+        'export const b = load2("./port.cjs");',
+        'export const c = createRequire(new URL("../../effects/", import.meta.url))("./port.cjs");',
+        '',
+      ].join('\n'),
+      'src/layers/a/index.mjs': [
+        'import { createRequire } from "node:module";',
+        'const loadB = createRequire(new URL("../b/package.json", import.meta.url));',
+        'export const x = loadB("./x.cjs");',
+        '',
+      ].join('\n'),
+      'src/layers/b/x.cjs': 'module.exports = require("../a/index.mjs");\n',
+    });
+    const badRun = runCli(badRepo, ['CodeBoundaries', '--json']);
+    expect(badRun.status).toBe(1);
+    const parsed = JSON.parse(badRun.stdout.trim());
+    expect(parsed.violations.map((v: { code: string; file: string; line: number | null; reason: string }) => [
+      v.code,
+      v.file,
+      v.line,
+      v.reason.match(/resolves to "([^"]+)"/)?.[1] ?? v.reason.match(/cycle ([^:]+):/)?.[1] ?? 'other',
+    ])).toEqual([
+      ['FORBIDDEN_IMPORT', 'src/direct/index.mjs', 5, 'effects/port.cjs'],
+      ['FORBIDDEN_IMPORT', 'src/direct/index.mjs', 6, 'effects/port.cjs'],
+      ['FORBIDDEN_IMPORT', 'src/direct/index.mjs', 7, 'effects/port.cjs'],
+      ['INTRA_LAYER_CYCLE', 'src/layers/a/index.mjs', 3, 'src/layers/a <-> src/layers/b'],
+    ]);
+  });
 });
