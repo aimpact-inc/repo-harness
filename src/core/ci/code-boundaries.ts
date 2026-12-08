@@ -23,7 +23,8 @@ const TS_TYPE_EXTENSIONS = ['.ts', '.tsx', '.d.ts', '.mts', '.d.mts', '.cts', '.
 const JS_CJS_EXTENSIONS = ['.js', '.json', '.cjs', '.jsx', '.mjs', '.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts'] as const;
 const JS_ESM_EXTENSIONS = ['.js', '.mjs', '.jsx', '.cjs', '.json', '.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts'] as const;
 const TS_ESM_VALUE_REWRITES: Readonly<Record<string, readonly string[]>> = { '.js': ['.ts', '.tsx', '.mts', '.cts', '.d.ts', '.d.mts', '.d.cts'], '.jsx': ['.tsx', '.d.ts'], '.mjs': ['.mts', '.d.mts'], '.cjs': ['.cts', '.d.cts'] };
-const TS_ESM_TYPE_REWRITES: Readonly<Record<string, readonly string[]>> = { '.js': ['.ts', '.tsx', '.d.ts', '.mts', '.d.mts', '.cts', '.d.cts'], '.jsx': ['.tsx', '.d.ts'], '.mjs': ['.mts', '.d.mts'], '.cjs': ['.cts', '.d.cts'] };
+const TS_ESM_PRIMARY_TYPE_REWRITES: Readonly<Record<string, readonly string[]>> = { '.js': ['.ts', '.tsx', '.d.ts'], '.jsx': ['.tsx', '.d.ts'], '.mjs': ['.mts', '.d.mts'], '.cjs': ['.cts', '.d.cts'] };
+const TS_ESM_FALLBACK_TYPE_REWRITES: Readonly<Record<string, readonly string[]>> = { '.js': ['.mts', '.d.mts', '.cts', '.d.cts'] };
 const CONFIG_KEYS: Readonly<Record<'enabled' | keyof CodeBoundariesParameters, true>> = WORKFLOW_POLICY_KEYS.rules.CodeBoundaries;
 const FORBID_IMPORT_RULE_KEYS = { from: true, to: true, fix: true } as const;
 
@@ -161,10 +162,12 @@ function probeTsRewrite(joined: string, fs: RelativeImportResolverFs, tsRewrites
   return null;
 }
 
-function probeCandidateFile(joined: string, fs: RelativeImportResolverFs, extensions: readonly string[], tsRewrites: Readonly<Record<string, readonly string[]>> | null, preferTsRewrite: boolean): string | null {
-  if (preferTsRewrite) { const rewritten = probeTsRewrite(joined, fs, tsRewrites); if (rewritten !== null) return rewritten; }
+function probeCandidateFile(joined: string, fs: RelativeImportResolverFs, extensions: readonly string[], preExactRewrites: Readonly<Record<string, readonly string[]>> | null, postExactRewrites: Readonly<Record<string, readonly string[]>> | null): string | null {
+  const before = probeTsRewrite(joined, fs, preExactRewrites);
+  if (before !== null) return before;
   if (joined.length > 0 && fs.isFile(joined)) return joined;
-  if (!preferTsRewrite) { const rewritten = probeTsRewrite(joined, fs, tsRewrites); if (rewritten !== null) return rewritten; }
+  const after = probeTsRewrite(joined, fs, postExactRewrites);
+  if (after !== null) return after;
   if (joined.length > 0) for (const ext of extensions) if (fs.isFile(`${joined}${ext}`)) return `${joined}${ext}`;
   return null;
 }
@@ -175,14 +178,14 @@ const probeDirectoryIndex = (joined: string, fs: RelativeImportResolverFs, exten
   return null;
 };
 
-function resolvePackageMain(dirJoined: string, fs: RelativeImportResolverFs, extensions: readonly string[], tsRewrites: Readonly<Record<string, readonly string[]>> | null, preferTsRewrite: boolean): string | null {
+function resolvePackageMain(dirJoined: string, fs: RelativeImportResolverFs, extensions: readonly string[], preExactRewrites: Readonly<Record<string, readonly string[]>> | null, postExactRewrites: Readonly<Record<string, readonly string[]>> | null): string | null {
   const text = fs.readFile?.(dirJoined.length === 0 ? 'package.json' : `${dirJoined}/package.json`) ?? null;
   if (text === null) return null;
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return null; }
   if (!isPolicyObject(parsed) || typeof parsed.main !== 'string' || parsed.main.trim().length === 0) return null;
   const resolvedMain = joinPosixRelative(dirJoined.length === 0 ? [] : dirJoined.split('/'), parsed.main.trim());
-  return resolvedMain === null ? null : probeCandidateFile(resolvedMain, fs, extensions, tsRewrites, preferTsRewrite) ?? probeDirectoryIndex(resolvedMain, fs, extensions);
+  return resolvedMain === null ? null : probeCandidateFile(resolvedMain, fs, extensions, preExactRewrites, postExactRewrites) ?? probeDirectoryIndex(resolvedMain, fs, extensions);
 }
 
 const isRelativeTarget = (spec: string): boolean => spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../');
@@ -213,12 +216,13 @@ export function resolveRelativeImportPath(
   const fs: RelativeImportResolverFs = 'isFile' in resolverOrFiles ? resolverOrFiles : { isFile: (path) => resolverOrFiles.has(path) };
   const joined = joinPosixRelative(fromFile.split('/').slice(0, -1), relTarget);
   if (joined === null) return null;
-  const preferTsRewrite = kind === 'type-import';
-  const tsRewrites = preferTsRewrite ? TS_ESM_TYPE_REWRITES : isTypeScriptPath(fromFile) ? TS_ESM_VALUE_REWRITES : null;
+  const isType = kind === 'type-import';
+  const preExactRewrites = isType ? TS_ESM_PRIMARY_TYPE_REWRITES : null;
+  const postExactRewrites = isType ? TS_ESM_FALLBACK_TYPE_REWRITES : isTypeScriptPath(fromFile) ? TS_ESM_VALUE_REWRITES : null;
   const extensions = extensionOrderFor(fromFile, kind);
   const dirOnly = relTarget === '.' || relTarget === '..' || relTarget.endsWith('/') || relTarget.endsWith('/.') || relTarget.endsWith('/..');
-  return (!dirOnly ? probeCandidateFile(joined, fs, extensions, tsRewrites, preferTsRewrite) : null)
-    ?? resolvePackageMain(joined, fs, extensions, tsRewrites, preferTsRewrite)
+  return (!dirOnly ? probeCandidateFile(joined, fs, extensions, preExactRewrites, postExactRewrites) : null)
+    ?? resolvePackageMain(joined, fs, extensions, preExactRewrites, postExactRewrites)
     ?? probeDirectoryIndex(joined, fs, extensions);
 }
 

@@ -32,7 +32,7 @@ interface Token { readonly kind: TokenKind; readonly value: string; readonly lin
 interface ScannedSourceImport { readonly specifier: string; readonly kind: ImportReferenceKind; readonly line: number; }
 interface DetectedSink { readonly sink: string; readonly hintKey: string; readonly rank: number; readonly total: number; }
 interface RuntimeImportCall { readonly specifier: string; readonly kind: ImportReferenceKind; readonly hintKey?: string; readonly rank?: number; readonly total?: number; }
-type LexicalKind = 'local' | 'bun' | 'deno' | 'process' | 'global' | 'module' | 'createRequire' | 'require' | 'bare-sink';
+type LexicalKind = 'local' | 'bun' | 'deno' | 'process' | 'global' | 'module' | 'createRequire' | 'require' | 'bare-sink' | 'pending-bun' | 'pending-module';
 interface Scope { readonly bindings: Map<string, LexicalKind>; readonly parent: Scope | null; readonly isVarScope: boolean; }
 interface ExprInfo { readonly kind: LexicalKind; readonly sinkName?: string; readonly tokIdx: number; readonly hintKey: string; readonly recv: string; readonly chainedToken?: number; readonly fromDestructAssign?: boolean; }
 type PathInspection = 'missing' | 'symlink_ancestor' | 'symlink_leaf' | 'file' | 'directory' | 'other';
@@ -54,8 +54,10 @@ const lookupScope = (scope: Scope, name: string): LexicalKind => {
   return GLOBAL_BINDINGS.get(name) ?? 'local';
 };
 const OBJ_EXPR_BRACE_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'of']);
-const moduleNamespaceKind = (spec: string): LexicalKind => spec === 'bun' ? 'bun' : spec === 'module' || spec === 'node:module' ? 'module' : 'local';
-const isTrackedLoader = (kind: LexicalKind): boolean => kind === 'module' || kind === 'createRequire' || kind === 'require';
+const moduleNamespaceKind = (spec: string, pending = false): LexicalKind =>
+  spec === 'bun' ? (pending ? 'pending-bun' : 'bun') : spec === 'module' || spec === 'node:module' ? (pending ? 'pending-module' : 'module') : 'local';
+const isTrackedLoader = (kind: LexicalKind): boolean =>
+  kind === 'module' || kind === 'createRequire' || kind === 'require' || kind === 'pending-bun' || kind === 'pending-module';
 
 function resolveStaticMember(ns: LexicalKind, prop: string): { readonly sink: string } | { readonly kind: LexicalKind; readonly sinkName?: string } {
   if (ns === 'bun') { if (prop === 'default') return { kind: 'bun' }; const s = BUN_SINK_MEMBERS.get(prop); return s ? { sink: s } : { kind: 'local' }; }
@@ -132,9 +134,9 @@ const canStartExprLiteral = (prev: Token | undefined, prevWasControl: boolean, p
     : prev.kind === 'punct' && (prev.value === ')' ? prevWasControl : prev.value === '}' ? !prevBraceWasExpr : prev.value !== ']' && prev.value !== '++' && prev.value !== '--');
 
 function tokenizeJs(source: string, allowJsx: boolean): Token[] {
-  const tokens: Token[] = [], length = source.length, parenControlStack: boolean[] = [], braceExprStack: boolean[] = [];
+  const tokens: Token[] = [], length = source.length, parenControlStack: boolean[] = [], braceExprStack: boolean[] = [], ternaryStack: number[] = [0];
   const braceExitStack: Array<{ depth: number; mode: 'template' | 'jsx_child' | 'jsx_attr'; savedJsxDepth: number }> = [];
-  let index = 0, line = 1, braceDepth = 0, jsxTagDepth = 0, lastParenWasControl = false, lastBraceWasExpr = false;
+  let index = 0, line = 1, braceDepth = 0, jsxTagDepth = 0, lastParenWasControl = false, lastBraceWasExpr = false, lastColonWasExpr = false;
   if (source.startsWith('#!')) { const nl = source.indexOf('\n'); index = nl < 0 ? length : nl + 1; if (nl >= 0) line += 1; }
   const readJsEscape = (): string => {
     if (++index >= length) return '';
@@ -155,7 +157,7 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
       const ch = source[index]!;
       if (ch === '\\') { value += readJsEscape(); continue; }
       if (ch === '`') { index += 1; tokens.push({ kind: isHead ? 'template' : 'template_tail', value, line: startLine }); return; }
-      if (ch === '$' && source[index + 1] === '{') { index += 2; tokens.push({ kind: isHead ? 'template_head' : 'template_middle', value, line: startLine }); braceExitStack.push({ depth: braceDepth, mode: 'template', savedJsxDepth: jsxTagDepth }); jsxTagDepth = 0; return; }
+      if (ch === '$' && source[index + 1] === '{') { index += 2; tokens.push({ kind: isHead ? 'template_head' : 'template_middle', value, line: startLine }); braceExitStack.push({ depth: braceDepth, mode: 'template', savedJsxDepth: jsxTagDepth }); braceExprStack.push(false); ternaryStack.push(0); jsxTagDepth = 0; return; }
       if (ch === '\n') line += 1; value += ch; index += 1;
     }
   };
@@ -213,7 +215,7 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
       const ch = source[index]!;
       if (ch === '\n') { line += 1; index += 1; }
       else if (ch === '\'' || ch === '"') { for (index += 1; index < length && source[index] !== ch; index += 1) if (source[index] === '\n') line += 1; if (index < length) index += 1; }
-      else if (angle === 0 && ch === '{') { index += 1; braceExitStack.push({ depth: braceDepth, mode: 'jsx_attr', savedJsxDepth: jsxTagDepth }); jsxTagDepth = 0; return 'in_attr_expr'; }
+      else if (angle === 0 && ch === '{') { index += 1; braceExitStack.push({ depth: braceDepth, mode: 'jsx_attr', savedJsxDepth: jsxTagDepth }); braceExprStack.push(false); ternaryStack.push(0); jsxTagDepth = 0; return 'in_attr_expr'; }
       else if (source.startsWith('=>', index)) index += 2;
       else if (ch === '<') { angle += 1; index += 1; } else if (angle > 0 && ch === '>') { angle -= 1; index += 1; }
       else if (source.startsWith('/>', index)) { index += 2; return 'self_closing'; } else if (ch === '>') { index += 1; jsxTagDepth += 1; return 'opened'; }
@@ -226,7 +228,7 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
     while (index < length && jsxTagDepth > 0) {
       const ch = source[index]!;
       if (ch === '\n') { line += 1; index += 1; }
-      else if (ch === '{') { index += 1; braceExitStack.push({ depth: braceDepth, mode: 'jsx_child', savedJsxDepth: jsxTagDepth }); jsxTagDepth = 0; return; }
+      else if (ch === '{') { index += 1; braceExitStack.push({ depth: braceDepth, mode: 'jsx_child', savedJsxDepth: jsxTagDepth }); braceExprStack.push(false); ternaryStack.push(0); jsxTagDepth = 0; return; }
       else if (ch === '<' && source[index + 1] === '/') { for (index += 2; index < length && source[index] !== '>'; index += 1) if (source[index] === '\n') line += 1; if (index < length) index += 1; if (--jsxTagDepth === 0) tokens.push({ kind: 'jsx', value: '', line }); }
       else if (ch === '<' && peekJsxTagStart(index)) { index += 1; if (openJsxTag() === 'in_attr_expr') return; }
       else index += 1;
@@ -238,7 +240,7 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
     if (/\s/.test(ch) || ch === '\uFEFF') { index += 1; continue; }
     if (source.startsWith('//', index)) { index += 2; while (index < length && source[index] !== '\n') index += 1; continue; }
     if (source.startsWith('/*', index)) { for (index += 2; index < length && !source.startsWith('*/', index); index += 1) if (source[index] === '\n') line += 1; index = Math.min(index + 2, length); continue; }
-    const prevWasControl = lastParenWasControl, prevBraceWasExpr = lastBraceWasExpr; lastParenWasControl = false; lastBraceWasExpr = false;
+    const prevWasControl = lastParenWasControl, prevBraceWasExpr = lastBraceWasExpr, prevColonWasExpr = lastColonWasExpr; lastParenWasControl = false; lastBraceWasExpr = false; lastColonWasExpr = false;
     if (ch === '\'' || ch === '"') {
       const startLine = line; let value = '';
       for (index += 1; index < length; ) { const c = source[index]!; if (c === '\\') { value += readJsEscape(); continue; } if (c === ch) { index += 1; break; } if (c === '\n') { line += 1; index += 1; break; } value += c; index += 1; }
@@ -258,27 +260,35 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
     if (ch >= '0' && ch <= '9') { const start = index; for (index += 1; index < length && /[0-9A-Za-z_.]/.test(source[index]!); index += 1) { /* num */ } tokens.push({ kind: 'number', value: source.slice(start, index), line }); continue; }
     const identEnd = readIdentAt(source, index);
     if (identEnd > index) { tokens.push({ kind: 'ident', value: source.slice(index, identEnd), line }); index = identEnd; continue; }
-    if (ch === '(') { const p = tokens[tokens.length - 1]; parenControlStack.push(p?.kind === 'ident' && CONTROL_HEADER_KEYWORDS.has(p.value) && !isMemberPunct(tokens[tokens.length - 2])); tokens.push({ kind: 'punct', value: '(', line }); index += 1; continue; }
-    if (ch === ')') { lastParenWasControl = parenControlStack.pop() ?? false; tokens.push({ kind: 'punct', value: ')', line }); index += 1; continue; }
+    if (ch === '(') { const p = tokens[tokens.length - 1]; parenControlStack.push(p?.kind === 'ident' && CONTROL_HEADER_KEYWORDS.has(p.value) && !isMemberPunct(tokens[tokens.length - 2])); ternaryStack.push(0); tokens.push({ kind: 'punct', value: '(', line }); index += 1; continue; }
+    if (ch === ')') { lastParenWasControl = parenControlStack.pop() ?? false; if (ternaryStack.length > 1) ternaryStack.pop(); tokens.push({ kind: 'punct', value: ')', line }); index += 1; continue; }
     if (ch === '{') {
       const p = tokens[tokens.length - 1], pp = tokens[tokens.length - 2];
       const isObjExpr = p !== undefined && (p.kind === 'template_head' || p.kind === 'template_middle' || (p.kind === 'ident'
         ? OBJ_EXPR_BRACE_KEYWORDS.has(p.value) || (p.value === 'default' && pp?.kind === 'ident' && pp.value === 'export')
-        : p.kind === 'punct' && (p.value === '(' || p.value === '[' || p.value === ',' || p.value === ':' || p.value === '!' || p.value === '~' || CONTINUATION_OPS.has(p.value))));
-      braceExprStack.push(isObjExpr); braceDepth += 1; tokens.push({ kind: 'punct', value: '{', line }); index += 1; continue;
+        : p.kind === 'punct' && (p.value === '(' || p.value === '[' || p.value === ',' || (p.value === ':' && prevColonWasExpr) || p.value === '!' || p.value === '~' || CONTINUATION_OPS.has(p.value))));
+      braceExprStack.push(isObjExpr); ternaryStack.push(0); braceDepth += 1; tokens.push({ kind: 'punct', value: '{', line }); index += 1; continue;
     }
     if (ch === '}') {
       const topExit = braceExitStack[braceExitStack.length - 1];
       if (topExit !== undefined && topExit.depth === braceDepth) {
-        braceExitStack.pop(); jsxTagDepth = topExit.savedJsxDepth; index += 1;
+        braceExitStack.pop(); braceExprStack.pop(); if (ternaryStack.length > 1) ternaryStack.pop(); jsxTagDepth = topExit.savedJsxDepth; index += 1;
         if (topExit.mode === 'template') readTemplateChunk(false); else if (topExit.mode === 'jsx_child') consumeJsxChildren();
         else { const out = continueJsxOpenTag(); if (out === 'self_closing') { if (jsxTagDepth === 0) tokens.push({ kind: 'jsx', value: '', line }); else consumeJsxChildren(); } else if (out === 'opened') consumeJsxChildren(); }
         continue;
       }
-      if (braceDepth > 0) braceDepth -= 1; lastBraceWasExpr = braceExprStack.pop() ?? false; tokens.push({ kind: 'punct', value: '}', line }); index += 1; continue;
+      if (braceDepth > 0) braceDepth -= 1; lastBraceWasExpr = braceExprStack.pop() ?? false; if (ternaryStack.length > 1) ternaryStack.pop(); tokens.push({ kind: 'punct', value: '}', line }); index += 1; continue;
     }
     const multi = MULTI_CHAR_PUNCTS.find((op) => source.startsWith(op, index) && !(op === '?.' && index + 2 < length && source[index + 2]! >= '0' && source[index + 2]! <= '9'));
     const punct = multi ?? String.fromCodePoint(source.codePointAt(index)!);
+    if (punct === '[') ternaryStack.push(0);
+    else if (punct === ']' && ternaryStack.length > 1) ternaryStack.pop();
+    else if (punct === '?') ternaryStack[ternaryStack.length - 1]! += 1;
+    else if (punct === ':') {
+      const td = ternaryStack[ternaryStack.length - 1]!;
+      if (td > 0) { ternaryStack[ternaryStack.length - 1] = td - 1; lastColonWasExpr = true; }
+      else lastColonWasExpr = braceExprStack[braceExprStack.length - 1] === true;
+    } else if (punct === ';' && braceExprStack[braceExprStack.length - 1] !== true) ternaryStack[ternaryStack.length - 1] = 0;
     tokens.push({ kind: 'punct', value: punct, line }); index += punct.length;
   }
   return tokens;
@@ -634,7 +644,10 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
       return NONE;
     }
     if (isIdent('typeof')) { pos += 1; scanExprItem(scope, true); return NONE; }
-    if (isIdent('await')) { pos += 1; return scanExprItem(scope, true); }
+    if (isIdent('await')) {
+      pos += 1; const awaited = scanExprItem(scope, true);
+      return awaited.kind === 'pending-bun' ? { ...awaited, kind: 'bun' } : awaited.kind === 'pending-module' ? { ...awaited, kind: 'module' } : awaited;
+    }
     if (isIdent('void') || isIdent('delete') || isIdent('yield')) { pos += 1; if (isPunct('*')) pos += 1; scanExprItem(scope, false); return NONE; }
     if (isPunct('(')) {
       let res: ExprInfo = NONE, sawComma = false;
@@ -704,7 +717,7 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
         if (current.kind === 'require' && argLit !== null) runtimeCallByToken.set(ct, { specifier: argLit, kind: 'require-call', hintKey: chk, rankToken: rt });
         if (current.kind === 'bare-sink' && current.sinkName) emitSink(current.sinkName, chk, ct, rt);
         const nextIsRequire = current.kind === 'createRequire';
-        const loadedNs: LexicalKind = (isBareImport || current.kind === 'require') && argLit !== null ? moduleNamespaceKind(argLit) : 'local';
+        const loadedNs: LexicalKind = argLit !== null && (isBareImport || current.kind === 'require') ? moduleNamespaceKind(argLit, isBareImport) : 'local';
         scanArgList(scope, '(', ')');
         current = nextIsRequire ? { kind: 'require', tokIdx: ct, hintKey: current.hintKey, recv: '', chainedToken: rt }
           : loadedNs !== 'local' ? { kind: loadedNs, tokIdx: ct, hintKey: chk || current.hintKey, recv: '' } : NONE;

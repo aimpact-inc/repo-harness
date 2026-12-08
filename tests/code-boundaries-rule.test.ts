@@ -1345,4 +1345,118 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       ['FORBIDDEN_IMPORT', 'src/type-companions/index.mts', 5, 'effects/port.d.mts'],
     ]);
   });
+
+  test('tracks pending dynamic import promises without escaping until awaited (CB-8)', () => {
+    const cleanRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/version.mjs': [
+        'export async function version() { const ready = import("bun"); return (await ready).version; }',
+        'export async function builtins() { const ready = import("node:module"); return (await ready).builtinModules; }',
+        '',
+      ].join('\n'),
+    });
+    const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', violations: [] });
+
+    const badRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/pending-bad.mjs': [
+        'export async function run() {',
+        '  const bunReady = import("bun");',
+        '  const modReady = import("node:module");',
+        '  const a = (await bunReady).spawn(["echo", "ok"]);',
+        '  const escaped = await bunReady;',
+        '  const fs = (await modReady).createRequire(import.meta.url)("node:fs");',
+        '  return [a, escaped, fs];',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    const badRun = runCli(badRepo, ['CodeBoundaries', '--json']);
+    expect(badRun.status).toBe(1);
+    const parsed = JSON.parse(badRun.stdout.trim());
+    expect(parsed.violations.map((v: { line: number | null; reason: string }) => [
+      v.line,
+      v.reason.match(/sink "([^"]+)"/)?.[1] ?? v.reason.match(/module "([^"]+)"/)?.[1] ?? 'other',
+    ])).toEqual([
+      [4, 'Bun.spawn'],
+      [5, 'Bun'],
+      [6, 'node:fs'],
+    ]);
+  });
+
+  test('probes only .ts/.tsx/.d.ts before exact .js on type-only refs and keeps .mts/.cts fallback after exact .js (CB-9)', () => {
+    expect(resolveRelativeImportPath('src/index.mts', '../effects/port.js', new Set(['effects/port.js', 'effects/port.mts']), 'type-import')).toBe('effects/port.js');
+    expect(resolveRelativeImportPath('src/index.mts', '../effects/port.js', new Set(['effects/port.js', 'effects/port.d.ts']), 'type-import')).toBe('effects/port.d.ts');
+    expect(resolveRelativeImportPath('src/index.mts', '../effects/port.js', new Set(['effects/port.mts']), 'type-import')).toBe('effects/port.mts');
+
+    const repo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            forbid_imports: [
+              { from: 'src/js-and-mts', to: 'effects/port.js' },
+              { from: 'src/js-and-dts', to: 'effects/typed.d.ts' },
+            ],
+          },
+        },
+      }),
+      'effects/port.js': 'export class Port {}\n',
+      'effects/port.mts': 'export type Port = string;\n',
+      'effects/typed.js': 'export class Typed {}\n',
+      'effects/typed.d.ts': 'export declare class Typed {}\n',
+      'src/js-and-mts/index.mts': 'export type { Port } from "../../effects/port.js";\n',
+      'src/js-and-dts/index.mts': 'export type { Typed } from "../../effects/typed.js";\n',
+    });
+    const run = runCli(repo, ['CodeBoundaries', '--json']);
+    expect(run.status).toBe(1);
+    const parsed = JSON.parse(run.stdout.trim());
+    expect(parsed.violations.map((v: { file: string; reason: string }) => [
+      v.file,
+      v.reason.match(/resolves to "([^"]+)"/)?.[1],
+    ])).toEqual([
+      ['src/js-and-dts/index.mts', 'effects/typed.d.ts'],
+      ['src/js-and-mts/index.mts', 'effects/port.js'],
+    ]);
+  });
+
+  test('classifies switch-clause and label colons before blocks as statements while keeping ternary and object colons as expressions (CB-10)', () => {
+    const cleanRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/check.mjs': [
+        'export function check(tag, cond, text) {',
+        '  switch (tag) {',
+        '    case cond ? 1 : 2: {} /Bun.spawn()/.test(text); break;',
+        '    default: {} /Bun.spawn()/.test(text);',
+        '  }',
+        '  lbl: {} /Bun.spawn()/.test(text);',
+        '}',
+        '',
+      ].join('\n'),
+    });
+    const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', violations: [] });
+
+    const badRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/expr-colon.mjs': [
+        'export const propDiv = { a: {} / Bun.spawn([]) / 2 };',
+        'export function ternDiv(c) { return c ? 1 : {} / Bun.spawnSync([]) / 2; }',
+        '',
+      ].join('\n'),
+    });
+    const badRun = runCli(badRepo, ['CodeBoundaries', '--json']);
+    expect(badRun.status).toBe(1);
+    const parsed = JSON.parse(badRun.stdout.trim());
+    expect(parsed.violations.map((v: { line: number | null; reason: string }) => [
+      v.line,
+      v.reason.match(/sink "([^"]+)"/)?.[1],
+    ])).toEqual([
+      [1, 'Bun.spawn'],
+      [2, 'Bun.spawnSync'],
+    ]);
+  });
 });
