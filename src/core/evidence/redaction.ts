@@ -1,79 +1,7 @@
 /**
- * D6 secret redaction: deny-by-construction. A fixed denylist of secret env
- * var NAMES plus a high-entropy token pattern; any matched substring of the
- * ORIGINAL text is replaced with `sha256:<hash-of-the-secret>`. Pure: this
- * module never reads `process.env` itself -- the caller (an effects module)
- * collects the present values and passes them in as `knownSecretValues`.
- *
- * EPC-05 gatekeeper CRITICAL fix (typed-field exemption at the construction
- * boundary, "Option B"; a within-letter D6 refinement -- D6's frozen text
- * pins the invariant that secrets never appear raw, not this exact entropy
- * pattern, per the EPC-01 acceptance record): the bare entropy pattern was
- * mangling legitimate structured payload values that happen to be 32+ chars
- * of `[A-Za-z0-9+/_-]` with no breaking dot -- an already-computed sha256
- * hash value got double-hashed (`sha256:sha256:...`), and any repo-relative
- * path whose directory+filename-stem run is 32+ chars (any realistic
- * contract slug) had that whole run replaced with a hash, e.g.
- * `tasks/contracts/<long-slug>.contract.md` -> `sha256:<hash>.contract.md`.
- * Live repro: `evt-01KY4YMNNF0BFAPHV968AX04J6` in the EPC-05 worktree's own
- * ledger (a real `verify-sprint` run against this package's own,
- * realistic-length contract slug).
- *
- * Typed exemptions from entropy redaction are applied structurally --
- * classified BEFORE the entropy pass runs, never a post-hoc unhash:
- *
- *   1. Declared hash: a whole string value matching
- *      `^(sha256:)?[0-9a-f]{40,64}$` is already a hash or a raw git commit
- *      SHA (40 hex chars) -- entropy-redacting it a second time is exactly
- *      the double-prefix bug. Whole-value match only; a hash or SHA
- *      embedded inside a longer free-text string (e.g. a full command
- *      line) is NOT exempted by this rule and keeps the entropy pattern for
- *      that embedded span.
- *   2. Declared or inferred path: a field whose KEY follows the existing
- *      path-key convention (`path`/`_path`/`Path` suffix -- the same
- *      convention `src/effects/evidence/event-writer.ts`'s `isPathFieldKey`
- *      enforces fail-closed repo-relative validation for; duplicated here
- *      as a one-line convention check, not imported, since this is a core
- *      module and must not depend on the effects layer) is exempt, AND --
- *      because several real run-trace fields carry paths without following
- *      that key convention (`run_file`, `lifecycle.snapshot`,
- *      `contract.file`, `active_plan`; never renamed to fit the
- *      convention, since these are established consumer-facing field
- *      names outside this package's authority to rewrite) -- a value that
- *      WHOLE-VALUE parses as a safe repo-relative path is exempt too:
- *      contains `/`, no leading `/`, no `..` path-traversal segment, and
- *      ends with a file extension (a final dot-suffix on the string). This
- *      is a lightweight redaction-exemption heuristic only, not a security
- *      validator -- `src/effects/path-safety.ts`'s `ensureRepoRelativePath`
- *      remains the actual fail-closed check for path-key-convention fields,
- *      unchanged and still enforced by `event-writer.ts` independently of
- *      this module.
- *   3. Repo-harness protocol identifiers: whole values under `schema` or
- *      `kind` that match the public `repo-harness-...` identifier grammar.
- *      These values are consumer-facing discriminants, not secrets; hashing
- *      them makes an otherwise fingerprinted nested evidence envelope
- *      unverifiable after ledger materialization. Known-secret matching still
- *      runs before this exemption, exactly as for hashes and paths.
- *   4. Change Assessment oracle identifiers: the whole `id` leaf only when
- *      its structural path ends in `required_oracles/<array-index>/id`.
- *      Oracle IDs are committed contract authority and participate in the
- *      assessment, selection-packet, and evidence fingerprints; rewriting
- *      one while preserving those hashes creates a self-inconsistent
- *      verification envelope. This is deliberately not a general `id`
- *      exemption. Known-secret matching still runs first.
- *   5. Verification check IDs: the ledger check_id, native result IDs, and
- *      unmet_check_ids entries are contract identifiers. Hashing an ID breaks
- *      result lookup. These positions skip entropy matching only.
- *
- * All exemptions skip ONLY the entropy pattern. The secret-value denylist
- * check (`findKnownSecretSpans`) still runs unconditionally over every
- * field, exempted or not -- a literal secret value sitting in a hash-shaped
- * or path-shaped position must still be replaced. Free-text fields (no
- * matching exemption -- e.g. a command line embedding a path inside other
- * words, `branch`, or any bare identifier with no path separator+extension)
- * are unaffected by this refinement and remain subject to entropy redaction
- * exactly as before; this is an accepted, out-of-ruling-scope residual since
- * no consumer gates on those fields' exact value.
+ * Replace secret spans in the original text with SHA-256 digests.
+ * This module is pure. The caller supplies `knownSecretValues` from the
+ * environment. This module never reads `process.env`.
  */
 import { sha256Prefixed } from "./sha256";
 import type { JsonValue } from "./types";
@@ -91,30 +19,26 @@ export const SECRET_DENYLIST_ENV_KEYS: readonly string[] = [
 
 const HIGH_ENTROPY_TOKEN_SOURCE = "[A-Za-z0-9+/_-]{32,}";
 
-/** Rule 1: a whole value already shaped like a declared hash or a raw git
- * commit SHA (40 hex chars) -- lowercase hex only, matching how every hash
- * in this codebase is actually produced (`createHash(...).digest("hex")`
- * and `sha256:`-prefixing convention). Whole-value match only. */
+/** Preserve whole hash values and Git SHAs to avoid double-hashing.
+ * Hashes embedded in free text still undergo entropy matching. */
 const DECLARED_HASH_PATTERN = /^(sha256:)?[0-9a-f]{40,64}$/;
 
 export function isDeclaredHashValue(value: string): boolean {
   return DECLARED_HASH_PATTERN.test(value);
 }
 
-/** Rule 2a: mirrors `event-writer.ts`'s `isPathFieldKey` convention
- * (`path`/`_path`/`Path` key suffix). Duplicated, not imported -- see the
- * module doc comment on why this core module must not depend on the
- * effects layer. Kept in sync by hand; the convention itself is a stable,
- * one-line rule unlikely to drift. */
+/**
+ * Keep the `isPathFieldKey` convention local so core stays independent of effects.
+ * This rule only exempts path fields from entropy matching. The event writer
+ * uses `src/effects/path-safety.ts` to validate those fields and fail closed.
+ */
 export function isPathConventionKey(key: string | undefined): boolean {
   if (key === undefined) return false;
   return key === "path" || key.endsWith("_path") || key.endsWith("Path");
 }
 
-/** Rule 2b: a lightweight heuristic (redaction-exemption only, NOT the
- * security validator -- see the module doc comment) for "this whole value
- * looks like a repo-relative file path": contains a `/`, no leading `/`, no
- * `..` path-traversal segment, and ends in a file extension. */
+/** This entropy-only heuristic preserves whole repo-relative paths under
+ * keys such as `run_file`, where hashing a long path would break the reference. */
 export function looksLikeSafeRepoRelativePath(value: string): boolean {
   if (value.length === 0) return false;
   if (value.startsWith("/")) return false;
@@ -128,18 +52,16 @@ const REPO_HARNESS_PROTOCOL_IDENTIFIERS = new Set([
   "repo-harness-review-selection-packet",
 ]);
 
-/** Rule 3: a closed public protocol-discriminant allowlist. Key, whole-value,
- * and exact-membership checks keep attacker-shaped `repo-harness-...` strings
- * subject to entropy redaction while preserving the two consumer contracts
- * whose fingerprints must survive ledger materialization byte-for-byte. */
+/** Preserve the exact allowlisted `repo-harness-*` discriminants to keep
+ * nested evidence fingerprints valid after ledger materialization. */
 export function isRepoHarnessProtocolIdentifier(key: string | undefined, value: string): boolean {
   if (key !== "schema" && key !== "kind") return false;
   return REPO_HARNESS_PROTOCOL_IDENTIFIERS.has(value);
 }
 
-/** Rule 4: only the fingerprinted Change Assessment oracle-array position.
- * The numeric segment proves this is an array entry; a free-form object such
- * as `{ required_oracles: { attacker: { id } } }` does not qualify. */
+/** Preserve contract oracle IDs at `required_oracles/<index>/id` to keep Change
+ * Assessment, selection packet, and evidence fingerprints valid. The exemption
+ * requires a numeric index segment. */
 export function isChangeAssessmentOracleIdPath(path: readonly string[]): boolean {
   if (path.length < 3) return false;
   const idKey = path[path.length - 1];
@@ -151,6 +73,7 @@ export function isChangeAssessmentOracleIdPath(path: readonly string[]): boolean
     && /^(?:0|[1-9][0-9]*)$/.test(arrayIndex);
 }
 
+/** Preserve contract check IDs so consumers can look up verification results. */
 function isVerificationCheckIdPath(path: readonly string[]): boolean {
   if (path.length === 1 && path[0] === "check_id") return true;
   if (path.length === 2 && path[0] === "result" && path[1] === "id") return true;
@@ -161,10 +84,6 @@ function isVerificationCheckIdPath(path: readonly string[]): boolean {
     && resultIndex !== undefined && /^(?:0|[1-9][0-9]*)$/.test(resultIndex);
 }
 
-/** Structural classification: does this leaf (key + value) qualify for
- * either typed exemption? Computed once, up front -- see the module doc
- * comment's "order of operations" note (classify first, then redact the
- * rest; never a post-hoc unhash). */
 /** Typed path collections also contain extensionless files such as Dockerfile.
  * A long token inside a segment must still take the existing entropy pass. */
 function isDeclaredPathArrayEntry(path: readonly string[], value: string): boolean {
@@ -242,15 +161,10 @@ function mergeSpans(spans: readonly Span[]): Span[] {
 }
 
 /**
- * Redact every matched span exactly once, over the ORIGINAL text only. A
- * two-pass "denylist then regex" design would re-scan the hex output of the
- * first pass (itself high-entropy) and double-hash it; computing spans from
- * both sources up front and slicing the original string avoids that.
- *
- * `entropyExempt` (rule 3/4): when true, the entropy pattern is skipped
- * entirely for this value -- the denylist-secret-value check still always
- * runs regardless. Defaults to `false` (today's unchanged behavior) for
- * every direct caller that does not pass it.
+ * I1 requires `findKnownSecretSpans` to run unconditionally on every string
+ * field. Structural exemptions skip only the entropy pattern.
+ * Match both sources against the original text so replacement digests are
+ * never scanned and hashed again.
  */
 export function redactSecretValue(
   text: string,
@@ -273,9 +187,7 @@ export function redactSecretValue(
   return out;
 }
 
-/** Pure: walk a JSON payload and redact every string leaf, classifying each
- * leaf's entropy-exemption status from its own key + value before redacting
- * (order of operations: classify first, then redact the rest). */
+/** Classify each string leaf before redaction, while its structure and text are intact. */
 export function redactPayloadStrings(value: JsonValue, knownSecretValues: readonly string[]): JsonValue {
   return mapStringLeaves(value, (path, leaf) => {
     const key = path[path.length - 1];

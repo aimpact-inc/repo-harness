@@ -1,34 +1,7 @@
 /**
- * Checkpoint materialization (Sprint C backlog row 10 / D1 compaction anchor
- * / D8 provenance). Pure projection logic only: no `fs`, no `process`, no
- * wall clock other than an explicitly injected `now`. The IO transaction
- * (stage/validate/rename/marker) lives in
- * `src/effects/evidence/checkpoint-store.ts`.
- *
- * A checkpoint is the canonical machine snapshot of an entire per-worktree
- * accepted event set (D1's compaction anchor, and the substrate EPC-07/08's
- * recovery-view/context-packet materializers will read from). Unlike
- * the retired checks projection's D7 selection, it is NOT filtered to one
- * subject/contract -- it covers every accepted event in the ledger at
- * publish time. `provenance.subject_hash` and `provenance.contract_id` are
- * therefore `null` by construction: D8's field list is frozen program-wide,
- * but a whole-ledger snapshot has no single frozen-subject/contract to
- * report. `null` here is the same "not applicable" idiom
- * the retired checks projection already uses for `source_checkpoint_id: null`.
- *
- * `checkpoint_id` is deliberately content-addressed (`chk-<sha256 hex>` of
- * the deterministic body), NOT a random/time ULID like `event_id` (D5).
- * `event_id` must be distinct per occurrence even when payloads coincide; a
- * checkpoint's identity should instead be a pure function of the accepted
- * set it covers, so that (a) "same accepted events => byte-identical
- * projection" holds by construction, and (b) republishing an unchanged
- * accepted set naturally resolves to the same checkpoint_id -- an
- * idempotent, self-evident no-op for the store -- rather than manufacturing
- * a spurious new identity for unchanged content. `content_hash` (inside
- * provenance) and `checkpoint_id` share the same underlying hash, so
- * "content_hash self-consistent" is trivially true by construction; the
- * store independently recomputes it from staged bytes as a corruption gate
- * (see `checkpoint-store.ts`), not merely trusting the in-memory value.
+ * Project the whole accepted event set for one worktree.
+ * This pure projection uses an injectable `now` and accesses neither `fs`
+ * nor `process`. The effects store owns publication.
  */
 import { sha256Hex } from "./sha256";
 import type { EvidenceEventRecord, JsonValue, TrustClass } from "./types";
@@ -153,13 +126,7 @@ export interface CheckpointEventTypeSummary {
   readonly created_at: string;
 }
 
-/**
- * D8 provenance, exact frozen field list. `subject_hash`/`contract_id` are
- * `null` (see module doc: a checkpoint is a whole-ledger snapshot, not
- * filtered to one subject/contract). `source_checkpoint_id` is
- * self-referential -- a checkpoint's own natural provenance is itself, not a
- * prior checkpoint.
- */
+/** A checkpoint identifies itself as its provenance source. */
 export interface CheckpointProvenance {
   readonly schema_version: number;
   readonly generated_at: string;
@@ -184,14 +151,7 @@ export interface CheckpointProjection {
 }
 
 export interface BuildCheckpointInput {
-  /**
-   * The ledger's own declared worktree identity (the genesis record's
-   * `worktree_id`); every accepted event in a per-worktree ledger carries
-   * this same value by construction (D1), so the checkpoint reports it once
-   * at the top level rather than re-deriving it from a contract path (unlike
-   * the retired checks projection's `worktreeIdFor`, which is specific to that
-   * module's single-contract D7 scope).
-   */
+  /** The genesis record supplies the worktree ID for the entire ledger. */
   readonly worktreeId: string;
   /** Injectable for deterministic tests; defaults to the real clock. */
   readonly now?: () => Date;
@@ -236,13 +196,7 @@ interface CheckpointBody {
   readonly decisions?: readonly CheckpointDecision[];
 }
 
-/**
- * The deterministic body both `checkpoint_id` and `provenance.content_hash`
- * hash -- everything about the projection except the provenance block
- * itself (mirrors the retired checks projection's `contentHashOf`: excluding
- * provenance, including the volatile `generated_at`, keeps the hash stable
- * on replay).
- */
+/** Exclude provenance so `generated_at` cannot change the shared body hash. */
 function bodyAsJson(body: CheckpointBody): JsonValue {
   return {
     schema: CHECKPOINT_SCHEMA_NAME,
@@ -265,11 +219,7 @@ export function checkpointBodyHashHex(body: CheckpointBody): string {
   return sha256Hex(canonicalize(bodyAsJson(body)));
 }
 
-/**
- * Pure projection builder. `accepted` must already be the D5-folded accepted
- * set (see `src/effects/evidence/event-log.ts#readAcceptedEvents`) -- this
- * function derives event summaries and the latest 20 decision rows.
- */
+/** Supply the accepted set from `readAcceptedEvents` after folding the ledger. */
 export function buildCheckpointProjection(
   input: BuildCheckpointInput,
   accepted: readonly EvidenceEventRecord[],
@@ -287,6 +237,8 @@ export function buildCheckpointProjection(
     latest_by_event_type: latestByType,
     decisions,
   });
+  // A content-addressed `chk-<sha256>` ID makes republishing an unchanged
+  // accepted set an idempotent no-op.
   const checkpointId = `${CHECKPOINT_ID_PREFIX}${hashHex}`;
 
   return {
@@ -303,6 +255,8 @@ export function buildCheckpointProjection(
       materializer_version: CHECKPOINT_MATERIALIZER_VERSION,
       source_event_ids: sourceEventIds,
       source_checkpoint_id: checkpointId,
+      // Whole-ledger snapshots leave provenance.subject_hash and
+      // provenance.contract_id null.
       subject_hash: null,
       content_hash: `sha256:${hashHex}`,
       worktree_id: input.worktreeId,

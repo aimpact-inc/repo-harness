@@ -1,32 +1,6 @@
 /**
- * Checkpoint materialization store (Sprint C backlog row 10 / D1 compaction
- * anchor). One transaction: stage the machine projection + derived human
- * view into a temp staging directory, validate the staged bytes
- * (schema-complete, content_hash self-consistent, human view re-derivable
- * byte-identically from the staged machine file), then atomically rename
- * into a content-addressed location and update a `last-published` marker
- * that always points at the newest complete checkpoint. Any validation
- * failure rejects the whole stage -- nothing is published, the marker is
- * never touched, and any prior published checkpoint stays exactly as it
- * was. The marker itself is updated via the `session-context-budget.ts`
- * temp-file+rename precedent; the fold this module publishes comes from
- * EPC-01's `readAcceptedEvents` (read-only import, never modified here).
- *
- * Reader discipline: `resolveLastPublishedCheckpoint` resolves the marker,
- * then loads + validates the checkpoint it names. It never scans this
- * directory for "the newest" checkpoint by mtime or filename -- the marker
- * is the sole authority (the same append-position-not-mtime discipline D7
- * already applies to event selection, applied here to checkpoint
- * resolution). A missing marker is a benign "nothing published yet"; a
- * marker naming a checkpoint that fails validation is a dangling pointer
- * and fails closed with a typed `CheckpointResolutionError`.
- *
- * Redaction note: this module's machine JSON is a projection this store
- * writes directly -- it is NOT an `EvidenceEvent` payload and never goes
- * through `event-writer.ts`'s `buildEvidenceEvent` construction path, so it
- * never passes through D6's redaction pass. This is safe because a
- * checkpoint contains event metadata and decision payloads that the event
- * writer already redacted. Blob payloads pass an integrity check before use.
+ * Publish machine checkpoints and their derived human views atomically.
+ * Readers resolve the published pair through the `last-published` marker.
  */
 import { randomBytes } from "crypto";
 import {
@@ -229,12 +203,8 @@ function readTextOrNull(path: string): string | null {
   }
 }
 
-/** Schema-completeness check on a parsed staged/published machine
- * projection -- every D8 provenance field plus the checkpoint's own
- * required top-level fields must be present with the right shape before
- * anything gets published or resolved. Deliberately shallow (does not
- * deep-validate every array element), matching this repo's existing
- * pragmatic validation style (`fold.ts`'s `isValidEvidenceEvent`). */
+/** Check that the required projection and provenance fields are present.
+ * This follows the shallow validation in `fold.ts`. */
 function isSchemaCompleteCheckpoint(value: unknown): value is CheckpointProjection {
   if (!isRecord(value)) return false;
   if (value.schema !== CHECKPOINT_SCHEMA_NAME) return false;
@@ -276,11 +246,8 @@ type ValidationResult =
   | { readonly ok: false; readonly reason: string; readonly detail: string };
 
 /**
- * Re-reads staged (or published) bytes and validates them from scratch --
- * never trusts the in-memory object that produced them. This is what lets
- * the atomicity tests exercise the gate directly with deliberately corrupt
- * or mismatched bytes, and what makes a hand-edited human view detectable
- * (its re-derived Markdown will not byte-match the tampered file).
+ * Validate the serialized projection. Recompute its hash and render its human
+ * view again to detect corrupt bytes or a mismatch between the two files.
  */
 function validateStagedCheckpoint(
   expectedCheckpointId: string,
@@ -399,6 +366,8 @@ export function publishCheckpoint(input: PublishCheckpointBytesInput): PublishCh
 }
 
 function publishCheckpointLocked(input: PublishCheckpointBytesInput, assertOwned: () => void): PublishCheckpointResult {
+  // Reject the entire stage if validation fails, leaving last-published and
+  // all prior checkpoints untouched.
   const validation = validateStagedCheckpoint(input.checkpointId, input.machineJson, input.humanMarkdown);
   if (!validation.ok) return { status: "rejected", reason: validation.reason, detail: validation.detail };
   const checkpointsDir = resolveCheckpointsDir(input.repoRoot);
@@ -473,7 +442,11 @@ export function readDecisionPayload(repoRoot: string, event: EvidenceEventRecord
   return parseJsonText(bytes.toString("utf8"), path);
 }
 
-/** Publish the accepted set through the validated checkpoint transaction. */
+/**
+ * Checkpoints bypass `event-writer.ts` redaction because all inputs come from
+ * already-redacted accepted events. Keep raw, unredacted inputs out of this
+ * projection. Decision blobs must also pass the integrity check before use.
+ */
 export function publishCheckpointFromLedger(
   repoRoot: string,
   now?: () => Date,
@@ -511,14 +484,9 @@ export type ResolveLastPublishedCheckpointResult =
   | { readonly found: true; readonly resolved: ResolvedCheckpoint };
 
 /**
- * Reader API: resolve the marker, then load + validate the checkpoint it
- * names. Never scans the checkpoints directory for "the newest" -- see
- * module doc. A missing marker is a benign "nothing published yet"
- * (`found: false`, e.g. a brand-new worktree before its first Stop). A
- * marker that names a checkpoint failing validation (missing files,
- * unparseable JSON, incomplete schema, or a content_hash mismatch) is a
- * dangling pointer and fails closed with a typed `CheckpointResolutionError`
- * -- never a fallback scan, never a stale/partial result.
+ * `last-published` is the sole authority. Never select by mtime or filename.
+ * A missing marker returns `found: false`. A malformed marker or a dangling
+ * or invalid target fails closed with `CheckpointResolutionError`.
  */
 export function resolveLastPublishedCheckpoint(repoRoot: string): ResolveLastPublishedCheckpointResult {
   const markerPath = resolveCheckpointMarkerPath(repoRoot);
