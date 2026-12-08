@@ -1717,4 +1717,301 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       ['INTRA_LAYER_CYCLE', 'src/layers/a/index.mjs', 3, 'src/layers/a <-> src/layers/b'],
     ]);
   });
+
+  test('preserves POSIX literal backslashes in source paths during discovery, gitignore, and reads (CB-POSIX-SOURCE-PATH)', () => {
+    if (process.platform === 'win32') return;
+    const repo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            pure_roots: ['src/core'],
+            forbid_imports: [{ from: 'src/core', to: 'src/core/compat' }],
+          },
+        },
+      }),
+      '.gitignore': 'src/core/compat\\\\ignored.ts\n',
+      'src/core/compat/io.ts': 'export const clean = 1;\n',
+      'src/core/compat\\io.ts': 'import { readFileSync } from "node:fs";\nexport const read = readFileSync;\n',
+      'src/core/compat\\ignored.ts': 'import { join } from "node:path";\nexport const j = join;\n',
+    });
+    expect(spawnSync('git', ['init', '-q'], { cwd: repo }).status).toBe(0);
+    const run = runCli(repo, ['CodeBoundaries', '--json']);
+    expect(run.status).toBe(1);
+    const parsed = JSON.parse(run.stdout.trim());
+    expect(parsed.checked_files).toBe(2);
+    expect(parsed.violations.map((v: { code: string; file: string; line: number | null; reason: string }) => [
+      v.code,
+      v.file,
+      v.line,
+      v.reason.match(/module "([^"]+)"/)?.[1],
+    ])).toEqual([
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/compat\\io.ts', 1, 'node:fs'],
+    ]);
+  });
+
+  test('classifies slash context across for-await, ASI break/continue, keyword properties, and function/class expressions (CB-SLASH-CONTEXT)', () => {
+    const cleanRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/regex-clean.mjs': [
+        'export async function ok(xs) {',
+        '  for await (const x of xs) /Bun.spawn()/.test(x);',
+        '  outer: for (const x of xs) {',
+        '    if (x === 1) { break\n/Bun.spawn()/.test(x); }',
+        '    if (x === 2) { break outer\n/Bun.spawn()/.test(x); }',
+        '    continue outer\n/Bun.spawn()/.test(x);',
+        '  }',
+        '  debugger\n/Bun.spawn()/.test("x");',
+        '  function decl() {}\n/Bun.spawn()/.test("x");',
+        '  const f = function() { lbl: /Bun.spawn()/.test("x"); };',
+        '  return f;',
+        '}',
+        'export default function() {}\n/Bun.spawn()/.test("x");',
+        '',
+      ].join('\n'),
+      'src/default-class.mjs': 'export default class {}\n/Bun.spawn()/.test("x");\n',
+    });
+    const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', violations: [] });
+
+    const badRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/div-bad.mjs': [
+        'export function bad(m, of, Base) {',
+        '  const a = m.return / Bun.spawn([]) / 2;',
+        '  const b = m.of / Bun.spawn([]) / 2;',
+        '  const c = m?.default / Bun.spawn([]) / 2;',
+        '  if (of / Bun.spawn([]) / 2) {}',
+        '  for (let i = 0; i < of / Bun.spawn([]) / 2; i++) {}',
+        '  const d = function() {} / Bun.spawn([]) / 2;',
+        '  const e = async function() {} / Bun.spawn([]) / 2;',
+        '  const f = class {} / Bun.spawn([]) / 2;',
+        '  const g = class extends Base {} / Bun.spawn([]) / 2;',
+        '  return [a, b, c, d, e, f, g];',
+        '}',
+        'export default {} / Bun.spawn([]) / 2;',
+        '',
+      ].join('\n'),
+    });
+    const badRun = runCli(badRepo, ['CodeBoundaries', '--json']);
+    expect(badRun.status).toBe(1);
+    const parsed = JSON.parse(badRun.stdout.trim());
+    expect(parsed.violations.map((v: { file: string; line: number | null; reason: string }) => [
+      v.file,
+      v.line,
+      v.reason.match(/sink "([^"]+)"/)?.[1],
+    ])).toEqual([
+      ['src/div-bad.mjs', 2, 'Bun.spawn'],
+      ['src/div-bad.mjs', 3, 'Bun.spawn'],
+      ['src/div-bad.mjs', 4, 'Bun.spawn'],
+      ['src/div-bad.mjs', 5, 'Bun.spawn'],
+      ['src/div-bad.mjs', 6, 'Bun.spawn'],
+      ['src/div-bad.mjs', 7, 'Bun.spawn'],
+      ['src/div-bad.mjs', 8, 'Bun.spawn'],
+      ['src/div-bad.mjs', 9, 'Bun.spawn'],
+      ['src/div-bad.mjs', 10, 'Bun.spawn'],
+      ['src/div-bad.mjs', 13, 'Bun.spawn'],
+    ]);
+  });
+
+  test('tracks import.meta.require, folded dynamic imports, and labeled conditional reassignments (CB-IMPORT-META-REQUIRE, CB-FOLDED-DYNAMIC-IMPORT, CB-LABELED-CONDITIONAL)', () => {
+    const cleanRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/clean.mjs': [
+        'import { createRequire } from "node:module";',
+        'const meta = { require: (s) => s };',
+        'export const a = meta.require("node:fs");',
+        'let load = createRequire(import.meta.url);',
+        'reset: load = (s) => s;',
+        'export const b = load("node:path");',
+        '',
+      ].join('\n'),
+    });
+    const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', violations: [] });
+
+    const badRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            pure_roots: ['src/core'],
+            forbid_imports: [{ from: 'src/core', to: 'effects' }],
+            no_intra_layer_cycles: ['src/layers'],
+          },
+        },
+      }),
+      'effects/port.cjs': 'module.exports = 1;\n',
+      'src/core/meta-req.ts': [
+        'export const a = import.meta.require("node:fs");',
+        'export const b = import.meta["require"]("node:path");',
+        'const { require: req } = import.meta;',
+        'export const c = req("node:os");',
+        'const meta = import.meta;',
+        'export const d = meta.require("node:net");',
+        'export const e = import.meta.require("../../effects/port.cjs");',
+        '',
+      ].join('\n'),
+      'src/core/folded-dyn.ts': [
+        'export const a = import(`node:${"fs"}`);',
+        'export const b = import("node:fs");',
+        'export const c = import("node:" + "path");',
+        '',
+      ].join('\n'),
+      'src/core/labeled-cond.ts': [
+        'import { createRequire } from "node:module";',
+        'export function f(flag: boolean) {',
+        '  let l1 = createRequire(import.meta.url);',
+        '  if (flag) reset: l1 = ((s: string) => s) as typeof l1;',
+        '  let l2 = createRequire(import.meta.url);',
+        '  if (flag) outer: inner: l2 = ((s: string) => s) as typeof l2;',
+        '  let l3 = createRequire(import.meta.url);',
+        '  if (flag) lbl: { l3 = ((s: string) => s) as typeof l3; }',
+        '  return [l1("node:fs"), l2("node:path"), l3("node:os")];',
+        '}',
+        '',
+      ].join('\n'),
+      'src/layers/a/index.ts': 'export const b = import.meta.require("../b/index.ts");\n',
+      'src/layers/b/index.ts': 'export const a = import(`../${"a"}/index.ts`);\n',
+    });
+    const badRun = runCli(badRepo, ['CodeBoundaries', '--json']);
+    expect(badRun.status).toBe(1);
+    const parsed = JSON.parse(badRun.stdout.trim());
+    expect(parsed.violations.map((v: { code: string; file: string; line: number | null; reason: string }) => [
+      v.code,
+      v.file,
+      v.line,
+      v.reason.match(/module "([^"]+)"/)?.[1] ?? v.reason.match(/resolves to "([^"]+)"/)?.[1] ?? v.reason.match(/cycle ([^:]+):/)?.[1] ?? 'other',
+    ])).toEqual([
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/folded-dyn.ts', 1, 'node:fs'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/folded-dyn.ts', 2, 'node:fs'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/folded-dyn.ts', 3, 'node:path'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/labeled-cond.ts', 9, 'node:fs'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/labeled-cond.ts', 9, 'node:os'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/labeled-cond.ts', 9, 'node:path'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/meta-req.ts', 1, 'node:fs'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/meta-req.ts', 2, 'node:path'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/meta-req.ts', 4, 'node:os'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/core/meta-req.ts', 6, 'node:net'],
+      ['FORBIDDEN_IMPORT', 'src/core/meta-req.ts', 7, 'effects/port.cjs'],
+      ['INTRA_LAYER_CYCLE', 'src/layers/a/index.ts', 1, 'src/layers/a <-> src/layers/b'],
+    ]);
+  });
+
+  test('supports repository-root "." prefix across pure_roots, forbid_imports, and no_intra_layer_cycles (CB-REPOSITORY-ROOT-PREFIX)', () => {
+    const decoded = readCodeBoundariesConfig(decodeWorkflowPolicy(JSON.stringify({
+      rules: {
+        CodeBoundaries: {
+          enabled: true,
+          pure_roots: ['./', 'a'],
+          forbid_imports: [{ from: '.', to: 'legacy' }, { from: 'app', to: './' }],
+          no_intra_layer_cycles: ['.'],
+        },
+      },
+    })));
+    expect(decoded).toEqual({
+      status: 'present',
+      config: {
+        enabled: true,
+        pure_roots: ['.', 'a'],
+        forbid_imports: [{ from: '.', to: 'legacy' }, { from: 'app', to: '.' }],
+        no_intra_layer_cycles: ['.'],
+        retired_paths: [],
+      },
+    });
+    expect(readCodeBoundariesConfig(decodeWorkflowPolicy(JSON.stringify({
+      rules: { CodeBoundaries: { enabled: true, pure_roots: ['.', './'] } },
+    }))).status).toBe('invalid');
+    expect(readCodeBoundariesConfig(decodeWorkflowPolicy(JSON.stringify({
+      rules: { CodeBoundaries: { enabled: true, pure_roots: ['./.'] } },
+    }))).status).toBe('invalid');
+
+    const repo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            pure_roots: ['.', 'a'],
+            forbid_imports: [{ from: '.', to: 'legacy' }, { from: 'app', to: '.' }],
+            no_intra_layer_cycles: ['.'],
+          },
+        },
+      }),
+      'index.ts': 'import "node:fs";\n',
+      'a/bad.ts': 'import "node:path";\n',
+      'legacy/old.ts': 'export const old = 1;\n',
+      'shared/util.ts': 'export const util = 1;\n',
+      'app/main.ts': [
+        'import { createHash } from "node:crypto";',
+        'import { util } from "../shared/util";',
+        'import { old } from "../legacy/old";',
+        'export const out = [createHash, util, old];',
+        '',
+      ].join('\n'),
+      'alpha/x.ts': 'import { y } from "../beta/y";\nexport const x = y;\n',
+      'beta/y.ts': 'import { x } from "../alpha/x";\nexport const y = x;\n',
+    });
+    const run = runCli(repo, ['CodeBoundaries', '--json']);
+    expect(run.status).toBe(1);
+    const parsed = JSON.parse(run.stdout.trim());
+    expect(parsed.violations.map((v: { code: string; file: string; line: number | null; reason: string }) => [
+      v.code,
+      v.file,
+      v.line,
+      v.reason.match(/pure root "([^"]+)"/)?.[1] ?? v.reason.match(/target "([^"]+)"/)?.[1] ?? v.reason.match(/cycle ([^:]+):/)?.[1] ?? 'other',
+    ])).toEqual([
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'a/bad.ts', 1, 'a'],
+      ['INTRA_LAYER_CYCLE', 'alpha/x.ts', 1, 'alpha <-> beta'],
+      ['FORBIDDEN_IMPORT', 'app/main.ts', 2, '.'],
+      ['FORBIDDEN_IMPORT', 'app/main.ts', 3, 'legacy'],
+      ['FORBIDDEN_IMPORT', 'app/main.ts', 3, '.'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'index.ts', 1, '.'],
+    ]);
+  });
+
+  test('preserves source line numbers for module.require, parenthesized dynamic import, and LS/PS/CR line terminators (CB-MISSING-SOURCE-LINES)', () => {
+    const repo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({ rules: { CodeBoundaries: { enabled: true, pure_roots: ['src'] } } }),
+      'src/mod-req.cjs': [
+        'const a = module.require("node:fs");',
+        'const b = module["require"]("node:path");',
+        'const { require: req } = module;',
+        'const c = req("node:os");',
+        'const m = module;',
+        'const d = m.require("node:net");',
+        'module.exports = [a, b, c, d];',
+        '',
+      ].join('\n'),
+      'src/paren-dyn.ts': [
+        'export const a = import(("node:fs"));',
+        'export const b = import((("node:path")), {});',
+        '',
+      ].join('\n'),
+      'src/ls-term.ts': '// comment\u2028import "node:fs";\n',
+      'src/ps-term.ts': '// comment\u2029import "node:path";\n',
+      'src/cr-term.ts': '// comment\rimport "node:os";\r',
+      'src/ls-in-string.ts': 'const s = "a\u2028b";\nimport "node:net";\nexport { s };\n',
+    });
+    const run = runCli(repo, ['CodeBoundaries', '--json']);
+    expect(run.status).toBe(1);
+    const parsed = JSON.parse(run.stdout.trim());
+    expect(parsed.violations.map((v: { file: string; line: number | null; reason: string }) => [
+      v.file,
+      v.line,
+      v.reason.match(/module "([^"]+)"/)?.[1],
+    ])).toEqual([
+      ['src/cr-term.ts', 2, 'node:os'],
+      ['src/ls-in-string.ts', 3, 'node:net'],
+      ['src/ls-term.ts', 2, 'node:fs'],
+      ['src/mod-req.cjs', 1, 'node:fs'],
+      ['src/mod-req.cjs', 2, 'node:path'],
+      ['src/mod-req.cjs', 4, 'node:os'],
+      ['src/mod-req.cjs', 6, 'node:net'],
+      ['src/paren-dyn.ts', 1, 'node:fs'],
+      ['src/paren-dyn.ts', 2, 'node:path'],
+      ['src/ps-term.ts', 2, 'node:path'],
+    ]);
+  });
 });

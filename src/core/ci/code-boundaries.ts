@@ -59,6 +59,7 @@ function normalizePosixPath(raw: unknown, field: string, allowProtocolSpecifier:
   if (raw.includes('*') || raw.includes('?')) return fail(`${field} must be a literal path prefix without glob wildcards: ${JSON.stringify(raw)}`);
   if (raw.startsWith('/') || /^[A-Za-z]:(?:$|\/)/.test(raw)) return fail(`${field} must be a repository-relative POSIX path, not absolute: ${JSON.stringify(raw)}`);
   const normalized = raw.endsWith('/') ? raw.slice(0, -1) : raw;
+  if (normalized === '.') return { ok: true, value: '.' };
   if (normalized.length === 0) return fail(`${field} must be a non-empty POSIX path: ${JSON.stringify(raw)}`);
   const segments = normalized.split('/');
   for (let i = 0; i < segments.length; i += 1) {
@@ -133,7 +134,7 @@ export function readCodeBoundariesConfig(policyDocument: DecodedWorkflowPolicy):
   return { status: 'present', config: { enabled: value.enabled, forbid_imports: forbidImports, ...parsedPaths } };
 }
 
-export const pathMatchesPrefix = (path: string, prefix: string): boolean => path === prefix || path.startsWith(`${prefix}/`);
+export const pathMatchesPrefix = (path: string, prefix: string): boolean => prefix === '.' ? path.length > 0 : path === prefix || path.startsWith(`${prefix}/`);
 const stripSourceExtension = (path: string): string => { const ext = STRIP_EXTENSIONS.find((e) => path.endsWith(e)); return ext ? path.slice(0, -ext.length) : path; };
 const normalizeFixText = (fix: string): string => fix.trim().replace(/^fix\s*:\s*/iu, '') || DEFAULT_FORBIDDEN_IMPORT_FIX;
 export const isPureRootForbiddenSpecifier = (specifier: string): boolean =>
@@ -226,20 +227,20 @@ export function resolveRelativeImportPath(
     ?? probeDirectoryIndex(joined, fs, extensions);
 }
 
+const rootSpecificity = (root: string): number => (root === '.' ? 0 : root.length);
 const matchingPureRoot = (file: string, pureRoots: readonly string[]): string | null => {
   let best: string | null = null;
-  for (const root of pureRoots) if (pathMatchesPrefix(file, root) && (best === null || root.length > best.length)) best = root;
+  for (const root of pureRoots) if (pathMatchesPrefix(file, root) && (best === null || rootSpecificity(root) > rootSpecificity(best))) best = root;
   return best;
 };
 const importMatchesForbiddenTarget = (edge: CodeBoundariesImportEdge, target: string): boolean =>
   (edge.resolved_path !== null && (pathMatchesPrefix(edge.resolved_path, target) || stripSourceExtension(edge.resolved_path) === target))
-  || (!edge.specifier.startsWith('.') && pathMatchesPrefix(edge.specifier, target));
+  || (target !== '.' && !edge.specifier.startsWith('.') && pathMatchesPrefix(edge.specifier, target));
 const formatEdgeLocation = (edge: CodeBoundariesImportEdge): string => `${edge.line !== null ? `${edge.file}:${edge.line}` : edge.file} imports ${edge.specifier}`;
 const childDirectoryUnderRoot = (path: string, root: string, knownChildDirs: ReadonlySet<string>): string | null => {
-  if (!path.startsWith(`${root}/`)) return null;
-  const rest = path.slice(root.length + 1);
+  const rest = root === '.' ? path : path.startsWith(`${root}/`) ? path.slice(root.length + 1) : '';
   if (rest.length === 0) return null;
-  const slash = rest.indexOf('/'), candidate = `${root}/${slash >= 0 ? rest.slice(0, slash) : rest}`;
+  const slash = rest.indexOf('/'), head = slash >= 0 ? rest.slice(0, slash) : rest, candidate = root === '.' ? head : `${root}/${head}`;
   return slash > 0 || knownChildDirs.has(candidate) ? candidate : null;
 };
 const compareEdges = (a: CodeBoundariesImportEdge, b: CodeBoundariesImportEdge): number =>
@@ -284,9 +285,10 @@ export function evaluateCodeBoundaries(config: CodeBoundariesConfig, scanInput: 
   for (const root of config.no_intra_layer_cycles) {
     const knownChildDirs = new Set<string>(), dirEdges = new Map<string, CodeBoundariesImportEdge>();
     for (const file of scanInput.files) {
-      if (!file.startsWith(`${root}/`)) continue;
-      const segments = file.slice(root.length + 1).split('/');
-      if (segments.length > 1) knownChildDirs.add(`${root}/${segments[0]!}`);
+      const rest = root === '.' ? file : file.startsWith(`${root}/`) ? file.slice(root.length + 1) : null;
+      if (rest === null) continue;
+      const segments = rest.split('/');
+      if (segments.length > 1) knownChildDirs.add(root === '.' ? segments[0]! : `${root}/${segments[0]!}`);
     }
     for (const edge of sortedImports) {
       if (edge.resolved_path === null) continue;

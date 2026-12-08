@@ -1,11 +1,6 @@
 import { lstatSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
-import {
-  codeBoundariesError, codeBoundariesSkipped, describeCodeBoundaries, evaluateCodeBoundaries,
-  pathMatchesPrefix, readCodeBoundariesConfig, resolveRelativeImportPath,
-  type CodeBoundariesImportEdge, type CodeBoundariesProcessCall, type CodeBoundariesResult,
-  type ImportReferenceKind, type RelativeImportResolverFs,
-} from '../../core/ci/code-boundaries';
+import { relative, resolve, sep } from 'node:path';
+import { codeBoundariesError, codeBoundariesSkipped, describeCodeBoundaries, evaluateCodeBoundaries, pathMatchesPrefix, readCodeBoundariesConfig, resolveRelativeImportPath, type CodeBoundariesImportEdge, type CodeBoundariesProcessCall, type CodeBoundariesResult, type ImportReferenceKind, type RelativeImportResolverFs } from '../../core/ci/code-boundaries';
 import { gitSpawnSync } from '../git/runner';
 import { readWorkflowPolicyFile } from '../state/policy-file';
 
@@ -20,11 +15,11 @@ const GLOBAL_OBJECT_NAMES = new Set(['globalThis', 'global', 'self']), SIMPLE_ES
 const EXPR_PRECEDING_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'of', 'else', 'do', 'export', 'default']);
 const CONTINUATION_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '^=', '|=', '&&=', '||=', '??=', '||', '&&', '??', '|', '^', '&', '==', '!=', '===', '!==', '<', '>', '<=', '>=', '<<', '>>', '>>>', '+', '-', '*', '/', '%', '**', 'in', 'instanceof', '?']);
 const MULTI_CHAR_PUNCTS = ['>>>=', '===', '!==', '<<=', '>>=', '&&=', '||=', '??=', '**=', '>>>', '...', '?.', '=>', '++', '--', '&&', '||', '??', '==', '!=', '<=', '>=', '<<', '>>', '**', '+=', '-=', '*=', '/=', '%=', '&=', '^=', '|='] as const;
+const OBJ_EXPR_BRACE_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'of']);
 
 type TranspilerLoader = 'ts' | 'tsx' | 'jsx';
 // Bun runtime accepts `macro: false` to block macro execution during transformSync; bun-types 1.4.4 omits `| false`.
-const makeTranspiler = (loader: TranspilerLoader) =>
-  new Bun.Transpiler({ loader, trimUnusedImports: false, deadCodeElimination: false, macro: false as unknown as Bun.TranspilerOptions['macro'] });
+const makeTranspiler = (loader: TranspilerLoader) => new Bun.Transpiler({ loader, trimUnusedImports: false, deadCodeElimination: false, macro: false as unknown as Bun.TranspilerOptions['macro'] });
 const TRANSPILERS: Record<TranspilerLoader, Bun.Transpiler> = { ts: makeTranspiler('ts'), tsx: makeTranspiler('tsx'), jsx: makeTranspiler('jsx') };
 
 type TokenKind = 'ident' | 'string' | 'template' | 'template_head' | 'template_middle' | 'template_tail' | 'number' | 'regex' | 'jsx' | 'punct';
@@ -32,7 +27,7 @@ interface Token { readonly kind: TokenKind; readonly value: string; readonly lin
 interface ScannedSourceImport { readonly specifier: string; readonly kind: ImportReferenceKind; readonly line: number; }
 interface DetectedSink { readonly sink: string; readonly hintKey: string; readonly rank: number; readonly total: number; }
 interface RuntimeImportCall { readonly specifier: string; readonly kind: ImportReferenceKind; readonly hintKey?: string; readonly rank?: number; readonly total?: number; readonly anchor?: string | null; }
-type LexicalKind = 'local' | 'bun' | 'deno' | 'process' | 'global' | 'promise' | 'promise-all' | 'promise-resolve' | 'url-ctor' | 'url-anchor' | 'import-meta' | 'module' | 'createRequire' | 'require' | 'bare-sink' | 'pending-bun' | 'pending-module' | 'tuple' | 'pending-tuple';
+type LexicalKind = 'local' | 'bun' | 'deno' | 'process' | 'global' | 'promise' | 'promise-all' | 'promise-resolve' | 'url-ctor' | 'url-anchor' | 'import-meta' | 'cjs-module' | 'module' | 'createRequire' | 'require' | 'bare-sink' | 'pending-bun' | 'pending-module' | 'tuple' | 'pending-tuple';
 interface BindingEntry { readonly kind: LexicalKind; readonly tuple?: readonly ExprInfo[]; readonly anchor?: string | null; }
 interface Scope { readonly bindings: Map<string, BindingEntry>; readonly everTracked: Map<string, BindingEntry>; readonly exportedNames?: Set<string>; readonly parent: Scope | null; readonly isVarScope: boolean; }
 interface ExprInfo { readonly kind: LexicalKind; readonly sinkName?: string; readonly tokIdx: number; readonly hintKey: string; readonly recv: string; readonly chainedToken?: number; readonly fromDestructAssign?: boolean; readonly fromLocalAssign?: boolean; readonly tuple?: readonly ExprInfo[]; readonly anchor?: string | null; }
@@ -40,15 +35,16 @@ type PathInspection = 'missing' | 'symlink_ancestor' | 'symlink_leaf' | 'file' |
 
 const LOCAL_BINDING: BindingEntry = { kind: 'local' };
 const GLOBAL_BINDINGS: ReadonlyMap<string, LexicalKind> = new Map<string, LexicalKind>([
-  ['Bun', 'bun'], ['Deno', 'deno'], ['process', 'process'], ['globalThis', 'global'], ['global', 'global'], ['self', 'global'], ['Promise', 'promise'], ['require', 'require'],
+  ['Bun', 'bun'], ['Deno', 'deno'], ['process', 'process'], ['globalThis', 'global'], ['global', 'global'], ['self', 'global'], ['Promise', 'promise'], ['module', 'cjs-module'], ['require', 'require'],
   ...[...BARE_PROCESS_EXECUTION_SINKS].map((name): [string, LexicalKind] => [name, 'bare-sink']),
 ]);
 const firstErrorLine = (error: unknown): string => error instanceof Error && error.message.trim().length > 0 ? error.message.split('\n')[0]!.trim() : String(error);
-const normalizePosixRelative = (repoRoot: string, absolutePath: string): string => relative(repoRoot, absolutePath).replaceAll('\\', '/');
+const normalizePosixRelative = (repoRoot: string, absolutePath: string): string => { const rel = relative(repoRoot, absolutePath); return sep === '\\' ? rel.replaceAll('\\', '/') : rel; };
 const compareStrings = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
 const hasExcludedSegment = (path: string): boolean => path.split('/').some((seg) => IGNORED_DIRECTORY_NAMES.has(seg));
 const loaderForFile = (path: string): TranspilerLoader => path.endsWith('.tsx') ? 'tsx' : /\.(?:[cm]?ts)$/u.test(path) ? 'ts' : 'jsx';
 const isMemberPunct = (tok: Token | undefined): boolean => tok?.kind === 'punct' && (tok.value === '.' || tok.value === '?.');
+const isLineTerm = (ch: string): boolean => ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
 const makeScope = (parent: Scope | null, isVarScope = false): Scope => ({ bindings: new Map(), everTracked: new Map(), exportedNames: parent === null ? new Set() : undefined, parent, isVarScope });
 const varTargetScope = (scope: Scope): Scope => { for (let c: Scope | null = scope; c !== null; c = c.parent) if (c.isVarScope) return c; return scope; };
 const hasLocalBinding = (scope: Scope, name: string): boolean => { for (let c: Scope | null = scope; c !== null; c = c.parent) if (c.bindings.has(name)) return true; return false; };
@@ -58,29 +54,18 @@ const lookupScope = (scope: Scope, name: string): BindingEntry => {
   for (let c: Scope | null = scope; c !== null; c = c.parent) { const f = c.bindings.get(name); if (f !== undefined) return crossedFn ? (c.everTracked.get(name) ?? f) : f; if (c.isVarScope) crossedFn = true; }
   const g = GLOBAL_BINDINGS.get(name); return g !== undefined ? { kind: g } : LOCAL_BINDING;
 };
-const OBJ_EXPR_BRACE_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'of']);
-const moduleNamespaceKind = (spec: string, pending = false): LexicalKind =>
-  spec === 'bun' ? (pending ? 'pending-bun' : 'bun') : spec === 'module' || spec === 'node:module' ? (pending ? 'pending-module' : 'module') : 'local';
-const isTrackedLoader = (kind: LexicalKind): boolean =>
-  kind === 'module' || kind === 'createRequire' || kind === 'require' || kind === 'pending-bun' || kind === 'pending-module' || kind === 'pending-tuple' || kind === 'tuple' || kind === 'url-anchor';
-const isPreservedInBranch = (kind: LexicalKind): boolean =>
-  kind === 'module' || kind === 'createRequire' || kind === 'require' || kind === 'pending-module' || kind === 'url-anchor';
+const moduleNamespaceKind = (spec: string, pending = false): LexicalKind => spec === 'bun' ? (pending ? 'pending-bun' : 'bun') : spec === 'module' || spec === 'node:module' ? (pending ? 'pending-module' : 'module') : 'local';
+const isTrackedLoader = (kind: LexicalKind): boolean => kind === 'module' || kind === 'cjs-module' || kind === 'createRequire' || kind === 'require' || kind === 'import-meta' || kind === 'pending-bun' || kind === 'pending-module' || kind === 'pending-tuple' || kind === 'tuple' || kind === 'url-anchor';
+const isPreservedInBranch = (kind: LexicalKind): boolean => kind === 'module' || kind === 'cjs-module' || kind === 'createRequire' || kind === 'require' || kind === 'import-meta' || kind === 'pending-module' || kind === 'url-anchor';
 
 function resolveStaticMember(ns: LexicalKind, prop: string): { readonly sink: string } | { readonly kind: LexicalKind; readonly sinkName?: string } {
   if (ns === 'bun') { if (prop === 'default') return { kind: 'bun' }; const s = BUN_SINK_MEMBERS.get(prop); return s ? { sink: s } : { kind: 'local' }; }
   if (ns === 'deno') { const s = DENO_SINK_MEMBERS.get(prop); return s ? { sink: s } : { kind: 'local' }; }
   if (ns === 'process') { const s = PROCESS_SINK_MEMBERS.get(prop); return s ? { sink: s } : { kind: 'local' }; }
-  if (ns === 'global') {
-    if (GLOBAL_OBJECT_NAMES.has(prop)) return { kind: 'global' };
-    if (prop === 'Bun') return { kind: 'bun' };
-    if (prop === 'Deno') return { kind: 'deno' };
-    if (prop === 'process') return { kind: 'process' };
-    if (prop === 'Promise') return { kind: 'promise' };
-    if (prop === 'URL') return { kind: 'url-ctor' };
-    if (prop === 'require') return { kind: 'require' };
-    if (BARE_PROCESS_EXECUTION_SINKS.has(prop)) return { kind: 'bare-sink', sinkName: prop };
-  }
+  if (ns === 'global') return GLOBAL_OBJECT_NAMES.has(prop) ? { kind: 'global' } : prop === 'Bun' ? { kind: 'bun' } : prop === 'Deno' ? { kind: 'deno' } : prop === 'process' ? { kind: 'process' } : prop === 'Promise' ? { kind: 'promise' } : prop === 'URL' ? { kind: 'url-ctor' } : prop === 'require' ? { kind: 'require' } : BARE_PROCESS_EXECUTION_SINKS.has(prop) ? { kind: 'bare-sink', sinkName: prop } : { kind: 'local' };
   if (ns === 'promise') return prop === 'all' ? { kind: 'promise-all' } : prop === 'resolve' ? { kind: 'promise-resolve' } : { kind: 'local' };
+  if (ns === 'import-meta') return prop === 'require' ? { kind: 'require' } : prop === 'url' ? { kind: 'url-anchor' } : { kind: 'local' };
+  if (ns === 'cjs-module') return prop === 'require' ? { kind: 'require' } : { kind: 'local' };
   if (ns === 'module') return prop === 'createRequire' ? { kind: 'createRequire' } : prop === 'default' ? { kind: 'module' } : { kind: 'local' };
   return { kind: 'local' };
 }
@@ -96,11 +81,11 @@ function resolveUrlAnchor(fromFile: string, rawUrl: string): string | null | und
     lastPart = dec; if (dec === '' || dec === '.') continue;
     if (dec === '..') { if (segments.length === 0) return null; segments.pop(); } else segments.push(dec);
   }
-  const dirOnly = raw.endsWith('/') || lastPart === '.' || lastPart === '..';
-  return dirOnly ? (segments.length === 0 ? '' : `${segments.join('/')}/`) : segments.join('/');
+  return raw.endsWith('/') || lastPart === '.' || lastPart === '..' ? (segments.length === 0 ? '' : `${segments.join('/')}/`) : segments.join('/');
 }
 
 function inspectPathWithinRepo(repoRoot: string, repoRelativePath: string): PathInspection {
+  if (repoRelativePath === '.') return 'directory';
   const segments = repoRelativePath.split('/').filter(Boolean);
   for (let i = 0, current = repoRoot; i < segments.length; i += 1) {
     current = resolve(current, segments[i]!);
@@ -113,18 +98,18 @@ function inspectPathWithinRepo(repoRoot: string, repoRelativePath: string): Path
   }
   return 'missing';
 }
-function collectSourceFilesUnderRoot(repoRoot: string, relativeRoot: string, collected: Set<string>): void {
+function collectSourceFilesUnderRoot(repoRoot: string, relativeRoot: string, collected: Map<string, string>): void {
   if (hasExcludedSegment(relativeRoot)) return;
   const kind = inspectPathWithinRepo(repoRoot, relativeRoot);
-  if (kind === 'file') { if (SOURCE_FILE_PATTERN.test(relativeRoot)) collected.add(relativeRoot); return; }
+  if (kind === 'file') { if (SOURCE_FILE_PATTERN.test(relativeRoot)) collected.set(relativeRoot, resolve(repoRoot, relativeRoot)); return; }
   if (kind !== 'directory') return;
-  for (const stack = [resolve(repoRoot, relativeRoot)]; stack.length > 0; ) {
+  for (const stack = [relativeRoot === '.' ? repoRoot : resolve(repoRoot, relativeRoot)]; stack.length > 0; ) {
     const current = stack.pop()!;
     for (const entry of readdirSync(current, { withFileTypes: true })) {
       if (entry.isSymbolicLink()) continue;
       const abs = resolve(current, entry.name);
       if (entry.isDirectory()) { if (!IGNORED_DIRECTORY_NAMES.has(entry.name)) stack.push(abs); }
-      else if (entry.isFile() && SOURCE_FILE_PATTERN.test(entry.name)) collected.add(normalizePosixRelative(repoRoot, abs));
+      else if (entry.isFile() && SOURCE_FILE_PATTERN.test(entry.name)) collected.set(normalizePosixRelative(repoRoot, abs), abs);
     }
   }
 }
@@ -154,20 +139,42 @@ function readIdentAt(source: string, start: number): number {
   for (let ch; i < source.length && UNICODE_ID_PART.test(ch = String.fromCodePoint(source.codePointAt(i)!)); ) i += ch.length;
   return i;
 }
-const canStartExprLiteral = (prev: Token | undefined, prevWasControl: boolean, prevBraceWasExpr: boolean): boolean =>
-  prev === undefined ? true : prev.kind === 'ident' ? EXPR_PRECEDING_KEYWORDS.has(prev.value)
-    : prev.kind === 'punct' && (prev.value === ')' ? prevWasControl : prev.value === '}' ? !prevBraceWasExpr : prev.value !== ']' && prev.value !== '++' && prev.value !== '--');
-
 function tokenizeJs(source: string, allowJsx: boolean): Token[] {
-  const tokens: Token[] = [], length = source.length, parenControlStack: boolean[] = [], braceExprStack: boolean[] = [], ternaryStack: number[] = [0];
+  const tokens: Token[] = [], length = source.length, parenControlStack: Array<'none' | 'ctrl' | 'for'> = [], braceStack: Array<'obj' | 'expr_block' | 'stmt'> = [], delimStack: Array<'(' | '[' | '{'> = [], ternaryStack: number[] = [0];
+  const pendingExprBrace: Array<{ readonly brace: number; readonly paren: number; readonly bracket: number }> = [];
   const braceExitStack: Array<{ depth: number; mode: 'template' | 'jsx_child' | 'jsx_attr'; savedJsxDepth: number }> = [];
-  let index = 0, line = 1, braceDepth = 0, jsxTagDepth = 0, lastParenWasControl = false, lastBraceWasExpr = false, lastColonWasExpr = false;
-  if (source.startsWith('#!')) { const nl = source.indexOf('\n'); index = nl < 0 ? length : nl + 1; if (nl >= 0) line += 1; }
+  let index = 0, line = 1, braceDepth = 0, parenDepth = 0, bracketDepth = 0, jsxTagDepth = 0, lastParenWasControl = false, lastBraceWasExpr = false, lastColonWasExpr = false, asyncColonExpr = false;
+  const advanceLine = (): void => { line += 1; index += source[index] === '\r' && source[index + 1] === '\n' ? 2 : 1; };
+  const pushBraceExit = (mode: 'template' | 'jsx_child' | 'jsx_attr'): void => { braceExitStack.push({ depth: braceDepth, mode, savedJsxDepth: jsxTagDepth }); braceStack.push('stmt'); delimStack.push('{'); ternaryStack.push(0); jsxTagDepth = 0; };
+  const isForOfKw = (prevPrev: Token | undefined): boolean =>
+    parenControlStack[parenControlStack.length - 1] === 'for' && prevPrev !== undefined && (prevPrev.kind === 'ident' || (prevPrev.kind === 'punct' && (prevPrev.value === ']' || prevPrev.value === '}' || prevPrev.value === ')')));
+  if (source.startsWith('#!')) { while (index < length && !isLineTerm(source[index]!)) index += 1; if (index < length) advanceLine(); }
+  const isExprPred = (p: Token | undefined, pp: Token | undefined, curLine: number, colonExpr: boolean, allowExportDefault: boolean, allowArrow: boolean, commaInObj: boolean): boolean => {
+    if (p === undefined) return false;
+    if (p.kind === 'template_head' || p.kind === 'template_middle') return true;
+    if (p.kind === 'ident') {
+      if (isMemberPunct(pp) || (pp?.kind === 'punct' && pp.value === '#')) return false;
+      if (OBJ_EXPR_BRACE_KEYWORDS.has(p.value)) return !((p.value === 'return' || p.value === 'yield') && p.line !== curLine) && (p.value !== 'of' || isForOfKw(pp));
+      return allowExportDefault && p.value === 'default' && pp?.kind === 'ident' && pp.value === 'export';
+    }
+    return p.kind === 'punct' && (p.value === '(' || p.value === '[' || (p.value === ',' && !commaInObj) || p.value === '...' || (p.value === ':' && colonExpr) || p.value === '!' || p.value === '~' || (allowArrow && p.value === '=>') || CONTINUATION_OPS.has(p.value));
+  };
+  const canStartExprLiteral = (prevWasControl: boolean, prevBraceWasExpr: boolean): boolean => {
+    const prev = tokens[tokens.length - 1], prevPrev = tokens[tokens.length - 2], prev3 = tokens[tokens.length - 3];
+    if (prev === undefined) return true;
+    if (prev.kind === 'ident') {
+      if (isMemberPunct(prevPrev) || (prevPrev?.kind === 'punct' && prevPrev.value === '#')) return false;
+      if (prev.value === 'of') return isForOfKw(prevPrev);
+      if (EXPR_PRECEDING_KEYWORDS.has(prev.value) || prev.value === 'break' || prev.value === 'continue' || prev.value === 'debugger') return true;
+      return prev.line !== line && prevPrev?.kind === 'ident' && (prevPrev.value === 'break' || prevPrev.value === 'continue') && prevPrev.line === prev.line && !isMemberPunct(prev3) && prev3?.value !== '#';
+    }
+    if (prev.kind === 'string') return prev.line !== line && prevPrev?.kind === 'ident' && (prevPrev.value === 'import' || prevPrev.value === 'from') && !isMemberPunct(prev3);
+    return prev.kind === 'punct' && (prev.value === ')' ? prevWasControl : prev.value === '}' ? !prevBraceWasExpr : prev.value !== ']' && prev.value !== '++' && prev.value !== '--');
+  };
   const readJsEscape = (): string => {
     if (++index >= length) return '';
     const ch = source[index]!;
-    if (ch === '\r' && source[index + 1] === '\n') { index += 2; line += 1; return ''; }
-    if (ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029') { index += 1; line += 1; return ''; }
+    if (isLineTerm(ch)) { advanceLine(); return ''; }
     const rest = source.slice(index), hex = /^x([0-9A-Fa-f]{2})/.exec(rest) ?? /^u([0-9A-Fa-f]{4})/.exec(rest);
     if (hex) { index += hex[0].length; return String.fromCharCode(parseInt(hex[1]!, 16)); }
     const cp = /^u\{([0-9A-Fa-f]+)\}/.exec(rest);
@@ -182,11 +189,15 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
       const ch = source[index]!;
       if (ch === '\\') { value += readJsEscape(); continue; }
       if (ch === '`') { index += 1; tokens.push({ kind: isHead ? 'template' : 'template_tail', value, line: startLine }); return; }
-      if (ch === '$' && source[index + 1] === '{') { index += 2; tokens.push({ kind: isHead ? 'template_head' : 'template_middle', value, line: startLine }); braceExitStack.push({ depth: braceDepth, mode: 'template', savedJsxDepth: jsxTagDepth }); braceExprStack.push(false); ternaryStack.push(0); jsxTagDepth = 0; return; }
-      if (ch === '\n') line += 1; value += ch; index += 1;
+      if (ch === '$' && source[index + 1] === '{') { index += 2; tokens.push({ kind: isHead ? 'template_head' : 'template_middle', value, line: startLine }); pushBraceExit('template'); return; }
+      if (isLineTerm(ch)) { value += ch === '\r' && source[index + 1] === '\n' ? '\n' : ch; advanceLine(); continue; }
+      value += ch; index += 1;
     }
   };
-  const skipCommentAt = (p: number): number => source.startsWith('//', p) ? (source.indexOf('\n', p + 2) < 0 ? length : source.indexOf('\n', p + 2) + 1) : source.startsWith('/*', p) ? (source.indexOf('*/', p + 2) < 0 ? length : source.indexOf('*/', p + 2) + 2) : p;
+  const skipCommentAt = (p: number): number => {
+    if (source.startsWith('//', p)) { for (let e = p + 2; e < length; e += 1) if (isLineTerm(source[e]!)) return e; return length; }
+    return source.startsWith('/*', p) ? (source.indexOf('*/', p + 2) < 0 ? length : source.indexOf('*/', p + 2) + 2) : p;
+  };
   const skipWs = (p: number): number => { for (let n; p < length; ) if (/\s/.test(source[p]!)) p += 1; else if ((n = skipCommentAt(p)) !== p) p = n; else break; return p; };
   const skipBalanced = (p: number, open: string, close: string): number => {
     let depth = 1;
@@ -219,8 +230,7 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
     for (let m = 0; m < 3; m += 1) { const e = readIdentAt(source, tp), w = source.slice(tp, e); if ((w === 'const' || w === 'in' || w === 'out') && e < length && /\s/.test(source[e]!)) tp = skipWs(e); else break; }
     const idEnd = readIdentAt(source, tp), afterId = skipWs(idEnd), chAfter = source[afterId];
     if (idEnd === tp || !(chAfter === '>' || chAfter === ',' || chAfter === '=' || (afterId > idEnd && source.slice(afterId, readIdentAt(source, afterId)) === 'extends'))) return false;
-    const afterGt = skipBalanced(pos, '<', '>'), openParen = afterGt >= 0 ? skipWs(afterGt) : -1;
-    const afterParen = openParen >= 0 && source[openParen] === '(' ? skipBalanced(openParen, '(', ')') : -1;
+    const afterGt = skipBalanced(pos, '<', '>'), openParen = afterGt >= 0 ? skipWs(afterGt) : -1, afterParen = openParen >= 0 && source[openParen] === '(' ? skipBalanced(openParen, '(', ')') : -1;
     if (afterParen < 0) return false;
     const afterSig = skipWs(afterParen);
     return (source.startsWith('=>', afterSig) || source[afterSig] === ':') && !hasUnmatchedCloseTag(afterSig, source.slice(pos + 1, readJsxTagNameEnd(pos + 1)));
@@ -238,9 +248,9 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
   const continueJsxOpenTag = (): 'self_closing' | 'opened' | 'in_attr_expr' => {
     for (let angle = 0; index < length; ) {
       const ch = source[index]!;
-      if (ch === '\n') { line += 1; index += 1; }
-      else if (ch === '\'' || ch === '"') { for (index += 1; index < length && source[index] !== ch; index += 1) if (source[index] === '\n') line += 1; if (index < length) index += 1; }
-      else if (angle === 0 && ch === '{') { index += 1; braceExitStack.push({ depth: braceDepth, mode: 'jsx_attr', savedJsxDepth: jsxTagDepth }); braceExprStack.push(false); ternaryStack.push(0); jsxTagDepth = 0; return 'in_attr_expr'; }
+      if (isLineTerm(ch)) advanceLine();
+      else if (ch === '\'' || ch === '"') { for (index += 1; index < length && source[index] !== ch; ) if (isLineTerm(source[index]!)) advanceLine(); else index += 1; if (index < length) index += 1; }
+      else if (angle === 0 && ch === '{') { index += 1; pushBraceExit('jsx_attr'); return 'in_attr_expr'; }
       else if (source.startsWith('=>', index)) index += 2;
       else if (ch === '<') { angle += 1; index += 1; } else if (angle > 0 && ch === '>') { angle -= 1; index += 1; }
       else if (source.startsWith('/>', index)) { index += 2; return 'self_closing'; } else if (ch === '>') { index += 1; jsxTagDepth += 1; return 'opened'; }
@@ -252,68 +262,85 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
   const consumeJsxChildren = (): void => {
     while (index < length && jsxTagDepth > 0) {
       const ch = source[index]!;
-      if (ch === '\n') { line += 1; index += 1; }
-      else if (ch === '{') { index += 1; braceExitStack.push({ depth: braceDepth, mode: 'jsx_child', savedJsxDepth: jsxTagDepth }); braceExprStack.push(false); ternaryStack.push(0); jsxTagDepth = 0; return; }
-      else if (ch === '<' && source[index + 1] === '/') { for (index += 2; index < length && source[index] !== '>'; index += 1) if (source[index] === '\n') line += 1; if (index < length) index += 1; if (--jsxTagDepth === 0) tokens.push({ kind: 'jsx', value: '', line }); }
+      if (isLineTerm(ch)) advanceLine();
+      else if (ch === '{') { index += 1; pushBraceExit('jsx_child'); return; }
+      else if (ch === '<' && source[index + 1] === '/') { for (index += 2; index < length && source[index] !== '>'; ) if (isLineTerm(source[index]!)) advanceLine(); else index += 1; if (index < length) index += 1; if (--jsxTagDepth === 0) tokens.push({ kind: 'jsx', value: '', line }); }
       else if (ch === '<' && peekJsxTagStart(index)) { index += 1; if (openJsxTag() === 'in_attr_expr') return; }
       else index += 1;
     }
   };
   while (index < length) {
     const ch = source[index]!;
-    if (ch === '\n' || ch === '\u2028' || ch === '\u2029') { line += 1; index += 1; continue; }
+    if (isLineTerm(ch)) { advanceLine(); continue; }
     if (/\s/.test(ch) || ch === '\uFEFF') { index += 1; continue; }
-    if (source.startsWith('//', index)) { index += 2; while (index < length && source[index] !== '\n') index += 1; continue; }
-    if (source.startsWith('/*', index)) { for (index += 2; index < length && !source.startsWith('*/', index); index += 1) if (source[index] === '\n') line += 1; index = Math.min(index + 2, length); continue; }
+    if (source.startsWith('//', index)) { index += 2; while (index < length && !isLineTerm(source[index]!)) index += 1; continue; }
+    if (source.startsWith('/*', index)) { for (index += 2; index < length && !source.startsWith('*/', index); ) if (isLineTerm(source[index]!)) advanceLine(); else index += 1; index = Math.min(index + 2, length); continue; }
     const prevWasControl = lastParenWasControl, prevBraceWasExpr = lastBraceWasExpr, prevColonWasExpr = lastColonWasExpr; lastParenWasControl = false; lastBraceWasExpr = false; lastColonWasExpr = false;
     if (ch === '\'' || ch === '"') {
       const startLine = line; let value = '';
-      for (index += 1; index < length; ) { const c = source[index]!; if (c === '\\') { value += readJsEscape(); continue; } if (c === ch) { index += 1; break; } if (c === '\n') { line += 1; index += 1; break; } value += c; index += 1; }
+      for (index += 1; index < length; ) { const c = source[index]!; if (c === '\\') { value += readJsEscape(); continue; } if (c === ch) { index += 1; break; } if (c === '\n' || c === '\r') { advanceLine(); break; } if (c === '\u2028' || c === '\u2029') line += 1; value += c; index += 1; }
       tokens.push({ kind: 'string', value, line: startLine }); continue;
     }
     if (ch === '`') { index += 1; readTemplateChunk(true); continue; }
-    if (allowJsx && ch === '<' && canStartExprLiteral(tokens[tokens.length - 1], prevWasControl, prevBraceWasExpr) && !isTsGenericFuncType(index) && peekJsxTagStart(index)) {
+    if (allowJsx && ch === '<' && canStartExprLiteral(prevWasControl, prevBraceWasExpr) && !isTsGenericFuncType(index) && peekJsxTagStart(index)) {
       const startLine = line; index += 1; const out = openJsxTag();
       if (out === 'self_closing') tokens.push({ kind: 'jsx', value: '', line: startLine }); else if (out === 'opened') consumeJsxChildren();
       continue;
     }
-    if (ch === '/' && canStartExprLiteral(tokens[tokens.length - 1], prevWasControl, prevBraceWasExpr)) {
+    if (ch === '/' && canStartExprLiteral(prevWasControl, prevBraceWasExpr)) {
       let scan = index + 1, inClass = false, closed = false;
-      for (; scan < length; scan += 1) { const c = source[scan]!; if (c === '\n' || c === '\r') break; if (c === '\\') { scan += 1; continue; } if (c === '[') inClass = true; else if (c === ']') inClass = false; else if (c === '/' && !inClass) { closed = true; for (scan += 1; scan < length && /[A-Za-z]/.test(source[scan]!); scan += 1) { /* flags */ } break; } }
+      for (; scan < length; scan += 1) { const c = source[scan]!; if (isLineTerm(c)) break; if (c === '\\') { scan += 1; continue; } if (c === '[') inClass = true; else if (c === ']') inClass = false; else if (c === '/' && !inClass) { closed = true; for (scan += 1; scan < length && /[A-Za-z]/.test(source[scan]!); scan += 1) { /* flags */ } break; } }
       if (closed) { tokens.push({ kind: 'regex', value: source.slice(index, scan), line }); index = scan; continue; }
     }
     if (ch >= '0' && ch <= '9') { const start = index; for (index += 1; index < length && /[0-9A-Za-z_.]/.test(source[index]!); index += 1) { /* num */ } tokens.push({ kind: 'number', value: source.slice(start, index), line }); continue; }
     const identEnd = readIdentAt(source, index);
-    if (identEnd > index) { tokens.push({ kind: 'ident', value: source.slice(index, identEnd), line }); index = identEnd; continue; }
-    if (ch === '(') { const p = tokens[tokens.length - 1]; parenControlStack.push(p?.kind === 'ident' && CONTROL_HEADER_KEYWORDS.has(p.value) && !isMemberPunct(tokens[tokens.length - 2])); ternaryStack.push(0); tokens.push({ kind: 'punct', value: '(', line }); index += 1; continue; }
-    if (ch === ')') { lastParenWasControl = parenControlStack.pop() ?? false; if (ternaryStack.length > 1) ternaryStack.pop(); tokens.push({ kind: 'punct', value: ')', line }); index += 1; continue; }
+    if (identEnd > index) {
+      const word = source.slice(index, identEnd);
+      if (word === 'async') asyncColonExpr = prevColonWasExpr;
+      else if ((word === 'function' || word === 'class') && !isMemberPunct(tokens[tokens.length - 1]) && tokens[tokens.length - 1]?.value !== '#') {
+        const useAsync = word === 'function' && tokens[tokens.length - 1]?.kind === 'ident' && tokens[tokens.length - 1]!.value === 'async' && tokens[tokens.length - 1]!.line === line && !isMemberPunct(tokens[tokens.length - 2]);
+        const bIdx = tokens.length - 1 - (useAsync ? 1 : 0), commaInObj = delimStack[delimStack.length - 1] === '{' && braceStack[braceStack.length - 1] === 'obj';
+        if (isExprPred(tokens[bIdx], tokens[bIdx - 1], line, useAsync ? asyncColonExpr : prevColonWasExpr, false, true, commaInObj)) pendingExprBrace.push({ brace: braceDepth, paren: parenDepth, bracket: bracketDepth });
+      }
+      tokens.push({ kind: 'ident', value: word, line }); index = identEnd; continue;
+    }
+    if (ch === '(') {
+      const p = tokens[tokens.length - 1], pp = tokens[tokens.length - 2], ppp = tokens[tokens.length - 3];
+      const isFor = p?.kind === 'ident' && ((p.value === 'for' && !isMemberPunct(pp) && pp?.value !== '#') || (p.value === 'await' && pp?.kind === 'ident' && pp.value === 'for' && !isMemberPunct(ppp) && ppp?.value !== '#'));
+      const isCtrl = !isFor && p?.kind === 'ident' && CONTROL_HEADER_KEYWORDS.has(p.value) && !isMemberPunct(pp) && pp?.value !== '#';
+      parenControlStack.push(isFor ? 'for' : isCtrl ? 'ctrl' : 'none'); delimStack.push('('); parenDepth += 1; ternaryStack.push(0); tokens.push({ kind: 'punct', value: '(', line }); index += 1; continue;
+    }
+    if (ch === ')') {
+      lastParenWasControl = (parenControlStack.pop() ?? 'none') !== 'none'; if (delimStack[delimStack.length - 1] === '(') delimStack.pop(); if (parenDepth > 0) parenDepth -= 1; if (ternaryStack.length > 1) ternaryStack.pop();
+      while (pendingExprBrace.length > 0 && pendingExprBrace[pendingExprBrace.length - 1]!.paren > parenDepth) pendingExprBrace.pop();
+      tokens.push({ kind: 'punct', value: ')', line }); index += 1; continue;
+    }
     if (ch === '{') {
-      const p = tokens[tokens.length - 1], pp = tokens[tokens.length - 2];
-      const isObjExpr = p !== undefined && (p.kind === 'template_head' || p.kind === 'template_middle' || (p.kind === 'ident'
-        ? (OBJ_EXPR_BRACE_KEYWORDS.has(p.value) && !((p.value === 'return' || p.value === 'yield') && p.line !== line)) || (p.value === 'default' && pp?.kind === 'ident' && pp.value === 'export')
-        : p.kind === 'punct' && (p.value === '(' || p.value === '[' || p.value === ',' || p.value === '...' || (p.value === ':' && prevColonWasExpr) || p.value === '!' || p.value === '~' || CONTINUATION_OPS.has(p.value))));
-      braceExprStack.push(isObjExpr); ternaryStack.push(0); braceDepth += 1; tokens.push({ kind: 'punct', value: '{', line }); index += 1; continue;
+      const p = tokens[tokens.length - 1], pp = tokens[tokens.length - 2], topPend = pendingExprBrace[pendingExprBrace.length - 1];
+      const isObj = isExprPred(p, pp, line, prevColonWasExpr, true, false, false);
+      const isExprBlk = !isObj && p?.value !== ':' && topPend !== undefined && topPend.brace === braceDepth && topPend.paren === parenDepth && topPend.bracket === bracketDepth;
+      if (isExprBlk) pendingExprBrace.pop();
+      braceStack.push(isExprBlk ? 'expr_block' : isObj ? 'obj' : 'stmt'); delimStack.push('{'); ternaryStack.push(0); braceDepth += 1; tokens.push({ kind: 'punct', value: '{', line }); index += 1; continue;
     }
     if (ch === '}') {
       const topExit = braceExitStack[braceExitStack.length - 1];
       if (topExit !== undefined && topExit.depth === braceDepth) {
-        braceExitStack.pop(); braceExprStack.pop(); if (ternaryStack.length > 1) ternaryStack.pop(); jsxTagDepth = topExit.savedJsxDepth; index += 1;
+        braceExitStack.pop(); braceStack.pop(); if (delimStack[delimStack.length - 1] === '{') delimStack.pop(); if (ternaryStack.length > 1) ternaryStack.pop(); jsxTagDepth = topExit.savedJsxDepth; index += 1;
         if (topExit.mode === 'template') readTemplateChunk(false); else if (topExit.mode === 'jsx_child') consumeJsxChildren();
         else { const out = continueJsxOpenTag(); if (out === 'self_closing') { if (jsxTagDepth === 0) tokens.push({ kind: 'jsx', value: '', line }); else consumeJsxChildren(); } else if (out === 'opened') consumeJsxChildren(); }
         continue;
       }
-      if (braceDepth > 0) braceDepth -= 1; lastBraceWasExpr = braceExprStack.pop() ?? false; if (ternaryStack.length > 1) ternaryStack.pop(); tokens.push({ kind: 'punct', value: '}', line }); index += 1; continue;
+      if (braceDepth > 0) braceDepth -= 1;
+      while (pendingExprBrace.length > 0 && pendingExprBrace[pendingExprBrace.length - 1]!.brace > braceDepth) pendingExprBrace.pop();
+      lastBraceWasExpr = (braceStack.pop() ?? 'stmt') !== 'stmt'; if (delimStack[delimStack.length - 1] === '{') delimStack.pop(); if (ternaryStack.length > 1) ternaryStack.pop(); tokens.push({ kind: 'punct', value: '}', line }); index += 1; continue;
     }
     const multi = MULTI_CHAR_PUNCTS.find((op) => source.startsWith(op, index) && !(op === '?.' && index + 2 < length && source[index + 2]! >= '0' && source[index + 2]! <= '9'));
     const punct = multi ?? String.fromCodePoint(source.codePointAt(index)!);
-    if (punct === '[') ternaryStack.push(0);
-    else if (punct === ']' && ternaryStack.length > 1) ternaryStack.pop();
+    if (punct === '[') { delimStack.push('['); bracketDepth += 1; ternaryStack.push(0); }
+    else if (punct === ']') { if (delimStack[delimStack.length - 1] === '[') delimStack.pop(); if (bracketDepth > 0) bracketDepth -= 1; if (ternaryStack.length > 1) ternaryStack.pop(); while (pendingExprBrace.length > 0 && pendingExprBrace[pendingExprBrace.length - 1]!.bracket > bracketDepth) pendingExprBrace.pop(); }
     else if (punct === '?') ternaryStack[ternaryStack.length - 1]! += 1;
-    else if (punct === ':') {
-      const td = ternaryStack[ternaryStack.length - 1]!;
-      if (td > 0) { ternaryStack[ternaryStack.length - 1] = td - 1; lastColonWasExpr = true; }
-      else lastColonWasExpr = braceExprStack[braceExprStack.length - 1] === true;
-    } else if (punct === ';' && braceExprStack[braceExprStack.length - 1] !== true) ternaryStack[ternaryStack.length - 1] = 0;
+    else if (punct === ':') { const td = ternaryStack[ternaryStack.length - 1]!; if (td > 0) { ternaryStack[ternaryStack.length - 1] = td - 1; lastColonWasExpr = true; } else lastColonWasExpr = braceStack[braceStack.length - 1] === 'obj'; }
+    else if (punct === ';') { if (braceStack[braceStack.length - 1] !== 'obj') ternaryStack[ternaryStack.length - 1] = 0; const topPend = pendingExprBrace[pendingExprBrace.length - 1]; if (topPend !== undefined && topPend.brace === braceDepth && topPend.paren === parenDepth && topPend.bracket === bracketDepth) pendingExprBrace.pop(); }
     tokens.push({ kind: 'punct', value: punct, line }); index += punct.length;
   }
   return tokens;
@@ -328,38 +355,25 @@ function isCallSite(tokens: readonly Token[], idx: number): boolean {
   }
   const target = tokens[j], prev = tokens[idx - 1];
   if (target?.kind === 'template' || target?.kind === 'template_head') return true;
-  if (target?.kind !== 'punct' || target.value !== '(') return false;
-  if ((prev?.kind === 'ident' && prev.value === 'function') || (prev?.kind === 'punct' && prev.value === '*' && tokens[idx - 2]?.value === 'function')) return false;
+  if (target?.kind !== 'punct' || target.value !== '(' || (prev?.kind === 'ident' && prev.value === 'function') || (prev?.kind === 'punct' && prev.value === '*' && tokens[idx - 2]?.value === 'function')) return false;
   let k = j + 1; for (let d = 1; k < tokens.length && d > 0; k += 1) if (tokens[k]!.kind === 'punct') { if (tokens[k]!.value === '(') d += 1; else if (tokens[k]!.value === ')') d -= 1; }
   return !(tokens[k]?.kind === 'punct' && tokens[k]!.value === '{');
 }
 function isTypeofTypeAnnotation(tokens: readonly Token[], recvIdx: number): boolean {
   if (tokens[recvIdx - 1]?.kind !== 'ident' || tokens[recvIdx - 1]!.value !== 'typeof') return false;
-  const before = tokens[recvIdx - 2];
-  if (!before || before.kind !== 'punct') return false;
-  if (before.value === '<') return true;
-  if (before.value !== ':') return false;
-  for (let i = recvIdx - 3; i >= 0; i -= 1) {
-    const t = tokens[i]!;
-    if (t.kind === 'punct' && (t.value === ';' || t.value === '{' || t.value === '}')) return true;
-    if (t.kind === 'punct' && t.value === '?') return false;
-  }
+  const before = tokens[recvIdx - 2]; if (!before || before.kind !== 'punct') return false;
+  if (before.value === '<') return true; if (before.value !== ':') return false;
+  for (let i = recvIdx - 3; i >= 0; i -= 1) { const t = tokens[i]!; if (t.kind === 'punct' && (t.value === ';' || t.value === '{' || t.value === '}')) return true; if (t.kind === 'punct' && t.value === '?') return false; }
   return true;
 }
 function isSimpleParamIdent(tokens: readonly Token[], idx: number): boolean {
-  const prev = tokens[idx - 1];
-  if (!prev || prev.kind !== 'punct' || (prev.value !== '(' && prev.value !== ',' && prev.value !== '...')) return false;
-  let openIdx = -1;
+  const prev = tokens[idx - 1]; if (!prev || prev.kind !== 'punct' || (prev.value !== '(' && prev.value !== ',' && prev.value !== '...')) return false;
+  let openIdx = -1, closeIdx = -1;
   for (let i = idx - 1, d = 0; i >= 0; i -= 1) {
-    const t = tokens[i]!;
-    if (t.kind === 'punct') {
-      if (t.value === ')' || t.value === '}' || t.value === ']') d += 1;
-      else if (t.value === '(') { if (d === 0) { openIdx = i; break; } d -= 1; }
-      else if (t.value === '{' || t.value === '[') { if (d === 0) return false; d -= 1; }
-    }
+    const t = tokens[i]!; if (t.kind !== 'punct') continue;
+    if (t.value === ')' || t.value === '}' || t.value === ']') d += 1; else if (t.value === '(') { if (d === 0) { openIdx = i; break; } d -= 1; } else if (t.value === '{' || t.value === '[') { if (d === 0) return false; d -= 1; }
   }
   if (openIdx < 0) return false;
-  let closeIdx = -1;
   for (let i = openIdx + 1, d = 1; i < tokens.length; i += 1) if (tokens[i]!.kind === 'punct') { if (tokens[i]!.value === '(') d += 1; else if (tokens[i]!.value === ')' && --d === 0) { closeIdx = i; break; } }
   if (closeIdx < 0) return false;
   const before = tokens[openIdx - 1], after = tokens[closeIdx + 1];
@@ -370,9 +384,7 @@ function isAllInlineTypeSpecifiers(tokens: readonly Token[], openBrace: number, 
   for (let i = openBrace + 1; i < closeBrace; ) {
     if (tokens[i]?.value === ',') { i += 1; continue; }
     if (!(tokens[i]?.kind === 'ident' && tokens[i]!.value === 'type' && (tokens[i + 1]?.kind === 'ident' || tokens[i + 1]?.kind === 'string') && tokens[i + 1]!.value !== 'as')) return false;
-    count += 1; i += 2;
-    if (tokens[i]?.kind === 'ident' && tokens[i]!.value === 'as' && (tokens[i + 1]?.kind === 'ident' || tokens[i + 1]?.kind === 'string')) i += 2;
-    if (tokens[i]?.value === ',') i += 1;
+    count += 1; i += 2; if (tokens[i]?.kind === 'ident' && tokens[i]!.value === 'as' && (tokens[i + 1]?.kind === 'ident' || tokens[i + 1]?.kind === 'string')) i += 2; if (tokens[i]?.value === ',') i += 1;
   }
   return count > 0;
 }
@@ -398,9 +410,11 @@ function extractSourceImportsAndLineHints(tokens: readonly Token[]): { readonly 
       const next = tokens[i + 1];
       if (next?.kind === 'string') imports.push({ specifier: next.value, kind: 'import-statement', line: tok.line });
       else if (next?.kind === 'punct' && next.value === '(') {
-        const arg = tokens[i + 2], after = tokens[i + 3];
-        if ((arg?.kind === 'string' || arg?.kind === 'template') && after?.kind === 'punct' && (after.value === ')' || after.value === ',')) imports.push({ specifier: arg.value, kind: 'dynamic-import', line: tok.line });
-      } else {
+        let k = i + 2, opens = 0; while (tokens[k]?.kind === 'punct' && tokens[k]!.value === '(') { k += 1; opens += 1; }
+        const arg = tokens[k]; let aIdx = k + 1; while (opens > 0 && tokens[aIdx]?.kind === 'punct' && tokens[aIdx]!.value === ')') { aIdx += 1; opens -= 1; }
+        if (opens === 0 && (arg?.kind === 'string' || arg?.kind === 'template') && tokens[aIdx]?.kind === 'punct' && (tokens[aIdx]!.value === ')' || tokens[aIdx]!.value === ',')) imports.push({ specifier: arg.value, kind: 'dynamic-import', line: tok.line });
+        else pushHint('call:id:import:dyn', tok.line);
+      } else if (!(next?.kind === 'punct' && next.value === '.')) {
         const topType = next?.kind === 'ident' && next.value === 'type' && tokens[i + 2]?.value !== 'from' && tokens[i + 2]?.value !== ',' && tokens[i + 2]?.value !== '=';
         const eqIdx = topType ? i + 3 : i + 2;
         if (tokens[eqIdx - 1]?.kind === 'ident' && tokens[eqIdx]?.value === '=' && tokens[eqIdx + 1]?.kind === 'ident' && tokens[eqIdx + 1]!.value === 'require' && tokens[eqIdx + 2]?.value === '(' && (tokens[eqIdx + 3]?.kind === 'string' || tokens[eqIdx + 3]?.kind === 'template') && tokens[eqIdx + 4]?.value === ')') {
@@ -447,7 +461,7 @@ function extractSourceImportsAndLineHints(tokens: readonly Token[]): { readonly 
     if (tok.kind === 'ident') {
       if (isMember) {
         const ri = recvIdxBefore(i - 2, false);
-        if (ri >= 0 && !isTypeofTypeAnnotation(tokens, ri)) { const base = `mem:${tokens[ri]!.value}.${tok.value}`; if (isCallSite(tokens, i)) pushHint(`call:${base}`, tok.line); pushHint(base, tok.line); }
+        if (ri >= 0 && !isTypeofTypeAnnotation(tokens, ri)) { const base = `mem:${tokens[ri]!.value}.${tok.value}`; if (isCallSite(tokens, i)) { pushHint(`call:${base}`, tok.line); if (base === 'mem:module.require') pushHint('call:id:require', tok.line); } pushHint(base, tok.line); }
       } else if (!(prev?.kind === 'punct' && prev.value === '#')) {
         if (isCallSite(tokens, i)) pushHint(`call:id:${tok.value}`, tok.line);
         if (!(prev?.kind === 'ident' && (prev.value === 'function' || prev.value === 'const' || prev.value === 'let' || prev.value === 'var' || prev.value === 'class'))
@@ -459,7 +473,7 @@ function extractSourceImportsAndLineHints(tokens: readonly Token[]): { readonly 
       if (ri >= 0 && !EXPR_PRECEDING_KEYWORDS.has(tokens[ri]!.value) && !isTypeofTypeAnnotation(tokens, ri)) {
         let close = i + 1; for (let d = 1; close < tokens.length && d > 0; close += 1) if (tokens[close]!.kind === 'punct') { if (tokens[close]!.value === '[') d += 1; else if (tokens[close]!.value === ']') d -= 1; }
         const end = close - 1, recv = tokens[ri]!.value;
-        if (end === i + 2 && (tokens[i + 1]?.kind === 'string' || tokens[i + 1]?.kind === 'template')) { const base = `key:${recv}.${tokens[i + 1]!.value}`; if (isCallSite(tokens, end)) pushHint(`call:${base}`, tok.line); pushHint(base, tok.line); }
+        if (end === i + 2 && (tokens[i + 1]?.kind === 'string' || tokens[i + 1]?.kind === 'template')) { const base = `mem:${recv}.${tokens[i + 1]!.value}`; if (isCallSite(tokens, end)) { pushHint(`call:${base}`, tok.line); if (base === 'mem:module.require') pushHint('call:id:require', tok.line); } pushHint(base, tok.line); }
         else pushHint(`dyn:${recv}`, tok.line);
       }
     }
@@ -651,7 +665,7 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean, curre
             if (s.kind === 'tuple' && s.tuple) { if (/^(?:0|[1-9]\d*)$/u.test(propName)) { const item = s.tuple[Number(propName)]; if (item && item.kind !== 'local') { if (childSrc.kind === 'local') childSrc = item; else checkEscape(item, true); } } continue; }
             const m = resolveStaticMember(s.kind, propName);
             if ('sink' in m) emitSink(m.sink, s.hintKey, propTok, s.tokIdx);
-            else if (m.kind !== 'local' && childSrc.kind === 'local') childSrc = { kind: m.kind, sinkName: m.sinkName, tokIdx: s.tokIdx, hintKey: s.hintKey, recv: propName };
+            else if (m.kind !== 'local' && childSrc.kind === 'local') childSrc = { kind: m.kind, sinkName: m.sinkName, tokIdx: s.tokIdx, hintKey: s.hintKey, recv: propName, anchor: m.kind === 'url-anchor' ? currentFile : undefined };
           }
           if (isPunct(':')) { pos += 1; bindPattern(scope, childSrc, mode); }
           else if (propName !== null) {
@@ -793,23 +807,22 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean, curre
         const pt = pos + 1, prop = peek(1)!.value, hk = current.recv ? `mem:${current.recv}.${prop}` : current.hintKey, rk = current.recv ? pt : current.tokIdx;
         pos += 2; if (current.recv) recordHint(hk, pt);
         if (isBareImport && prop === 'meta') { current = { kind: 'import-meta', tokIdx: rk, hintKey: hk, recv: prop }; isBareImport = false; continue; }
-        if (current.kind === 'import-meta' && prop === 'url') { current = { kind: 'url-anchor', tokIdx: rk, hintKey: hk, recv: prop, anchor: currentFile }; isBareImport = false; continue; }
         if (current.kind === 'url-anchor' && prop === 'href') { current = { ...current, recv: prop }; isBareImport = false; continue; }
         if (current.kind === 'pending-bun' || current.kind === 'pending-tuple' || current.kind === 'tuple') { checkEscape(current, true); current = NONE; isBareImport = false; continue; }
         const m = resolveStaticMember(current.kind, prop);
-        if ('sink' in m) { emitSink(m.sink, hk, pt, rk); current = NONE; } else current = { kind: m.kind, sinkName: m.sinkName, tokIdx: rk, hintKey: hk, recv: prop };
+        if ('sink' in m) { emitSink(m.sink, hk, pt, rk); current = NONE; } else current = { kind: m.kind, sinkName: m.sinkName, tokIdx: rk, hintKey: hk, recv: prop, anchor: m.kind === 'url-anchor' ? currentFile : undefined };
       } else if (isPunct('[') || (isPunct('?.') && isPunct('[', 1))) {
         const isOptIdx = isPunct('?.'); if (isOptIdx) pos += 1;
         const bt = pos, close = matchClose('[', ']'), keyTok = close === pos + 2 ? tokens[pos + 1] : undefined;
         const lit = keyTok?.kind === 'string' || keyTok?.kind === 'template' ? keyTok.value : null;
         const idxNum = keyTok?.kind === 'number' && /^(?:0|[1-9]\d*)$/u.test(keyTok.value) ? Number(keyTok.value) : lit !== null && /^(?:0|[1-9]\d*)$/u.test(lit) ? Number(lit) : null;
-        const hk = lit !== null ? (current.recv ? `key:${current.recv}.${lit}` : current.hintKey) : (current.recv ? `dyn:${current.recv}` : current.hintKey), rk = current.recv ? bt : current.tokIdx;
+        const hk = lit !== null ? (current.recv ? `mem:${current.recv}.${lit}` : current.hintKey) : (current.recv ? `dyn:${current.recv}` : current.hintKey), rk = current.recv ? bt : current.tokIdx;
         if (current.recv) recordHint(hk, bt);
         if (isOptIdx) withConditional(() => scanDelimitedExprs(scope, '[', ']')); else scanDelimitedExprs(scope, '[', ']');
         if (current.kind === 'tuple') { if (idxNum !== null && current.tuple) current = current.tuple[idxNum] ?? NONE; else { checkEscape(current, true); current = NONE; } }
         else if (current.kind === 'pending-bun' || current.kind === 'pending-tuple') { checkEscape(current, true); current = NONE; }
         else if (current.kind === 'url-anchor' && lit === 'href') current = { ...current, recv: '' };
-        else if (lit !== null) { const m = resolveStaticMember(current.kind, lit); if ('sink' in m) { emitSink(m.sink, hk, bt, rk); current = NONE; } else current = { kind: m.kind, sinkName: m.sinkName, tokIdx: rk, hintKey: hk, recv: '' }; }
+        else if (lit !== null) { const m = resolveStaticMember(current.kind, lit); if ('sink' in m) { emitSink(m.sink, hk, bt, rk); current = NONE; } else current = { kind: m.kind, sinkName: m.sinkName, tokIdx: rk, hintKey: hk, recv: '', anchor: m.kind === 'url-anchor' ? currentFile : undefined }; }
         else { emitDynamicOrRest(current, false, hk, bt, rk); current = NONE; }
       } else if (allowCalls && (isPunct('(') || (isPunct('?.') && isPunct('(', 1)))) {
         const isOptCall = isPunct('?.'); if (isOptCall) pos += 1;
@@ -817,7 +830,7 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean, curre
         const argLit = (arg?.kind === 'string' || arg?.kind === 'template') && (pos + 2 === close || (tokens[pos + 2]?.kind === 'punct' && tokens[pos + 2]!.value === ',')) ? arg.value : null;
         if (current.chainedToken === undefined) recordHint(chk, ct);
         checkEscape(current, true);
-        if (isBareImport && argLit !== null) runtimeCallByToken.set(ct, { specifier: argLit, kind: 'dynamic-import', hintKey: '', rankToken: ct });
+        if (isBareImport && argLit !== null) runtimeCallByToken.set(ct, { specifier: argLit, kind: 'dynamic-import', hintKey: chk, rankToken: rt });
         if (current.kind === 'require' && argLit !== null) runtimeCallByToken.set(ct, { specifier: argLit, kind: 'require-call', hintKey: chk, rankToken: rt, anchor: current.anchor });
         if (current.kind === 'bare-sink' && current.sinkName) emitSink(current.sinkName, chk, ct, rt);
         const callKind = current.kind, loadedNs: LexicalKind = argLit !== null && (isBareImport || callKind === 'require') ? moduleNamespaceKind(argLit, isBareImport) : 'local';
@@ -828,14 +841,7 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean, curre
             if (arrClose < close && (arrClose + 1 === close || (tokens[arrClose + 1]?.kind === 'punct' && tokens[arrClose + 1]!.value === ','))) {
               const elems: ExprInfo[] = []; let hasTracked = false, sawSpread = false;
               inDelimited('(', ')', () => {
-                inDelimited('[', ']', () => {
-                  while (pos < limit) {
-                    const b = pos; if (isPunct(',')) { elems.push(NONE); pos += 1; continue; }
-                    if (isPunct('...')) { sawSpread = true; pos += 1; scanExpr(scope, true, false, false); }
-                    else { const el = scanExpr(scope, true, false, !sawSpread); if (!sawSpread) { elems.push(el); if (el.kind === 'pending-bun' || el.kind === 'pending-module' || el.kind === 'pending-tuple') hasTracked = true; } }
-                    if (isPunct(',')) pos += 1; if (pos === b) pos += 1;
-                  }
-                });
+                inDelimited('[', ']', () => { while (pos < limit) { const b = pos; if (isPunct(',')) { elems.push(NONE); pos += 1; continue; } if (isPunct('...')) { sawSpread = true; pos += 1; scanExpr(scope, true, false, false); } else { const el = scanExpr(scope, true, false, !sawSpread); if (!sawSpread) { elems.push(el); if (el.kind === 'pending-bun' || el.kind === 'pending-module' || el.kind === 'pending-tuple') hasTracked = true; } } if (isPunct(',')) pos += 1; if (pos === b) pos += 1; } });
                 while (pos < limit) { const b = pos; if (isPunct(',') || isPunct('...')) { pos += 1; continue; } scanExpr(scope, true, false, false); if (pos === b) pos += 1; }
               });
               if (hasTracked) nextExpr = { kind: 'pending-tuple', tokIdx: ct, hintKey: chk || current.hintKey, recv: '', tuple: elems };
@@ -844,15 +850,7 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean, curre
           }
           if (callKind === 'promise-resolve' || callKind === 'createRequire') {
             let firstArg: ExprInfo = NONE, sawFirst = false;
-            inDelimited('(', ')', () => {
-              while (pos < limit) {
-                const b = pos; if (isPunct(',')) { pos += 1; sawFirst = true; continue; }
-                if (isPunct('...')) { pos += 1; sawFirst = true; scanExpr(scope, true, false, false); continue; }
-                const res = scanExpr(scope, true, false, callKind === 'promise-resolve' && !sawFirst);
-                if (!sawFirst) { firstArg = res; sawFirst = true; }
-                if (pos === b) pos += 1;
-              }
-            });
+            inDelimited('(', ')', () => { while (pos < limit) { const b = pos; if (isPunct(',')) { pos += 1; sawFirst = true; continue; } if (isPunct('...')) { pos += 1; sawFirst = true; scanExpr(scope, true, false, false); continue; } const res = scanExpr(scope, true, false, callKind === 'promise-resolve' && !sawFirst); if (!sawFirst) { firstArg = res; sawFirst = true; } if (pos === b) pos += 1; } });
             if (callKind === 'createRequire') nextExpr = { kind: 'require', tokIdx: ct, hintKey: current.hintKey, recv: '', chainedToken: rt, anchor: firstArg.kind === 'url-anchor' ? firstArg.anchor : undefined };
             else if (firstArg.kind === 'pending-bun' || firstArg.kind === 'pending-module' || firstArg.kind === 'pending-tuple') nextExpr = firstArg;
             return;
@@ -991,24 +989,19 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean, curre
       else if (takesLabel && peek()?.kind === 'ident' && peek()!.line === kwLine) pos += 1;
       if (isPunct(':') || isPunct(';')) pos += 1; return;
     }
-    if (peek()?.kind === 'ident' && isPunct(':', 1)) { pos += 2; return; }
+    if (peek()?.kind === 'ident' && isPunct(':', 1)) { pos += 2; if (pos < limit) parseOneStatement(scope); return; }
     const before = pos, expr = scanExpr(scope, false, true, true);
     if (!expr.fromDestructAssign && !expr.fromLocalAssign) checkEscape(expr, true);
     if (pos === before) pos += 1; if (isPunct(';')) pos += 1;
   };
   const parseStatementList = (scope: Scope, start: number, end: number): void => {
-    const savedPos = pos;
-    withBound(end, () => { hoistDecls(scope, start, limit, scope.isVarScope); pos = start; while (pos < limit) { const b = pos; parseOneStatement(scope); if (pos === b) pos += 1; } });
-    pos = savedPos;
+    const savedPos = pos; withBound(end, () => { hoistDecls(scope, start, limit, scope.isVarScope); pos = start; while (pos < limit) { const b = pos; parseOneStatement(scope); if (pos === b) pos += 1; } }); pos = savedPos;
   };
   parseStatementList(makeScope(null, true), 0, tokens.length);
   for (let i = 0; i < deferredBodies.length; i += 1) parseStatementList(deferredBodies[i]!.scope, deferredBodies[i]!.start, deferredBodies[i]!.end);
-
-  const sortedHints = new Map<string, readonly number[]>();
-  const rankOf = (hintKey: string, tokIdx: number) => {
+  const sortedHints = new Map<string, readonly number[]>(), rankOf = (hintKey: string, tokIdx: number) => {
     if (!hintKey) return { rank: -1, total: 0 };
-    let arr = sortedHints.get(hintKey);
-    if (!arr) sortedHints.set(hintKey, arr = [...(allHintTokens.get(hintKey) ?? [])].sort((a, b) => a - b));
+    let arr = sortedHints.get(hintKey); if (!arr) sortedHints.set(hintKey, arr = [...(allHintTokens.get(hintKey) ?? [])].sort((a, b) => a - b));
     return { rank: arr.indexOf(tokIdx), total: arr.length };
   };
   const runtimeImports: RuntimeImportCall[] = [...staticImports, ...[...runtimeCallByToken.keys()].sort((a, b) => a - b).map((k) => { const e = runtimeCallByToken.get(k)!; return { specifier: e.specifier, kind: e.kind, hintKey: e.hintKey, anchor: e.anchor, ...rankOf(e.hintKey, e.rankToken) }; })];
@@ -1030,24 +1023,23 @@ export function runCodeBoundariesCheck(input: { readonly cwd: string }): { reado
   const { config } = configRead;
   if (!config.enabled) return finish(codeBoundariesSkipped('rules.CodeBoundaries.enabled is false in .ai/harness/policy.json'));
   try {
-    const scanRoots = new Set<string>([...config.pure_roots, ...config.forbid_imports.map((r) => r.from), ...config.no_intra_layer_cycles]), scannedFileSet = new Set<string>();
-    for (const root of scanRoots) collectSourceFilesUnderRoot(repoRoot, root, scannedFileSet);
-    const files = filterGitIgnoredFiles(repoRoot, [...scannedFileSet].sort(compareStrings)), checkoutFs = createCheckoutResolverFs(repoRoot);
+    const scanRoots = new Set<string>([...config.pure_roots, ...config.forbid_imports.map((r) => r.from), ...config.no_intra_layer_cycles]), scannedFiles = new Map<string, string>();
+    for (const root of scanRoots) collectSourceFilesUnderRoot(repoRoot, root, scannedFiles);
+    const files = filterGitIgnoredFiles(repoRoot, [...scannedFiles.keys()].sort(compareStrings)), checkoutFs = createCheckoutResolverFs(repoRoot);
     const imports: CodeBoundariesImportEdge[] = [], processCalls: CodeBoundariesProcessCall[] = [];
     for (const file of files) {
-      const source = readFileSync(resolve(repoRoot, file), 'utf8'), loader = loaderForFile(file), transpiler = TRANSPILERS[loader];
+      const source = readFileSync(scannedFiles.get(file)!, 'utf8'), loader = loaderForFile(file), transpiler = TRANSPILERS[loader];
       let scannedByTranspiler, transpiledJs: string;
       try { scannedByTranspiler = transpiler.scanImports(source); transpiledJs = transpiler.transformSync(source); }
       catch (error) { return finish(codeBoundariesError(`failed to scan imports in ${file}: ${firstErrorLine(error)}`, 'scan_failed')); }
       const inPureRoot = config.pure_roots.some((root) => pathMatchesPrefix(file, root)), analyzed = analyzeTranspiledJs(transpiledJs, inPureRoot, file);
       const { imports: sourceImports, lineHints } = extractSourceImportsAndLineHints(tokenizeJs(source, loader !== 'ts'));
-      const sourceBuckets = new Map<string, number[]>(), runtimeCounts = new Map<string, number>(), hintCursors = new Map<string, number>(), consumed = new Set<number>();
+      const sourceBuckets = new Map<string, number[]>(), runtimeCounts = new Map<string, number>(), scannedDynAt = new Map<string, number>(), scannedDynCounts = new Map<string, number>(), hintCursors = new Map<string, number>(), consumed = new Set<number>();
       sourceImports.forEach((entry, idx) => { const b = sourceBuckets.get(entry.specifier); if (b) b.push(idx); else sourceBuckets.set(entry.specifier, [idx]); });
       for (const entry of analyzed.runtimeImports) if (entry.kind !== 'require-call') runtimeCounts.set(entry.specifier, (runtimeCounts.get(entry.specifier) ?? 0) + 1);
       const nextHintLine = (hintKey: string, rank = -1, total = 0): number | null => {
         if (!hintKey) return null;
-        const key = lineHints.has(hintKey) ? hintKey : hintKey.startsWith('call:') && lineHints.has(hintKey.slice(5)) ? hintKey.slice(5) : hintKey;
-        const candidates = lineHints.get(key);
+        const key = lineHints.has(hintKey) ? hintKey : hintKey.startsWith('call:') && lineHints.has(hintKey.slice(5)) ? hintKey.slice(5) : hintKey, candidates = lineHints.get(key);
         if (!candidates?.length) return null;
         if (rank >= 0 && total > 0 && candidates.length === total) return candidates[rank]!;
         const cursor = hintCursors.get(key) ?? 0;
@@ -1059,13 +1051,22 @@ export function runCodeBoundariesCheck(input: { readonly cwd: string }): { reado
         const refKind = mapTranspilerKind(entry.kind), remainingRuntime = runtimeCounts.get(entry.path) ?? 0;
         if (refKind === 'require-call' || (JSX_SYNTHETIC_RUNTIME_SPECIFIERS.has(entry.path) && !(sourceBuckets.get(entry.path)?.length) && remainingRuntime <= 0)) continue;
         if (remainingRuntime > 0) runtimeCounts.set(entry.path, remainingRuntime - 1);
-        const bucket = sourceBuckets.get(entry.path);
-        let matchedIdx = -1;
+        const bucket = sourceBuckets.get(entry.path); let matchedIdx = -1;
         if (bucket?.length) { const vp = bucket.findIndex((idx) => sourceImports[idx]!.kind !== 'type-import'); matchedIdx = bucket.splice(vp >= 0 ? vp : 0, 1)[0]!; }
-        pushImport(entry.path, refKind, matchedIdx >= 0 ? (consumed.add(matchedIdx), sourceImports[matchedIdx]!.line) : null);
+        const matchedLine = matchedIdx >= 0 ? (consumed.add(matchedIdx), sourceImports[matchedIdx]!.line) : null;
+        if (refKind === 'dynamic-import') { scannedDynCounts.set(entry.path, (scannedDynCounts.get(entry.path) ?? 0) + 1); if (matchedLine !== null) scannedDynAt.set(`${entry.path}\0${matchedLine}`, (scannedDynAt.get(`${entry.path}\0${matchedLine}`) ?? 0) + 1); }
+        pushImport(entry.path, refKind, matchedLine);
       }
       sourceImports.forEach((entry, idx) => { if (!consumed.has(idx)) pushImport(entry.specifier, 'type-import', entry.line); });
-      for (const entry of analyzed.runtimeImports) if (entry.kind === 'require-call') pushImport(entry.specifier, 'require-call', nextHintLine(entry.hintKey ?? '', entry.rank, entry.total), entry.anchor);
+      const allDynHints = lineHints.get('call:id:import');
+      for (const entry of analyzed.runtimeImports) {
+        if (entry.kind === 'require-call') pushImport(entry.specifier, 'require-call', nextHintLine(entry.hintKey ?? '', entry.rank, entry.total), entry.anchor);
+        else if (entry.kind === 'dynamic-import') {
+          const exactLine = allDynHints && entry.rank !== undefined && entry.rank >= 0 && entry.total !== undefined && allDynHints.length === entry.total ? allDynHints[entry.rank]! : null;
+          if (exactLine !== null) { const k = `${entry.specifier}\0${exactLine}`, at = scannedDynAt.get(k) ?? 0; if (at > 0) { scannedDynAt.set(k, at - 1); continue; } pushImport(entry.specifier, 'dynamic-import', exactLine); }
+          else { const seen = scannedDynCounts.get(entry.specifier) ?? 0; if (seen > 0) scannedDynCounts.set(entry.specifier, seen - 1); else pushImport(entry.specifier, 'dynamic-import', nextHintLine('call:id:import:dyn') ?? nextHintLine(entry.hintKey ?? '', entry.rank, entry.total)); }
+        }
+      }
       if (inPureRoot) for (const call of analyzed.processCalls) processCalls.push({ file, sink: call.sink, line: nextHintLine(call.hintKey, call.rank, call.total) });
     }
     const existingRetiredPaths = config.retired_paths.filter((p) => { const k = inspectPathWithinRepo(repoRoot, p); return k === 'file' || k === 'directory' || k === 'symlink_leaf' || k === 'other'; });
