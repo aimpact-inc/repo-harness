@@ -3,17 +3,7 @@
 Generated repos route external tooling by host/runtime shape. Task-level
 skill routing lives in `docs/reference-configs/agentic-development-flow.md`.
 
-- `hai-stack` supplies `geju` for live, pre-contract exploration. Only its frozen output enters a contract.
 - repo-harness's packaged `agent_fleet` supplies the delegation loop's global agent definitions (`explorer`, `deep-reasoner`, `harness-evaluator`) for both hosts.
-
-`hai-stack` is Codex-first in this contract. `~/.codex/skills` is the
-Codex runtime source for `geju`, while `~/.agents/skills` is only the skills
-CLI staging/cache path used to receive upstream `hylarucoder/hai-stack`
-updates before syncing verified copies into Codex. `geju` is pre-contract
-exploration only — live judgment that produces a thesis, direction, and
-falsifier; once that output is frozen into a task contract's `## Why` and
-`## Falsifier` sections, the contract is authoritative and `geju` is not
-consulted again for that task.
 
 `rh install` is allowed to bootstrap the workflow-owned global runtime
 in one pass: the `rh` CLI, user-level Codex/Claude hook adapters, and Mermaid.
@@ -292,30 +282,6 @@ that `rh` wrote and recorded for the selected hosts. It preserves user-edited
 rule files. It leaves existing skill directories, symlinks, and
 `.skill-lock.json` entries on disk and releases their `rh` ledger claims.
 Shared lock entries are released with the default `--target both`.
-
-### hai-stack
-
-Both hosts:
-
-```bash
-bunx skills add hylarucoder/hai-stack -g -a claude-code codex -s geju -y
-```
-
-Single host:
-
-```bash
-bunx skills add hylarucoder/hai-stack -g -a claude-code -s geju -y
-```
-
-Replace `claude-code` with `codex` when installing for Codex only.
-
-After installing or updating through the skills CLI, verify Codex has its own
-runtime copy:
-
-```bash
-rsync -a --delete ~/.agents/skills/geju/ ~/.codex/skills/geju/
-diff -qr ~/.agents/skills/geju ~/.codex/skills/geju
-```
 
 ### Runtime Ownership Boundary
 
@@ -650,16 +616,6 @@ activate only when the current repo has an explicit local marker or CLI, no-op
 outside that repo, and keep the repo's own AGENTS/CLAUDE/repo-harness routing in
 control. Treat this as activation and DX isolation, not a complete security
 boundary for untrusted repositories.
-
-## Update
-
-### hai-stack
-
-```bash
-bunx skills update
-rsync -a --delete ~/.agents/skills/geju/ ~/.codex/skills/geju/
-diff -qr ~/.agents/skills/geju ~/.codex/skills/geju
-```
 
 ## Agent Fleet
 

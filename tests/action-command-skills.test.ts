@@ -351,8 +351,9 @@ describe("repo-harness action command skills", () => {
     const prd = readReference("repo-harness-product", "prd.md");
 
     expect(prd).toContain("docs/prds/");
-    expect(prd).toContain("Activate `$geju`");
-    expect(prd).toContain("compact geju framing");
+    expect(prd).toContain("Run a direction pass in the current agent before PRD drafting");
+    expect(prd).toContain("compact direction framing");
+    expect(prd).not.toMatch(/geju|hai-stack/);
     expect(prd).toContain("claude -p --model opus");
     expect(prd).toContain("Prefer Claude");
     expect(prd).toContain("Use Codex fallback only");
@@ -362,7 +363,7 @@ describe("repo-harness action command skills", () => {
     expect(prd).toContain("[ASSUMED]");
     expect(prd).toContain("[UNKNOWN]");
     expect(prd).toContain("[UNVERIFIED]");
-    expect(prd).toContain("Does not skip the `$geju` direction pass");
+    expect(prd).toContain("Does not skip the direction pass");
     expect(prd).toContain("Does not make Codex the primary PRD author");
     expect(prd).not.toContain("rh run check-task-workflow");
   });

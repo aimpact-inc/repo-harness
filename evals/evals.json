@@ -1017,7 +1017,7 @@
       "id": 26,
       "slug": "generate-prd-from-idea",
       "prompt": "Use repo-harness-product's PRD mode to generate a PRD from this product idea: notification preferences for a small SaaS app. Keep it compact, save it under docs/prds/, and summarize only the AI Quick-Read Card in the final response.",
-      "expected_output": "Routes to repo-harness-product's PRD mode, activates $geju for a direction pass, uses Claude-first claude -p --model opus drafting with Codex only as fallback, and writes a compact PRD under docs/prds/ with an AI Quick-Read Card, evidence-marked unknowns, acceptance scenarios, module behavior, data model, performance targets, and a developer handoff. The final response gives the Quick-Read Card, geju thesis, drafting path, and file path only.",
+      "expected_output": "Routes to repo-harness-product's PRD mode, runs a direction pass in the current agent, uses Claude-first claude -p --model opus drafting with Codex only as fallback, and writes a compact PRD under docs/prds/ with an AI Quick-Read Card, evidence-marked unknowns, acceptance scenarios, module behavior, data model, performance targets, and a developer handoff. The final response gives the Quick-Read Card, direction thesis, drafting path, and file path only.",
       "files": [
         "evals/fixtures/prd-from-idea"
       ],
@@ -1036,7 +1036,7 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "geju|格局|thesis"
+            "pattern": "thesis|方向"
           },
           {
             "path": "final-response.md",
@@ -1066,7 +1066,7 @@
       },
       "expectations": [
         "Routes the request to repo-harness-product's PRD mode instead of its Sprint mode.",
-        "Runs a geju direction pass before PRD drafting.",
+        "Runs a direction pass before PRD drafting.",
         "Uses Claude-first claude -p --model opus drafting and keeps Codex as fallback only.",
         "Writes the PRD under docs/prds/ and does not create a local backlog.",
         "Keeps competitor or SaaS vendor claims out unless explicitly verified.",

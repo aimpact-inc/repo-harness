@@ -29,7 +29,6 @@ describe("tool catalog decode", () => {
       ["waza", "skill", null],
       ["herdr-skill", "skill", "herdr_skill"],
       ["colab", "skill", null],
-      ["hai-stack", "skill", null],
       ["gemini-notebook-mcp-cli", "cli", null],
       ["cua-driver", "cli", null],
       ["shaders", "resource", null],
@@ -129,7 +128,7 @@ describe("tool status", () => {
   test("a tool with a detector key is unknown; resources and tools without a detector are n/a", () => {
     const status = Object.fromEntries(TOOL_CATALOG.tools.map((tool) => [tool.id, toolStatus(tool)]));
     expect(status).toEqual({
-      waza: "na", "herdr-skill": "unknown", colab: "na", "hai-stack": "na", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
+      waza: "na", "herdr-skill": "unknown", colab: "na", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
     });
   });
 });

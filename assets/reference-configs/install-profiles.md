@@ -28,7 +28,7 @@ through `ownerForInstallPath`.
 | `strategy-memory` | `obsidian-memory`, `repo-harness-strategy`, and the explicit-only companions `obsidian-markdown` and `obsidian-cli`. |
 
 Every hook route is core. `src/cli/hook/route-registry.ts` is the authority:
-Claude gets six routes and Codex gets five. Cross-review skills sync when the
+Claude and Antigravity get seven routes, Pi gets six and Codex gets five. Cross-review skills sync when the
 selection includes `cross-review` or `peer-runtime`.
 
 A plugin is unavailable on this host in three cases:

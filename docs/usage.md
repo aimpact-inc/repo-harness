@@ -190,8 +190,8 @@ release line have no supported historical proof and remain report-only.
 ## Long-running product loops
 
 For long-running product loops, keep discovery and engineering-plan judgment with
-the parent agent before Codex loops on execution: `geju` opens the pre-contract
-frame, the parent completes P1/P2/P3 and freezes the accepted direction into an
+the parent agent before Codex loops on execution: the parent runs a direction
+pass, completes P1/P2/P3 and freezes the accepted direction into an
 upper-layer PRD under `docs/prds/`, then orders GitHub issues through
 `repo-harness-issue-flow`. The issue and PR are the durable execution queue, so a
 resumed Goal session never reinterprets the original chat. See
@@ -463,9 +463,8 @@ with `core`; `obsidian-memory` installs with `strategy-memory`, and
 `repo-harness-architecture` installs with `architecture`. Both host switches
 prohibit implicit invocation, so a model runs an explicit-only skill only when
 the operator names it.
-External runtime skills remain user-owned. `think`, `check` and `geju` guide Bot
-decisions. `hunt`, `health` and `mermaid` supply worker techniques. This change
-does not vendor or edit them. The seven fleet personas remain separate from skills.
+External runtime skills remain user-owned. `mermaid` supplies diagram review.
+repo-harness does not vendor or edit it. The seven fleet personas remain separate from skills.
 Ordinary tasks use a scoped brief and PR description. PRD/Sprint/Goal are optional
 product workflows. `merge-gate` is a CLI judge and has no packaged SKILL.md.
 
