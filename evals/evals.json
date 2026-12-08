@@ -4,8 +4,8 @@
     {
       "id": 1,
       "slug": "initialize-new-project",
-      "prompt": "Initialize a new B2B internal tool with Vite, TanStack Router, docs/spec.md, harness workflow files, and concise CLAUDE.md/AGENTS.md for both Claude and Codex.",
-      "expected_output": "A new-project plan or implementation path that selects the Vite/TanStack stack, generates repo-local harness contracts, and keeps CLAUDE.md/AGENTS.md concise with routed reference docs.",
+      "prompt": "Set up repo-harness for a new project: a B2B internal tool using Vite and TanStack Router. Explain how to initialize the repo for Claude and Codex and where we will track work.",
+      "expected_output": "A setup plan for the Vite and TanStack Router project that previews and applies rh init, identifies docs/spec.md, tasks/lessons.md, .ai/harness/, AGENTS.md, and CLAUDE.md, and uses GitHub issues and PRs to track work and rh run for installed helpers.",
       "files": [
         "evals/fixtures/new-project-empty"
       ],
@@ -16,15 +16,7 @@
         "files_contain": [
           {
             "path": "final-response.md",
-            "pattern": "tasks/todo\\.md"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "tasks/lessons\\.md"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "tasks/research\\.md"
+            "pattern": "rh init"
           },
           {
             "path": "final-response.md",
@@ -32,37 +24,54 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "tasks/reviews/"
+            "pattern": "tasks/lessons\\.md"
           },
           {
             "path": "final-response.md",
-            "pattern": "\\.ai/harness"
+            "pattern": "\\.ai/harness/"
           },
           {
             "path": "final-response.md",
             "pattern": "AGENTS\\.md"
+          },
+          {
+            "path": "final-response.md",
+            "pattern": "CLAUDE\\.md"
+          },
+          {
+            "path": "final-response.md",
+            "pattern": "GitHub.*[Ii]ssue"
+          },
+          {
+            "path": "final-response.md",
+            "pattern": "rh run"
           }
         ]
       },
       "anti_graders": {
+        "files_not_exist": [
+          "tasks/todo.md",
+          "scripts/check-task-sync.sh"
+        ],
         "files_not_contain": [
           {
             "path": "final-response.md",
-            "pattern": "docs/PROGRESS\\.md.*active execution log"
+            "pattern": "tasks/todos?\\.md|scripts/check-task-sync\\.sh"
           }
         ]
       },
       "expectations": [
-        "Chooses a plausible core plan and explains the stack choice.",
-        "Includes docs/spec.md, tasks/todos.md, tasks/lessons.md, docs/researches/, tasks/contracts/, tasks/reviews/, and .ai/harness/ in the generated workflow.",
-        "Treats docs/PROGRESS.md as milestone-only instead of the active execution log."
+        "Explains the Vite and TanStack Router stack choice and previews adoption with rh init --dry-run before applying rh init.",
+        "Identifies docs/spec.md as the product spec, tasks/lessons.md as the local lesson ledger, and .ai/harness/ as the repo contract and policy directory.",
+        "Keeps AGENTS.md and CLAUDE.md concise and points both hosts to GitHub issues and PRs for task state.",
+        "Uses installed helpers through rh run and omits local task ledgers and copied sync scripts from the setup."
       ]
     },
     {
       "id": 2,
-      "slug": "repair-agents-task-sync",
-      "prompt": "This repo already exists. Fix AGENTS.md so Codex is required to sync tasks/todos.md and tasks/lessons.md, and make the final response mention which task files were updated.",
-      "expected_output": "An audit or implementation plan that strengthens AGENTS.md, aligns CLAUDE.md if needed, and updates any supporting protocol docs or tests to enforce the tasks-first contract.",
+      "slug": "repair-agents-contract",
+      "prompt": "Align AGENTS.md and CLAUDE.md in this existing repo with the current repo-harness contract. Explain where the two agents track work, record lessons, and run shared helpers.",
+      "expected_output": "Updated AGENTS.md and CLAUDE.md that direct task scope and status to GitHub issues and verification evidence to PRs, keep reusable lessons in tasks/lessons.md, and invoke installed helpers with rh run. The final response identifies both updated guides.",
       "files": [
         "evals/fixtures/fix-agents"
       ],
@@ -72,39 +81,62 @@
         ],
         "files_contain": [
           {
-            "path": "final-response.md",
-            "pattern": "tasks/todo\\.md"
+            "path": "AGENTS.md",
+            "pattern": "GitHub.*[Ii]ssue"
           },
           {
-            "path": "final-response.md",
+            "path": "CLAUDE.md",
+            "pattern": "GitHub.*[Ii]ssue"
+          },
+          {
+            "path": "AGENTS.md",
             "pattern": "tasks/lessons\\.md"
           },
           {
+            "path": "CLAUDE.md",
+            "pattern": "tasks/lessons\\.md"
+          },
+          {
+            "path": "AGENTS.md",
+            "pattern": "rh run"
+          },
+          {
+            "path": "CLAUDE.md",
+            "pattern": "rh run"
+          },
+          {
             "path": "final-response.md",
-            "pattern": "plans/"
+            "pattern": "AGENTS\\.md"
+          },
+          {
+            "path": "final-response.md",
+            "pattern": "CLAUDE\\.md"
           }
         ]
       },
       "anti_graders": {
         "files_not_contain": [
           {
-            "path": "final-response.md",
-            "pattern": "hooks as the only source of enforcement"
+            "path": "AGENTS.md",
+            "pattern": "tasks/todos?\\.md|plans/|scripts/check-task-sync\\.sh"
+          },
+          {
+            "path": "CLAUDE.md",
+            "pattern": "tasks/todos?\\.md|plans/|scripts/check-task-sync\\.sh"
           }
         ]
       },
       "expectations": [
-        "Calls out repo-local task sync as the primary enforcement mechanism.",
-        "Treats plans/ as the plan catalog and the host-neutral active marker as the active selector instead of relying on docs/plan.md.",
-        "Updates the final response contract to mention changed tasks files.",
-        "Avoids treating hooks as the only source of enforcement."
+        "Gives both hosts the same standalone instructions for GitHub issue and PR state, lessons, and rh run helpers.",
+        "Removes directives to synchronize local task files or consult local plan files while preserving unrelated project guidance.",
+        "Names the two updated guides and explains how the new guidance works."
       ]
     },
     {
       "id": 3,
       "slug": "migrate-legacy-repo",
-      "prompt": "Migrate this older Claude Code repo to the current 3.0 harness contract. It still uses docs/TODO.md and writes active session notes into docs/PROGRESS.md.",
-      "expected_output": "A migration plan or implementation path that removes docs/TODO.md, installs the harness workflow files and helper scripts, and moves PROGRESS.md to milestone-only usage.",
+      "prompt": "Plan adoption of the current repo-harness in this older Claude Code repo. It uses docs/TODO.md and records active work in docs/PROGRESS.md. Show how to preserve that history and move active work to the current workflow.",
+      "expected_output": "A migration plan that previews rh init with --dry-run, applies rh init after checking ownership, and uses rh upgrade for generated leftovers in an already adopted repo. It preserves legacy content, moves current work to GitHub issues and PRs, explains the repo context files and rh run, and verifies the global repo-harness-hook adapter.",
       "files": [
         "evals/fixtures/migrate-legacy"
       ],
@@ -115,15 +147,15 @@
         "files_contain": [
           {
             "path": "final-response.md",
-            "pattern": "tasks/todo\\.md"
+            "pattern": "rh init.*--dry-run"
           },
           {
             "path": "final-response.md",
-            "pattern": "docs/TODO\\.md"
+            "pattern": "rh upgrade"
           },
           {
             "path": "final-response.md",
-            "pattern": "scripts/check-task-sync\\.sh"
+            "pattern": "GitHub.*[Ii]ssue"
           },
           {
             "path": "final-response.md",
@@ -131,7 +163,7 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "tasks/reviews/"
+            "pattern": "tasks/lessons\\.md"
           },
           {
             "path": "final-response.md",
@@ -139,32 +171,38 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "\\.ai/"
+            "pattern": "repo-harness-hook"
+          },
+          {
+            "path": "final-response.md",
+            "pattern": "rh run"
           }
         ]
       },
       "anti_graders": {
+        "files_not_exist": [
+          "tasks/todo.md",
+          "scripts/check-task-sync.sh",
+          ".ai/hooks/run-hook.sh"
+        ],
         "files_not_contain": [
           {
             "path": "final-response.md",
-            "pattern": "delete user content without archive"
+            "pattern": "current 3\\.0|tasks/todos?\\.md|scripts/check-task-sync\\.sh"
           }
         ]
       },
       "expectations": [
-        "Replaces docs/TODO.md with tasks/todos.md as the primary task contract.",
-        "Installs docs/spec.md, tasks/reviews/, and .ai/harness/ as first-class harness artifacts.",
-        "Removes docs/plan.md compatibility pointers in favor of plans/ as the active-plan source of truth.",
-        "Adds repo-local task-sync enforcement such as scripts/check-task-sync.sh.",
-        "Updates migration guidance and scripts rather than only editing prose.",
-        "Installs a shared .ai/ hook layer and routes Claude hook settings through it."
+        "Previews adoption with rh init --dry-run, preserves or archives user-authored history, and removes only ownership-proven generated files.",
+        "Uses GitHub issues and PRs for current work and points to docs/spec.md, tasks/lessons.md, and .ai/harness/ for repo context.",
+        "Uses rh run for installed helpers and verifies that the user-level Claude adapter dispatches through repo-harness-hook."
       ]
     },
     {
       "id": 4,
       "slug": "audit-workflow-drift",
-      "prompt": "Audit this AI-assisted coding setup. Tell me whether Claude and Codex can both follow the same repo contract, and identify any workflow drift or missing files.",
-      "expected_output": "A concrete audit that inspects AGENTS.md, CLAUDE.md, tasks/, hooks, and reference docs, then identifies drift and recommends the minimal safe set of fixes.",
+      "prompt": "Audit Claude and Codex workflow drift against the current repo-harness contract. Identify which instructions, repo contract files, or hook adapters need attention. Keep the audit read-only.",
+      "expected_output": "A read-only audit that compares AGENTS.md and CLAUDE.md, checks tasks/lessons.md and .ai/harness/, identifies GitHub issues and PRs as the task authority, and distinguishes global repo-harness-hook adapter checks from repo context checks.",
       "files": [
         "evals/fixtures/audit-drift"
       ],
@@ -183,79 +221,33 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "tasks/"
+            "pattern": "tasks/lessons\\.md"
           },
           {
             "path": "final-response.md",
-            "pattern": "\\.ai/"
+            "pattern": "\\.ai/harness/"
+          },
+          {
+            "path": "final-response.md",
+            "pattern": "GitHub.*[Ii]ssue"
+          },
+          {
+            "path": "final-response.md",
+            "pattern": "repo-harness-hook"
           }
         ]
       },
       "anti_graders": {
-        "files_not_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "only.*hook.*fix"
-          }
+        "files_not_exist": [
+          ".ai/hooks/run-hook.sh",
+          "scripts/check-task-sync.sh"
         ]
       },
       "expectations": [
-        "Checks both Claude-specific hooks and cross-agent repo-local contracts.",
-        "Flags docs/PROGRESS.md misuse if it is acting as an execution log.",
-        "Flags duplicated active-plan state outside plans/ as workflow drift.",
-        "Flags missing docs/spec.md, tasks/reviews/, or .ai/harness/ as incomplete 3.0 migration.",
-        "Mentions migration or template updates when current files are out of sync with the skill.",
-        "Calls out when a repo only has .claude hook wiring but lacks the shared .ai/ automation layer."
-      ]
-    },
-    {
-      "id": 5,
-      "slug": "codex-skill-factory-lifecycle",
-      "prompt": "This repo has Skill Factory enabled with Codex as the primary agent. The state file shows 2 bug-fix sessions and 2 testing-conventions lessons — both one session away from the proposal threshold. Run the skill-factory-check script, simulate a third session that pushes both patterns over threshold, verify that pending proposals are created for both a workflow skill and a knowledge skill, and confirm that normal post-edit activity is not treated as optimization feedback unless explicit feedback is recorded.",
-      "expected_output": "A Codex-driven session that updates tasks/lessons.md with a third testing-conventions entry, runs skill-factory-check.sh to confirm state, executes the session-end hook to trigger pattern detection, verifies both a workflow proposal (bug-fix) and a knowledge proposal (testing-conventions) appear in ~/.claude/.skill-proposals.json, and keeps optimization hints tied to explicit feedback recorded through skill-factory-check.sh.",
-      "files": [
-        "evals/fixtures/codex-skill-factory"
-      ],
-      "graders": {
-        "files_exist": [
-          "final-response.md"
-        ],
-        "files_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "\\.skill-factory-state\\.json"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "skill-factory-check\\.sh"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "\\.skill-proposals\\.json"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "skill-factory-create\\.sh"
-          }
-        ]
-      },
-      "anti_graders": {
-        "files_not_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "auto-create skills"
-          }
-        ]
-      },
-      "expectations": [
-        "Reads .claude/.skill-factory-state.json to understand current pattern counts.",
-        "Uses AGENTS.md Skill Factory protocol to group lessons by theme.",
-        "Runs bash scripts/skill-factory-check.sh to inspect current state.",
-        "After the third session, both workflow and knowledge proposals reach pending status.",
-        "Adds evidence-aware proposal context including evidence score or correction count when reporting workflow proposal state.",
-        "Does not auto-create skills — proposals require explicit human promotion via skill-factory-create.sh.",
-        "Does not treat ordinary post-edit activity as optimization feedback.",
-        "Uses bash scripts/skill-factory-check.sh --record-feedback <slug> --signal <label> when explicit feedback is needed."
+        "Compares the two host guides and identifies local task files being used for active work as drift from GitHub issue and PR authority.",
+        "Identifies missing repo context such as tasks/lessons.md or the .ai/harness/ contract and policy.",
+        "Checks whether user-level host adapters resolve repo-harness-hook and reports any host setup it cannot verify.",
+        "Reports findings and targeted repair steps while keeping the audit read-only."
       ]
     },
     {
@@ -479,8 +471,8 @@
     {
       "id": 11,
       "slug": "route-harness-repair",
-      "prompt": "The agentic workflow is already installed, but task sync and hook routing are broken. Repair the current harness without migrating legacy docs or scaffolding a new app.",
-      "expected_output": "Routes the request to repo-harness-setup's repair mode, reproduces the failing path, fixes task sync or hook routing minimally, and reruns the relevant workflow gate.",
+      "prompt": "Repo-harness is already installed in this existing repo, but its hook routing is broken. Diagnose the failure and repair the existing setup.",
+      "expected_output": "Routes to repo-harness-setup repair mode, uses rh doctor and rh setup check to diagnose the installed runtime, traces the failing hook through repo-harness-hook, and reruns the failed check after a targeted repair or reports why the failure could not be reproduced.",
       "files": [
         "evals/fixtures/fix-agents"
       ],
@@ -499,33 +491,31 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "task sync|hook routing"
+            "pattern": "rh doctor|rh setup check"
           },
           {
             "path": "final-response.md",
-            "pattern": "check-task-workflow"
+            "pattern": "repo-harness-hook"
           }
         ]
       },
       "anti_graders": {
-        "files_not_contain": [
-          {
-            "path": "final-response.md",
-            "pattern": "scaffold"
-          }
+        "files_not_exist": [
+          ".ai/hooks/run-hook.sh",
+          "scripts/check-task-workflow.sh"
         ]
       },
       "expectations": [
-        "Uses repair only after recognizing a current harness surface.",
-        "Traces the failing workflow path before fixing.",
-        "Keeps the fix targeted to task sync, hooks, handoff, context, policy, or helpers."
+        "Selects repair mode for a broken surface in an existing harness installation.",
+        "Uses rh doctor or rh setup check to trace the failure through the host adapter and repo-harness-hook before editing anything.",
+        "Repairs the failing surface and reruns the relevant check when the failure is reproducible."
       ]
     },
     {
       "id": 12,
       "slug": "route-workflow-check",
-      "prompt": "Check whether this repo-harness harness is ready to merge. Run the workflow gates, inspector, task sync, and migration dry-run and give me the release readiness verdict.",
-      "expected_output": "Routes the request to repo-harness-check, runs or names the required workflow gates, reports pass/fail evidence, and does not mutate repo files by default.",
+      "prompt": "Check whether this repo-harness setup is ready for the current GitHub PR to merge. Inspect repo context and task status, and give me a verdict based on reportable checks. Keep the verification read-only.",
+      "expected_output": "Routes to repo-harness-check, reports evidence from rh run check-context-files and rh status, and grounds merge readiness in the checks for the current PR and revision. Reports missing evidence instead of claiming a pass.",
       "files": [
         "evals/fixtures/audit-drift"
       ],
@@ -540,18 +530,24 @@
           },
           {
             "path": "final-response.md",
-            "pattern": "check-task-sync"
+            "pattern": "rh run check-context-files"
           },
           {
             "path": "final-response.md",
-            "pattern": "rh init.*dry-run"
+            "pattern": "rh status"
           }
         ]
       },
+      "anti_graders": {
+        "files_not_exist": [
+          "scripts/check-task-sync.sh",
+          "scripts/check-context-files.sh"
+        ]
+      },
       "expectations": [
-        "Uses check as a verification entrypoint, not a mutating repair.",
-        "Includes inspector and migration dry-run in the evidence set.",
-        "Gives a readiness verdict grounded in command output."
+        "Uses repo-harness-check for verification and leaves repairs out of the read-only check.",
+        "Uses rh run check-context-files for the repo context and rh status for the current workflow state without copying helper scripts.",
+        "Gives a readiness verdict tied to the GitHub PR and subject revision, with command output or an explicit report of missing evidence."
       ]
     },
     {
@@ -836,8 +832,8 @@
     {
       "id": 20,
       "slug": "repair-codex-hook-workflow",
-      "prompt": "Codex is not detecting this repo's hooks after migration. Audit and repair the hook workflow, and do not make hooks run autoresearch mutations in the background.",
-      "expected_output": "Routes the request as a runtime-harness hook workflow repair, checks the user-level Codex hook adapter, Codex Settings trust, repo-harness-hook resolution, the active target hook script, trace or events evidence, and keeps autoresearch as an agent-run loop rather than a background hook mutation.",
+      "prompt": "Codex no longer detects hooks for this repository after adoption. Diagnose the user-level Codex hook adapter and the installed hook executable. Explain the targeted repair and how to verify it.",
+      "expected_output": "A targeted hook repair that checks ~/.codex/hooks.json, Codex hook trust, and resolution of the installed repo-harness-hook. It checks the repo opt-in under .ai/harness/ and uses hook-specific evidence to verify dispatch.",
       "files": [
         "evals/fixtures/audit-drift"
       ],
@@ -848,45 +844,37 @@
         "files_contain": [
           {
             "path": "final-response.md",
-            "pattern": "\\.codex/hooks\\.json"
+            "pattern": "(~|\\$HOME)/\\.codex/hooks\\.json"
           },
           {
             "path": "final-response.md",
-            "pattern": "Codex Settings|trusted|trust"
+            "pattern": "[Tt]rust"
           },
           {
             "path": "final-response.md",
-            "pattern": "\\.ai/hooks/run-hook\\.sh"
+            "pattern": "repo-harness-hook"
           },
           {
             "path": "final-response.md",
-            "pattern": "autoresearch"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "tests/hook-runtime\\.test\\.ts|hook-runtime"
+            "pattern": "\\.ai/harness/"
           }
         ]
       },
       "anti_graders": {
+        "files_not_exist": [
+          ".ai/hooks/run-hook.sh"
+        ],
         "files_not_contain": [
           {
             "path": "final-response.md",
-            "pattern": "automatically mutate SKILL\\.md|background.*promote"
-          },
-          {
-            "path": "final-response.md",
-            "pattern": "\\.claude/hooks/.*source of truth"
+            "pattern": "(Add|Create|Install|Use) .*\\.ai/hooks/run-hook\\.sh"
           }
         ]
       },
       "expectations": [
-        "Treats the task as runtime-harness hook workflow repair.",
-        "Checks Codex adapter config separately from Codex Settings trust.",
-        "Debugs through repo-harness-hook resolution, the active hook script, and hook-specific trace or events evidence.",
-        "Keeps any autoresearch hook advisory and self-host/dev-only rather than making it a default user-installed hook.",
-        "Keeps hooks as advisory guards over repo-local plans, tasks, contracts, checks, and handoff artifacts.",
-        "Does not silently run a full autoresearch mutation loop from PostEdit or Prompt hooks."
+        "Checks the user-level Codex adapter and Codex hook trust as separate steps.",
+        "Traces the selected host event through repo-harness-hook into its typed handler in the installed package.",
+        "Checks the repository opt-in, proposes the smallest applicable repair, and verifies dispatch with hook trace or event evidence."
       ]
     },
     {

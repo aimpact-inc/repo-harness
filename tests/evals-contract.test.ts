@@ -33,10 +33,10 @@ describe("Skill eval assets", () => {
   test("eval asset covers the core workflows", () => {
     expect(evals.evals.length).toBeGreaterThanOrEqual(4);
     const prompts = evals.evals.map((entry) => entry.prompt).join("\n");
-    expect(prompts).toContain("Initialize a new");
-    expect(prompts).toContain("Fix AGENTS.md");
-    expect(prompts).toContain("Migrate this older Claude Code repo");
-    expect(prompts).toContain("Audit this AI-assisted coding setup");
+    expect(prompts).toContain("Set up repo-harness for a new project");
+    expect(prompts).toContain("Align AGENTS.md and CLAUDE.md in this existing repo");
+    expect(prompts).toContain("Plan adoption of the current repo-harness in this older Claude Code repo");
+    expect(prompts).toContain("Audit Claude and Codex workflow drift");
   });
 
   // SSD-06 migration: the pre-cutover 19-name facade list collapses into 8
@@ -68,11 +68,12 @@ describe("Skill eval assets", () => {
     expect(combined).toContain("repo-harness-check");
   });
 
-  test("eval asset covers shared .ai hook routing expectations", () => {
+  test("eval asset covers repo contract files and global hook routing", () => {
     const combined = evals.evals
       .flatMap((entry) => [entry.expected_output, ...entry.expectations])
       .join("\n");
-    expect(combined).toContain(".ai/");
+    expect(combined).toContain(".ai/harness/");
+    expect(combined).toContain("repo-harness-hook");
   });
 
   test("retired route shadow benchmark stays absent", () => {
@@ -88,6 +89,31 @@ describe("Skill eval assets", () => {
           (entry.graders.commands_succeed?.length ?? 0)
       ).toBeGreaterThan(0);
     }
+  });
+
+  function retiredPositiveGraders(graders: (typeof evals.evals)[number]["graders"]): string[] {
+    const retiredContract = /tasks\/(?:todos?\.md|research\.md|reviews\/)|scripts\/check-task-sync|check-task-workflow|\.ai\/hooks\/run-hook\.sh|skill-factory-check|\.skill-factory-state\.json/;
+    const paths = graders.files_exist ?? [];
+    const patterns = graders.files_contain?.map(({ pattern }) => pattern) ?? [];
+    return [...paths, ...patterns].filter((value) => retiredContract.test(value.replace(/\\([./])/g, "$1")));
+  }
+
+  test("positive graders do not require retired 3.0 contract artifacts", () => {
+    for (const entry of evals.evals) {
+      expect(retiredPositiveGraders(entry.graders), entry.slug).toEqual([]);
+    }
+  });
+
+  test.each([
+    String.raw`tasks/todo\.md`,
+    String.raw`scripts/check-task-sync\.sh`,
+  ])("flags a positive content grader matching %s", (pattern) => {
+    expect(retiredPositiveGraders({ files_contain: [{ path: "final-response.md", pattern }] })).toEqual([pattern]);
+  });
+
+  test("flags a positive file existence grader for a retired artifact", () => {
+    const path = "tasks/todo.md";
+    expect(retiredPositiveGraders({ files_exist: [path] })).toEqual([path]);
   });
 
   test("eval ids and slugs are unique and outputs are non-empty", () => {
