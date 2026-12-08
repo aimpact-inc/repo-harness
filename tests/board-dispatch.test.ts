@@ -3037,3 +3037,57 @@ test('dispatch-input preserves sections after unmatched prose expansions, redact
   const bodySection = doc.slice(doc.indexOf('#### Body'));
   expect(bodySection).toContain('```sh\nDEMO_PASSWORD=[REDACTED] bun run check:type\n```');
 });
+
+test('dispatch-input redacts bare multiline credentials, unquoted heredoc continuations, curl auth substitutions, and concatenated code credentials (#4183 PR #4208 R1)', async () => {
+  const renderOne = (body: string) => renderDispatchInputDocument({
+    parent: 4180,
+    lead_issue: 4183,
+    bundle_issues: [4183],
+    route_class: 'important_deep',
+    tier: 'medium',
+    branch: 'feat/4183',
+    claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
+    plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
+    issues: [{ status: 'observed', issue: 4183, title: 'R1 redaction', body, comments: { truncated: false, comments: [] } }],
+    adr_paths: [],
+  });
+
+  // Table-driven regression coverage for all 4 P1 findings and every listed sibling.
+  const cases: readonly (readonly [string, string, readonly string[], readonly string[]])[] = [
+    // P1-dispatch-bare-multiline-credential + siblings
+    ['bare literal prefix + heredoc', 'API_TOKEN=prefix$(cat <<EOF\nfixture-secret\nEOF\n) bun test\n\n## Acceptance\n- Keep.', ['API_TOKEN=[REDACTED] bun test', '## Acceptance'], ['fixture-secret']],
+    ['bare single-quoted prefix + heredoc', "API_TOKEN='prefix'$(cat <<EOF\nfixture-secret\nEOF\n) bun test\n\n## Acceptance\n- Keep.", ['API_TOKEN=[REDACTED] bun test', '## Acceptance'], ['fixture-secret']],
+    ['bare double-quoted prefix + heredoc', 'API_TOKEN="prefix"$(cat <<EOF\nfixture-secret\nEOF\n) bun test\n\n## Acceptance\n- Keep.', ['API_TOKEN=[REDACTED] bun test', '## Acceptance'], ['fixture-secret']],
+    ['bare multiline ANSI-C quote', "API_TOKEN=$'line1\nfixture-secret' bun test\n\n## Acceptance\n- Keep.", ['API_TOKEN=[REDACTED] bun test', '## Acceptance'], ['fixture-secret']],
+    ['bare multiline shell array', 'API_TOKEN=(\n  fixture-secret\n) bun test\n\n## Acceptance\n- Keep.', ['API_TOKEN=[REDACTED] bun test', '## Acceptance'], ['fixture-secret']],
+    ['bare incomplete multiline cmd sub', "API_TOKEN=$(\n  printf '%s' 'fixture-secret'\n", ['API_TOKEN=[REDACTED]'], ['fixture-secret']],
+    ['bare incomplete multiline param exp', 'API_TOKEN=${TOKEN:-\n  fixture-secret\n', ['API_TOKEN=[REDACTED]'], ['fixture-secret']],
+    ['bare literal prefix + unclosed double quote', 'API_TOKEN=prefix"unclosed\nfixture-secret\n', ['API_TOKEN=[REDACTED]'], ['fixture-secret']],
+    ['apostrophe prose stays line-bounded', "Set API_TOKEN=alice's-token for testing.\n\n## Acceptance\n- Keep.", ['API_TOKEN=[REDACTED]', '## Acceptance'], ["alice's-token"]],
+    // P1-dispatch-heredoc-line-continuation + siblings
+    ['unquoted heredoc backslash-newline continuation', 'Verify:\n\n```sh\nAPI_TOKEN=$(cat <<EOF\nstart\\\nEOF\nstart) fixture-secret\nEOF\n) bun test\n```\n\n## Acceptance\n- Keep.', ['- #4183: `API_TOKEN=[REDACTED] bun test`', '```sh\nAPI_TOKEN=[REDACTED] bun test\n```', '## Acceptance'], ['fixture-secret']],
+    ['unquoted <<-EOF tab-strip + continuation', 'Verify:\n\n```sh\nAPI_TOKEN=$(cat <<-EOF\n\tstart\\\n\tEOF\n\tstart) fixture-secret\n\tEOF\n) bun test\n```', ['- #4183: `API_TOKEN=[REDACTED] bun test`'], ['fixture-secret']],
+    ['even backslashes before unquoted EOF', 'Verify:\n\n```sh\nAPI_TOKEN=$(cat <<EOF\nstart\\\\\nEOF\n) bun test\n```', ['- #4183: `API_TOKEN=[REDACTED] bun test`'], ['start']],
+    ['quoted heredoc keeps physical matching', "Verify:\n\n```sh\nAPI_TOKEN=$(cat <<'EOF'\nstart\\\nEOF\n) bun test\n```", ['- #4183: `API_TOKEN=[REDACTED] bun test`'], ['start']],
+    // P1-dispatch-curl-credential-substitution + siblings
+    ['curl --user spaced in inline span', '- Verify: `curl --user $(printf %s alice:fixture-secret) https://example.invalid`', ['- #4183: `curl --user [REDACTED] https://example.invalid`', '`curl --user [REDACTED] https://example.invalid`'], ['alice:', 'fixture-secret']],
+    ['curl --user= in fence', 'Verify:\n\n```sh\ncurl --user=$(printf %s alice:fixture-secret) https://example.invalid\n```', ['- #4183: `curl --user=[REDACTED] https://example.invalid`'], ['alice:', 'fixture-secret']],
+    ['curl --proxy-user spaced and =', 'Verify:\n\n```sh\ncurl --proxy-user $(printf %s alice:fixture-secret) --proxy-user=$(printf %s bob:fixture-secret) https://example.invalid\n```', ['curl --proxy-user [REDACTED] --proxy-user=[REDACTED] https://example.invalid'], ['alice:', 'bob:', 'fixture-secret']],
+    ['curl --oauth2-bearer spaced and =', 'Verify:\n\n```sh\ncurl --oauth2-bearer $(printf %s fixture-secret) --oauth2-bearer=$(printf %s fixture-secret) https://example.invalid\n```', ['curl --oauth2-bearer [REDACTED] --oauth2-bearer=[REDACTED] https://example.invalid'], ['fixture-secret']],
+    ['curl -u/-U/-b separated, attached, and combined', 'Verify:\n\n```sh\ncurl -u $(printf %s alice:fixture-secret) -u$(printf %s alice:fixture-secret) -su$(printf %s alice:fixture-secret) -U $(printf %s alice:fixture-secret) -U$(printf %s alice:fixture-secret) -b $(printf %s sid=fixture-secret) -b$(printf %s sid=fixture-secret) --cookie $(printf %s sid=fixture-secret) https://example.invalid\n```', ['curl -u [REDACTED] -u[REDACTED] -su[REDACTED] -U [REDACTED] -U[REDACTED] -b [REDACTED] -b[REDACTED] --cookie [REDACTED] https://example.invalid'], ['alice:', 'fixture-secret']],
+    ['curl backtick and quoted heredoc substitutions', "Verify:\n\n```sh\ncurl --user `printf %s alice:fixture-secret` https://example.invalid\ncurl --user $(cat <<'EOF'\nalice:fixture-secret\nEOF\n) https://example.invalid\n```", ['curl --user [REDACTED] https://example.invalid'], ['alice:', 'fixture-secret']],
+    ['bare curl substitution in prose', 'Run curl --user $(printf %s alice:fixture-secret) https://example.invalid\n\n## Acceptance\n- Keep.', ['curl --user [REDACTED] https://example.invalid', '## Acceptance'], ['alice:', 'fixture-secret']],
+    // P1-dispatch-concatenated-credential + siblings
+    ['fenced JS single-quoted + concat', "```js\nconst PASSWORD='prefix' + 'fixture-secret';\n```\n\n## Acceptance\n- Keep.", ['const PASSWORD=[REDACTED]', '## Acceptance'], ['fixture-secret']],
+    ['inline JS single-quoted + concat', "Example: `const PASSWORD='prefix' + 'fixture-secret';`\n\n## Acceptance\n- Keep.", ['`const PASSWORD=[REDACTED]`', '## Acceptance'], ['fixture-secret']],
+    ['fenced JS double-quoted and empty + concat', '```js\nconst PASSWORD="prefix" + "fixture-secret";\n```\n```js\nconst API_KEY=\'\' + \'fixture-secret\';\n```', ['const PASSWORD=[REDACTED]', 'const API_KEY=[REDACTED]'], ['fixture-secret']],
+    ['fenced multiline trailing and leading + concat', "```js\nconst PASSWORD='prefix' +\n  'fixture-secret';\n```\n```js\nconst API_KEY='prefix'\n  + 'fixture-secret';\n```", ['const PASSWORD=[REDACTED]', 'const API_KEY=[REDACTED]'], ['fixture-secret']],
+    ['fenced adjacent quoted string concat', "```py\nPASSWORD='prefix' 'fixture-secret'\n```", ['PASSWORD=[REDACTED]'], ['fixture-secret']],
+  ];
+
+  for (const [label, body, mustContain, mustNotContain] of cases) {
+    const doc = renderOne(body);
+    for (const expected of mustContain) expect(doc, `${label} missing ${expected}`).toContain(expected);
+    for (const forbidden of mustNotContain) expect(doc, `${label} leaked ${forbidden}`).not.toContain(forbidden);
+  }
+});
