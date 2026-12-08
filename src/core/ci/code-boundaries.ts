@@ -151,13 +151,20 @@ function joinPosixRelative(baseDirSegments: readonly string[], relTarget: string
   return segments.join('/');
 }
 
-function probeCandidateFile(joined: string, fs: RelativeImportResolverFs, extensions: readonly string[], tsRewrites: Readonly<Record<string, readonly string[]>> | null): string | null {
-  if (joined.length > 0 && fs.isFile(joined)) return joined;
-  if (tsRewrites !== null) for (const [jsExt, tsCands] of Object.entries(tsRewrites)) {
+function probeTsRewrite(joined: string, fs: RelativeImportResolverFs, tsRewrites: Readonly<Record<string, readonly string[]>> | null): string | null {
+  if (tsRewrites === null) return null;
+  for (const [jsExt, tsCands] of Object.entries(tsRewrites)) {
     if (!joined.endsWith(jsExt)) continue;
     const stem = joined.slice(0, -jsExt.length);
     for (const c of tsCands) if (fs.isFile(`${stem}${c}`)) return `${stem}${c}`;
   }
+  return null;
+}
+
+function probeCandidateFile(joined: string, fs: RelativeImportResolverFs, extensions: readonly string[], tsRewrites: Readonly<Record<string, readonly string[]>> | null, preferTsRewrite: boolean): string | null {
+  if (preferTsRewrite) { const rewritten = probeTsRewrite(joined, fs, tsRewrites); if (rewritten !== null) return rewritten; }
+  if (joined.length > 0 && fs.isFile(joined)) return joined;
+  if (!preferTsRewrite) { const rewritten = probeTsRewrite(joined, fs, tsRewrites); if (rewritten !== null) return rewritten; }
   if (joined.length > 0) for (const ext of extensions) if (fs.isFile(`${joined}${ext}`)) return `${joined}${ext}`;
   return null;
 }
@@ -168,14 +175,14 @@ const probeDirectoryIndex = (joined: string, fs: RelativeImportResolverFs, exten
   return null;
 };
 
-function resolvePackageMain(dirJoined: string, fs: RelativeImportResolverFs, extensions: readonly string[], tsRewrites: Readonly<Record<string, readonly string[]>> | null): string | null {
+function resolvePackageMain(dirJoined: string, fs: RelativeImportResolverFs, extensions: readonly string[], tsRewrites: Readonly<Record<string, readonly string[]>> | null, preferTsRewrite: boolean): string | null {
   const text = fs.readFile?.(dirJoined.length === 0 ? 'package.json' : `${dirJoined}/package.json`) ?? null;
   if (text === null) return null;
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return null; }
   if (!isPolicyObject(parsed) || typeof parsed.main !== 'string' || parsed.main.trim().length === 0) return null;
   const resolvedMain = joinPosixRelative(dirJoined.length === 0 ? [] : dirJoined.split('/'), parsed.main.trim());
-  return resolvedMain === null ? null : probeCandidateFile(resolvedMain, fs, extensions, tsRewrites) ?? probeDirectoryIndex(resolvedMain, fs, extensions);
+  return resolvedMain === null ? null : probeCandidateFile(resolvedMain, fs, extensions, tsRewrites, preferTsRewrite) ?? probeDirectoryIndex(resolvedMain, fs, extensions);
 }
 
 const isRelativeTarget = (spec: string): boolean => spec === '.' || spec === '..' || spec.startsWith('./') || spec.startsWith('../');
@@ -206,13 +213,13 @@ export function resolveRelativeImportPath(
   const fs: RelativeImportResolverFs = 'isFile' in resolverOrFiles ? resolverOrFiles : { isFile: (path) => resolverOrFiles.has(path) };
   const joined = joinPosixRelative(fromFile.split('/').slice(0, -1), relTarget);
   if (joined === null) return null;
-  const tsRewrites = kind === 'type-import' ? TS_ESM_TYPE_REWRITES : isTypeScriptPath(fromFile) ? TS_ESM_VALUE_REWRITES : null;
+  const preferTsRewrite = kind === 'type-import';
+  const tsRewrites = preferTsRewrite ? TS_ESM_TYPE_REWRITES : isTypeScriptPath(fromFile) ? TS_ESM_VALUE_REWRITES : null;
   const extensions = extensionOrderFor(fromFile, kind);
   const dirOnly = relTarget === '.' || relTarget === '..' || relTarget.endsWith('/') || relTarget.endsWith('/.') || relTarget.endsWith('/..');
-  return (!dirOnly ? probeCandidateFile(joined, fs, extensions, tsRewrites) : null)
-    ?? resolvePackageMain(joined, fs, extensions, tsRewrites)
-    ?? probeDirectoryIndex(joined, fs, extensions)
-    ?? (joined.length > 0 ? joined : null);
+  return (!dirOnly ? probeCandidateFile(joined, fs, extensions, tsRewrites, preferTsRewrite) : null)
+    ?? resolvePackageMain(joined, fs, extensions, tsRewrites, preferTsRewrite)
+    ?? probeDirectoryIndex(joined, fs, extensions);
 }
 
 const matchingPureRoot = (file: string, pureRoots: readonly string[]): string | null => {

@@ -510,7 +510,7 @@ export function buildRulesCommand(host: BoardHostPortsV1): Command {
       if (rule === RULES.TestBudget.id) {
         if (!options.base) {
           process.stderr.write("error: required option '--base <rev>' not specified\n");
-          process.exitCode = 2;
+          process.exitCode = 1;
           return;
         }
         if (!options.head) {
@@ -529,7 +529,7 @@ export function buildRulesCommand(host: BoardHostPortsV1): Command {
       if (rule === RULES.AdrContract.id) {
         if (!options.base) {
           process.stderr.write("error: required option '--base <rev>' not specified\n");
-          process.exitCode = 2;
+          process.exitCode = 1;
           return;
         }
         const { result, lines } = runAdrContractCheck({ cwd: process.cwd(), base: options.base, head: options.head, all: options.all });

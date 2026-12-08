@@ -235,15 +235,34 @@ describe('CodeBoundaries pure evaluation', () => {
   });
 
   test('resolves TypeScript ESM .js imports and directory barrels cleanly', () => {
-    const known = new Set(['src/core/a.ts', 'src/effects/db.ts', 'src/core/beta/index.ts', 'effects/port.d.ts', 'effects/port.mts']);
+    const known = new Set([
+      'src/core/a.ts',
+      'src/effects/db.ts',
+      'src/core/beta/index.ts',
+      'effects/port.d.ts',
+      'effects/port.mts',
+      'effects/esm.mjs',
+      'effects/esm.d.mts',
+      'effects/cjs.cjs',
+      'effects/cjs.d.cts',
+      'effects/comp.jsx',
+      'effects/comp.tsx',
+    ]);
     expect(resolveRelativeImportPath('src/core/a.ts', '../effects/db.js', known)).toBe('src/effects/db.ts');
     expect(resolveRelativeImportPath('src/core/a.ts', '../effects/db', known)).toBe('src/effects/db.ts');
     expect(resolveRelativeImportPath('src/core/a.ts', './beta', known)).toBe('src/core/beta/index.ts');
     expect(resolveRelativeImportPath('src/core/a.ts', '../../../outside', known)).toBeNull();
+    expect(resolveRelativeImportPath('src/core/a.ts', '../effects/missing.mjs', known, 'dynamic-import')).toBeNull();
     expect(resolveRelativeImportPath('src/core/a.ts', 'node:fs', known)).toBeNull();
-    // Type-only .js imports prefer .d.ts before .mts; value .js imports prefer .mts before .d.ts.
+    // Type-only references probe TS extension companions before exact JS filenames; runtime references keep exact-file precedence.
     expect(resolveRelativeImportPath('src/main.ts', '../effects/port.js', known, 'type-import')).toBe('effects/port.d.ts');
     expect(resolveRelativeImportPath('src/main.ts', '../effects/port.js', known, 'import-statement')).toBe('effects/port.mts');
+    expect(resolveRelativeImportPath('src/main.mts', '../effects/esm.mjs', known, 'type-import')).toBe('effects/esm.d.mts');
+    expect(resolveRelativeImportPath('src/main.mts', '../effects/esm.mjs', known, 'import-statement')).toBe('effects/esm.mjs');
+    expect(resolveRelativeImportPath('src/main.cts', '../effects/cjs.cjs', known, 'type-import')).toBe('effects/cjs.d.cts');
+    expect(resolveRelativeImportPath('src/main.cts', '../effects/cjs.cjs', known, 'import-statement')).toBe('effects/cjs.cjs');
+    expect(resolveRelativeImportPath('src/main.tsx', '../effects/comp.jsx', known, 'type-import')).toBe('effects/comp.tsx');
+    expect(resolveRelativeImportPath('src/main.tsx', '../effects/comp.jsx', known, 'import-statement')).toBe('effects/comp.jsx');
   });
 
   test('passes when layer edges are acyclic and returns skipped when disabled', () => {
@@ -435,13 +454,13 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
     expect(missingRepo.result.status).toBe('error');
     expect(missingRepo.result.error?.code).toBe('repository_unavailable');
 
-    // Converting --base to optional for CodeBoundaries keeps --base required for TestBudget and AdrContract.
+    // Converting --base to optional for CodeBoundaries keeps --base required (exit 1) for TestBudget and AdrContract.
     const testBudgetNoBase = runCli(unknownField, ['TestBudget', '--head', 'HEAD']);
-    expect(testBudgetNoBase.status).toBe(2);
+    expect(testBudgetNoBase.status).toBe(1);
     expect(testBudgetNoBase.stderr).toContain("required option '--base <rev>' not specified");
 
     const adrNoBase = runCli(unknownField, ['AdrContract']);
-    expect(adrNoBase.status).toBe(2);
+    expect(adrNoBase.status).toBe(1);
     expect(adrNoBase.stderr).toContain("required option '--base <rev>' not specified");
   });
 
@@ -1174,6 +1193,156 @@ describe('CodeBoundaries CLI and effect scanner integration', () => {
       ['FORBIDDEN_IMPORT', 'src/type-dts/main.ts', 2, 'effects/port.d.ts'],
       ['FORBIDDEN_IMPORT', 'src/val-js/main.ts', 1, 'effects/js-only.js'],
       ['FORBIDDEN_IMPORT', 'src/val-mts/main.ts', 1, 'effects/port.mts'],
+    ]);
+  });
+
+  test('classifies runtime bun/node:module loads, hoists later param bindings, prefers TS companions on type-only refs, skips absent optional imports, handles import-type-require, and divides object expressions', () => {
+    const cleanRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            pure_roots: ['src/pure'],
+            forbid_imports: [
+              { from: 'src/a', to: 'src/b' },
+              { from: 'src/type-ref', to: 'effects/port.mjs' },
+            ],
+            no_intra_layer_cycles: ['src'],
+          },
+        },
+      }),
+      'effects/port.mjs': 'export const port = 1;\n',
+      'effects/port.d.mts': 'export interface Port { readonly ok: boolean }\n',
+      'src/type-ref/index.mts': 'export type { Port } from "../../effects/port.mjs";\n',
+      'src/a/index.mjs': 'export const optional = () => import("../b/optional.mjs").catch(() => null);\n',
+      'src/b/index.mjs': 'import { optional } from "../a/index.mjs";\nexport const run = () => optional();\n',
+      'src/pure/clean.ts': [
+        'import * as mod from "node:module";',
+        'const modAlias = mod;',
+        'const cjsMod = require("node:module");',
+        'export const safeBuiltins = [modAlias.builtinModules, cjsMod.builtinModules, require("bun").version];',
+        'export const { version: cjsBunVer } = require("bun");',
+        'export async function safeDynamic() {',
+        '  const { version } = await import("bun");',
+        '  return [version, (await import("bun")).version, (await import("node:module")).builtinModules];',
+        '}',
+        'export function shadowedReq(require: (s: string) => { spawn: (a: string[]) => number }) { return require("bun").spawn(["ok"]); }',
+        'export function laterParamFn(run = () => spawn(), spawn = () => 1) { return run(); }',
+        'export const laterParamArrow = (run = () => Bun.spawn([]), Bun = { spawn: () => 1 }) => run();',
+        'export function laterParamDestruct(run = () => require("node:fs"), { require } = { require: (s: string) => s }) { return run(); }',
+        'export function laterParamRest(run = () => spawn, ...spawn: unknown[]) { return run(); }',
+        'export function laterParamInOp(has = "x" in ({} as Record<string, unknown>), run = () => spawn(), spawn = () => 1) { return has ? run() : 0; }',
+        'export function blockThenRegex(x: boolean, y: string) { if (x) {} /Bun.spawn()/.test(y); }',
+        'function emptyStmt() {}\n/Bun.spawn()/.test("ok");',
+        '',
+      ].join('\n'),
+    });
+    const cleanRun = runCli(cleanRepo, ['CodeBoundaries', '--json']);
+    expect(cleanRun.status).toBe(0);
+    expect(JSON.parse(cleanRun.stdout.trim())).toMatchObject({ status: 'pass', violations: [] });
+
+    const badRepo = createRepo({
+      '.ai/harness/policy.json': JSON.stringify({
+        rules: {
+          CodeBoundaries: {
+            enabled: true,
+            pure_roots: ['src'],
+            forbid_imports: [
+              { from: 'src/type-companions', to: 'effects/port.d.mts' },
+              { from: 'src/type-companions', to: 'effects/util.d.ts' },
+              { from: 'src/type-companions', to: 'effects/cjs.d.cts' },
+              { from: 'src/type-companions', to: 'effects/comp.tsx' },
+              { from: 'src/runtime-mjs', to: 'effects/port.mjs' },
+            ],
+          },
+        },
+      }),
+      'effects/port.mjs': 'export const port = 1;\n',
+      'effects/port.d.mts': 'export interface Port { readonly ok: boolean }\n',
+      'effects/util.js': 'export const util = 1;\n',
+      'effects/util.d.ts': 'export interface Util { readonly ok: boolean }\n',
+      'effects/cjs.cjs': 'module.exports = { cjs: 1 };\n',
+      'effects/cjs.d.cts': 'export interface Cjs { readonly ok: boolean }\n',
+      'effects/comp.jsx': 'export const Comp = () => null;\n',
+      'effects/comp.tsx': 'export type CompProps = { readonly ok: boolean };\n',
+      'src/type-companions/index.mts': [
+        'export type { Port } from "../../effects/port.mjs";',
+        'export type { Util } from "../../effects/util.js";',
+        'export type { Cjs } from "../../effects/cjs.cjs";',
+        'export type { CompProps } from "../../effects/comp.jsx";',
+        'import type PortEq = require("../../effects/port.mjs");',
+        'export type PE = typeof PortEq;',
+        '',
+      ].join('\n'),
+      'src/runtime-mjs/index.mts': 'import { port } from "../../effects/port.mjs";\nexport { port };\n',
+      'src/run.cjs': [
+        'const a = require("bun").spawn(["echo", "ok"]);',
+        'const { spawn } = require("bun");',
+        'const { createRequire } = require("node:module");',
+        'const fs = createRequire(__filename)("node:fs");',
+        'const mod = require("module");',
+        'const path = mod.createRequire(__filename)("node:path");',
+        'module.exports = [a, spawn, fs, path];',
+        '',
+      ].join('\n'),
+      'src/async-loads.ts': [
+        'export async function loadAll() {',
+        '  const a = (await import("bun")).spawn(["echo", "ok"]);',
+        '  const { spawn } = await import("bun");',
+        '  const { createRequire } = await import("node:module");',
+        '  const os = createRequire(import.meta.url)("node:os");',
+        '  const mod = await import("node:module");',
+        '  const cp = mod.createRequire(import.meta.url)("node:child_process");',
+        '  return [a, spawn, os, cp];',
+        '}',
+        '',
+      ].join('\n'),
+      'src/import-equals-alias.ts': [
+        'import m = require("node:module");',
+        'import * as ns from "node:module";',
+        'import type FS = require("node:fs");',
+        'const alias = ns;',
+        'export const r1 = m.createRequire(__filename)("node:fs");',
+        'export const r2 = alias.createRequire(import.meta.url)("node:path");',
+        'export type T = typeof FS;',
+        '',
+      ].join('\n'),
+      'src/param-and-obj-div.ts': [
+        'export function unshadowedDefault(run = () => spawn()) { return run(); }',
+        'export const divObj = {} / Bun.spawn([]) / 2;',
+        'export const divTpl = `${{} / Bun.spawnSync([]) / 2}`;',
+        '',
+      ].join('\n'),
+    });
+    const badRun = runCli(badRepo, ['CodeBoundaries', '--json']);
+    expect(badRun.status).toBe(1);
+    const parsed = JSON.parse(badRun.stdout.trim());
+    expect(parsed.violations.map((v: { code: string; file: string; line: number | null; reason: string }) => [
+      v.code,
+      v.file,
+      v.line,
+      v.reason.match(/sink "([^"]+)"/)?.[1] ?? v.reason.match(/module "([^"]+)"/)?.[1] ?? v.reason.match(/resolves to "([^"]+)"/)?.[1] ?? 'other',
+    ])).toEqual([
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/async-loads.ts', 2, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/async-loads.ts', 3, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/async-loads.ts', 5, 'node:os'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/async-loads.ts', 7, 'node:child_process'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/import-equals-alias.ts', 3, 'node:fs'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/import-equals-alias.ts', 5, 'node:fs'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/import-equals-alias.ts', 6, 'node:path'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/param-and-obj-div.ts', 1, 'spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/param-and-obj-div.ts', 2, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/param-and-obj-div.ts', 3, 'Bun.spawnSync'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/run.cjs', 1, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/run.cjs', 2, 'Bun.spawn'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/run.cjs', 4, 'node:fs'],
+      ['PURE_ROOT_FORBIDDEN_IMPORT', 'src/run.cjs', 6, 'node:path'],
+      ['FORBIDDEN_IMPORT', 'src/runtime-mjs/index.mts', 1, 'effects/port.mjs'],
+      ['FORBIDDEN_IMPORT', 'src/type-companions/index.mts', 1, 'effects/port.d.mts'],
+      ['FORBIDDEN_IMPORT', 'src/type-companions/index.mts', 2, 'effects/util.d.ts'],
+      ['FORBIDDEN_IMPORT', 'src/type-companions/index.mts', 3, 'effects/cjs.d.cts'],
+      ['FORBIDDEN_IMPORT', 'src/type-companions/index.mts', 4, 'effects/comp.tsx'],
+      ['FORBIDDEN_IMPORT', 'src/type-companions/index.mts', 5, 'effects/port.d.mts'],
     ]);
   });
 });

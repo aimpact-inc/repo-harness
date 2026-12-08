@@ -53,8 +53,12 @@ const lookupScope = (scope: Scope, name: string): LexicalKind => {
   for (let c: Scope | null = scope; c !== null; c = c.parent) { const f = c.bindings.get(name); if (f !== undefined) return f; }
   return GLOBAL_BINDINGS.get(name) ?? 'local';
 };
+const OBJ_EXPR_BRACE_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'of']);
+const moduleNamespaceKind = (spec: string): LexicalKind => spec === 'bun' ? 'bun' : spec === 'module' || spec === 'node:module' ? 'module' : 'local';
+const isTrackedLoader = (kind: LexicalKind): boolean => kind === 'module' || kind === 'createRequire' || kind === 'require';
+
 function resolveStaticMember(ns: LexicalKind, prop: string): { readonly sink: string } | { readonly kind: LexicalKind; readonly sinkName?: string } {
-  if (ns === 'bun') { const s = BUN_SINK_MEMBERS.get(prop); return s ? { sink: s } : { kind: 'local' }; }
+  if (ns === 'bun') { if (prop === 'default') return { kind: 'bun' }; const s = BUN_SINK_MEMBERS.get(prop); return s ? { sink: s } : { kind: 'local' }; }
   if (ns === 'deno') { const s = DENO_SINK_MEMBERS.get(prop); return s ? { sink: s } : { kind: 'local' }; }
   if (ns === 'process') { const s = PROCESS_SINK_MEMBERS.get(prop); return s ? { sink: s } : { kind: 'local' }; }
   if (ns === 'global') {
@@ -65,7 +69,8 @@ function resolveStaticMember(ns: LexicalKind, prop: string): { readonly sink: st
     if (prop === 'require') return { kind: 'require' };
     if (BARE_PROCESS_EXECUTION_SINKS.has(prop)) return { kind: 'bare-sink', sinkName: prop };
   }
-  return ns === 'module' && prop === 'createRequire' ? { kind: 'createRequire' } : { kind: 'local' };
+  if (ns === 'module') return prop === 'createRequire' ? { kind: 'createRequire' } : prop === 'default' ? { kind: 'module' } : { kind: 'local' };
+  return { kind: 'local' };
 }
 
 function inspectPathWithinRepo(repoRoot: string, repoRelativePath: string): PathInspection {
@@ -122,14 +127,14 @@ function readIdentAt(source: string, start: number): number {
   for (let ch; i < source.length && UNICODE_ID_PART.test(ch = String.fromCodePoint(source.codePointAt(i)!)); ) i += ch.length;
   return i;
 }
-const canStartExprLiteral = (prev: Token | undefined, prevWasControl: boolean): boolean =>
+const canStartExprLiteral = (prev: Token | undefined, prevWasControl: boolean, prevBraceWasExpr: boolean): boolean =>
   prev === undefined ? true : prev.kind === 'ident' ? EXPR_PRECEDING_KEYWORDS.has(prev.value)
-    : prev.kind === 'punct' && (prev.value === ')' ? prevWasControl : prev.value !== ']' && prev.value !== '++' && prev.value !== '--');
+    : prev.kind === 'punct' && (prev.value === ')' ? prevWasControl : prev.value === '}' ? !prevBraceWasExpr : prev.value !== ']' && prev.value !== '++' && prev.value !== '--');
 
 function tokenizeJs(source: string, allowJsx: boolean): Token[] {
-  const tokens: Token[] = [], length = source.length, parenControlStack: boolean[] = [];
+  const tokens: Token[] = [], length = source.length, parenControlStack: boolean[] = [], braceExprStack: boolean[] = [];
   const braceExitStack: Array<{ depth: number; mode: 'template' | 'jsx_child' | 'jsx_attr'; savedJsxDepth: number }> = [];
-  let index = 0, line = 1, braceDepth = 0, jsxTagDepth = 0, lastParenWasControl = false;
+  let index = 0, line = 1, braceDepth = 0, jsxTagDepth = 0, lastParenWasControl = false, lastBraceWasExpr = false;
   if (source.startsWith('#!')) { const nl = source.indexOf('\n'); index = nl < 0 ? length : nl + 1; if (nl >= 0) line += 1; }
   const readJsEscape = (): string => {
     if (++index >= length) return '';
@@ -233,19 +238,19 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
     if (/\s/.test(ch) || ch === '\uFEFF') { index += 1; continue; }
     if (source.startsWith('//', index)) { index += 2; while (index < length && source[index] !== '\n') index += 1; continue; }
     if (source.startsWith('/*', index)) { for (index += 2; index < length && !source.startsWith('*/', index); index += 1) if (source[index] === '\n') line += 1; index = Math.min(index + 2, length); continue; }
-    const prevWasControl = lastParenWasControl; lastParenWasControl = false;
+    const prevWasControl = lastParenWasControl, prevBraceWasExpr = lastBraceWasExpr; lastParenWasControl = false; lastBraceWasExpr = false;
     if (ch === '\'' || ch === '"') {
       const startLine = line; let value = '';
       for (index += 1; index < length; ) { const c = source[index]!; if (c === '\\') { value += readJsEscape(); continue; } if (c === ch) { index += 1; break; } if (c === '\n') { line += 1; index += 1; break; } value += c; index += 1; }
       tokens.push({ kind: 'string', value, line: startLine }); continue;
     }
     if (ch === '`') { index += 1; readTemplateChunk(true); continue; }
-    if (allowJsx && ch === '<' && canStartExprLiteral(tokens[tokens.length - 1], prevWasControl) && !isTsGenericFuncType(index) && peekJsxTagStart(index)) {
+    if (allowJsx && ch === '<' && canStartExprLiteral(tokens[tokens.length - 1], prevWasControl, prevBraceWasExpr) && !isTsGenericFuncType(index) && peekJsxTagStart(index)) {
       const startLine = line; index += 1; const out = openJsxTag();
       if (out === 'self_closing') tokens.push({ kind: 'jsx', value: '', line: startLine }); else if (out === 'opened') consumeJsxChildren();
       continue;
     }
-    if (ch === '/' && canStartExprLiteral(tokens[tokens.length - 1], prevWasControl)) {
+    if (ch === '/' && canStartExprLiteral(tokens[tokens.length - 1], prevWasControl, prevBraceWasExpr)) {
       let scan = index + 1, inClass = false, closed = false;
       for (; scan < length; scan += 1) { const c = source[scan]!; if (c === '\n' || c === '\r') break; if (c === '\\') { scan += 1; continue; } if (c === '[') inClass = true; else if (c === ']') inClass = false; else if (c === '/' && !inClass) { closed = true; for (scan += 1; scan < length && /[A-Za-z]/.test(source[scan]!); scan += 1) { /* flags */ } break; } }
       if (closed) { tokens.push({ kind: 'regex', value: source.slice(index, scan), line }); index = scan; continue; }
@@ -255,7 +260,13 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
     if (identEnd > index) { tokens.push({ kind: 'ident', value: source.slice(index, identEnd), line }); index = identEnd; continue; }
     if (ch === '(') { const p = tokens[tokens.length - 1]; parenControlStack.push(p?.kind === 'ident' && CONTROL_HEADER_KEYWORDS.has(p.value) && !isMemberPunct(tokens[tokens.length - 2])); tokens.push({ kind: 'punct', value: '(', line }); index += 1; continue; }
     if (ch === ')') { lastParenWasControl = parenControlStack.pop() ?? false; tokens.push({ kind: 'punct', value: ')', line }); index += 1; continue; }
-    if (ch === '{') { braceDepth += 1; tokens.push({ kind: 'punct', value: '{', line }); index += 1; continue; }
+    if (ch === '{') {
+      const p = tokens[tokens.length - 1], pp = tokens[tokens.length - 2];
+      const isObjExpr = p !== undefined && (p.kind === 'template_head' || p.kind === 'template_middle' || (p.kind === 'ident'
+        ? OBJ_EXPR_BRACE_KEYWORDS.has(p.value) || (p.value === 'default' && pp?.kind === 'ident' && pp.value === 'export')
+        : p.kind === 'punct' && (p.value === '(' || p.value === '[' || p.value === ',' || p.value === ':' || p.value === '!' || p.value === '~' || CONTINUATION_OPS.has(p.value))));
+      braceExprStack.push(isObjExpr); braceDepth += 1; tokens.push({ kind: 'punct', value: '{', line }); index += 1; continue;
+    }
     if (ch === '}') {
       const topExit = braceExitStack[braceExitStack.length - 1];
       if (topExit !== undefined && topExit.depth === braceDepth) {
@@ -264,7 +275,7 @@ function tokenizeJs(source: string, allowJsx: boolean): Token[] {
         else { const out = continueJsxOpenTag(); if (out === 'self_closing') { if (jsxTagDepth === 0) tokens.push({ kind: 'jsx', value: '', line }); else consumeJsxChildren(); } else if (out === 'opened') consumeJsxChildren(); }
         continue;
       }
-      if (braceDepth > 0) braceDepth -= 1; tokens.push({ kind: 'punct', value: '}', line }); index += 1; continue;
+      if (braceDepth > 0) braceDepth -= 1; lastBraceWasExpr = braceExprStack.pop() ?? false; tokens.push({ kind: 'punct', value: '}', line }); index += 1; continue;
     }
     const multi = MULTI_CHAR_PUNCTS.find((op) => source.startsWith(op, index) && !(op === '?.' && index + 2 < length && source[index + 2]! >= '0' && source[index + 2]! <= '9'));
     const punct = multi ?? String.fromCodePoint(source.codePointAt(index)!);
@@ -355,21 +366,27 @@ function extractSourceImportsAndLineHints(tokens: readonly Token[]): { readonly 
         const arg = tokens[i + 2], after = tokens[i + 3];
         if ((arg?.kind === 'string' || arg?.kind === 'template') && after?.kind === 'punct' && (after.value === ')' || after.value === ',')) imports.push({ specifier: arg.value, kind: 'dynamic-import', line: tok.line });
       } else {
-        const topType = next?.kind === 'ident' && next.value === 'type' && tokens[i + 2]?.value !== 'from' && tokens[i + 2]?.value !== ',';
-        let openBrace = -1, closeBrace = -1, hasDefaultOrNs = false;
-        for (let j = i + 1, brace = 0; j < tokens.length; j += 1) {
-          const cur = tokens[j]!; skipIndices.add(j);
-          if (cur.kind === 'ident' && cur.value === 'from' && brace === 0 && tokens[j + 1]?.kind === 'string') {
-            const spec = tokens[j + 1]!.value, isTypeOnly = topType || (!hasDefaultOrNs && openBrace >= 0 && closeBrace > openBrace && isAllInlineTypeSpecifiers(tokens, openBrace, closeBrace));
-            imports.push({ specifier: spec, kind: isTypeOnly ? 'type-import' : 'import-statement', line: tok.line });
-            if (!isTypeOnly && spec === 'bun') pushHint('imp:bun', tok.line);
-            break;
+        const topType = next?.kind === 'ident' && next.value === 'type' && tokens[i + 2]?.value !== 'from' && tokens[i + 2]?.value !== ',' && tokens[i + 2]?.value !== '=';
+        const eqIdx = topType ? i + 3 : i + 2;
+        if (tokens[eqIdx - 1]?.kind === 'ident' && tokens[eqIdx]?.value === '=' && tokens[eqIdx + 1]?.kind === 'ident' && tokens[eqIdx + 1]!.value === 'require' && tokens[eqIdx + 2]?.value === '(' && (tokens[eqIdx + 3]?.kind === 'string' || tokens[eqIdx + 3]?.kind === 'template') && tokens[eqIdx + 4]?.value === ')') {
+          if (topType) imports.push({ specifier: tokens[eqIdx + 3]!.value, kind: 'type-import', line: tok.line });
+          for (let k = i + 1; k <= (topType ? eqIdx + 4 : eqIdx); k += 1) skipIndices.add(k);
+        } else {
+          let openBrace = -1, closeBrace = -1, hasDefaultOrNs = false;
+          for (let j = i + 1, brace = 0; j < tokens.length; j += 1) {
+            const cur = tokens[j]!; skipIndices.add(j);
+            if (cur.kind === 'ident' && cur.value === 'from' && brace === 0 && tokens[j + 1]?.kind === 'string') {
+              const spec = tokens[j + 1]!.value, isTypeOnly = topType || (!hasDefaultOrNs && openBrace >= 0 && closeBrace > openBrace && isAllInlineTypeSpecifiers(tokens, openBrace, closeBrace));
+              imports.push({ specifier: spec, kind: isTypeOnly ? 'type-import' : 'import-statement', line: tok.line });
+              if (!isTypeOnly && spec === 'bun') pushHint('imp:bun', tok.line);
+              break;
+            }
+            if (cur.kind === 'punct' && cur.value === '{') { if (brace === 0) openBrace = j; brace += 1; }
+            else if (cur.kind === 'punct' && cur.value === '}') { if (brace === 0) break; if (--brace === 0) closeBrace = j; }
+            else if (cur.kind === 'ident' || (cur.kind === 'punct' && (cur.value === ',' || cur.value === '*')) || (brace > 0 && cur.kind === 'string')) {
+              if (brace === 0 && ((cur.kind === 'ident' && !(topType && j === i + 1) && cur.value !== 'as') || cur.value === '*')) hasDefaultOrNs = true;
+            } else break;
           }
-          if (cur.kind === 'punct' && cur.value === '{') { if (brace === 0) openBrace = j; brace += 1; }
-          else if (cur.kind === 'punct' && cur.value === '}') { if (brace === 0) break; if (--brace === 0) closeBrace = j; }
-          else if (cur.kind === 'ident' || (cur.kind === 'punct' && (cur.value === ',' || cur.value === '*')) || (brace > 0 && cur.kind === 'string')) {
-            if (brace === 0 && ((cur.kind === 'ident' && !(topType && j === i + 1) && cur.value !== 'as') || cur.value === '*')) hasDefaultOrNs = true;
-          } else break;
         }
       }
     } else if (tok.kind === 'ident' && tok.value === 'export' && !isMember) {
@@ -448,10 +465,35 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
   const scanDelimitedExprs = (scope: Scope, open: string, close: string): void => inDelimited(open, close, () => { while (pos < limit) { const kb = pos; scanExpr(scope, false, false); if (pos === kb) pos += 1; } });
   const scanArgList = (scope: Scope, open: string, close: string): void => inDelimited(open, close, () => { while (pos < limit) { const b = pos; if (isPunct(',') || isPunct('...')) { pos += 1; continue; } scanExpr(scope, true, false); if (pos === b) pos += 1; } });
   const bindLocal = (scope: Scope, name: string, kind: LexicalKind, mode: 'decl' | 'var' | 'assign'): void => {
-    const stored: LexicalKind = kind === 'require' || kind === 'createRequire' ? kind : 'local';
+    const stored: LexicalKind = isTrackedLoader(kind) ? kind : 'local';
     if (mode === 'assign') { if (stored === 'local') return; for (let c: Scope | null = scope; c !== null; c = c.parent) if (c.bindings.has(name)) { c.bindings.set(name, stored); return; } return; }
     const target = mode === 'var' ? varTargetScope(scope) : scope;
     if (stored !== 'local' || !target.bindings.has(name)) target.bindings.set(name, stored);
+  };
+  const addLocalBinding = (target: Scope, name: string): void => { if (!target.bindings.has(name)) target.bindings.set(name, 'local'); };
+  const skipDeclInit = (i: number, end: number): number => {
+    for (let d = 0; i < end; i += 1) { const t = tokens[i]!; if (t.kind === 'punct') { if (t.value === '(' || t.value === '[' || t.value === '{') d += 1; else if (t.value === ')' || t.value === ']' || t.value === '}') { if (d === 0) break; d -= 1; } else if (d === 0 && (t.value === ',' || t.value === ';')) break; } else if (t.kind === 'template_head') d += 1; else if (t.kind === 'template_tail' && d > 0) d -= 1; }
+    return i;
+  };
+  const registerPatNames = (target: Scope, i: number, end: number): number => {
+    if (i < end && tokens[i]!.value === '...') i += 1;
+    const t = tokens[i]; if (!t || i >= end) return i;
+    if (t.kind === 'ident') { addLocalBinding(target, t.value); return i + 1; }
+    if (t.kind !== 'punct' || (t.value !== '{' && t.value !== '[')) return i + 1;
+    const isObj = t.value === '{', close = matchClose(t.value, isObj ? '}' : ']', i);
+    for (let j = i + 1; j < close; ) {
+      const b = j, cur = tokens[j]!;
+      if (cur.value === ',') { j += 1; continue; }
+      if (cur.value === '...') j = registerPatNames(target, j + 1, close);
+      else if (isObj) { j = cur.value === '[' ? Math.min(matchClose('[', ']', j) + 1, close) : j + 1; if (j < close && tokens[j]!.value === ':') j = registerPatNames(target, j + 1, close); else if (cur.kind === 'ident') addLocalBinding(target, cur.value); }
+      else j = registerPatNames(target, j, close);
+      if (j < close && tokens[j]!.value === '=') j = skipDeclInit(j + 1, close); if (j < close && tokens[j]!.value === ',') j += 1; if (j === b) j += 1;
+    }
+    return Math.min(close + 1, end);
+  };
+  const registerDeclList = (target: Scope, from: number, end: number): number => {
+    let j = from; while (j < end) { const b = j; j = registerPatNames(target, j, end); if (j < end && tokens[j]!.value === '=') j = skipDeclInit(j + 1, end); if (j < end && tokens[j]!.value === ',') { j += 1; continue; } if (j === b) j += 1; break; }
+    return j - 1;
   };
   const isEndOfExpr = (prevLine: number, stopAtComma: boolean): boolean => {
     const t = peek(); if (!t || pos >= limit || t.kind === 'template_middle' || t.kind === 'template_tail') return true;
@@ -470,7 +512,7 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
         if (t.value === '=' || t.value === '&&=' || t.value === '||=' || t.value === '??=') {
           const target = first.recv && first.hintKey === `id:${first.recv}` ? first.recv : null;
           pos += 1; const rhs = scanExpr(scope, true, false);
-          if (target !== null && (rhs.kind === 'require' || rhs.kind === 'createRequire')) bindLocal(scope, target, rhs.kind, 'assign');
+          if (target !== null && isTrackedLoader(rhs.kind)) bindLocal(scope, target, rhs.kind, 'assign');
           first = rhs; multi = true; continue;
         }
         if (t.value === '?') { pos += 1; scanExpr(scope, false, false); if (isPunct(':')) { pos += 1; scanExpr(scope, true, false); } first = NONE; multi = true; continue; }
@@ -481,7 +523,7 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
       if (pos === b) pos += 1;
     }
     if (multi || !allowRuntimePassThrough) { if (!first.fromDestructAssign || !allowRuntimePassThrough) checkEscape(first); }
-    return multi ? (first.kind === 'bare-sink' || first.kind === 'require' || first.kind === 'createRequire' || first.fromDestructAssign ? first : NONE) : first;
+    return multi ? (first.kind === 'bare-sink' || isTrackedLoader(first.kind) || first.fromDestructAssign ? first : NONE) : first;
   };
 
   const bindPattern = (scope: Scope, src: ExprInfo, mode: 'decl' | 'var' | 'assign'): void => {
@@ -490,8 +532,8 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
     if (tok.kind === 'ident') {
       if (mode === 'assign' && (isPunct('.', 1) || isPunct('[', 1))) { checkEscape(src); scanMemberChain(scope, false); if (pos < limit && isPunct('=')) { pos += 1; scanExpr(scope, true, false); } return; }
       pos += 1; checkEscape(src);
-      let kind: LexicalKind = src.kind === 'require' || src.kind === 'createRequire' ? src.kind : 'local';
-      if (pos < limit && isPunct('=')) { pos += 1; const d = scanExpr(scope, true, false); if (d.kind === 'require' || d.kind === 'createRequire') kind = d.kind; }
+      let kind: LexicalKind = isTrackedLoader(src.kind) ? src.kind : 'local';
+      if (pos < limit && isPunct('=')) { pos += 1; const d = scanExpr(scope, true, false); if (isTrackedLoader(d.kind)) kind = d.kind; }
       bindLocal(scope, tok.value, kind, mode); return;
     }
     if (!isPunct('{') && !isPunct('[')) return;
@@ -524,8 +566,8 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
           if (isPunct(':')) { pos += 1; bindPattern(scope, childSrc, mode); }
           else if (propName !== null) {
             checkEscape(childSrc);
-            let kind: LexicalKind = childSrc.kind === 'require' || childSrc.kind === 'createRequire' ? childSrc.kind : 'local';
-            if (isPunct('=')) { pos += 1; const d = scanExpr(scope, true, false); if (d.kind === 'require' || d.kind === 'createRequire') kind = d.kind; }
+            let kind: LexicalKind = isTrackedLoader(childSrc.kind) ? childSrc.kind : 'local';
+            if (isPunct('=')) { pos += 1; const d = scanExpr(scope, true, false); if (isTrackedLoader(d.kind)) kind = d.kind; }
             bindLocal(scope, propName, kind, mode);
           }
         }
@@ -538,7 +580,10 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
     const fnScope = makeScope(parentScope, true);
     if (bindName) fnScope.bindings.set(bindName, 'local');
     if (singleParam !== undefined) fnScope.bindings.set(singleParam, 'local');
-    else if (isPunct('(')) inDelimited('(', ')', () => { while (pos < limit) { const b = pos; bindPattern(fnScope, NONE, 'decl'); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; } });
+    else if (isPunct('(')) inDelimited('(', ')', () => {
+      registerDeclList(fnScope, pos, limit);
+      while (pos < limit) { const b = pos; bindPattern(fnScope, NONE, 'decl'); if (isPunct(',')) pos += 1; if (pos === b) pos += 1; }
+    });
     if (isPunct('=>')) pos += 1;
     if (isPunct('{')) { const c = matchClose('{', '}'); deferredBodies.push({ scope: fnScope, start: pos + 1, end: c }); pos = Math.min(c + 1, limit); }
     else scanExpr(fnScope, true, false);
@@ -589,14 +634,15 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
       return NONE;
     }
     if (isIdent('typeof')) { pos += 1; scanExprItem(scope, true); return NONE; }
-    if (isIdent('await') || isIdent('void') || isIdent('delete') || isIdent('yield')) { pos += 1; if (isPunct('*')) pos += 1; scanExprItem(scope, false); return NONE; }
+    if (isIdent('await')) { pos += 1; return scanExprItem(scope, true); }
+    if (isIdent('void') || isIdent('delete') || isIdent('yield')) { pos += 1; if (isPunct('*')) pos += 1; scanExprItem(scope, false); return NONE; }
     if (isPunct('(')) {
       let res: ExprInfo = NONE, sawComma = false;
       inDelimited('(', ')', () => {
         for (let i = pos, d = 0; i < limit; i += 1) { const t = tokens[i]!; if (t.value === '(' || t.value === '[' || t.value === '{') d += 1; else if (t.value === ')' || t.value === ']' || t.value === '}') d -= 1; else if (d === 0 && t.value === ',') { sawComma = true; break; } }
         res = scanExpr(scope, false, true);
       });
-      if (sawComma) { checkEscape(res); return res.kind === 'bare-sink' || res.kind === 'require' || res.kind === 'createRequire' ? { ...res, recv: '', fromDestructAssign: false } : NONE; }
+      if (sawComma) { checkEscape(res); return res.kind === 'bare-sink' || isTrackedLoader(res.kind) ? { ...res, recv: '', fromDestructAssign: false } : NONE; }
       return { ...res, recv: '' };
     }
     if (isPunct('[') || isPunct('{')) {
@@ -658,8 +704,10 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
         if (current.kind === 'require' && argLit !== null) runtimeCallByToken.set(ct, { specifier: argLit, kind: 'require-call', hintKey: chk, rankToken: rt });
         if (current.kind === 'bare-sink' && current.sinkName) emitSink(current.sinkName, chk, ct, rt);
         const nextIsRequire = current.kind === 'createRequire';
+        const loadedNs: LexicalKind = (isBareImport || current.kind === 'require') && argLit !== null ? moduleNamespaceKind(argLit) : 'local';
         scanArgList(scope, '(', ')');
-        current = nextIsRequire ? { kind: 'require', tokIdx: ct, hintKey: current.hintKey, recv: '', chainedToken: rt } : NONE;
+        current = nextIsRequire ? { kind: 'require', tokIdx: ct, hintKey: current.hintKey, recv: '', chainedToken: rt }
+          : loadedNs !== 'local' ? { kind: loadedNs, tokIdx: ct, hintKey: chk || current.hintKey, recv: '' } : NONE;
       } else if (allowCalls && (peek()?.kind === 'template' || peek()?.kind === 'template_head')) {
         const ct = pos, rt = current.chainedToken ?? ct, isHead = peek()!.kind === 'template_head', chk = current.hintKey ? `call:${current.hintKey}` : '';
         if (current.chainedToken === undefined) recordHint(chk, ct);
@@ -709,27 +757,6 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
     if (isPunct(';')) pos += 1;
   };
   const hoistDecls = (scope: Scope, start: number, end: number, hoistVarDeep: boolean): void => {
-    const addLocal = (target: Scope, name: string): void => { if (!target.bindings.has(name)) target.bindings.set(name, 'local'); };
-    const skipInit = (i: number): number => {
-      for (let d = 0; i < end; i += 1) { const t = tokens[i]!; if (t.kind === 'punct') { if (t.value === '(' || t.value === '[' || t.value === '{') d += 1; else if (t.value === ')' || t.value === ']' || t.value === '}') { if (d === 0) break; d -= 1; } else if (d === 0 && (t.value === ',' || t.value === ';')) break; } else if (d === 0 && t.kind === 'ident' && (t.value === 'in' || t.value === 'of')) break; }
-      return i;
-    };
-    const scanPat = (target: Scope, i: number): number => {
-      if (i < end && tokens[i]!.value === '...') i += 1;
-      const t = tokens[i]; if (!t || i >= end) return i;
-      if (t.kind === 'ident') { addLocal(target, t.value); return i + 1; }
-      if (t.kind !== 'punct' || (t.value !== '{' && t.value !== '[')) return i + 1;
-      const isObj = t.value === '{', close = matchClose(t.value, isObj ? '}' : ']', i);
-      for (let j = i + 1; j < close; ) {
-        const b = j, cur = tokens[j]!;
-        if (cur.value === ',') { j += 1; continue; }
-        if (cur.value === '...') j = scanPat(target, j + 1);
-        else if (isObj) { j = cur.value === '[' ? Math.min(matchClose('[', ']', j) + 1, close) : j + 1; if (j < close && tokens[j]!.value === ':') j = scanPat(target, j + 1); else if (cur.kind === 'ident') addLocal(target, cur.value); }
-        else j = scanPat(target, j);
-        if (j < close && tokens[j]!.value === '=') j = skipInit(j + 1); if (j < close && tokens[j]!.value === ',') j += 1; if (j === b) j += 1;
-      }
-      return Math.min(close + 1, end);
-    };
     const isDeclStart = (kwIdx: number, allowAsync: boolean): boolean => {
       let head = kwIdx;
       if (allowAsync && head > start && tokens[head - 1]?.kind === 'ident' && tokens[head - 1]!.value === 'async' && tokens[head - 1]!.line === tokens[kwIdx]!.line) head -= 1;
@@ -738,17 +765,13 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
       if (prev === undefined || (prev.kind === 'punct' && (prev.value === ';' || prev.value === '}'))) return true;
       return prev.line !== tokens[head]!.line && !(prev.kind === 'punct' && (prev.value === '=' || prev.value === '(' || prev.value === '[' || prev.value === ',' || prev.value === ':' || CONTINUATION_OPS.has(prev.value))) && !(prev.kind === 'ident' && EXPR_PRECEDING_KEYWORDS.has(prev.value));
     };
-    const scanDeclList = (target: Scope, from: number): number => {
-      let j = from; while (j < end) { const b = j; j = scanPat(target, j); if (j < end && tokens[j]!.value === '=') j = skipInit(j + 1); if (j < end && tokens[j]!.value === ',') { j += 1; continue; } if (j === b) j += 1; break; }
-      return j - 1;
-    };
     for (let scan = start; scan < end; scan += 1) {
       const t = tokens[scan]!;
       if (t.kind === 'punct' && (t.value === '{' || t.value === '(' || t.value === '[')) scan = matchClose(t.value, t.value === '{' ? '}' : t.value === '(' ? ')' : ']', scan);
       else if (scope.parent === null && t.kind === 'ident' && t.value === 'import' && !isMemberPunct(tokens[scan - 1]) && tokens[scan + 1]?.value !== '(' && tokens[scan + 1]?.value !== '.') { pos = scan; parseImportStatement(scope); preParsedImports.set(scan, pos); scan = Math.max(scan, pos - 1); }
-      else if (t.kind === 'ident' && t.value === 'function' && isDeclStart(scan, true)) { const nIdx = tokens[scan + 1]?.value === '*' ? scan + 2 : scan + 1; if (tokens[nIdx]?.kind === 'ident') addLocal(scope, tokens[nIdx]!.value); }
-      else if (t.kind === 'ident' && t.value === 'class' && isDeclStart(scan, false) && tokens[scan + 1]?.kind === 'ident' && tokens[scan + 1]!.value !== 'extends') addLocal(scope, tokens[scan + 1]!.value);
-      else if (t.kind === 'ident' && (t.value === 'const' || t.value === 'let') && isDeclStart(scan, false)) scan = scanDeclList(scope, scan + 1);
+      else if (t.kind === 'ident' && t.value === 'function' && isDeclStart(scan, true)) { const nIdx = tokens[scan + 1]?.value === '*' ? scan + 2 : scan + 1; if (tokens[nIdx]?.kind === 'ident') addLocalBinding(scope, tokens[nIdx]!.value); }
+      else if (t.kind === 'ident' && t.value === 'class' && isDeclStart(scan, false) && tokens[scan + 1]?.kind === 'ident' && tokens[scan + 1]!.value !== 'extends') addLocalBinding(scope, tokens[scan + 1]!.value);
+      else if (t.kind === 'ident' && (t.value === 'const' || t.value === 'let') && isDeclStart(scan, false)) scan = registerDeclList(scope, scan + 1, end);
     }
     if (!hoistVarDeep) return;
     for (let i = start; i < end; i += 1) {
@@ -757,7 +780,7 @@ function analyzeTranspiledJs(jsCode: string, collectProcessCalls: boolean): { re
       else if (t.kind === 'ident' && t.value === 'class' && !isMemberPunct(prev) && tokens[i + 1]?.value !== ':' && tokens[i + 1]?.value !== '(') { let j = i + 1; while (j < end && tokens[j]!.value !== '{') j += 1; if (j < end) i = matchClose('{', '}', j); }
       else if (t.kind === 'punct' && t.value === '=>' && tokens[i + 1]?.value === '{') i = matchClose('{', '}', i + 1);
       else if (t.kind === 'punct' && t.value === '(' && (prev?.kind === 'ident' ? !VAR_HEADER_KEYWORDS.has(prev.value) : prev?.value === ']')) { const c = matchClose('(', ')', i); if (tokens[c + 1]?.value === '{' && tokens[c + 1]!.line === tokens[c]?.line) i = matchClose('{', '}', c + 1); }
-      else if (t.kind === 'ident' && t.value === 'var' && !isMemberPunct(prev) && tokens[i + 1]?.value !== ':' && tokens[i + 1]?.value !== '(') i = scanDeclList(scope, i + 1);
+      else if (t.kind === 'ident' && t.value === 'var' && !isMemberPunct(prev) && tokens[i + 1]?.value !== ':' && tokens[i + 1]?.value !== '(') i = registerDeclList(scope, i + 1, end);
     }
   };
   const parseOneStatement = (scope: Scope): void => {
