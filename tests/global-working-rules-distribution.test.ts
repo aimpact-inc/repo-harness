@@ -18,9 +18,12 @@ import {
 import { AntigravityHooksPathError } from "../src/effects/host-config/gate";
 import { legacySections } from "../scripts/check-released-managed-values";
 import { insertMarkedBlock, removeMarkedBlock } from "../src/core/host-config/marked-block";
+import { run, withTempRepo } from "./helpers/repo-fixture";
 
 const ROOT = join(import.meta.dir, "..");
-const ASSETS_TEMPLATE = join(ROOT, "assets/reference-configs/global-working-rules.md");
+const TEMPLATE_PATH = "assets/reference-configs/global-working-rules.md";
+const ASSETS_TEMPLATE = join(ROOT, TEMPLATE_PATH);
+const MOVED_SECTIONS = ["Sub-agent Delegation", "Peer Harness Collaboration", "Review Trigger Discipline"];
 const STANDARD_PLAN = join(ROOT, "src/effects/adoption/standard-plan.ts");
 const ROOT_CONTEXT_TEMPLATE = join(ROOT, "assets/templates/root-context.md");
 
@@ -64,11 +67,13 @@ describe("global working rules distribution", () => {
     expect(rendered).not.toContain("下一刀");
   });
 
-  test("the managed block carries the Herdr side-by-side pane layout rule", () => {
-    const rendered = renderedManagedBlock("en", "Use English to report to user.");
-    expect(rendered).toContain("put at most 3 panes side by side in one tab");
-    expect(rendered).toContain("never split down");
-    expect(rendered).toContain("docs/reference-configs/herdr-notify.md#herdr-dispatch");
+  test("the shipped managed template fits 8 KiB and 90 lines and points to the moved rules", () => {
+    const template = readFileSync(ASSETS_TEMPLATE, "utf-8").match(/^```md\n([\s\S]*?)^```$/m)![1]!;
+    expect(Buffer.byteLength(template, "utf-8")).toBeLessThanOrEqual(8192);
+    expect(ruleLineCount(template)).toBeLessThanOrEqual(90);
+    expect(template).toContain("docs/reference-configs/herdr-notify.md#herdr-dispatch");
+    expect(template).toContain("docs/reference-configs/agentic-development-flow.md");
+    for (const title of MOVED_SECTIONS) expect(template).not.toContain(`## ${title}\n`);
   });
 
   test("the managed block ships the test-volume report with no cap", () => {
@@ -202,14 +207,43 @@ describe("global working rules distribution", () => {
     expect(merged.content).toBe(duplicated);
   });
 
-  // The current template is a released template, so its sections are released sections.
-  const released = new Map(legacySections(readFileSync(ASSETS_TEMPLATE, "utf-8").match(/```md\n([\s\S]*?)\n```/)![1]!));
+  const releasedTemplate = run("git", ["show", `v0.41.0:${TEMPLATE_PATH}`], ROOT);
+  if (releasedTemplate.status !== 0) throw new Error(`Cannot read the v0.41.0 rules template: ${releasedTemplate.stderr}`);
+  const released = new Map(legacySections(releasedTemplate.stdout.match(/```md\n([\s\S]*?)\n```/)![1]!));
+
+  test.each([false, true])("syncs a v0.41.0 file only if the released block is intact (edited=%s)", (edited) => {
+    withTempRepo("rh-released-global-rules", (fixture) => {
+      const templatePath = join(fixture, TEMPLATE_PATH);
+      mkdirSync(join(fixture, "assets/reference-configs"), { recursive: true });
+      writeFileSync(templatePath, releasedTemplate.stdout);
+      const language = { preset: "en", instruction: "Use English to report to user." } as const;
+      const oldBlock = renderGlobalRulesBlock(fixture, language);
+      const newBlock = renderGlobalRulesBlock(ROOT, language);
+      expect(oldBlock).toContain("## Peer Harness Collaboration");
+      expect(newBlock).not.toContain("## Peer Harness Collaboration");
+
+      const home = join(fixture, "home");
+      const target = globalContextPath(home, "codex");
+      mkdirSync(join(home, ".codex"), { recursive: true });
+      const prefix = "# Personal rules\n\n";
+      const suffix = "\n## Personal notes\n";
+      const sourceBlock = edited ? oldBlock.replace("## Peer Harness Collaboration", "## My peer collaboration rules") : oldBlock;
+      const original = prefix + sourceBlock + suffix;
+      writeFileSync(target, original);
+
+      const plan = preflightGlobalContextRefresh(ROOT, home, ["codex"], undefined);
+      expect(plan.files[0]?.outcome).toBe(edited ? "skipped" : "write");
+      expect(applyGlobalContextRefresh(plan, home).status).toBe(edited ? "skipped" : "ok");
+      expect(readFileSync(target, "utf-8")).toBe(edited ? original : prefix + newBlock + suffix);
+    });
+  });
 
   test("replaces a released legacy rules copy and keeps an edited one", () => {
-    const existing = `${released.get("# Global Working Rules")}\n`;
+    const shipped = ["# Global Working Rules", ...MOVED_SECTIONS.map((title) => `## ${title}`)];
+    const existing = `${shipped.map((heading) => released.get(heading)).join("\n\n")}\n`;
     const merged = mergeManagedBlock(existing, zhBlock(), ROOT);
     expect(formatGlobalContextWrite(AGENTS_PATH, existing, merged)).toBe(
-      `migrated-legacy:${AGENTS_PATH} (replaced: Global Working Rules; kept user sections: none)`,
+      `migrated-legacy:${AGENTS_PATH} (replaced: Global Working Rules, ${MOVED_SECTIONS.join(", ")}; kept user sections: none)`,
     );
     expect(merged.content).toBe(zhBlock());
     expect(inspectGlobalContext(merged.content, ROOT).state).toBe("managed-current");

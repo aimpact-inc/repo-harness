@@ -45,6 +45,12 @@ describe("reference-configs projection", () => {
     ).toEqual([]);
   });
 
+  test("the Herdr reference projection carries the side-by-side pane layout rule", () => {
+    const herdr = readFileSync(join(PROJECTION_DIR, "herdr-notify.md"), "utf-8");
+    expect(herdr).toContain("put at most 3 panes side by side in one tab");
+    expect(herdr).toContain("never split down");
+  });
+
   // #1227 retired six duplicated flow documents. The projection accepts
   // docs-only files, so a retired document that returns to docs/ would not
   // fail the mirror test above. This list makes the retirement explicit.
