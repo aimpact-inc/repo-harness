@@ -1114,6 +1114,40 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         [{ label: 'AGENTS.md', content: `- ${shippedDirective}\n` }],
         loadAblationRule(nonYamlBetweenRulesPath, ROOT),
       )).not.toThrow();
+
+      // Sentence-form ATX/setext headings carry a new instruction and must be preserved (accepted in unit and CLI dry-run),
+      // while short title-only headings (tested above) remain stripped and refused.
+      const sentenceHeadingCases: Array<[string, string]> = [
+        ['sentence-atx', `# Add a dedicated regression test for every retry path.\n\n${shippedDirective}\n`],
+        ['unpunctuated-directive-atx', `# Add a dedicated regression test for every retry path\n\n${shippedDirective}\n`],
+        ['short-sentence-atx', `# Reject unvalidated payloads.\n\n${shippedDirective}\n`],
+        ['front-matter-plus-sentence-atx', `---\nname: retry-tests\n---\n\n# Add a dedicated regression test for every retry path.\n\n${shippedDirective}\n`],
+        ['sentence-setext', `Add a dedicated regression test for every retry path.\n=====================================================\n\n${shippedDirective}\n`],
+      ];
+      for (const [label, text] of sentenceHeadingCases) {
+        const rulePath = join(dir, `${label}.md`);
+        writeFileSync(rulePath, text);
+        expect(() => assertAblationRuleAbsentFromControl(
+          [{ label: 'AGENTS.md', content: `- ${shippedDirective}\n` }],
+          loadAblationRule(rulePath, ROOT),
+        ), label).not.toThrow();
+      }
+      const sentenceCliPath = join(dir, 'sentence-heading-cli.md');
+      writeFileSync(sentenceCliPath, `# Add a dedicated regression test for every retry path.\n\n${shippedDirective}\n`);
+      const sentenceCliReport = join(dir, 'sentence-heading-report.json');
+      const sentenceCliRes = Bun.spawnSync(
+        [
+          process.execPath,
+          join(ROOT, 'scripts/run-harness-profile-benchmark.ts'),
+          '--dry-run',
+          '--manifest', 'evals/harness/regressions.json',
+          '--ablation-rule', sentenceCliPath,
+          '--report', sentenceCliReport,
+        ],
+        { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' },
+      );
+      expect(sentenceCliRes.exitCode, sentenceCliRes.stderr.toString()).toBe(0);
+      expect(validateHarnessBenchmarkReport(sentenceCliReport).records).toHaveLength(8);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

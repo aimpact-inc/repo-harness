@@ -1612,6 +1612,14 @@ function isYamlFrontMatterBody(body: string): boolean {
   return true;
 }
 
+function isWrapperHeadingText(rawHeadingText: string): boolean {
+  const cleaned = rawHeadingText.replace(/[ \t]+#+[ \t]*$/, '').trim();
+  if (cleaned.length === 0) return true;
+  if (/[.!?](?:\s|$)|[,;。！？；，]/.test(cleaned)) return false;
+  const words = cleaned.split(/\s+/).filter(Boolean);
+  return words.length <= 4;
+}
+
 export function stripAblationRuleWrappers(content: string): string {
   let remaining = content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   const frontMatter = /^(?:[ \t]*\n)*---[ \t]*\n(?:([\s\S]*?)\n)?(?:---|\.\.\.)[ \t]*(?:\n|$)/.exec(remaining);
@@ -1629,13 +1637,13 @@ export function stripAblationRuleWrappers(content: string): string {
       remaining = remaining.slice(htmlComment[0].length);
       continue;
     }
-    const atxHeading = /^[ \t]{0,3}#{1,6}(?:[ \t]+[^\n]*|[ \t]*)(?:\n|$)/.exec(remaining);
-    if (atxHeading) {
+    const atxHeading = /^[ \t]{0,3}#{1,6}(?:[ \t]+([^\n]*)|[ \t]*)(?:\n|$)/.exec(remaining);
+    if (atxHeading && isWrapperHeadingText(atxHeading[1] ?? '')) {
       remaining = remaining.slice(atxHeading[0].length);
       continue;
     }
-    const setextHeading = /^[ \t]{0,3}(?![ \t]*(?:[-*+]|\d+[.)])[ \t])(?![ \t]*>)(?!```|~~~)[^\n]+\n[ \t]{0,3}={2,}[ \t]*(?:\n|$)/.exec(remaining);
-    if (setextHeading && remaining.slice(setextHeading[0].length).trim().length > 0) {
+    const setextHeading = /^[ \t]{0,3}(?![ \t]*(?:[-*+]|\d+[.)])[ \t])(?![ \t]*>)(?!```|~~~)([^\n]+)\n[ \t]{0,3}={2,}[ \t]*(?:\n|$)/.exec(remaining);
+    if (setextHeading && isWrapperHeadingText(setextHeading[1] ?? '') && remaining.slice(setextHeading[0].length).trim().length > 0) {
       remaining = remaining.slice(setextHeading[0].length);
       continue;
     }
