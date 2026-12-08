@@ -40,6 +40,15 @@ import {
   CODE_BOUNDARIES_RESULT_SCHEMA,
   renderCodeBoundariesSummary,
 } from '../../core/ci/code-boundaries';
+import {
+  COMMENT_HYGIENE_RESULT_SCHEMA,
+  commentHygieneError,
+  describeCommentHygiene,
+  evaluateCommentHygiene,
+  parseCommentHygieneDiff,
+  readCommentHygieneConfig,
+  renderCommentHygieneSummary,
+} from '../../core/ci/comment-hygiene';
 import { RULES } from '../../core/ci/rules';
 import { runCodeBoundariesCheck } from '../../effects/rules/code-boundaries';
 import {
@@ -331,6 +340,42 @@ const REMOTE_URL_KEY = /^remote\.(.+)\.url$/u;
 const REMOTE_URL_QUERY = ['config', '--local', '--null', '--get-regexp', '^remote\\..*\\.url$'] as const;
 
 /** A git read of the target checkout. A failure is a named refusal, never an empty value. */
+export function runCommentHygieneCheck(input: { readonly cwd: string; readonly base: string; readonly head?: string }) {
+  try {
+    const repoRoot = git(input.cwd, ['rev-parse', '--show-toplevel'], 'repository_unavailable').trim();
+    const base = commit(repoRoot, input.base, 'base_unavailable');
+    const head = commit(repoRoot, input.head ?? 'HEAD', 'head_unavailable');
+    if (git(repoRoot, ['rev-parse', '--is-shallow-repository'], 'diff_unavailable').trim() !== 'false') {
+      throw new CheckError('diff_unavailable', 'the clone is shallow; the merge-base needs the full history');
+    }
+    const start = git(repoRoot, ['merge-base', base, head], 'merge_base_unavailable').trim();
+    const policy = policyTextAt(repoRoot, base);
+    let config;
+    try {
+      config = readCommentHygieneConfig(decodeWorkflowPolicy(policy));
+    } catch (error) {
+      throw new CheckError('policy_invalid', `${POLICY_PATH} at ${base}: ${(error as Error).message}`);
+    }
+    const diff = config.enabled ? git(repoRoot, [
+      'diff', ...DIFF_ARGS, '--no-color', '--src-prefix=a/', '--dst-prefix=b/', '--unified=0',
+      '--inter-hunk-context=0', '--diff-algorithm=myers', '--indent-heuristic', '--diff-filter=AMRT',
+      start, ...(input.head === undefined ? [] : [head]), '--',
+    ], 'diff_unavailable') : '';
+    const files = parseCommentHygieneDiff(diff).map((file) => ({
+      ...file,
+      source: input.head === undefined
+        ? readWorkingFile(repoRoot, file.path, 'diff_unavailable')
+        : git(repoRoot, ['cat-file', 'blob', `${head}:${file.path}`], 'diff_unavailable'),
+    }));
+    const result = evaluateCommentHygiene(files, config);
+    return { result, lines: describeCommentHygiene(result) };
+  } catch (error) {
+    if (!(error instanceof CheckError)) throw error;
+    const result = commentHygieneError(error.code, error.message);
+    return { result, lines: describeCommentHygiene(result) };
+  }
+}
+
 function statusGit(target: string, args: readonly string[], code: string): string {
   try {
     return gitExecFileSync(['-C', target, ...args], {
@@ -498,12 +543,12 @@ export function buildRulesCommand(host: BoardHostPortsV1): Command {
   rules
     .command('check')
     .description('Check one rule and print its result document')
-    .argument('<rule>', `rule id (${RULES.TestBudget.id}, ${RULES.AdrContract.id}, ${RULES.CodeBoundaries.id})`)
-    .option('--base <rev>', 'base commit: the policy source and one side of the merge-base (required for TestBudget and AdrContract)')
-    .option('--head <rev>', 'PR head commit (required for TestBudget; defaults to working tree for AdrContract)')
+    .argument('<rule>', `rule id (${RULES.TestBudget.id}, ${RULES.AdrContract.id}, ${RULES.CodeBoundaries.id}, ${RULES.CommentHygiene.id})`)
+    .option('--base <rev>', 'base commit and policy source (required for TestBudget, AdrContract and CommentHygiene)')
+    .option('--head <rev>', 'PR head commit (required for TestBudget; defaults to working tree for AdrContract and CommentHygiene)')
     .option('--all', 'grade carried base findings in untouched docs/adr/ files as violations (AdrContract)')
     .option('--repo <path>', 'repository root to check (CodeBoundaries; defaults to the working directory)')
-    .option('--json', 'print the JSON result document instead of human lines (CodeBoundaries)')
+    .option('--json', 'print the JSON result document instead of human lines (CodeBoundaries and CommentHygiene)')
     .option('--github-annotation', 'also print the result as a GitHub Actions notice titled with the result schema')
     .option('--github-summary <path>', 'also append the human summary as Markdown to this file ($GITHUB_STEP_SUMMARY in a job)')
     .action((rule: string, options: RulesCheckOptions) => {
@@ -551,6 +596,20 @@ export function buildRulesCommand(host: BoardHostPortsV1): Command {
         }
         if (options.githubAnnotation) process.stdout.write(`${githubNoticeCommand(CODE_BOUNDARIES_RESULT_SCHEMA, document)}\n`);
         if (options.githubSummary) appendFileSync(options.githubSummary, renderCodeBoundariesSummary(result));
+        process.exitCode = result.status === 'violation' ? 1 : result.status === 'error' ? 2 : 0;
+        return;
+      }
+      if (rule === RULES.CommentHygiene.id) {
+        if (!options.base) {
+          process.stderr.write("error: required option '--base <rev>' not specified\n");
+          process.exitCode = 1;
+          return;
+        }
+        const { result, lines } = runCommentHygieneCheck({ cwd: process.cwd(), base: options.base, head: options.head });
+        const document = JSON.stringify(result);
+        process.stdout.write(`${options.json ? document : lines.join('\n')}\n`);
+        if (options.githubAnnotation) process.stdout.write(`${githubNoticeCommand(COMMENT_HYGIENE_RESULT_SCHEMA, document)}\n`);
+        if (options.githubSummary) appendFileSync(options.githubSummary, renderCommentHygieneSummary(result));
         process.exitCode = result.status === 'violation' ? 1 : result.status === 'error' ? 2 : 0;
         return;
       }

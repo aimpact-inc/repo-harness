@@ -1741,6 +1741,7 @@ export const WORKFLOW_POLICY_KEYS = {
   review: { i3_paths: true, scope_line_limit: true },
   rules: {
     TestBudget: { enabled: true, ratio_cap: true, file_cap: true, test_paths: true, product_paths: true },
+    CommentHygiene: { enabled: true, max_block_lines: true },
     CodeBoundaries: {
       enabled: true,
       pure_roots: true,

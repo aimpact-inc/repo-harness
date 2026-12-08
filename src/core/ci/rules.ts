@@ -30,6 +30,10 @@ export interface CodeBoundariesParameters {
   readonly retired_paths: readonly string[];
 }
 
+export interface CommentHygieneParameters {
+  readonly max_block_lines: number;
+}
+
 export const RULES = {
   TestBudget: {
     id: 'TestBudget',
@@ -64,9 +68,17 @@ export const RULES = {
     },
     repair: 'Follow each violation Fix: line, or update .ai/harness/policy.json#rules.CodeBoundaries when an architectural boundary changes.',
   },
+  CommentHygiene: {
+    id: 'CommentHygiene',
+    parameters: {
+      max_block_lines: 'the maximum length of a contiguous block of added comment lines',
+    },
+    repair: 'Explain the code invariant, move work history to the issue, and give temporary comments an issue and removal condition.',
+  },
 } as const satisfies {
   readonly TestBudget: RuleEntry<keyof TestBudgetParameters>;
   readonly LedgerEnforcement: RuleEntry<never>;
   readonly AdrContract: RuleEntry<never>;
   readonly CodeBoundaries: RuleEntry<keyof CodeBoundariesParameters>;
+  readonly CommentHygiene: RuleEntry<keyof CommentHygieneParameters>;
 };

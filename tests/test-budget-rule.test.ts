@@ -2,7 +2,8 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'child_process';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
-import { runAdrContractCheck, runTestBudgetCheck } from '../src/cli/commands/rules';
+import { runAdrContractCheck, runCommentHygieneCheck, runTestBudgetCheck } from '../src/cli/commands/rules';
+import { COMMENT_HYGIENE_RESULT_SCHEMA, evaluateCommentHygiene, parseCommentHygieneDiff } from '../src/core/ci/comment-hygiene';
 import { readReviewScopeLineLimit } from '../src/core/board/hazards';
 import { ADR_CONTRACT_RESULT_SCHEMA, renderAdrContractSummary } from '../src/core/ci/adr-contract';
 import { RULES } from '../src/core/ci/rules';
@@ -38,6 +39,10 @@ function commit(repo: string, files: Record<string, string | Buffer | null>): st
   git(repo, 'add', '-A');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'change');
   return git(repo, 'rev-parse', 'HEAD');
+}
+
+function runCli(repo: string, args: string[]) {
+  return spawnSync('bun', [join(ROOT, 'src/cli/index.ts'), 'rules', 'check', ...args], { cwd: repo, encoding: 'utf8' });
 }
 
 function lines(count: number, word = 'line'): string {
@@ -314,10 +319,6 @@ describe('AdrContract evaluation and CLI gate', () => {
     return { repo, base };
   }
 
-  function runCli(repo: string, args: string[]) {
-    return spawnSync('bun', [join(ROOT, 'src/cli/index.ts'), 'rules', 'check', ...args], { cwd: repo, encoding: 'utf8' });
-  }
-
   test('clean in-force ADR passes in both --head and working-tree modes (and skips when no ADRs exist)', () => {
     const empty = adrRepo({});
     expect(runAdrContractCheck({ cwd: empty.repo, base: empty.base }).result.state).toBe('skipped');
@@ -575,5 +576,135 @@ describe('AdrContract evaluation and CLI gate', () => {
     expect(manifestDeleteResult.findings).toEqual([
       expect.objectContaining({ path: '.archcontext/manifest.yaml', field: 'content.decisions' }),
     ]);
+  });
+});
+
+describe('CommentHygiene evaluation and CLI gate', () => {
+  test('grades only added comment lines and requires both ownership and a removal condition', () => {
+    const markers = ['EPC-05', 'WP2', 'gatekeeper fix', 'this work package', 'Option B', 'Live repro:', 'Sprint A2', 'review round'];
+    const added = [
+      ...markers.map((marker) => `+// ${marker} recorded the work`),
+      '+// TODO: clean this up later',
+      '+// FIXME(#4181): temporary',
+      '+// TODO: keep until Bun 1.5',
+      '+// TODO(#4181): remove after sol 6.3 eval',
+      '+// Workaround: bun#12345 — remove after Bun >= 1.5',
+      '+// The option A contract stays valid for Sprint two.',
+    ];
+    const diff = [
+      'diff --git a/src/app.ts b/src/app.ts', '--- a/src/app.ts', '+++ b/src/app.ts',
+      `@@ -12,2 +12,${added.length + 1} @@`, ' // this PR', '-// WP3', ...added,
+    ].join('\n');
+    const result = evaluateCommentHygiene(parseCommentHygieneDiff(diff));
+    expect(result.status).toBe('violation');
+    expect(result.violations.map(({ code, file, line }) => [code, file, line])).toEqual([
+      ...markers.map((_marker, index) => ['process_archaeology', 'src/app.ts', 13 + index]),
+      ...[21, 22, 23].map((line) => ['unowned_todo', 'src/app.ts', line]),
+    ]);
+  });
+
+  test('limits contiguous additions and ignores legacy blocks, license headers and generated markers', () => {
+    const { repo } = repository(null);
+    const legacy = `/*\n${lines(75, ' * this PR')} */\n`;
+    const base = commit(repo, { 'src/app.ts': `${legacy}const before = true;\n` });
+    const invariant = `/*\n${lines(10, ' * Invariant constraint')} */\n`;
+    const dense = Array.from({ length: 7 }, (_, index) =>
+      `${index % 3 === 0 ? '// Invariant\n' : ''}const value${index} = ${index};\n`).join('');
+    const head = commit(repo, {
+      'src/app.ts': `${legacy}${invariant}const before = true;\n`,
+      'src/dense.mts': dense,
+      'src/license.cjs': '/*\n * Copyright the contributors\n * WP2 credits\n */\n',
+      'scripts/generated.sh': '#!/bin/sh\n# BEGIN ARCHCONTEXT WP2\n# END ARCHCONTEXT this PR\n',
+      'docs/ignored.ts': '// this PR\n',
+      'b/src/ignored.ts': '// this PR\n',
+      'scripts/ignored.py': '# this PR\n',
+    });
+    expect(runCommentHygieneCheck({ cwd: repo, base, head }).result).toMatchObject({ status: 'pass', checked_files: 4 });
+    const path = 'src/café\tblock.cts';
+    const oversized = commit(repo, { [path]: `/*\n${lines(14, ' * Invariant constraint')} */\n` });
+    expect(runCommentHygieneCheck({ cwd: repo, base: head, head: oversized }).result.violations).toEqual([
+      expect.objectContaining({ code: 'oversized_comment_block', file: path, line: 1 }),
+    ]);
+  });
+
+  test('uses the post-image to keep multiline literals and comments distinct across hunks', () => {
+    const { repo } = repository(null);
+    const js = [
+      'const literal = `outer ${`inner',
+      '// old text',
+      '${ 1 }`} tail',
+      '/* old text */',
+      '`;',
+      'if (literal) /["`]/.test(literal);',
+      'const quoted = "// old text";',
+      '/*',
+      'old text',
+      '*/',
+    ].join('\n');
+    const sh = [
+      '#!/bin/sh',
+      'cat <<EOF',
+      '# old text',
+      'EOF',
+      "cat <<-'EOF'",
+      '\t# old text',
+      '\tEOF',
+      "printf '%s' 'literal",
+      '# old text',
+      "'",
+      'printf "%s\\n" "${#value}" value#old text',
+      'if (( 1 << value )); then',
+      '  echo ok',
+      'fi',
+    ].join('\n');
+    const base = commit(repo, { 'src/example.mjs': js, 'scripts/example.sh': sh });
+    write(repo, {
+      'src/example.mjs': `${js.replaceAll('old text', 'this PR').replace('${ 1 }', '${ 1 /* Live repro: note */ }')}\n`,
+      'scripts/example.sh': `${sh.replaceAll('old text', 'this PR')}\nprintf ok # FIXME: later\n`,
+      'src/view.tsx': 'const id = <T,>(value: T) => value;\nconst view = <><p title="// this PR">\n// WP2\n{/* this work package */}\n</p></>;\n',
+    });
+    git(repo, 'add', 'src/view.tsx');
+    const { result } = runCommentHygieneCheck({ cwd: repo, base });
+    expect(result.violations.map(({ code, file, line }) => [code, file, line])).toEqual([
+      ['unowned_todo', 'scripts/example.sh', 15],
+      ['process_archaeology', 'src/example.mjs', 3],
+      ['process_archaeology', 'src/example.mjs', 9],
+      ['process_archaeology', 'src/view.tsx', 4],
+    ]);
+  });
+
+  test('CLI emits the rule envelope and reads the threshold from the base policy', () => {
+    const policyPath = '.ai/harness/policy.json';
+    const policy = (cap: number) => JSON.stringify({ rules: { CommentHygiene: { max_block_lines: cap } } });
+    const { repo, base } = repository(policy(2));
+    const clean = runCli(repo, ['CommentHygiene', '--base', 'HEAD', '--json']);
+    expect(clean.status).toBe(0);
+    expect(JSON.parse(clean.stdout)).toEqual({
+      schema: COMMENT_HYGIENE_RESULT_SCHEMA, rule: RULES.CommentHygiene.id, status: 'pass',
+      checked_files: 0, violations: [], error: null,
+    });
+    const head = commit(repo, { [policyPath]: policy(3), 'scripts/tool.js': lines(3, '// Invariant') });
+    const violation = runCli(repo, ['CommentHygiene', '--base', base, '--head', head, '--json']);
+    expect(violation.status).toBe(1);
+    expect(JSON.parse(violation.stdout)).toMatchObject({
+      status: 'violation', violations: [{ code: 'oversized_comment_block', file: 'scripts/tool.js', line: 1 }], error: null,
+    });
+    const invalid = commit(repo, { [policyPath]: policy(0) });
+    expect(runCommentHygieneCheck({ cwd: repo, base: invalid }).result.error?.code).toBe('policy_invalid');
+    const disabled = commit(repo, { [policyPath]: JSON.stringify({ rules: { CommentHygiene: { enabled: false } } }) });
+    write(repo, { 'src/app.ts': '// this PR\n' });
+    expect(runCommentHygieneCheck({ cwd: repo, base: disabled }).result).toMatchObject({ status: 'skipped', violations: [] });
+  });
+
+  test('returns typed errors for unavailable Git history', () => {
+    const { repo, base } = repository(null);
+    const badBase = runCli(repo, ['CommentHygiene', '--base', 'no-such-ref', '--json']);
+    expect(badBase.status).toBe(2);
+    expect(JSON.parse(badBase.stdout)).toMatchObject({ status: 'error', error: { code: 'base_unavailable' } });
+
+    const shallow = tmpWorkspace('comment-hygiene-shallow');
+    workspaces.push(shallow);
+    git(repo, 'clone', '-q', '--depth', '1', `file://${repo}`, shallow);
+    expect(runCommentHygieneCheck({ cwd: shallow, base }).result).toMatchObject({ status: 'error', error: { code: 'diff_unavailable' } });
   });
 });
