@@ -22,6 +22,8 @@ import {
   cloneImmutableWorkspaceBase,
   cleanupArmHostRoot,
   codexBenchmarkCommand,
+  collectCodexWorkspaceDocPaths,
+  collectControlInstructionDocs,
   computeCodexAblationProjectDocMaxBytes,
   createRunOverlay,
   hashTree,
@@ -43,6 +45,7 @@ import {
   reportByteBindingPath,
   runBoundedProviderProcess,
   runHarnessProfileBenchmark,
+  selectCodexDocInDirectory,
   validateHarnessBenchmarkReport,
   validateHarnessBenchmarkReportByteBinding,
 } from '../scripts/run-harness-profile-benchmark';
@@ -1157,4 +1160,96 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test('applies Codex AGENTS.override.md precedence per directory for control checks and budget measurement', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-codex-override-'));
+    try {
+      const seedDir = join(dir, 'override-seed');
+      const homeDir = join(dir, 'home');
+      cpSync(resolve(ROOT, 'evals/fixtures/harness-regressions'), seedDir, { recursive: true });
+      mkdirSync(join(seedDir, 'docs'), { recursive: true });
+      mkdirSync(join(homeDir, '.codex'), { recursive: true });
+
+      const shadowedSentence = 'Use transaction IDs as the source of truth for retries.';
+      const activeOverrideSentence = 'Use UTC for all documentation timestamps.';
+      writeFileSync(join(seedDir, 'docs/AGENTS.md'), `${shadowedSentence}\n`);
+      writeFileSync(join(seedDir, 'docs/AGENTS.override.md'), `${activeOverrideSentence}\n`);
+      writeFileSync(join(homeDir, '.codex/AGENTS.md'), 'Shadowed global rule.\n');
+      writeFileSync(join(homeDir, '.codex/AGENTS.override.md'), 'Active global override.\n');
+
+      expect(selectCodexDocInDirectory(join(seedDir, 'docs'))).toBe(join(seedDir, 'docs/AGENTS.override.md'));
+      expect(collectCodexWorkspaceDocPaths(seedDir)).toEqual([join(seedDir, 'docs/AGENTS.override.md')]);
+      const controlDocs = collectControlInstructionDocs('codex', seedDir, homeDir);
+      expect(controlDocs.map((doc) => doc.label)).toEqual(['.codex/AGENTS.override.md', 'docs/AGENTS.override.md']);
+
+      const shadowedRulePath = join(dir, 'retries.md');
+      const activeRulePath = join(dir, 'utc.md');
+      writeFileSync(shadowedRulePath, `${shadowedSentence}\n`);
+      writeFileSync(activeRulePath, `${activeOverrideSentence}\n`);
+
+      expect(() => assertAblationRuleAbsentFromControl(controlDocs, loadAblationRule(shadowedRulePath, ROOT))).not.toThrow();
+      expect(() => assertAblationRuleAbsentFromControl(controlDocs, loadAblationRule(activeRulePath, ROOT)))
+        .toThrow('already occurs in control instructions (docs/AGENTS.override.md)');
+
+      // Exact dry-run repro: shadowed docs/AGENTS.md rule produces 8 arms; active override rule is rejected.
+      const baseManifest = JSON.parse(readFileSync(join(ROOT, 'evals/harness/regressions.json'), 'utf-8')) as Record<string, unknown>;
+      const customManifestPath = join(dir, 'override-regressions.json');
+      writeFileSync(customManifestPath, JSON.stringify({ ...baseManifest, seed: seedDir }, null, 2));
+
+      const reportPath = join(dir, 'override-report.json');
+      const report = await runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: customManifestPath,
+        report: reportPath,
+        ablationRule: shadowedRulePath,
+      });
+      expect(report.records).toHaveLength(8);
+      expect(report.profiles).toEqual([...ABLATION_PROFILES]);
+
+      await expect(runHarnessProfileBenchmark({
+        execute: false,
+        scenario: [],
+        manifest: customManifestPath,
+        report: join(dir, 'active-should-fail.json'),
+        ablationRule: activeRulePath,
+      })).rejects.toThrow('already occurs in control instructions (docs/AGENTS.override.md)');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test('injectAblationRuleIntoWorkspace targets root AGENTS.override.md for Codex when present', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-ablation-root-override-'));
+    try {
+      const workspace = join(dir, 'workspace');
+      mkdirSync(workspace, { recursive: true });
+      const shadowedRoot = '# Shadowed root AGENTS.md\n';
+      const activeRoot = '# Active root AGENTS.override.md\n';
+      writeFileSync(join(workspace, 'AGENTS.md'), shadowedRoot);
+      writeFileSync(join(workspace, 'AGENTS.override.md'), activeRoot);
+
+      const rulePath = join(dir, 'rule.md');
+      writeFileSync(rulePath, 'Enforce idempotency keys on all write endpoints.\n');
+      const rule = loadAblationRule(rulePath, ROOT);
+
+      const target = injectAblationRuleIntoWorkspace(workspace, rule, 'codex');
+      expect(target).toBe(join(workspace, 'AGENTS.override.md'));
+      const updatedOverride = readFileSync(join(workspace, 'AGENTS.override.md'), 'utf-8');
+      expect(updatedOverride).toContain(activeRoot.trim());
+      expect(updatedOverride).toContain(`<!-- ablation_rule_sha256: ${rule.sha256} -->`);
+      expect(updatedOverride).toContain('Enforce idempotency keys on all write endpoints.');
+      expect(readFileSync(join(workspace, 'AGENTS.md'), 'utf-8')).toBe(shadowedRoot);
+
+      // Budget measurement counts the active root AGENTS.override.md, not shadowed AGENTS.md.
+      expect(measureCodexProjectDocBytes(workspace)).toBe(Buffer.byteLength(updatedOverride, 'utf-8'));
+
+      // Claude treatment injection targets CLAUDE.md.
+      const claudeTarget = injectAblationRuleIntoWorkspace(workspace, rule, 'claude');
+      expect(claudeTarget).toBe(join(workspace, 'CLAUDE.md'));
+      expect(readFileSync(join(workspace, 'CLAUDE.md'), 'utf-8')).toContain('Enforce idempotency keys on all write endpoints.');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

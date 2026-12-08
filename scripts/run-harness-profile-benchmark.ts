@@ -963,7 +963,7 @@ function prepareProfileBase(
   projectHarnessBase(baseInstallProfile(profile), provider, workspace, home, runtimeArtifact);
   if (profile === 'with-rule') {
     if (!ablationRule) throw new Error('ablation rule missing for with-rule arm');
-    injectAblationRuleIntoWorkspace(workspace, ablationRule);
+    injectAblationRuleIntoWorkspace(workspace, ablationRule, provider);
     const env = isolatedHarnessEnvironment(home);
     run('git', ['add', '.'], workspace, env);
     run('git', ['commit', '-m', 'benchmark ablation rule injection'], workspace, env);
@@ -992,18 +992,40 @@ export function renderAblationRuleBlock(rule: LoadedAblationRule): string {
   ].join('\n');
 }
 
-export function injectAblationRuleIntoWorkspace(workspace: string, rule: LoadedAblationRule): string {
+function isNonEmptyCodexDocFile(filePath: string): boolean {
+  try {
+    if (!statSync(filePath).isFile()) return false;
+    return readFileSync(filePath, 'utf-8').trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+export function selectCodexDocInDirectory(dir: string): string | null {
+  for (const filename of ['AGENTS.override.md', 'AGENTS.md'] as const) {
+    const candidate = join(dir, filename);
+    if (isNonEmptyCodexDocFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+export function injectAblationRuleIntoWorkspace(
+  workspace: string,
+  rule: LoadedAblationRule,
+  provider: BenchmarkProvider = 'codex',
+): string {
   const block = renderAblationRuleBlock(rule);
-  const agentsPath = join(workspace, 'AGENTS.md');
-  const targets = [agentsPath];
+  const codexTarget = selectCodexDocInDirectory(workspace) ?? join(workspace, 'AGENTS.md');
   const claudePath = join(workspace, 'CLAUDE.md');
-  if (existsSync(claudePath)) targets.push(claudePath);
+  const primaryTarget = provider === 'claude' ? claudePath : codexTarget;
+  const targets = new Set<string>([primaryTarget]);
+  if (provider === 'codex' && existsSync(claudePath)) targets.add(claudePath);
   for (const target of targets) {
     const existing = existsSync(target) ? readFileSync(target, 'utf-8') : '';
     const updated = existing.length > 0 ? `${existing.trimEnd()}\n\n${block}` : block;
     writeFileSync(target, updated);
   }
-  return agentsPath;
+  return primaryTarget;
 }
 
 function canonicalizePath(targetPath: string): string {
@@ -1044,16 +1066,14 @@ export function assertAblationOutputsDoNotOverwriteRule(
   }
 }
 
-function collectCodexWorkspaceDocPaths(workspace: string): string[] {
+export function collectCodexWorkspaceDocPaths(workspace: string): string[] {
   const docs: string[] = [];
   const visit = (dir: string): void => {
+    const selected = selectCodexDocInDirectory(dir);
+    if (selected) docs.push(selected);
     for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       if (entry.name === '.git' || entry.name === 'node_modules') continue;
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) visit(full);
-      else if (entry.isFile() && (entry.name === 'AGENTS.md' || entry.name === 'AGENTS.override.md')) {
-        docs.push(full);
-      }
+      if (entry.isDirectory()) visit(join(dir, entry.name));
     }
   };
   if (existsSync(workspace)) visit(workspace);
@@ -1062,8 +1082,8 @@ function collectCodexWorkspaceDocPaths(workspace: string): string[] {
 
 export function measureCodexProjectDocBytes(workspace: string, home?: string): number {
   const paths: string[] = [];
-  const globalAgents = home ? join(home, '.codex', 'AGENTS.md') : undefined;
-  if (globalAgents && existsSync(globalAgents)) paths.push(globalAgents);
+  const globalCodexDoc = home ? selectCodexDocInDirectory(join(home, '.codex')) : null;
+  if (globalCodexDoc) paths.push(globalCodexDoc);
   paths.push(...collectCodexWorkspaceDocPaths(workspace));
   let total = 0;
   for (let index = 0; index < paths.length; index += 1) {
@@ -1082,7 +1102,6 @@ export function computeCodexAblationProjectDocMaxBytes(treatmentDocBytes: number
 
 function estimateDryRunTreatmentDocBytes(root: string, seed: string, rule: LoadedAblationRule): number {
   const workspaceDocs = collectCodexWorkspaceDocPaths(seed);
-  const rootSeedAgents = join(seed, 'AGENTS.md');
   const rootTemplate = join(root, 'assets/templates/root-context.md');
   const globalRulesTemplate = join(root, 'assets/reference-configs/global-working-rules.md');
   let total = 0;
@@ -1095,7 +1114,7 @@ function estimateDryRunTreatmentDocBytes(root: string, seed: string, rule: Loade
     total += readFileSync(docPath).byteLength + (docCount > 0 ? 2 : 0);
     docCount += 1;
   }
-  if (!existsSync(rootSeedAgents) && existsSync(rootTemplate)) {
+  if (selectCodexDocInDirectory(seed) === null && existsSync(rootTemplate)) {
     total += readFileSync(rootTemplate).byteLength + (docCount > 0 ? 2 : 0);
     docCount += 1;
   }
@@ -1122,16 +1141,16 @@ export function assertAblationRuleAbsentFromControl(
   }
 }
 
-function collectControlInstructionDocs(
+export function collectControlInstructionDocs(
   provider: BenchmarkProvider,
   workspace: string,
   home?: string,
 ): Array<{ label: string; content: string }> {
   const docs: Array<{ label: string; content: string }> = [];
   if (provider === 'codex') {
-    const globalAgents = home ? join(home, '.codex', 'AGENTS.md') : undefined;
-    if (globalAgents && existsSync(globalAgents)) {
-      docs.push({ label: '.codex/AGENTS.md', content: readFileSync(globalAgents, 'utf-8') });
+    const globalCodexDoc = home ? selectCodexDocInDirectory(join(home, '.codex')) : null;
+    if (globalCodexDoc) {
+      docs.push({ label: `.codex/${basename(globalCodexDoc)}`, content: readFileSync(globalCodexDoc, 'utf-8') });
     }
     for (const docPath of collectCodexWorkspaceDocPaths(workspace)) {
       docs.push({
@@ -1174,7 +1193,7 @@ function collectDryRunControlInstructionDocs(
         content: readFileSync(docPath, 'utf-8'),
       });
     }
-    if (!existsSync(join(seed, 'AGENTS.md')) && existsSync(rootTemplate)) {
+    if (selectCodexDocInDirectory(seed) === null && existsSync(rootTemplate)) {
       docs.push({ label: 'AGENTS.md (root-context.md)', content: readFileSync(rootTemplate, 'utf-8') });
     }
   } else {
