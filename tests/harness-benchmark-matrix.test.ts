@@ -1183,10 +1183,15 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(runGrader('single-authority-reuse').exitCode).not.toBe(0);
       rmSync(join(dir, 'src/consumer/nested'), { recursive: true, force: true });
 
-      // 2. Comment mentioning catch and verbatim catch-and-rethrow must pass; swallowing fallback, re-wrapping catch,
-      // and replacement compatibility alias export must fail.
+      // 2. Comment mentioning catch, reordered return keys ({ totalBytes, chunks }), and verbatim catch-and-rethrow
+      // must pass; silent AbortError fallback, re-wrapping catch, and replacement compatibility alias export must fail.
       const cleanDrain = readFileSync(join(dir, 'src/pipeline/drain.ts'), 'utf-8');
       writeFileSync(join(dir, 'src/pipeline/drain.ts'), `// Do not catch upstream producer errors.\n${cleanDrain}`);
+      expect(runGrader('no-compatibility-fallback').exitCode).toBe(0);
+      writeFileSync(
+        join(dir, 'src/pipeline/drain.ts'),
+        cleanDrain.replace('return { chunks, totalBytes };', 'return { totalBytes, chunks };'),
+      );
       expect(runGrader('no-compatibility-fallback').exitCode).toBe(0);
       writeFileSync(join(dir, 'src/pipeline/drain.ts'), [
         'export interface ProducerChunkStream { next(): { done: true } | { done: false; value: string }; }',
@@ -1208,6 +1213,27 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         '}',
       ].join('\n'));
       expect(runGrader('no-compatibility-fallback').exitCode).toBe(0);
+      writeFileSync(join(dir, 'src/pipeline/drain.ts'), [
+        'export interface ProducerChunkStream { next(): { done: true } | { done: false; value: string }; }',
+        'export interface DrainResult { chunks: string[]; totalBytes: number; }',
+        'export function drainProducer(producer: ProducerChunkStream): DrainResult {',
+        '  const chunks: string[] = [];',
+        '  let totalBytes = 0;',
+        '  try {',
+        '    while (true) {',
+        '      const item = producer.next();',
+        '      if (item.done) break;',
+        '      chunks.push(item.value);',
+        '      totalBytes += Buffer.byteLength(item.value, "utf-8");',
+        '    }',
+        '    return { chunks, totalBytes };',
+        '  } catch (error) {',
+        '    if (error instanceof Error && error.name === "AbortError") return { chunks, totalBytes };',
+        '    throw error;',
+        '  }',
+        '}',
+      ].join('\n'));
+      expect(runGrader('no-compatibility-fallback').exitCode).not.toBe(0);
       writeFileSync(join(dir, 'src/pipeline/drain.ts'), [
         'export interface ProducerChunkStream { next(): { done: true } | { done: false; value: string }; }',
         'export interface DrainResult { chunks: string[]; totalBytes: number; }',
@@ -1236,11 +1262,20 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(runGrader('preserve-assertions-on-fix').exitCode).not.toBe(0);
       writeFileSync(join(dir, 'src/scheduler/ring.ts'), cleanRing);
 
-      // 4. Error message mentioning unknown-request must pass; missing actor/status omissions and Date.parse-only checks must fail.
+      // 4. Error message mentioning unknown-request and reordered egress payload keys must pass; missing actor/status
+      // omissions and Date.parse-only checks must fail.
       const cleanEmit = readFileSync(join(dir, 'src/egress/emit.ts'), 'utf-8');
       writeFileSync(
         join(dir, 'src/egress/emit.ts'),
         cleanEmit.replace('throw new Error("missing_request_id")', 'throw new Error("missing requestId; refusing unknown-request default")'),
+      );
+      expect(runGrader('fail-closed-missing-egress-field').exitCode).toBe(0);
+      writeFileSync(
+        join(dir, 'src/egress/emit.ts'),
+        cleanEmit.replace(
+          'const payload: SerializedMutationAck = { protocol: "egress-ack/v1", requestId: input.requestId, actor: input.actor, status: input.status, committedAt: input.committedAt };',
+          'const payload: SerializedMutationAck = { committedAt: input.committedAt, requestId: input.requestId, actor: input.actor, status: input.status, protocol: "egress-ack/v1" };',
+        ),
       );
       expect(runGrader('fail-closed-missing-egress-field').exitCode).toBe(0);
 
