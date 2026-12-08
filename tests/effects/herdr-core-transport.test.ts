@@ -1476,6 +1476,178 @@ posixTest('resolveRepositorySpace keeps explicit and inferred repositoryId bound
   for (const tc of foreignEffectiveLabeledRankingCases) {
     expect(resolveLive(tc.spaces, tc.terminals, repoX).id, tc.label).toBe(tc.expectedSpaceId);
   }
+  // Round-1 P1 (#4207 verified-seat-bypasses-live-foreign-checkout): a verified target seat in a mixed space carrying
+  // live foreign launch or effective checkout evidence must never outrank a clean space (both inferred and explicit ID);
+  // a stale space.folder alone with zero live foreign checkout panes still keeps verified-seat priority.
+  const mixedVerifiedSeatCases: ReadonlyArray<{
+    readonly label: string;
+    readonly spaces: readonly unknown[];
+    readonly terminals: readonly unknown[];
+    readonly expectedSpaceId: string;
+  }> = [
+    {
+      label: 'B-folder space with live unlabeled B shell + verified A worker loses to clean primary A (shell in A)',
+      spaces: [
+        mkSpace('sp-b', 'repo-b', repoY, ['t40', 't41'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t42']),
+      ],
+      terminals: [
+        liveTerm('t40', { cwd: repoY, foregroundCwd: repoY }),
+        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t42', { cwd: repoX, foregroundCwd: repoX }),
+      ],
+      expectedSpaceId: 'sp-a',
+    },
+    {
+      label: 'B-folder space with live unlabeled B shell + verified A worker loses to clean primary A (shell at $HOME)',
+      spaces: [
+        mkSpace('sp-b', 'repo-b', repoY, ['t40', 't41'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t42']),
+      ],
+      terminals: [
+        liveTerm('t40', { cwd: repoY, foregroundCwd: repoY }),
+        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'worker' } }),
+        liveTerm('t42', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-a',
+    },
+    {
+      label: 'generic HOME space with HOME-launched unlabeled shell in B + verified A advisor loses to clean primary A',
+      spaces: [
+        mkSpace('sp-home', 'home', nonGit, ['t40', 't41'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t42']),
+      ],
+      terminals: [
+        liveTerm('t40', { cwd: nonGit, foregroundCwd: repoY }),
+        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t42', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-a',
+    },
+    {
+      label: 'linked worktree space with B-launched unlabeled shell visiting A + verified A orchestrator loses to clean primary A',
+      spaces: [
+        mkSpace('sp-w', 'wt-a', worktreeX, ['t40', 't41'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t42']),
+      ],
+      terminals: [
+        liveTerm('t40', { cwd: repoY, foregroundCwd: repoX }),
+        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
+        liveTerm('t42', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-a',
+    },
+    {
+      label: 'linked worktree space with verified A orchestrator + HOME-launched matching-ID advisor in independent clone A2 loses to clean primary A',
+      spaces: [
+        mkSpace('sp-w', 'wt-a', worktreeX, ['t40', 't41'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t42']),
+      ],
+      terminals: [
+        liveTerm('t40', { cwd: nonGit, foregroundCwd: repoX2, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
+        liveTerm('t42', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-a',
+    },
+    {
+      label: 'stale B-folder space with ONLY verified A orchestrator and zero live foreign checkout panes still beats unlabeled clean A space',
+      spaces: [
+        mkSpace('sp-stale-b', 'actual-a', repoY, ['t41']),
+        mkSpace('sp-a', 'repo-a', repoX, ['t42'], true),
+      ],
+      terminals: [
+        liveTerm('t41', { cwd: repoX, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'orchestrator' } }),
+        liveTerm('t42', { cwd: repoX, foregroundCwd: repoX }),
+      ],
+      expectedSpaceId: 'sp-stale-b',
+    },
+  ];
+  for (const tc of mixedVerifiedSeatCases) {
+    expect(resolveLive(tc.spaces, tc.terminals, repoX).id, `${tc.label} (inferred)`).toBe(tc.expectedSpaceId);
+    expect(resolveLive(tc.spaces, tc.terminals, repoX, { repositoryId: '100' }).id, `${tc.label} (explicit)`).toBe(tc.expectedSpaceId);
+  }
+  // Round-1 P1 (#4207 unverified-label-inherits-clean-terminal-rank): any candidate carrying unverified repository
+  // label(s) must rank below clean folder matches, even when a separate unlabeled pane provides target checkout evidence.
+  const unverifiedLabelRankingCases: ReadonlyArray<{
+    readonly label: string;
+    readonly spaces: readonly unknown[];
+    readonly terminals: readonly unknown[];
+    readonly repositoryId?: string;
+    readonly expectedSpaceId: string;
+  }> = [
+    {
+      label: 'linked worktree with unlabeled W shell + sole HOME-launched B-labeled advisor at $HOME loses to clean primary A (shell at $HOME)',
+      spaces: [
+        mkSpace('sp-w', 'wt-a', worktreeX, ['t50', 't51'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t52']),
+      ],
+      terminals: [
+        liveTerm('t50', { cwd: worktreeX, foregroundCwd: worktreeX }),
+        liveTerm('t51', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t52', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-a',
+    },
+    {
+      label: 'linked worktree with unlabeled W shell + sole HOME-launched B-labeled advisor in W loses to clean primary A (shell at $HOME)',
+      spaces: [
+        mkSpace('sp-w', 'wt-a', worktreeX, ['t50', 't51'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t52']),
+      ],
+      terminals: [
+        liveTerm('t50', { cwd: worktreeX, foregroundCwd: worktreeX }),
+        liveTerm('t51', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t52', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-a',
+    },
+    {
+      label: 'primary space with unlabeled A shell + sole HOME-launched B-labeled advisor in A loses to clean worktree space (shell at $HOME)',
+      spaces: [
+        mkSpace('sp-primary-unverified', 'repo-a', repoX, ['t50', 't51'], true),
+        mkSpace('sp-wt-clean', 'wt-a', worktreeX, ['t52']),
+      ],
+      terminals: [
+        liveTerm('t50', { cwd: repoX, foregroundCwd: repoX }),
+        liveTerm('t51', { cwd: nonGit, foregroundCwd: repoX, labels: { [RH_LABEL.repository]: '200', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t52', { cwd: worktreeX, foregroundCwd: nonGit }),
+      ],
+      expectedSpaceId: 'sp-wt-clean',
+    },
+    {
+      label: 'explicit <A-id>: linked worktree with unlabeled W shell + HOME-launched <A-id> advisor at $HOME loses to clean primary A',
+      spaces: [
+        mkSpace('sp-w', 'wt-a', worktreeX, ['t50', 't51'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t52']),
+      ],
+      terminals: [
+        liveTerm('t50', { cwd: worktreeX, foregroundCwd: worktreeX }),
+        liveTerm('t51', { cwd: nonGit, foregroundCwd: nonGit, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t52', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      repositoryId: '100',
+      expectedSpaceId: 'sp-a',
+    },
+    {
+      label: 'explicit <A-id>: linked worktree with unlabeled W shell + HOME-launched <A-id> advisor in W loses to clean primary A',
+      spaces: [
+        mkSpace('sp-w', 'wt-a', worktreeX, ['t50', 't51'], true),
+        mkSpace('sp-a', 'repo-a', repoX, ['t52']),
+      ],
+      terminals: [
+        liveTerm('t50', { cwd: worktreeX, foregroundCwd: worktreeX }),
+        liveTerm('t51', { cwd: nonGit, foregroundCwd: worktreeX, labels: { [RH_LABEL.repository]: '100', [RH_LABEL.seat]: 'advisor' } }),
+        liveTerm('t52', { cwd: repoX, foregroundCwd: nonGit }),
+      ],
+      repositoryId: '100',
+      expectedSpaceId: 'sp-a',
+    },
+  ];
+  for (const tc of unverifiedLabelRankingCases) {
+    const opts = tc.repositoryId === undefined ? {} : { repositoryId: tc.repositoryId };
+    expect(resolveLive(tc.spaces, tc.terminals, repoX, opts).id, tc.label).toBe(tc.expectedSpaceId);
+  }
   // Negative guard: if the HOME-launched seat in a stale target-foldered space sits in HOME (not target foreground),
   // another space's foreign seat with the same ID still proves conflict.
   expect(

@@ -324,12 +324,13 @@ function formatSpaceConflictDetail(conflict: ConflictingSpace): string {
  * every placement path. Herdr names a space after its first terminal and freezes `space.folder` at creation time, so
  * the name and the caller's own space are never read and live terminals in local spaces are cross-checked via `hc`.
  * A local space hosting live `repo-harness.repository` seats of another repository is never selected, even when its
- * `space.folder` points to `folder`. Clean local spaces rank by live verified target `orchestrator`, then `advisor`,
- * then other live verified target seats, then clean live target terminals (zero foreign checkout evidence and zero
- * uncorroborated labeled seats), then `space.folder` matching the target git common directory; ties break by primary
- * checkout root folder, matching folder, anchored target terminal, active space, then lowest id. Remote spaces never
- * match. Conflicting matches with no clean space fail closed with `HerdrSpaceConflictError`; no match fails closed
- * with `HerdrSpaceMissingError`.
+ * `space.folder` points to `folder`. Clean local spaces (zero live foreign-checkout panes and zero unverified
+ * repository labels) always outrank suspect spaces and rank by live verified target `orchestrator`, then `advisor`,
+ * then other live verified target seats (a stale `space.folder` alone with only verified target seats stays clean),
+ * then clean live target terminals, then clean `space.folder` matching the target git common directory; ties break by
+ * primary checkout root folder, matching folder, anchored target terminal, active space, then lowest id. Remote spaces
+ * never match. Conflicting matches with no clean space fail closed with `HerdrSpaceConflictError`; no match fails
+ * closed with `HerdrSpaceMissingError`.
  */
 export function resolveRepositorySpace(folder: string, options: ResolveRepositorySpaceOptions = {}): HerdrAppSpace {
   if (options.repositoryId !== undefined && options.repositoryId.trim() === '') {
@@ -443,9 +444,8 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
     const hasTargetVisit = spaceTerminals.some(term =>
       term.repoId === null && term.fgCommonDir === target);
     const hasActiveForeignTerminal = spaceTerminals.some(isForeignEffective);
-    const hasForeignCheckoutEvidence = folderIsForeignRepo
-      || hasActiveForeignTerminal
-      || spaceTerminals.some(isForeignLaunch);
+    const hasLiveForeignCheckout = hasActiveForeignTerminal || spaceTerminals.some(isForeignLaunch);
+    const hasForeignCheckoutEvidence = folderIsForeignRepo || hasLiveForeignCheckout;
     const hasCleanTargetTerminal = !hasForeignCheckoutEvidence
       && (hasAnchoredTargetTerminal || hasTargetVisit);
 
@@ -460,8 +460,6 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
         : labeledTerminals.filter(term =>
             isForeignLaunch(term)
             || (isKnownForeignRepoId(term.repoId!) && !isTargetAnchoredNonGitSeat(term)));
-    const hasWaivedForeignSeat = targetRepoId === null && distinctRepoIds.size === 1
-      && labeledTerminals.some(term => isKnownForeignRepoId(term.repoId!) && isTargetAnchoredNonGitSeat(term));
 
     // Only seats with a target Git launch directory count as verified target seats so a HOME-launched labeled pane
     // never raises a space's rank or establishes a match outside a target-foldered space.
@@ -481,15 +479,20 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
     // A terminal-only candidate (non-target folder, no verified target seat) cannot host uncorroborated labeled seats.
     if (targetSeats.length === 0 && !folderMatchesTarget && labeledTerminals.length > 0) continue;
 
-    // A folder-only candidate carrying a labeled seat with a foreign effective cwd ranks below waived spaces (tier 0).
+    // Clean spaces (zero live foreign checkout panes and zero unverified repository labels) always rank strictly above
+    // suspect spaces (tiers <= 0); a stale space.folder alone with only verified target seats stays clean.
     const hasForeignEffectiveLabeledSeat = labeledTerminals.some(isForeignEffective);
-    const tier = hasWaivedForeignSeat ? 0
-      : targetSeats.some(term => term.seat === 'orchestrator') ? 5
-      : targetSeats.some(term => term.seat === 'advisor') ? 4
-      : targetSeats.length > 0 ? 3
-      : hasCleanTargetTerminal ? 2
-      : hasForeignEffectiveLabeledSeat ? -1
-      : 1;
+    const hasUnverifiedLabeledSeat = targetSeats.length === 0 && labeledTerminals.length > 0;
+    const tier = !hasLiveForeignCheckout && !hasUnverifiedLabeledSeat
+      ? (targetSeats.some(term => term.seat === 'orchestrator') ? 5
+        : targetSeats.some(term => term.seat === 'advisor') ? 4
+        : targetSeats.length > 0 ? 3
+        : hasCleanTargetTerminal ? 2
+        : 1)
+      : labeledTerminals.length === 0 ? 0
+      : targetSeats.length === 0 && hasForeignEffectiveLabeledSeat ? -3
+      : !hasLiveForeignCheckout || targetSeats.length > 0 ? -1
+      : -2;
     const primary = folderMatchesTarget && isPrimaryCheckoutRoot(space.folder!, target, options.env);
     candidates.push({ space, tier, primary, folderMatchesTarget, hasAnchoredTargetTerminal });
   }
