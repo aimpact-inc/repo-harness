@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { ptr, toArrayBuffer, type Pointer } from 'bun:ffi';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, type spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { registerBot } from '../../src/effects/bot-registry';
 import { formatWindowsSidBytes, readPrivateWindowsAcl, readPrivateWindowsAclAsyncForTests, WindowsPrivateAclInvalidError } from '../../src/effects/git/windows-private-acl';
 import { readSlackReviewThreads, readWindowsAcl, SLACK_REPLY_LIMIT, startSlackReviewCollector } from '../../src/effects/operator/slack-review-collector';
@@ -290,19 +292,30 @@ describe('Dot review collector', () => {
     // Stdout arriving after 'exit' (beyond the removed 50 ms grace) is still accepted on 'close';
     // a response truncated by 'close' fails closed.
     const slackConfigPath = join(env.REPO_HARNESS_HOME!, 'slack.local.json');
-    const delayedGrandchildScript = [
-      'const { spawn } = require("node:child_process");',
-      'const { devNull } = require("node:os");',
-      'const req = JSON.parse(await Bun.stdin.text());',
-      `const payload = JSON.stringify({ ok: true, nonce: req.nonce, acl: ${JSON.stringify(ownerOnly)} }) + "\\n";`,
-      'const gc = spawn(process.execPath, ["--no-env-file", "--config=" + devNull, "-e", "setTimeout(() => process.stdout.write(process.env.ACL_PAYLOAD, () => process.exit(0)), 120)"], { env: { ...process.env, ACL_PAYLOAD: payload }, stdio: ["ignore", "inherit", "ignore"], windowsHide: true });',
-      'gc.unref();',
-      'process.exit(0);',
-    ].join(' ');
     expect(await readPrivateWindowsAclAsyncForTests(slackConfigPath, {
       deadlineMs: 5_000,
       allowNonWindows: true,
-      helperArgv: ['-e', delayedGrandchildScript],
+      spawnChild: (() => {
+        const fakeChild = Object.assign(new EventEmitter(), {
+          pid: 12345,
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          kill: () => true,
+          unref: () => fakeChild,
+        });
+        const reqChunks: Buffer[] = [];
+        fakeChild.stdin.on('data', (chunk: Buffer) => reqChunks.push(chunk));
+        fakeChild.stdin.on('end', () => {
+          const { nonce } = JSON.parse(Buffer.concat(reqChunks).toString('utf8')) as { nonce: string };
+          fakeChild.emit('exit', 0, null);
+          setTimeout(() => {
+            fakeChild.stdout.write(`${JSON.stringify({ ok: true, nonce, acl: ownerOnly })}\n`);
+            fakeChild.stdout.end();
+            fakeChild.emit('close', 0, null);
+          }, 80);
+        });
+        return fakeChild;
+      }) as unknown as typeof spawn,
     })).toEqual(ownerOnly);
     await expect(readSlackReviewThreads({
       env, fetch, platform: 'win32',

@@ -130,6 +130,7 @@ export interface WindowsAclSubprocessOptions {
 export interface WindowsAclChildTestOverrides {
   readonly helperArgv?: readonly string[];
   readonly allowNonWindows?: boolean;
+  readonly spawnChild?: typeof spawn;
 }
 
 const ptrToI32 = { args: ['ptr'], returns: 'i32' } as const;
@@ -500,6 +501,7 @@ function runAclChildAsync(
     readonly signal?: AbortSignal;
     readonly helperArgv?: readonly string[];
     readonly postKillReapMs?: number;
+    readonly spawnChild?: typeof spawn;
   },
 ): Promise<WindowsAclHelperResponse> {
   return new Promise((resolvePromise, reject) => {
@@ -511,7 +513,7 @@ function runAclChildAsync(
     const nonce = randomBytes(16).toString('hex');
     let child: ReturnType<typeof spawn>;
     try {
-      child = spawn(process.execPath, [...buildHelperArgv(options.helperArgv)], {
+      child = (options.spawnChild ?? spawn)(process.execPath, [...buildHelperArgv(options.helperArgv)], {
         cwd: tmpdir(),
         env: windowsAclChildEnv(),
         stdio: ['pipe', 'pipe', 'ignore'],
@@ -727,6 +729,7 @@ async function runReadPrivateWindowsAclAsync(
     deadlineMs,
     signal: options.signal,
     helperArgv: testOverrides?.helperArgv,
+    spawnChild: testOverrides?.spawnChild,
   });
   if (response.ok !== true || !response.acl) {
     throw new Error('Windows ACL helper returned malformed snapshot.');
