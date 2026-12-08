@@ -5,6 +5,7 @@ import { basename, delimiter, join } from 'node:path';
 import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/dispatch';
 import {
   DEEP_EXECUTION_MODE_LINE,
+  DISPATCH_INPUT_VERSION_MARKER,
   FAST_EXECUTION_MODE_LINE,
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
@@ -12,10 +13,10 @@ import {
   extractIssueVerificationCommands,
   isHarnessOwnedDispatchInput,
   matchModuleAdrPaths,
-  redactDispatchVerificationCommand,
   renderDispatchInputDocument,
   withDispatchInputOwnershipMarker,
 } from '../src/core/board/dispatch-input';
+import { redactReviewInputText } from '../src/core/board/review';
 import { ADVISOR_PLAN_HEADER, decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/desk';
@@ -2383,9 +2384,13 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
 
   const doc = renderDispatchInputDocument(input);
   expect(doc).toBe(renderDispatchInputDocument(input));
-  expect(doc.split('\n', 1)[0]).toMatch(/^<!-- repo-harness-dispatch-input:v1 issue=4183 sha256=[0-9a-f]{64} -->$/u);
+  const [line1, line2, ...restLines] = doc.split('\n');
+  expect(line1).toBe(DISPATCH_INPUT_VERSION_MARKER);
+  expect(line2).toMatch(/^<!-- repo-harness-dispatch-input:v1 issue=4183 sha256=[0-9a-f]{64} -->$/u);
   expect(isHarnessOwnedDispatchInput(doc, 4183)).toBe(true);
   expect(isHarnessOwnedDispatchInput(doc, 4184)).toBe(false);
+  expect(isHarnessOwnedDispatchInput(`${DISPATCH_INPUT_VERSION_MARKER}\n${restLines.join('\n')}`, 4183)).toBe(false);
+  expect(isHarnessOwnedDispatchInput(`${line2}\n${restLines.join('\n')}`, 4183)).toBe(false);
   expect(doc).toContain('- Lead issue: #4183');
   expect(doc).toContain('- Bundle issues: #4183, #4184');
   expect(doc).toContain('- Route class: important_deep');
@@ -2477,6 +2482,9 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     });
     expect(started.map(entry => entry.issue)).toEqual([1, 3, 4]);
     const written1 = readFileSync(join(positive.worktree, dispatchInputRelativePath(1)), 'utf8');
+    const [writtenLine1, writtenLine2] = written1.split('\n');
+    expect(writtenLine1).toBe(DISPATCH_INPUT_VERSION_MARKER);
+    expect(writtenLine2).toMatch(/^<!-- repo-harness-dispatch-input:v1 issue=1 sha256=[0-9a-f]{64} -->$/u);
     expect(isHarnessOwnedDispatchInput(written1, 1)).toBe(true);
     expect(written1).toContain('Implement #1.');
     expect(written1).toContain('https://github.com/o/r/issues/1#issuecomment-100');
@@ -2549,25 +2557,31 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     rmSync(symlinkCase.base, { recursive: true, force: true });
   }
 
-  // Negative 2: pre-existing non-harness file at .repo-harness/dispatch-input/<leadIssue>.md fails closed with BoardCollectError, releases claim, and does not launch.
+  // Negative 2: pre-existing non-harness file (including version-marker-only without valid SHA-256 header) fails closed with BoardCollectError, releases claim, and does not launch.
   const collisionCase = makeLinkedWorktree();
   try {
     const target = join(collisionCase.worktree, dispatchInputRelativePath(1));
     mkdirSync(join(collisionCase.worktree, '.repo-harness', 'dispatch-input'), { recursive: true });
-    writeFileSync(target, '# user-owned local notes\n', 'utf8');
-    const posted: string[] = [];
-    let launched = false;
-    await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: collisionCase.primary }, {
-      startWorktree: () => ({ path: collisionCase.worktree, branch: 'feat/1' }),
-      comment: (_issue, body) => { posted.push(body); return 'https://github.com/o/r/issues/1#issuecomment-2'; },
-      resolveSpace: () => ({ id: 's1', tabs: [] }),
-      placePane: () => { launched = true; },
-      launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
-    })).rejects.toBeInstanceOf(BoardCollectError);
-    expect(launched).toBe(false);
-    expect(readFileSync(target, 'utf8')).toBe('# user-owned local notes\n');
-    expect(posted).toHaveLength(2);
-    expect(posted[1]).toContain('Claim: https://github.com/o/r/issues/1#issuecomment-2\nStatus: released');
+    for (const [label, seed] of [
+      ['plain user notes', '# user-owned local notes\n'],
+      ['version marker without SHA-256 header', `${DISPATCH_INPUT_VERSION_MARKER}\n# user-owned local notes\n`],
+      ['SHA-256 header without version marker', `${withDispatchInputOwnershipMarker(1, '# stale\n').split('\n').slice(1).join('\n')}`],
+    ] as const) {
+      writeFileSync(target, seed, 'utf8');
+      const posted: string[] = [];
+      let launched = false;
+      await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: collisionCase.primary }, {
+        startWorktree: () => ({ path: collisionCase.worktree, branch: 'feat/1' }),
+        comment: (_issue, body) => { posted.push(body); return 'https://github.com/o/r/issues/1#issuecomment-2'; },
+        resolveSpace: () => ({ id: 's1', tabs: [] }),
+        placePane: () => { launched = true; },
+        launch: async () => ({ argv: ['agent'], tab: '#1', runtime: 'claude' }),
+      }), label).rejects.toBeInstanceOf(BoardCollectError);
+      expect(launched, label).toBe(false);
+      expect(readFileSync(target, 'utf8'), label).toBe(seed);
+      expect(posted, label).toHaveLength(2);
+      expect(posted[1], label).toContain('Claim: https://github.com/o/r/issues/1#issuecomment-2\nStatus: released');
+    }
   } finally {
     rmSync(collisionCase.base, { recursive: true, force: true });
   }
@@ -2613,45 +2627,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
   }
 });
 
-test('dispatch-input redacts .netrc passwords across body/comments/parent and preserves bundled sections after quoted shell assignments (#4183 R1)', async () => {
-  expect(redactDispatchVerificationCommand('API_TOKEN="dummy" bun run check:type')).toBe('API_TOKEN=[REDACTED] bun run check:type');
-  expect(redactDispatchVerificationCommand("API_TOKEN='a b' SECRET_KEY=\"x\\\"y\" bun test --timeout 60000")).toBe(
-    'API_TOKEN=[REDACTED] SECRET_KEY=[REDACTED] bun test --timeout 60000',
-  );
-  expect(redactDispatchVerificationCommand('API_TOKEN=unquoted_secret bun run check:type')).toBe('API_TOKEN=[REDACTED] bun run check:type');
-  expect(redactDispatchVerificationCommand('curl -H "X-API-Key: header-secret" https://example.invalid')).toBe(
-    'curl -H "X-API-Key: [REDACTED]" https://example.invalid',
-  );
-  // P1-dispatch-command-substitution-secret: consume complete $(), backtick, ${}, $'...', and nested/unclosed substitutions as one assignment value.
-  expect(redactDispatchVerificationCommand("API_TOKEN=$(printf '%s' 'synthetic-secret') bun run check:type")).toBe(
-    'API_TOKEN=[REDACTED] bun run check:type',
-  );
-  expect(redactDispatchVerificationCommand("API_TOKEN=$(echo \"$(printf '%s' 'nested-secret')\") bun run check:type")).toBe(
-    'API_TOKEN=[REDACTED] bun run check:type',
-  );
-  expect(redactDispatchVerificationCommand("API_TOKEN=\"$(printf '%s' \"nested dq secret\")\" bun run check:type")).toBe(
-    'API_TOKEN=[REDACTED] bun run check:type',
-  );
-  expect(redactDispatchVerificationCommand("API_TOKEN=`printf '%s' 'backtick-secret'` bun run check:type")).toBe(
-    'API_TOKEN=[REDACTED] bun run check:type',
-  );
-  expect(redactDispatchVerificationCommand('API_TOKEN=${TOKEN:-"param-secret"} bun run check:type')).toBe(
-    'API_TOKEN=[REDACTED] bun run check:type',
-  );
-  expect(redactDispatchVerificationCommand("API_TOKEN=${TOKEN:-$(printf '%s' 'sub-in-param')} bun run check:type")).toBe(
-    'API_TOKEN=[REDACTED] bun run check:type',
-  );
-  expect(redactDispatchVerificationCommand("API_TOKEN=$(case x in a) printf '%s' 'case-secret';; esac) bun run check:type")).toBe(
-    'API_TOKEN=[REDACTED] bun run check:type',
-  );
-  expect(redactDispatchVerificationCommand("API_TOKEN=$'ansi\\'secret' bun run check:type")).toBe(
-    'API_TOKEN=[REDACTED] bun run check:type',
-  );
-  expect(redactDispatchVerificationCommand("API_TOKEN=$(printf '%s' 'unclosed-secret' bun run check:type")).toBe(
-    'API_TOKEN=[REDACTED]',
-  );
-
-  // P1-dispatch-netrc-password + P1-dispatch-redaction-truncates-brief end-to-end through executeDispatch on a bundled unit.
+test('dispatch-input delegates secret redaction exclusively to canonical redactReviewInputText across body, verification, comments, parent decisions, and holds (#4183)', async () => {
   const capturedDocs: string[] = [];
   const bundlePlanComment = comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
     protocol: 3,
@@ -2679,6 +2655,13 @@ test('dispatch-input redacts .netrc passwords across body/comments/parent and pr
     repair_candidates: [],
   };
   const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: bundleParent });
+  const parentDecisionBody = [
+    'repo-harness decision',
+    'Re: parent',
+    'Decision: reject machine example.invalid login alice password synthetic-parent-netrc and Authorization: Bearer parent-bearer-secret',
+    'Why: I1 redaction parity',
+    'Applies to: #101, #102',
+  ].join('\n');
   const parentComments = {
     truncated: false,
     comments: [
@@ -2686,16 +2669,32 @@ test('dispatch-input redacts .netrc passwords across body/comments/parent and pr
         url: 'https://github.com/o/r/issues/10#issuecomment-801',
         created_at: '2026-12-09T01:00:00Z',
         author_association: 'OWNER',
-        body: [
-          'repo-harness decision',
-          'Re: parent',
-          'Decision: reject machine example.invalid login alice password synthetic-parent-netrc and run API_TOKEN="parent-dummy" bun run check:type',
-          'Why: I1 redaction parity',
-          'Applies to: #101, #102',
-        ].join('\n'),
+        body: parentDecisionBody,
       },
     ],
   };
+  const childCommentBody = [
+    'Note with .netrc stanza:',
+    'machine example.invalid',
+    'login alice',
+    'password synthetic-child-netrc',
+    '',
+    'Set API_TOKEN="comment-dummy"',
+    '',
+    'Trailing comment paragraph stays intact.',
+  ].join('\n');
+  const issue101VerifyCmd = 'API_TOKEN="dummy" bun run check:type';
+  const issue101CurlCmd = 'curl -u alice:curl-secret https://example.invalid';
+  const issue101Body = [
+    '## Goal',
+    'First bundled child body text.',
+    'machine example.invalid login alice password synthetic-body-netrc',
+    'Token literal: ghp_abcdefghijklmnopqrstuvwxyz123456',
+    '',
+    '## Acceptance',
+    `- Verify: \`${issue101VerifyCmd}\``,
+    `- Test: \`${issue101CurlCmd}\``,
+  ].join('\n');
 
   const started = await executeDispatch(plan, { ...context, parent_comments: parentComments }, {
     startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
@@ -2706,19 +2705,7 @@ test('dispatch-input redacts .netrc passwords across body/comments/parent and pr
           status: 'observed',
           issue: 101,
           title: 'First bundled child',
-          body: [
-            '## Goal',
-            'First bundled child body text.',
-            'machine example.invalid login alice password synthetic-body-netrc',
-            '',
-            '## Acceptance',
-            '- Verify: `API_TOKEN="dummy" bun run check:type`',
-            '- Test: `API_TOKEN=$(printf \'%s\' \'synthetic-subshell-secret\') bun run check:type`',
-            '- Keep subsequent acceptance bullets intact.',
-            '',
-            '## Out of scope',
-            '- Keep #101 out-of-scope intact.',
-          ].join('\n'),
+          body: issue101Body,
           comments: {
             truncated: false,
             comments: [
@@ -2726,16 +2713,7 @@ test('dispatch-input redacts .netrc passwords across body/comments/parent and pr
                 url: 'https://github.com/o/r/issues/101#issuecomment-901',
                 created_at: '2026-12-09T01:05:00Z',
                 author_association: 'OWNER',
-                body: [
-                  'Note with .netrc stanza:',
-                  'machine example.invalid',
-                  'login alice',
-                  'password synthetic-child-netrc',
-                  '',
-                  'Set API_TOKEN="comment-dummy" locally before running tests.',
-                  '',
-                  'Trailing comment paragraph stays intact.',
-                ].join('\n'),
+                body: childCommentBody,
               },
             ],
           },
@@ -2760,37 +2738,40 @@ test('dispatch-input redacts .netrc passwords across body/comments/parent and pr
   expect(started.map(entry => entry.issue)).toEqual([101, 102]);
   expect(capturedDocs).toHaveLength(1);
   const doc = capturedDocs[0]!;
+  expect(isHarnessOwnedDispatchInput(doc, 101)).toBe(true);
   for (const secret of [
     'synthetic-body-netrc',
     'synthetic-child-netrc',
     'synthetic-parent-netrc',
-    'synthetic-subshell-secret',
+    'parent-bearer-secret',
+    'ghp_abcdefghijklmnopqrstuvwxyz123456',
+    'curl-secret',
     '"dummy"',
     'hold-dummy',
-    'parent-dummy',
     'comment-dummy',
   ]) {
     expect(doc).not.toContain(secret);
   }
-  expect(doc).toContain('machine example.invalid login alice password [REDACTED]');
-  expect(doc).toContain('password [REDACTED]');
-  expect(doc).toContain('- #103: waits for API_TOKEN=[REDACTED] confirmation');
-  expect(doc).toContain('- #101: `API_TOKEN=[REDACTED] bun run check:type`');
+  // Exact parity with canonical `redactReviewInputText` per source field, with field isolation preserving bundled siblings.
+  expect(doc).toContain(`- #103: ${redactReviewInputText('waits for API_TOKEN="hold-dummy" confirmation')}`);
+  expect(doc).toContain(`- #101: \`${redactReviewInputText(issue101VerifyCmd).trim()}\``);
+  expect(doc).toContain(`- #101: \`${redactReviewInputText(issue101CurlCmd).trim()}\``);
   expect(doc).toContain('- #102: `bun run check:state-boundaries`');
+  expect(doc).toContain(redactReviewInputText(issue101Body).trim());
+  expect(doc).toContain('machine example.invalid login alice password [REDACTED]');
+  expect(doc).toContain('Authorization: [REDACTED]');
+  expect(doc).toContain('ghp_[REDACTED]');
+  expect(doc).toContain('Set API_TOKEN=[REDACTED]');
+  expect(doc).toContain('Trailing comment paragraph stays intact.');
   expect(doc).toContain('## Bundle Issues');
   expect(doc).toContain('### Issue #101: First bundled child');
-  expect(doc).toContain('First bundled child body text.');
-  expect(doc).toContain('- Keep subsequent acceptance bullets intact.');
-  expect(doc).toContain('- Keep #101 out-of-scope intact.');
-  expect(doc).toContain('Set API_TOKEN=[REDACTED] locally before running tests.');
-  expect(doc).toContain('Trailing comment paragraph stays intact.');
   expect(doc).toContain('### Issue #102: Second bundled child');
   expect(doc).toContain('Second bundled child body text.');
   expect(doc).toContain('Why: I1 redaction parity');
 });
 
-test('dispatch-input validates comment authority, AST verification extraction, and YAML ADR frontmatter (#4183 R1 P2)', () => {
-  // P2-dispatch-adr-frontmatter: quoted appliesTo keys and multiline flow lists parse identically to YAML frontmatter.
+test('dispatch-input validates comment authority, AST verification extraction with globs, and YAML ADR frontmatter (#4183)', () => {
+  // Quoted appliesTo keys and multiline flow lists parse identically to YAML frontmatter.
   const quotedKeyAdr = '---\nschemaVersion: archcontext.adr/v1\n"appliesTo":\n  - capability.organization.board\n---\n# Quoted\n';
   const multilineFlowAdr = [
     '---',
@@ -2815,7 +2796,17 @@ test('dispatch-input validates comment authority, AST verification extraction, a
     'docs/adr/ADR-0011-flow.md',
   ]);
 
-  // P2-dispatch-verification-extraction: label + fenced shell block extracted; list-nested fences and HTML comments ignored.
+  // AST verification extraction: label + fenced shell block extracted, unquoted shell globs preserved, list-nested fences and HTML comments ignored.
+  expect(extractIssueVerificationCommands([
+    '- Verify: bun test tests/unit/*.test.ts tests/cli/*.test.ts',
+    '- **Verify:** bun test tests/**/*.test.ts src/**/*.ts',
+    '- Test: bun test tests/unit/_a_ _b_',
+  ].join('\n'))).toEqual([
+    'bun test tests/unit/*.test.ts tests/cli/*.test.ts',
+    'bun test tests/**/*.test.ts src/**/*.ts',
+    'bun test tests/unit/_a_ _b_',
+  ]);
+
   const mdBody = [
     '<!--',
     'Test: fake-in-html-comment',
@@ -2836,15 +2827,17 @@ test('dispatch-input validates comment authority, AST verification extraction, a
     '',
     '- **Verify:**',
     '  ```sh',
-    '  API_TOKEN="dummy" bun run test:files tests/board-dispatch.test.ts',
+    '  bun run test:files tests/board-dispatch.test.ts',
     '  ```',
+    '- Verify: bun test tests/unit/*.test.ts tests/cli/*.test.ts',
   ].join('\n');
   expect(extractIssueVerificationCommands(mdBody)).toEqual([
     'bun run check:type',
-    'API_TOKEN="dummy" bun run test:files tests/board-dispatch.test.ts',
+    'bun run test:files tests/board-dispatch.test.ts',
+    'bun test tests/unit/*.test.ts tests/cli/*.test.ts',
   ]);
 
-  // P2-dispatch-comment-authority: validate child decision/scope-change fields + bundle coverage and mark unverified/advisor authority.
+  // Validate child decision/scope-change fields + bundle coverage and mark unverified/advisor authority.
   const doc = renderDispatchInputDocument({
     parent: 4180,
     lead_issue: 4183,
@@ -2935,447 +2928,9 @@ test('dispatch-input validates comment authority, AST verification extraction, a
 
   const verifySection = doc.slice(doc.indexOf('## Verification Commands'), doc.indexOf('## Bundle Issues'));
   expect(verifySection).toContain('- #4183: `bun run check:type`');
-  expect(verifySection).toContain('- #4183: `API_TOKEN=[REDACTED] bun run test:files tests/board-dispatch.test.ts`');
+  expect(verifySection).toContain('- #4183: `bun run test:files tests/board-dispatch.test.ts`');
+  expect(verifySection).toContain('- #4183: `bun test tests/unit/*.test.ts tests/cli/*.test.ts`');
+  expect(verifySection).not.toContain('tests/unit/.test.ts');
   expect(verifySection).not.toContain('fake-in-html-comment');
   expect(verifySection).not.toContain('fake-in-list-fence');
-});
-
-test('dispatch-input preserves sections after unmatched prose expansions, redacts heredoc substitutions in verification and body, and keeps verification globs (#4183)', async () => {
-  // (1) P1-dispatch-prose-expansion-truncates-issue: unmatched `${` / `$(` inside closed quoted prose never truncates subsequent sections.
-  // (2) P1-dispatch-heredoc-credential-fragment: here-documents inside `$(...)` / backticks consume through their closing delimiter in both verification and body copies.
-  // (3) P2-dispatch-verification-globs: unquoted Markdown verification commands preserve literal `*`, `**`, and `_` glob punctuation.
-  const heredocCases: readonly (readonly [string, string, string])[] = [
-    ['quoted EOF heredoc', "DEMO_PASSWORD=$(cat <<'EOF'\ndemo) example_value_tail\nEOF\n) bun run check:type", 'DEMO_PASSWORD=[REDACTED] bun run check:type'],
-    ['tab-stripped heredoc', "DEMO_PASSWORD=$(cat <<-'EOF'\n\tdemo) tab_tail\n\tEOF\n) bun run check:type", 'DEMO_PASSWORD=[REDACTED] bun run check:type'],
-    ['double-quoted + escaped multi-heredoc + comment', "# don't stop\nDEMO_PASSWORD=$(cat <<\"A\" <<\\B # comment )\nsec1) tail1\nA\nsec2) tail2\nB\n) bun run check:type", "# don't stop\nDEMO_PASSWORD=[REDACTED] bun run check:type"],
-    ['backtick heredoc', "DEMO_PASSWORD=`cat <<'EOF'\ndemo` bt_tail\nEOF\n` bun run check:type", 'DEMO_PASSWORD=[REDACTED] bun run check:type'],
-    ['unterminated heredoc fails closed', "DEMO_PASSWORD=$(cat <<'EOF'\ndemo) leaked_tail\n) bun run check:type", 'DEMO_PASSWORD=[REDACTED]'],
-    ['early ) before heredoc body fails closed', "DEMO_PASSWORD=$(cat <<'EOF')\ndemo) early_tail\nEOF\nbun run check:type", 'DEMO_PASSWORD=[REDACTED]'],
-    ['arithmetic shift and here-string stay bounded', "DEMO_PASSWORD=$((1 << 2)) API_TOKEN=$(cat <<<'hstr_secret') bun run check:type", 'DEMO_PASSWORD=[REDACTED] API_TOKEN=[REDACTED] bun run check:type'],
-  ];
-  for (const [label, command, expected] of heredocCases) {
-    expect(redactDispatchVerificationCommand(command), label).toBe(expected);
-  }
-
-  expect(extractIssueVerificationCommands([
-    '- Verify: bun test tests/unit/*.test.ts tests/cli/*.test.ts',
-    '- **Verify:** bun test tests/**/*.test.ts src/**/*.ts',
-    '- Test: bun test tests/unit/_a_ _b_',
-  ].join('\n'))).toEqual([
-    'bun test tests/unit/*.test.ts tests/cli/*.test.ts',
-    'bun test tests/**/*.test.ts src/**/*.ts',
-    'bun test tests/unit/_a_ _b_',
-  ]);
-
-  const captured: string[] = [];
-  const started = await executeDispatch(planOf(['route:important_deep']), context, {
-    startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
-    comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-300`,
-    readIssueDocument: issueNumber => ({
-      status: 'observed',
-      issue: issueNumber,
-      title: 'Heredoc, unmatched prose expansion, and globs',
-      body: [
-        'The example value was DEMO_PASSWORD="demo${sample".',
-        'Another prose value was API_TOKEN="demo$(sample".',
-        'Pass `API_KEY`: "backtick-key-secret" via env.',
-        '',
-        'Verify:',
-        '',
-        '```sh',
-        "DEMO_PASSWORD=$(cat <<'EOF'",
-        'demo) example_value_tail',
-        'EOF',
-        ') bun run check:type',
-        '```',
-        '',
-        'Bare snippet:',
-        "SECRET_TOKEN=$(cat <<'END'",
-        'bare) bare_value_tail',
-        'END',
-        ') bun run check:cli-manifest',
-        '',
-        '## Acceptance',
-        '- Keep the existing storage layout.',
-        '- Verify: bun test tests/unit/*.test.ts tests/cli/*.test.ts',
-        '',
-        '## Out of scope',
-        '- Production schema changes.',
-      ].join('\n'),
-      comments: { truncated: false, comments: [] },
-    }),
-    writeDispatchInputFile: (_worktreePath, leadIssue, content) => {
-      captured.push(content);
-      return `/tmp/wt-${leadIssue}/.repo-harness/dispatch-input/${leadIssue}.md`;
-    },
-    resolveSpace: () => ({ id: 's1', tabs: [] }),
-    placePane: () => {},
-    launch: async () => ({ argv: ['agent'], tab: 'tab', runtime: 'claude' }),
-  });
-
-  expect(started.map(entry => entry.issue)).toEqual([1]);
-  expect(captured).toHaveLength(1);
-  const doc = captured[0]!;
-  expect(isHarnessOwnedDispatchInput(doc, 1)).toBe(true);
-  for (const leaked of ['demo${sample', 'demo$(sample', 'backtick-key-secret', 'demo)', 'example_value_tail', 'bare)', 'bare_value_tail']) {
-    expect(doc).not.toContain(leaked);
-  }
-  expect(doc).toContain('The example value was DEMO_PASSWORD=[REDACTED].');
-  expect(doc).toContain('Another prose value was API_TOKEN=[REDACTED].');
-  expect(doc).toContain('Pass `API_KEY`: [REDACTED] via env.');
-  expect(doc).toContain('SECRET_TOKEN=[REDACTED] bun run check:cli-manifest');
-  expect(doc).toContain('## Acceptance');
-  expect(doc).toContain('- Keep the existing storage layout.');
-  expect(doc).toContain('## Out of scope');
-  expect(doc).toContain('- Production schema changes.');
-
-  const verifySection = doc.slice(doc.indexOf('## Verification Commands'), doc.indexOf('## Bundle Issues'));
-  expect(verifySection).toContain('- #1: `DEMO_PASSWORD=[REDACTED] bun run check:type`');
-  expect(verifySection).toContain('- #1: `bun test tests/unit/*.test.ts tests/cli/*.test.ts`');
-  expect(verifySection).not.toContain('tests/unit/.test.ts');
-
-  const bodySection = doc.slice(doc.indexOf('#### Body'));
-  expect(bodySection).toContain('```sh\nDEMO_PASSWORD=[REDACTED] bun run check:type\n```');
-});
-
-test('dispatch-input redacts bare multiline credentials, unquoted heredoc continuations, curl auth substitutions, and concatenated code credentials (#4183 PR #4208 R1)', async () => {
-  const renderOne = (body: string) => renderDispatchInputDocument({
-    parent: 4180,
-    lead_issue: 4183,
-    bundle_issues: [4183],
-    route_class: 'important_deep',
-    tier: 'medium',
-    branch: 'feat/4183',
-    claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
-    plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
-    issues: [{ status: 'observed', issue: 4183, title: 'R1 redaction', body, comments: { truncated: false, comments: [] } }],
-    adr_paths: [],
-  });
-
-  // Table-driven regression coverage for all 4 P1 findings and every listed sibling.
-  const cases: readonly (readonly [string, string, readonly string[], readonly string[]])[] = [
-    // P1-dispatch-bare-multiline-credential + siblings
-    ['bare literal prefix + heredoc', 'API_TOKEN=prefix$(cat <<EOF\nfixture-secret\nEOF\n) bun test\n\n## Acceptance\n- Keep.', ['API_TOKEN=[REDACTED] bun test', '## Acceptance'], ['fixture-secret']],
-    ['bare single-quoted prefix + heredoc', "API_TOKEN='prefix'$(cat <<EOF\nfixture-secret\nEOF\n) bun test\n\n## Acceptance\n- Keep.", ['API_TOKEN=[REDACTED] bun test', '## Acceptance'], ['fixture-secret']],
-    ['bare double-quoted prefix + heredoc', 'API_TOKEN="prefix"$(cat <<EOF\nfixture-secret\nEOF\n) bun test\n\n## Acceptance\n- Keep.', ['API_TOKEN=[REDACTED] bun test', '## Acceptance'], ['fixture-secret']],
-    ['bare multiline ANSI-C quote', "API_TOKEN=$'line1\nfixture-secret' bun test\n\n## Acceptance\n- Keep.", ['API_TOKEN=[REDACTED] bun test', '## Acceptance'], ['fixture-secret']],
-    ['bare multiline shell array', 'API_TOKEN=(\n  fixture-secret\n) bun test\n\n## Acceptance\n- Keep.', ['API_TOKEN=[REDACTED] bun test', '## Acceptance'], ['fixture-secret']],
-    ['bare incomplete multiline cmd sub', "API_TOKEN=$(\n  printf '%s' 'fixture-secret'\n", ['API_TOKEN=[REDACTED]'], ['fixture-secret']],
-    ['bare incomplete multiline param exp', 'API_TOKEN=${TOKEN:-\n  fixture-secret\n', ['API_TOKEN=[REDACTED]'], ['fixture-secret']],
-    ['bare literal prefix + unclosed double quote', 'API_TOKEN=prefix"unclosed\nfixture-secret\n', ['API_TOKEN=[REDACTED]'], ['fixture-secret']],
-    ['apostrophe prose stays line-bounded', "Set API_TOKEN=alice's-token for testing.\n\n## Acceptance\n- Keep.", ['API_TOKEN=[REDACTED]', '## Acceptance'], ["alice's-token"]],
-    // P1-dispatch-heredoc-line-continuation + siblings
-    ['unquoted heredoc backslash-newline continuation', 'Verify:\n\n```sh\nAPI_TOKEN=$(cat <<EOF\nstart\\\nEOF\nstart) fixture-secret\nEOF\n) bun test\n```\n\n## Acceptance\n- Keep.', ['- #4183: `API_TOKEN=[REDACTED] bun test`', '```sh\nAPI_TOKEN=[REDACTED] bun test\n```', '## Acceptance'], ['fixture-secret']],
-    ['unquoted <<-EOF tab-strip + continuation', 'Verify:\n\n```sh\nAPI_TOKEN=$(cat <<-EOF\n\tstart\\\n\tEOF\n\tstart) fixture-secret\n\tEOF\n) bun test\n```', ['- #4183: `API_TOKEN=[REDACTED] bun test`'], ['fixture-secret']],
-    ['even backslashes before unquoted EOF', 'Verify:\n\n```sh\nAPI_TOKEN=$(cat <<EOF\nstart\\\\\nEOF\n) bun test\n```', ['- #4183: `API_TOKEN=[REDACTED] bun test`'], ['start']],
-    ['quoted heredoc keeps physical matching', "Verify:\n\n```sh\nAPI_TOKEN=$(cat <<'EOF'\nstart\\\nEOF\n) bun test\n```", ['- #4183: `API_TOKEN=[REDACTED] bun test`'], ['start']],
-    // P1-dispatch-curl-credential-substitution + siblings
-    ['curl --user spaced in inline span', '- Verify: `curl --user $(printf %s alice:fixture-secret) https://example.invalid`', ['- #4183: `curl --user [REDACTED] https://example.invalid`', '`curl --user [REDACTED] https://example.invalid`'], ['alice:', 'fixture-secret']],
-    ['curl --user= in fence', 'Verify:\n\n```sh\ncurl --user=$(printf %s alice:fixture-secret) https://example.invalid\n```', ['- #4183: `curl --user=[REDACTED] https://example.invalid`'], ['alice:', 'fixture-secret']],
-    ['curl --proxy-user spaced and =', 'Verify:\n\n```sh\ncurl --proxy-user $(printf %s alice:fixture-secret) --proxy-user=$(printf %s bob:fixture-secret) https://example.invalid\n```', ['curl --proxy-user [REDACTED] --proxy-user=[REDACTED] https://example.invalid'], ['alice:', 'bob:', 'fixture-secret']],
-    ['curl --oauth2-bearer spaced and =', 'Verify:\n\n```sh\ncurl --oauth2-bearer $(printf %s fixture-secret) --oauth2-bearer=$(printf %s fixture-secret) https://example.invalid\n```', ['curl --oauth2-bearer [REDACTED] --oauth2-bearer=[REDACTED] https://example.invalid'], ['fixture-secret']],
-    ['curl -u/-U/-b separated, attached, and combined', 'Verify:\n\n```sh\ncurl -u $(printf %s alice:fixture-secret) -u$(printf %s alice:fixture-secret) -su$(printf %s alice:fixture-secret) -U $(printf %s alice:fixture-secret) -U$(printf %s alice:fixture-secret) -b $(printf %s sid=fixture-secret) -b$(printf %s sid=fixture-secret) --cookie $(printf %s sid=fixture-secret) https://example.invalid\n```', ['curl -u [REDACTED] -u[REDACTED] -su[REDACTED] -U [REDACTED] -U[REDACTED] -b [REDACTED] -b[REDACTED] --cookie [REDACTED] https://example.invalid'], ['alice:', 'fixture-secret']],
-    ['curl backtick and quoted heredoc substitutions', "Verify:\n\n```sh\ncurl --user `printf %s alice:fixture-secret` https://example.invalid\ncurl --user $(cat <<'EOF'\nalice:fixture-secret\nEOF\n) https://example.invalid\n```", ['curl --user [REDACTED] https://example.invalid'], ['alice:', 'fixture-secret']],
-    ['bare curl substitution in prose', 'Run curl --user $(printf %s alice:fixture-secret) https://example.invalid\n\n## Acceptance\n- Keep.', ['curl --user [REDACTED] https://example.invalid', '## Acceptance'], ['alice:', 'fixture-secret']],
-    // P1-dispatch-concatenated-credential + siblings
-    ['fenced JS single-quoted + concat', "```js\nconst PASSWORD='prefix' + 'fixture-secret';\n```\n\n## Acceptance\n- Keep.", ['const PASSWORD=[REDACTED]', '## Acceptance'], ['fixture-secret']],
-    ['inline JS single-quoted + concat', "Example: `const PASSWORD='prefix' + 'fixture-secret';`\n\n## Acceptance\n- Keep.", ['`const PASSWORD=[REDACTED]`', '## Acceptance'], ['fixture-secret']],
-    ['fenced JS double-quoted and empty + concat', '```js\nconst PASSWORD="prefix" + "fixture-secret";\n```\n```js\nconst API_KEY=\'\' + \'fixture-secret\';\n```', ['const PASSWORD=[REDACTED]', 'const API_KEY=[REDACTED]'], ['fixture-secret']],
-    ['fenced multiline trailing and leading + concat', "```js\nconst PASSWORD='prefix' +\n  'fixture-secret';\n```\n```js\nconst API_KEY='prefix'\n  + 'fixture-secret';\n```", ['const PASSWORD=[REDACTED]', 'const API_KEY=[REDACTED]'], ['fixture-secret']],
-    ['fenced adjacent quoted string concat', "```py\nPASSWORD='prefix' 'fixture-secret'\n```", ['PASSWORD=[REDACTED]'], ['fixture-secret']],
-  ];
-
-  for (const [label, body, mustContain, mustNotContain] of cases) {
-    const doc = renderOne(body);
-    for (const expected of mustContain) expect(doc, `${label} missing ${expected}`).toContain(expected);
-    for (const forbidden of mustNotContain) expect(doc, `${label} leaked ${forbidden}`).not.toContain(forbidden);
-  }
-});
-
-test('dispatch-input preserves quoted commands after shell-expanded assignments and redacts curl auth across redirections and quoted options (#4183 PR #4208 R2)', () => {
-  const renderOne = (body: string) => renderDispatchInputDocument({
-    parent: 4180,
-    lead_issue: 4183,
-    bundle_issues: [4183],
-    route_class: 'important_deep',
-    tier: 'medium',
-    branch: 'feat/4183',
-    claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
-    plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
-    issues: [{ status: 'observed', issue: 4183, title: 'R2 redaction', body, comments: { truncated: false, comments: [] } }],
-    adr_paths: [],
-  });
-
-  const cases: readonly (readonly [string, string, readonly string[], readonly string[]])[] = [
-    // P1-dispatch-quoted-command-redaction-regression + siblings
-    [
-      'R2 P1-1 fenced shell expansion + single-quoted command',
-      'Verify:\n\n```sh\nSAMPLE_TOKEN="$(printf \'%s\' ";demo-placeholder")" \'bun\' run check:type\n```\n\n## Acceptance\n- Keep.',
-      ['- #4183: `SAMPLE_TOKEN=[REDACTED] \'bun\' run check:type`', '```sh\nSAMPLE_TOKEN=[REDACTED] \'bun\' run check:type\n```', '## Acceptance'],
-      ['demo-placeholder'],
-    ],
-    [
-      'R2 P1-1 double-quoted command, param expansion, backtick-in-dquote, and literal + quoted command',
-      'Verify:\n\n```sh\nSAMPLE_TOKEN="$(printf \'%s\' ";demo-placeholder")" "bun" run check:type\nAPI_TOKEN="${DEMO_VAL:-;demo-placeholder}" \'bun\' run check:type\nAUTH_TOKEN="`printf \'%s\' ";demo-placeholder"`" \'bun\' run check:type\nSECRET_KEY=";demo-placeholder" \'bun\' run check:type\n```',
-      [
-        'SAMPLE_TOKEN=[REDACTED] "bun" run check:type',
-        'API_TOKEN=[REDACTED] \'bun\' run check:type',
-        'AUTH_TOKEN=[REDACTED] \'bun\' run check:type',
-        'SECRET_KEY=[REDACTED] \'bun\' run check:type',
-      ],
-      ['demo-placeholder'],
-    ],
-    [
-      'R2 P1-1 bare prose shell expansions + quoted command and JS + concat',
-      'Run SAMPLE_TOKEN="$(printf \'%s\' ";demo-placeholder")" \'bun\' run check:type and AUTH_TOKEN="`printf \'%s\' ";demo-placeholder"`" \'bun\' test now.\n\n```js\nconst PASSWORD=\'prefix\' + \'demo-placeholder\';\n```',
-      ['SAMPLE_TOKEN=[REDACTED] \'bun\' run check:type', 'AUTH_TOKEN=[REDACTED] \'bun\' test now.', 'const PASSWORD=[REDACTED]'],
-      ['demo-placeholder'],
-    ],
-    // P1-dispatch-curl-auth-shell-syntax: redirections + siblings
-    [
-      'R2 P1-2a fenced curl 2>/dev/null --user substitution',
-      'Verify:\n\n```sh\ncurl 2>/dev/null --user $(printf %s demo:demo-placeholder) https://example.invalid\n```\n\n## Acceptance\n- Keep.',
-      ['- #4183: `curl 2>/dev/null --user [REDACTED] https://example.invalid`', '```sh\ncurl 2>/dev/null --user [REDACTED] https://example.invalid\n```', '## Acceptance'],
-      ['demo:demo-placeholder', 'demo-placeholder'],
-    ],
-    [
-      'R2 P1-2a curl redirection variants, process substitution, and nested subshells',
-      [
-        'Verify:',
-        '',
-        '```sh',
-        'curl >/dev/null 2>&1 --user $(printf %s demo:demo-placeholder) https://example.invalid',
-        'curl &>/dev/null 0<&3 -u $(printf %s demo:demo-placeholder) https://example.invalid',
-        'curl>/dev/null --user 2>/dev/null $(printf %s demo:demo-placeholder) https://example.invalid',
-        'curl -b <(printf %s "sid=demo-placeholder") https://example.invalid',
-        'sh -c \'curl 2>&1 --user demo:demo-placeholder https://example.invalid\'',
-        'RESP=$(curl 2>/dev/null --user $(printf %s demo:demo-placeholder) https://example.invalid)',
-        '```',
-      ].join('\n'),
-      [
-        'curl >/dev/null 2>&1 --user [REDACTED] https://example.invalid',
-        'curl &>/dev/null 0<&3 -u [REDACTED] https://example.invalid',
-        'curl -b [REDACTED] https://example.invalid',
-        'sh -c \'curl 2>&1 --user [REDACTED] https://example.invalid\'',
-        'RESP=$(curl 2>/dev/null --user [REDACTED] https://example.invalid)',
-      ],
-      ['demo-placeholder'],
-    ],
-    [
-      'R2 P1-2a bare prose and quoted prose curl redirections',
-      'Run curl 2>&1 --user demo:demo-placeholder https://example.invalid now.\nUse "curl 2>/dev/null --user $(printf %s demo:demo-placeholder)" to verify.',
-      ['Run curl 2>&1 --user [REDACTED] https://example.invalid now.', 'Use "curl 2>/dev/null --user [REDACTED]" to verify.'],
-      ['demo-placeholder'],
-    ],
-    // P1-dispatch-curl-auth-shell-syntax: quoted/escaped options + siblings
-    [
-      'R2 P1-2b fenced curl quoted --user= substitution',
-      'Verify:\n\n```sh\ncurl \'--user\'=$(printf %s demo:demo-placeholder) https://example.invalid\n```\n\n## Acceptance\n- Keep.',
-      ['- #4183: `curl \'--user\'=[REDACTED] https://example.invalid`', '```sh\ncurl \'--user\'=[REDACTED] https://example.invalid\n```', '## Acceptance'],
-      ['demo:demo-placeholder', 'demo-placeholder'],
-    ],
-    [
-      'R2 P1-2b quoted/escaped long and short curl auth flags, combined redir, heredoc, and negative boundary',
-      [
-        'Verify:',
-        '',
-        '```sh',
-        'curl "--user"=$(printf %s demo:demo-placeholder) --\'user\'=$(printf %s demo:demo-placeholder) \'--user=\'$(printf %s demo:demo-placeholder) --u\\ser=$(printf %s demo:demo-placeholder) $\'--user\'=$(printf %s demo:demo-placeholder) https://example.invalid',
-        'curl \'-u\' $(printf %s demo:demo-placeholder) "-u" $(printf %s demo:demo-placeholder) -\'u\'$(printf %s demo:demo-placeholder) -s\'u\'$(printf %s demo:demo-placeholder) \'-U\' $(printf %s demo:demo-placeholder) \'-b\' $(printf %s sid=demo-placeholder) https://example.invalid',
-        '\'curl\' 2>/dev/null \'--proxy-user\'=$(printf %s demo:demo-placeholder) \'--oauth2-bearer\'=`printf %s demo-placeholder` \'--cookie\'=$(cat <<\'EOF\'\nsid=demo-placeholder\nEOF\n) https://example.invalid',
-        'curl https://example.invalid && grep -u demo-keep file.txt',
-        '```',
-      ].join('\n'),
-      [
-        'curl "--user"=[REDACTED] --\'user\'=[REDACTED] \'--user=\'[REDACTED] --u\\ser=[REDACTED] $\'--user\'=[REDACTED] https://example.invalid',
-        'curl \'-u\' [REDACTED] "-u" [REDACTED] -\'u\'[REDACTED] -s\'u\'[REDACTED] \'-U\' [REDACTED] \'-b\' [REDACTED] https://example.invalid',
-        '\'curl\' 2>/dev/null \'--proxy-user\'=[REDACTED] \'--oauth2-bearer\'=[REDACTED] \'--cookie\'=[REDACTED] https://example.invalid',
-        'curl https://example.invalid && grep -u demo-keep file.txt',
-      ],
-      ['demo-placeholder'],
-    ],
-    [
-      'R2 P1-2b bare prose quoted curl and quoted option',
-      'Run \'curl\' \'--user\'=$(printf %s demo:demo-placeholder) https://example.invalid now.',
-      ['Run \'curl\' \'--user\'=[REDACTED] https://example.invalid now.'],
-      ['demo-placeholder'],
-    ],
-  ];
-
-  for (const [label, body, mustContain, mustNotContain] of cases) {
-    const doc = renderOne(body);
-    expect(isHarnessOwnedDispatchInput(doc, 4183), `${label} ownership marker`).toBe(true);
-    for (const expected of mustContain) expect(doc, `${label} missing ${expected}`).toContain(expected);
-    for (const forbidden of mustNotContain) expect(doc, `${label} leaked ${forbidden}`).not.toContain(forbidden);
-  }
-});
-
-test('dispatch-input redacts concatenated Python adjacent strings, JS template-literal + chains, and nested curl credentials while keeping quoted shell commands (#4183 PR #4208 R3)', () => {
-  const renderOne = (body: string) => renderDispatchInputDocument({
-    parent: 4180,
-    lead_issue: 4183,
-    bundle_issues: [4183],
-    route_class: 'important_deep',
-    tier: 'medium',
-    branch: 'feat/4183',
-    claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
-    plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
-    issues: [{ status: 'observed', issue: 4183, title: 'R3 redaction', body, comments: { truncated: false, comments: [] } }],
-    adr_paths: [],
-  });
-
-  const cases: readonly (readonly [string, string, readonly string[], readonly string[]])[] = [
-    // P1-dispatch-concatenated-credential-regression: Python adjacent literals + JS template-literal `+` chains + siblings
-    [
-      'R3 P1-1 exact trigger: Verify fenced python adjacent string concat',
-      "Verify:\n\n```python\nPASSWORD='prefix' 'fixture-secret'\n```\n\n## Acceptance\n- Keep.",
-      ['- #4183: `PASSWORD=[REDACTED]`', '```python\nPASSWORD=[REDACTED]\n```', '## Acceptance'],
-      ['fixture-secret'],
-    ],
-    [
-      'R3 P1-1 Python adjacent string siblings (mixed quotes, 3-part, empty-first, prefixed, backslash continuation, trailing comment/next line, prose)',
-      [
-        '```py',
-        'PASSWORD="prefix" \'fixture-secret\'',
-        'API_TOKEN=\'a\' "b" \'fixture-secret\'',
-        "SECRET_KEY='' 'fixture-secret'",
-        "AUTH_TOKEN=r'prefix' r'fixture-secret'",
-        "PASSWD='prefix' \\",
-        "  'fixture-secret'",
-        "DB_PASSWORD='prefix' 'fixture-secret'  # keep comment",
-        'print("keep-next-line")',
-        '```',
-        "Set PASSWORD='prefix' 'fixture-secret'.",
-        '',
-        '## Acceptance',
-        '- Keep.',
-      ].join('\n'),
-      [
-        'PASSWORD=[REDACTED]',
-        'API_TOKEN=[REDACTED]',
-        'SECRET_KEY=[REDACTED]',
-        'AUTH_TOKEN=[REDACTED]',
-        'PASSWD=[REDACTED]',
-        'DB_PASSWORD=[REDACTED]  # keep comment',
-        'print("keep-next-line")',
-        'Set PASSWORD=[REDACTED].',
-        '## Acceptance',
-      ],
-      ['fixture-secret'],
-    ],
-    [
-      'R3 P1-1 JS template-literal + concatenation and siblings',
-      [
-        'Verify:',
-        '',
-        '```js',
-        "const TOKEN=`prefix` + 'fixture-secret';",
-        "const API_KEY=`prefix-${env}` + 'fixture-secret';",
-        "const AUTH_TOKEN=`prefix-${`inner`}` + 'fixture-secret';",
-        "const SECRET_KEY=`line1\nline2` + 'fixture-secret';",
-        "const PASSWD=`prefix` +\n  'fixture-secret';",
-        "const DB_TOKEN=`prefix`\n  + 'fixture-secret';",
-        "const CLIENT_SECRET=`` + 'fixture-secret';",
-        "const ACCESS_TOKEN=`prefix`+ 'fixture-secret';",
-        "const SIGNING_SECRET=`prefix` + parts[0] + 'fixture-secret';",
-        'const KEEP_NEXT = "ok";',
-        '```',
-        "Run const TOKEN=`prefix` + 'fixture-secret';",
-        '',
-        '## Acceptance',
-        '- Keep.',
-      ].join('\n'),
-      [
-        'const TOKEN=[REDACTED]',
-        'const API_KEY=[REDACTED]',
-        'const AUTH_TOKEN=[REDACTED]',
-        'const SECRET_KEY=[REDACTED]',
-        'const PASSWD=[REDACTED]',
-        'const DB_TOKEN=[REDACTED]',
-        'const CLIENT_SECRET=[REDACTED]',
-        'const ACCESS_TOKEN=[REDACTED]',
-        'const SIGNING_SECRET=[REDACTED]',
-        'const KEEP_NEXT = "ok";',
-        'Run const TOKEN=[REDACTED];',
-        '## Acceptance',
-      ],
-      ['fixture-secret'],
-    ],
-    [
-      'R3 P1-1 mixed adjacent + plus and quoted shell commands stay preserved',
-      [
-        '```py',
-        "PASSWORD='prefix' 'mid' + 'fixture-secret'",
-        "API_TOKEN='prefix' + 'mid' 'fixture-secret'",
-        '```',
-        '```sh',
-        'TOKEN="$(printf \'%s\' ";fixture-secret")" \'bun\' run check:type',
-        'SECRET_KEY=";fixture-secret" \'bun\' run check:type',
-        'API_TOKEN="" \'bun\' run check:type',
-        'AUTH_TOKEN="fixture-secret" \'bun\' && echo ok',
-        '```',
-      ].join('\n'),
-      [
-        'PASSWORD=[REDACTED]',
-        'API_TOKEN=[REDACTED]',
-        'TOKEN=[REDACTED] \'bun\' run check:type',
-        'SECRET_KEY=[REDACTED] \'bun\' run check:type',
-        'API_TOKEN="" \'bun\' run check:type',
-        'AUTH_TOKEN=[REDACTED] \'bun\' && echo ok',
-      ],
-      ['fixture-secret'],
-    ],
-    // P1-dispatch-nested-curl-credential: exact trigger + siblings
-    [
-      'R3 P1-2 exact trigger: Verify fenced sh nested curl credential',
-      'Verify:\n\n```sh\ncurl $(curl --user $(printf %s admin:fixture-secret) https://example.invalid/endpoint)\n```\n\n## Acceptance\n- Keep.',
-      [
-        '- #4183: `curl $(curl --user [REDACTED] https://example.invalid/endpoint)`',
-        '```sh\ncurl $(curl --user [REDACTED] https://example.invalid/endpoint)\n```',
-        '## Acceptance',
-      ],
-      ['admin:fixture-secret', 'fixture-secret'],
-    ],
-    [
-      'R3 P1-2 nested curl siblings (outer+inner, triple-nested, backticks, process sub, redir+quoted opt, double-quoted plain, bare prose, negative boundaries)',
-      [
-        'Verify:',
-        '',
-        '```sh',
-        'curl $(curl --user $(printf %s inner:fixture-secret) https://a.invalid) --user $(printf %s outer:fixture-secret) https://b.invalid',
-        'curl --user $(printf %s outer:fixture-secret) $(curl --user $(printf %s inner:fixture-secret) https://a.invalid) https://b.invalid',
-        'curl --user $(curl --user $(printf %s inner:fixture-secret) https://a.invalid) https://b.invalid',
-        'curl $(curl $(curl --user $(printf %s deep:fixture-secret) https://c.invalid) https://b.invalid)',
-        'curl `curl https://a.invalid --user $(printf %s admin:fixture-secret)` https://b.invalid',
-        'curl -d @<(curl --user $(printf %s admin:fixture-secret) https://a.invalid) https://b.invalid',
-        'curl $(curl 2>/dev/null \'--user\'=$(printf %s admin:fixture-secret) https://a.invalid)',
-        'curl --data="$(curl --user admin:fixture-secret https://a.invalid)" https://b.invalid',
-        'curl $(echo https://a.invalid) && grep -u keep-me file.txt',
-        'curl $(curl --user "" https://a.invalid) https://b.invalid',
-        '```',
-        'Run curl $(curl --user $(printf %s inner:fixture-secret) https://a.invalid) --user $(printf %s outer:fixture-secret) https://b.invalid now.',
-      ].join('\n'),
-      [
-        'curl $(curl --user [REDACTED] https://a.invalid) --user [REDACTED] https://b.invalid',
-        'curl --user [REDACTED] $(curl --user [REDACTED] https://a.invalid) https://b.invalid',
-        'curl --user [REDACTED] https://b.invalid',
-        'curl $(curl $(curl --user [REDACTED] https://c.invalid) https://b.invalid)',
-        'curl `curl https://a.invalid --user [REDACTED]` https://b.invalid',
-        'curl -d @<(curl --user [REDACTED] https://a.invalid) https://b.invalid',
-        'curl $(curl 2>/dev/null \'--user\'=[REDACTED] https://a.invalid)',
-        'curl --data="$(curl --user [REDACTED] https://a.invalid)" https://b.invalid',
-        'curl $(echo https://a.invalid) && grep -u keep-me file.txt',
-        'curl $(curl --user "" https://a.invalid) https://b.invalid',
-        'Run curl $(curl --user [REDACTED] https://a.invalid) --user [REDACTED] https://b.invalid now.',
-      ],
-      ['fixture-secret'],
-    ],
-  ];
-
-  for (const [label, body, mustContain, mustNotContain] of cases) {
-    const doc = renderOne(body);
-    expect(isHarnessOwnedDispatchInput(doc, 4183), `${label} ownership marker`).toBe(true);
-    for (const expected of mustContain) expect(doc, `${label} missing ${expected}`).toContain(expected);
-    for (const forbidden of mustNotContain) expect(doc, `${label} leaked ${forbidden}`).not.toContain(forbidden);
-  }
 });
