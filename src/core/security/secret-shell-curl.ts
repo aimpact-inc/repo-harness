@@ -133,6 +133,8 @@ function scanAndDecodeShellWord(
   const rawOffsets: number[] = [];
   let quote: '"' | "'" | null = null;
   let escapedQuote: '"' | "'" | null = null;
+  let escapedQuoteOpenIdx = -1;
+  let escapedQuoteDecodedPos = -1;
   let pendingQuoteStart: number | null = null;
   let curLineEnd = lineEnd;
   let curQuoteIndex = quoteIndex;
@@ -164,6 +166,8 @@ function scanAndDecodeShellWord(
             const next = text[i + 1]!;
             if (next === escapedQuote) {
               escapedQuote = null;
+              escapedQuoteOpenIdx = -1;
+              escapedQuoteDecodedPos = -1;
               pendingQuoteStart = null;
             } else {
               pushChar(next, i);
@@ -216,6 +220,8 @@ function scanAndDecodeShellWord(
       const escOpener = isEscapedQuoteOpener(text, i, curLineEnd, outerQuote, curQuoteIndex);
       if (escOpener !== null) {
         escapedQuote = escOpener;
+        escapedQuoteOpenIdx = i;
+        escapedQuoteDecodedPos = decoded.length;
         if (pendingQuoteStart === null) pendingQuoteStart = i;
         i += 2;
         continue;
@@ -260,6 +266,14 @@ function scanAndDecodeShellWord(
       continue;
     }
     break;
+  }
+
+  // If an escaped quote (`\"` / `\'`) opened but never closed within this token (for example,
+  // a trailing `\` on a later argument triggered `isEscapedQuoteOpener`), keep the literal quote
+  // character in `decoded` so `ABSENT_ASSIGNMENT_VALUE` preserves exact base parity.
+  if (escapedQuote !== null && escapedQuoteDecodedPos >= 0) {
+    decoded = decoded.slice(0, escapedQuoteDecodedPos) + escapedQuote + decoded.slice(escapedQuoteDecodedPos);
+    if (collectOffsets) rawOffsets.splice(escapedQuoteDecodedPos, 0, escapedQuoteOpenIdx);
   }
 
   return { end: i, lineEnd: curLineEnd, quoteIndex: curQuoteIndex, decoded, rawOffsets };
