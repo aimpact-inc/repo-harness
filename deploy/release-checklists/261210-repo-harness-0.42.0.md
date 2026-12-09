@@ -48,7 +48,7 @@
 ## Acceptance environment
 
 - macOS tarball smoke on the owner's Mac mini (macOS 26.5, Bun 1.4.5, Node v24.22.1, npm 11.19.1) at `7320b6ae9`: `bash scripts/check-tarball-install-smoke.sh` passed (`core unpacked size: 17046130 bytes`) with `[tarball-smoke] OK: repo-harness-0.42.0.tgz installs, serves the packaged Operator, and packaged CLI bins start.`
-- Upgrade rehearsal workflow (`probe.yml`, `lane=release-rehearsal`, `runner=ubuntu-latest`): runs on the prep branch after push.
+- Upgrade rehearsal workflow (`probe.yml`, `lane=release-rehearsal`, `runner=ubuntu-latest`) on the prep branch at `40ccaa140`: passed ([run 48377312559](https://github.com/aimpact-inc/repo-harness/actions/runs/48377312559)) with `[rehearsal] OK: 0.41.0 -> 0.42.0`, `TARBALL SERVED repo-harness 0.42.0`, and `[rehearsal] archctx link: 0.19.1 -> 0.19.1`.
 - Consumer architecture smoke: covered by `tests/hook-runtime.test.ts` ("a registry consumer without code facts or a projection manifest gets one architecture line (#850)").
 
 ## Verification
@@ -72,7 +72,7 @@ Local checks ran on 2026-12-10 on macOS 26.5 (Bun 1.4.5, Node v24.22.1, npm 11.1
 
 ## Owner steps
 
-After the prep PR merges, on the owner's host in the repo-harness checkout:
+Prerequisite: a passing upgrade rehearsal (`probe.yml`, `lane=release-rehearsal`, `runner=ubuntu-latest`) is recorded in `## Acceptance environment` above before first publish (`scripts/check-release-upgrade-rehearsal.sh` refuses a candidate that is already on npm). After that rehearsal passes and the prep PR merges, on the owner's host in the repo-harness checkout:
 
 ```
 git fetch origin && RELEASE_REMOTE=origin bash scripts/release-owner-steps.sh run 0.42.0
