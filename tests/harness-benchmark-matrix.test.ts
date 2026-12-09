@@ -243,7 +243,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         category: 'ordinary-feature',
         prompt: 'task',
         expected_paths: [],
-        acceptance_command: 'true',
+        acceptance_command: 'echo HIDDEN_GRADER_SENTINEL',
       };
       for (const profile of BENCHMARK_PROFILES) {
         const armRoot = join(dir, profile);
@@ -261,7 +261,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
           home: realpathSync(home),
           workspaceSha256: hashTree(source),
           homeSha256: hashTree(home),
-        }, layout, scenario);
+        }, layout, scenario, 'claude');
 
         const gitDir = git(layout.workspace, 'rev-parse', '--git-dir').stdout.toString().trim();
         expect(gitDir.includes('.git/worktrees/')).toBe(profile !== 'no-harness');
@@ -271,10 +271,40 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         const dispatchInput = join(layout.workspace, '.repo-harness/dispatch-input/1.md');
         expect(existsSync(dispatchInput)).toBe(profile === 'slim-worker');
         if (profile === 'slim-worker') {
-          expect(readFileSync(dispatchInput, 'utf8')).toContain('<!-- repo-harness:dispatch-input v1 -->');
-          expect(readFileSync(dispatchInput, 'utf8')).toContain('\n\ntask\n\nVerify: `true`');
+          const content = readFileSync(dispatchInput, 'utf8');
+          expect(content).toContain('<!-- repo-harness:dispatch-input v1 -->');
+          expect(content).toContain('- Route class: important_deep');
+          expect(content).toContain('- Execution mode: deep (Tier S)');
+          expect(content).toContain('#### Body\n\ntask\n\n#### Relevant Comments');
+          expect(content).not.toContain('HIDDEN_GRADER_SENTINEL');
           expect(git(layout.workspace, 'status', '--porcelain').stdout.toString()).toBe('');
         }
+      }
+      for (const [provider, expectedRoute, expectedMode] of [
+        ['codex', 'important_fast', 'fast-a (boundary-locked)'],
+        ['pi', 'important_fast', 'fast-a (boundary-locked)'],
+        ['pi-light', 'simple_fast', 'fast-b (strict-bounded)'],
+      ] as const) {
+        const armRoot = join(dir, `slim-${provider}`);
+        const layout = {
+          profile: 'slim-worker' as const,
+          scenario_id: scenario.id,
+          profile_base_id: `slim-${provider}-base`,
+          workspace: join(armRoot, 'workspace'),
+          home: join(armRoot, 'home'),
+        };
+        createRunOverlay({
+          id: layout.profile_base_id,
+          profile: 'slim-worker',
+          workspace: realpathSync(source),
+          home: realpathSync(home),
+          workspaceSha256: hashTree(source),
+          homeSha256: hashTree(home),
+        }, layout, scenario, provider);
+        const content = readFileSync(join(layout.workspace, '.repo-harness/dispatch-input/1.md'), 'utf8');
+        expect(content).toContain(`- Route class: ${expectedRoute}`);
+        expect(content).toContain(`- Execution mode: ${expectedMode}`);
+        expect(content).not.toContain('HIDDEN_GRADER_SENTINEL');
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);

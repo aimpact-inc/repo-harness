@@ -22,7 +22,7 @@ import { readSegmentedLog } from '../src/effects/segmented-log';
 import { dispatchInputRelativePath, isHarnessOwnedDispatchInput, renderDispatchInputDocument } from '../src/core/board/dispatch-input';
 import { MODEL_CATALOG } from '../src/core/board/model-catalog';
 import { claudeLaunch } from '../src/core/board/seat-launch-runtimes';
-import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
+import { DEFAULT_SEATS_CONFIG, type RoutingClass } from '../src/core/board/seats-settings';
 import { MAGPIE_EXTENSION_PATH } from '../src/core/board/seat-pool';
 import { ensureWorktreeInputFile } from '../src/effects/board/worktree-input-file';
 import { piAgentDir } from '../src/effects/pi-agent-dir';
@@ -99,6 +99,13 @@ function isPiProvider(provider: BenchmarkProvider): provider is 'pi' | 'pi-light
 
 function providerBinary(provider: BenchmarkProvider): 'codex' | 'claude' | 'pi' {
   return isPiProvider(provider) ? 'pi' : provider;
+}
+
+/** Map each benchmark provider to its ADR-0006 execution tier route class. */
+export function benchmarkDispatchRouteClass(provider: BenchmarkProvider): RoutingClass {
+  if (provider === 'claude') return 'important_deep';
+  if (provider === 'pi-light') return 'simple_fast';
+  return 'important_fast';
 }
 
 const OPUS_WORKER = DEFAULT_SEATS_CONFIG['worker-opus'];
@@ -1944,7 +1951,12 @@ export function addLinkedArmWorkspace(primary: string, target: string): void {
   run('git', ['worktree', 'add', '--quiet', '-b', 'codex/benchmark', target, 'HEAD'], primary);
 }
 
-export function createRunOverlay(base: PreparedProfileBase, layout: BenchmarkRunLayout, scenario: HarnessScenario): void {
+export function createRunOverlay(
+  base: PreparedProfileBase,
+  layout: BenchmarkRunLayout,
+  scenario: HarnessScenario,
+  provider: BenchmarkProvider = 'codex',
+): void {
   mkdirSync(dirname(layout.workspace), { recursive: true });
   const usesLinkedWorkspace = base.profile !== 'no-harness';
   const primaryWorkspace = usesLinkedWorkspace ? `${layout.workspace}-primary` : layout.workspace;
@@ -1965,11 +1977,12 @@ export function createRunOverlay(base: PreparedProfileBase, layout: BenchmarkRun
       filename: basename(DISPATCH_INPUT),
       harnessMarker: (content) => isHarnessOwnedDispatchInput(content, DISPATCH_ISSUE),
       content: renderDispatchInputDocument({
-        lead_issue: DISPATCH_ISSUE, bundle_issues: [DISPATCH_ISSUE], route_class: 'important_fast', tier: 'low',
+        lead_issue: DISPATCH_ISSUE, bundle_issues: [DISPATCH_ISSUE], route_class: benchmarkDispatchRouteClass(provider), tier: 'low',
         branch: 'codex/benchmark', claim_urls: [], adr_paths: [],
         plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [DISPATCH_ISSUE], holds: [], seat_limits: { worker: 1 } },
+        // Keep the issue body equal to scenario.prompt so hidden grader assertions in acceptance_command never leak to slim-worker.
         issues: [{ status: 'observed', issue: DISPATCH_ISSUE, title: scenario.id,
-          body: `${scenario.prompt}\n\nVerify: \`${scenario.acceptance_command}\``, comments: { truncated: false, comments: [] } }],
+          body: scenario.prompt, comments: { truncated: false, comments: [] } }],
       }),
     });
   }
@@ -2268,7 +2281,7 @@ async function executeRun(
   codexProjectDocMaxBytes?: number,
 ): Promise<BenchmarkRunRecord> {
   const runRoot = dirname(layout.workspace);
-  createRunOverlay(base, layout, scenario);
+  createRunOverlay(base, layout, scenario, provider);
   const workspace = realpathSync(layout.workspace);
   const hostRoot = realpathSync(layout.home);
   const baselineRevision = run('git', ['rev-parse', 'HEAD'], workspace);
