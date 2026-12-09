@@ -9,6 +9,8 @@ import {
   BENCHMARK_PROFILES,
   BENCHMARK_WALL_TIME_BUDGET_MS,
   CODEX_DEFAULT_PROJECT_DOC_MAX_BYTES,
+  STANDARD_BENCHMARK_PROFILES,
+  type HarnessBenchmarkReport,
   addLinkedArmWorkspace,
   assertAblationOutputsDoNotOverwriteRule,
   assertAblationRuleAbsentFromControl,
@@ -266,11 +268,18 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
         expect(existsSync(join(layout.workspace, 'plans/plan-20000101-0000-benchmark.md'))).toBe(false);
         expect(existsSync(join(layout.workspace, 'tasks/contracts/20000101-0000-benchmark.contract.md'))).toBe(false);
         expect(existsSync(join(layout.workspace, '.ai/harness/handoff/resume.md'))).toBe(false);
+        const dispatchInput = join(layout.workspace, '.repo-harness/dispatch-input/1.md');
+        expect(existsSync(dispatchInput)).toBe(profile === 'slim-worker');
+        if (profile === 'slim-worker') {
+          expect(readFileSync(dispatchInput, 'utf8')).toContain('<!-- repo-harness:dispatch-input v1 -->');
+          expect(readFileSync(dispatchInput, 'utf8')).toContain('\n\ntask\n\nVerify: `true`');
+          expect(git(layout.workspace, 'status', '--porcelain').stdout.toString()).toBe('');
+        }
       }
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);
 
-  test('manifest contains the exact 3x9 matrix', () => {
+  test('manifest declares worker support and the exact nine scenarios', () => {
     const manifest = loadHarnessScenarioManifest(join(ROOT, 'evals/harness/scenarios.json'));
     expect(manifest.profiles).toEqual([...BENCHMARK_PROFILES]);
     expect(manifest.scenarios).toHaveLength(9);
@@ -594,6 +603,98 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }, 30_000);
 
+  test('plans the Sol and Opus comparisons offline and validates their per-scenario deltas', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-compare-'));
+    try {
+      const scenario = 'single-file-small-bug';
+      const reportPath = join(dir, 'comparison.json');
+      const execute = (pairs: string) => Bun.spawnSync([
+        process.execPath, 'scripts/run-harness-profile-benchmark.ts', '--dry-run', '--compare', pairs,
+        '--scenario', scenario, '--report', reportPath,
+      ], { cwd: ROOT, env: { ...process.env, PI_CODING_AGENT_DIR: join(dir, 'absent') } });
+      const validate = () => Bun.spawnSync([
+        process.execPath, 'scripts/validate-harness-profile-benchmark.ts', '--report', reportPath,
+      ], { cwd: ROOT });
+      const read = (): HarnessBenchmarkReport => JSON.parse(readFileSync(reportPath, 'utf8'));
+      const solPairs = 'codex:strict-harness,pi:slim-worker';
+      expect(execute(solPairs).exitCode).toBe(0);
+      const sol = read();
+      const commands = sol.records.map((record) => record.command);
+      expect(commands[0]).toEqual(expect.arrayContaining(['codex', 'gpt-6.2-sol', 'model_reasoning_effort="high"']));
+      expect(commands[1]).toEqual(expect.arrayContaining([
+        'pi', '--no-extensions', '--no-prompt-templates', '--no-mcp', '--provider', 'magpie',
+        '--model', 'codex/gpt-6.2-sol', '--thinking', 'high', '<pi-agent-dir>/extensions/magpie.ts',
+      ]));
+      expect(commands[1]!.filter((arg) => arg === '-e')).toHaveLength(2);
+      expect(commands[1]!.at(-1)).toContain('.repo-harness/dispatch-input/1.md');
+      expect(sol.comparison?.interpretation).toContain('complete configurations');
+      expect(sol.comparison?.deltas).toEqual([{
+        scenario_id: scenario, turn_count: null, input_tokens: null, cached_input_tokens: null, pass: null,
+      }]);
+      expect(execute(solPairs).exitCode).toBe(0);
+      expect(read().records.map((record) => record.command)).toEqual(commands);
+      expect(validate().exitCode).toBe(0);
+
+      expect(execute('claude:strict-harness,claude:slim-worker').exitCode).toBe(0);
+      const opus = read();
+      const [baseline, treatment] = opus.records as [typeof opus.records[number], typeof opus.records[number]];
+      expect(baseline.command.slice(-5, -1)).toEqual(['--model', 'opus', '--effort', 'high']);
+      expect(baseline.command).not.toContain('--tools');
+      expect(treatment.command).toEqual(expect.arrayContaining(['--model', 'opus', '--effort', 'high', '--strict-mcp-config', '--tools', 'Bash', 'Read']));
+      for (const tool of ['TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate', 'ToolSearch', 'ListMcpResourcesTool', 'ReadMcpResourceTool']) {
+        expect(treatment.command).not.toContain(tool);
+      }
+      Object.assign(baseline, { status: 'failed', grader_acceptance: 'failed', turn_count: 9, input_tokens: 120, cached_input_tokens: 50 });
+      Object.assign(treatment, { status: 'passed', grader_acceptance: 'passed', turn_count: 5, input_tokens: 80, cached_input_tokens: 60 });
+      const delta = { scenario_id: scenario, turn_count: -4, input_tokens: -40, cached_input_tokens: 10, pass: 1 };
+      opus.comparison!.deltas = [delta];
+      const bindingPath = reportByteBindingPath(reportPath);
+      const binding = JSON.parse(readFileSync(bindingPath, 'utf8'));
+      const writeFixture = () => {
+        const json = JSON.stringify(opus);
+        writeFileSync(reportPath, json);
+        binding.files.json.bytes = Buffer.byteLength(json);
+        binding.files.json.sha256 = `sha256:${createHash('sha256').update(json).digest('hex')}`;
+        writeFileSync(bindingPath, JSON.stringify(binding));
+      };
+      writeFixture();
+      const validated = validate();
+      expect(validated.exitCode).toBe(0);
+      expect(JSON.parse(validated.stdout.toString()).comparison.deltas).toEqual([delta]);
+      delta.turn_count = 0;
+      writeFixture();
+      expect(validate().stderr.toString()).toContain('comparison deltas do not match arm metrics');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  test('invalid pairs exit 2 before spawning a child and live Pi requires the host extension', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'harness-compare-admission-'));
+    try {
+      const reportPath = join(dir, 'comparison.json');
+      const run = (...args: string[]) => Bun.spawnSync([
+        process.execPath, 'scripts/run-harness-profile-benchmark.ts', ...args, '--report', reportPath,
+      ], { cwd: ROOT, env: { ...process.env, PATH: dir, PI_CODING_AGENT_DIR: dir } });
+      const marker = join(dir, 'child-started');
+      for (const executable of ['git', 'pi']) {
+        const path = join(dir, executable);
+        writeFileSync(path, `#!/bin/sh\nprintf started > '${marker}'\n`);
+        chmodSync(path, 0o755);
+      }
+      const invalid = run('--dry-run', '--compare', 'unknown:slim-worker,claude:strict-harness');
+      expect(invalid.exitCode).toBe(2);
+      expect(invalid.stderr.toString()).toContain('invalid --compare provider/profile pair: unknown:slim-worker');
+      const missing = run('--execute', '--compare', 'codex:strict-harness,pi:slim-worker');
+      expect(missing.exitCode).toBe(2);
+      expect(missing.stderr.toString()).toContain('Pi magpie provider extension not found');
+      rmSync(join(dir, 'pi'));
+      const missingBinary = run('--execute', '--compare', 'codex:strict-harness,pi:slim-worker');
+      expect(missingBinary.exitCode).toBe(2);
+      expect(missingBinary.stderr.toString()).toContain('Pi binary not found on PATH');
+      expect(existsSync(marker)).toBe(false);
+      expect(existsSync(reportPath)).toBe(false);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
   test('benchmark runtime evidence reads only the event-level telemetry authority', () => {
     const dir = mkdtempSync(join(tmpdir(), 'harness-event-telemetry-reader-'));
     try {
@@ -634,7 +735,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
       expect(report.provenance.producer).toBe('repo-harness-profile-benchmark');
       expect(report.provenance.profile_base_count).toBe(3);
       expect(report.provenance.arm_count).toBe(27);
-      expect(report.provenance.profile_bases.map((base) => base.profile)).toEqual([...BENCHMARK_PROFILES]);
+      expect(report.provenance.profile_bases.map((base) => base.profile)).toEqual([...STANDARD_BENCHMARK_PROFILES]);
       expect(report.provenance.profile_bases.every((base) => base.workspace_sha256 === null && base.home_sha256 === null)).toBe(true);
       expect(isCompleteBenchmarkMatrix(report.records, loadHarnessScenarioManifest(join(ROOT, 'evals/harness/scenarios.json')).scenarios)).toBe(true);
       expect(isCompleteBenchmarkMatrix([...report.records.slice(0, 26), report.records[0]], loadHarnessScenarioManifest(join(ROOT, 'evals/harness/scenarios.json')).scenarios)).toBe(false);
@@ -655,12 +756,12 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
   test('prepares one immutable base per profile and plans 27 isolated writable arm overlays', () => {
     const manifest = loadHarnessScenarioManifest(join(ROOT, 'evals/harness/scenarios.json'));
     const prepared: string[] = [];
-    const bases = prepareBenchmarkProfiles(BENCHMARK_PROFILES, (profile) => {
+    const bases = prepareBenchmarkProfiles(STANDARD_BENCHMARK_PROFILES, (profile) => {
       prepared.push(profile);
       return `${profile}-base`;
     });
-    const layout = benchmarkRunLayout('/tmp/benchmark-run', BENCHMARK_PROFILES, manifest.scenarios, 'run-1');
-    expect(prepared).toEqual([...BENCHMARK_PROFILES]);
+    const layout = benchmarkRunLayout('/tmp/benchmark-run', STANDARD_BENCHMARK_PROFILES, manifest.scenarios, 'run-1');
+    expect(prepared).toEqual([...STANDARD_BENCHMARK_PROFILES]);
     expect(bases.size).toBe(3);
     expect(layout).toHaveLength(27);
     expect(new Set(layout.map((arm) => arm.profile_base_id)).size).toBe(3);
@@ -754,7 +855,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     const manifest = loadHarnessScenarioManifest('evals/harness/regressions.json');
     expect(manifest.protocol).toBe('repo-harness-profile-benchmark/scenarios/v1');
     expect(manifest.seed).toBe('evals/fixtures/harness-regressions');
-    expect(manifest.profiles).toEqual([...BENCHMARK_PROFILES]);
+    expect(manifest.profiles).toEqual([...STANDARD_BENCHMARK_PROFILES]);
     expect(manifest.scenarios.map((scenario) => scenario.id)).toEqual([
       'single-authority-reuse',
       'no-compatibility-fallback',

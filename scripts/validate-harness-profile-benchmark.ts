@@ -32,6 +32,7 @@ try {
     authoritative: report.authoritative,
     profile_base_count: report.provenance.profile_base_count,
     arm_count: report.provenance.arm_count,
+    ...(report.comparison ? { comparison: report.comparison } : {}),
   })}\n`);
 } catch (error) {
   process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

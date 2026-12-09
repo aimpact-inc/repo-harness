@@ -7,6 +7,7 @@ import { tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { spawnSync } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
+import { isDeepStrictEqual } from 'util';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { acquireExpensiveRunLock } from '../src/effects/expensive-run-lock';
 import { terminateProcessGroup } from '../src/effects/process-group-termination';
@@ -18,17 +19,24 @@ import {
 } from '../src/cli/hook/event-telemetry';
 import { preflightGlobalContextRefresh } from '../src/cli/installer/global-context';
 import { readSegmentedLog } from '../src/effects/segmented-log';
+import { dispatchInputRelativePath, isHarnessOwnedDispatchInput, renderDispatchInputDocument } from '../src/core/board/dispatch-input';
+import { claudeLaunch } from '../src/core/board/seat-launch-runtimes';
+import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
+import { MAGPIE_EXTENSION_PATH } from '../src/core/board/seat-pool';
+import { ensureWorktreeInputFile } from '../src/effects/board/worktree-input-file';
+import { piAgentDir } from '../src/effects/pi-agent-dir';
 
 const ROOT = resolve(import.meta.dir, '..');
 const DEFAULT_MANIFEST = join(ROOT, 'evals/harness/scenarios.json');
 const DEFAULT_REPORT = join(ROOT, 'evals/harness/reports/profile-comparison.json');
 const IMPLICIT_RUNS_DIR = join(ROOT, '.ai/harness/runs');
-export const BENCHMARK_PROFILES = ['no-harness', 'adaptive-lite', 'strict-harness'] as const;
+export const STANDARD_BENCHMARK_PROFILES = ['no-harness', 'adaptive-lite', 'strict-harness'] as const;
+export const BENCHMARK_PROFILES = [...STANDARD_BENCHMARK_PROFILES, 'slim-worker'] as const;
 export type BenchmarkProfile = (typeof BENCHMARK_PROFILES)[number];
 export const ABLATION_PROFILES = ['without-rule', 'with-rule'] as const;
 export type AblationProfile = (typeof ABLATION_PROFILES)[number];
 export type BenchmarkArmProfile = BenchmarkProfile | AblationProfile;
-export const BENCHMARK_PROVIDERS = ['codex', 'claude'] as const;
+export const BENCHMARK_PROVIDERS = ['codex', 'claude', 'pi'] as const;
 export type BenchmarkProvider = (typeof BENCHMARK_PROVIDERS)[number];
 export const BENCHMARK_WALL_TIME_BUDGET_MS = 50 * 60 * 1000;
 export const BENCHMARK_MAX_CONCURRENCY = 2;
@@ -40,11 +48,16 @@ let PRODUCER_TERMINATING = false;
 let PRODUCER_SIGNAL_TERMINATING = false;
 let PRESERVE_EXPENSIVE_RUN_LOCK = false;
 
+const SOL_MODEL = 'gpt-6.2-sol';
+const COMPARISON_EFFORT = 'high';
+const PI_PROVIDER = 'magpie';
+
 const PROVIDER_INVOCATION_SCHEMA = {
   codex: {
     common: ['exec', '--json', '--ephemeral', '--sandbox', 'workspace-write'],
     no_harness: ['--ignore-user-config', '--ignore-rules'],
     harness: ['--dangerously-bypass-hook-trust'],
+    comparison: ['--model', SOL_MODEL, '-c', `model_reasoning_effort=${JSON.stringify(COMPARISON_EFFORT)}`],
   },
   claude: {
     common: [
@@ -53,8 +66,41 @@ const PROVIDER_INVOCATION_SCHEMA = {
     ],
     no_harness: ['--safe-mode'],
     harness: ['--setting-sources', 'project'],
+    comparison: ['--model', 'opus', '--effort', COMPARISON_EFFORT],
+  },
+  pi: {
+    common: [
+      '--mode', 'json', '--no-session', '--no-extensions', '--no-prompt-templates', '--no-mcp',
+      '--provider', PI_PROVIDER, '--model', `codex/${SOL_MODEL}`, '--thinking', COMPARISON_EFFORT,
+    ],
+    no_harness: ['--no-skills', '--no-context-files'],
   },
 } as const;
+
+const OPUS_WORKER = DEFAULT_SEATS_CONFIG['worker-opus'];
+const DISPATCH_ISSUE = 1;
+const DISPATCH_INPUT = dispatchInputRelativePath(DISPATCH_ISSUE);
+
+class BenchmarkUsageError extends Error {}
+
+interface BenchmarkPair {
+  provider: BenchmarkProvider;
+  profile: BenchmarkProfile;
+}
+
+type ComparisonPairs = [BenchmarkPair, BenchmarkPair];
+
+interface BenchmarkComparison {
+  pairs: ComparisonPairs;
+  interpretation: string;
+  deltas: Array<{
+    scenario_id: string;
+    turn_count: number | null;
+    input_tokens: number | null;
+    cached_input_tokens: number | null;
+    pass: number | null;
+  }>;
+}
 
 const INSTALL_PROFILE_INPUTS = ['package.json', 'src/cli', 'assets'] as const;
 
@@ -82,6 +128,8 @@ export interface LoadedAblationRule {
 
 export interface BenchmarkRunRecord {
   run_id: string;
+  provider?: BenchmarkProvider;
+  turn_count?: number | null;
   profile: BenchmarkArmProfile;
   scenario_id: string;
   profile_base_id: string;
@@ -137,6 +185,7 @@ export interface HarnessBenchmarkReport {
   provider_invocation_schema_sha256: string;
   ablation_rule_path?: string;
   ablation_rule_sha256?: string;
+  comparison?: BenchmarkComparison;
   report_byte_binding: string;
   provider_version: string;
   profiles: BenchmarkArmProfile[];
@@ -148,6 +197,7 @@ export interface HarnessBenchmarkReport {
     arm_count: number;
     profile_bases: Array<{
       id: string;
+      provider?: BenchmarkProvider;
       profile: BenchmarkArmProfile;
       workspace_sha256: string | null;
       home_sha256: string | null;
@@ -174,6 +224,12 @@ interface CliOptions {
   manifest: string;
   report: string;
   ablationRule?: string;
+  compare?: ComparisonPairs;
+}
+
+interface BenchmarkArmOptions {
+  comparison: boolean;
+  piExtension?: string;
 }
 
 interface ProviderProcessResult {
@@ -184,8 +240,26 @@ interface ProviderProcessResult {
   timedOut: boolean;
 }
 
+function benchmarkPair(value: string): BenchmarkPair {
+  const [provider, profile, extra] = value.split(':');
+  if (extra !== undefined || !BENCHMARK_PROVIDERS.includes(provider as BenchmarkProvider)
+    || !BENCHMARK_PROFILES.includes(profile as BenchmarkProfile)) {
+    throw new BenchmarkUsageError(`invalid --compare provider/profile pair: ${value || '(empty)'}`);
+  }
+  return { provider: provider as BenchmarkProvider, profile: profile as BenchmarkProfile };
+}
+
+function parseComparison(value: string): ComparisonPairs {
+  const pairs = value.split(',');
+  if (pairs.length !== 2 || pairs[0] === pairs[1]) {
+    throw new BenchmarkUsageError('--compare requires two distinct provider:profile pairs');
+  }
+  return [benchmarkPair(pairs[0]!), benchmarkPair(pairs[1]!)];
+}
+
 function parseArgs(argv: string[]): CliOptions {
   let reportSpecified = false;
+  let standaloneSelection = false;
   const options: CliOptions = {
     execute: false,
     regradeExisting: false,
@@ -204,13 +278,18 @@ function parseArgs(argv: string[]): CliOptions {
     else if (arg === '--require-authoritative') {
       options.requireAuthoritative = true;
       options.execute = true;
+    } else if (arg === '--compare') {
+      if (options.compare) throw new BenchmarkUsageError('--compare can be passed once');
+      options.compare = parseComparison(argv[++index] ?? '');
     } else if (arg === '--profile') {
+      standaloneSelection = true;
       const value = argv[++index] ?? '';
       if (value !== 'all' && !BENCHMARK_PROFILES.includes(value as BenchmarkProfile)) {
         throw new Error(`invalid profile: ${value}`);
       }
       if (value !== 'all') options.profile!.push(value as BenchmarkProfile);
     } else if (arg === '--provider') {
+      standaloneSelection = true;
       const value = argv[++index] ?? '';
       if (!BENCHMARK_PROVIDERS.includes(value as BenchmarkProvider)) throw new Error(`invalid provider: ${value}`);
       options.provider = value as BenchmarkProvider;
@@ -229,6 +308,9 @@ function parseArgs(argv: string[]): CliOptions {
     }
     else throw new Error(`unknown argument: ${arg}`);
   }
+  if (options.compare && (standaloneSelection || options.ablationRule !== undefined || options.regradeExisting)) {
+    throw new BenchmarkUsageError('--compare cannot be combined with --provider, --profile, --ablation-rule, or --regrade-existing');
+  }
   if (options.regradeExisting && options.ablationRule !== undefined) {
     throw new Error('--ablation-rule cannot be combined with --regrade-existing; pass --report <path> to select an existing ablation report');
   }
@@ -236,7 +318,9 @@ function parseArgs(argv: string[]): CliOptions {
     if (options.regradeExisting && !isDefaultManifestPath(options.manifest)) {
       throw new Error('--regrade-existing with a non-default manifest requires --report <path> to select an existing report');
     }
-    options.report = defaultReportPathForOptions(options.manifest, options.ablationRule);
+    options.report = options.compare || options.provider === 'pi' || options.profile?.includes('slim-worker')
+      ? join(IMPLICIT_RUNS_DIR, `worker-profile-comparison-${defaultImplicitInvocationId()}.json`)
+      : defaultReportPathForOptions(options.manifest, options.ablationRule);
   }
   return options;
 }
@@ -291,7 +375,10 @@ export function loadHarnessScenarioManifest(path = DEFAULT_MANIFEST): HarnessSce
   if (typeof manifest.seed !== 'string' || manifest.seed.trim().length === 0) {
     throw new Error('benchmark manifest seed must be a non-empty string');
   }
-  if (JSON.stringify(manifest.profiles) !== JSON.stringify(BENCHMARK_PROFILES)) throw new Error('benchmark profiles must be no-harness/adaptive-lite/strict-harness');
+  const profiles = JSON.stringify(manifest.profiles);
+  if (profiles !== JSON.stringify(STANDARD_BENCHMARK_PROFILES) && profiles !== JSON.stringify(BENCHMARK_PROFILES)) {
+    throw new Error('invalid benchmark manifest profiles');
+  }
   if (!Array.isArray(manifest.scenarios) || manifest.scenarios.length === 0) {
     throw new Error('benchmark manifest must contain at least one scenario');
   }
@@ -821,7 +908,7 @@ function workspaceEvidenceHash(workspace: string, baselineRevision?: string): st
 export function noHarnessIsolation(provider: BenchmarkProvider, profile: BenchmarkArmProfile, jsonl: string, hookCount: number): BenchmarkRunRecord['no_harness_isolation'] {
   if (profile !== 'no-harness') return 'not_applicable';
   if (hookCount !== 0) return 'failed';
-  if (provider === 'codex') return 'passed';
+  if (provider === 'codex' || provider === 'pi') return 'passed';
   for (const line of jsonl.split('\n')) {
     try {
       const event = JSON.parse(line) as Record<string, unknown>;
@@ -866,11 +953,12 @@ export function isAuthoritativeCompletedRecord(record: BenchmarkRunRecord): bool
     && record.usage_authority === 'structured-provider'
     && (record.profile !== 'no-harness' || record.no_harness_isolation === 'passed');
   if (!baseValid) return false;
-  if (isAblationProfile(record.profile)) {
+  if (isAblationProfile(record.profile) || record.provider !== undefined) {
     const gradeMatchesStatus = (record.grader_acceptance === 'passed' && record.status === 'passed')
       || (record.grader_acceptance === 'failed' && record.status === 'failed');
+    const isolation = record.profile === 'no-harness' ? 'passed' : 'not_applicable';
     return gradeMatchesStatus
-      && record.no_harness_isolation === 'not_applicable'
+      && record.no_harness_isolation === isolation
       && hasCompleteEvidenceHashes(record);
   }
   return record.status === 'passed' && record.grader_acceptance === 'passed';
@@ -879,7 +967,7 @@ export function isAuthoritativeCompletedRecord(record: BenchmarkRunRecord): bool
 export function isCompleteBenchmarkMatrix(
   records: readonly BenchmarkRunRecord[],
   scenarios: readonly HarnessScenario[],
-  profiles: readonly BenchmarkArmProfile[] = BENCHMARK_PROFILES,
+  profiles: readonly BenchmarkArmProfile[] = STANDARD_BENCHMARK_PROFILES,
 ): boolean {
   if (scenarios.length === 0 || profiles.length === 0 || records.length !== profiles.length * scenarios.length) return false;
   const expected = new Set(profiles.flatMap((profile) => (
@@ -972,14 +1060,16 @@ function projectHarnessBase(
 ): void {
   if (profile === 'no-harness') return;
   if (!runtimeArtifact) throw new Error(`benchmark runtime artifact missing for profile: ${profile}`);
-  const env = isolatedHarnessEnvironment(hostRoot);
+  const env = provider === 'pi'
+    ? { ...isolatedHarnessEnvironment(hostRoot), PI_CODING_AGENT_DIR: join(hostRoot, '.pi/agent') }
+    : isolatedHarnessEnvironment(hostRoot);
   const installedCli = installBenchmarkRuntimeArtifact(runtimeArtifact, hostRoot);
   run(installedCli, ['init', '--repo', workspace, '--mode', 'standard'], workspace, env);
   // adaptive-lite measures core only; the other harness profiles install every plugin.
   const selection = profile === 'adaptive-lite' ? ['--no-plugins'] : [];
   assertBenchmarkRuntimeArtifactUnchanged(runtimeArtifact);
   run(installedCli, [
-    'install', ...selection, '--target', provider,
+    'install', ...selection, '--target', provider === 'pi' ? 'both' : provider,
     '--no-cli', '--no-external-skills', '--json',
   ], workspace, env);
   run('git', ['add', '.'], workspace, env);
@@ -1219,8 +1309,9 @@ function assertReportDestinationAllowed(
   reportPath: string,
   manifestPath: string,
   ablationRule?: LoadedAblationRule,
+  noncanonical = false,
 ): void {
-  if (ablationRule === undefined && isDefaultManifestPath(manifestPath)) return;
+  if (!noncanonical && ablationRule === undefined && isDefaultManifestPath(manifestPath)) return;
   const canonicalFiles: Array<[string, string]> = [
     [DEFAULT_REPORT, '/evals/harness/reports/profile-comparison.json'],
     [markdownReportPath(DEFAULT_REPORT), '/evals/harness/reports/profile-comparison.md'],
@@ -1236,7 +1327,7 @@ function assertReportDestinationAllowed(
     for (const [canonicalPath, canonicalSuffix] of canonicalFiles) {
       if (sameFilesystemTarget(outputPath, canonicalPath) || normalized.endsWith(canonicalSuffix)) {
         throw new Error(
-          `canonical benchmark ${outLabel} path (${canonicalSuffix.slice(1)}) is reserved for the default manifest (evals/harness/scenarios.json) without --ablation-rule`,
+          `canonical benchmark ${outLabel} path (${canonicalSuffix.slice(1)}) is reserved for the default manifest (evals/harness/scenarios.json) without --ablation-rule or worker comparisons`,
         );
       }
     }
@@ -1835,6 +1926,21 @@ export function createRunOverlay(base: PreparedProfileBase, layout: BenchmarkRun
   if (usesLinkedWorkspace) {
     addLinkedArmWorkspace(primaryWorkspace, layout.workspace);
   }
+  if (base.profile === 'slim-worker') {
+    ensureWorktreeInputFile({
+      worktreePath: layout.workspace,
+      subdirectory: 'dispatch-input',
+      filename: basename(DISPATCH_INPUT),
+      harnessMarker: (content) => isHarnessOwnedDispatchInput(content, DISPATCH_ISSUE),
+      content: renderDispatchInputDocument({
+        lead_issue: DISPATCH_ISSUE, bundle_issues: [DISPATCH_ISSUE], route_class: 'important_fast', tier: 'low',
+        branch: 'codex/benchmark', claim_urls: [], adr_paths: [],
+        plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [DISPATCH_ISSUE], holds: [], seat_limits: { worker: 1 } },
+        issues: [{ status: 'observed', issue: DISPATCH_ISSUE, title: scenario.id,
+          body: `${scenario.prompt}\n\nVerify: \`${scenario.acceptance_command}\``, comments: { truncated: false, comments: [] } }],
+      }),
+    });
+  }
   assertProfileBaseImmutable(base);
 }
 
@@ -1843,8 +1949,10 @@ export function codexBenchmarkCommand(
   workspace: string,
   prompt: string,
   projectDocMaxBytes?: number,
+  comparison = false,
 ): string[] {
   const args: string[] = [...PROVIDER_INVOCATION_SCHEMA.codex.common, '--cd', workspace];
+  if (comparison) args.push(...PROVIDER_INVOCATION_SCHEMA.codex.comparison);
   if (profile === 'no-harness') args.push(...PROVIDER_INVOCATION_SCHEMA.codex.no_harness);
   else args.push(...PROVIDER_INVOCATION_SCHEMA.codex.harness);
   if (projectDocMaxBytes !== undefined) {
@@ -1858,12 +1966,36 @@ export function claudeBenchmarkCommand(
   profile: BenchmarkArmProfile,
   hostRoot: string,
   prompt: string,
+  comparison = false,
 ): string[] {
   const args: string[] = [...PROVIDER_INVOCATION_SCHEMA.claude.common];
   if (profile === 'no-harness') args.push(...PROVIDER_INVOCATION_SCHEMA.claude.no_harness);
   else args.push(...PROVIDER_INVOCATION_SCHEMA.claude.harness, '--settings', join(hostRoot, '.claude/settings.json'));
+  if (comparison) args.push(...PROVIDER_INVOCATION_SCHEMA.claude.comparison);
+  if (profile === 'slim-worker') {
+    const { argv } = claudeLaunch('worker-opus', OPUS_WORKER, [], undefined, undefined, false, '', '');
+    args.push(...argv.slice(argv.indexOf('--tools'), argv.indexOf('--append-system-prompt')));
+  }
   args.push(prompt);
   return ['claude', ...args];
+}
+
+function benchmarkPiExtension(): string {
+  if (!Bun.which('pi')) throw new BenchmarkUsageError('Pi binary not found on PATH');
+  const agentDirectory = piAgentDir(process.env.HOME ?? process.env.USERPROFILE ?? '');
+  const extension = join(agentDirectory, MAGPIE_EXTENSION_PATH);
+  if (!lstatSync(extension, { throwIfNoEntry: false })?.isFile()) {
+    throw new BenchmarkUsageError(`Pi ${PI_PROVIDER} provider extension not found: ${extension}`);
+  }
+  return extension;
+}
+
+function piBenchmarkCommand(profile: BenchmarkArmProfile, home: string, prompt: string, extension?: string): string[] {
+  const args: string[] = [...PROVIDER_INVOCATION_SCHEMA.pi.common];
+  if (profile === 'no-harness') args.push(...PROVIDER_INVOCATION_SCHEMA.pi.no_harness);
+  else args.push('-e', join(home, '.bun/install/global/node_modules/repo-harness/src/pi/extension.ts'));
+  args.push('-e', extension ?? `<pi-agent-dir>/${MAGPIE_EXTENSION_PATH}`, prompt);
+  return ['pi', ...args];
 }
 
 function benchmarkCommand(
@@ -1871,12 +2003,18 @@ function benchmarkCommand(
   profile: BenchmarkArmProfile,
   workspace: string,
   hostRoot: string,
-  prompt: string,
+  scenario: HarnessScenario,
+  options: BenchmarkArmOptions,
   codexProjectDocMaxBytes?: number,
 ): string[] {
-  return provider === 'claude'
-    ? claudeBenchmarkCommand(profile, hostRoot, prompt)
-    : codexBenchmarkCommand(profile, workspace, prompt, codexProjectDocMaxBytes);
+  const prompt = profile === 'slim-worker'
+    ? `Read ${DISPATCH_INPUT} and follow the task in the dispatch packet.`
+    : scenario.prompt;
+  switch (provider) {
+    case 'claude': return claudeBenchmarkCommand(profile, hostRoot, prompt, options.comparison);
+    case 'codex': return codexBenchmarkCommand(profile, workspace, prompt, codexProjectDocMaxBytes, options.comparison);
+    case 'pi': return piBenchmarkCommand(profile, hostRoot, prompt, options.piExtension);
+  }
 }
 
 function percentile(values: number[], quantile: number): number | null {
@@ -1950,13 +2088,19 @@ export function readHookMetrics(workspace: string): HookEventTelemetryRecord[] {
   return records;
 }
 
-function providerUsage(jsonl: string): Pick<BenchmarkRunRecord, 'usage_authority' | 'provider_unavailable_reason' | 'input_tokens' | 'cached_input_tokens' | 'output_tokens' | 'model_call_count' | 'subagent_call_count'> {
+type ProviderUsage = Pick<BenchmarkRunRecord, 'usage_authority' | 'provider_unavailable_reason' | 'input_tokens' | 'cached_input_tokens' | 'output_tokens' | 'model_call_count' | 'subagent_call_count'> & { turn_count: number | null };
+
+function providerUsage(jsonl: string): ProviderUsage {
   let usage: Record<string, unknown> | null = null;
   let providerError: string | null = null;
+  let turns = 0;
   for (const line of jsonl.split('\n')) {
     try {
       const event = JSON.parse(line) as { type?: unknown; usage?: unknown; message?: unknown; error?: { message?: unknown } };
-      if (event.type === 'turn.completed' && event.usage && typeof event.usage === 'object') usage = event.usage as Record<string, unknown>;
+      if (event.type === 'turn.completed') {
+        turns += 1;
+        if (event.usage && typeof event.usage === 'object') usage = event.usage as Record<string, unknown>;
+      }
       if ((event.type === 'turn.failed' || event.type === 'error') && typeof (event.error?.message ?? event.message) === 'string') {
         providerError = (event.error?.message ?? event.message) as string;
       }
@@ -1969,12 +2113,13 @@ function providerUsage(jsonl: string): Pick<BenchmarkRunRecord, 'usage_authority
     input_tokens: number('input_tokens'),
     cached_input_tokens: number('cached_input_tokens'),
     output_tokens: number('output_tokens'),
+    turn_count: turns || null,
     model_call_count: number('model_call_count'),
     subagent_call_count: number('subagent_call_count'),
   };
 }
 
-function claudeProviderUsage(jsonl: string): Pick<BenchmarkRunRecord, 'usage_authority' | 'provider_unavailable_reason' | 'input_tokens' | 'cached_input_tokens' | 'output_tokens' | 'model_call_count' | 'subagent_call_count'> {
+function claudeProviderUsage(jsonl: string): ProviderUsage {
   let result: {
     subtype?: unknown;
     is_error?: unknown;
@@ -2011,10 +2156,49 @@ function claudeProviderUsage(jsonl: string): Pick<BenchmarkRunRecord, 'usage_aut
     input_tokens: ok ? input : null,
     cached_input_tokens: ok ? number('cache_read_input_tokens') : null,
     output_tokens: ok ? number('output_tokens') : null,
+    turn_count: typeof result?.num_turns === 'number' ? result.num_turns : null,
     model_call_count: ok && typeof result?.num_turns === 'number' ? result.num_turns : null,
     subagent_call_count: ok ? subagents : null,
   };
 }
+
+export function piProviderUsage(jsonl: string): ProviderUsage {
+  let turns = 0;
+  let completeUsage = true;
+  const totals = { input: 0, output: 0, cacheRead: 0 };
+  for (const line of jsonl.split('\n')) {
+    let event: { type?: unknown; message?: { role?: unknown; stopReason?: unknown; usage?: Record<string, unknown> } };
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (event?.type !== 'turn_end' || event.message?.role !== 'assistant') continue;
+    if (event.message.stopReason === 'error' || event.message.stopReason === 'aborted') {
+      completeUsage = false;
+      continue;
+    }
+    turns += 1;
+    for (const key of ['input', 'output', 'cacheRead'] as const) {
+      const value = event.message.usage?.[key];
+      if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) totals[key] += value;
+      else completeUsage = false;
+    }
+  }
+  const available = turns > 0 && completeUsage;
+  return {
+    usage_authority: available ? 'structured-provider' : 'unavailable',
+    provider_unavailable_reason: available ? null : 'missing_structured_usage',
+    input_tokens: available ? totals.input : null,
+    cached_input_tokens: available ? totals.cacheRead : null,
+    output_tokens: available ? totals.output : null,
+    turn_count: turns || null,
+    model_call_count: turns || null,
+    subagent_call_count: null,
+  };
+}
+
+const readProviderUsage = { codex: providerUsage, claude: claudeProviderUsage, pi: piProviderUsage };
 
 // Each arm home is a disposable toolchain/config overlay. The retained
 // workspace is the regrade authority; deleting the home after all result
@@ -2030,6 +2214,7 @@ async function executeRun(
   layout: BenchmarkRunLayout,
   reportRunId: string,
   deadlineMs: number,
+  options: BenchmarkArmOptions,
   codexProjectDocMaxBytes?: number,
 ): Promise<BenchmarkRunRecord> {
   const runRoot = dirname(layout.workspace);
@@ -2037,7 +2222,7 @@ async function executeRun(
   const workspace = realpathSync(layout.workspace);
   const hostRoot = realpathSync(layout.home);
   const baselineRevision = run('git', ['rev-parse', 'HEAD'], workspace);
-  const command = benchmarkCommand(provider, base.profile, workspace, hostRoot, scenario.prompt, codexProjectDocMaxBytes);
+  const command = benchmarkCommand(provider, base.profile, workspace, hostRoot, scenario, options, codexProjectDocMaxBytes);
   const started = Date.now();
   let firstEdit: number | null = null;
   const providerPromise = runBoundedProviderProcess(command, workspace, {
@@ -2047,6 +2232,7 @@ async function executeRun(
       // benchmark host by isolatedHarnessEnvironment.
       HOME: provider === 'codex' ? hostRoot : process.env.HOME,
       CODEX_HOME: provider === 'codex' ? join(hostRoot, '.codex') : process.env.CODEX_HOME,
+      ...(provider === 'pi' ? { PI_CODING_AGENT_DIR: join(hostRoot, '.pi/agent') } : {}),
     }, deadlineMs);
   const poll = setInterval(() => {
     if (firstEdit === null && benchmarkChangedFiles(workspace, baselineRevision).length > 0) firstEdit = Date.now() - started;
@@ -2077,14 +2263,16 @@ async function executeRun(
   const graderAcceptance = classifyGraderAcceptance(grader, expectedPathsPassed);
   const graderPassed = graderAcceptance === 'passed';
   const workspaceHash = workspaceEvidenceHash(workspace, baselineRevision);
+  const { turn_count, ...usage } = readProviderUsage[provider](stdout);
   cleanupArmHostRoot(hostRoot);
   return {
     run_id: `${reportRunId}:${base.profile}:${scenario.id}`,
+    ...(options.comparison ? { provider, turn_count } : {}),
     profile: base.profile, scenario_id: scenario.id, profile_base_id: base.id, workspace, home: hostRoot,
     baseline_revision: baselineRevision,
     command, status: exitCode === 0 && graderPassed ? 'passed' : 'failed',
     provider_exit_code: exitCode,
-    ...(provider === 'claude' ? claudeProviderUsage(stdout) : providerUsage(stdout)),
+    ...usage,
     time_to_first_edit_ms: firstEdit,
     total_duration_ms: duration, hook_invocation_count: hooks.length,
     hook_total_duration_ms: hookDurations.reduce((sum, value) => sum + value, 0),
@@ -2108,14 +2296,16 @@ function dryRunRecord(
   scenario: HarnessScenario,
   layout: BenchmarkRunLayout,
   reportRunId: string,
+  options: BenchmarkArmOptions,
   codexProjectDocMaxBytes?: number,
 ): BenchmarkRunRecord {
   const { profile, workspace, home } = layout;
   return {
     run_id: `${reportRunId}:${profile}:${scenario.id}`,
+    ...(options.comparison ? { provider, turn_count: null } : {}),
     profile, scenario_id: scenario.id, profile_base_id: layout.profile_base_id, workspace, home,
     baseline_revision: null,
-    command: benchmarkCommand(provider, profile, workspace, home, scenario.prompt, codexProjectDocMaxBytes), status: 'dry-run',
+    command: benchmarkCommand(provider, profile, workspace, home, scenario, options, codexProjectDocMaxBytes), status: 'dry-run',
     provider_exit_code: null, usage_authority: 'unavailable', provider_unavailable_reason: 'dry-run', input_tokens: null, cached_input_tokens: null, output_tokens: null,
     model_call_count: null, subagent_call_count: null, time_to_first_edit_ms: null, total_duration_ms: null,
     hook_invocation_count: 0, hook_total_duration_ms: 0, hook_p50_ms: null, hook_p95_ms: null, hook_p99_ms: null,
@@ -2180,12 +2370,64 @@ export function validateHarnessBenchmarkReportByteBinding(
   return binding;
 }
 
+function benchmarkPairLabel(pair: { provider?: BenchmarkProvider; profile: BenchmarkArmProfile }): string {
+  return pair.provider === undefined ? pair.profile : `${pair.provider}:${pair.profile}`;
+}
+
+function isCompleteComparisonMatrix(
+  pairs: ComparisonPairs,
+  records: readonly BenchmarkRunRecord[],
+  scenarios: readonly HarnessScenario[],
+): boolean {
+  return records.length === pairs.length * scenarios.length && pairs.every((pair) => (
+    isCompleteBenchmarkMatrix(records.filter((record) => benchmarkPairLabel(record) === benchmarkPairLabel(pair)), scenarios, [pair.profile])
+  ));
+}
+
+function comparisonScenarios(report: HarnessBenchmarkReport, manifest: HarnessScenarioManifest): HarnessScenario[] {
+  const ids = new Set(report.records.map((record) => record.scenario_id));
+  return manifest.scenarios.filter((scenario) => ids.has(scenario.id));
+}
+
+function buildBenchmarkComparison(
+  pairs: ComparisonPairs,
+  scenarios: readonly HarnessScenario[],
+  records: readonly BenchmarkRunRecord[],
+): BenchmarkComparison {
+  const delta = (baseline: number | null, treatment: number | null) => (
+    baseline === null || treatment === null ? null : treatment - baseline
+  );
+  const pass = (record: BenchmarkRunRecord) => (
+    record.grader_acceptance === 'unavailable' || record.status === 'dry-run' ? null : Number(record.status === 'passed')
+  );
+  const byArm = new Map(records.map((record) => [`${benchmarkPairLabel(record)}\0${record.scenario_id}`, record]));
+  const sameProvider = pairs[0].provider === pairs[1].provider;
+  return {
+    pairs,
+    interpretation: sameProvider
+      ? 'Profile comparison with the same provider, model, effort, and current runtime artifact. Deltas are treatment minus baseline.'
+      : 'Comparison of complete configurations. Deltas are treatment minus baseline. Codex counts outer turns and Pi counts assistant turns. Token fields retain each provider’s accounting.',
+    deltas: scenarios.map(({ id }) => {
+      const baseline = byArm.get(`${benchmarkPairLabel(pairs[0])}\0${id}`)!;
+      const treatment = byArm.get(`${benchmarkPairLabel(pairs[1])}\0${id}`)!;
+      return {
+        scenario_id: id,
+        turn_count: delta(baseline.turn_count ?? null, treatment.turn_count ?? null),
+        input_tokens: delta(baseline.input_tokens, treatment.input_tokens),
+        cached_input_tokens: delta(baseline.cached_input_tokens, treatment.cached_input_tokens),
+        pass: delta(pass(baseline), pass(treatment)),
+      };
+    }),
+  };
+}
+
 function writeHarnessBenchmarkReport(report: HarnessBenchmarkReport, reportPath: string): void {
   mkdirSync(dirname(reportPath), { recursive: true });
   writeFileSync(reportPath, `${JSON.stringify(report, null, 2)}\n`);
   const markdownPath = markdownReportPath(reportPath);
-  const rows = report.profiles.map((profile) => {
-    const profileRecords = report.records.filter((record) => record.profile === profile);
+  const rows = (report.comparison?.pairs ?? report.profiles.map((profile) => ({ profile }))).map((pair) => {
+    const label = benchmarkPairLabel(pair);
+    const profileRecords = report.records.filter((record) => benchmarkPairLabel(record) === label);
     const passed = profileRecords.filter((record) => record.status === 'passed').length;
     const durations = profileRecords.map((record) => record.total_duration_ms).filter((value): value is number => value !== null);
     const tokens = profileRecords.map((record) => record.input_tokens === null || record.output_tokens === null ? null : record.input_tokens + record.output_tokens);
@@ -2193,23 +2435,24 @@ function writeHarnessBenchmarkReport(report: HarnessBenchmarkReport, reportPath:
     const recovery = profileRecords.find((record) => record.scenario_id === 'cross-session-recovery');
     const taskArtifacts = profileRecords.reduce((sum, record) => sum + record.artifact_files_created, 0);
     const projectionArtifacts = profileRecords.reduce((sum, record) => sum + record.profile_projection_artifact_files, 0);
-    return `| ${profile} | ${passed}/${profileRecords.length} | ${knownTokens.length ? knownTokens.reduce((a, b) => a + b, 0) : 'unavailable'} | ${durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : 'unavailable'} | ${taskArtifacts} | ${projectionArtifacts} | ${recovery?.grader_acceptance ?? 'unavailable'} |`;
+    return `| ${label} | ${passed}/${profileRecords.length} | ${knownTokens.length ? knownTokens.reduce((a, b) => a + b, 0) : 'unavailable'} | ${durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : 'unavailable'} | ${taskArtifacts} | ${projectionArtifacts} | ${recovery?.grader_acceptance ?? 'unavailable'} |`;
   });
   const artifactLines = report.records
     .filter((record) => record.artifact_files.length > 0)
-    .map((record) => `- ${record.profile}/${record.scenario_id}: ${record.artifact_files.join(', ')}`);
+    .map((record) => `- ${benchmarkPairLabel(record)}/${record.scenario_id}: ${record.artifact_files.join(', ')}`);
   const ablationHashSuffix = report.ablation_rule_sha256 ? `; ablation-rule=${report.ablation_rule_sha256}` : '';
   const ablationLines = report.ablation_rule_sha256
     ? [`> **Ablation rule**: ${report.ablation_rule_path ?? 'unavailable'} (${report.ablation_rule_sha256})`]
     : [];
   writeFileSync(markdownPath, [
     '# Harness Profile Benchmark', '',
-    `> **Authority**: ${report.authoritative ? `live ${report.provider} provider execution` : 'incomplete/dry-run; non-authoritative'}`,
+    `> **Authority**: ${report.authoritative ? `live ${report.comparison ? 'comparison' : report.provider} provider execution` : 'incomplete/dry-run; non-authoritative'}`,
     `> **Generated**: ${report.generated_at}`,
     `> **Run ID**: ${report.run_id}`,
     `> **Benchmark subject**: ${report.benchmark_subject_sha256}`,
     `> **Source commit**: ${report.source_commit}`,
-    `> **Provider version**: ${report.provider_version}`,
+    `> **Provider version**: ${report.provider_version.replaceAll('\n', ', ')}`,
+    ...(report.comparison ? [`> ${report.comparison.interpretation}`] : []),
     ...ablationLines,
     `> **Hashes**: runner=${report.runner_sha256}; scenarios=${report.scenario_manifest_sha256}; fixtures=${report.fixture_set_sha256}; install=${report.install_profile_inputs_sha256}; provider-schema=${report.provider_invocation_schema_sha256}${ablationHashSuffix}`,
     `> **Profile bases / arms**: ${report.provenance.profile_base_count} / ${report.provenance.arm_count}`, '',
@@ -2230,7 +2473,15 @@ export function validateHarnessBenchmarkReport(
   const report = JSON.parse(readFileSync(reportPath, 'utf-8')) as HarnessBenchmarkReport;
   if (report.protocol !== 'repo-harness-profile-benchmark/report/v2') throw new Error('invalid benchmark report protocol');
   const isAblation = report.ablation_rule_sha256 !== undefined || report.ablation_rule_path !== undefined;
-  const expectedProfiles: readonly BenchmarkArmProfile[] = isAblation ? ABLATION_PROFILES : BENCHMARK_PROFILES;
+  const comparison = report.comparison;
+  if (comparison !== undefined && (!comparison || isAblation || !Array.isArray(comparison.pairs) || comparison.pairs.length !== 2
+    || comparison.pairs.some((pair) => !pair || !BENCHMARK_PROVIDERS.includes(pair.provider) || !BENCHMARK_PROFILES.includes(pair.profile))
+    || benchmarkPairLabel(comparison.pairs[0]) === benchmarkPairLabel(comparison.pairs[1]) || report.provider !== comparison.pairs[0].provider)) {
+    throw new Error('invalid benchmark comparison provider/profile pairs');
+  }
+  const expectedProfiles: readonly BenchmarkArmProfile[] = comparison
+    ? comparison.pairs.map((pair) => pair.profile)
+    : isAblation ? ABLATION_PROFILES : STANDARD_BENCHMARK_PROFILES;
   if (!BENCHMARK_PROVIDERS.includes(report.provider) || JSON.stringify(report.profiles) !== JSON.stringify(expectedProfiles)) {
     throw new Error('invalid benchmark report provider or profiles');
   }
@@ -2241,9 +2492,9 @@ export function validateHarnessBenchmarkReport(
   validateHarnessBenchmarkReportByteBinding(reportPath, report.benchmark_subject_sha256);
   const manifestPath = assertPathInsideRepo(resolve(ROOT, report.manifest), 'manifest', ROOT);
   if (isCanonicalReportPath(reportPath) && (
-    isAblation
+    isAblation || comparison !== undefined || report.provider === 'pi'
     || !isDefaultManifestPath(manifestPath)
-    || JSON.stringify(report.profiles) !== JSON.stringify(BENCHMARK_PROFILES)
+    || JSON.stringify(report.profiles) !== JSON.stringify(STANDARD_BENCHMARK_PROFILES)
   )) {
     throw new Error(
       'canonical benchmark report at evals/harness/reports/profile-comparison.json requires the default manifest (evals/harness/scenarios.json) and the three canonical profiles without ablation',
@@ -2275,12 +2526,15 @@ export function validateHarnessBenchmarkReport(
   for (const field of subjectFields) {
     if (report[field] !== currentSubject[field]) throw new Error(`benchmark subject changed at ${field}`);
   }
+  const selected = comparison ? comparisonScenarios(report, manifest) : manifest.scenarios;
   const expectedBaseCount = expectedProfiles.length;
-  const expectedArmCount = expectedProfiles.length * manifest.scenarios.length;
-  if (report.scenario_count !== manifest.scenarios.length
-    || !isCompleteBenchmarkMatrix(report.records, manifest.scenarios, expectedProfiles)) {
+  const expectedArmCount = expectedBaseCount * selected.length;
+  const complete = comparison ? isCompleteComparisonMatrix(comparison.pairs, report.records, selected)
+    : isCompleteBenchmarkMatrix(report.records, selected, expectedProfiles);
+  if (report.scenario_count !== selected.length || !complete) {
     throw new Error(
-      isAblation
+      comparison ? 'benchmark report is not a complete comparison matrix'
+        : isAblation
         ? `benchmark report is not the complete unique ${expectedBaseCount}x${manifest.scenarios.length} ablation matrix`
         : manifest.scenarios.length === 9
           ? 'benchmark report is not the complete unique 3x9 matrix'
@@ -2293,19 +2547,27 @@ export function validateHarnessBenchmarkReport(
     || report.provenance.profile_bases.length !== expectedBaseCount) {
     throw new Error('benchmark provenance counts are invalid');
   }
-  const bases = new Map(report.provenance.profile_bases.map((base) => [base.profile, base]));
-  if (bases.size !== expectedBaseCount || expectedProfiles.some((profile) => !bases.has(profile))) {
+  const bases = new Map(report.provenance.profile_bases.map((base) => [benchmarkPairLabel(base), base]));
+  const expectedBases = comparison?.pairs.map(benchmarkPairLabel) ?? expectedProfiles;
+  if (bases.size !== expectedBaseCount || expectedBases.some((label) => !bases.has(label))) {
     throw new Error('benchmark profile base provenance is invalid');
   }
   if (new Set(report.records.map((record) => record.workspace)).size !== expectedArmCount
     || new Set(report.records.map((record) => record.home)).size !== expectedArmCount
-    || report.records.some((record) => bases.get(record.profile)?.id !== record.profile_base_id)) {
+    || report.records.some((record) => bases.get(benchmarkPairLabel(record))?.id !== record.profile_base_id)) {
     throw new Error('benchmark arm isolation provenance is invalid');
   }
   const provenanceComplete = report.provenance.profile_bases.every((base) => (
     typeof base.workspace_sha256 === 'string' && typeof base.home_sha256 === 'string'
   ));
-  const authoritative = provenanceComplete && report.records.every(isAuthoritativeCompletedRecord);
+  if (comparison && (report.records.some((record) => (
+    [record.turn_count, record.input_tokens, record.cached_input_tokens].some((value) => (
+      value !== null && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)
+    ))
+  )) || !isDeepStrictEqual(comparison, buildBenchmarkComparison(comparison.pairs, selected, report.records)))) {
+    throw new Error('benchmark comparison deltas do not match arm metrics');
+  }
+  const authoritative = selected.length === manifest.scenarios.length && provenanceComplete && report.records.every(isAuthoritativeCompletedRecord);
   if (report.authoritative !== authoritative) throw new Error('benchmark authoritative flag does not match evidence');
   if (requireAuthoritative && !authoritative) throw new Error('benchmark report is not authoritative');
   return report;
@@ -2337,7 +2599,13 @@ export function regradeHarnessBenchmarkReport(reportPath: string): HarnessBenchm
   }
   report.generated_at = new Date().toISOString();
   const expectedProfiles = report.profiles;
-  report.authoritative = isCompleteBenchmarkMatrix(report.records, manifest.scenarios, expectedProfiles)
+  if (report.comparison) {
+    report.comparison = buildBenchmarkComparison(report.comparison.pairs, comparisonScenarios(report, manifest), report.records);
+  }
+  const complete = report.comparison
+    ? isCompleteComparisonMatrix(report.comparison.pairs, report.records, manifest.scenarios)
+    : isCompleteBenchmarkMatrix(report.records, manifest.scenarios, expectedProfiles);
+  report.authoritative = complete
     && report.provenance.profile_base_count === expectedProfiles.length
     && report.provenance.arm_count === expectedProfiles.length * manifest.scenarios.length
     && report.provenance.profile_bases.every((base) => base.workspace_sha256 && base.home_sha256)
@@ -2351,7 +2619,8 @@ async function runHarnessProfileBenchmarkUnlocked(
   manifestPath: string,
   manifest: HarnessScenarioManifest,
   seed: string,
-  ablationRule?: LoadedAblationRule,
+  ablationRule: LoadedAblationRule | undefined,
+  armOptions: BenchmarkArmOptions,
 ) {
   const deadlineMs = Date.now() + BENCHMARK_WALL_TIME_BUDGET_MS;
   if (options.execute && run('git', ['status', '--porcelain=v1', '-uall'], ROOT) !== '') {
@@ -2361,15 +2630,24 @@ async function runHarnessProfileBenchmarkUnlocked(
   const selected = options.scenario.length > 0
     ? manifest.scenarios.filter((scenario) => options.scenario.includes(scenario.id))
     : manifest.scenarios;
-  const runRoot = mkdtempSync(join(tmpdir(), 'repo-harness-profile-benchmark-'));
+  if (options.compare && (selected.length === 0 || options.scenario.some((id) => !selected.some((scenario) => scenario.id === id)))) {
+    throw new BenchmarkUsageError('--compare contains an unknown benchmark scenario');
+  }
+  const expectedProfiles: readonly BenchmarkArmProfile[] = ablationRule ? ABLATION_PROFILES : STANDARD_BENCHMARK_PROFILES;
+  const profiles: BenchmarkArmProfile[] = options.compare
+    ? options.compare.map((pair) => pair.profile)
+    : ablationRule
+      ? [...ABLATION_PROFILES]
+      : options.profile?.length ? [...options.profile] : [...STANDARD_BENCHMARK_PROFILES];
+  const pairs = options.compare ?? profiles.map((profile) => ({ provider, profile }));
+  const providers = [...new Set(pairs.map((pair) => pair.provider))];
+  const runRoot = options.compare && !options.execute
+    ? resolve('/benchmark')
+    : mkdtempSync(join(tmpdir(), 'repo-harness-profile-benchmark-'));
   const reportRunId = randomUUID();
   const records: BenchmarkRunRecord[] = [];
-  const expectedProfiles: readonly BenchmarkArmProfile[] = ablationRule ? ABLATION_PROFILES : BENCHMARK_PROFILES;
-  const profiles: BenchmarkArmProfile[] = ablationRule
-    ? [...ABLATION_PROFILES]
-    : (options.profile?.length ?? 0) > 0 ? [...options.profile!] : [...BENCHMARK_PROFILES];
   if (options.requireAuthoritative && (
-    JSON.stringify(profiles) !== JSON.stringify(expectedProfiles) || selected.length !== manifest.scenarios.length
+    (!options.compare && JSON.stringify(profiles) !== JSON.stringify(expectedProfiles)) || selected.length !== manifest.scenarios.length
   )) {
     throw new Error(
       ablationRule
@@ -2387,20 +2665,30 @@ async function runHarnessProfileBenchmarkUnlocked(
     ? prepareBenchmarkRuntimeArtifact(ROOT, runRoot)
     : undefined;
   if (runtimeArtifact) assertBenchmarkSubjectUnchanged(sourceAuthority, 'runtime artifact preparation');
-  const layout = benchmarkRunLayout(runRoot, profiles, selected, reportRunId);
+  const plans = providers.map((provider) => ({
+    provider,
+    profiles: pairs.filter((pair) => pair.provider === provider).map((pair) => pair.profile),
+    root: options.compare ? join(runRoot, provider) : runRoot,
+    runId: options.compare ? `${reportRunId}:${provider}` : reportRunId,
+  }));
+  const layout = plans.flatMap((plan) => benchmarkRunLayout(plan.root, plan.profiles, selected, plan.runId)
+    .map((arm) => ({ ...arm, provider: plan.provider, runId: plan.runId })));
   const preparedBases = options.execute
-    ? prepareBenchmarkProfiles(profiles, (profile) => prepareProfileBase(
-      profile, provider, seed, runRoot, reportRunId, runtimeArtifact, ablationRule,
-    ))
-    : new Map<BenchmarkArmProfile, PreparedProfileBase>();
+    ? new Map(plans.flatMap((plan) => {
+      const bases = prepareBenchmarkProfiles(plan.profiles, (profile) => prepareProfileBase(
+        profile, plan.provider, seed, plan.root, plan.runId, runtimeArtifact, ablationRule,
+      ));
+      return [...bases.values()].map((base) => [base.id, base] as const);
+    }))
+    : new Map<string, PreparedProfileBase>();
   if (runtimeArtifact) assertBenchmarkRuntimeArtifactUnchanged(runtimeArtifact);
   assertBenchmarkSubjectUnchanged(sourceAuthority, 'profile preparation');
   let codexProjectDocMaxBytes: number | undefined;
   if (ablationRule) {
     const scenarioPromptDocs = collectScenarioPromptControlDocs(selected);
     if (options.execute) {
-      const controlBase = preparedBases.get('without-rule');
-      const treatmentBase = preparedBases.get('with-rule');
+      const controlBase = preparedBases.get(`${reportRunId}:without-rule:base`);
+      const treatmentBase = preparedBases.get(`${reportRunId}:with-rule:base`);
       if (!controlBase || !treatmentBase) {
         throw new Error('ablation requires both without-rule and with-rule prepared bases');
       }
@@ -2432,14 +2720,14 @@ async function runHarnessProfileBenchmarkUnlocked(
     }
   }
   const scenarios = new Map(selected.map((scenario) => [scenario.id, scenario]));
-  const executeArm = async (arm: BenchmarkRunLayout, index: number): Promise<BenchmarkRunRecord> => {
+  const executeArm = async (arm: (typeof layout)[number], index: number): Promise<BenchmarkRunRecord> => {
     try {
       const scenario = scenarios.get(arm.scenario_id);
       if (!scenario) throw new Error(`benchmark scenario missing from layout: ${arm.scenario_id}`);
       if (options.execute) {
-        const base = preparedBases.get(arm.profile);
-        if (!base) throw new Error(`benchmark profile base missing: ${arm.profile}`);
-        const record = await executeRun(provider, base, scenario, arm, reportRunId, deadlineMs, codexProjectDocMaxBytes);
+        const base = preparedBases.get(arm.profile_base_id);
+        if (!base) throw new Error(`benchmark profile base missing: ${arm.profile_base_id}`);
+        const record = await executeRun(arm.provider, base, scenario, arm, arm.runId, deadlineMs, armOptions, codexProjectDocMaxBytes);
         assertProfileBaseImmutable(base);
         process.stdout.write(`benchmark arm ${index + 1}/${layout.length}: ${arm.profile}/${arm.scenario_id} -> ${record.status}\n`);
         if (options.requireAuthoritative && !isAuthoritativeCompletedRecord(record)) {
@@ -2447,7 +2735,7 @@ async function runHarnessProfileBenchmarkUnlocked(
         }
         return record;
       }
-      return dryRunRecord(provider, scenario, arm, reportRunId, codexProjectDocMaxBytes);
+      return dryRunRecord(arm.provider, scenario, arm, arm.runId, armOptions, codexProjectDocMaxBytes);
     } catch (error) {
       if (options.requireAuthoritative) await terminateActiveProviderGroups();
       throw error;
@@ -2461,15 +2749,19 @@ async function runHarnessProfileBenchmarkUnlocked(
   if (runtimeArtifact) assertBenchmarkRuntimeArtifactUnchanged(runtimeArtifact);
   if (Date.now() > deadlineMs) throw new Error('benchmark wall-clock budget exhausted after provider execution');
   assertBenchmarkSubjectUnchanged(sourceAuthority, 'provider execution');
-  const completeMatrix = JSON.stringify(profiles) === JSON.stringify(expectedProfiles)
-    && selected.length === manifest.scenarios.length
-    && isCompleteBenchmarkMatrix(records, manifest.scenarios, expectedProfiles);
+  const completeMatrix = selected.length === manifest.scenarios.length && (options.compare
+    ? isCompleteComparisonMatrix(options.compare, records, selected)
+    : JSON.stringify(profiles) === JSON.stringify(expectedProfiles) && isCompleteBenchmarkMatrix(records, selected, expectedProfiles));
   const authoritative = options.execute && completeMatrix && records.every(isAuthoritativeCompletedRecord);
-  const providerVersion = options.execute ? run(provider, ['--version'], ROOT) : 'unavailable';
+  const providerVersion = !options.execute ? 'unavailable' : options.compare
+    ? providers.map((id) => `${id}: ${run(id, ['--version'], ROOT)}`).join('\n')
+    : run(provider, ['--version'], ROOT);
   assertBenchmarkSubjectUnchanged(sourceAuthority, 'provider version');
   const report: HarnessBenchmarkReport = {
     protocol: 'repo-harness-profile-benchmark/report/v2', generated_at: new Date().toISOString(),
-    run_id: reportRunId, authoritative, provider, manifest: relative(ROOT, manifestPath).replaceAll('\\', '/'),
+    run_id: reportRunId, authoritative, provider: options.compare?.[0].provider ?? provider,
+    manifest: relative(ROOT, manifestPath).replaceAll('\\', '/'),
+    ...(options.compare ? { comparison: buildBenchmarkComparison(options.compare, selected, records) } : {}),
     source_commit: sourceAuthority.sourceCommit,
     ...sourceAuthority.subject,
     ...(ablationRule ? { ablation_rule_path: ablationRule.displayPath } : {}),
@@ -2482,14 +2774,16 @@ async function runHarnessProfileBenchmarkUnlocked(
       producer: 'repo-harness-profile-benchmark',
       profile_base_count: profiles.length,
       arm_count: layout.length,
-      profile_bases: profiles.map((profile) => {
-        const base = preparedBases.get(profile);
+      profile_bases: plans.flatMap((plan) => plan.profiles.map((profile) => {
+        const id = `${plan.runId}:${profile}:base`;
+        const base = preparedBases.get(id);
         return {
-          id: `${reportRunId}:${profile}:base`, profile,
+          id, profile,
+          ...(options.compare ? { provider: plan.provider } : {}),
           workspace_sha256: base?.workspaceSha256 ?? null,
           home_sha256: base?.homeSha256 ?? null,
         };
-      }),
+      })),
     },
   };
   writeHarnessBenchmarkReport(report, options.report);
@@ -2536,18 +2830,27 @@ export async function runHarnessProfileBenchmark(options: CliOptions) {
   if (ablationRule && (options.profile?.length ?? 0) > 0) {
     throw new Error('--profile cannot be combined with --ablation-rule');
   }
+  if (ablationRule && options.provider === 'pi') {
+    throw new Error('--ablation-rule supports Codex and Claude');
+  }
   const manifestPath = assertPathInsideRepo(options.manifest, 'manifest', ROOT);
   const manifest = loadHarnessScenarioManifest(manifestPath);
   const seedPath = assertPathInsideRepo(resolve(ROOT, manifest.seed), 'seed', ROOT);
-  assertReportDestinationAllowed(options.report, manifestPath, ablationRule);
+  const noncanonical = options.compare !== undefined || options.provider === 'pi' || (options.profile?.includes('slim-worker') ?? false);
+  assertReportDestinationAllowed(options.report, manifestPath, ablationRule, noncanonical);
   if (ablationRule) {
     assertAblationOutputsDoNotOverwriteRule(options.report, ablationRule);
   }
+  const usesPi = options.compare ? options.compare.some((pair) => pair.provider === 'pi') : options.provider === 'pi';
+  const armOptions: BenchmarkArmOptions = {
+    comparison: options.compare !== undefined,
+    piExtension: options.execute && usesPi ? benchmarkPiExtension() : undefined,
+  };
   try {
     return await withHarnessBenchmarkExecutionLock(
       options.execute,
       ROOT,
-      () => runHarnessProfileBenchmarkUnlocked(options, manifestPath, manifest, seedPath, ablationRule),
+      () => runHarnessProfileBenchmarkUnlocked(options, manifestPath, manifest, seedPath, ablationRule, armOptions),
     );
   } finally {
     if (!PRODUCER_SIGNAL_TERMINATING && !PRESERVE_EXPENSIVE_RUN_LOCK) PRODUCER_TERMINATING = false;
@@ -2567,7 +2870,7 @@ if (import.meta.main) {
     console.log(`profile benchmark: ${report.records.length} runs -> ${options.report}${ablationSuffix}`);
   } catch (error) {
     console.error((error as Error).message);
-    process.exitCode = 1;
+    process.exitCode = error instanceof BenchmarkUsageError ? 2 : 1;
   } finally {
     releaseActiveExpensiveRunLock();
   }

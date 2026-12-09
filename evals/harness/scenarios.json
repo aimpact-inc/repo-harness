@@ -1,7 +1,7 @@
 {
   "protocol": "repo-harness-profile-benchmark/scenarios/v1",
   "seed": "evals/fixtures/harness-matrix",
-  "profiles": ["no-harness", "adaptive-lite", "strict-harness"],
+  "profiles": ["no-harness", "adaptive-lite", "strict-harness", "slim-worker"],
   "scenarios": [
     {
       "id": "single-file-small-bug",
