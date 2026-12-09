@@ -2,6 +2,54 @@
 
 All notable changes to this skill are documented here.
 
+## [0.42.0] - 2026-12-10
+
+### Added
+
+- `rh run check-context-files` now enforces configurable byte and line limits for `AGENTS.md` and `CLAUDE.md` and skips `.claude/worktrees` (#4162).
+- Add the declarative `CodeBoundaries` rule (`rh rules check CodeBoundaries [--repo <path>] [--json]`) configured under `.ai/harness/policy.json#rules.CodeBoundaries` to enforce `pure_roots`, `forbid_imports`, `no_intra_layer_cycles`, and `retired_paths` in downstream TypeScript/JavaScript repositories without requiring `.archcontext/model/` (#4164).
+- Add the lessons-derived regression benchmark manifest (`evals/harness/regressions.json`, `evals/fixtures/harness-regressions/`) and fail-closed `--ablation-rule <path>` 2-arm comparison support with `ablation_rule_sha256` report binding in `scripts/run-harness-profile-benchmark.ts` (#4166).
+- Slim worker seat launches to cut startup prompt overhead (#4182).
+- Pre-bundle offline `dispatch-input` documents and emit tier-aware worker packets during dispatch (#4183).
+- Add soft-watermark Stop hook advisories and Pi transcript batch pruning (#4186).
+- Add compact local verification receipts for faster agent check reporting (#4187).
+- Add worker A/B benchmark profiles for comparing harness configurations (#4188).
+- Check newly added comments for hygiene during verification (#4189).
+- Align three-tier worker framing, Stop turn meter, friction audit checks, and benchmark fairness across the harness (#4225).
+
+### Changed
+
+- The package description now names repo-harness as the bridge between cloud-first agent development and the local machine (#4154).
+- Consolidated direct `hc`, `pi`, `agy`, and `codex` CLI spawns plus Antigravity probe environment sanitization onto their owning effect helpers, and enforced `HOST_CLI_DIRECT_SPAWN` in `scripts/check-state-boundaries.ts` (#4163).
+- Extract pure worktree sweep scheduling helpers (`sweepBatch`, `boundSweepSteps`, `nextSweepCursor`) into `src/core/state/worktree-sweep-schedule.ts` and add seeded safety/liveness model-based simulation tests (#4165).
+- Remove `gpt-6.2-sol` from deep routing and split Fast routing into Tier A and Tier B (#4181).
+
+### Fixed
+
+- Fix `inline-interpreter-exec` classification in `rh security scan` to match free-threaded Python (`python3.<minor>t`) and `.exe` interpreter binaries case-insensitively on the executable name while matching inline execution flags (`-c`, `-e`, `--eval`) case-sensitively so benign invocations such as `python3 -E script.py` no longer report false `high` findings; export `classifySuspiciousCommand` and add seeded property-based wrapper-monotonicity and benign-flag tests (#4161).
+- Fix `resolveRepositorySpace` (`rh seats space` and every Herdr seat placement path) to cross-check live local terminals and `repo-harness.repository` seat labels via `hc connect` instead of trusting `space.folder` alone; prefer clean spaces hosting target repository seats or live terminal cwds, refuse spaces hosting live labeled seats of another repository with `HerdrSpaceConflictError` (`seat_space_conflict`), and preserve #4067's name and remote-space invariants (#4174).
+- Supersede older same-workflow GitHub Actions check runs for the same `(name, app_id, workflow_id, path, event)` in publication merge readiness (`src/core/publication/merge-readiness-checks.ts`, `src/effects/publication/merge-readiness-checks.ts`), keeping every distinct job in the newest workflow run and comparing timestamped winners before untimestamped runs so earlier draft-mode `Required / CI` failures on the same head SHA no longer block ready PRs whose `ready_for_review` run passes, while failing closed across different workflows, events, apps, or unbound runs (#4178).
+- Slim and enforce line/byte caps on managed global working rules (#4184).
+- Split `src/core/security/secret-patterns.ts` into five pure layered modules (`secret-tokens.ts`, `secret-text-utils.ts`, `secret-markdown.ts`, `secret-shell-curl.ts`, `secret-assignments.ts`) (#4231) and harden secret redaction against inline-code empty assignments, odd-backslash continuations, split keys, quoted env subscripts, triple-quoted and parenthesized structured expressions, nested JS template interpolations, shell `$()` / `case...esac` delimiters, Markdown fence boundaries, and nested curl commands while maintaining linear-time O(N) guarantees (#4213, #4232).
+- Memoize recursive `values()` and `certain()` expansion in `scripts/lib/path-values.ts` (#4218) and bound cyclic path evaluation with indexed lexical lookups (#4222).
+- Add review guardrails, search scope guard, error detection, and zero-carry parallel dual cross-model Round-3 delta checks (#4230).
+
+### Removed
+
+- Remove the `$geju` (`hylarucoder/hai-stack`) step from the `repo-harness-product` PRD mode, which now runs its direction pass in the current agent; remove the `hai-stack` tool-catalog entry and its install and update sections from `external-tooling.md` (#4154).
+
+### Documentation
+
+- Rewrite `README.md` for the product at 0.41.0: the cloud and local install profiles, seats with the OS seat sandbox, quota and capacity snapshots, the desktop app, current hook route counts and the 0.40.2 upgrade path; drop the CodeGraph, Geju and Waza credits from `README.md` and `docs/usage.md` (#4152).
+- `repo-harness-cloud-bridge` no longer says the cloud profile installs Claude hook routes; `install-profiles.md` gives the route counts from the registry (Claude and Antigravity 7, Pi 6, Codex 5) (#4154).
+- Codify issue-flow routing tiers and offline dispatch-input contracts in action-command docs (#4185).
+- Slim invariant comments in evidence-ledger modules (#4190).
+
+### Tests
+
+- Expect no Claude hook settings in the cloud-profile tarball install smoke test (#4156).
+- Align skill evals with GitHub issue and PR task tracking, `rh run` helpers, and global hook adapters. Remove the retired Codex Skill Factory eval and fixture, and reject retired workflow artifacts in positive graders.
+
 ## [0.41.0] - 2026-12-08
 
 ### Changed
