@@ -4,6 +4,38 @@ import { isBinaryExpression, isConditionalExpression, isArrowFunction, isFunctio
 const nameOf = (node: Node): string => isIdentifier(node) ? node.text : isPropertyAccessExpression(node) ? node.name.text : '';
 export function walk(node: Node, visit: (node: Node) => void) { visit(node); node.forEachChild(child => { walk(child, visit); }); }
 
+type Recur<T> = (node: Node | undefined) => T;
+type Evaluation<T> = { value: T; height: number | undefined };
+const maxDepth = 18;
+
+function memoizeEvaluation<T>(fallback: () => T, compute: (node: Node, recur: Recur<T>) => T): Recur<T> {
+  const memo = new Map<Node, Evaluation<T> & { height: number }>();
+  return root => {
+    const active = new Set<Node>();
+    const visit = (node: Node, depth: number): Evaluation<T> => {
+      if (depth > maxDepth || active.has(node)) return { value: fallback(), height: undefined };
+      const cached = memo.get(node);
+      if (cached && depth + cached.height <= maxDepth) return cached;
+
+      active.add(node);
+      let height: number | undefined = 0;
+      const value = compute(node, child => {
+        if (!child) return fallback();
+        const result = visit(child, depth + 1);
+        if (height !== undefined) {
+          height = result.height === undefined ? undefined : Math.max(height, result.height + 1);
+        }
+        return result.value;
+      });
+      active.delete(node);
+      // A cutoff in any descendant keeps the result specific to this traversal.
+      if (height !== undefined) memo.set(node, { value, height });
+      return { value, height };
+    };
+    return root ? visit(root, 0).value : fallback();
+  };
+}
+
 /** Bounded lexical evaluation. The caller supplies the meaning of process.cwd(). */
 export function createPathEvaluator(source: SourceFile, repoRoot: string, file: string, cwdRoot = repoRoot) {
   const nodes: Node[] = [];
@@ -37,10 +69,7 @@ export function createPathEvaluator(source: SourceFile, repoRoot: string, file: 
     const suffix = join(...parts).replace(/^(?:\.\.\/|\.\/|\*\/)+/, '');
     return ['.', '..', '*'].includes(suffix) ? '*' : suffix;
   };
-  const values = (node: Node | undefined, depth = 0, seen = new Set<Node>()): string[] => {
-    if (!node || depth > 18 || seen.has(node)) return ['*'];
-    const next = new Set(seen).add(node);
-    const recur = (child: Node | undefined) => values(child, depth + 1, next);
+  const values = memoizeEvaluation<string[]>(() => ['*'], (node, recur) => {
     if (isStringLiteralLikeNode(node)) return [node.text];
     if (node.getText() === 'import.meta.dir' || node.getText() === '__dirname') return [dirname(resolve(repoRoot, file))];
     if (node.getText() === 'import.meta.url') return [resolve(repoRoot, file)];
@@ -114,18 +143,9 @@ export function createPathEvaluator(source: SourceFile, repoRoot: string, file: 
     const children: Node[] = [];
     node.forEachChild(child => { children.push(child); });
     return children.length === 1 ? recur(children[0]) : ['*'];
-  };
-  const memo = new Map<Node, string[]>();
-  const evaluate = (node: Node | undefined): string[] => {
-    if (!node) return ['*'];
-    if (!memo.has(node)) memo.set(node, values(node));
-    return memo.get(node)!;
-  };
+  });
   /** Unknown wrappers can forward candidates, but cannot prove a path root. */
-  const certain = (node: Node | undefined, seen = new Set<Node>()): boolean => {
-    if (!node || seen.has(node)) return false;
-    const next = new Set(seen).add(node);
-    const recur = (child: Node | undefined) => certain(child, next);
+  const certain = memoizeEvaluation(() => false, (node, recur) => {
     if (isStringLiteralLikeNode(node) || ['import.meta.dir', 'import.meta.url', '__dirname'].includes(node.getText())) return true;
     if (isIdentifier(node)) {
       const declaration = bindingFor(node);
@@ -139,13 +159,13 @@ export function createPathEvaluator(source: SourceFile, repoRoot: string, file: 
       if (node.expression.getText() === 'process.cwd') return cwdCertain;
       const operation = op(node.expression), args = node.arguments ?? [];
       if (!args.every(recur)) return false;
-      if (operation === 'resolve') return cwdCertain || args.some(arg => evaluate(arg).length > 0 && evaluate(arg).every(isAbsolute));
-      if (operation === 'URL') return !!args[1] && evaluate(args[1]).every(isAbsolute);
+      if (operation === 'resolve') return cwdCertain || args.some(arg => values(arg).length > 0 && values(arg).every(isAbsolute));
+      if (operation === 'URL') return !!args[1] && values(args[1]).every(isAbsolute);
       return ['join', 'dirname', 'fileURLToPath'].includes(operation);
     }
     const children: Node[] = [];
     node.forEachChild(child => { children.push(child); });
     return children.length === 1 && recur(children[0]);
-  };
-  return { nodes, calls, declarations, bindingFor, op, values: evaluate, certain };
+  });
+  return { nodes, calls, declarations, bindingFor, op, values, certain };
 }
