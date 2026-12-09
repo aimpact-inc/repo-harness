@@ -151,4 +151,110 @@ describe("check-context-files helper integration", () => {
       rmSync(cwd, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("prompt hygiene audit detects anti-patterns across context, managed block, and skill files and only fails under --strict-hygiene", () => {
+    withTempRepo("helper-check-context-files-hygiene", (cwd) => {
+      copyHelpers(cwd);
+      writeFileSync(join(cwd, "AGENTS.md"), [
+        "# Root Contract",
+        "You MUST run verification before push.",
+        "Always <Thinking> before edits.",
+      ].join("\n") + "\n");
+      writeFileSync(join(cwd, "CLAUDE.md"), [
+        "# Claude Contract",
+        "It is CRITICAL to keep diffs small.",
+        "Please double-check your work before replying.",
+      ].join("\n") + "\n");
+
+      const refDir = join(cwd, "assets", "reference-configs");
+      mkdirSync(refDir, { recursive: true });
+      const fence = "```";
+      writeFileSync(join(refDir, "global-working-rules.md"), [
+        "Intro MUST be ignored outside managed block.",
+        "",
+        `${fence}md`,
+        "# Managed Rules",
+        "NEVER FORGET to keep one authority.",
+        `${fence}`,
+        "",
+        `${fence}md`,
+        "Second block IMPORTANT must be ignored.",
+        `${fence}`,
+      ].join("\n") + "\n");
+
+      const skillRefDir = join(cwd, "assets", "skills", "sample-skill", "references");
+      mkdirSync(skillRefDir, { recursive: true });
+      writeFileSync(join(cwd, "assets", "skills", "sample-skill", "SKILL.md"), [
+        "# Sample Skill",
+        "IMPORTANT: follow the contract.",
+        "Think Out Loud while planning.",
+      ].join("\n") + "\n");
+      writeFileSync(join(skillRefDir, "guide.md"), [
+        "# Guide",
+        "Use <brainstorm> tags first.",
+        "Re-read every file before answering!",
+      ].join("\n") + "\n");
+
+      const advisory = run("bash", [script], cwd, defaultBudgetEnv);
+      expect(advisory.status).toBe(0);
+      expect(advisory.stdout).toContain("[ContextScan] SAFE");
+      for (const expected of [
+        "[ContextScan] hygiene-warn: AGENTS.md:2 (booster): You MUST run verification before push.",
+        "[ContextScan] hygiene-warn: AGENTS.md:3 (reasoning-scaffold): Always <Thinking> before edits.",
+        "[ContextScan] hygiene-warn: CLAUDE.md:2 (booster): It is CRITICAL to keep diffs small.",
+        "[ContextScan] hygiene-warn: CLAUDE.md:3 (verification-ritual): Please double-check your work before replying.",
+        "[ContextScan] hygiene-warn: assets/skills/sample-skill/SKILL.md:2 (booster): IMPORTANT: follow the contract.",
+        "[ContextScan] hygiene-warn: assets/skills/sample-skill/SKILL.md:3 (reasoning-scaffold): Think Out Loud while planning.",
+        "[ContextScan] hygiene-warn: assets/skills/sample-skill/references/guide.md:2 (reasoning-scaffold): Use <brainstorm> tags first.",
+        "[ContextScan] hygiene-warn: assets/skills/sample-skill/references/guide.md:3 (verification-ritual): Re-read every file before answering!",
+        "[ContextScan] hygiene-warn: assets/reference-configs/global-working-rules.md:5 (booster): NEVER FORGET to keep one authority.",
+      ]) {
+        expect(advisory.stdout).toContain(expected);
+      }
+      expect(advisory.stdout).not.toContain("global-working-rules.md:1");
+      expect(advisory.stdout).not.toContain("global-working-rules.md:9");
+
+      const strict = run("bash", [script, "--strict-hygiene"], cwd, defaultBudgetEnv);
+      expect(strict.status).toBe(1);
+      expect(strict.stdout).toContain("[ContextScan] FAIL (9 suspicious pattern(s))");
+
+      const help = run("bash", [script, "--help"], cwd, defaultBudgetEnv);
+      expect(help.status).toBe(0);
+      expect(help.stdout).toContain("--strict-hygiene");
+    });
+  });
+
+  test("prompt hygiene audit strictly skips fenced code blocks, inline code spans, GitHub alerts, and non-matching words", () => {
+    withTempRepo("helper-check-context-files-hygiene-skip", (cwd) => {
+      copyHelpers(cwd);
+      const bt3 = "```";
+      const bt4 = "````";
+      writeFileSync(join(cwd, "AGENTS.md"), [
+        "# Clean Contract",
+        "> [!IMPORTANT]",
+        "> GitHub alerts are allowed.",
+        "Inline `MUST`, `CRITICAL`, `` `IMPORTANT` ``, `<thinking>`, `think out loud`, and `double-check your work` are allowed.",
+        "Normal words like important, critical, must, never forget, MUSTARD, CRITICAL_PATH, UNIMPORTANT are allowed.",
+        `${bt3}md`,
+        "You MUST NOT be flagged inside backtick fences.",
+        "<brainstorm> and re-read every file before answering",
+        `${bt3}`,
+        "  ~~~text",
+        "CRITICAL NEVER FORGET inside indented tilde fence.",
+        "  ~~~",
+        `${bt4}markdown`,
+        `${bt3}`,
+        "IMPORTANT still inside 4-backtick fence.",
+        `${bt4}`,
+      ].join("\n") + "\n");
+
+      mkdirSync(join(cwd, ".worktrees", "old", "assets", "skills", "ignored"), { recursive: true });
+      writeFileSync(join(cwd, ".worktrees", "old", "assets", "skills", "ignored", "SKILL.md"), "You MUST ignore pruned dirs.\n");
+
+      const strict = run("bash", [script, "--strict-hygiene"], cwd, defaultBudgetEnv);
+      expect(strict.status).toBe(0);
+      expect(strict.stdout).not.toContain("hygiene-warn");
+      expect(strict.stdout).toContain("[ContextScan] SAFE");
+    });
+  });
 });

@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { RULES_LEDGER_PATH, type RuleStatusV1 } from '../../core/ci/rule-candidates';
 import {
-  groupRuleProposals, observeRuleProposals, type RuleObservation, type RuleProposalFilters,
-  type RuleProposalReport, type RuleReviewThread,
+  groupHarnessFrictionHotspots, groupRuleProposals, observeRuleProposals, type HarnessFrictionObservation,
+  type RuleObservation, type RuleProposalFilters, type RuleProposalReport, type RuleReviewThread,
 } from '../../core/ci/rule-proposals';
 import { isRecord } from '../../core/evidence/is-record';
 import { BoardCollectError, readGhJson, type GhInput } from '../board/collect-gh';
@@ -129,6 +129,7 @@ export function collectRulesProposals(status: RuleStatusV1, input: ProposalReadI
   const root = git(input.repo_root, ['rev-parse', '--show-toplevel']);
   const { from, commits } = readRange(root, to, input.since);
   const observations: RuleObservation[] = [];
+  const frictionObservations: HarnessFrictionObservation[] = [];
   let malformed = 0;
   let pullRequests = 0;
   let truncated: RuleProposalReport['truncated'] = null;
@@ -144,6 +145,7 @@ export function collectRulesProposals(status: RuleStatusV1, input: ProposalReadI
       const threads = readThreads(readPages(read, `${path}/comments`));
       const result = observeRuleProposals({ number: merged.number, body: body(merged.body, 'pull request'), reviews, threads }, input);
       observations.push(...result.observations);
+      frictionObservations.push(...result.friction_observations);
       malformed += result.malformed;
       pullRequests += 1;
     } catch (error) {
@@ -152,6 +154,14 @@ export function collectRulesProposals(status: RuleStatusV1, input: ProposalReadI
       break;
     }
   }
-  return { experimental: true, range: { from, to, pull_requests: pullRequests }, truncated, malformed, observations,
-    proposals: groupRuleProposals(observations, new Set(status.themes.map(theme => theme.key))) };
+  return {
+    experimental: true,
+    range: { from, to, pull_requests: pullRequests },
+    truncated,
+    malformed,
+    observations,
+    proposals: groupRuleProposals(observations, new Set(status.themes.map(theme => theme.key))),
+    friction_observations: frictionObservations,
+    friction_hotspots: groupHarnessFrictionHotspots(frictionObservations),
+  };
 }

@@ -100,7 +100,7 @@ test('rules status reads the recorded PRs on the default branch and emits comple
 
     const result = await scan();
     expect(result).toMatchObject({ experimental: true, range: { from: watermark, to: second, pull_requests: 2 },
-      truncated: null, malformed: 0, proposals: [] });
+      truncated: null, malformed: 0, proposals: [], friction_observations: [], friction_hotspots: [] });
     expect(result.observations).toEqual([{
       theme_key: null, pull_request: 3240, finding_id: 'init-retirement-discards-staged-user-bytes', severity: 'P1',
       path: 'src/effects/fs-transaction.ts', line: 634, source: 'review_thread', check: null,
@@ -109,6 +109,7 @@ test('rules status reads the recorded PRs on the default branch and emits comple
     const ungrouped = await cli('--proposals');
     expect(ungrouped.status).toBe(0);
     expect(ungrouped.stdout).toContain('PRs 2 · observations 1 · proposals 0');
+    expect(ungrouped.stdout).not.toContain('Harness friction hotspots:');
     expect(ungrouped.stdout.split('\n').filter(line => line.startsWith('#'))).toEqual([
       '#3240 · init-retirement-discards-staged-user-bytes · P1 · src/effects/fs-transaction.ts:634 · fix confirmed a7acf6c24261e72be7e657008cd042a70be0b6a2',
     ]);
@@ -173,6 +174,30 @@ test('rules status reads the recorded PRs on the default branch and emits comple
     expect(text.stdout).toContain('PRs 2 · observations 4 · proposals 1 · malformed markers 1');
     expect(text.stdout).toContain('#3243 · guard-file-path · — · src/main.ts:23 · fix none');
     expect(text.stdout).toContain('guard-file-path in #3240, #3243 (in ledger)');
+    expect(text.stdout).not.toContain('Harness friction hotspots:');
+
+    const frictionMarker = 'Harness-friction: tool | surface: scripts/check-ci.sh \u2014 Flaky setup step.';
+    const malformedFriction = 'Harness-friction: tool | surface: scripts/check-ci.sh - wrong dash';
+    for (const [number, sha] of [[3240, first], [3243, second]] as const) {
+      const rows = recorded[number].commits.flat().map(row => ({
+        ...row,
+        merge_commit_sha: sha,
+        body: `${row.body}\n${frictionMarker}${number === 3240 ? `\n${malformedFriction}` : ''}`,
+      }));
+      routes.set(`${remote}/commits/${sha}/pulls?per_page=100`, [rows]);
+    }
+    const frictionReport = await scan();
+    expect(frictionReport.malformed).toBe(1);
+    expect(frictionReport.friction_observations).toEqual([
+      { category: 'tool', surface: 'scripts/check-ci.sh', summary: 'Flaky setup step.', pull_request: 3240, source: 'pr_body' },
+      { category: 'tool', surface: 'scripts/check-ci.sh', summary: 'Flaky setup step.', pull_request: 3243, source: 'pr_body' },
+    ]);
+    expect(frictionReport.friction_hotspots).toEqual([
+      { category: 'tool', surface: 'scripts/check-ci.sh', pull_requests: [3240, 3243] },
+    ]);
+    const frictionText = await cli('--proposals');
+    expect(frictionText.status).toBe(0);
+    expect(frictionText.stdout).toContain('Harness friction hotspots:\n- tool · scripts/check-ci.sh (2 PRs: #3240, #3243)');
     expect((await cli('--help')).stdout).toMatch(/--proposals[^\n]*\(experimental\)/u);
     expect((await cli('--json')).stdout).toBe(plain.stdout);
     expect(clean()).toBe('');
