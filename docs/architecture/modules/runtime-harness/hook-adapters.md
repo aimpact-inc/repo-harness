@@ -1,5 +1,5 @@
 # runtime-harness/hook-adapters 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:ef17b28e300585fd8da2e64d177b802d0fd8b8abfe828fb88302fced32d11598" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:34ff2e407404ceee5ec46b94b837c681eb737a668f4cea12f59915e5ede818e0" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.hook-adapters`(kind `capability`)
 > **Matched Prefixes**:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/cli/hook-entry.ts`、`src/effects/loop/**`、`src/effects/segmented-log.ts`、`src/effects/run-summary-retention.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
@@ -191,7 +191,7 @@ flowchart LR
 | `component.hook-adapters.host-installer-effects` | Host Adapter Installer (effects) | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.hook-adapters.primary` | Hook Route Runtime | `2–5` 個文件 / `500–1000` 行 | `entrypoint.hook-adapters.handler-bindings`、`entrypoint.hook-adapters.runtime`、`entrypoint.hook-adapters.event-telemetry` |
 | `component.hook-adapters.primary-effects` | Hook Route Runtime (effects) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
-| `component.hook-adapters.session-lifecycle` | Session Lifecycle Handlers | `5–10` 個文件 / `500–1000` 行 | `entrypoint.hook-adapters.stop`、`entrypoint.hook-adapters.session-context`、`entrypoint.hook-adapters.return-channel`、`entrypoint.hook-adapters.subagent-context` |
+| `component.hook-adapters.session-lifecycle` | Session Lifecycle Handlers | `5–10` 個文件 / `1000–2000` 行 | `entrypoint.hook-adapters.stop`、`entrypoint.hook-adapters.session-context`、`entrypoint.hook-adapters.return-channel`、`entrypoint.hook-adapters.subagent-context` |
 | `component.hook-adapters.session-lifecycle-effects` | Session Lifecycle Handlers (effects) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
