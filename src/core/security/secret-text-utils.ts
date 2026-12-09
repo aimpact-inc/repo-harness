@@ -87,6 +87,14 @@ export function lineEndAt(text: string, from: number): number {
   return text.length;
 }
 
+export function lineEndWithin(text: string, from: number, limit: number): number {
+  for (let i = from; i < limit; i += 1) {
+    const ch = text[i];
+    if (ch === '\n' || ch === '\r') return i;
+  }
+  return limit;
+}
+
 export function nextLineStartAt(text: string, lineEnd: number): number {
   if (lineEnd >= text.length) return text.length;
   if (text[lineEnd] === '\r' && text[lineEnd + 1] === '\n') return lineEnd + 2;
