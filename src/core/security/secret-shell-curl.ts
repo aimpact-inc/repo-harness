@@ -22,29 +22,13 @@ interface CurlQuoteIndex {
   readonly lastEscSingle: number;
 }
 
-interface SubstScanState {
-  unclosedParenFrom: number;
-  unclosedParenEnd: number;
-  unclosedBacktickFrom: number;
-  readonly closeMap: Map<number, number>;
-}
-
-interface DirectArgRange {
-  readonly start: number;
-  readonly end: number;
-}
-
+interface SubstScanState { unclosedParenFrom: number; unclosedParenEnd: number; unclosedBacktickFrom: number; readonly closeMap: Map<number, number>; }
+interface DirectArgRange { readonly start: number; readonly end: number; }
 interface ScannedShellWord {
-  readonly end: number;
-  readonly lineEnd: number;
-  readonly quoteIndex: CurlQuoteIndex;
-  readonly decoded: string;
-  readonly rawOffsets: readonly number[];
-  readonly strippedDecoded: string;
-  readonly strippedOffsets: readonly number[];
-  readonly hasSubst: boolean;
-  readonly hasLiteralBeforeSubst: boolean;
-  readonly directRanges: readonly DirectArgRange[];
+  readonly end: number; readonly lineEnd: number; readonly quoteIndex: CurlQuoteIndex;
+  readonly decoded: string; readonly rawOffsets: readonly number[];
+  readonly strippedDecoded: string; readonly strippedOffsets: readonly number[];
+  readonly hasSubst: boolean; readonly hasLiteralBeforeSubst: boolean; readonly directRanges: readonly DirectArgRange[];
 }
 
 function isOuterQuoteTerminator(

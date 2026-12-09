@@ -1,22 +1,8 @@
 import { lineEndAt, nextLineStartAt } from './secret-text-utils';
 
-export interface MarkdownFenceSpan {
-  readonly openStart: number;
-  readonly contentStart: number;
-  readonly contentEnd: number;
-  readonly closeEnd: number;
-}
-
-export interface InlineCodeSpan {
-  readonly openStart: number;
-  readonly closeStart: number;
-  readonly closeEnd: number;
-}
-
-export interface InlineCodeLineCache {
-  lineStart: number;
-  spans: readonly InlineCodeSpan[];
-}
+export interface MarkdownFenceSpan { readonly openStart: number; readonly contentStart: number; readonly contentEnd: number; readonly closeEnd: number; }
+export interface InlineCodeSpan { readonly openStart: number; readonly closeStart: number; readonly closeEnd: number; }
+export interface InlineCodeLineCache { lineStart: number; spans: readonly InlineCodeSpan[]; }
 
 function parseLineContainer(text: string, lineStart: number, lineEnd: number): { bqDepth: number; spaces: number; hasTab: boolean; pos: number } {
   let bqDepth = 0;
@@ -186,22 +172,10 @@ function scanInlineCodeSpansOnLine(text: string, lineStart: number, lineEnd: num
   return spans;
 }
 
-export function closingInlineCodeSpanEnd(
-  text: string,
-  pos: number,
-  lineStart: number,
-  lineEnd: number,
-  inFence: boolean,
-  cache?: InlineCodeLineCache,
-): number {
+export function closingInlineCodeSpanEnd(text: string, pos: number, lineStart: number, lineEnd: number, inFence: boolean, cache?: InlineCodeLineCache): number {
   if (inFence || pos < lineStart || pos >= lineEnd || text[pos] !== '`') return -1;
-  const spans = cache !== undefined && cache.lineStart === lineStart
-    ? cache.spans
-    : scanInlineCodeSpansOnLine(text, lineStart, lineEnd);
-  if (cache !== undefined && cache.lineStart !== lineStart) {
-    cache.lineStart = lineStart;
-    cache.spans = spans;
-  }
+  const spans = cache !== undefined && cache.lineStart === lineStart ? cache.spans : scanInlineCodeSpansOnLine(text, lineStart, lineEnd);
+  if (cache !== undefined && cache.lineStart !== lineStart) { cache.lineStart = lineStart; cache.spans = spans; }
   for (const s of spans) {
     if (s.closeStart === pos) return s.closeEnd;
     if (s.closeStart > pos) break;

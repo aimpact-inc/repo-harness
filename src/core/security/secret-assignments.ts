@@ -15,14 +15,7 @@ import {
   nextLineStartAt,
   type RedactionSpan,
 } from './secret-text-utils';
-import {
-  closingInlineCodeSpanEnd,
-  fenceAt,
-  isMarkdownHeadingLine,
-  scanMarkdownFences,
-  type InlineCodeLineCache,
-  type MarkdownFenceSpan,
-} from './secret-markdown';
+import { closingInlineCodeSpanEnd, fenceAt, isMarkdownHeadingLine, scanMarkdownFences, type InlineCodeLineCache, type MarkdownFenceSpan } from './secret-markdown';
 
 const YAML_NODE_ANCHOR = '&[^\\s,\\[\\]{}]+';
 const YAML_NODE_TAG = '!(?:<[^>\\s]+>|![^\\s,\\[\\]{}]+|[^\\s,\\[\\]{}<>]+)?';
@@ -44,44 +37,21 @@ export interface RedactSecretAssignmentsOptions {
   readonly notificationProse?: boolean;
 }
 
-interface AssignmentHeaderMatch {
-  readonly headerStart: number;
-  readonly valueStart: number;
-  readonly headerLineStart: number;
-  readonly isSubscript: boolean;
-}
-
+interface AssignmentHeaderMatch { readonly headerStart: number; readonly valueStart: number; readonly headerLineStart: number; readonly isSubscript: boolean; }
 interface QuoteScanState {
-  unclosedDoubleFrom: number;
-  unclosedSingleFrom: number;
-  unclosedBacktickFrom: number;
-  unclosedTripleDoubleFrom: number;
-  unclosedTripleSingleFrom: number;
-  unclosedParenFrom: number;
-  unclosedHtmlCommentFrom: number;
-  cachedHtmlCommentFrom: number;
-  cachedHtmlCommentEnd: number;
+  unclosedDoubleFrom: number; unclosedSingleFrom: number; unclosedBacktickFrom: number;
+  unclosedTripleDoubleFrom: number; unclosedTripleSingleFrom: number; unclosedParenFrom: number;
+  unclosedHtmlCommentFrom: number; cachedHtmlCommentFrom: number; cachedHtmlCommentEnd: number;
 }
-
 interface ScanCtx {
-  readonly text: string;
-  readonly regionLimit: number;
-  readonly inFence: boolean;
-  readonly hasCodeContext: boolean;
-  readonly notificationProse: boolean;
-  readonly hasHtmlComments: boolean;
-  readonly quoteState: QuoteScanState;
-  readonly inlineCache: InlineCodeLineCache;
+  readonly text: string; readonly regionLimit: number; readonly inFence: boolean;
+  readonly hasCodeContext: boolean; readonly notificationProse: boolean; readonly hasHtmlComments: boolean;
+  readonly quoteState: QuoteScanState; readonly inlineCache: InlineCodeLineCache;
   readonly nextHeaderAtOrAfter: (pos: number) => number;
   readonly hasInnerSecretHeader: (from: number, to: number) => boolean;
   readonly nextCurlAtOrAfter: (pos: number) => number;
 }
-
-interface ScannedValue {
-  readonly start: number;
-  readonly end: number;
-  readonly value: string;
-}
+interface ScannedValue { readonly start: number; readonly end: number; readonly value: string; }
 
 const ASSIGNMENT_HEADER_CACHE = new Map<string, RegExp>();
 const ENV_SUBSCRIPT_CACHE = new Map<string, RegExp>();
@@ -310,7 +280,7 @@ function scanUntilDigestBoundaryEnd(text: string, start: number, curLineEnd: num
   return end;
 }
 
-function scanTripleQuotedAssignment(ctx: ScanCtx, valueStart: number, quoteStart: number): ScannedValue {
+function scanTripleQuotedEnd(ctx: ScanCtx, quoteStart: number): { end: number; closed: boolean } {
   const { text, regionLimit, notificationProse, quoteState } = ctx;
   const q = text[quoteStart] as '"' | "'";
   const unclosedFrom = q === '"' ? quoteState.unclosedTripleDoubleFrom : quoteState.unclosedTripleSingleFrom;
@@ -318,10 +288,10 @@ function scanTripleQuotedAssignment(ctx: ScanCtx, valueStart: number, quoteStart
     for (let i = quoteStart + 3; i + 2 < regionLimit;) {
       const ch = text[i]!;
       if (ch === '\\' && i + 1 < regionLimit) { i += 2; continue; }
-      if (ch === q && text[i + 1] === q && text[i + 2] === q) return sliceVal(text, valueStart, i + 3);
+      if (ch === q && text[i + 1] === q && text[i + 2] === q) return { end: i + 3, closed: true };
       if (notificationProse && (ch === '\n' || ch === '\r')) {
         const ns = stepLineBoundary(text, i, regionLimit, true, false);
-        if (ns === -1) return sliceVal(text, valueStart, i);
+        if (ns === -1) return { end: i, closed: false };
         i = ns;
         continue;
       }
@@ -338,8 +308,8 @@ function scanTripleQuotedAssignment(ctx: ScanCtx, valueStart: number, quoteStart
       pos = nextLineStartAt(text, le);
     }
   }
-  while (end > valueStart && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
-  return sliceVal(text, valueStart, end);
+  while (end > quoteStart && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
+  return { end, closed: false };
 }
 
 function scanBalancedGroupEnd(ctx: ScanCtx, openPos: number, openChar: '(' | '[', forceInFence = false): { end: number; closed: boolean } {
@@ -480,11 +450,11 @@ function scanExpressionOperand(ctx: ScanCtx, pos: number, curLineEnd: number): n
   if (pyPrefix !== null) {
     const qStart = pos + pyPrefix[0].length;
     return qStart + 2 < regionLimit && text[qStart + 1] === text[qStart] && text[qStart + 2] === text[qStart]
-      ? scanTripleQuotedAssignment(ctx, pos, qStart).end
+      ? scanTripleQuotedEnd(ctx, qStart).end
       : scanQuotedRawEnd(ctx, qStart, curLineEnd).end;
   }
   if ((ch === '"' || ch === "'") && pos + 2 < regionLimit && text[pos + 1] === ch && text[pos + 2] === ch) {
-    return scanTripleQuotedAssignment(ctx, pos, pos).end;
+    return scanTripleQuotedEnd(ctx, pos).end;
   }
   if (ch === '"' || ch === "'" || ch === '`') return scanQuotedRawEnd(ctx, pos, curLineEnd).end;
   if (ch === '(' || ch === '[') return scanBalancedGroupEnd(ctx, pos, ch).end;
@@ -634,7 +604,7 @@ function extendStructuredExpression(ctx: ScanCtx, endPos: number, headerLineStar
         }
       }
       if (ch === '(' && p === end) { end = scanBalancedGroupEnd(ctx, p, '(').end; continue; }
-      if (ch === '"' || ch === "'" || ch === '`') {
+      if (ch === '"' || ch === "'" || ch === '`' || PYTHON_STRING_PREFIX.test(text.slice(p, Math.min(p + 3, curLineEnd)))) {
         const opEnd = scanExpressionOperand(ctx, p, curLineEnd);
         if (opEnd > p) { end = opEnd; continue; }
       }
@@ -824,13 +794,7 @@ function scanClosingInlineCodeAssignment(ctx: ScanCtx, afterClose: number, lineE
   if (p >= curLineEnd) return empty;
 
   // Reject emphasis-only tail (`**`) and sentence-ending period (`. `).
-  let em = p;
-  while (em < curLineEnd && (text[em] === '*' || text[em] === '~' || text[em] === '_')) em += 1;
-  if (em > p) {
-    let sp = em;
-    while (sp < curLineEnd && (text[sp] === ' ' || text[sp] === '\t')) sp += 1;
-    if (sp === curLineEnd) return empty;
-  }
+  if (/^[*~_]+[ \t]*$/.test(text.slice(p, curLineEnd))) return empty;
   if (text[p] === '.' && (p + 1 >= curLineEnd || text[p + 1] === ' ' || text[p + 1] === '\t')) return empty;
 
   const nextHdr = nextHeaderAtOrAfter(p);
@@ -863,6 +827,63 @@ function scanClosingInlineCodeAssignment(ctx: ScanCtx, afterClose: number, lineE
   return sliceVal(text, p, scanUnquotedAssignmentEnd(text, p, curLineEnd, notificationProse, regionLimit));
 }
 
+function finishStructuredAtom(ctx: ScanCtx, valueStart: number, atomEnd: number, headerLineStart: number): ScannedValue {
+  const { text, regionLimit, inFence, notificationProse, inlineCache } = ctx;
+  const atomLe = lineEndWithin(text, atomEnd, regionLimit);
+  if (!inFence && atomEnd < atomLe && text[atomEnd] === '`') {
+    const closeEnd = closingInlineCodeSpanEnd(text, atomEnd, lineStartAt(text, atomEnd), atomLe, false, inlineCache);
+    if (closeEnd > atomEnd) {
+      return sliceVal(text, valueStart, closeEnd < atomLe && !' \t.,;)]}'.includes(text[closeEnd]!)
+        ? scanUnquotedAssignmentEnd(text, closeEnd, atomLe, notificationProse, regionLimit)
+        : atomEnd);
+    }
+  }
+  const ext = extendStructuredExpression(ctx, atomEnd, headerLineStart, true);
+  const extLe = lineEndWithin(text, ext, regionLimit);
+  if (!inFence && ext < extLe && text[ext] === '`' && closingInlineCodeSpanEnd(text, ext, lineStartAt(text, ext), extLe, false, inlineCache) > ext) {
+    return sliceVal(text, valueStart, ext);
+  }
+  if (isQuotedValueBoundary(text, ext, extLe, notificationProse, true)) return sliceVal(text, valueStart, ext);
+  return sliceVal(text, valueStart, scanUnquotedAssignmentEnd(text, ext, extLe, notificationProse, regionLimit));
+}
+
+function scanShellSubstAssignment(ctx: ScanCtx, start: number): ScannedValue {
+  const { text, regionLimit, inFence, hasCodeContext, notificationProse, inlineCache } = ctx;
+  let grp = scanBalancedGroupEnd(ctx, start + 1, '(', true);
+  let end = grp.end;
+  while (grp.closed && end < regionLimit) {
+    const le = lineEndWithin(text, end, regionLimit);
+    if (end >= le) break;
+    const ch = text[end]!;
+    if (!inFence && ch === '`' && closingInlineCodeSpanEnd(text, end, lineStartAt(text, end), le, false, inlineCache) > end) break;
+    if (ch === '$' && end + 1 < le && text[end + 1] === '(') { grp = scanBalancedGroupEnd(ctx, end + 1, '(', true); end = grp.end; continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { const q = scanQuotedRawEnd(ctx, end, le); end = q.end; if (!q.closed) break; continue; }
+    if (isQuotedValueBoundary(text, end, le, notificationProse, true)) break;
+    if (ch === ' ' || ch === '\t') {
+      let ws = end;
+      while (ws < le && (text[ws] === ' ' || text[ws] === '\t')) ws += 1;
+      if ((inFence || hasCodeContext) && ws < le && (text[ws] === '&' || text[ws] === '|' || text[ws] === ';')) break;
+      end = scanUnquotedAssignmentEnd(text, end, le, notificationProse, regionLimit);
+      break;
+    }
+    if (ch === '&' || ch === '|' || ch === ';') break;
+    let k = end;
+    let hitNext = false;
+    while (k < le) {
+      const c = text[k]!;
+      if (c === '\\' && k + 1 < le) { k += 2; continue; }
+      if ((c === '$' && k + 1 < le && text[k + 1] === '(') || c === '"' || c === "'" || c === '`') { hitNext = true; break; }
+      if (c === ' ' || c === '\t' || c === ';' || c === '&' || c === '|') break;
+      k += 1;
+    }
+    if (k > end && (hitNext || (k < le && (text[k] === ' ' || text[k] === '\t')))) { end = k; continue; }
+    if (k < le && (text[k] === ';' || text[k] === '&' || text[k] === '|')) { end = k; break; }
+    end = scanUnquotedAssignmentEnd(text, end, le, notificationProse, regionLimit);
+    break;
+  }
+  return sliceVal(text, start, end);
+}
+
 function scanAssignmentValue(ctx: ScanCtx, start: number, headerLineStart: number, valueLineStart: number, lineEnd: number): ScannedValue {
   const { text, regionLimit, inFence, notificationProse, hasHtmlComments, inlineCache } = ctx;
   const clampedLineEnd = Math.min(lineEnd, regionLimit);
@@ -870,17 +891,15 @@ function scanAssignmentValue(ctx: ScanCtx, start: number, headerLineStart: numbe
     return notificationProse ? scanNextLineContinuation(ctx, start, headerLineStart, clampedLineEnd) : { start, end: start, value: '' };
   }
   const first = text[start]!;
-  if (!notificationProse && first === '#' && start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) {
-    return { start, end: start, value: '' };
-  }
+  if (!notificationProse && first === '#' && start > 0 && (text[start - 1] === ' ' || text[start - 1] === '\t')) return { start, end: start, value: '' };
   if (notificationProse && (first === '|' || first === '>' || first === '&' || first === '!')) {
     const restOfLine = text.slice(start, clampedLineEnd);
     if (YAML_BLOCK_SCALAR_HEADER.test(restOfLine)) {
       const blockEnd = scanYamlBlockScalarEnd(text, headerLineStart, clampedLineEnd, true, regionLimit);
-      if (blockEnd > clampedLineEnd) return { start, end: blockEnd, value: text.slice(start, blockEnd) };
+      if (blockEnd > clampedLineEnd) return sliceVal(text, start, blockEnd);
     } else if (YAML_NODE_PROPERTIES_ONLY_LINE.test(restOfLine)) {
       const cont = scanNextLineContinuation(ctx, clampedLineEnd, headerLineStart, clampedLineEnd);
-      if (cont.end > clampedLineEnd) return { start, end: cont.end, value: text.slice(start, cont.end) };
+      if (cont.end > clampedLineEnd) return sliceVal(text, start, cont.end);
     } else if (first === '&' || first === '!') {
       const qp = YAML_NODE_PROPERTIES_QUOTED_PREFIX.exec(restOfLine);
       if (qp !== null) return scanQuotedAssignment(ctx, start, start + qp[0].length, headerLineStart, clampedLineEnd);
@@ -897,20 +916,20 @@ function scanAssignmentValue(ctx: ScanCtx, start: number, headerLineStart: numbe
   if (pyPrefix !== null) {
     const qStart = start + pyPrefix[0].length;
     if (qStart + 2 < regionLimit && text[qStart + 1] === text[qStart] && text[qStart + 2] === text[qStart]) {
-      return scanTripleQuotedAssignment(ctx, start, qStart);
+      const tq = scanTripleQuotedEnd(ctx, qStart);
+      return tq.closed ? finishStructuredAtom(ctx, start, tq.end, headerLineStart) : sliceVal(text, start, tq.end);
     }
     return scanQuotedAssignment({ ...ctx, hasCodeContext: true }, start, qStart, headerLineStart, clampedLineEnd);
   }
   if ((first === '"' || first === "'") && start + 2 < regionLimit && text[start + 1] === first && text[start + 2] === first) {
-    return scanTripleQuotedAssignment(ctx, start, start);
+    const tq = scanTripleQuotedEnd(ctx, start);
+    return tq.closed ? finishStructuredAtom(ctx, start, tq.end, headerLineStart) : sliceVal(text, start, tq.end);
   }
   if (first === '(') {
     const grp = scanBalancedGroupEnd(ctx, start, '(');
-    return sliceVal(text, start, grp.closed ? extendStructuredExpression(ctx, grp.end, headerLineStart, true) : grp.end);
+    return grp.closed ? finishStructuredAtom(ctx, start, grp.end, headerLineStart) : sliceVal(text, start, grp.end);
   }
-  if (first === '$' && start + 1 < clampedLineEnd && text[start + 1] === '(') {
-    return sliceVal(text, start, scanBalancedGroupEnd(ctx, start + 1, '(', true).end);
-  }
+  if (first === '$' && start + 1 < clampedLineEnd && text[start + 1] === '(') return scanShellSubstAssignment(ctx, start);
   if (first === '"' || first === "'" || first === '`') {
     return scanQuotedAssignment(ctx, start, start, headerLineStart, clampedLineEnd);
   }

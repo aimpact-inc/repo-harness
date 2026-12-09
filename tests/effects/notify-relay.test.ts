@@ -1414,6 +1414,30 @@ describe('notify relay', () => {
     expect(bqOut).not.toContain('bq_sec_1');
     expect(bqOut).toContain('## Acceptance\nVerify.');
 
+    // Structured value atoms (triple-quoted strings, parens, shell `$()`) extend through trailing RHS expressions/suffixes.
+    for (const structuredTail of [
+      'PASSWORD = """part1""" + "tail_sec_4232"',
+      'PASSWORD = """part1""" "tail_sec_4232"',
+      'PASSWORD = r"""part1""" + "tail_sec_4232"',
+      'PASSWORD = """part1""" f"tail_sec_4232"',
+      'PASSWORD = """part1"""\n  + "tail_sec_4232"\n## Acceptance\nVerify.',
+      'PASSWORD = (a)tail_sec_4232',
+      'PASSWORD=$(echo a)tail_sec_4232',
+      'PASSWORD=$(echo a)tail_sec_4232\\\ncont_sec_4232',
+      'PASSWORD=$(echo a)"tail_sec_4232"',
+      'PASSWORD=$(echo a)mid$(echo\nb)tail_sec_4232',
+      '```sh\nPASSWORD=$(echo a)tail_sec_4232 && echo ok\n```',
+      'Use `PASSWORD=$(echo a)tail_sec_4232` in prose.',
+    ]) {
+      const out = redactSecretAssignments(structuredTail, prose);
+      expect(out).not.toContain('tail_sec_4232');
+      expect(out).not.toContain('cont_sec_4232');
+      if (structuredTail.includes('## Acceptance')) expect(out).toContain('## Acceptance\nVerify.');
+      if (structuredTail.includes('&& echo ok')) expect(out).toContain('&& echo ok');
+      if (structuredTail.includes('in prose.')) expect(out).toContain('in prose.');
+      expect(redactSecretAssignments(structuredTail)).not.toContain('tail_sec_4232');
+    }
+
     // 7. Linear O(N) timing guards on 64 KiB adversarial payloads (including 10,900 same-line operands after an in-loop multiline paren and fenced unclosed constructs).
     for (const stress of [
       'curl $(' .repeat(4000),
