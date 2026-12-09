@@ -92,6 +92,10 @@ function workerSeatEnv(seat: LaunchSeatId, repositoryId: string | undefined, sta
   ];
 }
 
+function reviewSeatEnv(seat: LaunchSeatId): readonly string[] {
+  return isReviewSeat(seat) ? [`${SEAT_ENV}=${seat}`] : [];
+}
+
 /**
  * The built-in Claude tools of each group, for the `--tools` allow list (owner decision M22). Every built-in tool
  * that no enabled group names is off, also a tool that a later host version adds. `gh` names no tool: it needs the
@@ -194,6 +198,7 @@ export function claudeLaunch(
       ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),
     ] : []),
     ...workerSeatEnv(seat, repositoryId, startedAtMs),
+    ...reviewSeatEnv(seat),
     ...(sandboxEnv ?? []),
   ];
   return {
@@ -239,7 +244,7 @@ export function codexLaunch(
   const text = brief(seat, config, config.fleet, limits);
   return {
     argv: [
-      ...seatEnv([...seatEditScopeEnv(seat), ...advisorGuardEnv(seat, config), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv),
+      ...seatEnv([...seatEditScopeEnv(seat), ...advisorGuardEnv(seat, config), ...reviewSeatEnv(seat), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv),
       'codex',
       ...(config.model === null ? [] : ['-m', config.model]),
       ...(config.effort === null ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`]),
@@ -301,6 +306,7 @@ export function piLaunch(
       ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),
     ] : []),
     ...workerSeatEnv(seat, repositoryId, startedAtMs),
+    ...reviewSeatEnv(seat),
     ...(roleDirectory === undefined ? [] : [`${piExtraAgentDirsEnv}=${roleDirectory}`]),
     ...(isPiAntigravityAcpModel(config.model) ? [`${PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV}=${PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS}`] : []),
     ...(sandboxEnv ?? []),

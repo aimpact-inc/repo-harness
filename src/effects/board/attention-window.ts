@@ -24,6 +24,7 @@ function reviewCollectMessage(line: ReviewCollectLine): string {
   switch (line.kind) {
     case 'published': return 'PASS published; run rh board merge';
     case 'fail_held': return `FAIL held on ${line.terminal}: ${line.blocking} blocking; challenge once or run rh review collect`;
+    case 'seat_stuck': return `entered ${line.status} on ${line.terminal}; inspect pane and recover or release`;
     case 'refused': return `refused: ${line.error}`;
   }
 }

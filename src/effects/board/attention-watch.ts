@@ -7,7 +7,7 @@ import {
 } from '../../core/board/attention-delivery';
 import type { AutopilotQuotaAuthorityV1 } from '../../core/board/autopilot';
 import type { BoardHostPortsV1, BoardV1 } from '../../core/board/board';
-import { liveSeats } from '../../core/board/desk';
+import { hcStatusClass, liveSeats } from '../../core/board/desk';
 import { nextOwnerQuestionDefaultDueMs } from '../../core/board/merge';
 import {
   ATTENTION_FINDING_EVENT_KIND,
@@ -115,6 +115,7 @@ export const REVIEW_COLLECT_TICK_MS = 30_000;
 export type ReviewCollectLine =
   | { readonly kind: 'published'; readonly pr: number; readonly seat: string; readonly record_url: string }
   | { readonly kind: 'fail_held'; readonly pr: number; readonly seat: string; readonly terminal: string; readonly blocking: number }
+  | { readonly kind: 'seat_stuck'; readonly pr: number; readonly seat: string; readonly terminal: string; readonly status: string }
   | { readonly kind: 'refused'; readonly pr: number; readonly seat: string; readonly terminal: string; readonly error: string };
 
 type ReadReceipt = {
@@ -128,10 +129,19 @@ export interface ReviewCollectPorts<T extends ReadReceipt = ReadReceipt> {
   readonly errorCode: (error: unknown) => string | null;
 }
 
-/** Handle each completion once. A new status timestamp can carry a new receipt after a challenge. */
+/** Handle each completion or error/blocked transition once. A new status timestamp can carry a new receipt or error after recovery. */
 export function* collectFinishedReviews<T extends ReadReceipt>(ports: ReviewCollectPorts<T>, handled: Set<string>): IterableIterator<ReviewCollectLine> {
   for (const { address, seat, pr, status, status_ms } of ports.terminals()) {
-    if (pr === null || (status !== 'done' && status !== 'idle')) continue;
+    if (pr === null) continue;
+    const word = hcStatusClass(status);
+    if (word === 'error' || word === 'blocked') {
+      const key = `${address}:${word}:${status_ms}`;
+      if (handled.has(key) || handled.has(address)) continue;
+      handled.add(key);
+      yield { kind: 'seat_stuck', pr, seat, terminal: address, status: status ?? word };
+      continue;
+    }
+    if (word !== 'done' && word !== 'idle') continue;
     const key = `${address}:${status_ms}`;
     if (handled.has(key) || handled.has(address)) continue;
     handled.add(key);

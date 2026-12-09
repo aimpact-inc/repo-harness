@@ -25,6 +25,7 @@ import {
   requiredCheck,
   reviewedFixHop,
   reviewRule,
+  round3DualFixCheckContext,
   round3FixCheckContext,
   tierOf,
   type BoardPullRequestTierEvidenceV1,
@@ -162,10 +163,10 @@ export async function collectBoardAsync(input: BoardCollectAsyncInput): Promise<
   return collectBoardThroughAsync(input, createKeyedSources());
 }
 
-/** The carry hops, the round-3 hop and the hop since the newest reviewed head (`reviewedFixHop`, read whatever the carry), once each. */
+/** The carry hops, the round-3 hops and the hop since the newest reviewed head (`reviewedFixHop`, read whatever the carry), once each. */
 function fixDeltaHopsFor(read: BoardPullRequestReadV1) {
   const hops = [...carriedPassContext(read).hops];
-  for (const extra of [round3FixCheckContext(read)?.hop, reviewedFixHop(read) ?? undefined]) {
+  for (const extra of [round3FixCheckContext(read)?.hop, round3DualFixCheckContext(read)?.hop, reviewedFixHop(read) ?? undefined]) {
     if (extra !== undefined && !hops.some(hop => hop.from === extra.from && hop.to === extra.to)) hops.push(extra);
   }
   return hops;

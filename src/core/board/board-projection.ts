@@ -13,12 +13,14 @@ import {
   dualReview,
   effectiveTier,
   gatekeeperReview,
+  isRound3DualFixCheckEligible,
   isRound3FixCheckConfined,
   requiredCheck,
   resolveCarriedPassesForRule,
   reviewFail,
   reviewRecords,
   reviewRule,
+  round3DualFixCheckContext,
   round3FixCheckContext,
   secondReview,
   tierOf,
@@ -162,6 +164,10 @@ function projectBoardPullRequest(
   const round3FixConfined = read.state === 'open' && rule !== 'none' && r3Ctx !== null
     ? isRound3FixCheckConfined(read, fixDelta, carryOptions)
     : undefined;
+  const r3DualCtx = rule === 'dual' ? round3DualFixCheckContext(read) : null;
+  const round3DualEligible = read.state === 'open' && rule === 'dual' && r3DualCtx !== null
+    ? isRound3DualFixCheckEligible(read, fixDelta)
+    : undefined;
   const prComments = input.hold_comments?.get(read.number) ?? read.comments;
   const notes = autopilot === undefined || read.state !== 'open' ? null : prMergeNotes(read.body);
   const renameSources = prEvidence?.rename_sources;
@@ -208,6 +214,7 @@ function projectBoardPullRequest(
     gatekeeper_review: gatekeeperReview(read, carried),
     ...(carriedFixConfined === undefined ? {} : { carried_fix_confined: carriedFixConfined }),
     ...(round3FixConfined === undefined ? {} : { round3_fix_confined: round3FixConfined }),
+    ...(round3DualEligible === undefined ? {} : { round3_dual_eligible: round3DualEligible }),
     ...writerAttribution(read, closes, refs, input.parent),
     merge_hold: readMergeHold(prComments, false, read.head_sha),
     ...(notes === null ? {} : { autopilot_merge: Object.freeze({ required_park: requiredPark, rollback: notes.rollback }) }),

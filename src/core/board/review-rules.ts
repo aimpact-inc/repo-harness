@@ -285,6 +285,18 @@ export interface Round3FixCheckContextV1 {
   readonly hop: CarryHopV1;
 }
 
+/**
+ * Resolved Round-2 FAIL context driving a dual-seat Round-3 delta fix check on a dual-review head
+ * (`I1/I2/I3`, `touches:credentials`, or dual Round-2 fail): carries zero earlier PASS rows and
+ * requires both `gatekeeper` and `reviewer` to record fresh Round-3 PASS rows on `target_sha`.
+ */
+export interface Round3DualFixCheckContextV1 {
+  readonly source_sha: string;
+  readonly target_sha: string;
+  readonly fail_rows: readonly AcceptanceRowV1[];
+  readonly hop: CarryHopV1;
+}
+
 /** Resolved carry context of a PR head (`carriedPasses`, failing rows, and ordered fix hops). */
 export interface CarriedPassContextV1 {
   readonly source_round: 1 | 2 | null;
@@ -323,12 +335,9 @@ function hasExternalRound3OrBeyondBinding(
   return false;
 }
 
-/**
- * Single-seat Round-2 blocking FAIL context eligible for a Round-3 fix check (`#3862`), independent of whether
- * an earlier PASS row exists to carry. Returns null when comments are truncated, Round 2 covers head_sha, Round 3+ already
- * bound another SHA, or Round 2 fails on multiple SHAs / roles / unknown role.
- */
-export function round3FixCheckContext(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): Round3FixCheckContextV1 | null {
+function parseRound2BlockingFails(
+  read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
+): { readonly sha2: string; readonly fail_items: readonly { readonly record: BoardCommentV1; readonly row: AcceptanceRowV1 }[] } | null {
   if (read.comments.truncated) return null;
   const parsed: Array<{ readonly record: BoardCommentV1; readonly row: AcceptanceRowV1 }> = [];
   for (const record of protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER)) {
@@ -348,12 +357,39 @@ export function round3FixCheckContext(read: Pick<BoardPullRequestReadV1, 'head_s
   const subjects2 = [...new Set(failItems2.map(item => item.row.subject_sha))];
   if (subjects2.length !== 1) return null;
   const sha2 = subjects2[0]!;
-  const failSeats = new Set<'gatekeeper' | 'reviewer'>();
-  const failFamilies = new Set<string>();
-  const roleKeys = new Set<string>();
   const sha2FailItems = rows.filter(
     item => item.row.subject_sha === sha2 && item.row.verdict === 'FAIL' && !resolvedFail(item.record, item.row, dispositions),
   );
+  return { sha2, fail_items: sha2FailItems };
+}
+
+/**
+ * Dual-seat Round-2 blocking FAIL context eligible for a zero-carry dual Round-3 delta fix check
+ * on a dual-review head (single or dual seat Round-2 FAIL on one prior `sha2 !== head_sha`).
+ */
+export function round3DualFixCheckContext(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): Round3DualFixCheckContextV1 | null {
+  const found = parseRound2BlockingFails(read);
+  if (found === null) return null;
+  return Object.freeze({
+    source_sha: found.sha2,
+    target_sha: read.head_sha,
+    fail_rows: Object.freeze(found.fail_items.map(item => item.row)),
+    hop: Object.freeze({ from: found.sha2, to: read.head_sha }),
+  });
+}
+
+/**
+ * Single-seat Round-2 blocking FAIL context eligible for a Round-3 fix check (`#3862`), independent of whether
+ * an earlier PASS row exists to carry. Returns null when comments are truncated, Round 2 covers head_sha, Round 3+ already
+ * bound another SHA, or Round 2 fails on multiple SHAs / roles / unknown role.
+ */
+export function round3FixCheckContext(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): Round3FixCheckContextV1 | null {
+  const found = parseRound2BlockingFails(read);
+  if (found === null) return null;
+  const { sha2, fail_items: sha2FailItems } = found;
+  const failSeats = new Set<'gatekeeper' | 'reviewer'>();
+  const failFamilies = new Set<string>();
+  const roleKeys = new Set<string>();
   for (const item of sha2FailItems) {
     const seat = acceptanceRowSeat(item.row, read.comments);
     const rowFamily = item.row.model === null ? null : modelFamily(item.row.model);
@@ -542,6 +578,21 @@ export function isRound3FixCheckConfined(
 }
 
 /**
+ * True when a dual-review head can run a zero-carry dual-seat Round-3 delta fix check: a single prior
+ * Round-2 head had at least one blocking FAIL and the Round-2 -> Round-3 hop delta is observed (non-null).
+ * Both `gatekeeper` and `reviewer` must sign off on `head_sha` at Round 3; missing/unobserved deltas fail closed.
+ */
+export function isRound3DualFixCheckEligible(
+  read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
+  fixDelta: FixDeltaInputV1,
+): boolean {
+  if (fixDelta == null) return false;
+  const ctx = round3DualFixCheckContext(read);
+  if (ctx === null) return false;
+  return resolveHopDeltaFiles(ctx.hop, 1, fixDelta) !== null;
+}
+
+/**
  * Carried earlier-round PASS rows when every hop delta is observed and touches no I1/I2 or I3 path, and no linked issue carries
  * `touches:credentials` (#3884): a fix round reruns only the seat that failed.
  */
@@ -629,20 +680,25 @@ export function acceptance(
     if (rule !== 'none') {
       if (claimedHead.some(row => row.round > 3)) return { status: 'not_accepted' };
       if (claimedHead.some(row => row.round === 3)) {
-        const r3 = round3FixCheckContext(read);
-        if (r3 === null) return { status: 'not_accepted' };
-        if (!isRound3FixCheckConfined(read, fixDeltaFiles, carryOptions)) {
-          return { status: 'not_accepted' };
-        }
-        const matchingR3Pass = claimedHead.some((row) => {
-          if (row.round !== 3 || row.verdict !== 'PASS') return false;
-          if (r3.fail_seat !== null) return acceptanceRowSeat(row, read.comments) === r3.fail_seat;
-          const rowFamily = row.model === null ? null : modelFamily(row.model);
-          return r3.fail_family !== null && rowFamily === r3.fail_family;
-        });
-        if (!matchingR3Pass) return { status: 'not_accepted' };
-        if (rule === 'dual' && carried.length === 0) {
-          return { status: 'not_accepted' };
+        const dualR3MetOnHead = rule === 'dual'
+          && isRound3DualFixCheckEligible(read, fixDeltaFiles)
+          && highRuleMet(read, claimedHead.filter(row => row.round === 3));
+        if (!dualR3MetOnHead) {
+          const r3 = round3FixCheckContext(read);
+          if (r3 === null) return { status: 'not_accepted' };
+          if (!isRound3FixCheckConfined(read, fixDeltaFiles, carryOptions)) {
+            return { status: 'not_accepted' };
+          }
+          const matchingR3Pass = claimedHead.some((row) => {
+            if (row.round !== 3 || row.verdict !== 'PASS') return false;
+            if (r3.fail_seat !== null) return acceptanceRowSeat(row, read.comments) === r3.fail_seat;
+            const rowFamily = row.model === null ? null : modelFamily(row.model);
+            return r3.fail_family !== null && rowFamily === r3.fail_family;
+          });
+          if (!matchingR3Pass) return { status: 'not_accepted' };
+          if (rule === 'dual' && carried.length === 0) {
+            return { status: 'not_accepted' };
+          }
         }
       }
     }

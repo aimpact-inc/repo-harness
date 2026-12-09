@@ -1530,7 +1530,7 @@ describe("rh seats argv", () => {
       expect(result.status, result.stderr).toBe(0);
       const launch = JSON.parse(result.stdout);
       expect(launch).toMatchObject({ seat: 'gatekeeper-light', runtime: 'pi' });
-      expect(bare(launch.argv).slice(0, 9)).toEqual(['pi', '--provider', 'magpie', '--model', 'group/deepseek-v4.1-flash', '--thinking', 'high', '--exclude-tools', 'edit,write']);
+      expect(bare(launch.argv).slice(0, 10)).toEqual(['REPO_HARNESS_SEAT=gatekeeper-light', 'pi', '--provider', 'magpie', '--model', 'group/deepseek-v4.1-flash', '--thinking', 'high', '--exclude-tools', 'edit,write']);
       expect(readFileSync(path, 'utf8')).toBe(bytes);
     });
   });
@@ -1625,6 +1625,7 @@ describe("rh seats argv", () => {
         const value = JSON.parse(result.stdout);
         expect([value.name, value.tab]).toEqual([`rh-${role}-1925`, "PR#1925"]);
         expect(value.brief).toContain("Do not edit files, commit, push, or write to GitHub. Report the verdict first");
+        expect(value.brief).toContain("Stay strictly inside the PR worktree");
         expect(value.brief).not.toContain("rh review publish");
         expect(value.brief).not.toContain("You are a worker seat");
         if (seat !== "reviewer") {
@@ -1645,7 +1646,7 @@ describe("rh seats argv", () => {
         const result = argv(home, seat, "--pr", "1928", "--json");
         expect(result.status, result.stderr).toBe(0);
         const value = JSON.parse(result.stdout);
-        expect(bare(value.argv).slice(0, 10)).toEqual(["pi", "--exclude-tools", "edit,write",
+        expect(bare(value.argv).slice(0, 11)).toEqual([`REPO_HARNESS_SEAT=${seat}`, "pi", "--exclude-tools", "edit,write",
           "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
           "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp"]);
         expect(value.limits).toContainEqual({ subject: "edit", level: "common_commands" });
@@ -1670,11 +1671,11 @@ describe("rh seats argv", () => {
       const gatekeeper = () => JSON.parse(argv(home, "gatekeeper", "--pr", "2253", "--json").stdout);
       writeFileSync(join(home, "codex-used"), "60");
       clearQuotaCache(home);
-      expect(bare(gatekeeper().argv).slice(0, 5)).toEqual(["codex", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"']);
+      expect(bare(gatekeeper().argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT=gatekeeper", "codex", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"']);
       writeFileSync(join(home, "codex-used"), "97");
       clearQuotaCache(home);
       const value = gatekeeper();
-      expect([value.seat, value.runtime, bare(value.argv).slice(0, 5)]).toEqual(["gatekeeper", "pi", ["pi", "--provider", "magpie", "--model", "group/deepseek-v4.1-flash"]]);
+      expect([value.seat, value.runtime, bare(value.argv).slice(0, 6)]).toEqual(["gatekeeper", "pi", ["REPO_HARNESS_SEAT=gatekeeper", "pi", "--provider", "magpie", "--model", "group/deepseek-v4.1-flash"]]);
       expect(value.brief).toContain("You are the gatekeeper seat.");
       const refused = argv(home, "gatekeeper-fallback", "--pr", "2253", "--json");
       expect([refused.status, JSON.parse(refused.stderr).error]).toEqual([1, "seat_unknown"]);
@@ -1693,7 +1694,7 @@ describe("rh seats argv", () => {
         const value = JSON.parse(result.stdout);
         const review = seat === "reviewer";
         expect(bare(value.argv)).toEqual([
-          ...(review ? [] : [`REPO_HARNESS_SEAT=${seat}`]),
+          `REPO_HARNESS_SEAT=${seat}`,
           "pi", "--provider", "magpie", "--model", "cursor/deepseek-v41-flash-1017",
           ...(review ? ["--exclude-tools", "edit,write"] : []),
           "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"), "-e", magpie,
@@ -1858,8 +1859,8 @@ process.stdout.write(${JSON.stringify(list)});
     const { argv, brief } = buildSeatLaunch(seat, { ...PI_COUNCIL, tools }, "seats", []);
     const scope = seat === "advisor"
       ? ["REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", `REPO_HARNESS_SEAT_TOOLS=${tools.join(",")}`]
-      : seat === "worker"
-        ? ["REPO_HARNESS_SEAT=worker"]
+      : seat === "worker" || seat === "reviewer"
+        ? [`REPO_HARNESS_SEAT=${seat}`]
         : [];
     expect(argv.slice(0, UNSET_SEAT.length + scope.length + 2)).toEqual([...UNSET_SEAT, ...scope, ACP_IDLE_ASSIGNMENT, "pi"]);
     expect(brief).toContain(`Antigravity ACP runtime discipline: prefer Pi bridged tools (${preferred}, and any active Pi batch/code tools`);
@@ -2052,7 +2053,7 @@ process.stdout.write(${JSON.stringify(list)});
         writeFileSync(join(home, 'codex-credits'), 'true');
         const worker = argv(home, 'worker', '--json');
         expect([mode, worker.status, worker.stderr ? JSON.parse(worker.stderr).error : null]).toEqual([mode, mode === 'all' ? 0 : 1, mode === 'all' ? null : 'seat_quota_exhausted']);
-        expect(bare(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stdout).argv).slice(0, 3)).toEqual(['codex', '-m', seats.gatekeeper.model]);
+        expect(bare(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stdout).argv).slice(0, 4)).toEqual(['REPO_HARNESS_SEAT=gatekeeper', 'codex', '-m', seats.gatekeeper.model]);
         writeFileSync(join(home, 'codex-credits'), 'false');
         clearQuotaCache(home);
         expect(JSON.parse(argv(home, 'gatekeeper', '--pr', '2630', '--json').stderr).error).toBe('seat_quota_exhausted');

@@ -120,6 +120,8 @@ export interface BoardPullRequestV1 {
   readonly carried_fix_confined?: boolean;
   /** Present on open Round-3 fix-check candidates (`round3FixCheckContext !== null`); true only when the Round-2->Round-3 delta is observed and touches no I1/I2 or I3 path. */
   readonly round3_fix_confined?: boolean;
+  /** Present on open dual-review Round-3 fix-check candidates (`round3DualFixCheckContext !== null`); true only when the Round-2->Round-3 delta is observed (allows zero-carry dual-seat Round-3 review). */
+  readonly round3_dual_eligible?: boolean;
   /** The `Model:` values published by the newest branch-matched writer claims. */
   readonly writer_models: readonly string[];
   /** The shared model family of those claims when the board can establish it. */

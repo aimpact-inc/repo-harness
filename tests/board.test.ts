@@ -1218,7 +1218,7 @@ test('attention rules use worker seats and delivery windows also count review se
     const attention = evaluateBoardAttention(candidate);
     const worker = seat.startsWith('worker') && seat !== 'worker_invalid';
     const review = ['gatekeeper', 'gatekeeper-fallback', 'reviewer'].includes(seat);
-    expect(attention.findings.filter(finding => finding.rule === 'A3' || finding.rule === 'A4').map(finding => finding.rule)).toEqual(worker ? ['A3', 'A4'] : []);
+    expect(attention.findings.filter(finding => finding.rule === 'A3' || finding.rule === 'A4').map(finding => finding.rule)).toEqual(worker ? ['A3', 'A4'] : review ? ['A3'] : []);
     expect(planAttentionDeliveries(candidate, attention, 0).window_ms).toBe(worker || review ? WINDOW_WITH_WORKERS_MS : WINDOW_WITHOUT_WORKERS_MS);
   }
 });
@@ -2199,20 +2199,42 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
   });
   expect(boardMergeDecisions(passed).find(entry => entry.pr === 1491)).toEqual({ pr: 1491, eligible: true });
 
-  // An I1/I2 hop 1, missing fix_delta_files, or I1/I2 hop 2 fails closed at R3: carried_fix_confined false, not_accepted, and planReview skips with review_round_cap for close/narrow and redispatch.
-  const badHop1 = (base: string, head: string) => base === SHA1
+  // An I1/I2 hop 1 or I1/I2 hop 2 carries nothing (carried_fix_confined: false) and schedules zero-carry dual Round 3
+  // (both seats anchored to their newest prior reviewed SHA); single-seat Round-3 PASS stays not_accepted.
+  // Missing/unobserved fix_delta_files fails closed with round3_dual_eligible: false and review_round_cap.
+  const badHop1 = (base: string) => base === SHA1
     ? compareAnswer([{ filename: 'src/a.ts', status: 'modified' }, { filename: DUAL_PATH, status: 'modified' }])
     : compareAnswer([{ filename: 'src/b.ts', status: 'modified' }]);
   const badPending = planBoard(multiHop({ includeR3Pass: false }), badHop1);
-  expect(badPending.collected.pull_requests.find(pr => pr.number === 1491)?.carried_fix_confined).toBe(false);
-  expect(badPending.decision).toMatchObject({ action: 'skip', reason: 'review_round_cap' });
+  expect(badPending.collected.pull_requests.find(pr => pr.number === 1491)).toMatchObject({
+    carried_fix_confined: false,
+    round3_dual_eligible: true,
+  });
+  expect(badPending.decision).toMatchObject({
+    action: 'start',
+    round: 3,
+    seats: [
+      { seat: 'gatekeeper', delta_from: SHA1 },
+      { seat: 'reviewer', delta_from: SHA2 },
+    ],
+  });
   const missingDeltaPending = planBoard(multiHop({ includeR3Pass: false }), () => ({ status: 1, stdout: '', stderr: 'compare failed' }));
-  expect(missingDeltaPending.collected.pull_requests.find(pr => pr.number === 1491)?.carried_fix_confined).toBe(false);
+  expect(missingDeltaPending.collected.pull_requests.find(pr => pr.number === 1491)).toMatchObject({
+    carried_fix_confined: false,
+    round3_dual_eligible: false,
+  });
   expect(missingDeltaPending.decision).toMatchObject({ action: 'skip', reason: 'review_round_cap' });
   const i1Hop2 = (base: string) => base === SHA1
     ? compareAnswer([{ filename: 'src/a.ts', status: 'modified' }])
     : compareAnswer([{ filename: 'src/core/security/secret-patterns.ts', status: 'modified' }]);
-  expect(planBoard(multiHop({ includeR3Pass: false }), i1Hop2).decision).toMatchObject({ action: 'skip', reason: 'review_round_cap' });
+  expect(planBoard(multiHop({ includeR3Pass: false }), i1Hop2).decision).toMatchObject({
+    action: 'start',
+    round: 3,
+    seats: [
+      { seat: 'gatekeeper', delta_from: SHA1 },
+      { seat: 'reviewer', delta_from: SHA2 },
+    ],
+  });
   expect(mergeReason(multiHop({ includeR3Pass: true }), { ...AUTOPILOT_ON, compare: i1Hop2 })).toBe('not_accepted');
 
   // Round 4 head after Round 3 never carries and skips with review_round_cap.
@@ -4290,6 +4312,14 @@ test('A19 fires for a done review seat whose pull request has no record of that 
   const a23 = (value: BoardV1) => evaluateBoardAttention(value, null, { seat_quota_resets_at }).findings.filter(finding => finding.rule === 'A23');
   expect(a23(board(seat()))).toMatchObject([{ rule: 'A23', priority: 'P1', route: 'orchestrator', terminals: ['t9'], comments: [iso(now)] }]);
   expect(a23(board(seat(), { ...none, gatekeeper: iso(done + MIN) }))).toEqual([]);
+
+  // A3 also fires (P0) when a review seat stays in error/blocked past A3_STUCK_MS, and clears after a newer review record.
+  const a3 = (value: BoardV1) => evaluateBoardAttention(value).findings.filter(finding => finding.rule === 'A3');
+  expect(a3(board(seat({ status: 'error' })))).toMatchObject([{
+    rule: 'A3', priority: 'P0', route: 'orchestrator', pull_requests: [1494], terminals: ['t9'],
+    message: 'gatekeeper t9 is error for 11 min',
+  }]);
+  expect(a3(board(seat({ status: 'error' }), { ...none, gatekeeper: iso(done + MIN) }))).toEqual([]);
 });
 
 test('A20 fires for a required check that is pending or missing past the threshold after the head commit', () => {
@@ -6478,6 +6508,7 @@ test('watch window --review publishes PASS and sends each result on its completi
       { address: 't9', pr: 9, seat: 'gatekeeper', status: 'done', status_ms: clock },
       { address: 't10', pr: 10, seat: 'gatekeeper', status: 'done', status_ms: clock },
       { address: 't11', pr: 11, seat: 'gatekeeper', status: 'done', status_ms: start },
+      { address: 't12', pr: 12, seat: 'gatekeeper', status: clock === start ? 'error' : 'done', status_ms: clock === start ? start : start + REVIEW_COLLECT_TICK_MS },
     ],
     read: (address, pr) => {
       reads.push(address);
@@ -6506,14 +6537,16 @@ test('watch window --review publishes PASS and sends each result on its completi
   };
   await runAttentionWindow(input);
   await runAttentionWindow(input);
-  expect(reads).toEqual(['t7', 't9', 't10', 't11', 't8']);
-  expect(published).toEqual(['t7', 't9', 't10']);
+  expect(reads).toEqual(['t7', 't9', 't10', 't11', 't8', 't12']);
+  expect(published).toEqual(['t7', 't9', 't10', 't12']);
   expect(sent).toEqual([
     [0, '[rh-attention] #1474 P1 review: PR #7 reviewer PASS published; run rh board merge'],
     [0, '[rh-attention] #1474 P1 review: PR #9 gatekeeper refused: review_publish_partial'],
     [0, '[rh-attention] #1474 P1 review: PR #10 gatekeeper refused: review_publish_unknown'],
     [0, '[rh-attention] #1474 P1 review: PR #11 gatekeeper refused: review_receipt_invalid'],
+    [0, '[rh-attention] #1474 P1 review: PR #12 gatekeeper entered error on t12; inspect pane and recover or release'],
     [REVIEW_COLLECT_TICK_MS, '[rh-attention] #1474 P1 review: PR #8 gatekeeper FAIL held on t8: 1 blocking; challenge once or run rh review collect'],
+    [REVIEW_COLLECT_TICK_MS, '[rh-attention] #1474 P1 review: PR #12 gatekeeper PASS published; run rh board merge'],
   ]);
 });
 

@@ -481,6 +481,32 @@ describe('safety hook: Bash host route', () => {
       // The refusal names the resolved outside path, so the local user can authorize it.
       expect(bashSafetyDenial('mv a.txt stage/*', repo, { repoRoot: repo, env, host: 'claude' })?.reason).toContain(`would remove or change ${out},`);
       expect(bashSafetyDenial('find -L stage -delete', repo, { repoRoot: repo, env, host: 'claude' })?.reason).toContain(`find following links would remove or change ${out},`);
+
+      // ReviewSearchScopeGuard blocks recursive search commands outside repoRoot for review seats only.
+      const reviewEnv = { ...env, REPO_HARNESS_SEAT: 'reviewer' };
+      const workerEnv = { ...env, REPO_HARNESS_SEAT: 'worker' };
+      const searchRows: Array<[string | null, string, string?]> = [
+        ['ReviewSearchScopeGuard', `grep -rln foo ${out}`],
+        ['ReviewSearchScopeGuard', 'grep -rl foo ~/Library'],
+        ['ReviewSearchScopeGuard', 'rg foo ..'],
+        ['ReviewSearchScopeGuard', 'rg --files ..'],
+        ['ReviewSearchScopeGuard', `find ${out} -name '*.ts'`],
+        ['ReviewSearchScopeGuard', `fd foo ${out}`],
+        ['ReviewSearchScopeGuard', 'grep -r foo "$TMPDIR"'],
+        ['ReviewSearchScopeGuard', 'rg foo linked'],
+        ['ReviewSearchScopeGuard', `cd ${out} && rg foo`],
+        [null, 'grep -rn foo stage'],
+        [null, 'rg foo .'],
+        [null, 'rg -r repl foo stage'],
+        [null, 'find stage -name "*.json"'],
+        [null, `grep foo ${out}/victim.txt`],
+      ];
+      const searchWrong = searchRows.flatMap(([guard, command, from = '']) => {
+        const actual = bashSafetyDenial(command, isAbsolute(from) ? from : join(repo, from), { repoRoot: repo, env: reviewEnv, host: 'pi' })?.guard ?? null;
+        return actual === guard ? [] : [{ command: command.replaceAll(root, '$ROOT'), expected: guard, actual }];
+      });
+      expect(searchWrong).toEqual([]);
+      expect(bashSafetyDenial(`rg foo ${out}`, repo, { repoRoot: repo, env: workerEnv, host: 'pi' })).toBeNull();
     } finally {
       if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
       rmSync(root, { recursive: true, force: true });

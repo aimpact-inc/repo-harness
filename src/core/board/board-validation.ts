@@ -194,6 +194,9 @@ export function validateBoardPullRequests(pullRequests: readonly BoardPullReques
     if (pr.round3_fix_confined !== undefined && typeof pr.round3_fix_confined !== 'boolean') {
       throw new Error(`invalid board round3_fix_confined on PR #${pr.number}`);
     }
+    if (pr.round3_dual_eligible !== undefined && typeof pr.round3_dual_eligible !== 'boolean') {
+      throw new Error(`invalid board round3_dual_eligible on PR #${pr.number}`);
+    }
     if (!isReviewRecords(pr.review_records)) throw new Error(`invalid board review_records on PR #${pr.number}`);
     if (pr.body !== undefined && typeof pr.body !== 'string') throw new Error(`invalid board body on PR #${pr.number}`);
     if (pr.file_additions !== undefined && pr.file_additions !== null && !isFileAdditionsMap(pr.file_additions)) {

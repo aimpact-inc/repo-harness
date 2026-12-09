@@ -25,6 +25,7 @@ import {
   carriedPassContext,
   gatekeeperReviewEvidence,
   reviewRule,
+  round3DualFixCheckContext,
   round3FixCheckContext,
   REVIEW_START_HEADER,
   REVIEW_START_STATUS_HEADER,
@@ -1854,6 +1855,10 @@ export function reviewPacket(
     `The worktree is at that head. ${reviewScope(decision.tier, start.seat, start.delta_from)}`,
     ...(baseLine === null ? [] : [baseLine]),
     `Read ${inputPath} first (online fallback: gh pr view ${decision.pr} --comments). You are read-only.`,
+    'Stay strictly inside this PR worktree for all file reads and searches (never recursively scan /tmp, /private/tmp, $HOME, ~/Library, or sibling worktrees). Run a command only when evidence is missing, stale, or failed, or to prove one specific suspected defect; never rerun passing CI checks or write large fuzz suites.',
+    ...(decision.tier === 'high' ? [
+      'For security or credential-redaction diffs, use clearly synthetic non-secret placeholders (such as "example_value" or "TEST_PLACEHOLDER") in probes and findings rather than realistic token prefixes or exploit payloads.',
+    ] : []),
     `Writer models from the head branch claims: ${JSON.stringify(decision.writer_models)}. Writer model family: ${decision.writer_family ?? 'unknown'}.`,
     `Planned reviewer model family: ${start.reviewer_family ?? 'unknown'}. Set model_relation using the writer family above and the family of the model you actually used. When you ran as planned, use the planned reviewer family. Use same-family when both families are known and equal, different-family when both are known and differ, and unknown when either family is unknown.`,
     `Grade only the lines that the PR changes; a defect that ${decision.base_ref ?? 'main'} already has is a P3.`,
@@ -2473,16 +2478,24 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       return skip('started', `${pr.head_sha} already has a recorded FAIL; fix or close before another round`);
     }
     const carryCtx = carriedPassContext({ head_sha: pr.head_sha, comments: page });
-    const carried = pr.carried_fix_confined !== true
+    const rawCarried = pr.carried_fix_confined !== true
       ? []
       : rule === 'medium'
         ? carryCtx.rows.filter(row => row.different_family)
         : carryCtx.rows;
     const r3Ctx = round === 3 ? round3FixCheckContext({ head_sha: pr.head_sha, comments: page }) : null;
-    const r3Seat = r3Ctx === null ? null : r3Ctx.fail_seat ?? resolveSingleFailSeat(r3Ctx.fail_rows, carried, page, reviewer, gkFamily);
-    if (round === 3 && (r3Ctx === null || pr.round3_fix_confined !== true || (tier === 'high' && (carryCtx.target_round !== 3 || pr.carried_fix_confined !== true || carried.length === 0)) || r3Seat === null)) {
-      return skip('review_round_cap', 'round 3 only runs as a single-seat fix check on an observed delta that touches no I1/I2 or I3 path (no missing-delta, dual-fail, or I1/I2 carry bypass); close/narrow and redispatch');
+    const r3DualCtx = round === 3 && tier === 'high' ? round3DualFixCheckContext({ head_sha: pr.head_sha, comments: page }) : null;
+    const r3Seat = r3Ctx === null ? null : r3Ctx.fail_seat ?? resolveSingleFailSeat(r3Ctx.fail_rows, rawCarried, page, reviewer, gkFamily);
+    const r3SingleConfined = round === 3
+      && r3Ctx !== null
+      && pr.round3_fix_confined === true
+      && (tier !== 'high' || (carryCtx.target_round === 3 && pr.carried_fix_confined === true && rawCarried.length > 0))
+      && r3Seat !== null;
+    const r3DualUnconfined = round === 3 && tier === 'high' && !r3SingleConfined && r3DualCtx !== null && pr.round3_dual_eligible === true;
+    if (round === 3 && !r3SingleConfined && !r3DualUnconfined) {
+      return skip('review_round_cap', 'round 3 only runs as a confined single-seat fix check (non-I1/I2/I3 observed delta) or a dual-seat fix check on a dual head with an observed delta and zero PASS carry; close/narrow and redispatch');
     }
+    const carried = r3DualUnconfined ? [] : rawCarried;
     const carriedFamilies = carried.map(row => (row.model === null ? null : modelFamily(row.model))).filter((family): family is string => family !== null);
     // When a High head carries an unattributed legacy carried PASS (`pr.gatekeeper_review === 'none'` and `pr.second_review === 'pending'`),
     // match its model family against the configured seats so only the seat that failed re-runs.
@@ -2498,7 +2511,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       : rule === 'medium' && pr.carried_fix_confined === true && carried.length > 0
         ? resolveSingleFailSeat(carryCtx.fail_rows, carried, page, reviewer, gkFamily)
         : null;
-    const required: readonly ReviewSeat[] = round === 3
+    const required: readonly ReviewSeat[] = round === 3 && r3SingleConfined
       ? [r3Seat!]
       : tier === 'medium' ? [mediumFailSeat ?? (mediumUseReviewer ? 'reviewer' : 'gatekeeper')]
       : pr.second_review !== 'pending' ? ['gatekeeper']
@@ -2518,7 +2531,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const seats = attempts.filter(({ released }) => released < REVIEW_LAUNCH_BREAKER_LIMIT)
       .map(({ seat }): ReviewSeatStartV1 => ({
         seat, reviewer_family: seat === 'gatekeeper' ? gkFamily : reviewer,
-        delta_from: round === 3 && r3Ctx !== null ? r3Ctx.source_sha : deltaBase(page, pr.head_sha, seat, reviewer, gkFamily),
+        delta_from: round === 3 && r3SingleConfined && r3Ctx !== null ? r3Ctx.source_sha : deltaBase(page, pr.head_sha, seat, reviewer, gkFamily),
       }));
     if (seats.length === 0) {
       const counts = attempts.map(({ seat, released }) => `${seat} (${released})`).join(', ');
@@ -2530,7 +2543,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     // Where the reviewer takes part in a High head, or a valid carried different-family PASS covers Medium/R3, the active seat does not need to differ from the writer family.
     const givesDifferentFamily = tier === 'medium'
       ? !hasCarriedDifferentFamily
-      : round === 3
+      : round === 3 && r3SingleConfined
         ? !hasCarriedDifferentFamily
         : pr.second_review === 'not_required';
     const gatekeeperGap = seats.some(entry => entry.seat === 'gatekeeper') ? gatekeeperFamilyGap(input.gatekeeper, pr.writer_family, givesDifferentFamily, reviewerRow ? reviewer : null) : null;

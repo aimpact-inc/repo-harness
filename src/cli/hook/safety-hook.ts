@@ -16,6 +16,8 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync, type Dirent
 import { homedir, tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { managedWorktreeRoot } from '../../effects/git/managed-worktree';
+import { isReviewSeat } from '../../core/board/seats-settings';
+import { SEAT_ENV } from '../../core/board/seat-reset';
 import { ANTIGRAVITY_BRAIN_ROOTS } from './host-adapter';
 import type { Denial } from './guard-denial';
 import type { RouteHost } from './route-registry';
@@ -1306,10 +1308,155 @@ function recursionFinding(args: readonly Word[], dirs: Dirs, resolver: StartReso
 }
 
 // ---------------------------------------------------------------------------
+// Review seat search scope containment
+// ---------------------------------------------------------------------------
+
+const REVIEW_RECURSIVE_GREP = new Set(['grep', 'egrep', 'fgrep']);
+const REVIEW_ALWAYS_RECURSIVE_SEARCH = new Set(['rg', 'ripgrep', 'ag', 'ack']);
+const REVIEW_FD_TOOLS = new Set(['fd', 'fdfind']);
+const REVIEW_RG_VALUED = new Set([
+  ...GREP_VALUED, '-j', '--threads', '-d', '--max-depth', '--max-filesize', '--iglob', '--pre', '--pre-glob',
+  '-E', '--encoding', '-M', '--max-columns', '--color', '--engine', '--sort', '--sortr', '-r', '--replace',
+  '--path-separator', '--field-context-separator', '--field-match-separator',
+]);
+const REVIEW_FD_VALUED = new Set([
+  '-d', '--max-depth', '--min-depth', '--exact-depth', '-t', '--type', '-e', '--extension', '-E', '--exclude',
+  '-c', '--color', '-j', '--threads', '-S', '--size', '--changed-within', '--changed-before', '--owner',
+  '--format', '--max-results', '--path-separator',
+]);
+
+function isRecursiveGrepFlag(value: string): boolean {
+  if (value === '--recursive' || value === '--dereference-recursive') return true;
+  return value.startsWith('-') && !value.startsWith('--') && /[rR]/u.test(value.slice(1));
+}
+
+function reviewSearchStartWords(cmd: Command): readonly Word[] | null {
+  const at = programAt(cmd.words);
+  if (at < 0) return null;
+  const rawProgram = cmd.words[at]!;
+  if (rawProgram.expand) return null;
+  const program = basename(rawProgram.value);
+  const args = cmd.words.slice(at + 1);
+  if (program === 'find') {
+    const find = parseFind(args);
+    const starts: Word[] = [...find.starts, ...(find.currentDirectory ? [DOT] : [])];
+    if (find.unknown !== null && /^--?files0-from(?:=|$)/u.test(find.unknown.value)) {
+      starts.push({ ...find.unknown, expand: true });
+    }
+    return starts;
+  }
+  if (REVIEW_RECURSIVE_GREP.has(program) || REVIEW_ALWAYS_RECURSIVE_SEARCH.has(program)) {
+    const isGrep = REVIEW_RECURSIVE_GREP.has(program);
+    const valued = isGrep ? GREP_VALUED : REVIEW_RG_VALUED;
+    let recursive = !isGrep;
+    let explicitPattern = false;
+    let operandsOnly = false;
+    const positionals: Word[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const word = args[i]!;
+      const value = word.value;
+      if (!operandsOnly && value === '--') { operandsOnly = true; continue; }
+      if (!operandsOnly && value.startsWith('-') && value !== '-') {
+        if (isGrep && isRecursiveGrepFlag(value)) recursive = true;
+        if (!isGrep && value === '--files') { explicitPattern = true; continue; }
+        if (value === '-e' || value === '--regexp' || value === '-f' || value === '--file'
+          || (/^-[a-zA-Z]+e$/u.test(value) && !value.startsWith('--'))) {
+          explicitPattern = true;
+          i += 1;
+          continue;
+        }
+        if ((/^-[a-zA-Z]*[ef]./u.test(value) && !value.startsWith('--'))
+          || value.startsWith('--regexp=') || value.startsWith('--file=')) {
+          explicitPattern = true;
+          continue;
+        }
+        if (valued.has(value)) { i += 1; continue; }
+        continue;
+      }
+      positionals.push(word);
+    }
+    if (!recursive) return null;
+    const paths = (explicitPattern ? positionals : positionals.slice(1)).filter(word => word.value !== '-');
+    return paths.length > 0 ? paths : [DOT];
+  }
+  if (REVIEW_FD_TOOLS.has(program)) {
+    let operandsOnly = false;
+    const explicitPaths: Word[] = [];
+    const positionals: Word[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const word = args[i]!;
+      const value = word.value;
+      if (!operandsOnly && value === '--') { operandsOnly = true; continue; }
+      if (!operandsOnly && value.startsWith('-') && value !== '-') {
+        if (value === '-x' || value === '-X' || value === '--exec' || value === '--exec-batch') break;
+        if (value === '--base-directory' || value === '--search-path') {
+          if (args[i + 1]) explicitPaths.push(args[++i]!);
+          continue;
+        }
+        if (value.startsWith('--base-directory=') || value.startsWith('--search-path=')) {
+          const split = value.indexOf('=') + 1;
+          explicitPaths.push({ ...word, value: value.slice(split), pattern: word.pattern.slice(word.pattern.indexOf('=') + 1) });
+          continue;
+        }
+        if (REVIEW_FD_VALUED.has(value)) { i += 1; continue; }
+        continue;
+      }
+      positionals.push(word);
+    }
+    const paths = [...explicitPaths, ...positionals.slice(1)];
+    return paths.length > 0 ? paths : [DOT];
+  }
+  return null;
+}
+
+function reviewSearchPathEscapesRepo(word: Word, dirs: Dirs, realRoot: string, home: string): boolean {
+  if (word.expand) return true;
+  const expanded = expandBraces(word.pattern);
+  if (!expanded) return true;
+  for (let pattern of expanded) {
+    if (/^~\+(?:\/|$)/u.test(pattern)) pattern = `.${pattern.slice(2)}`;
+    else if (/^~(?:\/|$)/u.test(pattern)) pattern = escapePattern(home) + pattern.slice(1);
+    else if (pattern.startsWith('~')) return true;
+    const absolute = pattern.startsWith('/');
+    if (!absolute && dirs === null) return true;
+    const unescaped = unescapePattern(pattern);
+    const glob = globIndex(pattern);
+    const candidatePath = glob >= 0 ? unescapePattern(pattern.slice(0, pattern.lastIndexOf('/', glob) + 1) || '.') : unescaped;
+    for (const base of absolute ? ['/'] : dirs!) {
+      const resolved = resolve(base, candidatePath);
+      let realInside = false;
+      try {
+        realInside = atOrBelow(realRoot, writeThroughPath(resolved));
+      } catch {
+        realInside = false;
+      }
+      if (!realInside) return true;
+    }
+  }
+  return false;
+}
+
+const REVIEW_SEARCH_SCOPE_DENIAL: Denial = {
+  guard: 'ReviewSearchScopeGuard',
+  reason: 'Review seats cannot run recursive searches outside the PR worktree.',
+  fix: 'Scope grep -r, rg, find, and fd to paths inside the PR worktree.',
+};
+
+function reviewSearchScopeFinding(cmd: Command, dirs: Dirs, scope: SafetyScope, realRoot: string, home: string): Denial | null {
+  const seat = scope.env[SEAT_ENV];
+  if (typeof seat !== 'string' || !isReviewSeat(seat)) return null;
+  const starts = reviewSearchStartWords(cmd);
+  if (starts === null) return null;
+  return starts.some(word => reviewSearchPathEscapesRepo(word, dirs, realRoot, home))
+    ? REVIEW_SEARCH_SCOPE_DENIAL
+    : null;
+}
+
+// ---------------------------------------------------------------------------
 // The Bash decision
 // ---------------------------------------------------------------------------
 
-/** The first denial for a Bash command line: recursive delete, then I1, then I2. `cwd` null means the directory is not known. */
+/** The first denial for a Bash command line: recursive delete, review search scope, then I1, then I2. `cwd` null means the directory is not known. */
 export function bashSafetyDenial(command: string, cwd: string | null, scope: SafetyScope): Denial | null {
   const resolver = new StartResolver(scope.repoRoot);
   const parsed = simpleCommands(command, cwd);
@@ -1319,12 +1466,21 @@ export function bashSafetyDenial(command: string, cwd: string | null, scope: Saf
       return { guard: 'RecursiveDeleteGuard', reason: `The command runs ${recursion}.`, fix: 'Name the directories to clean below the repository root.' };
     }
   }
+  // HOME comes from the scope, the same source as the allowed roots.
+  const home = scope.env.HOME ?? homedir();
+  const seat = scope.env[SEAT_ENV];
+  if (typeof seat === 'string' && isReviewSeat(seat)) {
+    let realRoot = scope.repoRoot;
+    try { realRoot = realpathSync(scope.repoRoot); } catch { /* fall back to literal repoRoot */ }
+    for (const { command: cmd, dirs } of parsed) {
+      const scopeDenial = reviewSearchScopeFinding(cmd, dirs, scope, realRoot, home);
+      if (scopeDenial) return scopeDenial;
+    }
+  }
   for (const { command: cmd, dirs } of parsed) {
     const denial = credentialFinding(cmd, dirs);
     if (denial) return denial;
   }
-  // HOME comes from the scope, the same source as the allowed roots.
-  const home = scope.env.HOME ?? homedir();
   const targets = parsed.flatMap(({ command: cmd, dirs }) => (dirs ?? [null]).flatMap(dir => commandTargets(cmd, dir, home)));
   return writeTargetDenial(targets, scope, BASH_USER_STEP);
 }

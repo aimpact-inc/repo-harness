@@ -112,9 +112,9 @@ pre-commit `verify`/`resolve` evidence in the PR body).
 
 ### 2.2 Rounds
 
-A review has at most three rounds (round 3 only as one same-branch focused fix
-check after a round-2 blocking finding). Each round grades only the lines that
-the PR changes.
+A review has at most three rounds (round 3 runs only as one same-branch focused
+fix check after a round-2 blocking finding). Each round grades only the lines
+that the PR changes.
 
 1. **Round 1** is the full tier review of one subject SHA. A Medium head
    has one reviewer (`gatekeeper` for non-OpenAI writers, `reviewer` for
@@ -190,17 +190,24 @@ the PR changes.
 3. **Round 3 or stop.** The orchestrator merges on round 2 (or after a passing
    round-3 fix check) when only P2 or P3 findings remain. After a round-2
    blocking finding, order one focused fix check on the same PR (`Round: 3`,
-   `Reading: fix check`) by the failing reviewer only, covering round-2
-   findings and hunks changed since the round-2 head. An earlier-round `PASS`
-   row carries into round 3 only when every hop's `fix_delta_files` is observed
-   and touches no I1/I2 or I3 path, both seats did not fail round 2, and no
-   round-3 row exists on an earlier head (`review_round_cap` stops round 4).
+   `Reading: fix check`) covering round-2 findings and hunks changed since the
+   seat's newest prior reviewed head:
+   - **Confined single-seat round 3:** when only one seat failed round 2, every
+     hop's `fix_delta_files` is observed and touches no I1/I2 or I3 path (and no
+     linked issue carries `touches:credentials`), run only the failing reviewer
+     and carry the earlier `PASS` row.
+   - **Zero-carry dual-seat round 3:** on a dual head (`I1/I2/I3`,
+     `touches:credentials`, or both seats failed round 2) whose round-2 to
+     round-3 delta is observed, carry zero earlier `PASS` rows and run both
+     `gatekeeper` and `reviewer` in parallel on the round-3 head. Both seats
+     must record round-3 `PASS` rows on that exact head.
+   No round-3 row exists on an earlier head (`review_round_cap` stops round 4).
    Close and redispatch (or narrow the PR) when any holds:
    - the round-3 fix check fails;
-   - the fix touches an I1/I2 or I3 path (or `fix_delta_files === null`
-     fail-closed);
-   - `orchestrator` and `advisor` log a joint decision that scope is wrong;
-   - both seats fail round 2.
+   - the round-2 to round-3 delta is unobserved (`fix_delta_files === null`,
+     fail-closed), or a non-dual head fails both seats or touches an I1/I2/I3
+     path without dual round-3 eligibility;
+   - `orchestrator` and `advisor` log a joint decision that scope is wrong.
    A joint decision is needed only to grow the scope of the open PR, to
    skip a required review row or to accept an I1/I2/I3 residual. A new P0
    finding, or a new P1 finding on I1 or I2, goes to the owner as a notice.

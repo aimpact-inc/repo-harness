@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import {
   ExtensionRunner, VERSION, getPackageDir,
@@ -8,7 +8,11 @@ import {
 import { probePiCapability, type PiCapability } from './compat';
 import { PiHookBridge, type PiHookRequest } from './hook-bridge';
 import type { BridgeHookOutput } from '../cli/hook/hook-protocol';
+import { writeThroughPath } from '../cli/hook/shell-words';
+import { SEAT_ENV } from '../core/board/seat-reset';
+import { isReviewSeat } from '../core/board/seats-settings';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../effects/git/runner';
+import { isPathInside } from '../effects/path-containment';
 
 const REPO_PROBE_FAILED = 'PI_HOST_REPO_PROBE_FAILED' as const;
 
@@ -33,6 +37,7 @@ type PiToolCallBlock = Extract<PiAssistantMessage['content'][number], { readonly
 type Session = {
   readonly id: string;
   readonly bridge: PiHookBridge;
+  repoRoot: string | null;
   capability: PiCapability | { readonly state: 'inactive' } | { readonly state: 'unknown'; readonly code: typeof REPO_PROBE_FAILED };
   start: Promise<BridgeHookOutput | null>;
   contextDelivered: boolean;
@@ -601,21 +606,48 @@ function sdkSupportsContextWithSystem(): boolean {
   return typeof emitContext === 'function' && Function.prototype.toString.call(emitContext).includes('context_with_system');
 }
 
-function probeRepoOptIn(cwd: string): 'opted-in' | 'inactive' | 'unknown' {
+function probeRepoOptIn(cwd: string): { readonly status: 'opted-in'; readonly repoRoot: string } | { readonly status: 'inactive' | 'unknown'; readonly repoRoot: null } {
   try {
     const root = gitExecFileSync(['-C', cwd, 'rev-parse', '--show-toplevel'], {
       // Exit 128 has both inactive and unknown outcomes, so keep its diagnostics stable.
       env: { ...withoutRepositorySelectingGitEnv(), LC_ALL: 'C' },
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 3_000,
     }).replace(/\r?\n$/, '');
-    if (!isAbsolute(root) || /[\r\n\0]/.test(root)) return 'unknown';
-    return existsSync(join(root, '.ai/harness/workflow-contract.json')) ? 'opted-in' : 'inactive';
+    if (!isAbsolute(root) || /[\r\n\0]/.test(root)) return { status: 'unknown', repoRoot: null };
+    return existsSync(join(root, '.ai/harness/workflow-contract.json'))
+      ? { status: 'opted-in', repoRoot: root }
+      : { status: 'inactive', repoRoot: null };
   } catch (error) {
     const failure = error as { status?: number; stderr?: unknown } | null | undefined;
     const stderr = failure?.stderr;
     if (failure?.status === 128 && (typeof stderr === 'string' || Buffer.isBuffer(stderr))
-      && /not a git repository|detected dubious ownership/.test(stderr.toString())) return 'inactive';
-    return 'unknown';
+      && /not a git repository|detected dubious ownership/.test(stderr.toString())) return { status: 'inactive', repoRoot: null };
+    return { status: 'unknown', repoRoot: null };
+  }
+}
+
+function reviewToolSearchDenial(
+  state: Session | undefined,
+  ctx: ExtensionContext,
+  input: Record<string, unknown>,
+  env: NodeJS.ProcessEnv = process.env,
+): { block: true; reason: string } | undefined {
+  const seat = env[SEAT_ENV];
+  if (typeof seat !== 'string' || !isReviewSeat(seat)) return;
+  if (!state || state.capability.state !== 'ready') return;
+  const rawPath = input.path;
+  if (typeof rawPath !== 'string' || rawPath.trim() === '') return;
+  const root = state.repoRoot ?? ctx.cwd;
+  let realRoot = root;
+  try { realRoot = realpathSync(root); } catch { /* keep literal root */ }
+  const resolved = state.capability.resolveToCwd(rawPath, ctx.cwd);
+  let realInside = false;
+  try { realInside = isPathInside(realRoot, writeThroughPath(resolved)); } catch { realInside = false; }
+  if (!realInside) {
+    return {
+      block: true,
+      reason: '[ReviewSearchScopeGuard] Review seats cannot run recursive searches outside the PR worktree.\n  Fix: Scope grep and find to paths inside the PR worktree.',
+    };
   }
 }
 
@@ -666,16 +698,18 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
     current?.bridge.close();
     const state: Session = {
       id: ctx.sessionManager.getSessionId(), bridge: options.bridge?.() ?? new PiHookBridge(),
+      repoRoot: null,
       capability: { state: 'inactive' }, start: Promise.resolve(null), contextDelivered: false,
       stopBlocked: false, stopSettled: false, runId: null, calls: new Map(),
       prunedBytes: 0, prunedCount: 0, pruneBatches: 0, prunedPlaceholders: new Map(),
     };
     current = state;
     const repoProbe = probeRepoOptIn(ctx.cwd);
-    if (repoProbe !== 'opted-in') {
-      state.capability = repoProbe === 'unknown' ? { state: 'unknown', code: REPO_PROBE_FAILED } : { state: 'inactive' };
+    if (repoProbe.status !== 'opted-in') {
+      state.capability = repoProbe.status === 'unknown' ? { state: 'unknown', code: REPO_PROBE_FAILED } : { state: 'inactive' };
       return;
     }
+    state.repoRoot = repoProbe.repoRoot;
     state.capability = { state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' };
     const capability = await (options.probe?.() ?? probePiCapability(VERSION, getPackageDir()));
     if (!active(state, ctx)) return;
@@ -723,6 +757,14 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
   pi.on('tool_call', async (event, ctx) => {
     if (event.toolName === 'ask_user_question') {
       return guardQuestionCall(current, ctx, event.toolCallId, event.parentToolCallId, active, call);
+    }
+    if (event.toolName === 'grep' || event.toolName === 'find') {
+      const state = current;
+      if (state && active(state, ctx) && state.capability.state === 'ready') {
+        const denial = reviewToolSearchDenial(state, ctx, (event.input ?? {}) as Record<string, unknown>);
+        if (denial) return denial;
+      }
+      return;
     }
     if (!['edit', 'write', 'bash'].includes(event.toolName)) return;
     const state = current;

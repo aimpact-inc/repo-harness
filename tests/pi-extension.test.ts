@@ -402,6 +402,26 @@ describe('Pi real SDK with scripted provider fixture', () => {
     }
   });
 
+  test('Pi extension blocks native grep/find outside repoRoot for review seats (ReviewSearchScopeGuard)', async () => {
+    const prevSeat = process.env.REPO_HARNESS_SEAT;
+    process.env.REPO_HARNESS_SEAT = 'reviewer';
+    const f = await fixture({ extraEnv: { REPO_HARNESS_SEAT: 'reviewer' }, extraTools: ['grep', 'find'] });
+    try {
+      const outsideGrep = await f.tool('grep', { pattern: 'original', path: dirname(f.root) });
+      expect(outsideGrep.isError).toBe(true);
+      expect(JSON.stringify(outsideGrep)).toContain('ReviewSearchScopeGuard');
+      const outsideFind = await f.tool('find', { pattern: '*.txt', path: dirname(f.root) });
+      expect(outsideFind.isError).toBe(true);
+      expect(JSON.stringify(outsideFind)).toContain('ReviewSearchScopeGuard');
+      const insideGrep = await f.tool('grep', { pattern: 'original', path: '.' });
+      expect(insideGrep.isError, JSON.stringify(insideGrep)).toBe(false);
+    } finally {
+      if (prevSeat === undefined) delete process.env.REPO_HARNESS_SEAT;
+      else process.env.REPO_HARNESS_SEAT = prevSeat;
+      await f.close();
+    }
+  });
+
   test.each(['print', 'json', 'rpc'] as const)('%s mode blocks without UI or hook stdout', async (mode) => {
     const f = await fixture({ mode });
     const stdout: string[] = [];

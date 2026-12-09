@@ -2077,7 +2077,10 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   });
   expect(seatsOf(i1Start)).toEqual(['gatekeeper', 'reviewer']);
 
-  // 4) Negative: both seats failing Round 2 carry nothing to Round 3.
+  // 4) Negative: both seats failing Round 2 carry nothing to Round 3; single-seat Round-3 PASS fails closed.
+  // On a dual head with an observed Round-2->3 delta (even touching I1/I2 or both-fail), zero-carry dual Round 3
+  // runs both seats in parallel and accepts ONLY when BOTH distinct seats record fresh Round-3 PASS on SHA3.
+  // Missing/unobserved delta (null) and Medium unconfined deltas still fail closed.
   const bothFailR2 = {
     state: 'open',
     head_sha: SHA3,
@@ -2092,7 +2095,16 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   expect(carriedPassContext(bothFailR2).rows).toEqual([]);
   expect(acceptance(bothFailR2, check, ['high'], 'medium', false, ['src/a.ts']).status).toBe('not_accepted');
   expect(acceptance(bothFailR2, check, ['high'], 'dual', false, ['src/a.ts']).status).toBe('not_accepted');
-  // Manually posting both seats PASS at round 3 still fails closed when carry is absent (both-fail, I1/I2 delta, or missing delta).
+  const bothFailR3BothPass = {
+    state: 'open',
+    head_sha: SHA3,
+    comments: page(
+      ...bothFailR2.comments.comments,
+      ...mkPair('gatekeeper', 'codex', models.codex, SHA3, 3, 'PASS', 'different-family', [], 37),
+    ),
+  } as unknown as BoardPullRequestReadV1;
+  expect(acceptance(bothFailR3BothPass, check, ['high'], 'dual', false, ['src/a.ts', 'src/b.ts']).status).toBe('accepted');
+  expect(acceptance(bothFailR3BothPass, check, ['high'], 'dual', false, null).status).toBe('not_accepted');
   const manualBothR3Pass = {
     state: 'open',
     head_sha: SHA3,
@@ -2102,17 +2114,39 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
       ...mkPair('reviewer', 'claude', models.claude, SHA3, 3, 'PASS', 'same-family', [], 36),
     ),
   } as unknown as BoardPullRequestReadV1;
-  for (const rule of ['medium', 'dual'] as const) {
-    expect(acceptance(manualBothR3Pass, check, ['high'], rule, false, ['src/b.ts', 'src/core/security/credentials.ts']).status).toBe('not_accepted');
-    expect(acceptance(manualBothR3Pass, check, ['high'], rule, false, null).status).toBe('not_accepted');
-  }
+  expect(acceptance(manualBothR3Pass, check, ['high'], 'dual', false, ['src/b.ts', 'src/core/security/credentials.ts']).status).toBe('accepted');
+  expect(acceptance(manualBothR3Pass, check, ['high'], 'dual', false, null).status).toBe('not_accepted');
+  expect(acceptance(manualBothR3Pass, check, ['high'], 'medium', false, ['src/b.ts', 'src/core/security/credentials.ts']).status).toBe('not_accepted');
+  expect(acceptance(manualBothR3Pass, check, ['high'], 'medium', false, null).status).toBe('not_accepted');
   const [unconfinedR3Skip] = planReview({
-    board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false })]), autopilot: { low_tier_skip: true } },
+    board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_dual_eligible: false })]), autopilot: { low_tier_skip: true } },
     comments: new Map([[1, directR2Pending]]),
     gatekeeper: gkConfig,
     reviewer: claudeReviewer,
   });
   expect(unconfinedR3Skip).toMatchObject({ pr: 1, action: 'skip', reason: 'review_round_cap' });
+  const [dualR3Start] = planReview({
+    board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'openai', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_fix_confined: false, round3_dual_eligible: true })]), autopilot: { low_tier_skip: true } },
+    comments: new Map([[1, directR2Pending]]),
+    gatekeeper: gkConfig,
+    reviewer: claudeReviewer,
+  });
+  expect(dualR3Start).toEqual({
+    pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA3, base_ref: 'main', base_sha: SHA, tier: 'high', round: 3,
+    writer_models: [], writer_family: 'openai',
+    seats: [
+      { seat: 'gatekeeper', reviewer_family: 'openai', delta_from: SHA2 },
+      { seat: 'reviewer', reviewer_family: 'anthropic', delta_from: SHA2 },
+    ],
+  });
+  // reviewPacket carries worktree containment + minimal-probe rules on all tiers, and synthetic placeholder guidance on high tier.
+  const highPacket = reviewPacket(dualR3Start as Extract<ReviewDecisionV1, { action: 'start' }>, dualR3Start.action === 'start' ? dualR3Start.seats[0]! : { seat: 'gatekeeper', reviewer_family: 'openai', delta_from: SHA2 }, 'pi');
+  expect(highPacket).toContain('Stay strictly inside this PR worktree');
+  expect(highPacket).toContain('never rerun passing CI checks or write large fuzz suites');
+  expect(highPacket).toContain('clearly synthetic non-secret placeholders');
+  const medPacket = reviewPacket({ pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA3, base_ref: 'main', base_sha: SHA, tier: 'medium', round: 1, writer_models: [], writer_family: 'anthropic', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: null }] }, { seat: 'gatekeeper', reviewer_family: 'openai', delta_from: null }, 'pi');
+  expect(medPacket).toContain('Stay strictly inside this PR worktree');
+  expect(medPacket).not.toContain('clearly synthetic non-secret placeholders');
 
   // 5) Negative: no round-3 row ever carries to a later head (SHA4), and round 4 skips as review_round_cap.
   const afterR3Read = { state: 'open', head_sha: SHA4, comments: directR3Pass.comments } as unknown as BoardPullRequestReadV1;
