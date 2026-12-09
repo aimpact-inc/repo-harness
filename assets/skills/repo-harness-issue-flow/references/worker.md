@@ -22,10 +22,18 @@ rules and `templates.md` for comment shapes.
    (`board.md`, Topology). Compare the named files, architecture slice and
    ADRs with your base. Raise a boundary question if they conflict with the
    brief.
-4. Follow the launch packet's execution mode. In `deep (Tier S)`, own the
-   exploration, root-cause tracing and convergence within the boundary and
-   acceptance checks. In `fast (bounded)`, follow the locked boundary and
-   skeleton and stop at any unclosed design decision (§4).
+4. Follow the launch packet's execution mode and the dispatch input's budget
+   metadata (`Time ceiling`, `Dispatched at`, `Resource posture`):
+   - `deep (Tier S)`: own self-directed exploration, root-cause tracing and
+     convergence within the declared boundaries and acceptance checks. Use
+     available time to reach verified convergence; do not stop early for
+     handoff unless blocked.
+   - `fast-a (boundary-locked)`: follow the locked boundaries and L2 skeleton
+     literally. You may use `explorer` for read-only discovery. Stop with a
+     boundary question on any unclosed design branch (§4).
+   - `fast-b (strict-bounded)`: stay strictly within the `<=10`-file
+     single-module scope with no sub-agent fan-out. Run the declared
+     verification command and stop with a boundary question on any gap (§4).
 
 ## 2. Claim
 
@@ -59,7 +67,10 @@ repository's working rules for implementation and tests. Run the acceptance
 checks, including the negative cases. Explain in the PR which existing
 assertions changed because the issue changed the expected behavior.
 
-Search the changed files for siblings of the same defect and tier. Send
+Search the changed files for siblings of the same defect and tier. In
+`deep (Tier S)`, consolidate same-file same-tier siblings directly and report
+them in the PR body. For cross-file siblings, or for any sibling in
+`fast-a (boundary-locked)` or `fast-b (strict-bounded)`, send
 `[rh-question] sibling <file:line> <size>` to the coordinator before PUSHED.
 Act on a `CONSOLIDATE` response inside the affected files. Report siblings
 outside these files in the PR body (`coordinator-gh.md` §4.2).
@@ -69,9 +80,11 @@ deletion list, error behavior and acceptance criteria before you push.
 
 ### 3.1 Architecture loop
 
-This loop applies when `rh arch projection status --json` reports
-`modelAuthority.source` `archcontext` and `modelAuthority.ready` `true`.
-Otherwise skip it.
+This loop applies only when two conditions hold: `rh arch projection status
+--json` reports `modelAuthority.source` `archcontext` and
+`modelAuthority.ready` `true`, and the issue changes module or capability
+boundaries, adds an entrypoint, or binds `Refactor IDs:`. Skip the loop when
+either condition does not hold.
 
 1. **Before the first edit:** `rh arch prepare --task "<issue title>: <Goal section>" --json`.
    Read `posture`, `constraints` and `resources` from the answer. On
@@ -166,7 +179,9 @@ time to prove ownership of a file.
   header first.
 
 Use the optional `## Rule opportunity` section from `templates.md` when a
-check or review exposed a missed rule.
+check or review exposed a missed rule. Use the optional non-blocking
+`## Harness friction` section from `templates.md` when you observe friction in
+an environment, tool, rule, SOP or budget surface; omit it when none occurred.
 
 ### 6.1 Architecture slice in the PR
 

@@ -1,6 +1,7 @@
 import type { Nodes, Paragraph } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { sha256Hex } from '../evidence/sha256';
+import { A12_NO_PR_MS } from './attention';
 import { planOrderUnits, type PlanBlockV3 } from './plan-block';
 import { redactReviewInputText } from './review';
 import type { BoardTier } from './review-rules';
@@ -14,11 +15,58 @@ export const DISPATCH_INPUT_VERSION_MARKER = '<!-- repo-harness:dispatch-input v
 const DISPATCH_INPUT_INTEGRITY_MARKER = /^<!-- repo-harness-dispatch-input:v1 issue=(?<issue>[1-9][0-9]*) sha256=(?<sha>[0-9a-f]{64}) -->$/u;
 export const SCOPE_CHANGE_HEADER = 'repo-harness scope change';
 
-export const DEEP_EXECUTION_MODE_LINE = 'Execution mode: deep (Tier S) — own exploration, root-cause tracing, and convergence within the declared boundaries and acceptance checks.';
-export const FAST_EXECUTION_MODE_LINE = 'Execution mode: fast (bounded) — follow the locked boundaries and skeleton literally, run the declared verification command, and stop with a boundary question on any unclosed design branch.';
+export type DispatchExecutionBand = 'tier_s' | 'fast_a' | 'fast_b';
+
+const DISPATCH_EXECUTION_BAND: Readonly<Record<RoutingClass, DispatchExecutionBand>> = Object.freeze({
+  important_deep: 'tier_s',
+  simple_deep: 'tier_s',
+  frontend: 'tier_s',
+  important_fast: 'fast_a',
+  simple_fast: 'fast_b',
+});
+
+/** Single authority mapping a routing class to its execution band (`tier_s`, `fast_a`, or `fast_b`). */
+export function dispatchExecutionBand(routeClass: RoutingClass): DispatchExecutionBand {
+  return DISPATCH_EXECUTION_BAND[routeClass];
+}
+
+interface DispatchBandSpec {
+  readonly label: string;
+  readonly modeLine: string;
+  readonly resourcePosture: string;
+}
+
+const bandSpec = (label: string, directive: string, resourcePosture: string): DispatchBandSpec =>
+  Object.freeze({ label, modeLine: `Execution mode: ${label} — ${directive}`, resourcePosture });
+
+const DISPATCH_BAND_SPECS: Readonly<Record<DispatchExecutionBand, DispatchBandSpec>> = Object.freeze({
+  tier_s: bandSpec(
+    'deep (Tier S)',
+    'own self-directed exploration, root-cause tracing, and convergence within declared boundaries and acceptance checks; run §3.1 architecture loop only on cross-module/entrypoint boundary changes or bound Refactor IDs; consolidate same-file same-tier siblings directly and note them in the PR.',
+    'use available time to reach verified convergence; do not stop early for handoff unless blocked.',
+  ),
+  fast_a: bandSpec(
+    'fast-a (boundary-locked)',
+    'follow locked boundaries and L2 skeleton literally; you may use explorer for read-only discovery; stop with a boundary question on any unclosed design branch.',
+    'converge quickly within the locked boundaries and skeleton; post a boundary question if blocked.',
+  ),
+  fast_b: bandSpec(
+    'fast-b (strict-bounded)',
+    'stay strictly within the <=10-file single-module scope with no sub-agent fan-out; run the declared verification command; stop with a boundary question on any gap.',
+    'stay strictly within the <=10-file single-module scope and declared checks; stop with a boundary question on any gap.',
+  ),
+});
+
+/** Dispatch time ceiling in minutes, derived from the single-authority `A12_NO_PR_MS` threshold. */
+export const DISPATCH_TIME_CEILING_MINUTES = Math.floor(A12_NO_PR_MS / 60_000);
+
+export const DEEP_EXECUTION_MODE_LINE = DISPATCH_BAND_SPECS.tier_s.modeLine;
+export const FAST_A_EXECUTION_MODE_LINE = DISPATCH_BAND_SPECS.fast_a.modeLine;
+export const FAST_B_EXECUTION_MODE_LINE = DISPATCH_BAND_SPECS.fast_b.modeLine;
+
 /** Tier-aware execution framing appended to the initial worker dispatch packet. */
 export function dispatchExecutionModeLine(routeClass: RoutingClass): string {
-  return routeClass === 'important_deep' || routeClass === 'simple_deep' ? DEEP_EXECUTION_MODE_LINE : FAST_EXECUTION_MODE_LINE;
+  return DISPATCH_BAND_SPECS[dispatchExecutionBand(routeClass)].modeLine;
 }
 export const dispatchInputRelativePath = (leadIssue: number): string => `.repo-harness/dispatch-input/${leadIssue}.md`;
 /**
@@ -59,6 +107,7 @@ export interface DispatchInputDocumentV1 {
   readonly parent?: number; readonly lead_issue: number; readonly bundle_issues: readonly number[];
   readonly route_class: RoutingClass; readonly tier: BoardTier | null; readonly branch: string;
   readonly claim_urls: readonly DispatchClaimUrlV1[]; readonly coordinator?: string | null;
+  readonly dispatched_at?: string | null;
   readonly plan: PlanBlockV3; readonly plan_comment_url?: string | null;
   readonly parent_comments?: BoardCommentPageV1 | null;
   readonly issues: readonly DispatchIssueDocumentV1[]; readonly adr_paths: readonly string[];
@@ -433,7 +482,8 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
   const bundleIssues = input.bundle_issues.length > 0 ? input.bundle_issues : [input.lead_issue];
   const bundleSet = new Set(bundleIssues);
   const titleLabel = bundleIssues.length === 1 ? `Issue #${input.lead_issue}` : `Bundle ${bundleIssues.map(n => `#${n}`).join(', ')}`;
-  const executionModeLabel = input.route_class === 'important_deep' || input.route_class === 'simple_deep' ? 'deep (Tier S)' : 'fast (bounded)';
+  const bandSpecForRoute = DISPATCH_BAND_SPECS[dispatchExecutionBand(input.route_class)];
+  const dispatchedAt = input.dispatched_at == null ? '' : redactField(input.dispatched_at).replace(/\n+/gu, ' ').trim();
   const claimsByIssue = new Map(input.claim_urls.map(entry => [entry.issue, entry.url] as const));
   const orderedClaims: DispatchClaimUrlV1[] = [
     ...bundleIssues.flatMap(issue => (claimsByIssue.has(issue) ? [{ issue, url: claimsByIssue.get(issue)! }] : [])),
@@ -460,7 +510,10 @@ export function renderDispatchInputDocument(input: DispatchInputDocumentV1): str
     `- Bundle issues: ${bundleIssues.map(n => `#${n}`).join(', ')}`,
     ...(input.parent === undefined ? [] : [`- Parent: #${input.parent}`]),
     `- Route class: ${input.route_class}`,
-    `- Execution mode: ${executionModeLabel}`,
+    `- Execution mode: ${bandSpecForRoute.label}`,
+    `- Time ceiling: ${DISPATCH_TIME_CEILING_MINUTES} min (A12)`,
+    ...(dispatchedAt === '' ? [] : [`- Dispatched at: ${dispatchedAt}`]),
+    `- Resource posture: ${bandSpecForRoute.resourcePosture}`,
     `- Tier: ${input.tier ?? 'unknown'}`,
     `- Branch: ${redactField(input.branch)}`,
     ...(input.coordinator == null ? [] : [`- Coordinator: ${redactField(input.coordinator)}`]),

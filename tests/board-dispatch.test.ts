@@ -2,11 +2,15 @@ import { expect, mock, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, join } from 'node:path';
+import { A12_NO_PR_MS } from '../src/core/board/attention';
 import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/dispatch';
 import {
   DEEP_EXECUTION_MODE_LINE,
   DISPATCH_INPUT_VERSION_MARKER,
-  FAST_EXECUTION_MODE_LINE,
+  DISPATCH_TIME_CEILING_MINUTES,
+  FAST_A_EXECUTION_MODE_LINE,
+  FAST_B_EXECUTION_MODE_LINE,
+  dispatchExecutionBand,
   dispatchExecutionModeLine,
   dispatchInputRelativePath,
   extractAdrAppliesTo,
@@ -2278,11 +2282,18 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
 
 test('renderDispatchInputDocument renders deterministic, redacted offline dispatch-input with metadata, plan slice, ADRs, verification commands, and filtered comments (#4183)', () => {
   expect(dispatchInputRelativePath(4183)).toBe('.repo-harness/dispatch-input/4183.md');
+  expect(DISPATCH_TIME_CEILING_MINUTES).toBe(Math.floor(A12_NO_PR_MS / 60_000));
+  expect(DISPATCH_TIME_CEILING_MINUTES).toBe(120);
+  expect(dispatchExecutionBand('important_deep')).toBe('tier_s');
+  expect(dispatchExecutionBand('simple_deep')).toBe('tier_s');
+  expect(dispatchExecutionBand('frontend')).toBe('tier_s');
+  expect(dispatchExecutionBand('important_fast')).toBe('fast_a');
+  expect(dispatchExecutionBand('simple_fast')).toBe('fast_b');
   expect(dispatchExecutionModeLine('important_deep')).toBe(DEEP_EXECUTION_MODE_LINE);
   expect(dispatchExecutionModeLine('simple_deep')).toBe(DEEP_EXECUTION_MODE_LINE);
-  expect(dispatchExecutionModeLine('important_fast')).toBe(FAST_EXECUTION_MODE_LINE);
-  expect(dispatchExecutionModeLine('simple_fast')).toBe(FAST_EXECUTION_MODE_LINE);
-  expect(dispatchExecutionModeLine('frontend')).toBe(FAST_EXECUTION_MODE_LINE);
+  expect(dispatchExecutionModeLine('frontend')).toBe(DEEP_EXECUTION_MODE_LINE);
+  expect(dispatchExecutionModeLine('important_fast')).toBe(FAST_A_EXECUTION_MODE_LINE);
+  expect(dispatchExecutionModeLine('simple_fast')).toBe(FAST_B_EXECUTION_MODE_LINE);
 
   expect(matchModuleAdrPaths([
     { path: 'docs/adr/ADR-0006-board.md', content: '---\nschemaVersion: archcontext.adr/v1\nappliesTo:\n  - capability.organization.board\n---\n# ADR-0006\n' },
@@ -2394,6 +2405,10 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
   expect(doc).toContain('- Lead issue: #4183');
   expect(doc).toContain('- Bundle issues: #4183, #4184');
   expect(doc).toContain('- Route class: important_deep');
+  expect(doc).toContain('- Execution mode: deep (Tier S)');
+  expect(doc).toContain('- Time ceiling: 120 min (A12)');
+  expect(doc).not.toContain('- Dispatched at:');
+  expect(doc).toContain('- Resource posture: use available time to reach verified convergence; do not stop early for handoff unless blocked.');
   expect(doc).toContain('- Tier: medium');
   expect(doc).toContain('- Branch: feat/4183-dispatch-input');
   expect(doc).toContain('https://github.com/o/r/issues/4183#issuecomment-11');
@@ -2414,6 +2429,95 @@ test('renderDispatchInputDocument renders deterministic, redacted offline dispat
   expect(doc).not.toContain('Untrusted third-party chatter');
   expect(doc).not.toContain('repo-harness issue claim');
   expect(doc).toContain('unavailable: gh read failed');
+});
+
+test('dispatch-input maps all 5 RoutingClass values to tier_s/fast_a/fast_b bands with A12 time ceiling, dispatched_at redaction, resource posture, and SHA-256 ownership integrity', () => {
+  const baseInput = {
+    parent: 4200,
+    lead_issue: 4201,
+    bundle_issues: [4201],
+    tier: 'medium' as const,
+    branch: 'feat/4201-bands',
+    claim_urls: [{ issue: 4201, url: 'https://github.com/o/r/issues/4201#issuecomment-1' }],
+    plan: { protocol: 3 as const, kind: 'repo-harness.plan' as const, merge_order: [4201], holds: [], seat_limits: { worker: 4 } },
+    issues: [{ status: 'observed' as const, issue: 4201, title: 'Band check', body: '## Goal\nCheck band metadata.', comments: { truncated: false, comments: [] } }],
+    adr_paths: [],
+  };
+
+  const cases = [
+    {
+      routeClass: 'important_deep' as const,
+      band: 'tier_s' as const,
+      modeLine: DEEP_EXECUTION_MODE_LINE,
+      label: 'deep (Tier S)',
+      posture: 'use available time to reach verified convergence; do not stop early for handoff unless blocked.',
+    },
+    {
+      routeClass: 'simple_deep' as const,
+      band: 'tier_s' as const,
+      modeLine: DEEP_EXECUTION_MODE_LINE,
+      label: 'deep (Tier S)',
+      posture: 'use available time to reach verified convergence; do not stop early for handoff unless blocked.',
+    },
+    {
+      routeClass: 'frontend' as const,
+      band: 'tier_s' as const,
+      modeLine: DEEP_EXECUTION_MODE_LINE,
+      label: 'deep (Tier S)',
+      posture: 'use available time to reach verified convergence; do not stop early for handoff unless blocked.',
+    },
+    {
+      routeClass: 'important_fast' as const,
+      band: 'fast_a' as const,
+      modeLine: FAST_A_EXECUTION_MODE_LINE,
+      label: 'fast-a (boundary-locked)',
+      posture: 'converge quickly within the locked boundaries and skeleton; post a boundary question if blocked.',
+    },
+    {
+      routeClass: 'simple_fast' as const,
+      band: 'fast_b' as const,
+      modeLine: FAST_B_EXECUTION_MODE_LINE,
+      label: 'fast-b (strict-bounded)',
+      posture: 'stay strictly within the <=10-file single-module scope and declared checks; stop with a boundary question on any gap.',
+    },
+  ] as const;
+
+  const expectedCeiling = `${Math.floor(A12_NO_PR_MS / 60_000)} min (A12)`;
+  for (const entry of cases) {
+    expect(dispatchExecutionBand(entry.routeClass), entry.routeClass).toBe(entry.band);
+    expect(dispatchExecutionModeLine(entry.routeClass), entry.routeClass).toBe(entry.modeLine);
+    expect(entry.modeLine, entry.routeClass).toStartWith(`Execution mode: ${entry.label} — `);
+
+    const doc = renderDispatchInputDocument({
+      ...baseInput,
+      route_class: entry.routeClass,
+      dispatched_at: '2026-12-09T03:45:00.000Z',
+    });
+    expect(isHarnessOwnedDispatchInput(doc, 4201), entry.routeClass).toBe(true);
+    expect(doc, entry.routeClass).toContain(`- Route class: ${entry.routeClass}`);
+    expect(doc, entry.routeClass).toContain(`- Execution mode: ${entry.label}`);
+    expect(doc, entry.routeClass).toContain(`- Time ceiling: ${expectedCeiling}`);
+    expect(doc, entry.routeClass).toContain('- Dispatched at: 2026-12-09T03:45:00.000Z');
+    expect(doc, entry.routeClass).toContain(`- Resource posture: ${entry.posture}`);
+    // Tampering with any budget metadata line breaks SHA-256 ownership integrity.
+    expect(isHarnessOwnedDispatchInput(doc.replace('120 min (A12)', '240 min (A12)'), 4201), `${entry.routeClass} ceiling tamper`).toBe(false);
+    expect(isHarnessOwnedDispatchInput(doc.replace('2026-12-09T03:45:00.000Z', '2026-12-09T04:00:00.000Z'), 4201), `${entry.routeClass} dispatched_at tamper`).toBe(false);
+  }
+
+  // Omitted, null, and whitespace-only dispatched_at omit the line; non-empty values redact secrets and stay single-line.
+  for (const absent of [undefined, null, '', '   \n\t  '] as const) {
+    const doc = renderDispatchInputDocument({ ...baseInput, route_class: 'frontend', dispatched_at: absent });
+    expect(isHarnessOwnedDispatchInput(doc, 4201)).toBe(true);
+    expect(doc).not.toContain('- Dispatched at:');
+  }
+  const secretDoc = renderDispatchInputDocument({
+    ...baseInput,
+    route_class: 'frontend',
+    dispatched_at: '2026-12-09T03:45:00Z\nAPI_TOKEN=dispatch-at-secret-123',
+  });
+  expect(isHarnessOwnedDispatchInput(secretDoc, 4201)).toBe(true);
+  expect(secretDoc).not.toContain('dispatch-at-secret-123');
+  expect(secretDoc).toContain('- Dispatched at: 2026-12-09T03:45:00Z API_TOKEN=[REDACTED]');
 });
 
 test('executeDispatch writes ignored offline dispatch-input into a real Git worktree, emits tier-aware packets, and fails closed on unsafe paths or dry_run (#4183)', async () => {
@@ -2442,12 +2546,14 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
   // Positive: non-dry-run executeDispatch writes dispatch-input in a real linked worktree, keeps git status clean, and emits tier-aware packets.
   const positive = makeLinkedWorktree();
   try {
+    const fixedNow = '2026-12-09T03:45:00.000Z';
     const subIssues = [
       issue(1, { labels: ['route:important_deep', 'tier:medium', 'module:capability.organization.board'] }),
       issue(3, { labels: ['route:important_fast', 'tier:medium', 'module:capability.organization.board'] }),
       issue(4, { labels: ['route:simple_fast', 'tier:low'] }),
+      issue(5, { labels: ['route:frontend', 'tier:medium'] }),
     ];
-    const parentRead = read(subIssues, 4, [1, 2, 3, 4]);
+    const parentRead = read(subIssues, 4, [1, 2, 3, 4, 5]);
     const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: parentRead });
     const placedTasks: { readonly issue: number; readonly task: string }[] = [];
     const started = await executeDispatch(plan, { ...context, repo_root: positive.primary }, {
@@ -2470,6 +2576,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
           ],
         },
       }),
+      now: () => new Date(fixedNow),
       resolveSpace: () => ({ id: 's1', tabs: [] }),
       placePane: placement => {
         if (placement.command === 'tab.new') {
@@ -2480,20 +2587,39 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
       },
       launch: async () => ({ argv: ['agent'], tab: 'tab', runtime: 'claude' }),
     });
-    expect(started.map(entry => entry.issue)).toEqual([1, 3, 4]);
+    expect(started.map(entry => entry.issue)).toEqual([1, 3, 4, 5]);
     const written1 = readFileSync(join(positive.worktree, dispatchInputRelativePath(1)), 'utf8');
     const [writtenLine1, writtenLine2] = written1.split('\n');
     expect(writtenLine1).toBe(DISPATCH_INPUT_VERSION_MARKER);
     expect(writtenLine2).toMatch(/^<!-- repo-harness-dispatch-input:v1 issue=1 sha256=[0-9a-f]{64} -->$/u);
     expect(isHarnessOwnedDispatchInput(written1, 1)).toBe(true);
+    expect(written1).toContain('- Execution mode: deep (Tier S)');
+    expect(written1).toContain('- Time ceiling: 120 min (A12)');
+    expect(written1).toContain(`- Dispatched at: ${fixedNow}`);
+    expect(written1).toContain('- Resource posture: use available time to reach verified convergence; do not stop early for handoff unless blocked.');
     expect(written1).toContain('Implement #1.');
     expect(written1).toContain('https://github.com/o/r/issues/1#issuecomment-100');
-    expect(written1).toContain('- Merge order position: 1 of 4');
+    expect(written1).toContain('- Merge order position: 1 of 5');
     expect(written1).toContain('- #2: owner first');
     expect(written1).toContain('- `docs/adr/ADR-0006-board.md`');
     expect(written1).not.toContain('ADR-0001-other.md');
     expect(written1).toContain('demo_secret_token=[REDACTED]');
     expect(written1).not.toContain('secret-abc-123');
+    const written3 = readFileSync(join(positive.worktree, dispatchInputRelativePath(3)), 'utf8');
+    expect(isHarnessOwnedDispatchInput(written3, 3)).toBe(true);
+    expect(written3).toContain('- Execution mode: fast-a (boundary-locked)');
+    expect(written3).toContain(`- Dispatched at: ${fixedNow}`);
+    expect(written3).toContain('- Resource posture: converge quickly within the locked boundaries and skeleton; post a boundary question if blocked.');
+    const written4 = readFileSync(join(positive.worktree, dispatchInputRelativePath(4)), 'utf8');
+    expect(isHarnessOwnedDispatchInput(written4, 4)).toBe(true);
+    expect(written4).toContain('- Execution mode: fast-b (strict-bounded)');
+    expect(written4).toContain(`- Dispatched at: ${fixedNow}`);
+    expect(written4).toContain('- Resource posture: stay strictly within the <=10-file single-module scope and declared checks; stop with a boundary question on any gap.');
+    const written5 = readFileSync(join(positive.worktree, dispatchInputRelativePath(5)), 'utf8');
+    expect(isHarnessOwnedDispatchInput(written5, 5)).toBe(true);
+    expect(written5).toContain('- Execution mode: deep (Tier S)');
+    expect(written5).toContain(`- Dispatched at: ${fixedNow}`);
+    expect(written5).toContain('- Resource posture: use available time to reach verified convergence; do not stop early for handoff unless blocked.');
     expect(gitIn(positive.worktree, 'status', '--porcelain')).toBe('');
     expect(gitIn(positive.primary, 'status', '--porcelain')).toBe('');
 
@@ -2501,11 +2627,13 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     expect(byIssue.get(1)).toContain('Read .repo-harness/dispatch-input/1.md first (online fallback: gh issue view 1 --comments).');
     expect(byIssue.get(1)).toContain(DEEP_EXECUTION_MODE_LINE);
     expect(byIssue.get(3)).toContain('Read .repo-harness/dispatch-input/3.md first (online fallback: gh issue view 3 --comments).');
-    expect(byIssue.get(3)).toContain(FAST_EXECUTION_MODE_LINE);
+    expect(byIssue.get(3)).toContain(FAST_A_EXECUTION_MODE_LINE);
     expect(byIssue.get(4)).toContain('Read .repo-harness/dispatch-input/4.md first (online fallback: gh issue view 4 --comments).');
-    expect(byIssue.get(4)).toContain(FAST_EXECUTION_MODE_LINE);
+    expect(byIssue.get(4)).toContain(FAST_B_EXECUTION_MODE_LINE);
+    expect(byIssue.get(5)).toContain('Read .repo-harness/dispatch-input/5.md first (online fallback: gh issue view 5 --comments).');
+    expect(byIssue.get(5)).toContain(DEEP_EXECUTION_MODE_LINE);
 
-    // Integrity check (I2): unmodified harness-generated file replaces cleanly on retry, while user-appended notes fail closed and stay preserved.
+    // Integrity check (I2): unmodified harness-generated file replaces cleanly on retry (also verifying default wall-clock Dispatched at), while user-appended notes fail closed and stay preserved.
     const dispatchFile1 = join(positive.worktree, dispatchInputRelativePath(1));
     await executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: positive.primary }, {
       startWorktree: () => ({ path: positive.worktree, branch: 'feat/1' }),
@@ -2515,7 +2643,10 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
       placePane: () => {},
       launch: async () => ({ argv: ['agent'], tab: 'tab', runtime: 'claude' }),
     });
-    const editedContent = `${readFileSync(dispatchFile1, 'utf8')}\nUser local note that must survive.\n`;
+    const retried1 = readFileSync(dispatchFile1, 'utf8');
+    expect(isHarnessOwnedDispatchInput(retried1, 1)).toBe(true);
+    expect(retried1).toMatch(/^- Dispatched at: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/mu);
+    const editedContent = `${retried1}\nUser local note that must survive.\n`;
     writeFileSync(dispatchFile1, editedContent, 'utf8');
     expect(isHarnessOwnedDispatchInput(editedContent, 1)).toBe(false);
     const postedEdited: string[] = [];

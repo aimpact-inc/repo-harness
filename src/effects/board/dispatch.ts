@@ -87,7 +87,7 @@ export interface DispatchInput {
   readonly bundle: readonly number[] | null;
   readonly earlyStart?: boolean;
   readonly gh_runner?: BoardCollectInput['gh_runner'];
-  readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'resolveSpace' | 'placePane' | 'readIssueDocument' | 'writeDispatchInputFile'>>;
+  readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'resolveSpace' | 'placePane' | 'readIssueDocument' | 'writeDispatchInputFile' | 'now'>>;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -106,6 +106,8 @@ export interface DispatchPorts {
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
   readonly launch: (seat: SeatId, labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string }, cwd: string, route?: SeatRouteV1) =>
     Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
+  /** Optional wall-clock provider for deterministic `dispatched_at` metadata in dispatch-input files. */
+  readonly now?: () => Date;
   /** Optional post-placement Pi startup check overrides. */
   readonly piStartup?: PiSeatStartupOptions;
   /** Optional dispatch telemetry hook invoked as soon as each unit confirms startup. */
@@ -331,6 +333,7 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
           branch: worktree.branch,
           claim_urls: claims,
           coordinator: plan.coordinator,
+          dispatched_at: (ports.now?.() ?? new Date()).toISOString(),
           plan: plan.plan,
           plan_comment_url: plan.plan_comment_url ?? null,
           parent_comments: context.parent_comments ?? null,
@@ -479,6 +482,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     comment: input.ports?.comment ?? ((issue, body) => runGhText(input, ['issue', 'comment', String(issue), '--body-file', '-'], withSeatLine(body, env))),
     readIssueDocument: input.ports?.readIssueDocument ?? defaultReadIssueDocument,
     ...(input.ports?.writeDispatchInputFile === undefined ? {} : { writeDispatchInputFile: input.ports.writeDispatchInputFile }),
+    ...(input.ports?.now === undefined ? {} : { now: input.ports.now }),
     resolveSpace: input.ports?.resolveSpace ?? (folder => resolveRepositorySpace(folder, { env })),
     placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
     launch: (seat, labels, cwd, route) => input.launch(seat, labels, cwd, {

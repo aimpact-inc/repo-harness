@@ -177,6 +177,9 @@ Risk: <what could break first>. Rollback: `git revert <squash-commit>`.
 
 ## Rule opportunity
 Rule-opportunity: <theme-key> | example: <path>:<line> | check: <architecture | type | check | test> — <one sentence>
+
+## Harness friction
+Harness-friction: <env|tool|rule|sop|budget> | surface: <path-or-command> — <one sentence observed friction>
 ````
 
 `## Rule opportunity` is optional and experimental (#3257). Omit the
@@ -187,6 +190,13 @@ when one fits. `example: <path>:<line>` names the place of the mistake.
 `check` names the highest ladder level that works: `architecture`, `type`,
 `check` (a check whose error names the fix) or `test`. Do not default to
 `check`. No verdict, check or merge condition reads the section.
+
+`## Harness friction` is optional and non-blocking. Omit the section when no
+friction occurred. Write one `Harness-friction:` line per observed friction
+point with category `env`, `tool`, `rule`, `sop` or `budget`, a non-empty
+`surface:` path or command, an em-dash (`—`) surrounded by spaces, and one
+sentence stating the observed friction. No verdict, check or merge condition
+reads or blocks on this section.
 
 Attach the changed slice when this PR changes `.archcontext/model/**` or a
 capability entrypoint. Produce it as `worker.md` §6.1 says: apply the
@@ -349,7 +359,7 @@ comment URL and `applies_to` is a non-empty list of unique positive issue
 numbers. Reserve `Re: <question comment URL>` strictly for the **coordinator's**
 confirming `repo-harness decision`, because any `Re:` matching a question URL
 immediately resolves that question in `openQuestions` and silences `A16`.
-Advisor decision proposals MUST set `Re: parent` and cite any question URL
+Advisor decision proposals must set `Re: parent` and cite any question URL
 inside `Why:` until the coordinator confirms.
 
 ```text
