@@ -12,6 +12,7 @@ import { canonicalize } from '../../src/core/evidence/canonical-json';
 import { redactMcpText } from '../../src/cli/mcp/redaction';
 import { extractIssueReviewSections, redactReviewInputText, renderReviewInputDocument, reviewInputRelativePath, reviewPacket } from '../../src/core/board/review';
 import { containsSecret, replaceSecrets } from '../../src/core/security/secret-patterns';
+import { applyRedactionSpans } from '../../src/core/security/secret-text-utils';
 import { MODULE_DOC, MODULE_FLOW, MODULE_ID, MODULE_NODE, fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository, projectionCheckResult } from '../helpers/module-repository';
 
 // Fits the instructions and shard header while the fixtures still need several shards.
@@ -394,6 +395,14 @@ test('the private key rule withholds each block label, and an END of any label c
   expect(replaceSecrets(block('PGP PRIVATE KEY BLOCK', 'RSA PRIVATE KEY'))).toBe('x [PRIVATE KEY REDACTED] y');
   for (const label of ['PUBLIC KEY', 'CERTIFICATE', 'PGP PUBLIC KEY BLOCK', 'PGP SECRET KEY', '-RSA PRIVATE KEY', 'RSA- PRIVATE KEY', 'RSA--PSS PRIVATE KEY', 'A-B-C-D-E-F-G-H-I PRIVATE KEY']) expect(replaceSecrets(block(label, label))).toBe(block(label, label));
   expect(replaceSecrets(ssh('SSH2 PUBLIC KEY', 'SSH2 PUBLIC KEY'))).toBe(ssh('SSH2 PUBLIC KEY', 'SSH2 PUBLIC KEY'));
+});
+
+test('applyRedactionSpans splices ordered, out-of-order, adjacent, and overlapping spans deterministically', () => {
+  expect(applyRedactionSpans('abcdef', [])).toBe('abcdef');
+  expect(applyRedactionSpans('abcdef', [{ start: 1, end: 3 }, { start: 3, end: 5 }])).toBe('a[REDACTED][REDACTED]f');
+  expect(applyRedactionSpans('abcdef', [{ start: 3, end: 5 }, { start: 1, end: 3 }])).toBe('a[REDACTED][REDACTED]f');
+  expect(applyRedactionSpans('abcdef', [{ start: 2, end: 5 }, { start: 1, end: 4 }])).toBe('a[REDACTED]f');
+  expect(applyRedactionSpans('abcdef', [{ start: -2, end: 2 }, { start: 4, end: 99, replacement: '[X]' }])).toBe('[REDACTED]cd[X]');
 });
 
 function moduleNode(root: string): Record<string, unknown> & { source: Record<string, unknown> } {

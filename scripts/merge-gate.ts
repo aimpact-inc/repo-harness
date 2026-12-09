@@ -5,7 +5,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync
 import { dirname, isAbsolute, join } from 'path';
 import { fileURLToPath } from 'url';
 import { acceptanceReceiptPath, resolveProtectedGitRuntime } from './acceptance-receipt';
-import { KEY_BEGIN } from '../src/core/security/secret-patterns';
+import { KEY_BEGIN } from '../src/core/security/secret-tokens';
 import { collectPullRequestMergeReadiness } from '../src/effects/publication/merge-readiness';
 import { resolveTrustedGhExecutable } from '../src/effects/runtime/trusted-executable';
 import { osAccountHome } from '../src/effects/runtime/os-account-home';
@@ -168,7 +168,7 @@ function requireHostOwnedDirectory(path: string, label: string): void {
 export function helperFingerprint(root: string): string {
   const helper = realpathSync(fileURLToPath(import.meta.url));
   // Resolve scan policy from the helper's real runtime, never the candidate.
-  const policy = realpathSync(join(dirname(helper), '../src/core/security/secret-patterns.ts'));
+  const policy = realpathSync(join(dirname(helper), '../src/core/security/secret-tokens.ts'));
   const fingerprint = createHash('sha256');
   for (const source of [helper, policy]) {
     if (pathIsInside(root, source)) {

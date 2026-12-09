@@ -133,8 +133,8 @@ describe('main automatic check boundary', () => {
     mkdirSync(join(runtime, 'scripts')); mkdirSync(join(runtime, 'src/core/security'), { recursive: true });
     symlinkSync(join(ROOT, 'scripts/acceptance-receipt.ts'), join(runtime, 'scripts/acceptance-receipt.ts'));
     symlinkSync(join(ROOT, 'src/effects'), join(runtime, 'src/effects'), 'dir');
-    const script = join(runtime, 'scripts/merge-gate.ts'), policy = join(runtime, 'src/core/security/secret-patterns.ts');
-    copyFileSync(SCRIPT, script); copyFileSync(join(ROOT, 'src/core/security/secret-patterns.ts'), policy);
+    const script = join(runtime, 'scripts/merge-gate.ts'), policy = join(runtime, 'src/core/security/secret-tokens.ts');
+    copyFileSync(SCRIPT, script); copyFileSync(join(ROOT, 'src/core/security/secret-tokens.ts'), policy);
     const f = providerFixture(fixture(), 'ready', script);
     expect(f.result.status, f.result.stderr).toBe(0); const valid = f.verify(); expect(valid.status, valid.stderr).toBe(0);
     writeFileSync(policy, readFileSync(policy, 'utf8').replace('export const KEY_BEGIN = ', 'export const KEY_BEGIN = "feature|" + '));
