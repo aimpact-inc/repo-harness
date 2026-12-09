@@ -9,10 +9,13 @@ import { publishCheckpointFromLedger } from '../../effects/evidence/checkpoint-s
 import type { StateInputCollector } from '../../effects/loop/state-input-collector';
 import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
+import { A12_NO_PR_MS } from '../../core/board/attention';
 import {
-  SEAT_RESET_TRANSCRIPT_BYTES, seatResetDirectory, seatResetIdentity, seatResetReason,
-  type ResetSeat, type SeatResetIdentity,
+  SEAT_RESET_TRANSCRIPT_BYTES,
+  seatResetDirectory, seatResetIdentity, seatResetReason, workerMeterDirectory, workerMeterIdentity,
+  type ResetSeat, type SeatResetIdentity, type WorkerMeterIdentity,
 } from '../../core/board/seat-reset';
+import type { WorkerSeatId } from '../../core/board/seats-settings';
 import {
   readSeatSession, readTranscriptBytes, seatResetRequestState, writeSeatResetRequest,
   type SeatSessionRecord,
@@ -22,6 +25,12 @@ const MIB = 1024 * 1024;
 
 /** Soft watermark (16 MiB) for emitting a single non-blocking context-meter advisory before the 32 MiB reset block. */
 export const SEAT_RESET_SOFT_WARN_BYTES = Math.floor(SEAT_RESET_TRANSCRIPT_BYTES / 2);
+
+/** Single-authority WorkerMeter soft elapsed threshold (half of the A12 no-PR ceiling = 60 min). */
+export const WORKER_METER_ELAPSED_MS = Math.floor(A12_NO_PR_MS / 2);
+
+/** Single-authority WorkerMeter ceiling in minutes (derived from A12_NO_PR_MS = 120 min). */
+export const WORKER_METER_CEILING_MIN = Math.floor(A12_NO_PR_MS / 60_000);
 
 export type StopCollector = Pick<StateInputCollector, 'getRepoRoot'>;
 
@@ -78,9 +87,17 @@ export function runStopHandler(opts: StopHandlerInput): StopHandlerResult {
   const { handoff } = HOST_ADAPTERS[opts.identity.host].capabilities;
   if (!handoff) return codexNotices(repoRoot, env);
   const relaunch = handoff === 'relaunch';
-  const reset = seatReset(opts.payload, env, now, relaunch, opts.identity.host, opts.identity.sessionId);
-  if ('block' in reset) return reset.block;
-  return claudeNotices(repoRoot, env, reset.notices);
+  if (seatResetIdentity(env) !== null) {
+    const reset = seatReset(opts.payload, env, now, relaunch, opts.identity.host, opts.identity.sessionId);
+    if ('block' in reset) return reset.block;
+    return claudeNotices(repoRoot, env, reset.notices);
+  }
+  const worker = workerMeterIdentity(env);
+  if (worker !== null) {
+    const meter = workerMeter(worker, opts.payload, env, now, relaunch, opts.identity.sessionId);
+    return claudeNotices(repoRoot, env, meter.notices);
+  }
+  return claudeNotices(repoRoot, env, []);
 }
 
 interface StopNotice {
@@ -106,8 +123,8 @@ function softWarnMarkerKey(transcript: string, sessionId: string | null): string
   return createHash('sha256').update(input).digest('hex').slice(0, 16);
 }
 
-function softWarnMarkerPath(identity: SeatResetIdentity, transcript: string, sessionId: string | null): string {
-  return `${seatResetDirectory(identity)}/${SOFT_WARN_PREFIX}${softWarnMarkerKey(transcript, sessionId)}${SOFT_WARN_SUFFIX}`;
+function softWarnMarkerPath(directory: string, scope: string, sessionId: string | null): string {
+  return `${directory}/${SOFT_WARN_PREFIX}${softWarnMarkerKey(scope, sessionId)}${SOFT_WARN_SUFFIX}`;
 }
 
 function isSafeSeatDirectory(directory: string): boolean {
@@ -156,8 +173,8 @@ function parseSoftWarnMarker(path: string): SoftWarnMarker | null {
   };
 }
 
-function readSoftWarnMarkerAt(identity: SeatResetIdentity, path: string): SoftWarnMarker | null {
-  if (!isSafeSeatDirectory(seatResetDirectory(identity))) return null;
+function readSoftWarnMarkerAt(directory: string, path: string): SoftWarnMarker | null {
+  if (!isSafeSeatDirectory(directory)) return null;
   return parseSoftWarnMarker(path);
 }
 
@@ -195,12 +212,35 @@ function isMarkerActiveForSegment(
 
 /** True when the soft-watermark advisory was already recorded in the active segment for this transcript and session. */
 function softWarnRecordedForSegment(identity: SeatResetIdentity, transcript: string, sessionId: string | null): boolean {
-  const marker = readSoftWarnMarkerAt(identity, softWarnMarkerPath(identity, transcript, sessionId));
+  const directory = seatResetDirectory(identity);
+  const marker = readSoftWarnMarkerAt(directory, softWarnMarkerPath(directory, transcript, sessionId));
   return marker !== null && isMarkerActiveForSegment(identity, marker, transcript, sessionId);
 }
 
-function writeSoftWarnMarkerAt(identity: SeatResetIdentity, path: string, record: SoftWarnMarker): void {
-  const directory = seatResetDirectory(identity);
+function validWorkerStartedAtMs(startedAtMs: number | null): number | null {
+  if (startedAtMs === null) return null;
+  return Number.isFinite(new Date(startedAtMs).getTime()) ? startedAtMs : null;
+}
+
+function isWorkerMarkerActiveForSegment(
+  identity: WorkerMeterIdentity,
+  marker: SoftWarnMarker,
+  scope: string,
+  sessionId: string | null,
+): boolean {
+  if (marker.transcript_path !== scope) return false;
+  if (sessionId !== null && sessionId !== '' && marker.session_id !== null && marker.session_id !== '' && marker.session_id !== sessionId) {
+    return false;
+  }
+  const startedAtMs = validWorkerStartedAtMs(identity.startedAtMs);
+  if (startedAtMs !== null) {
+    const reference = marker.session_started_at ?? marker.warned_at;
+    if (startedAtMs > Date.parse(reference)) return false;
+  }
+  return true;
+}
+
+function writeSoftWarnMarkerAt(directory: string, path: string, record: SoftWarnMarker): void {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (!isSafeSeatDirectory(directory)) {
     throw new Error('The seat reset directory has a symbolic link.');
@@ -226,7 +266,8 @@ function recordSoftWarnMarker(
   options: { readonly pendingAdvisory: string | null },
 ): void {
   const session = matchingSegmentSession(identity, transcript, sessionId);
-  const path = softWarnMarkerPath(identity, transcript, sessionId);
+  const directory = seatResetDirectory(identity);
+  const path = softWarnMarkerPath(directory, transcript, sessionId);
   const record: SoftWarnMarker = {
     transcript_path: transcript,
     warned_at: now.toISOString(),
@@ -235,24 +276,24 @@ function recordSoftWarnMarker(
     delivered_at: options.pendingAdvisory === null ? now.toISOString() : null,
     pending_advisory: options.pendingAdvisory,
   };
-  writeSoftWarnMarkerAt(identity, path, record);
+  writeSoftWarnMarkerAt(directory, path, record);
 }
 
-function findPendingAntigravityMarker(
-  identity: SeatResetIdentity,
-  transcript: string,
+function findPendingAntigravityMarkerInDirectory(
+  directory: string,
+  directScope: string,
   sessionId: string | null,
+  isActive: (marker: SoftWarnMarker, scope: string) => boolean,
 ): { readonly path: string; readonly marker: SoftWarnMarker } | null {
-  const directory = seatResetDirectory(identity);
   if (!isSafeSeatDirectory(directory)) return null;
-  if (transcript !== '') {
-    const directPath = softWarnMarkerPath(identity, transcript, sessionId);
+  if (directScope !== '') {
+    const directPath = softWarnMarkerPath(directory, directScope, sessionId);
     const direct = parseSoftWarnMarker(directPath);
     if (
       direct !== null
       && direct.delivered_at === null
       && direct.pending_advisory !== null
-      && isMarkerActiveForSegment(identity, direct, transcript, sessionId)
+      && isActive(direct, directScope)
     ) {
       return { path: directPath, marker: direct };
     }
@@ -273,7 +314,7 @@ function findPendingAntigravityMarker(
       && marker.session_id === sessionId
       && marker.delivered_at === null
       && marker.pending_advisory !== null
-      && isMarkerActiveForSegment(identity, marker, marker.transcript_path, sessionId)
+      && isActive(marker, marker.transcript_path)
     ) {
       return { path: candidatePath, marker };
     }
@@ -300,15 +341,42 @@ export function consumeAntigravitySoftWarnAdvisory(
     return { exitCode: 0 };
   }
   try {
-    const identity = seatResetIdentity(context.env);
-    if (identity === null) return { exitCode: 0 };
     const transcript = payloadString(context.payload, 'transcript_path');
-    const found = findPendingAntigravityMarker(identity, transcript, sessionId);
+    const resetIdentity = seatResetIdentity(context.env);
+    if (resetIdentity !== null) {
+      const directory = seatResetDirectory(resetIdentity);
+      const found = findPendingAntigravityMarkerInDirectory(
+        directory,
+        transcript,
+        sessionId,
+        (marker, scope) => isMarkerActiveForSegment(resetIdentity, marker, scope, sessionId),
+      );
+      if (found === null) return { exitCode: 0 };
+      const { state } = seatResetRequestState(resetIdentity, found.marker.transcript_path);
+      if (state !== 'closed') return { exitCode: 0 };
+      const advisory = found.marker.pending_advisory!;
+      writeSoftWarnMarkerAt(directory, found.path, {
+        ...found.marker,
+        delivered_at: context.now.toISOString(),
+        pending_advisory: null,
+      });
+      return { exitCode: 0, additionalContext: advisory };
+    }
+    const workerIdentity = workerMeterIdentity(context.env);
+    if (workerIdentity === null) return { exitCode: 0 };
+    const directory = workerMeterDirectory(workerIdentity.seat, workerIdentity.repository);
+    const directScope = transcript !== ''
+      ? transcript
+      : (!sessionId && workerIdentity.startedAtMs !== null ? `started:${workerIdentity.startedAtMs}` : '');
+    const found = findPendingAntigravityMarkerInDirectory(
+      directory,
+      directScope,
+      sessionId,
+      (marker, scope) => isWorkerMarkerActiveForSegment(workerIdentity, marker, scope, sessionId),
+    );
     if (found === null) return { exitCode: 0 };
-    const { state } = seatResetRequestState(identity, found.marker.transcript_path);
-    if (state !== 'closed') return { exitCode: 0 };
     const advisory = found.marker.pending_advisory!;
-    writeSoftWarnMarkerAt(identity, found.path, {
+    writeSoftWarnMarkerAt(directory, found.path, {
       ...found.marker,
       delivered_at: context.now.toISOString(),
       pending_advisory: null,
@@ -325,6 +393,86 @@ function formatContextMeterAdvisory(seat: ResetSeat, transcriptBytes: number): s
   const roundedMib = Number((transcriptBytes / MIB).toFixed(1));
   const transcriptMib = (roundedMib >= hardResetMib ? hardResetMib - 0.1 : roundedMib).toFixed(1);
   return `[ContextMeter] seat=${seat} transcript_mib=${transcriptMib} hard_reset_mib=${hardResetMib.toFixed(1)} — consider a clean handoff reset at the next wave boundary before prefix cache expires.`;
+}
+
+function workerMarkerScope(transcript: string, sessionId: string | null, startedAtMs: number | null): string | null {
+  if (transcript !== '') return transcript;
+  if (sessionId !== null && sessionId !== '') return `session:${sessionId}`;
+  if (startedAtMs !== null) return `started:${startedAtMs}`;
+  return null;
+}
+
+function readWorkerTranscriptBytes(
+  transcript: string,
+  sessionId: string | null,
+  relaunch: boolean,
+  env: NodeJS.ProcessEnv,
+): number | null {
+  if (transcript === '') return null;
+  try {
+    return relaunch
+      ? readAntigravityTranscriptBytes(sessionId ?? '', transcript, env)
+      : readTranscriptBytes(transcript);
+  } catch {
+    return null;
+  }
+}
+
+function formatWorkerMeterAdvisory(
+  seat: WorkerSeatId,
+  elapsedMs: number | null,
+  transcriptBytes: number | null,
+): string {
+  const elapsedMin = elapsedMs === null ? 'unknown' : String(Math.floor(elapsedMs / 60_000));
+  const transcriptMib = transcriptBytes === null ? 'unknown' : (transcriptBytes / MIB).toFixed(1);
+  return `[WorkerMeter] seat=${seat} elapsed_min=${elapsedMin} ceiling_min=${WORKER_METER_CEILING_MIN} transcript_mib=${transcriptMib} — prioritize verification and opening the PR, or post a clean handoff status if blocked.`;
+}
+
+/**
+ * One-shot non-blocking WorkerMeter advisory on Stop when a worker seat crosses half the A12
+ * elapsed ceiling (60 min) or the 16 MiB soft transcript watermark. Never returns exitCode 2
+ * and never writes request.json. Any fs/parse error degrades silently to exitCode 0.
+ */
+function workerMeter(
+  identity: WorkerMeterIdentity,
+  payload: HookPayload,
+  env: NodeJS.ProcessEnv,
+  now: Date,
+  relaunch: boolean,
+  identitySessionId: string | null,
+): { readonly notices: readonly StopNotice[] } {
+  try {
+    const sessionId = payloadString(payload, 'session_id') || identitySessionId || null;
+    const transcript = payloadString(payload, 'transcript_path');
+    const rawElapsedMs = identity.startedAtMs === null ? null : now.getTime() - identity.startedAtMs;
+    const elapsedMs = rawElapsedMs !== null && Number.isFinite(rawElapsedMs) && rawElapsedMs >= 0 ? rawElapsedMs : null;
+    const transcriptBytes = readWorkerTranscriptBytes(transcript, sessionId, relaunch, env);
+    const elapsedTriggered = elapsedMs !== null && elapsedMs >= WORKER_METER_ELAPSED_MS;
+    const bytesTriggered = transcriptBytes !== null && transcriptBytes >= SEAT_RESET_SOFT_WARN_BYTES;
+    if (!elapsedTriggered && !bytesTriggered) return { notices: [] };
+    const scope = workerMarkerScope(transcript, sessionId, identity.startedAtMs);
+    if (scope === null) return { notices: [] };
+    const directory = workerMeterDirectory(identity.seat, identity.repository);
+    const markerPath = softWarnMarkerPath(directory, scope, sessionId);
+    const existing = readSoftWarnMarkerAt(directory, markerPath);
+    if (existing !== null && isWorkerMarkerActiveForSegment(identity, existing, scope, sessionId)) {
+      return { notices: [] };
+    }
+    const advisory = formatWorkerMeterAdvisory(identity.seat, elapsedMs, transcriptBytes);
+    const startedAtMs = validWorkerStartedAtMs(identity.startedAtMs);
+    const record: SoftWarnMarker = {
+      transcript_path: scope,
+      warned_at: now.toISOString(),
+      session_started_at: startedAtMs === null ? null : new Date(startedAtMs).toISOString(),
+      session_id: sessionId || null,
+      delivered_at: relaunch ? null : now.toISOString(),
+      pending_advisory: relaunch ? advisory : null,
+    };
+    writeSoftWarnMarkerAt(directory, markerPath, record);
+    return { notices: [{ content: advisory }] };
+  } catch {
+    return { notices: [] };
+  }
 }
 
 /**

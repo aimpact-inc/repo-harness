@@ -1,5 +1,5 @@
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
-import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, isResetSeat } from './seat-reset';
+import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
 import { isPiAntigravityAcpModel, PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS } from './antigravity-acp-models';
 import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_SANDBOX_SCRUB_ENV_KEYS } from '../security/seat-sandbox';
@@ -78,6 +78,20 @@ function advisorGuardEnv(seat: LaunchSeatId, config: SeatConfigV1): readonly str
   return seat === 'advisor' ? [`${SEAT_ENV}=advisor`, `${SEAT_TOOLS_ENV}=${config.tools.join(',')}`] : [];
 }
 
+/** True when a launch start timestamp is a positive safe integer epoch-ms value. */
+export function isPositiveSafeInteger(value: number | undefined): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function workerSeatEnv(seat: LaunchSeatId, repositoryId: string | undefined, startedAtMs: number | undefined): readonly string[] {
+  if (!isWorkerSeat(seat)) return [];
+  return [
+    `${SEAT_ENV}=${seat}`,
+    ...(repositoryId === undefined ? [] : [`${SEAT_REPOSITORY_ENV}=${repositoryId}`]),
+    ...(isPositiveSafeInteger(startedAtMs) ? [`${SEAT_STARTED_AT_ENV}=${Math.trunc(startedAtMs)}`] : []),
+  ];
+}
+
 /**
  * The built-in Claude tools of each group, for the `--tools` allow list (owner decision M22). Every built-in tool
  * that no enabled group names is off, also a tool that a later host version adds. `gh` names no tool: it needs the
@@ -117,7 +131,7 @@ const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
  */
 export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string, extraUnset: readonly string[] = []): string[] {
   const unsets = [
-    SEAT_ENV, SEAT_REPOSITORY_ENV, SEAT_MODEL_ENV, SEAT_EFFORT_ENV,
+    SEAT_ENV, SEAT_REPOSITORY_ENV, SEAT_MODEL_ENV, SEAT_EFFORT_ENV, SEAT_STARTED_AT_ENV,
     SEAT_TOOLS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV,
     piExtraAgentDirsEnv, PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, AGY_DISABLE_AUTO_UPDATE_ENV,
     ...NATIVE_ROUTE_UNSET_ENV,
@@ -140,6 +154,7 @@ export function claudeLaunch(
   piExtraAgentDirsEnv: string,
   extraUnsetEnv?: readonly string[],
   sandboxEnv?: readonly string[],
+  startedAtMs?: number,
 ): RuntimeLaunch {
   const on = (group: SeatTool) => config.tools.includes(group);
   // `--tools` cannot name agent types (`Agent(<type>)` there removes the Agent tool), so a fleet keeps the Agent
@@ -178,6 +193,7 @@ export function claudeLaunch(
       ...(config.model === null ? [] : [`${SEAT_MODEL_ENV}=${config.model}`]),
       ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),
     ] : []),
+    ...workerSeatEnv(seat, repositoryId, startedAtMs),
     ...(sandboxEnv ?? []),
   ];
   return {
@@ -253,6 +269,7 @@ export function piLaunch(
   providerExtension?: string,
   subagentsExtension?: string,
   sandboxEnv?: readonly string[],
+  startedAtMs?: number,
 ): RuntimeLaunch {
   const review = isReviewSeat(seat);
   const explicitExtensions = usesExplicitPiExtensions(seat);
@@ -283,6 +300,7 @@ export function piLaunch(
       ...(config.model === null ? [] : [`${SEAT_MODEL_ENV}=${config.model}`]),
       ...(config.effort === null ? [] : [`${SEAT_EFFORT_ENV}=${config.effort}`]),
     ] : []),
+    ...workerSeatEnv(seat, repositoryId, startedAtMs),
     ...(roleDirectory === undefined ? [] : [`${piExtraAgentDirsEnv}=${roleDirectory}`]),
     ...(isPiAntigravityAcpModel(config.model) ? [`${PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV}=${PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS}`] : []),
     ...(sandboxEnv ?? []),

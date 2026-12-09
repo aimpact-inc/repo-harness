@@ -160,7 +160,7 @@ const LINUX_BWRAP_USABLE = IS_LINUX && spawnSync("bwrap", ["--ro-bind", "/", "/"
 const EXPECTED_CODEX_EDIT_SANDBOX = IS_DARWIN ? "danger-full-access" : "workspace-write";
 const EXPECTED_CODEX_RO_SANDBOX = IS_DARWIN ? "danger-full-access" : "read-only";
 /** `bare` checks and drops the OS sandbox wrapper, shared unset options, and sandbox env markers. */
-const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT",
+const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT",
   "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
   "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS", "-u", "PI_ANTIGRAVITY_BINDING_IDLE_MS",
   "-u", "AGY_CLI_DISABLE_AUTO_UPDATE", "-u", "ANTHROPIC_BASE_URL", "-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY",
@@ -736,8 +736,8 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     const worker = JSON.parse(raw.stdout);
     const workerAgentArgs = stripSandboxEnv(agent(worker));
     expect(workerAgentArgs.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
-    expect(workerAgentArgs.slice(UNSET_SEAT.length, UNSET_SEAT.length + 5)).toEqual([
-      "REPO_HARNESS_SEAT=worker-neon", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=workspace", AGY_NO_AUTO_UPDATE, f.agy,
+    expect(workerAgentArgs.slice(UNSET_SEAT.length, UNSET_SEAT.length + 6)).toEqual([
+      "REPO_HARNESS_SEAT=worker-neon", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=workspace", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", AGY_NO_AUTO_UPDATE, f.agy,
     ]);
     expect(worker.argv).toContain("--dangerously-skip-permissions");
     expect(worker.argv).not.toContain("--mode");
@@ -1693,6 +1693,7 @@ describe("rh seats argv", () => {
         const value = JSON.parse(result.stdout);
         const review = seat === "reviewer";
         expect(bare(value.argv)).toEqual([
+          ...(review ? [] : [`REPO_HARNESS_SEAT=${seat}`]),
           "pi", "--provider", "magpie", "--model", "cursor/deepseek-v41-flash-1017",
           ...(review ? ["--exclude-tools", "edit,write"] : []),
           "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"), "-e", magpie,
@@ -1708,6 +1709,7 @@ describe("rh seats argv", () => {
     withHome({ ...DEFAULT_SEATS_CONFIG, "worker-light": workerLight }, home => {
       const light = launch(home, "worker-light");
       expect(bare(light.argv)).toEqual([
+        "REPO_HARNESS_SEAT=worker-light",
         "pi", "--provider", "zai", "--model", "glm-5.3-flash",
         "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
         "--no-prompt-templates", ...(mcp ? ["-e", "builtin:mcp"] : ["--no-mcp"]), "--append-system-prompt", light.brief,
@@ -1735,10 +1737,10 @@ describe("rh seats argv", () => {
     withHome({ ...DEFAULT_SEATS_CONFIG, worker }, home => {
       writeFileSync(join(home, 'codex-used'), '51');
       clearQuotaCache(home);
-      expect(bare(launch(home, "worker").argv).slice(0, 7)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "high"]);
+      expect(bare(launch(home, "worker").argv).slice(0, 8)).toEqual(["REPO_HARNESS_SEAT=worker", "pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "high"]);
       writeFileSync(join(home, 'codex-used'), '10');
       clearQuotaCache(home);
-      expect(bare(launch(home, "worker").argv).slice(0, 7)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "high"]);
+      expect(bare(launch(home, "worker").argv).slice(0, 8)).toEqual(["REPO_HARNESS_SEAT=worker", "pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "high"]);
       writeFileSync(join(home, 'codex-used'), '95');
       clearQuotaCache(home);
       const exhausted = argv(home, "worker", "--json");
@@ -1854,7 +1856,11 @@ process.stdout.write(${JSON.stringify(list)});
     ["shell-disabled worker", "worker", ["read"], "pi_read"],
   ] as const)("ACP launch brief respects the tools of a %s", (_description, seat, tools, preferred) => {
     const { argv, brief } = buildSeatLaunch(seat, { ...PI_COUNCIL, tools }, "seats", []);
-    const scope = seat === "advisor" ? ["REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", `REPO_HARNESS_SEAT_TOOLS=${tools.join(",")}`] : [];
+    const scope = seat === "advisor"
+      ? ["REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", `REPO_HARNESS_SEAT_TOOLS=${tools.join(",")}`]
+      : seat === "worker"
+        ? ["REPO_HARNESS_SEAT=worker"]
+        : [];
     expect(argv.slice(0, UNSET_SEAT.length + scope.length + 2)).toEqual([...UNSET_SEAT, ...scope, ACP_IDLE_ASSIGNMENT, "pi"]);
     expect(brief).toContain(`Antigravity ACP runtime discipline: prefer Pi bridged tools (${preferred}, and any active Pi batch/code tools`);
     expect(brief.split("Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.")).toHaveLength(2);
@@ -1876,7 +1882,7 @@ process.stdout.write(${JSON.stringify(list)});
     expect(brief).not.toContain("Antigravity ACP runtime discipline");
   });
 
-  test("Pi reset seats inject REPO_HARNESS_SEAT* only with repositoryId while setting REPO_HARNESS_SEAT_EDIT_SCOPE on advisor/orchestrator and neither on Pi workers", () => {
+  test("Pi reset seats inject REPO_HARNESS_SEAT* with repositoryId while Pi workers export seat/repository without reset-only or edit-scope env", () => {
     const piOrchestrator = buildSeatLaunch("orchestrator", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net", "tasks", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     expect(bare([...piOrchestrator.argv]).slice(0, 7)).toEqual([
       "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
@@ -1916,10 +1922,9 @@ process.stdout.write(${JSON.stringify(list)});
     expect(piAdvisorUnlabeled.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_REPOSITORY="))).toBe(false);
     const piWorker = buildSeatLaunch("worker", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     const workerBare = bare([...piWorker.argv]);
-    expect(workerBare.slice(0, 2)).toEqual([ACP_IDLE_ASSIGNMENT, "pi"]);
+    expect(workerBare.slice(0, 4)).toEqual(["REPO_HARNESS_SEAT=worker", "REPO_HARNESS_SEAT_REPOSITORY=12345", ACP_IDLE_ASSIGNMENT, "pi"]);
     expect(values([...piWorker.argv], "--exclude-tools")).toEqual([]);
-    expect(workerBare.some(arg => typeof arg === "string" && arg.startsWith("REPO_HARNESS_SEAT"))).toBe(false);
-    expect(piWorker.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT") && arg.includes("="))).toBe(false);
+    expect(workerBare.some(arg => typeof arg === "string" && /^REPO_HARNESS_SEAT_(?:EDIT_SCOPE|TOOLS|MODEL|EFFORT|STARTED_AT)=/u.test(arg))).toBe(false);
 
     const codexOrchestrator = buildSeatLaunch("orchestrator", { runtime: "codex", model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["read", "shell", "net", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     expect(bare([...codexOrchestrator.argv]).slice(0, 2)).toEqual(["REPO_HARNESS_SEAT_EDIT_SCOPE=none", "codex"]);
@@ -2004,8 +2009,8 @@ process.stdout.write(${JSON.stringify(list)});
       writeFileSync(join(home, 'codex-used'), '51');
       clearQuotaCache(home);
       expect(bare(launch(home, "worker").argv).slice(0, 5)).toEqual(["codex", "-m", seats.worker.model, "-c", 'model_reasoning_effort="high"']);
-      expect(bare(launch(home, "worker-neon").argv).slice(0, 5)).toEqual(["claude", "--model", "sonnet", "--effort", "medium"]);
-      expect(bare(launch(home, "worker-light").argv).slice(0, 5)).toEqual(["pi", "--provider", "zai", "--model", "glm-5.3-flash"]);
+      expect(bare(launch(home, "worker-neon").argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT=worker-neon", "claude", "--model", "sonnet", "--effort", "medium"]);
+      expect(bare(launch(home, "worker-light").argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT=worker-light", "pi", "--provider", "zai", "--model", "glm-5.3-flash"]);
       mkdirSync(join(home, ".repo-harness", "quota"), { recursive: true });
       const claudeUsed = (used: number) => writeFileSync(join(home, ".repo-harness", "quota", "claude.json"), JSON.stringify({ observed_at: new Date().toISOString(), rate_limits: {
         seven_day: { used_percentage: used, resets_at: Math.floor(Date.now() / 1000) + 3600 },
@@ -2148,6 +2153,7 @@ process.stdout.write(${JSON.stringify(list)});
       expect(denied(advisor.argv).some((rule: string) => rule.startsWith("Agent("))).toBe(false);
       const worker = launch(home, "worker");
       expect(bare(worker.argv)).toEqual([
+        "REPO_HARNESS_SEAT=worker",
         "pi", "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
         "--no-prompt-templates", "--no-mcp", "--append-system-prompt", worker.brief,
       ]);
@@ -2333,7 +2339,7 @@ process.stdout.write(${JSON.stringify(list)});
       expect(tools(launch(home, "worker").argv)).toEqual(expect.arrayContaining(["Edit", "WebFetch"]));
     });
     withHome({ ...seats, worker: { ...seats.worker, runtime: "pi" } }, (home) => {
-      expect(bare(launch(home, "worker").argv)[0]).toBe("pi");
+      expect(bare(launch(home, "worker").argv).slice(0, 2)).toEqual(["REPO_HARNESS_SEAT=worker", "pi"]);
     });
   });
 
@@ -2468,13 +2474,13 @@ process.stdout.write(${JSON.stringify(list)});
         for (const profile of [".profile", ".zshrc"]) writeFileSync(join(home, profile), 'export PATH="$HOME/bin:/bin:/usr/bin"\n');
         writeFileSync(join(bin, "hc"), `#!/bin/sh\nprintf 'hc %s\\n' "$*" >> "${log}"\nif [ -n "$FAKE_HC_FAIL" ]; then printf '%s' '{"error":{"kind":"not_found","message":"no terminal"}}' >&2; exit 3; fi\n`
           + `printf '%s' '{"address":"t5","state":"live","labels":{"repo-harness.seat":"worker"},"turn":0}'\n`);
-        writeFileSync(join(bin, "pi"), `#!/bin/sh\nprintf 'pi %s %s %s %s %s\\n' "$1" "$2" "$3" "\${REPO_HARNESS_SEAT-unset}" "\${PI_SUBAGENT_EXTRA_AGENT_DIRS-unset}" >> "${log}"\n`);
+        writeFileSync(join(bin, "pi"), `#!/bin/sh\nprintf 'pi %s %s %s %s %s %s\\n' "$1" "$2" "$3" "\${REPO_HARNESS_SEAT-unset}" "\${REPO_HARNESS_SEAT_STARTED_AT-unset}" "\${PI_SUBAGENT_EXTRA_AGENT_DIRS-unset}" >> "${log}"\n`);
         for (const name of ["hc", "pi"]) chmodSync(join(bin, name), 0o755);
         const label = "hc label --json -- t5 repo-harness.seat=worker repo-harness.repository=1186405141 repo-harness.issue=1473 repo-harness.parent=1000 repo-harness.notify=on";
         for (const [env, error, calls] of [
-          // A worker started from a reset seat's env does not inherit the seat identity or a parent's Pi role directory (#1975, #1977).
-          [{ HC_TERMINAL_ID: "t5", REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: "1186405141", PI_SUBAGENT_EXTRA_AGENT_DIRS: "/parent/pi-fleet" }, null,
-            [label, `pi --provider magpie --model unset ${join(realpathSync(home), ".repo-harness", "seats", "pi-fleet")}`]],
+          // A worker started from a reset seat's env does not inherit the parent's seat identity, started_at, or Pi role directory (#1975, #1977).
+          [{ HC_TERMINAL_ID: "t5", REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: "1186405141", REPO_HARNESS_SEAT_STARTED_AT: "123456789", PI_SUBAGENT_EXTRA_AGENT_DIRS: "/parent/pi-fleet" }, null,
+            [label, `pi --provider magpie --model worker unset ${join(realpathSync(home), ".repo-harness", "seats", "pi-fleet")}`]],
           [{ HC_TERMINAL_ID: "t5", FAKE_HC_FAIL: "1" }, "label_failed", [label]],
           [{}, "terminal_unknown", []],
         ] as const) {
@@ -2488,7 +2494,7 @@ process.stdout.write(${JSON.stringify(list)});
           if (error === null) {
             expect(result.status).toBe(0);
             expect(lines[0]).toBe(label);
-            expect(lines[1]).toStartWith("pi --provider magpie --model unset ");
+            expect(lines[1]).toStartWith("pi --provider magpie --model worker unset ");
           } else {
             expect([result.status === 0, failure?.error ?? null, failure?.message.startsWith("The seat did not start: ") ?? null, lines])
               .toEqual([false, error, true, [...calls]]);
@@ -2833,7 +2839,14 @@ if (cmd === 'tab.new') {
         expect([opened.status, JSON.parse(opened.stdout).placement, JSON.parse(opened.stdout).space]).toEqual([0, { tab: "tb1", terminal: "t9" }, "sp-same"]);
         expect(opened.calls.map(line => line.split(" ").slice(0, 3).join(" "))).toEqual(["herdr-app ls", "herdr-app do tab.new", "hc get --json"]);
         expect(opened.calls[2]).toBe("hc get --json -- t9");
-        expect(JSON.parse(opened.calls[1]!.slice("herdr-app do tab.new ".length))).toEqual({
+        const tabPayload = JSON.parse(opened.calls[1]!.slice("herdr-app do tab.new ".length)) as {
+          name: string; space: string; folder: string; argv: string[]; task: string; focus: boolean;
+        };
+        const startedAtArgs = tabPayload.argv.filter(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="));
+        expect(startedAtArgs).toHaveLength(1);
+        expect(startedAtArgs[0]).toMatch(/^REPO_HARNESS_SEAT_STARTED_AT=[1-9][0-9]*$/u);
+        expect((argvLaunch.argv as string[]).some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="))).toBe(false);
+        expect({ ...tabPayload, argv: tabPayload.argv.filter(arg => !arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT=")) }).toEqual({
           name: "#1473", space: "sp-same", folder: worktree, argv: argvLaunch.argv, task: "Task: issue #1473", focus: false });
 
         // No space of this repository (none, a space named after it with another folder, a remote space): no tab and no headless terminal.
@@ -5932,6 +5945,140 @@ process.exit(0);
       expect(winWorker.launch.argv).toContain("workspace-write");
       expect(winWorker.launch.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_SANDBOX="))).toBe(false);
       expect(winWorker.sandboxWrap(["/bin/true"])).toEqual(["/bin/true"]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
+  const claudeWorker = { runtime: "claude" as const, model: "opus", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] };
+  const piWorker = { runtime: "pi" as const, model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] };
+  const codexWorker = { runtime: "codex" as const, model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] };
+  const agyOpts = { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } };
+  const startedAtMs = 1_760_000_000_000;
+
+  test("buildSeatLaunch unsets REPO_HARNESS_SEAT_STARTED_AT, exports worker seat/repository on Claude/Pi/Agy, and emits startedAtMs only for positive safe integers on worker seats", () => {
+    for (const [label, seat, config, extra] of [
+      ["claude worker", "worker-opus", claudeWorker, {}],
+      ["claude custom worker", "worker-custom", claudeWorker, {}],
+      ["pi worker", "worker-neon", piWorker, {}],
+      ["agy worker", "worker-neon", AGY_WORKER, agyOpts],
+    ] as const) {
+      // Deterministic when startedAtMs is omitted.
+      const withoutTs = buildSeatLaunch(seat, config, "seats", [], { ...extra, repositoryId: "1186405141" });
+      expect(withoutTs.argv.slice(0, UNSET_SEAT.length), label).toEqual(UNSET_SEAT);
+      expect(withoutTs.argv, label).toContain(`REPO_HARNESS_SEAT=${seat}`);
+      expect(withoutTs.argv, label).toContain("REPO_HARNESS_SEAT_REPOSITORY=1186405141");
+      expect(withoutTs.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT=")), label).toBe(false);
+
+      // Without repositoryId: exports REPO_HARNESS_SEAT but omits REPO_HARNESS_SEAT_REPOSITORY.
+      const unlabeled = buildSeatLaunch(seat, config, "seats", [], extra);
+      expect(unlabeled.argv, label).toContain(`REPO_HARNESS_SEAT=${seat}`);
+      expect(unlabeled.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_REPOSITORY=")), label).toBe(false);
+
+      // Valid positive safe integer startedAtMs emits REPO_HARNESS_SEAT_STARTED_AT.
+      const withTs = buildSeatLaunch(seat, config, "seats", [], { ...extra, repositoryId: "1186405141", startedAtMs });
+      expect(withTs.argv, label).toContain(`REPO_HARNESS_SEAT_STARTED_AT=${startedAtMs}`);
+
+      // Invalid startedAtMs values fail closed (omitted from argv).
+      for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+        const rejected = buildSeatLaunch(seat, config, "seats", [], { ...extra, repositoryId: "1186405141", startedAtMs: bad });
+        expect(rejected.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT=")), `${label} bad=${bad}`).toBe(false);
+      }
+    }
+
+    // Codex workers keep -u REPO_HARNESS_SEAT_STARTED_AT and emit no started_at env.
+    const codexLaunchResult = buildSeatLaunch("worker", codexWorker, "seats", [], { repositoryId: "1186405141", startedAtMs });
+    expect(codexLaunchResult.argv.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
+    expect(codexLaunchResult.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="))).toBe(false);
+
+    // Non-worker seats NEVER emit REPO_HARNESS_SEAT_STARTED_AT even when startedAtMs is supplied.
+    for (const [seat, config, extra] of [
+      ["orchestrator", DEFAULT_SEATS_CONFIG.orchestrator, {}],
+      ["advisor", CLAUDE_ADVISOR, {}],
+      ["reviewer", { ...CLAUDE_ADVISOR, tools: ["net", "read", "shell"] as const }, {}],
+      ["gatekeeper", { ...piWorker, tools: ["net", "read", "shell"] as const }, {}],
+      ["council", AGY_COUNCIL, agyOpts],
+    ] as const) {
+      const nonWorker = buildSeatLaunch(seat, config, "seats", [], { ...extra, repositoryId: "1186405141", startedAtMs });
+      expect(nonWorker.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT=")), seat).toBe(false);
+    }
+  });
+
+  test("rh seats argv stays deterministic without REPO_HARNESS_SEAT_STARTED_AT while effectiveSeatLaunch stamps explicit or live startedAtMs", async () => {
+    const seats = { ...DEFAULT_SEATS_CONFIG, "worker-opus": claudeWorker };
+    let home = "";
+    try {
+      withHome(seats, dir => {
+        home = dir;
+        withRepository(home, "rh", (repo, worktree) => {
+          const first = run(registryEnv(home), ["worker-opus", "--repository-id", "1186405141", "--issue", "4200", "--json"], worktree);
+          const second = run(registryEnv(home), ["worker-opus", "--repository-id", "1186405141", "--issue", "4200", "--json"], worktree);
+          expect(first.status, first.stderr).toBe(0);
+          expect(second.status, second.stderr).toBe(0);
+          const parsedFirst = JSON.parse(first.stdout);
+          const parsedSecond = JSON.parse(second.stdout);
+          expect(parsedFirst.argv).toEqual(parsedSecond.argv);
+          expect(parsedFirst.argv).toContain("REPO_HARNESS_SEAT=worker-opus");
+          expect(parsedFirst.argv).toContain("REPO_HARNESS_SEAT_REPOSITORY=1186405141");
+          expect((parsedFirst.argv as string[]).some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="))).toBe(false);
+          expect(parsedFirst.argv.slice(parsedFirst.argv.indexOf("env"), parsedFirst.argv.indexOf("env") + UNSET_SEAT.length)).toEqual(UNSET_SEAT);
+          void repo;
+        });
+      });
+    } finally {
+      void home;
+    }
+
+    const root = mkdtempSync(join(tmpdir(), "worker-meter-effective-"));
+    try {
+      const effectiveHome = join(root, "home");
+      const repo = join(root, "repo");
+      mkdirSync(join(effectiveHome, ".repo-harness"), { recursive: true });
+      mkdirSync(repo, { recursive: true });
+      git(repo, "init", "-q");
+      git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "init");
+      const canonicalRepo = realpathSync(repo);
+      writeFileSync(join(effectiveHome, ".repo-harness", "config.json"), JSON.stringify({ seats }));
+      writeFileSync(join(effectiveHome, ".repo-harness", "registered-repos.json"), JSON.stringify({
+        version: 1,
+        authorizationRevision: 0,
+        repos: [{ id: repoHarnessRepoIdFor(canonicalRepo), path: canonicalRepo, accessMode: "read_only", source: "manual", registeredAt: "2026-11-03T00:00:00.000Z", lastSeenAt: "2026-11-03T00:00:00.000Z", panePrefix: "rh" }],
+      }));
+      const env = { ...process.env, HOME: effectiveHome, REPO_HARNESS_HOME: join(effectiveHome, ".repo-harness"), TMPDIR: root };
+      const providerUnavailable = (message: string) => new Error(message);
+
+      const deterministic = await effectiveSeatLaunch("worker-opus", { repositoryId: "1186405141", issue: "4200" }, env, repo, {
+        platform: "win32", prepareFleet: false, providerUnavailable,
+      });
+      expect(deterministic.launch.argv).toContain("REPO_HARNESS_SEAT=worker-opus");
+      expect(deterministic.launch.argv).toContain("REPO_HARNESS_SEAT_REPOSITORY=1186405141");
+      expect(deterministic.launch.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="))).toBe(false);
+
+      const explicitTs = await effectiveSeatLaunch("worker-opus", { repositoryId: "1186405141", issue: "4200" }, env, repo, {
+        platform: "win32", prepareFleet: false, providerUnavailable, startedAtMs,
+      });
+      expect(explicitTs.launch.argv).toContain(`REPO_HARNESS_SEAT_STARTED_AT=${startedAtMs}`);
+
+      const liveDispatch = await effectiveSeatLaunch("worker-opus", { repositoryId: "1186405141", issue: "4200" }, env, repo, {
+        platform: "win32",
+        prepareFleet: false,
+        checkAvailability: true,
+        providerUnavailable,
+        preflight: {
+          probes: [{ id: "claude", installation: "available", sign_in: "logged_in", models: "ok", listed: [{ id: "opus", disabled: false }] }],
+          quota: {
+            claude: { state: "normal", remaining: 80, mode: "normal" },
+            chatgpt: { state: "unknown", remaining: null, mode: "unknown", credits: "off" },
+            agy_gemini: { state: "unknown", remaining: null },
+            agy_other: { state: "unknown", remaining: null },
+            antigravity_acp: { state: "unknown", remaining: null },
+            gemini_app: { state: "unknown", remaining: null },
+          },
+        },
+      });
+      expect(liveDispatch.launch.argv.some(arg => /^REPO_HARNESS_SEAT_STARTED_AT=[1-9][0-9]*$/u.test(arg))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

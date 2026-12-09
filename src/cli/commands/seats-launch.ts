@@ -117,11 +117,11 @@ async function installedPiSubagentsExtension(env: NodeJS.ProcessEnv, cwd: string
 
 /** The launch and the effective seat config that it starts. */
 export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, env: NodeJS.ProcessEnv, cwd: string,
-  { planned, preflight, terminal = 'new', prepareFleet = true, checkAvailability = false, configuredOverride, providerUnavailable, platform = process.platform, extraWritableDirs }: {
+  { planned, preflight, terminal = 'new', prepareFleet = true, checkAvailability = false, configuredOverride, providerUnavailable, platform = process.platform, extraWritableDirs, startedAtMs }: {
     readonly planned?: SeatRouteV1; readonly preflight?: SeatLaunchPreflight; readonly terminal?: 'new' | 'existing';
     readonly prepareFleet?: boolean; readonly checkAvailability?: boolean;
     readonly configuredOverride?: SeatConfigV1; readonly providerUnavailable: (message: string) => Error;
-    readonly platform?: string; readonly extraWritableDirs?: readonly string[];
+    readonly platform?: string; readonly extraWritableDirs?: readonly string[]; readonly startedAtMs?: number;
   }): Promise<{
   readonly launch: SeatLaunchResult; readonly agentArgv: readonly string[];
   readonly sandboxWrap: (innerArgv: readonly string[]) => readonly string[];
@@ -302,9 +302,12 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     sandboxEnv = wrapper.sandboxEnv;
     sandboxWrap = wrapper.wrapArgv;
   }
+  // Live launches (seatTabLaunch and board dispatch's seatLaunch) check availability and stamp worker start time;
+  // `rh seats argv` leaves checkAvailability false so its printed argv stays deterministic.
+  const effectiveStartedAtMs = startedAtMs ?? (checkAvailability ? Date.now() : undefined);
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
     paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
-    outerSeatbelt, sandboxEnv,
+    outerSeatbelt, sandboxEnv, startedAtMs: effectiveStartedAtMs,
   });
   const argv = [...launch.argv];
   if (terminal === 'existing' && effective.runtime !== 'agy' && effective.runtime !== 'codex') {
@@ -365,7 +368,7 @@ export async function seatTabLaunch(
   readonly launch: Omit<SeatLaunchResult, 'argv'> & { readonly argv?: readonly string[] }; readonly model: string | null;
   readonly modelField: string | null; readonly space: string; readonly placement: Record<string, unknown>;
 }> {
-  const { launch, effective, effectiveId } = await effectiveSeatLaunch(seat, labels, env, input.cwd, { checkAvailability: true, providerUnavailable });
+  const { launch, effective, effectiveId } = await effectiveSeatLaunch(seat, labels, env, input.cwd, { checkAvailability: true, providerUnavailable, startedAtMs: Date.now() });
   const field = seatConfigField(effectiveId, 'model');
   const modelField = shownModel(field, effective.model) === field ? field : null;
   const agy = launch.runtime === 'agy';

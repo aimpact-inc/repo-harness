@@ -1,5 +1,6 @@
 // The handoff reset of the orchestrator and advisor seats (#1972, #2625, #3757, #3762). Each host compacts its own context;
 // repo-harness asks for a handoff reset only when the transcript reaches the size bound.
+import { isWorkerSeat, type WorkerSeatId } from './seats-settings';
 
 /** The seats that reset through a handoff. The `rh seats argv` env names one of them. */
 export const RESET_SEATS = ['orchestrator', 'advisor'] as const;
@@ -11,6 +12,8 @@ export const SEAT_REPOSITORY_ENV = 'REPO_HARNESS_SEAT_REPOSITORY';
 /** The effective model and effort of the reset seat launch (#2633); the SessionStart hook records them in `session.json`. */
 export const SEAT_MODEL_ENV = 'REPO_HARNESS_SEAT_MODEL';
 export const SEAT_EFFORT_ENV = 'REPO_HARNESS_SEAT_EFFORT';
+/** The epoch-ms start timestamp of a live worker seat launch; Stop uses it for the non-blocking WorkerMeter advisory. */
+export const SEAT_STARTED_AT_ENV = 'REPO_HARNESS_SEAT_STARTED_AT';
 
 export interface SeatLaunchModel {
   readonly model: string | null;
@@ -55,6 +58,12 @@ export interface SeatResetIdentity {
   readonly repository: string;
 }
 
+export interface WorkerMeterIdentity {
+  readonly seat: WorkerSeatId;
+  readonly repository: string | null;
+  readonly startedAtMs: number | null;
+}
+
 export function isResetSeat(value: unknown): value is ResetSeat {
   return RESET_SEATS.includes(value as ResetSeat);
 }
@@ -66,7 +75,34 @@ export function seatResetIdentity(env: NodeJS.ProcessEnv): SeatResetIdentity | n
   return isResetSeat(seat) && repository !== undefined && POSITIVE.test(repository) ? { seat, repository } : null;
 }
 
+/**
+ * The worker identity from the env, or null when the session is not a worker seat.
+ * Absent or malformed repository or start timestamp values degrade safely to null.
+ */
+export function workerMeterIdentity(env: NodeJS.ProcessEnv): WorkerMeterIdentity | null {
+  const seat = env[SEAT_ENV];
+  if (typeof seat !== 'string' || !isWorkerSeat(seat)) return null;
+  const rawRepository = env[SEAT_REPOSITORY_ENV];
+  const repository = rawRepository !== undefined && POSITIVE.test(rawRepository) ? rawRepository : null;
+  const rawStartedAt = env[SEAT_STARTED_AT_ENV];
+  let startedAtMs: number | null = null;
+  if (rawStartedAt !== undefined && POSITIVE.test(rawStartedAt)) {
+    const parsed = Number(rawStartedAt);
+    if (Number.isSafeInteger(parsed) && parsed > 0) startedAtMs = parsed;
+  }
+  return { seat, repository, startedAtMs };
+}
+
 export const seatResetDirectory = (identity: SeatResetIdentity): string => `${SEATS_ROOT}/${identity.repository}/${identity.seat}`;
+
+/** Symlink-safe marker directory under SEATS_ROOT for one worker seat. Fails closed on invalid seat or repository ids. */
+export function workerMeterDirectory(seat: WorkerSeatId, repository: string | null): string {
+  if (!isWorkerSeat(seat)) throw new Error(`Invalid worker seat for meter directory: ${String(seat)}`);
+  if (repository !== null && !POSITIVE.test(repository)) {
+    throw new Error(`Invalid repository id for meter directory: ${repository}`);
+  }
+  return `${SEATS_ROOT}/${repository ?? 'worker'}/${seat}`;
+}
 export const seatHandoffPath = (identity: SeatResetIdentity): string => `${seatResetDirectory(identity)}/handoff.md`;
 /** The hook writes this file when it blocks the stop; a handoff older than it is stale. */
 export const seatResetRequestPath = (identity: SeatResetIdentity): string => `${seatResetDirectory(identity)}/request.json`;

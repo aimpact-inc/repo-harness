@@ -4,9 +4,18 @@ import { spawnSync } from 'child_process';
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'path';
 import { tmpdir } from 'os';
-import { runStopHandler as runStopHandlerRuntime, SEAT_RESET_SOFT_WARN_BYTES } from '../src/cli/hook/stop-handler';
+import {
+  runStopHandler as runStopHandlerRuntime,
+  SEAT_RESET_SOFT_WARN_BYTES,
+  WORKER_METER_CEILING_MIN,
+  WORKER_METER_ELAPSED_MS,
+} from '../src/cli/hook/stop-handler';
 import { runMutationGuard } from '../src/cli/hook/mutation-guard';
-import { seatHandoffPath, seatResetDirectory, seatResetLogPath, seatResetReason, seatResetRequestPath, seatSessionPath } from '../src/core/board/seat-reset';
+import {
+  SEAT_STARTED_AT_ENV,
+  seatHandoffPath, seatResetDirectory, seatResetLogPath, seatResetReason, seatResetRequestPath, seatSessionPath,
+  workerMeterDirectory, workerMeterIdentity,
+} from '../src/core/board/seat-reset';
 import { HOST_ADAPTERS, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { HookPayloadError } from '../src/cli/hook/hook-input';
 import { readSeatSession } from '../src/effects/board/seat-reset';
@@ -296,7 +305,7 @@ describe('Stop seat reset (#1972)', () => {
     expect(existsSync(seatResetRequestPath(identity))).toBe(true);
   });
 
-  test('soft watermark stays silent below 16 MiB and on non-reset seats (#4186)', () => {
+  test('soft watermark stays silent below 16 MiB and on non-reset, non-worker seats (#4186)', () => {
     const cwd = fixture();
     const mib = 1024 * 1024;
     const smallTranscript = join(cwd, 'ten-mib.jsonl');
@@ -304,16 +313,16 @@ describe('Stop seat reset (#1972)', () => {
     expect(seatStop(cwd, smallTranscript)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(existsSync(dir)).toBe(false);
 
-    const workerTranscript = join(cwd, 'worker-twenty-mib.jsonl');
-    writeSparseTranscript(workerTranscript, `${assistant(50_000)}\n`, 20 * mib);
-    const workerResult = runStopHandler({
+    const reviewTranscript = join(cwd, 'gatekeeper-twenty-mib.jsonl');
+    writeSparseTranscript(reviewTranscript, `${assistant(50_000)}\n`, 20 * mib);
+    const reviewResult = runStopHandler({
       collector: collector(cwd),
       identity: hookIdentity({ host: 'claude' }),
-      payload: { stop_hook_active: false, transcript_path: workerTranscript },
+      payload: { stop_hook_active: false, transcript_path: reviewTranscript },
       dependencies: { now: () => now },
-      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository },
+      env: { REPO_HARNESS_SEAT: 'gatekeeper', REPO_HARNESS_SEAT_REPOSITORY: repository },
     });
-    expect(workerResult).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(reviewResult).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(existsSync(dir)).toBe(false);
   });
 
@@ -348,6 +357,190 @@ describe('Stop seat reset (#1972)', () => {
     expect(stopFor('orch-b', transcriptB, new Date(now.getTime() + 4_000)).stdout).toContain('transcript_mib=19.0');
     expect(stopFor('orch-a', transcriptA, new Date(now.getTime() + 5_000))).toEqual({ exitCode: 0, stdout: '', stderr: '' });
     expect(stopFor('orch-b', transcriptB, new Date(now.getTime() + 6_000))).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+  });
+});
+
+describe('Stop WorkerMeter non-blocking advisory', () => {
+  const repository = String(9_250_000_000 + process.pid);
+  const customWorkerSeat = `worker-meter-${process.pid}` as const;
+  const mib = 1024 * 1024;
+  const startMs = Date.parse('2026-11-08T08:00:00.000Z');
+  const line = `${JSON.stringify({ type: 'user', message: { content: 'work' } })}\n`;
+
+  afterEach(() => {
+    rmSync(join('/tmp/repo-harness-seats', repository), { recursive: true, force: true });
+    rmSync(workerMeterDirectory(customWorkerSeat, null), { recursive: true, force: true });
+  });
+
+  test('workerMeterIdentity and workerMeterDirectory derive single-authority thresholds and fail closed on invalid inputs', () => {
+    expect(WORKER_METER_ELAPSED_MS).toBe(60 * 60_000);
+    expect(WORKER_METER_CEILING_MIN).toBe(120);
+    expect(SEAT_STARTED_AT_ENV).toBe('REPO_HARNESS_SEAT_STARTED_AT');
+
+    for (const nonWorker of [undefined, '', 'orchestrator', 'advisor', 'gatekeeper', 'reviewer', 'council', 'worker_bad']) {
+      expect(workerMeterIdentity({ REPO_HARNESS_SEAT: nonWorker, REPO_HARNESS_SEAT_REPOSITORY: repository, [SEAT_STARTED_AT_ENV]: String(startMs) })).toBeNull();
+    }
+    expect(workerMeterIdentity({
+      REPO_HARNESS_SEAT: 'worker-opus',
+      REPO_HARNESS_SEAT_REPOSITORY: repository,
+      [SEAT_STARTED_AT_ENV]: String(startMs),
+    })).toEqual({ seat: 'worker-opus', repository, startedAtMs: startMs });
+    expect(workerMeterIdentity({
+      REPO_HARNESS_SEAT: customWorkerSeat,
+      REPO_HARNESS_SEAT_REPOSITORY: '../escape',
+      [SEAT_STARTED_AT_ENV]: '0',
+    })).toEqual({ seat: customWorkerSeat, repository: null, startedAtMs: null });
+    for (const bad of ['', '0', '-5', '0123', '12.5', 'abc', '99999999999999999999']) {
+      expect(workerMeterIdentity({ REPO_HARNESS_SEAT: 'worker', [SEAT_STARTED_AT_ENV]: bad })).toEqual({
+        seat: 'worker', repository: null, startedAtMs: null,
+      });
+    }
+    expect(workerMeterDirectory('worker', repository)).toBe(`/tmp/repo-harness-seats/${repository}/worker`);
+    expect(workerMeterDirectory(customWorkerSeat, null)).toBe(`/tmp/repo-harness-seats/worker/${customWorkerSeat}`);
+    expect(() => workerMeterDirectory('worker', '../escape')).toThrow();
+    expect(() => workerMeterDirectory('orchestrator' as never, repository)).toThrow();
+  });
+
+  test('stays silent below thresholds and on clock skew, emits once at >=60m with exit 0 and no request.json, and deduplicates repeat Stops', () => {
+    const cwd = fixture();
+    const transcript = join(cwd, 'worker-small.jsonl');
+    writeSparseTranscript(transcript, line, 1 * mib);
+    const workerDir = workerMeterDirectory('worker-opus', repository);
+    const stopWorker = (atMs: number, host: 'claude' | 'pi' = 'claude', startedAt: string | undefined = String(startMs), transcriptPath = transcript, sessionId = 'w-sess-1') =>
+      runStopHandler({
+        collector: collector(cwd),
+        identity: hookIdentity({ host, sessionId }),
+        payload: { stop_hook_active: false, session_id: sessionId, ...(transcriptPath ? { transcript_path: transcriptPath } : {}) },
+        dependencies: { now: () => new Date(atMs) },
+        env: {
+          REPO_HARNESS_SEAT: 'worker-opus',
+          REPO_HARNESS_SEAT_REPOSITORY: repository,
+          ...(startedAt === undefined ? {} : { [SEAT_STARTED_AT_ENV]: startedAt }),
+        },
+      });
+
+    // Below both thresholds (59m 59s, 1 MiB) and negative clock skew stay completely silent.
+    expect(stopWorker(startMs + WORKER_METER_ELAPSED_MS - 1)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(stopWorker(startMs - 60_000)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(existsSync(workerDir)).toBe(false);
+
+    // Crossing 60m emits [WorkerMeter] once with exitCode 0 and never writes request.json.
+    const first = stopWorker(startMs + WORKER_METER_ELAPSED_MS);
+    expect(first).toEqual({
+      exitCode: 0,
+      stdout: '[WorkerMeter] seat=worker-opus elapsed_min=60 ceiling_min=120 transcript_mib=1.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stderr: '',
+    });
+    expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
+
+    // Repeat Stop in the same segment stays silent even as elapsed and transcript both cross thresholds.
+    writeSparseTranscript(transcript, line, 20 * mib);
+    expect(stopWorker(startMs + 75 * 60_000)).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+    expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
+
+    // Elapsed >= 60m with missing transcript still fires once on Pi with transcript_mib=unknown and dedups on repeat Stop.
+    const piFirst = stopWorker(startMs + 65 * 60_000, 'pi', String(startMs), join(cwd, 'missing.jsonl'), 'w-pi-1');
+    expect(piFirst).toEqual({
+      exitCode: 0,
+      stdout: '[WorkerMeter] seat=worker-opus elapsed_min=65 ceiling_min=120 transcript_mib=unknown — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stderr: '',
+    });
+    expect(stopWorker(startMs + 70 * 60_000, 'pi', String(startMs), join(cwd, 'missing.jsonl'), 'w-pi-1')).toEqual({
+      exitCode: 0, stdout: '', stderr: '',
+    });
+    expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
+  });
+
+  test('triggers once at >=16 MiB (and never blocks at >=32 MiB) when REPO_HARNESS_SEAT_STARTED_AT is missing, malformed, or skewed', () => {
+    const cwd = fixture();
+    const transcript18 = join(cwd, 'worker-18.jsonl');
+    writeSparseTranscript(transcript18, line, 18 * mib);
+    const workerDir = workerMeterDirectory('worker', repository);
+
+    // Missing started_at degrades elapsed_min to unknown and emits once.
+    const missingStart = runStopHandler({
+      collector: collector(cwd),
+      identity: hookIdentity({ host: 'claude', sessionId: 'w-size-1' }),
+      payload: { stop_hook_active: false, session_id: 'w-size-1', transcript_path: transcript18 },
+      dependencies: { now: () => new Date(startMs) },
+      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository },
+    });
+    expect(missingStart).toEqual({
+      exitCode: 0,
+      stdout: '[WorkerMeter] seat=worker elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stderr: '',
+    });
+    expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
+
+    // Second Stop for the same transcript/session dedups.
+    expect(runStopHandler({
+      collector: collector(cwd),
+      identity: hookIdentity({ host: 'claude', sessionId: 'w-size-1' }),
+      payload: { stop_hook_active: false, session_id: 'w-size-1', transcript_path: transcript18 },
+      dependencies: { now: () => new Date(startMs + 10_000) },
+      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository },
+    })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+
+    // Malformed started_at degrades safely and >= 32 MiB STILL returns exit 0 with no request.json.
+    const transcript35 = join(cwd, 'worker-35.jsonl');
+    writeSparseTranscript(transcript35, line, 35 * mib);
+    const malformedStart = runStopHandler({
+      collector: collector(cwd),
+      identity: hookIdentity({ host: 'claude', sessionId: 'w-size-2' }),
+      payload: { stop_hook_active: false, session_id: 'w-size-2', transcript_path: transcript35 },
+      dependencies: { now: () => new Date(startMs) },
+      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository, [SEAT_STARTED_AT_ENV]: 'not-an-epoch' },
+    });
+    expect(malformedStart).toEqual({
+      exitCode: 0,
+      stdout: '[WorkerMeter] seat=worker elapsed_min=unknown ceiling_min=120 transcript_mib=35.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.',
+      stderr: '',
+    });
+    expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
+
+    // Future started_at (clock skew) degrades elapsed_min to unknown instead of negative and uses the repository-less fallback dir safely.
+    const skewed = runStopHandler({
+      collector: collector(cwd),
+      identity: hookIdentity({ host: 'claude', sessionId: 'w-skew' }),
+      payload: { stop_hook_active: false, session_id: 'w-skew', transcript_path: transcript18 },
+      dependencies: { now: () => new Date(startMs) },
+      env: { REPO_HARNESS_SEAT: customWorkerSeat, [SEAT_STARTED_AT_ENV]: String(startMs + 60_000) },
+    });
+    expect(skewed).toEqual({
+      exitCode: 0,
+      stdout: `[WorkerMeter] seat=${customWorkerSeat} elapsed_min=unknown ceiling_min=120 transcript_mib=18.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked.`,
+      stderr: '',
+    });
+    expect(existsSync(join(workerMeterDirectory(customWorkerSeat, null), 'request.json'))).toBe(false);
+
+    // Codex stays handoff: false and emits no WorkerMeter stdout.
+    expect(runStopHandler({
+      collector: collector(cwd),
+      identity: hookIdentity({ host: 'codex', sessionId: 'w-codex' }),
+      payload: { stop_hook_active: false, session_id: 'w-codex', transcript_path: transcript35 },
+      dependencies: { now: () => new Date(startMs + 90 * 60_000) },
+      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository, [SEAT_STARTED_AT_ENV]: String(startMs) },
+    })).toEqual({ exitCode: 0, stdout: '', stderr: '' });
+  });
+
+  test.skipIf(process.platform === 'win32')('degrades silently to exit 0 when the worker meter directory is a symlink', () => {
+    const cwd = fixture();
+    const target = join(cwd, 'symlink-target');
+    mkdirSync(target, { recursive: true });
+    const repoRoot = join('/tmp/repo-harness-seats', repository);
+    mkdirSync(repoRoot, { recursive: true });
+    symlinkSync(target, join(repoRoot, 'worker'));
+
+    const transcript = join(cwd, 'worker-symlink.jsonl');
+    writeSparseTranscript(transcript, line, 18 * mib);
+    const result = runStopHandler({
+      collector: collector(cwd),
+      identity: hookIdentity({ host: 'claude', sessionId: 'w-sym' }),
+      payload: { stop_hook_active: false, session_id: 'w-sym', transcript_path: transcript },
+      dependencies: { now: () => new Date(startMs + 65 * 60_000) },
+      env: { REPO_HARNESS_SEAT: 'worker', REPO_HARNESS_SEAT_REPOSITORY: repository, [SEAT_STARTED_AT_ENV]: String(startMs) },
+    });
+    expect(result).toEqual({ exitCode: 0, stdout: '', stderr: '' });
   });
 });
 
@@ -559,6 +752,82 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     expect(invoke('Stop', 'default', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN' })).toBe('');
     expect(invoke('UserPromptSubmit', 'inbox', { hookEventName: 'PreInvocation', invocationNum: 2 })).toBe('');
     expect(existsSync(seatResetRequestPath(identity))).toBe(false);
+  });
+
+  test('delivers pending Antigravity WorkerMeter advisory once through PreInvocation without blocking Stop or writing request.json', () => {
+    const root = tmpWorkspace('rh-agy-worker-meter');
+    fixtures.push(root);
+    const home = join(root, 'home');
+    const bin = join(root, 'bin');
+    const bunInstall = join(root, 'bun-install');
+    const cwd = join(root, 'repo');
+    const conversationId = 'agy-worker-meter-conv';
+    const logs = join(home, '.gemini/antigravity-cli/brain', conversationId, '.system_generated/logs');
+    for (const dir of [bin, bunInstall, cwd, logs]) mkdirSync(dir, { recursive: true });
+    const repository = String(9_260_000_000 + process.pid);
+    const workerDir = workerMeterDirectory('worker-neon', repository);
+    fixtures.push(dirname(workerDir));
+    const startedAtMs = Date.now() - 65 * 60_000;
+    const baseEnv = [`HOME=${home}`, `PATH=${bin}`, `BUN_INSTALL=${bunInstall}`, `TMPDIR=${root}`];
+    const env = [
+      ...baseEnv,
+      'REPO_HARNESS_SEAT=worker-neon',
+      `REPO_HARNESS_SEAT_REPOSITORY=${repository}`,
+      `${SEAT_STARTED_AT_ENV}=${startedAtMs}`,
+    ];
+    const gitBin = Bun.which('git');
+    if (!gitBin) throw new Error('git is required for the Antigravity fixture');
+    const init = spawnSync('/usr/bin/env', ['-i', ...env, gitBin, 'init', '-q', cwd], { cwd: root, env: {}, encoding: 'utf8' });
+    expect(init.status, init.stderr).toBe(0);
+    mkdirSync(join(cwd, '.ai/harness'), { recursive: true });
+    writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
+    const transcriptPath = join(logs, 'transcript_full.jsonl');
+    const mib = 1024 * 1024;
+    writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 1000 })}\n`, 18 * mib);
+
+    const entry = join(import.meta.dir, '../src/cli/hook-entry.ts');
+    function invoke(
+      event: 'Stop' | 'UserPromptSubmit',
+      routeId: 'default' | 'inbox',
+      payload: Record<string, unknown> = {},
+    ) {
+      const command = renderAntigravityHookCommand(process.execPath, entry, event, routeId);
+      const result = spawnSync('/usr/bin/env', ['-i', ...env, '/bin/sh', '-c', command], {
+        cwd: root, env: {}, encoding: 'utf8',
+        input: JSON.stringify({ cwd, conversationId, transcriptPath, ...payload }),
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stderr).toBe('');
+      return result.stdout;
+    }
+
+    // Stop stays non-blocking (empty Antigravity Stop output, no request.json) and queues pending WorkerMeter advisory.
+    expect(invoke('Stop', 'default', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN' })).toBe('');
+    expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
+
+    // Subagent and unrelated conversation PreInvocation must NOT consume the worker's pending advisory.
+    expect(invoke('UserPromptSubmit', 'inbox', {
+      hookEventName: 'PreInvocation', conversationId: 'child-conv', parentConversationId: conversationId, transcriptPath: undefined,
+    })).toBe('');
+    expect(invoke('UserPromptSubmit', 'inbox', {
+      hookEventName: 'PreInvocation', conversationId: 'other-conv', transcriptPath: undefined,
+    })).toBe('');
+
+    // Next foreground PreInvocation delivers the WorkerMeter advisory once via injectSteps.
+    const injected = JSON.parse(invoke('UserPromptSubmit', 'inbox', {
+      hookEventName: 'PreInvocation', invocationNum: 0, transcriptPath: undefined,
+    }));
+    expect(injected.injectSteps).toHaveLength(1);
+    expect(injected.injectSteps[0].systemMessage.systemMessage).toMatch(
+      /^\[WorkerMeter\] seat=worker-neon elapsed_min=6[56] ceiling_min=120 transcript_mib=18\.0 — prioritize verification and opening the PR, or post a clean handoff status if blocked\.$/u,
+    );
+
+    // Subsequent PreInvocation and Stop in the same segment stay silent and never write request.json.
+    expect(invoke('UserPromptSubmit', 'inbox', { hookEventName: 'PreInvocation', invocationNum: 1 })).toBe('');
+    writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 2000 })}\n`, 35 * mib);
+    expect(invoke('Stop', 'default', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN' })).toBe('');
+    expect(invoke('UserPromptSubmit', 'inbox', { hookEventName: 'PreInvocation', invocationNum: 2 })).toBe('');
+    expect(existsSync(join(workerDir, 'request.json'))).toBe(false);
   });
 
   test('suppresses non-idle, ERROR, and subagent lineage while preserving resumed/forked foreground Stop', () => {
