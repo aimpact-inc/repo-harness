@@ -22,18 +22,10 @@ rules and `templates.md` for comment shapes.
    (`board.md`, Topology). Compare the named files, architecture slice and
    ADRs with your base. Raise a boundary question if they conflict with the
    brief.
-4. Follow the launch packet's execution mode and the dispatch input's budget
-   metadata (`Time ceiling`, `Dispatched at`, `Resource posture`):
-   - `deep (Tier S)`: own self-directed exploration, root-cause tracing and
-     convergence within the declared boundaries and acceptance checks. Use
-     available time to reach verified convergence; do not stop early for
-     handoff unless blocked.
-   - `fast-a (boundary-locked)`: follow the locked boundaries and L2 skeleton
-     literally. You may use `explorer` for read-only discovery. Stop with a
-     boundary question on any unclosed design branch (§4).
-   - `fast-b (strict-bounded)`: stay strictly within the `<=10`-file
-     single-module scope with no sub-agent fan-out. Run the declared
-     verification command and stop with a boundary question on any gap (§4).
+4. Follow the launch packet's execution mode and dispatch-input budget (`Time ceiling`, `Dispatched at`, `Resource posture`):
+   - `deep (Tier S)`: own exploration, root-cause tracing and convergence within boundaries and acceptance checks; use available time and do not stop early for handoff unless blocked.
+   - `fast-a (boundary-locked)`: follow locked boundaries and L2 skeleton literally (`explorer` allowed for read-only discovery); stop with a boundary question on any unclosed branch (§4).
+   - `fast-b (strict-bounded)`: stay within `<=10` files in one module, no sub-agents; run declared checks and stop on any gap (§4).
 
 ## 2. Claim
 
@@ -67,65 +59,24 @@ repository's working rules for implementation and tests. Run the acceptance
 checks, including the negative cases. Explain in the PR which existing
 assertions changed because the issue changed the expected behavior.
 
-Search the changed files for siblings of the same defect and tier. In
-`deep (Tier S)`, consolidate same-file same-tier siblings directly and report
-them in the PR body. For cross-file siblings, or for any sibling in
-`fast-a (boundary-locked)` or `fast-b (strict-bounded)`, send
-`[rh-question] sibling <file:line> <size>` to the coordinator before PUSHED.
-Act on a `CONSOLIDATE` response inside the affected files. Report siblings
-outside these files in the PR body (`coordinator-gh.md` §4.2).
+Search changed files for siblings of the same defect and tier. In `deep (Tier S)`, consolidate same-file same-tier siblings directly and note them in the PR. For cross-file siblings, or any sibling in `fast-a (boundary-locked)` / `fast-b (strict-bounded)`, send `[rh-question] sibling <file:line> <size>` before PUSHED, act on `CONSOLIDATE` in scope, and report out-of-scope siblings in the PR (`coordinator-gh.md` §4.2).
 
-Review `git diff origin/main...HEAD` against the issue's file scope,
-deletion list, error behavior and acceptance criteria before you push.
+Review `git diff origin/main...HEAD` against file scope, deletion list, error behavior and acceptance criteria before pushing.
 
 ### 3.1 Architecture loop
 
-This loop applies only when two conditions hold: `rh arch projection status
---json` reports `modelAuthority.source` `archcontext` and
-`modelAuthority.ready` `true`, and the issue changes module or capability
-boundaries, adds an entrypoint, or binds `Refactor IDs:`. Skip the loop when
-either condition does not hold.
+Applies only when `rh arch projection status --json` reports `modelAuthority.source` `archcontext` and `modelAuthority.ready` `true`, AND the issue changes module/capability boundaries, adds an entrypoint, or binds `Refactor IDs:`. Otherwise skip it.
 
-1. **Before the first edit:** `rh arch prepare --task "<issue title>: <Goal section>" --json`.
-   Read `posture`, `constraints` and `resources` from the answer. On
-   posture `intervention` or `proof-required`, stop coding and post a
-   `boundary question` with the posture and `recommendedTargetState`.
-2. **After each group of edits that changes a module boundary or adds a
-   file:** `rh arch checkpoint --changed-path <path> --json`, one
-   `--changed-path` for each changed path. Read `items` and
-   `actionsRequired`. An empty `items` with `coverage` `partial` or
-   `unknown` is not proof of no debt. Say so in the PR body.
-3. **Before you open or update the PR:** `rh arch complete --head-sha <head> --json`.
-   Put each item of the answer in the PR body section `Architecture slice`,
-   or fix it. On a `stale-context` finding, run step 1 again.
-4. **When the issue binds `Refactor IDs:` (`recommendation.<hex>`):** commit your
-   code fix first, run `rh arch refactor verify <id> --json` to confirm
-   `disposition === "resolved"` and read `resolutionDigest`, then run
-   `rh arch refactor resolve <id> --resolution-digest <resolutionDigest> --reason "Resolved in #<issue>"`,
-   record that pre-commit `verify`/`resolve` `resolutionDigest` in the PR body,
-   and commit the updated `.archcontext/refactor-decisions/<id>.json` file on
-   the PR branch. Committing the decision file advances `HEAD` and shifts
-   subsequent live `resolutionDigest`, while `verify` preserves the committed
-   digest in `historicalReceipt.resolutionDigest`.
+1. **Before first edit:** `rh arch prepare --task "<issue title>: <Goal section>" --json`. On posture `intervention` or `proof-required`, stop and post a `boundary question` with the posture and `recommendedTargetState`.
+2. **After boundary-changing edits or new files:** `rh arch checkpoint --changed-path <path> --json` (one flag per path). Empty `items` with `coverage` `partial`/`unknown` is not proof of no debt; state it in the PR.
+3. **Before opening/updating PR:** `rh arch complete --head-sha <head> --json`; include findings in `Architecture slice` or fix them. On `stale-context`, rerun step 1.
+4. **Bound `Refactor IDs:` (`recommendation.<hex>`):** commit the code fix first, run `rh arch refactor verify <id> --json` (`disposition === "resolved"`, read `resolutionDigest`), run `rh arch refactor resolve <id> --resolution-digest <resolutionDigest> --reason "Resolved in #<issue>"`, record that `resolutionDigest` in the PR, and commit `.archcontext/refactor-decisions/<id>.json` (`verify` preserves the committed digest in `historicalReceipt.resolutionDigest`).
 
-This section names commands only. Practice text, matching rules and
-checker logic stay in ArchContext. A model change follows the
-`repo-harness-architecture` skill.
-
-The loop is advice, not a gate, except step 4 when `Refactor IDs:` are
-explicitly bound on the issue. When a command exits non-zero for a setup
-reason (`AC_MODEL_ADOPTION_REQUIRED`, `AC_CODE_FACTS_UNAVAILABLE`,
-`AC_CODE_FACTS_NOT_READY`), report it in the PR body and continue.
+Model changes follow `repo-harness-architecture`. The loop is advisory except step 4 for bound `Refactor IDs:`; on setup errors (`AC_MODEL_ADOPTION_REQUIRED`, `AC_CODE_FACTS_UNAVAILABLE`, `AC_CODE_FACTS_NOT_READY`), note in the PR and continue.
 
 ## 4. When the boundary is wrong
 
-Stop when the work needs a file outside scope, conflicts with a contract,
-or leaves an error case or design decision open. Use the same rule when a
-simpler existing path would change the brief. Post a `boundary question`
-with `To: coordinator`, the exact blocker, `file:line` or command evidence,
-and the smallest options. Post `issue claim status` with
-`Status: blocked; claim remains active`. Resume after a coordinator
-`scope change` or `decision` answers the question.
+Stop if the work needs an out-of-scope file, conflicts with a contract, leaves an error/design branch open, or a simpler path changes the brief. Post a `boundary question` (`To: coordinator`, blocker, `file:line` or command evidence, smallest options) and `issue claim status` (`Status: blocked; claim remains active`), then wait for a `scope change` or `decision`.
 
 ## 5. Verify
 
@@ -178,10 +129,7 @@ time to prove ownership of a file.
   the shape of `templates.md` § issue claim status: not wrapped in a fence,
   header first.
 
-Use the optional `## Rule opportunity` section from `templates.md` when a
-check or review exposed a missed rule. Use the optional non-blocking
-`## Harness friction` section from `templates.md` when you observe friction in
-an environment, tool, rule, SOP or budget surface; omit it when none occurred.
+Use optional `## Rule opportunity` (missed defect rule) and non-blocking `## Harness friction` (observed env/tool/rule/SOP/budget friction) from `templates.md`; omit when empty.
 
 ### 6.1 Architecture slice in the PR
 
@@ -249,40 +197,14 @@ You are the head owner. Only you push to this branch.
 - **Someone else must push.** When a repair or integration must come from
   another agent, post a `handoff` that names the next head owner and the
   exact head SHA. Then stop pushing.
-- **Report to the coordinator only `DONE <PR> <head>` or `BLOCKED <one
-  question>`.** `DONE` means the PR is open, its checks pass and it is
-  ready for review. `BLOCKED` is a boundary question or a fix-loop stop:
-  a stop or coordinator-decision gate of this section (three failed CI fix
-  rounds, the second finding in one bug family) or of `acceptor.md` §2.2
-  (a blocking finding after round 3, an unconfined round-2 fix, a grown scope). Send no notice for a
-  push, a green CI run or a FAIL that you fix yourself. Every host message
-  to the coordinator starts with `[rh-notice] <kind> #<issue>`. Select the form by content:
-  - **Simple:** a fact or a question that changes no board state and
-    needs no decision. Examples: dispatch received, a factual question
-    about the code. Send it as a message only, at most 3 lines, with no
-    log text. `<kind>` is `info` or `question`.
-  - **Complex:** a `boundary question`, an `issue claim status`, a
-    `handoff` or an `integration status`. Post the comment first. Then
-    send `[rh-notice] <kind> #<issue> <comment URL>` and a one-line
-    summary. The comment holds the content. A report with evidence goes
-    in an `issue claim status` (its `PR` and `CI` fields) or in the PR
-    body.
-  - When you are not sure, use the complex form. When the coordinator's
-    answer to a simple question changes scope or decides an open point,
-    it posts that answer as a `scope change` or `decision` comment.
+- **Report to the coordinator only `DONE <PR> <head>` or `BLOCKED <one question>`.** `DONE` means the PR is open, checks pass and it is ready for review. `BLOCKED` is a boundary question or fix-loop stop (three failed CI rounds, second finding in one bug family, or `acceptor.md` §2.2 stop). Send no notice for a push, green CI or self-fixed FAIL. Prefix host messages with `[rh-notice] <kind> #<issue>`:
+  - **Simple (`info`/`question`):** factual note/question changing no board state, `<= 3` lines, no logs.
+  - **Complex:** post `boundary question`, `issue claim status`, `handoff` or `integration status` first, then send `[rh-notice] <kind> #<issue> <comment URL>` plus a one-line summary (default to complex when unsure).
 
 ## 8. Finish
 
-The coordinator merges. You do not merge unless the issue's claim names
-you as integrator under the owner's authorization. After merge:
+The coordinator merges unless your claim names you integrator. After merge:
 
-1. Post `issue claim status` with `Status: done` (or `released`), the PR
-   and the merge SHA, in the `templates.md` § issue claim status shape: the
-   posted comment is not wrapped in a fence, and its first line is the
-   header.
-2. Remove your worktree: `git worktree remove /tmp/<repo>-wt-<issue>-<slug>`.
-   Then `git worktree prune`.
-3. If you lose access before you finish (quota, crash, session end), the
-   last thing you do is post a status with the exact state: branch, head
-   SHA, what is done, what is left, and the next command. The next writer
-   continues from that comment.
+1. Post `issue claim status` (`Status: done` or `released`, PR, merge SHA) using `templates.md` (unwrapped, header first).
+2. Remove your worktree: `git worktree remove /tmp/<repo>-wt-<issue>-<slug>` then `git worktree prune`.
+3. If interrupted (quota/crash/session end), post a status comment with branch, head SHA, done/left items and next command.
