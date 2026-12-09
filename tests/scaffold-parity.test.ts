@@ -6,6 +6,8 @@ import { spawnSync } from "child_process";
 import { planAdoption } from "../src/effects/adoption/plan";
 import { applyAdoptionPlan } from "../src/effects/fs-transaction";
 import { MANAGED_PACKAGE_SCRIPTS, RETIRED_PACKAGE_SCRIPT_KEYS } from "../src/core/adoption/package-scripts";
+import { ROUTING_CLASSES, defaultSeatsConfig } from "../src/core/board/seats-settings";
+import { dispatchInputRelativePath } from "../src/core/board/dispatch-input";
 
 const ROOT = join(import.meta.dir, "..");
 const SCAFFOLD_PARITY_TIMEOUT_MS = 15000;
@@ -26,6 +28,32 @@ function collectFiles(root: string, current = root): string[] {
 
   return files;
 }
+
+describe("issue-flow skill parity", () => {
+  const skillRoot = join(ROOT, "assets/skills/repo-harness-issue-flow");
+
+  test("documents each default worker chain and omits retired routes", () => {
+    const orchestrator = readFileSync(join(skillRoot, "references/orchestrator.md"), "utf-8");
+    const { routing } = defaultSeatsConfig();
+    for (const route of ROUTING_CLASSES) {
+      const chain = routing[route].map((seat) => `\`${seat}\``).join(" → ");
+      expect(orchestrator).toContain(`| \`${route}\` | ${chain} |`);
+    }
+    for (const file of collectFiles(skillRoot).filter((path) => path.endsWith(".md"))) {
+      const text = readFileSync(join(skillRoot, file), "utf-8");
+      expect(text).not.toMatch(/terra|worker-light.*important_fast/);
+    }
+  });
+
+  test("keeps the worker cold-start input aligned with dispatch", () => {
+    const worker = readFileSync(join(skillRoot, "references/worker.md"), "utf-8");
+    const [, startup] = worker.split(/^## [12]\. /m);
+    const leadIssue = 4185;
+    const inputPath = dispatchInputRelativePath(leadIssue).replace(`${leadIssue}.md`, "<lead-issue>.md");
+    expect(startup).toContain(`1. Read \`${inputPath}\` first`);
+    expect(Buffer.byteLength(worker, "utf-8")).toBeLessThan(16_384);
+  });
+});
 
 describe("create-project-dirs scaffold parity", () => {
   test("matches the known-good file tree snapshot", () => {

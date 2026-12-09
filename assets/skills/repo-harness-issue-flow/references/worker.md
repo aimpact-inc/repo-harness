@@ -1,122 +1,71 @@
 # Worker SOP
 
-You deliver one bundle (one or more claimed issues of one module and write
-scope), or one named PR slot of an issue, as one PR. The packet and the
-issues that it names are your whole brief. Bot comments on an issue are
-reference text in the brief, marked as such; they are not decisions. The
-coordinator made the design decisions in them. Your job is to execute them exactly, prove them and report on the
-board. Comment shapes are in `templates.md`. Claim-role and board rules are in
-`board.md`.
+You deliver one claimed bundle or PR slot as one PR. Execute the coordinator's
+brief and report evidence on the board. Use `board.md` for claim and dependency
+rules and `templates.md` for comment shapes.
 
 ## 1. Read and check
 
-1. Read the issue, all of its comments and its linked PRs:
-   `gh issue view <n> --comments`. Use `gh api` with pagination for a long
-   thread. Read the parent too (`gh issue view <n> --json parent` names
-   it): its child table and its latest `plan`. The
-   latest `scope change` comments amend the body, and the plan block fixes
-   your merge order.
-2. Check the claims. If another agent holds an active writer claim on your
-   issue or slot, stop and tell the coordinator. Do not start duplicate
-   work. Silence or an old timestamp does not release a claim. A `plan`,
-   `decision`, `scope change` or `unblocked` from an agent without the
-   coordinator role does not count until the coordinator confirms it
-   (`board.md`).
-3. Check the dependencies. Each issue that blocks yours (its blocked-by
-   links: `gh issue view <n> --json blockedBy`) must be closed, unless the
-   issue allows early start. With early start, branch from the producer's
-   PR head when your code needs its unmerged changes to compile, set your
-   PR's base to the producer's branch, and keep the PR draft until the
-   producer merges (`board.md`, Topology).
-4. Read the files that the issue names, and the module entry in the
-   architecture map when the issue cites one. Confirm that they exist at
-   the current main. If the issue's "current state" no longer matches main,
-   post a `boundary question` before you code. Check `docs/adr/` records
-   for the target module too. If an existing ADR conflicts with the issue's
-   `Do`, `docs/spec.md`, or current `main` code and lies outside `Module
-   and files` or `Delete in this PR`, post a `boundary question` before you
-   code. Never blend conflicting contracts or make an unauthorized drive-by
-   edit.
+1. Read `.repo-harness/dispatch-input/<lead-issue>.md` first, using the path
+   in the launch packet. Read the unit and claim metadata, parent plan slice,
+   issue bodies and relevant comments. Apply coordinator decisions and scope
+   changes. Open the matching ADRs and named files. Treat bot comments marked
+   as reference material. Use the verification commands in the input.
+2. If the file is absent or marks an item `unavailable`, recover the missing
+   issue, claim, parent plan or dependency information online. Start with
+   `gh issue view <n> --comments` for each affected issue. Use paginated
+   `gh api` for long threads and `gh issue view <n> --json parent,blockedBy`
+   for relationships. Read relevant linked PRs for stacked or existing work.
+3. Work from closed dependencies or the authorized early-start plan. When
+   early work needs unmerged code, start from the producer's PR head, use
+   its branch as the PR base and keep the PR draft until it merges
+   (`board.md`, Topology). Compare the named files, architecture slice and
+   ADRs with your base. Raise a boundary question if they conflict with the
+   brief.
+4. Follow the launch packet's execution mode. In `deep (Tier S)`, own the
+   exploration, root-cause tracing and convergence within the boundary and
+   acceptance checks. In `fast (bounded)`, follow the locked boundary and
+   skeleton and stop at any unclosed design decision (§4).
 
 ## 2. Claim
 
-1. The coordinator claims the writer role for you before it dispatches
-   you. Find the `issue claim` for your issue or slot. Its `Agent:` names you, and
-   its `Branch:` matches the branch in your dispatch packet. Check the
-   required fields in `templates.md` § issue claim. Use the identity
-   in that claim in all later comments. Do not post a claim of your own.
-2. Read the claim back. Confirm its URL and every field. A claim that
-   misses a field is invalid: post `issue claim status` with
-   `Status: released`, name the missing fields to the coordinator
-   (`To: coordinator`), then wait for one complete claim. An invalid claim
-   holds no role, so do not start work on it.
-3. Stop when the read or the post is uncertain, and report the failure.
-   Read back before a retry.
+The coordinator claims the writer role for you before dispatch. Match each
+issue, claim URL and branch in the input to the launch packet and worktree.
+Use your claim identity in board comments. Do not post a claim of your own.
+Without a claim that names you, do not start. Stop if another writer holds
+the role. Silence and age leave a claim in force.
 
-Without a claim that names you, do not start. Report to the coordinator
-with a `To: coordinator` comment on the issue, and wait for its claim.
+For online fallback, find the coordinator's comment. Read the claim back
+and check the required fields in `templates.md` § issue claim, including
+`Agent:` and `Branch:`. Report a missing or invalid claim to the coordinator.
+For an invalid claim, name the missing fields and wait for the coordinator's
+`Status: released` comment and a complete claim (`board.md`). Stop on an
+uncertain read or post and verify it before retrying.
 
-Then create the worktree:
+Automated dispatch supplies the worktree. For manual dispatch, use the
+coordinator's base and branch to create it if needed:
 
 ```bash
 git fetch origin main
 git worktree add -b <type>/<issue>-<slug> /tmp/<repo>-wt-<issue>-<slug> origin/main
 ```
 
-For an early start on a producer PR, use `origin/<producer-branch>` as the
-start point instead of `origin/main`.
+For authorized early start, use the producer's head in place of `origin/main`.
 
 ## 3. Implement inside the boundary
 
-Do what `要做的 / Do` lists, in the files that `模块与位置 / Module and
-files` names, and nothing else.
+Apply `Do`, `Module and files`, `Boundaries` and the delete list. Follow the
+repository's working rules for implementation and tests. Run the acceptance
+checks, including the negative cases. Explain in the PR which existing
+assertions changed because the issue changed the expected behavior.
 
-These rules exist because added code becomes permanent surface. Each extra
-branch has to be read, tested and kept by every later change. The
-coordinator already decided compatibility and error behavior in the issue.
-Code that decides them again makes the system harder to change, and the
-reviewer will send it back.
+Search the changed files for siblings of the same defect and tier. Send
+`[rh-question] sibling <file:line> <size>` to the coordinator before PUSHED.
+Act on a `CONSOLIDATE` response inside the affected files. Report siblings
+outside these files in the PR body (`coordinator-gh.md` §4.2).
 
-- **No compatibility code** unless the issue asks for it by name. No alias
-  for a renamed thing, no old and new path side by side, no "if the old
-  field exists, read it too", no shape translator, no feature flag for the
-  old behavior. Delete what the issue's delete list names, in this PR.
-- **No invented fallbacks.** When input is missing, malformed or
-  unauthorized, fail with the error that the issue names. A fallback that
-  makes up a value hides a defect. Without a named error, ask (step 4). Do
-  not choose silently.
-- **No speculative guards.** Validate a value once, at the boundary that
-  owns it. Do not re-check a value that a type, schema or constructor
-  already guarantees. Do not wrap calls in `try/catch` that swallows or
-  re-labels errors.
-- **No drive-by changes.** Do not refactor, rename or reformat code that
-  the issue does not name, even when it looks wrong. Name it in your PR
-  body as a note; it opens no issue.
-- **Same-rule siblings.** After the fix, search the files that the PR
-  changes for the same defect shape. For each sibling of the same rule and
-  the same tier in a file that the PR already changes, send
-  `[rh-question] sibling <file:line> <size>` to the coordinator before
-  PUSHED. Fix it in this PR only when the coordinator answers
-  `CONSOLIDATE` (`coordinator-gh.md` §4.2). A sibling in another file is a
-  note in the PR body.
-- **Tests prove the issue.** Add or extend the tests that `验收 /
-  Acceptance` names, including its negative checks. Never weaken, skip or
-  delete an existing assertion to pass. If an existing test is wrong
-  because of the issue's change, say so in the PR body item by item.
-- **Smallest direct code.** Prefer the platform, the standard library and
-  the dependencies that are already installed. Add no new dependency or
-  abstraction that the issue does not ask for.
-
-Check your diff against these rules before you push:
-
-```bash
-git diff origin/main...HEAD
-```
-
-Look for: `legacy`, `compat`, `fallback`, `deprecated`, `old`, `?? <default>`
-on required values, `catch {}` or `catch (e) { return`, a new flag or
-option, files outside the issue's list, and changed or removed assertions.
-Each hit needs a line in the issue, or it goes.
+Review `git diff origin/main...HEAD` against the issue's file scope,
+deletion list, error behavior and acceptance criteria before you push.
 
 ### 3.1 Architecture loop
 
@@ -157,48 +106,29 @@ reason (`AC_MODEL_ADOPTION_REQUIRED`, `AC_CODE_FACTS_UNAVAILABLE`,
 
 ## 4. When the boundary is wrong
 
-Sometimes the issue cannot be done inside its boundary. Typical causes: a
-needed file belongs to another issue or module, the named contract does
-not exist, a delete would break a consumer that the issue does not
-mention, or the error behavior is not specified. The same rule applies
-when observed code shows a simpler existing authoritative path that
-achieves the goal: do not widen or shrink the PR yourself; report it in
-`Blocker` and `Options` of a `boundary question` with `file:line`
-evidence and wait for a `decision` or `scope change`.
-
-Stop. Post a `boundary question` with `To: coordinator`. Give the exact
-blocker, the evidence (file:line, command output) and the smallest options
-that you see. Then post `issue claim status` with `Status: blocked; claim
-remains active`. Wait for a `scope change` or `decision` that answers you.
-Do not work around the boundary, and do not widen the PR on your own
-judgment. The PR then contains a decision that nobody approved.
+Stop when the work needs a file outside scope, conflicts with a contract,
+or leaves an error case or design decision open. Use the same rule when a
+simpler existing path would change the brief. Post a `boundary question`
+with `To: coordinator`, the exact blocker, `file:line` or command evidence,
+and the smallest options. Post `issue claim status` with
+`Status: blocked; claim remains active`. Resume after a coordinator
+`scope change` or `decision` answers the question.
 
 ## 5. Verify
 
-Run the commands that the issue's acceptance section names, once, on the
-code that you will push. Before each push on a **Medium** or **High** draft PR
-(when targeting the default branch `main` in a repository whose CI provides the
-four draft fast checks: `Select test coverage`, `State boundaries`, `Typecheck`,
-`LedgerEnforcement`, plus `ready_for_review`), also run the packet's fast test
-command (`Test:`): draft pushes run only those fast CI checks, so local fast
-tests provide the behavioral check until full `Required / CI` runs (after Round
-1 `PASS` marks the PR ready, or on the Round-1 `FAIL` fix head once marked
-ready before Round 2 starts; `coordinator-gh.md` §8). In downstream repositories
-without those draft fast checks and `ready_for_review`, or on non-stacked PRs
-targeting a non-default branch, open ready so full `Required / CI` runs before
-review. Record the commit SHA, the commands, the pass
-counts and the platform. When an issue names no command, use the repository's
-documented typecheck and the affected test files, and say so. This record and
-CI on the head are the review evidence. Reviewers read them and do not rerun a
-passing check (`acceptor.md` §2.1).
+Run the acceptance commands once on the head you will push. Use the
+repository's documented typecheck and affected tests if the issue declares
+no command. For a Medium or High draft-first PR (§6), run the declared fast
+test command before each push. A manual packet gives it as `Test:`. This
+check supplies behavioral evidence until full `Required / CI` runs. Record
+the head SHA, commands, pass counts and platform in the PR. The acceptor
+reads this evidence and CI (`acceptor.md` §2.1).
 
-A High-tier change that can delete or overwrite a user file (I2) needs one
-more step before PUSHED. For each step that removes, restores or overwrites
-a path, check five user states of the target: absent; edited; recreated with
-the same bytes; restored from a backup; replaced by a link. Give each state
-one test case or one line that says why the step refuses. Put the table in
-the PR body. Equal bytes do not prove that rh wrote a file; only an identity
-recorded at write time does.
+For a High-tier I2 change, include a PR table for every path that the change
+can remove, restore or overwrite. Cover absent, edited, recreated with the
+same bytes, restored from backup, and replaced by a link. Give each state a
+test or a reason that the step refuses. Use the identity recorded at write
+time to prove ownership of a file.
 
 ## 6. Open the PR
 
@@ -225,34 +155,18 @@ recorded at write time does.
   once without waiting on draft review. Keep a stacked consumer PR (or any PR
   with an unmerged dependency) draft until its producer merges (`board.md`,
   Topology).
-- Commit, push the branch and open the PR yourself as soon as your fast checks
-  pass (§5). Do not call `gh pr ready` before Round 1 review on a draft-first
-  Medium/High PR: Round 1 reviews the draft head once fast checks pass. If
-  Round 1 returns `PASS`, the coordinator marks the PR ready (`gh pr ready <pr>`)
-  so full `Required / CI` runs once on that reviewed head (`coordinator-gh.md`
-  §8); if Round 1 returns `FAIL`, mark the PR ready on the Round-1 fix head
-  (unless waiting on an unmerged stacked producer) so full `Required / CI` runs
-  before Round 2 starts. (`pi`
-  workers on `magpie/codex/*` commit and push directly too.) A native
-  `codex` worker in a linked contract worktree does not push: the coordinator
-  pushes for it (`board.md`, One pusher per PR).
+- Commit, push and open the PR when §5 passes. Pi `magpie/codex/*` workers
+  push directly. The coordinator pushes for a native `codex` sandbox worker
+  in a linked contract worktree (`board.md`, One pusher per PR). On a
+  draft-first PR, the coordinator promotes the Round 1 `PASS` head. The
+  worker promotes a Round 1 `FAIL` fix head per §7.
 - Post `issue claim status` with `Status: ready for review; claim remains
   active`, the PR URL, the head SHA and the fast-check / verification state, in
   the shape of `templates.md` § issue claim status: not wrapped in a fence,
   header first.
 
-Add the optional `## Rule opportunity` section (`templates.md`) when CI or
-a review corrected the work, when you copied an old path, or when one
-check would have saved a round. One marker line for each case:
-
-```text
-Rule-opportunity: <theme-key> | example: <path>:<line> | check: <architecture | type | check | test> — <one sentence>
-```
-
-`check` names the highest ladder level that works: `architecture`, `type`,
-`check` (a check whose error names the fix) or `test`. Do not default to
-`check`. The marker is optional and experimental (#3257). It blocks
-nothing.
+Use the optional `## Rule opportunity` section from `templates.md` when a
+check or review exposed a missed rule.
 
 ### 6.1 Architecture slice in the PR
 
@@ -270,21 +184,15 @@ You are the head owner. Only you push to this branch.
   retarget is an `edited` event, and a push to a PR whose base conflicts
   starts no CI run. A late retarget leaves the head with no run at all.
 
-- **CI red.** Read the failing job log. Fix the cause, not the symptom. On a
-  draft-first PR targeting the default branch before Round 1 `FAIL`, run the
-  packet's fast test command again before pushing so draft fast checks turn
-  green before review. When Round 1 returns `FAIL` on a Medium or High draft, push the Round-1 fix once and mark
-  the PR ready (`gh pr ready <pr>`, unless waiting on an unmerged stacked
-  producer) so full `Required / CI` runs before Round 2 starts and Round 2
-  covers any affected-test issues alongside the R1 fixes inside the
-  review round cap. When full `Required / CI` fails after Round 1 `PASS` promoted the PR
-  ready (or on ready-first PRs without draft fast checks or targeting non-default
-  branches), push the fix onto the ready branch once; existing R2/delta-check rules
-  apply (`acceptor.md` §2.2) without resetting to Round 1.
-  Rerun a job once only for a failure that the log shows is unrelated to
-  your diff (a network timeout, a runner fault), and say so on the board.
-  After three failed fix rounds, post `Status: blocked` with the evidence
-  and stop.
+- **CI red.** Read the failing log and fix the cause. For a draft-first PR,
+  run §5 before pushing. When Round 1 returns `FAIL` on a Medium or High
+  draft, push the Round-1 fix once and mark the PR ready (`gh pr ready <pr>`
+  when the producer has merged or there is no producer). Full `Required / CI`
+  runs before Round 2. On a ready PR, keep the existing review round and
+  apply the fix-delta rules in `acceptor.md` §2.2. Rerun a job once for a
+  proven unrelated failure, such as a runner fault, and record it on the board.
+  After three failed fix rounds, post `Status: blocked` with the evidence and
+  stop.
 - **Acceptance records.** Read the acceptance records and review threads
   on your PR yourself (`gh pr view <p> --comments`, `gh api`). Run each
   fix round without a relay from the coordinator: fix, run the affected
@@ -308,13 +216,10 @@ You are the head owner. Only you push to this branch.
   second finding in one bug family, push no other instance fix. The
   coordinator first chooses a design change or rule 3 of `acceptor.md`
   §2.2.
-- **Pre-check before review.** Before asking for round 2, check the
-  fix delta against the open findings for sibling cases, missing test
-  branches and changelog fragment text against behavior. Claude and
-  non-light Pi workers (`worker-opus`, `worker-neon`, `worker-neon-deep`, `worker-deep`,
-  `worker`) may call `explorer` for discovery; `worker-light` has no
-  sub-agents and does a self-check. The pre-check writes no record and
-  does not replace the review.
+- **Pre-check before review.** Before asking for Round 2, check the delta for
+  sibling cases, missing test branches and changelog accuracy. Claude and
+  non-light Pi workers may use `explorer` for discovery. `worker-light` does
+  a self-check. The pre-check writes no review record.
 - **Main moved.** A PR whose base is behind main merges with no sync, so
   merge main into your branch only for a conflict with main. A stale base
   is not a reason (`coordinator-gh.md` §8, CI red). When the coordinator

@@ -158,7 +158,12 @@ tier/route rules and writer claims. Local Herdr-seat dispatch:
 - **Automated dispatch.** `rh board dispatch --parent <n>` starts
   one seat, one worktree and one tab for each ready unit of the plan, and
   posts the claim on each open issue of the unit, with the required fields in
-  `templates.md` § issue claim and, for a bundle, the `Issues:` line. A unit
+  `templates.md` § issue claim and, for a bundle, the `Issues:` line. Before
+  opening the worker seat, it writes `.repo-harness/dispatch-input/<lead-issue>.md`
+  in the worktree. The launch packet points to this file and gives the
+  execution mode. The file contains the unit and claim metadata, parent plan
+  slice, matching ADR paths, issue bodies, relevant comments and verification
+  commands. GitHub remains the board authority. A unit
   starts only when every open issue of it is ready, and starts nothing
   otherwise; a closed issue of a unit is not work and does not stop it.
   `--issues <n>` or `--issues <a>,<b>,<c>` selects one declared unit
@@ -188,10 +193,9 @@ tier/route rules and writer claims. Local Herdr-seat dispatch:
   one to both counts and either limit gives `over_limit`. Each active worker
   adds notices to your queue (§8.1), and more than 8 busy seats or 16 live
   seats makes the owner wait.
-- **Default model preference:** no role is bound to one vendor. At dispatch,
-  prefer the deepest available model for architecture and contract issues,
-  and the execution model for bounded single-module issues. With one model
-  available, it takes both. The preference never becomes a requirement.
+- **Route labels and skeletons.** Apply the [route labeling test](coordinator-gh.md#21-route-labeling-test).
+  Close Fast implementation decisions in the issue before dispatch. Use an
+  L2/L3 skeleton (§3.1) when the boundary needs one.
 - **Keep seats fed.** After each merge, `DONE`, closeout and `advisor-plan`,
   dispatch each approved, ready unit without a file conflict until the limit.
   The target is about 5 busy writer seats (and 5 CI runs), with auto-pilot on
@@ -223,21 +227,10 @@ tier/route rules and writer claims. Local Herdr-seat dispatch:
   may call `explorer` for discovery during the round-2 pre-check
   (`coordinator-gh.md` §7); `worker-light` has no sub-agents and does a
   self-check.
-- **Seat isolation and sub-agents.** Use the host's dispatch mechanism (an hc
-  terminal in a Herdr.app pane, or a top-level host session). A dispatched
-  agent has its own process. A sub-agent runs inside a seat process and is not
-  a dispatch target. `orchestrator` runs with
-  `REPO_HARNESS_SEAT_EDIT_SCOPE=none` across Claude, Pi, Codex, and
-  Antigravity, and may call only the read-only sub-agent `explorer` (or
-  `research` with `Workspace: 'inherit'` / omitted on Antigravity, where
-  `schedule`, `swarm`, `run_workflow`, `define_subagent`, `send_message`, and
-  non-`inherit` workspaces are denied; use `advisor` for `deep-reasoner`
-  boundary checks). Every write, `gatekeeper` review, and `reviewer` review
-  run in a seat, for worktree isolation and one writer per file. You do not
-  review a PR yourself; route each review of it to another seat. A dispatch
-  does not grant publication, deletion or credential authority. For the Herdr
-  pane topology, follow
-  [Herdr Dispatch](https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/herdr-notify.md#herdr-dispatch).
+- **Seat isolation and sub-agents.** Use the [Herdr Dispatch rules](https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/herdr-notify.md#herdr-dispatch)
+  for local authority, pane topology, and seat and sub-agent separation. Use
+  [Review by risk](https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/agentic-development-flow.md#review-by-risk)
+  to select independent review before launching an acceptor.
 - **Load `herdr` at start.** Both `orchestrator` and `advisor` seats load the
   `herdr` skill by default at session start before any `hc` or `herdr-app`
   read, send, or pane operation.
@@ -324,13 +317,24 @@ run `rh seats reset advisor --no-reset`. For a handoff reply, add
 `pi` `magpie/codex/*` and native `codex` seats keep their configured model
 and effort at every quota level. Quota modes are derived, never stored.
 
-Worker routing evaluates only the user's configured seat specs in
-`seats.routing` (built-in and custom `worker-<name>` seats, for example
-`important_deep`: `['worker-opus', 'worker-neon-deep', 'worker-deep']`;
-`important_fast`: `['worker-opus', 'worker-neon', 'worker', 'worker-light']`;
-`simple_deep`: `['worker-neon-deep', 'worker-deep']`; `simple_fast`:
-`['worker-light', 'worker']`; `frontend`: `['worker-opus', 'worker-neon']`).
-It excludes exhausted accounts, reserved Claude seats, and accounts whose
+Worker routing evaluates the configured `seats.routing` lists of built-in
+and custom `worker-<name>` seats. The defaults are:
+
+| Route class | Default chain |
+|---|---|
+| `important_deep` | `worker-opus` → `worker-neon-deep` |
+| `simple_deep` | `worker-neon-deep` → `worker-opus` |
+| `important_fast` | `worker` → `worker-neon` → `worker-opus` |
+| `simple_fast` | `worker-light` → `worker` |
+| `frontend` | `worker-opus` → `worker-neon` |
+
+Tier S uses Opus or Neon `xhigh` by default. `worker-deep` is an optional
+seat with no default model or route. Configure it explicitly with an eligible
+Tier S model, such as native Codex `gpt-6.2-astra`, to opt in. Reassess
+`gpt-6.3-sol` when it is available. The `worker` default, `gpt-6.2-sol`, leads
+Fast Tier A, whose default chain excludes `worker-light`.
+
+Routing excludes exhausted accounts, reserved Claude seats, and accounts whose
 5-hour window is `tight` or `exhausted` (unless Codex credits cover usage).
 Eligible seats rank by quota state (`surplus` > `normal` > `tight`), subtracting
 running busy workers per account, then weekly `pace` ascending, then configured

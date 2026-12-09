@@ -12,7 +12,9 @@ event-driven repository advisor timer (`hcEvents` and issue events, plus
 `cadence_minutes` when auto-pilot is on), and give the second
 half of each joint decision. The orchestrator triages, signs off dual intake,
 dispatches, launches reviews and merges. Start the seat with the argv that
-`rh seats argv advisor` prints. Replan requests follow `replan.md`.
+`rh seats argv advisor` prints. Replan requests follow `replan.md`. Follow the shared [Herdr Dispatch](https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/herdr-notify.md#herdr-dispatch)
+and [Review by risk](https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/agentic-development-flow.md#review-by-risk)
+rules for seat authority and independent review.
 
 ## 1. Limits
 
@@ -142,6 +144,14 @@ rh board cluster --parent <n> --include-loose --json
 ```
 
 `--include-loose` combines unclaimed parent sub-issues with loose open repository issues, slices non-overlapping work by explicit `target_files`, keeps `tier:high` isolated (`<= 2` same-file issues), keeps `route:frontend` isolated, groups shared `pattern:<theme>` work, and reports `unbundled_candidates` for ready same-module issues sharing `target_files` or `pattern:` that would otherwise split. Verify raw target source files directly (using parallel `explorer` or `research` scans) before drafting any split, ADR proposal, or `target_files` boundary—never infer module ownership or file scope from issue prose alone. Bundle related same-module issues by default:
+- Check the route of each proposed unit with the [FreeHand labeling test](coordinator-gh.md#21-route-labeling-test).
+  Choose Tier S when exploration or cross-boundary reasoning cannot fit a
+  decision-complete 15–30 line skeleton. Choose Fast Tier A when backend,
+  CLI or state-machine decisions are closed, or a high-stakes fix is bounded.
+  Use Fast Tier B for deterministic Low or Medium work in one module and
+  at most 10 files. Use the [configured chains](orchestrator.md#71-quota-check)
+  to name seats. `worker-deep` is opt-in with a Tier S model. The default
+  `worker` model is `gpt-6.2-sol` for Fast work.
 - Check `unbundled_candidates` before keeping any single-issue unit. Hold a single-issue unit for at most one advisor cadence when another same-module issue entered within the last cadence or lacks `target_files`; never hold P0, P1, a release-set blocker, an owner-named item, or a unit when a writer seat is free with no other ready unit.
 - Before opening a second unit, check running-unit absorption: pre-PR absorbs within the claimed write scope; post-PR before review round 1 absorbs Low/Medium work up to 500 combined product lines with a joint decision; never absorb during or after round 1 and never mix `tier:high` with Low/Medium.
 - Keep pre-implementation design in issue `decision` comments rather than standalone pre-code ADR PRs; bundle a new ADR with its first enforcing implementation unit (`[[#a, #b]]`). Check `docs/adr/*.md` records bound to the target capability (`appliesTo`), and include every superseded or revised ADR file in the unit's `target_files` and `Delete in this PR:` scope.

@@ -7,13 +7,13 @@ when_to_use: "repo-harness-issue-flow"
 # repo-harness-issue-flow
 
 Bot entrypoint. Issue/PR driven development (IPDD). GitHub holds the coordination state.
-No local plan, task, review or notes file holds task state.
+`rh board dispatch` prepares a worktree-local input from that state for the worker's first read.
 
 ## Why this flow works
 
 An orchestrator that sees the whole architecture writes each requirement
 once, in a GitHub issue, with its module, dependencies and boundaries. A
-worker then needs only the issue URL to start. The PR and CI record the
+worker starts with the dispatch input and its claim. The PR and CI record the
 proof, and every agent and person reads the same state.
 
 The boundary text carries most of the value. A worker that meets an open
@@ -29,6 +29,11 @@ A **seat** is a Herdr process seat (the 13 built-in seats of `docs/adr/ADR-0006-
 `advisor` calls `explorer` and `deep-reasoner`; `orchestrator`, `council`, and non-light workers (`worker-opus`, `worker-neon`, `worker-neon-deep`, `worker-deep`, `worker`, and custom `worker-<name>` seats) on fleet-capable hosts call `explorer` only; on Antigravity (`agy`), `advisor`, `orchestrator`, and non-light workers allow read-only `invoke_subagent` with `TypeName: 'research'` and `Workspace: 'inherit'` (or omitted) while `schedule`, `swarm`, `run_workflow`, `define_subagent`, `send_message`, and non-`inherit` workspaces stay denied. `worker-light` and review seats (`gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light`, `reviewer`) call no sub-agents (`[]`). The gatekeeper, reviewer, council members, and every writer run in Herdr seats. When the user asks to add, change, or remove a seat, an agent may run `rh seats add`, `rh seats set`, and `rh seats remove` (previewing with `--dry-run`; review seats stay the fixed set).
 A **claim role** is the GitHub role that a claim gives: coordinator, writer, head owner, integrator or acceptor.
 
+Follow [Herdr Dispatch](https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/herdr-notify.md#herdr-dispatch)
+for seat topology, peer coordination and owner authority. Use
+[Review by risk](https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/agentic-development-flow.md#review-by-risk)
+for independent review and the active workflow profile.
+
 On a host without Herdr seats (for example on the `cloud` install profile, `docs/reference-configs/install-profiles.md`), only the GitHub claim roles apply (`references/coordinator-gh.md`). Every Herdr-seat operation below (`rh seats argv`, `advisor`, `council`, `hc send`/`hc read`, `rh board dispatch|review|seats|attention|advisor-timer|closeout|reap`, `rh autopilot`) is `remote_only` and hands off to a local host with Herdr.
 
 | Agent | Suggested model | Claim roles it holds | Never does |
@@ -37,7 +42,7 @@ On a host without Herdr seats (for example on the `cloud` install profile, `docs
 | Advisor | `agy` / `gemini-4-neon-xhigh` (Pi fallback: `pi` / `antigravity-acp/gemini-4-neon` `xhigh`, or `claude` / `opus`) in the pane beside `orchestrator`, started from `rh seats argv advisor` | None. It is the owner interface (`REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only`, `REPO_HARNESS_SEAT=advisor`, and `REPO_HARNESS_SEAT_TOOLS` across Claude, Pi, Codex, and Antigravity; `gh` in defaults; `schedule` and `tasks` removed), leads pre-dispatch intake triage and multi-issue bundling (`rh board cluster --include-loose`, `rh board triage-check --manifest <path>`), posts board-SSOT dispatch plans and governance proposals (`rh board post advisor-plan`, `rh board post decision`, `rh board post hold`), writes L2 plans/skeletons and triggers L3 `rh seats council` (`{fable, carbon, astra}`), audits triage and merges on the event-driven advisor timer, and gives its half of a joint decision (`references/advisor.md`). With `gh` granted, it reads via `rh board read --parent <n>` and writes to GitHub only with `rh board post advisor-plan|decision|hold` and `gh issue create`, sending closed-parent batch retros inline via `hc send` to the orchestrator for GitHub posting (without `gh`, plans, decisions, and retros all go inline via `hc send`); any owner decision it logs still reaches the orchestrator locally (a comment never starts an action) | Uses `schedule`/`tasks`, runs raw `gh issue comment`, `gh pr comment`, `gh api`, `rh board --parent`, `rh board attention start`, or mutating `rh board` / `rh board post plan|release|disposition|question` commands (`board_write_seat_refused`), commits, pushes, merges, closes or reopens, labels, edits issue or PR bodies, reviews, releases, sends a message to a worker, or decides alone |
 | Council | `advisor`-triggered L3 consultation (`rh seats council --issue <n> --members <csv>`) across `{fable, carbon, astra}` | None. Writes read-only competing proposals to `/tmp/rh-council/<repo>/issue-<n>-<member>.md` | Edits source, commits, writes to GitHub, or talks to workers |
 | Gap reviewer | A different model family from the orchestrator, when one is available | None. Comments on the drafts | Rewrites the split or decides scope |
-| Worker | `worker-opus` (`opus` `high`), `worker-neon` (`neon` `high`), `worker-neon-deep` (`neon` `xhigh`), `worker-deep` (`sol` `high`), `worker` (`terra` `high`), `worker-light` (`glm-5.3-flash` / `deepseek-v4.1-flash` / `glm-5.4`) | Writer of one bundle or PR slot, dispatched by the coordinator; head owner of its PR (except native `codex` sandbox workers, where the coordinator pushes) | Posts its own claim, widens scope, merges, pushes to another owner's branch |
+| Worker | See [default route chains](references/orchestrator.md#71-quota-check). Tier S uses Opus or Neon `xhigh`. `worker-deep` is opt-in with a Tier S model such as native Codex Astra. Fast Tier A uses the `worker` default `gpt-6.2-sol`, Neon or Opus. Fast Tier B starts with `worker-light`. | Writer of one bundle or PR slot, dispatched by the coordinator; head owner of its PR (except native `codex` sandbox workers, where the coordinator pushes) | Posts its own claim, widens scope, merges, pushes to another owner's branch |
 | Acceptor | `gatekeeper` (`sol` `high`, or `gatekeeper-fallback` when `chatgpt` is exhausted) is the default single acceptor for non-OpenAI writers and dual parallel acceptor #1. `rh board review --gatekeeper-light` selects Pi DeepSeek v4.1 Flash at high effort for the gatekeeper row. `reviewer` (`opus` `high`) is the single acceptor for OpenAI writers and dual parallel acceptor #2. Read-only in its own Herdr seat ([references/acceptor.md §1](references/acceptor.md#1-who-accepts), [§2.2](references/acceptor.md#22-rounds)) | Acceptor of one review in one round (`Seat: gatekeeper` or `Seat: reviewer`) | Reviews its own code, edits files, pushes code |
 
 Any host's long-lived top-level session may hold any claim role under the stored `~/.repo-harness/config.json#seats` config. Required review rows, dual heads and model-family rules live in [references/acceptor.md §1](references/acceptor.md#1-who-accepts) and [§2.2](references/acceptor.md#22-rounds).
@@ -94,10 +99,9 @@ The Settings app authorizes routes outside the shipped seat catalog. A seat can 
 A wider or standing rule needs the owner to say so, because a seat that widens an authorization spends the owner's money or attention without a decision. Users have special cases, and most of them are temporary. Record a temporary exception with its end (a time or an event), carry it out for that case, and let it lapse. Do not turn it into a standing rule or a product default, and do not refuse it because the standing rule says otherwise. Ask the owner one time, with a recommendation and the default that proceeds; do not raise a declined item again. A comment is a record: a local seat writes it, and a locally run command may read it as data; it never starts an action. On a `gh`-only host without Herdr panes, the owner's instruction arrives directly in the active session with no cross-pane `hc read` step (`references/coordinator-gh.md`).
 
 The comment threads are the message board between agents. Every state
-change is a typed comment, and chat messages carry only its link. Do not
-copy an issue into a local file, and do not keep plan, task, review or
-notes files. A copy drifts, and the next agent cannot tell which version
-is current.
+change is a typed comment, and chat messages carry only its link. Keep
+coordination records on GitHub. The generated dispatch input is a snapshot
+for worker startup.
 
 Every comment that a seat writes ends with one line `Seat: <seat id> <hc address>`, for example `Seat: orchestrator t5`. The line tells a reader which seat wrote the comment. It is not authentication: no command refuses or accepts a comment by it, and the runtime authority stays local. `rh board dispatch` adds the line to its claim and release comments when `REPO_HARNESS_SEAT` and `HC_TERMINAL_ID` are set. The `review start` marker stays unsigned because it has its own `Seat:` field. A seat that posts any other comment by hand writes the line. Outside Herdr (for example a `gh`-only coordinator), omit `<hc address>` or the line.
 
@@ -125,9 +129,10 @@ Every comment that a seat writes ends with one line `Seat: <seat id> <hc address
 - GitHub events pushed to the orchestrator (local host only — install, verify,
   errors): read `references/events.md`.
 
-A worker reads `references/worker.md`, `references/board.md`, its packet
-and the issues that the packet names. Keep the packet decision-complete so
-that this is enough.
+A worker reads `references/worker.md` and then opens the worktree's
+`.repo-harness/dispatch-input/<lead-issue>.md` named in the launch packet.
+Use `references/board.md` for claim and dependency rules. Keep the input
+decision-complete so that the worker can start from it.
 
 ## Lifecycle
 
@@ -139,10 +144,10 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
 
 ## Hard rules
 
-- Read the current issue, its assignees, all comments and linked PRs before
-  you act. Follow the repository's issue-claim rules. Only the coordinator
-  posts `issue claim`; a worker starts from the claim that names it.
-  Silence or an old timestamp does not release a claim.
+- Before dispatch, the coordinator reads the current issue, its assignees,
+  all comments and linked PRs. Follow the repository's issue-claim rules.
+  Only the coordinator posts `issue claim`. A worker checks the claim that
+  names it using `references/worker.md` §1–§2.
 - Before you claim or comment on a repair issue, search its test name,
   read every comment, and take a posted patch first. Do not post a
   "seen again" comment; the reporter appends evidence through `report-ci`
@@ -190,7 +195,9 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
 - Dispatch. After the owner approves a batch parent and its plan comment,
   the orchestrator dispatches the plan's bundles in plan order with no other
   owner step. Each bundle goes to one worker as one decision-complete
-  packet (`references/templates.md`, dispatch packet). The worker replies
+  packet (`references/templates.md`, dispatch packet). Apply the
+  [route labeling test](references/coordinator-gh.md#21-route-labeling-test)
+  before you dispatch. The worker replies
   `DONE <PR> <head>` or `BLOCKED <one question>`. A changed order or a new
   batch issue is an orchestrator call, logged in one line on the parent
   plan. Without Herdr seats, post the claim and packet on GitHub and hand off

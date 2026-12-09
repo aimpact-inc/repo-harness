@@ -105,13 +105,9 @@ Make one child issue for each pair of module and observable outcome.
   wins over size: do not mix a High-list path (credentials, deletion,
   release) with Medium or Low work. Split before acceptance,
   not after.
-- **Seat fit.** Size an issue by its files too. A light seat (a small model
-  with no sub-agents) converges on an issue that lists about 10 files or
-  fewer; a wider issue on such a seat runs for hours and opens no PR. Give a
-  wider change to a deep seat. A wide mechanical change (one helper, one
-  rename, across many modules) conflicts with every open PR on its files:
-  give it a plan position where no other open PR writes those files, first
-  or last in the set, never beside them.
+- **Seat fit.** Apply the [route labeling test](#21-route-labeling-test)
+  to each issue. Schedule a wide mechanical change where no other open PR
+  writes its files. Put it first or last in the set.
 - **Order.** Contract and types → core logic → effects and adapters →
   CLI or server → UI → docs and map. Deletion of the old path goes with
   the change that replaces it, never as "cleanup later".
@@ -127,6 +123,21 @@ Make one child issue for each pair of module and observable outcome.
   High PRs failed round 1, a High PR can close after round 2, and a larger
   High diff makes that close more probable and then costs the whole unit. A
   P2 or P3 review finding stays in the review record and gets no issue.
+
+### 2.1 Route labeling test
+
+Apply the FreeHand test before dispatch. Check whether a 15–30 line skeleton
+can close the implementation decisions. For bounded work, check the Fast-B
+criteria first and place high-stakes fixes in Fast-A.
+
+| Band | Operational test |
+|---|---|
+| Tier S, `*_deep` (`important_deep` or `simple_deep`) | The worker must trace a root cause across files, reason across contract or state-machine boundaries, or converge through several exploratory steps. Use this band when the needed reasoning cannot fit a decision-complete skeleton before dispatch. |
+| Fast Tier A, `important_fast` | The backend, CLI or state-machine work has locked boundaries and closed decisions, which can include an L2 skeleton. Use this band for high-stakes bounded fixes too. |
+| Fast Tier B, `simple_fast` | The Low or Medium work is bounded to one module and at most 10 files, with a deterministic verification command. |
+
+Use the label's configured chain in [orchestrator.md §7.1](orchestrator.md#71-quota-check).
+Keep `route:frontend` for frontend work and use `tier:` for review risk.
 
 ## 3. Write the boundaries
 

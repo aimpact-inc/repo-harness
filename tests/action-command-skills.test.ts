@@ -607,7 +607,7 @@ describe("repo-harness action command skills", () => {
 
     expect(orchestrator).toContain("any host");
     expect(orchestrator).toContain("rh seats argv orchestrator");
-    expect(orchestrator.toLowerCase()).toContain("default model preference");
+    expect(orchestrator).toContain("[route labeling test](coordinator-gh.md#21-route-labeling-test)");
     expect(orchestrator).not.toContain("a Claude session");
     expect(coordinatorGh).toContain("any host");
     expect(coordinatorGh).toContain("more than two children");
@@ -619,7 +619,8 @@ describe("repo-harness action command skills", () => {
     expect(coordinatorGh).toContain("responsibility, not by file list");
     expect(coordinatorGh).not.toContain("a Claude session");
 
-    expect(worker).toContain("Read the parent too");
+    expect(worker).toContain("If the file is absent or marks an item `unavailable`");
+    expect(worker).toContain("`gh issue view <n> --json parent,blockedBy`");
     // The worker reads the coordinator-posted claim and never posts its own.
     expect(worker).toContain("The coordinator claims the writer role for you");
     expect(worker).toContain("Do not post a claim of your own");
