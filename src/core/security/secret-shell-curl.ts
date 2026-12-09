@@ -10,7 +10,6 @@ import {
 import { closingInlineCodeSpanEnd, fenceAt, isMarkdownHeadingLine, scanMarkdownFences, type InlineCodeLineCache } from './secret-markdown';
 
 const CURL_COMMAND_START = /(?<![A-Za-z0-9_-])curl(?=[ \t])/gi;
-const CURL_NESTED_HINT = /(?<![A-Za-z0-9_-])curl(?=[ \t])/i;
 const CURL_NOARG_SHORT_FLAG_CHAR = /[46#BfgGiIjJklLMnNOpqRsSvVZ]/;
 const CURL_VALUE_LONG_FLAGS = ['--user', '--proxy-user', '--oauth2-bearer', '--cookie'] as const;
 
@@ -29,6 +28,8 @@ export interface SubstScanState {
   readonly unclosedBacktick: SubstUnclosedRange;
   readonly unclosedSingleQuote: SubstUnclosedRange;
   readonly closeMap: Map<number, number>;
+  jumpLineStart: number;
+  jumpLineEnd: number;
 }
 export function createSubstScanState(): SubstScanState {
   return {
@@ -36,6 +37,8 @@ export function createSubstScanState(): SubstScanState {
     unclosedBacktick: { from: Infinity, limit: -1, hardStop: false },
     unclosedSingleQuote: { from: Infinity, limit: -1, hardStop: false },
     closeMap: new Map(),
+    jumpLineStart: -1,
+    jumpLineEnd: -1,
   };
 }
 export const isSubstUnclosed = (r: SubstUnclosedRange, pos: number, limit: number): boolean => pos >= r.from && pos < r.limit && (r.hardStop || limit <= r.limit);
@@ -333,7 +336,13 @@ function scanAndDecodeShellWord(
   const jumpTo = (nextPos: number): void => {
     i = nextPos;
     if (i > curLineEnd) {
-      curLineEnd = lineEndWithin(text, i, effectiveLimit);
+      if (i >= substState.jumpLineStart && i <= substState.jumpLineEnd && substState.jumpLineEnd <= effectiveLimit) {
+        curLineEnd = substState.jumpLineEnd;
+      } else {
+        curLineEnd = lineEndWithin(text, i, effectiveLimit);
+        substState.jumpLineStart = lineStartAt(text, i);
+        substState.jumpLineEnd = curLineEnd;
+      }
       curQuoteIndex = i < curLineEnd && (outerQuote !== null || text[i] === '"' || text[i] === "'")
         ? buildCurlQuoteIndex(text, i, curLineEnd, outerQuote)
         : { scopeEnd: curLineEnd, outerQuote, lastDouble: -1, lastSingle: -1, lastEscDouble: -1, lastEscSingle: -1 };
@@ -347,7 +356,7 @@ function scanAndDecodeShellWord(
     const res = scanDollarParenEnd(text, i + 1, effectiveLimit, inFence, substState);
     if (!isArith && !inDoubleQuote) {
       const innerStart = i + 2;
-      const innerEnd = res.closed ? res.end - 1 : lineEndWithin(text, innerStart, res.end);
+      const innerEnd = res.closed ? res.end - 1 : Math.min(curLineEnd, res.end);
       if (innerEnd > innerStart) directRanges.push({ start: innerStart, end: innerEnd });
     }
     decoded += '$';
@@ -521,7 +530,8 @@ function matchCurlAuthFlag(decoded: string, rawOffsets: readonly number[]): Curl
 function scanCurlArgsInRange(
   text: string, argStart: number, initialLineEnd: number, initialRegionLimit: number, inFence: boolean,
   outerQuote: '"' | "'" | null, initialQuoteIndex: CurlQuoteIndex | null, substState: SubstScanState, inlineCache: InlineCodeLineCache,
-  directArgsOut: DirectArgRange[] | null, onSecret: (valueStart: number, valueEnd: number) => boolean | void,
+  directArgsOut: DirectArgRange[] | null, nextNestedCurlAtOrAfter: ((pos: number) => number) | null,
+  onSecret: (valueStart: number, valueEnd: number) => boolean | void,
 ): { end: number; stopped: boolean; hasUnclosedQuote: boolean; quoteIndex: CurlQuoteIndex; firstNestedCurlPos: number | null } {
   let i = argStart;
   let regionLimit = initialRegionLimit;
@@ -532,9 +542,9 @@ function scanCurlArgsInRange(
   let hasUnclosedQuote = false;
   let firstNestedCurlPos: number | null = null;
   const noteNestedCurl = (from: number, to: number): void => {
-    if (firstNestedCurlPos !== null || to <= from) return;
-    const m = CURL_NESTED_HINT.exec(text.slice(from, to));
-    if (m !== null) firstNestedCurlPos = from + m.index;
+    if (firstNestedCurlPos !== null || nextNestedCurlAtOrAfter === null || to <= from) return;
+    const hit = nextNestedCurlAtOrAfter(from);
+    if (hit < to) firstNestedCurlPos = hit;
   };
 
   while (i < lineEnd) {
@@ -623,6 +633,16 @@ export function visitCurlBasicAuth(text: string, onSecret: (valueStart: number, 
   const inlineCache: InlineCodeLineCache = { lineStart: -1, spans: [] };
   const directArgRanges: DirectArgRange[] = [];
   const curl = new RegExp(CURL_COMMAND_START.source, 'gi');
+  const nestedCurlProbe = new RegExp(CURL_COMMAND_START.source, 'gi');
+  let cachedNestedCurl = -1;
+  const nextNestedCurlAtOrAfter = (pos: number): number => {
+    if (cachedNestedCurl < pos) {
+      nestedCurlProbe.lastIndex = pos;
+      const m = nestedCurlProbe.exec(text);
+      cachedNestedCurl = m !== null ? m.index : text.length;
+    }
+    return cachedNestedCurl;
+  };
   let lineEnd = -1;
   let quoteLineStart = 0;
   let quoteLineEnd = -1;
@@ -654,7 +674,7 @@ export function visitCurlBasicAuth(text: string, onSecret: (valueStart: number, 
       quotePos += 1;
     }
     let lastRedactedEnd = argStart;
-    const res = scanCurlArgsInRange(text, argStart, lineEnd, regionLimit, fence !== null, activeQuote, cachedQuoteIndex, substState, inlineCache, directArgRanges, (vs, ve) => {
+    const res = scanCurlArgsInRange(text, argStart, lineEnd, regionLimit, fence !== null, activeQuote, cachedQuoteIndex, substState, inlineCache, directArgRanges, nextNestedCurlAtOrAfter, (vs, ve) => {
       if (ve > lastRedactedEnd) lastRedactedEnd = ve;
       return onSecret(vs, ve);
     });
@@ -680,7 +700,7 @@ export function visitCurlBasicAuth(text: string, onSecret: (valueStart: number, 
       const limit = Math.min(nextInnerCurl, item.end);
       const itemFence = fenceAt(fences, pos);
       while (pos < limit) {
-        const res = scanCurlArgsInRange(text, pos, lineEndWithin(text, pos, limit), limit, itemFence !== null, null, null, substState, inlineCache, null, onSecret);
+        const res = scanCurlArgsInRange(text, pos, lineEndWithin(text, pos, limit), limit, itemFence !== null, null, null, substState, inlineCache, null, null, onSecret);
         if (res.stopped) return;
         pos = res.end > pos ? res.end : pos + 1;
         while (pos < limit && '\n\r;|&'.includes(text[pos]!)) pos += 1;
