@@ -1438,6 +1438,43 @@ describe('notify relay', () => {
       expect(redactSecretAssignments(structuredTail)).not.toContain('tail_sec_4232');
     }
 
+    // Round-1 review regressions on PR #4232 (all 8 P1s + P2 linear scaling):
+    for (const r1Case of [
+      '```js\nconst PASSWORD = "prefix" + /* note\n*/ "example_val_r1";\n```\n\n## Acceptance\nVerify.',
+      '```js\nconst PASSWORD = "prefix" /* note\n*/ + "example_val_r1";\n```\n\n## Acceptance\nVerify.',
+      '```js\nconst PASSWORD = "prefix" // note\n  + "example_val_r1";\n```\n\n## Acceptance\nVerify.',
+      '> ```js\n> const PASSWORD = "prefix" +\n>   "example_val_r1";\n> ```',
+      'PASSWORD = "prefix" + (\n  # note\n  "example_val_r1"\n)\n## Acceptance\nVerify.',
+      'GITHUB_TOKEN =\n  # example_val_r1\n   Default: none\n',
+      '```js\nconst PASSWORD = `prefix${`part`}\nexample_val_r1`;\n```\n\n## Acceptance\nVerify.',
+      "~~~sh\ncurl --user 'user:prefix\n~~~\nexample_val_r1' https://example.invalid\n~~~",
+      '~~~py\nPASSWORD = """prefix\n~~~\nexample_val_r1"""\n~~~',
+      '~~~sh\nPASSWORD="prefix\\\ncontinued\n~~~\nexample_val_r1"\n~~~',
+      '   Question: Example\n~~~sh\nPASSWORD="unfinished\n~~~\n   Recommendation: PASSWORD="prefix\nexample_val_r1"',
+      'Set `PASSWORD=`<!-- API_KEY=none --> `example_val_r1`',
+      'Set ``PASSWORD=``<!-- API_KEY=inner_val_r1 --> `example_val_r1`',
+      'Set `PASSWORD=`<!--\nAPI_KEY=inner_val_r1 --> `example_val_r1`',
+      'Set `PASSWORD="prefix"` `example_val_r1`',
+      'Set ``PASSWORD="prefix"`` `example_val_r1`',
+      'Run `curl https://example.invalid --user user:example_val_r1`\n\n## Acceptance\nVerify.',
+      'PASSWORD=$(printf %s part\\); printf %s example_val_r1)',
+      'PASSWORD=$(case "$MODE" in dev) ;; prod) printf %s example_val_r1 ;; esac)',
+      '## Do\n```sh\nexport SAMPLE_PASSWORD=\n```\nexample_val_r1\n\n## Acceptance\nVerify.',
+      '## Do\n```sh\nexport SAMPLE_PASSWORD=prefix\\\n```\nexample_val_r1\n\n## Acceptance\nVerify.',
+      '## Do\n```js\nconst PASSWORD = "abc" +\n```\n"example_val_r1"\n\n## Acceptance\nVerify.',
+      '> ```sh\n> export SAMPLE_PASSWORD=\nexample_val_r1\n> ```',
+    ]) {
+      const out = replaceSecrets(redactSecretAssignments(r1Case, prose));
+      expect(out, r1Case).not.toContain('example_val_r1');
+      expect(out, r1Case).not.toContain('inner_val_r1');
+      if (r1Case.includes('## Acceptance\nVerify.')) expect(out, r1Case).toContain('## Acceptance\nVerify.');
+      if (r1Case.includes('Default: none')) expect(out, r1Case).toContain('Default: none');
+    }
+    const urlSubstCase = 'PASSWORD=$(printf %s https://example.invalid/value)\n\n## Acceptance\nVerify.';
+    const urlSubstOut = redactSecretAssignments(urlSubstCase, prose);
+    expect(urlSubstOut).not.toContain('https://example.invalid/value');
+    expect(urlSubstOut).toContain('## Acceptance\nVerify.');
+
     // 7. Linear O(N) timing guards on 64 KiB adversarial payloads (including 10,900 same-line operands after an in-loop multiline paren and fenced unclosed constructs).
     for (const stress of [
       'curl $(' .repeat(4000),
@@ -1456,6 +1493,10 @@ describe('notify relay', () => {
       `\`\`\`sh\n${'curl --user $(\n'.repeat(4000)}\`\`\`\n)`,
       `${'```sh\ncurl --user $(\n```\n'.repeat(2000)})`,
       '``PASSWORD=`` '.repeat(4000) + 'curl --user u:p https://x',
+      'curl a '.repeat(4000),
+      'PASSWORD=`a${'.repeat(4000),
+      'os.environ["PASSWORD"]="";'.repeat(2000),
+      '<!-- x --> PASSWORD=a; '.repeat(2000),
     ]) {
       const t0 = performance.now();
       redactSecretAssignments(stress, prose);

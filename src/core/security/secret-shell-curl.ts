@@ -7,9 +7,10 @@ import {
   nextLineStartAt,
   type RedactionSpan,
 } from './secret-text-utils';
-import { fenceAt, isMarkdownHeadingLine, scanMarkdownFences } from './secret-markdown';
+import { closingInlineCodeSpanEnd, fenceAt, isMarkdownHeadingLine, scanMarkdownFences, type InlineCodeLineCache } from './secret-markdown';
 
 const CURL_COMMAND_START = /(?<![A-Za-z0-9_-])curl(?=[ \t])/gi;
+const CURL_NESTED_HINT = /(?<![A-Za-z0-9_-])curl(?=[ \t])/i;
 const CURL_NOARG_SHORT_FLAG_CHAR = /[46#BfgGiIjJklLMnNOpqRsSvVZ]/;
 const CURL_VALUE_LONG_FLAGS = ['--user', '--proxy-user', '--oauth2-bearer', '--cookie'] as const;
 
@@ -22,7 +23,25 @@ interface CurlQuoteIndex {
   readonly lastEscSingle: number;
 }
 
-interface SubstScanState { unclosedParenFrom: number; unclosedParenEnd: number; unclosedBacktickFrom: number; readonly closeMap: Map<number, number>; }
+export interface SubstUnclosedRange { from: number; limit: number; hardStop: boolean; }
+export interface SubstScanState {
+  readonly unclosedParen: SubstUnclosedRange;
+  readonly unclosedBacktick: SubstUnclosedRange;
+  readonly unclosedSingleQuote: SubstUnclosedRange;
+  readonly closeMap: Map<number, number>;
+}
+export function createSubstScanState(): SubstScanState {
+  return {
+    unclosedParen: { from: Infinity, limit: -1, hardStop: false },
+    unclosedBacktick: { from: Infinity, limit: -1, hardStop: false },
+    unclosedSingleQuote: { from: Infinity, limit: -1, hardStop: false },
+    closeMap: new Map(),
+  };
+}
+export const isSubstUnclosed = (r: SubstUnclosedRange, pos: number, limit: number): boolean => pos >= r.from && pos < r.limit && (r.hardStop || limit <= r.limit);
+export const recordSubstUnclosed = (r: SubstUnclosedRange, pos: number, limit: number, hardStop: boolean): void => {
+  if (limit > r.limit || (limit === r.limit && pos < r.from)) { r.from = pos; r.limit = limit; r.hardStop = hardStop; }
+};
 interface DirectArgRange { readonly start: number; readonly end: number; }
 interface ScannedShellWord {
   readonly end: number; readonly lineEnd: number; readonly quoteIndex: CurlQuoteIndex;
@@ -146,32 +165,27 @@ function parseHeredocDelimiter(text: string, from: number, lineEnd: number): { d
   return delim.length > 0 ? { delim, stripTabs } : null;
 }
 
-function scanDollarParenEnd(
-  text: string,
-  openParenPos: number,
-  regionLimit: number,
-  inFence: boolean,
-  state: SubstScanState,
-): { readonly end: number; readonly closed: boolean } {
+export function scanDollarParenEnd(text: string, openParenPos: number, regionLimit: number, inFence: boolean, state: SubstScanState): { readonly end: number; readonly closed: boolean } {
   const cached = state.closeMap.get(openParenPos);
   if (cached !== undefined && cached <= regionLimit) return { end: cached, closed: true };
-  if (openParenPos >= state.unclosedParenFrom && state.unclosedParenEnd <= regionLimit && openParenPos <= state.unclosedParenEnd) {
-    return { end: state.unclosedParenEnd, closed: false };
+  if (isSubstUnclosed(state.unclosedParen, openParenPos, regionLimit)) {
+    let end = Math.min(state.unclosedParen.limit, regionLimit);
+    while (end > openParenPos && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
+    return { end, closed: false };
   }
   const stack: number[] = [openParenPos];
+  const caseStack: Array<{ depth: number; state: 'word' | 'pattern' | 'body' }> = [];
   let quote: '"' | "'" | null = null;
   let pendingHeredocs: Array<{ delim: string; stripTabs: boolean }> = [];
+  let curLineEnd = lineEndWithin(text, openParenPos, regionLimit);
   for (let i = openParenPos + 1; i < regionLimit;) {
     const ch = text[i]!;
     if (ch === '\n' || ch === '\r') {
       const nextStart = Math.min(regionLimit, ch === '\r' && text[i + 1] === '\n' ? i + 2 : i + 1);
       if (nextStart < regionLimit) {
-        const nextEnd = lineEndWithin(text, nextStart, regionLimit);
-        if (isDigestBoundaryLine(text, nextStart, nextEnd) || (!inFence && isMarkdownHeadingLine(text, nextStart, nextEnd))) {
-          if (openParenPos < state.unclosedParenFrom) {
-            state.unclosedParenFrom = openParenPos;
-            state.unclosedParenEnd = i;
-          }
+        curLineEnd = lineEndWithin(text, nextStart, regionLimit);
+        if (isDigestBoundaryLine(text, nextStart, curLineEnd) || (!inFence && text[nextStart] === '#' && isMarkdownHeadingLine(text, nextStart, curLineEnd))) {
+          recordSubstUnclosed(state.unclosedParen, openParenPos, i, true);
           return { end: i, closed: false };
         }
       }
@@ -189,6 +203,7 @@ function scanDollarParenEnd(
         }
         pendingHeredocs = [];
         i = pos;
+        curLineEnd = i < regionLimit ? lineEndWithin(text, i, regionLimit) : regionLimit;
         continue;
       }
       i = nextStart;
@@ -196,23 +211,45 @@ function scanDollarParenEnd(
     }
     if (quote !== null) {
       if (quote === '"' && ch === '\\' && i + 1 < regionLimit) i += 2;
-      else {
-        if (ch === quote) quote = null;
-        i += 1;
-      }
+      else { if (ch === quote) quote = null; i += 1; }
       continue;
     }
     if (ch === '\\' && i + 1 < regionLimit) { i += 2; continue; }
     if (ch === '"' || ch === "'") { quote = ch; i += 1; continue; }
+    if (ch === '#' && (i === openParenPos + 1 || ' \t\n\r;&|('.includes(text[i - 1]!))) { i = curLineEnd; continue; }
     if (ch === '<' && text[i + 1] === '<' && text[i + 2] !== '<') {
-      const hd = parseHeredocDelimiter(text, i + 2, lineEndWithin(text, i, regionLimit));
+      const hd = parseHeredocDelimiter(text, i + 2, curLineEnd);
       if (hd !== null) pendingHeredocs.push(hd);
       i += 2;
       continue;
     }
+    const topCase = caseStack.length > 0 ? caseStack[caseStack.length - 1] : undefined;
+    if (ch === ';' && topCase !== undefined && topCase.depth === stack.length && topCase.state === 'body' && (text[i + 1] === ';' || text[i + 1] === '&')) {
+      topCase.state = 'pattern';
+      i += text[i + 1] === ';' && text[i + 2] === '&' ? 3 : 2;
+      continue;
+    }
+    if (((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch === '_') && (i === openParenPos + 1 || ' \t\n\r;&|('.includes(text[i - 1]!))) {
+      let wEnd = i + 1;
+      while (wEnd < curLineEnd && /[A-Za-z0-9_]/.test(text[wEnd]!)) wEnd += 1;
+      if (wEnd === curLineEnd || ' \t\n\r;&|()'.includes(text[wEnd]!)) {
+        const w = text.slice(i, wEnd);
+        if (w === 'case') caseStack.push({ depth: stack.length, state: 'word' });
+        else if (w === 'in' && topCase !== undefined && topCase.depth === stack.length && topCase.state === 'word') topCase.state = 'pattern';
+        else if (w === 'esac' && topCase !== undefined && topCase.depth === stack.length) caseStack.pop();
+      }
+      i = wEnd;
+      continue;
+    }
     if (ch === '$' && text[i + 1] === '(') { stack.push(i + 1); i += 2; continue; }
-    if (ch === '(') { stack.push(i); i += 1; continue; }
+    if (ch === '(') {
+      if (topCase !== undefined && topCase.depth === stack.length && topCase.state === 'pattern') { i += 1; continue; }
+      stack.push(i);
+      i += 1;
+      continue;
+    }
     if (ch === ')') {
+      if (topCase !== undefined && topCase.depth === stack.length && topCase.state === 'pattern') { topCase.state = 'body'; i += 1; continue; }
       state.closeMap.set(stack.pop()!, i + 1);
       if (stack.length === 0) return { end: i + 1, closed: true };
     }
@@ -220,21 +257,21 @@ function scanDollarParenEnd(
   }
   let end = regionLimit;
   while (end > openParenPos && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
-  if (openParenPos < state.unclosedParenFrom) {
-    state.unclosedParenFrom = openParenPos;
-    state.unclosedParenEnd = end;
-  }
+  recordSubstUnclosed(state.unclosedParen, openParenPos, regionLimit, regionLimit === text.length);
   return { end, closed: false };
 }
 
 function scanBacktickSubstEnd(text: string, openPos: number, regionLimit: number, state: SubstScanState): { readonly end: number; readonly closed: boolean } {
-  if (openPos < state.unclosedBacktickFrom) {
+  if (!isSubstUnclosed(state.unclosedBacktick, openPos, regionLimit)) {
     for (let i = openPos + 1; i < regionLimit;) {
       const ch = text[i]!;
       const nlPos = ch === '\\' && i + 1 < regionLimit && (text[i + 1] === '\n' || text[i + 1] === '\r') ? i + 1 : (ch === '\n' || ch === '\r' ? i : -1);
       if (nlPos !== -1) {
         const ns = Math.min(regionLimit, text[nlPos] === '\r' && text[nlPos + 1] === '\n' ? nlPos + 2 : nlPos + 1);
-        if (ns < regionLimit && isDigestBoundaryLine(text, ns, lineEndWithin(text, ns, regionLimit))) return { end: nlPos, closed: false };
+        if (ns < regionLimit && isDigestBoundaryLine(text, ns, lineEndWithin(text, ns, regionLimit))) {
+          recordSubstUnclosed(state.unclosedBacktick, openPos, nlPos, true);
+          return { end: nlPos, closed: false };
+        }
         i = ns;
         continue;
       }
@@ -242,24 +279,17 @@ function scanBacktickSubstEnd(text: string, openPos: number, regionLimit: number
       if (ch === '`') return { end: i + 1, closed: true };
       i += 1;
     }
-    state.unclosedBacktickFrom = Math.min(state.unclosedBacktickFrom, openPos);
+    recordSubstUnclosed(state.unclosedBacktick, openPos, regionLimit, regionLimit === text.length);
   }
-  let end = regionLimit;
+  let end = Math.min(state.unclosedBacktick.limit < regionLimit && state.unclosedBacktick.hardStop ? state.unclosedBacktick.limit : regionLimit, regionLimit);
   while (end > openPos && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
   return { end, closed: false };
 }
 
 function scanAndDecodeShellWord(
-  text: string,
-  start: number,
-  lineEnd: number,
-  regionLimit: number,
-  inFence: boolean,
-  outerQuote: '"' | "'" | null,
-  quoteIndex: CurlQuoteIndex,
-  substState: SubstScanState,
-  collectOffsets = true,
-  allowBacktickSubst = false,
+  text: string, start: number, lineEnd: number, regionLimit: number, inFence: boolean,
+  outerQuote: '"' | "'" | null, quoteIndex: CurlQuoteIndex, substState: SubstScanState, inlineCache: InlineCodeLineCache,
+  collectOffsets = true, allowBacktickSubst = false,
 ): ScannedShellWord {
   let decoded = '';
   const rawOffsets: number[] = [];
@@ -274,7 +304,8 @@ function scanAndDecodeShellWord(
   let escapedQuoteDecodedPos = -1;
   let escapedQuoteContinued = false;
   let pendingQuoteStart: number | null = null;
-  let curLineEnd = Math.min(lineEnd, regionLimit);
+  let effectiveLimit = regionLimit;
+  let curLineEnd = Math.min(lineEnd, effectiveLimit);
   let curQuoteIndex = quoteIndex;
   let i = start;
 
@@ -290,8 +321,8 @@ function scanAndDecodeShellWord(
   };
 
   const tryContinueLine = (): 'continued' | 'boundary' | 'none' => {
-    if (i + 1 !== curLineEnd || curLineEnd >= regionLimit) return 'none';
-    const next = nextContinuedLine(text, curLineEnd, regionLimit);
+    if (i + 1 !== curLineEnd || curLineEnd >= effectiveLimit) return 'none';
+    const next = nextContinuedLine(text, curLineEnd, effectiveLimit);
     if (next === null) return 'boundary';
     curLineEnd = next.end;
     curQuoteIndex = buildCurlQuoteIndex(text, next.start, curLineEnd, outerQuote);
@@ -302,7 +333,7 @@ function scanAndDecodeShellWord(
   const jumpTo = (nextPos: number): void => {
     i = nextPos;
     if (i > curLineEnd) {
-      curLineEnd = lineEndWithin(text, i, regionLimit);
+      curLineEnd = lineEndWithin(text, i, effectiveLimit);
       curQuoteIndex = i < curLineEnd && (outerQuote !== null || text[i] === '"' || text[i] === "'")
         ? buildCurlQuoteIndex(text, i, curLineEnd, outerQuote)
         : { scopeEnd: curLineEnd, outerQuote, lastDouble: -1, lastSingle: -1, lastEscDouble: -1, lastEscSingle: -1 };
@@ -313,7 +344,7 @@ function scanAndDecodeShellWord(
     if (!hasSubst && decoded.length > 0) hasLiteralBeforeSubst = true;
     hasSubst = true;
     const isArith = text[i + 2] === '(';
-    const res = scanDollarParenEnd(text, i + 1, regionLimit, inFence, substState);
+    const res = scanDollarParenEnd(text, i + 1, effectiveLimit, inFence, substState);
     if (!isArith && !inDoubleQuote) {
       const innerStart = i + 2;
       const innerEnd = res.closed ? res.end - 1 : lineEndWithin(text, innerStart, res.end);
@@ -388,9 +419,10 @@ function scanAndDecodeShellWord(
       }
       if (ch === '$' && i + 1 < curLineEnd && text[i + 1] === '(') { consumeDollarSubst(false); continue; }
       if (ch === '`' && allowBacktickSubst) {
+        if (!inFence && closingInlineCodeSpanEnd(text, i, lineStartAt(text, i), curLineEnd, false, inlineCache) > i) break;
         if (!hasSubst && decoded.length > 0) hasLiteralBeforeSubst = true;
         hasSubst = true;
-        const res = scanBacktickSubstEnd(text, i, regionLimit, substState);
+        const res = scanBacktickSubstEnd(text, i, effectiveLimit, substState);
         decoded += '`';
         if (collectOffsets) rawOffsets.push(pendingQuoteStart ?? i);
         pendingQuoteStart = null;
@@ -414,8 +446,23 @@ function scanAndDecodeShellWord(
       pushChar(ch, i);
       i += 1;
     }
-    if (quote === "'" && i === curLineEnd && curLineEnd < regionLimit) {
-      const next = nextContinuedLine(text, curLineEnd, regionLimit);
+    if (quote === "'" && i === curLineEnd && curLineEnd < text.length) {
+      let next = nextContinuedLine(text, curLineEnd, effectiveLimit);
+      if (next === null && effectiveLimit < text.length && nextLineStartAt(text, curLineEnd) >= effectiveLimit && !isSubstUnclosed(substState.unclosedSingleQuote, curLineEnd, text.length)) {
+        let closedOutside = false;
+        let stopAt = text.length;
+        for (let j = effectiveLimit; j < text.length; j += 1) {
+          const c = text[j]!;
+          if (c === "'") { closedOutside = true; break; }
+          if (c === '\n' || c === '\r') {
+            const ns = c === '\r' && text[j + 1] === '\n' ? j + 2 : j + 1;
+            if (ns < text.length && isDigestBoundaryLine(text, ns, lineEndWithin(text, ns, text.length))) { stopAt = j; break; }
+            if (c === '\r' && text[j + 1] === '\n') j += 1;
+          }
+        }
+        if (closedOutside) { effectiveLimit = text.length; next = nextContinuedLine(text, curLineEnd, effectiveLimit); }
+        else recordSubstUnclosed(substState.unclosedSingleQuote, curLineEnd, stopAt, true);
+      }
       if (next === null) break;
       for (let k = curLineEnd; k < next.start; k += 1) pushChar(text[k]!, k);
       curLineEnd = next.end;
@@ -472,23 +519,23 @@ function matchCurlAuthFlag(decoded: string, rawOffsets: readonly number[]): Curl
 }
 
 function scanCurlArgsInRange(
-  text: string,
-  argStart: number,
-  initialLineEnd: number,
-  regionLimit: number,
-  inFence: boolean,
-  outerQuote: '"' | "'" | null,
-  initialQuoteIndex: CurlQuoteIndex | null,
-  substState: SubstScanState,
-  directArgsOut: DirectArgRange[] | null,
-  onSecret: (valueStart: number, valueEnd: number) => boolean | void,
-): { end: number; stopped: boolean; hasUnclosedQuote: boolean; quoteIndex: CurlQuoteIndex } {
+  text: string, argStart: number, initialLineEnd: number, initialRegionLimit: number, inFence: boolean,
+  outerQuote: '"' | "'" | null, initialQuoteIndex: CurlQuoteIndex | null, substState: SubstScanState, inlineCache: InlineCodeLineCache,
+  directArgsOut: DirectArgRange[] | null, onSecret: (valueStart: number, valueEnd: number) => boolean | void,
+): { end: number; stopped: boolean; hasUnclosedQuote: boolean; quoteIndex: CurlQuoteIndex; firstNestedCurlPos: number | null } {
   let i = argStart;
+  let regionLimit = initialRegionLimit;
   let lineEnd = Math.min(initialLineEnd, regionLimit);
   let quoteIndex = initialQuoteIndex !== null && i < initialQuoteIndex.scopeEnd && initialQuoteIndex.outerQuote === outerQuote
     ? initialQuoteIndex
     : buildCurlQuoteIndex(text, i, lineEnd, outerQuote);
   let hasUnclosedQuote = false;
+  let firstNestedCurlPos: number | null = null;
+  const noteNestedCurl = (from: number, to: number): void => {
+    if (firstNestedCurlPos !== null || to <= from) return;
+    const m = CURL_NESTED_HINT.exec(text.slice(from, to));
+    if (m !== null) firstNestedCurlPos = from + m.index;
+  };
 
   while (i < lineEnd) {
     while (i < lineEnd && (text[i] === ' ' || text[i] === '\t')) i += 1;
@@ -504,8 +551,10 @@ function scanCurlArgsInRange(
     }
     if (ch === ';' || ch === '|' || ch === '&' || ch === ')') break;
     if (ch === '`') {
+      if (!inFence && closingInlineCodeSpanEnd(text, i, lineStartAt(text, i), lineEnd, false, inlineCache) > i) break;
       const bt = scanBacktickSubstEnd(text, i, regionLimit, substState);
       if (!bt.closed) break;
+      noteNestedCurl(i + 1, bt.end - 1);
       i = bt.end;
       if (i > lineEnd) {
         lineEnd = lineEndWithin(text, i, regionLimit);
@@ -517,7 +566,8 @@ function scanCurlArgsInRange(
     if (outerQuote === null && (ch === '"' || ch === "'") && isUncapturedEnclosingQuote(text, i, lineEnd, ch, quoteIndex)) break;
     if (i >= quoteIndex.scopeEnd) quoteIndex = buildCurlQuoteIndex(text, i, lineEnd, outerQuote);
 
-    const token = scanAndDecodeShellWord(text, i, lineEnd, regionLimit, inFence, outerQuote, quoteIndex, substState, true, true);
+    const token = scanAndDecodeShellWord(text, i, lineEnd, regionLimit, inFence, outerQuote, quoteIndex, substState, inlineCache, true, true);
+    if (token.end > regionLimit) regionLimit = text.length;
     lineEnd = token.lineEnd;
     quoteIndex = token.quoteIndex;
     if (token.end <= i) { i += 1; continue; }
@@ -531,7 +581,7 @@ function scanCurlArgsInRange(
       if (matched.kind === 'inline') {
         i = token.end;
         if (matched.decodedValue.length > 0 && !ABSENT_ASSIGNMENT_VALUE.test(matched.decodedValue)) {
-          if (onSecret(matched.valueStart, token.end) === false) return { end: i, stopped: true, hasUnclosedQuote, quoteIndex };
+          if (onSecret(matched.valueStart, token.end) === false) return { end: i, stopped: true, hasUnclosedQuote, quoteIndex, firstNestedCurlPos };
         }
         continue;
       }
@@ -547,27 +597,30 @@ function scanCurlArgsInRange(
           continue;
         }
         if (nextVal.valueStart >= quoteIndex.scopeEnd) quoteIndex = buildCurlQuoteIndex(text, nextVal.valueStart, lineEnd, outerQuote);
-        const val = scanAndDecodeShellWord(text, nextVal.valueStart, lineEnd, regionLimit, inFence, outerQuote, quoteIndex, substState, false, true);
+        const val = scanAndDecodeShellWord(text, nextVal.valueStart, lineEnd, regionLimit, inFence, outerQuote, quoteIndex, substState, inlineCache, false, true);
+        if (val.end > regionLimit) regionLimit = text.length;
         lineEnd = val.lineEnd;
         quoteIndex = val.quoteIndex;
         i = val.end;
         if (val.end > nextVal.valueStart && val.decoded.length > 0 && !ABSENT_ASSIGNMENT_VALUE.test(val.decoded)) {
-          if (onSecret(nextVal.valueStart, val.end) === false) return { end: i, stopped: true, hasUnclosedQuote, quoteIndex };
+          if (onSecret(nextVal.valueStart, val.end) === false) return { end: i, stopped: true, hasUnclosedQuote, quoteIndex, firstNestedCurlPos };
         }
         continue;
       }
       i = nextVal.valueStart;
       continue;
     }
+    if (token.hasSubst || text[i] === '"' || text[i] === "'" || text[i] === '\\') noteNestedCurl(i, token.end);
     if (directArgsOut !== null) for (const r of token.directRanges) directArgsOut.push(r);
     i = token.end;
   }
-  return { end: i, stopped: false, hasUnclosedQuote, quoteIndex };
+  return { end: i, stopped: false, hasUnclosedQuote, quoteIndex, firstNestedCurlPos };
 }
 
 export function visitCurlBasicAuth(text: string, onSecret: (valueStart: number, valueEnd: number) => boolean | void): void {
   const fences = scanMarkdownFences(text);
-  const substState: SubstScanState = { unclosedParenFrom: Infinity, unclosedParenEnd: text.length, unclosedBacktickFrom: Infinity, closeMap: new Map() };
+  const substState = createSubstScanState();
+  const inlineCache: InlineCodeLineCache = { lineStart: -1, spans: [] };
   const directArgRanges: DirectArgRange[] = [];
   const curl = new RegExp(CURL_COMMAND_START.source, 'gi');
   let lineEnd = -1;
@@ -601,13 +654,14 @@ export function visitCurlBasicAuth(text: string, onSecret: (valueStart: number, 
       quotePos += 1;
     }
     let lastRedactedEnd = argStart;
-    const res = scanCurlArgsInRange(text, argStart, lineEnd, regionLimit, fence !== null, activeQuote, cachedQuoteIndex, substState, directArgRanges, (vs, ve) => {
+    const res = scanCurlArgsInRange(text, argStart, lineEnd, regionLimit, fence !== null, activeQuote, cachedQuoteIndex, substState, inlineCache, directArgRanges, (vs, ve) => {
       if (ve > lastRedactedEnd) lastRedactedEnd = ve;
       return onSecret(vs, ve);
     });
     cachedQuoteIndex = res.quoteIndex;
     if (res.stopped) return;
-    curl.lastIndex = res.hasUnclosedQuote ? Math.max(res.end, argStart) : Math.max(lastRedactedEnd, argStart);
+    const resumePos = res.firstNestedCurlPos !== null ? res.firstNestedCurlPos : Math.max(lastRedactedEnd, res.end);
+    curl.lastIndex = res.hasUnclosedQuote ? Math.max(res.end, argStart) : Math.max(resumePos, argStart);
   }
 
   if (directArgRanges.length > 0) {
@@ -626,7 +680,7 @@ export function visitCurlBasicAuth(text: string, onSecret: (valueStart: number, 
       const limit = Math.min(nextInnerCurl, item.end);
       const itemFence = fenceAt(fences, pos);
       while (pos < limit) {
-        const res = scanCurlArgsInRange(text, pos, lineEndWithin(text, pos, limit), limit, itemFence !== null, null, null, substState, null, onSecret);
+        const res = scanCurlArgsInRange(text, pos, lineEndWithin(text, pos, limit), limit, itemFence !== null, null, null, substState, inlineCache, null, onSecret);
         if (res.stopped) return;
         pos = res.end > pos ? res.end : pos + 1;
         while (pos < limit && '\n\r;|&'.includes(text[pos]!)) pos += 1;

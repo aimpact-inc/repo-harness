@@ -15,7 +15,8 @@ import {
   nextLineStartAt,
   type RedactionSpan,
 } from './secret-text-utils';
-import { closingInlineCodeSpanEnd, fenceAt, isMarkdownHeadingLine, scanMarkdownFences, type InlineCodeLineCache, type MarkdownFenceSpan } from './secret-markdown';
+import { closingInlineCodeSpanEnd, fenceAt, isMarkdownHeadingLine, scanMarkdownFences, stripBlockquotePrefix, type InlineCodeLineCache, type MarkdownFenceSpan } from './secret-markdown';
+import { createSubstScanState, isSubstUnclosed, recordSubstUnclosed, scanDollarParenEnd, type SubstScanState, type SubstUnclosedRange } from './secret-shell-curl';
 
 const YAML_NODE_ANCHOR = '&[^\\s,\\[\\]{}]+';
 const YAML_NODE_TAG = '!(?:<[^>\\s]+>|![^\\s,\\[\\]{}]+|[^\\s,\\[\\]{}<>]+)?';
@@ -39,12 +40,13 @@ export interface RedactSecretAssignmentsOptions {
 
 interface AssignmentHeaderMatch { readonly headerStart: number; readonly valueStart: number; readonly headerLineStart: number; readonly isSubscript: boolean; }
 interface QuoteScanState {
-  unclosedDoubleFrom: number; unclosedSingleFrom: number; unclosedBacktickFrom: number;
-  unclosedTripleDoubleFrom: number; unclosedTripleSingleFrom: number; unclosedParenFrom: number;
-  unclosedHtmlCommentFrom: number; cachedHtmlCommentFrom: number; cachedHtmlCommentEnd: number;
+  readonly u: { double: SubstUnclosedRange; single: SubstUnclosedRange; backtick: SubstUnclosedRange; tripleDouble: SubstUnclosedRange; tripleSingle: SubstUnclosedRange; paren: SubstUnclosedRange; html: SubstUnclosedRange; tplBrace: SubstUnclosedRange };
+  cachedHtmlCommentFrom: number; cachedHtmlCommentEnd: number; htmlCursorOpen: number; htmlCursorClose: number;
+  readonly substState: SubstScanState;
 }
 interface ScanCtx {
   readonly text: string; readonly regionLimit: number; readonly inFence: boolean;
+  readonly fenceCloseEnd: number; readonly fenceBqDepth: number;
   readonly hasCodeContext: boolean; readonly notificationProse: boolean; readonly hasHtmlComments: boolean;
   readonly quoteState: QuoteScanState; readonly inlineCache: InlineCodeLineCache;
   readonly nextHeaderAtOrAfter: (pos: number) => number;
@@ -169,14 +171,11 @@ function findSplitKeyHeaders(text: string, ci: boolean, fences: readonly Markdow
   return results;
 }
 
-const getUnclosedQuoteFrom = (s: QuoteScanState, q: '"' | "'" | '`'): number =>
-  q === '"' ? s.unclosedDoubleFrom : q === "'" ? s.unclosedSingleFrom : s.unclosedBacktickFrom;
-
-function setUnclosedQuoteFrom(s: QuoteScanState, q: '"' | "'" | '`', pos: number): void {
-  if (q === '"') s.unclosedDoubleFrom = Math.min(s.unclosedDoubleFrom, pos);
-  else if (q === "'") s.unclosedSingleFrom = Math.min(s.unclosedSingleFrom, pos);
-  else s.unclosedBacktickFrom = Math.min(s.unclosedBacktickFrom, pos);
-}
+const mkUnclosed = (): SubstUnclosedRange => ({ from: Infinity, limit: -1, hardStop: false });
+const getUnclosedQuote = (s: QuoteScanState, q: '"' | "'" | '`'): SubstUnclosedRange =>
+  q === '"' ? s.u.double : q === "'" ? s.u.single : s.u.backtick;
+const afterFenceLineStart = (text: string, regionLimit: number, fenceCloseEnd: number): number =>
+  fenceCloseEnd >= text.length ? text.length : (fenceCloseEnd === regionLimit ? regionLimit : nextLineStartAt(text, fenceCloseEnd));
 
 function trimTrailingSpaces(text: string, start: number, end: number): number {
   let limit = end;
@@ -200,7 +199,7 @@ function stepLineBoundary(text: string, pos: number, regionLimit: number, checkD
   return nextStart;
 }
 
-function scanUnquotedAssignmentEnd(text: string, start: number, lineEnd: number, notificationProse = false, regionLimit = text.length): number {
+function scanUnquotedAssignmentEnd(text: string, start: number, lineEnd: number, notificationProse = false, regionLimit = text.length, fenceCloseEnd = text.length): number {
   let curStart = start;
   let curLineEnd = Math.min(lineEnd, regionLimit);
   let limit = curLineEnd;
@@ -218,9 +217,18 @@ function scanUnquotedAssignmentEnd(text: string, start: number, lineEnd: number,
         prevSpace = ch === ' ' || ch === '\t';
       }
     }
-    if (stopped || curLineEnd >= regionLimit || !endsWithUnescapedBackslash(text, curStart, curLineEnd)) break;
-    const ns = nextLineStartAt(text, curLineEnd);
-    if (ns >= regionLimit) break;
+    if (stopped || !endsWithUnescapedBackslash(text, curStart, curLineEnd)) break;
+    let ns = nextLineStartAt(text, curLineEnd);
+    if (ns >= regionLimit) {
+      if (fenceCloseEnd >= text.length) break;
+      const af = afterFenceLineStart(text, regionLimit, fenceCloseEnd);
+      if (af >= text.length) break;
+      const ae = lineEndAt(text, af);
+      if (af + lineIndentWidth(text, af, ae) >= ae || isDigestBoundaryLine(text, af, ae) || isMarkdownHeadingLine(text, af, ae)) break;
+      regionLimit = text.length;
+      fenceCloseEnd = text.length;
+      ns = af;
+    }
     const ne = lineEndWithin(text, ns, regionLimit);
     if (isDigestBoundaryLine(text, ns, ne)) break;
     curStart = ns;
@@ -281,27 +289,41 @@ function scanUntilDigestBoundaryEnd(text: string, start: number, curLineEnd: num
 }
 
 function scanTripleQuotedEnd(ctx: ScanCtx, quoteStart: number): { end: number; closed: boolean } {
-  const { text, regionLimit, notificationProse, quoteState } = ctx;
+  const { text, regionLimit, inFence, notificationProse, quoteState } = ctx;
   const q = text[quoteStart] as '"' | "'";
-  const unclosedFrom = q === '"' ? quoteState.unclosedTripleDoubleFrom : quoteState.unclosedTripleSingleFrom;
-  if (quoteStart < unclosedFrom) {
+  const cache = q === '"' ? quoteState.u.tripleDouble : quoteState.u.tripleSingle;
+  if (!isSubstUnclosed(cache, quoteStart, regionLimit)) {
     for (let i = quoteStart + 3; i + 2 < regionLimit;) {
       const ch = text[i]!;
       if (ch === '\\' && i + 1 < regionLimit) { i += 2; continue; }
       if (ch === q && text[i + 1] === q && text[i + 2] === q) return { end: i + 3, closed: true };
       if (notificationProse && (ch === '\n' || ch === '\r')) {
         const ns = stepLineBoundary(text, i, regionLimit, true, false);
-        if (ns === -1) return { end: i, closed: false };
+        if (ns === -1) { recordSubstUnclosed(cache, quoteStart, i, true); return { end: i, closed: false }; }
         i = ns;
         continue;
       }
       i += 1;
     }
-    if (q === '"') quoteState.unclosedTripleDoubleFrom = Math.min(quoteState.unclosedTripleDoubleFrom, quoteStart);
-    else quoteState.unclosedTripleSingleFrom = Math.min(quoteState.unclosedTripleSingleFrom, quoteStart);
+    if (notificationProse && inFence && regionLimit < text.length && !isSubstUnclosed(cache, quoteStart, text.length)) {
+      let extStop = text.length;
+      for (let j = regionLimit; j + 2 < text.length;) {
+        const ch = text[j]!;
+        if (ch === '\\' && j + 1 < text.length) { j += 2; continue; }
+        if (ch === q && text[j + 1] === q && text[j + 2] === q) return { end: j + 3, closed: true };
+        if (ch === '\n' || ch === '\r') {
+          const ns = stepLineBoundary(text, j, text.length, true, false);
+          if (ns === -1) { extStop = j; break; }
+          j = ns;
+          continue;
+        }
+        j += 1;
+      }
+      recordSubstUnclosed(cache, quoteStart, extStop, true);
+    } else recordSubstUnclosed(cache, quoteStart, regionLimit, regionLimit === text.length);
   }
-  let end = regionLimit;
-  if (notificationProse) {
+  let end = cache.hardStop && cache.limit < regionLimit ? cache.limit : regionLimit;
+  if (notificationProse && end === regionLimit) {
     for (let pos = nextLineStartAt(text, lineEndWithin(text, quoteStart, regionLimit)); pos < regionLimit;) {
       const le = lineEndWithin(text, pos, regionLimit);
       if (isDigestBoundaryLine(text, pos, le)) { end = pos; break; }
@@ -316,21 +338,25 @@ function scanBalancedGroupEnd(ctx: ScanCtx, openPos: number, openChar: '(' | '['
   const { text, regionLimit, notificationProse, quoteState } = ctx;
   const inFence = forceInFence || ctx.inFence;
   const closeChar = openChar === '(' ? ')' : ']';
-  if (openChar === '(' && openPos >= quoteState.unclosedParenFrom) {
-    let end = regionLimit;
+  if (openChar === '(' && isSubstUnclosed(quoteState.u.paren, openPos, regionLimit)) {
+    let end = quoteState.u.paren.hardStop && quoteState.u.paren.limit < regionLimit ? quoteState.u.paren.limit : regionLimit;
     while (end > openPos && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
     return { end, closed: false };
   }
+  const stepGroupLine = (pos: number): number => {
+    const ns = Math.min(regionLimit, text[pos] === '\r' && text[pos + 1] === '\n' ? pos + 2 : pos + 1);
+    if (ns >= regionLimit) return ns;
+    const ne = lineEndWithin(text, ns, regionLimit);
+    if ((notificationProse && isDigestBoundaryLine(text, ns, ne)) || (!inFence && text[ns] === '#' && text[ns + 1] === '#' && isMarkdownHeadingLine(text, ns, ne))) return -1;
+    return ns;
+  };
   let depth = 0;
   let quote: '"' | "'" | '`' | null = null;
   let triple: '"' | "'" | null = null;
   let inBlock = false;
   for (let i = openPos; i < regionLimit;) {
     const ch = text[i]!;
-    if (inBlock) {
-      if (ch === '*' && text[i + 1] === '/') { inBlock = false; i += 2; } else i += 1;
-      continue;
-    }
+    if (inBlock) { if (ch === '*' && text[i + 1] === '/') { inBlock = false; i += 2; } else i += 1; continue; }
     if (triple !== null) {
       if (ch === '\\' && i + 1 < regionLimit) i += 2;
       else if (ch === triple && text[i + 1] === triple && text[i + 2] === triple) { triple = null; i += 3; }
@@ -341,8 +367,8 @@ function scanBalancedGroupEnd(ctx: ScanCtx, openPos: number, openChar: '(' | '['
       if (ch === '\\' && i + 1 < regionLimit) { i += 2; continue; }
       if (ch === quote) { quote = null; i += 1; continue; }
       if ((ch === '\n' || ch === '\r') && quote !== '`') {
-        const ns = stepLineBoundary(text, i, regionLimit, notificationProse, !inFence);
-        if (ns === -1) return { end: i, closed: false };
+        const ns = stepGroupLine(i);
+        if (ns === -1) { if (openChar === '(') recordSubstUnclosed(quoteState.u.paren, openPos, i, true); return { end: i, closed: false }; }
         i = ns;
         continue;
       }
@@ -350,8 +376,8 @@ function scanBalancedGroupEnd(ctx: ScanCtx, openPos: number, openChar: '(' | '['
       continue;
     }
     if (ch === '\n' || ch === '\r') {
-      const ns = stepLineBoundary(text, i, regionLimit, notificationProse, !inFence);
-      if (ns === -1) return { end: i, closed: false };
+      const ns = stepGroupLine(i);
+      if (ns === -1) { if (openChar === '(') recordSubstUnclosed(quoteState.u.paren, openPos, i, true); return { end: i, closed: false }; }
       i = ns;
       continue;
     }
@@ -361,25 +387,62 @@ function scanBalancedGroupEnd(ctx: ScanCtx, openPos: number, openChar: '(' | '['
     if ((ch === '"' || ch === "'") && i + 2 < regionLimit && text[i + 1] === ch && text[i + 2] === ch) { triple = ch; i += 3; continue; }
     if (ch === '"' || ch === "'" || ch === '`') { quote = ch; i += 1; continue; }
     if (ch === openChar) depth += 1;
-    else if (ch === closeChar) {
-      depth -= 1;
-      if (depth === 0) return { end: i + 1, closed: true };
-    }
+    else if (ch === closeChar) { depth -= 1; if (depth === 0) return { end: i + 1, closed: true }; }
     i += 1;
   }
-  if (openChar === '(') quoteState.unclosedParenFrom = Math.min(quoteState.unclosedParenFrom, openPos);
+  if (openChar === '(') recordSubstUnclosed(quoteState.u.paren, openPos, regionLimit, regionLimit === text.length);
   let end = regionLimit;
   while (end > openPos && (text[end - 1] === '\n' || text[end - 1] === '\r')) end -= 1;
   return { end, closed: false };
+}
+
+/** Advance past a JS `${...}` template interpolation (supporting nested template literals); returns index after `}`, `-1` on digest boundary, or `-2` if unclosed. */
+function scanJsTemplateExprEnd(text: string, openBrace: number, limit: number, checkDigest: boolean): number {
+  let depth = 1;
+  const tplStack: number[] = [];
+  let inTpl = false;
+  let q: '"' | "'" | null = null;
+  let inBlock = false;
+  for (let i = openBrace + 1; i < limit;) {
+    const ch = text[i]!;
+    if (checkDigest && (ch === '\n' || ch === '\r')) {
+      const ns = stepLineBoundary(text, i, limit, true, false);
+      if (ns === -1) return -1;
+      i = ns;
+      continue;
+    }
+    if (inBlock) { if (ch === '*' && text[i + 1] === '/') { inBlock = false; i += 2; } else i += 1; continue; }
+    if (q !== null) { if (ch === '\\' && i + 1 < limit) i += 2; else { if (ch === q) q = null; i += 1; } continue; }
+    if (inTpl) {
+      if (ch === '\\' && i + 1 < limit) { i += 2; continue; }
+      if (ch === '$' && text[i + 1] === '{') { tplStack.push(depth); depth += 1; inTpl = false; i += 2; continue; }
+      if (ch === '`') inTpl = false;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && text[i + 1] === '/' && (i === openBrace + 1 || ' \t\n\r;({[,'.includes(text[i - 1]!))) { i = lineEndWithin(text, i + 2, limit); continue; }
+    if (ch === '/' && text[i + 1] === '*' && (i === openBrace + 1 || ' \t\n\r;({[,'.includes(text[i - 1]!))) { inBlock = true; i += 2; continue; }
+    if (ch === '"' || ch === "'") { q = ch; i += 1; continue; }
+    if (ch === '`') { inTpl = true; i += 1; continue; }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) return i + 1;
+      if (tplStack.length > 0 && tplStack[tplStack.length - 1] === depth) { tplStack.pop(); inTpl = true; }
+    }
+    i += 1;
+  }
+  return -2;
 }
 
 function scanQuotedRawEnd(ctx: ScanCtx, start: number, lineEnd: number, forceOutsideFence = false): { end: number; closeLineEnd: number; closed: boolean } {
   const { text, regionLimit, notificationProse, quoteState } = ctx;
   const inFence = !forceOutsideFence && ctx.inFence;
   const quote = text[start] as '"' | "'" | '`';
+  const cache = getUnclosedQuote(quoteState, quote);
   const allowMultiline = notificationProse || quote === '`' || quote === '"';
   const searchLimit = allowMultiline
-    ? (notificationProse && start >= getUnclosedQuoteFrom(quoteState, quote) ? Math.min(lineEnd, regionLimit) : regionLimit)
+    ? (notificationProse && isSubstUnclosed(cache, start, regionLimit) ? Math.min(lineEnd, regionLimit) : regionLimit)
     : Math.min(lineEnd, regionLimit);
   let closeIndex = -1;
   let closeLineEnd = Math.min(lineEnd, regionLimit);
@@ -400,10 +463,16 @@ function scanQuotedRawEnd(ctx: ScanCtx, start: number, lineEnd: number, forceOut
           i = ns - 1;
           continue;
         }
-      } else {
-        i += 1;
+      } else { i += 1; continue; }
+    }
+    if (quote === '`' && ch === '$' && i + 1 < searchLimit && text[i + 1] === '{' && !isSubstUnclosed(quoteState.u.tplBrace, i + 1, searchLimit)) {
+      const afterExpr = scanJsTemplateExprEnd(text, i + 1, searchLimit, notificationProse);
+      if (afterExpr > 0) {
+        if (afterExpr > closeLineEnd) closeLineEnd = lineEndWithin(text, afterExpr, regionLimit);
+        i = afterExpr - 1;
         continue;
       }
+      if (afterExpr === -2) recordSubstUnclosed(quoteState.u.tplBrace, i + 1, searchLimit, searchLimit === text.length);
     }
     if (ch === quote) { closeIndex = i; break; }
     if (ch === '\n' || ch === '\r') {
@@ -417,26 +486,31 @@ function scanQuotedRawEnd(ctx: ScanCtx, start: number, lineEnd: number, forceOut
   }
   if (closeIndex !== -1) return { end: closeIndex + 1, closeLineEnd, closed: true };
 
-  // Under notificationProse, if a quote opened inside a fence without hitting `\` at the fence
-  // actually closes after the fence (#4183), capture through that closing quote so credentials
-  // split across fence markers never leak; genuinely unclosed quotes stay fence-bounded.
-  if (notificationProse && inFence && !hadBsCont && regionLimit < text.length && start < getUnclosedQuoteFrom(quoteState, quote)) {
+  // Under notificationProse, if a quote opened inside a fence actually closes after the fence (#4183),
+  // capture through that closing quote; genuinely unclosed quotes stay fence-bounded.
+  if (notificationProse && inFence && regionLimit < text.length && !isSubstUnclosed(cache, start, text.length)) {
     let extLineEnd = closeLineEnd;
-    let extStopped = false;
+    let extStop = text.length;
     for (let j = regionLimit; j < text.length; j += 1) {
       const ch = text[j]!;
       if (ch === '\\' && j + 1 < text.length && text[j + 1] !== '\n' && text[j + 1] !== '\r') { j += 1; continue; }
+      if (quote === '`' && ch === '$' && j + 1 < text.length && text[j + 1] === '{' && !isSubstUnclosed(quoteState.u.tplBrace, j + 1, text.length)) {
+        const afterExpr = scanJsTemplateExprEnd(text, j + 1, text.length, true);
+        if (afterExpr > 0) { extLineEnd = lineEndAt(text, afterExpr); j = afterExpr - 1; continue; }
+        if (afterExpr === -2) recordSubstUnclosed(quoteState.u.tplBrace, j + 1, text.length, true);
+      }
       if (ch === quote) return { end: j + 1, closeLineEnd: extLineEnd, closed: true };
       if (ch === '\n' || ch === '\r') {
         const ns = stepLineBoundary(text, j, text.length, true, false);
-        if (ns === -1) { extStopped = true; break; }
+        if (ns === -1) { extStop = j; break; }
         extLineEnd = lineEndAt(text, ns);
         if (ch === '\r' && text[j + 1] === '\n') j += 1;
       }
     }
-    if (!extStopped) setUnclosedQuoteFrom(quoteState, quote, start + 1);
+    recordSubstUnclosed(cache, start + 1, extStop, true);
+  } else if (notificationProse && searchLimit === regionLimit) {
+    recordSubstUnclosed(cache, start + 1, stoppedAtDigest !== -1 ? stoppedAtDigest : regionLimit, stoppedAtDigest !== -1 || regionLimit === text.length);
   }
-  if (notificationProse && stoppedAtDigest === -1 && searchLimit === regionLimit) setUnclosedQuoteFrom(quoteState, quote, start + 1);
   let end = stoppedAtDigest !== -1 ? stoppedAtDigest : (inFence || hadBsCont ? Math.min(closeLineEnd, regionLimit) : Math.min(lineEnd, regionLimit));
   while (end > start && (text[end - 1] === ' ' || text[end - 1] === '\t')) end -= 1;
   return { end, closeLineEnd, closed: false };
@@ -506,64 +580,80 @@ function skipInlineSpacesAndBlockComments(text: string, pos: number, curLineEnd:
 function isProsePlusContinuation(ctx: ScanCtx, afterPlus: number, lineEnd: number, headerIndent: number, lineIndent: number): boolean {
   const { text, regionLimit } = ctx;
   const p = skipInlineSpacesAndBlockComments(text, afterPlus, lineEnd, regionLimit);
-  if (p >= lineEnd || lineIndent <= headerIndent) return false;
+  const pLe = p > lineEnd ? lineEndWithin(text, p, regionLimit) : lineEnd;
+  if (p >= pLe || lineIndent <= headerIndent) return false;
   const ch = text[p]!;
-  if (ch === '[') return p + 1 < lineEnd && !' \txX'.includes(text[p + 1]!);
+  if (ch === '[') return p + 1 < pLe && !' \txX'.includes(text[p + 1]!);
   if (ch === '`') return false;
   if (ch === '"' || ch === "'" || ch === '(') {
-    const opEnd = scanExpressionOperand(ctx, p, lineEnd);
+    const opEnd = scanExpressionOperand(ctx, p, pLe);
     if (opEnd <= p) return false;
     const opLe = lineEndWithin(text, opEnd, regionLimit);
     const tail = skipInlineSpacesAndBlockComments(text, opEnd, opLe, regionLimit);
-    return tail >= opLe || ';,)+.?|&/#'.includes(text[tail]!);
+    const tailLe = tail > opLe ? lineEndWithin(text, tail, regionLimit) : opLe;
+    return tail >= tailLe || ';,)+.?|&/#'.includes(text[tail]!);
   }
   if (ch === '/' && text[p + 1] === '/') return true;
   if (/[A-Za-z_$]/.test(ch)) {
     let k = p + 1;
-    while (k < lineEnd && /[A-Za-z0-9_$]/.test(text[k]!)) k += 1;
-    return k < lineEnd && (text[k] === '(' || text[k] === '.' || text[k] === '[');
+    while (k < pLe && /[A-Za-z0-9_$]/.test(text[k]!)) k += 1;
+    return k < pLe && (text[k] === '(' || text[k] === '.' || text[k] === '[');
   }
   return false;
 }
 
 function extendStructuredExpression(ctx: ScanCtx, endPos: number, headerLineStart: number, codeCtxOverride = false): number {
-  const { text, regionLimit, inFence, notificationProse } = ctx;
+  const { text, notificationProse } = ctx;
+  let curCtx = ctx;
   const hasCode = codeCtxOverride || ctx.hasCodeContext;
   let end = endPos;
-  const headerIndent = headerIndentWidth(text, headerLineStart, lineEndWithin(text, headerLineStart, regionLimit), notificationProse);
+  const headerIndent = headerIndentWidth(text, headerLineStart, lineEndWithin(text, headerLineStart, curCtx.regionLimit), notificationProse);
 
-  const nextOperandLine = (fromLineEnd: number, allowSkip: boolean): { pos: number; lineEnd: number; indent: number } | null => {
-    for (let pos = nextLineStartAt(text, fromLineEnd); pos < regionLimit;) {
-      const le = lineEndWithin(text, pos, regionLimit);
-      if ((notificationProse && isDigestBoundaryLine(text, pos, le)) || (!inFence && isMarkdownHeadingLine(text, pos, le))) return null;
-      const indent = lineIndentWidth(text, pos, le);
-      const content = pos + indent;
+  const nextOperandLine = (fromLineEnd: number, allowSkip: boolean, allowCrossFence: boolean): { pos: number; lineEnd: number; indent: number; crossedFence: boolean } | null => {
+    for (let pos = nextLineStartAt(text, fromLineEnd); pos < curCtx.regionLimit;) {
+      const le = lineEndWithin(text, pos, curCtx.regionLimit);
+      if ((notificationProse && isDigestBoundaryLine(text, pos, le)) || (!curCtx.inFence && isMarkdownHeadingLine(text, pos, le))) return null;
+      const lineBase = curCtx.fenceBqDepth > 0 ? stripBlockquotePrefix(text, pos, le, curCtx.fenceBqDepth).pos : pos;
+      const indent = lineIndentWidth(text, lineBase, le);
+      const content = lineBase + indent;
       if (content >= le) { if (!allowSkip) return null; pos = nextLineStartAt(text, le); continue; }
       if (allowSkip && ((text[content] === '/' && (text[content + 1] === '/' || text[content + 1] === '*')) || text[content] === '#')) {
         if (text[content] === '/' && text[content + 1] === '*') {
           const close = text.indexOf('*/', content + 2);
-          if (close === -1 || close + 2 > regionLimit) return null;
-          pos = nextLineStartAt(text, lineEndWithin(text, close + 2, regionLimit));
+          if (close === -1 || close + 2 > curCtx.regionLimit) return null;
+          pos = nextLineStartAt(text, lineEndWithin(text, close + 2, curCtx.regionLimit));
           continue;
         }
         pos = nextLineStartAt(text, le);
         continue;
       }
-      return { pos: content, lineEnd: le, indent };
+      return { pos: content, lineEnd: le, indent, crossedFence: false };
+    }
+    if (allowCrossFence && curCtx.inFence && curCtx.fenceCloseEnd < text.length) {
+      const af = afterFenceLineStart(text, curCtx.regionLimit, curCtx.fenceCloseEnd);
+      if (af < text.length) {
+        const ae = lineEndAt(text, af);
+        const indent = lineIndentWidth(text, af, ae);
+        if (af + indent < ae && !(notificationProse && isDigestBoundaryLine(text, af, ae)) && !isMarkdownHeadingLine(text, af, ae)) {
+          return { pos: af + indent, lineEnd: ae, indent, crossedFence: true };
+        }
+      }
     }
     return null;
   };
 
   const scanAfterOp = (afterOp: number, lineEnd: number, failClosedAttachedComment: boolean): number => {
-    const rhs = skipInlineSpacesAndBlockComments(text, afterOp, lineEnd, regionLimit);
-    const isComment = rhs < lineEnd && ((text[rhs] === '/' && text[rhs + 1] === '/') || text[rhs] === '#');
-    if (rhs >= lineEnd || isComment) {
-      const nl = nextOperandLine(lineEnd, true);
-      if (nl === null) return failClosedAttachedComment && isComment && rhs === afterOp ? lineEnd : -1;
-      const opEnd = scanExpressionOperand(ctx, nl.pos, nl.lineEnd);
+    const rhs = skipInlineSpacesAndBlockComments(text, afterOp, lineEnd, curCtx.regionLimit);
+    const rhsLe = rhs > lineEnd ? lineEndWithin(text, rhs, curCtx.regionLimit) : lineEnd;
+    const isComment = rhs < rhsLe && ((text[rhs] === '/' && text[rhs + 1] === '/') || text[rhs] === '#');
+    if (rhs >= rhsLe || isComment) {
+      const nl = nextOperandLine(rhsLe, true, true);
+      if (nl === null) return failClosedAttachedComment && isComment && rhs === afterOp ? rhsLe : -1;
+      if (nl.crossedFence) curCtx = { ...curCtx, regionLimit: text.length, inFence: false, fenceCloseEnd: text.length, fenceBqDepth: 0 };
+      const opEnd = scanExpressionOperand(curCtx, nl.pos, nl.lineEnd);
       return opEnd > nl.pos ? opEnd : -1;
     }
-    const opEnd = scanExpressionOperand(ctx, rhs, lineEnd);
+    const opEnd = scanExpressionOperand(curCtx, rhs, rhsLe);
     return opEnd > rhs ? opEnd : -1;
   };
 
@@ -572,56 +662,61 @@ function extendStructuredExpression(ctx: ScanCtx, endPos: number, headerLineStar
     let k = pos + (ch === '?' ? 2 : 1);
     while (k < le && /[A-Za-z0-9_$]/.test(text[k]!)) k += 1;
     if ((!requireName || k > pos + 1) && k < le && (text[k] === '(' || text[k] === '.' || text[k] === '[')) {
-      const opEnd = scanExpressionOperand(ctx, k, le);
+      const opEnd = scanExpressionOperand(curCtx, k, le);
       if (opEnd > k) return opEnd;
     }
     return -1;
   };
 
-  let curLineEnd = lineEndWithin(text, end, regionLimit);
+  let curLineEnd = lineEndWithin(text, end, curCtx.regionLimit);
   for (;;) {
-    if (end > curLineEnd) curLineEnd = lineEndWithin(text, end, regionLimit);
-    const p = skipInlineSpacesAndBlockComments(text, end, curLineEnd, regionLimit);
+    if (end > curLineEnd) curLineEnd = lineEndWithin(text, end, curCtx.regionLimit);
+    const p = skipInlineSpacesAndBlockComments(text, end, curLineEnd, curCtx.regionLimit);
+    if (p > curLineEnd) curLineEnd = lineEndWithin(text, p, curCtx.regionLimit);
 
     if (p < curLineEnd) {
       const ch = text[p]!;
-      if (p === end && ch === '/' && text[p + 1] === '/') {
-        end = scanUnquotedAssignmentEnd(text, p, curLineEnd, notificationProse, regionLimit);
-        continue;
-      }
-      if (ch === '.' || (ch === '?' && text[p + 1] === '.')) {
-        const opEnd = scanMemberCall(p, curLineEnd, false);
-        if (opEnd > p) { end = opEnd; continue; }
-        if (p === end) { end = scanUnquotedAssignmentEnd(text, p, curLineEnd, notificationProse, regionLimit); continue; }
-        break;
-      }
-      if (ch === '[' && p + 1 < curLineEnd && text[p + 1] !== ' ' && text[p + 1] !== '\t') {
-        const b = scanBalancedGroupEnd(ctx, p, '[');
-        if (b.end > p) {
-          end = b.end;
-          if (end < lineEndWithin(text, end, regionLimit) && text[end] === '(') end = scanBalancedGroupEnd(ctx, end, '(').end;
+      if (p > end && (curCtx.inFence || hasCode) && ((ch === '/' && text[p + 1] === '/') || ch === '#')) {
+        // Fall through to check for next-line continuation after a trailing line comment.
+      } else {
+        if (p === end && ch === '/' && text[p + 1] === '/') {
+          end = scanUnquotedAssignmentEnd(text, p, curLineEnd, notificationProse, curCtx.regionLimit, curCtx.fenceCloseEnd);
           continue;
         }
+        if (ch === '.' || (ch === '?' && text[p + 1] === '.')) {
+          const opEnd = scanMemberCall(p, curLineEnd, false);
+          if (opEnd > p) { end = opEnd; continue; }
+          if (p === end) { end = scanUnquotedAssignmentEnd(text, p, curLineEnd, notificationProse, curCtx.regionLimit, curCtx.fenceCloseEnd); continue; }
+          break;
+        }
+        if (ch === '[' && p + 1 < curLineEnd && text[p + 1] !== ' ' && text[p + 1] !== '\t') {
+          const b = scanBalancedGroupEnd(curCtx, p, '[');
+          if (b.end > p) {
+            end = b.end;
+            if (end < lineEndWithin(text, end, curCtx.regionLimit) && text[end] === '(') end = scanBalancedGroupEnd(curCtx, end, '(').end;
+            continue;
+          }
+        }
+        if (ch === '(' && p === end) { end = scanBalancedGroupEnd(curCtx, p, '(').end; continue; }
+        if (ch === '"' || ch === "'" || ch === '`' || PYTHON_STRING_PREFIX.test(text.slice(p, Math.min(p + 3, curLineEnd)))) {
+          const opEnd = scanExpressionOperand(curCtx, p, curLineEnd);
+          if (opEnd > p) { end = opEnd; continue; }
+        }
+        let opLen = 0;
+        if (ch === '+' || ch === '?' || ch === ':' || ch === '%') opLen = (ch === '?' && text[p + 1] === '?') ? 2 : 1;
+        else if ((ch === '|' && text[p + 1] === '|') || (ch === '&' && text[p + 1] === '&')) opLen = 2;
+        else if (ch === '-' && text[p + 1] === 'f' && (p + 2 >= curLineEnd || text[p + 2] === ' ' || text[p + 2] === '\t')) opLen = 2;
+        else if ((ch === 'o' || ch === 'O') && (text[p + 1] === 'r' || text[p + 1] === 'R') && p > end && (p + 2 >= curLineEnd || text[p + 2] === ' ' || text[p + 2] === '\t')) opLen = 2;
+        if (opLen > 0) {
+          const nextEnd = scanAfterOp(p + opLen, curLineEnd, true);
+          if (nextEnd > end) { end = nextEnd; continue; }
+        }
+        break;
       }
-      if (ch === '(' && p === end) { end = scanBalancedGroupEnd(ctx, p, '(').end; continue; }
-      if (ch === '"' || ch === "'" || ch === '`' || PYTHON_STRING_PREFIX.test(text.slice(p, Math.min(p + 3, curLineEnd)))) {
-        const opEnd = scanExpressionOperand(ctx, p, curLineEnd);
-        if (opEnd > p) { end = opEnd; continue; }
-      }
-      let opLen = 0;
-      if (ch === '+' || ch === '?' || ch === ':' || ch === '%') opLen = (ch === '?' && text[p + 1] === '?') ? 2 : 1;
-      else if ((ch === '|' && text[p + 1] === '|') || (ch === '&' && text[p + 1] === '&')) opLen = 2;
-      else if (ch === '-' && text[p + 1] === 'f' && (p + 2 >= curLineEnd || text[p + 2] === ' ' || text[p + 2] === '\t')) opLen = 2;
-      else if ((ch === 'o' || ch === 'O') && (text[p + 1] === 'r' || text[p + 1] === 'R') && p > end && (p + 2 >= curLineEnd || text[p + 2] === ' ' || text[p + 2] === '\t')) opLen = 2;
-      if (opLen > 0) {
-        const nextEnd = scanAfterOp(p + opLen, curLineEnd, true);
-        if (nextEnd > end) { end = nextEnd; continue; }
-      }
-      break;
     }
 
-    if (!inFence && !hasCode) break;
-    const nl = nextOperandLine(curLineEnd, inFence || hasCode);
+    if (!curCtx.inFence && !hasCode) break;
+    const nl = nextOperandLine(curLineEnd, curCtx.inFence || hasCode, false);
     if (nl === null) break;
     const { pos: nPos, lineEnd: nEnd, indent: nIndent } = nl;
     const nCh = text[nPos]!;
@@ -633,9 +728,9 @@ function extendStructuredExpression(ctx: ScanCtx, endPos: number, headerLineStar
     }
     // Computed member (`['concat']('sec')`): quoted key only, excluding shell `[ -z ... ]` and Markdown `[docs](url)`.
     if (nCh === '[' && (text[nPos + 1] === "'" || text[nPos + 1] === '"')) {
-      const b = scanBalancedGroupEnd(ctx, nPos, '[');
-      if (b.closed && b.end < lineEndWithin(text, b.end, regionLimit) && text[b.end] === '(') {
-        end = scanBalancedGroupEnd(ctx, b.end, '(').end;
+      const b = scanBalancedGroupEnd(curCtx, nPos, '[');
+      if (b.closed && b.end < lineEndWithin(text, b.end, curCtx.regionLimit) && text[b.end] === '(') {
+        end = scanBalancedGroupEnd(curCtx, b.end, '(').end;
         continue;
       }
       break;
@@ -652,7 +747,7 @@ function extendStructuredExpression(ctx: ScanCtx, endPos: number, headerLineStar
       break;
     }
     if (nCh === '+') {
-      if (!inFence && !isProsePlusContinuation(ctx, nPos + 1, nEnd, headerIndent, nIndent)) break;
+      if (!curCtx.inFence && !isProsePlusContinuation(curCtx, nPos + 1, nEnd, headerIndent, nIndent)) break;
       const nextEnd = scanAfterOp(nPos + 1, nEnd, false);
       if (nextEnd > end) { end = nextEnd; continue; }
     }
@@ -670,57 +765,69 @@ function scanQuotedAssignment(ctx: ScanCtx, valueStart: number, quoteStart: numb
   if (!inFence && afterQuote < raw.closeLineEnd && text[afterQuote] === '`') {
     const closeTickEnd = closingInlineCodeSpanEnd(text, afterQuote, lineStartAt(text, afterQuote), raw.closeLineEnd, false, inlineCache);
     if (closeTickEnd > afterQuote) {
-      if (closeTickEnd < raw.closeLineEnd && !' \t.,;)]}'.includes(text[closeTickEnd]!)) {
-        return sliceVal(text, valueStart, scanUnquotedAssignmentEnd(text, closeTickEnd, raw.closeLineEnd, notificationProse, regionLimit));
+      if (!ABSENT_ASSIGNMENT_VALUE.test(text.slice(valueStart, afterQuote))) {
+        const tail = scanClosingInlineCodeAssignment(ctx, closeTickEnd, raw.closeLineEnd);
+        if (tail.end > tail.start && !ABSENT_ASSIGNMENT_VALUE.test(tail.value)) return sliceVal(text, valueStart, tail.end);
       }
       return sliceVal(text, valueStart, afterQuote);
     }
   }
 
-  const allowComments = inFence || hasCodeContext;
+  const effCtx = afterQuote > regionLimit ? { ...ctx, regionLimit: text.length, inFence: false, fenceCloseEnd: text.length, fenceBqDepth: 0 } : ctx;
+  const effLimit = effCtx.regionLimit;
+  const allowComments = effCtx.inFence || hasCodeContext;
   if (isQuotedValueBoundary(text, afterQuote, raw.closeLineEnd, notificationProse, allowComments)) {
-    const nextNonSpace = skipInlineSpacesAndBlockComments(text, afterQuote, raw.closeLineEnd, regionLimit);
+    const nextNonSpace = skipInlineSpacesAndBlockComments(text, afterQuote, raw.closeLineEnd, effLimit);
     if (!(nextNonSpace < raw.closeLineEnd && text[nextNonSpace] === ';')) {
-      const ext = extendStructuredExpression(ctx, afterQuote, headerLineStart, text[quoteStart] === '"' || text[quoteStart] === "'");
+      const ext = extendStructuredExpression(effCtx, afterQuote, headerLineStart, text[quoteStart] === '"' || text[quoteStart] === "'");
       if (ext > afterQuote) return sliceVal(text, valueStart, ext);
     }
     return sliceVal(text, valueStart, afterQuote);
   }
 
-  const ext = extendStructuredExpression(ctx, afterQuote, headerLineStart, inFence);
+  const ext = extendStructuredExpression(effCtx, afterQuote, headerLineStart, effCtx.inFence);
   if (ext > afterQuote) {
-    const extLe = lineEndWithin(text, ext, regionLimit);
+    const extLe = lineEndWithin(text, ext, effLimit);
     if (!notificationProse && extLe === raw.closeLineEnd) {
-      return sliceVal(text, valueStart, Math.max(ext, scanUnquotedAssignmentEnd(text, afterQuote, raw.closeLineEnd, false, regionLimit)));
+      return sliceVal(text, valueStart, Math.max(ext, scanUnquotedAssignmentEnd(text, afterQuote, raw.closeLineEnd, false, effLimit, effCtx.fenceCloseEnd)));
     }
     if (isQuotedValueBoundary(text, ext, extLe, notificationProse, allowComments)) return sliceVal(text, valueStart, ext);
-    if (!notificationProse || inFence || hasCodeContext) {
-      return sliceVal(text, valueStart, scanUnquotedAssignmentEnd(text, ext, extLe, notificationProse, regionLimit));
+    if (!notificationProse || effCtx.inFence || hasCodeContext) {
+      return sliceVal(text, valueStart, scanUnquotedAssignmentEnd(text, ext, extLe, notificationProse, effLimit, effCtx.fenceCloseEnd));
     }
   }
 
   const nextLineStart = nextLineStartAt(text, raw.closeLineEnd);
-  if (!notificationProse || inFence || (nextLineStart < regionLimit && isMarkdownHeadingLine(text, nextLineStart, lineEndWithin(text, nextLineStart, regionLimit)))) {
-    return sliceVal(text, valueStart, scanUnquotedAssignmentEnd(text, afterQuote, raw.closeLineEnd, notificationProse, regionLimit));
+  if (!notificationProse || effCtx.inFence || (nextLineStart < effLimit && isMarkdownHeadingLine(text, nextLineStart, lineEndWithin(text, nextLineStart, effLimit)))) {
+    return sliceVal(text, valueStart, scanUnquotedAssignmentEnd(text, afterQuote, raw.closeLineEnd, notificationProse, effLimit, effCtx.fenceCloseEnd));
   }
-  return sliceVal(text, valueStart, scanUntilDigestBoundaryEnd(text, valueStart, raw.closeLineEnd, regionLimit));
+  return sliceVal(text, valueStart, scanUntilDigestBoundaryEnd(text, valueStart, raw.closeLineEnd, effLimit));
 }
 
 function scanNextLineContinuation(ctx: ScanCtx, start: number, headerLineStart: number, lineEnd: number): ScannedValue {
-  const { text, regionLimit, inFence } = ctx;
+  const { text } = ctx;
+  let curCtx = ctx;
   const empty: ScannedValue = { start, end: start, value: '' };
-  if (lineEnd >= regionLimit) return empty;
-  const nextStart = nextLineStartAt(text, lineEnd);
-  if (nextStart >= regionLimit) return empty;
-  const nextEnd = lineEndWithin(text, nextStart, regionLimit);
-  if (isDigestBoundaryLine(text, nextStart, nextEnd) || (!inFence && isMarkdownHeadingLine(text, nextStart, nextEnd))) return empty;
-  const headerIndent = headerIndentWidth(text, headerLineStart, lineEnd, true);
-  const nextIndent = lineIndentWidth(text, nextStart, nextEnd);
-  const nextContent = nextStart + nextIndent;
+  let nextStart = nextLineStartAt(text, lineEnd);
+  if (nextStart >= curCtx.regionLimit) {
+    if (!curCtx.inFence || curCtx.fenceCloseEnd >= text.length) return empty;
+    const af = afterFenceLineStart(text, curCtx.regionLimit, curCtx.fenceCloseEnd);
+    if (af >= text.length) return empty;
+    curCtx = { ...curCtx, regionLimit: text.length, inFence: false, fenceCloseEnd: text.length, fenceBqDepth: 0 };
+    nextStart = af;
+  }
+  const nextEnd = lineEndWithin(text, nextStart, curCtx.regionLimit);
+  if (isDigestBoundaryLine(text, nextStart, nextEnd)) return empty;
+  const headerBase = ctx.fenceBqDepth > 0 ? stripBlockquotePrefix(text, headerLineStart, lineEnd, ctx.fenceBqDepth).pos : headerLineStart;
+  const headerIndent = headerIndentWidth(text, headerBase, lineEnd, true);
+  const nextBase = curCtx.fenceBqDepth > 0 ? stripBlockquotePrefix(text, nextStart, nextEnd, curCtx.fenceBqDepth).pos : nextStart;
+  const nextIndent = lineIndentWidth(text, nextBase, nextEnd);
+  const nextContent = nextBase + nextIndent;
   if (nextContent >= nextEnd) return empty;
+  if (!curCtx.inFence && nextIndent <= headerIndent && isMarkdownHeadingLine(text, nextStart, nextEnd)) return empty;
   if (nextIndent <= headerIndent && SIBLING_KEY_LINE_PATTERN.test(text.slice(nextContent, nextEnd))) return empty;
 
-  const firstLine = scanAssignmentValue(ctx, nextContent, nextStart, nextStart, nextEnd);
+  const firstLine = scanAssignmentValue(curCtx, nextContent, nextStart, nextStart, nextEnd);
   const firstChar = text[firstLine.start];
   const closedQuote = (firstChar === '"' || firstChar === "'" || firstChar === '`')
     && firstLine.value.length >= 2 && firstLine.value[firstLine.value.length - 1] === firstChar;
@@ -728,21 +835,22 @@ function scanNextLineContinuation(ctx: ScanCtx, start: number, headerLineStart: 
     return firstLine;
   }
   let end = firstLine.end;
-  for (let pos = nextLineStartAt(text, nextEnd); pos < regionLimit;) {
-    const curEnd = lineEndWithin(text, pos, regionLimit);
-    if (isDigestBoundaryLine(text, pos, curEnd) || (!inFence && isMarkdownHeadingLine(text, pos, curEnd))) break;
-    const curIndent = lineIndentWidth(text, pos, curEnd);
-    if (pos + curIndent === curEnd || curIndent <= headerIndent) break;
-    if (curIndent <= nextIndent && SIBLING_KEY_LINE_PATTERN.test(text.slice(pos + curIndent, curEnd))) break;
+  for (let pos = nextLineStartAt(text, nextEnd); pos < curCtx.regionLimit;) {
+    const curEnd = lineEndWithin(text, pos, curCtx.regionLimit);
+    if (isDigestBoundaryLine(text, pos, curEnd)) break;
+    const curBase = curCtx.fenceBqDepth > 0 ? stripBlockquotePrefix(text, pos, curEnd, curCtx.fenceBqDepth).pos : pos;
+    const curIndent = lineIndentWidth(text, curBase, curEnd);
+    if (curBase + curIndent === curEnd || curIndent <= headerIndent) break;
+    if (curIndent <= nextIndent && SIBLING_KEY_LINE_PATTERN.test(text.slice(curBase + curIndent, curEnd))) break;
     end = curEnd;
     pos = nextLineStartAt(text, curEnd);
   }
-  return end === firstLine.end ? firstLine : { start: firstLine.start, end, value: text.slice(firstLine.start, end) };
+  return end === firstLine.end ? firstLine : sliceVal(text, firstLine.start, end);
 }
 
 function scanHtmlCommentEnd(ctx: ScanCtx, start: number): number {
   const { text, regionLimit, notificationProse, quoteState } = ctx;
-  if (start >= quoteState.unclosedHtmlCommentFrom) return -1;
+  if (isSubstUnclosed(quoteState.u.html, start, regionLimit)) return -1;
   if (start >= quoteState.cachedHtmlCommentFrom && start + 4 <= quoteState.cachedHtmlCommentEnd && quoteState.cachedHtmlCommentEnd <= regionLimit) {
     return quoteState.cachedHtmlCommentEnd;
   }
@@ -754,18 +862,18 @@ function scanHtmlCommentEnd(ctx: ScanCtx, start: number): number {
     }
     if (notificationProse && (text[i] === '\n' || text[i] === '\r')) {
       const ns = stepLineBoundary(text, i, regionLimit, true, false);
-      if (ns === -1) return -1;
+      if (ns === -1) { recordSubstUnclosed(quoteState.u.html, start, i, true); return -1; }
       i = ns;
       continue;
     }
     i += 1;
   }
-  quoteState.unclosedHtmlCommentFrom = Math.min(quoteState.unclosedHtmlCommentFrom, start);
+  recordSubstUnclosed(quoteState.u.html, start, regionLimit, regionLimit === text.length);
   return -1;
 }
 
 function scanClosingInlineCodeAssignment(ctx: ScanCtx, afterClose: number, lineEnd: number): ScannedValue {
-  const { text, regionLimit, notificationProse, nextHeaderAtOrAfter, hasInnerSecretHeader, nextCurlAtOrAfter } = ctx;
+  const { text, regionLimit, notificationProse, nextHeaderAtOrAfter, nextCurlAtOrAfter } = ctx;
   const empty: ScannedValue = { start: afterClose, end: afterClose, value: '' };
   let p = afterClose;
   let curLineEnd = Math.min(lineEnd, regionLimit);
@@ -777,7 +885,6 @@ function scanClosingInlineCodeAssignment(ctx: ScanCtx, afterClose: number, lineE
     if (ws + 3 < regionLimit && text[ws] === '<' && text[ws + 1] === '!' && text[ws + 2] === '-' && text[ws + 3] === '-') {
       const cEnd = scanHtmlCommentEnd(ctx, ws);
       if (cEnd === -1) break;
-      if (hasInnerSecretHeader(ws + 4, cEnd - 3)) return empty;
       skippedComment = true;
       p = cEnd;
       if (p > curLineEnd) curLineEnd = lineEndWithin(text, p, regionLimit);
@@ -828,42 +935,45 @@ function scanClosingInlineCodeAssignment(ctx: ScanCtx, afterClose: number, lineE
 }
 
 function finishStructuredAtom(ctx: ScanCtx, valueStart: number, atomEnd: number, headerLineStart: number): ScannedValue {
-  const { text, regionLimit, inFence, notificationProse, inlineCache } = ctx;
-  const atomLe = lineEndWithin(text, atomEnd, regionLimit);
-  if (!inFence && atomEnd < atomLe && text[atomEnd] === '`') {
+  const { text, notificationProse, inlineCache } = ctx;
+  const effCtx = atomEnd > ctx.regionLimit ? { ...ctx, regionLimit: text.length, inFence: false, fenceCloseEnd: text.length, fenceBqDepth: 0 } : ctx;
+  const effLimit = effCtx.regionLimit;
+  const atomLe = lineEndWithin(text, atomEnd, effLimit);
+  if (!effCtx.inFence && atomEnd < atomLe && text[atomEnd] === '`') {
     const closeEnd = closingInlineCodeSpanEnd(text, atomEnd, lineStartAt(text, atomEnd), atomLe, false, inlineCache);
     if (closeEnd > atomEnd) {
       return sliceVal(text, valueStart, closeEnd < atomLe && !' \t.,;)]}'.includes(text[closeEnd]!)
-        ? scanUnquotedAssignmentEnd(text, closeEnd, atomLe, notificationProse, regionLimit)
+        ? scanUnquotedAssignmentEnd(text, closeEnd, atomLe, notificationProse, effLimit, effCtx.fenceCloseEnd)
         : atomEnd);
     }
   }
-  const ext = extendStructuredExpression(ctx, atomEnd, headerLineStart, true);
-  const extLe = lineEndWithin(text, ext, regionLimit);
-  if (!inFence && ext < extLe && text[ext] === '`' && closingInlineCodeSpanEnd(text, ext, lineStartAt(text, ext), extLe, false, inlineCache) > ext) {
+  const ext = extendStructuredExpression(effCtx, atomEnd, headerLineStart, true);
+  const extLe = lineEndWithin(text, ext, effLimit);
+  if (!effCtx.inFence && ext < extLe && text[ext] === '`' && closingInlineCodeSpanEnd(text, ext, lineStartAt(text, ext), extLe, false, inlineCache) > ext) {
     return sliceVal(text, valueStart, ext);
   }
   if (isQuotedValueBoundary(text, ext, extLe, notificationProse, true)) return sliceVal(text, valueStart, ext);
-  return sliceVal(text, valueStart, scanUnquotedAssignmentEnd(text, ext, extLe, notificationProse, regionLimit));
+  return sliceVal(text, valueStart, scanUnquotedAssignmentEnd(text, ext, extLe, notificationProse, effLimit, effCtx.fenceCloseEnd));
 }
 
 function scanShellSubstAssignment(ctx: ScanCtx, start: number): ScannedValue {
-  const { text, regionLimit, inFence, hasCodeContext, notificationProse, inlineCache } = ctx;
-  let grp = scanBalancedGroupEnd(ctx, start + 1, '(', true);
+  const { text, regionLimit, inFence, fenceCloseEnd, hasCodeContext, notificationProse, quoteState, inlineCache } = ctx;
+  let grp = scanDollarParenEnd(text, start + 1, regionLimit, inFence, quoteState.substState);
   let end = grp.end;
+  let le = lineEndWithin(text, end, regionLimit);
   while (grp.closed && end < regionLimit) {
-    const le = lineEndWithin(text, end, regionLimit);
+    if (end > le) le = lineEndWithin(text, end, regionLimit);
     if (end >= le) break;
     const ch = text[end]!;
     if (!inFence && ch === '`' && closingInlineCodeSpanEnd(text, end, lineStartAt(text, end), le, false, inlineCache) > end) break;
-    if (ch === '$' && end + 1 < le && text[end + 1] === '(') { grp = scanBalancedGroupEnd(ctx, end + 1, '(', true); end = grp.end; continue; }
+    if (ch === '$' && end + 1 < le && text[end + 1] === '(') { grp = scanDollarParenEnd(text, end + 1, regionLimit, inFence, quoteState.substState); end = grp.end; continue; }
     if (ch === '"' || ch === "'" || ch === '`') { const q = scanQuotedRawEnd(ctx, end, le); end = q.end; if (!q.closed) break; continue; }
     if (isQuotedValueBoundary(text, end, le, notificationProse, true)) break;
     if (ch === ' ' || ch === '\t') {
       let ws = end;
       while (ws < le && (text[ws] === ' ' || text[ws] === '\t')) ws += 1;
       if ((inFence || hasCodeContext) && ws < le && (text[ws] === '&' || text[ws] === '|' || text[ws] === ';')) break;
-      end = scanUnquotedAssignmentEnd(text, end, le, notificationProse, regionLimit);
+      end = scanUnquotedAssignmentEnd(text, end, le, notificationProse, regionLimit, fenceCloseEnd);
       break;
     }
     if (ch === '&' || ch === '|' || ch === ';') break;
@@ -878,7 +988,7 @@ function scanShellSubstAssignment(ctx: ScanCtx, start: number): ScannedValue {
     }
     if (k > end && (hitNext || (k < le && (text[k] === ' ' || text[k] === '\t')))) { end = k; continue; }
     if (k < le && (text[k] === ';' || text[k] === '&' || text[k] === '|')) { end = k; break; }
-    end = scanUnquotedAssignmentEnd(text, end, le, notificationProse, regionLimit);
+    end = scanUnquotedAssignmentEnd(text, end, le, notificationProse, regionLimit, fenceCloseEnd);
     break;
   }
   return sliceVal(text, start, end);
@@ -934,13 +1044,21 @@ function scanAssignmentValue(ctx: ScanCtx, start: number, headerLineStart: numbe
     return scanQuotedAssignment(ctx, start, start, headerLineStart, clampedLineEnd);
   }
   if (hasHtmlComments) {
-    const lastHtmlOpen = text.lastIndexOf('<!--', start);
-    if (lastHtmlOpen >= valueLineStart && text.indexOf('-->', lastHtmlOpen + 4) > start) {
-      const closeComment = text.indexOf('-->', start);
-      if (closeComment !== -1 && closeComment < clampedLineEnd) return sliceVal(text, start, trimTrailingSpaces(text, start, closeComment));
+    const qs = ctx.quoteState;
+    while (qs.htmlCursorOpen !== -1 && qs.htmlCursorOpen < start) {
+      if (qs.htmlCursorClose < qs.htmlCursorOpen) {
+        const nc = text.indexOf('-->', qs.htmlCursorOpen + 4);
+        qs.htmlCursorClose = nc === -1 ? text.length : nc + 3;
+      }
+      if (qs.htmlCursorClose > start) break;
+      qs.htmlCursorOpen = text.indexOf('<!--', qs.htmlCursorClose);
+    }
+    if (qs.htmlCursorOpen !== -1 && qs.htmlCursorOpen < start && qs.htmlCursorClose > start) {
+      const closeStart = qs.htmlCursorClose - 3;
+      if (closeStart < clampedLineEnd && text.startsWith('-->', closeStart)) return sliceVal(text, start, trimTrailingSpaces(text, start, closeStart));
     }
   }
-  return sliceVal(text, start, scanUnquotedAssignmentEnd(text, start, clampedLineEnd, notificationProse, regionLimit));
+  return sliceVal(text, start, scanUnquotedAssignmentEnd(text, start, clampedLineEnd, notificationProse, regionLimit, ctx.fenceCloseEnd));
 }
 
 function collectAllHeaders(text: string, headerRegex: RegExp, ci: boolean, fences: readonly MarkdownFenceSpan[]): readonly AssignmentHeaderMatch[] {
@@ -955,8 +1073,11 @@ function collectAllHeaders(text: string, headerRegex: RegExp, ci: boolean, fence
   }
   if (text.includes('os.environ') || text.includes('process.env')) {
     const subRe = buildEnvSubscriptRegex(ci);
+    let subLs = 0;
+    let subLe = -1;
     while ((m = subRe.exec(text)) !== null) {
-      headers.push({ headerStart: m.index, valueStart: m.index + m[0].length, headerLineStart: lineStartAt(text, m.index), isSubscript: true });
+      if (m.index > subLe) { subLs = lineStartAt(text, m.index); subLe = lineEndAt(text, m.index); }
+      headers.push({ headerStart: m.index, valueStart: m.index + m[0].length, headerLineStart: subLs, isSubscript: true });
     }
   }
   for (const s of findSplitKeyHeaders(text, ci, fences)) headers.push(s);
@@ -974,13 +1095,14 @@ export function visitSecretAssignments(
   const headers = collectAllHeaders(text, header, header.ignoreCase, fences);
   if (headers.length === 0) return;
 
+  const hasHtmlComments = text.includes('<!--');
   const quoteState: QuoteScanState = {
-    unclosedDoubleFrom: Infinity, unclosedSingleFrom: Infinity, unclosedBacktickFrom: Infinity,
-    unclosedTripleDoubleFrom: Infinity, unclosedTripleSingleFrom: Infinity, unclosedParenFrom: Infinity,
-    unclosedHtmlCommentFrom: Infinity, cachedHtmlCommentFrom: Infinity, cachedHtmlCommentEnd: -1,
+    u: { double: mkUnclosed(), single: mkUnclosed(), backtick: mkUnclosed(), tripleDouble: mkUnclosed(), tripleSingle: mkUnclosed(), paren: mkUnclosed(), html: mkUnclosed(), tplBrace: mkUnclosed() },
+    cachedHtmlCommentFrom: Infinity, cachedHtmlCommentEnd: -1,
+    htmlCursorOpen: hasHtmlComments ? text.indexOf('<!--') : -1, htmlCursorClose: -1,
+    substState: createSubstScanState(),
   };
   const inlineCache: InlineCodeLineCache = { lineStart: -1, spans: [] };
-  const hasHtmlComments = text.includes('<!--');
   const curlProbe = new RegExp(INLINE_CURL_BOUNDARY.source, 'gi');
   let cachedCurlPos = -1;
   const nextCurlAtOrAfter = (pos: number): number => {
@@ -995,12 +1117,18 @@ export function visitSecretAssignments(
   let cursor = 0;
   let cachedLineStart = 0;
   let cachedLineEnd = -1;
+  const deferredCovered: Array<{ start: number; end: number }> = [];
+  let defIdx = 0;
   for (let idx = 0; idx < headers.length; idx += 1) {
     const h = headers[idx]!;
     if (h.headerStart < cursor) continue;
+    while (defIdx < deferredCovered.length && deferredCovered[defIdx]!.end <= h.headerStart) defIdx += 1;
+    if (defIdx < deferredCovered.length && h.headerStart >= deferredCovered[defIdx]!.start) continue;
     const fence = fenceAt(fences, h.headerStart);
     const inFence = fence !== null;
     const regionLimit = fence !== null ? fence.contentEnd : text.length;
+    const fenceCloseEnd = fence !== null ? fence.closeEnd : text.length;
+    const fenceBqDepth = fence !== null ? fence.bqDepth : 0;
     if (h.valueStart > cachedLineEnd) {
       cachedLineStart = lineStartAt(text, h.valueStart);
       cachedLineEnd = lineEndAt(text, h.valueStart);
@@ -1019,14 +1147,18 @@ export function visitSecretAssignments(
       }
       return found;
     };
+    const hasInnerSecretHeader = (from: number, to: number): boolean => { const n = nextHeaderAtOrAfter(from); return n >= from && n < to; };
     const ctx: ScanCtx = {
-      text, regionLimit, inFence, hasCodeContext, notificationProse, hasHtmlComments, quoteState, inlineCache,
-      nextHeaderAtOrAfter,
-      hasInnerSecretHeader: (from, to) => { const n = nextHeaderAtOrAfter(from); return n >= from && n < to; },
-      nextCurlAtOrAfter,
+      text, regionLimit, inFence, fenceCloseEnd, fenceBqDepth, hasCodeContext, notificationProse, hasHtmlComments, quoteState, inlineCache,
+      nextHeaderAtOrAfter, hasInnerSecretHeader, nextCurlAtOrAfter,
     };
     const scanned = scanAssignmentValue(ctx, h.valueStart, h.headerLineStart, cachedLineStart, lineEnd);
-    cursor = Math.max(scanned.end, h.valueStart);
+    if (scanned.start > h.valueStart && hasInnerSecretHeader(h.valueStart, scanned.start)) {
+      cursor = h.valueStart;
+      if (scanned.end > scanned.start) deferredCovered.push({ start: scanned.start, end: scanned.end });
+    } else {
+      cursor = Math.max(scanned.end, h.valueStart);
+    }
     if (scanned.value.length === 0 || ABSENT_ASSIGNMENT_VALUE.test(scanned.value)) continue;
     if (onSecret(scanned.start, scanned.end) === false) return;
   }

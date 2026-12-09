@@ -1,13 +1,13 @@
 import { lineEndAt, nextLineStartAt } from './secret-text-utils';
 
-export interface MarkdownFenceSpan { readonly openStart: number; readonly contentStart: number; readonly contentEnd: number; readonly closeEnd: number; }
+export interface MarkdownFenceSpan { readonly openStart: number; readonly contentStart: number; readonly contentEnd: number; readonly closeEnd: number; readonly bqDepth: number; }
 export interface InlineCodeSpan { readonly openStart: number; readonly closeStart: number; readonly closeEnd: number; }
 export interface InlineCodeLineCache { lineStart: number; spans: readonly InlineCodeSpan[]; }
 
-function parseLineContainer(text: string, lineStart: number, lineEnd: number): { bqDepth: number; spaces: number; hasTab: boolean; pos: number } {
+export function stripBlockquotePrefix(text: string, lineStart: number, lineEnd: number, maxDepth = Infinity): { bqDepth: number; pos: number } {
   let bqDepth = 0;
   let i = lineStart;
-  while (i < lineEnd) {
+  while (i < lineEnd && bqDepth < maxDepth) {
     let sp = 0;
     while (i + sp < lineEnd && text[i + sp] === ' ' && sp < 3) sp += 1;
     if (i + sp < lineEnd && text[i + sp] === '>') {
@@ -18,6 +18,12 @@ function parseLineContainer(text: string, lineStart: number, lineEnd: number): {
     }
     break;
   }
+  return { bqDepth, pos: i };
+}
+
+function parseLineContainer(text: string, lineStart: number, lineEnd: number): { bqDepth: number; spaces: number; hasTab: boolean; pos: number } {
+  const { bqDepth, pos: afterBq } = stripBlockquotePrefix(text, lineStart, lineEnd);
+  let i = afterBq;
   let spaces = 0;
   let hasTab = false;
   while (i < lineEnd && (text[i] === ' ' || text[i] === '\t')) {
@@ -58,7 +64,7 @@ export function scanMarkdownFences(text: string): readonly MarkdownFenceSpan[] {
 
     if (open !== null) {
       if (bqDepth < open.bq) {
-        fences.push({ openStart: open.openStart, contentStart: open.contentStart, contentEnd: pos, closeEnd: pos });
+        fences.push({ openStart: open.openStart, contentStart: open.contentStart, contentEnd: pos, closeEnd: pos, bqDepth: open.bq });
         open = null;
       } else {
         if (bqDepth === open.bq && !hasTab && spaces >= open.base && spaces - open.base <= 3 && content < lineEnd && text[content] === open.ch) {
@@ -67,7 +73,7 @@ export function scanMarkdownFences(text: string): readonly MarkdownFenceSpan[] {
           let tail = run;
           while (tail < lineEnd && (text[tail] === ' ' || text[tail] === '\t')) tail += 1;
           if (run - content >= open.len && tail === lineEnd) {
-            fences.push({ openStart: open.openStart, contentStart: open.contentStart, contentEnd: pos, closeEnd: lineEnd });
+            fences.push({ openStart: open.openStart, contentStart: open.contentStart, contentEnd: pos, closeEnd: lineEnd, bqDepth: open.bq });
             open = null;
           }
         }
@@ -97,7 +103,7 @@ export function scanMarkdownFences(text: string): readonly MarkdownFenceSpan[] {
     pos = nextPos;
   }
   if (open !== null) {
-    fences.push({ openStart: open.openStart, contentStart: open.contentStart, contentEnd: text.length, closeEnd: text.length });
+    fences.push({ openStart: open.openStart, contentStart: open.contentStart, contentEnd: text.length, closeEnd: text.length, bqDepth: open.bq });
   }
   return fences;
 }
@@ -132,8 +138,7 @@ function scanInlineCodeSpansOnLine(text: string, lineStart: number, lineEnd: num
     if (ch === "'" || ch === '"') {
       let j = i + 1;
       while (j < lineEnd && text[j] === '`') j += 1;
-      if (j > i + 1 && j < lineEnd && text[j] === ch) { i = j + 1; continue; }
-      i += 1;
+      i = j > i + 1 && j < lineEnd && text[j] === ch ? j + 1 : i + 1;
       continue;
     }
     if (ch === '`') {
@@ -148,9 +153,8 @@ function scanInlineCodeSpansOnLine(text: string, lineStart: number, lineEnd: num
   if (runs.length < 2) return [];
   const nextByLen = new Map<number, number[]>();
   for (let idx = 0; idx < runs.length; idx += 1) {
-    const len = runs[idx]!.len;
-    const bucket = nextByLen.get(len);
-    if (bucket === undefined) nextByLen.set(len, [idx]); else bucket.push(idx);
+    const b = nextByLen.get(runs[idx]!.len);
+    if (b === undefined) nextByLen.set(runs[idx]!.len, [idx]); else b.push(idx);
   }
   const cursorByLen = new Map<number, number>();
   const spans: InlineCodeSpan[] = [];
@@ -162,12 +166,9 @@ function scanInlineCodeSpansOnLine(text: string, lineStart: number, lineEnd: num
     cursorByLen.set(openRun.len, bPos);
     if (bPos < bucket.length) {
       const closeIdx = bucket[bPos]!;
-      const closeRun = runs[closeIdx]!;
-      spans.push({ openStart: openRun.start, closeStart: closeRun.start, closeEnd: closeRun.end });
+      spans.push({ openStart: openRun.start, closeStart: runs[closeIdx]!.start, closeEnd: runs[closeIdx]!.end });
       idx = closeIdx + 1;
-      continue;
-    }
-    idx += 1;
+    } else idx += 1;
   }
   return spans;
 }
@@ -176,9 +177,13 @@ export function closingInlineCodeSpanEnd(text: string, pos: number, lineStart: n
   if (inFence || pos < lineStart || pos >= lineEnd || text[pos] !== '`') return -1;
   const spans = cache !== undefined && cache.lineStart === lineStart ? cache.spans : scanInlineCodeSpansOnLine(text, lineStart, lineEnd);
   if (cache !== undefined && cache.lineStart !== lineStart) { cache.lineStart = lineStart; cache.spans = spans; }
-  for (const s of spans) {
+  let lo = 0;
+  let hi = spans.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const s = spans[mid]!;
     if (s.closeStart === pos) return s.closeEnd;
-    if (s.closeStart > pos) break;
+    if (s.closeStart < pos) lo = mid + 1; else hi = mid - 1;
   }
   return -1;
 }
