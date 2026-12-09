@@ -3383,3 +3383,140 @@ test('dispatch-input preserves canonical multiline secret context across Markdow
     for (const expected of mustContain) expect(doc, `${label} missing ${expected}`).toContain(expected);
   }
 });
+
+test('renderDispatchInputDocument inherits narrowed #4213 secret-patterns hardening while preserving Acceptance and verification commands', () => {
+  const body = [
+    'Set `PASSWORD=` locally before testing.',
+    'Set ``PASSWORD=`` and `PASSWORD= ` locally too.',
+    'Run `bun run check:type` and check `NODE_ENV=test`.',
+    'const value = useEnv ? process.env["PASSWORD"] : "" // Leave empty',
+    'if (process.env["PASSWORD"] === undefined) return;',
+    'if os.environ["PASSWORD"] == "": pass',
+    '',
+    '    const PASSWORD = ""',
+    '      + ""',
+    '',
+    '- Restart',
+    '+ Enable logging; keep defaults',
+    '+ "quoted text"',
+    '+ `bun run check:type`',
+    'curl https://example.test/$(git rev-parse HEAD)--user https://example.test/status',
+    '',
+    'Use `PASSWORD=`**demo_sec_dispatch** and `PASSWORD="a"`demo_sec_dispatch',
+    'PASSWORD=prefix\\\r\ndemo_sec_dispatch',
+    'PASS\\\nWORD=demo_sec_dispatch',
+    'os.environ["PASSWORD"] = "demo_sec_dispatch"',
+    "process.env['PASSWORD'] = 'demo_sec_dispatch'",
+    "PASSWORD = (\n  'prefix'\n  'demo_sec_dispatch'\n)",
+    'PASSWORD = ""\n  + "ghp_abcdef1234567890demo_sec_dispatch"',
+    'curl --proxy-\\\nuser $(printf %s u:demo_sec_dispatch) https://svc.example/',
+    'curl $(curl --user $(printf %s user:demo_sec_dispatch) ...) https://b.example/',
+    'curl $(echo --user admin:demo_sec_dispatch) https://x',
+    "curl '--user'=$(printf %s user:demo_sec_dispatch) https://svc.example/",
+    `curl $(echo x) -d 'curl --user user:demo_sec_dispatch https://a' https://b`,
+    "```sh\nprintf '%s' '`'; SAMPLE_PASSWORD=` printf %s demo_sec_dispatch`\nprintf '%s' '`'; SAMPLE_PASSWORD=\"a\"` printf %s demo_sec_dispatch`\n```",
+    '```js\nconst SAMPLE_PASSWORD = "prefix" + "part"\n  .concat("demo_sec_dispatch");\nconst API_TOKEN = "prefix" + "part"\n\n  // join\n  + getSecret("demo_sec_dispatch")\n  || ["demo_sec_dispatch"].join("");\nconst DB_PASSWORD = ("a")+//\n  "demo_sec_dispatch"\nconst FALLBACK_API_KEY = "prefix"\n  ?? "demo_sec_dispatch"\ninitApp()\nrunChecks()\n```',
+    '',
+    '## Acceptance',
+    '- Verify: `bun run check:type`',
+  ].join('\n');
+  const doc = renderDispatchInputDocument({
+    parent: 4219,
+    lead_issue: 4213,
+    bundle_issues: [4213],
+    route_class: 'important_deep',
+    tier: 'high',
+    branch: 'feat/4213-harden-secret-patterns-v3',
+    claim_urls: [{ issue: 4213, url: 'https://github.com/o/r/issues/4213#issuecomment-1' }],
+    plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4213], holds: [], seat_limits: { worker: 4 } },
+    issues: [{ status: 'observed', issue: 4213, title: 'Harden secret-patterns', body, comments: { truncated: false, comments: [] } }],
+    adr_paths: [],
+  });
+  expect(isHarnessOwnedDispatchInput(doc, 4213)).toBe(true);
+  expect(doc).not.toContain('demo_sec_dispatch');
+  expect(doc).toContain('## Acceptance');
+  expect(doc).toContain('- #4213: `bun run check:type`');
+  expect(doc).toContain('Run `bun run check:type` and check `NODE_ENV=test`.');
+  expect(doc).toContain('process.env["PASSWORD"] : ""');
+  expect(doc).toContain('- Restart');
+  expect(doc).toContain('+ Enable logging; keep defaults');
+  expect(doc).toContain('initApp()\nrunChecks()');
+  expect(doc).toContain('curl https://example.test/$(git rev-parse HEAD)--user https://example.test/status');
+
+  // Attached `//` suffix and shell backslash-continuation `//` lines fail closed.
+  for (const shBody of [
+    '```sh\nexport SAMPLE_PASSWORD="prefix""part"//demo_sec_dispatch\n```',
+    '```sh\nexport SAMPLE_CREDENTIALS="prefix""part".path\\\n//demo_sec_dispatch\n```',
+  ]) {
+    const slashDoc = renderDispatchInputDocument({
+      parent: 4219,
+      lead_issue: 4213,
+      bundle_issues: [4213],
+      route_class: 'important_deep',
+      tier: 'high',
+      branch: 'feat/4213-harden-secret-patterns-v4',
+      claim_urls: [{ issue: 4213, url: 'https://github.com/o/r/issues/4213#issuecomment-1' }],
+      plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4213], holds: [], seat_limits: { worker: 4 } },
+      issues: [{ status: 'observed', issue: 4213, title: 'Slash suffix', body: shBody, comments: { truncated: false, comments: [] } }],
+      adr_paths: [],
+    });
+    expect(isHarnessOwnedDispatchInput(slashDoc, 4213)).toBe(true);
+    expect(slashDoc).not.toContain('demo_sec_dispatch');
+  }
+
+  // Unfinished in-fence constructs stay bounded by the closing fence and preserve Acceptance + Verification Commands.
+  for (const fenceBody of [
+    '## Do\n```python\nPASSWORD = (\n```\n\n## Acceptance\n- Verify: `bun run check:type`\nFinish with `)`.',
+    '## Do\n```sh\ncurl --user $(printf %s\n```\n\n## Acceptance\n- Verify: `bun run check:type`\nFinish with `)`.',
+    '## Do\n```sh\ncurl --user `echo demo_fence_dispatch \\\n```\n\n## Acceptance\n- Verify: `bun run check:type`',
+  ]) {
+    const fencedDoc = renderDispatchInputDocument({
+      parent: 4219,
+      lead_issue: 4213,
+      bundle_issues: [4213],
+      route_class: 'important_deep',
+      tier: 'high',
+      branch: 'feat/4213-harden-secret-patterns-v4',
+      claim_urls: [{ issue: 4213, url: 'https://github.com/o/r/issues/4213#issuecomment-1' }],
+      plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4213], holds: [], seat_limits: { worker: 4 } },
+      issues: [{ status: 'observed', issue: 4213, title: 'Fence boundary', body: fenceBody, comments: { truncated: false, comments: [] } }],
+      adr_paths: [],
+    });
+    expect(isHarnessOwnedDispatchInput(fencedDoc, 4213)).toBe(true);
+    expect(fencedDoc).not.toContain('demo_fence_dispatch');
+    expect(fencedDoc).toContain('\n```\n');
+    expect(fencedDoc).toContain('## Acceptance');
+    expect(fencedDoc).toContain('- #4213: `bun run check:type`');
+  }
+
+  // Container-relative fence indentation, word-attached shell quotes, JS context gate for shell suffixes, fence-bounded quoted assignments, and inline empty-assignment redaction preserve Acceptance.
+  for (const [label, body] of [
+    ['tab-indented ~~~ curl password', "## Do\n~~~sh\ncurl --user 'user:prefix\n\t~~~\ndemo_indent_dispatch' https://example.invalid\n~~~\n\n## Acceptance\n- Verify: `bun run check:type`"],
+    ['4-space ~~~ curl password', "## Do\n~~~sh\ncurl --user 'user:prefix\n    ~~~\ndemo_indent_dispatch' https://example.invalid\n~~~\n\n## Acceptance\n- Verify: `bun run check:type`"],
+    ['2-space root ~~~sh ignores 4-space inner ~~~', "## Do\nExample\n\n  ~~~sh\n  curl --user 'user:prefix\n    ~~~\n  demo_indent_dispatch' https://example.invalid\n  ~~~\n\n## Acceptance\n- Verify: `bun run check:type`"],
+    ['4-space indented code block not a fence opener', "## Do\nIndented example:\n\n    ~~~sh\n    curl --user 'user:prefix\n    ~~~\n    demo_indent_dispatch' https://example.invalid\n\n## Acceptance\n- Verify: `bun run check:type`"],
+    ['4-space list-nested js fence', '## Do\n- Config example:\n\n    ```js\n    PASSWORD = "base"\n      || "demo_indent_dispatch"\n    ```\n\n## Acceptance\n- Verify: `bun run check:type`'],
+    ['word-attached shell single quote backtick', "## Do\nprintf '%s' x'`'; PASSWORD=` printf %s demo_indent_dispatch`\n\n## Acceptance\n- Verify: `bun run check:type`"],
+    ['sh fence escaped semicolon suffix', '## Do\n```sh\nPASSWORD="prefix".segment\\;demo_indent_dispatch\n```\n\n## Acceptance\n- Verify: `bun run check:type`'],
+    ['python subscript # comment stays in fence', '## Do\n```python\nos.environ["PASSWORD"] = "demo_indent_dispatch"  # local test account\n```\n\n## Acceptance\n- Verify: `bun run check:type`'],
+    ['unclosed sh backslash quote LF stays in fence', '## Do\n```sh\nPASSWORD="demo_indent_dispatch\\\n```\n\n## Acceptance\n- Verify: `bun run check:type`'],
+    ['double-backtick inline empty assignment value', '## Do\nSet ``PASSWORD=`` demo_indent_dispatch\n\n## Acceptance\n- Verify: `bun run check:type`'],
+  ] as const) {
+    const indentDoc = renderDispatchInputDocument({
+      parent: 4219,
+      lead_issue: 4213,
+      bundle_issues: [4213],
+      route_class: 'important_deep',
+      tier: 'high',
+      branch: 'feat/4213-harden-secret-patterns-v5',
+      claim_urls: [{ issue: 4213, url: 'https://github.com/o/r/issues/4213#issuecomment-1' }],
+      plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4213], holds: [], seat_limits: { worker: 4 } },
+      issues: [{ status: 'observed', issue: 4213, title: label, body, comments: { truncated: false, comments: [] } }],
+      adr_paths: [],
+    });
+    expect(isHarnessOwnedDispatchInput(indentDoc, 4213), label).toBe(true);
+    expect(indentDoc, label).not.toContain('demo_indent_dispatch');
+    expect(indentDoc, label).toContain('## Acceptance');
+    expect(indentDoc, label).toContain('- #4213: `bun run check:type`');
+  }
+});

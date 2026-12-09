@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { extractOpenReviewPublishThreads, parseReviewPacket, planReview, renderReviewInputDocument, reviewGateSkip, reviewInputRelativePath, reviewPacket, type ReviewDecisionV1, type ReviewOpenThreadsStateV1, type ReviewSeat } from '../src/core/board/review';
+import { extractOpenReviewPublishThreads, parseReviewPacket, planReview, redactReviewInputText, renderReviewInputDocument, reviewGateSkip, reviewInputRelativePath, reviewPacket, type ReviewDecisionV1, type ReviewOpenThreadsStateV1, type ReviewSeat } from '../src/core/board/review';
 import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, runReview, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
 import { recordPluginSelection } from './helpers/install-ownership';
 import { shellQuote } from '../src/core/shell-quote';
@@ -22,6 +22,8 @@ import type { SeatRouteV1 } from '../src/core/board/seat-routing';
 import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/core/board/seats-settings';
 import { acceptance, carriedPassContext, confinedCarriedPasses, draftFastCheck, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, mediumCarriedPasses, resolveCarriedPassesForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/review-rules';
 import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
+import { redactAdvisorLine } from '../src/core/board/advisor-seat-redaction';
+import { projectReviewText } from '../src/core/operator/slack-review';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -2989,4 +2991,223 @@ test('readGhPullRequestBody and readGhIssueBody normalize null REST bodies to em
   expect(readGhIssueBody(withPayload({ title: 'Filled', body: 'Details' }), 10)).toEqual({ status: 'observed', issue: 10, title: 'Filled', body: 'Details' });
   expect(readGhIssueBody(withPayload({ title: 'Missing' }), 10)).toMatchObject({ status: 'unavailable', issue: 10 });
   expect(readGhIssueBody(withPayload({ title: 'Bad', body: ['nope'] }), 10)).toMatchObject({ status: 'unavailable', issue: 10 });
+});
+
+test('redactReviewInputText and renderReviewInputDocument enforce narrowed #4213 secret-patterns hardening without truncating Markdown Acceptance sections', () => {
+  const proseDoc = [
+    'Set `PASSWORD=` locally before testing.',
+    'Set ``PASSWORD=`` and `PASSWORD= ` locally too.',
+    'Run `bun run check:type` and check `NODE_ENV=test`.',
+    'const value = useEnv ? process.env["PASSWORD"] : "" // Leave empty',
+    'if (process.env["PASSWORD"] === undefined) return;',
+    'if os.environ["PASSWORD"] == "": pass',
+    '',
+    '    const PASSWORD = ""',
+    '      + ""',
+    '',
+    '- Restart',
+    '+ Enable logging; keep defaults',
+    '+ "quoted text"',
+    '+ `bun run check:type`',
+    'curl https://example.test/$(git rev-parse HEAD)--user https://example.test/status',
+    '',
+    '## Acceptance',
+    '`bun run check:type`',
+  ].join('\n');
+  const redactedProse = redactReviewInputText(proseDoc);
+  expect(redactedProse).toContain('Set ``PASSWORD=`` [REDACTED]');
+  expect(redactedProse).toContain('Run `bun run check:type` and check `NODE_ENV=test`.');
+  expect(redactedProse).toContain('process.env["PASSWORD"] : ""');
+  expect(redactedProse).toContain('- Restart');
+  expect(redactedProse).toContain('+ Enable logging; keep defaults');
+  expect(redactedProse).toContain('+ "quoted text"');
+  expect(redactedProse).toContain('curl https://example.test/$(git rev-parse HEAD)--user https://example.test/status');
+  expect(redactedProse).toContain('## Acceptance\n`bun run check:type`');
+
+  const secretBody = [
+    'Use `PASSWORD=`**demo_sec_review** and `PASSWORD="a"`demo_sec_review',
+    'PASSWORD=prefix\\\r\ndemo_sec_review',
+    'PASS\\\nWORD=demo_sec_review',
+    'os.environ["PASSWORD"] = "demo_sec_review"',
+    "process.env['PASSWORD'] = 'demo_sec_review'",
+    "PASSWORD = (\n  'prefix'\n  'demo_sec_review'\n)",
+    'PASSWORD = ""\n  + "ghp_abcdef1234567890demo_sec_review"',
+    'API_TOKEN = "ghp_"\n  + "abcdef1234567890demo_sec_review"',
+    'curl --proxy-\\\nuser $(printf %s u:demo_sec_review) https://svc.example/',
+    'curl $(curl --user $(printf %s user:demo_sec_review) ...) https://b.example/',
+    'curl $(echo --user admin:demo_sec_review) https://x',
+    'curl $( --user admin:demo_sec_review https://x',
+    "curl '--user'=$(printf %s user:demo_sec_review) https://svc.example/",
+    `curl $(echo x) -d 'curl --user user:demo_sec_review https://a' https://b`,
+    `curl -${'v'.repeat(128)}u user:demo_sec_review https://svc.example/`,
+    '',
+    '## Acceptance',
+    '`bun run check:type`',
+  ].join('\n');
+  expect(redactReviewInputText(secretBody)).not.toContain('demo_sec_review');
+  expect(redactReviewInputText(secretBody)).toContain('## Acceptance\n`bun run check:type`');
+
+  const rendered = renderReviewInputDocument({
+    pr: 4227,
+    round: 1,
+    head_sha: SHA,
+    closed_issues: [4213],
+    issue_reads: [{ status: 'observed', issue: 4213, title: 'Harden secret-patterns', body: `${proseDoc}\n\n${secretBody}` }],
+    pr_body: { status: 'observed', text: `${proseDoc}\n\n${secretBody}` },
+    required_check: { status: 'success', completed_at: '', contexts: [] },
+  });
+  expect(rendered).not.toContain('demo_sec_review');
+  expect(rendered).toContain('## Acceptance\n`bun run check:type`');
+  expect(rendered).toContain('curl https://example.test/$(git rev-parse HEAD)--user https://example.test/status');
+
+  // Unterminated triple-quoted values fail closed through EOF (or the next digest boundary).
+  expect(redactReviewInputText('PASSWORD = """\ndemo_sec_eof')).toBe('PASSWORD = [REDACTED]');
+  expect(redactReviewInputText("PASSWORD = '''\ndemo_sec_eof")).toBe('PASSWORD = [REDACTED]');
+  expect(redactReviewInputText('PASSWORD = """\ndemo_sec_eof\n   Recommendation: ok')).toBe('PASSWORD = [REDACTED]\n   Recommendation: ok');
+
+  // Round-1 gatekeeper P1 regressions: shell-quoted backticks, attached `//` suffix, and structured JS RHS continuations.
+  for (const [label, body, checkAccept] of [
+    ['inline-backtick-boundary whole value', "```sh\nprintf '%s' '`'; SAMPLE_PASSWORD=` printf %s demo_sec_r2`\n```\n\n## Acceptance\nVerify startup.", true],
+    ['inline-backtick-boundary quoted prefix', "```sh\nprintf '%s' '`'; SAMPLE_PASSWORD=\"a\"` printf %s demo_sec_r2`\n```\n\n## Acceptance\nVerify startup.", true],
+    ['shell-slash-suffix', '```sh\nexport SAMPLE_PASSWORD="prefix""part"//demo_sec_r2\n```', false],
+    ['shell-continuation-comment', '```sh\nexport SAMPLE_CREDENTIALS="prefix""part".path\\\n//demo_sec_r2\n```', false],
+    ['operator-adjacent-comment-continuation paren', '```js\nconst PASSWORD = ("a")+//\n  "demo_sec_r2"\n```\n\n## Acceptance\nVerify startup.', true],
+    ['operator-adjacent-comment-continuation string', '```js\nconst PASSWORD = "a"+//\n  "demo_sec_r2"\n```\n\n## Acceptance\nVerify startup.', true],
+    ['structured-rhs-continuation .concat', '```js\nconst SAMPLE_PASSWORD = "prefix" + "part"\n  .concat("demo_sec_r2");\n```\n\n## Acceptance\nVerify startup.', true],
+    ['structured-rhs-continuation + array/call/comment/logical/ternary', '```js\nconst SAMPLE_PASSWORD = "prefix" + "part"\n\n  // join\n  + getSecret("demo_sec_r2")\n  || ["demo_sec_r2"].join("");\n```\n\n## Acceptance\nVerify startup.', true],
+  ] as const) {
+    const rText = redactReviewInputText(body);
+    const rDoc = renderReviewInputDocument({
+      pr: 4227,
+      round: 2,
+      head_sha: SHA,
+      closed_issues: [4213],
+      issue_reads: [{ status: 'observed', issue: 4213, title: label, body }],
+      pr_body: { status: 'observed', text: body },
+      required_check: { status: 'success', completed_at: '', contexts: [] },
+    });
+    expect(rText, label).not.toContain('demo_sec_r2');
+    expect(rDoc, label).not.toContain('demo_sec_r2');
+    if (checkAccept) {
+      expect(rText, label).toContain('Verify startup.');
+      expect(rDoc, label).toContain('Verify startup.');
+    }
+  }
+  const nullishBody = '```js\nconst SAMPLE_PASSWORD = "prefix"\n  ?? "demo_sec_r2"\ninitApp()\nrunChecks()\n```\n\n## Acceptance\nVerify startup.';
+  const nullishText = redactReviewInputText(nullishBody);
+  expect(nullishText).not.toContain('demo_sec_r2');
+  expect(nullishText).toContain('initApp()\nrunChecks()\n```');
+  expect(nullishText).toContain('Verify startup.');
+
+  // PR #4228 P1-multiline-redaction-crosses-markdown-fences: unfinished in-fence constructs never consume Acceptance or PR Body sections.
+  const prTail = 'Finish with `)` and `"`.\n\nVerification completed locally.';
+  for (const [label, issueBody] of [
+    ['balanced paren in python fence', '## Do\n```python\nPASSWORD = (\n```\n\n## Acceptance\nRun the smoke test.'],
+    ['leading + paren in fence', '## Do\n```python\nPASSWORD = "a"\n  + (\n  "demo_fence_sec"\n```\n\n## Acceptance\nRun the smoke test.'],
+    ['js method continuation unclosed quote', '## Do\n```js\nconst PASSWORD = "a" + "b"\n  .concat("demo_fence_sec\n```\n\n## Acceptance\nRun the smoke test.'],
+    ['shell assignment $() in fence', '## Do\n```sh\nPASSWORD=$(echo demo_fence_sec\n```\n\n## Acceptance\nRun the smoke test.'],
+    ['curl separated --user $( in fence', '## Do\n```sh\ncurl --user $(printf %s\n  u:demo_fence_sec\n```\n\n## Acceptance\nRun the smoke test.'],
+    ['curl inline --user=$( in fence', '## Do\n```sh\ncurl --user=$(printf %s\n  u:demo_fence_sec\n```\n\n## Acceptance\nRun the smoke test.'],
+    ['curl short -u$( in fence', '## Do\n```sh\ncurl -u$(printf %s\n  u:demo_fence_sec\n```\n\n## Acceptance\nRun the smoke test.'],
+    ["curl quoted '--user'=$( in fence", "## Do\n```sh\ncurl '--user'=$(printf %s\n  u:demo_fence_sec\n```\n\n## Acceptance\nRun the smoke test."],
+    ['curl double-quoted "$( in fence', '## Do\n```sh\ncurl --user "$(printf %s\n  u:demo_fence_sec\n```\n\n## Acceptance\nRun the smoke test.'],
+    ['curl backtick \\ before closing ```', '## Do\n```sh\ncurl --user `echo demo_fence_sec \\\n```\n\n## Acceptance\nRun the smoke test.'],
+  ] as const) {
+    const pkt = renderReviewInputDocument({
+      pr: 4228,
+      round: 2,
+      head_sha: SHA,
+      closed_issues: [4213],
+      issue_reads: [{ status: 'observed', issue: 4213, title: label, body: issueBody }],
+      pr_body: { status: 'observed', text: prTail },
+      required_check: { status: 'success', completed_at: '', contexts: [] },
+    });
+    expect(pkt, label).not.toContain('demo_fence_sec');
+    expect(pkt, label).toContain('\n```\n');
+    expect(pkt, label).toContain('Run the smoke test.');
+    expect(pkt, label).toContain('## 2. PR Body');
+    expect(pkt, label).toContain('Verification completed locally.');
+  }
+  // Tab-indented / 4-space inner `~~~` does not close a 0-indent fence; 4-space list-nested fences stay tracked.
+  for (const [label, body, expectedKeep] of [
+    ['tab-indented ~~~ inside curl password', "~~~sh\ncurl --user 'user:prefix\n\t~~~\nfixture_value' https://example.invalid\n~~~", 'https://example.invalid'],
+    ['4-space ~~~ inside 0-indent curl password', "~~~sh\ncurl --user 'user:prefix\n    ~~~\nfixture_value' https://example.invalid\n~~~", 'https://example.invalid'],
+    ['4-space list-nested js fence fallback', '## Do\n- Config example:\n\n    ```js\n    PASSWORD = "base"\n      || "fixture_value"\n    ```\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+  ] as const) {
+    const pkt = renderReviewInputDocument({
+      pr: 4229,
+      round: 1,
+      head_sha: SHA,
+      closed_issues: [4213],
+      issue_reads: [{ status: 'observed', issue: 4213, title: label, body }],
+      pr_body: { status: 'observed', text: body },
+      required_check: { status: 'success', completed_at: '', contexts: [] },
+    });
+    expect(pkt, label).not.toContain('fixture_value');
+    expect(pkt, label).toContain(expectedKeep);
+  }
+  // Empty inline-code assignment followed by an HTML comment never skips scanning credentials inside the comment.
+  for (const [label, body] of [
+    ['inline empty assignment + secret in HTML comment', '## Do\nSet `PASSWORD=`<!-- API_KEY=fixture_value -->\n\n## Acceptance\nRun the smoke test.'],
+    ['inline empty assignment + secret in HTML comment with tail', '## Do\nSet `PASSWORD=`<!-- API_KEY=fixture_value --> tail\n\n## Acceptance\nRun the smoke test.'],
+    ['inline empty assignment + multiline secret in HTML comment', '## Do\nSet `PASSWORD=`<!--\nAPI_KEY=fixture_value\n-->\n\n## Acceptance\nRun the smoke test.'],
+  ] as const) {
+    expect(redactReviewInputText(body), label).not.toContain('fixture_value');
+    const pkt = renderReviewInputDocument({
+      pr: 4229,
+      round: 1,
+      head_sha: SHA,
+      closed_issues: [4213],
+      issue_reads: [{ status: 'observed', issue: 4213, title: label, body }],
+      pr_body: { status: 'observed', text: body },
+      required_check: { status: 'success', completed_at: '', contexts: [] },
+    });
+    expect(pkt, label).not.toContain('fixture_value');
+    expect(pkt, label).toContain('Run the smoke test.');
+  }
+  expect(redactReviewInputText('Set `PASSWORD=`<!-- note -->\n## Acceptance\n`bun run check:type`'))
+    .toBe('Set `PASSWORD=`<!-- note -->\n## Acceptance\n`bun run check:type`');
+
+  // PR #4229 Round-1 P1 regressions: container-relative fence indent, word-attached shell single quotes, JS context gate for shell suffixes, fence-bounded quoted assignments/continuations, and fail-closed inline empty-value detection.
+  for (const [label, body, keep] of [
+    ['2-space root ~~~sh ignores 4-space inner ~~~', "## Do\nExample\n\n  ~~~sh\n  curl --user 'u:prefix\n    ~~~\n  fixture_value' https://example.invalid\n  ~~~\n\n## Acceptance\nRun the smoke test.", 'https://example.invalid'],
+    ['4-space indented code block not a fence opener', "## Do\nIndented example:\n\n    ~~~sh\n    curl --user 'u:prefix\n    ~~~\n    fixture_value' https://example.invalid\n\n## Acceptance\nRun the smoke test.", 'https://example.invalid'],
+    ['word-attached shell single-quoted backtick', "## Do\nprintf '%s' x'`'; PASSWORD=` printf %s fixture_value`\n\n## Acceptance\nRun the smoke test.", 'Run the smoke test.'],
+    ['word-attached shell quote + quoted prefix', "## Do\nprintf '%s' x'`'; PASSWORD=\"prefix\"` printf %s fixture_value`\n\n## Acceptance\nRun the smoke test.", 'Run the smoke test.'],
+    ['blockquoted fence word-attached shell quote', "## Do\n> ```sh\n> printf '%s' x'`'; PASSWORD=` printf %s fixture_value`\n> ```\n\n## Acceptance\nRun the smoke test.", 'Run the smoke test.'],
+    ['sh fence escaped semicolon suffix', '## Do\n```sh\nPASSWORD="prefix".segment\\;fixture_value\n```\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['python subscript # comment stays in fence', '## Do\n```python\nos.environ["PASSWORD"] = "fixture_value"  # local test account\n```\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['python prefixed r literal # comment stays in fence', '## Do\n```python\nPASSWORD = r"fixture_value"  # local test account\n```\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['js subscript // comment stays in fence', '## Do\n```js\nprocess.env["PASSWORD"] = "fixture_value" // local test account\n```\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['js subscript /* */ comment stays in fence', '## Do\n```js\nprocess.env["PASSWORD"] = "fixture_value" /* local test account */\n```\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['split shell key # comment stays in fence', '## Do\n```sh\nPASS\\\nWORD="fixture_value"  # local test account\n```\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['unclosed sh backslash quote LF stays in fence', '## Do\n```sh\nPASSWORD="fixture_value\\\n```\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['unclosed sh backslash quote CRLF stays in fence', '## Do\r\n```sh\r\nPASSWORD="fixture_value\\\r\n```\r\n\r\n## Acceptance\r\nRun the smoke test.', 'Run the smoke test.'],
+    ['double-backtick inline empty assignment value', '## Do\nSet ``PASSWORD=`` fixture_value\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['double-backtick inline empty before multiline PASSPHRASE', '## Do\nSet ``PASSWORD=`` and set PASSPHRASE="line1_val\nfixture_value"\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['double-backtick inline empty before multiline curl', "## Do\nSet ``PASSWORD=`` and run curl --user 'u:line1_val\nfixture_value' https://example.invalid\n\n## Acceptance\nRun the smoke test.", 'Run the smoke test.'],
+    ['sh fence next-line .concat continuation', '## Do\n```sh\nPASSWORD = "prefix"\n  .concat("fixture_value")\n```\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['bash fence next-line || continuation', '## Do\n```bash\nPASSWORD = "prefix"\n  || "fixture_value"\n```\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['console fence next-line ?? continuation', '## Do\n```console\nPASSWORD = "prefix"\n  ?? "fixture_value"\n```\n\n## Acceptance\nRun the smoke test.', 'Run the smoke test.'],
+    ['sh fence node heredoc || continuation', "## Do\n```sh\nnode <<'JS'\nconst PASSWORD = \"\"\n  || \"fixture_value\";\nJS\n```\n\n## Acceptance\nRun the smoke test.", 'Run the smoke test.'],
+  ] as const) {
+    const pkt = renderReviewInputDocument({
+      pr: 4229,
+      round: 2,
+      head_sha: SHA,
+      closed_issues: [4213],
+      issue_reads: [{ status: 'observed', issue: 4213, title: label, body }],
+      pr_body: { status: 'observed', text: 'Verification completed locally.' },
+      required_check: { status: 'success', completed_at: '', contexts: [] },
+    });
+    expect(pkt, label).not.toContain('fixture_value');
+    expect(pkt, label).toContain(keep);
+    expect(pkt, label).toContain('## 2. PR Body');
+    expect(pkt, label).toContain('Verification completed locally.');
+  }
+  for (const inlineLine of ['Set `PASSWORD=` hunter2', 'Set ``PASSWORD=`` hunter2']) {
+    expect(redactReviewInputText(inlineLine)).not.toContain('hunter2');
+    expect(redactAdvisorLine(inlineLine, 4000, '[WITHHELD]')).toBe('[WITHHELD]');
+    expect(projectReviewText(inlineLine).state).not.toBe('shown');
+  }
 });
