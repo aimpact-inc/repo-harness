@@ -1456,6 +1456,9 @@ describe('notify relay', () => {
       'Set `PASSWORD=`<!--\nAPI_KEY=inner_val_r1 --> `example_val_r1`',
       'Set `PASSWORD="prefix"` `example_val_r1`',
       'Set ``PASSWORD="prefix"`` `example_val_r1`',
+      'Set `PASSWORD=""`example_val_r1',
+      'Set ``PASSWORD=""``example_val_r1',
+      'Set `PASSWORD=""`-example_val_r1',
       'Run `curl https://example.invalid --user user:example_val_r1`\n\n## Acceptance\nVerify.',
       'PASSWORD=$(printf %s part\\); printf %s example_val_r1)',
       'PASSWORD=$(case "$MODE" in dev) ;; prod) printf %s example_val_r1 ;; esac)',
@@ -1497,6 +1500,7 @@ describe('notify relay', () => {
       'PASSWORD=`a${'.repeat(4000),
       'os.environ["PASSWORD"]="";'.repeat(2000),
       '<!-- x --> PASSWORD=a; '.repeat(2000),
+      '`PASSWORD=""` '.repeat(4000),
     ]) {
       const t0 = performance.now();
       redactSecretAssignments(stress, prose);
