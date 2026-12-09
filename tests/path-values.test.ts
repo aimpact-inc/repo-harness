@@ -73,6 +73,36 @@ test('cycles fall back without changing an acyclic sibling', async () => {
   });
 });
 
+test('values and certain finish a ten-function parameter cycle with external inputs and an acyclic sibling', async () => {
+  const helpers = Array.from({ length: 10 }, (_, index) => {
+    const calls = [1, 2, 3].map(step => `f${(index + step) % 10}(p);`).join(' ');
+    const result = index === 0 ? `const result = flag ? p + '/suffix' : '${expectedPath}';` : '';
+    return `function f${index}(p: string${index === 5 ? " = '/default'" : ''}) { ${calls} ${result} }`;
+  });
+  await withEvaluator([...helpers, "f0('/input');"].join('\n'), evaluator => {
+    const result = evaluator.declarations[0]!.initializer;
+    const parameter = evaluator.calls[0]!.arguments[0];
+    const start = performance.now();
+    const candidates = evaluator.values(result);
+    const proven = evaluator.certain(result);
+    const inputs = evaluator.values(parameter);
+    expect(performance.now() - start).toBeLessThan(500);
+    expect(candidates).toEqual(['*/suffix', '/input/suffix', '/default/suffix', expectedPath]);
+    expect(proven).toBe(false);
+    expect(inputs).toEqual(['*', '/input', '/default']);
+  });
+});
+
+test('path operations inside a cycle contribute their external inputs to the shared summary', async () => {
+  await withEvaluator("const a = b + '/suffix'; const b = a; const derived = b + '/outside';", evaluator => {
+    const [operation, binding, derived] = evaluator.declarations.map(decl => decl.initializer);
+    expect(evaluator.values(binding)).toEqual(['*', '/suffix']);
+    expect(evaluator.values(operation)).toEqual(['*', '/suffix']);
+    expect(evaluator.certain(operation)).toBe(false);
+    expect(evaluator.values(derived)).toEqual(['*/outside', '/suffix/outside']);
+  });
+});
+
 for (const warm of [false, true]) {
   test(`depth cap applies with a ${warm ? 'warm' : 'cold'} cache`, async () => {
     await withEvaluator(sharedBindings(10), evaluator => {
