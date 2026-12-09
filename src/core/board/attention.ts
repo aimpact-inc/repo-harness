@@ -224,10 +224,10 @@ function a3(context: Context): void {
     const word = hcStatusClass(terminal.status);
     if (word !== 'blocked' && word !== 'error') continue;
     const isReview = REVIEW_SEATS.has(terminal.seat);
+    if (isReview && reviewSeatTerminalFinished(context.board, terminal)) continue;
     const pr = isReview && terminal.pr !== null
       ? context.board.pull_requests.find(entry => entry.number === terminal.pr)
       : undefined;
-    if (isReview && pr !== undefined && (pr.state !== 'open' || reviewRecordedAfterStatus(terminal, pr))) continue;
     if (terminal.status_ms === null) {
       skip(context, 'A3', 'status_time_missing', terminal.address);
     } else if (context.now - terminal.status_ms > A3_STUCK_MS) {
@@ -586,10 +586,28 @@ function a13(context: Context): void {
   }
 }
 
-function reviewRecordedAfterStatus(terminal: SeatTerminal, pr: BoardPullRequestV1): boolean {
+function reviewRecordedAfterStatus(
+  terminal: { readonly seat: string; readonly status_ms: number | null },
+  pr: Pick<BoardPullRequestV1, 'review_records'>,
+): boolean {
   if (terminal.status_ms === null || pr.review_records.status !== 'observed') return false;
   const recorded = pr.review_records[terminal.seat === 'reviewer' ? 'reviewer' : 'gatekeeper'];
   return recorded !== null && Date.parse(recorded) > terminal.status_ms;
+}
+
+/**
+ * Single source of truth shared by `A3` and immediate `seat_stuck` watcher notices:
+ * true when the review seat's PR is no longer open or already carries a review record
+ * from that seat after `status_ms`.
+ */
+export function reviewSeatTerminalFinished(
+  board: Pick<BoardV1, 'pull_requests'>,
+  terminal: { readonly seat: string; readonly pr: number | null; readonly status_ms: number | null },
+): boolean {
+  if (terminal.pr === null) return false;
+  const pr = board.pull_requests.find(entry => entry.number === terminal.pr);
+  if (pr === undefined) return false;
+  return pr.state !== 'open' || reviewRecordedAfterStatus(terminal, pr);
 }
 
 /**

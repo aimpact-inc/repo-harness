@@ -6492,9 +6492,19 @@ test('watch window --review: each start or refusal is a log line and an orchestr
 });
 
 test('watch window --review publishes PASS and sends each result on its completion tick', async () => {
-  const board = replay();
+  const baseBoard = replay();
   const hc = watchHc({ FAKE_TERMINALS: { t3: { status: { state: 'working' } } } });
   const start = REPLAY_NOW.getTime();
+  const samplePr = baseBoard.pull_requests[0]!;
+  const board: BoardV1 = {
+    ...baseBoard,
+    pull_requests: [
+      ...baseBoard.pull_requests,
+      { ...samplePr, number: 12, state: 'open', review_records: { status: 'observed', gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false } } },
+      { ...samplePr, number: 13, state: 'closed', review_records: { status: 'observed', gatekeeper: null, reviewer: null, head: { gatekeeper: false, reviewer: false } } },
+      { ...samplePr, number: 14, state: 'open', review_records: { status: 'observed', gatekeeper: new Date(start + 1_000).toISOString(), reviewer: null, head: { gatekeeper: true, reviewer: false } } },
+    ],
+  };
   let clock = start;
   const reads: string[] = [];
   const published: string[] = [];
@@ -6509,6 +6519,9 @@ test('watch window --review publishes PASS and sends each result on its completi
       { address: 't10', pr: 10, seat: 'gatekeeper', status: 'done', status_ms: clock },
       { address: 't11', pr: 11, seat: 'gatekeeper', status: 'done', status_ms: start },
       { address: 't12', pr: 12, seat: 'gatekeeper', status: clock === start ? 'error' : 'done', status_ms: clock === start ? start : start + REVIEW_COLLECT_TICK_MS },
+      // Closed PR (#13) and open PR with a newer review record (#14) share A3's finished predicate and emit no seat_stuck notice.
+      { address: 't13', pr: 13, seat: 'gatekeeper', status: 'error', status_ms: start },
+      { address: 't14', pr: 14, seat: 'gatekeeper', status: 'error', status_ms: start },
     ],
     read: (address, pr) => {
       reads.push(address);
@@ -6529,7 +6542,7 @@ test('watch window --review publishes PASS and sends each result on its completi
   };
   const input = {
     parent: 1474, deliver: true, log_path: attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: hc.root }), collect: () => board,
-    review_collect: () => ({ orchestrators: ['t3'], lines: collectFinishedReviews(ports, handled) }),
+    review_collect: (observed?: Pick<BoardV1, 'pull_requests'> | null) => ({ orchestrators: ['t3'], lines: collectFinishedReviews(ports, handled, observed) }),
     host: { ...hc.host, send: (address: string, text: string) => {
       if (text.startsWith('[rh-attention] #1474 P1 review:')) sent.push([clock - start, text]);
       return hc.host.send(address, text);
