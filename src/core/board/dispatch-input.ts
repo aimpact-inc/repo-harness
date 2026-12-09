@@ -287,66 +287,122 @@ function formatInlineCodeSpan(code: string): string {
 
 const redactField = (value: string): string => redactReviewInputText(value.replace(/\r\n?/gu, '\n'));
 
-const FENCE_OPEN_RE = /^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/u;
-const BACKTICK_FENCE_CLOSE_RE = /^ {0,3}(`{3,})[ \t]*$/u;
-const TILDE_FENCE_CLOSE_RE = /^ {0,3}(~{3,})[ \t]*$/u;
-// Column-0 top-level ATX headings only so indented `#` lines inside prose YAML block scalars stay in their enclosing section.
-const TOP_LEVEL_ATX_HEADING_RE = /^#{1,6}(?:[ \t]|$)/u;
+const FENCE_OPEN_RE = /^( {0,3})(?:(`{3,})[^`]*|(~{3,}).*)$/u;
+const BACKTICK_FENCE_CLOSE_RE = /^( {0,3})(`{3,})[ \t]*$/u;
+const TILDE_FENCE_CLOSE_RE = /^( {0,3})(~{3,})[ \t]*$/u;
 
-function redactProseSections(proseLines: readonly string[]): string {
-  const sections: string[] = [];
-  let current: string[] = [];
-  const flush = (): void => {
-    if (current.length === 0) return;
-    sections.push(redactReviewInputText(current.join('\n')));
-    current = [];
-  };
-  for (const line of proseLines) {
-    if (TOP_LEVEL_ATX_HEADING_RE.test(line) && current.length > 0) flush();
-    current.push(line);
-  }
-  flush();
-  return sections.join('\n');
+function makeProbeSentinel(text: string): string {
+  let token = 'RHPROBE0';
+  while (text.includes(token)) token += 'X';
+  return token;
 }
 
 /**
- * Segment Markdown strictly by CommonMark fenced code blocks (backtick or tilde fences, 0–3 leading spaces) and
- * top-level ATX headings outside fences, delegating all secret redaction to canonical `redactReviewInputText`.
- * Closing fences stay verbatim so an empty assignment inside a fence cannot consume the closing delimiter (#4213).
+ * Redact an issue body strictly via canonical `redactReviewInputText` while preserving Markdown fenced code-block
+ * closing delimiters ONLY when canonical redaction confirms the fence lies outside any enclosing or outgoing
+ * multiline secret value (so an empty assignment inside a fence cannot consume its closing delimiter under #4213).
  */
 function redactMarkdownField(text: string): string {
-  const lines = text.replace(/\r\n?/gu, '\n').split('\n');
+  const normalized = text.replace(/\r\n?/gu, '\n');
+  const lines = normalized.split('\n');
+  const maxBtCloseAfter = new Int32Array(lines.length);
+  const maxTildeCloseAfter = new Int32Array(lines.length);
+  let maxBt = 0;
+  let maxTilde = 0;
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    maxBtCloseAfter[i] = maxBt;
+    maxTildeCloseAfter[i] = maxTilde;
+    const bt = BACKTICK_FENCE_CLOSE_RE.exec(lines[i]!);
+    if (bt !== null && bt[2]!.length > maxBt) maxBt = bt[2]!.length;
+    const ti = TILDE_FENCE_CLOSE_RE.exec(lines[i]!);
+    if (ti !== null && ti[2]!.length > maxTilde) maxTilde = ti[2]!.length;
+  }
+  if (maxBt === 0 && maxTilde === 0) return redactReviewInputText(normalized);
+
+  const sentinel = makeProbeSentinel(normalized);
+  let probeBudget = Math.max(262_144, normalized.length * 32);
+  const probeRedact = (sample: string): string | null => {
+    if (sample.length > probeBudget) { probeBudget = 0; return null; }
+    probeBudget -= sample.length;
+    return redactReviewInputText(sample);
+  };
+  const redactsSentinel = (sample: string): boolean => {
+    const res = probeRedact(sample);
+    return res === null || !res.includes(sentinel);
+  };
+  const carriesSecretIntoLine = (prefix: string, nextIndent: string): boolean =>
+    prefix.trim().length > 0 && (
+      redactsSentinel(`${prefix}\n${nextIndent}${sentinel}`)
+      || redactsSentinel(`${prefix}\n${nextIndent}${sentinel}"`)
+      || redactsSentinel(`${prefix}\n${nextIndent}${sentinel}'`)
+      || redactsSentinel(`${prefix}\n${nextIndent}${sentinel}\``)
+      || redactsSentinel(`${prefix}\n${sentinel}\n-----END PRIVATE KEY-----`)
+    );
+  const carriesSecretPastFence = (interior: string, redactedInterior: string, closeIndent: string): boolean => {
+    if (interior.trim().length === 0) return false;
+    const absorbs = (suffix: string): boolean => {
+      const res = probeRedact(`${interior}\n${suffix}`);
+      return res === null || (!res.includes(sentinel) && !res.startsWith(`${redactedInterior}\n`));
+    };
+    return (
+      absorbs(`${closeIndent}${sentinel}`)
+      || absorbs(`${closeIndent}${sentinel}"`)
+      || absorbs(`${closeIndent}${sentinel}'`)
+      || absorbs(`${closeIndent}${sentinel}\``)
+      || redactsSentinel(`${interior}\nrh_probe_key: ${sentinel}`)
+      || redactsSentinel(`${interior}\n\n${sentinel}\n-----END PRIVATE KEY-----`)
+    );
+  };
+
   const out: string[] = [];
   let prose: string[] = [];
   const flushProse = (): void => {
     if (prose.length === 0) return;
-    out.push(redactProseSections(prose));
+    out.push(redactReviewInputText(prose.join('\n')));
     prose = [];
   };
+
   for (let i = 0; i < lines.length; i += 1) {
+    if (probeBudget === 0) { prose.push(...lines.slice(i)); break; }
     const line = lines[i]!;
     const open = FENCE_OPEN_RE.exec(line);
     if (open === null) { prose.push(line); continue; }
-    flushProse();
-    const fence = open[1] ?? open[2]!;
-    const fenceEnd = line.indexOf(fence) + fence.length;
-    const closeRe = fence[0] === '`' ? BACKTICK_FENCE_CLOSE_RE : TILDE_FENCE_CLOSE_RE;
-    out.push(line.slice(0, fenceEnd) + redactReviewInputText(line.slice(fenceEnd)));
-    const interior: string[] = [];
-    let closed = false;
-    while (i + 1 < lines.length) {
-      i += 1;
-      const candidate = lines[i]!;
-      const closeMatch = closeRe.exec(candidate);
-      if (closeMatch !== null && closeMatch[1]!.length >= fence.length) {
-        if (interior.length > 0) out.push(redactReviewInputText(interior.join('\n')));
-        out.push(candidate);
-        closed = true;
-        break;
-      }
-      interior.push(candidate);
+    const openIndent = open[1]!;
+    const fence = open[2] ?? open[3]!;
+    const isBacktick = fence[0] === '`';
+    if ((isBacktick ? maxBtCloseAfter[i]! : maxTildeCloseAfter[i]!) < fence.length) {
+      prose.push(line);
+      continue;
     }
-    if (!closed && interior.length > 0) out.push(redactReviewInputText(interior.join('\n')));
+    const closeRe = isBacktick ? BACKTICK_FENCE_CLOSE_RE : TILDE_FENCE_CLOSE_RE;
+    let closeIdx = -1;
+    let closeIndent = '';
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const m = closeRe.exec(lines[j]!);
+      if (m !== null && m[2]!.length >= fence.length) { closeIdx = j; closeIndent = m[1]!; break; }
+    }
+    if (closeIdx === -1) { prose.push(line); continue; }
+    const prefix = prose.join('\n');
+    const fenceEnd = openIndent.length + fence.length;
+    const openInfo = line.slice(fenceEnd);
+    const interior = lines.slice(i + 1, closeIdx).join('\n');
+    if (
+      carriesSecretIntoLine(prefix, openIndent)
+      || (openInfo.trim().length > 0 && (carriesSecretIntoLine(openInfo, '') || carriesSecretIntoLine(line, `${openIndent} `)))
+    ) {
+      prose.push(line);
+      continue;
+    }
+    const redactedInterior = closeIdx > i + 1 ? redactReviewInputText(interior) : '';
+    if (carriesSecretPastFence(interior, redactedInterior, closeIndent)) {
+      prose.push(line);
+      continue;
+    }
+    flushProse();
+    out.push(line.slice(0, fenceEnd) + redactReviewInputText(openInfo));
+    if (closeIdx > i + 1) out.push(redactedInterior);
+    out.push(lines[closeIdx]!);
+    i = closeIdx;
   }
   flushProse();
   return out.join('\n');

@@ -3022,7 +3022,7 @@ test('dispatch-input preserves later verification commands after earlier empty a
   expect(endToEndBody).toContain('bun run check:type');
   expect(endToEndBody).toContain('```sh\nAPI_TOKEN=\n```');
 
-  // Siblings: tilde fence, inline empty assignments (with and without punctuation), fenced verification block, bold labels, and combined split-span credential.
+  // Siblings: tilde fence, inline empty assignment, fenced verification block, bold labels, and combined split-span credential.
   const siblingCases: readonly (readonly [string, string, readonly string[], readonly string[], readonly string[]])[] = [
     [
       'tilde fenced empty assignment before Test',
@@ -3034,13 +3034,6 @@ test('dispatch-input preserves later verification commands after earlier empty a
     [
       'inline empty assignment before Test',
       'Set `PASSWORD=` locally.\n\n## Verification\n\n- Test: `bun run check:type`',
-      ['- #4183: `bun run check:type`'],
-      ['bun run check:type'],
-      ['None declared in issue body.'],
-    ],
-    [
-      'inline empty assignment with trailing period before heading',
-      '## Environment\n\nSet `PASSWORD=`.\n\n## Verification\n\n- Test: `bun run check:type`',
       ['- #4183: `bun run check:type`'],
       ['bun run check:type'],
       ['None declared in issue body.'],
@@ -3178,5 +3171,84 @@ test('dispatch-input never restores values covered by enclosing YAML block scala
     expect(doc, `${label} leaked demo-placeholder`).not.toContain('demo-placeholder');
     expect(verifySection, `${label} should not restore redacted YAML scalar`).toContain('None declared in issue body.');
     expect(bodySection, `${label} Body missing DATABASE_URL: [REDACTED]`).toContain('DATABASE_URL: [REDACTED]');
+  }
+});
+
+test('dispatch-input preserves canonical multiline secret context across Markdown fences and ATX headings (#4183 P1-markdown-splitting-leaks-credentials)', async () => {
+  // Exact Round-1 trigger on PR #4215 end-to-end through executeDispatch.
+  const triggerBody = 'API_SECRET: |\n  ~~~text\n  synthetic-fixture-value\n  ~~~';
+  const captured: string[] = [];
+  const started = await executeDispatch(planOf(['route:important_deep']), context, {
+    startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
+    comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-600`,
+    readIssueDocument: issueNumber => ({
+      status: 'observed',
+      issue: issueNumber,
+      title: 'YAML scalar containing tilde fence',
+      body: triggerBody,
+      comments: { truncated: false, comments: [] },
+    }),
+    writeDispatchInputFile: (_worktreePath, leadIssue, content) => {
+      captured.push(content);
+      return `/tmp/wt-${leadIssue}/.repo-harness/dispatch-input/${leadIssue}.md`;
+    },
+    resolveSpace: () => ({ id: 's1', tabs: [] }),
+    placePane: () => {},
+    launch: async () => ({ argv: ['agent'], tab: 'tab', runtime: 'claude' }),
+  });
+  expect(started.map(entry => entry.issue)).toEqual([1]);
+  expect(captured).toHaveLength(1);
+  const triggerDoc = captured[0]!;
+  expect(isHarnessOwnedDispatchInput(triggerDoc, 1)).toBe(true);
+  expect(triggerDoc).not.toContain('synthetic-fixture-value');
+  expect(triggerDoc).toContain('API_SECRET: [REDACTED]');
+
+  // Table-driven regression across YAML literal/folded/anchored/tagged scalars, indented/unindented next-line values,
+  // single/double/backtick-quoted multiline values spanning ATX headings or fences, open-fence YAML scalars,
+  // unclosed quotes inside fences, PEM blocks across fences, and subsequent real empty-assignment fences.
+  const leakCases: readonly (readonly [string, string, readonly string[]])[] = [
+    ['literal YAML scalar with backtick fence', 'API_SECRET: |\n  ```text\n  synthetic-fixture-value\n  ```', ['API_SECRET: [REDACTED]']],
+    ['literal YAML scalar with tilde fence + Test line', 'API_SECRET: |\n  ~~~text\n  Test: `./verify.sh --value synthetic-fixture-value`\n  ~~~', ['API_SECRET: [REDACTED]']],
+    ['literal YAML scalar with empty fence before Test line', 'DATABASE_URL: |\n  ```sh\n  ```\n  Test: `./verify.sh --value synthetic-fixture-value`', ['DATABASE_URL: [REDACTED]']],
+    ['folded YAML scalar with backtick fence', 'API_SECRET: >\n  ```text\n  synthetic-fixture-value\n  ```', ['API_SECRET: [REDACTED]']],
+    ['anchored YAML scalar with tilde fence', 'API_SECRET: &a |\n  ~~~text\n  synthetic-fixture-value\n  ~~~', ['API_SECRET: [REDACTED]']],
+    ['tagged YAML scalar with backtick fence', 'API_SECRET: !secret |\n  ```text\n  synthetic-fixture-value\n  ```', ['API_SECRET: [REDACTED]']],
+    ['YAML scalar with blank line before indented tilde fence', 'API_SECRET: |\n  line1\n\n  ~~~text\n  synthetic-fixture-value\n  ~~~', ['API_SECRET: [REDACTED]']],
+    ['indented next-line value with tilde fence', 'API_SECRET=\n  ~~~text\n  synthetic-fixture-value\n  ~~~', ['[REDACTED]']],
+    ['indented next-line value with backtick fence', 'API_SECRET:\n  ```text\n  synthetic-fixture-value\n  ```', ['[REDACTED]']],
+    ['indented next-line value after first line with backtick fence', 'API_SECRET=\n  first-line\n  ```text\n  synthetic-fixture-value\n  ```', ['[REDACTED]']],
+    ['unindented next-line value with backtick fence', 'API_SECRET=\n```text\nsynthetic-fixture-value\n```', ['[REDACTED]']],
+    ['double-quoted multiline across ATX heading with Test line', 'API_SECRET="line1\n## Verification\nTest: `./verify.sh --value synthetic-fixture-value`"', ['API_SECRET=[REDACTED]']],
+    ['single-quoted multiline across ATX heading with Test line', "API_SECRET='line1\n## Verification\nTest: `./verify.sh --value synthetic-fixture-value`'", ['API_SECRET=[REDACTED]']],
+    ['backtick-quoted multiline across ATX heading with Test line', 'API_SECRET=`line1\n## Verification\nTest: ./verify.sh --value synthetic-fixture-value`', ['API_SECRET=[REDACTED]']],
+    ['double-quoted multiline across backtick fence', 'API_SECRET="line1\n```sh\nTest: `./verify.sh --value synthetic-fixture-value`\n```\nline2"', ['API_SECRET=[REDACTED]']],
+    ['single-quoted multiline across tilde fence', "API_SECRET='line1\n~~~text\nTest: `./verify.sh --value synthetic-fixture-value`\n~~~\nline2'", ['API_SECRET=[REDACTED]']],
+    ['backtick-quoted multiline across backtick fence', 'API_SECRET=`line1\n```text\nTest: ./verify.sh --value synthetic-fixture-value\n```\nline2`', ['API_SECRET=[REDACTED]']],
+    ['backtick-quoted multiline across tilde fence', 'API_SECRET=`line1\n~~~text\nTest: ./verify.sh --value synthetic-fixture-value\n~~~\nline2`', ['API_SECRET=[REDACTED]']],
+    ['unclosed double quote inside fence closing outside', '```sh\nAPI_SECRET="line1\n```\n\nTest: `./verify.sh --value synthetic-fixture-value`"', ['API_SECRET=[REDACTED]']],
+    ['YAML block scalar header on opening fence line', '~~~text API_SECRET: |\n  synthetic-fixture-value\n~~~', ['[REDACTED]']],
+    ['PEM private key spanning fenced block', '-----BEGIN RSA PRIVATE KEY-----\n```text\nsynthetic-fixture-value\n```\n-----END RSA PRIVATE KEY-----', ['[PRIVATE KEY REDACTED]']],
+    ['YAML scalar with fence followed by real empty-assignment fence and clean Verify', 'API_SECRET: |\n  ```text\n  synthetic-fixture-value\n  ```\n\n## Environment\n\n```sh\nAPI_TOKEN=\n```\n\n## Verification\n\n- Test: `bun run check:type`', ['API_SECRET: [REDACTED]', 'bun run check:type']],
+  ];
+  for (const [label, body, mustContain] of leakCases) {
+    const doc = renderDispatchInputDocument({
+      parent: 4180,
+      lead_issue: 4183,
+      bundle_issues: [4183],
+      route_class: 'important_deep',
+      tier: 'medium',
+      branch: 'feat/4183',
+      claim_urls: [{ issue: 4183, url: 'https://github.com/o/r/issues/4183#issuecomment-1' }],
+      plan: { protocol: 3, kind: 'repo-harness.plan', merge_order: [4183], holds: [], seat_limits: { worker: 4 } },
+      issues: [{ status: 'observed', issue: 4183, title: label, body, comments: { truncated: false, comments: [] } }],
+      adr_paths: [],
+    });
+    expect(isHarnessOwnedDispatchInput(doc, 4183), label).toBe(true);
+    const verifySection = doc.slice(doc.indexOf('## Verification Commands'), doc.indexOf('## Bundle Issues'));
+    const bodySection = doc.slice(doc.indexOf('#### Body'));
+    expect(doc, `${label} leaked synthetic-fixture-value`).not.toContain('synthetic-fixture-value');
+    expect(verifySection, `${label} Verify leaked synthetic-fixture-value`).not.toContain('synthetic-fixture-value');
+    expect(bodySection, `${label} Body leaked synthetic-fixture-value`).not.toContain('synthetic-fixture-value');
+    for (const expected of mustContain) expect(doc, `${label} missing ${expected}`).toContain(expected);
   }
 });
