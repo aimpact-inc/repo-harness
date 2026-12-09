@@ -855,7 +855,7 @@ describe('No Harness / Lite / Strict benchmark authority', () => {
     const manifest = loadHarnessScenarioManifest('evals/harness/regressions.json');
     expect(manifest.protocol).toBe('repo-harness-profile-benchmark/scenarios/v1');
     expect(manifest.seed).toBe('evals/fixtures/harness-regressions');
-    expect(manifest.profiles).toEqual([...STANDARD_BENCHMARK_PROFILES]);
+    expect(manifest.profiles).toEqual([...BENCHMARK_PROFILES]);
     expect(manifest.scenarios.map((scenario) => scenario.id)).toEqual([
       'single-authority-reuse',
       'no-compatibility-fallback',

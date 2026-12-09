@@ -20,6 +20,7 @@ import {
 import { preflightGlobalContextRefresh } from '../src/cli/installer/global-context';
 import { readSegmentedLog } from '../src/effects/segmented-log';
 import { dispatchInputRelativePath, isHarnessOwnedDispatchInput, renderDispatchInputDocument } from '../src/core/board/dispatch-input';
+import { MODEL_CATALOG } from '../src/core/board/model-catalog';
 import { claudeLaunch } from '../src/core/board/seat-launch-runtimes';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
 import { MAGPIE_EXTENSION_PATH } from '../src/core/board/seat-pool';
@@ -36,7 +37,7 @@ export type BenchmarkProfile = (typeof BENCHMARK_PROFILES)[number];
 export const ABLATION_PROFILES = ['without-rule', 'with-rule'] as const;
 export type AblationProfile = (typeof ABLATION_PROFILES)[number];
 export type BenchmarkArmProfile = BenchmarkProfile | AblationProfile;
-export const BENCHMARK_PROVIDERS = ['codex', 'claude', 'pi'] as const;
+export const BENCHMARK_PROVIDERS = ['codex', 'claude', 'pi', 'pi-light'] as const;
 export type BenchmarkProvider = (typeof BENCHMARK_PROVIDERS)[number];
 export const BENCHMARK_WALL_TIME_BUDGET_MS = 50 * 60 * 1000;
 export const BENCHMARK_MAX_CONCURRENCY = 2;
@@ -51,6 +52,13 @@ let PRESERVE_EXPENSIVE_RUN_LOCK = false;
 const SOL_MODEL = 'gpt-6.2-sol';
 const COMPARISON_EFFORT = 'high';
 const PI_PROVIDER = 'magpie';
+const WORKER_LIGHT_ROUTE = MODEL_CATALOG['glm-5.3-flash'].magpie;
+if (!WORKER_LIGHT_ROUTE || WORKER_LIGHT_ROUTE.runtime !== 'pi' || !WORKER_LIGHT_ROUTE.model.includes('/')) {
+  throw new Error('MODEL_CATALOG glm-5.3-flash magpie route is missing or malformed');
+}
+const WORKER_LIGHT_SLASH = WORKER_LIGHT_ROUTE.model.indexOf('/');
+const PI_LIGHT_PROVIDER = WORKER_LIGHT_ROUTE.model.slice(0, WORKER_LIGHT_SLASH);
+const PI_LIGHT_MODEL = WORKER_LIGHT_ROUTE.model.slice(WORKER_LIGHT_SLASH + 1);
 
 const PROVIDER_INVOCATION_SCHEMA = {
   codex: {
@@ -75,7 +83,23 @@ const PROVIDER_INVOCATION_SCHEMA = {
     ],
     no_harness: ['--no-skills', '--no-context-files'],
   },
+  'pi-light': {
+    common: [
+      '--mode', 'json', '--no-session', '--no-extensions', '--no-prompt-templates', '--no-mcp',
+      '--provider', PI_LIGHT_PROVIDER, '--model', PI_LIGHT_MODEL,
+      ...(WORKER_LIGHT_ROUTE.effort ? ['--thinking', WORKER_LIGHT_ROUTE.effort] : []),
+    ],
+    no_harness: ['--no-skills', '--no-context-files'],
+  },
 } as const;
+
+function isPiProvider(provider: BenchmarkProvider): provider is 'pi' | 'pi-light' {
+  return provider === 'pi' || provider === 'pi-light';
+}
+
+function providerBinary(provider: BenchmarkProvider): 'codex' | 'claude' | 'pi' {
+  return isPiProvider(provider) ? 'pi' : provider;
+}
 
 const OPUS_WORKER = DEFAULT_SEATS_CONFIG['worker-opus'];
 const DISPATCH_ISSUE = 1;
@@ -285,40 +309,48 @@ function parseArgs(argv: string[]): CliOptions {
       standaloneSelection = true;
       const value = argv[++index] ?? '';
       if (value !== 'all' && !BENCHMARK_PROFILES.includes(value as BenchmarkProfile)) {
-        throw new Error(`invalid profile: ${value}`);
+        throw new BenchmarkUsageError(`invalid profile: ${value}`);
       }
       if (value !== 'all') options.profile!.push(value as BenchmarkProfile);
     } else if (arg === '--provider') {
       standaloneSelection = true;
       const value = argv[++index] ?? '';
-      if (!BENCHMARK_PROVIDERS.includes(value as BenchmarkProvider)) throw new Error(`invalid provider: ${value}`);
+      if (!BENCHMARK_PROVIDERS.includes(value as BenchmarkProvider)) {
+        throw new BenchmarkUsageError(`invalid provider: ${value}`);
+      }
       options.provider = value as BenchmarkProvider;
     } else if (arg === '--scenario') {
       const value = argv[++index] ?? '';
       if (value !== 'all') options.scenario.push(value);
     } else if (arg === '--ablation-rule') {
       const value = argv[++index];
-      if (!value || value.trim().length === 0) throw new Error('missing value for --ablation-rule');
+      if (!value || value.trim().length === 0) throw new BenchmarkUsageError('missing value for --ablation-rule');
       options.ablationRule = value;
     }
-    else if (arg === '--manifest') options.manifest = resolve(argv[++index] ?? '');
+    else if (arg === '--manifest') {
+      const value = argv[++index];
+      if (!value || value.trim().length === 0) throw new BenchmarkUsageError('missing value for --manifest');
+      options.manifest = resolve(value);
+    }
     else if (arg === '--report') {
-      options.report = resolve(argv[++index] ?? '');
+      const value = argv[++index];
+      if (!value || value.trim().length === 0) throw new BenchmarkUsageError('missing value for --report');
+      options.report = resolve(value);
       reportSpecified = true;
     }
-    else throw new Error(`unknown argument: ${arg}`);
+    else throw new BenchmarkUsageError(`unknown argument: ${arg}`);
   }
   if (options.compare && (standaloneSelection || options.ablationRule !== undefined || options.regradeExisting)) {
     throw new BenchmarkUsageError('--compare cannot be combined with --provider, --profile, --ablation-rule, or --regrade-existing');
   }
   if (options.regradeExisting && options.ablationRule !== undefined) {
-    throw new Error('--ablation-rule cannot be combined with --regrade-existing; pass --report <path> to select an existing ablation report');
+    throw new BenchmarkUsageError('--ablation-rule cannot be combined with --regrade-existing; pass --report <path> to select an existing ablation report');
   }
   if (!reportSpecified) {
     if (options.regradeExisting && !isDefaultManifestPath(options.manifest)) {
-      throw new Error('--regrade-existing with a non-default manifest requires --report <path> to select an existing report');
+      throw new BenchmarkUsageError('--regrade-existing with a non-default manifest requires --report <path> to select an existing report');
     }
-    options.report = options.compare || options.provider === 'pi' || options.profile?.includes('slim-worker')
+    options.report = options.compare || isPiProvider(options.provider ?? 'codex') || options.profile?.includes('slim-worker')
       ? join(IMPLICIT_RUNS_DIR, `worker-profile-comparison-${defaultImplicitInvocationId()}.json`)
       : defaultReportPathForOptions(options.manifest, options.ablationRule);
   }
@@ -908,7 +940,7 @@ function workspaceEvidenceHash(workspace: string, baselineRevision?: string): st
 export function noHarnessIsolation(provider: BenchmarkProvider, profile: BenchmarkArmProfile, jsonl: string, hookCount: number): BenchmarkRunRecord['no_harness_isolation'] {
   if (profile !== 'no-harness') return 'not_applicable';
   if (hookCount !== 0) return 'failed';
-  if (provider === 'codex' || provider === 'pi') return 'passed';
+  if (provider === 'codex' || isPiProvider(provider)) return 'passed';
   for (const line of jsonl.split('\n')) {
     try {
       const event = JSON.parse(line) as Record<string, unknown>;
@@ -1060,7 +1092,7 @@ function projectHarnessBase(
 ): void {
   if (profile === 'no-harness') return;
   if (!runtimeArtifact) throw new Error(`benchmark runtime artifact missing for profile: ${profile}`);
-  const env = provider === 'pi'
+  const env = isPiProvider(provider)
     ? { ...isolatedHarnessEnvironment(hostRoot), PI_CODING_AGENT_DIR: join(hostRoot, '.pi/agent') }
     : isolatedHarnessEnvironment(hostRoot);
   const installedCli = installBenchmarkRuntimeArtifact(runtimeArtifact, hostRoot);
@@ -1069,7 +1101,7 @@ function projectHarnessBase(
   const selection = profile === 'adaptive-lite' ? ['--no-plugins'] : [];
   assertBenchmarkRuntimeArtifactUnchanged(runtimeArtifact);
   run(installedCli, [
-    'install', ...selection, '--target', provider === 'pi' ? 'both' : provider,
+    'install', ...selection, '--target', provider === 'pi' || provider === 'pi-light' ? 'both' : provider,
     '--no-cli', '--no-external-skills', '--json',
   ], workspace, env);
   run('git', ['add', '.'], workspace, env);
@@ -1398,7 +1430,7 @@ export function computeCodexAblationProjectDocMaxBytes(treatmentDocBytes: number
 function projectDryRunFreshHomeGlobalRules(root: string, provider: BenchmarkProvider): string | null {
   // Mirror projectHarnessBase (`rh install ... --target <provider>` without --report-language on a fresh HOME).
   const freshHome = join(tmpdir(), `repo-harness-dry-run-fresh-home-${randomUUID()}`);
-  const plan = preflightGlobalContextRefresh(root, freshHome, [provider], undefined);
+  const plan = preflightGlobalContextRefresh(root, freshHome, [providerBinary(provider)], undefined);
   const filePlan = plan.files[0];
   return filePlan && filePlan.outcome === 'write' ? filePlan.block : null;
 }
@@ -1980,8 +2012,12 @@ export function claudeBenchmarkCommand(
   return ['claude', ...args];
 }
 
-function benchmarkPiExtension(): string {
+function assertPiBinary(): void {
   if (!Bun.which('pi')) throw new BenchmarkUsageError('Pi binary not found on PATH');
+}
+
+function benchmarkPiExtension(): string {
+  assertPiBinary();
   const agentDirectory = piAgentDir(process.env.HOME ?? process.env.USERPROFILE ?? '');
   const extension = join(agentDirectory, MAGPIE_EXTENSION_PATH);
   if (!lstatSync(extension, { throwIfNoEntry: false })?.isFile()) {
@@ -1990,11 +2026,19 @@ function benchmarkPiExtension(): string {
   return extension;
 }
 
-function piBenchmarkCommand(profile: BenchmarkArmProfile, home: string, prompt: string, extension?: string): string[] {
-  const args: string[] = [...PROVIDER_INVOCATION_SCHEMA.pi.common];
-  if (profile === 'no-harness') args.push(...PROVIDER_INVOCATION_SCHEMA.pi.no_harness);
+function piBenchmarkCommand(
+  provider: 'pi' | 'pi-light',
+  profile: BenchmarkArmProfile,
+  home: string,
+  prompt: string,
+  extension?: string,
+): string[] {
+  const schema = PROVIDER_INVOCATION_SCHEMA[provider];
+  const args: string[] = [...schema.common];
+  if (profile === 'no-harness') args.push(...schema.no_harness);
   else args.push('-e', join(home, '.bun/install/global/node_modules/repo-harness/src/pi/extension.ts'));
-  args.push('-e', extension ?? `<pi-agent-dir>/${MAGPIE_EXTENSION_PATH}`, prompt);
+  if (provider === 'pi') args.push('-e', extension ?? `<pi-agent-dir>/${MAGPIE_EXTENSION_PATH}`);
+  args.push(prompt);
   return ['pi', ...args];
 }
 
@@ -2013,7 +2057,8 @@ function benchmarkCommand(
   switch (provider) {
     case 'claude': return claudeBenchmarkCommand(profile, hostRoot, prompt, options.comparison);
     case 'codex': return codexBenchmarkCommand(profile, workspace, prompt, codexProjectDocMaxBytes, options.comparison);
-    case 'pi': return piBenchmarkCommand(profile, hostRoot, prompt, options.piExtension);
+    case 'pi':
+    case 'pi-light': return piBenchmarkCommand(provider, profile, hostRoot, prompt, options.piExtension);
   }
 }
 
@@ -2198,7 +2243,12 @@ export function piProviderUsage(jsonl: string): ProviderUsage {
   };
 }
 
-const readProviderUsage = { codex: providerUsage, claude: claudeProviderUsage, pi: piProviderUsage };
+const readProviderUsage: Record<BenchmarkProvider, (jsonl: string) => ProviderUsage> = {
+  codex: providerUsage,
+  claude: claudeProviderUsage,
+  pi: piProviderUsage,
+  'pi-light': piProviderUsage,
+};
 
 // Each arm home is a disposable toolchain/config overlay. The retained
 // workspace is the regrade authority; deleting the home after all result
@@ -2232,7 +2282,7 @@ async function executeRun(
       // benchmark host by isolatedHarnessEnvironment.
       HOME: provider === 'codex' ? hostRoot : process.env.HOME,
       CODEX_HOME: provider === 'codex' ? join(hostRoot, '.codex') : process.env.CODEX_HOME,
-      ...(provider === 'pi' ? { PI_CODING_AGENT_DIR: join(hostRoot, '.pi/agent') } : {}),
+      ...(isPiProvider(provider) ? { PI_CODING_AGENT_DIR: join(hostRoot, '.pi/agent') } : {}),
     }, deadlineMs);
   const poll = setInterval(() => {
     if (firstEdit === null && benchmarkChangedFiles(workspace, baselineRevision).length > 0) firstEdit = Date.now() - started;
@@ -2492,7 +2542,7 @@ export function validateHarnessBenchmarkReport(
   validateHarnessBenchmarkReportByteBinding(reportPath, report.benchmark_subject_sha256);
   const manifestPath = assertPathInsideRepo(resolve(ROOT, report.manifest), 'manifest', ROOT);
   if (isCanonicalReportPath(reportPath) && (
-    isAblation || comparison !== undefined || report.provider === 'pi'
+    isAblation || comparison !== undefined || isPiProvider(report.provider)
     || !isDefaultManifestPath(manifestPath)
     || JSON.stringify(report.profiles) !== JSON.stringify(STANDARD_BENCHMARK_PROFILES)
   )) {
@@ -2501,6 +2551,9 @@ export function validateHarnessBenchmarkReport(
     );
   }
   const manifest = loadHarnessScenarioManifest(manifestPath);
+  if (comparison && comparison.pairs.some((pair) => !manifest.profiles.includes(pair.profile))) {
+    throw new Error('benchmark comparison profile is not declared in scenario manifest');
+  }
   const seedPath = assertPathInsideRepo(resolve(ROOT, manifest.seed), 'seed', ROOT);
   let ablationRule: LoadedAblationRule | undefined;
   if (isAblation) {
@@ -2754,8 +2807,8 @@ async function runHarnessProfileBenchmarkUnlocked(
     : JSON.stringify(profiles) === JSON.stringify(expectedProfiles) && isCompleteBenchmarkMatrix(records, selected, expectedProfiles));
   const authoritative = options.execute && completeMatrix && records.every(isAuthoritativeCompletedRecord);
   const providerVersion = !options.execute ? 'unavailable' : options.compare
-    ? providers.map((id) => `${id}: ${run(id, ['--version'], ROOT)}`).join('\n')
-    : run(provider, ['--version'], ROOT);
+    ? providers.map((id) => `${id}: ${run(providerBinary(id), ['--version'], ROOT)}`).join('\n')
+    : run(providerBinary(provider), ['--version'], ROOT);
   assertBenchmarkSubjectUnchanged(sourceAuthority, 'provider version');
   const report: HarnessBenchmarkReport = {
     protocol: 'repo-harness-profile-benchmark/report/v2', generated_at: new Date().toISOString(),
@@ -2821,30 +2874,64 @@ export async function withHarnessBenchmarkExecutionLock<T>(
 
 export async function runHarnessProfileBenchmark(options: CliOptions) {
   if (PRODUCER_TERMINATING) throw new Error('benchmark producer is terminating');
+  if (options.compare) {
+    if (options.ablationRule !== undefined || options.regradeExisting || (options.profile?.length ?? 0) > 0) {
+      throw new BenchmarkUsageError('--compare cannot be combined with --provider, --profile, --ablation-rule, or --regrade-existing');
+    }
+    if (options.compare.length !== 2
+      || options.compare.some((pair) => !BENCHMARK_PROVIDERS.includes(pair.provider) || !BENCHMARK_PROFILES.includes(pair.profile))
+      || benchmarkPairLabel(options.compare[0]) === benchmarkPairLabel(options.compare[1])) {
+      throw new BenchmarkUsageError('--compare requires two distinct provider:profile pairs');
+    }
+  }
   if (options.regradeExisting && options.ablationRule !== undefined) {
-    throw new Error('--ablation-rule cannot be combined with --regrade-existing; pass --report <path> to select an existing ablation report');
+    throw new BenchmarkUsageError('--ablation-rule cannot be combined with --regrade-existing; pass --report <path> to select an existing ablation report');
   }
   const ablationRule = options.ablationRule !== undefined
     ? loadAblationRule(options.ablationRule, ROOT)
     : undefined;
   if (ablationRule && (options.profile?.length ?? 0) > 0) {
-    throw new Error('--profile cannot be combined with --ablation-rule');
+    throw new BenchmarkUsageError('--profile cannot be combined with --ablation-rule');
   }
-  if (ablationRule && options.provider === 'pi') {
-    throw new Error('--ablation-rule supports Codex and Claude');
+  if (ablationRule && isPiProvider(options.provider ?? 'codex')) {
+    throw new BenchmarkUsageError('--ablation-rule supports Codex and Claude');
   }
   const manifestPath = assertPathInsideRepo(options.manifest, 'manifest', ROOT);
   const manifest = loadHarnessScenarioManifest(manifestPath);
+  if (options.compare) {
+    for (const pair of options.compare) {
+      if (!manifest.profiles.includes(pair.profile)) {
+        throw new BenchmarkUsageError(
+          `--compare profile "${pair.profile}" is not declared in manifest profiles (${manifest.profiles.join(', ')})`,
+        );
+      }
+    }
+  } else if (options.profile?.length) {
+    for (const profile of options.profile) {
+      if (!manifest.profiles.includes(profile)) {
+        throw new BenchmarkUsageError(
+          `--profile "${profile}" is not declared in manifest profiles (${manifest.profiles.join(', ')})`,
+        );
+      }
+    }
+  }
   const seedPath = assertPathInsideRepo(resolve(ROOT, manifest.seed), 'seed', ROOT);
-  const noncanonical = options.compare !== undefined || options.provider === 'pi' || (options.profile?.includes('slim-worker') ?? false);
+  const noncanonical = options.compare !== undefined
+    || isPiProvider(options.provider ?? 'codex')
+    || (options.profile?.includes('slim-worker') ?? false);
   assertReportDestinationAllowed(options.report, manifestPath, ablationRule, noncanonical);
   if (ablationRule) {
     assertAblationOutputsDoNotOverwriteRule(options.report, ablationRule);
   }
-  const usesPi = options.compare ? options.compare.some((pair) => pair.provider === 'pi') : options.provider === 'pi';
+  const selectedProviders = options.compare
+    ? options.compare.map((pair) => pair.provider)
+    : [options.provider ?? 'codex'];
+  const usesPiMagpie = selectedProviders.includes('pi');
+  const usesPiLight = selectedProviders.includes('pi-light');
+  if (options.execute && usesPiLight && !usesPiMagpie) assertPiBinary();
   const armOptions: BenchmarkArmOptions = {
     comparison: options.compare !== undefined,
-    piExtension: options.execute && usesPi ? benchmarkPiExtension() : undefined,
+    piExtension: options.execute && usesPiMagpie ? benchmarkPiExtension() : undefined,
   };
   try {
     return await withHarnessBenchmarkExecutionLock(
