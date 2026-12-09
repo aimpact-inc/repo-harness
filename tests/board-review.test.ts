@@ -2116,6 +2116,17 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   } as unknown as BoardPullRequestReadV1;
   expect(acceptance(manualBothR3Pass, check, ['high'], 'dual', false, ['src/b.ts', 'src/core/security/credentials.ts']).status).toBe('accepted');
   expect(acceptance(manualBothR3Pass, check, ['high'], 'dual', false, null).status).toBe('not_accepted');
+  // Two distinct gatekeeper Round-3 PASS claims without a reviewer Round-3 PASS fail closed on zero-carry dual Round 3.
+  const twoGatekeeperR3Pass = {
+    state: 'open',
+    head_sha: SHA3,
+    comments: page(
+      ...directR2Pending.comments,
+      ...mkPair('gatekeeper', 'codex', models.codex, SHA3, 3, 'PASS', 'different-family', [], 38),
+      ...mkPair('gatekeeper', 'pi', models.deepseek, SHA3, 3, 'PASS', 'different-family', [], 39),
+    ),
+  } as unknown as BoardPullRequestReadV1;
+  expect(acceptance(twoGatekeeperR3Pass, check, ['high'], 'dual', false, ['src/b.ts', 'src/core/security/credentials.ts']).status).toBe('not_accepted');
   expect(acceptance(manualBothR3Pass, check, ['high'], 'medium', false, ['src/b.ts', 'src/core/security/credentials.ts']).status).toBe('not_accepted');
   expect(acceptance(manualBothR3Pass, check, ['high'], 'medium', false, null).status).toBe('not_accepted');
   const [unconfinedR3Skip] = planReview({

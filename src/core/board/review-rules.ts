@@ -680,9 +680,17 @@ export function acceptance(
     if (rule !== 'none') {
       if (claimedHead.some(row => row.round > 3)) return { status: 'not_accepted' };
       if (claimedHead.some(row => row.round === 3)) {
+        const r3HeadPasses = claimedHead.filter(row => row.round === 3 && row.verdict === 'PASS');
+        const r3Seats = new Set(
+          r3HeadPasses
+            .map(row => acceptanceRowSeat(row, read.comments))
+            .filter((seat): seat is 'gatekeeper' | 'reviewer' => seat !== null),
+        );
         const dualR3MetOnHead = rule === 'dual'
           && isRound3DualFixCheckEligible(read, fixDeltaFiles)
-          && highRuleMet(read, claimedHead.filter(row => row.round === 3));
+          && r3Seats.has('gatekeeper')
+          && r3Seats.has('reviewer')
+          && highRuleMet(read, r3HeadPasses);
         if (!dualR3MetOnHead) {
           const r3 = round3FixCheckContext(read);
           if (r3 === null) return { status: 'not_accepted' };

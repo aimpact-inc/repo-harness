@@ -664,7 +664,8 @@ describe("repo-harness action command skills", () => {
     expect(flat(orchestrator)).toContain("(acceptor.md#1-who-accepts)");
     expect(flat(orchestrator)).toContain("(acceptor.md#22-rounds)");
     expect(flat(acceptor)).toContain("Never rerun a passing typecheck or test.");
-    expect(flat(acceptor)).toContain("After a round-2 blocking finding, order one focused fix check on the same PR (`Round: 3`, `Reading: fix check`) by the failing reviewer only");
+    expect(flat(acceptor)).toContain("After a round-2 blocking finding, order one focused fix check on the same PR (`Round: 3`, `Reading: fix check`)");
+    expect(flat(acceptor)).toContain("Zero-carry dual-seat round 3:");
     expect(flat(acceptor)).toContain("A `FAIL` has at least one P0 or P1 finding. A P2 and a P3 do not block a merge: a `PASS` record carries them in the review record. Rule 3 decides what follows a `FAIL` in round 2. A merge always needs a `PASS` record.");
     expect(flat(acceptor)).not.toContain("defers a P2 family");
     expect(worker).toContain("**Fix the class.**");
