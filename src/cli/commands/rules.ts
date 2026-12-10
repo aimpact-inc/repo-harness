@@ -545,7 +545,7 @@ function statusRefusal(code: string, message: string): void {
 
 export function buildRulesCommand(
   host: BoardHostPortsV1,
-  loadTierAuthority?: () => Promise<TierCheckAuthority>,
+  loadTierAuthority: () => Promise<TierCheckAuthority>,
 ): Command {
   const rules = declareCommandEnvironment(new Command('rules'), 'both').description('Run a repository rule check');
   rules
@@ -608,10 +608,9 @@ export function buildRulesCommand(
         return;
       }
       if (rule === RULES.StateBoundaries.id) {
-        const tierAuthority = loadTierAuthority ? await loadTierAuthority() : undefined;
         const { result, lines } = await runStateBoundariesCheck({
           cwd: options.repo ?? process.cwd(),
-          tierAuthority,
+          tierAuthority: await loadTierAuthority(),
         });
         const document = JSON.stringify(result);
         if (options.json) {

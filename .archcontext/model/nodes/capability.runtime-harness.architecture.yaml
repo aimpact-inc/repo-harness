@@ -15,7 +15,7 @@ responsibilities:
   - "Read task posture at SessionStart from the local issue branch within the shared notice deadline; emit only complete blocks and record only delivered notices."
   - "Own the archctx part of the managed runtime readback and the global architecture projection configuration."
   - Resolve path ownership under capability_source archcontext and keep the resolve answer cache of a worktree.
-  - "Own the state-boundaries Check, the test capability projection Check and the standalone capability resolver projection."
+  - "Own the core/plugin tier authority of the StateBoundaries rule, the test capability projection Check and the standalone capability resolver projection."
   - Own the repo-harness-architecture and repo-harness-archimap skills.
   - "Own the rh arch module command and the read contracts of the committed model: the module views, the module review prompt and the model reader."
 source:
@@ -27,7 +27,6 @@ source:
     - src/cli/commands/module.ts
     - src/cli/hook/agent-notice.ts
     - scripts/axr5-archctx-clean-room.ts
-    - scripts/check-state-boundaries.ts
     - scripts/project-test-capabilities.ts
     - scripts/sync-helper-sources.ts
     - assets/skills/repo-harness-archimap/**

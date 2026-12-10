@@ -11,14 +11,13 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import {
-  checkStateBoundaries,
-  setDefaultTierCheckAuthority,
-} from '../src/effects/rules/code-boundaries';
+import { checkStateBoundaries as checkWithAuthority } from '../src/effects/rules/code-boundaries';
 import { type StateBoundaryCheckResult } from '../src/core/ci/state-boundaries';
 import { resolveTierCheckAuthority } from '../src/effects/architecture/architecture-read';
 
-setDefaultTierCheckAuthority(resolveTierCheckAuthority);
+function checkStateBoundaries(root: string, allowances?: Readonly<Record<string, string>>): Promise<StateBoundaryCheckResult> {
+  return checkWithAuthority(root, resolveTierCheckAuthority, allowances);
+}
 
 const ROOT = join(import.meta.dir, '..');
 const CLI = join(ROOT, 'src/cli/index.ts');
@@ -114,6 +113,7 @@ function createFixture(): string {
   const projectionPath = join(root, 'assets/templates/helpers/capability-resolver.ts');
   mkdirSync(dirname(projectionPath), { recursive: true });
   cpSync(join(ROOT, 'assets/templates/helpers/capability-resolver.ts'), projectionPath);
+  write(root, '.ai/harness/policy.json', readFileSync(join(ROOT, '.ai/harness/policy.json'), 'utf8'));
   writeTierModel(root);
   return root;
 }

@@ -2,7 +2,6 @@
  * Pure core definitions, shell-command lexers, and report formatters for the
  * repo-harness `StateBoundaries` rule (zero Node/Bun I/O imports).
  */
-import type { CodeBoundariesConfig } from './code-boundaries';
 import { RULES } from './rules';
 
 export const STATE_BOUNDARIES_RESULT_SCHEMA = 'repo-harness.rule-result.state-boundaries/v1' as const;
@@ -31,26 +30,6 @@ export const CAPABILITY_PROJECTION = 'assets/templates/helpers/capability-resolv
 export const STATE_SNAPSHOT_ADAPTER = 'src/cli/hook/state-snapshot.ts';
 export const BOSS_WRITE_RUN_SOURCE = 'src/effects/operator/write-run.ts';
 export const BOSS_ADVISOR_ROUTE_SOURCE = 'src/effects/operator/advisor-seat-route.ts';
-export const RETIRED_ADAPTER_PATHS = [
-  'src/cli/hook/workflow-profile.ts',
-  'src/operator-web',
-  'packages/operator-web',
-] as const;
-
-export const REPO_HARNESS_CODE_BOUNDARIES_CONFIG: CodeBoundariesConfig = {
-  enabled: true,
-  pure_roots: ['src/core'],
-  forbid_imports: [
-    { from: 'src/core', to: 'src/cli', fix: 'keep src/core free of CLI adapter dependencies' },
-    { from: 'src/core', to: 'src/effects', fix: 'inject effect ports instead of importing src/effects from src/core' },
-    { from: 'src/core', to: 'commander', fix: 'keep CLI framework imports in src/cli' },
-    { from: 'src/core', to: '@modelcontextprotocol/sdk', fix: 'keep MCP SDK imports out of src/core' },
-    { from: 'src/effects', to: 'src/cli', fix: 'keep src/effects free of CLI adapter dependencies' },
-    { from: 'src', to: 'scripts', fix: 'keep runtime code under src/ independent of scripts/' },
-  ],
-  no_intra_layer_cycles: ['src/cli', 'src/core', 'src/effects'],
-  retired_paths: [...RETIRED_ADAPTER_PATHS],
-};
 
 export const CANONICAL_SYMBOL_OWNERS: Readonly<Record<string, string>> = {
   WorkflowProfile: 'src/core/workflow/profile.ts',
@@ -115,24 +94,6 @@ export const FORBIDDEN_CORE_MODULES = [
   '@modelcontextprotocol/sdk',
 ] as const;
 
-export const PROCESS_EXECUTION_CALLS: ReadonlySet<string> = new Set([
-  'Bun.$',
-  'Bun.spawn',
-  'Bun.spawnSync',
-  'Deno.Command',
-  '$',
-  'exec',
-  'execFile',
-  'execFileSync',
-  'execSync',
-  'fork',
-  'process.abort',
-  'process.chdir',
-  'process.exit',
-  'process.kill',
-  'spawn',
-  'spawnSync',
-]);
 
 export type HostCliName = 'agy' | 'codex' | 'claude' | 'pi' | 'hc' | 'herdr-app';
 export const HOST_CLI_NAMES: ReadonlySet<HostCliName> = new Set(['agy', 'codex', 'claude', 'pi', 'hc', 'herdr-app']);

@@ -6,14 +6,14 @@ import type { ImportReferenceKind } from '../../core/ci/code-boundaries';
 
 const UNICODE_ID_START = /^[$_\p{ID_Start}]/u;
 const UNICODE_ID_PART = /^[$\u200C\u200D\p{ID_Continue}]/u;
-const CONTROL_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
-const VAR_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'switch', 'catch']);
+export const CONTROL_HEADER_KEYWORDS: ReadonlySet<string> = new Set(['if', 'while', 'for', 'with']);
+export const VAR_HEADER_KEYWORDS: ReadonlySet<string> = new Set(['if', 'while', 'for', 'with', 'switch', 'catch']);
 const SIMPLE_ESCAPES = new Map([['n', '\n'], ['r', '\r'], ['t', '\t'], ['b', '\b'], ['f', '\f'], ['v', '\v']]);
-const EXPR_PRECEDING_KEYWORDS = new Set([
+export const EXPR_PRECEDING_KEYWORDS: ReadonlySet<string> = new Set([
   'return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete',
   'new', 'yield', 'await', 'of', 'else', 'do', 'export', 'default',
 ]);
-const CONTINUATION_OPS = new Set([
+export const CONTINUATION_OPS: ReadonlySet<string> = new Set([
   '=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '^=', '|=', '&&=', '||=', '??=',
   '||', '&&', '??', '|', '^', '&', '==', '!=', '===', '!==', '<', '>', '<=', '>=', '<<', '>>', '>>>',
   '+', '-', '*', '/', '%', '**', 'in', 'instanceof', '?',
@@ -51,7 +51,7 @@ export interface Token {
 }
 
 const isLineTerm = (ch: string): boolean => ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029';
-const isMemberPunct = (tok: Token | undefined): boolean => tok?.kind === 'punct' && (tok.value === '.' || tok.value === '?.');
+export const isMemberPunct = (tok: Token | undefined): boolean => tok?.kind === 'punct' && (tok.value === '.' || tok.value === '?.');
 
 function isAsciiIdentStart(code: number): boolean {
   return (code >= 97 && code <= 122) || (code >= 65 && code <= 90) || code === 95 || code === 36;

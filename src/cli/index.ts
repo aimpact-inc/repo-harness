@@ -1,4 +1,8 @@
 #!/usr/bin/env bun
+import { buildStrategyCommand } from './commands/strategy';
+import { CLI_NAME } from '../core/skill-surface/cli-name';
+import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
+import { hostConfigPaths } from '../effects/host-config/store';
 /**
  * repo-harness CLI entry.
  *
@@ -8,131 +12,81 @@
 
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
-import { CLI_NAME } from '../core/skill-surface/cli-name';
-import type { RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
-import type { InstallCommandOptions, InstallCommandResult } from './commands/install';
-import type { PluginId } from '../core/skill-surface/plugin-manifest';
-import type { DoctorPorts } from './commands/doctor';
-import type { RetentionPorts } from './commands/retention';
-import type { ReportLanguageFlag } from './installer/global-context';
-import type { InstallProfile } from '../effects/host-config/install-state';
-import type { GlobalRuntimeCommandOptions } from './runtime-transaction';
+import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
+import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, migrateInstallState, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from './installer/install-state-migration';
+import { PLUGIN_IDS, type PluginId } from '../core/skill-surface/plugin-manifest';
+import { writeAllSync } from '../effects/write-all-sync';
+import { runInit } from './commands/init';
+import { CLI_VERSION, formatStatus, runStatus } from './commands/status';
+import { formatDoctor, runDoctor, type DoctorPorts } from './commands/doctor';
+import { buildSetupCommand } from './commands/setup-check';
+import { buildReviewCommand } from './commands/review';
+import { buildUpgradeCommand } from './commands/upgrade-command';
+import { assertPluginCommandSelected, declareArchitectureSelection, pluginSelected, readRecordedSelection, recordedPlugins, recordedProfile } from './installer/architecture-selection';
+import { assertCommandRunsInEnvironment, declareCommandEnvironment, localOnlyCommandPaths } from './installer/command-environment';
+import { buildHerdrCommand } from './commands/herdr';
+import { buildEventsCommand } from './commands/events';
+import { buildCapabilityCommand } from './commands/capability';
+import { buildDocsCommand } from './commands/docs';
+import { buildConfigCommand } from './commands/config';
+import { buildMcpCommand } from './commands/mcp';
+import { buildRunCommand } from './commands/run';
+import { buildVerifyCommand } from './commands/verify';
+import { buildStateCommand } from './commands/state';
+import { buildPublicationCommand } from './commands/publication';
+import { buildAutopilotCommand, buildOwnerCommand } from './commands/autopilot';
+import { buildBoardCommand } from './commands/board';
+import { advisorTimerDoctorCheck } from '../effects/board/advisor-timer';
+import { ADVISOR_TIMER_START_TIMEOUT_MS } from '../effects/board/advisor-timer-shared';
+import { attentionWatchDoctorCheck } from '../effects/board/attention-watch';
+import { readLocalRepositoryId } from '../effects/board/collect-github';
+import { isOwnerNotifyConfigured } from '../effects/board/owner-inbox';
+import { githubRemoteRepository } from '../core/board/source';
+import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-board-ports';
+import { buildFleetCommand } from './commands/fleet';
+import { buildBotsCommand } from './commands/bots';
+import { buildOperatorCommand } from './commands/operator';
+import { buildWorktreesCommand } from './commands/worktrees';
+import { buildSeatsCommand } from './commands/seats';
+import { buildCatchUpCommand } from './commands/catch-up';
+import { buildQuotaCommand } from './commands/quota';
+import { buildCapacityCommand } from './commands/capacity';
+import { buildRulesCommand } from './commands/rules';
+import { buildArchCommand } from './commands/arch';
+import { buildArchitectureDebtCommand } from './commands/architecture-debt';
+import { buildArchitectureFitnessCommand, buildArchitectureSnapshotDiffCommand } from './commands/architecture-fitness';
+import { buildArchitectureProjectionCommand } from './commands/architecture-projection';
+import { buildArchitectureSliceCommand } from './commands/architecture-slice';
+import { buildModuleCommand } from './commands/module';
+import { buildRefactorCommand } from './commands/refactor';
+import { buildRetentionCommand, type RetentionPorts } from './commands/retention';
+import { MCP_AUDIT_LOG_RELATIVE_PATH } from '../core/public-projections/mcp-audit-log';
+import { TASK_INBOX_V2_RELATIVE_PATH } from '../core/fleet/task-inbox-layout';
+import { formatSecurityScan, runSecurityScan } from './commands/security';
+import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
+import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
+import { formatRetiredWazaHostSurfaceEntry, installStateStatus, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } from './installer/install-profile';
+import { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES, type InstallProfile } from '../effects/host-config/install-state';
+import { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } from './installer/targets/antigravity';
+import { runAdoptionPlan } from './commands/adoption-plan';
+import { buildCommandsCommand, recordCommandPlugin } from './commands/commands';
+import { assertAdapterTarget, assertTarget, assertLocation, assertAdoptionMode } from './commands/validators';
+import { installStateForPlanning, registerArchitecturePlugin, runGlobalRuntimeBootstrap, runTransactionalRuntimeRefresh, runTransactionalSelectionProjection, type GlobalRuntimeCommandOptions } from './runtime-transaction';
+import { runCandidateRuntimeReconciliation } from './candidate-runtime-reconciliation';
 
-function createCliDeps() {
-  const { buildStrategyCommand } = require('./commands/strategy') as typeof import('./commands/strategy');
-  const { globalRuntimeScope, withRuntimeTransactionLock } = require('../effects/locking/runtime-transaction-lock') as typeof import('../effects/locking/runtime-transaction-lock');
-  const { hostConfigPaths } = require('../effects/host-config/store') as typeof import('../effects/host-config/store');
-  const { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall } = require('./commands/install') as typeof import('./commands/install');
-  const { adapterCodegraphGateHosts, assertCodegraphRetirementGate, migrateInstallState, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } = require('./installer/install-state-migration') as typeof import('./installer/install-state-migration');
-  const { PLUGIN_IDS } = require('../core/skill-surface/plugin-manifest') as typeof import('../core/skill-surface/plugin-manifest');
-  const { writeAllSync } = require('../effects/write-all-sync') as typeof import('../effects/write-all-sync');
-  const { runInit } = require('./commands/init') as typeof import('./commands/init');
-  const { CLI_VERSION, formatStatus, runStatus } = require('./commands/status') as typeof import('./commands/status');
-  const { formatDoctor, runDoctor } = require('./commands/doctor') as typeof import('./commands/doctor');
-  const { buildSetupCommand } = require('./commands/setup-check') as typeof import('./commands/setup-check');
-  const { buildReviewCommand } = require('./commands/review') as typeof import('./commands/review');
-  const { buildUpgradeCommand } = require('./commands/upgrade-command') as typeof import('./commands/upgrade-command');
-  const { assertPluginCommandSelected, declareArchitectureSelection, pluginSelected, readRecordedSelection, recordedPlugins, recordedProfile } = require('./installer/architecture-selection') as typeof import('./installer/architecture-selection');
-  const { assertCommandRunsInEnvironment, declareCommandEnvironment, localOnlyCommandPaths } = require('./installer/command-environment') as typeof import('./installer/command-environment');
-  const { buildHerdrCommand } = require('./commands/herdr') as typeof import('./commands/herdr');
-  const { buildEventsCommand } = require('./commands/events') as typeof import('./commands/events');
-  const { buildCapabilityCommand } = require('./commands/capability') as typeof import('./commands/capability');
-  const { buildDocsCommand } = require('./commands/docs') as typeof import('./commands/docs');
-  const { buildConfigCommand } = require('./commands/config') as typeof import('./commands/config');
-  const { buildMcpCommand } = require('./commands/mcp') as typeof import('./commands/mcp');
-  const { buildRunCommand } = require('./commands/run') as typeof import('./commands/run');
-  const { buildVerifyCommand } = require('./commands/verify') as typeof import('./commands/verify');
-  const { buildStateCommand } = require('./commands/state') as typeof import('./commands/state');
-  const { buildPublicationCommand } = require('./commands/publication') as typeof import('./commands/publication');
-  const { buildAutopilotCommand, buildOwnerCommand } = require('./commands/autopilot') as typeof import('./commands/autopilot');
-  const { buildBoardCommand } = require('./commands/board') as typeof import('./commands/board');
-  const { advisorTimerDoctorCheck } = require('../effects/board/advisor-timer') as typeof import('../effects/board/advisor-timer');
-  const { ADVISOR_TIMER_START_TIMEOUT_MS } = require('../effects/board/advisor-timer-shared') as typeof import('../effects/board/advisor-timer-shared');
-  const { attentionWatchDoctorCheck } = require('../effects/board/attention-watch') as typeof import('../effects/board/attention-watch');
-  const { readLocalRepositoryId } = require('../effects/board/collect-github') as typeof import('../effects/board/collect-github');
-  const { isOwnerNotifyConfigured } = require('../effects/board/owner-inbox') as typeof import('../effects/board/owner-inbox');
-  const { githubRemoteRepository } = require('../core/board/source') as typeof import('../core/board/source');
-  const { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } = require('../effects/terminal/herdr-board-ports') as typeof import('../effects/terminal/herdr-board-ports');
-  const { buildFleetCommand } = require('./commands/fleet') as typeof import('./commands/fleet');
-  const { buildBotsCommand } = require('./commands/bots') as typeof import('./commands/bots');
-  const { buildOperatorCommand } = require('./commands/operator') as typeof import('./commands/operator');
-  const { buildWorktreesCommand } = require('./commands/worktrees') as typeof import('./commands/worktrees');
-  const { buildSeatsCommand } = require('./commands/seats') as typeof import('./commands/seats');
-  const { buildCatchUpCommand } = require('./commands/catch-up') as typeof import('./commands/catch-up');
-  const { buildQuotaCommand } = require('./commands/quota') as typeof import('./commands/quota');
-  const { buildCapacityCommand } = require('./commands/capacity') as typeof import('./commands/capacity');
-  const { buildRulesCommand } = require('./commands/rules') as typeof import('./commands/rules');
-  const { buildArchCommand } = require('./commands/arch') as typeof import('./commands/arch');
-  const { buildArchitectureDebtCommand } = require('./commands/architecture-debt') as typeof import('./commands/architecture-debt');
-  const { buildArchitectureFitnessCommand, buildArchitectureSnapshotDiffCommand } = require('./commands/architecture-fitness') as typeof import('./commands/architecture-fitness');
-  const { buildArchitectureProjectionCommand } = require('./commands/architecture-projection') as typeof import('./commands/architecture-projection');
-  const { buildArchitectureSliceCommand } = require('./commands/architecture-slice') as typeof import('./commands/architecture-slice');
-  const { buildModuleCommand } = require('./commands/module') as typeof import('./commands/module');
-  const { buildRefactorCommand } = require('./commands/refactor') as typeof import('./commands/refactor');
-  const { buildRetentionCommand } = require('./commands/retention') as typeof import('./commands/retention');
-  const { MCP_AUDIT_LOG_RELATIVE_PATH } = require('../core/public-projections/mcp-audit-log') as typeof import('../core/public-projections/mcp-audit-log');
-  const { TASK_INBOX_V2_RELATIVE_PATH } = require('../core/fleet/task-inbox-layout') as typeof import('../core/fleet/task-inbox-layout');
-  const { formatSecurityScan, runSecurityScan } = require('./commands/security') as typeof import('./commands/security');
-  const { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } = require('./commands/global-runtime') as typeof import('./commands/global-runtime');
-  const { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES } = require('./installer/global-context') as typeof import('./installer/global-context');
-  const { formatRetiredWazaHostSurfaceEntry, installStateStatus, previewWazaHostConfigRetirement, readInstallState, retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction } = require('./installer/install-profile') as typeof import('./installer/install-profile');
-  const { CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES } = require('../effects/host-config/install-state') as typeof import('../effects/host-config/install-state');
-  const { antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate } = require('./installer/targets/antigravity') as typeof import('./installer/targets/antigravity');
-  const { runAdoptionPlan } = require('./commands/adoption-plan') as typeof import('./commands/adoption-plan');
-  const { buildCommandsCommand, recordCommandPlugin } = require('./commands/commands') as typeof import('./commands/commands');
-  const { assertAdapterTarget, assertTarget, assertLocation, assertAdoptionMode } = require('./commands/validators') as typeof import('./commands/validators');
-  const { installStateForPlanning, registerArchitecturePlugin, runGlobalRuntimeBootstrap, runTransactionalRuntimeRefresh, runTransactionalSelectionProjection } = require('./runtime-transaction') as typeof import('./runtime-transaction');
-  const { runCandidateRuntimeReconciliation } = require('./candidate-runtime-reconciliation') as typeof import('./candidate-runtime-reconciliation');
-
-  // The recorded selection, read once per process. Core reaches the architecture code only through the ports.
-  const recordedSelection = readRecordedSelection();
-  if (pluginSelected(recordedSelection, 'architecture')) registerArchitecturePlugin();
-  else declareArchitectureSelection(recordedSelection);
-
-  return {
-    buildStrategyCommand, globalRuntimeScope, withRuntimeTransactionLock, hostConfigPaths,
-    assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall,
-    adapterCodegraphGateHosts, assertCodegraphRetirementGate, migrateInstallState, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts,
-    PLUGIN_IDS, writeAllSync, runInit, CLI_VERSION, formatStatus, runStatus, formatDoctor, runDoctor,
-    buildSetupCommand, buildReviewCommand, buildUpgradeCommand,
-    assertPluginCommandSelected, declareArchitectureSelection, pluginSelected, readRecordedSelection, recordedPlugins, recordedProfile,
-    assertCommandRunsInEnvironment, declareCommandEnvironment, localOnlyCommandPaths,
-    buildHerdrCommand, buildEventsCommand, buildCapabilityCommand, buildDocsCommand, buildConfigCommand, buildMcpCommand,
-    buildRunCommand, buildVerifyCommand, buildStateCommand, buildPublicationCommand, buildAutopilotCommand, buildOwnerCommand, buildBoardCommand,
-    advisorTimerDoctorCheck, ADVISOR_TIMER_START_TIMEOUT_MS, attentionWatchDoctorCheck, readLocalRepositoryId, isOwnerNotifyConfigured,
-    githubRemoteRepository, advisorTimerHostPorts, attentionHostPorts, boardHostPorts,
-    buildFleetCommand, buildBotsCommand, buildOperatorCommand, buildWorktreesCommand, buildSeatsCommand, buildCatchUpCommand,
-    buildQuotaCommand, buildCapacityCommand, buildRulesCommand, buildArchCommand, buildArchitectureDebtCommand,
-    buildArchitectureFitnessCommand, buildArchitectureSnapshotDiffCommand, buildArchitectureProjectionCommand, buildArchitectureSliceCommand,
-    buildModuleCommand, buildRefactorCommand, buildRetentionCommand, MCP_AUDIT_LOG_RELATIVE_PATH, TASK_INBOX_V2_RELATIVE_PATH,
-    formatSecurityScan, runSecurityScan, MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime,
-    updateLeftoverSummary, updateRegisteredUpgradeSummary, parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES,
-    formatRetiredWazaHostSurfaceEntry, installStateStatus, previewWazaHostConfigRetirement, readInstallState,
-    retireClaudeHookAdapters, retireWazaHostSurfaces, rollbackInstallSelection, withHostConfigTransaction,
-    CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES,
-    antigravitySeatAgentUpdateItems, applyAntigravitySeatAgentRetirement, planAntigravitySeatAgentUpdate,
-    runAdoptionPlan, buildCommandsCommand, recordCommandPlugin,
-    assertAdapterTarget, assertTarget, assertLocation, assertAdoptionMode,
-    installStateForPlanning, registerArchitecturePlugin, runGlobalRuntimeBootstrap, runTransactionalRuntimeRefresh, runTransactionalSelectionProjection,
-    runCandidateRuntimeReconciliation, recordedSelection,
-  };
-}
-
-let cachedCliDeps: ReturnType<typeof createCliDeps> | null = null;
-function cliDeps(): ReturnType<typeof createCliDeps> {
-  return (cachedCliDeps ??= createCliDeps());
-}
+// The recorded selection, read once per process. Core reaches the architecture code only through the ports.
+const recordedSelection = readRecordedSelection();
+if (pluginSelected(recordedSelection, 'architecture')) registerArchitecturePlugin();
+else declareArchitectureSelection(recordedSelection);
 
 /** A plugin command stays in help; its handler checks the selection before any probe or write, then loads the plugin code. */
 function pluginCommand(command: Command, id: PluginId, name: string = command.name()): Command {
-  const { recordCommandPlugin, assertPluginCommandSelected, recordedSelection } = cliDeps();
   recordCommandPlugin(command, id);
   return command.hook('preAction', () => assertPluginCommandSelected(recordedSelection, id, name));
 }
 
 /** The MCP sidecar logs, for a selected plugin only: the lazy load keeps every other process free of MCP code. */
 function selectedMcpLogs(): readonly string[] {
-  const { pluginSelected, recordedSelection, MCP_AUDIT_LOG_RELATIVE_PATH } = cliDeps();
   if (!pluginSelected(recordedSelection, 'mcp')) return [];
   const { MCP_METRICS_RELATIVE_PATH, MCP_TRACE_RELATIVE_PATH } = require('./mcp/log-paths') as typeof import('./mcp/log-paths');
   return [MCP_METRICS_RELATIVE_PATH, MCP_TRACE_RELATIVE_PATH, MCP_AUDIT_LOG_RELATIVE_PATH];
@@ -147,20 +101,14 @@ export const CLI_PORTS: {
   readonly doctor: DoctorPorts;
   readonly retention: RetentionPorts;
 } = {
-  get doctor(): DoctorPorts {
-    const { attentionWatchDoctorCheck, attentionHostPorts, advisorTimerDoctorCheck, advisorTimerHostPorts, readLocalRepositoryId, githubRemoteRepository, localOnlyCommandPaths } = cliDeps();
-    return {
-      attentionWatchCheck: (cwd) => attentionWatchDoctorCheck(attentionHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)),
-      advisorTimerCheck: (cwd) => advisorTimerDoctorCheck(advisorTimerHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)),
-      localOnlyCommands: () => localOnlyCommandPaths(buildProgram()),
-    };
+  doctor: {
+    attentionWatchCheck: (cwd) => attentionWatchDoctorCheck(attentionHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)),
+    advisorTimerCheck: (cwd) => advisorTimerDoctorCheck(advisorTimerHostPorts(), () => readLocalRepositoryId({ repo_root: cwd }, url => githubRemoteRepository(url) !== null)),
+    localOnlyCommands: () => localOnlyCommandPaths(buildProgram()),
   },
-  get retention(): RetentionPorts {
-    const { TASK_INBOX_V2_RELATIVE_PATH } = cliDeps();
-    return {
-      rotatingLogs: selectedMcpLogs(),
-      commonProtocolRoots: [TASK_INBOX_V2_RELATIVE_PATH],
-    };
+  retention: {
+    rotatingLogs: selectedMcpLogs(),
+    commonProtocolRoots: [TASK_INBOX_V2_RELATIVE_PATH],
   },
 };
 
@@ -179,7 +127,7 @@ class TargetedAdapterFailure extends Error {
 }
 
 function assertAdapterInstallProfile(env: NodeJS.ProcessEnv): void {
-  if (cliDeps().installStateForPlanning(env)?.profile === 'cloud') {
+  if (installStateForPlanning(env)?.profile === 'cloud') {
     throw new Error('The cloud profile has no hook adapters. Run rh install --profile local to install hooks.');
   }
 }
@@ -190,12 +138,6 @@ function runTargetedAntigravityUpdate(
   runAdapters: (transaction: string) => InstallCommandResult,
   profile: InstallProfile,
 ): InstallCommandResult {
-  const {
-    assertCodegraphRetirementGate, migrateInstallState, planAntigravitySeatAgentUpdate,
-    withHostConfigTransaction, applyAntigravitySeatAgentRetirement, retireWazaHostSurfaces,
-    recordFreshHostCodegraphMarkers, hostConfigPaths, formatHostConfigPreview,
-    antigravitySeatAgentUpdateItems, formatRetiredWazaHostSurfaceEntry,
-  } = cliDeps();
   assertCodegraphRetirementGate(env, 'antigravity', { profile });
   migrateInstallState(env, undefined, profile);
   const retirement = planAntigravitySeatAgentUpdate('antigravity', env, false);
@@ -219,33 +161,6 @@ function runTargetedAntigravityUpdate(
 }
 
 export function buildProgram(): Command {
-  const {
-    buildStrategyCommand, globalRuntimeScope, withRuntimeTransactionLock, hostConfigPaths,
-    assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall,
-    adapterCodegraphGateHosts, assertCodegraphRetirementGate, migrateInstallState, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts,
-    PLUGIN_IDS, writeAllSync, runInit, formatStatus, runStatus, formatDoctor, runDoctor,
-    buildSetupCommand, buildReviewCommand, buildUpgradeCommand,
-    pluginSelected, recordedPlugins, recordedProfile,
-    assertCommandRunsInEnvironment, declareCommandEnvironment,
-    buildHerdrCommand, buildEventsCommand, buildCapabilityCommand, buildDocsCommand, buildConfigCommand, buildMcpCommand,
-    buildRunCommand, buildVerifyCommand, buildStateCommand, buildPublicationCommand, buildAutopilotCommand, buildOwnerCommand, buildBoardCommand,
-    ADVISOR_TIMER_START_TIMEOUT_MS, isOwnerNotifyConfigured,
-    advisorTimerHostPorts, attentionHostPorts, boardHostPorts,
-    buildFleetCommand, buildBotsCommand, buildOperatorCommand, buildWorktreesCommand, buildSeatsCommand, buildCatchUpCommand,
-    buildQuotaCommand, buildCapacityCommand, buildRulesCommand, buildArchCommand, buildArchitectureDebtCommand,
-    buildArchitectureFitnessCommand, buildArchitectureSnapshotDiffCommand, buildArchitectureProjectionCommand, buildArchitectureSliceCommand,
-    buildModuleCommand, buildRefactorCommand, buildRetentionCommand,
-    formatSecurityScan, runSecurityScan, installAntigravityRuntime,
-    updateLeftoverSummary, updateRegisteredUpgradeSummary, parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES,
-    installStateStatus, previewWazaHostConfigRetirement, readInstallState,
-    retireClaudeHookAdapters, rollbackInstallSelection, withHostConfigTransaction,
-    CLOUD_PROFILE_PLUGINS, enabledPlugins, INSTALL_PROFILES,
-    antigravitySeatAgentUpdateItems, planAntigravitySeatAgentUpdate,
-    runAdoptionPlan, buildCommandsCommand,
-    assertAdapterTarget, assertTarget, assertLocation, assertAdoptionMode,
-    installStateForPlanning, runGlobalRuntimeBootstrap, runTransactionalRuntimeRefresh, runTransactionalSelectionProjection,
-    runCandidateRuntimeReconciliation, recordedSelection,
-  } = cliDeps();
   const program = new Command();
   program
     .name(CLI_NAME)
@@ -700,27 +615,12 @@ export function buildProgram(): Command {
 
 export async function runCli(argv: string[] = process.argv): Promise<void> {
   const bunVersion = process.versions.bun;
-  const args = argv.slice(2);
-  if (args[0] === 'rules' && args[1] === 'check') {
-    if (!bunVersion || !Bun.semver.satisfies(bunVersion, '>=1.4.0')) {
-      throw new Error(
-        `repo-harness requires Bun >= 1.4.0; found ${bunVersion ?? 'unknown'}. Upgrade Bun and retry.`,
-      );
-    }
-    const { buildRulesCommand } = await import('./commands/rules');
-    const { boardHostPorts } = await import('../effects/terminal/herdr-board-ports');
-    const loadTierCheckAuthority = async () => (await import('../effects/architecture/architecture-read')).resolveTierCheckAuthority;
-    const fastProgram = new Command().name(CLI_NAME).exitOverride();
-    fastProgram.addCommand(buildRulesCommand(boardHostPorts(), loadTierCheckAuthority));
-    await fastProgram.parseAsync(argv);
-    return;
-  }
-  const { bunVersionIsSupported, MIN_BUN_VERSION, CLI_VERSION } = cliDeps();
   if (!bunVersionIsSupported(bunVersion)) {
     throw new Error(
       `repo-harness requires Bun >= ${MIN_BUN_VERSION}; found ${bunVersion ?? 'unknown'}. Upgrade Bun and retry.`,
     );
   }
+  const args = argv.slice(2);
   if (args.length === 1 && (args[0] === '--version' || args[0] === '-V')) {
     console.log(CLI_VERSION);
     return;

@@ -14,9 +14,7 @@ import {
   HOST_CLI_LAUNCHER_OWNERS,
   INTRA_LAYER_CYCLE_ALLOWANCES,
   INTRA_LAYER_ROOTS,
-  REPO_HARNESS_CODE_BOUNDARIES_CONFIG,
   REQUIRED_CAPABILITY_IMPORTS,
-  RETIRED_ADAPTER_PATHS,
   RUNTIME_SDK_LOADS,
   SNAPSHOT_AUTHORITY_NAME,
   SNAPSHOT_FORBIDDEN_IMPORT,
@@ -38,10 +36,15 @@ import { gitSpawnSync } from '../git/runner';
 import { readWorkflowPolicyFile } from '../state/policy-file';
 import { checkHostCliDirectSpawns } from './host-cli-spawn';
 import {
+  CONTINUATION_OPS,
+  CONTROL_HEADER_KEYWORDS,
+  EXPR_PRECEDING_KEYWORDS,
+  VAR_HEADER_KEYWORDS,
   astImportSpecifier,
   callNameFromAst,
   collectAstModuleReferences,
   declarationNamesFromAst,
+  isMemberPunct,
   parseSourceAst,
   tokenizeJs,
   visitAst,
@@ -51,15 +54,12 @@ import {
 
 const SOURCE_FILE_PATTERN = /\.(?:[cm]?ts|tsx|[cm]?js|jsx)$/u;
 const IGNORED_DIRECTORY_NAMES = new Set(['.git', 'node_modules', 'dist']);
-const JSX_SYNTHETIC_RUNTIME_SPECIFIERS = new Set(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime']), VAR_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with', 'switch', 'catch']);
-const CONTROL_HEADER_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+const JSX_SYNTHETIC_RUNTIME_SPECIFIERS = new Set(['react', 'react/jsx-runtime', 'react/jsx-dev-runtime']);
 const BARE_PROCESS_EXECUTION_SINKS = new Set(['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork', '$']);
 const BUN_SINK_MEMBERS: ReadonlyMap<string, string> = new Map([['spawn', 'Bun.spawn'], ['spawnSync', 'Bun.spawnSync'], ['$', 'Bun.$']]);
 const DENO_SINK_MEMBERS: ReadonlyMap<string, string> = new Map([['Command', 'Deno.Command']]);
 const PROCESS_SINK_MEMBERS: ReadonlyMap<string, string> = new Map([['abort', 'process.abort'], ['chdir', 'process.chdir'], ['exit', 'process.exit'], ['kill', 'process.kill']]);
 const GLOBAL_OBJECT_NAMES = new Set(['globalThis', 'global', 'self']);
-const EXPR_PRECEDING_KEYWORDS = new Set(['return', 'throw', 'case', 'in', 'instanceof', 'typeof', 'void', 'delete', 'new', 'yield', 'await', 'of', 'else', 'do', 'export', 'default']);
-const CONTINUATION_OPS = new Set(['=', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '^=', '|=', '&&=', '||=', '??=', '||', '&&', '??', '|', '^', '&', '==', '!=', '===', '!==', '<', '>', '<=', '>=', '<<', '>>', '>>>', '+', '-', '*', '/', '%', '**', 'in', 'instanceof', '?']);
 
 type TranspilerLoader = 'ts' | 'tsx' | 'jsx';
 // Bun runtime accepts `macro: false` to block macro execution during transformSync; bun-types 1.4.4 omits `| false`.
@@ -85,7 +85,6 @@ const normalizePosixRelative = (repoRoot: string, absolutePath: string): string 
 const compareStrings = (left: string, right: string): number => (left < right ? -1 : left > right ? 1 : 0);
 const hasExcludedSegment = (path: string): boolean => path.split('/').some((seg) => IGNORED_DIRECTORY_NAMES.has(seg));
 const loaderForFile = (path: string): TranspilerLoader => path.endsWith('.tsx') ? 'tsx' : /\.(?:[cm]?ts)$/u.test(path) ? 'ts' : 'jsx';
-const isMemberPunct = (tok: Token | undefined): boolean => tok?.kind === 'punct' && (tok.value === '.' || tok.value === '?.');
 const makeScope = (parent: Scope | null, isVarScope = false): Scope => ({ bindings: new Map(), everTracked: new Map(), exportedNames: parent === null ? new Set() : undefined, parent, isVarScope });
 const varTargetScope = (scope: Scope): Scope => { for (let c: Scope | null = scope; c !== null; c = c.parent) if (c.isVarScope) return c; return scope; };
 const hasLocalBinding = (scope: Scope, name: string): boolean => { for (let c: Scope | null = scope; c !== null; c = c.parent) if (c.bindings.has(name)) return true; return false; };
@@ -905,13 +904,6 @@ export function runCodeBoundariesCheck(input: { readonly cwd: string }): { reado
 }
 
 // ---------- Unified StateBoundaries Engine ----------
-
-let defaultTierCheckAuthority: TierCheckAuthority | null = null;
-
-/** Registers the composition-supplied tier authority resolver used when callers omit one. */
-export function setDefaultTierCheckAuthority(authority: TierCheckAuthority | null): void {
-  defaultTierCheckAuthority = authority;
-}
 
 const HOST_CLI_TRIGGER_IDENTS = new Set([
   'spawn', 'spawnSync', 'execSync', 'execFile', 'execFileSync',
@@ -1975,15 +1967,17 @@ function checkCanonicalDeclarations(sources: Iterable<AstSourceFile>, violations
  * tier, and host-CLI boundaries without spawning a separate TypeScript compiler service.
  */
 export async function checkStateBoundaries(
-  repoInput = '.',
+  repoInput: string,
+  tierAuthority: TierCheckAuthority,
   intraLayerCycleAllowances: Readonly<Record<string, string>> = INTRA_LAYER_CYCLE_ALLOWANCES,
-  tierAuthority?: TierCheckAuthority,
 ): Promise<StateBoundaryCheckResult> {
-  const prof = process.env.RH_PROFILE_BOUNDARIES === '1';
-  const tp0 = performance.now();
   const repoRoot = resolve(repoInput);
   const violations: StateBoundaryViolation[] = [];
   try {
+    const configRead = readCodeBoundariesConfig(readWorkflowPolicyFile(repoRoot));
+    if (configRead.status === 'absent') throw new Error('no rules.CodeBoundaries configuration in .ai/harness/policy.json');
+    if (configRead.status === 'invalid') throw new Error(configRead.message);
+    const boundaries = configRead.config;
     const coreFiles = CORE_ROOTS.flatMap((root) => collectStateSourceFiles(repoRoot, root, (name) => /\.tsx?$/.test(name), violations));
     const cliFiles = collectStateSourceFiles(repoRoot, 'src/cli', (name) => /\.tsx?$/.test(name), violations);
     const effectsFiles = collectStateSourceFiles(repoRoot, 'src/effects', (name) => /\.tsx?$/.test(name), violations);
@@ -1994,7 +1988,7 @@ export async function checkStateBoundaries(
         violations.push(stateBoundaryViolation('REQUIRED_PATH_MISSING', file, `required architecture file is missing: ${file}`));
       }
     }
-    for (const retiredPath of RETIRED_ADAPTER_PATHS) {
+    for (const retiredPath of boundaries.retired_paths) {
       if (existsSync(resolve(repoRoot, retiredPath))) {
         violations.push(stateBoundaryViolation('RETIRED_ADAPTER_PATH', retiredPath, `retired path ${retiredPath} is forbidden`));
       }
@@ -2017,13 +2011,12 @@ export async function checkStateBoundaries(
     violations.push(...tierScanViolations.filter((item) =>
       !INTRA_LAYER_ROOTS.some((root) => item.file === root || item.file.startsWith(`${root}/`))));
 
+    // Symlinks under src/cli and src/effects are already reported by the layer scan above.
     const hostCliScanViolations: StateBoundaryViolation[] = [];
     const hostCliFiles = [
       ...collectStateSourceFiles(repoRoot, 'src/cli', isHostCliSourceFile, hostCliScanViolations),
       ...collectStateSourceFiles(repoRoot, 'src/effects', isHostCliSourceFile, hostCliScanViolations),
     ].map((abs) => relPathPosix(repoRoot, abs));
-    // Symlinks under src/cli and src/effects are already collected above.
-    void hostCliScanViolations;
 
     const allFiles = [...new Set([...layerFileList, ...tierFileSet, ...hostCliFiles])].sort();
     const textByFile = new Map<string, string>();
@@ -2031,7 +2024,6 @@ export async function checkStateBoundaries(
       const abs = resolve(repoRoot, file);
       if (existsSync(abs) && lstatSync(abs).isFile()) textByFile.set(file, readFileSync(abs, 'utf8'));
     }
-    const tp1 = performance.now();
 
     // Launch Bun.Transpiler syntax validation concurrently in worker threads.
     const coreSet = new Set(coreFiles.map((abs) => relPathPosix(repoRoot, abs)));
@@ -2081,12 +2073,10 @@ export async function checkStateBoundaries(
     const alwaysAstFiles = new Set([CAPABILITY_SCRIPT, STATE_SNAPSHOT_ADAPTER, BOSS_WRITE_RUN_SOURCE, BOSS_ADVISOR_ROUTE_SOURCE]);
     const deferredTsAstFiles: string[] = [];
     const deferredHostJsFiles: string[] = [];
-    const needsAstFiles: string[] = [];
     for (const [file, text] of textByFile) {
       const scan = scanSourceFast(file, text);
       fastScans.set(file, scan);
       if (scan.needsAst) {
-        needsAstFiles.push(file);
         getOrParseAst(file, true);
       } else if (scan.needsCanonicalAst || alwaysAstFiles.has(file)) {
         deferredTsAstFiles.push(file);
@@ -2095,7 +2085,6 @@ export async function checkStateBoundaries(
         else deferredHostJsFiles.push(file);
       }
     }
-    const tp2 = performance.now();
 
     const refsByFile = new Map<string, { readonly resolved: readonly FastModuleRef[]; readonly unresolved: readonly { line: number; column: number; start: number; end: number }[] }>();
     for (const [file, scan] of fastScans) {
@@ -2132,17 +2121,13 @@ export async function checkStateBoundaries(
       }
     }
     const tierEndpoints = [...new Set(tierEdges.flatMap((e) => [e.from, e.to]))].sort();
-    const effectiveAuthority = tierAuthority ?? defaultTierCheckAuthority;
     const tierPromise = tierEndpoints.length === 0
       ? Promise.resolve({ ok: true as const, value: null })
-      : effectiveAuthority
-        ? effectiveAuthority(repoRoot, tierEndpoints).then(
-          (value) => ({ ok: true as const, value }),
-          (error) => ({ ok: false as const, error }),
-        )
-        : Promise.resolve({ ok: false as const, error: new Error('tier check authority is not configured') });
+      : tierAuthority(repoRoot, tierEndpoints).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
 
-    const tp3 = performance.now();
     for (const file of deferredTsAstFiles) getOrParseAst(file, Boolean(fastScans.get(file)?.needsHostCliAst));
     await transpilePromise;
     const hostJsAstCache = new Map<string, AstSourceFile>();
@@ -2160,12 +2145,9 @@ export async function checkStateBoundaries(
       return getOrParseAst(file, true);
     };
     for (const file of deferredHostJsFiles) getHostAst(file);
-    const tp4 = performance.now();
-    const tp5 = tp4;
 
     // Evaluate shared CodeBoundaries invariants (layers, cycles, process sinks, retired paths).
     const dirEntriesCache = new Map<string, Set<string> | null>();
-    const symlinkedDirs = new Set<string>();
     const dirHasNonSymlinkFile = (repoRel: string): boolean => {
       if (textByFile.has(repoRel)) return true;
       const slash = repoRel.lastIndexOf('/');
@@ -2175,7 +2157,6 @@ export async function checkStateBoundaries(
       if (entries === undefined) {
         const dirKind = inspectPathWithinRepo(repoRoot, dirRel);
         if (dirKind !== 'directory') {
-          if (dirKind === 'symlink_leaf' || dirKind === 'symlink_ancestor') symlinkedDirs.add(dirRel);
           entries = null;
         } else {
           entries = new Set<string>();
@@ -2187,7 +2168,6 @@ export async function checkStateBoundaries(
       }
       return entries !== null && entries.has(base);
     };
-    void symlinkedDirs;
     const checkoutFs: RelativeImportResolverFs = {
       isFile: dirHasNonSymlinkFile,
       readFile: (path: string): string | null => {
@@ -2197,7 +2177,6 @@ export async function checkStateBoundaries(
       },
     };
     const sharedEdges: CodeBoundariesImportEdge[] = [];
-    const edgeColumnByKey = new Map<string, number>();
     const pureRootProcessCalls: CodeBoundariesProcessCall[] = [];
     for (const file of layerFileList) {
       const refs = refsByFile.get(file);
@@ -2206,7 +2185,6 @@ export async function checkStateBoundaries(
         const resolvedPath = resolveRelativeImportPath(file, ref.specifier, checkoutFs, ref.kind)
           ?? (ref.specifier.startsWith('.') ? resolvePosixLexical(file, ref.specifier) : null);
         sharedEdges.push({ file, specifier: ref.specifier, resolved_path: resolvedPath, line: ref.line });
-        edgeColumnByKey.set(`${file}\0${ref.line}\0${ref.specifier}`, ref.column);
       }
       if (coreSet.has(file) && fastScans.get(file)?.needsProcessCheck) {
         const js = transpiledByFile.get(file);
@@ -2236,7 +2214,7 @@ export async function checkStateBoundaries(
     }
 
     const cycleConfig = {
-      ...REPO_HARNESS_CODE_BOUNDARIES_CONFIG,
+      ...boundaries,
       forbid_imports: [],
       retired_paths: [],
     };
@@ -2363,7 +2341,6 @@ export async function checkStateBoundaries(
       }
     }
 
-    const tp6 = performance.now();
     // Host CLI direct spawns, canonical symbols, capability script, snapshot adapter, helper projection, boss atomicity
     const hostCandidates = hostCliFiles.filter((file) => fastScans.get(file)?.needsHostCliAst);
     const hostViolations: StateBoundaryViolation[] = [];
@@ -2376,7 +2353,6 @@ export async function checkStateBoundaries(
     } else {
       violations.push(...hostViolations);
     }
-    const tp7 = performance.now();
     const deferredAstFiles = [...deferredTsAstFiles, ...deferredHostJsFiles];
 
     const canonicalAsts = layerFileList
@@ -2388,28 +2364,9 @@ export async function checkStateBoundaries(
     checkStateSnapshotAdapter(astCache.get(STATE_SNAPSHOT_ADAPTER), violations);
     checkGeneratedCapabilityProjection(repoRoot, violations);
     checkBossCommandAtomicity(astCache.get(BOSS_WRITE_RUN_SOURCE), astCache.get(BOSS_ADVISOR_ROUTE_SOURCE), violations);
-    const tp8 = performance.now();
 
     // Core/plugin/composition tier check
     const tierResolved = await tierPromise;
-    const tp9 = performance.now();
-    if (prof) {
-      console.error(JSON.stringify({
-        collectReadMs: Math.round(tp1 - tp0),
-        scanFastAndNeedsAstMs: Math.round(tp2 - tp1),
-        needsAstFiles: needsAstFiles.length,
-        needsAstSample: needsAstFiles.slice(0, 10),
-        deferredAstFiles: deferredAstFiles.length,
-        deferredAstMs: Math.round(tp4 - tp3),
-        awaitTranspileMs: Math.round(tp5 - tp4),
-        evalLayerMs: Math.round(tp6 - tp5),
-        hostCliMs: Math.round(tp7 - tp6),
-        hostCandidates: hostCandidates.length,
-        canonAndBossMs: Math.round(tp8 - tp7),
-        awaitTierMs: Math.round(tp9 - tp8),
-        totalMs: Math.round(tp9 - tp0),
-      }));
-    }
     if (tierEndpoints.length > 0) {
       if (!tierResolved.ok) {
         const err = tierResolved.error;
@@ -2451,7 +2408,6 @@ export async function checkStateBoundaries(
       }
     }
 
-    void edgeColumnByKey;
     const sorted = sortedStateBoundaryViolations(violations);
     return { ok: sorted.length === 0, filesChecked: layerFileSet.size, violations: sorted };
   } catch (error) {
@@ -2468,7 +2424,7 @@ export async function checkStateBoundaries(
 export async function runStateBoundariesCheck(input: {
   readonly cwd: string;
   readonly allowances?: Readonly<Record<string, string>>;
-  readonly tierAuthority?: TierCheckAuthority;
+  readonly tierAuthority: TierCheckAuthority;
 }): Promise<{ readonly result: StateBoundariesResult; readonly lines: readonly string[] }> {
   const finish = (result: StateBoundariesResult) => ({ result, lines: describeStateBoundaries(result) });
   const repoRoot = resolve(input.cwd);
@@ -2479,6 +2435,6 @@ export async function runStateBoundariesCheck(input: {
   } catch (error) {
     return finish(stateBoundariesError(`repository path is unavailable: ${input.cwd} (${firstErrorLine(error)})`, 'repository_unavailable'));
   }
-  const check = await checkStateBoundaries(repoRoot, input.allowances ?? INTRA_LAYER_CYCLE_ALLOWANCES, input.tierAuthority);
+  const check = await checkStateBoundaries(repoRoot, input.tierAuthority, input.allowances ?? INTRA_LAYER_CYCLE_ALLOWANCES);
   return finish(toStateBoundariesResult(check));
 }

@@ -13,6 +13,7 @@ responsibilities:
   - Keep rule ids, parameter names and repair hints in the registry; the base policy owns parameter values.
   - Render the TestBudget human summary from the result document and preserve measured counts when an exception allows a pass.
   - Own the rules status document: the strict decoder of the maintenance-triage JSON, the theme governance and actions, and the candidate id digest.
+  - Own the StateBoundaries rule constants, the tier authority port type, the result document and its human summary.
 source:
   include:
     - src/core/ci/**
