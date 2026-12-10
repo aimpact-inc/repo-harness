@@ -4,6 +4,10 @@ All notable changes to this skill are documented here.
 
 ## [0.42.1] - 2026-12-11
 
+### Added
+
+- The Environment page of the desktop operator console has an environment chat drawer. An Ask agent to fix button on each needs_agent check fills the message with the issue, the expected state and the suggested command, and only Send posts it. The chat runs only Claude Code, limited to rh tools: setup checks, the repair that the user sent and whitelisted configuration files; it does not write code repositories. A failed recheck shows Still not fixed. New operator routes: `POST /api/v1/environment/chat/messages`, `POST /api/v1/environment/chat/<id>/abort` and `GET /api/v1/environment/chat/<id>`. `@botiverse/oar` moves to 0.147.0. (#4248)
+
 ### Changed
 
 - `archctx` and `archctx-contracts` are pinned to 0.20.0. Code facts come from the built-in `code-facts.sqlite` store, and `.codegraph` is no longer read. `archctx doctor` code facts must be `repository-code-facts/v2`. (#4236)
@@ -11,10 +15,15 @@ All notable changes to this skill are documented here.
 - The desktop Agents, Antigravity ACP, Skills, Hooks and Bots pages are merged into one Environment page. Dot reviews, the Slack review collector and the operator route `bot_reviews` are removed. (#4244)
 - The desktop architecture page now has two views, Map and History. The module list and sequence map open in the module drawer, and refactor decisions show with the decision layer. The topology view, the review prompt panel and the operator route `architecture_review_prompt` are removed; `rh arch module review-prompt` is unchanged. (#4246)
 - The desktop operator console has five flat pages: Home, Progress, Architecture, Docs and Environment. The Repositories page is removed and a title bar dropdown switches the current repository. Home shows one summary card, the waiting and continue lists, stage counts and a Today card with merged PRs and failed checks; it no longer shows CI repairs, open pull requests or reclaimable space. The documentation language control and stale registrations move to the Environment page. (#4247)
+- The orchestrator and advisor handoff reset is bound per host. Claude and Pi keep a 32 MiB transcript bound; Antigravity uses 4 MiB, so its ContextMeter advisory comes at 2 MiB and the handoff comes before its own lossy compaction repeats. (#4251)
+- Pi reaches the Gemini models only through the built-in `google-ai-ultra` provider of Pi 1.9.0: Carbon, Neon and Hydrogen seats use `google-ai-ultra/gemini-4-*`. The `antigravity-acp` Pi provider route is retired. Seat routing checks sign-in with `pi auth check --provider google-ai-ultra --json --no-refresh` and skips the route when Pi reports `not_ready`. `rh doctor` shows a `pi-google-ai-ultra` row. The quota account is `google_ai_ultra`; it reads as unavailable because Google gives no usage meter. The desktop Antigravity ACP section, its operator routes and the `PI_ANTIGRAVITY_BINDING_IDLE_MS` launch variable are removed. A stored seats config that names `antigravity-acp/...` fails closed with `seats_config_migration_required` until `rh update` migrates it. (#4257)
+- An owner-approved seat route override (`seat_overrides`, with `authorized_at` and the owner's instruction) checks a Pi model by shape only. The native-route rule that refuses Claude and Google models through third-party Pi providers still applies to the default catalog, the recommended pools, automatic fallback and unapproved `rh seats set` and `rh seats use` writes. (#4258)
+- The minimum Pi version is 1.9.0 (`@earendil-works/pi-coding-agent` peer range `^1.9.0`). The Pi extension, `rh doctor` and the Pi review launch gate refuse an older PATH Pi with `PI_HOST_UNSUPPORTED_VERSION`. (#4257)
 
 ### Fixed
 
 - `rh publication merge`, the board and the evidence paths accept 64-hex SHA-256 object ids as well as 40-hex SHA-1 ids. (#4235)
+- The Claude seat Seatbelt profile allows the temporary sibling that Claude Code writes beside `~/.claude.json` before its rename, so a Claude seat no longer asks for folder trust on every launch. (#4238)
 - Board dispatch and review write the Claude Code trust for a registered repository into `~/.claude.json` before a Claude seat starts in its worktree: `projects[<primary checkout>].hasTrustDialogAccepted`, or `worktrees:<git common dir>` with a separate git directory. The seat no longer stops at the trust prompt. An unregistered repository refuses with the one-time manual step. (#4250)
 
 ### Removed
@@ -30,6 +39,7 @@ All notable changes to this skill are documented here.
 ### Upgrade
 
 - A repository whose `docs/architecture/.projection-manifest.json` is still v4 gets `projection-manifest-upgrade-required` from archctx 0.20.0. Re-baseline it to v5 with `archctx docs apply --approved --profile <profile>`. (#4236)
+- Update the PATH Pi (`@earendil-works/pi-coding-agent`) to 1.9.0 or later with the package manager that installed it, then run `pi auth login google-ai-ultra`. The sign-in is per machine and expires every 7 days. Run `rh update`: it migrates stored `antigravity-acp/gemini-4-*` seat models to `google-ai-ultra/gemini-4-*` and removes the `pi-antigravity-acp-provider` package entry that rh recorded. A model with no `google-ai-ultra` equivalent (for example Argon) fails closed; select another model in the named field, then retry. If you installed the provider package yourself, run `pi remove npm:pi-antigravity-acp-provider`. (#4257)
 
 ## [0.42.0] - 2026-12-10
 
