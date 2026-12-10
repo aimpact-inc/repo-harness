@@ -1080,6 +1080,10 @@ if (args === 'auth check --provider zai --json --no-refresh') {
   console.log(JSON.stringify(ready ? { status: 'ready', provider: 'zai', authType: 'api_key' } : { status: 'not_ready', provider: 'zai', reason: 'credentials_not_configured' }));
   process.exit(ready ? 0 : 1);
 }
+if (args === 'auth check --provider google-ai-ultra --json --no-refresh') {
+  console.log(JSON.stringify({ status: 'not_ready', provider: 'google-ai-ultra' }));
+  process.exit(1);
+}
 process.exit(1);
 `);
     writeZaiPi('ready');
@@ -1097,12 +1101,13 @@ process.exit(1);
       { model: 'zai/glm-5.3-flash', status: 'available' },
     ]);
     expect(pool.seats.find(row => row.seat === 'worker')?.excluded).toEqual(expect.arrayContaining([
-      expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'provider_missing' }),
-      expect.objectContaining({ model: 'google-ai-ultra/gemini-4-hydrogen', status: 'provider_missing' }),
+      expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'signed_out',
+        hint: 'Run pi auth login google-ai-ultra (or /login google-ai-ultra in pi); sign-in expires every 7 days and is per machine.' }),
+      expect.objectContaining({ model: 'google-ai-ultra/gemini-4-hydrogen', status: 'signed_out' }),
       expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }),
     ]));
     expect(pool.seats.find(row => row.seat === 'advisor')?.pool).toEqual([]);
-    expect(pool.seats.find(row => row.seat === 'worker-neon-deep')?.configured).toMatchObject({ in_pool: false, reason: 'provider_missing' });
+    expect(pool.seats.find(row => row.seat === 'worker-neon-deep')?.configured).toMatchObject({ in_pool: false, reason: 'signed_out' });
     expect(pool.seats.find(row => row.seat === 'worker-light')?.pool).toContainEqual(expect.objectContaining({ model: 'magpie/zcode/GLM-5.4' }));
     expect(result.stdout).not.toContain('signed in');
     expect(JSON.parse(readFileSync(f.cache, 'utf8'))).toEqual(JSON.parse(result.stdout));
