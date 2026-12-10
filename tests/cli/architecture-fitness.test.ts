@@ -713,7 +713,7 @@ describe('Real multi-commit Git repository & measure.ts end-to-end integration',
     fixtureWrite(root, 'src/consumer/index.ts', "import { read } from '../module/read';\nexport const run = () => read();\n");
     fixtureWrite(root, 'docs/architecture/modules/test/consumer.md', '## 1. Generated summary\nSummary.\n\n## 3. Decisions\nDelegate cleanly.\n');
     fixtureWrite(root, 'docs/architecture/.projection-manifest.json', JSON.stringify({
-      schemaVersion: 'archcontext.architecture-docs-projection-manifest/v4',
+      schemaVersion: 'archcontext.architecture-docs-projection-manifest/v5',
       semanticBaseline: {
         capabilities: [
           { capabilityId: MODULE_ID, memberNodeIds: ['component.module.core'] },
