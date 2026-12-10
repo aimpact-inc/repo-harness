@@ -25,6 +25,7 @@ import {
 import { ArchitectureLayers } from "./ArchitectureLayers";
 import { counted, Gap, Note } from "./ArchitectureMapParts";
 import { ArchitectureModules } from "./ArchitectureModules";
+import { ArchitectureStewardPanel } from "./ArchitectureStewardPanel";
 import { ArchitectureSequence, SequenceLensTools } from "./ArchitectureSequence";
 import {
   ARCHITECTURE_MAP_PENDING_RETRY_MS,
@@ -723,6 +724,21 @@ export function ArchitectureMap(props: {
           return (
             <View class="flex-1 flex-col gap-3 min-h-0">
               <If when={props.capability === undefined}>
+                <ArchitectureStewardPanel
+                  repositoryId={props.repositoryId}
+                  origin={props.origin}
+                  map={m()}
+                  refreshGeneration={props.refreshGeneration}
+                  onFocusFinding={(focus) => {
+                    if (focus?.primaryNodeId) {
+                      const targetView = focus.visualLens === "layers" ? "layers" : "modules";
+                      props.select({ view: targetView, scope: "", id: focus.primaryNodeId });
+                    }
+                  }}
+                  onSwitchLayer={(nextLayer) => layer.set(nextLayer)}
+                  onSwitchBase={(nextBase) => base.set(nextBase)}
+                  onOpenModuleSequence={(moduleId) => props.onModule(moduleId)}
+                />
                 <Tabs value={base()} onValueChange={(next) => base.set(next as MapBase)}>
                   <TabsList testID="arch-base-tabs" accessibilityLabel={t("architecture.base")}>
                     <Each of={MAP_BASES} key={(item) => item}>

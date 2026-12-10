@@ -21,7 +21,32 @@ import {
   type RefImpactBatchV1,
   type RuntimeVerifyV1,
   type ProjectionSliceV1,
+  CONTRACT_DRIFT_PACKET_SCHEMA_VERSION,
+  INTENT_PROFILE_SCHEMA_VERSION,
+  decodeContractDriftPacket,
+  decodeIntentProfile,
+  type ActiveIntentSummaryV1,
+  type ContractDriftFindingV1,
+  type ContractDriftPacketV1,
+  type DriftFindingKind,
+  type DriftLight,
+  type DriftVisualLensKind,
+  type IntentProfileV1,
 } from 'archctx-contracts';
+
+export {
+  CONTRACT_DRIFT_PACKET_SCHEMA_VERSION,
+  INTENT_PROFILE_SCHEMA_VERSION,
+  decodeContractDriftPacket,
+  decodeIntentProfile,
+  type ActiveIntentSummaryV1,
+  type ContractDriftFindingV1,
+  type ContractDriftPacketV1,
+  type DriftFindingKind,
+  type DriftLight,
+  type DriftVisualLensKind,
+  type IntentProfileV1,
+};
 import { dependencies } from '../../../package.json';
 import type { ArchitectureProjectionPolicy } from './contracts';
 import {

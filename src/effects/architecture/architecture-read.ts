@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, type RefImpactBatchRequestV1, type RuntimeVerifyV1, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1 } from 'archctx-contracts';
 import { isRecord } from '../../core/evidence/is-record';
 import { capabilityRegistryFromNativeContext, type ArchcontextPathOwner } from '../../core/capabilities/registry';
-import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeArchitectureHandEdits, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, firstRenderChangeCommit, type DifferingRenderTarget, type NativeContextSource } from '../../core/architecture/projection';
+import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeArchitectureHandEdits, decodeContractDriftPacket, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, firstRenderChangeCommit, type ContractDriftPacketV1, type DifferingRenderTarget, type NativeContextSource } from '../../core/architecture/projection';
 import type { ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { ARCH_VERIFY_CONTRACT_CODE, type ArchVerifyCheckErrorV1 } from '../../core/architecture/arch-verify';
 import {
@@ -328,3 +328,27 @@ export const resolveTierCheckAuthority: TierCheckAuthority = async (repoRoot, en
   });
   return { tiers, owners, modelViolations };
 };
+
+/**
+ * Evaluates incremental ContractDriftPacketV1 (or green verification) over the
+ * machine-wide singleton archctxd host with zero background LLM calls.
+ */
+export function readArchitectureContractDrift(
+  repoRoot: string,
+  options: ArchctxProviderOptions & { readonly baseRef?: string; readonly verifyGreen?: boolean } = {},
+): ContractDriftPacketV1 {
+  const client = new ArchctxClient(repoRoot, ARCHCTX_REQUIRED_VERSION, options);
+  const args = options.verifyGreen
+    ? ['checkpoint', '--verify-green', '--json']
+    : ['debt', '--delta', ...(options.baseRef !== undefined ? ['--base', options.baseRef] : []), '--json'];
+  const envelope = client.json(args, ARCHITECTURE_VIEW_TIMEOUT_MS, true);
+  if (isRecord(envelope) && envelope.ok === true && isRecord(envelope.data)) {
+    return decodeContractDriftPacket(envelope.data);
+  }
+  if (isRecord(envelope) && envelope.ok === false && isRecord(envelope.error)) {
+    const code = typeof envelope.error.code === 'string' ? envelope.error.code : 'RH_ARCHCTX_DRIFT_FAILED';
+    const message = typeof envelope.error.message === 'string' ? envelope.error.message : 'archctx contract drift read failed';
+    throw new ArchctxClientError({ code, action: 'inspect-diagnostics', message });
+  }
+  throw new ArchctxClientError({ code: 'RH_ARCHCTX_DRIFT_INVALID', action: 'update-repo-harness', message: 'archctx contract drift envelope invalid' });
+}
