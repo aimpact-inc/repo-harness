@@ -36,19 +36,20 @@
 
 ## Acceptance environment
 
-- macOS tarball smoke on the owner's Mac (macOS 26.5, Bun 1.4.5, Node v24.22.1, npm 11.19.1) at `8da08b06a`, with `HOME` and `BUN_INSTALL` in a temporary directory: `bash scripts/check-tarball-install-smoke.sh` passed (`core unpacked size: 16731688 bytes`) with `[tarball-smoke] OK: repo-harness-0.42.1.tgz installs, serves the packaged Operator, and packaged CLI bins start.`
-- Upgrade rehearsal workflow (`probe.yml`, `lane=release-rehearsal`, `runner=ubuntu-latest`) on the prep branch at `8da08b06a`: passed ([run 48617173631](https://github.com/aimpact-inc/repo-harness/actions/runs/48617173631)) with `[rehearsal] OK: 0.42.0 -> 0.42.1`, `TARBALL SERVED repo-harness 0.42.1`, and `[rehearsal] archctx link: 0.19.1 -> 0.20.0`.
+- macOS tarball smoke on the owner's Mac (macOS 26.5, Bun 1.4.5, Node v24.22.1, npm 11.19.1) at `3f623d4c1` (amended prep), with `HOME` and `BUN_INSTALL` in a temporary directory: `bash scripts/check-tarball-install-smoke.sh` passed (`core unpacked size: 16764812 bytes`) with `[tarball-smoke] OK: repo-harness-0.42.1.tgz installs, serves the packaged Operator, and packaged CLI bins start.`
+- Upgrade rehearsal workflow (`probe.yml`, `lane=release-rehearsal`, `runner=ubuntu-latest`) on the amended prep branch at `3f623d4c1`: passed ([run 48645786143](https://github.com/aimpact-inc/repo-harness/actions/runs/48645786143)) with `[rehearsal] OK: 0.42.0 -> 0.42.1`, `TARBALL SERVED repo-harness 0.42.1`, and `[rehearsal] archctx link: 0.19.1 -> 0.20.0`.
+- Pi 1.9.0 `google-ai-ultra` sign-in: `pi auth check --provider google-ai-ultra --json --no-refresh` reports `ready` on the owner's Mac and on mini-cf, both on Pi 1.9.0.
 - Claude Code trust write (#4250): an end-to-end probe on the Mac with Claude Code 2.1.341 in a temporary HOME wrote the key for a registered repository, then Claude started in a linked worktree with no trust prompt.
 
 ## Verification
 
-Local checks ran on 2026-12-11 on macOS 26.5 (Bun 1.4.5, Node v24.22.1, npm 11.19.1) in `/tmp/repo-harness-wt-release-prep-0.42.1`.
+Local checks ran on 2026-12-11 on macOS 26.5 (Bun 1.4.5, Node v24.22.1, npm 11.19.1) in `/tmp/repo-harness-wt-release-prep-0.42.1b` on the amended prep.
 
 | Command | Result |
 |---|---|
 | `git diff --check origin/main...HEAD` | Pass (exit 0) |
 | `bun run check:type` | Pass (exit 0) |
-| `bun run check:state-boundaries` | Pass (725 TypeScript files) |
+| `bun run check:state-boundaries` | Pass (727 TypeScript files) |
 | `bun run check:cli-manifest` | Pass (exit 0) |
 | `bun scripts/check-skill-version.ts` | Pass (`repo-harness=0.42.1, template=0.42.1`) |
 | `bun scripts/check-changelog-released-sections.ts --base origin/main` | Pass (148 released sections) |
@@ -56,6 +57,7 @@ Local checks ran on 2026-12-11 on macOS 26.5 (Bun 1.4.5, Node v24.22.1, npm 11.1
 | `bun scripts/check-released-managed-values.ts` | Pass (124 release tags) |
 | `bash scripts/check-context-files.sh` | Pass (`[ContextScan] SAFE`) |
 | `bun run check:reference-configs` | Pass (`projection OK: 23 docs`) |
+| `bun run check:pi-package` | Pass (`repo-harness@0.42.1`) |
 
 `Required / CI` on the ready head is the CI record. The npm registry has no `repo-harness@0.42.1`, and the remote has no `v0.42.1` tag. Skill eval evidence is unavailable: no skill eval ran for this release.
 
