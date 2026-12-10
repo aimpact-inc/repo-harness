@@ -43,6 +43,7 @@ import { decodeBoardParents, decodeBoardSeats } from '../../src/core/board/paren
 
 import {
   architectureStatus,
+  OPERATOR_ROUTES,
   startOperatorServer,
 } from '../../src/effects/operator/server';
 import { buildOperatorCommand } from '../../src/cli/commands/operator';
@@ -639,6 +640,36 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
+  test('serves 44 routes with 14 writes, including the environment chat send, abort and view', async () => {
+    expect(OPERATOR_ROUTES).toHaveLength(44);
+    expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(14);
+    expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([
+      ['environment_chat_messages', 'POST', true],
+      ['environment_chat_abort', 'POST', true],
+      ['environment_chat', 'GET', false],
+    ]);
+    const home = mkdtempSync(join(tmpdir(), 'rh-operator-chat-'));
+    const server = await startOperatorServer({ port: 0, env: { HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness') } });
+    try {
+      const sessionId = randomUUID();
+      const view = await fetch(`${server.url}/api/v1/environment/chat/${sessionId}`);
+      expect([view.status, ((await view.json()) as { error: { code: string } }).error.code]).toEqual([404, 'session_not_found']);
+      expect((await fetch(`${server.url}/api/v1/environment/chat/${sessionId}?x=1`)).status).toBe(400);
+      expect((await fetch(`${server.url}/api/v1/environment/chat/messages`)).status).toBe(405);
+      expect((await fetch(`${server.url}/api/v1/environment/chat/${sessionId}/abort`)).status).toBe(405);
+      for (const method of ['PUT', 'PATCH', 'DELETE']) {
+        expect((await fetch(`${server.url}/api/v1/environment/chat/messages`, { method, body: '{}' })).status).toBe(405);
+      }
+      const crossOrigin = await fetch(`${server.url}/api/v1/environment/chat/messages`, { method: 'POST', headers: { Origin: 'http://attacker.example', 'Content-Type': 'application/json' }, body: '{}' });
+      expect(crossOrigin.status).toBe(403);
+      // A served view never creates chat state; only a sent message does.
+      expect(existsSync(join(home, '.repo-harness', 'operator', 'environment-chat'))).toBe(false);
+    } finally {
+      await server.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test('rejects every browser write method on all read routes and the retired message route', async () => {
     let reads = 0;
     const server = await startOperatorServer({
@@ -646,7 +677,7 @@ describe('operator serve command and HTTP boundary', () => {
       read_dev_activity: () => { reads++; return unavailableDevActivitySnapshot(); },
     });
     try {
-      const paths = ['/', '/healthz', '/api/v1/repositories', '/api/v1/dev-activity', '/api/v1/setup',
+      const paths = ['/', '/healthz', '/api/v1/repositories', '/api/v1/dev-activity', '/api/v1/setup', `/api/v1/environment/chat/${randomUUID()}`,
         ...['context', 'activity', 'diff', 'messages'].map(route => `/api/v1/fleet/tasks/repo-a/${TASK_ID}/${route}`)];
       for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
         for (const path of paths) {

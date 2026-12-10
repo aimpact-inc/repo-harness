@@ -1,0 +1,297 @@
+import { Scroll, Text, View } from "nsh";
+import {
+  ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
+  type EnvironmentChatRuntimeId,
+  type EnvironmentChatToolV1,
+  type EnvironmentChatTurnState,
+  type EnvironmentChatTurnV1,
+} from "@rh/core/operator/environment-chat";
+import type { OperatorApiErrorV1, OperatorWriteFailure } from "../../api/write-result";
+import { t, type OperatorMessageKey } from "../../i18n";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Badge,
+  Button,
+  Card,
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  Spinner,
+  Textarea,
+  Toggle,
+  ToggleGroup,
+  type BadgeVariant,
+} from "../../ui";
+import {
+  environmentChatTextTooLongForSend,
+  RECHECK_BADGE,
+  type EnvironmentChatController,
+  type EnvironmentChatViewRead,
+} from "./environment-chat-api";
+
+const RUNTIME_LABEL: Readonly<Record<EnvironmentChatRuntimeId, OperatorMessageKey>> = {
+  claude: "setup.host.claude",
+};
+
+const TURN_BADGE: Readonly<Record<EnvironmentChatTurnState, BadgeVariant>> = {
+  running: "info",
+  completed: "success",
+  aborted: "outline",
+  failed: "danger",
+};
+
+const NOTICE_CODES: readonly string[] = [
+  "session_not_found",
+  "turn_active",
+  "no_active_turn",
+  "runtime_not_enabled",
+  "runtime_not_restrictable",
+  "action_not_repairable",
+  "text_too_long",
+  "agents_config_unavailable",
+  "runtime_unavailable",
+  "invalid_body",
+];
+
+/** The reason and the next step of a refusal: a known code in the page's words, else the server's own. */
+function refusalText(error: OperatorApiErrorV1): string {
+  if (NOTICE_CODES.includes(error.code)) {
+    return t(`environment.chat.notice.${error.code}` as OperatorMessageKey);
+  }
+  return `${error.message} ${error.next_action}`.trim();
+}
+
+function failureText(failure: Exclude<OperatorWriteFailure, { readonly state: "reload_required" }>): string {
+  if (failure.state !== "refused") {
+    return t(`environment.chat.notice.${failure.state}` as OperatorMessageKey);
+  }
+  return refusalText(failure.error);
+}
+
+function ToolRow(props: { readonly tool: EnvironmentChatToolV1 }) {
+  const suffix = () =>
+    props.tool.refusal !== null
+      ? t("environment.chat.tool.refused", { code: props.tool.refusal })
+      : props.tool.state === "failed"
+        ? t("environment.chat.tool.failed")
+        : null;
+  return (
+    <View class="flex-row flex-wrap items-center gap-2">
+      <Text class="text-xs text-muted-foreground">
+        {t(`environment.chat.tool.${props.tool.category}` as OperatorMessageKey)}
+      </Text>
+      <Text class="font-mono text-xs text-foreground">{props.tool.name}</Text>
+      <If when={props.tool.file}>
+        {(file) => <Text class="font-mono text-xs text-foreground">{file()}</Text>}
+      </If>
+      <If when={suffix()}>{(text) => <Text class="text-xs text-danger-text">{text()}</Text>}</If>
+    </View>
+  );
+}
+
+function TurnRow(props: { readonly turn: EnvironmentChatTurnV1 }) {
+  return (
+    <View testID={`environment-chat-turn-${props.turn.turn_id}`} class="gap-2">
+      <Card variant="muted" size="xs">
+        <Text class="text-sm text-foreground">{props.turn.prompt}</Text>
+      </Card>
+      <If when={props.turn.reply}>{(reply) => <Text class="text-sm text-foreground">{reply()}</Text>}</If>
+      <If when={props.turn.tools.length > 0}>
+        <View class="gap-1">
+          <Each of={props.turn.tools} key={(tool, idx) => `${idx}:${tool.name}`}>
+            {(tool) => <ToolRow tool={tool()} />}
+          </Each>
+        </View>
+      </If>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Badge variant={TURN_BADGE[props.turn.state]}>
+          {t(`environment.chat.turn.${props.turn.state}` as OperatorMessageKey)}
+        </Badge>
+        <If when={props.turn.recheck}>
+          {(recheck) => (
+            <Badge
+              testID={`environment-chat-recheck-${props.turn.turn_id}`}
+              variant={RECHECK_BADGE[recheck().state]}
+            >
+              {t(`environment.chat.recheck.${recheck().state}` as OperatorMessageKey)}
+            </Badge>
+          )}
+        </If>
+      </View>
+    </View>
+  );
+}
+
+export interface EnvironmentChatProps {
+  readonly chat: EnvironmentChatController;
+}
+
+/**
+ * The environment chat drawer (G40) on the right of the Environment page. A
+ * prefill only fills the input; Send is the one write, and Abort ends the
+ * running turn. The transcript shows each turn's prompt, reply, rh tool
+ * categories, the `~` files that it wrote and the recheck.
+ */
+export function EnvironmentChat(props: EnvironmentChatProps) {
+  const chat = props.chat;
+  const view = () => {
+    const read = chat.view();
+    return read?.state === "ok" ? read.view : null;
+  };
+  const running = () => view()?.active_turn != null;
+  const tooLong = () => environmentChatTextTooLongForSend(chat.draft());
+  const canSend = () =>
+    !chat.sending() &&
+    !running() &&
+    !tooLong() &&
+    chat.draft().trim() !== "" &&
+    (chat.sessionId() !== null || chat.runtime() !== null);
+
+  return (
+    <Sheet
+      testID="environment-chat"
+      open={chat.open()}
+      onOpenChange={(next) => chat.setOpen(next)}
+      side="right"
+      accessibilityLabel={t("environment.chat.title")}
+      class="w-96"
+    >
+      <SheetHeader>
+        <SheetTitle>{t("environment.chat.title")}</SheetTitle>
+        <SheetDescription>{t("environment.chat.description")}</SheetDescription>
+      </SheetHeader>
+
+      <SheetContent>
+        <If
+          when={chat.runtimes().length > 0}
+          else={
+            <Alert variant="warning">
+              <AlertTitle>{t("environment.chat.noRuntime")}</AlertTitle>
+            </Alert>
+          }
+        >
+          <View class="flex-row items-center justify-between gap-2">
+            <ToggleGroup testID="environment-chat-runtimes">
+              <Each of={chat.runtimes()} key={(id) => id}>
+                {(id) => (
+                  <Toggle
+                    testID={`environment-chat-runtime-${id()}`}
+                    size="sm"
+                    variant="outline"
+                    pressed={chat.runtime() === id()}
+                    disabled={chat.sessionId() !== null}
+                    accessibilityLabel={`${t("environment.chat.runtime")} ${t(RUNTIME_LABEL[id()])}`}
+                    onPressedChange={() => chat.setRuntime(id())}
+                  >
+                    {t(RUNTIME_LABEL[id()])}
+                  </Toggle>
+                )}
+              </Each>
+            </ToggleGroup>
+            <If when={chat.sessionId() !== null}>
+              <Button
+                testID="environment-chat-restart"
+                size="sm"
+                variant="ghost"
+                disabled={chat.sending() || running()}
+                onPress={() => chat.restart()}
+              >
+                {t("environment.chat.restart")}
+              </Button>
+            </If>
+          </View>
+        </If>
+
+        <Scroll class="flex-1" contentClass="gap-4 py-2">
+          <If when={chat.view()}>
+            {(read) => (
+              <If
+                when={read().state === "ok"}
+                else={
+                  <Text class="text-sm text-muted-foreground">
+                    {read().state === "refused"
+                      ? refusalText((read() as Extract<EnvironmentChatViewRead, { state: "refused" }>).error)
+                      : t(`environment.chat.read.${read().state}` as OperatorMessageKey)}
+                  </Text>
+                }
+              >
+                <Each of={view()?.turns ?? []} key={(turn) => turn.turn_id}>
+                  {(turn) => <TurnRow turn={turn()} />}
+                </Each>
+              </If>
+            )}
+          </If>
+          <If when={chat.sending()}>
+            <Spinner label={t("environment.chat.sending")} />
+          </If>
+        </Scroll>
+      </SheetContent>
+
+      <SheetFooter>
+        <If when={chat.failure()}>
+          {(fail) => (
+            <If
+              when={fail().state === "reload_required"}
+              else={
+                <Alert testID="environment-chat-failure" variant="destructive" live>
+                  <AlertTitle>
+                    {failureText(fail() as Exclude<OperatorWriteFailure, { state: "reload_required" }>)}
+                  </AlertTitle>
+                  <AlertDescription>{t("environment.chat.notice.notSent")}</AlertDescription>
+                </Alert>
+              }
+            >
+              <Alert variant="warning" live>
+                <AlertTitle>{t("write.reload.title")}</AlertTitle>
+                <AlertDescription>{t("write.reload.body")}</AlertDescription>
+              </Alert>
+            </If>
+          )}
+        </If>
+        <If when={chat.repair()}>
+          {(repair) => (
+            <Badge testID="environment-chat-repair" variant="secondary">
+              {repair().title}
+            </Badge>
+          )}
+        </If>
+        <Textarea
+          testID="environment-chat-input"
+          value={chat.draft()}
+          placeholder={t("environment.chat.field")}
+          accessibilityLabel={t("environment.chat.field")}
+          disabled={chat.sending()}
+          invalid={tooLong()}
+          class="min-h-32"
+          onChange={(e) => chat.setDraft(e.value)}
+        />
+        <If when={tooLong()}>
+          <Text class="text-xs text-danger-text">
+            {t("environment.chat.tooLong", { max: ENVIRONMENT_CHAT_TEXT_MAX_CHARS })}
+          </Text>
+        </If>
+        <View class="flex-row justify-end gap-2">
+          <If when={running()}>
+            <Button
+              testID="environment-chat-abort"
+              size="sm"
+              variant="outline"
+              disabled={chat.aborting()}
+              onPress={() => chat.abort()}
+            >
+              {t(chat.aborting() ? "environment.chat.aborting" : "environment.chat.abort")}
+            </Button>
+          </If>
+          <Button testID="environment-chat-send" size="sm" disabled={!canSend()} onPress={() => chat.send()}>
+            {t(chat.sending() ? "environment.chat.sending" : "environment.chat.send")}
+          </Button>
+        </View>
+      </SheetFooter>
+    </Sheet>
+  );
+}

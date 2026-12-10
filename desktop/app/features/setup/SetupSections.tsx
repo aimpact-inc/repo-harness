@@ -28,7 +28,9 @@ import {
   type SetupSkill,
   type SetupSnapshotV2,
 } from "@rh/core/setup/types";
+import type { EnvironmentChatRecheckState } from "@rh/core/operator/environment-chat";
 import { ToolGroup } from "../../components/ToolGroup";
+import { RECHECK_BADGE } from "../environment/environment-chat-api";
 import { t, type OperatorMessageKey } from "../../i18n";
 import type { SemanticTone } from "../../theme/tokens";
 import {
@@ -238,8 +240,15 @@ function CommandLine(props: { readonly command: string }) {
   );
 }
 
-function CheckRow(props: { readonly check: SetupCheck }) {
+/** The repair entry of the environment chat on a check row, and the newest recheck of that check. */
+export interface CheckRepair {
+  readonly onRepair: (check: SetupCheck) => void;
+  readonly recheck: (checkId: string) => EnvironmentChatRecheckState | null;
+}
+
+function CheckRow(props: { readonly check: SetupCheck; readonly repair?: CheckRepair }) {
   const open = signal(false);
+  const recheck = () => props.repair?.recheck(props.check.id) ?? null;
   return (
     <Row class="px-3 py-2">
       <Collapsible
@@ -254,10 +263,32 @@ function CheckRow(props: { readonly check: SetupCheck }) {
                 <Text class="text-xs text-muted-foreground">
                   {t(`setup.check.status.${props.check.status}`)}
                 </Text>
+                <If when={recheck()}>
+                  {(state) => (
+                    <Badge testID={`check-recheck-${props.check.id}`} variant={RECHECK_BADGE[state()]}>
+                      {t(`environment.chat.recheck.${state()}` as OperatorMessageKey)}
+                    </Badge>
+                  )}
+                </If>
               </View>
-              <CollapsibleTrigger open={open()} onOpenChange={(next) => open.set(next)}>
-                {t("setup.check.details")}
-              </CollapsibleTrigger>
+              <View class="flex-row items-center gap-1">
+                <If when={props.check.status === "needs_agent" ? props.repair : undefined}>
+                  {(repair) => (
+                    <Button
+                      testID={`check-repair-${props.check.id}`}
+                      size="sm"
+                      variant="outline"
+                      onPress={() => repair().onRepair(props.check)}
+                    >
+                      <Icon name="bot" />
+                      {t("environment.chat.repair")}
+                    </Button>
+                  )}
+                </If>
+                <CollapsibleTrigger open={open()} onOpenChange={(next) => open.set(next)}>
+                  {t("setup.check.details")}
+                </CollapsibleTrigger>
+              </View>
             </View>
             <If
               when={props.check.command}
@@ -566,6 +597,7 @@ export function QuotaSectionCard(props: { readonly quota: QuotaController }) {
 export interface RuntimeSectionProps {
   readonly setup: SetupSnapshotV2 | null;
   readonly agentsForm: AgentsSettingsForm;
+  readonly repair?: CheckRepair;
 }
 
 /** The setup checks, each host's runtime and the agent settings. */
@@ -615,7 +647,7 @@ export function RuntimeSection(props: RuntimeSectionProps) {
             <If when={checks().length > 0}>
               <View>
                 <Each of={shownChecks()} key={(c) => c.id}>
-                  {(check) => <CheckRow check={check()} />}
+                  {(check) => <CheckRow check={check()} repair={props.repair} />}
                 </Each>
               </View>
             </If>
@@ -757,7 +789,7 @@ export function FleetCard(props: { readonly setup: SetupSnapshotV2 | null }) {
 }
 
 /** Each skill's state on each host, other skills in the host roots and the skill catalog. */
-export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null }) {
+export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null; readonly repair?: CheckRepair }) {
   return (
     <View class="gap-5">
       <If when={props.setup}>
@@ -804,7 +836,7 @@ export function SkillsSection(props: { readonly setup: SetupSnapshotV2 | null })
                 <If when={projection()}>
                   {(proj) => (
                     <View>
-                      <CheckRow check={proj()} />
+                      <CheckRow check={proj()} repair={props.repair} />
                     </View>
                   )}
                 </If>

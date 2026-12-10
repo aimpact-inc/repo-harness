@@ -116,6 +116,8 @@ export interface SetupCollectorHandle {
   readonly read_agent_runtimes: () => AgentRuntimesCacheV1;
   /** Resolves when the cycle in flight, if any, has settled. */
   readonly settled: () => Promise<void>;
+  /** Starts the next cycle now: the environment chat calls it after a recheck, so the page shows the repaired state. */
+  readonly wake: () => void;
   readonly close: () => Promise<void>;
 }
 
@@ -218,6 +220,7 @@ export function startSetupCollector(options: SetupCollectorOptions = {}): SetupC
     },
     read_agent_runtimes: () => runtimes,
     settled: loop.settled,
+    wake: loop.wake,
     close: loop.close,
   });
 }

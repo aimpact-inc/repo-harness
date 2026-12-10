@@ -963,6 +963,66 @@ describe("Batch 3B workspaces headless UI", () => {
   });
 });
 
+describe("Environment chat headless UI", () => {
+  const prefill = [
+    "Issue: Claude hooks drift",
+    "2 managed hooks differ",
+    `Expected: ${translate("en", "environment.chat.prefill.expectedText")}`,
+    "Suggested command: rh install --target claude --location global",
+  ].join(" | ");
+
+  test("Ask agent to fix fills the input and sends nothing until Send; Send posts repair_prefill with the action_id", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    expect(app.shows("id:environment-chat-open")).toBe(true);
+    expect(app.shows("id:check-repair-status.adapter.claude")).toBe(true);
+    expect(app.shows("id:check-repair-doctor.skill-projection")).toBe(false);
+    expect(app.shows("id:environment-chat-input")).toBe(false);
+    expect(app.texts()).toContain("posts:0");
+
+    await app.press("id:check-repair-status.adapter.claude");
+    expect(app.shows("id:environment-chat-input")).toBe(true);
+    expect(app.texts()).toContain(`draft:${prefill}`);
+    expect(app.shows("id:environment-chat-repair")).toBe(true);
+    expect(app.texts()).toContain("posts:0");
+    expect(app.shows("id:environment-chat-runtime-claude")).toBe(true);
+    expect(app.shows("id:environment-chat-runtime-codex")).toBe(false);
+    expect(app.shows("id:environment-chat-abort")).toBe(false);
+
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-turn-22222222-2222-4222-8222-222222222222");
+    expect(app.texts()).toContain("posts:1");
+    expect(app.texts()).toContain("last:repair_prefill:status.adapter.claude:claude");
+    expect(app.texts()).toContain("draft:");
+    await app.waitFor("id:environment-chat-abort");
+    expect(app.texts()).toContain(translate("en", "environment.chat.tool.write"));
+    expect(app.texts()).toContain(translate("en", "environment.chat.tool.refused", { code: "outside_whitelist" }));
+  });
+
+  test("Abort ends the turn, the check shows Still not fixed, and a refused Send keeps the message without sending it again", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    await app.press("id:check-repair-status.adapter.claude");
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-abort");
+
+    await app.press("id:environment-chat-abort");
+    await app.waitFor("id:check-recheck-status.adapter.claude");
+    expect(app.texts()).toContain("aborts:1");
+    expect(app.shows("id:environment-chat-abort")).toBe(false);
+    expect(app.texts()).toContain(translate("en", "environment.chat.turn.aborted"));
+    expect(app.texts()).toContain(translate("en", "environment.chat.recheck.still_failing"));
+    expect(app.texts()).not.toContain(translate("en", "environment.chat.recheck.passed"));
+
+    await app.press("id:environment-chat-close");
+    await app.press("id:check-repair-status.adapter.claude");
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-failure");
+    expect(app.texts()).toContain(translate("en", "environment.chat.notice.turn_active"));
+    expect(app.texts()).toContain("posts:2");
+    expect(app.texts()).toContain("last:repair_prefill:status.adapter.claude:11111111-1111-4111-8111-111111111111");
+    expect(app.texts()).toContain(`draft:${prefill}`);
+  });
+});
+
 describe("Batch 3C pure helpers", () => {
   test("docsLink resolves relative markdown paths inside repo and directoryTree builds sorted tree", () => {
     const resolved = docsLink("../README.md#top", "docs/architecture/overview.md");

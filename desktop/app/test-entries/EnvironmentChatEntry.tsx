@@ -1,0 +1,211 @@
+import "../theme/fonts";
+import { mount, signal, Text, View } from "nsh";
+import { Window } from "nsh/desktop";
+import type { AgentsSettingsV1 } from "@rh/core/board/agents-settings";
+import {
+  ENVIRONMENT_CHAT_ACCEPTED_KIND,
+  ENVIRONMENT_CHAT_PROTOCOL,
+  ENVIRONMENT_CHAT_VIEW_KIND,
+  type EnvironmentChatViewV1,
+} from "@rh/core/operator/environment-chat";
+import type { SetupSnapshotV2 } from "@rh/core/setup/types";
+import { EnvironmentPage } from "../features/environment/EnvironmentPage";
+import {
+  createEnvironmentChat,
+  environmentChatRuntimes,
+  type EnvironmentChatMessagePost,
+  type EnvironmentChatPorts,
+} from "../features/environment/environment-chat-api";
+import { createAgentsSettingsForm } from "../features/settings/settings-api";
+
+const CHAT_SESSION_ID = "11111111-1111-4111-8111-111111111111";
+const CHAT_TURN_ID = "22222222-2222-4222-8222-222222222222";
+const REPAIR_CHECK_ID = "status.adapter.claude";
+
+const SETUP: SetupSnapshotV2 = {
+  projection_version: "repo-harness.setup.v2",
+  status: "ready",
+  reason: null,
+  collected_at: "2026-12-10T10:00:00.000Z",
+  setup_status: "attention",
+  summary: { ok: 3, warn: 1, fail: 0, na: 0, needs_agent: 1 },
+  checks: [
+    {
+      id: REPAIR_CHECK_ID,
+      status: "needs_agent",
+      title: "Claude hooks drift",
+      detail: "2 managed hooks differ",
+      command: "rh install --target claude --location global",
+    },
+    {
+      id: "doctor.skill-projection",
+      status: "warn",
+      title: "Skill projection link drift",
+      detail: "One skill copy differs from source",
+      command: "rh update",
+    },
+  ],
+  hosts: [],
+  skills: [],
+  skill_roots: [],
+  install_selection: "all",
+  hooks: [],
+  hook_usage: null,
+  fleet: [],
+};
+
+const AGENTS: AgentsSettingsV1 = {
+  protocol: 1,
+  kind: "operator_agents_settings",
+  config: {
+    enabled: ["claude", "codex"],
+    uses: { docs: ["claude"], review: ["codex"] },
+    default_docs: "claude",
+    revision: "absent",
+  },
+  runtimes: {
+    status: "ready",
+    reason: null,
+    collected_at: "2026-12-10T10:00:00.000Z",
+    entries: [
+      {
+        id: "claude",
+        group: "default",
+        installation: { kind: "available", via: "executable", version: "2.1.0" },
+        review_supported: true,
+        docs_supported: true,
+        capabilities: { stop: "available", steer: "session", withdraw: "session" },
+      },
+      {
+        id: "codex",
+        group: "default",
+        installation: { kind: "available", via: "executable", version: "0.95.0" },
+        review_supported: true,
+        docs_supported: false,
+        capabilities: { stop: "available", steer: "session", withdraw: "session" },
+      },
+    ],
+  },
+};
+
+function chatView(state: "running" | "aborted"): EnvironmentChatViewV1 {
+  return {
+    protocol: ENVIRONMENT_CHAT_PROTOCOL,
+    kind: ENVIRONMENT_CHAT_VIEW_KIND,
+    session_id: CHAT_SESSION_ID,
+    runtime: "claude",
+    active_turn: state === "running" ? CHAT_TURN_ID : null,
+    turns: [
+      {
+        turn_id: CHAT_TURN_ID,
+        source: "repair_prefill",
+        action_id: REPAIR_CHECK_ID,
+        prompt: "Issue: Claude hooks drift",
+        state,
+        reply: state === "running" ? "" : "I wrote the hooks block.",
+        tools: [
+          { name: "setup_check", category: "check", state: "ok", file: null, refusal: null },
+          {
+            name: "write_config_file",
+            category: "write",
+            state: "refused",
+            file: null,
+            refusal: "outside_whitelist",
+          },
+        ],
+        recheck: state === "running" ? null : { action_id: REPAIR_CHECK_ID, state: "still_failing" },
+      },
+    ],
+  };
+}
+
+function EnvironmentChatTestRoot() {
+  const posts = signal<readonly EnvironmentChatMessagePost[]>([]);
+  const aborts = signal(0);
+  let current: EnvironmentChatViewV1 = chatView("running");
+
+  const ports: EnvironmentChatPorts = {
+    send: async (body) => {
+      posts.set([...posts(), body]);
+      // The second message meets a turn that the server still counts as running.
+      if (posts().length > 1) {
+        return {
+          state: "refused",
+          status: 409,
+          error: { code: "turn_active", message: "A turn is running.", next_action: "Wait or abort." },
+        };
+      }
+      return {
+        state: "ok",
+        value: {
+          protocol: ENVIRONMENT_CHAT_PROTOCOL,
+          kind: ENVIRONMENT_CHAT_ACCEPTED_KIND,
+          session_id: CHAT_SESSION_ID,
+          turn_id: CHAT_TURN_ID,
+        },
+      };
+    },
+    abort: async () => {
+      aborts.set(aborts() + 1);
+      current = chatView("aborted");
+      return {
+        state: "ok",
+        value: {
+          protocol: ENVIRONMENT_CHAT_PROTOCOL,
+          kind: ENVIRONMENT_CHAT_ACCEPTED_KIND,
+          session_id: CHAT_SESSION_ID,
+          turn_id: CHAT_TURN_ID,
+        },
+      };
+    },
+    read: async () => ({ state: "ok", view: current }),
+  };
+
+  const agentsForm = createAgentsSettingsForm(
+    () => null,
+    () => 0,
+    signal(0),
+    () => true,
+    AGENTS,
+  );
+  const chat = createEnvironmentChat(ports, () =>
+    environmentChatRuntimes(agentsForm.base()?.enabled ?? null),
+  );
+
+  const last = () => {
+    const list = posts();
+    const post = list[list.length - 1];
+    return post === undefined
+      ? "none"
+      : `${post.source}:${post.action_id ?? "none"}:${post.runtime ?? post.session_id ?? "none"}`;
+  };
+
+  return (
+    <Window id="main" title="Environment Chat Test" titleBar={{ style: "hidden" }}>
+      <View class="flex-1 bg-background">
+        <View class="flex-row flex-wrap gap-2 p-2 border-b border-hairline">
+          <Text testID="probe-posts">{`posts:${posts().length}`}</Text>
+          <Text testID="probe-last">{`last:${last()}`}</Text>
+          <Text testID="probe-aborts">{`aborts:${aborts()}`}</Text>
+          <Text testID="probe-draft">{`draft:${chat.draft().replaceAll("\n", " | ")}`}</Text>
+        </View>
+        <View class="flex-1">
+          <EnvironmentPage
+            snapshot={SETUP}
+            loading={false}
+            failedReason={null}
+            refreshFailed={false}
+            repository={null}
+            staleRegistrations={0}
+            origin={null}
+            refreshTick={0}
+            agentsForm={agentsForm}
+            chat={chat}
+          />
+        </View>
+      </View>
+    </Window>
+  );
+}
+
+mount(() => <EnvironmentChatTestRoot />);

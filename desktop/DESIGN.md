@@ -105,9 +105,11 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 | Boss and advisor notices, sent receipt | `Alert` appears in place, no motion | Identical |
 | Seat meter | `Progress`: instant value change | Identical |
 
-### Environment and startup motion inventory (`app/features/environment/EnvironmentPage.tsx`, `app/features/setup/SetupSections.tsx`, `app/desktop/StartupErrorView.tsx`, #4110 batch b4)
+### Environment and startup motion inventory (`app/features/environment/EnvironmentPage.tsx`, `app/features/environment/EnvironmentChat.tsx`, `app/features/setup/SetupSections.tsx`, `app/desktop/StartupErrorView.tsx`, #4110 batch b4, G40)
 
 The Environment page is one `Scroll` with six blocks in this order: runtime (setup checks, hosts, agent settings, Antigravity ACP), seats (seats, subagents, quota), skills and hooks, MCP and notifications, repository settings (report language, the documentation language of the repository that the title bar's switch selects, stale registrations with the two `rh fleet prune` commands), reclaimable space (one `rh worktrees list` command line; worktree cleanup runs in the terminal). Only the runtime and the skills and hooks blocks show the setup read's wait and failure.
+
+The environment chat (G40) is a right-side `Sheet` (`w-96`), not a page. An `Agent chat` button beside the page title opens it. Each `needs_agent` check row has an `Ask agent to fix` button that opens the drawer and fills the input with the issue, the expected state and the suggested command; the check title shows as a `secondary` badge above the input. Nothing is sent until Send. The runtime picker is a `ToggleGroup` of the enabled runtimes that the chat can restrict to rh tools (Claude Code only); it locks while a session is open, and `New chat` starts a new session. The transcript lists each turn: the prompt in a `muted` card, the reply, one line per tool (category, tool name, written `~` file, refusal code), the turn badge and the recheck badge. A recheck that did not pass shows `Still not fixed` in `danger` on the check row too; `Recheck passed` is the only `success` recheck badge.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
@@ -120,6 +122,11 @@ The Environment page is one `Scroll` with six blocks in this order: runtime (set
 | Command copy, diagnostics copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s on a command, 2 s on diagnostics) | Identical |
 | Startup retry | `Button` `loading`: a `Spinner` before the label. The host enters `starting` at once, so the app swaps the error screen for the loading screen in the same pass | The spinner stops turning; the swap is identical |
 | Status marks, count and route badges | Instant re-render | Identical |
+| Environment chat open and close | `Sheet` on `ModalLayer`: the layer fades (`dialogAnimation()`) | No fade (`animation="none"`) |
+| Chat runtime choice | `Toggle` `outline`: `motion.color` to `bg-accent` while on | `motion-reduce:transition-none` |
+| Chat send in flight | `Spinner` with the `Sending` label under the transcript; Send and the input lock | The spinner stops turning |
+| Chat turn running, abort and recheck | The view polls every second while a turn or its recheck runs; turns, tool lines and badges re-render at once; Abort shows only while a turn runs | Identical |
+| Chat refusal | `Alert` `destructive` above the input, instant appearance; the message stays in the input | Identical |
 
 ### Architecture map motion inventory (`app/features/architecture/`: `ArchitectureMap`, `ArchitectureMapParts`, `ArchitectureSceneCanvas`, `ModuleGraph`; #4110 b1a)
 
