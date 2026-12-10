@@ -3,10 +3,10 @@
 > **Slug**: operator-console-uiux
 > **Created**: 2026-10-26 23:10
 > **Updated**: 2026-12-10（按[桌面端减法方案](https://claude.ai/artifact/7XrqepB1P4TpgouDZDCfxE)收窄成两个核心、5 个页面）
-> **Source of truth**: [Claude 文档](https://claude.ai/artifact/6nK8dssBnBGMEB74CnvZHa)，rev 269。本文件是这一版的快照；两者不一致时以文档为准，文档改动后重新导出本文件。
+> **Source of truth**: [Claude 文档](https://claude.ai/artifact/6nK8dssBnBGMEB74CnvZHa)，rev 369（2026-12-10 已同步减法改动）。本文件是这一版的快照；两者不一致时以文档为准，文档改动后重新导出本文件。
 > **Design**: [设计画布](https://claude.ai/artifact/JVJiUztNTXwx1wvmFwdcyw)，Version 38；画布和文档都是私有链接，要 owner 分享后才能打开。
 > **Baseline**: `origin/main@e551f3e672085e6d50e91afdd06614be0530b7da`（package `0.24.3`）；Worktree 根目录的说法已对齐 `9b5a15f`（#983、#985）
-> **Scope cut**: 2026-12-10 owner 定稿的减法以 `main@800eadb`（0.42.0 发布准备）为基线；本文件先按它改，上面的 Claude 文档 rev 269 还没同步，同步前两者不一致处以本文件的减法改动为准。
+> **Scope cut**: 2026-12-10 owner 定稿的减法以 `main@800eadb`（0.42.0 发布准备）为基线；本文件和上面的 Claude 文档都已按它改完，两边内容一致。
 > **Tier**: standard
 
 ## AI Quick-Read Card
