@@ -5,10 +5,10 @@
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, type RefImpactBatchRequestV1, type RuntimeVerifyV1, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1 } from 'archctx-contracts';
+import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, decodeContractDriftPacket, type ContractDriftPacketV1, type RefImpactBatchRequestV1, type RuntimeVerifyV1, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1 } from 'archctx-contracts';
 import { isRecord } from '../../core/evidence/is-record';
 import { capabilityRegistryFromNativeContext, type ArchcontextPathOwner } from '../../core/capabilities/registry';
-import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeArchitectureHandEdits, decodeContractDriftPacket, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, firstRenderChangeCommit, type ContractDriftPacketV1, type DifferingRenderTarget, type NativeContextSource } from '../../core/architecture/projection';
+import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeArchitectureHandEdits, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, firstRenderChangeCommit, type DifferingRenderTarget, type NativeContextSource } from '../../core/architecture/projection';
 import type { ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { ARCH_VERIFY_CONTRACT_CODE, type ArchVerifyCheckErrorV1 } from '../../core/architecture/arch-verify';
 import {

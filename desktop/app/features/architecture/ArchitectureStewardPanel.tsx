@@ -7,7 +7,6 @@ import type {
 } from "@rh/core/operator/architecture-steward";
 import { t } from "../../i18n";
 import { Badge, Button, Card, type BadgeVariant } from "../../ui";
-import { domainId } from "./architecture-modules-layout";
 import { modulesLayerView, type MapLayerId } from "./architecture-map-layers";
 import {
   ARCHITECTURE_REPAIR_POLL_MS,
@@ -37,7 +36,8 @@ function summarizeDomains(map: ArchitectureMapV1): readonly DomainSummaryPill[] 
   const grouped = new Map<string, { count: number; violations: number; firstId: string }>();
   for (const node of map.nodes) {
     if (node.kind !== "capability") continue;
-    const dom = domainId(node);
+    // The map decoder gives every capability a domain.
+    const dom = node.domain!;
     const vCount = marks.get(node.id)?.count ?? 0;
     const cur = grouped.get(dom);
     if (!cur) {

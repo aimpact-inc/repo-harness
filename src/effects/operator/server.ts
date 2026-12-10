@@ -24,7 +24,7 @@ import { decodeDocsFile, decodeDocsTree, OPERATOR_DOCS_FILE_KIND, type DocsRemot
 import { decodeRuntimeOverlay, unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/operator/runtime-status';
 import { ARCHITECTURE_FAILURES, type ArchitectureRequest, parseArchitectureRequest, decodeArchitectureModuleIndex, decodeArchitectureModuleDetail, decodeArchitectureRefactorDecisions, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
 import { ARCHITECTURE_HISTORY_TIMEOUT_MS, ARCHITECTURE_VIEW_TIMEOUT_MS, decodeArchitectureHistoryPage } from '../architecture/architecture-read';
-import { decodeContractDriftPacket, type ContractDriftPacketV1 } from '../../core/architecture/projection';
+import { decodeContractDriftPacket, type ContractDriftPacketV1 } from 'archctx-contracts';
 import { projectPublicContractDrift } from '../../core/operator/architecture-steward';
 import {
   claudeArchitectureStewardRuntime,

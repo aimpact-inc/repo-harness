@@ -1,6 +1,7 @@
 import type * as ArchitectureDebtMod from "archctx-contracts-upstream/architecture-debt";
 import type * as DocsAnchorsMod from "archctx-contracts-upstream/docs-anchors";
 import type * as IndexSeedMod from "archctx-contracts-upstream/index-seed";
+import type * as IntentDriftMod from "archctx-contracts-upstream/intent-drift";
 import type * as ProjectionMod from "archctx-contracts-upstream/projection";
 import type * as ProjectionWriterMod from "archctx-contracts-upstream/projection-writer";
 import type { RefImpactBatchUnavailableReason } from "archctx-contracts-upstream/ref-impact";
@@ -39,6 +40,7 @@ export type * from "archctx-contracts-upstream/changeset-recovery";
 export type * from "archctx-contracts-upstream/layers";
 export type * from "archctx-contracts-upstream/schema";
 export type * from "archctx-contracts-upstream/failure";
+export type * from "archctx-contracts-upstream/intent-drift";
 
 // Pure-data runtime values mirrored from archctx-contracts so the desktop QuickJS
 // bundle avoids loading @sinclair/typebox schema builders at module evaluation.
@@ -59,6 +61,23 @@ export const REFACTOR_DECISION_STATUSES: readonly RefactorDecisionStatus[] = [
   "rejected",
   "resolved",
   "waived",
+] as const;
+export const INTENT_SEVERITIES: typeof IntentDriftMod.INTENT_SEVERITIES = ["notice", "warning", "error", "critical"] as const;
+export const DRIFT_LIGHTS: typeof IntentDriftMod.DRIFT_LIGHTS = ["green", "yellow", "red"] as const;
+export const DRIFT_FINDING_KINDS: typeof IntentDriftMod.DRIFT_FINDING_KINDS = [
+  "intent-forbidden-runtime-import",
+  "layer-direction",
+  "new-cycle",
+  "flow-contract-break",
+  "projection-stale",
+  "model-parse-failure",
+] as const;
+export const DRIFT_VISUAL_LENS_KINDS: typeof IntentDriftMod.DRIFT_VISUAL_LENS_KINDS = ["topology", "layers", "sequence"] as const;
+export const DRIFT_COMPARISON_SCOPES: typeof IntentDriftMod.DRIFT_COMPARISON_SCOPES = [
+  "base-to-worktree",
+  "head-to-worktree",
+  "changed-paths",
+  "repository",
 ] as const;
 export const ALL_REFACTOR_DECISION_KINDS = [
   "co-change-coupling",

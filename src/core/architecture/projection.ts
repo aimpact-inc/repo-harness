@@ -22,8 +22,6 @@ import {
   type RuntimeVerifyV1,
   type ProjectionSliceV1,
 } from 'archctx-contracts';
-
-export { decodeContractDriftPacket, type ContractDriftPacketV1 } from 'archctx-contracts';
 import { dependencies } from '../../../package.json';
 import type { ArchitectureProjectionPolicy } from './contracts';
 import {
