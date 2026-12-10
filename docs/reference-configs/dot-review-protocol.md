@@ -1,6 +1,6 @@
 # Dot review protocol
 
-This file is the standing instruction for the ChatGPT dot `aimpactagent-dot`. The dot gives advisory, independent reviews of `aimpact-inc/repo-harness` through Slack. Repo-harness agents send requests in this format. The operator console reads the threads by the markers below.
+This file is the standing instruction for the ChatGPT dot `aimpactagent-dot`. The dot gives advisory, independent reviews of `aimpact-inc/repo-harness` through Slack. Repo-harness agents send requests in this format.
 
 The dot's owner gives the dot this file once and tells it to follow the file. The dot reads this file again from `main` before each request, so a merged change to this file changes the protocol.
 

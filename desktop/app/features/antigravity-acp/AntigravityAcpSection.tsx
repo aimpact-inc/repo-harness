@@ -1,4 +1,4 @@
-import { computed, effect, signal, Text, View, Scroll } from "nsh";
+import { computed, effect, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import type {
   AntigravityAcpPermissionMode,
@@ -6,7 +6,6 @@ import type {
   AntigravityAcpToolActivityMode,
 } from "@rh/core/operator/antigravity-acp";
 import { t } from "../../i18n";
-import { FONT_DISPLAY } from "../../theme/fonts";
 import {
   Alert,
   AlertDescription,
@@ -18,7 +17,6 @@ import {
   CardTitle,
   Icon,
   Select,
-  Separator,
   Spinner,
   type SelectOption,
 } from "../../ui";
@@ -113,13 +111,14 @@ function AcpWriteFeedback(props: {
   );
 }
 
-export interface AntigravityAcpPageProps {
+export interface AntigravityAcpSectionProps {
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly initialStatus?: AntigravityAcpStatusV1;
 }
 
-export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
+/** Antigravity ACP status and its install, login, permission and tool activity writes. */
+export function AntigravityAcpSection(props: AntigravityAcpSectionProps) {
   const status = signal<AntigravityAcpStatusV1 | null>(props.initialStatus ?? null);
   const readError = signal<AcpReadError | null>(null);
   const reading = signal(props.initialStatus ? false : true);
@@ -213,31 +212,24 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
   };
 
   return (
-    <Scroll testID="antigravity-acp-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <View class="gap-4">
-        <View class="flex-row items-center justify-between gap-3">
-          <Text
-            role="header"
-            class="text-xl font-semibold text-strong"
-            style={{ fontFamily: FONT_DISPLAY }}
-          >
-            {t("nav.antigravity-acp")}
-          </Text>
-          <Button
-            testID="acp-recheck"
-            size="sm"
-            variant="outline"
-            loading={reading()}
-            disabled={writePending()}
-            onPress={() => recheckTick.update((n) => n + 1)}
-          >
-            <If when={!reading()}>
-              <Icon name="refresh-cw" />
-            </If>
-            {t("acp.recheck")}
-          </Button>
-        </View>
-        <Separator />
+    <View testID="antigravity-acp-section" class="gap-4">
+      <View class="flex-row items-center justify-between gap-3">
+        <Text role="header" accessibilityLevel={3} class="text-sm font-semibold text-strong">
+          {t("acp.title")}
+        </Text>
+        <Button
+          testID="acp-recheck"
+          size="sm"
+          variant="outline"
+          loading={reading()}
+          disabled={writePending()}
+          onPress={() => recheckTick.update((n) => n + 1)}
+        >
+          <If when={!reading()}>
+            <Icon name="refresh-cw" />
+          </If>
+          {t("acp.recheck")}
+        </Button>
       </View>
 
       <If when={reloadRequired()}>
@@ -571,6 +563,6 @@ export function AntigravityAcpPage(props: AntigravityAcpPageProps) {
           );
         }}
       </If>
-    </Scroll>
+    </View>
   );
 }

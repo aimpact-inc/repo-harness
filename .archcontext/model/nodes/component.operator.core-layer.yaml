@@ -35,7 +35,6 @@ source:
     - src/core/operator/pull-request-files.ts
     - src/core/operator/repositories.ts
     - src/core/operator/runtime-status.ts
-    - src/core/operator/slack-review.ts
     - src/core/operator/task-history.ts
     - src/core/operator/task-messages.ts
     - src/core/operator/tests.ts

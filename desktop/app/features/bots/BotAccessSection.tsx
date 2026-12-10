@@ -1,4 +1,4 @@
-import { computed, effect, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, signal, Text, View } from "nsh";
 import { ageWords } from "../../api/reads";
 import { NOTIFY_CHANNELS, NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from "@rh/core/decision/notify-relay-record";
 import type {
@@ -8,20 +8,12 @@ import type {
   RegistryRepoProjection,
 } from "@rh/core/operator/bot-access";
 import type { NotifyDeliveryState } from "@rh/core/operator/notify-status";
-import type {
-  SlackReviewReason,
-  SlackReviewState,
-  SlackReviewsSnapshotV1,
-  SlackReviewThreadV1,
-} from "@rh/core/operator/slack-review";
 import { t } from "../../i18n";
-import { FONT_DISPLAY } from "../../theme/fonts";
 import {
   Alert,
   AlertDescription,
   AlertTitle,
   Badge,
-  Button,
   Card,
   CardHeader,
   CardTitle,
@@ -36,19 +28,15 @@ import {
   Spinner,
 } from "../../ui";
 import { CommandLine } from "../../components/CommandLine";
-import { ExternalLink } from "../../components/ExternalLink";
 import { StatusMark, type StatusTone } from "../../components/StatusMark";
 import { hcRepairCommands } from "../../api/hc-repair";
 import {
   botLabel,
   fetchBotAccess,
-  fetchBotReviews,
   MCP_ACCESS_COMMAND,
   MCP_DOCTOR_COMMAND,
   type BotAccessRead,
   type BotAccessReason,
-  type BotReviewsRead,
-  type BotReviewsReason,
 } from "./bots-api";
 
 const AUDIT_TONE: Readonly<Record<McpAuditProjection["status"], StatusTone>> = {
@@ -72,97 +60,6 @@ const HC_STATUS_TONE: Readonly<Record<HcTerminalStatus, StatusTone>> = {
   error: "destructive",
   unknown: "muted",
 };
-
-const REVIEW_TONE: Readonly<Record<SlackReviewState, StatusTone>> = {
-  waiting: "muted",
-  acknowledged: "info",
-  result: "success",
-  rejected: "warning",
-  head_mismatch: "warning",
-  request_invalid: "destructive",
-};
-
-const reviewReasonTone = (reason: SlackReviewReason): StatusTone =>
-  reason === "slack_pending" ? "muted" : reason === "slack_rate_limited" ? "warning" : "destructive";
-
-function ReviewThreadRow(props: { readonly thread: SlackReviewThreadV1 }) {
-  const expanded = signal(false);
-  const now = () => Date.now();
-  const count = () => props.thread.finding_count;
-
-  return (
-    <View>
-      <View class="px-3 py-2.5 gap-2">
-        <View class="flex-row flex-wrap items-center justify-between gap-2">
-          <View class="flex-row flex-wrap items-center gap-2.5 flex-1 min-w-0">
-            <StatusMark tone={REVIEW_TONE[props.thread.state]} />
-            <Text class="text-sm font-medium text-strong">
-              {t(`bots.reviews.state.${props.thread.state}`)}
-            </Text>
-            <If when={count() !== null}>
-              <Text class="text-xs text-muted-foreground">
-                {`· ${t(count() === 1 ? "bots.reviews.findingsOne" : "bots.reviews.findings", {
-                  count: count()!,
-                })}`}
-              </Text>
-            </If>
-            <If
-              when={props.thread.repo !== null && props.thread.pr !== null}
-              else={<Text class="text-xs text-muted-foreground">{t("bots.reviews.noPr")}</Text>}
-            >
-              <ExternalLink
-                href={`https://github.com/${props.thread.repo!}/pull/${props.thread.pr!}`}
-                label={`${props.thread.repo!}#${props.thread.pr!}`}
-              />
-            </If>
-            <If when={props.thread.head}>
-              {(head) => (
-                <Text class="font-mono text-xs text-muted-foreground">
-                  {head().slice(0, 7)}
-                </Text>
-              )}
-            </If>
-            <Text class="text-xs text-muted-foreground">
-              {t("bots.ago", { age: ageWords(props.thread.requested_at, now()) })}
-            </Text>
-          </View>
-          <Button size="sm" variant="ghost" expanded={expanded()} onPress={() => expanded.set(!expanded())}>
-            <Icon name={expanded() ? "chevron-down" : "chevron-right"} />
-            {expanded() ? "Hide text" : "Show text"}
-          </Button>
-        </View>
-
-        <If when={expanded()}>
-          <View class="pl-4">
-            <If when={props.thread.text.state === "none"}>
-              <Text class="text-xs text-muted-foreground">{t("bots.reviews.text.none")}</Text>
-            </If>
-            <If when={props.thread.text.state === "text_withheld"}>
-              <Text class="text-sm text-warning-text">{t("bots.reviews.text.withheld")}</Text>
-            </If>
-            <If when={props.thread.text.state === "shown"}>
-              <Card variant="muted" size="xs" class="gap-1">
-                <Text class="font-mono text-sm text-foreground">
-                  {props.thread.text.state === "shown" ? props.thread.text.value : ""}
-                </Text>
-                <If
-                  when={
-                    props.thread.text.state === "shown" && props.thread.text.truncated
-                  }
-                >
-                  <Text class="text-xs text-muted-foreground">
-                    {t("bots.reviews.text.truncated")}
-                  </Text>
-                </If>
-              </Card>
-            </If>
-          </View>
-        </If>
-      </View>
-      <Separator />
-    </View>
-  );
-}
 
 function McpOkView(props: { readonly mcp: Extract<BotAccessSnapshotV1["mcp"], { state: "ok" }> }) {
   return (
@@ -325,14 +222,14 @@ function HcOkView(props: { readonly hc: Extract<BotAccessSnapshotV1["hc"], { sta
   );
 }
 
-export interface BotsPageProps {
+export interface BotAccessSectionProps {
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly initialAccess?: BotAccessSnapshotV1;
-  readonly initialReviews?: SlackReviewsSnapshotV1;
 }
 
-export function BotsPage(props: BotsPageProps) {
+/** MCP access, notify delivery and hc health from the read-only Bot access snapshot. */
+export function BotAccessSection(props: BotAccessSectionProps) {
   const accessState = signal<
     | { readonly kind: "loading" }
     | { readonly kind: "unavailable"; readonly reason: BotAccessReason }
@@ -343,54 +240,26 @@ export function BotsPage(props: BotsPageProps) {
       : { kind: "loading" },
   );
 
-  const reviewsState = signal<
-    | { readonly kind: "loading" }
-    | { readonly kind: "unavailable"; readonly reason: BotReviewsReason }
-    | { readonly kind: "ready"; readonly snapshot: SlackReviewsSnapshotV1; readonly refreshFailed: boolean }
-  >(
-    props.initialReviews
-      ? { kind: "ready", snapshot: props.initialReviews, refreshFailed: false }
-      : { kind: "loading" },
-  );
-
   effect(() => {
     const o = props.origin;
     const _tick = props.refreshTick;
-    if (props.initialAccess && props.initialReviews) return;
+    if (props.initialAccess) return;
     if (!o) return;
     const ctrl = new AbortController();
 
-    if (!props.initialAccess) {
-      void fetchBotAccess(o, ctrl.signal).then((res: BotAccessRead) => {
-        if (ctrl.signal.aborted) return;
-        if (res.state === "ok") {
-          accessState.set({ kind: "ready", snapshot: res.snapshot, refreshFailed: false });
-        } else {
-          const cur = accessState();
-          accessState.set(
-            cur.kind === "ready"
-              ? { ...cur, refreshFailed: true }
-              : { kind: "unavailable", reason: res.reason },
-          );
-        }
-      });
-    }
-
-    if (!props.initialReviews) {
-      void fetchBotReviews(o, ctrl.signal).then((res: BotReviewsRead) => {
-        if (ctrl.signal.aborted) return;
-        if (res.state === "ok") {
-          reviewsState.set({ kind: "ready", snapshot: res.snapshot, refreshFailed: false });
-        } else {
-          const cur = reviewsState();
-          reviewsState.set(
-            cur.kind === "ready"
-              ? { ...cur, refreshFailed: true }
-              : { kind: "unavailable", reason: res.reason },
-          );
-        }
-      });
-    }
+    void fetchBotAccess(o, ctrl.signal).then((res: BotAccessRead) => {
+      if (ctrl.signal.aborted) return;
+      if (res.state === "ok") {
+        accessState.set({ kind: "ready", snapshot: res.snapshot, refreshFailed: false });
+      } else {
+        const cur = accessState();
+        accessState.set(
+          cur.kind === "ready"
+            ? { ...cur, refreshFailed: true }
+            : { kind: "unavailable", reason: res.reason },
+        );
+      }
+    });
 
     return () => ctrl.abort();
   });
@@ -408,20 +277,9 @@ export function BotsPage(props: BotsPageProps) {
     const st = accessState();
     return st.kind === "unavailable" && st.reason !== "bot_access_pending" ? st.reason : null;
   });
-  const readyReviews = computed(() => {
-    const st = reviewsState();
-    return st.kind === "ready" ? st.snapshot : null;
-  });
 
   return (
-    <Scroll testID="bots-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <View class="gap-4">
-        <Text role="header" class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-          {t("nav.bots")}
-        </Text>
-        <Separator />
-      </View>
-
+    <View testID="bot-access-section" class="gap-4">
       <If when={pendingAccess()}>
         <Spinner label={t("bots.pending.title")} />
       </If>
@@ -676,68 +534,6 @@ export function BotsPage(props: BotsPageProps) {
           </View>
         )}
       </If>
-
-      <Card size="sm" class="gap-3">
-        <CardHeader
-          action={
-            <If when={readyReviews()}>{(rv) => <Badge variant="secondary">{String(rv().threads.length)}</Badge>}</If>
-          }
-        >
-          <CardTitle>{t("bots.reviews.title")}</CardTitle>
-        </CardHeader>
-        <If
-          when={readyReviews()}
-          else={
-            <If
-              when={reviewsState().kind === "loading"}
-              else={
-                <Text class="text-sm text-danger-text">
-                  {t(
-                    `bots.reviews.read.${
-                      reviewsState().kind === "unavailable"
-                        ? (reviewsState() as Extract<typeof reviewsState extends never ? never : { kind: "unavailable"; reason: BotReviewsReason }, { kind: "unavailable" }>).reason
-                        : "unreachable"
-                    }`,
-                  )}
-                </Text>
-              }
-            >
-              <Spinner label={t("bots.reviews.loading")} />
-            </If>
-          }
-        >
-          {(rv) => (
-            <View class="gap-2.5">
-              <If when={rv().reason}>
-                {(reason) => (
-                  <View class="flex-row items-center gap-2">
-                    <StatusMark tone={reviewReasonTone(reason())} />
-                    <Text class="text-sm text-foreground">
-                      {t(`bots.reviews.reason.${reason()}`)}
-                    </Text>
-                  </View>
-                )}
-              </If>
-              <If when={rv().stale && rv().collected_at !== null}>
-                <Text class="text-sm text-warning-text">
-                  {t("bots.reviews.stale", { age: ageWords(rv().collected_at!, now()) })}
-                </Text>
-              </If>
-              <If
-                when={(rv().reason === null || rv().stale) && rv().threads.length > 0}
-                else={<Text class="text-sm text-muted-foreground">{t("bots.reviews.empty")}</Text>}
-              >
-                <View>
-                  <Separator />
-                  <Each of={rv().threads} key={(th) => th.thread_ts}>
-                    {(thread) => <ReviewThreadRow thread={thread()} />}
-                  </Each>
-                </View>
-              </If>
-            </View>
-          )}
-        </If>
-      </Card>
-    </Scroll>
+    </View>
   );
 }

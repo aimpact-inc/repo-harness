@@ -4,10 +4,6 @@ import {
   type BotAccessSnapshotV1,
   type BotAttribution,
 } from "@rh/core/operator/bot-access";
-import {
-  decodeSlackReviews,
-  type SlackReviewsSnapshotV1,
-} from "@rh/core/operator/slack-review";
 
 export type BotAccessReason =
   | "bot_access_pending"
@@ -45,30 +41,6 @@ export async function fetchBotAccess(
     return { state: "ok", snapshot: decodeBotAccessSnapshot(answer.data) };
   } catch {
     return { state: "unavailable", reason: "bot_access_invalid" };
-  }
-}
-
-export type BotReviewsReason = "bot_reviews_invalid" | "unreachable";
-
-export type BotReviewsRead =
-  | { readonly state: "ok"; readonly snapshot: SlackReviewsSnapshotV1 }
-  | { readonly state: "unavailable"; readonly reason: BotReviewsReason };
-
-export async function fetchBotReviews(
-  origin: string,
-  signal?: AbortSignal,
-): Promise<BotReviewsRead> {
-  const answer = await getJson<unknown>(origin, "/api/v1/bot-reviews", undefined, signal);
-  if (!answer.ok) {
-    return {
-      state: "unavailable",
-      reason: answer.code === "bot_reviews_invalid" ? "bot_reviews_invalid" : "unreachable",
-    };
-  }
-  try {
-    return { state: "ok", snapshot: decodeSlackReviews(answer.data) };
-  } catch {
-    return { state: "unavailable", reason: "bot_reviews_invalid" };
   }
 }
 

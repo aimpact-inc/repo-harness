@@ -48,7 +48,6 @@ import {
 } from "@rh/core/board/seats-settings";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { FONT_DISPLAY } from "../../theme/fonts";
 import type { SemanticTone } from "../../theme/tokens";
 import {
   Alert,
@@ -1207,15 +1206,6 @@ export function SeatsSection(props: SeatsSectionProps) {
 
   return (
     <View testID="seats-section" class="gap-4">
-      <Text
-        role="header"
-        accessibilityLevel={2}
-        class="text-base font-semibold text-strong"
-        style={{ fontFamily: FONT_DISPLAY }}
-      >
-        {t("seats.title")}
-      </Text>
-
       <If when={view().kind === "loading"}>
         <Spinner label={t("settings.pending.title")} />
       </If>

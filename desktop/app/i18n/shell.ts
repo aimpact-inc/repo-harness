@@ -52,10 +52,11 @@ export const en = {
   'nav.worktrees': 'Worktrees',
   'nav.docs': 'Docs',
 
-  'nav.agents': 'Agents',
-  'nav.antigravity-acp': 'Antigravity ACP',
-  'nav.skills': 'Skills',
-  'nav.hooks': 'Hooks',
+  'nav.environment': 'Environment',
+  'environment.runtime': 'Runtime',
+  'environment.skillsHooks': 'Skills and hooks',
+  'environment.mcpNotify': 'MCP and notifications',
+  'environment.repository': 'Repository settings',
 
   'nav.architecture': 'Architecture',
   'nav.group.work': 'Work',
@@ -97,8 +98,6 @@ export const en = {
   'freshness.architecture.collected': 'Map collected {age} ago',
   'freshness.architecture.model': 'Committed model',
   'copy.commandLabel': 'Copy command',
-
-  'nav.bots': 'Bots',
 
   'menu.about': 'About Repo Harness',
   'menu.chooseEditor': 'Choose Editor…',
@@ -179,10 +178,11 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'nav.worktrees': 'Worktree',
   'nav.docs': '文档',
 
-  'nav.agents': 'Agents',
-  'nav.antigravity-acp': 'Antigravity ACP 设置',
-  'nav.skills': 'Skills',
-  'nav.hooks': 'Hooks',
+  'nav.environment': '环境',
+  'environment.runtime': '运行时',
+  'environment.skillsHooks': '技能与 hooks',
+  'environment.mcpNotify': 'MCP 与通知',
+  'environment.repository': '仓库设置',
 
   'nav.architecture': '架构',
   'nav.group.work': '工作',
@@ -224,8 +224,6 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'freshness.architecture.collected': '{age}前采集的底图',
   'freshness.architecture.model': '已提交的模型',
   'copy.commandLabel': '复制命令',
-
-  'nav.bots': 'Bots',
 
   'menu.about': '关于 Repo Harness',
   'menu.chooseEditor': '选择编辑器…',

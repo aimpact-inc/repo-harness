@@ -202,6 +202,19 @@ describe("workspace location round-trip and validation", () => {
       expect(parseWorkspaceLocation(fragment)).toEqual(DEFAULT_LOCATION);
     }
   });
+
+  test("falls back to DEFAULT_LOCATION for the Agents, Skills, Hooks, Bots and Antigravity ACP workspaces merged into Environment", () => {
+    const removed = ["agents", "skills", "hooks", "bots", "antigravity-acp"];
+    for (const id of removed) {
+      for (const fragment of [`#${id}`, id, `#${id}/extra`]) {
+        expect(parseWorkspaceLocation(fragment)).toEqual(DEFAULT_LOCATION);
+      }
+    }
+    const ids: readonly string[] = WORKSPACES.map((entry) => entry.id);
+    for (const id of removed) expect(ids).not.toContain(id);
+    expect(parseWorkspaceLocation("#environment")).toEqual({ workspace: "environment", module: null, item: null });
+    expect(workspaceHash({ workspace: "environment", module: null, item: null })).toBe("#environment");
+  });
 });
 
 describe("desktop attention and diagnostics", () => {
@@ -328,6 +341,14 @@ describe("NSH desktop shell rendering", () => {
     await app.press("id:nav-item-architecture");
     expect(app.texts()).toContain("架构");
     expect(app.texts()).toContain("观测");
+
+    for (const removed of ["agents", "skills", "hooks", "bots", "antigravity-acp"]) {
+      expect(app.shows(`id:nav-item-${removed}`)).toBe(false);
+    }
+    await app.press("id:nav-item-environment");
+    expect(app.shows("id:environment-page")).toBe(true);
+    expect(app.shows("id:header-workspace-title")).toBe(true);
+    expect(app.texts()).toContain("环境");
   });
 });
 
@@ -607,42 +628,60 @@ describe("Batch 3B pure helpers", () => {
 });
 
 describe("Batch 3B workspaces headless UI", () => {
-  test("AgentsPage reactive SetupFrame transitions loading -> ready with SeatsSection & QuotaSectionCard", async () => {
+  test("EnvironmentPage shows the setup wait only in its setup blocks, then every block's content", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx");
-    expect(app.shows("id:setup-page-agents")).toBe(true);
+    expect(app.shows("id:environment-page")).toBe(true);
+    expect(app.texts()).toContain(translate("en", "nav.environment"));
+    for (const block of ["runtime", "seats", "skills-hooks", "mcp-notify", "repository"]) {
+      expect(app.shows(`id:environment-block-${block}`)).toBe(true);
+    }
     expect(app.texts()).toContain("Reading configuration (about 20 s)");
+    expect(app.shows("id:seats-section")).toBe(true);
+    expect(app.shows("id:antigravity-acp-section")).toBe(true);
+    expect(app.shows("id:bot-access-section")).toBe(true);
+    expect(app.texts()).toContain(translate("en", "language.report.title"));
 
     await app.press("id:toggle-setup-state");
+    expect(app.texts()).not.toContain("Reading configuration (about 20 s)");
     expect(app.texts()).toContain("Skill projection link drift");
     expect(app.texts()).toContain(translate("en", "language.report.title"));
     expect(app.shows("id:seats-section")).toBe(true);
     expect(app.shows("id:quota-refresh-btn")).toBe(true);
-  });
 
-  test("SkillsPage, HooksPage, AntigravityAcpPage, and BotsPage render fixture content", async () => {
-    const app = await open("./test-entries/Batch3BEntry.tsx");
-
-    await app.press("id:switch-skills");
-    expect(app.shows("id:setup-page-skills")).toBe(true);
     expect(app.texts()).toContain("think");
     for (const skill of TOOL_CATALOG.tools.filter((entry) => entry.kind === "skill")) {
       expect(app.shows(`id:tool-row-${skill.id}`)).toBe(true);
       expect(app.texts()).toContain(skill.name);
     }
-
-    await app.press("id:switch-hooks");
-    expect(app.shows("id:setup-page-hooks")).toBe(true);
     expect(app.texts()).toContain("session-start-context");
 
-    await app.press("id:switch-acp");
-    expect(app.shows("id:antigravity-acp-page")).toBe(true);
-    expect(app.shows("id:acp-install-btn")).toBe(true);
-    expect(app.shows("id:acp-permission-save")).toBe(true);
-
-    await app.press("id:switch-bots");
-    expect(app.shows("id:bots-page")).toBe(true);
     expect(app.texts().join(" ")).toContain("Dot");
     expect(app.texts()).toContain("architecture.map");
+  });
+
+  test("EnvironmentPage keeps every write control: agents, seats, seat overrides, report language and Antigravity ACP", async () => {
+    const app = await open("./test-entries/Batch3BEntry.tsx");
+    await app.press("id:toggle-setup-state");
+    expect(app.shows("id:environment-page")).toBe(true);
+
+    expect(app.shows("id:save-agents-settings")).toBe(true);
+    expect(app.shows("id:save-seats-settings")).toBe(true);
+    expect(app.texts()).toContain(translate("en", "seats.override.change"));
+    expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
+    for (const preset of ["language.option.follow", "language.option.zh-CN", "language.option.en"] as const) {
+      expect(app.texts()).toContain(translate("en", preset));
+    }
+    for (const control of [
+      "acp-recheck",
+      "acp-install-btn",
+      "acp-login-btn",
+      "acp-permission-select",
+      "acp-permission-save",
+      "acp-tool-activity-select",
+      "acp-tool-activity-save",
+    ]) {
+      expect(app.shows(`id:${control}`)).toBe(true);
+    }
   });
 
   test("BoardPage navigates parent list -> items -> TaskDrawer open/close", async () => {

@@ -830,8 +830,8 @@ describe('operator serve command and HTTP boundary', () => {
       for (const site of ['cross-site', 'same-site']) expect((await get(path, { headers: { 'Sec-Fetch-Site': site } })).status).toBe(403);
       expect((await get(path, { method: 'POST', headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(405);
 
-      // The CLI inventory, rules and notify status routes are gone: a GET is a missing API route and a POST is refused.
-      for (const removed of ['/api/v1/cli-inventory', '/api/v1/repositories/repo-a/rules', '/api/v1/notify/status']) {
+      // The CLI inventory, rules, notify status and Bot reviews routes are gone: a GET is a missing API route and a POST is refused.
+      for (const removed of ['/api/v1/cli-inventory', '/api/v1/repositories/repo-a/rules', '/api/v1/notify/status', '/api/v1/bot-reviews']) {
         const missing = await get(removed);
         expect(missing.status).toBe(404);
         expect(await missing.json()).toMatchObject({ error: { code: 'not_found' } });

@@ -39,11 +39,7 @@ const WORKSPACE_LABEL_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   repositories: "nav.repositories",
   worktrees: "nav.worktrees",
   docs: "nav.docs",
-  agents: "nav.agents",
-  "antigravity-acp": "nav.antigravity-acp",
-  skills: "nav.skills",
-  hooks: "nav.hooks",
-  bots: "nav.bots",
+  environment: "nav.environment",
   architecture: "nav.architecture",
 };
 
@@ -59,11 +55,7 @@ const WORKSPACE_ICON: Readonly<Record<Workspace, IconName>> = {
   repositories: "folder-git-2",
   worktrees: "git-branch",
   docs: "book-open",
-  agents: "bot",
-  "antigravity-acp": "orbit",
-  skills: "sparkles",
-  hooks: "webhook",
-  bots: "message-square",
+  environment: "wrench",
   architecture: "network",
 };
 
