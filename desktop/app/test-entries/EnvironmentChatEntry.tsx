@@ -124,7 +124,7 @@ function EnvironmentChatTestRoot() {
   const posts = signal<readonly EnvironmentChatMessagePost[]>([]);
   const aborts = signal(0);
   // The next read cannot reach the server once; `recovered` counts the good reads after that.
-  const dropNext = signal(false);
+  let dropNext = false;
   const dropped = signal(0);
   const recovered = signal(0);
   let current: EnvironmentChatViewV1 = chatView("running");
@@ -164,8 +164,8 @@ function EnvironmentChatTestRoot() {
       };
     },
     read: async () => {
-      if (dropNext()) {
-        dropNext.set(false);
+      if (dropNext) {
+        dropNext = false;
         dropped.set(dropped() + 1);
         return { state: "unreachable" };
       }
@@ -201,7 +201,7 @@ function EnvironmentChatTestRoot() {
           <Text testID="probe-last">{`last:${last()}`}</Text>
           <Text testID="probe-aborts">{`aborts:${aborts()}`}</Text>
           <Text testID="probe-draft">{`draft:${chat.draft().replaceAll("\n", " | ")}`}</Text>
-          <Button testID="probe-drop-read" size="sm" variant="ghost" onPress={() => dropNext.set(true)}>
+          <Button testID="probe-drop-read" size="sm" variant="ghost" onPress={() => { dropNext = true; }}>
             drop-read
           </Button>
           <If when={dropped() > 0}>
