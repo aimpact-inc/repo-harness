@@ -3,20 +3,20 @@
   "status": "verified",
   "source": {
     "repository": "Ancienttwo/arch-context",
-    "revision": "22a78016734501809a9e8239205f7fe6f3b0d04a",
+    "revision": "4732dc7d50eb8e5579abb5a84c6ea88b9b7e36cd",
     "archiveMode": "git-archive",
     "dirtySourceUsed": false
   },
   "packages": {
     "contracts": {
       "name": "archctx-contracts",
-      "version": "0.19.1",
-      "file": "archctx-contracts-0.19.1.tgz"
+      "version": "0.20.0",
+      "file": "archctx-contracts-0.20.0.tgz"
     },
     "archctx": {
       "name": "archctx",
-      "version": "0.19.1",
-      "file": "archctx-0.19.1.tgz"
+      "version": "0.20.0",
+      "file": "archctx-0.20.0.tgz"
     }
   },
   "consumer": {
@@ -35,11 +35,11 @@
       "schemaVersion": "archcontext.capabilities/v1",
       "package": {
         "name": "archctx",
-        "version": "0.19.1"
+        "version": "0.20.0"
       },
       "protocols": {
         "projectionRequest": "archcontext.projection-request/v1",
-        "projectionResult": "archcontext.projection-result/v3",
+        "projectionResult": "archcontext.projection-result/v4",
         "architectureRefreshSignal": "archcontext.architecture-refresh-signal/v2"
       },
       "renderers": {
@@ -58,8 +58,8 @@
         "cli-check-v1",
         "code-facts-unavailable-error-v1",
         "deps-calls-matrix-v1",
-        "docs-anchors-v1",
-        "flow-selector-check-v1",
+        "docs-anchors-v2",
+        "flow-selector-check-v2",
         "host-ownership-isolation-v1",
         "index-seed-v1",
         "module-statistics-v1",
@@ -72,7 +72,7 @@
         "projection-change-classification-v2",
         "projection-check-freshness-v2",
         "projection-freshness-v2",
-        "projection-manifest-contract-v4",
+        "projection-manifest-contract-v5",
         "projection-observed-major-change-acceptance-v1",
         "projection-orphan-review-v1",
         "projection-preview-v1",
@@ -101,9 +101,9 @@
       "rendererVersion": "archcontext.docs-renderer/v6",
       "layoutVersion": "archcontext.docs-layout/v1",
       "codeFacts": {
-        "codeGraphPackage": "@colbymchenry/codegraph",
-        "codeGraphVersion": "1.6.4",
-        "codeGraphStatus": "ready"
+        "codeFactsProvider": "builtin",
+        "codeFactsVersion": "builtin-v3",
+        "codeFactsStatus": "ready"
       }
     },
     "fixedPoint": {
