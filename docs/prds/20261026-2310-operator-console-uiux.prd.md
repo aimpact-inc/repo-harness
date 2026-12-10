@@ -2,8 +2,8 @@
 
 > **Slug**: operator-console-uiux
 > **Created**: 2026-10-26 23:10
-> **Updated**: 2026-12-10（按[桌面端减法方案](https://claude.ai/artifact/7XrqepB1P4TpgouDZDCfxE)收窄成两个核心、5 个页面）
-> **Source of truth**: [Claude 文档](https://claude.ai/artifact/6nK8dssBnBGMEB74CnvZHa)，rev 369（2026-12-10 已同步减法改动）。本文件是这一版的快照；两者不一致时以文档为准，文档改动后重新导出本文件。
+> **Updated**: 2026-12-10（按[桌面端减法方案](https://claude.ai/artifact/7XrqepB1P4TpgouDZDCfxE)收窄成两个核心、5 个页面；同日 owner 定「让 agent 修」做成基于 OAR 的环境 chat）
+> **Source of truth**: [Claude 文档](https://claude.ai/artifact/6nK8dssBnBGMEB74CnvZHa)，rev 369（2026-12-10 已同步减法改动）。本文件是这一版的快照；两者不一致时以文档为准，文档改动后重新导出本文件。例外：2026-12-10 晚些时候「环境 chat（G40）」的改动先进了本文件，文档还没同步，同步前这一处以本文件为准。
 > **Design**: [设计画布](https://claude.ai/artifact/JVJiUztNTXwx1wvmFwdcyw)，Version 38；画布和文档都是私有链接，要 owner 分享后才能打开。
 > **Baseline**: `origin/main@e551f3e672085e6d50e91afdd06614be0530b7da`（package `0.24.3`）；Worktree 根目录的说法已对齐 `9b5a15f`（#983、#985）
 > **Scope cut**: 2026-12-10 owner 定稿的减法以 `main@800eadb`（0.42.0 发布准备）为基线；本文件和上面的 Claude 文档都已按它改完，两边内容一致。
@@ -15,12 +15,12 @@
 - Users: 用 repo-harness 的个人开发者和小团队；他们的 Bot（Hermes、Grok、Dot）；在 herdr pane 里干活的 Claude Code 与 Codex。
 - Platform: Bun CLI；`operator serve`（127.0.0.1:4318，node:http）；React 19 + Kumo；herdr 0.9.3；OAR。
 - P0 surface: G1 写入通道、G3 会话可见范围、G4 事件推送、G5 docs host 的 OS 边界。
-- Core metric: 一个窗口答清两件事：本机 agent 环境哪里漂移、能不能一键交给 agent 修好；项目架构和开发今天变了什么、卡在哪、等我处理什么。写入只有本机配置（含 Antigravity ACP）、文档会话、顾问席对话（G38）和「让 agent 修」（G40）四类有界入口，每次写入都有审计。
+- Core metric: 一个窗口答清两件事：本机 agent 环境哪里漂移、能不能一键交给 agent 修好；项目架构和开发今天变了什么、卡在哪、等我处理什么。写入只有本机配置（含 Antigravity ACP）、文档会话、顾问席对话（G38）和环境 chat（G40，「让 agent 修」是它的入口）四类有界入口，每次写入都有审计。
 - Hard constraint: `operator.md` §3.1 的请求身份校验、GET 不启动工作、UI 不派活（Bot → CLI → herdr）、不泄露 secret 和本机路径；删除、凭据权限、main 发布、发布运维仍是硬边界。
 - Key risk: 写入通道撤销 #482 起的只读约束；docs host 的隔离先只在 macOS 验证；herdr pin 0.9.3 加 fork，与上游 v0.9.5 不兼容。
 - Unknowns: 「待决问题与里程碑」里 10 项待用户确认。
 - Acceptance scenarios: 「里程碑拆分」每个切片的验收列。
-- Suggested next step: 按「减法实施顺序」PR1–PR8 实施；动前端前先把 `DESIGN-operator-console-uiux.md` 同步到 5 页。
+- Suggested next step: 按「减法实施顺序」PR1–PR8 实施；`DESIGN-operator-console-uiux.md` 已同步到 5 页。
 
 ## 背景与目标
 
@@ -28,7 +28,7 @@
 
 - **现状**：`src/operator-web` 约 4.1k 行 React + Kumo，8 个页面。`operator serve` 只监听回环地址；GET/HEAD 以外的方法一律返回 405，控制台目前没有任何写入。给 owner 发消息只有 CLI 入口 `fleet message send`，由 Bot 调用。
 - **参考**：开源项目 magpie 的桌面应用外框。借用三点：按功能分组的侧栏、细线分隔的行列表配「显示其余 N 个」折叠、marketplace 式卡片网格。
-- **目标 1 · 本机 agent 环境**：各宿主（Claude Code、Codex 等）的 hook、skill、MCP、运行时、席位与模型路由、通知和健康检查都在环境页一处看清；有漂移时给修复命令，也能一键交给 agent 修，修完自动复查（G40）。每个 Bot 经 MCP、Slack 和 herdr 的接入状态也在这一页。
+- **目标 1 · 本机 agent 环境**：各宿主（Claude Code、Codex 等）的 hook、skill、MCP、运行时、席位与模型路由、通知和健康检查都在环境页一处看清；有漂移时给修复命令，也能在环境 chat 里交给 agent 修，修完自动复查（G40）。每个 Bot 经 MCP、Slack 和 herdr 的接入状态也在这一页。
 - **目标 2 · 文档**：docs/ 下的开发文档和架构文档能在 APP 里阅读、引用段落、交给 agent 修改，改动以 Draft PR 交回。各类文档与状态按 global 和 repo 两级重新归位。
 - **目标 3 · 架构**：架构页只留地图和历史两个视图：地图可在模块和分层之间切换，叠加五个图层；选中元素能看到代码量、依赖边、时序和 Remarks。
 - **目标 4 · 测试**：不单独成页。tests/ 的测试按模块归类后，作为架构地图的测试覆盖图层、首页摘要和任务抽屉里的 TDD 证据显示。
@@ -87,11 +87,11 @@
 | 进度 | 看板（列表与任务抽屉）、像素办公室、顾问对话 | 顾问席消息、老板指令（G38） |
 | 架构 | 架构的地图、分层、模块列表、时序、重构、历史 | 无 |
 | 文档 | 文档、文档会话 | 发起文档会话；会话内写入 |
-| 环境 | Agents、Settings、Antigravity ACP、Skills、Hooks、看板的座位 tab、Bots 的 MCP 与通知与 hc 健康、System 的报告语言、仓库的文档语言 | 本机配置、Antigravity ACP、「让 agent 修」（G40） |
+| 环境 | Agents、Settings、Antigravity ACP、Skills、Hooks、看板的座位 tab、Bots 的 MCP 与通知与 hc 健康、System 的报告语言、仓库的文档语言 | 本机配置、Antigravity ACP、环境 chat 的发消息与中止（G40） |
 
 - **顶栏**：仓库切换下拉（取代仓库页的列表）、运行时徽章（取代系统页的运行时卡）。
 - **删除的页面**：CLI、工具、规则、测试、工作树，以及系统页的通知状态卡、Bots 页的 Dot reviews 与 Slack 评审收集、架构页的拓扑视图和评审提示词面板。命令行替代分别是 `rh --help`、`rh rules`、`rh worktrees list|clean|path`；测试数据留作架构地图的测试覆盖图层。
-- **规模**：HTTP 路由从 54 条减到约 38 条，写入从 19 条减到约 13 条（含新增的「让 agent 修」）；`desktop/app/features/` 下直接删掉约 7,000 行。
+- **规模**：HTTP 路由从 54 条减到约 40 条，写入从 19 条减到约 14 条（含环境 chat 新增的发消息和中止两条）；`desktop/app/features/` 下直接删掉约 7,000 行。
 - 任务抽屉只读，跟进时给回到 harness 或交给 Bot 的命令。
 
 ## 页面需求
@@ -106,11 +106,11 @@
 | 架构 | ArchModules、ArchLayers、ArchHistory | 已有，瘦身 | 两个视图：地图（模块与分层切换，五个图层：今日变更、违规与漂移、PR 影响面、测试覆盖、决策）和历史；模块列表与时序进模块抽屉，重构进决策图层 | `archctx export native`、`resolve`、`deps`、`debt`、`flows check`、`docs anchors`；测试投影；后台 collector | 无 |
 | 文档 | Docs | 已有 | docs/ 目录树、渲染正文、引用段落、选 agent、发起会话 | 仓库文件，只读（G7） | 发起文档会话 |
 | 文档会话 | DocsSession | 未实现 | diff 与阅读切换、会话记录、改动卡片、提交并开 Draft PR、丢弃 | 文档会话记录与 worktree | 会话内写入，见「写入 API」 |
-| 环境 | Agents、Settings、Seats、Skills、Hooks、Bots | 新页，由旧页合并 | 六个区块：运行时（安装、登录、权限做成卡片上的通用动作，含 Antigravity ACP）、席位与座位覆盖、技能与 hooks、MCP 与通知与 hc 健康、仓库设置（报告语言、文档语言）、一行可回收空间和 `rh worktrees clean`。每条 `needs_agent` 问题旁有「让 agent 修」 | setup check、OAR registry、`~/.repo-harness/config.json`、Bot 接入 collector、hook 事件日志 | 本机配置、Antigravity ACP 四个写入、「让 agent 修」 |
+| 环境 | Agents、Settings、Seats、Skills、Hooks、Bots | 新页，由旧页合并 | 六个区块：运行时（安装、登录、权限做成卡片上的通用动作，含 Antigravity ACP）、席位与座位覆盖、技能与 hooks、MCP 与通知与 hc 健康、仓库设置（报告语言、文档语言）、一行可回收空间和 `rh worktrees clean`。每条 `needs_agent` 问题旁有「让 agent 修」，打开右侧的环境 chat 抽屉并预填消息（G40） | setup check、OAR registry、`~/.repo-harness/config.json`、Bot 接入 collector、hook 事件日志、环境 chat 会话记录 | 本机配置、Antigravity ACP 四个写入、环境 chat 发消息与中止 |
 
 ## 写入与权限边界
 
-0.24.3 的控制台没有任何写入：server 对 GET/HEAD 以外的方法一律返回 405。方案只加下表的有界写入（2026-12-10 减法后约 13 条路由，删掉 worktree 清理和规则晋升的 6 条，新增「让 agent 修」），要修订的约束见本节末尾的约束表。每种写入都有固定目标、固定作用域和可见的失败状态。
+0.24.3 的控制台没有任何写入：server 对 GET/HEAD 以外的方法一律返回 405。方案只加下表的有界写入（2026-12-10 减法后约 14 条路由，删掉 worktree 清理和规则晋升的 6 条，新增环境 chat 的发消息和中止 2 条），要修订的约束见本节末尾的约束表。每种写入都有固定目标、固定作用域和可见的失败状态。
 
 | 写入 | 目标 | 作用域 | 不允许 |
 | --- | --- | --- | --- |
@@ -118,11 +118,11 @@
 | Antigravity ACP：安装、权限、工具活动、登录终端 | ACP 配置与安装目录 | 本机运行时 | 代填凭据；登录只打开终端，由用户自己完成 |
 | 文档会话：改文件、提交、推送并开 Draft PR、丢弃 | 新建的 linked worktree 和 `docs/<slug>` 分支 | 只有 `docs/` 里人写的文档可写；生成目标、生成区、指令文件和源码只读；可给本会话的 agent 发后续说明、停止本轮 | 写 main、合并；改可写范围以外的文件；agent 自己推送或调 GitHub |
 | 顾问席对话：发文字、读回输出、四条老板指令（G38，#1757） | 看板当前 parent 的顾问席 hc 终端，按 board 的 seat 标签找到 | hcSend 只发纯文字；回复用 hcRead 读顾问席终端最近的输出，脱敏后显示；状态取 hc turn 事件 | 发给编排席或执行席；停止、中断或重启顾问席；读其他终端；放宽顾问席规则（不改代码、不提交、不写 GitHub） |
-| 让 agent 修（G40） | 环境页一条 `needs_agent` 动作 | 本机 agent 环境：宿主 hooks、skills、MCP 配置、运行时安装；一次一项，执行后自动复查 | 改仓库代码；凭据、登录、权限和删除；批量修复；复查没过还显示成功 |
+| 环境 chat（G40）：发消息、中止本轮；「让 agent 修」预填消息 | 环境页抽屉里的一个 OAR 会话，runtime 由用户在运行时区块选定 | 本机 agent 环境：只开放 rh 的 setup 配置检查与修复动作、文档写入两类工具；可改的本机配置文件按白名单；修完自动重跑对应检查 | 写代码仓库；改白名单以外的文件；凭据、登录、权限和删除；预填消息不经用户确认就发出；复查没过还显示成功 |
 
 - 给任务 owner 发消息交给 Bot：现有入口是 CLI `rh fleet message send`，要求 admission 与 claim 上下文；控制台只读显示 task inbox 的消息与投递回执。
 - 编码会话不接入控制台：不向用户 harness 里的会话、编排席或执行席发消息、停止或注入内容。顾问席是唯一例外：只发文字、读回输出，不能停止它（G38）。
-- 宿主投影（install、update、profile 切换）和 registry 清理仍然给命令，由用户在终端执行；环境页的「让 agent 修」可以把这些命令交给 agent 执行（G40）。凭据、权限和删除仍只给命令。
+- 宿主投影（install、update、profile 切换）和 registry 清理仍然给命令，由用户在终端执行；用户可以在环境 chat 里把这些命令交给 agent 执行（G40）。凭据、权限和删除仍只给命令。
 - 每个写入请求都要过 Origin / Sec-Fetch-Site 校验和写 token；token 由页面响应用 HttpOnly、SameSite=Strict 的 cookie 下发。会话沙箱禁止连回环地址，agent 拿不到 token，也调不到写入 API。本机其他进程与用户同权，服务端分不出人点和程序调用，所以有风险的写入都绑定你看到的前置条件（diff 哈希、丢弃清单、检查摘要）。失败在 UI 里显示具体原因，不假装成功。
 - 浏览器 payload 继续不含绝对路径、stderr 和环境变量。文档会话的对话文本是新增的可见内容，与现有 N4（不显示终端文本、prompt、工具参数）冲突，见缺口 G3。
 
@@ -130,7 +130,7 @@
 
 | 约束 | 位置 | 改成 |
 | --- | --- | --- |
-| I1、I2、I9：控制台只读、零写入路由、UI 不触发动作 | revamp 计划 §2；`operator.md` §3.1 第 1、6 条 | 允许上表的有界写入，其余仍只读；「让 agent 修」是 UI 发起 agent 的第二个例外（第一个是文档会话） |
+| I1、I2、I9：控制台只读、零写入路由、UI 不触发动作 | revamp 计划 §2；`operator.md` §3.1 第 1、6 条 | 允许上表的有界写入，其余仍只读；环境 chat 是 UI 发起 agent 的第二个例外（第一个是文档会话） |
 | 「不做写入」「不做审批按钮」 | Kumo 计划非目标 | 只为上表的写入加按钮 |
 | N4：不显示终端文本、prompt、工具参数 | Kumo 计划 | 文档会话显示消息正文、工具类别、相对路径和执行状态（G3）；顾问席对话显示脱敏后的顾问席终端输出（G38）；其余仍不显示 |
 | 「文档只显示路径，服务端只回纯文本」 | revamp 计划 :251、:530 | 浏览器渲染 markdown，不开原始 HTML，不执行脚本 |
@@ -154,7 +154,8 @@
 | `POST /api/v1/sessions/{sid}/commit`（docs） | `request_id`、`expected_head`、`expected_diff_sha256`、`message` | 200，commit、推送结果和 Draft PR 链接；中途失败回已完成的步骤 | 409 `diff_changed`；422 `path_outside_scope`；422 `generated_region` |
 | `POST /api/v1/sessions/{sid}/discard`（docs） | `request_id`、`expected_head`、`expected_loss_sha256` | 200，worktree 与本地分支已删除 | 409 `turn_active`；409 `loss_changed`；409 `branch_pushed`，已推送的分支只给命令 |
 | POST /api/v1/seats/advisor/messages | request\_id、repository\_id、parent、text（纯文字，不超过 8 KiB） | 202，顾问席终端地址和 hc 返回的 turn；读回走 GET /api/v1/seats/advisor/transcript?parent=，返回脱敏后的最近输出和 turn 状态 | 409 advisor\_not\_live；409 advisor\_ambiguous（同一 parent 有多个顾问席终端）；422 text\_too\_long；503 hc\_unavailable |
-| `POST /api/v1/setup/repairs`（G40，新增） | `request_id`、`action_id`（setup check 里一条 `needs_agent` 动作）、`runtime`、`expected_check_digest` | 202，`repair_id`；状态用 `GET /api/v1/setup/repairs/{id}` 读，结束时带复查结果 | 409 `check_changed`；409 `repair_running`；422 `action_not_repairable`；422 `runtime_not_enabled` |
+| `POST /api/v1/environment/chat/messages`（G40，新增） | `request_id`、`session_id`（续接时带，新会话不带）、`runtime`（新会话必填）、`text`、`source: typed \| repair_prefill`、`action_id`（`repair_prefill` 时带，setup check 里一条 `needs_agent` 动作） | 202，`session_id` 和本轮的 `turn_id`；对话视图用 `GET /api/v1/environment/chat/{sid}` 读，事件由 `@botiverse/oar/observe` 折叠，含工具名和改到的文件；本轮结束后服务端自动重跑相关检查 | 409 `turn_active`；422 `runtime_not_enabled`；422 `action_not_repairable`；422 `text_too_long`；503 `busy` |
+| `POST /api/v1/environment/chat/{sid}/abort`（G40，新增） | `request_id` | 202，本轮以 `aborted` 结束，会话保留，可以 `resume` 续接 | 409 `no_active_turn` |
 
 校验顺序，任何一步失败都不再往下走：
 
@@ -173,7 +174,7 @@
 
 - **CLI 对等**：每个写入都先有 CLI 命令，HTTP 只是薄封装，共用同一个 effect 和 builder（I7）。Bot 走 CLI，控制台走 HTTP，结果一致。
 - **要改的约束**：见「写入与权限边界」的约束表。
-- **要改的路由与测试**：`tests/effects/operator-write-boundary.test.ts` 的写路由清单与 `OPERATOR_ROUTES` 里 `write:true` 的路由一致（减法后约 13 条），方法扫描加入 POST；新增的 GET 路由（docs 树与正文、会话事件、修复状态）进 `OPERATOR_ROUTES` 和路由清单测试；`tests/cli/operator-serve.test.ts` 的 405 用例和 UI 测试里「没有表单」的断言逐条改写，并在 PR 里逐条说明理由。
+- **要改的路由与测试**：`tests/effects/operator-write-boundary.test.ts` 的写路由清单与 `OPERATOR_ROUTES` 里 `write:true` 的路由一致（减法后约 14 条），方法扫描加入 POST；新增的 GET 路由（docs 树与正文、会话事件、环境 chat 对话视图）进 `OPERATOR_ROUTES` 和路由清单测试；`tests/cli/operator-serve.test.ts` 的 405 用例和 UI 测试里「没有表单」的断言逐条改写，并在 PR 里逐条说明理由。
 - **会话读路由（#1146）**：`GET /api/v1/sessions`（首页「继续」和侧栏「最近」）、`GET /api/v1/sessions/{sid}`（状态、分支、HEAD、本轮状态）、`GET /api/v1/sessions/{sid}/diff`（返回 `diff_sha256`）和丢弃清单（返回 `loss_sha256`）。`commit` 的 `expected_diff_sha256` 和 `discard` 的 `expected_loss_sha256` 从这里读。
 - **设计稿门槛**：`ux-feature-guard` 要求先有一份确认过的 `docs/design/DESIGN-<slug>.md`，前端才能开工。
 
@@ -238,7 +239,7 @@
 | G37 | P1 | classic herdr CLI 退役 | owner 2026-11-03：新版本弃用 herdr CLI，全面改用 herdr-app + herdr-core。仓库里传输 herdr.ts、task-session、review --launch herdr、operator collector、notify 插件、强 readiness 和 CI 的 install-pinned-herdr 仍只认 classic（#1413 列表） | 迁移 issue #1474（子 issue #1475–#1483）：逐个表面改到 hc / herdr-app，一次性迁移后删掉 classic 路径，不留回退 | 环境、进度 |
 | G38 | P1 | 顾问席对话 | 控制台不向任何会话发消息；看板的 attention watcher（#1509）已用 hc send 把提醒送到编排席和顾问席；hcSend、hcRead、hcWait、hcEvents 已封装在 src/effects/terminal/herdr-core.ts | 按「写入 API」加顾问席消息与读回路由：服务端只接受 board 上 seat 标签为 advisor、属于当前 parent 的活终端；读回只读这个终端，过 SECRET\_TOKEN\_PATTERNS 再出服务端；不读编排席和执行席 | 进度 |
 | G39 | P2 | agent 写的图 | 文档页只把 `mermaid` 代码块转成 SVG 并以图片显示（`src/operator-web/DocsMarkdown.tsx`）；架构页用 `@xyflow/react`，数据来自架构 API；agent 写进文档的图控制台画不出来，agent 也看不到自己画的图 | 见「文档读取」的「agent 写的图（G39）」：文档里的图块用 Eraser Diagrams JSON，先校验，渲染成静态 HTML 产物，控制台只读产物；agent 能读到同一张图的图片；用户按需导出。以 spike（#2822）的结论为准，spike 不过则 G39 留在 P2 backlog | 文档、文档会话 |
-| G40 | P1 | 让 agent 修 | setup check 给问题打 `needs_agent` 状态，`setup-check.ts` 明确不安装 hooks；控制台只展示漂移和可复制的命令，没有修复出口 | 按「让 agent 修（G40）」：环境页每条 `needs_agent` 动作一个按钮，交给选定的 runtime 执行，复用写入令牌和 Rust 宿主通道，执行后重跑这一项检查；一次一项；新增一条写入路由 | 环境 |
+| G40 | P1 | 环境 chat（让 agent 修） | setup check 给问题打 `needs_agent` 状态，`setup-check.ts` 明确不安装 hooks；控制台只展示漂移和可复制的命令，没有修复出口 | 按「环境 chat（G40）」：环境页右侧抽屉里的 OAR 会话；每条 `needs_agent` 动作的「让 agent 修」预填一条消息，用户确认后才发；只开放 rh 配置检查和文档写入两类工具，配置文件按白名单；修完重跑对应检查；新增发消息、中止两条写入路由；OAR 升到 0.147.0 | 环境 |
 
 ## 存放层级：repo 与 global
 
@@ -284,16 +285,20 @@
 - **安装探测**：`installation()` 先在 PATH 上查找，再起子进程跑 `--version` 和就绪检查（如 `codex app-server --help`），所以并入 setup collector 的 10 分钟周期，GET 只读缓存。`OAR_<X>_BIN` 环境变量可以固定可执行文件。
 - **能力差异**：OAR 按会话对象上有没有 `steer` 成员判断能否插入当前轮，会话打开后才知道。kimi、antigravity、opencode v2 没有 steer；codex 没有撤回排队消息；所有 runtime 都能停止本轮。环境页显示静态能力表，会话页按实际会话置灰按钮。
 - **配置**：`~/.repo-harness/config.json` 的 `agents` 段：`{enabled: [id], uses: {docs: [id], review: [id]}, default_docs: id}`，`review` 只接受 claude、codex；`seats` 段见「进程 agent 席位」。
-- **修复命令**：`rh setup check`、`rh install --target codex|claude|both --profile minimal|full`、`rh update`；页面按漂移类型给出对应的一条，旁边是「让 agent 修」。
+- **修复命令**：`rh setup check`、`rh install --target codex|claude|both --profile minimal|full`、`rh update`；页面按漂移类型给出对应的一条，旁边是「让 agent 修」（打开环境 chat 并预填消息）。
 
-### 让 agent 修（G40）
+### 环境 chat（G40）
 
-setup check 已经给每个问题打了 `needs_agent` 状态，之前控制台只能看、不能修。owner 2026-12-10 同意新增「让 agent 修」：环境页每条 `needs_agent` 动作旁一个按钮，把这条动作交给 agent 修，修完自动复查。这是减法里唯一的新增。
+setup check 已经给每个问题打了 `needs_agent` 状态，之前控制台只能看、不能修。owner 2026-12-10 同意新增「让 agent 修」，同日定下把它做成环境页的 agent chat，基于 OAR：这个 chat 用来调用本机的 agent 运行时做自动化配置和整理工作，不用于写代码。「让 agent 修」是它的一个入口。这是减法里唯一的新增。
 
-- **执行**：按下后，服务端把这条动作（问题、期望状态、建议命令）交给用户在运行时区块选定的 runtime 执行，复用现有的写入令牌和 Rust 宿主通道。
-- **复查**：执行完自动重跑这一项检查，结果回写到环境页；复查没过就显示仍未修好和 agent 的结构化操作摘要，不显示成功。
-- **范围**：一次只修一项；批量修复等单项跑稳再加。agent 只动本机 agent 环境（宿主 hooks、skills、MCP 配置、运行时安装）；凭据、登录、权限和删除仍是硬边界，只给命令，由用户在终端执行。
-- **审计与幂等**：走「写入 API」的同一条 POST 通道：先写意图审计，再执行，再写结果审计；同一条动作同时只跑一次。
+- **形态**：环境页右侧的抽屉，不加导航页。每条 `needs_agent` 动作的「让 agent 修」按钮打开抽屉，并预填一条消息（问题、期望状态、建议命令）；用户确认后才发出，可以先改。用户也可以直接在抽屉里输入。
+- **运行时**：后端用 OAR 会话（`session`、`promptAndWait`、`deliver`、`abort`），用哪个 runtime 由用户在运行时区块选定，只列已启用的 runtime。会话可以用 `resume` 续接。根目录和 `desktop/` 的 `@botiverse/oar` 从 0.140.0 一起升到 0.147.0。
+- **工具**：用 `serveMcpTools` 只开放 rh 自己的两类工具：setup 配置检查与修复动作、文档写入。agent 能改的本机配置文件是一份白名单，从 `~/.repo-harness/` 和各 runtime 的 hooks、skills、MCP 配置开始。不开放代码仓库的写入；凭据、登录、权限和删除仍是硬边界，只给命令，由用户在终端执行。
+- **显示**：用 `@botiverse/oar/observe` 把事件折叠成对话视图，看得到 agent 调了哪个工具、改了哪个文件；原始工具参数、完整命令和终端输出按 G3 不显示。
+- **复查**：本轮结束后自动重跑相关的检查，结果回写到环境页；复查没过就显示仍未修好，不显示成功。
+- **写入**：新增发消息、中止两条，走「写入 API」的同一条 POST 通道、写入令牌和 Rust 宿主通道：先写意图审计，再执行，再写结果审计；同一个会话同时只有一轮。
+- **不迁的部分**：进度页的顾问对话继续走座位终端（G38），不改到 OAR。
+- **升级要注意**：OAR 0.146 提高了 Antigravity 和 Grok 的最低版本，旧版本在探测时被拒绝；0.142 删掉的 `allowPrintMode` rh 没有用到。升级时把现有的评审 runner 和运行时探测测试跑一遍。
 - **交付**：单独一个 PR（减法实施顺序的 PR8），出问题可以单独回滚。
 
 ### CLI 清单（已撤销）
@@ -503,7 +508,7 @@ issue-flow 在 Herdr 里开三种进程 agent，统称席位：编排席（orche
 - [x] 导航怎么收？已定：16 页收成 5 页（首页、进度、架构、文档、环境），见「信息架构」。
 - [x] 像素办公室、顾问对话和老板指令？已定：保留在进度页，`rh board advisor` 不动。
 - [x] Worktree 页？已定：删除，清理改用 `rh worktrees clean`，环境页只留一行可回收空间；第五期撤销。
-- [x] 要不要加「让 agent 修」？已定：加，新增一条写入，单独一个 PR（G40）。
+- [x] 要不要加「让 agent 修」？已定：加，做成环境页的 agent chat，基于 OAR，只做配置和整理，不写代码；「让 agent 修」预填消息，用户确认后才发；顾问对话不迁；单独一个 PR（G40）。
 
 1. **第〇期 · 定约束**：写并确认 `docs/design/DESIGN-<slug>.md`（UX Feature Guard 加 Given/When/Then 场景）；按「写入与权限边界」的约束表一次改完。只改文档。
 2. **第一期 · 只读首版**（2026-12-10：其中 CLI、工具、测试、系统页和 Worktree 只读清单已按减法删除或并入环境页）：先做首页待办、文档阅读、环境状态（Agents、Skills、Hooks、CLI、Bots、系统）和 Worktree 只读清单；再把看板与任务抽屉（执行状态和跟进命令，只读）、仓库、工具、测试页和现有架构模块页（U2）换到新外框（G2、G7、G12、G13、G14、G15、G16–G21、G23、G26、G28、G29、G32）。无新写入。
@@ -534,7 +539,7 @@ owner 2026-12-10 定稿减法方案后的实施顺序。先删没有依赖的，
 | PR5 删 Worktrees | 页面、六条路由和约 2,580 行清理后端一起删；环境页加一行可回收空间和 `rh worktrees clean` | 写入边界测试少 4 个写入；`rh worktrees list|clean|path` 不受影响 |
 | PR6 架构页瘦身 | 7 个 tab 收成地图加历史；删 `architecture_review_prompt` 和拓扑视图；architecture-read 和 model-reader 与 CLI 共用，不删 | 五个图层和历史视图的现有测试仍通过 |
 | PR7 首页和仓库 | 首页改成两个核心的摘要；仓库切换进顶栏；文档语言进环境页 | 首页不再请求 worktree 和 CI 修复数据 |
-| PR8 「让 agent 修」（G40） | 环境页按钮、修复写入路由、执行后复查 | 只收 `needs_agent` 动作；检查结果变了回 409；同一动作不重复执行；复查没过不显示成功；都有测试 |
+| PR8 环境 chat（G40） | 根目录和 `desktop/` 的 OAR 升到 0.147.0；环境页 chat 抽屉；「让 agent 修」预填消息；发消息、中止两条写入；`serveMcpTools` 只开放 rh 配置检查和文档写入；配置文件白名单；顾问对话不迁 | 现有评审 runner 和运行时探测测试在 0.147.0 下通过；预填消息不确认不发；白名单以外的路径和代码仓库写入被拒；同一会话不并发两轮；复查没过不显示成功；都有测试 |
 
 不会动的部分：`rh operator diagram` 依赖的 diagram-render 和 diagram-readback（文档页也用）、`rh seats`、`~/.repo-harness/config.json` 的写入路径、Rust 宿主和写入令牌机制。
 
