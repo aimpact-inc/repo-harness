@@ -248,7 +248,7 @@ export function configuredSeats(
         ...(providedAgyProbe === undefined ? {} : { agy_probe: providedAgyProbe }),
       };
     const defaults = resolveDefaultSeats(snapshot.probes, { enabledRuntimes: enabled_runtimes, overrides: activeOverrides });
-    const resolved = decodeEffectiveSeatsWithBase(config, defaults.seats, false, DEFAULT_SEATS_CONFIG);
+    const resolved = decodeEffectiveSeatsWithBase(config, defaults.seats, DEFAULT_SEATS_CONFIG);
     return {
       revision, config, seats: resolved.seats, base_seats: resolved.base_seats, overrides: resolved.overrides,
       pool_overrides: resolved.pool_overrides, enabled_runtimes, unavailable_defaults: defaults.unavailable,

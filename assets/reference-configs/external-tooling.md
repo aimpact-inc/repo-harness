@@ -464,11 +464,12 @@ update it.
 | The user has | Recommended route in rh | Not recommended |
 | --- | --- | --- |
 | Claude subscription or API key | The Claude CLI only, in a Claude seat | Claude through magpie or another third-party gateway |
-| Antigravity or Google AI Ultra | The native `agy` CLI, or Pi `google-ai-ultra/` models (Pi 1.9.0 or later) | Gemini through magpie or another third-party gateway |
+| Antigravity | The native `agy` CLI | Gemini through magpie or another third-party gateway |
+| Google AI Ultra plan | Pi `google-ai-ultra/` models (Pi 1.9.0 or later); the plan's Pi access is a pilot from 2026-12-09 to 2027-01-09 | Gemini through magpie or another third-party gateway |
 | ChatGPT plan | The native `codex` CLI (preferred), or `magpie/codex/` from Pi | — |
 | DeepSeek, GLM, or other providers without a native harness | magpie routes from Pi (`magpie/group/`, `magpie/zcode/`) or the vendor CLI | — |
 
-Pi 1.9.0 and later ship the `google-ai-ultra` provider. Run `pi auth login google-ai-ultra` and complete browser consent. `pi auth check --provider google-ai-ultra` reports whether the sign-in is ready.
+Pi 1.9.0 and later ship the `google-ai-ultra` provider. Run `pi auth login google-ai-ultra` (or `/login google-ai-ultra` in pi) and complete browser consent. The sign-in is per machine and expires every 7 days. `pi auth check --provider google-ai-ultra` reports whether the sign-in is ready. Requests through this provider fall under the Gemini API Unpaid Services terms, so Google may review prompts. Google gives no usage meter for the plan yet, so `rh quota` shows the `google_ai_ultra` account as unavailable.
 
 ## Cua Driver
 

@@ -312,7 +312,7 @@ describe('seat quota routing', () => {
     expect(seatModelShapeValid('pi', 'google-ai-ultra/gemini-4-neon')).toBe(true);
     expect(seatModelShapeValid('pi', 'magpie/codex/gpt-6.2-sol')).toBe(true);
     expect(seatModelShapeValid('pi', 'magpie/group/deepseek-v4.1-flash')).toBe(true);
-    for (const forbidden of ['magpie/anthropic/claude-opus-4-6', 'magpie/google/gemini-4-neon', 'openrouter/anthropic/claude-sonnet-5', 'gemini-app/gemini-neon']) {
+    for (const forbidden of ['magpie/anthropic/claude-opus-4-6', 'magpie/google/gemini-4-neon', 'openrouter/anthropic/claude-sonnet-5', 'gemini-app/gemini-neon', 'antigravity/gemini-4-neon', 'google-ai-ultra/extra/gemini-4-neon']) {
       expect(seatModelShapeValid('pi', forbidden)).toBe(false);
     }
   });

@@ -60,11 +60,11 @@ function createFixture(root: string) {
   const source = join(home, '.bun/install/global/node_modules/repo-harness');
   const write = (path: string, content: string) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, content); };
   const env = { ...process.env, HOME: home, BUN_INSTALL: join(home, '.bun'), PI_CODING_AGENT_DIR: join(root, 'pi-config'),
-    PATH: `${bin}:${process.env.PATH}`, PI_PACKAGE_DIR: undefined, PI_FIXTURE_ROOT: root, PI_FIXTURE_VERSION: '1.5.2', REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun') };
+    PATH: `${bin}:${process.env.PATH}`, PI_PACKAGE_DIR: undefined, PI_FIXTURE_ROOT: root, PI_FIXTURE_VERSION: '1.9.0', REPO_HARNESS_BUN_EXECUTABLE: join(bin, 'bun') };
   write(join(source, 'package.json'), JSON.stringify({ name: 'repo-harness', version: '0.0.0', dependencies, pi: { extensions: ['./extension.ts'] } }));
   seedGlobalPackageFixture(env, { mutable: true });
   symlinkSync(join(ROOT, 'node_modules'), join(source, 'node_modules'), 'dir');
-  write(join(host, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.2', type: 'module', main: './dist/index.js' }));
+  write(join(host, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.9.0', type: 'module', main: './dist/index.js' }));
   write(join(host, 'dist/index.js'), 'export { VERSION, getPackageDir } from "./config.js";');
   write(join(host, 'dist/config.js'), `import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
@@ -693,7 +693,7 @@ describe('Pi package and skill installation', () => {
       .find(entry => entry.id === 'pi-google-ai-ultra');
     expect(check('ready')).toMatchObject({ status: 'ok', detail: 'ready' });
     expect(check('not_ready')).toMatchObject({ status: 'warn', detail: 'not signed in; run: pi auth login google-ai-ultra' });
-    expect(check()).toMatchObject({ status: 'warn', detail: expect.stringContaining('Pi 1.9.0 or later') });
+    expect(check()).toMatchObject({ status: 'warn', detail: 'pi auth check gave no readiness answer; run: pi auth login google-ai-ultra' });
     expect(f.argv()).toContainEqual(['auth', 'check', '--provider', 'google-ai-ultra', '--json', '--no-refresh']);
   }));
 
@@ -705,7 +705,7 @@ describe('Pi package and skill installation', () => {
   }));
 
   test('setup probes the PATH Pi SDK instead of the bundled SDK', () => fixture(f => {
-    // Selected metadata differs from the bundled 1.5.2 SDK.
+    // Selected metadata differs from the bundled 1.9.0 SDK.
     f.write(join(f.host, 'dist/config.js'), `export const VERSION = '1.3.9';
 export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
     const checks = checkPiHost(f.env);
@@ -719,8 +719,8 @@ export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
 
   test('setup checks the PATH Pi version and resolver without loading its public SDK entry', () => fixture(f => {
     f.write(join(f.host, 'dist/index.js'), 'throw new Error("public SDK entry loaded");');
-    const checks = checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.6.0' });
-    expect(checks.find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'ok', version: '1.6.0' });
+    const checks = checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.10.0' });
+    expect(checks.find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'ok', version: '1.10.0' });
     expect(checks.find(c => c.id === 'pi-capability')).toMatchObject({ status: 'ok', capability: { state: 'ready' } });
   }));
 
@@ -746,7 +746,7 @@ export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
       ['pi-path', 'ok'], ['pi-cli-version', 'ok'], ['pi-capability', 'ok'], ['pi-package', 'warn'], ['pi-google-ai-ultra', 'warn'],
     ]);
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.3.9' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'fail', detail: expect.stringContaining('PI_HOST_UNSUPPORTED_VERSION') });
-    expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.5.1' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'fail', detail: expect.stringContaining('PI_HOST_UNSUPPORTED_VERSION: 1.5.1; minimum 1.5.2; upgrade the PATH pi') });
+    expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '1.8.0' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'fail', detail: expect.stringContaining('PI_HOST_UNSUPPORTED_VERSION: 1.8.0; minimum 1.9.0; upgrade the PATH pi') });
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '2.0.0' }).find(c => c.id === 'pi-cli-version')?.status).toBe('ok');
     expect(checkPiHost({ ...f.env, PI_FIXTURE_VERSION: '2.0.0-beta+build' }).find(c => c.id === 'pi-cli-version')).toMatchObject({ status: 'ok', version: '2.0.0-beta+build' });
     f.write(join(f.host, 'dist/core/tools/path-utils.js'), 'export const resolveToCwd = null;');
@@ -754,7 +754,7 @@ export function getPackageDir() { return ${JSON.stringify(f.host)}; }`);
     const empty = join(f.root, 'empty-package');
     mkdirSync(empty);
     expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_UNSUPPORTED_VERSION' } });
-    f.write(join(empty, 'package.json'), JSON.stringify({ version: '1.5.2' }));
+    f.write(join(empty, 'package.json'), JSON.stringify({ version: '1.9.0' }));
     expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'fail', capability: { state: 'unavailable', code: 'PI_HOST_PATH_RESOLVER_UNAVAILABLE' } });
     f.write(join(empty, 'dist/core/tools/path-utils.js'), 'export function resolveToCwd(path) { return path; }');
     expect(checkPiHost({ ...f.env, PI_PACKAGE_DIR: empty }).find(c => c.id === 'pi-capability')).toMatchObject({ status: 'ok', capability: { state: 'ready' } });

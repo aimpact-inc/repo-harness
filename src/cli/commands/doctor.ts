@@ -26,7 +26,7 @@ import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability,
 import { piPackagePresent } from '../installer/pi-package';
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
 import { PiProbeTimeoutError, piProviderAuthStatus, probeInstalledPi } from '../../effects/pi-host-probe';
-import { PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND, PI_GOOGLE_AI_ULTRA_MIN_VERSION, PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../core/board/google-ai-ultra-models';
+import { PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND, PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../core/board/google-ai-ultra-models';
 import { piAgentDir } from '../../effects/pi-agent-dir';
 import { probeAgyVersion, probeCodexVersion } from '../../effects/board/seats-catalog';
 
@@ -183,7 +183,7 @@ function checkPiGoogleAiUltra(env: NodeJS.ProcessEnv, options: PiResolutionOptio
     case 'available': return { ...PI_GOOGLE_AI_ULTRA_CHECK, status: 'ok', detail: 'ready' };
     case 'signed_out': return { ...PI_GOOGLE_AI_ULTRA_CHECK, status: 'warn', detail: `not signed in; run: ${PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND}` };
     default: return { ...PI_GOOGLE_AI_ULTRA_CHECK, status: 'warn',
-      detail: `pi auth check reported no readiness; the provider needs Pi ${PI_GOOGLE_AI_ULTRA_MIN_VERSION} or later, then run: ${PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND}` };
+      detail: `pi auth check gave no readiness answer; run: ${PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND}` };
   }
 }
 

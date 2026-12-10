@@ -14,6 +14,7 @@ import {
   decodeSeatOverrides,
   effectiveSeatsInvalidMessage,
   normalizeOverrideInstruction,
+  overrideModelShapeValid,
   seatOverridesInvalidMessage,
   type SeatOverrideRevokeRequestV1,
   type SeatOverrideResultV1,
@@ -143,7 +144,7 @@ function decodeSeatsSection(value: unknown, forEditing = false): SeatsConfigV1 {
 }
 
 function decodeSeatOverridesForEditing(value: unknown): SeatOverridesV1 {
-  try { return decodeSeatOverrides(value, 'seat_overrides_invalid', true); } catch (error) {
+  try { return decodeSeatOverrides(value, 'seat_overrides_invalid'); } catch (error) {
     if (error instanceof SeatsConfigMigrationRequiredError || error instanceof AgySeatSettingsError) throw new SeatsConfigurationError(error.code, error.message);
     throw new SeatsConfigurationError('config_invalid', seatOverridesInvalidMessage(error));
   }
@@ -158,7 +159,7 @@ function decodeEffectiveSeatsDocument(
   try {
     return baseSeats === undefined
       ? decodeEffectiveSeats(config, forEditing)
-      : decodeEffectiveSeatsWithBase(config, baseSeats, forEditing, overrideBase);
+      : decodeEffectiveSeatsWithBase(config, baseSeats, overrideBase);
   } catch (error) {
     if (error instanceof SeatsConfigMigrationRequiredError || error instanceof AgySeatSettingsError || error instanceof SeatOverrideValidationError) {
       throw new SeatsConfigurationError(error.code, error.message, { cause: error });
@@ -770,7 +771,7 @@ function validateOverrideRouteInput(request: SeatOverrideSetRequestV1): string {
   }
   const modelValid = request.runtime === 'agy'
     ? seatModelShapeValid('agy', request.model)
-    : request.model === null || seatModelShapeValid(request.runtime, request.model);
+    : request.model === null || overrideModelShapeValid(request.runtime, request.model);
   if (!modelValid) {
     throw new SeatsConfigurationError('seat_model_invalid', `The model at seat_overrides.${request.seat}.model is not valid for ${request.runtime}.`);
   }
@@ -825,7 +826,7 @@ export async function applySeatOverride(
         instruction,
       };
       const nextOverrides = decodeSeatOverridesForEditing({ ...currentOverrides, [request.seat]: override });
-      decodeEffectiveSeatsWithBase({ ...config, seat_overrides: nextOverrides }, base, true);
+      decodeEffectiveSeatsWithBase({ ...config, seat_overrides: nextOverrides }, base);
       return { config: { ...config, seat_overrides: nextOverrides }, value: override.authorized_at };
     }, { expectedRevision: request.expected_revision, render: renderJsonObjectUpdate });
     return decodeSeatOverrideResult({

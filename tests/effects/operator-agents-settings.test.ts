@@ -1107,7 +1107,7 @@ describe('seat settings contract without transport', () => {
 });
 
 describe('seat settings routes', () => {
-  test('Settings and CLI repair forbidden stored routes without admitting them to launch', async () => {
+  test('Settings and CLI repair a forbidden stored seat route; an owner override keeps its route', async () => {
     const forbidden = 'amazon-bedrock/us.anthropic.claude-opus-5-5';
     const worker = { ...PI_GEMINI_SEATS.worker, runtime: 'pi' as const, model: forbidden };
     const override = {
@@ -1129,7 +1129,7 @@ describe('seat settings routes', () => {
       expected_revision: revision, seats: { ...section, worker: PI_GEMINI_SEATS.worker },
     }, []).execute();
     expect(saved.status).toBe(200);
-    expect(() => readSeatsConfiguration(env)).toThrow('seat_overrides');
+    expect(readSeatsConfiguration(env).seats.worker.model).toBe(forbidden);
     const { config_revision } = readSeatOverridesSettings(env);
     const first = revokeSeatOverride({ expected_revision: config_revision, seat: 'worker', owner_approved: true }, env);
     revokeSeatOverride({ expected_revision: first.config_revision, seat: 'worker-light', owner_approved: true }, env);
@@ -1931,9 +1931,6 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
       ['bad pi model shape', { ...base, model: 'no-slash' }, 422, 'seat_model_invalid'],
       ['retired native Terra', { ...base, runtime: 'codex', model: 'gpt-6.1-terra' }, 422, 'seat_model_retired'],
       ['retired Pi Terra', { ...base, model: 'magpie/codex/gpt-6.1-terra' }, 422, 'seat_model_retired'],
-      ['magpie claude pi model', { ...base, runtime: 'pi', model: 'magpie/anthropic/claude-opus-4-6' }, 422, 'seat_model_invalid'],
-      ['magpie google pi model', { ...base, runtime: 'pi', model: 'magpie/google/gemini-4-neon' }, 422, 'seat_model_invalid'],
-      ['openrouter claude pi model', { ...base, runtime: 'pi', model: 'openrouter/anthropic/claude-sonnet-5' }, 422, 'seat_model_invalid'],
       ['invalid effort', { ...base, effort: 'extreme' }, 422, 'seat_effort_invalid'],
       ['unconfigured optional seat', { ...base, seat: 'council' }, 422, 'seat_not_configured'],
       ['stale revision', { ...base, expected_revision: 'absent' }, 409, 'revision_conflict'],
@@ -1943,6 +1940,12 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
       expect([label, response.status, (await response.json()).error.code]).toEqual([label, status, code]);
     }
     expect(sha256(harness.configPath)).toBe(revision);
+
+    // Owner approval lifts the #3970 native-route rule for the override route; an unapproved seats write keeps it.
+    const lifted = await sendSet({ ...base, model: 'magpie/google/gemini-4-neon' });
+    expect(lifted.status).toBe(200);
+    expect(readSeatsConfiguration(env).seats['worker-opus']).toMatchObject({ runtime: 'pi', model: 'magpie/google/gemini-4-neon' });
+    await expect(setSeat('worker', { runtime: 'pi', model: 'magpie/google/gemini-4-neon', effort: 'high' }, env)).rejects.toMatchObject({ code: 'seat_model_invalid' });
 
     // Tampered stored seat_overrides fails closed in readSeatsConfiguration.
     writeFileSync(harness.configPath, JSON.stringify({

@@ -1,4 +1,5 @@
 import { isRecord } from '../evidence/is-record';
+import { PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND, PI_GOOGLE_AI_ULTRA_PREFIX, PI_GOOGLE_AI_ULTRA_PROVIDER } from './google-ai-ultra-models';
 import { modelFamily } from '../review/model-family';
 import { SEAT_RECOMMENDED_MODELS, recommendedModelsForSeat } from './recommended-models';
 import { applySeatOverrideToConfig, SeatOverrideValidationError, type SeatOverridesV1 } from './seat-overrides';
@@ -33,10 +34,12 @@ const available = (status: SeatPoolReason): boolean => status === 'available';
 const installHints = { claude: 'Install Claude Code and add claude to PATH.', codex: 'Install Codex and add codex to PATH.', pi: 'Install Pi and add pi to PATH.', agy: `Install a stable agy release of ${AGY_MINIMUM_VERSION} or later.` };
 const loginHints = { claude: 'Run claude auth login.', codex: 'Run codex login.', pi: 'Set ZAI_API_KEY for Pi.', agy: 'Sign in through agy.' };
 
-function entryHint(runtime: SeatRuntime, status: ModelStatus): string | null {
+const GOOGLE_AI_ULTRA_LOGIN_HINT = `Run ${PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND} (or /login ${PI_GOOGLE_AI_ULTRA_PROVIDER} in pi); sign-in expires every 7 days and is per machine.`;
+
+function entryHint(runtime: SeatRuntime, status: ModelStatus, model?: string | null): string | null {
   switch (status) {
     case 'not_installed': return installHints[runtime];
-    case 'signed_out': return loginHints[runtime];
+    case 'signed_out': return runtime === 'pi' && model?.startsWith(PI_GOOGLE_AI_ULTRA_PREFIX) ? GOOGLE_AI_ULTRA_LOGIN_HINT : loginHints[runtime];
     case 'unknown': return 'Run rh seats pool again.';
     case 'not_listed':
     case 'disabled': return 'Choose another recommended model.';
@@ -140,9 +143,9 @@ function runtimeProbe(probes: readonly SeatPoolProbe[], id: SeatRuntime): SeatPo
   return probes.find(probe => probe.id === id) ?? emptySeatPoolProbe(id, 'unknown');
 }
 
-function availabilityBlock(id: SeatId, runtime: SeatRuntime, status: ModelStatus): string | null {
+function availabilityBlock(id: SeatId, runtime: SeatRuntime, status: ModelStatus, model?: string | null): string | null {
   if (available(status)) return null;
-  const hint = entryHint(runtime, status);
+  const hint = entryHint(runtime, status, model);
   return `${runtime}: ${SEAT_POOL_REASONS[status]}. See ${seatConfigField(id, 'model')}.${hint === null ? '' : ` ${hint}`}`;
 }
 
@@ -162,7 +165,7 @@ export function seatModelBlock(id: SeatId, seat: SeatConfigV1, seats: SeatsConfi
     // An unverified configured Pi route can still start. It is never a pool candidate.
     if (status === 'unknown' && probe.installation === 'available') return null;
   }
-  return availabilityBlock(id, seat.runtime, status);
+  return availabilityBlock(id, seat.runtime, status, seat.model);
 }
 
 function recommendedEntries(id: SeatId, routing: SeatsConfigV1['routing'], probes: readonly SeatPoolProbe[]): PoolEntry[] {
@@ -207,7 +210,7 @@ export function seatPoolHint(id: SeatId, seats: SeatsConfigV1, probes: readonly 
 }
 
 function poolEntry(entry: SeatModelEntryV1, status: ModelStatus): PoolEntry {
-  return { ...entry, status, reason: SEAT_POOL_REASONS[status], hint: entryHint(entry.runtime, status), account: seatAccount(entry), family: modelFamily(entry.model) };
+  return { ...entry, status, reason: SEAT_POOL_REASONS[status], hint: entryHint(entry.runtime, status, entry.model), account: seatAccount(entry), family: modelFamily(entry.model) };
 }
 
 function poolRow(seat: SeatId, reason: SeatPoolReason, entries: readonly PoolEntry[]): SeatPoolRow {
@@ -261,7 +264,7 @@ function candidateProbeFailure(
   }
   const status = modelStatus(candidate, runtimeProbe(probes, candidate.runtime), routing, true);
   if (available(status)) return null;
-  const hint = entryHint(candidate.runtime, status);
+  const hint = entryHint(candidate.runtime, status, candidate.model);
   return `${candidate.runtime} ${candidate.model}: ${SEAT_POOL_REASONS[status]}${hint === null ? '' : `. ${hint}`}`;
 }
 
