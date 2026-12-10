@@ -6,17 +6,12 @@ export const WORKSPACES = [
   { id: "repositories", group: "work" },
   { id: "worktrees", group: "work" },
   { id: "docs", group: "work" },
-  { id: "agents", group: "setup" },
-  { id: "antigravity-acp", group: "setup" },
-  { id: "skills", group: "setup" },
-  { id: "hooks", group: "setup" },
-  { id: "bots", group: "setup" },
+  { id: "environment", group: "setup" },
   { id: "architecture", group: "observe" },
 ] as const;
 
 export type NavWorkspace = (typeof WORKSPACES)[number]["id"];
 export type NavGroup = NonNullable<(typeof WORKSPACES)[number]["group"]>;
-export const SETUP_WORKSPACES = ["agents", "skills", "hooks"] as const;
 export type Workspace = NavWorkspace;
 
 export interface WorkspaceLocation {

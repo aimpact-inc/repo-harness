@@ -23,7 +23,6 @@ import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/cor
 import { acceptance, carriedPassContext, confinedCarriedPasses, draftFastCheck, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, mediumCarriedPasses, resolveCarriedPassesForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/review-rules';
 import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { redactAdvisorLine } from '../src/core/board/advisor-seat-redaction';
-import { projectReviewText } from '../src/core/operator/slack-review';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -3210,6 +3209,5 @@ test('redactReviewInputText and renderReviewInputDocument enforce narrowed #4213
   for (const inlineLine of ['Set `PASSWORD=` hunter2', 'Set ``PASSWORD=`` hunter2']) {
     expect(redactReviewInputText(inlineLine)).not.toContain('hunter2');
     expect(redactAdvisorLine(inlineLine, 4000, '[WITHHELD]')).toBe('[WITHHELD]');
-    expect(projectReviewText(inlineLine).state).not.toBe('shown');
   }
 });

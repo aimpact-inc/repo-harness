@@ -17,8 +17,6 @@ import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../core/setup/
 import type { SetupSnapshotV2 } from '../../core/setup/types';
 import { startBotAccessCollector, type BotAccessCacheV1 } from './bot-access';
 import { decodeBotAccessSnapshot } from '../../core/operator/bot-access';
-import { startSlackReviewCollector } from './slack-review-collector';
-import { decodeSlackReviews, slackReviewsUnavailable, type SlackReviewsSnapshotV1 } from '../../core/operator/slack-review';
 import { startDocsCollector, type DocsRepositoryCache } from './docs-collector';
 import { startTestsCollector, type TestsRepositoryCache } from './tests-collector';
 import { startExecutionCollector, type ExecutionRepositoryCache } from './execution-collector';
@@ -116,7 +114,6 @@ export const OPERATOR_REPOSITORIES_PATH = '/api/v1/repositories' as const;
 export const OPERATOR_WORKTREES_PATH = '/api/v1/worktrees' as const;
 export const OPERATOR_SETUP_PATH = '/api/v1/setup' as const;
 export const OPERATOR_BOT_ACCESS_PATH = '/api/v1/bot-access' as const;
-export const OPERATOR_BOT_REVIEWS_PATH = '/api/v1/bot-reviews' as const;
 
 export interface OperatorRouteV1 {
   readonly id: string;
@@ -146,7 +143,6 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'worktrees_cleanup_investigation_status', method: 'GET', pattern: OPERATOR_WORKTREES_CLEANUP_INVESTIGATION_STATUS_ROUTE.source, write: false }),
   Object.freeze({ id: 'setup', method: 'GET', pattern: OPERATOR_SETUP_PATH, write: false }),
   Object.freeze({ id: 'bot_access', method: 'GET', pattern: OPERATOR_BOT_ACCESS_PATH, write: false }),
-  Object.freeze({ id: 'bot_reviews', method: 'GET', pattern: OPERATOR_BOT_REVIEWS_PATH, write: false }),
   Object.freeze({ id: 'tests', method: 'GET', pattern: OPERATOR_TESTS_ROUTE.source, write: false }),
   Object.freeze({ id: 'board', method: 'GET', pattern: OPERATOR_BOARD_ROUTE.source, write: false }),
   Object.freeze({ id: 'board_seats', method: 'GET', pattern: OPERATOR_BOARD_SEATS_ROUTE.source, write: false }),
@@ -217,14 +213,8 @@ export interface OperatorServerOptions {
   readonly setup_collector?: boolean;
   /** Bot access cache reader. GET serves only this cache; it never runs the doctor or Herdr. */
   readonly read_bot_access?: () => BotAccessCacheV1;
-  /**
-   * Start the in-process Bot access collector (operator serve). The Dot review
-   * collector starts with it, because the Bots page reads both. Each one is
-   * ignored when its cache reader is injected.
-   */
+  /** Start the in-process Bot access collector (operator serve). Ignored when a cache reader is injected. */
   readonly bot_access_collector?: boolean;
-  /** Dot review cache reader. GET serves only this cache; it never calls Slack. */
-  readonly read_bot_reviews?: () => SlackReviewsSnapshotV1;
   /** Docs cache reader by repository id. A file GET sends one object request to the reader it holds. */
   readonly read_docs?: (repositoryId: string) => DocsRepositoryCache;
   /** Start the in-process docs collector (operator serve). Ignored when a cache reader is injected. */
@@ -799,21 +789,6 @@ export async function startOperatorServer(
       return;
     }
 
-    if (pathname === OPERATOR_BOT_REVIEWS_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Bot reviews accept no query selectors.'), headOnly);
-        return;
-      }
-      let reviews: SlackReviewsSnapshotV1;
-      try { reviews = decodeSlackReviews((options.read_bot_reviews ?? botReviews?.read ?? (() => slackReviewsUnavailable('slack_pending')))()); }
-      catch {
-        sendRefusal(request, response, 503, errorBody('bot_reviews_invalid', 'The Dot review snapshot failed validation.'), headOnly);
-        return;
-      }
-      sendJson(response, 200, reviews, headOnly);
-      return;
-    }
-
     const boardRoute = OPERATOR_BOARD_ROUTE.exec(pathname);
     if (boardRoute !== null) {
       // The board answers from the observer's memory. HEAD would renew the lease, so only GET is served.
@@ -1074,7 +1049,6 @@ export async function startOperatorServer(
   const botAccess = botAccessCollects
     ? startBotAccessCollector({ env: options.env, read_notify: options.read_notify ?? notify!.read, first_cycle_after: notify?.settled() })
     : null;
-  const botReviews = options.bot_access_collector === true && !options.read_bot_reviews ? startSlackReviewCollector({ env: options.env }) : null;
   const docs = options.docs_collector && !options.read_docs
     ? startDocsCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot })
     : null;
@@ -1112,7 +1086,6 @@ export async function startOperatorServer(
       void devActivity?.close();
       void setup?.close();
       void botAccess?.close();
-      void botReviews?.close();
       void notify?.close();
       void docs?.close();
       void diagramRenderer?.close();
@@ -1146,7 +1119,7 @@ export async function startOperatorServer(
     closed = true;
     runtimeService?.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), botReviews?.close(), notify?.close(), docs?.close(), diagramRenderer?.close(), tests?.close(), execution?.close(), worktrees?.close(), architectureMap?.close()]);
+      await Promise.all([boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), diagramRenderer?.close(), tests?.close(), execution?.close(), worktrees?.close(), architectureMap?.close()]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

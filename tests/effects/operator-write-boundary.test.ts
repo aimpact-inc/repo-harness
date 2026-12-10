@@ -18,7 +18,6 @@ import {
   OPERATOR_REPOSITORIES_PATH,
   OPERATOR_SETUP_PATH,
   OPERATOR_BOT_ACCESS_PATH,
-  OPERATOR_BOT_REVIEWS_PATH,
   OPERATOR_DOCS_TREE_ROUTE,
   OPERATOR_DOCS_FILE_ROUTE,
   OPERATOR_HEALTH_PATH,
@@ -93,7 +92,6 @@ describe('operator structural write boundary', () => {
       'worktrees_cleanup_investigation_status',
       'setup',
       'bot_access',
-      'bot_reviews',
       'tests',
       'board',
       'board_seats',
@@ -141,8 +139,6 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'setup')).toEqual({ id: 'setup', method: 'GET', pattern: '/api/v1/setup', write: false });
     expect(patterns.get('bot_access')).toBe(OPERATOR_BOT_ACCESS_PATH);
     expect(OPERATOR_ROUTES.find(route => route.id === 'bot_access')).toEqual({ id: 'bot_access', method: 'GET', pattern: '/api/v1/bot-access', write: false });
-    expect(patterns.get('bot_reviews')).toBe(OPERATOR_BOT_REVIEWS_PATH);
-    expect(OPERATOR_ROUTES.find(route => route.id === 'bot_reviews')).toEqual({ id: 'bot_reviews', method: 'GET', pattern: '/api/v1/bot-reviews', write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'tests')).toEqual({ id: 'tests', method: 'GET', pattern: OPERATOR_TESTS_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'board')).toEqual({ id: 'board', method: 'GET', pattern: OPERATOR_BOARD_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'board_seats')).toEqual({ id: 'board_seats', method: 'GET', pattern: OPERATOR_BOARD_SEATS_ROUTE.source, write: false });

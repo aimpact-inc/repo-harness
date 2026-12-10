@@ -1,14 +1,12 @@
 import { computed, effect, signal, View } from "nsh";
 import type { OperatorStore } from "../api/client";
 import { createSnapshotLoader } from "../api/observation";
-import { AntigravityAcpPage } from "../features/antigravity-acp/AntigravityAcpPage";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import { BoardPage } from "../features/board/BoardPage";
-import { BotsPage } from "../features/bots/BotsPage";
 import { DocsPage } from "../features/docs/DocsPage";
+import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { HomePage } from "../features/home/HomePage";
 import { RepositoriesPage } from "../features/repositories/RepositoriesPage";
-import { AgentsPage, HooksPage, SkillsPage } from "../features/setup/SetupPages";
 import { fetchSetupSnapshot } from "../features/setup/setup-api";
 import { WorktreesPage } from "../features/worktrees/WorktreesPage";
 import { fetchWorktrees } from "../features/worktrees/worktrees-api";
@@ -22,7 +20,7 @@ export interface WorkspaceHostProps {
 
 /**
  * Primary workspace router inside the native NSH shell.
- * Routes all 11 operator workspaces to native NSH components.
+ * Routes all 7 operator workspaces to native NSH components.
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
@@ -53,7 +51,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
       setupLoader.reset();
       return;
     }
-    if (ws === "agents" || ws === "skills" || ws === "hooks") {
+    if (ws === "environment") {
       void setupLoader.load(`${o}:${tick}`);
     }
   });
@@ -131,45 +129,12 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         />
       </If>
 
-      <If when={workspace() === "agents"}>
-        <AgentsPage
+      <If when={workspace() === "environment"}>
+        <EnvironmentPage
           snapshot={setupLoader.data()}
           loading={setupPending()}
           failedReason={setupFailedReason()}
           refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
-          origin={props.origin}
-          refreshTick={props.store.refreshTick()}
-          onOpen={props.store.navigate}
-        />
-      </If>
-
-      <If when={workspace() === "antigravity-acp"}>
-        <AntigravityAcpPage
-          origin={props.origin}
-          refreshTick={props.store.refreshTick()}
-        />
-      </If>
-
-      <If when={workspace() === "skills"}>
-        <SkillsPage
-          snapshot={setupLoader.data()}
-          loading={setupPending()}
-          failedReason={setupFailedReason()}
-          refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
-        />
-      </If>
-
-      <If when={workspace() === "hooks"}>
-        <HooksPage
-          snapshot={setupLoader.data()}
-          loading={setupPending()}
-          failedReason={setupFailedReason()}
-          refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
-        />
-      </If>
-
-      <If when={workspace() === "bots"}>
-        <BotsPage
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
         />
