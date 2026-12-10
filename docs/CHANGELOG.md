@@ -2,6 +2,35 @@
 
 All notable changes to this skill are documented here.
 
+## [0.42.1] - 2026-12-11
+
+### Changed
+
+- `archctx` and `archctx-contracts` are pinned to 0.20.0. Code facts come from the built-in `code-facts.sqlite` store, and `.codegraph` is no longer read. `archctx doctor` code facts must be `repository-code-facts/v2`. (#4236)
+- The desktop board page is now named Progress (进度) and keeps its Office and List views. Its Seats tab is removed; the seats view stays on the Agents page. (#4243)
+- The desktop Agents, Antigravity ACP, Skills, Hooks and Bots pages are merged into one Environment page. Dot reviews, the Slack review collector and the operator route `bot_reviews` are removed. (#4244)
+- The desktop architecture page now has two views, Map and History. The module list and sequence map open in the module drawer, and refactor decisions show with the decision layer. The topology view, the review prompt panel and the operator route `architecture_review_prompt` are removed; `rh arch module review-prompt` is unchanged. (#4246)
+- The desktop operator console has five flat pages: Home, Progress, Architecture, Docs and Environment. The Repositories page is removed and a title bar dropdown switches the current repository. Home shows one summary card, the waiting and continue lists, stage counts and a Today card with merged PRs and failed checks; it no longer shows CI repairs, open pull requests or reclaimable space. The documentation language control and stale registrations move to the Environment page. (#4247)
+
+### Fixed
+
+- `rh publication merge`, the board and the evidence paths accept 64-hex SHA-256 object ids as well as 40-hex SHA-1 ids. (#4235)
+- Board dispatch and review write the Claude Code trust for a registered repository into `~/.claude.json` before a Claude seat starts in its worktree: `projects[<primary checkout>].hasTrustDialogAccepted`, or `worktrees:<git common dir>` with a separate git directory. The seat no longer stops at the trust prompt. An unregistered repository refuses with the one-time manual step. (#4250)
+
+### Removed
+
+- The desktop console no longer has the CLI, Tools and Rules pages. The operator routes `cli_inventory`, `rules`, `rules_promote` and `rules_reconcile` are removed. `rh rules` is unchanged. (#4241)
+- The desktop console no longer has the System and Tests pages. The runtime badges moved to the title bar. The operator route `notify_status` is removed. (#4242)
+- The desktop Worktrees page, its six operator routes and the non-green cleanup backend (agent investigation and archive pull requests) are removed. `rh worktrees list|clean|path` is unchanged; the Environment page shows `rh worktrees list`. (#4245)
+
+### Documentation
+
+- The operator console PRD and design brief describe the five-page console (Home, Progress, Architecture, Docs, Environment) and the agent chat on the Environment page. (#4239, #4240)
+
+### Upgrade
+
+- A repository whose `docs/architecture/.projection-manifest.json` is still v4 gets `projection-manifest-upgrade-required` from archctx 0.20.0. Re-baseline it to v5 with `archctx docs apply --approved --profile <profile>`. (#4236)
+
 ## [0.42.0] - 2026-12-10
 
 ### Added
