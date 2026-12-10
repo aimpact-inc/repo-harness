@@ -25,6 +25,7 @@
  * human content the policy did not declare, and the check fails closed.
  */
 
+import { isNonNullGitOid } from '../../core/evidence/git-oid';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -125,10 +126,6 @@ function pathList(paths: readonly string[]): string {
   return paths.map((path) => `"${path}"`).join(', ');
 }
 
-function validSha(value: string): boolean {
-  return /^[0-9a-f]{40}$/u.test(value) && value !== '0'.repeat(40);
-}
-
 interface GitResult {
   readonly status: number | null;
   readonly stdout: Buffer;
@@ -197,7 +194,7 @@ interface MergeTree {
 /** `git merge-tree --write-tree --name-only`: tree OID, then conflicted paths, a blank line, then messages. */
 function buildMergeTree(input: GeneratedArtifactsCheckInput): MergeTree {
   for (const sha of [input.base_sha, input.head_sha]) {
-    if (!validSha(sha)) fail('generated_artifacts_unavailable', `merge-tree input ${sha} is not a commit SHA`);
+    if (!isNonNullGitOid(sha)) fail('generated_artifacts_unavailable', `merge-tree input ${sha} is not a commit SHA`);
     const exists = git(input.repo_root, ['rev-parse', '--verify', `${sha}^{commit}`], input);
     if (exists.status !== 0) {
       fail('generated_artifacts_unavailable',
@@ -210,7 +207,7 @@ function buildMergeTree(input: GeneratedArtifactsCheckInput): MergeTree {
   }
   const lines = result.stdout.toString('utf8').replace(/\n$/u, '').split('\n');
   const tree = lines[0] ?? '';
-  if (!validSha(tree)) fail('generated_artifacts_unavailable', 'git merge-tree did not return a tree OID');
+  if (!isNonNullGitOid(tree)) fail('generated_artifacts_unavailable', 'git merge-tree did not return a tree OID');
   if (result.status === 0) return Object.freeze({ tree, conflicts: Object.freeze([]) });
   const separator = lines.indexOf('', 1);
   if (separator === -1) fail('generated_artifacts_unavailable', 'git merge-tree returned conflicted paths without a message separator');
@@ -311,7 +308,7 @@ function snapshotTree(cwd: string, index: string, input: GeneratedArtifactsCheck
   if (added.status !== 0) fail('generated_artifacts_unavailable', `cannot index the regenerated tree: ${excerpt(added.stderr.toString('utf8'))}`);
   const written = git(cwd, ['write-tree'], input, { ...process.env, GIT_INDEX_FILE: index });
   const tree = written.stdout.toString('utf8').trim();
-  if (written.status !== 0 || !validSha(tree)) {
+  if (written.status !== 0 || !isNonNullGitOid(tree)) {
     fail('generated_artifacts_unavailable', `cannot write the regenerated tree: ${excerpt(written.stderr.toString('utf8'))}`);
   }
   return tree;
@@ -379,7 +376,7 @@ function check(input: GeneratedArtifactsCheckInput, observed: ObservedPaths): vo
   const merged = git(input.repo_root, ['-c', 'user.name=repo-harness', '-c', 'user.email=repo-harness@localhost',
     'commit-tree', merge.tree, '-p', input.base_sha, '-p', input.head_sha, '-m', 'repo-harness readiness merge tree'], input);
   const mergedCommit = merged.stdout.toString('utf8').trim();
-  if (merged.status !== 0 || !validSha(mergedCommit)) {
+  if (merged.status !== 0 || !isNonNullGitOid(mergedCommit)) {
     fail('generated_artifacts_unavailable', `cannot materialize the merge tree: ${excerpt(merged.stderr.toString('utf8'))}`);
   }
 

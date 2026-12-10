@@ -252,6 +252,8 @@ test('a ready rollback boundary binds both provider and expected base', () => {
   const boundary = { status: 'ready' as const, pr_number: 17, before_sha: 'c'.repeat(40), after_sha: BASE };
   const provider = { ...input.provider!, rollback_boundary: boundary };
   expect(projectPullRequestMergeReadiness({ ...input, provider }).ready).toBe(true);
+  // A SHA-256 repository names the rollback parent with a 64-hex object id.
+  expect(projectPullRequestMergeReadiness({ ...input, provider: { ...provider, rollback_boundary: { ...boundary, before_sha: 'c'.repeat(64) } } }).ready).toBe(true);
   expect(projectPullRequestMergeReadiness({ ...input, provider: { ...provider, base_sha: 'd'.repeat(40) } }).blockers.map(b => b.code))
     .toEqual(['base_moved_since_verification', 'provider_data_incomplete']);
   expect(projectPullRequestMergeReadiness({ provider, integration_mode: 'unmerged', observation: 'stable',
@@ -261,7 +263,7 @@ test('a ready rollback boundary binds both provider and expected base', () => {
 
 test.each([undefined, null, 'ready', [], { status: 'pending' }, { status: 'ready' },
   ...[0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1, '17'].map(pr_number => ({ status: 'ready', pr_number, before_sha: 'c'.repeat(40), after_sha: BASE })),
-  ...[undefined, '0'.repeat(40), 'invalid', BASE].map(before_sha => ({ status: 'ready', pr_number: 17, before_sha, after_sha: BASE })),
+  ...[undefined, '0'.repeat(40), '0'.repeat(64), 'invalid', BASE].map(before_sha => ({ status: 'ready', pr_number: 17, before_sha, after_sha: BASE })),
   ...[undefined, '0'.repeat(40), 'invalid', 'd'.repeat(40)].map(after_sha => ({ status: 'ready', pr_number: 17, before_sha: 'c'.repeat(40), after_sha })),
 ].map(rollback_boundary => ({ rollback_boundary })))('invalid rollback boundary fails closed: %j', ({ rollback_boundary }) => {
   const input = readyInput();

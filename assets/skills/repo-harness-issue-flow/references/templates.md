@@ -505,7 +505,7 @@ Seat: <gatekeeper | reviewer>
 
 | Round | Role | Subject | Verdict |
 |---|---|---|---|
-| <n> | <harness> (<model> or unobserved), read-only | `<40-hex subject sha>` | <PASS or FAIL>: <finding counts, for example 1 P2, 2 P3, or none> |
+| <n> | <harness> (<model> or unobserved), read-only | `<full subject sha>` | <PASS or FAIL>: <finding counts, for example 1 P2, 2 P3, or none> |
 
 Model relation: <different-family | same-family | unknown>
 
@@ -519,7 +519,7 @@ Findings:
 
 Every review writes this record, one row per review. The fields are `Seat`
 (`gatekeeper` or `reviewer`, written by `rh review publish` /
-`rh review collect`), `Round`, `Role`, `Subject` (the full 40-hex head SHA
+`rh review collect`), `Round`, `Role`, `Subject` (the full head SHA
 in backticks), `Verdict` (`PASS` or `FAIL`, a colon, then the finding
 counts) and the `Model relation` line. `rh review publish` writes it for
 rounds 1 to 5 (`acceptor.md` §4). The board reads only this shape. A record
@@ -558,7 +558,7 @@ Post it with `rh board post disposition`; the fields are `record`,
 ```text
 repo-harness acceptance disposition
 Record: <FAIL acceptance record comment URL>
-Subject: <40-hex subject sha of the FAIL row>
+Subject: <full subject sha of the FAIL row>
 Findings: <finding ids, comma separated>
 Decision: <comment URL of the decision that resolves them, for example a boundary answer>
 ```
@@ -677,7 +677,7 @@ Reason: <the release decision, and who made it>
 
 2. **Category-and-subject bound PR park release (PR threads only)** (required
    to clear a path-required auto-pilot PR park on a complete, non-truncated PR
-   thread; requires paired `category` and 40-hex `subject` `head_sha` plus
+   thread; requires paired `category` and full `subject` `head_sha` plus
    `reason` — passing only one of `category` or `subject` fails closed with
    `board_post_fields_invalid`, a plain `Reason:`-only release never clears a
    path-required PR park, and a bound release posted on an issue thread leaves
@@ -686,7 +686,7 @@ Reason: <the release decision, and who made it>
 ```text
 repo-harness merge hold released
 Category: high_security_uncertain
-Subject: <40-hex head sha>
+Subject: <full head sha>
 Reason: <the release decision, and who made it>
 ```
 

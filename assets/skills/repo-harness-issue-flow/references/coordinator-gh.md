@@ -707,7 +707,7 @@ the parent holds the whole batch, or only the issues of its `Issues:` line. A
 hold on an issue or a PR holds that issue or PR. Each hold stays in force
 until a `merge hold released` on the same thread that is strictly newer than
 the hold; post that one with `rh board post release` (adding paired `category`
-and 40-hex `subject` fields when clearing a path-required auto-pilot park;
+and full `subject` fields when clearing a path-required auto-pilot park;
 `orchestrator.md` §9.4). A release with the same time does not end the hold.
 When the newest 50 comments of a thread hold no release and older comments
 exist, the command refuses with `hold_unknown`. Before you post a release to

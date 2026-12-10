@@ -1,9 +1,9 @@
+import { isNonNullGitOid } from '../../core/evidence/git-oid';
 import type {
   MergeReadinessStackDetailV1,
   MergeReadinessStackEntryV1,
 } from '../../core/publication/merge-readiness';
 import {
-  validSha,
   type ProviderIdentityData,
   type ProviderReader,
 } from './merge-readiness-transport';
@@ -32,7 +32,7 @@ function providerStackPullRequest(value: unknown, reader: ProviderReader): Provi
     || (pr.state !== 'open' && pr.state !== 'closed')
     || typeof head.ref !== 'string' || head.ref.trim() === ''
     || typeof base.ref !== 'string' || base.ref.trim() === ''
-    || !validSha(head.sha) || !validSha(base.sha)
+    || !isNonNullGitOid(head.sha) || !isNonNullGitOid(base.sha)
     || !Number.isSafeInteger(baseRepo.id) || (headRepo !== null && !Number.isSafeInteger(headRepo.id))) {
     reader.fail('provider_data_incomplete', 'provider stack pull request is incomplete');
   }

@@ -1,3 +1,4 @@
+import { isNonNullGitOid } from '../evidence/git-oid';
 import {
   validateRequiredCheckFailureEvidence,
   type RequiredCheckFailureEvidenceV1,
@@ -7,7 +8,6 @@ import {
   type GeneratedArtifactsFactsV1,
   type GeneratedArtifactsFailureCode,
 } from './generated-artifacts';
-import { validSha } from './merge-readiness-stack';
 
 export function validateCheckFailureEvidenceList(
   checkFailures: readonly RequiredCheckFailureEvidenceV1[],
@@ -45,8 +45,8 @@ export function isValidRollbackBoundary(
   if (candidate.status !== 'ready') return false;
   return Number.isSafeInteger(candidate.pr_number)
     && Number(candidate.pr_number) >= 1
-    && validSha(candidate.before_sha)
-    && validSha(candidate.after_sha)
+    && isNonNullGitOid(candidate.before_sha)
+    && isNonNullGitOid(candidate.after_sha)
     && candidate.before_sha !== candidate.after_sha
     && candidate.after_sha === providerBaseSha
     && candidate.after_sha === expectedBaseSha;

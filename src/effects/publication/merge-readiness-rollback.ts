@@ -1,9 +1,9 @@
+import { isNonNullGitOid } from '../../core/evidence/git-oid';
 import {
   rollbackParent,
   type ProviderMergeReadinessFactsV1,
 } from '../../core/publication/merge-readiness';
 import {
-  validSha,
   type ProviderIdentityData,
   type ProviderReader,
 } from './merge-readiness-transport';
@@ -13,14 +13,14 @@ function* rollbackBoundary(
   identity: ProviderIdentityData,
   reader: ProviderReader,
 ): Generator<string, ProviderMergeReadinessFactsV1['rollback_boundary'], unknown> {
-  if (!validSha(identity.base_sha)) reader.fail('provider_data_incomplete', 'rollback base SHA is invalid');
+  if (!isNonNullGitOid(identity.base_sha)) reader.fail('provider_data_incomplete', 'rollback base SHA is invalid');
   const root = `repos/${identity.repo_name_with_owner}`;
   const activation = reader.object(
     yield `${root}/contents/.github/workflows/ci-report.yml?ref=${identity.base_sha}`,
     'rollback reporter activation',
   );
   if (activation.status === '404') return Object.freeze({ status: 'not_active' });
-  if (activation.status || activation.type !== 'file' || activation.path !== '.github/workflows/ci-report.yml' || !validSha(activation.sha)) {
+  if (activation.status || activation.type !== 'file' || activation.path !== '.github/workflows/ci-report.yml' || !isNonNullGitOid(activation.sha)) {
     reader.fail('provider_data_incomplete', 'rollback reporter activation unavailable');
   }
   const associations = yield `${root}/commits/${identity.base_sha}/pulls?per_page=100`;
@@ -31,7 +31,7 @@ function* rollbackBoundary(
     const pr = reader.object(entry, 'parent PR association');
     const base = reader.object(pr.base, 'parent PR base');
     if (typeof base.ref !== 'string' || (pr.merged_at !== null && (typeof pr.merged_at !== 'string' || pr.merged_at.trim() === ''))
-      || (pr.merge_commit_sha !== null && !validSha(pr.merge_commit_sha))) {
+      || (pr.merge_commit_sha !== null && !isNonNullGitOid(pr.merge_commit_sha))) {
       reader.fail('provider_data_incomplete', 'parent PR association is incomplete');
     }
     return pr;

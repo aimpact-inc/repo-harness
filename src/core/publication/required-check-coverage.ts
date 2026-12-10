@@ -13,6 +13,7 @@
  * evidence shape and its validator. The provider read and the blocker
  * projection live elsewhere; nothing here performs I/O.
  */
+import { GIT_OID_PATTERN } from '../evidence/git-oid';
 import { isRecord } from '../evidence/is-record';
 import { exactKeys, fail, oneOf, repoRelativePath, requiredString } from '../evidence/record-validators';
 
@@ -69,7 +70,6 @@ export interface RequiredCheckCoverageFailureV1 {
   readonly message: string;
 }
 
-const SHA40 = /^[0-9a-f]{40}$/u;
 
 function uniqueStrings(value: unknown, label: string): string[] {
   if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || entry.trim() === '')) {
@@ -270,8 +270,8 @@ export function validateRequiredCheckCoverageEvidence(value: unknown): RequiredC
   return Object.freeze({
     protocol: REQUIRED_CHECK_COVERAGE_PROTOCOL,
     kind: REQUIRED_CHECK_COVERAGE_KIND,
-    head_sha: requiredString(value.head_sha, 'RequiredCheckCoverageEvidence.head_sha', SHA40),
-    base_sha: requiredString(value.base_sha, 'RequiredCheckCoverageEvidence.base_sha', SHA40),
+    head_sha: requiredString(value.head_sha, 'RequiredCheckCoverageEvidence.head_sha', GIT_OID_PATTERN),
+    base_sha: requiredString(value.base_sha, 'RequiredCheckCoverageEvidence.base_sha', GIT_OID_PATTERN),
     protected_paths: Object.freeze(protectedPaths),
     checks: Object.freeze(checks),
     waiver,

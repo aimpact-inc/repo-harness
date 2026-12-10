@@ -11,6 +11,7 @@
  * response can arrive before the read model shows the merge.
  */
 
+import { GIT_OID_SOURCE, isGitOid, isNonNullGitOid } from '../../core/evidence/git-oid';
 import { spawnSync } from 'child_process';
 import {
   PUBLICATION_POLICY_PATH,
@@ -30,7 +31,7 @@ import {
   validatePullRequestSelection,
   type PullRequestReadinessInput,
 } from './merge-readiness';
-import { CLOUD_CLOSING_REFERENCES_LIMIT, readClosingIssueReferences, validSha } from './merge-readiness-transport';
+import { CLOUD_CLOSING_REFERENCES_LIMIT, readClosingIssueReferences } from './merge-readiness-transport';
 
 export { PUBLICATION_POLICY_PATH };
 
@@ -99,7 +100,6 @@ class Refusal extends Error {
 class UnknownOutcome extends Error {}
 
 const PROVIDER_TIMEOUT_MS = 30_000;
-const SHA = /^[0-9a-f]{40}$/u;
 /** Post-merge readback window. It reuses the provider-call bound; a read model can lag the merge response. */
 const READBACK_WINDOW_MS = PROVIDER_TIMEOUT_MS;
 const READBACK_FIRST_DELAY_MS = 250;
@@ -212,7 +212,7 @@ function readMergeTarget(input: PullRequestReadinessInput): MergeTarget {
   if (repository.full_name !== input.repository || String(repository.id) !== input.provider_repository_id
     || pr.number !== input.pr_number || typeof pr.title !== 'string' || (pr.body !== null && typeof pr.body !== 'string')
     || (pr.state !== 'open' && pr.state !== 'closed') || typeof pr.merged !== 'boolean'
-    || !validSha(head.sha) || !validSha(base.sha) || typeof base.ref !== 'string' || base.ref === ''
+    || !isNonNullGitOid(head.sha) || !isNonNullGitOid(base.sha) || typeof base.ref !== 'string' || base.ref === ''
     || (headRepository !== null && !Number.isSafeInteger(headRepository.id))
     || (pr.auto_merge !== null && !isObject(pr.auto_merge))) {
     throw new Refusal('provider_data_incomplete', 'provider PR identity is incomplete');
@@ -284,7 +284,7 @@ interface GatingPolicy {
 function readLiveTip(input: PullRequestReadinessInput, branch: string): string {
   const value = field(read(input, ['api', `repos/${input.repository}/branches/${encodeURIComponent(branch)}`]), 'base branch');
   const sha = isObject(value.commit) ? value.commit.sha : undefined;
-  if (value.name !== branch || typeof sha !== 'string' || !SHA.test(sha)) {
+  if (value.name !== branch || typeof sha !== 'string' || !isGitOid(sha)) {
     throw new Refusal('provider_data_incomplete', `the live tip of ${branch} is unreadable`);
   }
   return sha;
@@ -322,7 +322,7 @@ function mergedPolicyFile(input: PublicationMergeInput, tip: string, baseRef: st
   const merged = runGit(input, ['-c', 'core.quotePath=false', 'merge-tree', '--write-tree', '--name-only', '--no-messages',
     tip, input.expected_head_sha], [0, 1]);
   const [tree = '', ...conflicts] = merged.ok ? merged.stdout.split('\n').filter((line) => line !== '') : [];
-  if (!merged.ok || !SHA.test(tree)) {
+  if (!merged.ok || !isGitOid(tree)) {
     throw new Refusal('provider_unavailable', `git merge-tree of ${tip} and ${input.expected_head_sha} failed (${merged.ok ? 'printed no tree' : merged.reason})`);
   }
   if (conflicts.includes(PUBLICATION_POLICY_PATH)) {
@@ -331,7 +331,7 @@ function mergedPolicyFile(input: PublicationMergeInput, tip: string, baseRef: st
   const entry = runGit(input, ['ls-tree', tree, '--', PUBLICATION_POLICY_PATH]);
   if (!entry.ok) throw new Refusal('provider_unavailable', `git ls-tree of the merge tree failed (${entry.reason})`);
   if (entry.stdout.trim() === '') return { status: 'missing' };
-  const blob = /^100(?:644|755) blob ([0-9a-f]{40})\t/u.exec(entry.stdout)?.[1];
+  const blob = new RegExp(`^100(?:644|755) blob (${GIT_OID_SOURCE})\t`, 'u').exec(entry.stdout)?.[1];
   if (blob === undefined) throw new Refusal('publication_policy_invalid', `${PUBLICATION_POLICY_PATH} in the merge result is not a readable file`);
   const text = runGit(input, ['cat-file', 'blob', blob]);
   if (!text.ok) throw new Refusal('provider_unavailable', `git cat-file of the merged ${PUBLICATION_POLICY_PATH} failed (${text.reason})`);
@@ -376,7 +376,7 @@ function sendMerge(input: PublicationMergeInput, target: MergeTarget, headline: 
     return { provider_errors: value.message };
   }
   if (result.status !== 0) throw new UnknownOutcome(`merge request failed: ${describeCall(args, result)}`);
-  if (value.merged !== true || typeof value.sha !== 'string' || !SHA.test(value.sha)) {
+  if (value.merged !== true || typeof value.sha !== 'string' || !isGitOid(value.sha)) {
     throw new UnknownOutcome('merge response is incomplete');
   }
   return { merged: value.sha };
@@ -392,7 +392,7 @@ function readBackAfterError(input: PullRequestReadinessInput): ErrorReadback {
   if (!isObject(pr)) throw new UnknownOutcome(`PR readback after the error response failed: ${describeCall(args, result)}`);
   const head = isObject(pr.head) ? pr.head.sha : undefined;
   if (pr.number === input.pr_number && pr.state === 'open' && pr.merged === false && head === input.expected_head_sha) return { state: 'open' };
-  if (pr.number === input.pr_number && pr.merged === true && typeof pr.merge_commit_sha === 'string' && SHA.test(pr.merge_commit_sha)) {
+  if (pr.number === input.pr_number && pr.merged === true && typeof pr.merge_commit_sha === 'string' && isGitOid(pr.merge_commit_sha)) {
     return { state: 'merged', merge_commit_sha: pr.merge_commit_sha };
   }
   throw new UnknownOutcome(`PR readback after the error response is neither open at the expected head nor merged: ${prReadbackEvidence(pr)}`);
@@ -425,7 +425,7 @@ function readbackValue(input: PublicationMergeInput, args: readonly string[], ti
 function squashParentProof(input: PublicationMergeInput, commit: Record<string, unknown>, remaining: () => number, pr: string): ProofAttempt & { readonly parent?: string } {
   const parents = commit.parents;
   const parent = Array.isArray(parents) && parents.length === 1 && isObject(parents[0]) ? parents[0].sha : undefined;
-  if (typeof parent !== 'string' || !SHA.test(parent)) {
+  if (typeof parent !== 'string' || !isGitOid(parent)) {
     return { kind: 'contradiction', evidence: `squash commit ${String(commit.sha)} does not have exactly one parent` };
   }
   if (parent === input.expected_base_sha) return { kind: 'proven', parent };
@@ -449,7 +449,7 @@ function attemptMergeProof(input: PublicationMergeInput, mergeCommitSha: string,
   const prRead = readbackValue(input, ['api', `repos/${input.repository}/pulls/${input.pr_number}`], prTimeout);
   if (!prRead.ok) return { kind: 'pending', evidence: prRead.failure };
   const pr = prRead.value;
-  if (pr.merged === true && typeof pr.merge_commit_sha === 'string' && SHA.test(pr.merge_commit_sha) && pr.merge_commit_sha !== mergeCommitSha) {
+  if (pr.merged === true && typeof pr.merge_commit_sha === 'string' && isGitOid(pr.merge_commit_sha) && pr.merge_commit_sha !== mergeCommitSha) {
     return { kind: 'contradiction', evidence: `PR readback shows merged at ${pr.merge_commit_sha}, but the merge response reported ${mergeCommitSha}` };
   }
   const head = isObject(pr.head) ? pr.head.sha : undefined;
@@ -509,7 +509,7 @@ function proveSquashContent(input: PublicationMergeInput, mergeCommitSha: string
   if (missing !== null) throw new UnknownOutcome(`${missing}; the squash content is not proven`);
   const merged = runGit(input, ['merge-tree', '--write-tree', '--no-messages', parentSha, input.expected_head_sha]);
   const tree = merged.ok ? merged.stdout.trim().split('\n')[0] ?? '' : '';
-  if (!SHA.test(tree)) {
+  if (!isGitOid(tree)) {
     throw new UnknownOutcome(`the reviewed head ${input.expected_head_sha} does not merge cleanly onto the squash parent ${parentSha} (git merge-tree ${merged.ok ? 'printed no tree' : merged.reason})`);
   }
   const actual = runGit(input, ['rev-parse', '--verify', `${mergeCommitSha}^{tree}`]);
