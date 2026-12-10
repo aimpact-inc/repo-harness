@@ -550,10 +550,10 @@ describe('agent settings routes', () => {
 
   test('Hosts refuses to disable Codex until all seats using it move', async () => {
     const codexSeats = {
-      ...PI_ACP_SEATS,
-      worker: { ...PI_ACP_SEATS.worker, runtime: 'codex' as const, model: 'gpt-6.1-terra' },
-      'worker-deep': { ...PI_ACP_SEATS.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
-      gatekeeper: { ...PI_ACP_SEATS.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
+      ...PI_GEMINI_SEATS,
+      worker: { ...PI_GEMINI_SEATS.worker, runtime: 'codex' as const, model: 'gpt-6.1-terra' },
+      'worker-deep': { ...PI_GEMINI_SEATS.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
+      gatekeeper: { ...PI_GEMINI_SEATS.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
     };
     const harness = await startHarness({ agents: PANE_AGENTS, seats: codexSeats });
     const { revision, ...section } = (await seats(harness)).config;
@@ -593,11 +593,11 @@ describe('agent settings routes', () => {
 
 const PANE_AGENTS = { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null };
 const ALL_PANE_AGENTS = { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] };
-const PI_ACP_SEATS = {
+const PI_GEMINI_SEATS = {
   ...DEFAULT_SEATS_CONFIG,
-  advisor: { runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: ['mcp', 'net', 'read', 'shell'] as const, fleet: ['deep-reasoner', 'explorer'] as const },
-  'worker-neon': { runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] as const },
-  'worker-neon-deep': { runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] as const },
+  advisor: { runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: ['mcp', 'net', 'read', 'shell'] as const, fleet: ['deep-reasoner', 'explorer'] as const },
+  'worker-neon': { runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] as const },
+  'worker-neon-deep': { runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] as const },
   'worker-light': { runtime: 'pi' as const, model: 'zai/glm-5.3-flash', advisor_model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] as const },
 };
 
@@ -626,8 +626,8 @@ describe('seat settings contract without transport', () => {
   test('neonDeepSeatStarter prioritizes native agy unless preferredRuntime is pi or antigravity is disabled', () => {
     expect(neonDeepSeatStarter(['antigravity', 'pi'], 'claude')).toEqual(DEFAULT_SEATS_CONFIG['worker-neon-deep']);
     expect(neonDeepSeatStarter(['antigravity', 'pi'], 'agy')).toEqual(DEFAULT_SEATS_CONFIG['worker-neon-deep']);
-    expect(neonDeepSeatStarter(['antigravity', 'pi'], 'pi')).toEqual(PI_ACP_SEATS['worker-neon-deep']);
-    expect(neonDeepSeatStarter(['pi'], 'agy')).toEqual(PI_ACP_SEATS['worker-neon-deep']);
+    expect(neonDeepSeatStarter(['antigravity', 'pi'], 'pi')).toEqual(PI_GEMINI_SEATS['worker-neon-deep']);
+    expect(neonDeepSeatStarter(['pi'], 'agy')).toEqual(PI_GEMINI_SEATS['worker-neon-deep']);
     expect(neonDeepSeatStarter(['claude', 'codex'], 'agy')).toBeNull();
   });
 
@@ -662,18 +662,18 @@ describe('seat settings contract without transport', () => {
     const home = mkdtempSync(join(tmpdir(), 'seats-pi-'));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
     mkdirSync(join(home, '.repo-harness'));
-    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: PANE_AGENTS, seats: { ...PI_ACP_SEATS, worker } }));
+    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: PANE_AGENTS, seats: { ...PI_GEMINI_SEATS, worker } }));
     const env = { HOME: home }, before = decodeSeatsSettings(await readSeatsSettings(env)), route = seatsSettingsWriteRoute(env);
     const addedModels = ['magpie/opencode-go/deepseek-v4.1-flash', 'magpie/group/deepseek-v4.1-flash', 'magpie/zcode/GLM-5.3', 'magpie/zcode/GLM-5.3-Flash'];
     // The seat ranges recommend models in the owner's order. Other valid Pi ids still save.
     const opus = { runtime: 'claude', model: 'opus' } as const;
-    const neon = { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon' } as const;
+    const neon = { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon' } as const;
     expect(before.ranges.seats.orchestrator.models).toEqual([opus, neon]);
     expect(before.ranges.seats.advisor.models).toEqual([
       opus,
       ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-neon-${effort}` })),
       neon,
-      { runtime: 'claude', model: 'fable' }, { runtime: 'pi', model: 'antigravity-acp/gemini-4-carbon' },
+      { runtime: 'claude', model: 'fable' }, { runtime: 'pi', model: 'google-ai-ultra/gemini-4-carbon' },
     ]);
     for (const id of WORKER_SEAT_IDS) expect(before.ranges.seats[id].models).toEqual(
       id === 'worker-deep'
@@ -690,7 +690,7 @@ describe('seat settings contract without transport', () => {
             { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' }, { runtime: 'codex', model: 'gpt-6.2-sol' },
             { runtime: 'pi', model: 'zai/glm-5.3-flash' }, { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
             ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
-            { runtime: 'pi', model: 'antigravity-acp/gemini-4-hydrogen' },
+            { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen' },
             ...(id === 'worker' ? [{ runtime: 'codex' as const, model: 'gpt-6.2-astra', effort: 'medium' }] : []),
             ...(id === 'worker-light' ? [{ runtime: 'pi' as const, model: 'magpie/zcode/GLM-5.4' }] : []),
           ],
@@ -725,12 +725,12 @@ describe('seat settings contract without transport', () => {
       expect(() => route.decode({ expected_revision: current, seats: { ...section, worker: { ...worker, model: forbidden } } }, []), forbidden)
         .toThrow('seats_settings_request_invalid');
     }
-    expect((await route.decode({ expected_revision: current, seats: { ...section, worker: { ...worker, model: 'antigravity-acp/gemini-4-neon' } } }, []).execute()).status).toBe(200);
+    expect((await route.decode({ expected_revision: current, seats: { ...section, worker: { ...worker, model: 'google-ai-ultra/gemini-4-neon' } } }, []).execute()).status).toBe(200);
   });
 
   test.each([
-    ['advisor', 'pi', 'antigravity-acp/gemini-4-carbon', 'high', ['pi', '--provider', 'antigravity-acp', '--model', 'gemini-4-carbon', '--thinking', 'high']],
-    ['advisor', 'pi', 'antigravity-acp/gemini-4-neon', 'high', ['pi', '--provider', 'antigravity-acp', '--model', 'gemini-4-neon', '--thinking', 'high']],
+    ['advisor', 'pi', 'google-ai-ultra/gemini-4-carbon', 'high', ['pi', '--provider', 'google-ai-ultra', '--model', 'gemini-4-carbon', '--thinking', 'high']],
+    ['advisor', 'pi', 'google-ai-ultra/gemini-4-neon', 'high', ['pi', '--provider', 'google-ai-ultra', '--model', 'gemini-4-neon', '--thinking', 'high']],
     ['advisor', 'pi', 'magpie/codex/gpt-6.2-sol', 'high', ['pi', '--provider', 'magpie', '--model', 'codex/gpt-6.2-sol', '--thinking', 'high']],
     ['council', 'pi', 'magpie/codex/gpt-6.2-astra', 'high', ['pi', '--provider', 'magpie', '--model', 'codex/gpt-6.2-astra', '--thinking', 'high']],
     ['advisor', 'codex', 'gpt-6.2-sol', 'high', ['codex', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="high"']],
@@ -739,7 +739,7 @@ describe('seat settings contract without transport', () => {
     ['worker-deep', 'codex', 'gpt-6.2-astra', 'medium', ['codex', '-m', 'gpt-6.2-astra', '-c', 'model_reasoning_effort="medium"']],
   ] as const)('saves a %s on %s/%s at %s and builds its launch argv', async (seatId, runtime, model, effort, expectedArgv) => {
     const seatConfig = {
-      ...(PI_ACP_SEATS[seatId] ?? PI_ACP_SEATS.gatekeeper),
+      ...(PI_GEMINI_SEATS[seatId] ?? PI_GEMINI_SEATS.gatekeeper),
       runtime,
       model,
       effort,
@@ -748,9 +748,9 @@ describe('seat settings contract without transport', () => {
     const home = mkdtempSync(join(tmpdir(), 'seats-model-launch-'));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
     mkdirSync(join(home, '.repo-harness'));
-    const gatekeeperFallback = { ...PI_ACP_SEATS.gatekeeper, runtime: 'codex' as const, model: 'gpt-6-astra' };
+    const gatekeeperFallback = { ...PI_GEMINI_SEATS.gatekeeper, runtime: 'codex' as const, model: 'gpt-6-astra' };
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: PANE_AGENTS,
-      seats: { ...PI_ACP_SEATS, 'gatekeeper-fallback': gatekeeperFallback } }));
+      seats: { ...PI_GEMINI_SEATS, 'gatekeeper-fallback': gatekeeperFallback } }));
     const env = { HOME: home }, before = (await readSeatsSettings(env)), route = seatsSettingsWriteRoute(env);
     const { revision, ...section } = before.config;
     const saved = await route.decode({ expected_revision: revision, seats: { ...section, [seatId]: seatConfig } }, []).execute();
@@ -771,9 +771,9 @@ describe('seat settings contract without transport', () => {
     ['worker', 'pi', 'magpie/codex/gpt-6.2-astra'],
     ['worker-deep', 'pi', 'magpie/codex/gpt-6.2-astra'],
   ] as const)('refuses a %s on %s/%s at save', (seat, runtime, model) => {
-    const config = { ...(PI_ACP_SEATS[seat] ?? PI_ACP_SEATS.worker), runtime, model, effort: 'medium', fleet: [] };
+    const config = { ...(PI_GEMINI_SEATS[seat] ?? PI_GEMINI_SEATS.worker), runtime, model, effort: 'medium', fleet: [] };
     const route = seatsSettingsWriteRoute();
-    expect(() => route.decode({ expected_revision: 'absent', seats: { ...PI_ACP_SEATS, [seat]: config } }, []))
+    expect(() => route.decode({ expected_revision: 'absent', seats: { ...PI_GEMINI_SEATS, [seat]: config } }, []))
       .toThrow(`seats_settings_request_invalid: seats.${seat}.model`);
   });
 
@@ -781,10 +781,10 @@ describe('seat settings contract without transport', () => {
     const home = mkdtempSync(join(tmpdir(), 'seats-pi-roles-'));
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
     mkdirSync(join(home, '.repo-harness'));
-    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: PANE_AGENTS, seats: PI_ACP_SEATS }));
+    writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: PANE_AGENTS, seats: PI_GEMINI_SEATS }));
     const env = { HOME: home }, route = seatsSettingsWriteRoute(env);
     const { revision, ...section } = (await readSeatsSettings(env)).config;
-    const advisor = { ...section.advisor, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', fleet: ['deep-reasoner', 'explorer'] };
+    const advisor = { ...section.advisor, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', fleet: ['deep-reasoner', 'explorer'] };
     const models = { explorer: 'magpie/group/deepseek-v4.1-flash', 'deep-reasoner': 'zai/GLM-5.3' };
     const saved = await route.decode({ expected_revision: revision, seats: { ...section, advisor, pi_sub_agent_models: models } }, []).execute();
     expect(saved.status).toBe(200);
@@ -851,7 +851,7 @@ describe('seat settings contract without transport', () => {
         { runtime: 'claude', model: 'opus' }, { runtime: 'pi', model: 'zai/glm-5.3-flash' },
         { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
         ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
-        { runtime: 'pi', model: 'antigravity-acp/gemini-4-hydrogen' },
+        { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen' },
         ...(id === 'gatekeeper' ? [{ runtime: 'agy' as const, model: 'gemini-4-carbon-high' }] : []),
         ...(id === 'reviewer' ? [{ runtime: 'pi' as const, model: 'magpie/zcode/GLM-5.4' }] : []),
       ] });
@@ -860,7 +860,7 @@ describe('seat settings contract without transport', () => {
     expect(settings.defaults['worker-deep']).toBeNull();
     expect(settings.ranges.seats.council).toEqual({ tools: ['net', 'read', 'shell'], fleet: ['explorer'], models: [
       { runtime: 'claude', model: 'fable' }, { runtime: 'agy', model: 'gemini-4-carbon-high' },
-      { runtime: 'pi', model: 'antigravity-acp/gemini-4-carbon' },
+      { runtime: 'pi', model: 'google-ai-ultra/gemini-4-carbon' },
       { runtime: 'pi', model: 'magpie/codex/gpt-6.2-astra' }, { runtime: 'codex', model: 'gpt-6.2-astra' },
     ] });
     for (const id of SEAT_IDS.filter(id => id !== 'gatekeeper-fallback' && id !== 'council' && id !== 'worker-deep')) {
@@ -997,8 +997,8 @@ describe('seat settings contract without transport', () => {
   test('saving a seat with a Pi DeepSeek model preserves the configuration and frontend skips it', async () => {
     const home = mkdtempSync(join(tmpdir(), 'seats-save-decoder-')), dir = join(home, '.repo-harness'), path = join(dir, 'config.json'), env = { HOME: home };
     cleanups.push(() => rmSync(home, { recursive: true, force: true }));
-    const written = JSON.stringify({ agents: PANE_AGENTS, seats: { ...PI_ACP_SEATS, routing: { ...PI_ACP_SEATS.routing, frontend: ['worker-opus'] },
-      'worker-neon': { ...PI_ACP_SEATS['worker-neon'], runtime: 'pi', model: 'magpie/cursor/deepseek-v41-flash-1017', effort: null, fleet: [] } } });
+    const written = JSON.stringify({ agents: PANE_AGENTS, seats: { ...PI_GEMINI_SEATS, routing: { ...PI_GEMINI_SEATS.routing, frontend: ['worker-opus'] },
+      'worker-neon': { ...PI_GEMINI_SEATS['worker-neon'], runtime: 'pi', model: 'magpie/cursor/deepseek-v41-flash-1017', effort: null, fleet: [] } } });
     mkdirSync(dir); writeFileSync(path, written);
     const { revision, seats } = readSeatsConfiguration(env);
     const saved = await applySeatsSettings({ expected_revision: revision, seats: { ...seats, routing: { ...seats.routing, frontend: ['worker-neon'] } } }, env);
@@ -1109,14 +1109,14 @@ describe('seat settings contract without transport', () => {
 describe('seat settings routes', () => {
   test('Settings and CLI repair forbidden stored routes without admitting them to launch', async () => {
     const forbidden = 'amazon-bedrock/us.anthropic.claude-opus-5-5';
-    const worker = { ...PI_ACP_SEATS.worker, runtime: 'pi' as const, model: forbidden };
+    const worker = { ...PI_GEMINI_SEATS.worker, runtime: 'pi' as const, model: forbidden };
     const override = {
       runtime: 'pi', model: forbidden, effort: 'high',
       authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Use the stored route',
     };
     const harness = await startHarness({
       agents: PANE_AGENTS,
-      seats: { ...PI_ACP_SEATS, worker, 'worker-deep': worker },
+      seats: { ...PI_GEMINI_SEATS, worker, 'worker-deep': worker },
       seat_overrides: { worker: override, 'worker-light': { ...override, active: false } },
     });
     const env = { HOME: harness.home };
@@ -1126,14 +1126,14 @@ describe('seat settings routes', () => {
     await setSeat('worker-deep', { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium' }, env);
     const { revision, ...section } = (await readSeatsSettings(env)).config;
     const saved = await seatsSettingsWriteRoute(env).decode({
-      expected_revision: revision, seats: { ...section, worker: PI_ACP_SEATS.worker },
+      expected_revision: revision, seats: { ...section, worker: PI_GEMINI_SEATS.worker },
     }, []).execute();
     expect(saved.status).toBe(200);
     expect(() => readSeatsConfiguration(env)).toThrow('seat_overrides');
     const { config_revision } = readSeatOverridesSettings(env);
     const first = revokeSeatOverride({ expected_revision: config_revision, seat: 'worker', owner_approved: true }, env);
     revokeSeatOverride({ expected_revision: first.config_revision, seat: 'worker-light', owner_approved: true }, env);
-    expect(readSeatsConfiguration(env).seats.worker).toEqual(PI_ACP_SEATS.worker);
+    expect(readSeatsConfiguration(env).seats.worker).toEqual(PI_GEMINI_SEATS.worker);
     expect(readSeatsConfiguration(env).seats['worker-deep']?.model).toBe('gpt-6.2-astra');
   });
 
@@ -1348,7 +1348,7 @@ describe('seat settings routes', () => {
         headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': harness.writeToken },
         body: JSON.stringify({ request_id: randomUUID(), expected_revision, seat, runtime, model, effort, instruction: 'Owner override', owner_approved: true }),
       });
-    const first = await setOverride(rev1, 'advisor', 'pi', 'antigravity-acp/gemini-4-neon', 'high');
+    const first = await setOverride(rev1, 'advisor', 'pi', 'google-ai-ultra/gemini-4-neon', 'high');
     expect(first.status).toBe(200);
     const { config_revision: rev2 } = await first.json();
     const second = await setOverride(rev2, 'worker-neon', 'claude', 'sonnet', 'high');
@@ -1358,13 +1358,13 @@ describe('seat settings routes', () => {
       { id: 'claude' as const, installation: 'available' as const, sign_in: 'logged_in' as const, models: 'ok' as const, listed: [{ id: 'opus', disabled: false }] },
       emptySeatPoolProbe('codex', 'not_installed'),
       emptySeatPoolProbe('agy', 'not_installed'),
-      { ...emptySeatPoolProbe('pi', 'available'), piProviders: { zai: 'signed_out' as const, magpie: 'provider_missing' as const, 'antigravity-acp': 'available' as const } },
+      { ...emptySeatPoolProbe('pi', 'available'), piProviders: { zai: 'signed_out' as const, magpie: 'provider_missing' as const, 'google-ai-ultra': 'available' as const } },
     ];
     const resolved = readSeatsConfiguration(env, { probes });
     // Overridden seats apply to DEFAULT_SEATS_CONFIG (Settings authority), never widening grants or breaking restrictions.
     expect(resolved.seats.advisor).toMatchObject({
       runtime: 'pi',
-      model: 'antigravity-acp/gemini-4-neon',
+      model: 'google-ai-ultra/gemini-4-neon',
       tools: DEFAULT_SEATS_CONFIG.advisor.tools,
       fleet: DEFAULT_SEATS_CONFIG.advisor.fleet,
     });
@@ -1612,7 +1612,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     mkdirSync(directory, { recursive: true });
     const piMagpie = {
       ...emptySeatPoolProbe('pi', 'available'),
-      piProviders: { zai: 'available' as const, magpie: 'available' as const, 'antigravity-acp': 'provider_missing' as const },
+      piProviders: { zai: 'available' as const, magpie: 'available' as const, 'google-ai-ultra': 'provider_missing' as const },
     };
     const report = buildSeatPool(DEFAULT_SEATS_CONFIG, [
       emptySeatPoolProbe('claude', 'not_installed'),
@@ -1645,7 +1645,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
   test('a frontend route with a Pi Neon worker saves and reads back', async () => {
     const harness = await startHarness({ agents: ALL_PANE_AGENTS });
     const { revision, ...section } = (await seats(harness)).config;
-    const neon = { ...section['worker-opus'], runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon' };
+    const neon = { ...section['worker-opus'], runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon' };
     const response = await post(harness, { expected_revision: revision, seats: { ...section, 'worker-opus': neon } }, 'seats');
     expect(response.status).toBe(200);
     const stored = (await seats(harness)).config;
@@ -1724,12 +1724,12 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
   });
 
   test('a credit-mode save names the stale seat and succeeds when that seat is repaired', async () => {
-    const claudeSeat = { ...PI_ACP_SEATS.worker, runtime: 'claude' as const, model: null };
+    const claudeSeat = { ...PI_GEMINI_SEATS.worker, runtime: 'claude' as const, model: null };
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['claude', 'pi'] }, seats: {
-      ...PI_ACP_SEATS,
+      ...PI_GEMINI_SEATS,
       worker: claudeSeat,
       'worker-deep': claudeSeat,
-      gatekeeper: { ...PI_ACP_SEATS.gatekeeper, runtime: 'codex', model: 'gpt-6.2-sol' },
+      gatekeeper: { ...PI_GEMINI_SEATS.gatekeeper, runtime: 'codex', model: 'gpt-6.2-sol' },
     } });
     const { revision, ...section } = (await seats(harness)).config;
     const edited = { ...section, routing: { ...section.routing, codex_credit_mode: 'review' } };
@@ -1746,7 +1746,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
   });
 
   test('an advisor config with edit and gh saves; an orchestrator config with edit stays refused', async () => {
-    const harness = await startHarness({ agents: PANE_AGENTS, seats: PI_ACP_SEATS });
+    const harness = await startHarness({ agents: PANE_AGENTS, seats: PI_GEMINI_SEATS });
     const { revision, ...section } = (await seats(harness)).config;
     const advisor = { ...section.advisor, tools: ['edit', 'gh', 'read'] as typeof section.advisor.tools };
     const saved = await post(harness, { expected_revision: revision, seats: { ...section, advisor } }, 'seats');
@@ -1756,7 +1756,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
 
   test('a Codex seat with edit and net saves and reads back', async () => {
     const editNet = ['edit', 'gh', 'mcp', 'net', 'read', 'shell', 'tasks'];
-    const harness = await startHarness({ agents: PANE_AGENTS, seats: { ...PI_ACP_SEATS, worker: { ...PI_ACP_SEATS.worker, tools: editNet } } });
+    const harness = await startHarness({ agents: PANE_AGENTS, seats: { ...PI_GEMINI_SEATS, worker: { ...PI_GEMINI_SEATS.worker, tools: editNet } } });
     const { revision, ...section } = (await seats(harness)).config;
     expect(section.worker.tools).toEqual(editNet as typeof section.worker.tools);
     const saved = await post(harness, { expected_revision: revision, seats: { ...section, advisor: { ...section.advisor, effort: 'high' } } }, 'seats');
@@ -1767,7 +1767,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
   test('the council settings save accepts an explorer fleet and the decoder rejects other tool groups', async () => {
     const harness = await startHarness({ agents: ALL_PANE_AGENTS });
     const { revision, ...section } = (await seats(harness)).config;
-    const council = { ...section.reviewer, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-carbon', fleet: ['explorer'] };
+    const council = { ...section.reviewer, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-carbon', fleet: ['explorer'] };
     for (const tool of ['edit', 'gh', 'mcp', 'schedule', 'tasks']) {
       expect(() => decodeSeatsConfig({ ...section, council: { ...council, tools: [tool, 'read'].sort() } }))
         .toThrow('seats_config_invalid: seats.council.tools');
@@ -1779,7 +1779,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
   });
 
   test('every seat refuses retired roles with 422 and the advisor can save the two scaffold roles', async () => {
-    const harness = await startHarness({ agents: PANE_AGENTS, seats: PI_ACP_SEATS });
+    const harness = await startHarness({ agents: PANE_AGENTS, seats: PI_GEMINI_SEATS });
     const { revision, ...section } = (await seats(harness)).config;
     const original = readFileSync(harness.configPath, 'utf8');
     for (const id of SEAT_IDS) {

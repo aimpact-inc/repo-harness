@@ -1456,7 +1456,7 @@ test('board JSON projects dispatch and review substitutions from write-access co
     pulls: data => {
       const pr = data.repository.pr1491;
       const marker = `repo-harness review start\nSubject: ${pr.headRefOid}\nSeat: gatekeeper`;
-      const line = `Seat substitution: gatekeeper | pi antigravity-acp/gemini-4-neon high | codex gpt-6.2-sol | ${reason}`;
+      const line = `Seat substitution: gatekeeper | pi google-ai-ultra/gemini-4-neon high | codex gpt-6.2-sol | ${reason}`;
       pr.comments.nodes.push(comment(`${marker}\n${line}`, '2026-11-02T21:51:00Z'), {
         ...comment(`${marker}\n${line}`, '2026-11-02T21:52:00Z'), authorAssociation: 'NONE',
       }, comment(`${marker}\n${line.replace('codex gpt-6.2-sol', 'codex private-unlisted-model')}`, '2026-11-02T21:53:00Z'));
@@ -1467,7 +1467,7 @@ test('board JSON projects dispatch and review substitutions from write-access co
     { seat: 'worker', configured: 'pi magpie/codex/gpt-6.2-sol high', used: 'codex gpt-6.2-sol', reason },
   ]);
   expect(result.pull_requests.find(entry => entry.number === 1491)?.seat_substitutions).toEqual([
-    { seat: 'gatekeeper', configured: 'pi antigravity-acp/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason },
+    { seat: 'gatekeeper', configured: 'pi google-ai-ultra/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason },
   ]);
 });
 
@@ -3115,7 +3115,7 @@ test('board read observes every REST parent page and refuses an incomplete paren
       chatgpt: { state: 'normal', remaining: 30, mode: 'normal', credits: 'off' },
       agy_gemini: { state: 'unknown', remaining: null },
       agy_other: { state: 'unknown', remaining: null },
-      antigravity_acp: { state: 'unknown', remaining: null },
+      google_ai_ultra: { state: 'unknown', remaining: null },
       gemini_app: { state: 'unknown', remaining: null },
     } as const;
     return planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota, terminals: [], parent }).coordinator;
@@ -8354,7 +8354,7 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
       chatgpt: { state: 'normal', remaining: 30, mode: 'normal', credits: 'off' },
       agy_gemini: { state: 'unknown', remaining: null },
       agy_other: { state: 'unknown', remaining: null },
-      antigravity_acp: { state: 'unknown', remaining: null },
+      google_ai_ultra: { state: 'unknown', remaining: null },
       gemini_app: { state: 'unknown', remaining: null },
     } as const;
     const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota, terminals: [], parent });

@@ -24,7 +24,6 @@ import { installStateFixturePath, recordInstallOwnership, recordPluginSelection,
 import { writeFakeHc } from '../helpers/fake-hc';
 import { beginInstallHostTransaction, installProfileHostMutationPaths, installProfileTransactionPaths, installStateStatus, readInstallState, RETIRED_WAZA_RULE_FILES, rollbackInstallHostTransaction, versions } from '../../src/cli/installer/install-profile';
 import { applyGlobalContextRefresh, GLOBAL_RULES_EDITED, GLOBAL_RULES_END, inspectGlobalContext, preflightGlobalContextRefresh, renderGlobalRulesBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
-import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION } from '../../src/cli/installer/pi-package';
 import { CandidateRequestProtocolRetiredError, STAGED_SKILLS_HANDOFF_ENV, assertReceiptSelection, encodeCandidateRequest, parseCandidateReceipt, parseCandidateRequest, type CandidateReconciliationRequest } from '../../src/cli/commands/candidate-reconciliation';
 import type { PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { loadSkillSurfaceCatalog } from '../../src/core/skill-surface/bundled-catalog';
@@ -164,9 +163,9 @@ test('update removes stored routing mode and hyper values once, keeps a null wor
 
 const PI_ACP_SEATS: SeatsConfigV1 = {
   ...DEFAULT_SEATS_CONFIG,
-  advisor: { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: ['mcp', 'net', 'read', 'shell'], fleet: ['deep-reasoner', 'explorer'] },
-  'worker-neon': { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] },
-  'worker-neon-deep': { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] },
+  advisor: { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: ['mcp', 'net', 'read', 'shell'], fleet: ['deep-reasoner', 'explorer'] },
+  'worker-neon': { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'high', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] },
+  'worker-neon-deep': { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', advisor_model: null, effort: 'xhigh', tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ['explorer'] },
   'worker-light': { runtime: 'pi', model: 'zai/glm-5.3-flash', advisor_model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] },
 };
 
@@ -442,7 +441,7 @@ test('update keeps one exact configuration backup for both migrations, skips unc
           expect(readFileSync(backup)).toEqual(original);
           expect(result.stdout).toContain(backup);
           expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ seats: PI_ACP_SEATS, custom: '雪',
-            ...(kind === 'both' ? { seat_overrides: { advisor: { ...override, model: 'antigravity-acp/gemini-4-carbon' } } } : {}),
+            ...(kind === 'both' ? { seat_overrides: { advisor: { ...override, model: 'google-ai-ultra/gemini-4-carbon' } } } : {}),
           });
           if (kind === 'threshold-only') {
             const migratedBytes = readFileSync(path);
@@ -3707,11 +3706,7 @@ describe('Global Working Rules refresh during install and update', () => {
       );
       writeExecutable(tmp, join(fakeBin, 'bun'), '#!/bin/bash\nif [[ "${1:-}" == "--version" ]]; then echo 1.4.0; fi\nexit 0\n');
       writeFakeHc(fakeBin);
-      // The rules fixture starts with the provider configured, so a Pi run needs no registry access or settings writes.
-      const provider = join(tmp, 'provider');
-      mkdirSync(provider);
-      writeFileSync(join(provider, 'package.json'), JSON.stringify({ name: 'pi-antigravity-acp-provider', version: PI_ANTIGRAVITY_VERSION }));
-      writeExecutable(tmp, join(fakeBin, 'pi'), `#!/bin/sh\n[ "$1" = list ] || exit 1\nprintf '%s\\n' 'User packages:' '  ${PI_ANTIGRAVITY_SOURCE}' '    ${provider}'\n`);
+      writeExecutable(tmp, join(fakeBin, 'pi'), `#!/bin/sh\n[ "$1" = list ] || exit 1\necho 'No packages installed.'\n`);
       const env = {
         ...sanitizedChildEnv(home),
         HOME: home,

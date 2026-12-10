@@ -347,7 +347,7 @@ test('OAR SessionOptions reuse fleet and disable shell snapshots for native Code
   expect(usesMagpie('codex', { nativeCodexAvailable: true })).toBe(false);
   expect(usesMagpie('codex', { nativeCodexAvailable: false })).toBe(true);
   expect(usesMagpie('pi', { piModel: 'magpie/codex/gpt-6.2-sol' })).toBe(true);
-  expect(usesMagpie('pi', { piModel: 'antigravity-acp/gemini-4-neon' })).toBe(false);
+  expect(usesMagpie('pi', { piModel: 'google-ai-ultra/gemini-4-neon' })).toBe(false);
   expect(usesMagpie('claude')).toBe(false);
   for (const [options, keys] of [
     [claude, ['appendSystemPrompt','cwd','effort','model']],

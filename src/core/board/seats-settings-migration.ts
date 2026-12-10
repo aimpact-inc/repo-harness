@@ -4,7 +4,7 @@ import { PI_GOOGLE_AI_ULTRA_MODELS, PI_GOOGLE_AI_ULTRA_PREFIX, PI_GOOGLE_AI_ULTR
 export const SEATS_CONFIG_UPDATE_ACTION = 'rh update';
 export const RETIRED_AGY_PI_PROVIDER = 'magpie/agy-cli';
 /** Retired by the owner on 2026-12-11: the provider puts the Google account at risk of a ban. */
-export const RETIRED_ANTIGRAVITY_ACP_PROVIDER = 'antigravity-acp';
+const RETIRED_ANTIGRAVITY_ACP_PROVIDER = 'antigravity-acp';
 const RETIRED_GEMINI_PI_PROVIDERS = [RETIRED_AGY_PI_PROVIDER, RETIRED_ANTIGRAVITY_ACP_PROVIDER] as const;
 
 export class SeatsConfigMigrationRequiredError extends Error {

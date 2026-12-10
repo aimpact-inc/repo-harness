@@ -162,11 +162,10 @@ const EXPECTED_CODEX_RO_SANDBOX = IS_DARWIN ? "danger-full-access" : "read-only"
 /** `bare` checks and drops the OS sandbox wrapper, shared unset options, and sandbox env markers. */
 const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT",
   "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
-  "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS", "-u", "PI_ANTIGRAVITY_BINDING_IDLE_MS",
+  "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS",
   "-u", "AGY_CLI_DISABLE_AUTO_UPDATE", "-u", "ANTHROPIC_BASE_URL", "-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY",
   "-u", "WEBHOOK_URL", "-u", "WEBHOOK_KEY", "-u", "SLACK_WEBHOOK_URL", "-u", "DISCORD_WEBHOOK_URL",
   "-u", "TELEGRAM_BOT_TOKEN", "-u", "TELEGRAM_CHAT_ID", "-u", "CLOUDFLARE_ACCOUNT_ID", "-u", "CLOUDFLARE_API_TOKEN", "-u", "OSC7577_TOKEN"];
-const ACP_IDLE_ASSIGNMENT = "PI_ANTIGRAVITY_BINDING_IDLE_MS=1800000";
 /** Every native `agy` launch pins its own switch, so an exported `false` cannot leave the background updater running (#3705). */
 const AGY_NO_AUTO_UPDATE = "AGY_CLI_DISABLE_AUTO_UPDATE=true";
 function unwrapSandboxPrefix(args: string[]): { readonly inner: string[]; readonly policyPath?: string } {
@@ -203,14 +202,14 @@ const AGY_ORCHESTRATOR = { ...AGY_ADVISOR, tools: ["gh", "mcp", "net", "read", "
 const AGY_WORKER = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["edit", "gh", "net", "read", "shell"], fleet: [] } as const;
 const AGY_WORKER_NO_GH = { ...NATIVE_SEATS_PRESET["worker-light"]!, effort: "high", tools: ["edit", "net", "read", "shell"] } as const;
 const AGY_FALLBACK = { runtime: "agy", model: "gemini-4-hydrogen-high", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
-const PI_ACP_ADVISOR = { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: ["deep-reasoner", "explorer"] } as const;
-const PI_ACP_WORKER_NEON = { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ["explorer"] } as const;
-const PI_ACP_WORKER_NEON_DEEP = { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ["explorer"] } as const;
+const PI_ULTRA_ADVISOR = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: ["deep-reasoner", "explorer"] } as const;
+const PI_ULTRA_WORKER_NEON = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ["explorer"] } as const;
+const PI_ULTRA_WORKER_NEON_DEEP = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ["explorer"] } as const;
 const PI_WORKER_LIGHT = { runtime: "pi", model: "zai/glm-5.3-flash", advisor_model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] } as const;
-const PI_ACP_SEATS = { ...DEFAULT_SEATS_CONFIG, advisor: PI_ACP_ADVISOR, "worker-neon": PI_ACP_WORKER_NEON, "worker-neon-deep": PI_ACP_WORKER_NEON_DEEP, "worker-light": PI_WORKER_LIGHT };
+const PI_ULTRA_SEATS = { ...DEFAULT_SEATS_CONFIG, advisor: PI_ULTRA_ADVISOR, "worker-neon": PI_ULTRA_WORKER_NEON, "worker-neon-deep": PI_ULTRA_WORKER_NEON_DEEP, "worker-light": PI_WORKER_LIGHT };
 const CLAUDE_ADVISOR = { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["mcp", "net", "read", "shell"], fleet: ["deep-reasoner", "explorer"] } as const;
 /** A stored council seat whose runtime is `pi` selects the Pi route of each member that has one (#3644). */
-const PI_COUNCIL = { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
+const PI_COUNCIL = { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
 const AGY_COUNCIL = { ...PI_COUNCIL, runtime: "agy", model: "gemini-4-carbon-high" } as const;
 
 test.each([
@@ -218,8 +217,8 @@ test.each([
   ["agy", AGY_COUNCIL, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
   ["Claude", { ...PI_COUNCIL, runtime: "claude", model: "fable", effort: "high" }, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
   ["Codex", { ...PI_COUNCIL, runtime: "codex", model: "gpt-6.2-astra", effort: "high" }, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
-  ["Pi (matching Carbon)", { ...PI_COUNCIL, effort: "medium" }, { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", effort: "medium" }],
-  ["Pi (other model)", { ...PI_COUNCIL, model: "magpie/codex/gpt-6.2-astra", effort: "low" }, { runtime: "pi", model: "antigravity-acp/gemini-4-carbon", effort: "high" }],
+  ["Pi (matching Carbon)", { ...PI_COUNCIL, effort: "medium" }, { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", effort: "medium" }],
+  ["Pi (other model)", { ...PI_COUNCIL, model: "magpie/codex/gpt-6.2-astra", effort: "low" }, { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", effort: "high" }],
 ] as const)("carbon resolves its catalog route with council runtime %s", (_runtime, council, route) => {
   expect(resolveCouncilMemberSeat("carbon", { ...DEFAULT_SEATS_CONFIG, council }, {})).toMatchObject(route);
 });
@@ -910,7 +909,7 @@ try {
     expect(piDry.status, piDry.stderr).toBe(0);
     expect(JSON.parse(piDry.stdout).members).toEqual([
       expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
-      expect.objectContaining({ member: "carbon", runtime: "pi", model: "antigravity-acp/gemini-4-carbon" }),
+      expect.objectContaining({ member: "carbon", runtime: "pi", model: "google-ai-ultra/gemini-4-carbon" }),
       expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.2-astra" }),
     ]);
 
@@ -956,7 +955,7 @@ try {
     }));
     const explicitPiDry = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
     expect(explicitPiDry.status, explicitPiDry.stderr).toBe(0);
-    expect(JSON.parse(explicitPiDry.stdout).members[0]).toMatchObject({ member: "carbon", runtime: "pi", model: "antigravity-acp/gemini-4-carbon" });
+    expect(JSON.parse(explicitPiDry.stdout).members[0]).toMatchObject({ member: "carbon", runtime: "pi", model: "google-ai-ultra/gemini-4-carbon" });
   }));
 
   test("an uncertain tab request stays uncertain and keeps the first task private", withAgySeat(f => {
@@ -1137,7 +1136,7 @@ try {
   test("advisor brief without gh routes proposals, decisions, and retros inline via hc send without GitHub writes across Pi, Claude, Codex, and agy", () => {
     const agyInput = { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" };
     for (const config of [
-      { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: [] },
+      { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: [] },
       { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["mcp", "net", "read", "shell"], fleet: [] },
       { runtime: "codex", model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["mcp", "net", "read", "shell"], fleet: [] },
       { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["edit", "mcp", "net", "read", "shell"], fleet: [] },
@@ -1164,7 +1163,7 @@ try {
   test("advisor brief with gh enforces board-SSOT posts, batching laws, and raw-source verification across Pi, Claude, Codex, and agy", () => {
     const agyInput = { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" };
     for (const config of [
-      { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["gh", "mcp", "net", "read", "shell"], fleet: [] },
+      { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["gh", "mcp", "net", "read", "shell"], fleet: [] },
       { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["gh", "mcp", "net", "read", "shell"], fleet: [] },
       { runtime: "codex", model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: ["gh", "mcp", "net", "read", "shell"], fleet: [] },
       { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: AGY_ADVISOR_ALLOWED_SEAT_TOOLS, fleet: [] },
@@ -1287,12 +1286,12 @@ try {
     for (const [seat, configs] of [
       ["orchestrator", [
         { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.orchestrator.tools, fleet: ["explorer"] },
-        { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.orchestrator.tools, fleet: ["explorer"] },
+        { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.orchestrator.tools, fleet: ["explorer"] },
         AGY_ORCHESTRATOR,
       ]],
       ["advisor", [
         { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["mcp", "net", "read", "shell"], fleet: ["explorer"] },
-        { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: ["explorer"] },
+        { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: ["explorer"] },
         AGY_ADVISOR,
       ]],
     ] as const) {
@@ -1441,8 +1440,8 @@ describe("rh seats argv", () => {
 
   test("retired Gemini App and third-party Claude/Google Pi routes are refused by seats argv", () => {
     for (const model of ["gemini-app/gemini-neon", "magpie/anthropic/claude-opus-4-6", "magpie/google/gemini-4-neon", "openrouter/anthropic/claude-sonnet-5"]) {
-      const workerNeon = { ...PI_ACP_WORKER_NEON, model };
-      withHome({ ...PI_ACP_SEATS, "worker-neon": workerNeon }, home => {
+      const workerNeon = { ...PI_ULTRA_WORKER_NEON, model };
+      withHome({ ...PI_ULTRA_SEATS, "worker-neon": workerNeon }, home => {
         const result = argv(home, "worker-neon", "--json");
         expect([result.status, JSON.parse(result.stderr).error], model).toEqual([1, "config_invalid"]);
       });
@@ -1594,7 +1593,7 @@ describe("rh seats argv", () => {
   });
 
   test("every configured worker seat keeps its brief, labels and issue pane naming", () => {
-    const seats = { ...PI_ACP_SEATS, 'worker-deep': PI_ACP_SEATS.worker, 'worker-light': { runtime: 'pi', model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] } };
+    const seats = { ...PI_ULTRA_SEATS, 'worker-deep': PI_ULTRA_SEATS.worker, 'worker-light': { runtime: 'pi', model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] } };
     withHome(seats, home => withRepository(home, "rh", repo => {
       for (const seat of WORKER_SEAT_IDS) {
         const result = run(registryEnv(home), [seat, "--repository-id", "1", "--issue", "1925", "--parent", "1924", "--json"], repo);
@@ -1603,7 +1602,7 @@ describe("rh seats argv", () => {
         expect(value.runtime).toBe(seats[seat]?.runtime);
         if (seat === 'worker-neon-deep') {
           const modelArgs = value.argv.indexOf('--provider');
-          expect(value.argv.slice(modelArgs, modelArgs + 6)).toEqual(['--provider', 'antigravity-acp', '--model', 'gemini-4-neon', '--thinking', 'xhigh']);
+          expect(value.argv.slice(modelArgs, modelArgs + 6)).toEqual(['--provider', 'google-ai-ultra', '--model', 'gemini-4-neon', '--thinking', 'xhigh']);
         }
         expect(value.brief).toContain("You are a worker seat.");
         expect(value.labels).toContain(`repo-harness.seat=${seat}`);
@@ -1760,9 +1759,9 @@ describe("rh seats argv", () => {
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, simple_fast: ["worker"] as const } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route simple_fast: none (chatgpt exhausted)");
   });
 
-  test("direct ACP worker and advisor launches use the saved model and thinking with unknown quota", () => {
-    const advisor = { ...PI_ACP_ADVISOR, model: "antigravity-acp/gemini-4-carbon", effort: "medium" };
-    withHome({ ...PI_ACP_SEATS, advisor }, home => {
+  test("direct google-ai-ultra worker and advisor launches use the saved model and thinking with unknown quota", () => {
+    const advisor = { ...PI_ULTRA_ADVISOR, model: "google-ai-ultra/gemini-4-carbon", effort: "medium" };
+    withHome({ ...PI_ULTRA_SEATS, advisor }, home => {
       const log = join(home, "agy-calls");
       writeFileSync(join(home, ".quota-bin", "agy"), `#!${process.execPath}
 require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
@@ -1772,7 +1771,7 @@ require('node:fs').writeFileSync(${JSON.stringify(log)}, 'unexpected agy call');
         expect(result.status, result.stderr).toBe(0);
         const args = bare(JSON.parse(result.stdout).argv);
         expect(args.slice(args.indexOf("--provider"), args.indexOf("--provider") + 6))
-          .toEqual(["--provider", "antigravity-acp", "--model", model, "--thinking", thinking]);
+          .toEqual(["--provider", "google-ai-ultra", "--model", model, "--thinking", thinking]);
         if (seat === "advisor") {
           expect(args).not.toContain("--no-extensions");
         } else {
@@ -1818,11 +1817,11 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test("a Neon Pi advisor gets its own read-only roles on the default or overridden model", () => {
-    const advisor = PI_ACP_ADVISOR;
-    const seats = { ...PI_ACP_SEATS, advisor };
+    const advisor = PI_ULTRA_ADVISOR;
+    const seats = { ...PI_ULTRA_SEATS, advisor };
     withHome(seats, home => {
       const neon = launch(home, "advisor");
-      const [editScope, seatArg, toolsArg, assignment, idle, command, providerFlag, provider, modelFlag, model] = bare(neon.argv) as string[];
+      const [editScope, seatArg, toolsArg, assignment, command, providerFlag, provider, modelFlag, model] = bare(neon.argv) as string[];
       expect([editScope, seatArg, toolsArg]).toEqual([
         "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
         "REPO_HARNESS_SEAT=advisor",
@@ -1830,7 +1829,7 @@ process.stdout.write(${JSON.stringify(list)});
       ]);
       const directory = assignment!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
       expect(directory.startsWith(join(realpathSync(home), ".repo-harness", "seats", "pi-fleet"))).toBe(true);
-      expect([idle, command, providerFlag, provider, modelFlag, model]).toEqual([ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon"]);
+      expect([command, providerFlag, provider, modelFlag, model]).toEqual(["pi", "--provider", "google-ai-ultra", "--model", "gemini-4-neon"]);
       expect(readdirSync(directory).sort()).toEqual(["rh-deep-reasoner.md", "rh-explorer.md"]);
       const explorer = readFileSync(join(directory, "rh-explorer.md"), "utf8");
       expect(explorer).toContain("name: rh-explorer\n");
@@ -1849,81 +1848,44 @@ process.stdout.write(${JSON.stringify(list)});
     });
   });
 
-  test.each([
-    ["writable worker", "worker", ["edit", "read", "shell"], "pi_read, pi_bash, pi_edit, pi_write"],
-    ["advisor without edit", "advisor", ["read", "shell"], "pi_read, pi_bash"],
-    ["council", "council", ["edit", "read", "shell"], "pi_read, pi_bash"],
-    ["reviewer", "reviewer", ["edit", "read", "shell"], "pi_read, pi_bash"],
-    ["shell-disabled worker", "worker", ["read"], "pi_read"],
-  ] as const)("ACP launch brief respects the tools of a %s", (_description, seat, tools, preferred) => {
-    const { argv, brief } = buildSeatLaunch(seat, { ...PI_COUNCIL, tools }, "seats", []);
-    const scope = seat === "advisor"
-      ? ["REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", `REPO_HARNESS_SEAT_TOOLS=${tools.join(",")}`]
-      : seat === "worker" || seat === "reviewer"
-        ? [`REPO_HARNESS_SEAT=${seat}`]
-        : [];
-    expect(argv.slice(0, UNSET_SEAT.length + scope.length + 2)).toEqual([...UNSET_SEAT, ...scope, ACP_IDLE_ASSIGNMENT, "pi"]);
-    expect(brief).toContain(`Antigravity ACP runtime discipline: prefer Pi bridged tools (${preferred}, and any active Pi batch/code tools`);
-    expect(brief.split("Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.")).toHaveLength(2);
-  });
-
-  test.each([
-    ["Magpie", { ...PI_COUNCIL, model: "magpie/codex/gpt-6.2-sol" }],
-    ["Zai", { ...PI_COUNCIL, model: "zai/glm-5.3-flash" }],
-    ["Pi without a model", { ...PI_COUNCIL, model: null }],
-    ["Claude", { ...PI_COUNCIL, runtime: "claude", model: "opus" }],
-    ["Codex", { ...PI_COUNCIL, runtime: "codex", model: "gpt-6.2-sol" }],
-    ["agy", AGY_ADVISOR],
-  ] as const)("non-ACP %s launch clears the inherited idle TTL and omits ACP guidance", (_description, config) => {
-    const { argv, brief } = buildSeatLaunch("advisor", config, "seats", [], {
-      agy: { executable: "agy", cwd: "/tmp/repo" },
-    });
-    expect(argv.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
-    expect(argv.some(arg => arg.startsWith("PI_ANTIGRAVITY_BINDING_IDLE_MS="))).toBe(false);
-    expect(brief).not.toContain("Antigravity ACP runtime discipline");
-  });
-
   test("Pi reset seats inject REPO_HARNESS_SEAT* with repositoryId while Pi workers export seat/repository without reset-only or edit-scope env", () => {
-    const piOrchestrator = buildSeatLaunch("orchestrator", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net", "tasks", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
-    expect(bare([...piOrchestrator.argv]).slice(0, 7)).toEqual([
+    const piOrchestrator = buildSeatLaunch("orchestrator", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net", "tasks", "gh"], fleet: [] }, "seats", [], { repositoryId: "12345" });
+    expect(bare([...piOrchestrator.argv]).slice(0, 6)).toEqual([
       "REPO_HARNESS_SEAT_EDIT_SCOPE=none",
       "REPO_HARNESS_SEAT=orchestrator",
       "REPO_HARNESS_SEAT_REPOSITORY=12345",
-      "REPO_HARNESS_SEAT_MODEL=antigravity-acp/gemini-4-neon",
+      "REPO_HARNESS_SEAT_MODEL=google-ai-ultra/gemini-4-neon",
       "REPO_HARNESS_SEAT_EFFORT=xhigh",
-      ACP_IDLE_ASSIGNMENT,
       "pi",
     ]);
     expect(values([...piOrchestrator.argv], "--exclude-tools")).toEqual(["ask_user_question"]);
     expect(piOrchestrator.argv).not.toContain("--no-extensions");
     expect(piOrchestrator.brief).toContain("Do not call a blocking question tool");
 
-    const piAdvisor = buildSeatLaunch("advisor", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", [], { repositoryId: "12345", piRoleDirectory: "/tmp/pi-fleet" });
-    expect(bare([...piAdvisor.argv]).slice(0, 9)).toEqual([
+    const piAdvisor = buildSeatLaunch("advisor", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", [], { repositoryId: "12345", piRoleDirectory: "/tmp/pi-fleet" });
+    expect(bare([...piAdvisor.argv]).slice(0, 8)).toEqual([
       "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
       "REPO_HARNESS_SEAT=advisor",
       "REPO_HARNESS_SEAT_TOOLS=read,shell,net",
       "REPO_HARNESS_SEAT_REPOSITORY=12345",
-      "REPO_HARNESS_SEAT_MODEL=antigravity-acp/gemini-4-neon",
+      "REPO_HARNESS_SEAT_MODEL=google-ai-ultra/gemini-4-neon",
       "REPO_HARNESS_SEAT_EFFORT=xhigh",
       "PI_SUBAGENT_EXTRA_AGENT_DIRS=/tmp/pi-fleet",
-      ACP_IDLE_ASSIGNMENT,
       "pi",
     ]);
     expect(piAdvisor.argv.filter(arg => arg === "REPO_HARNESS_SEAT=advisor")).toHaveLength(1);
     expect(values([...piAdvisor.argv], "--exclude-tools")).toEqual([]);
-    const piAdvisorUnlabeled = buildSeatLaunch("advisor", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", []);
-    expect(bare([...piAdvisorUnlabeled.argv]).slice(0, 5)).toEqual([
+    const piAdvisorUnlabeled = buildSeatLaunch("advisor", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["read", "shell", "net"], fleet: [] }, "seats", []);
+    expect(bare([...piAdvisorUnlabeled.argv]).slice(0, 4)).toEqual([
       "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
       "REPO_HARNESS_SEAT=advisor",
       "REPO_HARNESS_SEAT_TOOLS=read,shell,net",
-      ACP_IDLE_ASSIGNMENT,
       "pi",
     ]);
     expect(piAdvisorUnlabeled.argv.some(arg => arg.startsWith("REPO_HARNESS_SEAT_REPOSITORY="))).toBe(false);
-    const piWorker = buildSeatLaunch("worker", { runtime: "pi", model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: [] }, "seats", [], { repositoryId: "12345" });
+    const piWorker = buildSeatLaunch("worker", { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["edit", "read", "shell"], fleet: [] }, "seats", [], { repositoryId: "12345" });
     const workerBare = bare([...piWorker.argv]);
-    expect(workerBare.slice(0, 4)).toEqual(["REPO_HARNESS_SEAT=worker", "REPO_HARNESS_SEAT_REPOSITORY=12345", ACP_IDLE_ASSIGNMENT, "pi"]);
+    expect(workerBare.slice(0, 3)).toEqual(["REPO_HARNESS_SEAT=worker", "REPO_HARNESS_SEAT_REPOSITORY=12345", "pi"]);
     expect(values([...piWorker.argv], "--exclude-tools")).toEqual([]);
     expect(workerBare.some(arg => typeof arg === "string" && /^REPO_HARNESS_SEAT_(?:EDIT_SCOPE|TOOLS|MODEL|EFFORT|STARTED_AT)=/u.test(arg))).toBe(false);
 
@@ -1933,9 +1895,9 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test.skipIf(process.platform === "win32")("Pi role overrides stay private under umask 022", () => {
-    const advisor = PI_ACP_ADVISOR;
+    const advisor = PI_ULTRA_ADVISOR;
     const override = "synthetic/example-private-model";
-    withHome({ ...PI_ACP_SEATS, advisor, pi_sub_agent_models: { explorer: override } }, home => {
+    withHome({ ...PI_ULTRA_SEATS, advisor, pi_sub_agent_models: { explorer: override } }, home => {
       const previousUmask = process.umask(0o022);
       try {
         const directory = String(bare(launch(home, "advisor").argv)[3]).replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
@@ -2098,21 +2060,21 @@ process.stdout.write(${JSON.stringify(list)});
     }));
   });
 
-  test("without a seats section default advisor fails closed when no host is available; explicit Pi ACP and Claude advisors keep fleet and limits", () => {
+  test("without a seats section default advisor fails closed when no host is available; explicit Pi google-ai-ultra and Claude advisors keep fleet and limits", () => {
     withHome(undefined, (home) => {
       const refused = argv(home, "advisor", "--json");
       expect([refused.status, JSON.parse(refused.stderr).error]).toEqual([1, "seat_provider_unavailable"]);
       expect(JSON.parse(refused.stderr).message).toContain("Antigravity is disabled in Hosts");
-      withHome(PI_ACP_SEATS, piHome => {
+      withHome(PI_ULTRA_SEATS, piHome => {
         const advisor = launch(piHome, "advisor");
         expect(advisor.source).toBe("seats");
         expect(advisor.brief).toContain("Collect evidence through your sub-agents: `rh-deep-reasoner`, `rh-explorer`.");
-        expect(bare(advisor.argv).slice(0, 10)).toEqual([
+        expect(bare(advisor.argv).slice(0, 9)).toEqual([
           "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
           "REPO_HARNESS_SEAT=advisor",
-          `REPO_HARNESS_SEAT_TOOLS=${PI_ACP_ADVISOR.tools.join(",")}`,
+          `REPO_HARNESS_SEAT_TOOLS=${PI_ULTRA_ADVISOR.tools.join(",")}`,
           expect.stringMatching(/^PI_SUBAGENT_EXTRA_AGENT_DIRS=/u),
-          ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-neon",
+          "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-neon",
         ]);
         expect(advisor.argv.at(-1)).toBe(advisor.brief);
       });
@@ -2216,7 +2178,7 @@ process.stdout.write(${JSON.stringify(list)});
         expect(withSchedule).toEqual(withoutSchedule);
       });
     }
-    const stored = { ...PI_ACP_SEATS, advisor: { ...PI_ACP_ADVISOR, tools: ["mcp", "net", "read", "shell"] } };
+    const stored = { ...PI_ULTRA_SEATS, advisor: { ...PI_ULTRA_ADVISOR, tools: ["mcp", "net", "read", "shell"] } };
     withHome(stored, home => expect(launch(home, "advisor").source).toBe("seats"));
   });
 
@@ -2585,7 +2547,7 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("a council launch labels its issue and keeps the configured model on all three hosts", () => {
     expect([isWorkerSeat("council"), isReviewSeat("council"), isCouncilSeat("council")]).toEqual([false, false, true]);
-    for (const [runtime, model] of [["pi", "antigravity-acp/gemini-4-carbon"], ["codex", "gpt-6.2-astra"], ["claude", "fable"]] as const) {
+    for (const [runtime, model] of [["pi", "google-ai-ultra/gemini-4-carbon"], ["codex", "gpt-6.2-astra"], ["claude", "fable"]] as const) {
       const council = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime, model, fleet: ["explorer"] };
       withHome({ ...DEFAULT_SEATS_CONFIG, council }, home => withRepository(home, "rh", (_repo, worktree) => {
         writeFileSync(join(home, ".quota-bin", "agy"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
@@ -2609,7 +2571,7 @@ process.stdout.write(${JSON.stringify(list)});
         expect(value.brief).toContain("caller-provided scratch file outside every Git repository and worktree");
         const args = bare(agent(value)) as string[];
         if (runtime === "pi") {
-          expect(args.slice(1, 7)).toEqual([ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-carbon"]);
+          expect(args.slice(1, 6)).toEqual(["pi", "--provider", "google-ai-ultra", "--model", "gemini-4-carbon"]);
           expect(values(args, "--exclude-tools")).toEqual(["edit,write"]);
           expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
             "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
@@ -2731,7 +2693,7 @@ if (cmd === 'tab.new') {
         protocol: 1, kind: "repo-harness.seats.council", dry_run: true, seat: "council", issue: 42, parent: null,
         members: [
           { member: "fable", runtime: "claude", model: "fable", pane_name: "rh-cn-42-fable", tab: "council", out_path: join(councilDir, "issue-42-fable.md") },
-          { member: "carbon", runtime: "pi", model: "antigravity-acp/gemini-4-carbon", pane_name: "rh-cn-42-carbon", tab: "council", out_path: join(councilDir, "issue-42-carbon.md") },
+          { member: "carbon", runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", pane_name: "rh-cn-42-carbon", tab: "council", out_path: join(councilDir, "issue-42-carbon.md") },
         ],
       });
       expect(existsSync(join(scratch, "rh-council"))).toBe(false);
@@ -3167,7 +3129,7 @@ if (cmd === 'tab.new') {
 
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
-      advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "pi" as const, model: "antigravity-acp/gemini-4-neon", effort: "high" as const, tools: ["mcp", "net", "read", "shell"] as const, fleet: [] },
+      advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "pi" as const, model: "google-ai-ultra/gemini-4-neon", effort: "high" as const, tools: ["mcp", "net", "read", "shell"] as const, fleet: [] },
       council: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.2-astra", fleet: [] },
     };
     withHome(seats, (home) => withRepository(home, "rh", (_repo, worktree) => {
@@ -3210,7 +3172,7 @@ if (cmd === 'tab.new') {
       expect(JSON.parse(result.stderr).error).toBe("config_invalid");
     });
     // The refusal names the seat field, not its value (#3244).
-    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: { ...PI_ACP_ADVISOR, model: "Claude Opus" } }, (home) => {
+    withHome({ ...DEFAULT_SEATS_CONFIG, advisor: { ...PI_ULTRA_ADVISOR, model: "Claude Opus" } }, (home) => {
       expect(JSON.parse(argv(home, "worker", "--json").stderr)).toMatchObject({ error: "config_invalid", message: "The seats section of the repo-harness configuration is not valid at seats.advisor.model." });
     });
     withHome({ ...DEFAULT_SEATS_CONFIG, advisor: { ...DEFAULT_SEATS_CONFIG.advisor, model: "Claude Opus" } }, (home) => {
@@ -3270,7 +3232,7 @@ describe("rh seats handoff (#2175)", () => {
       const piNow = new Date();
       const piTranscript = join(home, "pi-transcript.jsonl");
       writeFileSync(piTranscript, `${JSON.stringify({ type: "message", id: "u1", parentId: null, timestamp: piNow.toISOString(), message: { role: "user", content: [{ type: "text", text: "hi" }] } })}\n`);
-      recordSeatSession({ seat: "advisor", repository }, { sessionId: "pi-s", transcriptPath: piTranscript, source: "startup", host: "pi", model: "antigravity-acp/gemini-4-neon", effort: "xhigh" }, piNow);
+      recordSeatSession({ seat: "advisor", repository }, { sessionId: "pi-s", transcriptPath: piTranscript, source: "startup", host: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" }, piNow);
       expect(readSeatSession({ seat: "advisor", repository })).toMatchObject({ host: "pi", sessionId: "pi-s", transcriptPath: piTranscript });
       expect(seatHandoff({ REPO_HARNESS_SEAT: "advisor", REPO_HARNESS_SEAT_REPOSITORY: repository })).toBe(seatResetSteps({ seat: "advisor", repository }, "pi"));
       const piRequest = JSON.parse(readFileSync(join("/tmp/repo-harness-seats", repository, "advisor", "request.json"), "utf8"));
@@ -4612,24 +4574,24 @@ test("rh seats use selects a catalog or Settings-authorized gatekeeper route and
 });
 
 describe("rh seats overrides (#3641)", () => {
-  test("the ACP migration replaces base and override models in one write", () => {
-    const advisor = { ...PI_ACP_ADVISOR, model: "magpie/agy-cli/gemini-4-neon", fleet: [] };
-    withHome({ ...PI_ACP_SEATS, advisor }, home => {
+  test("the google-ai-ultra migration replaces base and override models in one write", () => {
+    const advisor = { ...PI_ULTRA_ADVISOR, model: "magpie/agy-cli/gemini-4-neon", fleet: [] };
+    withHome({ ...PI_ULTRA_SEATS, advisor }, home => {
       const path = join(home, ".repo-harness", "config.json");
       const override = {
         runtime: "pi", model: "magpie/agy-cli/gemini-4-carbon", effort: "medium",
         authorized_at: "2026-11-27T15:30:00.000Z", instruction: "Use Carbon for the advisor",
       };
-      const seats = { ...PI_ACP_SEATS, advisor,
-        worker: { ...PI_ACP_SEATS.worker, runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-argon" },
-        'worker-deep': { ...PI_ACP_SEATS.worker, runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-hydrogen" },
-        'worker-neon': { ...PI_ACP_WORKER_NEON, model: "gemini-app/gemini-neon" },
-        pi_sub_agent_models: { explorer: "magpie/agy-cli/gemini-3.8-flash" },
+      const seats = { ...PI_ULTRA_SEATS, advisor,
+        worker: { ...PI_ULTRA_SEATS.worker, runtime: "pi" as const, model: "antigravity-acp/gemini-4-neon" },
+        'worker-deep': { ...PI_ULTRA_SEATS.worker, runtime: "pi" as const, model: "magpie/agy-cli/gemini-4-hydrogen" },
+        'worker-neon': { ...PI_ULTRA_WORKER_NEON, model: "gemini-app/gemini-neon" },
+        pi_sub_agent_models: { explorer: "antigravity-acp/gemini-4-hydrogen" },
       };
       const legacyConfig = (model: string) => JSON.stringify({ seats, seat_overrides: { advisor: { ...override, model } }, other: true }, null, 2);
       const unsupported = legacyConfig("magpie/agy-cli/claude-opus-5-5");
       writeFileSync(path, unsupported);
-      expect(() => migrateSeatsConfiguration({ HOME: home })).toThrow("No Antigravity ACP model maps to seat_overrides.advisor.model");
+      expect(() => migrateSeatsConfiguration({ HOME: home })).toThrow("No google-ai-ultra model maps to seat_overrides.advisor.model");
       expect(readFileSync(path, "utf8")).toBe(unsupported);
       writeFileSync(path, legacyConfig(override.model));
       const refused = argv(home, "advisor", "--json");
@@ -4637,20 +4599,28 @@ describe("rh seats overrides (#3641)", () => {
       expect(migrateSeatsConfiguration({ HOME: home })).toBe(true);
       const migrated = readFileSync(path, "utf8");
       expect(JSON.parse(migrated)).toEqual(JSON.parse(legacyConfig(override.model)
-        .replaceAll("magpie/agy-cli/", "antigravity-acp/")
-        .replace("gemini-app/gemini-neon", "antigravity-acp/gemini-4-neon")));
+        .replaceAll("magpie/agy-cli/", "google-ai-ultra/")
+        .replaceAll("antigravity-acp/", "google-ai-ultra/")
+        .replace("gemini-app/gemini-neon", "google-ai-ultra/gemini-4-neon")));
       const launched = launch(home, "advisor");
-      expect(bare(launched.argv).slice(0, 11)).toEqual([
+      expect(bare(launched.argv).slice(0, 10)).toEqual([
         "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
         "REPO_HARNESS_SEAT=advisor",
         `REPO_HARNESS_SEAT_TOOLS=${advisor.tools.join(",")}`,
-        ACP_IDLE_ASSIGNMENT, "pi", "--provider", "antigravity-acp", "--model", "gemini-4-carbon", "--thinking", "medium",
+        "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-carbon", "--thinking", "medium",
       ]);
       expect(migrateSeatsConfiguration({ HOME: home })).toBe(false);
       expect(readFileSync(path, "utf8")).toBe(migrated);
       writeFileSync(path, JSON.stringify({ seat_overrides: { advisor: override } }));
       const overrideOnly = argv(home, "advisor", "--json");
       expect(JSON.parse(overrideOnly.stderr)).toMatchObject({ error: "seats_config_migration_required", message: expect.stringContaining("seat_overrides.advisor.model") });
+      const retiredAcp = JSON.stringify({ seats: { ...PI_ULTRA_SEATS,
+        worker: { ...PI_ULTRA_SEATS.worker, runtime: "pi", model: "antigravity-acp/gemini-4-argon" } } });
+      writeFileSync(path, retiredAcp);
+      expect(JSON.parse(argv(home, "advisor", "--json").stderr)).toMatchObject({ error: "seats_config_migration_required",
+        message: "The stored route at seats.worker.model needs a one-shot migration: antigravity-acp/gemini-4-argon uses the retired antigravity-acp Pi provider; Pi reaches Gemini only through google-ai-ultra. Run rh update." });
+      expect(() => migrateSeatsConfiguration({ HOME: home })).toThrow("No google-ai-ultra model maps to seats.worker.model (antigravity-acp/gemini-4-argon)");
+      expect(readFileSync(path, "utf8")).toBe(retiredAcp);
     });
   });
 
@@ -4861,7 +4831,7 @@ describe("advisor tool migration, cross-host edit scope, pointer handoff, and br
       const claudeConfig = seat === "advisor"
         ? { runtime: "claude" as const, model: "opus", advisor_model: null, effort: "high", tools: ["gh", "mcp", "net", "read", "shell"] as const, fleet: [] as const }
         : DEFAULT_SEATS_CONFIG.orchestrator;
-      const piConfig = { ...claudeConfig, runtime: "pi" as const, model: "antigravity-acp/gemini-4-neon", effort: "xhigh" };
+      const piConfig = { ...claudeConfig, runtime: "pi" as const, model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" };
       const codexConfig = { ...claudeConfig, runtime: "codex" as const, model: "gpt-6.2-sol", effort: "high", fleet: [] as const };
       const agyConfig = seat === "advisor" ? AGY_ADVISOR : AGY_ORCHESTRATOR;
 
@@ -5078,11 +5048,11 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     };
     const piMagpieOnly: SeatPoolProbe = {
       ...emptySeatPoolProbe("pi", "available"),
-      piProviders: { zai: "available", magpie: "available", "antigravity-acp": "provider_missing" },
+      piProviders: { zai: "available", magpie: "available", "google-ai-ultra": "provider_missing" },
     };
-    const piAcpOnly: SeatPoolProbe = {
+    const piUltraOnly: SeatPoolProbe = {
       ...emptySeatPoolProbe("pi", "available"),
-      piProviders: { zai: "available", magpie: "provider_missing", "antigravity-acp": "available" },
+      piProviders: { zai: "available", magpie: "provider_missing", "google-ai-ultra": "available" },
     };
 
     // All four hosts detected with Antigravity enabled -> native-first routes across every seat.
@@ -5134,7 +5104,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     expect(SEAT_RECOMMENDED_MODELS["worker-deep"]).toEqual([
       { runtime: "claude", model: "opus" },
       { runtime: "agy", model: "gemini-4-neon-xhigh" },
-      { runtime: "pi", model: "antigravity-acp/gemini-4-neon", effort: "xhigh" },
+      { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" },
       { runtime: "codex", model: "gpt-6.2-astra", effort: "medium" },
     ]);
     const storedSolDeep = decodeSeatsConfig({ ...DEFAULT_SEATS_CONFIG, "worker-deep": DEFAULT_SEATS_CONFIG.worker });
@@ -5295,20 +5265,20 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       rmSync(overrideHome, { recursive: true, force: true });
     }
 
-    // Pi + antigravity-acp only -> Neon/Hydrogen/orchestrator/advisor resolve through antigravity-acp.
-    const acpOnly = resolveDefaultSeats([
+    // Pi + google-ai-ultra only -> Neon/Hydrogen/orchestrator/advisor resolve through google-ai-ultra.
+    const ultraOnly = resolveDefaultSeats([
       emptySeatPoolProbe("claude", "not_installed"),
       emptySeatPoolProbe("codex", "not_installed"),
       emptySeatPoolProbe("agy", "not_installed"),
-      piAcpOnly,
+      piUltraOnly,
     ], { enabledRuntimes: [] });
-    expect(acpOnly.seats.orchestrator).toMatchObject({ runtime: "pi", model: "antigravity-acp/gemini-4-neon" });
-    expect(acpOnly.seats.advisor).toMatchObject({ runtime: "pi", model: "antigravity-acp/gemini-4-neon" });
-    expect(acpOnly.seats.advisor.tools).toContain("gh");
-    expect(acpOnly.seats["worker-neon"]).toMatchObject({ runtime: "pi", model: "antigravity-acp/gemini-4-neon" });
-    expect(acpOnly.seats["worker-light"]).toMatchObject({ runtime: "pi", model: "antigravity-acp/gemini-4-hydrogen" });
-    expect(acpOnly.unavailable.worker).toContain("No detected host can serve");
-    expect(acpOnly.unavailable.reviewer).toContain("No detected host can serve");
+    expect(ultraOnly.seats.orchestrator).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-neon" });
+    expect(ultraOnly.seats.advisor).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-neon" });
+    expect(ultraOnly.seats.advisor.tools).toContain("gh");
+    expect(ultraOnly.seats["worker-neon"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-neon" });
+    expect(ultraOnly.seats["worker-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-hydrogen" });
+    expect(ultraOnly.unavailable.worker).toContain("No detected host can serve");
+    expect(ultraOnly.unavailable.reviewer).toContain("No detected host can serve");
 
     // Claude default advisor fallback also carries gh so advisor-plan/decision posts stay permitted.
     const claudeOnly = resolveDefaultSeats([
@@ -5385,19 +5355,18 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
         // 2) Pi + Magpie only (no claude/codex/agy, no saved seats) -> Codex seats use Pi+Magpie, unauthenticated Z.ai falls through to Magpie, Claude seats fail closed.
         const magpieExtension = join(home, ".pi", "agent", "extensions", "magpie.ts");
         const hookExtension = join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts");
-        const acpPackageDir = join(home, ".pi", "packages", "pi-antigravity-acp-provider");
         mkdirSync(join(home, ".pi", "agent", "extensions"), { recursive: true });
         writeFileSync(magpieExtension, "");
-        const writeFakePi = (opts: { readonly zaiReady: boolean; readonly acpInstalled?: boolean }) => {
-          if (opts.acpInstalled) {
-            mkdirSync(acpPackageDir, { recursive: true });
-            writeFileSync(join(acpPackageDir, "package.json"), JSON.stringify({ name: "pi-antigravity-acp-provider", version: "0.4.0" }));
-          }
+        const writeFakePi = (opts: { readonly zaiReady: boolean; readonly ultraReady?: boolean }) => {
           writeFileSync(join(bin, "pi"), `#!${process.execPath}
 const args = process.argv.slice(2).join(' ');
 if (args === 'list') {
-  console.log(${JSON.stringify(opts.acpInstalled ? `User packages:\n  npm:pi-antigravity-acp-provider@0.4.0\n    ${acpPackageDir}` : "No packages installed.")});
+  console.log("No packages installed.");
   process.exit(0);
+}
+if (args === 'auth check --provider google-ai-ultra --json --no-refresh') {
+  console.log(JSON.stringify(${opts.ultraReady ? "{ status: 'ready', provider: 'google-ai-ultra' }" : "{ status: 'not_ready', provider: 'google-ai-ultra' }"}));
+  process.exit(${opts.ultraReady ? 0 : 1});
 }
 if (args === 'auth check --provider zai --json --no-refresh') {
   console.log(JSON.stringify(${opts.zaiReady ? "{ status: 'ready', provider: 'zai', authType: 'api_key' }" : "{ status: 'not_ready', provider: 'zai', reason: 'credentials_not_configured' }"}));
@@ -5450,18 +5419,19 @@ console.log(JSON.stringify({ terminals: [] }));
         const piLightMissing = runIsolated(["argv", "worker-light", "--json"]);
         expect([piLightMissing.status, JSON.parse(piLightMissing.stderr).error]).toEqual([1, "seat_provider_unavailable"]);
 
-        // Pi with antigravity-acp only: gatekeeper-light passes the installed ACP package path via -e while preserving isolation, and advisor includes gh.
-        writeFakePi({ zaiReady: false, acpInstalled: true });
+        // Pi with google-ai-ultra signed in: gatekeeper-light needs no provider extension, keeps isolation, and advisor includes gh.
+        writeFakePi({ zaiReady: false, ultraReady: true });
         mkdirSync(join(home, ".repo-harness"), { recursive: true });
         writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
           agents: { enabled: ["pi"], uses: { docs: [], review: [] }, default_docs: null },
         }));
-        const piLightAcpReview = runIsolated(["argv", "gatekeeper-light", "--pr", "4031", "--json"]);
-        expect(piLightAcpReview.status, piLightAcpReview.stderr).toBe(0);
-        const piLightAcpArgs = bare(JSON.parse(piLightAcpReview.stdout).argv);
-        expect(piLightAcpArgs).toContain("antigravity-acp");
-        expect(piLightAcpArgs).toEqual(expect.arrayContaining([
-          "--no-extensions", "-e", hookExtension, "-e", acpPackageDir,
+        const piLightUltraReview = runIsolated(["argv", "gatekeeper-light", "--pr", "4031", "--json"]);
+        expect(piLightUltraReview.status, piLightUltraReview.stderr).toBe(0);
+        const piLightUltraArgs = bare(JSON.parse(piLightUltraReview.stdout).argv);
+        expect(piLightUltraArgs).toContain("google-ai-ultra");
+        expect(piLightUltraArgs.filter(arg => arg === "-e")).toHaveLength(1);
+        expect(piLightUltraArgs).toEqual(expect.arrayContaining([
+          "--no-extensions", "-e", hookExtension,
           "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp",
         ]));
         const piAdvisor = runIsolated(["argv", "advisor", "--json"]);
@@ -5474,7 +5444,7 @@ console.log(JSON.stringify({ terminals: [] }));
         })).not.toThrow();
 
         // Active owner overrides with absent config.seats apply to DEFAULT_SEATS_CONFIG, not detected defaults:
-        // (a) Claude worker-neon override keeps agy preset tools/empty fleet when Pi ACP is detected.
+        // (a) Claude worker-neon override keeps agy preset tools/empty fleet when Pi google-ai-ultra is detected.
         // (b) Pi advisor override succeeds when Claude is detected (no seat_tool_not_allowed), and Claude default advisor carries gh.
         writeFileSync(join(bin, "claude"), `#!${process.execPath}
 const args = process.argv.slice(2).join(' ');
@@ -5505,7 +5475,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
           agents: { enabled: ["claude", "pi"], uses: { docs: [], review: [] }, default_docs: null },
           seat_overrides: {
-            advisor: { runtime: "pi", model: "antigravity-acp/gemini-4-neon", effort: "high", authorized_at: "2026-12-06T00:00:00.000Z", instruction: "Use Pi advisor" },
+            advisor: { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "high", authorized_at: "2026-12-06T00:00:00.000Z", instruction: "Use Pi advisor" },
             "worker-neon": { runtime: "claude", model: "sonnet", effort: "high", authorized_at: "2026-12-06T00:00:00.000Z", instruction: "Use Claude worker-neon" },
           },
         }));
@@ -5570,9 +5540,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       mkdirSync(bin, { recursive: true });
       const gitBin = Bun.which("git");
       if (gitBin !== null) symlinkSync(gitBin, join(bin, "git"));
-      const acpPackageDir = join(home, ".pi", "packages", "pi-antigravity-acp-provider");
-      mkdirSync(acpPackageDir, { recursive: true });
-      writeFileSync(join(acpPackageDir, "package.json"), JSON.stringify({ name: "pi-antigravity-acp-provider", version: "0.4.0" }));
       mkdirSync(join(home, ".pi", "agent"), { recursive: true });
       writeFileSync(join(home, ".pi", "agent", "settings.json"), JSON.stringify({ shellPath: stubShell(home, "good-shell", GOOD_PROBE_OUTPUT) }));
       writeFileSync(join(bin, "claude"), `#!${process.execPath}
@@ -5602,7 +5569,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       writeFileSync(join(bin, "pi"), `#!${process.execPath}
 const args = process.argv.slice(2).join(' ');
 if (args === 'list') {
-  console.log(${JSON.stringify(`User packages:\n  npm:pi-antigravity-acp-provider@0.4.0\n    ${acpPackageDir}`)});
+  console.log("No packages installed.");
+  process.exit(0);
+}
+if (args === 'auth check --provider google-ai-ultra --json --no-refresh') {
+  console.log(JSON.stringify({ status: 'ready', provider: 'google-ai-ultra' }));
   process.exit(0);
 }
 if (args === 'auth check --provider zai --json --no-refresh') {
@@ -5641,7 +5612,7 @@ process.exit(0);
         expect(added.status, added.stderr).toBe(0);
         const afterAdd = JSON.parse(readFileSync(configPath, "utf8")).seats;
         expect(afterAdd.advisor).toMatchObject({ runtime: "claude", model: "opus" });
-        expect(afterAdd["worker-neon"]).toMatchObject({ runtime: "pi", model: "antigravity-acp/gemini-4-neon" });
+        expect(afterAdd["worker-neon"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-neon" });
         expect(afterAdd.custom["worker-extra"]).toMatchObject({ runtime: "claude", model: "opus" });
 
         const advisorArgv = runIsolated(["argv", "advisor", "--json"]);
@@ -5655,7 +5626,7 @@ process.exit(0);
         const afterSet = JSON.parse(readFileSync(configPath, "utf8")).seats;
         expect(afterSet.worker).toMatchObject({ runtime: "claude", model: "opus" });
         expect(afterSet.advisor).toMatchObject({ runtime: "claude", model: "opus" });
-        expect(afterSet["worker-neon"]).toMatchObject({ runtime: "pi", model: "antigravity-acp/gemini-4-neon" });
+        expect(afterSet["worker-neon"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-neon" });
       });
     } finally {
       rmSync(home, { recursive: true, force: true });
@@ -5954,7 +5925,7 @@ process.exit(0);
 
 describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
   const claudeWorker = { runtime: "claude" as const, model: "opus", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] };
-  const piWorker = { runtime: "pi" as const, model: "antigravity-acp/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] };
+  const piWorker = { runtime: "pi" as const, model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] };
   const codexWorker = { runtime: "codex" as const, model: "gpt-6.2-sol", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] };
   const agyOpts = { agy: { executable: "/usr/local/bin/agy", cwd: "/tmp/repo" } };
   const startedAtMs = 1_760_000_000_000;
@@ -6074,7 +6045,7 @@ describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
             chatgpt: { state: "unknown", remaining: null, mode: "unknown", credits: "off" },
             agy_gemini: { state: "unknown", remaining: null },
             agy_other: { state: "unknown", remaining: null },
-            antigravity_acp: { state: "unknown", remaining: null },
+            google_ai_ultra: { state: "unknown", remaining: null },
             gemini_app: { state: "unknown", remaining: null },
           },
         },
