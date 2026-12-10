@@ -373,8 +373,8 @@ describe('publication merge execution', () => {
   }, 120_000);
 
   test('a refused --head value never reaches the lifecycle index', () => {
-    // A 64-hex value has the shape of a hex secret; the selection validator refuses it before any provider call.
-    const typed = 'b'.repeat(64);
+    // A 63-hex value is no Git object id but has the shape of a hex secret; the selection validator refuses it before any provider call.
+    const typed = 'b'.repeat(63);
     const run = mergeCli(passingScenario(), typed);
     expect(run.document).toMatchObject({ ok: false, exit_code: 4, error: 'invalid_selection' });
     const index = readFileSync(run.index, 'utf8');
@@ -621,14 +621,14 @@ describe('publication merge checks the policy in the merge result of a head behi
   // Two valid subtrees that differ from the base and from each other; an empty coverage block declares no rule.
   const POLICY_TIP = policy({ merge_gate: { enabled: true }, publication: { acceptance_merge: 'on', required_check_coverage: {} } });
   const POLICY_PR = policy({ merge_gate: { enabled: true }, publication: { acceptance_merge: 'on', required_check_coverage: { protected_paths: [] } } });
-  let remote: string;
-  let base: string;
-  const shas: Record<'unrelatedTip' | 'policyTip' | 'cleanHead' | 'policyHead', string> = { unrelatedTip: '', policyTip: '', cleanHead: '', policyHead: '' };
-  beforeAll(() => {
-    const work = join(scratch, 'behind-work');
-    remote = join(scratch, 'behind-remote.git');
+  type Tip = 'unrelatedTip' | 'policyTip';
+  type Head = 'cleanHead' | 'policyHead';
+  interface BehindRepo { readonly format: 'sha1' | 'sha256'; readonly remote: string; readonly base: string; readonly shas: Readonly<Record<Tip | Head, string>> }
+  const build = (format: BehindRepo['format']): BehindRepo => {
+    const work = join(scratch, `behind-work-${format}`);
+    const remote = join(scratch, `behind-remote-${format}.git`);
     mkdirSync(join(work, '.ai/harness'), { recursive: true });
-    git(work, 'init', '-q', '-b', 'main');
+    git(work, 'init', '-q', `--object-format=${format}`, '-b', 'main');
     const commit = (file: string, text: string) => {
       writeFileSync(join(work, file), text);
       git(work, 'add', file);
@@ -636,32 +636,37 @@ describe('publication merge checks the policy in the merge result of a head behi
       return git(work, 'rev-parse', 'HEAD');
     };
     commit('a.txt', 'a\n');
-    base = commit('.ai/harness/policy.json', POLICY_ON);
-    shas.unrelatedTip = commit('c.txt', 'c\n');
+    const base = commit('.ai/harness/policy.json', POLICY_ON);
+    const unrelatedTip = commit('c.txt', 'c\n');
     git(work, 'reset', '-q', '--hard', base);
-    shas.policyTip = commit('.ai/harness/policy.json', POLICY_TIP);
+    const policyTip = commit('.ai/harness/policy.json', POLICY_TIP);
     git(work, 'reset', '-q', '--hard', base);
-    shas.cleanHead = commit('a.txt', 'changed\n');
+    const cleanHead = commit('a.txt', 'changed\n');
     git(work, 'reset', '-q', '--hard', base);
-    shas.policyHead = commit('.ai/harness/policy.json', POLICY_PR);
+    const policyHead = commit('.ai/harness/policy.json', POLICY_PR);
+    const shas = { unrelatedTip, policyTip, cleanHead, policyHead };
     for (const [name, sha] of Object.entries(shas)) git(work, 'branch', name, sha);
     git(scratch, 'clone', '-q', '--bare', work, remote);
-  });
-  const run = (tip: 'unrelatedTip' | 'policyTip', head: 'cleanHead' | 'policyHead') => {
-    git(remote, 'update-ref', 'refs/heads/main', shas[tip]);
-    git(remote, 'update-ref', `refs/pull/${PR}/head`, shas[head]);
+    return { format, remote, base, shas };
+  };
+  let sha1: BehindRepo;
+  let sha256: BehindRepo;
+  beforeAll(() => { sha1 = build('sha1'); sha256 = build('sha256'); });
+  const run = (tip: Tip, head: Head, repo = sha1, overrides: Partial<PublicationMergeScenario> = {}) => {
+    git(repo.remote, 'update-ref', 'refs/heads/main', repo.shas[tip]);
+    git(repo.remote, 'update-ref', `refs/pull/${PR}/head`, repo.shas[head]);
     const root = join(scratch, `behind-root-${checkoutRoots++}`);
     mkdirSync(root);
-    git(root, 'init', '-q');
-    git(root, 'remote', 'add', 'origin', remote);
-    const scenario = passingScenario({ head: shas[head], base, liveTip: shas[tip], headBehindTip: true, parents: [base],
-      policyAt: { [shas[tip]]: tip === 'policyTip' ? POLICY_TIP : POLICY_ON } });
-    return mergeInProcessAt(root, scenario, { readbackWait: () => {}, readbackNow: () => 0, head: shas[head], base });
+    git(root, 'init', '-q', `--object-format=${repo.format}`);
+    git(root, 'remote', 'add', 'origin', repo.remote);
+    const scenario = passingScenario({ head: repo.shas[head], base: repo.base, liveTip: repo.shas[tip], headBehindTip: true, parents: [repo.base],
+      policyAt: { [repo.shas[tip]]: tip === 'policyTip' ? POLICY_TIP : POLICY_ON }, ...overrides });
+    return mergeInProcessAt(root, scenario, { readbackWait: () => {}, readbackNow: () => 0, head: repo.shas[head], base: repo.base });
   };
 
   test('a head that does not touch the policy merges after main changed the publication subtree', () => {
     const { result, mutations } = run('policyTip', 'cleanHead');
-    expect(result).toMatchObject({ exit_code: 0, document: { policy_ref: shas.policyTip, base_sha: base } });
+    expect(result).toMatchObject({ exit_code: 0, document: { policy_ref: sha1.shas.policyTip, base_sha: sha1.base } });
     expect(mutations).toHaveLength(1);
   });
 
@@ -673,5 +678,18 @@ describe('publication merge checks the policy in the merge result of a head behi
     expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'publication_policy_changed_in_pr' });
     expect(failureOf(result).message).toContain(message);
     expect(mutations).toHaveLength(0);
+  });
+
+  test.each([
+    ['a success response', 'ok'],
+    ['an error response proven by readback', 'internal_error'],
+  ] as const)('a SHA-256 repository merges a head behind main after %s', (_label, merge) => {
+    const repo = sha256;
+    const mergeCommit = 'c'.repeat(64);
+    expect(repo.base).toHaveLength(64);
+    const { result, mutations } = run('policyTip', 'cleanHead', repo, { mergeCommit, merge });
+    expect(result).toMatchObject({ exit_code: 0, document: { head_sha: repo.shas.cleanHead, base_sha: repo.base, policy_ref: repo.shas.policyTip,
+      merge_commit_sha: mergeCommit, parent_sha: repo.base, revert: `git revert ${mergeCommit}` } });
+    expect(mutations).toHaveLength(1);
   });
 });

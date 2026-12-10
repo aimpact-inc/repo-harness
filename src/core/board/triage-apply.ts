@@ -1,3 +1,4 @@
+import { GIT_OID_PREFIX_SOURCE } from '../evidence/git-oid';
 import { isAutopilotEnabled, type AutopilotStateV1 } from './autopilot';
 import { ISSUE_FLOW_WORKER_LIMIT } from './desk';
 import { GITHUB_REPOSITORY } from './github-repository';
@@ -15,6 +16,8 @@ import {
   positiveInt,
   validateTriageSplitRedLines,
 } from './triage-manifest-validation';
+
+const BASELINE = new RegExp(String.raw`^\S+@${GIT_OID_PREFIX_SOURCE}$`, 'u');
 
 export const TRIAGE_MANIFEST_SCHEMA_VERSION = 'repo-harness.triage-manifest/v1' as const;
 export const DEFAULT_MAX_PARALLEL_WRITERS = 5;
@@ -105,7 +108,7 @@ export function decodeTriageManifest(value: unknown): TriageManifestV1 {
   const coordinator = nonEmptyString(value.coordinator, 'coordinator', fail);
   if (commentId(coordinator) === null) fail('coordinator must be a GitHub comment URL');
   const baseline = nonEmptyString(value.baseline, 'baseline', fail);
-  if (!/^\S+@[0-9a-f]{7,40}$/u.test(baseline)) fail('baseline must be <branch>@<sha>');
+  if (!BASELINE.test(baseline)) fail('baseline must be <branch>@<sha>');
   const optionalCommentField = (key: 'supersedes' | 'adopts'): string | null | undefined => {
     const raw = value[key];
     if (raw === null) return null;

@@ -6,6 +6,7 @@
 // failure message, stack trace or CI path. The strict decoder serves the server
 // before it sends and the browser before it renders.
 
+import { GIT_OID_PATTERN } from '../evidence/git-oid';
 import { decodeReaders } from '../evidence/decode-readers';
 import { CAPABILITY_ID, TEST_FILE, testRunCommand, TEXT_LIMIT, type TestFileResultV1, type TestProjectionFileV1 } from '../ci/test-report';
 import { isPublicDevActivityText } from '../public-projections/public-text';
@@ -57,7 +58,6 @@ export interface TestsSnapshotV1 {
 }
 
 const REPOSITORY_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const COMMIT = /^[0-9a-f]{40}$/u;
 /** GitHub's timestamp form; the collector checks a run's `created_at` with it before any download. */
 export const TESTS_ISO_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/u;
 const CONCLUSION = /^[a-z_]{1,32}$/u;
@@ -90,7 +90,7 @@ export function decodeTestsSnapshot(value: unknown): TestsSnapshotV1 {
   const run = obj(root.run, ['id', 'attempt', 'head_sha', 'created_at', 'conclusion', 'channel'], 'run');
   whole(run.id, 'run id', 1);
   whole(run.attempt, 'run attempt', 1);
-  match(run.head_sha, COMMIT, 'run head_sha');
+  match(run.head_sha, GIT_OID_PATTERN, 'run head_sha');
   match(run.created_at, TESTS_ISO_TIME, 'run created_at');
   if (run.conclusion !== null) match(run.conclusion, CONCLUSION, 'run conclusion');
   if (run.channel !== TESTS_CHANNEL) fail('run channel');

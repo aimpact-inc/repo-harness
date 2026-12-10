@@ -626,6 +626,8 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   const agyPr = pr(1, { head_sha: FIX, gatekeeper_review: gatekeeperReview(agyRead, agyCarried), second_review: secondReview(agyRead, 'dual', ['src/a.ts']), carried_fix_confined: true });
   const agyRecord = agyRead.comments.comments[1]!;
   expect(parseAcceptanceRecord(agyRecord)?.[0]).toMatchObject({ harness: 'agy', model: models.agy, seat: 'gatekeeper' });
+  // A SHA-256 repository records a 64-hex subject.
+  expect(parseAcceptanceRecord(record('f'.repeat(64), 'pi (gpt-6.1-sol)', 'PASS'))?.[0]).toMatchObject({ subject_sha: 'f'.repeat(64), verdict: 'PASS' });
   expect(seatsOf(plan([agyPr], agyRead.comments, [], nativeGatekeeperRoute())[0])).toEqual(['reviewer']);
   expect(view(FIX, [...agyPass, ['claude', FIX, 2, 'PASS']])).toEqual(['pass', 'recorded', 'accepted']);
   // The reviewer's round-2 PASS of the fix head meets the dual rule with the carried row only when the delta touches no I1/I2 path.

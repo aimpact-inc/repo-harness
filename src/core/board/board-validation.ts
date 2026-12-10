@@ -1,9 +1,12 @@
+import { GIT_OID_PREFIX_SOURCE } from '../evidence/git-oid';
 import { GITHUB_REPOSITORY } from './github-repository';
 import { isMergePark } from './merge';
 import { parseSeatSubstitution } from './seat-routing';
 import type { BoardGatekeeperReviewV1, BoardSecondReviewV1 } from './review-rules';
 import type { BoardAcceptanceMergeV1, BoardItemV1, BoardPullRequestV1, BoardV1 } from './board';
 import { AdvisorPlanBlockError, decodeAdvisorPlanBlockValue } from './source';
+
+const HEAD_SHA = new RegExp(`^${GIT_OID_PREFIX_SOURCE}$`, 'u');
 
 const SECOND_REVIEWS: ReadonlySet<unknown> = new Set<BoardSecondReviewV1>(['not_required', 'pending', 'recorded']);
 
@@ -26,7 +29,7 @@ function isIssueClaim(value: unknown): boolean {
 
 function isWriterCompletion(value: unknown): boolean {
   return value === null || (isBoardRecord(value) && Number.isSafeInteger(value.pr) && (value.pr as number) > 0
-    && typeof value.head_sha === 'string' && /^[0-9a-f]{7,40}$/u.test(value.head_sha)
+    && typeof value.head_sha === 'string' && HEAD_SHA.test(value.head_sha)
     && (value.branch === null || typeof value.branch === 'string'));
 }
 

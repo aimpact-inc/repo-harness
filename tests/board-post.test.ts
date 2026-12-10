@@ -168,6 +168,10 @@ describe('each kind renders one comment that its own parser reads back with the 
     expect(body.split('\n')[0]).toBe(ACCEPTANCE_DISPOSITION_HEADER);
     expect(parseAcceptanceDisposition({ url: DECISION, created_at: '2026-11-16T10:00:00Z', author_association: 'OWNER', body }))
       .toEqual({ record: '3', subject_sha: SHA, findings: ['r1-01', 'r1-02'] });
+    const sha256 = 'e'.repeat(64);
+    const sha256Body = renderPostBody(decodePostFields('disposition', { ...DISPOSITION_FIELDS, subject: sha256 }));
+    expect(parseAcceptanceDisposition({ url: DECISION, created_at: '2026-11-16T10:00:00Z', author_association: 'OWNER', body: sha256Body })?.subject_sha)
+      .toBe(sha256);
   });
 
   test('question: the open question reader finds it, so the board counts it as unanswered', () => {
@@ -276,12 +280,12 @@ describe('a field that the template does not name, a missing field and a wrong t
     expect(refusal('release', { reason: 'go', category: 'high_security_uncertain' })).toBe('board_post_fields_invalid: subject: category and subject must be provided together');
     expect(refusal('release', { reason: 'go', subject: SHA })).toBe('board_post_fields_invalid: category: category and subject must be provided together');
     expect(refusal('release', { reason: 'go', category: 'invalid_park', subject: SHA })).toBe('board_post_fields_invalid: category: expected one of high_security_uncertain, deployment_request, owner_question');
-    expect(refusal('release', { reason: 'go', category: 'deployment_request', subject: 'none' })).toBe('board_post_fields_invalid: subject: not a 40-hex subject sha');
-    expect(refusal('release', { reason: 'go', category: 'deployment_request', subject: 'abc1234' })).toBe('board_post_fields_invalid: subject: not a 40-hex subject sha');
+    expect(refusal('release', { reason: 'go', category: 'deployment_request', subject: 'none' })).toBe('board_post_fields_invalid: subject: not a full subject sha');
+    expect(refusal('release', { reason: 'go', category: 'deployment_request', subject: 'abc1234' })).toBe('board_post_fields_invalid: subject: not a full subject sha');
     expect(refusal('hold', { reason: 7 })).toBe('board_post_fields_invalid: reason: not a string');
     expect(refusal('hold', { reason: 'two\nlines' })).toBe('board_post_fields_invalid: reason: holds a line break; each field is one line');
     expect(refusal('hold', { reason: 'stop', issues: [0] })).toBe('board_post_fields_invalid: issues: not a list of issue numbers');
-    expect(refusal('disposition', { ...DISPOSITION_FIELDS, subject: 'abc' })).toBe('board_post_fields_invalid: subject: not a 40-hex subject sha');
+    expect(refusal('disposition', { ...DISPOSITION_FIELDS, subject: 'abc' })).toBe('board_post_fields_invalid: subject: not a full subject sha');
     expect(refusal('disposition', { ...DISPOSITION_FIELDS, findings: [] })).toBe('board_post_fields_invalid: findings: not a non-empty list of finding ids, none with a comma');
     // The parser splits the line on commas, so a comma inside one id would become two findings.
     expect(refusal('disposition', { ...DISPOSITION_FIELDS, findings: ['r1-01,r1-02'] }))
