@@ -556,6 +556,8 @@ function Batch3BTestRoot() {
               loading={!setupReady()}
               failedReason={null}
               refreshFailed={false}
+              repository={{ id: REPO_ID, label: "repo-harness" }}
+              staleRegistrations={1}
               origin={null}
               refreshTick={0}
               agentsForm={agentsForm}
@@ -565,6 +567,7 @@ function Batch3BTestRoot() {
               initialReportingHosts={[{ host: "claude", state: "configured", preset: "follow" }]}
               initialAcpStatus={SAMPLE_ACP}
               initialBotAccess={SAMPLE_BOT_ACCESS}
+              initialDocumentationLanguage="zh-CN"
             />
           </If>
 
@@ -578,7 +581,6 @@ function Batch3BTestRoot() {
               repositoriesError={null}
               origin={null}
               refreshTick={0}
-              onSelectRepo={() => {}}
               onOpen={handleOpen}
               initialParents={{ state: "ok", list: SAMPLE_PARENTS }}
               initialSeats={

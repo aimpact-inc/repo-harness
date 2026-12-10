@@ -4,21 +4,19 @@ import {
   type DevActivityItem,
   type DevActivitySnapshotV2,
 } from "@rh/core/dev-activity/types";
+import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import type { WorkspaceLocation } from "../../api/location";
 import {
   ageWords,
   attentionItem,
   failedSources,
-  fetchCiRepairs,
   fetchExecution,
   itemOwner,
   ownerAgents,
   repositoryLabel,
-  truncatedCategories,
-  type CiRepairsRead,
   type ExecutionRead,
 } from "../../api/reads";
-import { t } from "../../i18n";
+import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import {
   Alert,
@@ -41,11 +39,29 @@ import {
 import { CommandLine } from "../../components/CommandLine";
 import { ExternalLink } from "../../components/ExternalLink";
 import { Mascot } from "../../components/Mascot";
-import { StatusMark } from "../../components/StatusMark";
+import { StatusMark, type StatusTone } from "../../components/StatusMark";
+import {
+  fetchArchitectureMap,
+  type ArchitectureMapRead,
+  type ArchitectureMapReader,
+} from "../architecture/architecture-api";
+import { archctxCode, modulesLayerView } from "../architecture/architecture-map-layers";
+import { readySetup } from "../setup/SetupSections";
 
 const WAITING_PREVIEW = 5;
 const CONTINUE_PREVIEW = 4;
-const TODAY_PREVIEW = 3;
+/** The stages in which an item can stop; shipped work is done. */
+const MOVING_COLUMNS: ReadonlySet<DevActivityItem["column"]> = new Set([
+  "building",
+  "verifying",
+  "ready_to_merge",
+]);
+
+export type ExecutionReader = (
+  origin: string,
+  repositoryId: string,
+  signal: AbortSignal,
+) => Promise<ExecutionRead>;
 
 function greetingKey(now: number): "home.greeting.morning" | "home.greeting.afternoon" | "home.greeting.evening" {
   const hour = new Date(now).getHours();
@@ -74,24 +90,200 @@ function itemWhere(
   return [repositoryLabel(snapshot.repositories, repositoryId), subject].filter(Boolean).join(" · ");
 }
 
-function githubGaps(snapshot: DevActivitySnapshotV2) {
-  const github = snapshot.repositories.filter((r) => r.github !== null);
-  const failed = github.filter((r) => failedSources(r).some((s) => s.kind === "github"));
-  const mergedDropped = github.filter((r) =>
-    r.sources.some((s) => s.kind === "github" && (truncatedCategories(s)?.includes("merged") ?? false)),
+/** One summary line: what the page behind it shows now. */
+interface SummaryLine {
+  readonly tone: StatusTone;
+  readonly value: string;
+  readonly detail: string | null;
+}
+
+function SummaryRow(props: {
+  readonly id: string;
+  readonly line: SummaryLine;
+  readonly page: OperatorMessageKey;
+  readonly onOpen: () => void;
+}) {
+  return (
+    <View testID={`home-summary-${props.id}`}>
+      <View class="py-2.5 flex-row flex-wrap items-center justify-between gap-3">
+        <View class="flex-row items-start gap-2.5 flex-1 min-w-60">
+          <View class="pt-0.5">
+            <StatusMark tone={props.line.tone} />
+          </View>
+          <View class="flex-1 min-w-0 gap-0.5">
+            <Text class="text-sm font-medium text-strong">{props.line.value}</Text>
+            <If when={props.line.detail}>
+              {(detail) => <Text class="text-xs text-muted-foreground">{detail()}</Text>}
+            </If>
+          </View>
+        </View>
+        <Button testID={`home-summary-${props.id}-open`} size="sm" variant="ghost" onPress={props.onOpen}>
+          {t(props.page)}
+        </Button>
+      </View>
+      <Separator />
+    </View>
   );
+}
+
+/** The environment line: the setup checks that need repair, from the setup snapshot of the Environment page. */
+function environmentLine(
+  snapshot: SetupSnapshotV2 | null,
+  loading: boolean,
+  failedReason: string | null,
+  now: number,
+): SummaryLine {
+  const ready = readySetup(snapshot);
+  if (ready === null) {
+    if (failedReason === null || loading) {
+      return { tone: "muted", value: t("setup.pending.title"), detail: null };
+    }
+    const reason = t("home.summary.reason", {
+      reason: t(`setup.reason.${failedReason}` as OperatorMessageKey),
+    });
+    const collected = snapshot?.collected_at ?? null;
+    return {
+      tone: "warning",
+      value: t("setup.failed.title"),
+      detail: collected ? `${reason} · ${t("setup.stale.title", { age: ageWords(collected, now) })}` : reason,
+    };
+  }
+  const count = ready.checks.length;
   return {
-    github,
-    failed,
-    mergedDropped,
-    allFailed: github.length > 0 && failed.length === github.length,
+    tone: ready.checks.some((check) => check.status === "fail")
+      ? "destructive"
+      : count > 0
+        ? "warning"
+        : "success",
+    value:
+      count === 0
+        ? t("setup.agents.clear")
+        : count === 1
+          ? t("setup.agents.attentionOne")
+          : t("setup.agents.attention", { count }),
+    detail:
+      ready.status !== "stale"
+        ? null
+        : ready.collected_at
+          ? t("setup.stale.title", { age: ageWords(ready.collected_at, now) })
+          : t("setup.stale.titleUnknown"),
+  };
+}
+
+/** The architecture line: what today's commits changed in the current repository, from the map's changes layer. */
+function architectureLine(
+  repositoryId: string | null,
+  read: ArchitectureMapRead | null,
+  where: string | null,
+  now: number,
+): SummaryLine {
+  if (repositoryId === null) return { tone: "muted", value: t("repository.select"), detail: null };
+  if (read === null) return { tone: "muted", value: t("home.summary.reading"), detail: where };
+  if (read.state !== "ok") {
+    return {
+      tone: read.reason === "architecture_map_pending" ? "muted" : "warning",
+      value: t(
+        `architecture.map.unavailable.${read.reason}` as OperatorMessageKey,
+        read.reason === "archctx_error" ? { code: archctxCode(read) } : undefined,
+      ),
+      detail: where,
+    };
+  }
+  const { map } = read;
+  const detail = [where, ageWords(map.collected_at, now)].filter(Boolean).join(" · ");
+  const changes = map.layers.changes;
+  if (changes.state !== "ok") {
+    return {
+      tone: "warning",
+      value:
+        changes.reason === "archctx_error"
+          ? t("architecture.layer.changes.archctx_error", { code: archctxCode(changes) })
+          : t(`architecture.layer.changes.${changes.reason}` as OperatorMessageKey),
+      detail,
+    };
+  }
+  const commits = changes.commits.length;
+  const modules = [...modulesLayerView(map, "changes").marks.values()].filter(
+    (mark) => mark.tone === "change",
+  ).length;
+  return {
+    tone: commits > 0 ? "info" : "success",
+    value:
+      commits === 0
+        ? t("home.summary.architecture.none")
+        : t("home.summary.architecture.changed", { commits, modules }),
+    detail,
+  };
+}
+
+/** The progress line: the item that has stayed longest in its stage (of the items with a stage time). The Today card counts the failed checks. */
+function progressLine(snapshot: DevActivitySnapshotV2, now: number): SummaryLine {
+  if (snapshot.status === "unavailable") {
+    return { tone: "warning", value: t("board.unavailable.title"), detail: t("board.unavailable.body") };
+  }
+  const visible = snapshot.items.filter((item) => item.hidden === null);
+  const stuck = visible
+    .filter(
+      (item): item is DevActivityItem & { readonly column_since: string } =>
+        MOVING_COLUMNS.has(item.column) && item.column_since !== null,
+    )
+    .sort((a, b) => parseTime(a.column_since) - parseTime(b.column_since) || (a.id < b.id ? -1 : 1))[0];
+  if (stuck === undefined) {
+    return { tone: "success", value: t("home.summary.progress.clear"), detail: null };
+  }
+  return {
+    tone: "info",
+    value: stuck.title,
+    detail: [
+      t("home.summary.progress.stuck", {
+        column: t(`column.${stuck.column}`),
+        age: ageWords(stuck.column_since, now),
+      }),
+      itemWhere(snapshot, stuck, stuck.repository_id),
+    ]
+      .filter(Boolean)
+      .join(" · "),
+  };
+}
+
+/** The number of visible items in each stage, in stage order. */
+export function stageCounts(
+  snapshot: DevActivitySnapshotV2,
+): readonly { readonly column: DevActivityItem["column"]; readonly count: number }[] {
+  return DEV_ACTIVITY_COLUMNS.map((column) => ({
+    column,
+    count: snapshot.items.filter((item) => item.hidden === null && item.column === column).length,
+  }));
+}
+
+/**
+ * The Today card figures from the Dev Activity snapshot: the PRs merged since local midnight and the open PRs whose
+ * checks failed. Null when every repository with a GitHub remote has a failed GitHub source, because then both
+ * figures are unknown.
+ */
+export function todayCounts(
+  snapshot: DevActivitySnapshotV2,
+  now: number,
+): { readonly merged: number; readonly failed: number } | null {
+  const github = snapshot.repositories.filter((r) => r.github !== null);
+  const failedGithub = github.filter((r) => failedSources(r).some((s) => s.kind === "github"));
+  if (github.length > 0 && failedGithub.length === github.length) return null;
+  const since = startOfToday(now);
+  return {
+    merged: snapshot.items.filter(
+      (item) => item.pull_request?.state === "merged" && parseTime(item.pull_request.merged_at) >= since,
+    ).length,
+    failed: snapshot.items.filter(
+      (item) =>
+        item.hidden === null && item.pull_request?.state === "open" && item.pull_request.ci === "failure",
+    ).length,
   };
 }
 
 /** One figure of the Today card: its name, its value, a hairline under it. */
-function TodayRow(props: { readonly label: string; readonly value: string }) {
+function TodayRow(props: { readonly id: string; readonly label: string; readonly value: string }) {
   return (
-    <View>
+    <View testID={`home-today-${props.id}`}>
       <View class="flex-row items-baseline justify-between gap-4 py-2">
         <Text class="text-sm text-muted-foreground">{props.label}</Text>
         <Text class="shrink text-sm text-strong">{props.value}</Text>
@@ -104,16 +296,34 @@ function TodayRow(props: { readonly label: string; readonly value: string }) {
 export interface HomePageProps {
   readonly devActivity: DevActivitySnapshotV2 | null;
   readonly devActivityError: string | null;
+  readonly setup: SetupSnapshotV2 | null;
+  readonly setupLoading: boolean;
+  readonly setupFailedReason: string | null;
+  /** The repository of the title bar's switch; the architecture line reads its map. */
+  readonly repositoryId: string | null;
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly onNavigate: (next: WorkspaceLocation) => void;
+  readonly readExecution?: ExecutionReader;
+  readonly readArchitectureMap?: ArchitectureMapReader;
 }
 
+/**
+ * The summary of the console's two cores, then the items that wait on the user
+ * (oldest wait first, so the preview starts with the longest waits) and the
+ * work that continues, then the stage counts and the Today card at the bottom.
+ * The summary has three lines: the environment (setup checks to repair), the
+ * architecture (today's changes of the current repository) and the progress
+ * (where work stays). The page reads Dev Activity, the setup snapshot, the
+ * architecture map cache and the execution state, and no other data.
+ */
 export function HomePage(props: HomePageProps) {
   const waitingExpanded = signal(false);
   const continueExpanded = signal(false);
-  const repairs = signal<readonly CiRepairsRead[] | null>(null);
   const executions = signal<readonly ExecutionRead[] | null>(null);
+  const mapRead = signal<ArchitectureMapRead | null>(null);
+  const readExecution = props.readExecution ?? fetchExecution;
+  const readArchitectureMap = props.readArchitectureMap ?? fetchArchitectureMap;
 
   effect(() => {
     const snap = props.devActivity;
@@ -121,29 +331,46 @@ export function HomePage(props: HomePageProps) {
     const _tick = props.refreshTick;
     if (!o || !snap) return;
 
-    const githubIds = snap.repositories
-      .filter((r) => r.github !== null)
-      .map((r) => r.repository_id);
-    const repoIds = snap.repositories.map((r) => r.repository_id);
-
     const ctrl = new AbortController();
-    void Promise.all(githubIds.map((id) => fetchCiRepairs(o, id, ctrl.signal)))
-      .then((rows) => {
-        if (!ctrl.signal.aborted) repairs.set(rows);
-      })
-      .catch(() => {});
-
-    void Promise.all(repoIds.map((id) => fetchExecution(o, id, ctrl.signal)))
+    void Promise.all(snap.repositories.map((r) => readExecution(o, r.repository_id, ctrl.signal)))
       .then((rows) => {
         if (!ctrl.signal.aborted) executions.set(rows);
       })
       .catch(() => {});
+    return () => ctrl.abort();
+  });
 
+  effect(() => {
+    const o = props.origin;
+    const id = props.repositoryId;
+    const _tick = props.refreshTick;
+    mapRead.set(null);
+    if (!o || id === null) return;
+
+    const ctrl = new AbortController();
+    void readArchitectureMap(o, id, ctrl.signal)
+      .then((read) => {
+        if (!ctrl.signal.aborted) mapRead.set(read);
+      })
+      .catch(() => {});
     return () => ctrl.abort();
   });
 
   const now = () => Date.now();
   const lead = computed(() => t(greetingKey(now())));
+  const environment = computed(() =>
+    environmentLine(props.setup, props.setupLoading, props.setupFailedReason, now()),
+  );
+  const architecture = computed(() =>
+    architectureLine(
+      props.repositoryId,
+      mapRead(),
+      props.repositoryId !== null && props.devActivity
+        ? repositoryLabel(props.devActivity.repositories, props.repositoryId)
+        : null,
+      now(),
+    ),
+  );
 
   return (
     <Scroll testID="home-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
@@ -192,55 +419,15 @@ export function HomePage(props: HomePageProps) {
           const hasTrouble = () =>
             Boolean(props.devActivityError) ||
             ready().repositories.some((r) => failedSources(r).length > 0);
-
-          const openPrs = () =>
-            ready().items.filter(
-              (item) => item.hidden === null && item.pull_request?.state === "open",
-            );
-
-          const gaps = () => githubGaps(ready());
-          const mergedToday = () => {
-            const since = startOfToday(now());
-            return ready().items.filter(
-              (item) =>
-                item.pull_request?.state === "merged" &&
-                parseTime(item.pull_request.merged_at) >= since,
-            );
-          };
-          const failedChecks = () =>
-            ready().items.filter(
-              (item) =>
-                item.hidden === null &&
-                item.pull_request?.state === "open" &&
-                item.pull_request.ci === "failure",
-            );
-          const repairIssues = () =>
-            repairs()?.flatMap((r) => (r.state === "ok" ? r.issues : [])) ?? [];
+          const today = () => todayCounts(ready(), now());
 
           return (
             <View class="gap-5">
-              <If when={ready().status === "unavailable"}>
-                <Alert variant="warning">
-                  <AlertTitle>{t("board.unavailable.title")}</AlertTitle>
-                  <AlertDescription>{t("board.unavailable.body")}</AlertDescription>
-                </Alert>
-              </If>
-
               <If when={props.devActivityError}>
                 {(err) => (
                   <Alert variant="warning">
                     <AlertTitle>{t("board.refreshFailed.title")}</AlertTitle>
                     <AlertDescription>{err()}</AlertDescription>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      class="mt-1 self-start"
-                      onPress={() =>
-                        props.onNavigate({ workspace: "repositories", module: null, item: null })
-                      }
-                    >
-                      {t("nav.repositories")}
-                    </Button>
                   </Alert>
                 )}
               </If>
@@ -258,27 +445,26 @@ export function HomePage(props: HomePageProps) {
                 <Mascot name={hasTrouble() ? "cloud-off" : "buddy-happy"} size={64} />
               </View>
 
-              <View class="gap-2">
-                <Text class="text-xs font-semibold text-muted-foreground uppercase">
-                  {t("board.columns")}
-                </Text>
-                <View class="flex-row flex-wrap gap-2.5">
-                  {DEV_ACTIVITY_COLUMNS.map((column) => (
-                    <Card size="xs" class="flex-1 min-w-36 gap-1">
-                      <Text class="text-xs text-muted-foreground">
-                        {t(`column.${column}`)}
-                      </Text>
-                      <Text class="font-mono text-xl font-semibold text-strong">
-                        {String(
-                          ready().items.filter(
-                            (item) => item.hidden === null && item.column === column,
-                          ).length,
-                        )}
-                      </Text>
-                    </Card>
-                  ))}
-                </View>
-              </View>
+              <Card testID="home-summary" size="sm" class="gap-0">
+                <SummaryRow
+                  id="environment"
+                  line={environment()}
+                  page="nav.environment"
+                  onOpen={() => props.onNavigate({ workspace: "environment", module: null, item: null })}
+                />
+                <SummaryRow
+                  id="architecture"
+                  line={architecture()}
+                  page="nav.architecture"
+                  onOpen={() => props.onNavigate({ workspace: "architecture", module: null, item: null })}
+                />
+                <SummaryRow
+                  id="progress"
+                  line={progressLine(ready(), now())}
+                  page="nav.board"
+                  onOpen={() => props.onNavigate({ workspace: "board", module: null, item: null })}
+                />
+              </Card>
 
               <Card size="sm" class="gap-3">
                 <CardHeader
@@ -413,64 +599,45 @@ export function HomePage(props: HomePageProps) {
                 </If>
               </Card>
 
-              <Card size="sm" class="gap-2.5">
+              <View testID="home-stages" class="gap-2">
+                <Text class="text-xs font-semibold text-muted-foreground">
+                  {t("board.columns")}
+                </Text>
+                <View class="flex-row flex-wrap gap-2.5">
+                  <Each of={stageCounts(ready())} key={(stage) => stage.column}>
+                    {(stage) => (
+                      <Card testID={`home-stage-${stage().column}`} size="xs" class="flex-1 min-w-36 gap-1">
+                        <Text class="text-xs text-muted-foreground">{t(`column.${stage().column}`)}</Text>
+                        <Text class="font-mono text-xl font-semibold text-strong">{String(stage().count)}</Text>
+                      </Card>
+                    )}
+                  </Each>
+                </View>
+              </View>
+
+              <Card testID="home-today" size="sm" class="gap-2.5">
                 <CardHeader>
                   <CardTitle>{t("home.today")}</CardTitle>
                 </CardHeader>
                 <TodayRow
+                  id="merged"
                   label={t("home.today.merged")}
                   value={
-                    gaps().allFailed
+                    today() === null
                       ? t("home.today.unavailable")
-                      : t("home.today.mergedCount", { count: mergedToday().length })
+                      : t("home.today.mergedCount", { count: today()!.merged })
                   }
                 />
                 <TodayRow
+                  id="failed"
                   label={t("home.today.failed")}
                   value={
-                    gaps().allFailed
+                    today() === null
                       ? t("home.today.unavailable")
-                      : t("home.today.failedCount", { count: failedChecks().length })
-                  }
-                />
-                <TodayRow
-                  label={t("home.today.repairs")}
-                  value={
-                    gaps().github.length === 0
-                      ? t("home.today.notConfigured")
-                      : repairs() === null
-                        ? t("home.today.loading")
-                        : t("home.today.repairsCount", { count: repairIssues().length })
+                      : t("home.today.failedCount", { count: today()!.failed })
                   }
                 />
               </Card>
-
-              <If when={openPrs().length > 0}>
-                <Card size="sm" class="gap-2.5">
-                  <CardHeader action={<Badge variant="secondary">{String(openPrs().length)}</Badge>}>
-                    <CardTitle>Open Pull Requests</CardTitle>
-                  </CardHeader>
-                  <View class="gap-1">
-                    <Each of={openPrs().slice(0, TODAY_PREVIEW * 3)} key={(item) => item.id}>
-                      {(item) => (
-                        <View class="py-2 flex-row items-center justify-between gap-3">
-                          <View class="flex-1 min-w-0">
-                            <Text class="text-sm font-medium text-strong">
-                              {`#${item().pull_request?.number ?? ""} ${item().title}`}
-                            </Text>
-                            <Text class="text-xs text-muted-foreground">
-                              {itemWhere(ready(), item(), item().repository_id)}
-                            </Text>
-                          </View>
-                          <If when={item().pull_request?.url}>
-                            {(url) => <ExternalLink href={url()!} label={t("attention.openLink")} />}
-                          </If>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </Card>
-              </If>
             </View>
           );
         }}

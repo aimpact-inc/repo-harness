@@ -53,7 +53,6 @@ import {
   ItemMedia,
   ItemSeparator,
   ItemTitle,
-  Select,
   Spinner,
   StatusIcon,
   Tabs,
@@ -165,7 +164,6 @@ export interface BoardPageProps {
   readonly repositoriesError: string | null;
   readonly origin: string | null;
   readonly refreshTick: number;
-  readonly onSelectRepo: (id: string) => void;
   readonly onOpen: (next: WorkspaceLocation) => void;
   readonly initialParents?: BoardParentsRead;
   readonly initialSeats?: BoardSeatsRead;
@@ -584,15 +582,6 @@ export function BoardPage(props: BoardPageProps) {
           <View class="flex-row flex-wrap items-center justify-between gap-3">
             <Text class="text-lg font-semibold text-foreground">{t("board.subject.title")}</Text>
             <View class="flex-row flex-wrap items-center gap-2">
-              <Select
-                class="w-56"
-                items={repoOptions().map((r) => ({ value: r.id, title: r.label }))}
-                value={listRepository()}
-                accessibilityLabel={t("board.subject.repository")}
-                onValueChange={(v) => {
-                  if (v) props.onSelectRepo(v);
-                }}
-              />
               <Input
                 testID="board-parents-filter"
                 class="w-60"

@@ -1,12 +1,12 @@
 import { computed, effect, View } from "nsh";
 import type { OperatorStore } from "../api/client";
 import { createSnapshotLoader } from "../api/observation";
+import { registeredLabel } from "../api/reads";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import { BoardPage } from "../features/board/BoardPage";
 import { DocsPage } from "../features/docs/DocsPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { HomePage } from "../features/home/HomePage";
-import { RepositoriesPage } from "../features/repositories/RepositoriesPage";
 import { fetchSetupSnapshot } from "../features/setup/setup-api";
 
 export interface WorkspaceHostProps {
@@ -18,7 +18,8 @@ export interface WorkspaceHostProps {
 
 /**
  * Primary workspace router inside the native NSH shell.
- * Routes all 6 operator workspaces to native NSH components.
+ * Routes the five operator workspaces to native NSH components. Home and
+ * Environment share one setup snapshot read.
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
@@ -33,7 +34,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
       setupLoader.reset();
       return;
     }
-    if (ws === "environment") {
+    if (ws === "environment" || ws === "home") {
       void setupLoader.load(`${o}:${tick}`);
     }
   });
@@ -45,6 +46,14 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
     }
     if (setupLoader.state() === "error") return "unreachable";
     return null;
+  });
+
+  const selectedRepository = computed(() => {
+    const id = props.store.selectedRepoId();
+    const repositories = props.store.repositories();
+    return id !== null && repositories.some((repo) => repo.repository_id === id)
+      ? { id, label: registeredLabel(repositories, id) }
+      : null;
   });
 
   const setupPending = computed(() => {
@@ -63,6 +72,10 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         <HomePage
           devActivity={props.store.devActivity()}
           devActivityError={props.store.devActivityError()}
+          setup={setupLoader.data()}
+          setupLoading={setupPending()}
+          setupFailedReason={setupFailedReason()}
+          repositoryId={props.store.selectedRepoId()}
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
           onNavigate={props.store.navigate}
@@ -79,23 +92,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           repositoriesError={props.store.repositoriesError()}
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
-          onSelectRepo={(id) => props.store.selectRepo(id)}
           onOpen={props.store.navigate}
-        />
-      </If>
-
-      <If when={workspace() === "repositories"}>
-        <RepositoriesPage
-          repositories={props.store.repositories()}
-          staleCount={props.store.staleRegistrations()}
-          devActivity={props.store.devActivity()}
-          origin={props.origin}
-          refreshTick={props.store.refreshTick()}
-          error={props.store.repositoriesError()}
-          onSelectRepo={(repoId, destination) => {
-            props.store.selectRepo(repoId);
-            if (destination) props.store.navigate(destination);
-          }}
         />
       </If>
 
@@ -105,6 +102,8 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           loading={setupPending()}
           failedReason={setupFailedReason()}
           refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
+          repository={selectedRepository()}
+          staleRegistrations={props.store.staleRegistrations()}
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
         />

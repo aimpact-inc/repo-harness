@@ -1,24 +1,37 @@
 import "../theme/fonts";
-import { mount, signal, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
+import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
+import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import {
   RUNTIME_OVERLAY_VERSION,
   type RuntimeOverlay,
 } from "@rh/core/operator/runtime-status";
 import { Button } from "../ui";
+import type { ExecutionRead } from "../api/reads";
+import type { ArchitectureMapRead } from "../features/architecture/architecture-api";
 import { HomePage } from "../features/home/HomePage";
-import { RepositoriesPage } from "../features/repositories/RepositoriesPage";
+import { RepositorySwitcher } from "../shell/RepositorySwitcher";
 import { RuntimeBadges } from "../shell/RuntimeBadges";
 
 const REPO_ID = "repo_0123456789abcdef";
+const OTHER_REPO_ID = "repo_fedcba9876543210";
+const COMMIT_A = "a".repeat(40);
+const COMMIT_B = "b".repeat(40);
+const COMMIT_C = "c".repeat(40);
 
 const SAMPLE_REPOS: readonly OperatorRepositoryV1[] = [
   {
     repository_id: REPO_ID,
     display_name: "repo-harness",
     access_mode: "read_write",
+  },
+  {
+    repository_id: OTHER_REPO_ID,
+    display_name: "repo-harness-page",
+    access_mode: "read_only",
   },
 ];
 
@@ -122,6 +135,178 @@ const SAMPLE_DEV_ACTIVITY: DevActivitySnapshotV2 = {
   ],
 };
 
+/** The switcher's snapshot: the second repository has a record and no GitHub remote. */
+const SWITCHER_DEV_ACTIVITY: DevActivitySnapshotV2 = {
+  ...SAMPLE_DEV_ACTIVITY,
+  repositories: [
+    ...SAMPLE_DEV_ACTIVITY.repositories,
+    {
+      repository_id: OTHER_REPO_ID,
+      display_name: "repo-harness-page",
+      github: null,
+      default_branch: "main",
+      sources: [{ kind: "git", status: "ok", reason: null, observed_at: "2026-12-04T09:59:00.000Z" }],
+    },
+  ],
+};
+
+/**
+ * The switcher's Dev Activity read before it has a record of each registered repository: the first read is in
+ * progress, the read failed, or the snapshot has no record of the second repository.
+ */
+type ColdSwitcherState = "loading" | "failed" | "partial";
+const COLD_SWITCHER_STATES: readonly ColdSwitcherState[] = ["loading", "failed", "partial"];
+
+/** The PR merged at load time counts as merged today; the open PR with failed checks counts as a failed check. */
+const MERGED_NOW = new Date().toISOString();
+const HOME_DEV_ACTIVITY: DevActivitySnapshotV2 = {
+  ...SAMPLE_DEV_ACTIVITY,
+  items: [
+    ...SAMPLE_DEV_ACTIVITY.items,
+    {
+      id: "item-pr-103",
+      repository_id: REPO_ID,
+      title: "Retry the dev activity collector",
+      column: "verifying",
+      column_since: "2026-12-04T09:55:00.000Z",
+      hidden: null,
+      branch: "fix/collector-retry",
+      worktrees: [],
+      pull_request: {
+        number: 103,
+        title: "Retry the dev activity collector",
+        url: "https://github.com/aimpact-inc/repo-harness/pull/103",
+        state: "open",
+        is_draft: false,
+        base_branch: "main",
+        merge_state: "BLOCKED",
+        ci: "failure",
+        review: "review_required",
+        updated_at: "2026-12-04T09:56:00.000Z",
+        merged_at: null,
+        closed_at: null,
+        head_sha: "fed9876",
+        changed_files: { state: "ok", paths: ["src/effects/dev-activity/collect.ts"] },
+      },
+    },
+    {
+      id: "item-pr-104",
+      repository_id: REPO_ID,
+      title: "Ship the title bar switch",
+      column: "shipped",
+      column_since: MERGED_NOW,
+      hidden: null,
+      branch: "feat/title-bar-switch",
+      worktrees: [],
+      pull_request: {
+        number: 104,
+        title: "Ship the title bar switch",
+        url: "https://github.com/aimpact-inc/repo-harness/pull/104",
+        state: "merged",
+        is_draft: false,
+        base_branch: "main",
+        merge_state: "UNKNOWN",
+        ci: null,
+        review: "approved",
+        updated_at: MERGED_NOW,
+        merged_at: MERGED_NOW,
+        closed_at: MERGED_NOW,
+        head_sha: null,
+        changed_files: null,
+      },
+    },
+  ],
+};
+
+const SAMPLE_SETUP: SetupSnapshotV2 = {
+  projection_version: "repo-harness.setup.v2",
+  status: "ready",
+  reason: null,
+  collected_at: "2026-12-04T10:00:00.000Z",
+  setup_status: "blocked",
+  summary: { ok: 4, warn: 1, fail: 1, na: 0, needs_agent: 0 },
+  checks: [
+    { id: "doctor.skill-projection", status: "warn", title: "Skill projection link drift", detail: "", command: "rh update" },
+    { id: "status.adapter.codex", status: "fail", title: "Codex adapter missing", detail: "", command: null },
+  ],
+  hosts: [],
+  skills: [],
+  skill_roots: [],
+  install_selection: null,
+  hooks: [],
+  hook_usage: null,
+  fleet: [],
+};
+
+const SETUP_TIMEOUT: SetupSnapshotV2 = {
+  ...SAMPLE_SETUP,
+  status: "unavailable",
+  reason: "setup_check_timeout",
+  collected_at: null,
+  setup_status: null,
+  summary: null,
+  checks: [],
+};
+
+/** A map whose changes layer has two commits today, both in one capability. */
+const HOME_MAP: ArchitectureMapV1 = {
+  schema_version: "repo-harness.architecture-map.v7",
+  repository_id: REPO_ID,
+  commit: COMMIT_A,
+  head_ref: "main",
+  archctx_version: "0.9.0",
+  collected_at: "2026-12-04T10:00:00.000Z",
+  nodes: [
+    {
+      id: "capability.core.a",
+      kind: "capability",
+      name: "Alpha",
+      status: "active",
+      layer: "interface",
+      parent: null,
+      summary: "Alpha cap",
+      domain: "core",
+      namespace: null,
+      mount: null,
+    },
+  ],
+  relations: [],
+  flows: [],
+  flow_evidence: [],
+  sizes: { state: "ok", nodes: [{ id: "capability.core.a", files: 2, lines: 300 }] },
+  dependencies: { state: "ok", edges: [] },
+  layer_order: { state: "ok", layers: ["interface"] },
+  layers: {
+    changes: {
+      state: "ok",
+      since: "2026-12-04T00:00:00.000Z",
+      base: COMMIT_C,
+      commits: [
+        { sha: COMMIT_A, subject: "feat: alpha two", nodes: ["capability.core.a"] },
+        { sha: COMMIT_B, subject: "feat: alpha one", nodes: ["capability.core.a"] },
+      ],
+      model: [],
+      paths: [{ path: "src/alpha.ts", added: 3, deleted: 1, owners: ["capability.core.a"], reason_codes: [] }],
+      unowned_paths: [],
+      nodes: [{ id: "capability.core.a", files: 1 }],
+      dependents: [],
+      dependency_coverage: "complete",
+      flow_steps: { status: "known", reason_codes: [], items: [] },
+      truncated: { paths: false, nodes: false, relations: false, flow_steps: false, dependents: false, model: false },
+    },
+    violations: {
+      debt: { state: "ok", items: [] },
+      flows: { state: "ok", selectors: 0, proven: 0, unproven: 0, used_unproven: 0, evidence: [], unprovable: [] },
+      anchors: { state: "ok", citations: 0, nodes: [] },
+      dependencies: { state: "ok", edges: [] },
+      layer_direction: { state: "ok", imports: 0, edges: [] },
+    },
+    pull_requests: { state: "ok", observed_at: "2026-12-04T10:00:00.000Z", pull_requests: [] },
+    tests: { state: "unavailable", reason: "no_daily_run" },
+    decisions: { state: "ok", items: [] },
+  },
+};
+
 const SAMPLE_RUNTIME: RuntimeOverlay = {
   projection_version: RUNTIME_OVERLAY_VERSION,
   status: "unavailable",
@@ -137,15 +322,35 @@ const SAMPLE_RUNTIME: RuntimeOverlay = {
   native_sources: [],
 };
 
+type Tab = "home" | "home-live" | "switcher" | "switcher-cold" | "runtime";
+const TABS: readonly Tab[] = ["home", "home-live", "switcher", "switcher-cold", "runtime"];
+
 function Batch3ATestRoot() {
-  const tab = signal<"home" | "repositories" | "runtime">("home");
+  const tab = signal<Tab>("home");
   const homeErrorFirst = signal(true);
+  const setupTimedOut = signal(false);
+  const selectedRepo = signal<string | null>(REPO_ID);
+  const coldSwitcher = signal<ColdSwitcherState>("loading");
+  // Every read that the Home page sends, in order: the page has no other read port.
+  const homeReads = signal<readonly string[]>([]);
+  const record = async (read: string) => {
+    await Promise.resolve();
+    homeReads.update((reads) => [...reads, read]);
+  };
+  const readExecution = async (_origin: string, repositoryId: string): Promise<ExecutionRead> => {
+    await record(`execution:${repositoryId}`);
+    return { state: "unavailable", repository_id: repositoryId, reason: "execution_state_pending" };
+  };
+  const readArchitectureMap = async (_origin: string, repositoryId: string): Promise<ArchitectureMapRead> => {
+    await record(`architecture_map:${repositoryId}`);
+    return { state: "ok", map: HOME_MAP };
+  };
 
   return (
     <Window id="main" title="Batch 3A Test Harness" titleBar={{ style: "hidden" }}>
       <View class="flex-1 flex-col bg-background">
         <View class="flex-row flex-wrap gap-2 p-3 border-b border-border bg-recessed">
-          {(["home", "repositories", "runtime"] as const).map((k) => (
+          {TABS.map((k) => (
             <Button
               testID={`switch-${k}`}
               size="sm"
@@ -163,6 +368,14 @@ function Batch3ATestRoot() {
           >
             toggle-home
           </Button>
+          <Button
+            testID="toggle-setup-timeout"
+            size="sm"
+            variant="ghost"
+            onPress={() => setupTimedOut.set(!setupTimedOut())}
+          >
+            toggle-setup
+          </Button>
         </View>
 
         <View class="flex-1">
@@ -170,22 +383,74 @@ function Batch3ATestRoot() {
             <HomePage
               devActivity={homeErrorFirst() ? null : SAMPLE_DEV_ACTIVITY}
               devActivityError={homeErrorFirst() ? "network_error" : null}
+              setup={null}
+              setupLoading={true}
+              setupFailedReason={null}
+              repositoryId={null}
               origin={null}
               refreshTick={0}
               onNavigate={() => {}}
             />
           </If>
 
-          <If when={tab() === "repositories"}>
-            <RepositoriesPage
-              repositories={SAMPLE_REPOS}
-              staleCount={1}
-              devActivity={SAMPLE_DEV_ACTIVITY}
-              origin={null}
-              refreshTick={0}
-              error={null}
-              onSelectRepo={() => {}}
-            />
+          <If when={tab() === "home-live"}>
+            <View class="flex-1">
+              <View testID="home-reads" class="flex-row gap-2 px-3">
+                <Each of={homeReads()} key={(read) => read}>
+                  {(read) => <Text testID={`home-read-${read().split(":")[0]}`}>{`read ${read()}`}</Text>}
+                </Each>
+              </View>
+              <HomePage
+                devActivity={HOME_DEV_ACTIVITY}
+                devActivityError={null}
+                setup={setupTimedOut() ? SETUP_TIMEOUT : SAMPLE_SETUP}
+                setupLoading={false}
+                setupFailedReason={setupTimedOut() ? "setup_check_timeout" : null}
+                repositoryId={REPO_ID}
+                origin="http://127.0.0.1:43123"
+                refreshTick={0}
+                onNavigate={() => {}}
+                readExecution={readExecution}
+                readArchitectureMap={readArchitectureMap}
+              />
+            </View>
+          </If>
+
+          <If when={tab() === "switcher"}>
+            <View class="flex-row items-center gap-2 p-3">
+              <RepositorySwitcher
+                repositories={SAMPLE_REPOS}
+                selectedRepoId={selectedRepo()}
+                devActivity={SWITCHER_DEV_ACTIVITY}
+                devActivityError={null}
+                onSelect={(id) => selectedRepo.set(id)}
+                now={Date.parse("2026-12-04T10:05:00.000Z")}
+              />
+              <Text testID="switcher-selected">{selectedRepo() ?? ""}</Text>
+            </View>
+          </If>
+
+          <If when={tab() === "switcher-cold"}>
+            <View class="flex-row items-center gap-2 p-3">
+              {COLD_SWITCHER_STATES.map((state) => (
+                <Button
+                  testID={`switcher-cold-${state}`}
+                  size="sm"
+                  variant={coldSwitcher() === state ? "default" : "outline"}
+                  onPress={() => coldSwitcher.set(state)}
+                >
+                  {state}
+                </Button>
+              ))}
+              <RepositorySwitcher
+                repositories={SAMPLE_REPOS}
+                selectedRepoId={REPO_ID}
+                devActivity={coldSwitcher() === "partial" ? SAMPLE_DEV_ACTIVITY : null}
+                devActivityError={coldSwitcher() === "failed" ? "network_error: fetch failed" : null}
+                onSelect={() => {}}
+                now={Date.parse("2026-12-04T10:05:00.000Z")}
+              />
+            </View>
           </If>
 
           <If when={tab() === "runtime"}>

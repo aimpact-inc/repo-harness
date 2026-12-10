@@ -1,12 +1,22 @@
 import { computed, Scroll, signal, Text, View, type JSX } from "nsh";
-import type { ReportingHost } from "../../api/reads";
+import type { DocumentationLanguage, ReportingHost } from "../../api/reads";
 import type { AntigravityAcpStatusV1 } from "@rh/core/operator/antigravity-acp";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import { CommandLine } from "../../components/CommandLine";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
-import { Separator } from "../../ui";
+import {
+  Collapsible,
+  Icon,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemMedia,
+  ItemTitle,
+  Separator,
+} from "../../ui";
 import { AntigravityAcpSection } from "../antigravity-acp/AntigravityAcpSection";
 import { createQuotaController, type QuotaController } from "../board/quota-api";
 import {
@@ -18,6 +28,7 @@ import {
 import { SeatsSection } from "../board/SeatsPage";
 import { BotAccessSection } from "../bots/BotAccessSection";
 import { createAgentsSettingsForm, type AgentsSettingsForm } from "../settings/settings-api";
+import { DocumentationLanguageControl } from "./DocumentationLanguageControl";
 import {
   FleetCard,
   HooksSection,
@@ -35,6 +46,10 @@ export interface EnvironmentPageProps {
   readonly loading: boolean;
   readonly failedReason: string | null;
   readonly refreshFailed: boolean;
+  /** The repository of the title bar's switch; its documentation language shows in the repository settings. */
+  readonly repository: { readonly id: string; readonly label: string } | null;
+  /** Registry rows whose paths no longer exist. */
+  readonly staleRegistrations: number;
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly agentsForm?: AgentsSettingsForm;
@@ -44,6 +59,7 @@ export interface EnvironmentPageProps {
   readonly initialReportingHosts?: readonly ReportingHost[];
   readonly initialAcpStatus?: AntigravityAcpStatusV1;
   readonly initialBotAccess?: BotAccessSnapshotV1;
+  readonly initialDocumentationLanguage?: DocumentationLanguage | null;
 }
 
 function EnvironmentBlock(props: {
@@ -66,10 +82,49 @@ function EnvironmentBlock(props: {
   );
 }
 
+/** Registry rows whose paths no longer exist, and the two `rh fleet prune` commands that remove them. */
+function StaleRegistrations(props: { readonly count: number }) {
+  const open = signal(false);
+  return (
+    <Collapsible
+      open={open()}
+      class="gap-2"
+      trigger={
+        <Item
+          testID="stale-registrations"
+          size="sm"
+          variant="muted"
+          expanded={open()}
+          onPress={() => open.set(!open())}
+        >
+          <ItemMedia variant="icon">
+            <Icon name="folder-git-2" class="size-4 text-muted-foreground" />
+          </ItemMedia>
+          <ItemContent class="gap-0.5">
+            <ItemTitle>{t("repositories.stale", { count: props.count })}</ItemTitle>
+            <ItemDescription class="text-xs">{t("repositories.staleReason")}</ItemDescription>
+          </ItemContent>
+          <ItemActions>
+            <Icon name={open() ? "chevron-down" : "chevron-right"} class="size-3.5 text-muted-foreground" />
+          </ItemActions>
+        </Item>
+      }
+    >
+      <View class="gap-2 pl-12 pr-4 pb-2">
+        <Text class="text-xs text-muted-foreground">{t("repositories.staleBody")}</Text>
+        <CommandLine command="rh fleet prune" />
+        <Text class="text-sm text-danger-text">{t("repositories.staleApply")}</Text>
+        <CommandLine command="rh fleet prune --apply --expected-revision <digest>" />
+      </View>
+    </Collapsible>
+  );
+}
+
 /**
  * The machine and repository environment on one page, in six blocks:
  * runtime, seats, skills and hooks, MCP and notifications, repository settings
- * and reclaimable space. Only the blocks that read the setup snapshot show its
+ * (report language, the current repository's documentation language, stale
+ * registrations) and reclaimable space. Only the blocks that read the setup snapshot show its
  * wait and failure. Worktree cleanup runs in the terminal: `rh worktrees list`
  * prints each worktree's size and the `rh worktrees clean` command of its
  * green worktrees.
@@ -172,6 +227,20 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
           refreshTick={props.refreshTick}
           initialHosts={props.initialReportingHosts}
         />
+        <If when={props.repository}>
+          {(repo) => (
+            <DocumentationLanguageControl
+              origin={props.origin}
+              repositoryId={repo().id}
+              repositoryLabel={repo().label}
+              refreshTick={props.refreshTick}
+              initialLanguage={props.initialDocumentationLanguage}
+            />
+          )}
+        </If>
+        <If when={props.staleRegistrations > 0}>
+          <StaleRegistrations count={props.staleRegistrations} />
+        </If>
       </EnvironmentBlock>
 
       <EnvironmentBlock id="reclaimable-space" title="environment.reclaimableSpace">

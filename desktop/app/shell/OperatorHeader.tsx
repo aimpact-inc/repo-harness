@@ -1,18 +1,18 @@
 import { computed, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
-import { workspaceGroup, type Workspace } from "../api/location";
+import type { Workspace } from "../api/location";
 import type { OperatorStore } from "../api/client";
 import { t, type OperatorMessageKey } from "../i18n";
 import { LAYOUT } from "../theme/tokens";
 import { Button, Icon, Tooltip } from "../ui";
 import { railWidth, type RailCollapseController } from "./NavRail";
+import { RepositorySwitcher } from "./RepositorySwitcher";
 import { RuntimeBadges } from "./RuntimeBadges";
 
 const WORKSPACE_TITLE_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   home: "nav.home",
   board: "nav.board",
-  repositories: "nav.repositories",
   docs: "nav.docs",
   environment: "nav.environment",
   architecture: "nav.architecture",
@@ -30,7 +30,6 @@ const TOGGLE_CLUSTER_WIDTH = 44;
 
 export function OperatorHeader(props: OperatorHeaderProps) {
   const currentWorkspace = computed(() => props.store.location().workspace);
-  const currentGroup = computed(() => workspaceGroup(currentWorkspace()));
   const attentionCount = computed(() => props.store.devActivity()?.attention.length ?? 0);
   const collapsed = computed(() => props.rail.collapsed(currentWorkspace()));
   // `TitleBar` pads its left end by the window controls' width; the toggle cluster then reaches the rail's edge, so the
@@ -55,16 +54,16 @@ export function OperatorHeader(props: OperatorHeaderProps) {
           </Button>
         </Tooltip>
       </View>
-      <View class={`flex-1 flex-row items-center gap-2 min-w-0 ${collapsed() ? "pl-2" : "pl-8"}`}>
-        <If when={currentGroup()}>
-          {(grp) => (
-            <View class="flex-row items-center gap-2">
-              <Text class="text-sm text-muted-foreground">{t(`nav.group.${grp()}`)}</Text>
-              <Icon name="chevron-right" class="size-3.5 text-muted-foreground" />
-            </View>
-          )}
-        </If>
-        <Text testID="header-workspace-title" class="text-sm font-medium text-foreground">
+      <View class={`flex-1 flex-row items-center gap-1 min-w-0 ${collapsed() ? "pl-0" : "pl-6"}`}>
+        <RepositorySwitcher
+          repositories={props.store.repositories()}
+          selectedRepoId={props.store.selectedRepoId()}
+          devActivity={props.store.devActivity()}
+          devActivityError={props.store.devActivityError()}
+          onSelect={(id) => props.store.selectRepo(id)}
+        />
+        <Icon name="chevron-right" class="size-3.5 text-muted-foreground" />
+        <Text testID="header-workspace-title" class="shrink-0 text-sm font-medium text-foreground">
           {t(WORKSPACE_TITLE_KEY[currentWorkspace()])}
         </Text>
       </View>

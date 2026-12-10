@@ -48,7 +48,6 @@ export const en = {
   'nav.label': 'Console sections',
   'nav.home': 'Home',
   'nav.board': 'Progress',
-  'nav.repositories': 'Repositories',
   'nav.docs': 'Docs',
 
   'nav.environment': 'Environment',
@@ -59,9 +58,6 @@ export const en = {
   'environment.reclaimableSpace': 'Reclaimable space',
 
   'nav.architecture': 'Architecture',
-  'nav.group.work': 'Work',
-  'nav.group.setup': 'Setup',
-  'nav.group.observe': 'Observe',
   'rail.toggle': 'Collapse or expand sidebar',
   'rail.open': 'Open sidebar',
   'rail.close': 'Close sidebar',
@@ -69,8 +65,6 @@ export const en = {
   'rail.status.ready': 'Operator running',
   'rail.status.refreshFailed': 'Refresh failed',
   'rail.status.unreachable': 'Operator not reachable',
-  'filter.repository': 'Repository',
-  'filter.allRepositories': 'All repositories',
   'switch.current': 'Current repo',
   'switch.scope': 'Scope',
   'switch.search': 'Search repositories',
@@ -174,7 +168,6 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'nav.label': '控制台分区',
   'nav.home': '首页',
   'nav.board': '进度',
-  'nav.repositories': '仓库',
   'nav.docs': '文档',
 
   'nav.environment': '环境',
@@ -185,9 +178,6 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'environment.reclaimableSpace': '可回收空间',
 
   'nav.architecture': '架构',
-  'nav.group.work': '工作',
-  'nav.group.setup': '接入',
-  'nav.group.observe': '观测',
   'rail.toggle': '收起或展开侧栏',
   'rail.open': '打开侧栏',
   'rail.close': '关闭侧栏',
@@ -195,8 +185,6 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'rail.status.ready': 'operator 运行中',
   'rail.status.refreshFailed': '刷新失败',
   'rail.status.unreachable': '连不上 operator',
-  'filter.repository': '仓库',
-  'filter.allRepositories': '全部仓库',
   'switch.current': '当前仓库',
   'switch.scope': '范围',
   'switch.search': '搜索仓库',

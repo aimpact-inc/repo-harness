@@ -17,12 +17,6 @@ import {
   type TaskExecutionViewEntry,
   type TaskExecutionViewV1,
 } from "@rh/core/operator/execution-state";
-import {
-  decodeTestsSnapshot,
-  TESTS_UNAVAILABLE_REASONS,
-  type TestsSnapshotV1,
-  type TestsUnavailableReason,
-} from "@rh/core/operator/tests";
 import { getJson, postWrite, type ApiWriteResult } from "./client";
 import { relativeAge, t } from "../i18n";
 
@@ -94,85 +88,6 @@ export function failedSources(
       (source.status === "unavailable" || source.status === "stale") &&
       !(truncatedCategories(source)?.every((category) => category !== "open") ?? false),
   );
-}
-
-export function openPullRequests(
-  items: readonly DevActivityItem[],
-  repositoryId: string,
-): number {
-  return items.filter(
-    (item) => item.repository_id === repositoryId && item.pull_request?.state === "open",
-  ).length;
-}
-
-export function worktreeCount(
-  items: readonly DevActivityItem[],
-  repositoryId: string,
-): number {
-  return new Set(
-    items
-      .filter((item) => item.repository_id === repositoryId)
-      .flatMap((item) => item.worktrees.map((tree) => tree.directory)),
-  ).size;
-}
-
-export type CiRepairsReason = TestsUnavailableReason | "repairs_unavailable" | "unreachable";
-export interface CiRepairIssue {
-  readonly number: number;
-  readonly title: string;
-  readonly url: string;
-}
-export type CiRepairsRead =
-  | { readonly state: "ok"; readonly repository_id: string; readonly issues: readonly CiRepairIssue[] }
-  | { readonly state: "unavailable"; readonly repository_id: string; readonly reason: CiRepairsReason };
-
-function testsReason(code: string): TestsUnavailableReason | "unreachable" {
-  return (TESTS_UNAVAILABLE_REASONS as readonly string[]).includes(code)
-    ? (code as TestsUnavailableReason)
-    : "unreachable";
-}
-
-export type TestsRead =
-  | { readonly state: "ok"; readonly snapshot: TestsSnapshotV1 }
-  | { readonly state: "unavailable"; readonly reason: TestsUnavailableReason | "unreachable" };
-
-export async function fetchTestsSnapshot(
-  origin: string,
-  repositoryId: string,
-  signal?: AbortSignal,
-): Promise<TestsRead> {
-  const answer = await getJson<unknown>(
-    origin,
-    `/api/v1/repositories/${encodeURIComponent(repositoryId)}/tests`,
-    undefined,
-    signal,
-  );
-  if (!answer.ok) {
-    return {
-      state: "unavailable",
-      reason: answer.status === 0 ? "unreachable" : testsReason(answer.code),
-    };
-  }
-  try {
-    return { state: "ok", snapshot: decodeTestsSnapshot(answer.data) };
-  } catch {
-    return { state: "unavailable", reason: "tests_invalid" };
-  }
-}
-
-export async function fetchCiRepairs(
-  origin: string,
-  repositoryId: string,
-  signal?: AbortSignal,
-): Promise<CiRepairsRead> {
-  const snap = await fetchTestsSnapshot(origin, repositoryId, signal);
-  if (snap.state === "unavailable") {
-    return { state: "unavailable", repository_id: repositoryId, reason: snap.reason };
-  }
-  const { repairs } = snap.snapshot;
-  return repairs.state === "ok"
-    ? { state: "ok", repository_id: repositoryId, issues: repairs.issues }
-    : { state: "unavailable", repository_id: repositoryId, reason: repairs.reason };
 }
 
 export type ExecutionReason =

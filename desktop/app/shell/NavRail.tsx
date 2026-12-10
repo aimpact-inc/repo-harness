@@ -2,7 +2,6 @@ import { computed, signal, Storage, Text, View } from "nsh";
 import {
   DEFAULT_LOCATION,
   WORKSPACES,
-  type NavGroup,
   type Workspace,
   type WorkspaceLocation,
 } from "../api/location";
@@ -15,12 +14,10 @@ import { BrandMark } from "../components/BrandMark";
 import {
   Button,
   Icon,
-  Select,
   Sidebar,
   SidebarContent,
   SidebarFooter,
   SidebarGroup,
-  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuBadge,
@@ -31,27 +28,18 @@ import {
 } from "../ui";
 
 export const OPERATOR_RAIL_STORAGE_KEY = "repo-harness:operator-rail";
-const GROUPS: readonly NavGroup[] = ["work", "setup", "observe"];
 
 const WORKSPACE_LABEL_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   home: "nav.home",
   board: "nav.board",
-  repositories: "nav.repositories",
   docs: "nav.docs",
   environment: "nav.environment",
   architecture: "nav.architecture",
 };
 
-const GROUP_LABEL_KEY: Readonly<Record<NavGroup, OperatorMessageKey>> = {
-  work: "nav.group.work",
-  setup: "nav.group.setup",
-  observe: "nav.group.observe",
-};
-
 const WORKSPACE_ICON: Readonly<Record<Workspace, IconName>> = {
   home: "house",
   board: "square-kanban",
-  repositories: "folder-git-2",
   docs: "book-open",
   environment: "wrench",
   architecture: "network",
@@ -124,13 +112,6 @@ export interface NavRailProps {
 export function NavRail(props: NavRailProps) {
   const isCollapsed = computed(() => props.rail.collapsed(props.store.location().workspace));
 
-  const repoSelectItems = computed(() =>
-    props.store.repositories().map((repo) => ({
-      value: repo.repository_id,
-      title: repo.display_name || repo.repository_id,
-    })),
-  );
-
   const attentionCount = computed(() => props.store.devActivity()?.attention.length ?? 0);
 
   const selectWorkspace = (ws: Workspace) => {
@@ -138,18 +119,6 @@ export function NavRail(props: NavRailProps) {
       ws === "board" ? DEFAULT_LOCATION : { workspace: ws, module: null, item: null };
     props.store.navigate(loc);
   };
-
-  const selectedRepo = computed(() => {
-    const id = props.store.selectedRepoId();
-    return props.store.repositories().find((r) => r.repository_id === id) ?? null;
-  });
-
-  const repoTile = computed(() => {
-    const repo = selectedRepo();
-    if (repo) return (repo.display_name || repo.repository_id).slice(0, 1).toUpperCase();
-    return String(props.store.repositories().length);
-  });
-
 
   const renderItem = (entry: (typeof WORKSPACES)[number]) => {
     const label = () => t(WORKSPACE_LABEL_KEY[entry.id]);
@@ -211,50 +180,12 @@ export function NavRail(props: NavRailProps) {
               </If>
             </Button>
           </View>
-
-          <If when={repoSelectItems().length > 0}>
-            <If
-              when={!isCollapsed()}
-              else={
-                <Tooltip content={selectedRepo()?.display_name ?? t("filter.allRepositories")} placement="right">
-                  <View class="size-8 self-center rounded-md bg-rh-accent-tint items-center justify-center">
-                    <Text class="text-sm font-semibold text-brand-text">{repoTile()}</Text>
-                  </View>
-                </Tooltip>
-              }
-            >
-              <View class="gap-1 px-1 pt-1">
-                <Text class="text-xs text-muted-foreground">
-                  {selectedRepo() ? t("switch.current") : t("filter.allRepositories")}
-                </Text>
-                <Select
-                  testID="nav-repo-selector"
-                  size="sm"
-                  items={repoSelectItems()}
-                  value={props.store.selectedRepoId()}
-                  placeholder={t("filter.repository")}
-                  accessibilityLabel={t("switch.current")}
-                  onValueChange={(val) => props.store.selectRepo(val)}
-                />
-              </View>
-            </If>
-          </If>
         </SidebarHeader>
 
         <SidebarContent>
           <SidebarGroup>
-            <SidebarMenu>{renderItem(WORKSPACES[0])}</SidebarMenu>
+            <SidebarMenu>{WORKSPACES.map((entry) => renderItem(entry))}</SidebarMenu>
           </SidebarGroup>
-          {GROUPS.map((group) => (
-            <SidebarGroup>
-              <If when={!isCollapsed()} else={<SidebarSeparator />}>
-                <SidebarGroupLabel>{t(GROUP_LABEL_KEY[group])}</SidebarGroupLabel>
-              </If>
-              <SidebarMenu>
-                {WORKSPACES.filter((w) => w.group === group).map((entry) => renderItem(entry))}
-              </SidebarMenu>
-            </SidebarGroup>
-          ))}
         </SidebarContent>
 
         <SidebarSeparator />

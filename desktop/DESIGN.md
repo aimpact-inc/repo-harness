@@ -50,8 +50,9 @@ Sizes are the design system's `type.groups` (`app/theme/tokens.ts` `TYPE`):
 
 - Base spacing step: `4pt` (Tailwind scale `p-1` = 4pt, `p-2` = 8pt, `p-3` = 12pt, `p-4` = 16pt, `p-6` = 24pt).
 - Window minimum size: `920 x 620` pt; default size: `1440 x 900` pt with macOS hidden title bar (`TitleBar` 44pt height clearing traffic lights).
-- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Architecture starts collapsed; each scope's choice is kept on the device): carrot mark + `repo-harness` wordmark (Space Grotesk 700), repository `Select`, 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed, `SidebarGroupLabel` group names, the waiting count on Progress as a `SidebarMenuBadge`, and a footer with the operator status (icon and words), language and theme; switches between `Home`, Work (`Progress`, `Repositories`, `Docs`), Setup (`Environment`) and Observe (`Architecture`).
-- Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it; the sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line, then the breadcrumb (aligned with the page's left edge while the rail is expanded), then the runtime status and the page actions at the right. The runtime status is one ghost button (status mark and `Runtime`); its `Popover` holds the observation details and, for an hc core below the floor, the repair commands.
+- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Architecture starts collapsed; each scope's choice is kept on the device): carrot mark + `repo-harness` wordmark (Space Grotesk 700), 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed, the waiting count on Progress as a `SidebarMenuBadge`, and a footer with the operator status (icon and words), language and theme; switches between five pages without groups: `Home`, `Progress`, `Architecture`, `Docs` and `Environment`.
+- Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it; the sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line, then the breadcrumb (aligned with the page's left edge while the rail is expanded): the repository switch, a chevron and the page name. The runtime status and the page actions sit at the right. The runtime status is one ghost button (status mark and `Runtime`); its `Popover` holds the observation details and, for an hc core below the floor, the repair commands.
+- Repository switch: the console's one repository switch (`app/shell/RepositorySwitcher.tsx`). A ghost button (folder icon, the current repository's name, a chevron) opens a `Popover` with one `Item` row per registered repository: its name, its GitHub remote, a `read only` badge where it applies, each Dev Activity source with its status mark, and the age of the oldest source read. A press on a row selects the repository and closes the popover. With no registered repository, the popover shows `rh init --dry-run`.
 - Radii: `3px` (`xs`, micro tags), `5px` (`sm`, buttons/inputs), `8px` (`md`, nav rows/banners), `12px` (`lg`, cards/dialogs), `18px` (`xl`, hero containers), `full` (status dots/pills).
 
 ## 4. Components (`app/ui/`)
@@ -75,9 +76,10 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 |---|---|---|
 | Rail row hover, press, selection | `SidebarMenuButton` `motion.color` on `bg-sidebar-accent`; selection is `accessibilityState.selected` | `motion-reduce:transition-none` |
 | Rail collapse and expand (title bar toggle) | Instant width swap (`64` / `256` pt); the workspace takes the width back in the same layout pass | Identical |
-| Collapsed rail row and repository tile tooltip | `Tooltip` `motion.popup` fade and scale, placed to the right | `motion-reduce:transition-none` |
+| Collapsed rail row tooltip | `Tooltip` `motion.popup` fade and scale, placed to the right | `motion-reduce:transition-none` |
 | Header and footer buttons | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Runtime status open and close (title bar) | `Popover` `motion.popup` fade and scale from `scale-95`, anchored under its button | `motion-reduce:transition-none` |
+| Runtime status and repository switch open and close (title bar) | `Popover` `motion.popup` fade and scale from `scale-95`, anchored under its button | `motion-reduce:transition-none` |
+| Repository switch row hover, press and selection | `Item` with `onPress` and `selected`: `motion.color` wash | `motion-reduce:transition-none` |
 | Runtime status mark, badge and version-mismatch alert | Instant re-render on the next observation | Identical |
 | Refresh | `Button` `loading`: a `Spinner` replaces the icon while the reads run | The spinner stops turning |
 | Language and theme switch | Instant re-render of the copy and tokens | Identical |
@@ -88,7 +90,6 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 |---|---|---|
 | Office / List switch, board stage tabs | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
 | Parent, finding and in-flight row hover and press | `Item` `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
-| Repository select | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
 | Show more in flight, shipped today disclosure | Instant re-render of the rows; the chevron swaps `chevron-right` / `chevron-down` | Identical |
 | Reads in flight (parents, board, advisor transcript, sending) | `Spinner` (`animate-spin` on `loader-circle`) | The spinner stops turning |
 | Task drawer open and close | `Sheet` on `ModalLayer`: the layer fades (`dialogAnimation()`) | No fade (`animation="none"`) |
@@ -106,7 +107,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 
 ### Environment and startup motion inventory (`app/features/environment/EnvironmentPage.tsx`, `app/features/setup/SetupSections.tsx`, `app/desktop/StartupErrorView.tsx`, #4110 batch b4)
 
-The Environment page is one `Scroll` with six blocks in this order: runtime (setup checks, hosts, agent settings, Antigravity ACP), seats (seats, subagents, quota), skills and hooks, MCP and notifications, repository settings, reclaimable space (one `rh worktrees list` command line; worktree cleanup runs in the terminal). Only the runtime and the skills and hooks blocks show the setup read's wait and failure.
+The Environment page is one `Scroll` with six blocks in this order: runtime (setup checks, hosts, agent settings, Antigravity ACP), seats (seats, subagents, quota), skills and hooks, MCP and notifications, repository settings (report language, the documentation language of the repository that the title bar's switch selects, stale registrations with the two `rh fleet prune` commands), reclaimable space (one `rh worktrees list` command line; worktree cleanup runs in the terminal). Only the runtime and the skills and hooks blocks show the setup read's wait and failure.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
@@ -162,18 +163,20 @@ The Environment page is one `Scroll` with six blocks in this order: runtime (set
 | Launch command copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s) | Identical |
 | Override, limit, fleet and quota badges; unavailable, refused and reload alerts | Instant appearance | Identical |
 
-### Home, Repositories, Bot access and Antigravity ACP motion inventory (#4110 b7)
+### Home, documentation language, Bot access and Antigravity ACP motion inventory (#4110 b7)
 
-Screens: `app/features/home/HomePage.tsx`, `app/features/repositories/RepositoriesPage.tsx` and `LanguageControls.tsx`, `app/features/bots/BotAccessSection.tsx` and `app/features/antigravity-acp/AntigravityAcpSection.tsx` (both on the Environment page).
+Screens: `app/features/home/HomePage.tsx`, and on the Environment page `app/features/environment/DocumentationLanguageControl.tsx`, `app/features/bots/BotAccessSection.tsx` and `app/features/antigravity-acp/AntigravityAcpSection.tsx`.
+
+Home is one `Scroll`: the greeting, one summary card with three rows (environment: the setup checks that need repair; architecture: today's commits and changed modules of the current repository; progress: the item that has stayed longest in its stage), each row with a ghost button that opens its page, then Needs you and Continue. Needs you lists the oldest wait first, so its first three rows are the three longest waits. At the bottom are the stage counts (one `xs` card per stage: Planned, Building, Verifying, Ready to merge, Shipped) and the Today card with two rows: the PRs merged since local midnight and the open PRs with failed checks. Both rows read `Unavailable` when every GitHub source failed. Home has no CI repair row and no reclaimable space row. The page reads Dev Activity, the setup snapshot (the read the Environment page shares), the architecture map and the execution state, and nothing else: no worktree, test or CI repair read.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Row and card buttons (Board, workspace shortcuts, Show more / Show less, Repositories, Details, Recheck, Install, Log in, Save, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Row and card buttons (Progress, summary page buttons, Show more / Show less, Details, Recheck, Install, Log in, Save, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Recheck, Install / Repair, Log in and the two Save buttons while their request runs | `Button` `loading`: a `Spinner` before the label, the button disabled | The spinner stops turning |
 | First read of a page or a section (Home, Bot access, ACP) | `Spinner` with its label | The spinner stops turning |
-| Repository row hover and press | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
-| Stale repositories disclosure | `Collapsible` height reveal; the row's chevron swaps (`chevron-right` / `chevron-down`) | No reveal; the chevron swaps |
-| Show more / Show less (waiting, continue, repository lists) | The list grows or shrinks in the same layout pass | Identical |
+| Stale registrations row hover and press (Environment) | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
+| Stale registrations disclosure | `Collapsible` height reveal; the row's chevron swaps (`chevron-right` / `chevron-down`) | No reveal; the chevron swaps |
+| Show more / Show less (waiting, continue) | The list grows or shrinks in the same layout pass | Identical |
 | Documentation language | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
 | Permission mode and tool activity choice (ACP) | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
 | External links (PR, issue, package) | `Button` `link`: no hover change; the underline and the `link` color mark it | Identical |

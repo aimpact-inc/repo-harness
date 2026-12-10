@@ -1,17 +1,15 @@
 export const CAPABILITY_ID = /^capability\.[a-z0-9-]+(\.[a-z0-9-]+)+$/u;
 
+/** The sidebar's five pages, in sidebar order, without groups. */
 export const WORKSPACES = [
-  { id: "home", group: null },
-  { id: "board", group: "work" },
-  { id: "repositories", group: "work" },
-  { id: "docs", group: "work" },
-  { id: "environment", group: "setup" },
-  { id: "architecture", group: "observe" },
+  { id: "home" },
+  { id: "board" },
+  { id: "architecture" },
+  { id: "docs" },
+  { id: "environment" },
 ] as const;
 
-export type NavWorkspace = (typeof WORKSPACES)[number]["id"];
-export type NavGroup = NonNullable<(typeof WORKSPACES)[number]["group"]>;
-export type Workspace = NavWorkspace;
+export type Workspace = (typeof WORKSPACES)[number]["id"];
 
 export interface WorkspaceLocation {
   readonly workspace: Workspace;
@@ -39,11 +37,6 @@ export interface BoardPlace {
   readonly parent: number;
   readonly issue: number | null;
   readonly layout: BoardLayout;
-}
-
-export function workspaceGroup(workspace: Workspace): NavGroup | null {
-  const entry = WORKSPACES.find((w) => w.id === workspace);
-  return entry ? entry.group : null;
 }
 
 export function boardLayout(item: string | null): BoardLayout {
