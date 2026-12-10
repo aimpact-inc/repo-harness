@@ -118,7 +118,7 @@
 | Antigravity ACP：安装、权限、工具活动、登录终端 | ACP 配置与安装目录 | 本机运行时 | 代填凭据；登录只打开终端，由用户自己完成 |
 | 文档会话：改文件、提交、推送并开 Draft PR、丢弃 | 新建的 linked worktree 和 `docs/<slug>` 分支 | 只有 `docs/` 里人写的文档可写；生成目标、生成区、指令文件和源码只读；可给本会话的 agent 发后续说明、停止本轮 | 写 main、合并；改可写范围以外的文件；agent 自己推送或调 GitHub |
 | 顾问席对话：发文字、读回输出、四条老板指令（G38，#1757） | 看板当前 parent 的顾问席 hc 终端，按 board 的 seat 标签找到 | hcSend 只发纯文字；回复用 hcRead 读顾问席终端最近的输出，脱敏后显示；状态取 hc turn 事件 | 发给编排席或执行席；停止、中断或重启顾问席；读其他终端；放宽顾问席规则（不改代码、不提交、不写 GitHub） |
-| 环境 chat（G40）：发消息、中止本轮；「让 agent 修」预填消息 | 环境页抽屉里的一个 OAR 会话，runtime 由用户在运行时区块选定 | 本机 agent 环境：只开放 rh 的 setup 配置检查与修复动作、文档写入两类工具；可改的本机配置文件按白名单；修完自动重跑对应检查 | 写代码仓库；改白名单以外的文件；凭据、登录、权限和删除；预填消息不经用户确认就发出；复查没过还显示成功 |
+| 环境 chat（G40）：发消息、中止本轮；「让 agent 修」预填消息 | 环境页抽屉里的一个 OAR 会话，runtime 由用户在运行时区块选定 | 本机 agent 环境：只开放 rh 的配置检查与白名单内修复（修复动作、白名单配置文件写入）和文档写入；修完自动重跑对应检查，复查通过才算修好 | 写代码仓库；改白名单以外的文件；凭据、登录、权限和删除；预填消息不经用户确认就发出；复查没过还显示成功 |
 
 - 给任务 owner 发消息交给 Bot：现有入口是 CLI `rh fleet message send`，要求 admission 与 claim 上下文；控制台只读显示 task inbox 的消息与投递回执。
 - 编码会话不接入控制台：不向用户 harness 里的会话、编排席或执行席发消息、停止或注入内容。顾问席是唯一例外：只发文字、读回输出，不能停止它（G38）。
@@ -239,7 +239,7 @@
 | G37 | P1 | classic herdr CLI 退役 | owner 2026-11-03：新版本弃用 herdr CLI，全面改用 herdr-app + herdr-core。仓库里传输 herdr.ts、task-session、review --launch herdr、operator collector、notify 插件、强 readiness 和 CI 的 install-pinned-herdr 仍只认 classic（#1413 列表） | 迁移 issue #1474（子 issue #1475–#1483）：逐个表面改到 hc / herdr-app，一次性迁移后删掉 classic 路径，不留回退 | 环境、进度 |
 | G38 | P1 | 顾问席对话 | 控制台不向任何会话发消息；看板的 attention watcher（#1509）已用 hc send 把提醒送到编排席和顾问席；hcSend、hcRead、hcWait、hcEvents 已封装在 src/effects/terminal/herdr-core.ts | 按「写入 API」加顾问席消息与读回路由：服务端只接受 board 上 seat 标签为 advisor、属于当前 parent 的活终端；读回只读这个终端，过 SECRET\_TOKEN\_PATTERNS 再出服务端；不读编排席和执行席 | 进度 |
 | G39 | P2 | agent 写的图 | 文档页只把 `mermaid` 代码块转成 SVG 并以图片显示（`src/operator-web/DocsMarkdown.tsx`）；架构页用 `@xyflow/react`，数据来自架构 API；agent 写进文档的图控制台画不出来，agent 也看不到自己画的图 | 见「文档读取」的「agent 写的图（G39）」：文档里的图块用 Eraser Diagrams JSON，先校验，渲染成静态 HTML 产物，控制台只读产物；agent 能读到同一张图的图片；用户按需导出。以 spike（#2822）的结论为准，spike 不过则 G39 留在 P2 backlog | 文档、文档会话 |
-| G40 | P1 | 环境 chat（让 agent 修） | setup check 给问题打 `needs_agent` 状态，`setup-check.ts` 明确不安装 hooks；控制台只展示漂移和可复制的命令，没有修复出口 | 按「环境 chat（G40）」：环境页右侧抽屉里的 OAR 会话；每条 `needs_agent` 动作的「让 agent 修」预填一条消息，用户确认后才发；只开放 rh 配置检查和文档写入两类工具，配置文件按白名单；修完重跑对应检查；新增发消息、中止两条写入路由；OAR 升到 0.147.0 | 环境 |
+| G40 | P1 | 环境 chat（让 agent 修） | setup check 给问题打 `needs_agent` 状态，`setup-check.ts` 明确不安装 hooks；控制台只展示漂移和可复制的命令，没有修复出口 | 按「环境 chat（G40）」：环境页右侧抽屉里的 OAR 会话；每条 `needs_agent` 动作的「让 agent 修」预填一条消息，用户确认后才发；只开放 rh 的配置检查与白名单内修复和文档写入；修完重跑对应检查，复查通过才算修好；新增发消息、中止两条写入路由；OAR 升到 0.147.0 | 环境 |
 
 ## 存放层级：repo 与 global
 
@@ -293,7 +293,7 @@ setup check 已经给每个问题打了 `needs_agent` 状态，之前控制台�
 
 - **形态**：环境页右侧的抽屉，不加导航页。每条 `needs_agent` 动作的「让 agent 修」按钮打开抽屉，并预填一条消息（问题、期望状态、建议命令）；用户确认后才发出，可以先改。用户也可以直接在抽屉里输入。
 - **运行时**：后端用 OAR 会话（`session`、`promptAndWait`、`deliver`、`abort`），用哪个 runtime 由用户在运行时区块选定，只列已启用的 runtime。会话可以用 `resume` 续接。根目录和 `desktop/` 的 `@botiverse/oar` 从 0.140.0 一起升到 0.147.0。
-- **工具**：用 `serveMcpTools` 只开放 rh 自己的两类工具：setup 配置检查与修复动作、文档写入。agent 能改的本机配置文件是一份白名单，从 `~/.repo-harness/` 和各 runtime 的 hooks、skills、MCP 配置开始。不开放代码仓库的写入；凭据、登录、权限和删除仍是硬边界，只给命令，由用户在终端执行。
+- **工具**：用 `serveMcpTools` 只开放 rh 自己的工具：配置检查与白名单内修复（setup 修复动作、白名单配置文件写入），以及文档写入。agent 能改的本机配置文件是一份白名单，从 `~/.repo-harness/` 和各 runtime 的 hooks、skills、MCP 配置开始。不开放代码仓库的写入；凭据、登录、权限和删除仍是硬边界，只给命令，由用户在终端执行。
 - **显示**：用 `@botiverse/oar/observe` 把事件折叠成对话视图，看得到 agent 调了哪个工具、改了哪个文件；原始工具参数、完整命令和终端输出按 G3 不显示。
 - **复查**：本轮结束后自动重跑相关的检查，结果回写到环境页；复查没过就显示仍未修好，不显示成功。
 - **写入**：新增发消息、中止两条，走「写入 API」的同一条 POST 通道、写入令牌和 Rust 宿主通道：先写意图审计，再执行，再写结果审计；同一个会话同时只有一轮。
@@ -539,7 +539,7 @@ owner 2026-12-10 定稿减法方案后的实施顺序。先删没有依赖的，
 | PR5 删 Worktrees | 页面、六条路由和约 2,580 行清理后端一起删；环境页加一行可回收空间和 `rh worktrees clean` | 写入边界测试少 4 个写入；`rh worktrees list|clean|path` 不受影响 |
 | PR6 架构页瘦身 | 7 个 tab 收成地图加历史；删 `architecture_review_prompt` 和拓扑视图；architecture-read 和 model-reader 与 CLI 共用，不删 | 五个图层和历史视图的现有测试仍通过 |
 | PR7 首页和仓库 | 首页改成两个核心的摘要；仓库切换进顶栏；文档语言进环境页 | 首页不再请求 worktree 和 CI 修复数据 |
-| PR8 环境 chat（G40） | 根目录和 `desktop/` 的 OAR 升到 0.147.0；环境页 chat 抽屉；「让 agent 修」预填消息；发消息、中止两条写入；`serveMcpTools` 只开放 rh 配置检查和文档写入；配置文件白名单；顾问对话不迁 | 现有评审 runner 和运行时探测测试在 0.147.0 下通过；预填消息不确认不发；白名单以外的路径和代码仓库写入被拒；同一会话不并发两轮；复查没过不显示成功；都有测试 |
+| PR8 环境 chat（G40） | 根目录和 `desktop/` 的 OAR 升到 0.147.0；环境页 chat 抽屉；「让 agent 修」预填消息；发消息、中止两条写入；`serveMcpTools` 只开放 rh 的配置检查与白名单内修复和文档写入；配置文件白名单；顾问对话不迁 | 现有评审 runner 和运行时探测测试在 0.147.0 下通过；正例：测试设定档里造一处无害漂移，用户确认后 agent 真的改好这份设定，重跑原检查通过才显示成功；只检查不修时复查不通过；预填消息不确认不发；白名单以外的路径和代码仓库写入被拒；同一会话不并发两轮；复查没过不显示成功；都有测试 |
 
 不会动的部分：`rh operator diagram` 依赖的 diagram-render 和 diagram-readback（文档页也用）、`rh seats`、`~/.repo-harness/config.json` 的写入路径、Rust 宿主和写入令牌机制。
 

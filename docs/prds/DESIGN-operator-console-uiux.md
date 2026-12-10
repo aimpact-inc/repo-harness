@@ -54,7 +54,7 @@ D1–D10 是用户 2026-10-27 批准的 10 项（原文见 #997 评论）。D11 
 | D15 | G38 | 像素办公室、顾问对话和四条老板指令保留在进度页，`rh board advisor` 不动；看板的座位 tab 移到环境页 | 进度、环境；`6-PROG` |
 | D16 | G23–G26 | 删除 Worktree 页和清理会话，非绿分支的 agent 调查和归档流程一起删；清理改用 `rh worktrees clean`；环境页只留一行可回收空间和这条命令 | 环境；`6-ENV-P2` |
 | D17 | G14、G18 | 删除 CLI、工具、规则、测试页；系统页拆散（报告语言进环境，运行时徽章进顶栏，通知状态卡删除）；Bots 的 Dot reviews 和 Slack 评审收集删除；架构页 7 个视图收成地图和历史，拓扑和评审提示词面板删除。测试数据留作架构地图的测试覆盖图层和首页摘要 | 架构、环境、首页；`6-ARCH` |
-| D18 | G40 | 「让 agent 修」做成环境页右侧的 agent chat 抽屉，基于 OAR 会话，不加导航页；按钮预填一条消息（问题、期望状态、建议命令），用户确认后才发；只开放 rh 的 setup 配置检查与修复动作、文档写入两类工具，本机配置文件按白名单改，不写代码仓库；新增发消息和中止两条写入；修完重跑对应检查。进度页的顾问对话继续走座位终端，不迁 | 环境；`6-CHAT` |
+| D18 | G40 | 「让 agent 修」做成环境页右侧的 agent chat 抽屉，基于 OAR 会话，不加导航页；按钮预填一条消息（问题、期望状态、建议命令），用户确认后才发；只开放 rh 的配置检查与白名单内修复（修复动作、白名单配置文件写入）和文档写入，本机配置文件按白名单改，不写代码仓库；新增发消息和中止两条写入；修完重跑对应检查。进度页的顾问对话继续走座位终端，不迁 | 环境；`6-CHAT` |
 
 ## 页面清单与上线期
 
@@ -156,7 +156,7 @@ D1–D10 是用户 2026-10-27 批准的 10 项（原文见 #997 评论）。D11 
 | 进度页（2026-12-10） | `desktop/app/features/board/BoardPage.tsx`、`BoardOffice.tsx`、`OfficeAdvisorDialog.tsx` | reuse | 只改名，移出 `SeatsPage.tsx`（D15） |
 | 环境页（2026-12-10） | `desktop/app/features/setup/SetupPages.tsx`、`settings/`、`antigravity-acp/`、`bots/`、`board/SeatsPage.tsx` | extend | 合成一页六个区块；写入沿用现有路由（D13、D14） |
 | 可回收空间（2026-12-10） | `rh worktrees list`（worktree 拓扑） | reuse | 只读一行加命令，不留清理后端（D16） |
-| 环境 chat（2026-12-10） | `@botiverse/oar` 0.147.0 的 `session`、`promptAndWait`、`deliver`、`abort`、`resume`、`serveMcpTools`、`@botiverse/oar/observe`；现有写入令牌与 Rust 宿主通道 | new | G40：控制台没有修复出口；工具只开放 rh 配置检查与文档写入（D18） |
+| 环境 chat（2026-12-10） | `@botiverse/oar` 0.147.0 的 `session`、`promptAndWait`、`deliver`、`abort`、`resume`、`serveMcpTools`、`@botiverse/oar/observe`；现有写入令牌与 Rust 宿主通道 | new | G40：控制台没有修复出口；工具只开放 rh 的配置检查与白名单内修复和文档写入（D18） |
 
 ### Observable & Copy Contract
 
@@ -324,7 +324,8 @@ D1–D10 是用户 2026-10-27 批准的 10 项（原文见 #997 评论）。D11 
 
 - `6-CHAT-P1`：Given 减法的 PR8 已合并、至少一个 runtime 已启用，When 用户在一条 `needs_agent` 问题旁点「让 agent 修」，Then 环境页右侧打开 chat 抽屉，输入区预填这条问题、期望状态和建议命令，还没有发出；用户可以改，按「发送」后请求带 `source: repair_prefill` 和这条动作的 `action_id`，服务端回 202 和 `session_id`。
 - `6-CHAT-P2`：Given 一轮在运行，When 用户看对话视图，Then 每一步显示消息正文、工具名或操作类别和改到的文件；本轮结束后服务端重跑相关检查，结果回写到环境页对应的问题上；用户可以点「中止」结束本轮，会话保留，之后可以续接。
-- `6-CHAT-N1`：Given 环境 chat 已打开，When 检查抽屉和 agent 能用的工具，Then 只有 rh 的 setup 配置检查与修复动作、文档写入两类工具；没有写代码仓库的工具；预填消息不会在用户按发送之前发出；进度页的顾问对话仍走座位终端，不在这里出现；对话视图里没有原始工具参数、完整命令、终端输出和绝对路径。
+- `6-CHAT-P3`：Given 减法的 PR8 已合并、测试 HOME 里一份白名单内的设定档有一处无害漂移，setup check 报 `needs_agent`，When 用户按「让 agent 修」、确认后发送，agent 用白名单内修复改这份设定，Then 磁盘上的设定真的改好，服务端重跑原检查通过，对话视图才显示修好；agent 只检查不修时，设定不变，复查是 `still_failing`，不显示成功。只能接单、不能修的 chat 不算通过验收。
+- `6-CHAT-N1`：Given 环境 chat 已打开，When 检查抽屉和 agent 能用的工具，Then 只有 rh 的配置检查与白名单内修复（修复动作、白名单配置文件写入）和文档写入；没有写代码仓库的工具；预填消息不会在用户按发送之前发出；进度页的顾问对话仍走座位终端，不在这里出现；对话视图里没有原始工具参数、完整命令、终端输出和绝对路径。
 - `6-CHAT-F1`：Given agent 要改白名单以外的文件或代码仓库里的文件，When 工具执行，Then 工具拒绝，对话视图显示被拒的操作类别和原因，没有任何文件被改。
 - `6-CHAT-F2`：Given 本轮结束后重跑的检查仍不通过，When 环境页刷新，Then 这条问题标「仍未修好」，不显示成功。
 - `6-CHAT-F3`：Given 用户选的 runtime 没有启用，或本会话已有一轮在运行，When 用户按发送，Then 服务端分别回 422 `runtime_not_enabled` 或 409 `turn_active`，页面写原因和下一步，消息留在输入区，不重复发送。
