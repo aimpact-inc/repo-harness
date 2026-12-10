@@ -1,12 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { devNull } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { decodeBoardParents, joinBoardParents, projectBoardSeats, type BoardParentsV1, type BoardSeatsV1 } from '../../core/board/parents';
-import { decodeBoard, type BoardSeatTerminalInputV1, type BoardV1 } from '../../core/board/board';
+import { decodeBoardParents, joinBoardParents, projectBoardSeats, type BoardParentsV1, type BoardSeatsV1 } from '../../core/board/board-snapshot/parents';
+import { decodeBoard, type BoardSeatTerminalInputV1, type BoardV1 } from '../../core/board/board-snapshot/board';
 import { githubRemoteRepository } from '../../core/board/source';
 import { sha256Hex } from '../../core/evidence/sha256';
 import type { BoardParentsReadFailure, BoardReadFailure } from '../../core/operator/board-read';
-import { readLocalRepositoryIdAsync } from '../board/collect-github';
+import { readLocalRepositoryIdAsync } from '../board/board-snapshot/collect-github';
 import { gitExecFile, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { spawnRegisteredProcessGroup } from '../process-group-registry';
 import { terminateProcessGroup } from '../process-group-termination';

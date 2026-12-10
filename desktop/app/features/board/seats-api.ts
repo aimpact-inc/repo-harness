@@ -1,7 +1,7 @@
 import { batch, effect, signal, type Accessor } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { isRecord } from "@rh/core/evidence/is-record";
-import { decodeSeatPool } from "@rh/core/board/seat-pool";
+import { decodeSeatPool } from "@rh/core/board/seats-dispatch/seat-pool";
 import {
   decodeSeatOverrideResult,
   decodeSeatOverridesResponse,
@@ -12,7 +12,7 @@ import {
   type SeatOverrideSetRequestV1,
   type SeatOverridesResponseV1,
   type SeatOverridesV1,
-} from "@rh/core/board/seat-overrides";
+} from "@rh/core/board/seats-dispatch/seat-overrides";
 import {
   AGY_READONLY_SEAT_TOOLS,
   AGY_WORKER_SEAT_TOOLS,

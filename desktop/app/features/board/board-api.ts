@@ -10,13 +10,13 @@ import {
   type BoardPullRequestV1,
   type BoardTerminalV1,
   type BoardV1,
-} from "@rh/core/board/board";
+} from "@rh/core/board/board-snapshot/board";
 import {
   decodeBoardParents,
   decodeBoardSeats,
   type BoardParentsV1,
   type BoardSeatsV1,
-} from "@rh/core/board/parents";
+} from "@rh/core/board/board-snapshot/parents";
 import { primaryPullRequest } from "@rh/core/board/pull-requests";
 import {
   BOARD_PARENTS_READ_FAILURES,

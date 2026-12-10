@@ -123,6 +123,9 @@ describe('each kind renders one comment that its own parser reads back with the 
     const body = renderPostBody(post);
     expect(body).toBe(`${MERGE_HOLD_RELEASED_HEADER}\nCategory: high_security_uncertain\nSubject: ${SHA}\nReason: owner approved head`);
     expect(parseMergeHoldRelease(body)).toEqual({ category: 'high_security_uncertain', subject: SHA, reason: 'owner approved head' });
+    const sha256 = 'e'.repeat(64);
+    expect(parseMergeHoldRelease(body.replace(`Subject: ${SHA}`, `Subject: ${sha256.toUpperCase()}`)))
+      .toEqual({ category: 'high_security_uncertain', subject: sha256, reason: 'owner approved head' });
     expect(() => checkPostBody(post, body)).not.toThrow();
     expect(() => checkPostBody(post, body.replace(`Subject: ${SHA}`, `Subject: ${'b'.repeat(40)}`)))
       .toThrow(/the release reads back with another value/);

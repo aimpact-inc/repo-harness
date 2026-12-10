@@ -9,7 +9,7 @@ import {
   type ReportingPreset,
 } from "../../api/reads";
 import skillManifest from "@rh/assets/skill-commands/manifest.json";
-import type { QuotaReport, QuotaAccountReport } from "@rh/core/board/quota";
+import type { QuotaReport, QuotaAccountReport } from "@rh/core/board/seats-dispatch/quota";
 import {
   isSurfaceOwner,
   SKILL_TIERS,

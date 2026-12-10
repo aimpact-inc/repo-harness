@@ -1,5 +1,5 @@
 import type { RuntimeTransactionContext } from '../../../effects/locking/runtime-transaction-lock';
-import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../../core/board/seat-overrides';
+import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../../core/board/seats-dispatch/seat-overrides';
 import { mutateGlobalConfiguration, readGlobalConfiguration } from '../../../effects/configuration/global-configuration';
 import { renderJsonObjectUpdate } from "../../../core/evidence/json-object-update";
 import { CLI_NAME } from "../../../core/skill-surface/cli-name";

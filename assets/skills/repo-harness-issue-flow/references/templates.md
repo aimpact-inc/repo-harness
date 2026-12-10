@@ -721,7 +721,7 @@ error code in the executor JSON.
 Send through the host channel. The issues stay the requirement authority:
 the packet names them and adds the bundle decisions, so the worker asks no
 design question. `rh board dispatch` sends this text. The `Authority:` line is `WORKER_AUTHORITY` in
-`src/effects/board/dispatch.ts`, which is the single source: change the
+`src/effects/board/seats-dispatch/dispatch.ts`, which is the single source: change the
 constant first, then this quote. `tests/board-dispatch.test.ts` keeps them
 equal.
 

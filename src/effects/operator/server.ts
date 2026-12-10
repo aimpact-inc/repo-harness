@@ -25,12 +25,12 @@ import { decodeRuntimeOverlay, unavailableRuntimeOverlay, type RuntimeOverlay } 
 import { ARCHITECTURE_FAILURES, parseArchitectureRequest, decodeArchitectureModuleIndex, decodeArchitectureModuleDetail, decodeArchitectureRefactorDecisions, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
 import { ARCHITECTURE_HISTORY_TIMEOUT_MS, decodeArchitectureHistoryPage } from '../architecture/architecture-read';
 export { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
-import { decodeQuotaReport, OPERATOR_QUOTA_PATH } from '../../core/board/quota';
+import { decodeQuotaReport, OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../board/quota';
 import { startBoardObserver, type BoardFactsCache, type BoardObserverOptions, type BoardObserverReads } from './board-observer';
 import { BoardReadError, readRepositoryAdvisorTranscript, type BoardReadInput } from './board-read';
 import { ADVISOR_SEAT_REFUSALS, OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE, OPERATOR_ADVISOR_MESSAGES_ROUTE, OPERATOR_ADVISOR_TRANSCRIPT_PATH, advisorBossCommandWriteRoute, advisorSeatWriteRoute } from './advisor-seat-route';
-import { decodeAdvisorSeatRequest, decodeAdvisorSeatTranscript } from '../../core/board/advisor-seat';
+import { decodeAdvisorSeatRequest, decodeAdvisorSeatTranscript } from '../../core/board/seats-dispatch/advisor-seat';
 import { startNotifyCollector, type NotifyCacheV1 } from './notify-collector';
 import { readOperatorRepositories } from './repositories';
 import type { OperatorRepositoriesV1 } from '../../core/operator/repositories';
@@ -67,9 +67,9 @@ import {
   seatOverridesWriteRoute,
   seatsSettingsWriteRoute,
 } from './seats-settings-route';
-import { SeatsConfigurationError, readSeatsConfigurationAsync } from '../board/seats-configuration';
+import { SeatsConfigurationError, readSeatsConfigurationAsync } from '../board/seats-dispatch/seats-configuration';
 import { AgentsConfigurationError } from '../configuration/agents-configuration';
-import type { AgentRuntimesCacheV1 } from '../../core/board/agents-settings';
+import type { AgentRuntimesCacheV1 } from '../../core/board/seats-dispatch/agents-settings';
 import {
   ARCHITECTURE_MAP_UNAVAILABLE, BOARD_PARENTS_UNAVAILABLE, BOARD_UNAVAILABLE, DOCS_READ_REFUSALS, DOCS_UNAVAILABLE, EXECUTION_UNAVAILABLE,
   OPERATOR_ADOPT_ACTION, OPERATOR_REGISTRY_ACTION, TASK_MESSAGES_REFUSALS, TESTS_UNAVAILABLE,

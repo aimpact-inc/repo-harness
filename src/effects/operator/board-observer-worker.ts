@@ -14,8 +14,8 @@ import { BoardSourceError } from '../../core/board/source';
 import type { BoardParentsReadFailure, BoardReadFailure } from '../../core/operator/board-read';
 import { collectBoardThrough } from '../board/collect';
 import { BoardCollectError } from '../board/collect-gh';
-import { createKeyedSources, type KeyedSources } from '../board/keyed-sources';
-import { BoardParentsError, collectBoardParents } from '../board/parents';
+import { createKeyedSources, type KeyedSources } from '../board/board-snapshot/keyed-sources';
+import { BoardParentsError, collectBoardParents } from '../board/board-snapshot/parents';
 import { boardHostPorts } from '../terminal/herdr-board-ports';
 
 export type BoardWorkerQuery =

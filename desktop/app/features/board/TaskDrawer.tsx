@@ -10,7 +10,7 @@ import type {
   BoardItemV1,
   BoardPullRequestV1,
   BoardV1,
-} from "@rh/core/board/board";
+} from "@rh/core/board/board-snapshot/board";
 import {
   itemPullRequests,
   primaryPullRequest,

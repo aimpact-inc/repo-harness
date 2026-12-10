@@ -346,7 +346,7 @@ reviewed-through: ac37cd44fbc1312c24e02be1c5f91f7b8756e855
 - Name: Refuse untracked seat waits
 - Mistake pattern: refuse-reset-wait-for-untracked-seat
 - Prevention rule: Check that Herdr tracks the requester before waiting during seat reset. Report the untracked requester at once.
-- Enforced by: src/effects/board/seat-reset.ts
+- Enforced by: src/effects/board/seats-dispatch/seat-reset.ts
 - Missed by: unknown
 - Why: Reset waited 600 seconds on a requester whose Herdr status was null. The original verification record does not show that input reaching the wait step.
 - Triggered by correction: #3310

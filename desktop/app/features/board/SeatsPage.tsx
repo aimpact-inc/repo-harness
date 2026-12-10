@@ -6,17 +6,17 @@ import {
   type QuotaReport,
   type QuotaWindowReport,
   type QuotaWindowState,
-} from "@rh/core/board/quota";
+} from "@rh/core/board/seats-dispatch/quota";
 import {
   SEAT_OVERRIDE_INSTRUCTION_MAX_LENGTH,
   type SeatRouteOverrideV1,
-} from "@rh/core/board/seat-overrides";
-import { agySeatLimits, buildSeatLaunch, type SeatLimitLevel } from "@rh/core/board/seat-launch";
+} from "@rh/core/board/seats-dispatch/seat-overrides";
+import { agySeatLimits, buildSeatLaunch, type SeatLimitLevel } from "@rh/core/board/seats-dispatch/seat-launch";
 import {
   effectiveSeatConfig,
   seatAccountQuotas,
   seatOnCredits,
-} from "@rh/core/board/seat-routing";
+} from "@rh/core/board/seats-dispatch/seat-routing";
 import {
   CODEX_CREDIT_MODES,
   MODEL_FAMILY_LABELS,

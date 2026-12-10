@@ -1,7 +1,7 @@
 import "../theme/fonts";
 import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import type { AgentsSettingsV1 } from "@rh/core/board/agents-settings";
+import type { AgentsSettingsV1 } from "@rh/core/board/seats-dispatch/agents-settings";
 import {
   ENVIRONMENT_CHAT_ACCEPTED_KIND,
   ENVIRONMENT_CHAT_PROTOCOL,

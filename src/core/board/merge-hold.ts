@@ -88,7 +88,7 @@ function validateHoldDefaultPair(
 export interface MergeHoldReleaseCommentFieldsV1 {
   /** Optional park category cleared by this release; must be paired with `subject`. */
   readonly category?: AutopilotParkCategory | null;
-  /** Optional 40-hex PR head SHA bound to this park release; must be paired with `category`. */
+  /** Optional full PR head SHA bound to this park release; must be paired with `category`. */
   readonly subject?: string | null;
   /** The release decision, and who made it. */
   readonly reason: string;
@@ -100,9 +100,10 @@ export interface ParsedMergeHoldReleaseV1 {
   readonly reason: string;
 }
 
-const FULL_SHA = /^[0-9a-f]{40}$/iu;
-export const normalizeFullSha = (value: string | null): string | null =>
-  (value !== null && FULL_SHA.test(value.trim()) ? value.trim().toLowerCase() : null);
+export const normalizeFullSha = (value: string | null): string | null => {
+  const sha = value?.trim().toLowerCase() ?? null;
+  return isGitOid(sha) ? sha : null;
+};
 
 function uniqueField(lines: readonly string[], name: string): { readonly present: boolean; readonly value: string | null } {
   const matches = lines.filter(line => line.startsWith(`${name}:`));
@@ -330,7 +331,7 @@ export const commentSecond = (createdAt: string): number | null => {
 
 /**
  * True only when the thread is complete (`truncated === false`), a prior valid write-access park hold matching `category` exists,
- * and a strictly newer (`releaseTime > parkTime`, never same-second) write-access release matches `Category:` and normalized 40-hex `Subject: <headSha>`.
+ * and a strictly newer (`releaseTime > parkTime`, never same-second) write-access release matches `Category:` and normalized full `Subject: <headSha>`.
  */
 export function isAutopilotParkReleased(page: BoardCommentPageV1, category: AutopilotParkCategory, headSha: string): boolean {
   const normalizedHeadSha = page.truncated || !isAutopilotParkCategory(category) ? null : normalizeFullSha(headSha);
