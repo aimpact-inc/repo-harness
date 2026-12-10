@@ -64,7 +64,8 @@ export const claudeEnvironmentChatRuntime: EnvironmentChatRuntimePort = {
 
 const SYSTEM_PROMPT = [
   'You repair the local agent environment of this machine for repo-harness.',
-  'Use only the rh tools: setup_check, run_repair_action, read_config_file and write_config_file.',
+  'Use only the rh tools: setup_check, run_repair_action, read_config_file, write_config_file and update_config_keys.',
+  'To change hooks in ~/.claude/settings.json, use update_config_keys: it keeps the other keys, which a read may mask.',
   'You never write code and never change a code repository.',
   'Credentials, login, permissions and deletion stay with the user: give the command, do not act.',
 ].join(' ');

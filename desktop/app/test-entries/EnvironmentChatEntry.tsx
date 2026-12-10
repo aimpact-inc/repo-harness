@@ -17,6 +17,7 @@ import {
   type EnvironmentChatPorts,
 } from "../features/environment/environment-chat-api";
 import { createAgentsSettingsForm } from "../features/settings/settings-api";
+import { Button } from "../ui";
 
 const CHAT_SESSION_ID = "11111111-1111-4111-8111-111111111111";
 const CHAT_TURN_ID = "22222222-2222-4222-8222-222222222222";
@@ -122,6 +123,10 @@ function chatView(state: "running" | "aborted"): EnvironmentChatViewV1 {
 function EnvironmentChatTestRoot() {
   const posts = signal<readonly EnvironmentChatMessagePost[]>([]);
   const aborts = signal(0);
+  // The next read cannot reach the server once; `recovered` counts the good reads after that.
+  const dropNext = signal(false);
+  const dropped = signal(0);
+  const recovered = signal(0);
   let current: EnvironmentChatViewV1 = chatView("running");
 
   const ports: EnvironmentChatPorts = {
@@ -158,7 +163,15 @@ function EnvironmentChatTestRoot() {
         },
       };
     },
-    read: async () => ({ state: "ok", view: current }),
+    read: async () => {
+      if (dropNext()) {
+        dropNext.set(false);
+        dropped.set(dropped() + 1);
+        return { state: "unreachable" };
+      }
+      if (dropped() > 0) recovered.set(recovered() + 1);
+      return { state: "ok", view: current };
+    },
   };
 
   const agentsForm = createAgentsSettingsForm(
@@ -188,6 +201,15 @@ function EnvironmentChatTestRoot() {
           <Text testID="probe-last">{`last:${last()}`}</Text>
           <Text testID="probe-aborts">{`aborts:${aborts()}`}</Text>
           <Text testID="probe-draft">{`draft:${chat.draft().replaceAll("\n", " | ")}`}</Text>
+          <Button testID="probe-drop-read" size="sm" variant="ghost" onPress={() => dropNext.set(true)}>
+            drop-read
+          </Button>
+          <If when={dropped() > 0}>
+            <Text testID="probe-dropped">{`dropped:${dropped()}`}</Text>
+          </If>
+          <If when={recovered() > 0}>
+            <Text testID="probe-recovered">{`recovered:${recovered()}`}</Text>
+          </If>
         </View>
         <View class="flex-1">
           <EnvironmentPage

@@ -42,7 +42,7 @@ import { sceneAgent } from "./features/board/office-sprites";
 import { officeSetupRows } from "./features/board/OfficeSetupChecklist";
 import { setOptionalSeat, setSeatRuntime, workerDeepStarter } from "./features/board/seats-api";
 import { directoryTree, docsLink } from "./features/docs/docs-api";
-import { stageCounts, todayCounts } from "./features/home/HomePage";
+import { progressLine, stageCounts, todayCounts } from "./features/home/HomePage";
 import { remoteLine } from "./shell/RepositorySwitcher";
 import { orderChecks, skillCell } from "./features/setup/setup-api";
 import { translate } from "./i18n";
@@ -472,6 +472,21 @@ describe("Batch 3A workspaces headless UI", () => {
     }
   });
 
+  test("HomePage reads a pending architecture map again until the server has collected it", async () => {
+    const app = await open("./test-entries/Batch3AEntry.tsx");
+    await app.press("id:toggle-map-pending");
+    await app.press("id:switch-home-live");
+    await app.waitFor("id:home-read-architecture_map_pending");
+    expect(app.texts()).toContain(translate("en", "architecture.map.unavailable.architecture_map_pending"));
+    // The second read comes after the pending retry delay, which can be longer than one wait.
+    for (let attempt = 0; attempt < 3 && !app.shows("id:home-read-architecture_map"); attempt += 1) {
+      await app.waitFor("id:home-read-architecture_map").catch(() => {});
+    }
+    expect(app.shows("id:home-read-architecture_map")).toBe(true);
+    expect(app.texts()).toContain(translate("en", "home.summary.architecture.changed", { commits: 2, modules: 1 }));
+    expect(app.texts()).not.toContain(translate("en", "architecture.map.unavailable.architecture_map_pending"));
+  });
+
   test("HomePage marks only the environment line unavailable when the setup snapshot fails", async () => {
     const app = await open("./test-entries/Batch3AEntry.tsx");
     await app.press("id:switch-home-live");
@@ -632,6 +647,21 @@ describe("Home pure helpers", () => {
       { column: "ready_to_merge", count: 1 },
       { column: "shipped", count: 3 },
     ]);
+  });
+
+  test("progressLine names work in progress that has no stage time, such as a branch with no PR", () => {
+    const branchOnly = { ...homeSnapshot("ok"), items: [homeItem("branch-a", "building", null), homeItem("shipped-today", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T09:00:00" })] };
+    const line = progressLine(branchOnly, TODAY_NOW);
+    expect(line.tone).toBe("info");
+    expect(line.value).toBe("branch-a");
+    expect(line.detail).toContain(translate("en", "column.building"));
+    expect(line.value).not.toBe(translate("en", "home.summary.progress.clear"));
+
+    const timed = { ...homeSnapshot("ok"), items: [homeItem("branch-a", "building", null), { ...homeItem("verifying-a", "verifying", { state: "open", ci: "success", merged_at: null }), column_since: "2026-12-10T10:00:00.000Z" }] };
+    expect(progressLine(timed, TODAY_NOW).value).toBe("verifying-a");
+
+    const done = { ...homeSnapshot("ok"), items: [homeItem("shipped-today", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T09:00:00" }), homeItem("closed-hidden", "building", { state: "closed", ci: "failure", merged_at: null }, "closed_unmerged")] };
+    expect(progressLine(done, TODAY_NOW)).toEqual({ tone: "success", value: translate("en", "home.summary.progress.clear"), detail: null });
   });
 
   test("todayCounts counts PRs merged since local midnight and open PRs with failed checks", () => {
@@ -1020,6 +1050,33 @@ describe("Environment chat headless UI", () => {
     expect(app.texts()).toContain("posts:2");
     expect(app.texts()).toContain("last:repair_prefill:status.adapter.claude:11111111-1111-4111-8111-111111111111");
     expect(app.texts()).toContain(`draft:${prefill}`);
+  });
+});
+
+describe("Environment chat polling", () => {
+  test("a read that cannot reach the server keeps the running transcript and its Abort button, and polling resumes", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    await app.press("id:check-repair-status.adapter.claude");
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-abort");
+
+    // The drawer covers the page, so it closes for the probe press; polling goes on without it.
+    await app.press("id:environment-chat-close");
+    await app.press("id:probe-drop-read");
+    await app.waitFor("id:probe-dropped");
+    await app.press("id:environment-chat-open");
+    await app.waitFor("id:environment-chat-abort");
+    expect(app.shows("id:environment-chat-turn-22222222-2222-4222-8222-222222222222")).toBe(true);
+    // The next read comes after the retry delay, which can be longer than one wait.
+    for (let attempt = 0; attempt < 3 && !app.shows("id:probe-recovered"); attempt += 1) {
+      await app.waitFor("id:probe-recovered").catch(() => {});
+    }
+    expect(app.shows("id:probe-recovered")).toBe(true);
+    expect(app.shows("id:environment-chat-abort")).toBe(true);
+
+    await app.press("id:environment-chat-abort");
+    await app.waitFor("id:check-recheck-status.adapter.claude");
+    expect(app.texts()).toContain("aborts:1");
   });
 });
 
