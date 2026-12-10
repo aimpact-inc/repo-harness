@@ -434,6 +434,19 @@ describe('state architecture boundary checker', () => {
     ]);
   });
 
+  test('catches a renamed CLI authority in a file with no canonical symbol', async () => {
+    const { result } = await checkWith((root) => {
+      write(
+        root,
+        'src/cli/renamed-authority-only.ts',
+        'export function deriveWorkflowProfile() { return null; }\n',
+      );
+    });
+    expect(messages(result, 'CLI_AUTHORITY_REDECLARATION')).toEqual([
+      expect.stringContaining('deriveWorkflowProfile'),
+    ]);
+  });
+
   test('rejects migrated artifact-authority names when they reappear in CLI adapters', async () => {
     const { result } = await checkWith((root) => {
       write(

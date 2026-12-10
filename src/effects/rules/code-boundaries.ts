@@ -10,6 +10,7 @@ import {
   CAPABILITY_SCRIPT,
   CAPABILITY_SOURCE,
   CLI_AUTHORITY_NAME,
+  CLI_AUTHORITY_PRECHECK_RE,
   CORE_ROOTS,
   HOST_CLI_LAUNCHER_OWNERS,
   INTRA_LAYER_CYCLE_ALLOWANCES,
@@ -991,7 +992,7 @@ function scanSourceFast(file: string, source: string): FastScanResult {
   const isEffectsFile = file.startsWith('src/effects/');
   const isRuntimeLayer = (isCliFile || isEffectsFile) && !HOST_CLI_LAUNCHER_OWNERS.has(file);
 
-  const checkCanon = !needsCanonicalAst && (CANONICAL_SYMBOL_RE.test(source) || (isCliFile && CLI_AUTHORITY_NAME.test(source)));
+  const checkCanon = !needsCanonicalAst && (CANONICAL_SYMBOL_RE.test(source) || (isCliFile && CLI_AUTHORITY_PRECHECK_RE.test(source)));
   const checkHost = isRuntimeLayer && HOST_PRECHECK_RE.test(source);
   const hasBunMention = checkHost && source.includes('Bun');
   const checkProcess = isCoreFile && CORE_PROCESS_PRECHECK_RE.test(source);

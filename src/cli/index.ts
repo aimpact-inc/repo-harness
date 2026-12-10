@@ -1,8 +1,4 @@
 #!/usr/bin/env bun
-import { buildStrategyCommand } from './commands/strategy';
-import { CLI_NAME } from '../core/skill-surface/cli-name';
-import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
-import { hostConfigPaths } from '../effects/host-config/store';
 /**
  * repo-harness CLI entry.
  *
@@ -10,6 +6,10 @@ import { hostConfigPaths } from '../effects/host-config/store';
  * hook adapter, status, doctor, migrate, security, and tool command bodies.
  */
 
+import { buildStrategyCommand } from './commands/strategy';
+import { CLI_NAME } from '../core/skill-surface/cli-name';
+import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
+import { hostConfigPaths } from '../effects/host-config/store';
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
 import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
