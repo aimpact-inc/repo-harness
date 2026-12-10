@@ -48,6 +48,7 @@ import { collectSeatPoolProbes, readSeatsConfiguration, readSeatsConfigurationWi
 import { readQuotaReport } from './quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from './pi-seat-startup';
 import { ensureWorktreeInputExclude, ensureWorktreeInputFile } from './worktree-input-file';
+import { claudeRepositoryRefusal } from './claude-repository-trust';
 
 type StartDecision = Extract<ReviewDecisionV1, { action: 'start' }>;
 type ReviewRoutes = Readonly<Record<ReviewSeatStartV1['seat'], SeatRouteV1>>;
@@ -99,6 +100,7 @@ export type ReviewPortOverrides = Partial<Pick<
   | 'writeReviewInputFile'
   | 'resolveSpace'
   | 'placePane'
+  | 'claudeRepositoryRefusal'
   | 'agy'
   | 'piStartup'
 >> & { readonly probeSeatPool?: typeof collectSeatPoolProbes };
@@ -149,6 +151,8 @@ export interface ReviewPorts {
   readonly writeReviewInputFile?: (worktreePath: string, pr: number, round: number, content: string) => string;
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
+  /** Null when Claude Code trusts the primary checkout (written first for a registered repository); else the refusal. */
+  readonly claudeRepositoryRefusal: () => string | null;
   readonly launch: ReviewLaunch;
   readonly agy?: { readonly hc: string | null; readonly env: NodeJS.ProcessEnv };
   /** Optional post-placement Pi startup check overrides. */
@@ -616,6 +620,12 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       const { start, runtime, argv, baseTabName, startup } = launches[index]!;
       const route = routes[start.seat];
       const substitution = route.id === null ? undefined : route.substitution;
+      // Checked per launch, so a replacement route after a Pi startup exit is checked before its marker too.
+      const untrusted = runtime === 'claude' ? ports.claudeRepositoryRefusal() : null;
+      if (untrusted !== null) {
+        refuse(decision.pr, untrusted);
+        continue;
+      }
       // Read the current space layout before posting the marker so a failing `herdr-app ls` posts no orphaned marker,
       // and merge pending `hc.run` placements so a second seat in the same run counts the first before async adoption.
       const space = ports.resolveSpace(worktree.path);
@@ -838,6 +848,7 @@ async function runReviewLocked(
         readIssueBody: issue => readGhIssueBody(input, issue),
         resolveSpace: folder => resolveRepositorySpace(folder, { env }),
         placePane: placement => executeHerdrSeatPlacement(placement),
+        claudeRepositoryRefusal: () => claudeRepositoryRefusal(input.repo_root, env),
         agy: { hc: Bun.which('hc'), env },
         piStartup: { env },
         ...input.ports,

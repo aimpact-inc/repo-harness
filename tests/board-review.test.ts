@@ -195,6 +195,7 @@ function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: 
   return {
     comments, tabs,
     worktree: () => ({ path: '/tmp/w' }),
+    claudeRepositoryRefusal: () => null,
     comment: (_pr, body) => { comments.push(body); return `https://example.test/c${comments.length}`; },
     writeReviewInputFile: () => '/tmp/w/.repo-harness/review-input/1-1.md',
     resolveSpace: () => ({ id: 's', tabs: [] }),
@@ -272,6 +273,13 @@ test('a Pi unknown-provider exit releases its review marker and retries the next
   expect(p.comments[2]).toContain('Pi exited with unknown provider');
   expect(result.started).toHaveLength(1);
   expect(result.refused).toEqual([]);
+  // A replacement launch that resolves to Claude in an untrusted repository posts no second marker.
+  const untrusted = ports({ placePane: p.placePane, piStartup: p.piStartup, claudeRepositoryRefusal: () => 'untrusted',
+    launch: async (_seat, _labels, _cwd, route) => ({ argv: ['agent'], tab: 'review', runtime: route.id !== null && route.seat.runtime === 'pi' ? 'pi' : 'claude' }) });
+  const refused = await executeReview(selected.decisions, { ...context, ...selected }, untrusted);
+  expect([refused.started, refused.refused]).toEqual([[], [{ pr: 1, reason: 'untrusted' }]]);
+  expect(untrusted.comments).toHaveLength(2);
+  expect(untrusted.comments[1]).toContain('Status: released');
 });
 
 test('each required seat opens its tab with its launch argv in the writer worktree, after its own marker; the launch gets the planned gatekeeper', async () => {
@@ -432,6 +440,15 @@ test('a launch that sent nothing releases the marker; an ambiguous one keeps it'
   const unknown = failing('timeout');
   await expect(executeReview(high, context, unknown)).rejects.toThrow('launch_unknown');
   expect(unknown.comments).toHaveLength(1);
+});
+
+test('a Claude seat in a repository that Claude Code has not trusted refuses the pull request with no marker or tab; other runtimes start', async () => {
+  const untrusted = ports({ claudeRepositoryRefusal: () => 'untrusted', launch: async () => ({ argv: ['agent'], tab: 'review', runtime: 'claude' }) });
+  expect(await executeReview(high, context, untrusted)).toMatchObject({ started: [], refused: [{ pr: 1, reason: 'untrusted' }] });
+  expect([untrusted.comments, untrusted.tabs]).toEqual([[], []]);
+  const codex = ports({ claudeRepositoryRefusal: () => 'untrusted' });
+  expect((await executeReview(high, context, codex)).refused).toEqual([]);
+  expect(codex.tabs.length).toBeGreaterThan(0);
 });
 
 test('a reviewer seat on Pi starts after its marker and gets a packet for its own harness', async () => {

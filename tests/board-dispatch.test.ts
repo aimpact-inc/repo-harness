@@ -1,7 +1,7 @@
 import { expect, mock, test } from 'bun:test';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, delimiter, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { A12_NO_PR_MS } from '../src/core/board/attention';
 import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/dispatch';
 import {
@@ -26,9 +26,10 @@ import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/desk';
 import { BoardCollectError } from '../src/effects/board/collect-gh';
 import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/dispatch';
+import { claudeRepositoryRefusal } from '../src/effects/board/claude-repository-trust';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { seatLaunch } from '../src/cli/commands/seats';
-import { repoHarnessRepoIdFor } from '../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../src/effects/repo-registry';
 import { withSeatLine } from '../src/core/board/seat-line';
 import { seatLoginShell, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-app';
 import { HerdrCoreError, type HcTerminal } from '../src/effects/terminal/herdr-core';
@@ -905,6 +906,7 @@ test('a unit is its open members: a closed member does not stop it and gets no c
 function ports(overrides: Partial<DispatchPorts> = {}) {
   const calls: string[] = [];
   const base: DispatchPorts = {
+    claudeRepositoryRefusal: () => null,
     startWorktree: issueNumber => { calls.push(`worktree ${issueNumber}`); return { path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }; },
     comment: (issueNumber, body) => { calls.push(`comment ${issueNumber}: ${body.split('\n')[0]} ${body.split('\n').find(line => line.startsWith('Status:'))}`); return `https://example.test/claim-${issueNumber}`; },
     writeDispatchInputFile: (worktreePath, leadIssue) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
@@ -1007,6 +1009,60 @@ test('a tab failure before the request releases the claim; an ambiguous one keep
   const ambiguous = fail('timeout');
   await expect(executeDispatch(planOf(['route:important_deep']), context, ambiguous.base)).rejects.toThrow(/launch_unknown for #1/);
   expect(ambiguous.calls.some(call => call.includes('released'))).toBe(false);
+});
+
+test('a Claude seat in a repository that Claude Code has not trusted starts no claim and no tab; another runtime ignores the trust', async () => {
+  const untrusted = ports({ claudeRepositoryRefusal: () => 'Claude Code has not trusted /repo.' });
+  await expect(executeDispatch(planOf(['route:important_deep']), context, untrusted.base)).rejects.toThrow('Claude Code has not trusted /repo. Nothing was started for #1.');
+  expect(untrusted.calls).toEqual(['worktree 1']);
+  const codex = ports({ claudeRepositoryRefusal: () => 'untrusted', launch: async () => ({ argv: ['agent'], tab: null, runtime: 'codex' }) });
+  expect(await executeDispatch(planOf(['route:important_deep']), context, codex.base)).toHaveLength(1);
+});
+
+test('Claude Code trust is the primary checkout key, found from a linked worktree; rh writes it for a registered repository only (2.1.341 probe)', () => {
+  const root = mkdtempSync(join(tmpdir(), 'rh-claude-trust-'));
+  try {
+    const checkout = join(root, 'Projects', 'app');
+    mkdirSync(join(checkout, '.ai', 'harness'), { recursive: true });
+    initGitRepo(checkout);
+    writeFileSync(join(checkout, '.ai', 'harness', 'policy.json'), '{}');
+    expect(run('git', ['add', '-A'], checkout).status).toBe(0);
+    expect(run('git', ['commit', '-m', 'init'], checkout).status).toBe(0);
+    const worktree = join(root, 'app-wt-1');
+    expect(run('git', ['worktree', 'add', '--detach', worktree], checkout).status).toBe(0);
+    const real = realpathSync.native(checkout);
+    const env = { HOME: root };
+    const config = join(root, '.claude.json');
+    expect(claudeRepositoryRefusal(worktree, env)).toContain('has no');
+    // A parent-folder key and a worktree key do not count, and an unregistered repository is not written.
+    const unregistered = JSON.stringify({ numStartups: 3, projects: { [dirname(real)]: { hasTrustDialogAccepted: true }, [realpathSync.native(worktree)]: { hasTrustDialogAccepted: true } } });
+    writeFileSync(config, unregistered, { mode: 0o600 });
+    expect(claudeRepositoryRefusal(worktree, env)).toContain(`Run claude in ${real} once`);
+    expect(readFileSync(config, 'utf8')).toBe(unregistered);
+    expect(registerRepoHarnessRepo(checkout, 'manual', { env }).registered).toBe(true);
+    writeFileSync(config, JSON.stringify({ numStartups: 3, projects: { [real]: { allowedTools: ['x'] } } }), { mode: 0o600 });
+    expect(claudeRepositoryRefusal(worktree, env)).toBeNull();
+    expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({ numStartups: 3, projects: { [real]: { allowedTools: ['x'], hasTrustDialogAccepted: true } } });
+    expect(lstatSync(config).mode & 0o777).toBe(0o600);
+    expect(claudeRepositoryRefusal(checkout, env)).toBeNull();
+    // With a separate git directory, Claude keys worktree trust as `worktrees:<common dir>`, and a checkout key does not count.
+    const separate = join(root, 'Projects', 'separate');
+    mkdirSync(join(separate, '.ai', 'harness'), { recursive: true });
+    expect(run('git', ['init', '-b', 'main', `--separate-git-dir=${join(root, 'separate-meta')}`], separate).status).toBe(0);
+    const meta = realpathSync.native(join(root, 'separate-meta'));
+    writeFileSync(config, JSON.stringify({ projects: { [realpathSync.native(separate)]: { hasTrustDialogAccepted: true } } }), { mode: 0o600 });
+    expect(claudeRepositoryRefusal(separate, env)).toContain(`linked worktree of ${meta}`);
+    writeFileSync(join(separate, '.ai', 'harness', 'policy.json'), '{}');
+    expect(run('git', ['add', '-A'], separate).status).toBe(0);
+    expect(run('git', ['-c', 'user.name=Helper Test', '-c', 'user.email=helper@test.local', 'commit', '-m', 'init'], separate).status).toBe(0);
+    expect(registerRepoHarnessRepo(separate, 'manual', { env }).registered).toBe(true);
+    expect(claudeRepositoryRefusal(separate, env)).toBeNull();
+    expect(JSON.parse(readFileSync(config, 'utf8')).projects[`worktrees:${meta}`]).toEqual({ hasTrustDialogAccepted: true });
+    writeFileSync(config, '{');
+    expect(() => claudeRepositoryRefusal(worktree, env)).toThrow();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('a credentials issue whose launch resolves to Pi starts no claim and no tab', async () => {
@@ -1472,6 +1528,7 @@ test('executeDispatch records dispatch telemetry per confirmed unit start before
   let placedUnits = 0;
   let recordedDispatches = 0;
   const runPorts = {
+    claudeRepositoryRefusal: () => null,
     startWorktree: (issueNumber: number) => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
     comment: (issueNumber: number) => `https://example.test/claim-${issueNumber}`,
     writeDispatchInputFile: (worktreePath: string, leadIssue: number) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
@@ -1599,6 +1656,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       bundle: null,
       gh_runner: routeDispatchGh(['route:simple_deep', 'route:important_deep', 'route:simple_fast'], threeUnitPlan),
       ports: {
+        claudeRepositoryRefusal: () => null,
         startWorktree: issueNumber => {
           // Mutate Claude capture to exhausted before unit 2 launches: if seatLaunch re-read Claude quota, unit 2 would refuse.
           if (issueNumber === 2) {
@@ -1680,6 +1738,7 @@ test('planDispatch and executeDispatch pick a custom worker seat from seats.cust
     repositoryId: '9', parent: 100, repo_root: '/repo', dry_run: false,
     model: seat => (seat === 'worker-claude' ? 'claude-opus-5-5-high' : null),
   }, {
+    claudeRepositoryRefusal: () => null,
     startWorktree: number => ({ path: `/tmp/wt-${number}`, branch: `feat/${number}` }),
     comment: (number, body) => { comments.push({ issue: number, body }); return `https://github.com/o/r/issues/${number}#issuecomment-1`; },
     writeDispatchInputFile: (worktreePath, leadIssue) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
@@ -1717,6 +1776,8 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
       ],
     };
     const env: NodeJS.ProcessEnv = { HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter), TMPDIR: home };
+    // The default trust read of the Claude seat below finds the primary checkout trusted.
+    writeFileSync(join(home, '.claude.json'), JSON.stringify({ projects: { [realpathSync.native(repo)]: { hasTrustDialogAccepted: true } } }));
     const startWorktree = mock((issueNumber: number) => ({ path: repo, branch: `feat/issue-${issueNumber}` }));
     const comment = mock((issueNumber: number) => `https://github.com/o/r/issues/${issueNumber}#issuecomment-1`);
     const placePane = mock((_placement: HerdrSeatPlacement) => ({ tab: 'tb1', terminal: 't1' }));
@@ -1794,6 +1855,7 @@ test('planDispatch and executeDispatch spread a five-issue wave across accounts 
     repositoryId: '1', parent: 100, repo_root: '/repo', dry_run: false,
     model: seat => getSeatConfig(waveSeats, seat)?.model ?? null,
   }, {
+    claudeRepositoryRefusal: () => null,
     startWorktree: number => ({ path: `/tmp/wt-${number}`, branch: `feat/${number}` }),
     comment: (number, body) => { claimBodies.push(body); return `https://example.test/claim-${number}`; },
     writeDispatchInputFile: (worktreePath, leadIssue) => `${worktreePath}/${dispatchInputRelativePath(leadIssue)}`,
@@ -1906,6 +1968,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       bundle: null,
       gh_runner: routeDispatchGh(Array.from({ length: 5 }, () => 'route:important_deep'), fiveUnitPlan),
       ports: {
+        claudeRepositoryRefusal: () => null,
         startWorktree: issueNumber => ({ path: repo, branch: `feat/issue-${issueNumber}` }),
         comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-1`,
         resolveSpace: () => ({ id: 's1', tabs: [] }),
@@ -2137,6 +2200,7 @@ process.exit(1);
         bundle: null,
         gh_runner: routeDispatchGh([routeLabel], onePlan),
         ports: {
+          claudeRepositoryRefusal: () => null,
           startWorktree: () => ({ path: repo, branch: 'feat/issue-1' }),
           comment: () => 'https://github.com/o/r/issues/1#issuecomment-1',
           resolveSpace: () => ({ id: 's1', tabs: [] }),
@@ -2165,6 +2229,7 @@ process.exit(1);
       bundle: null,
       gh_runner: routeDispatchGh(['route:simple_deep'], onePlan),
       ports: {
+        claudeRepositoryRefusal: () => null,
         startWorktree: () => ({ path: repo, branch: 'feat/issue-1' }),
         comment: () => 'https://github.com/o/r/issues/1#issuecomment-1',
         resolveSpace: () => ({ id: 's1', tabs: [] }),
@@ -2557,6 +2622,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: parentRead });
     const placedTasks: { readonly issue: number; readonly task: string }[] = [];
     const started = await executeDispatch(plan, { ...context, repo_root: positive.primary }, {
+      claudeRepositoryRefusal: () => null,
       startWorktree: issueNumber => ({ path: positive.worktree, branch: `feat/${issueNumber}` }),
       comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-100`,
       readIssueDocument: issueNumber => ({
@@ -2636,6 +2702,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     // Integrity check (I2): unmodified harness-generated file replaces cleanly on retry (also verifying default wall-clock Dispatched at), while user-appended notes fail closed and stay preserved.
     const dispatchFile1 = join(positive.worktree, dispatchInputRelativePath(1));
     await executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: positive.primary }, {
+      claudeRepositoryRefusal: () => null,
       startWorktree: () => ({ path: positive.worktree, branch: 'feat/1' }),
       comment: () => 'https://github.com/o/r/issues/1#issuecomment-101',
       readIssueDocument: () => ({ status: 'observed', issue: 1, title: 'issue 1', body: '## Goal\nUpdated #1.', comments: { truncated: false, comments: [] } }),
@@ -2652,6 +2719,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     const postedEdited: string[] = [];
     let launchedEdited = false;
     await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: positive.primary }, {
+      claudeRepositoryRefusal: () => null,
       startWorktree: () => ({ path: positive.worktree, branch: 'feat/1' }),
       comment: (_issue, body) => { postedEdited.push(body); return 'https://github.com/o/r/issues/1#issuecomment-102'; },
       resolveSpace: () => ({ id: 's1', tabs: [] }),
@@ -2675,6 +2743,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     const posted: string[] = [];
     let launched = false;
     await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: symlinkCase.primary }, {
+      claudeRepositoryRefusal: () => null,
       startWorktree: () => ({ path: symlinkCase.worktree, branch: 'feat/1' }),
       comment: (_issue, body) => { posted.push(body); return 'https://github.com/o/r/issues/1#issuecomment-1'; },
       resolveSpace: () => ({ id: 's1', tabs: [] }),
@@ -2702,6 +2771,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
       const posted: string[] = [];
       let launched = false;
       await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: collisionCase.primary }, {
+        claudeRepositoryRefusal: () => null,
         startWorktree: () => ({ path: collisionCase.worktree, branch: 'feat/1' }),
         comment: (_issue, body) => { posted.push(body); return 'https://github.com/o/r/issues/1#issuecomment-2'; },
         resolveSpace: () => ({ id: 's1', tabs: [] }),
@@ -2727,6 +2797,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
     const posted: string[] = [];
     let launched = false;
     await expect(executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: trackedCase.primary }, {
+      claudeRepositoryRefusal: () => null,
       startWorktree: () => ({ path: trackedCase.worktree, branch: 'feat/1' }),
       comment: (_issue, body) => { posted.push(body); return 'https://github.com/o/r/issues/1#issuecomment-3'; },
       resolveSpace: () => ({ id: 's1', tabs: [] }),
@@ -2744,6 +2815,7 @@ test('executeDispatch writes ignored offline dispatch-input into a real Git work
   const dryCase = makeLinkedWorktree();
   try {
     const started = await executeDispatch(planOf(['route:important_deep']), { ...context, repo_root: dryCase.primary, dry_run: true }, {
+      claudeRepositoryRefusal: () => null,
       startWorktree: () => ({ path: dryCase.worktree, branch: 'feat/1' }),
       comment: () => { throw new Error('dry_run must not comment'); },
       resolveSpace: () => ({ id: 's1', tabs: [] }),
@@ -2828,6 +2900,7 @@ test('dispatch-input delegates secret redaction exclusively to canonical redactR
   ].join('\n');
 
   const started = await executeDispatch(plan, { ...context, parent_comments: parentComments }, {
+    claudeRepositoryRefusal: () => null,
     startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
     comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-200`,
     readIssueDocument: issueNumber => (
@@ -3125,6 +3198,7 @@ test('dispatch-input preserves later verification commands after earlier empty a
   ].join('\n');
   const captured: string[] = [];
   const started = await executeDispatch(planOf(['route:important_fast']), context, {
+    claudeRepositoryRefusal: () => null,
     startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
     comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-400`,
     readIssueDocument: issueNumber => ({
@@ -3244,6 +3318,7 @@ test('dispatch-input never restores values covered by enclosing YAML block scala
   ].join('\n');
   const captured: string[] = [];
   const started = await executeDispatch(planOf(['route:important_fast']), context, {
+    claudeRepositoryRefusal: () => null,
     startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
     comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-500`,
     readIssueDocument: issueNumber => ({
@@ -3310,6 +3385,7 @@ test('dispatch-input preserves canonical multiline secret context across Markdow
   const triggerBody = 'API_SECRET: |\n  ~~~text\n  synthetic-fixture-value\n  ~~~';
   const captured: string[] = [];
   const started = await executeDispatch(planOf(['route:important_deep']), context, {
+    claudeRepositoryRefusal: () => null,
     startWorktree: issueNumber => ({ path: `/tmp/wt-${issueNumber}`, branch: `feat/${issueNumber}` }),
     comment: issueNumber => `https://github.com/o/r/issues/${issueNumber}#issuecomment-600`,
     readIssueDocument: issueNumber => ({
