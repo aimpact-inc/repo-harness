@@ -1,4 +1,7 @@
 /** Strategy data is inert. No function here grants execution authority. */
+
+import { isGitOid } from '../evidence/git-oid';
+
 export type StrategyAction = 'continue' | 'investigate' | 'adjust' | 'request_owner_decision' | 'suggest_pause';
 export type ClaimKind = 'fact' | 'assumption' | 'unknown';
 export interface Evidence { path: string; sha256: string; revision: string }
@@ -48,7 +51,7 @@ function array(v: unknown, max = 64): asserts v is unknown[] {
 }
 function strings(v: unknown): asserts v is string[] { array(v); v.forEach(x => text(x, 500)); }
 function hash(v: unknown): void { if (typeof v !== 'string' || !/^[a-f0-9]{64}$/.test(v)) throw new Error('Invalid SHA256'); }
-function revision(v: unknown): void { if (typeof v !== 'string' || !/^[a-f0-9]{40}$/.test(v)) throw new Error('Invalid Git revision'); }
+function revision(v: unknown): void { if (!isGitOid(v)) throw new Error('Invalid Git revision'); }
 function evidence(v: unknown): asserts v is Evidence {
   const o = object(v); exact(o, ['path', 'sha256', 'revision']); text(o.path, 500); hash(o.sha256); revision(o.revision);
 }

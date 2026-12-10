@@ -1,3 +1,5 @@
+import { isNonNullGitOid } from '../evidence/git-oid';
+
 export const STACK_STATUSES = [
   'not_member', 'complete', 'depth_exceeded', 'cycle', 'base_pr_missing', 'base_pr_not_open', 'foreign_pr', 'unobserved',
 ] as const;
@@ -36,16 +38,12 @@ export const STACK_FAILURE_BLOCKERS: Partial<Record<ObservedStackStatus, StackFa
   foreign_pr: 'stack_foreign_pr',
 };
 
-export function validSha(value: unknown): value is string {
-  return typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) && value !== '0'.repeat(40);
-}
-
 function stackEntry(value: unknown): ObservedStackEntry | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const entry = value as Record<string, unknown>;
   if (!Number.isSafeInteger(entry.pr_number) || Number(entry.pr_number) < 1
-    || typeof entry.head_ref !== 'string' || entry.head_ref.trim() === '' || !validSha(entry.head_sha)
-    || typeof entry.base_ref !== 'string' || entry.base_ref.trim() === '' || !validSha(entry.base_sha)) return null;
+    || typeof entry.head_ref !== 'string' || entry.head_ref.trim() === '' || !isNonNullGitOid(entry.head_sha)
+    || typeof entry.base_ref !== 'string' || entry.base_ref.trim() === '' || !isNonNullGitOid(entry.base_sha)) return null;
   return Object.freeze({
     pr_number: Number(entry.pr_number), head_ref: entry.head_ref, head_sha: entry.head_sha,
     base_ref: entry.base_ref, base_sha: entry.base_sha,
@@ -68,7 +66,7 @@ export function observedStack(
   const status = detail.status as ObservedStackStatus;
   if (!STACK_STATUSES.includes(status) || typeof detail.member !== 'boolean'
     || !Number.isSafeInteger(detail.depth) || Number(detail.depth) < 0 || !Array.isArray(detail.chain)
-    || (detail.final_base_sha !== null && !validSha(detail.final_base_sha))) return null;
+    || (detail.final_base_sha !== null && !isNonNullGitOid(detail.final_base_sha))) return null;
   const chain: ObservedStackEntry[] = [];
   for (const raw of detail.chain) {
     const entry = stackEntry(raw);

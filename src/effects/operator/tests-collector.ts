@@ -10,6 +10,7 @@
 // directory under the repo-harness home (never the user's repository). They are
 // parsed into memory, and the download of the older run is deleted.
 
+import { isGitOid } from '../../core/evidence/git-oid';
 import { lstat, mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -145,7 +146,7 @@ export function startTestsCollector(options: TestsCollectorOptions): TestsCollec
       created_at: typeof raw.created_at === 'string' && TESTS_ISO_TIME.test(raw.created_at) ? raw.created_at : null, conclusion: raw.conclusion ?? null, channel: TESTS_CHANNEL,
     };
     if (!Number.isSafeInteger(value.id) || !Number.isSafeInteger(value.attempt) || (value.attempt as number) < 1
-      || typeof value.head_sha !== 'string' || !/^[0-9a-f]{40}$/u.test(value.head_sha) || value.created_at === null
+      || !isGitOid(value.head_sha) || value.created_at === null
       || (value.conclusion !== null && (typeof value.conclusion !== 'string' || !/^[a-z_]{1,32}$/u.test(value.conclusion)))) {
       throw new Unavailable('github_unavailable');
     }

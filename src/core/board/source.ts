@@ -6,6 +6,7 @@
 
 import type { Nodes } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
+import { GIT_OID_PREFIX_SOURCE } from '../evidence/git-oid';
 import { GITHUB_NAME_PATTERN, GITHUB_OWNER_PATTERN } from './github-repository';
 import { commentId, field, type BoardCommentPageV1, type BoardCommentV1 } from './protocol-comments';
 import {
@@ -435,7 +436,7 @@ export interface DecisionCommentV1 {
 }
 
 const DECISION_APPLIES_TO_LINE = /^#[1-9][0-9]*(?:,\s*#[1-9][0-9]*)*$/u;
-const PROTOCOL_BASELINE = /^\S+@[0-9a-f]{7,40}$/u;
+const PROTOCOL_BASELINE = new RegExp(String.raw`^\S+@${GIT_OID_PREFIX_SOURCE}$`, 'u');
 const ADVISOR_PLAN_FENCE = /^```json[ \t]*\n([\s\S]*?)\n```[ \t]*$/gmu;
 
 export function renderDecisionComment(fields: DecisionCommentFieldsV1): string {

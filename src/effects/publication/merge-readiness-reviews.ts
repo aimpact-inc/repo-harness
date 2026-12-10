@@ -1,3 +1,4 @@
+import { isNonNullGitOid } from '../../core/evidence/git-oid';
 import type { RequiredCheckFailureEvidenceV1 } from '../../core/evidence/required-check-evidence';
 import type { GeneratedArtifactsFactsV1 } from '../../core/publication/generated-artifacts';
 import type {
@@ -6,7 +7,7 @@ import type {
 } from '../../core/publication/merge-readiness';
 import type { ProviderCheck } from './merge-readiness-checks';
 import { isRecord } from '../../core/evidence/is-record';
-import { validSha, type ProviderIdentityData, type ProviderReader } from './merge-readiness-transport';
+import { type ProviderIdentityData, type ProviderReader } from './merge-readiness-transport';
 
 export function identityBytes(identity: ProviderIdentityData): string {
   const { body: _body, ...fences } = identity;
@@ -47,7 +48,7 @@ export function parseProviderPullRequestIdentity(
     reader.fail('provider_data_incomplete', 'provider PR mergeable is invalid');
   }
   if (pr.body !== null && typeof pr.body !== 'string') reader.fail('provider_data_incomplete', 'provider PR body is invalid');
-  if (!validSha(head.sha) || !validSha(base.sha)) reader.fail('provider_data_incomplete', 'provider PR head or base SHA is invalid');
+  if (!isNonNullGitOid(head.sha) || !isNonNullGitOid(base.sha)) reader.fail('provider_data_incomplete', 'provider PR head or base SHA is invalid');
   return Object.freeze({
     provider_repo_id: reader.string(repo.node_id, 'provider repository node_id'),
     repo_name_with_owner: reader.string(repo.full_name, 'provider repository full_name'),

@@ -1,3 +1,4 @@
+import { isGitOid } from '../evidence/git-oid';
 import { isRecord } from '../evidence/is-record';
 import { GITHUB_REPOSITORY } from './github-repository';
 import { BoardSourceError, type BoardCommentPageV1 } from './protocol-comments';
@@ -34,7 +35,7 @@ export function count(value: unknown, label: string): number {
 }
 
 export function sha(value: unknown, label: string): string {
-  if (typeof value !== 'string' || !/^[0-9a-f]{40}$/u.test(value)) fail(`${label} is not a commit SHA`);
+  if (!isGitOid(value)) fail(`${label} is not a commit SHA`);
   return value;
 }
 

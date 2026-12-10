@@ -1,3 +1,4 @@
+import { GIT_OID_PATTERN, GIT_OID_PREFIX_SOURCE, GIT_OID_SOURCE } from '../evidence/git-oid';
 import { isRecord } from '../evidence/is-record';
 import { parseAcceptanceRecordFindingLine } from '../review/review-publish';
 
@@ -203,11 +204,13 @@ export interface ClaimStatusV1 {
   readonly head_sha: string | null;
 }
 
+const CLAIM_STATUS_PR = new RegExp(String.raw`^#([1-9][0-9]*)(?:\s+head\s+(${GIT_OID_PREFIX_SOURCE}))?`, 'u');
+
 /** An `issue claim status` comment (`templates.md`). A comment without a `Status:` line is not a status. */
 export function parseClaimStatus(comment: BoardCommentV1): ClaimStatusV1 | null {
   const status = field(comment.body, 'Status');
   if (status === null || status === '') return null;
-  const pr = /^#([1-9][0-9]*)(?:\s+head\s+([0-9a-f]{7,40}))?/u.exec(field(comment.body, 'PR') ?? '');
+  const pr = CLAIM_STATUS_PR.exec(field(comment.body, 'PR') ?? '');
   return Object.freeze({
     url: comment.url,
     created_at: comment.created_at,
@@ -257,7 +260,7 @@ export interface AcceptanceRowV1 {
 }
 
 // The subject cell holds the SHA bare or in paired backticks (the receipt tool and the round-4 records differ).
-const RECORD_TABLE_ROW = /^\|\s*([1-9][0-9]*)\b[^|]*\|([^|]*)\|\s*(`?)([0-9a-f]{40})\3\s*\|\s*(PASS|FAIL)\b/u;
+const RECORD_TABLE_ROW = new RegExp(String.raw`^\|\s*([1-9][0-9]*)\b[^|]*\|([^|]*)\|\s*(\x60?)(${GIT_OID_SOURCE})\3\s*\|\s*(PASS|FAIL)\b`, 'u');
 
 const COMMENT_URL = /^https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/(?:pull|issues)\/[1-9][0-9]*#issuecomment-([1-9][0-9]*)$/u;
 
@@ -350,7 +353,7 @@ export const ACCEPTANCE_DISPOSITION_HEADER = 'repo-harness acceptance dispositio
 export interface AcceptanceDispositionCommentFieldsV1 {
   /** The comment URL of the FAIL acceptance record. */
   readonly record: string;
-  /** The 40-hex subject SHA of the FAIL row. */
+  /** The full subject SHA of the FAIL row. */
   readonly subject: string;
   readonly findings: readonly string[];
   /** The comment URL of the decision that resolves the findings. */
@@ -375,7 +378,7 @@ export function renderAcceptanceDispositionComment(fields: AcceptanceDisposition
 export function parseAcceptanceDisposition(comment: BoardCommentV1): AcceptanceDispositionV1 | null {
   const record = commentId(field(comment.body, 'Record') ?? '');
   const decision = commentId(field(comment.body, 'Decision') ?? '');
-  const subject = /^[0-9a-f]{40}$/u.exec(field(comment.body, 'Subject') ?? '')?.[0];
+  const subject = GIT_OID_PATTERN.exec(field(comment.body, 'Subject') ?? '')?.[0];
   const findings = (field(comment.body, 'Findings') ?? '').split(',').map(id => id.trim()).filter(id => id !== '');
   if (record === null || decision === null || subject === undefined || findings.length === 0) return null;
   return Object.freeze({ record, subject_sha: subject, findings: Object.freeze(findings) });

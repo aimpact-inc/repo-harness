@@ -1,3 +1,4 @@
+import { isNonNullGitOid } from '../evidence/git-oid';
 import type { RequiredCheckFailureEvidenceV1 } from '../evidence/required-check-evidence';
 import type {
   GeneratedArtifactsFactsV1,
@@ -17,7 +18,6 @@ import {
 import {
   STACK_FAILURE_BLOCKERS,
   observedStack,
-  validSha,
 } from './merge-readiness-stack';
 
 export type MergeReadinessAttentionOwner = 'agent' | 'user' | 'external';
@@ -78,7 +78,7 @@ export type MergeReadinessRollbackBoundary =
 export function rollbackParent(afterSha: string, parents: readonly unknown[]): string | null {
   const parent = parents.length === 1 ? parents[0] : null;
   const sha = parent !== null && typeof parent === 'object' ? (parent as Record<string, unknown>).sha : undefined;
-  return validSha(sha) && sha !== afterSha ? sha : null;
+  return isNonNullGitOid(sha) && sha !== afterSha ? sha : null;
 }
 
 /**
@@ -301,7 +301,7 @@ export function projectPullRequestMergeReadiness(input: PullRequestMergeReadines
     input.expected_base_sha,
     (detail) => push(blockers, 'provider_data_incomplete', detail),
   );
-  if (!validSha(input.expected_head_sha) || !validSha(input.expected_base_sha)) {
+  if (!isNonNullGitOid(input.expected_head_sha) || !isNonNullGitOid(input.expected_base_sha)) {
     push(blockers, 'provider_data_incomplete', 'expected head or base SHA is invalid');
   }
   let stack = unobservedStackDetail();

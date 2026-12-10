@@ -22,6 +22,7 @@
  * buckets; this module never clears a blocker.
  */
 
+import { GIT_OID_PATTERN } from './git-oid';
 import { isRecord } from './is-record';
 import { exactKeys, fail, oneOf, requiredString } from './record-validators';
 import type { RequiredCheckTestExecutionV1 } from './test-execution-evidence';
@@ -197,8 +198,6 @@ export interface RequiredCheckObservationV1 {
   readonly declared_cause: RequiredCheckDeclaredCauseV1 | null;
 }
 
-const SHA40 = /^[0-9a-f]{40}$/u;
-const GIT_OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const ACTIONS_URL = /^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/\d+\/job\/\d+$/u;
 
 const ASSERTION_PATTERN = /(assertion(?:error)?|expected\b.*\b(?:to|deeply) equal|deeply equal|expected\b.*\breceived\b|toBe\(|toEqual\(|\bmismatch)/iu;
@@ -271,7 +270,7 @@ function workflow(value: unknown, label: string): RequiredCheckWorkflowV1 {
   return Object.freeze({
     path: requiredString(value.path, `${label}.path`),
     id: value.id === null ? null : positiveInteger(value.id, `${label}.id`),
-    revision: requiredString(value.revision, `${label}.revision`, SHA40),
+    revision: requiredString(value.revision, `${label}.revision`, GIT_OID_PATTERN),
   });
 }
 
@@ -395,10 +394,10 @@ export function validateRequiredCheckFailureEvidence(value: unknown): RequiredCh
     protocol: REQUIRED_CHECK_FAILURE_PROTOCOL,
     kind: REQUIRED_CHECK_FAILURE_KIND,
     check_name: requiredString(value.check_name, 'RequiredCheckFailureEvidence.check_name'),
-    head_sha: requiredString(value.head_sha, 'RequiredCheckFailureEvidence.head_sha', SHA40),
-    base_sha: requiredString(value.base_sha, 'RequiredCheckFailureEvidence.base_sha', SHA40),
+    head_sha: requiredString(value.head_sha, 'RequiredCheckFailureEvidence.head_sha', GIT_OID_PATTERN),
+    base_sha: requiredString(value.base_sha, 'RequiredCheckFailureEvidence.base_sha', GIT_OID_PATTERN),
     merge_tree_sha: value.merge_tree_sha === null ? null
-      : requiredString(value.merge_tree_sha, 'RequiredCheckFailureEvidence.merge_tree_sha', GIT_OID),
+      : requiredString(value.merge_tree_sha, 'RequiredCheckFailureEvidence.merge_tree_sha', GIT_OID_PATTERN),
     workflow: workflow(value.workflow, 'RequiredCheckFailureEvidence.workflow'),
     association,
     summary,
@@ -568,8 +567,8 @@ function childFailures(
  */
 export function assessRequiredCheckFailure(input: RequiredCheckObservationV1): RequiredCheckFailureEvidenceV1 {
   if (!input.check_name.trim()) fail('RequiredCheckObservation.check_name is required');
-  if (!SHA40.test(input.head_sha)) fail('RequiredCheckObservation.head_sha is invalid');
-  if (!SHA40.test(input.base_sha)) fail('RequiredCheckObservation.base_sha is invalid');
+  if (!GIT_OID_PATTERN.test(input.head_sha)) fail('RequiredCheckObservation.head_sha is invalid');
+  if (!GIT_OID_PATTERN.test(input.base_sha)) fail('RequiredCheckObservation.base_sha is invalid');
   if (input.attempts.length === 0) fail('RequiredCheckObservation.attempts is empty');
   for (const [index, attempt] of input.attempts.entries()) {
     if (attempt.attempt !== index + 1) fail('RequiredCheckObservation attempts must be ordered from 1');

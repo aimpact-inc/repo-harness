@@ -83,10 +83,6 @@ export interface ProviderReader {
 
 const PROVIDER_SYNCHRONOUS_TIMEOUT_MS = 30_000;
 
-export function validSha(value: unknown): value is string {
-  return typeof value === 'string' && /^[0-9a-f]{40}$/.test(value) && value !== '0'.repeat(40);
-}
-
 function githubArguments(input: ProviderTransportInput, args: readonly string[]): readonly string[] {
   if (args[0] === 'api') return [...args, '--hostname', 'github.com'];
   if (input.repository) {

@@ -1,4 +1,5 @@
 /** Read live provider merge proof for a branch before its worktree is pruned. */
+import { isGitOid } from '../../core/evidence/git-oid';
 import { spawnSync } from 'child_process';
 import { gitSpawnSync } from '../git/runner';
 import { resolveProtectedGitRuntime } from '../review/acceptance-receipt';
@@ -32,7 +33,7 @@ export function observeProviderBranchMergeCommit(input: {
     if (input.requireExactHead && (!head || typeof head !== 'object' || (head as Record<string, unknown>).sha !== input.headSha)) continue;
     if (typeof mergedAt !== 'string' || !Number.isFinite(Date.parse(mergedAt))) continue;
     if (!base || typeof base !== 'object' || (base as Record<string, unknown>).ref !== input.baseRef) continue;
-    if (typeof merge !== 'string' || !/^[a-f0-9]{40}$/u.test(merge)) continue;
+    if (!isGitOid(merge)) continue;
     const remaining = deadline - Date.now();
     if (remaining <= 0) return null;
     const ancestor = gitSpawnSync(['merge-base', '--is-ancestor', merge, input.targetOid], {
