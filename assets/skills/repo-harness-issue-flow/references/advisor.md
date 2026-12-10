@@ -85,7 +85,7 @@ rules for seat authority and independent review.
     next tick. Do not use `hc send --if idle`: it refuses `done`, the normal
     state after a turn.
   - **Seat handoff:** Stop triggers seat handoff reset strictly from
-    `transcript_bytes >= 32 MiB` (`SEAT_RESET_TRANSCRIPT_BYTES`) with zero
+    the host bound (`seatResetTranscriptBytes`: 32 MiB, 4 MiB on Antigravity) with zero
     proactive `compact`; `rh seats handoff` (and `rh seats handoff --write`
     on Antigravity) remains allowed on demand at any size and writes minimal
     board-pointer `handoff.md` (`## Board pointers`, `## Open blockers`,
@@ -94,8 +94,8 @@ rules for seat authority and independent review.
     a handoff reply, add `--requested-at` with the timestamp in the request message.
     An open reset request sets `advisor_in_reset` when its transcript matches
     `session.json` and either a live `claim-<ts>.active` PID holds the reset
-    lock (including on-demand `rh seats handoff` below `32 MiB`) or, when
-    unclaimed, `transcript_bytes >= 32 MiB`, a transcript path is recorded, and
+    lock (including on-demand `rh seats handoff` below the bound) or, when
+    unclaimed, the transcript reaches the bound, a transcript path is recorded, and
     request age is `<= 20` minutes.
 - Collect wide evidence with your read-only sub-agents: on Claude and Pi,
   call `explorer` and `deep-reasoner` (split wide scans across parallel

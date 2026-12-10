@@ -13,7 +13,7 @@ import { seatPaneName, seatTabName } from "../../src/core/board/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-migration";
 import { effectiveSeatLaunch } from "../../src/cli/commands/seats-launch";
 import { SEAT_SANDBOX_SBPL_HEADER } from "../../src/effects/runtime/seat-sandbox";
-import { HANDOFF_SECTIONS, SEAT_RESET_REQUEST_TTL_MS, SEAT_RESET_TRANSCRIPT_BYTES, SEAT_SESSION_SOURCES, handoffIdentity, isSeatSessionSource, missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatResetAckPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSessionStartedPath, seatResetSteps, seatResumePrompt } from "../../src/core/board/seat-reset";
+import { HANDOFF_SECTIONS, SEAT_RESET_REQUEST_TTL_MS, SEAT_SESSION_SOURCES, seatResetTranscriptBytes, handoffIdentity, isSeatSessionSource, missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatResetAckPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSessionStartedPath, seatResetSteps, seatResumePrompt } from "../../src/core/board/seat-reset";
 import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
 import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatResetAck, readSeatResetSessionStarted, readSeatSession, recordSeatResetSessionStarted, recordSeatSession, runSeatReset, seatResetRequestState, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetOptions } from "../../src/effects/board/seat-reset";
 import { assertBoardPostSeat } from "../../src/cli/commands/board";
@@ -3326,11 +3326,11 @@ describe("rh seats ack-reset", () => {
 
       // Expired request fails closed.
       const expiredAt = new Date(Date.now() - SEAT_RESET_REQUEST_TTL_MS - 5_000);
-      writeSeatResetRequest(identity, expiredAt, { host: "claude", transcriptPath: null, transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES, action: "reset" });
+      writeSeatResetRequest(identity, expiredAt, { host: "claude", transcriptPath: null, transcriptBytes: seatResetTranscriptBytes("claude"), action: "reset" });
       expect(runAck(seatEnv, expiredAt.toISOString())).toMatchObject({ status: 1, stdout: "", error: "request_expired" });
 
       // Open request: wrong <request-id> and missing SessionStart reset record fail closed.
-      writeSeatResetRequest(identity, t0, { host: "claude", transcriptPath: null, transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES, action: "reset" });
+      writeSeatResetRequest(identity, t0, { host: "claude", transcriptPath: null, transcriptBytes: seatResetTranscriptBytes("claude"), action: "reset" });
       expect(runAck(seatEnv, "2020-01-01T00:00:00.000Z")).toMatchObject({ status: 1, stdout: "", error: "request_unknown" });
       expect(runAck(seatEnv, requestId)).toMatchObject({ status: 1, stdout: "", error: "seat_session_unknown" });
 
@@ -3650,7 +3650,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
           rmSync(join(dir, "request.json"), { force: true });
           const reqTranscript = input.transcriptPath === undefined ? join(home, "old.jsonl") : input.transcriptPath;
           if (input.request !== false) writeFileSync(join(dir, "request.json"), JSON.stringify({ requested_at: new Date(requestedAt).toISOString(),
-            ...(reqTranscript === null ? {} : { transcript_path: reqTranscript }), transcript_bytes: SEAT_RESET_TRANSCRIPT_BYTES,
+            ...(reqTranscript === null ? {} : { transcript_path: reqTranscript }), transcript_bytes: seatResetTranscriptBytes("claude"),
             // null writes a request without an action; "compact" writes an older compact request.
             ...(input.action === null ? {} : { action: input.action ?? "reset" }), ...(input.host === undefined ? {} : { host: input.host }) }));
           const host = input.host ?? (current.host === "pi" ? "pi" : "claude");
@@ -4308,7 +4308,7 @@ if (res.status !== 0) throw new Error(res.stderr || res.stdout);
     expect(await reset({
       before: () => writeFileSync(
         join(dirname(handoff), "request.json"),
-        JSON.stringify({ requested_at: expiredAt, transcript_path: join(home, "old.jsonl"), transcript_bytes: SEAT_RESET_TRANSCRIPT_BYTES, action: "reset" }),
+        JSON.stringify({ requested_at: expiredAt, transcript_path: join(home, "old.jsonl"), transcript_bytes: seatResetTranscriptBytes("claude"), action: "reset" }),
       ),
     })).toEqual({ error: "request_expired", outcome: "no_reset" });
     expect(calls()).toEqual([expect.stringMatching(/^send -- t5 NO-RESET: the reset request of .* expired, so nothing was typed/u)]);

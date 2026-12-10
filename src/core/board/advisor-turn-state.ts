@@ -1,5 +1,5 @@
 import { hcStatusClass, type HcStatusClass } from './desk';
-import { SEAT_RESET_TRANSCRIPT_BYTES } from './seat-reset';
+import { seatResetTranscriptBytes, type InteractiveResetHost } from './seat-reset';
 
 /**
  * The advisor turn as the read-back `status` (the hc status word) proves it.
@@ -20,6 +20,7 @@ export const SEAT_RESET_UNCLAIMED_TTL_MS = 20 * 60_000;
 
 export interface AdvisorResetActiveInput {
   readonly requestState: 'open' | 'released' | 'closed';
+  readonly host: InteractiveResetHost;
   readonly requestedAtMs: number;
   readonly transcriptBytes: number | null;
   readonly requestTranscriptPath: string | null;
@@ -31,8 +32,8 @@ export interface AdvisorResetActiveInput {
 /**
  * Bound `advisor_in_reset` so a stale or below-threshold unclaimed request never stalls `advisor-timer` (#3794, #3814).
  * An open request with no live-session transcript mismatch blocks while a live `claim-<ts>.active` owner holds the
- * reset lock (including on-demand `seats handoff` resets below 32 MiB).
- * An unclaimed open request blocks only when `transcriptBytes >= SEAT_RESET_TRANSCRIPT_BYTES` (32 MiB),
+ * reset lock (including on-demand `seats handoff` resets below the bound).
+ * An unclaimed open request blocks only when `transcriptBytes >= seatResetTranscriptBytes(host)`,
  * `requestTranscriptPath` is recorded and matches `sessionTranscriptPath` (when present), and
  * `nowMs - requestedAtMs <= SEAT_RESET_UNCLAIMED_TTL_MS` (20 minutes).
  */
@@ -46,7 +47,7 @@ export function isAdvisorResetActive(input: AdvisorResetActiveInput): boolean {
     return false;
   }
   if (input.hasLiveClaimLock) return true;
-  if (input.transcriptBytes === null || !Number.isFinite(input.transcriptBytes) || input.transcriptBytes < SEAT_RESET_TRANSCRIPT_BYTES) {
+  if (input.transcriptBytes === null || !Number.isFinite(input.transcriptBytes) || input.transcriptBytes < seatResetTranscriptBytes(input.host)) {
     return false;
   }
   if (input.requestTranscriptPath === null) return false;

@@ -213,7 +213,7 @@ export function hasLiveSeatResetClaimLock(identity: SeatResetIdentity, requested
 /**
  * True when the seat has an active blocking reset request (#3794, #3814).
  * Honors an open request while a live `claim-<ts>.active` lock is held unless its transcript no longer matches
- * `session.json`; ignores unclaimed requests below `SEAT_RESET_TRANSCRIPT_BYTES` (32 MiB), without a transcript
+ * `session.json`; ignores unclaimed requests below `seatResetTranscriptBytes(host)`, without a transcript
  * path, with a mismatched `session.json` transcript, or older than `SEAT_RESET_UNCLAIMED_TTL_MS` (20 minutes).
  */
 export function isSeatResetActive(identity: SeatResetIdentity, nowMs: number = Date.now()): boolean {
@@ -224,6 +224,7 @@ export function isSeatResetActive(identity: SeatResetIdentity, nowMs: number = D
   if (state !== 'open') return false;
   return isAdvisorResetActive({
     requestState: state,
+    host: request.host,
     requestedAtMs: Date.parse(request.requestedAt),
     transcriptBytes: request.transcriptBytes,
     requestTranscriptPath: request.transcriptPath,
