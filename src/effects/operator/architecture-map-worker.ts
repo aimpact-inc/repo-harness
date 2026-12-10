@@ -7,7 +7,7 @@
 
 import { readFileSync, realpathSync } from 'node:fs';
 
-import { isRepoRelativePosixPath, type ArchitectureDebtReportV1, type ArchitectureFlowSelectorCheckV1, type DependencyConstraintEvaluationV1, type DocsAnchorsReportV1, type NativeContextExportV1, type RefImpactBatchItemV1, type RefImpactV1 } from 'archctx-contracts';
+import { isRepoRelativePosixPath, type ArchitectureDebtReportV1, type ArchitectureFlowSelectorCheckV2, type DependencyConstraintEvaluationV1, type DocsAnchorsReportV2, type NativeContextExportV1, type RefImpactBatchItemV1, type RefImpactV1 } from 'archctx-contracts';
 import {
   ARCHCTX_REQUIRED_VERSION,
   ArchctxClientError,
@@ -417,7 +417,7 @@ export function debtSection(report: ArchitectureDebtReportV1, known: ReadonlySet
     const check = report.checks.find(entry => entry.check === name);
     if (check === undefined) return { state: 'unavailable', reason: 'archctx_failed' };
     if (check.coverage !== 'complete') {
-      return { state: 'unavailable', reason: check.reasonCodes.includes('codegraph-unavailable') ? 'code_facts_unavailable' : 'code_facts_incomplete' };
+      return { state: 'unavailable', reason: check.reasonCodes.includes('code-facts-unavailable') ? 'code_facts_unavailable' : 'code_facts_incomplete' };
     }
   }
   const items: ArchitectureDebtItemV1[] = [];
@@ -460,8 +460,8 @@ function readAnchors(root: string, known: ReadonlySet<string>): ArchitectureViol
  * document path that the public-path guard refuses is null; citation text is
  * masked like model prose.
  */
-export function anchorsSection(report: DocsAnchorsReportV1, known: ReadonlySet<string>): ArchitectureViolationsLayerV1['anchors'] {
-  if (report.codeGraph.availability !== 'ready') return { state: 'unavailable', reason: 'code_facts_unavailable' };
+export function anchorsSection(report: DocsAnchorsReportV2, known: ReadonlySet<string>): ArchitectureViolationsLayerV1['anchors'] {
+  if (report.codeFacts.availability !== 'ready') return { state: 'unavailable', reason: 'code_facts_unavailable' };
   if (report.summary.unchecked > 0) return { state: 'unavailable', reason: 'code_facts_incomplete' };
   if (!report.nodes.every(node => known.has(node.nodeId))) return { state: 'unavailable', reason: 'archctx_failed' };
   const nodes = report.nodes.filter(node => node.findings.length > 0).map(node => ({
@@ -528,8 +528,8 @@ function readFlows(root: string, capabilities: ReadonlySet<string>, stepSelector
  * those. A duplicate key, a proof without declared evidence, or an unprovable
  * capability the map lacks is `archctx_failed`. Unsafe call sites are withheld.
  */
-export function flowProofSection(report: ArchitectureFlowSelectorCheckV1, capabilities: ReadonlySet<string>, stepSelectors: ReadonlySet<string>, declaredSelectors: ReadonlySet<string>): ArchitectureViolationsLayerV1['flows'] {
-  if (report.codeGraph.availability !== 'ready') return { state: 'unavailable', reason: 'code_facts_unavailable' };
+export function flowProofSection(report: ArchitectureFlowSelectorCheckV2, capabilities: ReadonlySet<string>, stepSelectors: ReadonlySet<string>, declaredSelectors: ReadonlySet<string>): ArchitectureViolationsLayerV1['flows'] {
+  if (report.codeFacts.availability !== 'ready') return { state: 'unavailable', reason: 'code_facts_unavailable' };
   const unprovable = report.capabilities.filter(entry => entry.p2Status === 'unprovable');
   if (!unprovable.every(entry => capabilities.has(entry.capabilityId))) return ARCHCTX_FAILED;
   const evidence = report.selectors

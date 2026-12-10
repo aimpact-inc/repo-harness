@@ -37,7 +37,7 @@ const completeEnvelope = (headSha: string, debt: unknown) => ({ ...clone(recorde
 // The code facts shape comes from package-local archctx@0.8.0 doctor in a disposable repository.
 const doctorEnvelope = (state = 'ready', issues: Array<{ code: string; message: string }> = []) => ({
   schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'doctor',
-  data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v1', state, indexPresent: state !== 'index-missing', requiredVersion: '1.6.4', codeGraphVersion: '1.6.4', issues } },
+  data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state, indexPresent: state !== 'index-missing', codeFactsVersion: 'builtin-v3', issues } },
 });
 
 function git(cwd: string, args: string[], date?: string): string {
@@ -115,7 +115,7 @@ describe('completeArchitectureDebt', () => {
       { ...valid, requestId: 'other' },
       { ...valid, data: {} },
       doctorEnvelope('unknown'),
-      { ...valid, data: { codeFacts: { ...valid.data.codeFacts, schemaVersion: 'archcontext.repository-code-facts/v2' } } },
+      { ...valid, data: { codeFacts: { ...valid.data.codeFacts, schemaVersion: 'archcontext.repository-code-facts/v1' } } },
       { ...valid, data: { codeFacts: { ...valid.data.codeFacts, issues: [{ code: 1 }] } } },
       { ...valid, data: { codeFacts: { ...valid.data.codeFacts, issues: undefined } } },
     ];
@@ -127,11 +127,11 @@ describe('completeArchitectureDebt', () => {
     }
   });
 
-  test('a ready doctor keeps the recorded complete report unchanged (with or without legacy codeGraphVersion fields)', () => {
+  test('a ready doctor keeps the recorded complete report unchanged (with or without extraction version fields)', () => {
     const f = fixture();
     const builtinReady = {
       schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'doctor',
-      data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v1', provider: 'builtin', state: 'ready', indexPresent: true, extractionVersion: { builtWith: 3, current: 3 }, issues: [] } },
+      data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state: 'ready', indexPresent: true, extractionVersion: { builtWith: 3, current: 3 }, issues: [] } },
     };
     for (const doctor of [doctorEnvelope(), builtinReady]) {
       const calls: Array<readonly string[]> = [];
@@ -183,7 +183,7 @@ describe('completeArchitectureDebt', () => {
 
   test('doctor index-missing and unavailable use the same typed error without complete', () => {
     const f = fixture();
-    const unavailable = { ...doctorEnvelope(), data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v1', state: 'unavailable', requiredVersion: '1.6.4', reasonCode: 'codegraph-unavailable', message: 'CodeGraph binary is unavailable' } } };
+    const unavailable = { ...doctorEnvelope(), data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state: 'unavailable', codeFactsVersion: 'builtin-v3', reasonCode: 'index-open-failed', message: 'Code-facts SQLite store could not be opened and read read-only' } } };
     for (const envelope of [doctorEnvelope('index-missing'), unavailable]) {
       const calls: Array<readonly string[]> = [];
       const run: RunArchctxProcess = (_binary, args) => { calls.push(args); return ok(envelope); };
@@ -191,10 +191,10 @@ describe('completeArchitectureDebt', () => {
       try { completeArchitectureDebt(f.repoRoot, f.headSha, { consumerRoot: f.consumerRoot, policy, run }); } catch (error) { caught = error; }
       expect(caught).toMatchObject({ code: 'RH_ARCHCTX_CODE_FACTS_NOT_READY', details: { state: envelope.data.codeFacts.state } });
       expect((caught as Error).message).toContain(envelope.data.codeFacts.state === 'index-missing' ? 'rh arch index seed' : 'rh update');
-      expect((caught as Error).message).toContain(envelope.data.codeFacts.state === 'unavailable' ? 'codegraph-unavailable' : 'index-missing');
+      expect((caught as Error).message).toContain(envelope.data.codeFacts.state === 'unavailable' ? 'index-open-failed' : 'index-missing');
       if (envelope.data.codeFacts.state === 'unavailable') {
         expect((caught as ArchctxClientError).action).toBe('update-repo-harness');
-        expect((caught as Error).message).toContain('CodeGraph binary is unavailable');
+        expect((caught as Error).message).toContain('Code-facts SQLite store could not be opened and read read-only');
       }
       expect(calls).toEqual([['doctor', '--json']]);
     }

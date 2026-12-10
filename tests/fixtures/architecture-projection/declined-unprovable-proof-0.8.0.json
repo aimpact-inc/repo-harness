@@ -1,5 +1,5 @@
 {
-  "schemaVersion": "archcontext.projection-result/v3",
+  "schemaVersion": "archcontext.projection-result/v4",
   "requestId": "repo-harness.apply.cc555d60b657235af626e4f395c985c422b8016eb1e0ed01930687dea849cfec",
   "status": "human-action-required",
   "inputSnapshot": {
@@ -10,15 +10,15 @@
     "baseHeadSha": "1025b87e1872eb7aeb456677548b22bb03a49454",
     "sourceTreeDigest": "sha256:fe23d04357fd24b1a02c5bb7536c20eba2ee39cc69e25d0acb5992ce38f80a99",
     "modelDigest": "sha256:d09cb6adbdc3fa1192ba219d2a46dacf53d402056a3397cb7af7cfff63e7e178",
-    "codeGraphDigest": "sha256:a63cdba968ada7bd7085325bc57455bcbd7cdb0bcc0adb2a53b6c87d9da063e7",
+    "codeFactsDigest": "sha256:a63cdba968ada7bd7085325bc57455bcbd7cdb0bcc0adb2a53b6c87d9da063e7",
     "indexedWorktreeDigest": null,
     "projectionInputDigest": "sha256:7ff88ec99f05a6646175bef83dd9726cfb10dc98f9807260bc9a5feb39314932",
     "rendererVersion": "archcontext.docs-renderer/v6",
     "layoutVersion": "archcontext.docs-layout/v1",
     "generatedFrom": {
-      "codeGraphPackage": "@colbymchenry/codegraph",
-      "codeGraphVersion": "1.6.4",
-      "codeGraphStatus": "unavailable"
+      "codeFactsProvider": "builtin",
+      "codeFactsVersion": "builtin-v3",
+      "codeFactsStatus": "unavailable"
     }
   },
   "outputSnapshot": {
@@ -29,15 +29,15 @@
     "baseHeadSha": "1025b87e1872eb7aeb456677548b22bb03a49454",
     "sourceTreeDigest": "sha256:fe23d04357fd24b1a02c5bb7536c20eba2ee39cc69e25d0acb5992ce38f80a99",
     "modelDigest": "sha256:d09cb6adbdc3fa1192ba219d2a46dacf53d402056a3397cb7af7cfff63e7e178",
-    "codeGraphDigest": "sha256:a63cdba968ada7bd7085325bc57455bcbd7cdb0bcc0adb2a53b6c87d9da063e7",
+    "codeFactsDigest": "sha256:a63cdba968ada7bd7085325bc57455bcbd7cdb0bcc0adb2a53b6c87d9da063e7",
     "indexedWorktreeDigest": null,
     "projectionInputDigest": "sha256:7ff88ec99f05a6646175bef83dd9726cfb10dc98f9807260bc9a5feb39314932",
     "rendererVersion": "archcontext.docs-renderer/v6",
     "layoutVersion": "archcontext.docs-layout/v1",
     "generatedFrom": {
-      "codeGraphPackage": "@colbymchenry/codegraph",
-      "codeGraphVersion": "1.6.4",
-      "codeGraphStatus": "unavailable"
+      "codeFactsProvider": "builtin",
+      "codeFactsVersion": "builtin-v3",
+      "codeFactsStatus": "unavailable"
     }
   },
   "affectedNodeIds": [
@@ -154,9 +154,9 @@
       },
       "signalId": "sha256:943b4073f5f892c672886888c8c47149ed0e612eddec023f5b26b69fd14da501",
       "idempotencyKey": "sha256:943b4073f5f892c672886888c8c47149ed0e612eddec023f5b26b69fd14da501",
-      "projectionReceiptDigest": "sha256:1fcb95bbe75742ae1dad648010926e47145ede9c7cb8ce0bb53b28d16c324676"
+      "projectionReceiptDigest": "sha256:92500999c589fc68da40f9aafc1475ec84335ed1a93def3a1823643acb8b607e"
     }
   ],
   "majorChangeAcceptance": "declined-unprovable-proof",
-  "receiptDigest": "sha256:1fcb95bbe75742ae1dad648010926e47145ede9c7cb8ce0bb53b28d16c324676"
+  "receiptDigest": "sha256:92500999c589fc68da40f9aafc1475ec84335ed1a93def3a1823643acb8b607e"
 }

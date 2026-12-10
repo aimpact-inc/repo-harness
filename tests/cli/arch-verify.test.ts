@@ -111,15 +111,15 @@ const anchorsReport = (findings: number, unchecked = 0, availability: 'ready' | 
     ...Array.from({ length: unchecked }, (_, index) => ({
       nodeId: `capability.test.u${index}`, citationCount: 1, findings: [],
       unchecked: [{
-        reasonCode: noFacts ? ('codegraph-unavailable' as const) : ('language-unsupported' as const),
+        reasonCode: noFacts ? ('code-facts-unavailable' as const) : ('language-unsupported' as const),
         origin: { kind: 'document' as const, path: `docs/modules/u${index}.md`, line: 3 },
         citation: { text: `src/u${index}.ts`, path: `src/u${index}.ts` },
       }],
     })),
   ].sort((left, right) => (left.nodeId < right.nodeId ? -1 : 1));
   return {
-    schemaVersion: 'archcontext.docs-anchors/v1', profile: 'default',
-    codeGraph: noFacts ? { availability, reasonCode: 'index-missing' as const } : { availability },
+    schemaVersion: 'archcontext.docs-anchors/v2', profile: 'default',
+    codeFacts: noFacts ? { availability, reasonCode: 'index-missing' as const } : { availability },
     summary: {
       nodes: nodes.length, documents: nodes.length, citations: findings + unchecked, findings, unchecked,
       byKind: { 'line-moved': 0, 'line-out-of-range': findings, 'missing-path': 0, 'missing-symbol': 0, 'unknown-selector': 0 },
@@ -139,8 +139,8 @@ const unprovable = (diagnostics: string[]) => ({
  * `ok: false` for a failing flow proof even when every declared selector is proven.
  */
 const flowsReport = (proven: number, unproven: number, capabilities: unknown[] = [], ok = unproven === 0) => ({
-  schemaVersion: 'archcontext.flow-selector-check/v1', ok,
-  codeGraph: { availability: 'ready', version: '1.6.4' },
+  schemaVersion: 'archcontext.flow-selector-check/v2', ok,
+  codeFacts: { availability: 'ready', version: '1.6.4' },
   summary: { selectors: proven + unproven, proven, unproven, usedUnproven: 0 },
   selectors: [
     ...Array.from({ length: proven }, (_, index) => ({
@@ -211,7 +211,7 @@ describe('rh arch verify: one status per check', () => {
   test('flows reports one finding per unproven selector, and an unavailable index is not a pass', () => {
     expect(archVerifyCheck('flows', data(flowsReport(3, 0)))).toMatchObject({ status: 'pass', count: 0 });
     expect(archVerifyCheck('flows', data(flowsReport(2, 1)))).toMatchObject({ status: 'findings', count: 1 });
-    expect(archVerifyCheck('flows', data({ ...flowsReport(0, 0), codeGraph: { availability: 'unavailable', version: '1.6.4' } })))
+    expect(archVerifyCheck('flows', data({ ...flowsReport(0, 0), codeFacts: { availability: 'unavailable', version: '1.6.4' } })))
       .toMatchObject({ status: 'unavailable', count: 0, error: { code: 'AC_CODE_FACTS_UNAVAILABLE' } });
   });
 
@@ -457,7 +457,7 @@ describe('rh arch verify in a repository', () => {
     const unmeasuredDebt = redigest({ ...debtReport(0), coverage: 'unknown', coverageReasonCodes: ['anchors:not-evaluated', 'dependencies:not-evaluated', 'flows:not-evaluated', 'ownership:not-evaluated', 'practices:not-evaluated', 'state-machines:not-evaluated'],
       checks: (debtReport(0).checks as Array<{ check: string }>).map((entry) => ({ check: entry.check, coverage: 'unknown', reasonCodes: ['not-evaluated'] })) });
     const gaps = [
-      archVerifyCheck('flows', data({ ...flowsReport(0, 0), codeGraph: { availability: 'unavailable', version: '1.6.4' } })),
+      archVerifyCheck('flows', data({ ...flowsReport(0, 0), codeFacts: { availability: 'unavailable', version: '1.6.4' } })),
       archVerifyCheck('docs', data(anchorsReport(0, 0, 'unavailable'))),
       archVerifyCheck('debt', data(unmeasuredDebt)),
       archVerifyCheck('constraints', data(constraintReport('undetermined', 'unknown'))),

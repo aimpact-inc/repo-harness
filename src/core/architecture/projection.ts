@@ -4,7 +4,7 @@ import {
   NATIVE_CONTEXT_PROFILE,
   NATIVE_CONTEXT_SCHEMA_VERSION,
   type ArchContextError,
-  type ArchitectureDocsProjectionManifestTargetV4,
+  type ArchitectureDocsProjectionManifestTargetV5,
   type IndexSeedResultV1,
   type NativeContextExportV1,
   architectureDebtReportIssues,
@@ -12,11 +12,11 @@ import {
   projectionResultInvariantIssues,
   type ArchitectureDebtDeltaReportV1,
   type ArchitectureDebtReportV1,
-  type ArchitectureFlowSelectorCheckV1,
+  type ArchitectureFlowSelectorCheckV2,
   type DependencyConstraintEvaluationV1,
-  type DocsAnchorsReportV1,
+  type DocsAnchorsReportV2,
   type ProjectionFreshnessReasonCode,
-  type ProjectionResultV3,
+  type ProjectionResultV4,
   type RefImpactV1,
   type RefImpactBatchV1,
   type RuntimeVerifyV1,
@@ -42,7 +42,7 @@ export const ARCHCTX_REQUIRED_VERSION = dependencies.archctx;
  * A delivery view of archctx's per-target output decisions. `changes[]` has one entry per targetId;
  * agent-context targets share a contract file path, so a path is listed once.
  */
-export function summarizeArchitectureRender(result: ProjectionResultV3) {
+export function summarizeArchitectureRender(result: ProjectionResultV4) {
   if (!result.changes) throw new Error('archctx check omitted per-target changes');
   const differing = result.changes.filter(change => change.outputChanged);
   const differingPaths = [...new Set(differing.map(change => change.path))];
@@ -68,7 +68,7 @@ export interface RenderInputCommit { readonly sha: string; readonly paths: reado
 
 export interface RenderInputAuthority {
   /** Rows of the committed projection manifest, the rows archctx compares each target against. */
-  readonly committedRows: Readonly<Record<string, Pick<ArchitectureDocsProjectionManifestTargetV4, 'type' | 'scope'>>>;
+  readonly committedRows: Readonly<Record<string, Pick<ArchitectureDocsProjectionManifestTargetV5, 'type' | 'scope'>>>;
   /** The capability node ids of the architecture model at HEAD. */
   readonly capabilityNodeIds: ReadonlySet<string>;
   /**
@@ -738,8 +738,8 @@ export function assertArchctxVersion(value: unknown, requiredVersion: string = A
 }
 
 /** ArchContext owns the result contract; repo-harness applies its published schema and invariants. */
-export function assertProjectionResult(value: unknown, expectedRequestId: string): ProjectionResultV3 {
-  const result = decodeArchctxSchema<ProjectionResultV3>(ARCHCTX_SCHEMAS.projectionResult, value, 'projection result');
+export function assertProjectionResult(value: unknown, expectedRequestId: string): ProjectionResultV4 {
+  const result = decodeArchctxSchema<ProjectionResultV4>(ARCHCTX_SCHEMAS.projectionResult, value, 'projection result');
   const issues = projectionResultInvariantIssues(result);
   if (result.requestId !== expectedRequestId) issues.push('requestId mismatch');
   if (issues.length > 0) throw new Error(`projection result invalid: ${issues.join('; ')}`);
@@ -765,7 +765,7 @@ const PER_TARGET_FRESHNESS_REASONS: ReadonlySet<ProjectionFreshnessReasonCode> =
  * result. Only a check result carries `freshness`; any other result is refused.
  */
 export function decodeProjectionCheckFreshness(value: unknown): GeneratedSummaryFreshness {
-  const result = decodeArchctxSchema<ProjectionResultV3>(ARCHCTX_SCHEMAS.projectionResult, value, 'projection check result');
+  const result = decodeArchctxSchema<ProjectionResultV4>(ARCHCTX_SCHEMAS.projectionResult, value, 'projection check result');
   const issues = projectionResultInvariantIssues(result);
   if (issues.length > 0) throw new Error(`projection check result invalid: ${issues.join('; ')}`);
   if (!result.freshness) throw new Error('projection result has no freshness; save the output of rh arch projection check');
@@ -784,8 +784,8 @@ export function decodeIndexSeedResult(value: unknown): IndexSeedResultV1 {
 }
 
 /** ArchContext owns the `docs anchors` report contract; this applies its schema and invariants. */
-export function decodeDocsAnchorsReport(value: unknown): DocsAnchorsReportV1 {
-  const report = decodeArchctxSchema<DocsAnchorsReportV1>(ARCHCTX_SCHEMAS.docsAnchors, value, 'docs anchors report');
+export function decodeDocsAnchorsReport(value: unknown): DocsAnchorsReportV2 {
+  const report = decodeArchctxSchema<DocsAnchorsReportV2>(ARCHCTX_SCHEMAS.docsAnchors, value, 'docs anchors report');
   const issues = docsAnchorsReportIssues(report);
   if (issues.length > 0) throw new Error(`docs anchors report invalid: ${issues.join('; ')}`);
   return report;
@@ -827,8 +827,8 @@ export function decodeProjectionSlice(value: unknown, base: string, head: string
 }
 
 /** ArchContext owns the `flows check` report contract; this applies its published schema. */
-export function decodeFlowSelectorCheck(value: unknown): ArchitectureFlowSelectorCheckV1 {
-  return decodeArchctxSchema<ArchitectureFlowSelectorCheckV1>(ARCHCTX_SCHEMAS.flowSelectorCheck, value, 'flows check report');
+export function decodeFlowSelectorCheck(value: unknown): ArchitectureFlowSelectorCheckV2 {
+  return decodeArchctxSchema<ArchitectureFlowSelectorCheckV2>(ARCHCTX_SCHEMAS.flowSelectorCheck, value, 'flows check report');
 }
 
 /** ArchContext owns the `constraints check` report contract; this applies its published schema. */

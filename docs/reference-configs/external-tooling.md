@@ -1189,7 +1189,7 @@ The id marker dedupes the notice across sessions. Claude also gets a one-sentenc
 `systemMessage` from the same notice. Codex gets no human line.
 
 Manual projection apply remains available for explicitly authorized adoption
-and repair. It is not a feature-PR freshness step. `archctx@0.19.1` runs every
+and repair. It is not a feature-PR freshness step. `archctx@0.20.0` runs every
 command in-process with no background service and no projection replay.
 `rh arch projection apply --json` returns its result directly; verify zero drift
 with `rh arch projection check --json` (or `rh arch sync --check --json`).
@@ -1201,9 +1201,9 @@ runtime and `capabilities --json` handshake. ArchContext runs in-process, so
 install, update and worktree cleanup manage no background service.
 
 Built-in code-facts indexing runs `rh arch index seed --json`. In
-`archctx@0.19.1`, the optional `--timeout-ms <ms>` flag is accepted on the CLI
+`archctx@0.20.0`, the optional `--timeout-ms <ms>` flag is accepted on the CLI
 while code-facts writer-lock acquisition uses ArchContext's fixed internal retry
-budget (tracked as an upstream ArchContext follow-up). `archctx@0.19.1` builds
+budget (tracked as an upstream ArchContext follow-up). `archctx@0.20.0` builds
 and stores `code-facts.sqlite` under `ARCHCONTEXT_STATE_DIR` (or the default
 ArchContext state root) with zero worktree files written. Worktree creation
 writes no worktree-local index directory.
@@ -1303,7 +1303,7 @@ semantics. The retired `archcontext-boundaries-v1` format is rejected.
 
 ## Refactor recommendations
 
-repo-harness supplies pure-Git refactor evidence on demand through `archctx@0.19.1`
+repo-harness supplies pure-Git refactor evidence on demand through `archctx@0.20.0`
 in-process commands (`scan`, `decide`, `verify`). No hook scans for it and no
 setting enables it. The Bot reads the evidence and decides whether to schedule
 work or ask the user. Incomplete import coverage returns `proof_required` with a

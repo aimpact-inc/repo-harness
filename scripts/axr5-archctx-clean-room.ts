@@ -219,7 +219,7 @@ try {
   };
   const projection = runArchitectureProjection(request, fixtureRepo, providerOpts);
   // Without a ready index archctx reads no import edge, and the condition-object exports case does not run.
-  if (projection.outputSnapshot.generatedFrom.codeGraphStatus !== 'ready') throw new Error('clean-room projection did not read a ready code-facts index');
+  if (projection.outputSnapshot.generatedFrom.codeFactsStatus !== 'ready') throw new Error('clean-room projection did not read a ready code-facts index');
 
   const firstApply = applyArchitectureProjection(fixtureRepo, { ...providerOpts, changedPaths: ['src/projection-fixture/index.ts'] });
   if (firstApply.status !== 'applied') throw new Error(`clean-room projection apply returned unexpected status: ${firstApply.status} (${JSON.stringify(firstApply.humanActions)})`);
@@ -345,9 +345,20 @@ function packContracts(checkout: string, artifacts: string): { tarball: string; 
     exports: { '.': './src/index.ts', './schemas/*': './schemas/*' },
     ...(sourceManifest.dependencies ? { dependencies: sourceManifest.dependencies } : {}),
   }, null, 2)}\n`);
-  const [packed] = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', artifacts], stage).stdout) as Array<{ filename: string; integrity: string }>;
-  if (!packed?.filename || !packed.integrity) throw new Error('contracts npm pack did not return integrity');
+  const packed = npmPackEntry(JSON.parse(run('npm', ['pack', '--json', '--pack-destination', artifacts], stage).stdout), 'archctx-contracts');
   return { tarball: join(artifacts, packed.filename), integrity: packed.integrity };
+}
+
+/** `npm pack --json` prints an array up to npm 11 and an object keyed by package name from npm 12. */
+function npmPackEntry(output: unknown, name: string): { filename: string; integrity: string } {
+  const entries = Array.isArray(output) ? output
+    : output !== null && typeof output === 'object' && Object.keys(output).length === 1 && name in output ? [(output as Record<string, unknown>)[name]]
+    : [];
+  const entry = entries.length === 1 ? entries[0] as { filename?: unknown; integrity?: unknown } | null : null;
+  if (typeof entry?.filename !== 'string' || typeof entry.integrity !== 'string' || entry.filename === '' || entry.integrity === '') {
+    throw new Error(`npm pack --json for ${name} did not return one entry with filename and integrity`);
+  }
+  return { filename: entry.filename, integrity: entry.integrity };
 }
 
 function setPackageVersion(path: string, version: string): void {

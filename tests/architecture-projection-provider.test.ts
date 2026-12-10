@@ -23,7 +23,7 @@ import {
   type NativeContextExportV1,
   type ProjectionExpectedSnapshotV1,
   type ProjectionRequestV1,
-  type ProjectionResultV3,
+  type ProjectionResultV4,
 } from 'archctx-contracts';
 import {
   ARCHCTX_REQUIRED_VERSION,
@@ -273,7 +273,7 @@ function capabilities(version = ARCHCTX_REQUIRED_VERSION) {
     package: { name: 'archctx', version },
     protocols: {
       projectionRequest: 'archcontext.projection-request/v1',
-      projectionResult: 'archcontext.projection-result/v3',
+      projectionResult: 'archcontext.projection-result/v4',
       architectureRefreshSignal: 'archcontext.architecture-refresh-signal/v2',
     },
     renderers: { architectureDocs: 'archcontext.docs-renderer/v6', agentContext: 'archcontext.agent-context-renderer/v2' },
@@ -299,7 +299,7 @@ function snapshotEnvelope(expected: ProjectionExpectedSnapshotV1 = expectedSnaps
 
 const doctorEnvelope = (state = 'index-missing', issues: Array<{ code: string; message: string }> = []) => ({
   schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'doctor',
-  data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v1', state, indexPresent: state !== 'index-missing', requiredVersion: '1.6.4', codeGraphVersion: '1.6.4', issues } },
+  data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state, indexPresent: state !== 'index-missing', codeFactsVersion: 'builtin-v3', issues } },
 });
 
 /** Answers `projection snapshot` before the wrapped runner sees or records a call. */
@@ -315,15 +315,15 @@ function projectionEnvelope(expected: ProjectionRequestV1['expected']) {
     baseHeadSha: expected.headSha,
     sourceTreeDigest: digest('2'),
     modelDigest: digest('3'),
-    codeGraphDigest: digest('4'),
+    codeFactsDigest: digest('4'),
     indexedWorktreeDigest: digest('1'),
     projectionInputDigest: digest('5'),
     rendererVersion: 'archcontext.docs-renderer/v6' as const,
     layoutVersion: 'archcontext.docs-layout/v1' as const,
-    generatedFrom: { codeGraphPackage: '@colbymchenry/codegraph' as const, codeGraphVersion: '1.6.4' as const, codeGraphStatus: 'ready' as const },
+    generatedFrom: { codeFactsProvider: 'builtin' as const, codeFactsVersion: 'builtin-v3' as const, codeFactsStatus: 'ready' as const },
   };
   const withoutReceipt = {
-    schemaVersion: 'archcontext.projection-result/v3' as const,
+    schemaVersion: 'archcontext.projection-result/v4' as const,
     requestId: 'request.axr5',
     status: 'planned' as const,
     inputSnapshot: { ...snapshot },
@@ -345,10 +345,10 @@ function applyEnvelope(
   const snapshot = {
     ...originalExpected,
     baseHeadSha: originalExpected.headSha,
-    sourceTreeDigest: digest('2'), modelDigest: digest('3'), codeGraphDigest: digest('4'), indexedWorktreeDigest: digest('1'), projectionInputDigest: digest('5'),
+    sourceTreeDigest: digest('2'), modelDigest: digest('3'), codeFactsDigest: digest('4'), indexedWorktreeDigest: digest('1'), projectionInputDigest: digest('5'),
     rendererVersion: 'archcontext.docs-renderer/v6' as const,
     layoutVersion: 'archcontext.docs-layout/v1' as const,
-    generatedFrom: { codeGraphPackage: '@colbymchenry/codegraph' as const, codeGraphVersion: '1.6.4' as const, codeGraphStatus: 'ready' as const },
+    generatedFrom: { codeFactsProvider: 'builtin' as const, codeFactsVersion: 'builtin-v3' as const, codeFactsStatus: 'ready' as const },
   };
   const applyReceipt = {
     schemaVersion: 'archcontext.projection-apply-identity/v1' as const,
@@ -368,7 +368,7 @@ function applyEnvelope(
     projectionReceiptDigest: digest('0'),
   };
   const withoutReceipt = {
-    schemaVersion: 'archcontext.projection-result/v3' as const,
+    schemaVersion: 'archcontext.projection-result/v4' as const,
     requestId,
     status,
     inputSnapshot: snapshot,
@@ -724,8 +724,8 @@ describe('package-local ArchContext projection provider', () => {
 
   test('declined-unprovable-proof reaches the CLI with the debt report next step', () => {
     const f = fixture();
-    // Recorded from archctx 0.8.0, then updated to projection-result/v3 and the pinned CodeGraph version.
-    const declined = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/architecture-projection/declined-unprovable-proof-0.8.0.json'), 'utf8')) as ProjectionResultV3;
+    // Recorded from archctx 0.8.0, then updated to projection-result/v4 and built-in code facts (archctx 0.20.0).
+    const declined = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/architecture-projection/declined-unprovable-proof-0.8.0.json'), 'utf8')) as ProjectionResultV4;
     expect(projectionResultInvariantIssues(declined)).toEqual([]);
     const result = projectionCli(f, { schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'projection.run', data: declined }, declined.requestId);
     expect(result.status).toBe(1);
@@ -737,10 +737,10 @@ describe('package-local ArchContext projection provider', () => {
 
   test('unresolved-major-change points to the rolling PR and never to apply', () => {
     const f = fixture();
-    const { majorChangeAcceptance: _accepted, receiptDigest: _digest, ...recorded } = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/architecture-projection/declined-unprovable-proof-0.8.0.json'), 'utf8')) as ProjectionResultV3;
+    const { majorChangeAcceptance: _accepted, receiptDigest: _digest, ...recorded } = JSON.parse(readFileSync(join(import.meta.dir, 'fixtures/architecture-projection/declined-unprovable-proof-0.8.0.json'), 'utf8')) as ProjectionResultV4;
     const payload = { ...recorded, humanActions: recorded.humanActions.map(action => ({ ...action, reasonCode: 'unresolved-major-change' as const })) };
     const receiptDigest = projectionResultReceiptDigest(payload);
-    const major: ProjectionResultV3 = { ...payload, receiptDigest, refreshSignals: payload.refreshSignals.map(signal => ({ ...signal, projectionReceiptDigest: receiptDigest })) };
+    const major: ProjectionResultV4 = { ...payload, receiptDigest, refreshSignals: payload.refreshSignals.map(signal => ({ ...signal, projectionReceiptDigest: receiptDigest })) };
     expect(projectionResultInvariantIssues(major)).toEqual([]);
     const result = projectionCli(f, { schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'projection.run', data: major }, major.requestId);
     expect(result.status).toBe(1);
@@ -958,7 +958,7 @@ describe('package-local ArchContext projection provider', () => {
     expect(invalid.projectionProvider.state).toBe('error');
     expect(invalid.projectionProvider.reason).toContain('RH_ARCHCTX_DOCTOR_INVALID');
     expect(invalid.apply.enabled).toBe(false);
-    const facts = { schemaVersion: 'archcontext.repository-code-facts/v1', state: 'unavailable' as const, requiredVersion: '1.6.4', reasonCode: 'codegraph-unavailable', message: 'CodeGraph binary is unavailable' };
+    const facts = { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state: 'unavailable' as const, codeFactsVersion: 'builtin-v3', reasonCode: 'index-open-failed', message: 'Code-facts SQLite store could not be opened and read read-only' };
     doctor = { ...doctorEnvelope(), data: { codeFacts: facts } };
     const unavailable = inspectArchitectureProjectionReadiness(f.repoRoot, architectureModelReady, options);
     expect(unavailable.codeFacts).toEqual({ requirement: 'required', state: facts.state, issues: [], reasonCode: facts.reasonCode, message: facts.message });
@@ -988,7 +988,7 @@ describe('package-local ArchContext projection provider', () => {
       mkdirSync(join(f.repoRoot, 'docs', 'architecture'), { recursive: true });
       writeFileSync(join(f.repoRoot, 'docs', 'architecture', '.projection-manifest.json'), contents);
     };
-    const manifest = (floor: string, schema = 'v4') => JSON.stringify({
+    const manifest = (floor: string, schema = 'v5') => JSON.stringify({
       schemaVersion: `archcontext.architecture-docs-projection-manifest/${schema}`,
       rendererVersion: 'archcontext.docs-renderer/v6',
       minimumRendererVersion: floor,
@@ -1008,9 +1008,9 @@ describe('package-local ArchContext projection provider', () => {
     };
 
     test.each([
+      ['a v5 renderer floor newer than the installed archctx', 'archcontext.docs-renderer/v7', 'v5', 'minimumRendererVersion is unsupported by this engine'],
       ['a v4 renderer floor newer than the installed archctx', 'archcontext.docs-renderer/v7', 'v4', 'minimumRendererVersion is unsupported by this engine'],
-      ['a v3 renderer floor newer than the installed archctx', 'archcontext.docs-renderer/v7', 'v3', 'minimumRendererVersion is unsupported by this engine'],
-      ['a v5 manifest', 'archcontext.docs-renderer/v6', 'v5', 'schema is unsupported by this engine'],
+      ['a v6 manifest', 'archcontext.docs-renderer/v6', 'v6', 'schema is unsupported by this engine'],
     ])('%s is incompatible, not upgrade-required, and keeps apply disabled', (_name, floor, schema, issue) => {
       const f = fixture({ git: false });
       withManifest(f, manifest(floor, schema));
@@ -1027,9 +1027,9 @@ describe('package-local ArchContext projection provider', () => {
       expect(readiness(f).projectionProvider.state).toBe('ready');
     });
 
-    test('a v3 manifest whose floor the installed archctx meets is not ready and keeps apply disabled', () => {
+    test.each(['v3', 'v4'])('a %s manifest whose floor the installed archctx meets is not ready and keeps apply disabled', (schema) => {
       const f = fixture({ git: false });
-      withManifest(f, manifest('archcontext.docs-renderer/v6', 'v3'));
+      withManifest(f, manifest('archcontext.docs-renderer/v6', schema));
       const result = readiness(f);
       expect(result.projectionProvider.state).toBe('mismatch');
       expect(result.projectionProvider.reasonCode).toBe('projection-manifest-upgrade-required');
@@ -1340,7 +1340,7 @@ describe('package-local ArchContext projection provider', () => {
     const f = fixture();
     const calls: Array<readonly string[]> = [];
     const report = {
-      schemaVersion: 'archcontext.docs-anchors/v1', profile: 'repo-harness/v1', codeGraph: { availability: 'ready' },
+      schemaVersion: 'archcontext.docs-anchors/v2', profile: 'repo-harness/v1', codeFacts: { availability: 'ready' },
       summary: { nodes: 1, documents: 1, citations: 1, findings: 1, unchecked: 0, byKind: { 'line-moved': 0, 'line-out-of-range': 0, 'missing-path': 0, 'missing-symbol': 1, 'unknown-selector': 0 } },
       nodes: [{ nodeId: 'capability.test.core', documentPath: 'docs/architecture/modules/test/core.md', citationCount: 1,
         findings: [{ kind: 'missing-symbol', origin: { kind: 'document', path: 'docs/architecture/modules/test/core.md', line: 3 }, citation: { text: 'index.ts#gone', path: 'index.ts', symbol: 'gone' } }], unchecked: [] }],
@@ -1866,7 +1866,7 @@ describe('package-local ArchContext projection provider', () => {
     expect(Object.keys(readback.packages.archctx).sort()).toEqual(['file', 'name', 'version']);
     expect(readback.consumer.authoritativeNodeSchema).toBe('archcontext.node/v2');
     expect(readback.consumer.authoritativeNodeSchemaDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
-    expect(readback.consumer.projection.codeFacts.codeGraphStatus).toBe('ready');
+    expect(readback.consumer.projection.codeFacts.codeFactsStatus).toBe('ready');
     expect(readback.consumer.inProcessNoDaemon).toEqual({ daemonCommandAbsent: true, noDaemonArtifacts: true });
     expect(readback.consumer.fixedPoint).toMatchObject({
       applyStatus: 'applied',
@@ -2039,7 +2039,7 @@ describe('ArchContext managed package checks and typed error envelopes', () => {
 
 describe('single-writer observations', () => {
   test('render equivalence rejects output drift and incomplete coverage, and names a shared path once', () => {
-    const result: ProjectionResultV3 = projectionEnvelope(request().expected).data;
+    const result: ProjectionResultV4 = projectionEnvelope(request().expected).data;
     result.status = 'planned';
     result.humanActions = [];
     const change = (targetId: string, path: string) => ({ targetId, path, affectedCapabilityIds: [], outputChanged: false, semanticChanged: false, proofChanged: false,
@@ -2645,7 +2645,7 @@ if (args[0] === 'capabilities') {
   const resFixture = JSON.parse(require('node:fs').readFileSync(${JSON.stringify(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'projection-result.json'))}, 'utf8'));
   const snap = { ...resFixture.inputSnapshot, repositoryId: req.expected.repositoryId, workspaceId: req.expected.workspaceId, headSha: req.expected.headSha, baseHeadSha: req.expected.headSha, worktreeDigest: req.expected.worktreeDigest };
   const withoutReceipt = {
-    schemaVersion: 'archcontext.projection-result/v3',
+    schemaVersion: 'archcontext.projection-result/v4',
     requestId: req.requestId,
     status: 'planned',
     inputSnapshot: snap,
@@ -2800,7 +2800,7 @@ if (args[0] === 'index' && args[1] === 'seed') {
   const resFixture = JSON.parse(fs.readFileSync(${JSON.stringify(join(PACKAGE_ROOT, 'node_modules', 'archctx-contracts', 'fixtures', 'valid', 'projection-result.json'))}, 'utf8'));
   const snap = { ...resFixture.inputSnapshot, repositoryId: req.expected.repositoryId, workspaceId: req.expected.workspaceId, headSha: req.expected.headSha, baseHeadSha: req.expected.headSha, worktreeDigest: req.expected.worktreeDigest };
   const withoutReceipt = {
-    schemaVersion: 'archcontext.projection-result/v3',
+    schemaVersion: 'archcontext.projection-result/v4',
     requestId: req.requestId, status: 'planned', inputSnapshot: snap, outputSnapshot: snap, affectedNodeIds: [],
     files: [{ path: 'docs/architecture/index.md', action: 'update', preimageDigest: ${JSON.stringify(digest('6'))}, outputDigest: ${JSON.stringify(digest('7'))} }],
     changes: [{ targetId: 'projection_target.architecture.index', path: 'docs/architecture/index.md', affectedCapabilityIds: [], outputChanged: true, semanticChanged: false, proofChanged: false, plannedAction: 'update', classification: 'output-change', reasonCodes: ['rendered-output-changed'] }],
@@ -3203,7 +3203,7 @@ if (args[0] === 'capabilities') {
   const status = fs.readFileSync(${JSON.stringify(checkModeFile)}, 'utf8').trim();
   const snap = { ...resFixture.inputSnapshot, repositoryId: req.expected.repositoryId, workspaceId: req.expected.workspaceId, headSha: req.expected.headSha, baseHeadSha: req.expected.headSha, worktreeDigest: req.expected.worktreeDigest };
   const withoutReceipt = {
-    schemaVersion: 'archcontext.projection-result/v3',
+    schemaVersion: 'archcontext.projection-result/v4',
     requestId: req.requestId,
     status,
     inputSnapshot: snap,
@@ -3685,7 +3685,7 @@ describe('runArchctxIndexSeed and worktree/store I2 boundaries', () => {
     const indexBytes = readFileSync(join(adminDir, 'index'));
     rmSync(missingWt, { recursive: true, force: true });
 
-    // End-to-end I2 check against real pinned archctx@0.19.1: writer runs `git worktree prune` and `worktree add`
+    // End-to-end I2 check against real pinned archctx@0.20.0: writer runs `git worktree prune` and `worktree add`
     // in the isolated writer repo under stateDir, leaving user worktree admin state untouched.
     const writerEnv: NodeJS.ProcessEnv = { ...process.env, ARCHCONTEXT_STATE_DIR: stateDir };
     const statusExit = await runArchitectureWriter(linkedWt, 'status', writerEnv);
@@ -4820,7 +4820,7 @@ process.exit(2);
         '  const changed = req.expected.headSha === cfg.stalePubSha;',
         '  const snap = { ...cfg.baseInputSnapshot, repositoryId: req.expected.repositoryId, workspaceId: req.expected.workspaceId, headSha: req.expected.headSha, baseHeadSha: req.expected.headSha, worktreeDigest: req.expected.worktreeDigest };',
         '  const withoutReceipt = {',
-        '    schemaVersion: "archcontext.projection-result/v3",',
+        '    schemaVersion: "archcontext.projection-result/v4",',
         '    requestId: req.requestId,',
         '    status: changed ? "planned" : "noop",',
         '    inputSnapshot: snap,',

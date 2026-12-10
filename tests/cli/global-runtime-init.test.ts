@@ -854,7 +854,7 @@ function setupManagedRuntimeReadback(temporaryRoot: string, home: string, fakeBi
       package: { name: 'archctx', version: ARCHCTX_PIN },
       protocols: {
         projectionRequest: 'archcontext.projection-request/v1',
-        projectionResult: 'archcontext.projection-result/v3',
+        projectionResult: 'archcontext.projection-result/v4',
         architectureRefreshSignal: 'archcontext.architecture-refresh-signal/v2',
       },
       renderers: { architectureDocs: ARCHITECTURE_DOCS_RENDERER_VERSION, agentContext: 'archcontext.agent-context-renderer/v2' },

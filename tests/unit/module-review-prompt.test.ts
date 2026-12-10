@@ -409,7 +409,7 @@ function moduleNode(root: string): Record<string, unknown> & { source: Record<st
   return JSON.parse(readFileSync(join(root, MODULE_NODE), 'utf8'));
 }
 const anchorsReport = (findingPath = 'src/module/read.ts') => ({
-  schemaVersion: 'archcontext.docs-anchors/v1', profile: 'repo-harness/v1', codeGraph: { availability: 'unavailable', reasonCode: 'index-missing' },
+  schemaVersion: 'archcontext.docs-anchors/v2', profile: 'repo-harness/v1', codeFacts: { availability: 'unavailable', reasonCode: 'index-missing' },
   summary: { nodes: 2, documents: 1, citations: 3, findings: 2, unchecked: 0, byKind: { 'line-moved': 0, 'line-out-of-range': 1, 'missing-path': 1, 'missing-symbol': 0, 'unknown-selector': 0 } },
   nodes: [
     { nodeId: 'capability.other.module', citationCount: 1, findings: [{ kind: 'missing-path', origin: { kind: 'node-summary' }, citation: { text: 'gone/other.ts', path: 'gone/other.ts' } }], unchecked: [] },

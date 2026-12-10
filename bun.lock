@@ -7,8 +7,8 @@
       "dependencies": {
         "@botiverse/oar": "0.140.0",
         "@modelcontextprotocol/sdk": "^1.32.2",
-        "archctx": "0.19.1",
-        "archctx-contracts": "0.19.1",
+        "archctx": "0.20.0",
+        "archctx-contracts": "0.20.0",
         "commander": "^15.1.0",
         "mdast-util-from-markdown": "2.1.0",
       },
@@ -251,9 +251,9 @@
 
     "ajv-formats": ["ajv-formats@3.0.1", "", { "dependencies": { "ajv": "^8.0.0" } }, "sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ=="],
 
-    "archctx": ["archctx@0.19.1", "", { "dependencies": { "@node-rs/jieba": "^2.0.1", "@vscode/tree-sitter-wasm": "0.3.1", "koffi": "3.1.6" }, "bin": { "archctx": "bin/archctx.mjs" } }, "sha512-B7FN+TG79tfKfwE3BJDepbpfLVTjYhBNTKVXQYXIyJyC/tRRpbJqJ2jwCwSL5Pik9R6ZhPr7+o6JSbRLbnfemg=="],
+    "archctx": ["archctx@0.20.0", "", { "dependencies": { "@node-rs/jieba": "^2.0.1", "@vscode/tree-sitter-wasm": "0.3.1", "koffi": "3.1.6" }, "bin": { "archctx": "bin/archctx.mjs" } }, "sha512-lT0Z05cfochlBanxR6ToN78bTX2pzY6KK8XMjx0P3NGRWpJikszxFFmTUDvyMQ5hKa19PTHfzg8ngClXz98hRA=="],
 
-    "archctx-contracts": ["archctx-contracts@0.19.1", "", { "dependencies": { "@sinclair/typebox": "^0.34.52" } }, "sha512-hufcTMztck8EHLdwBuM2vcJThoeGjvy+Tr5aBB2GoMPBUs6RIBmoTQtexNUY8KwEf13R4SPeGGnhmyOJLXR6Bg=="],
+    "archctx-contracts": ["archctx-contracts@0.20.0", "", { "dependencies": { "@sinclair/typebox": "^0.34.52" } }, "sha512-cX9ze/p9HnEY+zY7KyufV33Lk8Pnr00Y3ris1rVxSsyV5n6JFtSdWF0KuWRnobgJNLiGXVq8ohgE44DhJKaqEw=="],
 
     "argparse": ["argparse@1.0.10", "", { "dependencies": { "sprintf-js": "~1.0.2" } }, "sha512-o5Roy6tNG4SL/FOkCAN6RzjiakZS25RLYFrcMttJqbdd8BWrnA+fGz57iN5Pb06pvBGvl5gQ0B48dJlslXvoTg=="],
 
