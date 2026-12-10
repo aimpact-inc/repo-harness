@@ -203,8 +203,8 @@ describe("workspace location round-trip and validation", () => {
     }
   });
 
-  test("falls back to DEFAULT_LOCATION for the Agents, Skills, Hooks, Bots and Antigravity ACP workspaces merged into Environment", () => {
-    const removed = ["agents", "skills", "hooks", "bots", "antigravity-acp"];
+  test("falls back to DEFAULT_LOCATION for the Agents, Skills, Hooks and Bots workspaces merged into Environment", () => {
+    const removed = ["agents", "skills", "hooks", "bots"];
     for (const id of removed) {
       for (const fragment of [`#${id}`, id, `#${id}/extra`]) {
         expect(parseWorkspaceLocation(fragment)).toEqual(DEFAULT_LOCATION);
@@ -371,7 +371,7 @@ describe("NSH desktop shell rendering", () => {
     expect(app.texts()).toContain("架构");
     expect(app.texts()).not.toContain("观测");
 
-    for (const removed of ["agents", "skills", "hooks", "bots", "antigravity-acp"]) {
+    for (const removed of ["agents", "skills", "hooks", "bots"]) {
       expect(app.shows(`id:nav-item-${removed}`)).toBe(false);
     }
     await app.press("id:nav-item-environment");
@@ -774,7 +774,7 @@ describe("Batch 3B pure helpers", () => {
         "worker-deep": {
           models: [
             { runtime: "claude", model: "opus" },
-            { runtime: "pi", model: "antigravity-acp/gemini-4-neon", effort: "xhigh" },
+            { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" },
           ],
           fleet: ["explorer"],
           tools: ["read", "edit", "shell"],
@@ -783,7 +783,7 @@ describe("Batch 3B pure helpers", () => {
     });
     expect(piStarter).toMatchObject({
       runtime: "pi",
-      model: "antigravity-acp/gemini-4-neon",
+      model: "google-ai-ultra/gemini-4-neon",
       effort: "xhigh",
       fleet: ["explorer"],
     });
@@ -851,7 +851,6 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain("rh worktrees list");
     expect(app.texts()).toContain("Reading configuration (about 20 s)");
     expect(app.shows("id:seats-section")).toBe(true);
-    expect(app.shows("id:antigravity-acp-section")).toBe(true);
     expect(app.shows("id:bot-access-section")).toBe(true);
     expect(app.texts()).toContain(translate("en", "language.report.title"));
 
@@ -891,7 +890,7 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain("rh fleet prune --apply --expected-revision <digest>");
   });
 
-  test("EnvironmentPage keeps every write control: agents, seats, seat overrides, report language and Antigravity ACP", async () => {
+  test("EnvironmentPage keeps every write control: agents, seats, seat overrides and report language", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx");
     await app.press("id:toggle-setup-state");
     expect(app.shows("id:environment-page")).toBe(true);
@@ -902,17 +901,6 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
     for (const preset of ["language.option.follow", "language.option.zh-CN", "language.option.en"] as const) {
       expect(app.texts()).toContain(translate("en", preset));
-    }
-    for (const control of [
-      "acp-recheck",
-      "acp-install-btn",
-      "acp-login-btn",
-      "acp-permission-select",
-      "acp-permission-save",
-      "acp-tool-activity-select",
-      "acp-tool-activity-save",
-    ]) {
-      expect(app.shows(`id:${control}`)).toBe(true);
     }
   });
 

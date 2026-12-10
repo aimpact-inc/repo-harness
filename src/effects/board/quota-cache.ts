@@ -63,7 +63,7 @@ export function quotaProviderKey(account: QuotaAccount, env: NodeJS.ProcessEnv):
         gateway_url: probe.AGY_LLM_GATEWAY_URL ?? null,
       }));
     }
-    case 'antigravity_acp':
+    case 'google_ai_ultra':
     case 'gemini_app':
       return sha256Prefixed(JSON.stringify({ account, home: resolve(home) }));
   }

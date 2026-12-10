@@ -23,9 +23,10 @@ import { hashManagedTree, installedCopyTreeOptions } from '../../effects/managed
 import { parseSkillSurfaceCatalog } from '../../core/skill-surface/catalog';
 import type { SkillProjectionState } from '../../core/skill-surface/projection-state';
 import { MIN_PI_VERSION, PI_UPGRADE_HINT, piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../../pi/compat';
-import { PI_ANTIGRAVITY_VERSION, piPackagePresent } from '../installer/pi-package';
+import { piPackagePresent } from '../installer/pi-package';
 import { piExecutable, piExecutableIssue, type PiResolutionOptions } from '../../effects/pi-executable';
-import { PiProbeTimeoutError, piAntigravityPackages, probeInstalledPi } from '../../effects/pi-host-probe';
+import { PiProbeTimeoutError, piProviderAuthStatus, probeInstalledPi } from '../../effects/pi-host-probe';
+import { PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND, PI_GOOGLE_AI_ULTRA_MIN_VERSION, PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../core/board/google-ai-ultra-models';
 import { piAgentDir } from '../../effects/pi-agent-dir';
 import { probeAgyVersion, probeCodexVersion } from '../../effects/board/seats-catalog';
 
@@ -52,7 +53,7 @@ import { hcList } from '../../effects/terminal/herdr-core';
 import { readNotifyInstallRecord, relayIsLive } from '../../effects/terminal/notify-read';
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record';
 import { CLI_NAME, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
-import { pluginSelected, readRecordedSelection, recordedPlugins } from '../installer/architecture-selection';
+import { readRecordedSelection, recordedPlugins } from '../installer/architecture-selection';
 import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../core/board/seat-overrides';
 import { configuredSeatsUseMagpie, SeatsConfigurationError } from '../../effects/board/seats-configuration';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
@@ -174,46 +175,15 @@ function checkPath(): DoctorCheckResult {
   };
 }
 
-function piAntigravityPermissionWarning(env: NodeJS.ProcessEnv): string | null {
-  const agentDir = piAgentDir(env.HOME ?? env.USERPROFILE ?? os.homedir(), env);
-  const file = path.join(agentDir, 'antigravity-acp-provider', 'config.json');
-  try {
-    const config = parseJsonText(fs.readFileSync(file, 'utf8'), file) as { permissions?: unknown } | null;
-    const mode = config?.permissions;
-    if (mode === undefined || mode === 'yolo') return null;
-    const configured = mode === 'default' || mode === 'auto_edit' ? mode : 'unrecognized';
-    return `permission mode is ${configured}, expected yolo`;
-  } catch (error) {
-    // The provider defaults to yolo when it has no config.
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    return 'cannot read provider permission mode';
-  }
-}
+const PI_GOOGLE_AI_ULTRA_CHECK = { id: 'pi-google-ai-ultra', describe: 'Pi google-ai-ultra provider sign-in' };
 
-const PI_ANTIGRAVITY_CHECK = { id: 'pi-antigravity-package', describe: 'Pi Antigravity ACP provider entry' };
-
-function checkPiAntigravityPackage(env: NodeJS.ProcessEnv, options: PiResolutionOptions, selected: boolean): DoctorCheckResult {
-  try {
-    const packages = piAntigravityPackages(env, options);
-    if (packages.length === 0) {
-      return { ...PI_ANTIGRAVITY_CHECK, status: selected ? 'fail' : 'warn', detail: `missing (expected ${PI_ANTIGRAVITY_VERSION}); run rh update with Pi selected` };
-    }
-    const installed = packages.filter(entry => entry.installed);
-    if (installed.length === 0) {
-      return { ...PI_ANTIGRAVITY_CHECK, status: 'fail', detail: 'configured but no matching installed package manifest; run rh update with Pi selected' };
-    }
-    const versions = installed.map(({ pin, version }) => {
-      const actual = version ?? 'version unknown';
-      return pin && pin !== version ? `${actual} (configured ${pin})` : actual;
-    });
-    const notes = [`present: ${versions.join(', ')}`];
-    const matchesPin = installed.every(entry => entry.version === PI_ANTIGRAVITY_VERSION && (entry.pin === null || entry.pin === PI_ANTIGRAVITY_VERSION));
-    if (!matchesPin) notes.push(`expected ${PI_ANTIGRAVITY_VERSION}`);
-    const permissionWarning = piAntigravityPermissionWarning(env);
-    if (permissionWarning) notes.push(permissionWarning);
-    return { ...PI_ANTIGRAVITY_CHECK, status: matchesPin && !permissionWarning ? 'ok' : 'warn', detail: notes.join('. ') };
-  } catch (error) {
-    return { ...PI_ANTIGRAVITY_CHECK, status: 'fail', detail: (error as Error).message };
+/** Readiness comes only from Pi's own offline auth check; doctor reads no credential file. */
+function checkPiGoogleAiUltra(env: NodeJS.ProcessEnv, options: PiResolutionOptions): DoctorCheckResult {
+  switch (piProviderAuthStatus(PI_GOOGLE_AI_ULTRA_PROVIDER, env, options)) {
+    case 'available': return { ...PI_GOOGLE_AI_ULTRA_CHECK, status: 'ok', detail: 'ready' };
+    case 'signed_out': return { ...PI_GOOGLE_AI_ULTRA_CHECK, status: 'warn', detail: `not signed in; run: ${PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND}` };
+    default: return { ...PI_GOOGLE_AI_ULTRA_CHECK, status: 'warn',
+      detail: `pi auth check reported no readiness; the provider needs Pi ${PI_GOOGLE_AI_ULTRA_MIN_VERSION} or later, then run: ${PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND}` };
   }
 }
 
@@ -222,11 +192,10 @@ export function checkPiHost(env: NodeJS.ProcessEnv = process.env, cwd: string = 
   const executable = piExecutable(env, piOptions);
   const resolutionError = executable ? null : piExecutableIssue(env, piOptions);
   const checks: DoctorCheckResult[] = [{ id: 'pi-path', describe: 'Pi on PATH', status: resolutionError ? 'fail' : executable ? 'ok' : 'na', detail: resolutionError ?? executable ?? 'pi not found on PATH' }];
-  const selected = pluginSelected(readRecordedSelection(env), 'pi');
   if (!executable) {
     const detail = resolutionError ?? 'pi not found on PATH';
     for (const id of ['pi-cli-version', 'pi-capability', 'pi-package']) checks.push({ id, describe: id, status: 'na', detail });
-    checks.push({ ...PI_ANTIGRAVITY_CHECK, status: selected ? 'fail' : 'na', detail });
+    checks.push({ ...PI_GOOGLE_AI_ULTRA_CHECK, status: 'na', detail });
     return checks;
   }
   try {
@@ -252,7 +221,7 @@ export function checkPiHost(env: NodeJS.ProcessEnv = process.env, cwd: string = 
   } catch (error) {
     checks.push({ id: 'pi-package', describe: 'Pi repo-harness package entry', status: 'fail', detail: String((error as Error).message) });
   }
-  checks.push(checkPiAntigravityPackage(env, piOptions, selected));
+  checks.push(checkPiGoogleAiUltra(env, piOptions));
   return checks;
 }
 

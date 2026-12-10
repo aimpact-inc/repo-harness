@@ -45,12 +45,6 @@ import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute 
 import { AGENTS_CONFIGURATION_FAILURES, OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSettingsWriteRoute, readAgentsSettings } from './agents-settings-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, requireLanguageSettings, readDocumentationLanguage, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 export type { OperatorLanguageSettingsAdapter } from './language-settings-route';
-import {
-  OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH, OPERATOR_SETTINGS_ANTIGRAVITY_ACP_INSTALL_ROUTE,
-  OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PERMISSIONS_ROUTE, OPERATOR_SETTINGS_ANTIGRAVITY_ACP_LOGIN_ROUTE,
-  OPERATOR_SETTINGS_ANTIGRAVITY_ACP_TOOL_ACTIVITY_ROUTE,
-} from '../../core/operator/antigravity-acp';
-import { antigravityAcpWriteRoutes, readAntigravityAcpStatus, type OperatorAntigravityAcpAdapter } from './antigravity-acp-route';
 import { OperatorWriteRefusal } from './write-run';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
 import {
@@ -156,11 +150,6 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'settings_agents', method: 'GET', pattern: OPERATOR_SETTINGS_AGENTS_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language', method: 'GET', pattern: OPERATOR_REPORT_LANGUAGE_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language_write', method: 'POST', pattern: OPERATOR_REPORT_LANGUAGE_ROUTE.source, write: true }),
-  Object.freeze({ id: 'settings_antigravity_acp', method: 'GET', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH, write: false }),
-  Object.freeze({ id: 'settings_antigravity_acp_install', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_INSTALL_ROUTE.source, write: true }),
-  Object.freeze({ id: 'settings_antigravity_acp_permissions', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PERMISSIONS_ROUTE.source, write: true }),
-  Object.freeze({ id: 'settings_antigravity_acp_tool_activity', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_TOOL_ACTIVITY_ROUTE.source, write: true }),
-  Object.freeze({ id: 'settings_antigravity_acp_login', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_LOGIN_ROUTE.source, write: true }),
   Object.freeze({ id: 'repository_documentation_language', method: 'GET', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: false }),
   Object.freeze({ id: 'repository_documentation_language_write', method: 'POST', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: true }),
   // The first write route: it changes only the host config's `agents` section.
@@ -184,7 +173,6 @@ export type OperatorServerHost = '127.0.0.1' | '::1';
 
 export interface OperatorServerOptions {
   readonly language_settings?: OperatorLanguageSettingsAdapter;
-  readonly antigravity_acp?: OperatorAntigravityAcpAdapter;
   /** Cache read only. Observation lifecycle runs outside the HTTP request. */
   readonly read_runtime_status?: () => RuntimeOverlay;
   readonly runtime_status_config?: string;
@@ -456,7 +444,6 @@ export async function startOperatorServer(
     environmentChatAbortWriteRoute({ host: environmentChatHost }),
     reportingLanguageWriteRoute(options.language_settings),
     documentationLanguageWriteRoute(options.env, options.language_settings),
-    ...antigravityAcpWriteRoutes(options.antigravity_acp),
     seatsSettingsWriteRoute(options.env),
     seatOverridesWriteRoute(options.env),
     seatOverridesRevokeWriteRoute(options.env),
@@ -686,19 +673,6 @@ export async function startOperatorServer(
       return;
     }
 
-    if (pathname === OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Antigravity ACP settings accept no query selectors.'), headOnly);
-        return;
-      }
-      try {
-        sendJson(response, 200, await readAntigravityAcpStatus(options.antigravity_acp), headOnly);
-      } catch (error) {
-        if (!(error instanceof OperatorWriteRefusal)) throw error;
-        sendRefusal(request, response, error.status, errorBody(error.code, error.message, error.next_action), headOnly);
-      }
-      return;
-    }
 
     const documentationLanguage = OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.exec(pathname);
     if (pathname === OPERATOR_REPORT_LANGUAGE_PATH || documentationLanguage !== null) {

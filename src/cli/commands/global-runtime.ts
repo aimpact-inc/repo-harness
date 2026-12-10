@@ -8,7 +8,7 @@ import { hostConfigPaths, readLedger } from "../../effects/host-config/store";
 import { configureRequiredHerdrSkill, HERDR_SKILL_STEP } from "./herdr-skill";
 import type { RuntimeTransactionContext } from '../../effects/locking/runtime-transaction-lock';
 import { bunGlobalPackageRoot, isBunGlobalPackageSource } from "../installer/skill-projection";
-import { installPiAntigravityPackage, installPiPackage } from '../installer/pi-package';
+import { installPiPackage, retirePiAntigravityAcpPackage } from '../installer/pi-package';
 import { revertItem } from '../installer/uninstall';
 import { realPathOrResolved } from '../../effects/path-identity';
 import { pathRecordIsCurrent, pathRecordKey, readPathRecords } from '../../effects/host-config/path-records';
@@ -2141,7 +2141,8 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     steps.push(installPiPackage(bunGlobalPackageRoot(env)!, piSelected && target === 'both' && hostAdapters, env));
   }
   if (steps.every((step) => step.status !== 'failed')) {
-    steps.push(installPiAntigravityPackage(piSelected && target === 'both', env));
+    const retiredProvider = retirePiAntigravityAcpPackage(env);
+    if (retiredProvider.status !== 'skipped') steps.push(retiredProvider);
   }
   steps.push(...writeRuntimeIgnoreRules(env, updateMode));
   if (opts.transaction !== undefined && steps.every(step => step.status !== 'failed')) {

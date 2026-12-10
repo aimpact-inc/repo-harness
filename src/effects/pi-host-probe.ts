@@ -1,6 +1,6 @@
 import { execFile, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify, stripVTControlCharacters } from 'node:util';
 import { parseJsonText } from '../core/evidence/file-syntax';
@@ -96,16 +96,6 @@ export function piReviewLaunchBlocker(
   let version: string;
   try { version = probeInstalledPi(executable, env, options).version; } catch { return 'PI_HOST_PROBE_FAILED'; }
   return piVersionSupported(version) ? null : 'PI_HOST_UNSUPPORTED_VERSION';
-}
-
-export const PI_ANTIGRAVITY_PACKAGE = 'pi-antigravity-acp-provider';
-
-const PACKAGE_VERSION = /^\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/;
-const ANTIGRAVITY_NPM_SPEC = new RegExp(`^${PI_ANTIGRAVITY_PACKAGE}(?:@(.+))?$`);
-
-/** Pi uses the npm package name as the identity, regardless of the version spec. */
-export function antigravityNpmSpec(source: string): RegExpExecArray | null {
-  return source.startsWith('npm:') ? ANTIGRAVITY_NPM_SPEC.exec(source.slice(4).trim()) : null;
 }
 
 function cleanPiEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -209,13 +199,8 @@ export function piProviderAuthStatus(
   }
 }
 
-interface PiPackageEntry {
-  readonly source: string;
-  readonly installedPath?: string;
-}
-
 /** Pi list prints sources at two spaces and installed paths at four. */
-function piUserPackageEntries(output: string): readonly PiPackageEntry[] {
+export function piUserPackageSources(output: string): readonly string[] {
   if (output === 'No packages installed.') return [];
   const lines = output.split(/\r?\n/);
   const start = lines.lastIndexOf('User packages:');
@@ -224,55 +209,6 @@ function piUserPackageEntries(output: string): readonly PiPackageEntry[] {
     throw new Error('PI_PACKAGE_LIST_INVALID');
   }
   const nextHeader = lines.findIndex((line, index) => index > start && (line === 'User packages:' || line === 'Project packages:'));
-  return lines.slice(start + 1, nextHeader < 0 ? undefined : nextHeader).flatMap((line, index, section) => {
-    if (!/^  \S/.test(line)) return [];
-    const source = line.slice(2).replace(/ \(filtered\)$/, '');
-    const installedPath = /^    (\S.*)$/.exec(section[index + 1] ?? '')?.[1];
-    return [{ source, installedPath }];
-  });
-}
-
-export function piUserPackageSources(output: string): readonly string[] {
-  return piUserPackageEntries(output).map(entry => entry.source);
-}
-
-/** Detect the upstream Git declaration even when Pi has yet to clone it. Other Git packages must prove their name by manifest. */
-export const ANTIGRAVITY_GIT_SOURCE = /^(?:git:\s*(?:github\.com\/|github:|git@github\.com:)|(?:git:\s*)?(?:https?|ssh|git):\/\/(?:git@)?github\.com\/)zacbemis\/pi-antigravity-acp-provider(?:\.git)?(?:[@#].+)?\/?$/i;
-
-function installedManifest(installedPath: string | undefined): { name?: unknown; version?: unknown } | null {
-  if (!installedPath || !isAbsolute(installedPath)) return null;
-  const manifestPath = join(installedPath, 'package.json');
-  try {
-    return parseJsonText(readFileSync(manifestPath, 'utf8'), manifestPath) as { name?: unknown; version?: unknown } | null;
-  } catch {
-    // An unreadable manifest proves no package identity or installation.
-    return null;
-  }
-}
-
-export interface PiAntigravityPackage {
-  readonly source: string;
-  readonly installed: boolean;
-  readonly installedPath: string | null;
-  readonly version: string | null;
-  readonly pin: string | null;
-}
-
-export function piAntigravityPackages(env: NodeJS.ProcessEnv, options?: PiResolutionOptions): readonly PiAntigravityPackage[] {
-  return piUserPackageEntries(runPi(['list'], env, options)).flatMap(({ source, installedPath }) => {
-    const npm = antigravityNpmSpec(source);
-    if (!npm && source.startsWith('npm:')) return [];
-    const manifest = installedManifest(installedPath);
-    const installed = manifest?.name === PI_ANTIGRAVITY_PACKAGE;
-    if (!npm && !installed && !ANTIGRAVITY_GIT_SOURCE.test(source)) return [];
-    const spec = npm?.[1];
-    const version = installed ? manifest.version : null;
-    return [{
-      source,
-      installed,
-      installedPath: installed && installedPath !== undefined ? installedPath : null,
-      version: typeof version === 'string' ? version : null,
-      pin: spec && PACKAGE_VERSION.test(spec) ? spec : null,
-    }];
-  });
+  return lines.slice(start + 1, nextHeader < 0 ? undefined : nextHeader).flatMap(line =>
+    /^  \S/.test(line) ? [line.slice(2).replace(/ \(filtered\)$/, '')] : []);
 }

@@ -6,11 +6,12 @@
 import { DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED, EXHAUSTED_AT_OR_ABOVE_USED_RANGE } from './quota';
 import type { SeatPoolCacheV1 } from './seat-pool';
 import { isRecord } from '../evidence/is-record';
-import { PI_ANTIGRAVITY_ACP_MODELS, PI_ANTIGRAVITY_ACP_PREFIX } from './antigravity-acp-models';
+import { PI_GOOGLE_AI_ULTRA_MODELS, PI_GOOGLE_AI_ULTRA_PREFIX } from './google-ai-ultra-models';
 import { modelFamily } from '../review/model-family';
 import {
   isRetiredAdvisorTool,
-  isRetiredAgyPiModel,
+  isRetiredGeminiPiModel,
+  isRetiredGeminiPiProvider,
   mapLegacyAgySeatModels,
   migrateAdvisorTools,
   requireCurrentAgyRoute,
@@ -143,7 +144,7 @@ export const AGY_OPUS_HIGH_MODEL = 'claude-opus-5-5-high';
 const AGY_NEON_MODEL = 'gemini-4-neon';
 export const AGY_NEON_XHIGH_MODEL = `${AGY_NEON_MODEL}-xhigh`;
 export const AGY_HYDROGEN_HIGH_MODEL = 'gemini-4-hydrogen-high';
-export const PI_NEON_MODEL = PI_ANTIGRAVITY_ACP_MODELS.neon;
+export const PI_NEON_MODEL = PI_GOOGLE_AI_ULTRA_MODELS.neon;
 
 export const isNeonSeat = (seat: Pick<SeatConfigV1, 'runtime' | 'model'>): boolean =>
   (seat.runtime === 'pi' && seat.model === PI_NEON_MODEL)
@@ -345,7 +346,7 @@ export const PI_ASTRA_MODEL = `${PI_CODEX_MODEL_PREFIX}${ASTRA_MODEL}`;
 
 const COUNCIL_MODEL_ENTRIES = Object.freeze([
   Object.freeze({ runtime: 'claude' as const, model: 'fable' }),
-  Object.freeze({ runtime: 'pi' as const, model: PI_ANTIGRAVITY_ACP_MODELS.carbon }),
+  Object.freeze({ runtime: 'pi' as const, model: PI_GOOGLE_AI_ULTRA_MODELS.carbon }),
   Object.freeze({ runtime: 'agy' as const, model: 'gemini-4-carbon-high' }),
   Object.freeze({ runtime: 'pi' as const, model: PI_ASTRA_MODEL }),
   Object.freeze({ runtime: 'codex' as const, model: ASTRA_MODEL }),
@@ -417,7 +418,7 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
   ]),
   'worker-light': Object.freeze([
     Object.freeze({ runtime: 'agy', model: AGY_HYDROGEN_HIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
-    Object.freeze({ runtime: 'pi', model: PI_ANTIGRAVITY_ACP_MODELS.hydrogen, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: PI_GOOGLE_AI_ULTRA_MODELS.hydrogen, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
     Object.freeze({ runtime: 'pi', model: WORKER_LIGHT_MODEL, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
     Object.freeze({ runtime: 'pi', model: MAGPIE_DEEPSEEK_FLASH_MODEL, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
   ]),
@@ -429,7 +430,7 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
   'gatekeeper-light': Object.freeze([
     GATEKEEPER_LIGHT_DEFAULT,
     Object.freeze({ runtime: 'agy', model: AGY_HYDROGEN_HIGH_MODEL, advisor_model: null, effort: null, tools: AGY_READONLY_SEAT_TOOLS, fleet: EMPTY_FLEET }),
-    Object.freeze({ runtime: 'pi', model: PI_ANTIGRAVITY_ACP_MODELS.hydrogen, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: PI_GOOGLE_AI_ULTRA_MODELS.hydrogen, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
     Object.freeze({ runtime: 'pi', model: WORKER_LIGHT_MODEL, advisor_model: null, effort: null, tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
   ]),
   reviewer: Object.freeze([
@@ -639,7 +640,6 @@ const isTool = (value: unknown): value is SeatTool => SEAT_TOOLS.includes(value 
 const isRole = (value: unknown): value is string => typeof value === 'string' && ROLE.test(value);
 const PI_PROVIDER = /^[a-z0-9][a-z0-9._-]{0,63}(?:\/[a-z0-9][a-z0-9._-]{0,63})*$/u;
 const isPiProvider = (value: unknown): value is string => typeof value === 'string' && PI_PROVIDER.test(value);
-const isRetiredAgyProvider = (value: unknown): boolean => value === RETIRED_AGY_PI_PROVIDER || isRetiredAgyPiModel(value);
 
 /**
  * Why a Pi seat may start a provider that the owner lists as unavailable, or null (#2769). A listed prefix matches the
@@ -658,11 +658,11 @@ const FORBIDDEN_PI_PROVIDER_TOKENS = ['anthropic', 'claude', 'google', 'gemini',
 
 /**
  * Native-route rule (#3970): Claude and Google/Antigravity models never run through Magpie or
- * another third-party Pi provider. Official Pi `antigravity-acp/<model>` stays allowed.
+ * another third-party Pi provider. Pi's own `google-ai-ultra/<model>` stays allowed.
  */
 function isAllowedPiModel(model: string): boolean {
-  if (model.startsWith(PI_ANTIGRAVITY_ACP_PREFIX)) {
-    const rest = model.slice(PI_ANTIGRAVITY_ACP_PREFIX.length);
+  if (model.startsWith(PI_GOOGLE_AI_ULTRA_PREFIX)) {
+    const rest = model.slice(PI_GOOGLE_AI_ULTRA_PREFIX.length);
     return rest.length > 0 && !rest.includes('/');
   }
   const family = modelFamily(model);
@@ -673,12 +673,12 @@ function isAllowedPiModel(model: string): boolean {
 
 /**
  * The one model rule of a seat (#3250, #3970): the id has the shape that its launcher can pass. A Pi id is `<provider>/<model>`
- * and refuses Claude/Google models through Magpie or other third-party providers (allowing official `antigravity-acp/*`);
+ * and refuses Claude/Google models through Magpie or other third-party providers (allowing Pi's own `google-ai-ultra/*`);
  * any other id is a lowercase token. The recommended lists in the ranges do not limit it; a wrong id fails at launch.
  */
 export function seatModelShapeValid(runtime: SeatRuntime, model: unknown, forEditing = false): model is string {
   return typeof model === 'string' && (runtime === 'pi'
-    ? /^[^/]+\/.+$/u.test(model) && !isRetiredAgyPiModel(model) && (forEditing || isAllowedPiModel(model))
+    ? /^[^/]+\/.+$/u.test(model) && !isRetiredGeminiPiModel(model) && (forEditing || isAllowedPiModel(model))
     : TOKEN.test(model));
 }
 
@@ -755,10 +755,10 @@ export function mapLegacyAgySeats(
     if (updated !== undefined) next = { ...next, pi_sub_agent_models: updated };
   }
   const routing = stored.routing;
-  if (isRecord(routing) && Array.isArray(routing.unavailable_pi_providers) && routing.unavailable_pi_providers.some(isRetiredAgyProvider)) {
+  if (isRecord(routing) && Array.isArray(routing.unavailable_pi_providers) && routing.unavailable_pi_providers.some(isRetiredGeminiPiProvider)) {
     const field = 'seats.routing.unavailable_pi_providers';
     const providers = ascending(routing.unavailable_pi_providers, isPiProvider, `seats_config_invalid: ${field}`);
-    const updated = providers.map(provider => isRetiredAgyProvider(provider) ? replace(provider, field) : provider);
+    const updated = providers.map(provider => isRetiredGeminiPiProvider(provider) ? replace(provider, field) : provider);
     next = { ...next, routing: { ...routing, unavailable_pi_providers: [...new Set(updated)].sort() } };
   }
   return stripRetiredAdvisorTools(next, 'seats.advisor.tools', replaceAdvisorTools);
@@ -813,7 +813,7 @@ function decodeRouting(value: unknown, code: string, customIds: readonly CustomW
     codex_credit_floor: typeof record.codex_credit_floor === 'number' && Number.isFinite(record.codex_credit_floor) && record.codex_credit_floor >= 0
       ? record.codex_credit_floor : invalid(code),
     low_quota_explorer: decodeModel(record.low_quota_explorer, code),
-    unavailable_pi_providers: ascending(record.unavailable_pi_providers, (value): value is string => isPiProvider(value) && !isRetiredAgyProvider(value), code) };
+    unavailable_pi_providers: ascending(record.unavailable_pi_providers, (value): value is string => isPiProvider(value) && !isRetiredGeminiPiProvider(value), code) };
 }
 
 function decodeSeatsRecord(record: Record<string, unknown>, code: string, fromSettingsRequest = false, forEditing = false): SeatsConfigV1 {

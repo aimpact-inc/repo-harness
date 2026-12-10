@@ -1,7 +1,6 @@
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
-import { isPiAntigravityAcpModel, PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS } from './antigravity-acp-models';
 import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_SANDBOX_SCRUB_ENV_KEYS } from '../security/seat-sandbox';
 import type { SeatLaunchV1, SeatLimitLevel, SeatLimitV1 } from './seat-launch';
 
@@ -129,7 +128,7 @@ const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
   (['edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const).filter(group => !config.tools.includes(group) && (group !== 'schedule' || config.runtime === 'claude'));
 
 /**
- * Clear inherited seat context, Pi role directories, the ACP idle TTL, agy's auto-update switch,
+ * Clear inherited seat context, Pi role directories, agy's auto-update switch,
  * and Claude/Antigravity gateway overrides before assigning the new seat's environment.
  * Only an `agy` launch sets the auto-update switch back, so a `claude`, `codex` or `pi` seat never inherits it.
  */
@@ -137,7 +136,7 @@ export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: str
   const unsets = [
     SEAT_ENV, SEAT_REPOSITORY_ENV, SEAT_MODEL_ENV, SEAT_EFFORT_ENV, SEAT_STARTED_AT_ENV,
     SEAT_TOOLS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV,
-    piExtraAgentDirsEnv, PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV, AGY_DISABLE_AUTO_UPDATE_ENV,
+    piExtraAgentDirsEnv, AGY_DISABLE_AUTO_UPDATE_ENV,
     ...NATIVE_ROUTE_UNSET_ENV,
     ...SEAT_SANDBOX_SCRUB_ENV_KEYS,
   ];
@@ -308,7 +307,6 @@ export function piLaunch(
     ...workerSeatEnv(seat, repositoryId, startedAtMs),
     ...reviewSeatEnv(seat),
     ...(roleDirectory === undefined ? [] : [`${piExtraAgentDirsEnv}=${roleDirectory}`]),
-    ...(isPiAntigravityAcpModel(config.model) ? [`${PI_ANTIGRAVITY_BINDING_IDLE_MS_ENV}=${PI_ANTIGRAVITY_SEAT_BINDING_IDLE_MS}`] : []),
     ...(sandboxEnv ?? []),
   ];
   return {

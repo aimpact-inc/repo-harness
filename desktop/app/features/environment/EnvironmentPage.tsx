@@ -1,6 +1,5 @@
 import { cleanup, computed, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { DocumentationLanguage, ReportingHost } from "../../api/reads";
-import type { AntigravityAcpStatusV1 } from "@rh/core/operator/antigravity-acp";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import { environmentRepairPrefill } from "@rh/core/operator/environment-chat";
 import type { SetupCheck, SetupSnapshotV2 } from "@rh/core/setup/types";
@@ -19,7 +18,6 @@ import {
   ItemTitle,
   Separator,
 } from "../../ui";
-import { AntigravityAcpSection } from "../antigravity-acp/AntigravityAcpSection";
 import { createQuotaController, type QuotaController } from "../board/quota-api";
 import {
   createSeatOverridesController,
@@ -66,7 +64,6 @@ export interface EnvironmentPageProps {
   readonly seatOverrides?: SeatOverridesController;
   readonly quota?: QuotaController;
   readonly initialReportingHosts?: readonly ReportingHost[];
-  readonly initialAcpStatus?: AntigravityAcpStatusV1;
   readonly initialBotAccess?: BotAccessSnapshotV1;
   readonly initialDocumentationLanguage?: DocumentationLanguage | null;
   /** The environment chat; tests inject one with fixed ports. */
@@ -222,11 +219,6 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
           icon="bot"
         />
         <RuntimeSection setup={setup()} agentsForm={agentsForm} repair={repair} />
-        <AntigravityAcpSection
-          origin={props.origin}
-          refreshTick={props.refreshTick}
-          initialStatus={props.initialAcpStatus}
-        />
       </EnvironmentBlock>
 
       <EnvironmentBlock id="seats" title="seats.title">

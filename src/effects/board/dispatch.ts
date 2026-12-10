@@ -63,7 +63,6 @@ function withSpaceGuard<T>(fn: () => T): T {
 export interface DispatchLaunchPreflight {
   readonly probes: readonly SeatPoolProbe[];
   readonly agyProbe?: AgyProbe;
-  readonly piAntigravityPath?: string | null;
   readonly quota: SeatAccountQuotas;
   readonly route?: SeatRouteV1;
 }
@@ -494,7 +493,6 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     launch: (seat, labels, cwd, route) => input.launch(seat, labels, cwd, {
       probes,
       ...(configuration.agy_probe === undefined ? {} : { agyProbe: configuration.agy_probe }),
-      ...(configuration.pi_antigravity_path === undefined ? {} : { piAntigravityPath: configuration.pi_antigravity_path }),
       quota,
       route,
     }),

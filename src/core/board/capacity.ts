@@ -11,6 +11,7 @@ import { sha256Prefixed } from '../evidence/sha256';
 import { modelFamily } from '../review/model-family';
 import { hcStatusClass, isBusyWorkerStatus, ISSUE_FLOW_WORKER_LIMIT, type HcStatusClass } from './desk';
 import { GITHUB_REPOSITORY } from './github-repository';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from './google-ai-ultra-models';
 import type { ModelVendorFamily } from './model-catalog';
 import {
   QUOTA_STATE_ORDER,
@@ -60,7 +61,7 @@ export const CAPACITY_ACCOUNT_ORDER: readonly QuotaAccount[] = Object.freeze([
   'chatgpt',
   'agy_gemini',
   'agy_other',
-  'antigravity_acp',
+  'google_ai_ultra',
   'gemini_app',
 ]);
 
@@ -69,7 +70,7 @@ export const CAPACITY_ACCOUNT_MODEL_FAMILIES: Readonly<Record<QuotaAccount, read
   chatgpt: Object.freeze(['openai'] as const),
   agy_gemini: Object.freeze(['google'] as const),
   agy_other: Object.freeze(['anthropic', 'openai'] as const),
-  antigravity_acp: Object.freeze(['google'] as const),
+  google_ai_ultra: Object.freeze(['google'] as const),
   gemini_app: Object.freeze(['google'] as const),
 });
 
@@ -217,7 +218,7 @@ export function isSafeCapacitySpace(value: unknown): value is string {
   return typeof value === 'string' && CAPACITY_SPACE_PATTERN.test(value) && !SECRET_SLUG_PREFIX.test(value);
 }
 
-/** Reject Claude or non-ACP Antigravity models routed through Pi (native-route rule). */
+/** Reject Claude models, and Google models outside the google-ai-ultra provider, routed through Pi (native-route rule). */
 export function isForbiddenPiGatewayModel(model: string): boolean {
   const firstSlash = model.indexOf('/');
   const lastSlash = model.lastIndexOf('/');
@@ -227,7 +228,7 @@ export function isForbiddenPiGatewayModel(model: string): boolean {
   const family = modelFamily(model);
   if (family === 'anthropic' || routePrefix.includes('anthropic') || routePrefix.includes('claude')) return true;
   if (family === 'google' || routePrefix.includes('agy') || routePrefix.includes('antigravity') || routePrefix.includes('gemini')) {
-    return provider !== 'antigravity-acp';
+    return provider !== PI_GOOGLE_AI_ULTRA_PROVIDER;
   }
   return false;
 }

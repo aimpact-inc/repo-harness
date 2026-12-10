@@ -464,11 +464,11 @@ update it.
 | The user has | Recommended route in rh | Not recommended |
 | --- | --- | --- |
 | Claude subscription or API key | The Claude CLI only, in a Claude seat | Claude through magpie or another third-party gateway |
-| Antigravity | The native `agy` CLI, or Pi `antigravity-acp/` models through Google Antigravity (ACP) | Antigravity through magpie or another third-party gateway |
+| Antigravity or Google AI Ultra | The native `agy` CLI, or Pi `google-ai-ultra/` models (Pi 1.9.0 or later) | Gemini through magpie or another third-party gateway |
 | ChatGPT plan | The native `codex` CLI (preferred), or `magpie/codex/` from Pi | — |
 | DeepSeek, GLM, or other providers without a native harness | magpie routes from Pi (`magpie/group/`, `magpie/zcode/`) or the vendor CLI | — |
 
-In Pi, run `/login antigravity-acp` and choose Google Antigravity (ACP). Complete browser consent, then run `/antigravity-acp setup` and select `yolo` for unattended seats. [Pi Antigravity ACP provider](https://pi.dev/packages/pi-antigravity-acp-provider)
+Pi 1.9.0 and later ship the `google-ai-ultra` provider. Run `pi auth login google-ai-ultra` and complete browser consent. `pi auth check --provider google-ai-ultra` reports whether the sign-in is ready.
 
 ## Cua Driver
 
