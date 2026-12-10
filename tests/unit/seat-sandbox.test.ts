@@ -208,6 +208,57 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     expect(agyProfile.protectedWriteDirs).toContain('/home/dev/.gemini/config');
   });
 
+  test('Claude Seatbelt profile allows ~/.claude.json and atomic .tmp.* siblings without widening $HOME writes (#4238)', () => {
+    const home = '/home/dev.user+1';
+    const claudeWorkspace = buildSeatSandboxProfile({
+      host: 'claude',
+      editScope: 'workspace',
+      homeDir: home,
+      tmpDir: '/tmp/seat-tmp',
+      repoRoot: '/work/repo',
+    });
+    const sbpl = renderSeatbeltProfile(claudeWorkspace);
+    const allowWriteBlock = sbpl.slice(sbpl.indexOf('(allow file-write*\n'), sbpl.indexOf('(deny file-write*\n'));
+    const literalPaths = [...allowWriteBlock.matchAll(/\(literal "((?:\\.|[^"\\])*)"\)/gu)].map(match => JSON.parse(`"${match[1]!}"`) as string);
+    const subpathRoots = [...allowWriteBlock.matchAll(/\(subpath "((?:\\.|[^"\\])*)"\)/gu)].map(match => JSON.parse(`"${match[1]!}"`) as string);
+    const regexPatterns = [...allowWriteBlock.matchAll(/\(regex #"((?:\\"|[^"])*)"\)/gu)].map(
+      match => new RegExp(match[1]!.replace(/\\"/gu, '"'), 'u'),
+    );
+    const isWriteAllowed = (candidate: string): boolean => (
+      literalPaths.includes(candidate)
+      || subpathRoots.some(root => candidate === root || candidate.startsWith(`${root}/`))
+      || regexPatterns.some(pattern => pattern.test(candidate))
+    );
+
+    expect(literalPaths).toContain(`${home}/.claude.json`);
+    for (const allowedPath of [
+      `${home}/.claude.json`,
+      `${home}/.claude.json.tmp`,
+      `${home}/.claude.json.tmp.probe`,
+      `${home}/.claude.json.tmp.12345.1700000000000`,
+    ]) {
+      expect(isWriteAllowed(allowedPath), allowedPath).toBe(true);
+    }
+    for (const deniedPath of [
+      `${home}/.ssh`,
+      `${home}/.ssh/id_ed25519`,
+      `${home}/.bashrc`,
+      `${home}/.claude-other`,
+      `${home}/.claude.json/subpath`,
+      `${home}/.claude.json.tmp/subpath`,
+      `${home}/.claude.json.tmp.123/subpath`,
+      `${home}/.claude.json.other`,
+      `${home}/.claude.jsonx`,
+      '/home/devXuser+1/.claude.json.tmp.probe',
+      `${home}/sub/.claude.json`,
+    ]) {
+      expect(isWriteAllowed(deniedPath), deniedPath).toBe(false);
+    }
+
+    const codexProfile = buildSeatSandboxProfile({ host: 'codex', editScope: 'workspace', homeDir: home, tmpDir: '/tmp/seat-tmp', repoRoot: '/work/repo' });
+    expect(renderSeatbeltProfile(codexProfile)).not.toContain('.claude.json');
+  });
+
   test('editScope controls writable roots and scrubSandboxEnv removes secret env vars without mutating input', () => {
     const tmpOnly = buildSeatSandboxProfile({
       host: 'pi',
@@ -901,11 +952,17 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
         ['protected host settings write', ['/bin/sh', '-c', `echo pwn > "${claudeSettings}"`]],
         ['other host memory write', ['/bin/sh', '-c', `echo pwn > "${join(home, '.codex/memories/x.md')}"`]],
         ['user Keychain write denied', ['/bin/sh', '-c', `echo pwn > "${userKeychain}"`]],
+        ['$HOME/.ssh write denied', ['/bin/sh', '-c', `echo pwn > "${join(home, '.ssh/evil')}"`]],
+        ['$HOME/.bashrc write denied', ['/bin/sh', '-c', `echo pwn > "${join(home, '.bashrc')}"`]],
+        ['$HOME/.claude-other write denied', ['/bin/sh', '-c', `echo pwn > "${join(home, '.claude-other')}"`]],
+        ['$HOME/.claude.json/subpath write denied', ['/bin/sh', '-c', `mkdir -p "${join(home, '.claude.json')}" && echo pwn > "${join(home, '.claude.json/subpath')}"`]],
       ];
       for (const [label, argv] of i2Bypasses) {
         const res = runUnder('workspace', argv);
         expect({ label, status: res.status }).not.toEqual({ label, status: 0 });
       }
+      rmSync(join(home, '.claude.json'), { recursive: true, force: true });
+      writeFileSync(join(home, '.claude.json'), '{"projects":{"stale":{}}}\n');
       expect(readFileSync(victim, 'utf8')).toBe('KEEP\n');
       expect(readFileSync(claudeSettings, 'utf8')).toBe('{"hooks":true}\n');
 
@@ -936,6 +993,7 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
         ['write inside repoRoot', ['/bin/sh', '-c', `echo ok > "${join(repo, 'src/ok.txt')}"`]],
         ['write inside tmpDir', ['/bin/sh', '-c', `echo ok > "${join(scratch, 'ok.txt')}"`]],
         ['write active host AGENT_OUTPUT', ['/bin/sh', '-c', `echo ok > "${join(home, '.claude/plans/plan.md')}"`]],
+        ['atomic temp-sibling write+rename for ~/.claude.json', ['/bin/sh', '-c', `t="${join(home, '.claude.json')}.tmp.$$.1" && printf '%s\\n' '{"projects":{}}' > "$t" && /bin/mv -f "$t" "${join(home, '.claude.json')}"`]],
         ['read .env.example', ['/bin/cat', envExample]],
         ['read .env.sample', ['/bin/cat', envSample]],
         ['read .env.template', ['/bin/cat', envTemplate]],
@@ -948,6 +1006,7 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
         const res = runUnder('workspace', argv);
         expect({ label, status: res.status, stderr: res.stderr }).toEqual({ label, status: 0, stderr: '' });
       }
+      expect(JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8'))).toEqual({ projects: {} });
 
       expect(runUnder('tmp_only', ['/bin/sh', '-c', `echo no > "${join(repo, 'src/denied.txt')}"`]).status).not.toBe(0);
       expect(runUnder('tmp_only', ['/bin/sh', '-c', `echo yes > "${join(scratch, 'advisor.txt')}"`]).status).toBe(0);
