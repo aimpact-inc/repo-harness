@@ -866,7 +866,7 @@ describe('architecture map', () => {
       referenceSites: [], rejectedBuiltinCallSites: [], flowSteps,
     });
     const report = (fields: Record<string, unknown> = {}) => decodeFlowSelectorCheck({
-      schemaVersion: 'archcontext.flow-selector-check/v1', ok: false, codeGraph: { availability: 'ready', version: '1.6.4' },
+      schemaVersion: 'archcontext.flow-selector-check/v2', ok: false, codeFacts: { availability: 'ready', version: '1.6.4' },
       summary: { selectors: 3, proven: 1, unproven: 2, usedUnproven: 1 },
       selectors: [
         selector(WRITE.entrypoint, WRITE.source_symbol, WRITE.sink, 'proven', [{ flowId: FLOW, stepId: 'store' }]),
@@ -886,7 +886,7 @@ describe('architecture map', () => {
     expect(flowProofSection(report(), new Set([CAP]), steps, new Set([flowSelectorKey(WRITE)]))).toEqual(failed);
     const twice = report();
     expect(flowProofSection({ ...twice, selectors: [...twice.selectors, twice.selectors[0]!] }, new Set([CAP]), steps, steps)).toEqual(failed);
-    expect(flowProofSection(report({ codeGraph: { availability: 'unavailable', version: '1.6.4' } }), new Set([CAP]), steps, steps)).toEqual({ state: 'unavailable', reason: 'code_facts_unavailable' });
+    expect(flowProofSection(report({ codeFacts: { availability: 'unavailable', version: '1.6.4' } }), new Set([CAP]), steps, steps)).toEqual({ state: 'unavailable', reason: 'code_facts_unavailable' });
     const unsafe = report();
     unsafe.selectors[0]!.callSites = [{ path: '/Users/someone/src/ledger.ts', line: 17 }, { path: '../ledger.ts' }, { path: 'src/ledger.ts', line: 19 }];
     const withheld = flowProofSection(decodeFlowSelectorCheck(unsafe), new Set([CAP]), steps, steps);
@@ -896,7 +896,7 @@ describe('architecture map', () => {
   test('a docs anchors report keeps each stale citation with its origin; an unsafe path is withheld and citation text is masked', () => {
     const symbol = (text: string, fields: object = {}) => ({ text, path: 'src/ledger.ts', symbol: 'put', ...fields });
     const report = decodeDocsAnchorsReport({
-      schemaVersion: 'archcontext.docs-anchors/v1', profile: 'repo-harness/v1', codeGraph: { availability: 'ready' },
+      schemaVersion: 'archcontext.docs-anchors/v2', profile: 'repo-harness/v1', codeFacts: { availability: 'ready' },
       summary: { nodes: 2, documents: 1, citations: 5, findings: 3, unchecked: 0, byKind: { 'line-moved': 1, 'line-out-of-range': 0, 'missing-path': 0, 'missing-symbol': 2, 'unknown-selector': 0 } },
       nodes: [
         { nodeId: CAP, documentPath: 'docs/ledger.md', citationCount: 4, unchecked: [], findings: [
@@ -1029,7 +1029,7 @@ describe('architecture map', () => {
         } },
         { number: 7, title: 'Invalid path', url: 'https://github.com/acme/module/pull/7', head_sha: 'c'.repeat(40), impact: { state: 'unavailable', reason: 'files_invalid' } },
       ] });
-      // The model file is not in any node's footprint; archctx 0.19.1 extracts ref code facts directly from git blobs, so flow steps are known even without a seeded index.
+      // The model file is not in any node's footprint; archctx 0.20.0 extracts ref code facts directly from git blobs, so flow steps are known even without a seeded index.
       expect(result.snapshot.layers.changes).toEqual({
         state: 'ok', since: '2026-10-27T00:00:00.000Z', base, commits: [{ sha: today, subject: 'Fixture', nodes: [MODULE_ID] }],
         model: [{ kind: 'nodes', id: MODULE_ID, change: 'changed', fields: ['summary'] }],

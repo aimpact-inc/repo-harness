@@ -7,7 +7,7 @@ import { tmpdir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { ARCHCONTEXT_NODE_RANGE, ARCHITECTURE_DOCS_PROJECTION_MANIFEST_SCHEMA_VERSION, ARCHITECTURE_DOCS_PROJECTION_MANIFEST_UPGRADE_COMMAND, ERROR_CATALOG, PROJECTION_MANIFEST_UPGRADE_REQUIRED, errorEnvelope, failureIssues, architectureDocsProjectionCompatibilityIssues, PROJECTION_REQUEST_SCHEMA_VERSION, digestJson, type ArchContextError, type ArchctxCapabilitiesV1, type ArchitectureDebtDeltaReportV1, type ArchitectureDebtReportV1, type DocsAnchorsReportV1, type IndexSeedResultV1, type Json, type ProjectionExpectedSnapshotV1, type ProjectionMode, type ProjectionRequestV1, type ProjectionResultV3 } from 'archctx-contracts';
+import { ARCHCONTEXT_NODE_RANGE, ARCHITECTURE_DOCS_PROJECTION_MANIFEST_SCHEMA_VERSION, ARCHITECTURE_DOCS_PROJECTION_MANIFEST_UPGRADE_COMMAND, ERROR_CATALOG, PROJECTION_MANIFEST_UPGRADE_REQUIRED, errorEnvelope, failureIssues, architectureDocsProjectionCompatibilityIssues, PROJECTION_REQUEST_SCHEMA_VERSION, digestJson, type ArchContextError, type ArchctxCapabilitiesV1, type ArchitectureDebtDeltaReportV1, type ArchitectureDebtReportV1, type DocsAnchorsReportV2, type IndexSeedResultV1, type Json, type ProjectionExpectedSnapshotV1, type ProjectionMode, type ProjectionRequestV1, type ProjectionResultV4 } from 'archctx-contracts';
 import { isRecord } from '../../core/evidence/is-record';
 import { readWorkflowPolicyDocument } from '../state/resolve-effective-state';
 import { POLICY_ABSENT, isPolicyObject, policyValue } from '../../core/workflow/policy-schema';
@@ -383,7 +383,7 @@ function readArchitectureCodeFacts(client: ArchctxClient, maximumMs: number): Do
   const value = client.json(['doctor', '--json'], maximumMs);
   const facts = isRecord(value) && isRecord(value.data) ? value.data.codeFacts : null;
   const invalid = () => new ArchctxClientError({ code: 'RH_ARCHCTX_DOCTOR_INVALID', action: 'update-repo-harness', reasonCode: 'doctor-code-facts-invalid', message: 'archctx doctor returned invalid code facts' });
-  if (!isRecord(value) || value.requestId !== 'doctor' || !isRecord(facts) || facts.schemaVersion !== 'archcontext.repository-code-facts/v1') throw invalid();
+  if (!isRecord(value) || value.requestId !== 'doctor' || !isRecord(facts) || facts.schemaVersion !== 'archcontext.repository-code-facts/v2') throw invalid();
   if (facts.state === 'unavailable') {
     if (typeof facts.reasonCode !== 'string' || facts.reasonCode === '' || typeof facts.message !== 'string') throw invalid();
     return { state: facts.state, issues: [], reasonCode: facts.reasonCode, message: facts.message };
@@ -443,7 +443,7 @@ function isLocalStoreExemptSubcommand(command: string, args: readonly string[]):
   return false;
 }
 
-/** Returns true when pinned `archctx@0.19.1` opens `ARCHCONTEXT_LOCAL_STORE_PATH` for this command. */
+/** Returns true when pinned `archctx@0.20.0` opens `ARCHCONTEXT_LOCAL_STORE_PATH` for this command. */
 export function usesArchctxLocalStore(args: readonly string[]): boolean {
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) return false;
   const command = args[0]!;
@@ -633,7 +633,7 @@ function architectureAdoptionStep(): string {
   return 'The repository has no complete ArchContext model. Follow "Adopt ArchContext in a repository" in references/worker.md of the repo-harness-architecture skill (assets/skill-commands/repo-harness-architecture/references/worker.md in the repo-harness package).';
 }
 
-export function runArchitectureProjection(request: ProjectionRequestV1, repoRoot: string, options: ArchctxProviderOptions = {}): ProjectionResultV3 {
+export function runArchitectureProjection(request: ProjectionRequestV1, repoRoot: string, options: ArchctxProviderOptions = {}): ProjectionResultV4 {
   return runProjectionCommand(request, repoRoot, options);
 }
 
@@ -641,7 +641,7 @@ export function runArchitectureProjection(request: ProjectionRequestV1, repoRoot
  * Runs the read-only `archctx docs anchors`. It reports stale citations in
  * human-owned document regions and node prose. It writes nothing.
  */
-export function readArchitectureDocsAnchors(repoRoot: string, options: ArchctxProviderOptions = {}): DocsAnchorsReportV1 {
+export function readArchitectureDocsAnchors(repoRoot: string, options: ArchctxProviderOptions = {}): DocsAnchorsReportV2 {
   const policy = options.policy ?? loadArchitectureProjectionPolicy(options.env);
   archctxCapabilities(repoRoot, { ...options, policy });
   const client = new ArchctxClient(repoRoot, policy.requiredVersion, options);
@@ -712,7 +712,7 @@ const AUTOMATIC_HOOK_ISOLATED_ENV_KEYS = [
 
 /**
  * Strips caller diagnostic store/state overrides before automatic hook invocations (`prepare`,
- * `checkpoint`). `archctx@0.19.1` isolates v2 cache at `local-cache-v2.sqlite` with zero legacy `DROP`
+ * `checkpoint`). `archctx@0.20.0` isolates v2 cache at `local-cache-v2.sqlite` with zero legacy `DROP`
  * paths and enforces `PRAGMA table_xinfo` / `index` / DDL store ownership, and automatic hooks still
  * isolate `ARCHCONTEXT_LOCAL_STORE_PATH`, `ARCHCONTEXT_STATE_DIR`, and
  * `ARCHCONTEXT_CODE_FACTS_STORE_PATH` so user diagnostic paths are never touched implicitly (I2).
@@ -1122,7 +1122,7 @@ function assertProvenLocalStoreDatabase(storePath: string): void {
 }
 
 /**
- * Preflights explicit `ARCHCONTEXT_LOCAL_STORE_PATH` overrides before spawning `archctx@0.19.1`,
+ * Preflights explicit `ARCHCONTEXT_LOCAL_STORE_PATH` overrides before spawning `archctx@0.20.0`,
  * returning the filesystem-canonical path so the child cannot open a different target than preflight.
  * `archctx` runtime startup calls `ensurePrivateDir` (`chmod 0o700`) and acquires/unlinks
  * `<database>.cache.lock` before proving SQLite ownership, so an unproven path, parent mode, foreign
@@ -1299,7 +1299,7 @@ function resolveVerifiedGitRoot(
 }
 
 /**
- * Verifies a repository path before invoking pinned `archctx@0.19.1`.
+ * Verifies a repository path before invoking pinned `archctx@0.20.0`.
  * Rejects leading/trailing whitespace, control characters (including literal `\r`),
  * and ambiguous Git discovery roots before canonicalizing or mutating state (I2).
  */
@@ -1361,7 +1361,7 @@ const PROJECTION_WRITE_RECONCILE_GUIDANCE =
   'outcome unknown. Run rh arch projection check --json and git diff to reconcile before authorizing a fresh apply.';
 
 /**
- * Structured `archctx@0.19.1` error codes emitted exclusively before `changeSetEngine.apply`
+ * Structured `archctx@0.20.0` error codes emitted exclusively before `changeSetEngine.apply`
  * writes files. Never include `AC_UNCLASSIFIED_FAILURE`, `AC_RUNTIME_UNAVAILABLE`,
  * or unvetted codes that can surface after partial or committed writes.
  */
@@ -1435,7 +1435,7 @@ function isProvenPreWriteProjectionRefusal(error: ArchctxClientError): boolean {
   return false;
 }
 
-function runProjectionCommand(request: ProjectionRequestV1, repoRoot: string, options: ArchctxProviderOptions): ProjectionResultV3 {
+function runProjectionCommand(request: ProjectionRequestV1, repoRoot: string, options: ArchctxProviderOptions): ProjectionResultV4 {
   const policy = options.policy ?? loadArchitectureProjectionPolicy(options.env);
   const writeMode = request.mode === 'apply' || request.mode === 'adopt';
   if (writeMode && policy.applyMode === 'disabled') throw new Error('architecture projection apply is disabled');

@@ -1,5 +1,5 @@
 import { readGlobalArchitectureConfiguration } from '../../effects/architecture/projection-config';
-import { ARCHITECTURE_DOCS_PROJECTION_MANIFEST_PATH, architectureDocsProjectionManifestIssues, type ArchitectureDocsProjectionManifestV4, type ProjectionHumanActionReasonCode, type ProjectionHumanActionV1, type ProjectionMode } from 'archctx-contracts';
+import { ARCHITECTURE_DOCS_PROJECTION_MANIFEST_PATH, architectureDocsProjectionManifestIssues, type ArchitectureDocsProjectionManifestV5, type ProjectionHumanActionReasonCode, type ProjectionHumanActionV1, type ProjectionMode } from 'archctx-contracts';
 import { ArchctxClient, architectureProjectionRequest, inspectArchitectureProjectionReadiness, readArchitectureDocsAnchors, runArchitectureProjection } from '../../effects/architecture/archctx-provider';
 import { architectureModelReady, readArchitectureHandEdits } from '../../effects/architecture/architecture-read';
 import { ARCHCTX_REQUIRED_VERSION, ARCHITECTURE_DEBT_COMMAND, decodeProjectionSlice, summarizeArchitectureRender } from '../../core/architecture/projection';
@@ -70,7 +70,7 @@ function baseModulePaths(root: string, sha: string): ReadonlyMap<string, string>
   const issues = architectureDocsProjectionManifestIssues(value);
   if (issues.length > 0) throw new Error(`Projection manifest at ${sha} is invalid: ${issues.join(', ')}`);
   const paths = new Map<string, string>();
-  for (const target of Object.values((value as ArchitectureDocsProjectionManifestV4).targets)) {
+  for (const target of Object.values((value as ArchitectureDocsProjectionManifestV5).targets)) {
     if (target.type === 'entity-summary' && target.scope.entityKind === 'capability' && target.scope.id) {
       paths.set(target.scope.id, target.path);
     }

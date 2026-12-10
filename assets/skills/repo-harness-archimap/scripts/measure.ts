@@ -50,7 +50,7 @@ const LIST_LIMIT = 20;
 const EXAMPLE_LIMIT = 10;
 // The projection manifest is the only authority for a capability's document path.
 const MANIFEST_PATH = "docs/architecture/.projection-manifest.json";
-const MANIFEST_SCHEMA_VERSION = "archcontext.architecture-docs-projection-manifest/v4";
+const MANIFEST_SCHEMA_VERSION = "archcontext.architecture-docs-projection-manifest/v5";
 
 function git(root: string, ...args: string[]): string {
   return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", maxBuffer: 1 << 28 });

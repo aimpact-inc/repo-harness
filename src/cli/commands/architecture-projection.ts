@@ -17,14 +17,14 @@ export function buildArchitectureProjectionCommand(): Command {
   command.command('status').requiredOption('--json', 'Output readiness JSON').action(async () => (await actions()).status());
   for (const name of ['check', 'plan', 'apply'] as const) {
     command.command(name)
-      .requiredOption('--json', 'Output ProjectionResultV3 JSON')
+      .requiredOption('--json', 'Output ProjectionResultV4 JSON')
       .option('--changed-path <path...>', 'Changed repository-relative paths')
       .option('--request-id <id>', 'Stable request id')
       .option('--expected-worktree-digest <digest>', 'Refuse a worktree that differs from the reviewed plan')
       .action(async (options: ProjectionCommandOptions) => (await actions()).execute(name, options));
   }
   command.command('adopt')
-    .requiredOption('--json', 'Output ProjectionResultV3 JSON')
+    .requiredOption('--json', 'Output ProjectionResultV4 JSON')
     .requiredOption('--adoption-plan-id <id>', 'Approved ArchContext adoption plan id')
     .option('--expected-worktree-digest <digest>', 'Refuse a worktree that differs from the reviewed plan')
     .option('--changed-path <path...>', 'Changed repository-relative paths')

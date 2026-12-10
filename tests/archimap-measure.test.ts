@@ -57,7 +57,7 @@ function manifest(entries: ManifestEntry[]): string {
     targets[`projection_target.entity.${entry.capabilityId}`] = row;
   }
   const capabilities = entries.map((entry) => ({ capabilityId: entry.capabilityId, memberNodeIds: [entry.capabilityId, ...(entry.members ?? [])] }));
-  return `${JSON.stringify({ schemaVersion: 'archcontext.architecture-docs-projection-manifest/v4', semanticBaseline: { capabilities }, targets }, null, 2)}\n`;
+  return `${JSON.stringify({ schemaVersion: 'archcontext.architecture-docs-projection-manifest/v5', semanticBaseline: { capabilities }, targets }, null, 2)}\n`;
 }
 
 const roots: string[] = [];
@@ -220,16 +220,16 @@ describe('archimap measure requires the adopted model', () => {
   });
 
   test.each([
-    ['a v3 manifest that lists capability members', 'v3', null],
+    ['a v4 manifest from archctx 0.19', 'v4', null],
     ['a v3 manifest with an unmet renderer floor', 'v3', 'archcontext.docs-renderer/v7'],
-    ['a v5 manifest', 'v5', null],
+    ['a v6 manifest', 'v6', null],
   ])('%s exits 2 and names both remedies', (_name, schema, floor) => {
     const root = fixture({ 'apps/app/main.ts': 'export const app = 1;\n' });
-    const v4 = JSON.parse(readFileSync(join(root, MANIFEST), 'utf8'));
-    writeFileSync(join(root, MANIFEST), JSON.stringify({ ...v4, schemaVersion: `archcontext.architecture-docs-projection-manifest/${schema}`, ...(floor === null ? {} : { minimumRendererVersion: floor }) }));
+    const v5 = JSON.parse(readFileSync(join(root, MANIFEST), 'utf8'));
+    writeFileSync(join(root, MANIFEST), JSON.stringify({ ...v5, schemaVersion: `archcontext.architecture-docs-projection-manifest/${schema}`, ...(floor === null ? {} : { minimumRendererVersion: floor }) }));
     const failure = measureFailure(root, ['--modules', join(root, 'modules.json'), '--model', MODEL_DIR]);
     expect(failure.status).toBe(2);
-    expect(failure.stderr).toContain(`"archcontext.architecture-docs-projection-manifest/${schema}" is not archcontext.architecture-docs-projection-manifest/v4`);
+    expect(failure.stderr).toContain(`"archcontext.architecture-docs-projection-manifest/${schema}" is not archcontext.architecture-docs-projection-manifest/v5`);
     expect(failure.stderr).toContain('update repo-harness for a newer manifest or when archctx reports projection-manifest-incompatible');
   });
 

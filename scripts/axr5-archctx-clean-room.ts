@@ -219,7 +219,7 @@ try {
   };
   const projection = runArchitectureProjection(request, fixtureRepo, providerOpts);
   // Without a ready index archctx reads no import edge, and the condition-object exports case does not run.
-  if (projection.outputSnapshot.generatedFrom.codeGraphStatus !== 'ready') throw new Error('clean-room projection did not read a ready code-facts index');
+  if (projection.outputSnapshot.generatedFrom.codeFactsStatus !== 'ready') throw new Error('clean-room projection did not read a ready code-facts index');
 
   const firstApply = applyArchitectureProjection(fixtureRepo, { ...providerOpts, changedPaths: ['src/projection-fixture/index.ts'] });
   if (firstApply.status !== 'applied') throw new Error(`clean-room projection apply returned unexpected status: ${firstApply.status} (${JSON.stringify(firstApply.humanActions)})`);

@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { parseRefactorDecisionFile, REFACTOR_DECISION_DIRECTORY, type DocsAnchorsReportV1, type NativeContextExportV1, type RefactorDecisionV1 } from 'archctx-contracts';
+import { parseRefactorDecisionFile, REFACTOR_DECISION_DIRECTORY, type DocsAnchorsReportV2, type NativeContextExportV1, type RefactorDecisionV1 } from 'archctx-contracts';
 import { capabilityRegistryFromNativeContext, archcontextNodeId, type ArchcontextCapabilityOwners } from '../../core/capabilities/registry';
 import { generatedSummaryState, moduleDetail, ModuleReadError, type ModelNode, type ModelRelation, type ModelFlow, type ModuleIndexV1, type ModuleDetailV1, type LinkedModuleDoc } from '../../core/architecture/module-view';
 import { buildModuleReviewPrompt, moduleStaleCitations, type ModuleRefactorDecision, type ModuleReviewPromptV1, type PromptSource } from '../../core/review/module-review-prompt';
@@ -155,7 +155,7 @@ export interface ModuleReviewOptions extends ModuleReadOptions {
   base?: string;
   head?: string;
   /** A decoded `rh arch projection anchors` report. */
-  anchors?: DocsAnchorsReportV1;
+  anchors?: DocsAnchorsReportV2;
   /** Process options for `archctx resolve` in diff mode. */
   archctx?: ArchctxProviderOptions;
 }

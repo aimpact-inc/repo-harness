@@ -1,9 +1,9 @@
 {
-  "schemaVersion": "archcontext.architecture-docs-projection-manifest/v4",
+  "schemaVersion": "archcontext.architecture-docs-projection-manifest/v5",
   "rendererVersion": "archcontext.docs-renderer/v6",
   "profile": "repo-harness/v1",
   "layoutVersion": "archcontext.docs-layout/v1",
-  "generatedFrom": {"codeGraphPackage":"@colbymchenry/codegraph","codeGraphVersion":"1.6.4"},
+  "generatedFrom": {"codeFactsProvider":"builtin","codeFactsVersion":"builtin-v3"},
   "semanticBaseline": {
     "modelDigest": "sha256:93113ac36cf474aa1b4e874beb7aed8af5578d04a63472e4b9f127976913c630",
     "capabilities": [

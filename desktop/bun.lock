@@ -6,7 +6,7 @@
       "name": "repo-harness-desktop",
       "dependencies": {
         "@dagrejs/dagre": "3.1.3",
-        "archctx-contracts": "0.19.1",
+        "archctx-contracts": "0.20.0",
         "mdast-util-from-markdown": "2.1.0",
       },
       "devDependencies": {
@@ -196,7 +196,7 @@
 
     "agent-base": ["agent-base@9.0.0", "", {}, "sha512-TQf59BsZnytt8GdJKLPfUZ54g/iaUL2OWDSFCCvMOhsHduDQxO8xC4PNeyIkVcA5KwL2phPSv0douC0fgWzmnA=="],
 
-    "archctx-contracts": ["archctx-contracts@0.19.1", "", { "dependencies": { "@sinclair/typebox": "^0.34.52" } }, "sha512-hufcTMztck8EHLdwBuM2vcJThoeGjvy+Tr5aBB2GoMPBUs6RIBmoTQtexNUY8KwEf13R4SPeGGnhmyOJLXR6Bg=="],
+    "archctx-contracts": ["archctx-contracts@0.20.0", "", { "dependencies": { "@sinclair/typebox": "^0.34.52" } }, "sha512-cX9ze/p9HnEY+zY7KyufV33Lk8Pnr00Y3ris1rVxSsyV5n6JFtSdWF0KuWRnobgJNLiGXVq8ohgE44DhJKaqEw=="],
 
     "argparse": ["argparse@1.0.10", "", { "dependencies": { "sprintf-js": "~1.0.2" } }, "sha512-o5Roy6tNG4SL/FOkCAN6RzjiakZS25RLYFrcMttJqbdd8BWrnA+fGz57iN5Pb06pvBGvl5gQ0B48dJlslXvoTg=="],
 

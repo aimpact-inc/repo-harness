@@ -5,9 +5,9 @@
 import {
   validateJsonSchema,
   type ArchitectureDebtReportV1,
-  type ArchitectureFlowSelectorCheckV1,
+  type ArchitectureFlowSelectorCheckV2,
   type DependencyConstraintEvaluationV1,
-  type DocsAnchorsReportV1,
+  type DocsAnchorsReportV2,
   type Json,
   type NativeContextDecision,
   type NativeContextExportV1,
@@ -120,8 +120,8 @@ function validateFindings(data: unknown): ArchVerifyFindings {
  * for exactly that case. A capability without a diagnostic still counts once.
  */
 function flowsFindings(data: unknown): ArchVerifyFindings {
-  const report: ArchitectureFlowSelectorCheckV1 = decodeFlowSelectorCheck(data);
-  if (report.codeGraph.availability !== 'ready') {
+  const report: ArchitectureFlowSelectorCheckV2 = decodeFlowSelectorCheck(data);
+  if (report.codeFacts.availability !== 'ready') {
     return unavailable('AC_CODE_FACTS_UNAVAILABLE', 'the flows check read no code facts, so no flow proof was measured');
   }
   const unproven = report.selectors.filter((selector) => selector.status !== 'proven').length;
@@ -181,13 +181,13 @@ function constraintFindings(data: unknown): ArchVerifyFindings {
  * resolved is a gap, so a partial read never becomes `pass`.
  */
 function docsAnchorsFindings(data: unknown): ArchVerifyFindings {
-  const report: DocsAnchorsReportV1 = decodeDocsAnchorsReport(data);
+  const report: DocsAnchorsReportV2 = decodeDocsAnchorsReport(data);
   if (report.summary.findings > 0) return findings(report.summary.findings);
   if (report.summary.unchecked > 0) {
     return unavailable('AC_CODE_FACTS_UNAVAILABLE', `the anchors check left ${report.summary.unchecked} citations unchecked`);
   }
   // Without code facts the check resolved no cited symbol, so it observed nothing.
-  if (report.codeGraph.availability !== 'ready') {
+  if (report.codeFacts.availability !== 'ready') {
     return unavailable('AC_CODE_FACTS_UNAVAILABLE', 'the anchors check read no code facts');
   }
   return findings(0);
