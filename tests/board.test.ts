@@ -6624,6 +6624,7 @@ test('watcher ticks share one locked board read for findings and review starts, 
       writeReviewInputFile: (worktreePath: string, pr: number, round: number) => join(worktreePath, `${pr}-${round}.md`),
       resolveSpace: () => ({ id: 's1', tabs: [] }),
       placePane: (placement: unknown) => { placed.push(placement); },
+      claudeRepositoryRefusal: () => null,
     };
     const launch: Parameters<typeof runReview>[0]['launch'] = async (_seat, _labels, _cwd, route) => {
       if (route.id === null) throw new Error('Expected an available review route');

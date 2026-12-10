@@ -1054,7 +1054,7 @@ test('Claude Code trust is the primary checkout key, found from a linked worktre
     expect(claudeRepositoryRefusal(separate, env)).toContain(`linked worktree of ${meta}`);
     writeFileSync(join(separate, '.ai', 'harness', 'policy.json'), '{}');
     expect(run('git', ['add', '-A'], separate).status).toBe(0);
-    expect(run('git', ['commit', '-m', 'init'], separate).status).toBe(0);
+    expect(run('git', ['-c', 'user.name=Helper Test', '-c', 'user.email=helper@test.local', 'commit', '-m', 'init'], separate).status).toBe(0);
     expect(registerRepoHarnessRepo(separate, 'manual', { env }).registered).toBe(true);
     expect(claudeRepositoryRefusal(separate, env)).toBeNull();
     expect(JSON.parse(readFileSync(config, 'utf8')).projects[`worktrees:${meta}`]).toEqual({ hasTrustDialogAccepted: true });
