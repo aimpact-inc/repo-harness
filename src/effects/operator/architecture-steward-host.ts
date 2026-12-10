@@ -5,6 +5,7 @@ import { initialSessionView, promptAndWait, reduceSessionView } from '@botiverse
 import {
   ARCHITECTURE_REPAIR_VIEW_KIND,
   ARCHITECTURE_STEWARD_PROTOCOL,
+  architectureRepairClaudeLaunchArgs,
   decodeArchitectureRepairView,
   isArchitectureRepairId,
   renderArchitectureOarRepairPrompt,
@@ -35,6 +36,7 @@ export interface ArchitectureStewardRuntimePort {
 }
 
 const OPEN_TIMEOUT_MS = 30_000;
+const DISPOSE_TIMEOUT_MS = 10_000;
 export const ARCHITECTURE_REPAIR_TURN_TIMEOUT_MS = 10 * 60_000;
 const MAX_RETAINED_REPAIRS = 32;
 
@@ -48,16 +50,21 @@ export const claudeArchitectureStewardRuntime: ArchitectureStewardRuntimePort = 
 };
 
 const SYSTEM_PROMPT = [
-  'You are an external coding agent dispatched via OAR by repo-harness Architecture Steward.',
-  'Apply the minimal code refactoring required to resolve the specified archctx ContractDriftFindingV1 without weakening .archcontext/model architecture constraints.',
-  'Keep unrelated files untouched and verify with the provided archctx checkpoint command before finishing.',
+  'repo-harness Architecture Steward opened this session to repair one archctx contract drift finding.',
+  'Make the smallest code change that resolves the finding.',
+  'Do not edit .archcontext/model and do not weaken architecture constraints.',
+  'Leave unrelated files untouched.',
 ].join(' ');
 
 export interface ArchitectureStewardHostOptions {
   readonly runtime: ArchitectureStewardRuntimePort;
-  readonly read_drift: (repoPath: string, verifyGreen: boolean) => Promise<ContractDriftPacketV1> | ContractDriftPacketV1;
-  readonly after_verified_green?: (repositoryId: string) => void;
+  readonly read_drift: (input: ArchitectureDriftReadTarget, verifyGreen: boolean) => Promise<ContractDriftPacketV1>;
   readonly turn_timeout_ms?: number;
+}
+
+export interface ArchitectureDriftReadTarget {
+  readonly repository_id: string;
+  readonly repository_path: string;
 }
 
 export interface ArchitectureRepairDispatchInput {
@@ -94,6 +101,16 @@ function findActiveFinding(packet: ContractDriftPacketV1, findingId: string): Co
 function redactSummary(raw: string): string {
   const cleaned = publicDevActivityText(raw).replace(/\s+/gu, ' ').trim();
   return cleaned.length <= 600 ? cleaned : `${cleaned.slice(0, 597)}...`;
+}
+
+/** A runtime whose dispose hangs must not keep its repository locked to one repair. */
+async function disposeBounded(session: Session): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    session.dispose().catch(() => {}),
+    new Promise<void>(resolve => { timer = setTimeout(resolve, DISPOSE_TIMEOUT_MS); }),
+  ]);
+  clearTimeout(timer);
 }
 
 function foldAssistantReply(session: Session, fromIndex: number): string {
@@ -136,7 +153,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
       }
       let initialPacket: ContractDriftPacketV1;
       try {
-        initialPacket = await options.read_drift(input.repository_path, false);
+        initialPacket = await options.read_drift(input, false);
       } catch {
         throw new ArchitectureStewardHostError('drift_unavailable');
       }
@@ -151,6 +168,8 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
       try {
         session = await options.runtime.open(input.runtime, {
           cwd: input.repository_path,
+          launchArgs: architectureRepairClaudeLaunchArgs(),
+          userConfiguration: 'exclude',
           appendSystemPrompt: SYSTEM_PROMPT,
         });
       } catch (error) {
@@ -190,19 +209,18 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
           record.state = 'failed';
         } finally {
           clearTimeout(timer);
-          liveSessions.delete(session);
-          await session.dispose().catch(() => {});
           try {
-            const afterPacket = await options.read_drift(input.repository_path, true);
-            const stillPresent = findActiveFinding(afterPacket, input.finding_id) !== null;
-            record.verification = !stillPresent ? 'verified_green' : 'still_drifting';
-            if (record.verification === 'verified_green') {
-              options.after_verified_green?.(input.repository_id);
+            liveSessions.delete(session);
+            await disposeBounded(session);
+            try {
+              const afterPacket = await options.read_drift(input, true);
+              record.verification = findActiveFinding(afterPacket, input.finding_id) === null ? 'verified_green' : 'still_drifting';
+            } catch {
+              record.verification = 'unavailable';
             }
-          } catch {
-            record.verification = 'unavailable';
+          } finally {
+            activeByRepo.delete(input.repository_id);
           }
-          activeByRepo.delete(input.repository_id);
         }
       })();
       const tracked = job.finally(() => pendingWork.delete(tracked));
@@ -234,7 +252,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
       }
       await Promise.allSettled([...pendingWork]);
       activeByRepo.clear();
-      await Promise.allSettled([...liveSessions].map(session => session.dispose()));
+      await Promise.allSettled([...liveSessions].map(disposeBounded));
       liveSessions.clear();
     },
   };

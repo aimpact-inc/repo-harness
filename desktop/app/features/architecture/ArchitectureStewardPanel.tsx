@@ -1,7 +1,7 @@
-import { effect, signal, Text, View } from "nsh";
+import { cleanup, effect, signal, Text, View } from "nsh";
+import { OperatorHost } from "repo-harness-native";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import type {
-  ArchitectureContractDriftViewV1,
   ArchitectureRepairViewV1,
   PublicArchitectureDriftFindingV1,
 } from "@rh/core/operator/architecture-steward";
@@ -14,6 +14,7 @@ import {
   dispatchArchitectureOarRepair,
   fetchArchitectureContractDrift,
   fetchArchitectureRepairView,
+  type ArchitectureDriftRead,
 } from "./architecture-steward-api";
 
 export interface ArchitectureStewardFocus {
@@ -65,12 +66,6 @@ const LIGHT_VARIANT: Readonly<Record<"green" | "yellow" | "red", BadgeVariant>> 
   red: "destructive",
 };
 
-function makeRequestId(): string {
-  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `req-${Date.now()}-${Math.random().toString(16).slice(2, 10)}`;
-}
-
 export function ArchitectureStewardPanel(props: {
   readonly repositoryId: string;
   readonly origin: string | null;
@@ -81,24 +76,39 @@ export function ArchitectureStewardPanel(props: {
   readonly onSwitchBase: (base: "modules" | "layers") => void;
   readonly onOpenModuleSequence: (moduleId: string) => void;
 }) {
-  const drift = signal<ArchitectureContractDriftViewV1 | null>(null);
+  // null while the first read runs. A failed read replaces the last packet, so a stale light never shows.
+  const driftRead = signal<ArchitectureDriftRead | null>(null);
+  const drift = () => {
+    const read = driftRead();
+    return read !== null && read.state === "ok" ? read.drift : null;
+  };
   const selectedFindingId = signal<string | null>(null);
   const repairsByFinding = signal<Readonly<Record<string, ArchitectureRepairViewV1>>>({});
   const dispatchError = signal<string | null>(null);
   const localRefresh = signal(0);
+  const repairPolls = new AbortController();
+  const pollTimers = new Set<ReturnType<typeof setTimeout>>();
+  cleanup(() => {
+    repairPolls.abort();
+    for (const timer of pollTimers) clearTimeout(timer);
+    pollTimers.clear();
+  });
 
   effect(() => {
     const origin = props.origin;
     const repoId = props.repositoryId;
     const gen = props.refreshGeneration + localRefresh();
     void gen;
-    if (!origin) return;
+    if (!origin) {
+      driftRead.set({ state: "unavailable", reason: "no_origin" });
+      return;
+    }
     const ac = new AbortController();
     void (async () => {
       const read = await fetchArchitectureContractDrift(origin, repoId, ac.signal);
       if (ac.signal.aborted) return;
+      driftRead.set(read);
       if (read.state === "ok") {
-        drift.set(read.drift);
         const curId = selectedFindingId();
         if (curId !== null) {
           const stillExists =
@@ -158,21 +168,28 @@ export function ArchitectureStewardPanel(props: {
     if (!origin) return;
     dispatchError.set(null);
     const answer = await dispatchArchitectureOarRepair({
-      request_id: makeRequestId(),
+      request_id: OperatorHost.randomUuid(),
       repository_id: props.repositoryId,
       finding_id: finding.id,
     });
-    if (!answer.ok) {
-      dispatchError.set(answer.message);
+    if (repairPolls.signal.aborted) return;
+    if (answer.state !== "ok") {
+      dispatchError.set(
+        answer.state === "refused" ? answer.error.message : t("architecture.map.unavailable.unreachable"),
+      );
       return;
     }
-    const repairId = answer.data.repair_id;
+    const repairId = answer.value.repair_id;
     const poll = async () => {
-      const read = await fetchArchitectureRepairView(origin, repairId);
-      if (read.state !== "ok") return;
+      const read = await fetchArchitectureRepairView(origin, repairId, repairPolls.signal);
+      if (repairPolls.signal.aborted || read.state !== "ok") return;
       repairsByFinding.update((cur) => ({ ...cur, [finding.id]: read.view }));
       if (read.view.state === "running" || read.view.verification === "pending") {
-        setTimeout(() => void poll(), ARCHITECTURE_REPAIR_POLL_MS);
+        const timer = setTimeout(() => {
+          pollTimers.delete(timer);
+          void poll();
+        }, ARCHITECTURE_REPAIR_POLL_MS);
+        pollTimers.add(timer);
         return;
       }
       if (read.view.verification === "verified_green") {
@@ -183,33 +200,34 @@ export function ArchitectureStewardPanel(props: {
   };
 
   const domains = () => summarizeDomains(props.map);
-  const postureLight = (): "green" | "yellow" | "red" => {
-    const cur = drift();
-    if (cur !== null) return cur.light;
-    const anyViolation = domains().some((d) => d.violationCount > 0);
-    return anyViolation ? "yellow" : "green";
-  };
 
   return (
     <Card testID="arch-steward-panel" size="xs" class="flex-col gap-2.5">
       <View class="flex-row flex-wrap items-center justify-between gap-2">
         <View class="flex-row flex-wrap items-center gap-2">
-          <Badge variant={LIGHT_VARIANT[postureLight()]}>
-            {t(`architecture.steward.light.${postureLight()}`)}
-          </Badge>
-          <Text class="text-sm font-semibold text-foreground">
-            {t(`architecture.steward.headline.${postureLight()}`)}
-          </Text>
           <If when={drift()}>
             {(cur) => (
-              <Text class="font-mono text-xs text-muted-foreground">
-                {t("architecture.steward.scope", {
-                  files: cur().provenance.files_evaluated,
-                  blockers: cur().blockers.length,
-                  advisories: cur().advisories.length,
-                })}
-              </Text>
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Badge variant={LIGHT_VARIANT[cur().light]}>
+                  {t(`architecture.steward.light.${cur().light}`)}
+                </Badge>
+                <Text class="text-sm font-semibold text-foreground">
+                  {t(`architecture.steward.headline.${cur().light}`)}
+                </Text>
+                <Text class="font-mono text-xs text-muted-foreground">
+                  {t("architecture.steward.scope", {
+                    files: cur().provenance.files_evaluated,
+                    blockers: cur().blockers.length,
+                    advisories: cur().advisories.length,
+                  })}
+                </Text>
+              </View>
             )}
+          </If>
+          <If when={driftRead()?.state === "unavailable"}>
+            <Badge testID="arch-steward-unavailable" variant="outline">
+              {t("architecture.steward.light.unavailable")}
+            </Badge>
           </If>
         </View>
 
@@ -227,9 +245,6 @@ export function ArchitectureStewardPanel(props: {
       </View>
 
       <View class="flex-row flex-wrap items-center gap-1.5">
-        <Text class="text-xs font-medium text-muted-foreground">
-          {t("architecture.steward.domains")}
-        </Text>
         <Each of={domains()} key={(d) => d.domain}>
           {(d) => (
             <Button

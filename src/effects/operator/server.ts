@@ -22,13 +22,14 @@ import { startDiagramRenderer, docsDiagramState, type DiagramRendererHandle } fr
 import { readDiagramImage } from './diagram-render';
 import { decodeDocsFile, decodeDocsTree, OPERATOR_DOCS_FILE_KIND, type DocsRemoteMismatchV1 } from '../../core/operator/docs';
 import { decodeRuntimeOverlay, unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/operator/runtime-status';
-import { ARCHITECTURE_FAILURES, parseArchitectureRequest, decodeArchitectureModuleIndex, decodeArchitectureModuleDetail, decodeArchitectureRefactorDecisions, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
-import { ARCHITECTURE_HISTORY_TIMEOUT_MS, decodeArchitectureHistoryPage, readArchitectureContractDrift } from '../architecture/architecture-read';
-import type { ContractDriftPacketV1 } from 'archctx-contracts';
+import { ARCHITECTURE_FAILURES, type ArchitectureRequest, parseArchitectureRequest, decodeArchitectureModuleIndex, decodeArchitectureModuleDetail, decodeArchitectureRefactorDecisions, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
+import { ARCHITECTURE_HISTORY_TIMEOUT_MS, ARCHITECTURE_VIEW_TIMEOUT_MS, decodeArchitectureHistoryPage } from '../architecture/architecture-read';
+import { decodeContractDriftPacket, type ContractDriftPacketV1 } from '../../core/architecture/projection';
 import { projectPublicContractDrift } from '../../core/operator/architecture-steward';
 import {
   claudeArchitectureStewardRuntime,
   createArchitectureStewardHost,
+  type ArchitectureDriftReadTarget,
   type ArchitectureStewardHost,
   type ArchitectureStewardRuntimePort,
 } from './architecture-steward-host';
@@ -53,7 +54,7 @@ import { sha256Hex } from '../../core/evidence/sha256';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { reapOrphanedProcessGroups } from '../process-group-registry';
-import { createBoundedTaskReadHandler, OPERATOR_READ_ONLY_GIT_ENVIRONMENT, repositoryWorkerEnvironment } from './supervised-read-process';
+import { createBoundedTaskReadHandler, OPERATOR_READ_ONLY_GIT_ENVIRONMENT, readOperatorTaskProcess, repositoryWorkerEnvironment } from './supervised-read-process';
 import { architectureStatus, assertCollectionOption, assertLoopbackHost, assertPort, errorBody, expectedRequestAuthority, jsonHeaders, OperatorServerError, OPERATOR_SERVICE_NAME, sendJson, sendRefusal } from './http-helpers';
 export { architectureStatus, OperatorServerError, OPERATOR_SERVICE_NAME } from './http-helpers';
 import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute } from './write-channel';
@@ -457,10 +458,17 @@ export async function startOperatorServer(
     return environmentChat;
   };
   const readSetupCache = (): SetupSnapshotV2 => decodeSetupSnapshot((options.read_setup ?? setup?.read ?? unavailableSetupSnapshot)());
-  const readLiveDrift = (repoPath: string, verifyGreen: boolean): Promise<ContractDriftPacketV1> | ContractDriftPacketV1 =>
-    options.architecture_steward?.read_drift
-      ? options.architecture_steward.read_drift(repoPath, verifyGreen)
-      : readArchitectureContractDrift(repoPath, { env: options.env, verifyGreen });
+  const injectedDriftRead = options.architecture_steward?.read_drift;
+  // Close aborts the drift reads of running repairs; each read also has the archctx view budget.
+  const stewardReads = new AbortController();
+  const readLiveDrift = (target: ArchitectureDriftReadTarget, verifyGreen: boolean): Promise<ContractDriftPacketV1> => {
+    if (injectedDriftRead) return Promise.resolve().then(() => injectedDriftRead(target.repository_path, verifyGreen));
+    const request: ArchitectureRequest = { kind: 'architecture_drift', repository_id: target.repository_id, verify_green: verifyGreen };
+    return readOperatorTaskProcess({
+      env: options.env, kind: 'architecture', request, decode: value => decodeContractDriftPacket(value), failures: ARCHITECTURE_FAILURES,
+      signal: AbortSignal.any([stewardReads.signal, AbortSignal.timeout(ARCHITECTURE_VIEW_TIMEOUT_MS)]),
+    });
+  };
   const resolveRegisteredRepoPath = (repositoryId: string): string | null => {
     const match = readRepoHarnessRegistrySnapshot({ env: options.env }).repos.find(entry => entry.id === repositoryId);
     return match ? match.path : null;
@@ -702,25 +710,16 @@ export async function startOperatorServer(
         sendRefusal(request, response, 400, errorBody('invalid_request', 'Architecture drift accepts no query selectors.', 'Remove query parameters.'), headOnly);
         return;
       }
-      let repoPath: string | null;
-      try { repoPath = resolveRegisteredRepoPath(architectureDriftMatch[1]!); }
-      catch {
-        const refusal = ARCHITECTURE_STEWARD_REFUSALS.registry_unavailable;
-        sendRefusal(request, response, refusal.status, errorBody('registry_unavailable', refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      if (repoPath === null) {
-        const refusal = ARCHITECTURE_STEWARD_REFUSALS.repository_not_found;
-        sendRefusal(request, response, refusal.status, errorBody('repository_not_found', refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      try {
-        const packet = await readLiveDrift(repoPath, false);
-        sendJson(response, 200, projectPublicContractDrift(architectureDriftMatch[1]!, packet), headOnly);
-      } catch {
-        const refusal = ARCHITECTURE_STEWARD_REFUSALS.drift_unavailable;
-        sendRefusal(request, response, refusal.status, errorBody('drift_unavailable', refusal.message, refusal.next_action), headOnly);
-      }
+      const input: Extract<ArchitectureRequest, { kind: 'architecture_drift' }> = { kind: 'architecture_drift', repository_id: architectureDriftMatch[1]!, verify_green: false };
+      handleBoundedTaskRead(response, headOnly, input,
+        (value, read) => projectPublicContractDrift(read.repository_id, decodeContractDriftPacket(value)),
+        ARCHITECTURE_FAILURES, 'architecture',
+        injectedDriftRead === undefined ? undefined : async read => {
+          const repoPath = resolveRegisteredRepoPath(read.repository_id);
+          if (repoPath === null) throw new Error('repository_not_found');
+          return injectedDriftRead(repoPath, read.verify_green);
+        },
+        architectureStatus, request, ARCHITECTURE_VIEW_TIMEOUT_MS);
       return;
     }
 
@@ -1209,6 +1208,7 @@ export async function startOperatorServer(
   const close = (): Promise<void> => {
     if (closeCompletion) return closeCompletion;
     closed = true;
+    stewardReads.abort();
     runtimeService?.close();
     closeCompletion = Promise.resolve().then(async () => {
       await Promise.all([boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), diagramRenderer?.close(), tests?.close(), execution?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close()])]);

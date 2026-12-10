@@ -1,6 +1,7 @@
 import type { JsonValue } from '../../core/evidence/types';
 import {
   ARCHITECTURE_REPAIR_ACCEPTED_KIND,
+  ARCHITECTURE_REPAIR_CLAUDE_TOOLS,
   ARCHITECTURE_STEWARD_PROTOCOL,
   decodeArchitectureRepairDispatchRequest,
   isArchitectureRepairRuntimeId,
@@ -66,8 +67,8 @@ export const ARCHITECTURE_STEWARD_REFUSALS: Readonly<
   },
   runtime_not_supported: {
     status: 422,
-    message: 'Architecture Steward OAR dispatch currently supports only the restricted Claude Code runtime.',
-    next_action: 'Use Claude Code for automated OAR repair, or hand the finding to your coding agent manually.',
+    message: `An architecture repair runs only in Claude Code, with no shell or network and only these tools: ${ARCHITECTURE_REPAIR_CLAUDE_TOOLS.join(', ')}.`,
+    next_action: 'Select Claude Code, or fix the finding by hand.',
   },
   agents_config_unavailable: {
     status: 503,
