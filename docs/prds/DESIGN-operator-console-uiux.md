@@ -16,7 +16,7 @@
 
 | 输入 | 版本 | 用法 |
 | --- | --- | --- |
-| PRD | [`docs/prds/20261026-2310-operator-console-uiux.prd.md`](../../docs/prds/20261026-2310-operator-console-uiux.prd.md)，rev 269（#996；rev 269 加 G38），2026-12-10 减法版（#4239）和同日的环境 chat（G40），对应 Claude 文档 rev 381 | 产品意图的唯一权威。#980 里的英文副本 `20261026-2100` 已删除 |
+| PRD | [`docs/prds/20261026-2310-operator-console-uiux.prd.md`](../../docs/prds/20261026-2310-operator-console-uiux.prd.md)，rev 269（#996；rev 269 加 G38），2026-12-10 减法版（#4239）和同日的环境 chat（G40），对应 Claude 文档 rev 386 | 产品意图的唯一权威。#980 里的英文副本 `20261026-2100` 已删除 |
 | 用户决定 | [#997 评论](https://github.com/Ancienttwo/repo-harness/issues/997#issuecomment-6420993596)，2026-10-27 | 10 项待决问题全部按建议批准，见「已批准的决定」 |
 | 减法方案 | https://claude.ai/artifact/7XrqepB1P4TpgouDZDCfxE ，2026-12-10 | 16 页收成 5 页的逐页去留、牵连的路由和后端、PR1–PR8 顺序。决定见 D13–D18 |
 | 设计画布 | https://claude.ai/artifact/JVJiUztNTXwx1wvmFwdcyw ，读到的版本 `1793028533-d1e8`，21 张画板 | 页面布局、文案、示例数据。PRD 写的是 Version 38；画布接口只给版本 id，两者对不上号，以本稿记录的版本 id 为准 |

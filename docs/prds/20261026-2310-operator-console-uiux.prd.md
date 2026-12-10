@@ -3,7 +3,7 @@
 > **Slug**: operator-console-uiux
 > **Created**: 2026-10-26 23:10
 > **Updated**: 2026-12-10（按[桌面端减法方案](https://claude.ai/artifact/7XrqepB1P4TpgouDZDCfxE)收窄成两个核心、5 个页面；同日 owner 定「让 agent 修」做成基于 OAR 的环境 chat）
-> **Source of truth**: [Claude 文档](https://claude.ai/artifact/6nK8dssBnBGMEB74CnvZHa)，rev 381（2026-12-10 已同步减法和环境 chat 改动）。本文件是这一版的快照；两者不一致时以文档为准，文档改动后重新导出本文件。
+> **Source of truth**: [Claude 文档](https://claude.ai/artifact/6nK8dssBnBGMEB74CnvZHa)，rev 386（2026-12-10 已同步减法和环境 chat 改动，含白名单内修复的验收正例）。本文件是这一版的快照；两者不一致时以文档为准，文档改动后重新导出本文件。
 > **Design**: [设计画布](https://claude.ai/artifact/JVJiUztNTXwx1wvmFwdcyw)，Version 38；画布和文档都是私有链接，要 owner 分享后才能打开。
 > **Baseline**: `origin/main@e551f3e672085e6d50e91afdd06614be0530b7da`（package `0.24.3`）；Worktree 根目录的说法已对齐 `9b5a15f`（#983、#985）
 > **Scope cut**: 2026-12-10 owner 定稿的减法以 `main@800eadb`（0.42.0 发布准备）为基线；本文件和上面的 Claude 文档都已按它改完，两边内容一致。
