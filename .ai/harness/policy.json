@@ -49,6 +49,24 @@
       "file_cap": 1,
       "test_paths": ["tests"],
       "product_paths": ["src", "scripts"]
+    },
+    "CodeBoundaries": {
+      "enabled": true,
+      "pure_roots": ["src/core"],
+      "forbid_imports": [
+        { "from": "src/core", "to": "src/cli", "fix": "keep src/core free of CLI adapter dependencies" },
+        { "from": "src/core", "to": "src/effects", "fix": "inject effect ports instead of importing src/effects from src/core" },
+        { "from": "src/core", "to": "commander", "fix": "keep CLI framework imports in src/cli" },
+        { "from": "src/core", "to": "@modelcontextprotocol/sdk", "fix": "keep MCP SDK imports out of src/core" },
+        { "from": "src/effects", "to": "src/cli", "fix": "keep CLI adapter dependencies out of src/effects" },
+        { "from": "src", "to": "scripts", "fix": "keep runtime code under src/ independent of scripts/" }
+      ],
+      "no_intra_layer_cycles": ["src/cli", "src/core", "src/effects"],
+      "retired_paths": [
+        "src/cli/hook/workflow-profile.ts",
+        "src/operator-web",
+        "packages/operator-web"
+      ]
     }
   }
 }

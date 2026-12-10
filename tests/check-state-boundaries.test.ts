@@ -13,11 +13,15 @@ import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import {
   checkStateBoundaries,
-  type StateBoundaryCheckResult,
-} from '../scripts/check-state-boundaries';
+  setDefaultTierCheckAuthority,
+} from '../src/effects/rules/code-boundaries';
+import { type StateBoundaryCheckResult } from '../src/core/ci/state-boundaries';
+import { resolveTierCheckAuthority } from '../src/effects/architecture/architecture-read';
+
+setDefaultTierCheckAuthority(resolveTierCheckAuthority);
 
 const ROOT = join(import.meta.dir, '..');
-const CHECKER = join(ROOT, 'scripts/check-state-boundaries.ts');
+const CLI = join(ROOT, 'src/cli/index.ts');
 const FIXTURES = new Set<string>();
 
 function write(root: string, path: string, content: string): void {
@@ -621,14 +625,14 @@ describe('state architecture boundary checker', () => {
   test('CLI output is deterministic, actionable, and non-zero on a violation', () => {
     const root = createFixture();
     write(root, 'src/core/state/forbidden.ts', "import 'node:fs';\n");
-    const run = spawnSync('bun', [CHECKER, '--repo', root], {
+    const run = spawnSync('bun', [CLI, 'rules', 'check', 'StateBoundaries', '--repo', root], {
       cwd: ROOT,
       encoding: 'utf8',
     });
     expect(run.status).toBe(1);
-    expect(run.stdout).toBe('');
-    expect(run.stderr).toContain('CORE_FORBIDDEN_IMPORT src/core/state/forbidden.ts:1:1');
-    expect(run.stderr).toContain('[state-boundaries] failed: 1 violation(s)');
+    expect(run.stderr).toBe('');
+    expect(run.stdout).toContain('CORE_FORBIDDEN_IMPORT src/core/state/forbidden.ts:1:1');
+    expect(run.stdout).toContain('[state-boundaries] failed: 1 violation(s)');
   }, 30_000);
 
   test('enforces BossCommandSend synchronous critical sections and retired operator-web paths', async () => {

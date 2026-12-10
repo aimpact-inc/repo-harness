@@ -2,17 +2,26 @@
 // read runs the package-local archctx through the closure client; no write
 // command passes through this module.
 
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { REF_IMPACT_BATCH_REQUEST_SCHEMA_VERSION, NATIVE_CONTEXT_PROFILE, type RefImpactBatchRequestV1, type RuntimeVerifyV1, architectureDocsProjectionManifestIssues, decodeArchitectureHistory, type ArchContextError, type ArchitectureDocsProjectionManifestV5, type ArchitectureHistory, type NativeContextExportV1 } from 'archctx-contracts';
 import { isRecord } from '../../core/evidence/is-record';
 import { capabilityRegistryFromNativeContext, type ArchcontextPathOwner } from '../../core/capabilities/registry';
 import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeArchitectureHandEdits, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, firstRenderChangeCommit, type DifferingRenderTarget, type NativeContextSource } from '../../core/architecture/projection';
 import type { ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { ARCH_VERIFY_CONTRACT_CODE, type ArchVerifyCheckErrorV1 } from '../../core/architecture/arch-verify';
+import {
+  HARNESS_CONTRACTS,
+  HARNESS_TIERS,
+  stateBoundaryViolation,
+  type NodeTier,
+  type StateBoundaryViolation,
+  type TierCheckAuthority,
+  type TierOwner,
+} from '../../core/ci/state-boundaries';
 import { gitExecFileSync } from '../git/runner';
-import { ArchctxClient } from './archctx-provider';
+import { ArchctxClient, resolveCompatibleNodeRuntime, resolvePackageLocalArchctx } from './archctx-provider';
 import { loadArchitectureProjectionPolicy } from './projection-config';
 
 /** A cold `archctx history` derives every model revision (10.9 s for 50 milestones), so it has its own limit. */
@@ -264,3 +273,110 @@ export function readArchVerification(
     return { ok: false, error: { code: ARCH_VERIFY_CONTRACT_CODE, message: error instanceof Error ? error.message : String(error) } };
   }
 }
+
+const TIER_RESOLVE_TIMEOUT_MS = 30_000;
+
+function readModelNodeTiersFromDisk(repoRoot: string): {
+  readonly tiers: Map<string, NodeTier>;
+  readonly modelViolations: StateBoundaryViolation[];
+} {
+  const nodesRoot = join(repoRoot, '.archcontext', 'model', 'nodes');
+  if (!existsSync(nodesRoot) || lstatSync(nodesRoot).isSymbolicLink() || !lstatSync(nodesRoot).isDirectory()) {
+    throw new Error('.archcontext/model/nodes directory is missing or invalid');
+  }
+  const files: string[] = [];
+  const stack = [nodesRoot];
+  while (stack.length > 0) {
+    const dir = stack.pop()!;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const abs = join(dir, entry.name);
+      if (entry.isSymbolicLink()) throw new Error(`archctx model contains symlink: ${relative(repoRoot, abs).replaceAll('\\', '/')}`);
+      if (entry.isDirectory()) stack.push(abs);
+      else if (entry.isFile() && /\.ya?ml$/i.test(entry.name)) files.push(abs);
+    }
+  }
+  files.sort();
+  const tiers = new Map<string, NodeTier>();
+  const modelViolations: StateBoundaryViolation[] = [];
+  for (const abs of files) {
+    const file = relative(repoRoot, abs).replaceAll('\\', '/');
+    const node = Bun.YAML.parse(readFileSync(abs, 'utf8'));
+    if (!isRecord(node) || typeof node.id !== 'string' || typeof node.kind !== 'string') {
+      throw new Error(`invalid model node YAML in ${file}`);
+    }
+    const id = node.id;
+    const extensions = isRecord(node.extensions) ? node.extensions : {};
+    const tier = extensions.harnessTier;
+    if (tier === undefined) {
+      if (node.kind === 'capability') {
+        modelViolations.push(stateBoundaryViolation('HARNESS_TIER_MISSING', file, `${id} has no extensions.harnessTier (core, plugin or composition)`));
+      }
+      continue;
+    }
+    if (typeof tier !== 'string' || !HARNESS_TIERS.has(tier)) {
+      modelViolations.push(stateBoundaryViolation('HARNESS_TIER_INVALID', file, `${id} has an unknown extensions.harnessTier: ${JSON.stringify(tier)}`));
+      continue;
+    }
+    const contract = extensions.harnessContract;
+    if (tier === 'plugin' && (typeof contract !== 'string' || !HARNESS_CONTRACTS.has(contract))) {
+      modelViolations.push(stateBoundaryViolation('HARNESS_CONTRACT_INVALID', file, `plugin ${id} needs extensions.harnessContract (Host, Event, Review, Surface or Check); found ${JSON.stringify(contract ?? null)}`));
+      continue;
+    }
+    tiers.set(id, { tier, contract: tier === 'plugin' ? contract as string : null });
+  }
+  return { tiers, modelViolations };
+}
+
+/**
+ * Resolves harness tiers and file owners in one async package-local `archctx resolve`
+ * batch plus direct YAML tier inspection (avoiding slow full `export native`).
+ */
+export const resolveTierCheckAuthority: TierCheckAuthority = async (repoRoot, endpoints) => {
+  const dir = mkdtempSync(join(tmpdir(), 'repo-harness-tier-resolve-'));
+  try {
+    const listPath = join(dir, 'paths.txt');
+    writeFileSync(listPath, endpoints.length > 0 ? `${endpoints.join('\n')}\n` : '', { mode: 0o600 });
+    const resolved = resolvePackageLocalArchctx(undefined, ARCHCTX_REQUIRED_VERSION);
+    const runtimeExecutable = process.env.REPO_HARNESS_NODE_BIN
+      ? resolveCompatibleNodeRuntime(process.env)
+      : process.execPath;
+    const proc = Bun.spawn([runtimeExecutable, resolved.binaryPath, 'resolve', '--paths-from', listPath, '--json'], {
+      cwd: repoRoot,
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; proc.kill(); }, TIER_RESOLVE_TIMEOUT_MS);
+    const [stdoutText, stderrText, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]).finally(() => clearTimeout(timer));
+    if (timedOut) throw new Error('archctx resolve timed out');
+    if (stdoutText.trim() === '') throw new Error(`archctx resolve failed: exit ${exitCode}: ${stderrText.trim()}`);
+    const value: unknown = JSON.parse(stdoutText);
+    if (!isRecord(value) || value.ok !== true) {
+      const error = isRecord(value) && isRecord(value.error) ? `${String(value.error.code)}: ${String(value.error.message)}` : 'invalid envelope';
+      throw new Error(`archctx resolve rejected the model: ${error}`);
+    }
+    const decoded = decodeArchitecturePathOwners(value, endpoints);
+    const owners = new Map<string, TierOwner>();
+    decoded.forEach((result, index) => {
+      const path = endpoints[index]!;
+      const capabilityId = result.owningCapabilityId;
+      if (capabilityId === null || capabilityId === undefined) {
+        owners.set(path, result.ambiguous ? { kind: 'ambiguous', candidates: result.candidates } : { kind: 'unowned' });
+        return;
+      }
+      const nodeId = result.ambiguous ? capabilityId : result.stableId;
+      if (typeof nodeId !== 'string') throw new Error(`archctx resolve returned an invalid owner for ${path}`);
+      owners.set(path, { kind: 'owned', nodeId, capabilityId, candidates: result.candidates });
+    });
+    const { tiers, modelViolations } = readModelNodeTiersFromDisk(repoRoot);
+    return { tiers, owners, modelViolations };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
