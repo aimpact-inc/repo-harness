@@ -50,10 +50,10 @@ source:
         - name: runGlobalRuntimeSetupInTransaction
           sinks:
             - id: sink.global-runtime-reconciliation.readback
-              path: src/cli/commands/global-runtime.ts
+              path: src/cli/commands/global-runtime/managed-runtime.ts
               symbol: reconcileManagedRuntime
             - id: sink.global-runtime-reconciliation.architecture-configuration
-              path: src/cli/commands/global-runtime.ts
+              path: src/cli/commands/global-runtime/managed-runtime.ts
               symbol: configureArchitectureProjection
             - id: sink.global-runtime-reconciliation.pi-package
               path: src/cli/installer/pi-package.ts
@@ -64,12 +64,12 @@ source:
               path: src/cli/commands/install.ts
               symbol: runInstall
     - id: entrypoint.global-runtime-reconciliation.candidate-readback
-      path: src/cli/commands/global-runtime.ts
+      path: src/cli/commands/global-runtime/managed-runtime.ts
       symbols:
         - name: verifyInstalledManagedRuntime
           sinks:
             - id: sink.global-runtime-reconciliation.candidate-readback
-              path: src/cli/commands/global-runtime.ts
+              path: src/cli/commands/global-runtime/managed-runtime.ts
               symbol: reconcileManagedRuntime
     - id: entrypoint.global-runtime-reconciliation.node-runtime
       path: src/effects/runtime/node-runtime.ts

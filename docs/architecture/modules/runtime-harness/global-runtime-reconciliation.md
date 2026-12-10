@@ -218,8 +218,8 @@ sequenceDiagram
 
 ### 3.1 必须保持的不变量
 
-1. **必选闭包先验证，后改 host。** `runGlobalRuntimeSetup` 按固定顺序执行步骤。Bun 版本、受保护 helper 平台、CLI 安装与依赖回读任一失败，函数立即返回（`global-runtime.ts:1462-1483`）。架构投影配置失败也立即返回（`global-runtime.ts:1502-1504`）。host adapter、skill、agent fleet 都在这些检查之后。
-2. **回读只认精确版本。** `reconcileManagedRuntime` 从 Bun 全局包根读回 repo-harness、archctx、archctx-contracts 和 CodeGraph 的版本。不一致即失败。它不自动卸载重装。理由写在报错里：重装失败会删掉正在工作的 CLI（`global-runtime.ts:524`）。
+1. **必选闭包先验证，后改 host。** `runGlobalRuntimeSetup` 按固定顺序执行步骤。Bun 版本、受保护 helper 平台、CLI 安装与依赖回读任一失败，函数立即返回（`global-runtime.ts:127-222`）。架构投影配置失败也立即返回（`global-runtime.ts:230-232`）。host adapter、skill、agent fleet 都在这些检查之后。
+2. **回读只认精确版本。** `reconcileManagedRuntime` 从 Bun 全局包根读回 repo-harness、archctx、archctx-contracts 和 CodeGraph 的版本。不一致即失败。它不自动卸载重装。理由写在报错里：重装失败会删掉正在工作的 CLI（`src/cli/commands/global-runtime/managed-runtime.ts:209`）。
 3. **新包验证自己的 runtime。** 父进程安装新包，并核对请求版本和候选包身份。随后立即通过候选包的绝对入口交接。依赖和 daemon 检查都在候选进程中执行，先于 host 写入（`runGlobalRuntimeSetup`、`runCandidateRuntimeReconciliation`）。旧进程不能用已加载的 renderer 或 Node 合约验证新包。候选入口仍核对父事务 token、包根、版本和包摘要。父进程持有锁和事务，并在候选验证失败时恢复原 CLI 和 host 状态。PR #628 的遗留检查同样在新包中运行。
 4. **archctx 只通过包内 CLI 和精确版本运行。** `ARCHCTX_REQUIRED_VERSION` 是唯一的能力检查（`src/core/architecture/projection.ts:14`、`:55`；PR #617）。Node 运行时按三级顺序选择：`REPO_HARNESS_NODE_BIN`、PATH、受信任候选扫描。每一级都检查 `ARCHCONTEXT_NODE_RANGE`，全部失败时 fail closed（`src/effects/architecture/archctx-provider.ts:103-110`）。
 5. **daemon 维护不回滚已验证的包。** 候选进程把 daemon 检查失败记为 `skipped`。候选通过 stderr 传回维护说明，父进程把说明加入 update 输出。protocol-1 receipt 的格式不变。`verifyInstalledManagedRuntime` 仍把 daemon 失败判为失败。
@@ -231,7 +231,7 @@ sequenceDiagram
 
 | 决策 | 权衡 |
 | --- | --- |
-| 回读失败时不自动重装 | 不会因为重装失败而失去 CLI。代价是用户要按提示手动执行 `bun remove -g` 和 `bun add -g`（`global-runtime.ts:524`）。 |
+| 回读失败时不自动重装 | 不会因为重装失败而失去 CLI。代价是用户要按提示手动执行 `bun remove -g` 和 `bun add -g`（`src/cli/commands/global-runtime/managed-runtime.ts:209`）。 |
 | 候选包接管 update 后半段 | 新目录格式和新 schema 由新代码解析，避免旧模块误读（PR #628 的事故）。代价是多一个进程和一次 token 交接。 |
 | daemon 失败降级为 `skipped` | 包升级不会因为共享 daemon 的维护问题回退，避免 hoisted 依赖停在新版本而 CLI 回到旧版本。代价是 update 成功时 daemon 可能还没就绪，要等下一次严格检查发现。 |
 | CLI 根集中在 `index.ts` | 所有命令在一个 commander 程序里注册（`buildProgram`，`src/cli/index.ts:500`），帮助和选项校验一致。代价是 `index.ts` 引用约 26 个 capability 的命令模块，成为单一 SCC 的原因之一（见 §3.3 和 Backlog）。 |
@@ -260,14 +260,14 @@ sequenceDiagram
 | --- | --- |
 | cli-root → primary | `runCandidateRuntimeReconciliation` 调用 `runGlobalRuntimeSetup`（`src/cli/candidate-runtime-reconciliation.ts:67`）；注册 update 与 upgrade |
 | cli-root → archctx-closure | `buildProgram` 调用 `buildArchitectureProjectionCommand`（`src/cli/index.ts:862`） |
-| primary → archctx-closure | `runGlobalRuntimeSetup` 调用 `ensureGlobalArchitectureProjection`（`global-runtime.ts:1502`）；`inspectManagedDaemonRuntime` 调用 `verifyArchctxDaemonRuntime`（`:534`） |
+| primary → archctx-closure | `runGlobalRuntimeSetup` 调用 `configureArchitectureProjection`（`global-runtime.ts:230`、`src/cli/commands/global-runtime/managed-runtime.ts:214-220`） |
 | release-packaging → cli-root | tarball 冒烟安装后运行 `repo-harness` 和 `repo-harness-hook`（`check-tarball-install-smoke.sh:123-124`；shell，无 CodeGraph 边） |
 
 组件到其他 capability 的关系（生成区 §1.4 不显示组件级出向关系）：
 
 | 来源组件 | 目标 capability | 证据 |
 | --- | --- | --- |
-| primary | `hook-adapters` | `installHostAdapters` 调用 `runInstall`（`global-runtime.ts:672`）；install-profile、skill-projection、runtime-host-lock |
+| primary | `hook-adapters` | `installHostAdapters` 调用 `runInstall`（`global-runtime.ts:49-56`）；install-profile、skill-projection、runtime-host-lock |
 | primary | `public-surface.adoption` | `upgrade.ts` 使用 FsTransaction manifest 与 `withTargetLock`；`legacy-inventory.ts` 使用 adoption 指纹 |
 | primary | `workflow-engine.contract-assets` | `syncCrossReviewSkills`（`src/cli/commands/init.ts#syncCrossReviewSkills`） |
 | primary | `task-agent-host` | `legacy-worktree-cleanup.ts` 读取 task session 记录（#1357 S6 的边） |
@@ -278,7 +278,7 @@ CLI 根的扇出是真实的组合根结构，所以如实建模。`index.ts` �
 
 反向边（未声明为关系，记入 Backlog）：
 
-- primary → cli-root：`global-runtime.ts` 从 `doctor.ts` 引用 `compareVersions` 和 `readLatestPackageVersion`（`global-runtime.ts:100`、`:222`、`:568`）。
+- primary → cli-root：`global-runtime/` 从 `doctor.ts` 引用 `compareVersions` 和 `readLatestPackageVersion`（`src/cli/commands/global-runtime/bun-runtime.ts:3`、`src/cli/commands/global-runtime/cli-install.ts:4`）。
 - archctx-closure → primary：`architecture-configuration.ts:8` 只引用类型 `GlobalRuntimeStep`。
 
 ### 3.4 开放问题
