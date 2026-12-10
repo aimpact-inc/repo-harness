@@ -2799,7 +2799,7 @@ test('round 1 PR body evidence accepts the shipped rollback and executed verific
 test('round 1 owner-boundary paths stop a signed PR', () => {
   for (const [path, category] of [
     ['src/effects/evidence/secret-env.ts', 'high_security_uncertain'],
-    ['src/effects/operator/worktree-cleanup-removal.ts', 'high_security_uncertain'],
+    ['src/effects/state/coordination-worktree-topology.ts', 'high_security_uncertain'],
     ['scripts/release-owner-steps.sh', 'deployment_request'],
   ]) {
     const board = replay(mergeReplay({ pulls: secondPass }, { ...AUTOPILOT_ON,
@@ -2953,7 +2953,7 @@ test('round 3 a large hold history uses bounded requests and leaves the unrelate
 });
 
 test('round 3 auto-pilot off keeps the standard tier for parking-only paths; the I1/I2 park paths take two reviews and a deployment path takes one (#3885)', () => {
-  const paths = [['src/effects/evidence/secret-env.ts', true], ['src/effects/operator/worktree-cleanup-removal.ts', true], ['scripts/release-owner-steps.sh', false]] as const;
+  const paths = [['src/effects/evidence/secret-env.ts', true], ['src/effects/host-config/gate.ts', true], ['scripts/release-owner-steps.sh', false]] as const;
   for (const [path, dual] of paths) {
     const board = replay(mergeReplay({ pulls: data => {
       const { pr1491 } = data.repository;

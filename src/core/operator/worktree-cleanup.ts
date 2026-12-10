@@ -3,9 +3,8 @@ import type { JsonValue } from '../evidence/types';
 import { isPublicWorktreeDirectory, WORKTREE_REASONS, type WorktreeView } from '../public-projections/worktrees';
 
 /**
- * Wire shapes of the green worktree cleanup (slice 5.1): the request of
- * `POST /api/v1/worktrees/cleanup` and `rh worktrees clean`, its
- * result, and the selection digest input. Pure, so the browser can import it.
+ * Wire shapes of the green worktree cleanup: the request of
+ * `rh worktrees clean`, its result, and the selection digest input.
  */
 
 export const WORKTREE_CLEANUP_MAX_IDS = 16;
@@ -38,7 +37,7 @@ export function selectionDigestInput(rows: readonly WorktreeDigestRow[]): string
   return canonicalize({ version: 1, items: items as unknown as JsonValue });
 }
 
-/** Closed body without `request_id`. Approval fields belong to the cleanup session (5.2) and are refused here. */
+/** Closed body without `request_id`: only `ids` and `expected_digest`. */
 export function decodeWorktreeCleanupRequest(fields: Readonly<Record<string, unknown>>): WorktreeCleanupRequest {
   if (Object.keys(fields).sort().join(',') !== 'expected_digest,ids') throw new Error('worktree_cleanup_request_invalid');
   const { ids, expected_digest: digest } = fields;

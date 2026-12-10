@@ -32,8 +32,7 @@ return the result schema can accept.
   `writer_family === 'openai'`).
 - A dual head is a diff that touches an I1 or I2 path (the High-list `secrets`
   and `deletion` rows, `src/effects/evidence/secret-env.ts`,
-  `src/effects/host-config/gate.ts`,
-  `src/effects/operator/worktree-cleanup-removal.ts`), a repository-configured
+  `src/effects/host-config/gate.ts`), a repository-configured
   I3 path (server-side auth, row-level security, entitlement or release SQL
   paths named by policy), an observed fix delta since the newest reviewed head
   on such a path, a linked `touches:credentials` issue, or incomplete evidence

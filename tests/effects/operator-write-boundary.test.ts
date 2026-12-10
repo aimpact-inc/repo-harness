@@ -34,8 +34,6 @@ import {
   OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE,
 } from '../../src/effects/operator/seats-settings-route';
 import { OPERATOR_QUOTA_PATH } from '../../src/core/board/quota';
-import { OPERATOR_WORKTREES_CLEANUP_ROUTE } from '../../src/effects/operator/worktree-cleanup';
-import { OPERATOR_WORKTREES_CLEANUP_INVESTIGATION_ROUTE, OPERATOR_WORKTREES_CLEANUP_INVESTIGATION_STATUS_ROUTE } from '../../src/effects/operator/worktree-cleanup-investigation';
 import { OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE, OPERATOR_ADVISOR_MESSAGES_ROUTE, OPERATOR_ADVISOR_TRANSCRIPT_PATH } from '../../src/effects/operator/advisor-seat-route';
 
 /**
@@ -50,7 +48,6 @@ function writeRouteIds(routes: readonly OperatorRouteV1[]): readonly string[] {
 describe('operator structural write boundary', () => {
   test('declares only the admitted write routes and rejects every mutation verb even when mislabeled read-only', () => {
     const admittedWrites = [
-      'worktrees_cleanup', 'worktrees_cleanup_plan', 'worktrees_cleanup_execute', 'worktrees_cleanup_investigation',
       'advisor_seat_messages', 'advisor_boss_commands', 'settings_report_language_write',
       'settings_antigravity_acp_install', 'settings_antigravity_acp_permissions', 'settings_antigravity_acp_tool_activity', 'settings_antigravity_acp_login',
       'repository_documentation_language_write', 'settings_agents_write', 'settings_seats_write',
@@ -84,12 +81,6 @@ describe('operator structural write boundary', () => {
       'runtime_status',
       'dev_activity',
       'repositories',
-      'worktrees',
-      'worktrees_cleanup',
-      'worktrees_cleanup_plan',
-      'worktrees_cleanup_execute',
-      'worktrees_cleanup_investigation',
-      'worktrees_cleanup_investigation_status',
       'setup',
       'bot_access',
       'tests',
@@ -159,10 +150,6 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'settings_seats_write')).toEqual({ id: 'settings_seats_write', method: 'POST', pattern: OPERATOR_SETTINGS_SEATS_ROUTE.source, write: true });
     expect(OPERATOR_ROUTES.find(route => route.id === 'settings_seat_overrides_write')).toEqual({ id: 'settings_seat_overrides_write', method: 'POST', pattern: OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE.source, write: true });
     expect(OPERATOR_ROUTES.find(route => route.id === 'settings_seat_overrides_revoke')).toEqual({ id: 'settings_seat_overrides_revoke', method: 'POST', pattern: OPERATOR_SETTINGS_SEAT_OVERRIDES_REVOKE_ROUTE.source, write: true });
-    expect(OPERATOR_ROUTES.find(route => route.id === 'worktrees_cleanup')).toEqual({ id: 'worktrees_cleanup', method: 'POST', pattern: OPERATOR_WORKTREES_CLEANUP_ROUTE.source, write: true });
-    // The start is a write route; its status is a read of the job record.
-    expect(OPERATOR_ROUTES.find(route => route.id === 'worktrees_cleanup_investigation')).toEqual({ id: 'worktrees_cleanup_investigation', method: 'POST', pattern: OPERATOR_WORKTREES_CLEANUP_INVESTIGATION_ROUTE.source, write: true });
-    expect(OPERATOR_ROUTES.find(route => route.id === 'worktrees_cleanup_investigation_status')).toEqual({ id: 'worktrees_cleanup_investigation_status', method: 'GET', pattern: OPERATOR_WORKTREES_CLEANUP_INVESTIGATION_STATUS_ROUTE.source, write: false });
     expect(patterns.get('architecture_modules')).toBe(OPERATOR_ARCHITECTURE_MODULES_ROUTE.source);
     expect(patterns.get('architecture_module')).toBe(OPERATOR_ARCHITECTURE_MODULE_ROUTE.source);
     expect(patterns.get('architecture_review_prompt')).toBe(OPERATOR_ARCHITECTURE_REVIEW_PROMPT_ROUTE.source);

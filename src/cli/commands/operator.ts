@@ -1,12 +1,11 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { OPERATOR_DEFAULT_HOST, OPERATOR_DEFAULT_MAX_CONCURRENCY, OPERATOR_DEFAULT_PORT, OPERATOR_DEFAULT_TIMEOUT_MS } from '../../core/review/operator-console-port';
-import type { CleanupReviewHost, OperatorServeRawOptions } from './operator-actions';
+import type { OperatorServeRawOptions } from './operator-actions';
 
 const actions = () => import('./operator-actions');
 
-/** Only the guarded cleanup investigation child loads the injected task-agent-host runner. */
-export function buildOperatorCommand(loadReviewHost: () => Promise<CleanupReviewHost> | CleanupReviewHost): Command {
+export function buildOperatorCommand(): Command {
   const operator = new Command('operator').description('Serve the local read-only Human Control Board');
   declareCommandEnvironment(operator
     .command('serve'), 'local')
@@ -23,12 +22,5 @@ export function buildOperatorCommand(loadReviewHost: () => Promise<CleanupReview
     .description('Draw one eraser-diagram block and print its PNG path, or the errors (needs the optional render capability)')
     .argument('<file>', 'File with the block JSON, or - for stdin')
     .action(async (file: string) => (await actions()).diagram(file));
-  // The job child of POST /api/v1/worktrees/cleanup/investigation. Only the operator server starts it.
-  declareCommandEnvironment(operator
-    .command('cleanup-investigation-job', { hidden: true }), 'local')
-    .argument('<session-id>')
-    .argument('<job-id>')
-    .argument('<deadline-ms>')
-    .action(async (sessionId: string, jobId: string, deadlineMs: string) => (await actions()).cleanupInvestigationJob(sessionId, jobId, deadlineMs, await loadReviewHost()));
   return operator;
 }

@@ -1,5 +1,5 @@
 import "../theme/fonts";
-import { mount, signal, Text, View } from "nsh";
+import { mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
 import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
@@ -7,14 +7,9 @@ import {
   RUNTIME_OVERLAY_VERSION,
   type RuntimeOverlay,
 } from "@rh/core/operator/runtime-status";
-import type { WorktreesSnapshot } from "@rh/core/public-projections/worktrees";
-import type { CleanupInvestigationStatus, CleanupPlan } from "@rh/core/operator/worktree-cleanup-plan";
 import { Button } from "../ui";
 import { HomePage } from "../features/home/HomePage";
 import { RepositoriesPage } from "../features/repositories/RepositoriesPage";
-import { CleanupPlanReview } from "../features/worktrees/CleanupPlanReview";
-import type { CleanupPlanPorts } from "../features/worktrees/worktrees-api";
-import { WorktreesPage } from "../features/worktrees/WorktreesPage";
 import { RuntimeBadges } from "../shell/RuntimeBadges";
 
 const REPO_ID = "repo_0123456789abcdef";
@@ -109,7 +104,7 @@ const SAMPLE_DEV_ACTIVITY: DevActivitySnapshotV2 = {
         head_sha: "def5678",
         changed_files: {
           state: "ok",
-          paths: ["app/features/worktrees/WorktreesPage.tsx"],
+          paths: ["app/features/home/HomePage.tsx"],
         },
       },
     },
@@ -127,73 +122,6 @@ const SAMPLE_DEV_ACTIVITY: DevActivitySnapshotV2 = {
   ],
 };
 
-const SAMPLE_WORKTREES: WorktreesSnapshot = {
-  version: 1,
-  status: "ready",
-  collected_at: "2026-12-04T10:00:00.000Z",
-  repositories: [
-    {
-      repository_id: REPO_ID,
-      display_name: "repo-harness",
-      status: "ready",
-      worktrees: [
-        {
-          id: "wt_" + "a".repeat(64),
-          repository_id: REPO_ID,
-          directory: "wt-green-merged",
-          branch: "feat/merged-ok",
-          source: "contract",
-          judgment: "green",
-          reasons: [],
-          size_bytes: 2 * 1024 * 1024,
-          size_observed_at: "2026-12-04T10:00:00.000Z",
-          process_count: 0,
-          dirty_files: 0,
-          ignored_entries: 0,
-          unpushed_commits: 0,
-          merge: "ancestor",
-          record: null,
-        },
-        {
-          id: "wt_" + "b".repeat(64),
-          repository_id: REPO_ID,
-          directory: "wt-yellow-dirty",
-          branch: "feat/wip-branch",
-          source: "manual",
-          judgment: "yellow",
-          reasons: ["dirty"],
-          size_bytes: 1024 * 1024,
-          size_observed_at: "2026-12-04T10:00:00.000Z",
-          process_count: 0,
-          dirty_files: 3,
-          ignored_entries: 0,
-          unpushed_commits: 1,
-          merge: "unmerged",
-          record: null,
-        },
-        {
-          id: "wt_" + "c".repeat(64),
-          repository_id: REPO_ID,
-          directory: "main-checkout",
-          branch: "main",
-          source: "manual",
-          judgment: "red",
-          reasons: ["primary"],
-          size_bytes: 4 * 1024 * 1024,
-          size_observed_at: "2026-12-04T10:00:00.000Z",
-          process_count: 1,
-          dirty_files: 0,
-          ignored_entries: 0,
-          unpushed_commits: 0,
-          merge: "ancestor",
-          record: null,
-        },
-      ],
-    },
-  ],
-  unassigned: [],
-};
-
 const SAMPLE_RUNTIME: RuntimeOverlay = {
   projection_version: RUNTIME_OVERLAY_VERSION,
   status: "unavailable",
@@ -209,88 +137,15 @@ const SAMPLE_RUNTIME: RuntimeOverlay = {
   native_sources: [],
 };
 
-function createPollingTestPorts(onPoll: (count: number) => void): CleanupPlanPorts {
-  const sessionId = "a".repeat(32);
-  const jobId = "b".repeat(32);
-  const item = {
-    worktree: SAMPLE_WORKTREES.repositories[0]!.worktrees[0]!,
-    advice: {
-      recommendation: "keep" as const,
-      reason: "Initial pending advice",
-      evidence: ["clean worktree"],
-      archive: { git: null, private: null },
-    },
-    loss: null,
-    loss_sha256: null,
-    plan_sha256: "d".repeat(64),
-  };
-  const initialPlan: CleanupPlan = {
-    protocol: 1,
-    kind: "operator_worktree_cleanup_plan",
-    session_id: sessionId,
-    items: [item],
-  };
-  const completedPlan: CleanupPlan = {
-    protocol: 1,
-    kind: "operator_worktree_cleanup_plan",
-    session_id: sessionId,
-    items: [
-      {
-        ...item,
-        advice: {
-          recommendation: "delete",
-          reason: "Investigation complete safe delete",
-          evidence: ["merged into main"],
-          archive: { git: null, private: null },
-        },
-        plan_sha256: "e".repeat(64),
-      },
-    ],
-  };
-  const baseJob: Omit<CleanupInvestigationStatus, "state" | "plan"> = {
-    protocol: 1,
-    kind: "operator_worktree_cleanup_investigation",
-    session_id: sessionId,
-    job_id: jobId,
-    started_at: "2026-12-04T10:00:00.000Z",
-    deadline_at: "2026-12-04T10:05:00.000Z",
-    failure: null,
-  };
-  let polls = 0;
-  return {
-    open: async () => ({ state: "ready", plan: initialPlan }),
-    choose: async () => ({ state: "ready", plan: initialPlan }),
-    execute: async () => ({ state: "unreachable" }),
-    investigate: async () => ({
-      state: "investigation",
-      status: { ...baseJob, state: "running", plan: null },
-    }),
-    investigation: async () => {
-      polls += 1;
-      onPoll(polls);
-      if (polls < 3) {
-        return { state: "investigation", status: { ...baseJob, state: "running", plan: null } };
-      }
-      return {
-        state: "investigation",
-        status: { ...baseJob, state: "succeeded", plan: completedPlan },
-      };
-    },
-  };
-}
-
 function Batch3ATestRoot() {
-  const tab = signal<"home" | "worktrees" | "cleanup-review" | "repositories" | "runtime">("home");
+  const tab = signal<"home" | "repositories" | "runtime">("home");
   const homeErrorFirst = signal(true);
-  const worktreesReloaded = signal(0);
-  const investigationPollCount = signal(0);
-  const pollingPorts = createPollingTestPorts((count) => investigationPollCount.set(count));
 
   return (
     <Window id="main" title="Batch 3A Test Harness" titleBar={{ style: "hidden" }}>
       <View class="flex-1 flex-col bg-background">
         <View class="flex-row flex-wrap gap-2 p-3 border-b border-border bg-recessed">
-          {(["home", "worktrees", "cleanup-review", "repositories", "runtime"] as const).map((k) => (
+          {(["home", "repositories", "runtime"] as const).map((k) => (
             <Button
               testID={`switch-${k}`}
               size="sm"
@@ -300,9 +155,6 @@ function Batch3ATestRoot() {
               {k}
             </Button>
           ))}
-          <Text testID="investigation-poll-count" class="text-xs text-muted-foreground">
-            {`polls:${investigationPollCount()}`}
-          </Text>
           <Button
             testID="toggle-home-state"
             size="sm"
@@ -318,30 +170,9 @@ function Batch3ATestRoot() {
             <HomePage
               devActivity={homeErrorFirst() ? null : SAMPLE_DEV_ACTIVITY}
               devActivityError={homeErrorFirst() ? "network_error" : null}
-              worktrees={SAMPLE_WORKTREES}
               origin={null}
               refreshTick={0}
               onNavigate={() => {}}
-            />
-          </If>
-
-          <If when={tab() === "worktrees"}>
-            <WorktreesPage
-              snapshot={SAMPLE_WORKTREES}
-              loading={false}
-              unreachable={false}
-              refreshFailed={false}
-              origin={null}
-              onReload={() => worktreesReloaded.update((n) => n + 1)}
-            />
-          </If>
-
-          <If when={tab() === "cleanup-review"}>
-            <CleanupPlanReview
-              ports={pollingPorts}
-              ids={[SAMPLE_WORKTREES.repositories[0]!.worktrees[0]!.id]}
-              onBack={() => tab.set("worktrees")}
-              pollIntervalMs={15}
             />
           </If>
 

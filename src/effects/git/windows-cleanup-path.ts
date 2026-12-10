@@ -112,7 +112,7 @@ function assertFilename(name: string): void {
     || /^(?:aux|con|nul|prn|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(name)) throw new Error('Windows cleanup filename unsupported');
 }
 
-export class WindowsCleanupPath {
+class WindowsCleanupPath {
   private references = 1;
   constructor(readonly path: string, private readonly handle: Pointer, private readonly parent?: WindowsCleanupPath) {
     if (parent) parent.references++;
@@ -191,7 +191,7 @@ function open(path: string, access: number, parent?: WindowsCleanupPath, attribu
 }
 
 /** Pin each real path component before using a pathname on Windows. */
-export function openWindowsCleanupPath(path: string, access = READ_CONTROL): WindowsCleanupPath {
+function openWindowsCleanupPath(path: string, access = READ_CONTROL): WindowsCleanupPath {
   const root = win32.parse(path).root;
   if (!/^[a-z]:\\$/iu.test(root) || path !== win32.resolve(path) || path.includes('\0')) throw new Error('Windows cleanup requires a canonical local drive path');
   const drive = api().GetDriveTypeW(ptr(wide(root)));
@@ -245,7 +245,7 @@ export function createWindowsCleanupDirectory(path: string, allowExisting = fals
   } finally { parent.close(); }
 }
 
-export function readWindowsCleanupBytes(path: string, privatePath: boolean): Buffer {
+function readWindowsCleanupBytes(path: string, privatePath: boolean): Buffer {
   const file = openWindowsCleanupPath(path);
   try {
     file.owner(privatePath);

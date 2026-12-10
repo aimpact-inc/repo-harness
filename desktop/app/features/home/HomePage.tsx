@@ -4,7 +4,6 @@ import {
   type DevActivityItem,
   type DevActivitySnapshotV2,
 } from "@rh/core/dev-activity/types";
-import type { WorktreesSnapshot } from "@rh/core/public-projections/worktrees";
 import type { WorkspaceLocation } from "../../api/location";
 import {
   ageWords,
@@ -43,7 +42,6 @@ import { CommandLine } from "../../components/CommandLine";
 import { ExternalLink } from "../../components/ExternalLink";
 import { Mascot } from "../../components/Mascot";
 import { StatusMark } from "../../components/StatusMark";
-import { reclaimableSpace, spaceWords } from "../worktrees/worktrees-api";
 
 const WAITING_PREVIEW = 5;
 const CONTINUE_PREVIEW = 4;
@@ -91,12 +89,12 @@ function githubGaps(snapshot: DevActivitySnapshotV2) {
 }
 
 /** One figure of the Today card: its name, its value, a hairline under it. */
-function TodayRow(props: { readonly label: string; readonly value: string; readonly mono?: boolean }) {
+function TodayRow(props: { readonly label: string; readonly value: string }) {
   return (
     <View>
       <View class="flex-row items-baseline justify-between gap-4 py-2">
         <Text class="text-sm text-muted-foreground">{props.label}</Text>
-        <Text class={`shrink text-sm text-strong ${props.mono ? "font-mono" : ""}`}>{props.value}</Text>
+        <Text class="shrink text-sm text-strong">{props.value}</Text>
       </View>
       <Separator />
     </View>
@@ -106,7 +104,6 @@ function TodayRow(props: { readonly label: string; readonly value: string; reado
 export interface HomePageProps {
   readonly devActivity: DevActivitySnapshotV2 | null;
   readonly devActivityError: string | null;
-  readonly worktrees: WorktreesSnapshot | null;
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly onNavigate: (next: WorkspaceLocation) => void;
@@ -444,15 +441,6 @@ export function HomePage(props: HomePageProps) {
                       : repairs() === null
                         ? t("home.today.loading")
                         : t("home.today.repairsCount", { count: repairIssues().length })
-                  }
-                />
-                <TodayRow
-                  label={t("home.today.reclaimable")}
-                  mono
-                  value={
-                    props.worktrees
-                      ? spaceWords(reclaimableSpace(props.worktrees))
-                      : t("home.today.loading")
                   }
                 />
               </Card>

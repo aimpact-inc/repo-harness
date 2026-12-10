@@ -19,7 +19,7 @@ This specification governs the native NSH (`longbridge/nsh` v0.8.1) Operator Des
 | `border` / `hairline` / `input` | `#EAE1CF` / `#F4EEE1` / `#DBCFB6` | `#243042` / `#1C2533` / `#2E3C52` | Structural 1px rules and control outlines |
 | `success` / `success-tint` | `#1F8A5B` / `#E4F2EA` | `#34B37A` / `#152E24` | Healthy checks, passing runs, ready states |
 | `info` / `info-tint` | `#2D5BB8` / `#E8EFFB` | `#6694EE` / `#17243D` | Agent activity (`Codex`), informational notices |
-| `warning` / `warning-tint` | `#D9870A` / `#FBF0DC` | `#E5A93B` / `#332613` | Attention alerts, yellow worktrees, user-gated holds |
+| `warning` / `warning-tint` | `#D9870A` / `#FBF0DC` | `#E5A93B` / `#332613` | Attention alerts, user-gated holds |
 | `destructive` / `danger-tint` | `#DC2626` / `#FBE7E7` | `#F87171` / `#38191B` | Errors, failed gates, red confirmations |
 | `agent-codex` / `agent-claude` | `#2D5BB8` / `#C2592C` | `#6694EE` / `#E88254` | Multi-seat family badges (`Codex` vs `Claude`) |
 | `terminal` / `terminal-foreground` | `#111B27` / `#D8E0EA` | `#0B1018` / `#D8E0EA` | Command snippets and log viewports |
@@ -50,7 +50,7 @@ Sizes are the design system's `type.groups` (`app/theme/tokens.ts` `TYPE`):
 
 - Base spacing step: `4pt` (Tailwind scale `p-1` = 4pt, `p-2` = 8pt, `p-3` = 12pt, `p-4` = 16pt, `p-6` = 24pt).
 - Window minimum size: `920 x 620` pt; default size: `1440 x 900` pt with macOS hidden title bar (`TitleBar` 44pt height clearing traffic lights).
-- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Architecture starts collapsed; each scope's choice is kept on the device): carrot mark + `repo-harness` wordmark (Space Grotesk 700), repository `Select`, 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed, `SidebarGroupLabel` group names, the waiting count on Progress as a `SidebarMenuBadge`, and a footer with the operator status (icon and words), language and theme; switches between `Home`, Work (`Progress`, `Repositories`, `Worktrees`, `Docs`), Setup (`Environment`) and Observe (`Architecture`).
+- Left Navigation Rail: the kit's `Sidebar` under the title bar, `256pt` expanded / `64pt` collapsed (Architecture starts collapsed; each scope's choice is kept on the device): carrot mark + `repo-harness` wordmark (Space Grotesk 700), repository `Select`, 32pt `SidebarMenuButton` rows with 16pt Lucide icons and a `Tooltip` while collapsed, `SidebarGroupLabel` group names, the waiting count on Progress as a `SidebarMenuBadge`, and a footer with the operator status (icon and words), language and theme; switches between `Home`, Work (`Progress`, `Repositories`, `Docs`), Setup (`Environment`) and Observe (`Architecture`).
 - Title bar: one full-width row (`TitleBar`, `52pt`) above the rail and the page. The window is opened with `titleBar: { style: "hidden", height: 52 }`, so the system centers the traffic lights in it; the sidebar toggle (ghost icon button, `panel-left`) sits right after them on the same center line, then the breadcrumb (aligned with the page's left edge while the rail is expanded), then the runtime status and the page actions at the right. The runtime status is one ghost button (status mark and `Runtime`); its `Popover` holds the observation details and, for an hc core below the floor, the repair commands.
 - Radii: `3px` (`xs`, micro tags), `5px` (`sm`, buttons/inputs), `8px` (`md`, nav rows/banners), `12px` (`lg`, cards/dialogs), `18px` (`xl`, hero containers), `full` (status dots/pills).
 
@@ -106,7 +106,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 
 ### Environment and startup motion inventory (`app/features/environment/EnvironmentPage.tsx`, `app/features/setup/SetupSections.tsx`, `app/desktop/StartupErrorView.tsx`, #4110 batch b4)
 
-The Environment page is one `Scroll` with five blocks in this order: runtime (setup checks, hosts, agent settings, Antigravity ACP), seats (seats, subagents, quota), skills and hooks, MCP and notifications, repository settings. Only the runtime and the skills and hooks blocks show the setup read's wait and failure.
+The Environment page is one `Scroll` with six blocks in this order: runtime (setup checks, hosts, agent settings, Antigravity ACP), seats (seats, subagents, quota), skills and hooks, MCP and notifications, repository settings, reclaimable space (one `rh worktrees list` command line; worktree cleanup runs in the terminal). Only the runtime and the skills and hooks blocks show the setup read's wait and failure.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
@@ -160,24 +160,6 @@ The Environment page is one `Scroll` with five blocks in this order: runtime (se
 | Override dialog open and close | `Dialog` (`ModalLayer`) fade of backdrop and panel | No fade (`dialogAnimation()` is `none`) |
 | Launch command copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s) | Identical |
 | Override, limit, fleet and quota badges; unavailable, refused and reload alerts | Instant appearance | Identical |
-
-### Worktrees motion inventory (`app/features/worktrees/`, #4110 b3)
-
-| State change | Tool and tokens | Reduced motion |
-|---|---|---|
-| Row and toolbar buttons (Open in terminal / editor, Clean, Review plan, Retry, Back, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
-| Open in terminal / editor and Clean while the action runs | `Button` `loading`: a `Spinner` before the label, the button disabled | The spinner stops turning |
-| Page load and plan build | `Spinner` with its label | The spinner stops turning |
-| Investigate, Make plan and Run authorized while the write runs | The label changes to its running words (`Starting the agent…`, `Making plan…`, `Running {count} authorized…`); the buttons disable (`disabled:opacity-50`) | Identical |
-| Record and command disclosure on a row | `Button` `ghost` with `expanded`; the chevron swaps (`chevron-right` / `chevron-down`); the panel appears in the same layout pass | Identical |
-| Loss list disclosure in the plan review (files, ignored, commits) | `Collapsible` height reveal; `CollapsibleTrigger` chevron turns (`duration-200`) | No reveal, no turn |
-| Worktree and authorization checkboxes | `Checkbox` `motion.color` | `motion-reduce:transition-none` |
-| Plan choice (keep / delete / archive) | `RadioGroupItem` `motion.color` hover wash | `motion-reduce:transition-none` |
-| Archive destination | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
-| Clean confirmation | `showAlertDialog`: the platform's own sheet | The platform's |
-| Disk bar, judgment and outcome badges, cleanup results, refusal alerts | Instant re-render on the next snapshot or answer; a refusal `Alert` is `live` (announced) | Identical |
-| List and plan review swap (Review plan, Back) | Instant swap inside the page's `Scroll` | Identical |
-| Copy feedback on a command line (`Copy` → `Copied` / `Copy failed`, back after 1.8 s) | Instant label swap; on success, the icon swaps `copy` → `check` | Identical |
 
 ### Home, Repositories, Bot access and Antigravity ACP motion inventory (#4110 b7)
 

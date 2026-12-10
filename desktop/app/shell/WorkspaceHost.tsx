@@ -1,4 +1,4 @@
-import { computed, effect, signal, View } from "nsh";
+import { computed, effect, View } from "nsh";
 import type { OperatorStore } from "../api/client";
 import { createSnapshotLoader } from "../api/observation";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
@@ -8,8 +8,6 @@ import { EnvironmentPage } from "../features/environment/EnvironmentPage";
 import { HomePage } from "../features/home/HomePage";
 import { RepositoriesPage } from "../features/repositories/RepositoriesPage";
 import { fetchSetupSnapshot } from "../features/setup/setup-api";
-import { WorktreesPage } from "../features/worktrees/WorktreesPage";
-import { fetchWorktrees } from "../features/worktrees/worktrees-api";
 
 export interface WorkspaceHostProps {
   readonly store: OperatorStore;
@@ -20,28 +18,12 @@ export interface WorkspaceHostProps {
 
 /**
  * Primary workspace router inside the native NSH shell.
- * Routes all 7 operator workspaces to native NSH components.
+ * Routes all 6 operator workspaces to native NSH components.
  */
 export function WorkspaceHost(props: WorkspaceHostProps) {
   const loc = props.store.location;
   const workspace = computed(() => loc().workspace);
-  const worktreeReloadTick = signal(0);
-
-  const worktreesLoader = createSnapshotLoader((sig) => fetchWorktrees(props.origin!, sig));
   const setupLoader = createSnapshotLoader((sig) => fetchSetupSnapshot(props.origin!, sig));
-
-  effect(() => {
-    const o = props.origin;
-    const ws = workspace();
-    const tick = props.store.refreshTick() + worktreeReloadTick();
-    if (!o) {
-      worktreesLoader.reset();
-      return;
-    }
-    if (ws === "home" || ws === "worktrees") {
-      void worktreesLoader.load(`${o}:${tick}`);
-    }
-  });
 
   effect(() => {
     const o = props.origin;
@@ -81,7 +63,6 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
         <HomePage
           devActivity={props.store.devActivity()}
           devActivityError={props.store.devActivityError()}
-          worktrees={worktreesLoader.data()}
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
           onNavigate={props.store.navigate}
@@ -115,17 +96,6 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
             props.store.selectRepo(repoId);
             if (destination) props.store.navigate(destination);
           }}
-        />
-      </If>
-
-      <If when={workspace() === "worktrees"}>
-        <WorktreesPage
-          snapshot={worktreesLoader.data()}
-          loading={worktreesLoader.state() === "loading"}
-          unreachable={worktreesLoader.state() === "error"}
-          refreshFailed={worktreesLoader.data() !== null && worktreesLoader.error() !== null}
-          origin={props.origin}
-          onReload={() => worktreeReloadTick.update((n) => n + 1)}
         />
       </If>
 

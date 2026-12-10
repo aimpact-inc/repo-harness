@@ -13,7 +13,7 @@ responsibilities:
   - Expose the core worktree lifecycle through internal helpers; guard only worktrees list, clean and path with the operator selection.
   - Publish the registered command manifest through rh commands and check documented command paths against that tree.
   - Compose projection, debt, module and refactor under the architecture-selected rh arch command.
-  - Guard review round, status, close and cancel, herdr, events and the Operator cleanup investigation child with peer-runtime before loading their runtime bodies.
+  - Guard review round, status, close and cancel, herdr and events with peer-runtime before loading their runtime bodies.
   - Run the plugin selection projection and runtime refresh inside one host transaction with configuration restores.
   - Stop each remote-only command on the cloud install profile before its plugin guard and action.
 extensions:

@@ -1,14 +1,6 @@
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import { startDefaultRuntimeService, startRuntimeService } from './runtime-service';
 import { startDevActivityCollector } from '../dev-activity/collector';
-import { startWorktreeCollector } from './worktree-collector';
-import { OPERATOR_WORKTREES_CLEANUP_ROUTE, worktreeCleanupWriteRoute } from './worktree-cleanup';
-import { OPERATOR_WORKTREES_CLEANUP_EXECUTE_ROUTE, OPERATOR_WORKTREES_CLEANUP_PLAN_ROUTE, worktreeCleanupExecuteWriteRoute, worktreeCleanupPlanWriteRoute } from './worktree-cleanup-route';
-import {
-  OPERATOR_WORKTREES_CLEANUP_INVESTIGATION_ROUTE, OPERATOR_WORKTREES_CLEANUP_INVESTIGATION_STATUS_ROUTE, readCleanupInvestigationStatus, worktreeCleanupInvestigationWriteRoute,
-} from './worktree-cleanup-investigation';
-export { runCleanupInvestigationJob, type CleanupReviewHost } from './worktree-cleanup-investigation';
-import { decodeWorktrees, unavailableWorktrees, type WorktreesSnapshot } from '../../core/public-projections/worktrees';
 import { decodeDevActivitySnapshot, unavailableDevActivitySnapshot } from '../../core/dev-activity/decode';
 import { architecturePullRequestsSource } from '../../core/dev-activity/architecture';
 import type { DevActivitySnapshotV2 } from '../../core/dev-activity/types';
@@ -111,7 +103,6 @@ export const OPERATOR_RUNTIME_STATUS_PATH = '/api/v1/runtime/status' as const;
 export const OPERATOR_DEV_ACTIVITY_PATH = '/api/v1/dev-activity' as const;
 /** The registered repositories: the one repository list of the console. */
 export const OPERATOR_REPOSITORIES_PATH = '/api/v1/repositories' as const;
-export const OPERATOR_WORKTREES_PATH = '/api/v1/worktrees' as const;
 export const OPERATOR_SETUP_PATH = '/api/v1/setup' as const;
 export const OPERATOR_BOT_ACCESS_PATH = '/api/v1/bot-access' as const;
 
@@ -132,15 +123,6 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'runtime_status', method: 'GET', pattern: OPERATOR_RUNTIME_STATUS_PATH, write: false }),
   Object.freeze({ id: 'dev_activity', method: 'GET', pattern: OPERATOR_DEV_ACTIVITY_PATH, write: false }),
   Object.freeze({ id: 'repositories', method: 'GET', pattern: OPERATOR_REPOSITORIES_PATH, write: false }),
-  Object.freeze({ id: 'worktrees', method: 'GET', pattern: OPERATOR_WORKTREES_PATH, write: false }),
-  // Removes only green worktrees; the effect runs in a supervised child process.
-  Object.freeze({ id: 'worktrees_cleanup', method: 'POST', pattern: OPERATOR_WORKTREES_CLEANUP_ROUTE.source, write: true }),
-  // Plans and runs the authorized removal of non-green worktrees; both effects run in a supervised child process.
-  Object.freeze({ id: 'worktrees_cleanup_plan', method: 'POST', pattern: OPERATOR_WORKTREES_CLEANUP_PLAN_ROUTE.source, write: true }),
-  Object.freeze({ id: 'worktrees_cleanup_execute', method: 'POST', pattern: OPERATOR_WORKTREES_CLEANUP_EXECUTE_ROUTE.source, write: true }),
-  // Starts the agent investigation of one plan session in a supervised job child; the status route reads its record.
-  Object.freeze({ id: 'worktrees_cleanup_investigation', method: 'POST', pattern: OPERATOR_WORKTREES_CLEANUP_INVESTIGATION_ROUTE.source, write: true }),
-  Object.freeze({ id: 'worktrees_cleanup_investigation_status', method: 'GET', pattern: OPERATOR_WORKTREES_CLEANUP_INVESTIGATION_STATUS_ROUTE.source, write: false }),
   Object.freeze({ id: 'setup', method: 'GET', pattern: OPERATOR_SETUP_PATH, write: false }),
   Object.freeze({ id: 'bot_access', method: 'GET', pattern: OPERATOR_BOT_ACCESS_PATH, write: false }),
   Object.freeze({ id: 'tests', method: 'GET', pattern: OPERATOR_TESTS_ROUTE.source, write: false }),
@@ -205,8 +187,6 @@ export interface OperatorServerOptions {
   readonly read_dev_activity?: () => DevActivitySnapshotV2;
   /** Start the in-process Dev Activity collector (operator serve). Ignored when a cache reader is injected. */
   readonly dev_activity_collector?: boolean;
-  readonly read_worktrees?: () => WorktreesSnapshot;
-  readonly worktree_collector?: boolean;
   /** Setup snapshot cache reader. GET serves only this cache; it never runs setup check. */
   readonly read_setup?: () => SetupSnapshotV2;
   /** Start the in-process setup collector (operator serve). Ignored when a cache reader is injected. */
@@ -425,10 +405,6 @@ export async function startOperatorServer(
     seatsSettingsWriteRoute(options.env),
     seatOverridesWriteRoute(options.env),
     seatOverridesRevokeWriteRoute(options.env),
-    worktreeCleanupWriteRoute(options.env),
-    worktreeCleanupPlanWriteRoute({ env: options.env }),
-    worktreeCleanupExecuteWriteRoute({ env: options.env }),
-    worktreeCleanupInvestigationWriteRoute({ env: options.env, read_quota: options.read_quota }),
     // A client that leaves does not abort a send; only the deadline or the server close does.
     advisorSeatWriteRoute({ admit: run => admitBoardCli(run)?.result ?? null, env: boardEnvironment, send: options.send_advisor }),
     advisorBossCommandWriteRoute({ admit: run => admitBoardCli(run)?.result ?? null, env: boardEnvironment, audit_env: options.env,
@@ -586,18 +562,6 @@ export async function startOperatorServer(
       return;
     }
 
-    if (pathname === OPERATOR_WORKTREES_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Worktrees accepts no query selectors.'), headOnly);
-        return;
-      }
-      let snapshot: WorktreesSnapshot;
-      try { snapshot = decodeWorktrees((options.read_worktrees ?? worktrees?.read ?? unavailableWorktrees)()); }
-      catch { snapshot = unavailableWorktrees(); }
-      sendJson(response, 200, snapshot, headOnly);
-      return;
-    }
-
     if (pathname === OPERATOR_DEV_ACTIVITY_PATH) {
       if (url.search !== '') {
         sendRefusal(request, response, 400, errorBody('invalid_request', 'Dev activity accepts no query selectors.'), headOnly);
@@ -686,21 +650,6 @@ export async function startOperatorServer(
         sendRefusal(request, response, AGENTS_CONFIGURATION_FAILURES[error.code].status,
           errorBody(error.code, error.message, AGENTS_CONFIGURATION_FAILURES[error.code].next_action), headOnly);
       }
-      return;
-    }
-
-    const investigation = OPERATOR_WORKTREES_CLEANUP_INVESTIGATION_STATUS_ROUTE.exec(pathname);
-    if (investigation !== null) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'The investigation status accepts no query selectors.'), headOnly);
-        return;
-      }
-      const status = readCleanupInvestigationStatus({ ...process.env, ...options.env }, investigation[1]!);
-      if (status === null) {
-        sendRefusal(request, response, 404, errorBody('investigation_not_found', 'No investigation of this cleanup session exists.', 'Start an investigation from the plan page.'), headOnly);
-        return;
-      }
-      sendJson(response, 200, status, headOnly);
       return;
     }
 
@@ -1058,7 +1007,6 @@ export async function startOperatorServer(
     ? startTestsCollector({ env: options.env, read_dev_activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot })
     : null;
   const execution = options.execution_collector && !options.read_execution_state ? startExecutionCollector({ env: options.env }) : null;
-  const worktrees = options.worktree_collector && !options.read_worktrees ? startWorktreeCollector({ env: options.env }) : null;
   const architectureMap = options.architecture_map_collector && !options.read_architecture_map
     ? startArchitectureMapCollector({
       env: options.env,
@@ -1091,7 +1039,6 @@ export async function startOperatorServer(
       void diagramRenderer?.close();
       void tests?.close();
       void execution?.close();
-      void worktrees?.close();
       void architectureMap?.close();
       void boardObserver?.close();
       rejectListen(error);
@@ -1119,7 +1066,7 @@ export async function startOperatorServer(
     closed = true;
     runtimeService?.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), diagramRenderer?.close(), tests?.close(), execution?.close(), worktrees?.close(), architectureMap?.close()]);
+      await Promise.all([boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), diagramRenderer?.close(), tests?.close(), execution?.close(), architectureMap?.close()]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

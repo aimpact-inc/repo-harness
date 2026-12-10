@@ -3,6 +3,7 @@ import type { ReportingHost } from "../../api/reads";
 import type { AntigravityAcpStatusV1 } from "@rh/core/operator/antigravity-acp";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
+import { CommandLine } from "../../components/CommandLine";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import { Separator } from "../../ui";
@@ -66,9 +67,12 @@ function EnvironmentBlock(props: {
 }
 
 /**
- * The machine and repository environment on one page, in five blocks:
- * runtime, seats, skills and hooks, MCP and notifications, repository settings.
- * Only the blocks that read the setup snapshot show its wait and failure.
+ * The machine and repository environment on one page, in six blocks:
+ * runtime, seats, skills and hooks, MCP and notifications, repository settings
+ * and reclaimable space. Only the blocks that read the setup snapshot show its
+ * wait and failure. Worktree cleanup runs in the terminal: `rh worktrees list`
+ * prints each worktree's size and the `rh worktrees clean` command of its
+ * green worktrees.
  */
 export function EnvironmentPage(props: EnvironmentPageProps) {
   const sharedSaves = signal(0);
@@ -168,6 +172,10 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
           refreshTick={props.refreshTick}
           initialHosts={props.initialReportingHosts}
         />
+      </EnvironmentBlock>
+
+      <EnvironmentBlock id="reclaimable-space" title="environment.reclaimableSpace">
+        <CommandLine command="rh worktrees list" />
       </EnvironmentBlock>
     </Scroll>
   );

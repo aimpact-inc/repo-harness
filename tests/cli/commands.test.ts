@@ -121,7 +121,7 @@ describe("rh commands", () => {
     expect(environments.get("worktrees notify-merged")).toBe("local");
     expect(environments.get("worktrees start")).toBe("both");
     expect(environments.get("operator serve")).toBe("local");
-    expect(environments.get("operator cleanup-investigation-job")).toBe("local");
+    expect(environments.has("operator cleanup-investigation-job")).toBe(false);
     expect(environments.get("operator diagram")).toBe("both");
     expect(environments.get("arch module list")).toBe("both");
     for (const inlinePath of ["__reconcile-installed-runtime", "doctor", "init", "install", "security scan", "status", "uninstall", "update"]) {

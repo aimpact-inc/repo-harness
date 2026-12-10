@@ -1358,7 +1358,7 @@ describe('human-channel immediate push gating and urgent producers', () => {
     for (const securityFile of [
       'src/effects/evidence/secret-env.ts',
       'src/effects/host-config/gate.ts',
-      'src/effects/operator/worktree-cleanup-removal.ts',
+      'src/effects/state/coordination-worktree-topology.ts',
     ]) {
       const board = makeBoardWithPrFile(securityFile);
       expect(findingTouchesI1OrI2(board, { issues: [], pull_requests: [410] })).toBe(true);

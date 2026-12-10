@@ -8,8 +8,7 @@ prompt, credential read or process start. Run the printed repair: for `all`,
 `rh install --plugins <your plugins>,peer-runtime`. No migration runs.
 The plugin is available on every target; its portal skill installs on Claude
 only. `hc`, the Herdr skill, fleet files, worktree closeout and doctor stay in
-core. The hidden Operator cleanup-investigation job also needs `peer-runtime`;
-the server records `host_failed` when the guard refuses that child.
+core.
 
 ## Peer Harness Collaboration
 

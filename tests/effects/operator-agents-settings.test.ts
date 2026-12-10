@@ -24,9 +24,6 @@ import { seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seat-ro
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-migration';
 import { buildQuotaReport, OPERATOR_QUOTA_PATH, unknownQuotaReading } from '../../src/core/board/quota';
 import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
-import { createCleanupPlan } from '../../src/effects/operator/worktree-cleanup-plan';
-import { startCleanupInvestigation } from '../../src/effects/operator/worktree-cleanup-investigation';
-import { saveCleanupSession } from '../../src/effects/operator/worktree-cleanup-store';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { repoHarnessRepoIdFor, canonicalRepoPath } from '../../src/effects/repo-registry';
 import { renderGlobalRulesBlock, setReportingLanguage } from '../../src/cli/installer/global-context';
@@ -1321,7 +1318,7 @@ describe('seat settings routes', () => {
     expect(readFileSync(operatorAuditPath({ REPO_HARNESS_HOME: harness.harnessHome }), 'utf8')).not.toContain(token);
   });
 
-  test('a held host probe for absent seats keeps operator quota and cleanup investigation off the event loop (#4031)', async () => {
+  test('a held host probe for absent seats keeps operator quota off the event loop (#4031)', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
     const release = join(harness.home, 'release-seat-pool');
     installAgy(harness.home, [{ id: 'gemini-4-neon', efforts: ['xhigh'] }], release);
@@ -1331,55 +1328,14 @@ describe('seat settings routes', () => {
         await Bun.sleep(20);
       }
     };
-    const resetLatch = () => {
-      rmSync(release, { force: true });
-      rmSync(`${release}.held`, { force: true });
-    };
 
-    // 1) GET /api/v1/quota resolves absent seats off-thread so /healthz keeps answering while held.
+    // GET /api/v1/quota resolves absent seats off-thread so /healthz keeps answering while held.
     const pendingQuota = fetch(`${harness.server.url}${OPERATOR_QUOTA_PATH}`);
     await waitHeld();
     expect((await fetch(`${harness.server.url}/healthz`)).status).toBe(200);
     writeFileSync(release, '');
     const quotaResponse = await pendingQuota;
     expect(quotaResponse.status).toBe(200);
-
-    // 2) Cleanup investigation resolves absent seats off-thread and reuses that configuration for exhausted credit checks.
-    resetLatch();
-    const env = { HOME: harness.home, REPO_HARNESS_HOME: harness.harnessHome, PATH: '' };
-    const sessionId = 'a'.repeat(32);
-    const worktreeId = `wt_${'b'.repeat(64)}`;
-    const worktree = {
-      id: worktreeId, repository_id: null, directory: 'wt-demo', branch: 'feat/demo', source: 'manual' as const,
-      judgment: 'yellow' as const, reasons: ['dirty' as const], size_bytes: null, size_observed_at: null,
-      process_count: 0, dirty_files: 1, ignored_entries: 0, unpushed_commits: 0, merge: 'unmerged' as const, record: null,
-    };
-    const plan = createCleanupPlan(sessionId, [{
-      observation: { worktree, loss: null },
-      advice: { recommendation: 'keep', reason: 'The server observed a yellow worktree.', evidence: ['Worktree reason: dirty.'], archive: { git: null, private: null } },
-    }]);
-    saveCleanupSession(env, {
-      plan,
-      items: { [worktreeId]: { target: { repository: harness.home, worktree: join(harness.home, 'wt-demo'), id: worktreeId, kind: 'orphan' }, loss: null } },
-    });
-    const nowMs = Date.now();
-    const pendingCleanup = startCleanupInvestigation(sessionId, {
-      env,
-      read_quota: async () => buildQuotaReport([
-        unknownQuotaReading('claude', 'no capture'),
-        {
-          account: 'chatgpt',
-          source: 'codex_app_server',
-          observed_at: new Date(nowMs).toISOString(),
-          reason: null,
-          windows: [{ window: 'seven_day', window_minutes: 10_080, used_percent: 100, resets_at: Math.floor(nowMs / 1000) + 3600, absent: false, reason: null }],
-        },
-      ], nowMs, 95),
-    });
-    await waitHeld();
-    expect((await fetch(`${harness.server.url}/healthz`)).status).toBe(200);
-    writeFileSync(release, '');
-    await expect(pendingCleanup).rejects.toMatchObject({ code: 'quota_exhausted' });
   });
 
   test('active owner overrides with absent seats apply to the Settings preset seat in readSeatsConfiguration (#4031)', async () => {

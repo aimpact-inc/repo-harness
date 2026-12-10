@@ -56,7 +56,6 @@ test('peer-runtime guards refuse before loading actions and preserve the recorde
     ...['round', 'status', 'close', 'cancel'].map(op => ['review', op, ...f.selectors, ...(op === 'round' ? round : [])]),
     ['herdr', 'notify', 'install'], ['herdr', 'notify', 'start'], ['herdr', 'notify', 'uninstall'],
     ['herdr', 'notify', 'relay', '--home', f.root], ['events', 'install'],
-    ['operator', 'cleanup-investigation-job', 'session', 'job', '1'],
   ];
   for (const selection of [['operator'], 'all'] as const) {
     f.select(['operator'], selection);

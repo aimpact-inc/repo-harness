@@ -4,7 +4,6 @@ export const WORKSPACES = [
   { id: "home", group: null },
   { id: "board", group: "work" },
   { id: "repositories", group: "work" },
-  { id: "worktrees", group: "work" },
   { id: "docs", group: "work" },
   { id: "environment", group: "setup" },
   { id: "architecture", group: "observe" },

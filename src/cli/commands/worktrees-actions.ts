@@ -14,10 +14,10 @@ import { runSetupProcess } from '../../effects/setup/collector';
 import { entries } from '../../effects/state/coordination-worktree-topology';
 
 /**
- * `rh worktrees list|clean|path`: the CLI side of the Worktree page.
- * `clean` runs the same effect and write run as `POST /api/v1/worktrees/cleanup`.
- * `path` serves the desktop shell, which opens a row in a local app; no HTTP
- * response carries a worktree path (operator invariant 7).
+ * `rh worktrees list|clean|path`. `clean` runs the green cleanup effect
+ * through the operator write run. `path` serves the desktop shell, which
+ * opens a row in a local app; no HTTP response carries a worktree path
+ * (operator invariant 7).
  */
 
 export interface WorktreeListOutput {

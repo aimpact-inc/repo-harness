@@ -566,11 +566,7 @@ export function buildProgram(): Command {
   ));
   program.addCommand(buildFleetCommand());
   program.addCommand(buildBotsCommand());
-  const operator = buildOperatorCommand(loadReviewRunner);
-  const investigation = operator.commands.find(command => command.name() === 'cleanup-investigation-job');
-  if (!investigation) throw new Error('operator cleanup-investigation-job is not defined');
-  pluginCommand(investigation, 'peer-runtime', 'operator cleanup-investigation-job');
-  program.addCommand(pluginCommand(operator, 'operator'));
+  program.addCommand(pluginCommand(buildOperatorCommand(), 'operator'));
   const worktrees = buildWorktreesCommand();
   for (const name of ['list', 'clean', 'path']) {
     const command = worktrees.commands.find(candidate => candidate.name() === name);

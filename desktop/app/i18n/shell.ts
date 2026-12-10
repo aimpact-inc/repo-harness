@@ -49,7 +49,6 @@ export const en = {
   'nav.home': 'Home',
   'nav.board': 'Progress',
   'nav.repositories': 'Repositories',
-  'nav.worktrees': 'Worktrees',
   'nav.docs': 'Docs',
 
   'nav.environment': 'Environment',
@@ -57,6 +56,7 @@ export const en = {
   'environment.skillsHooks': 'Skills and hooks',
   'environment.mcpNotify': 'MCP and notifications',
   'environment.repository': 'Repository settings',
+  'environment.reclaimableSpace': 'Reclaimable space',
 
   'nav.architecture': 'Architecture',
   'nav.group.work': 'Work',
@@ -175,7 +175,6 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'nav.home': '首页',
   'nav.board': '进度',
   'nav.repositories': '仓库',
-  'nav.worktrees': 'Worktree',
   'nav.docs': '文档',
 
   'nav.environment': '环境',
@@ -183,6 +182,7 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'environment.skillsHooks': '技能与 hooks',
   'environment.mcpNotify': 'MCP 与通知',
   'environment.repository': '仓库设置',
+  'environment.reclaimableSpace': '可回收空间',
 
   'nav.architecture': '架构',
   'nav.group.work': '工作',

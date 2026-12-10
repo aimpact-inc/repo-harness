@@ -13,7 +13,6 @@ const WORKSPACE_TITLE_KEY: Readonly<Record<Workspace, OperatorMessageKey>> = {
   home: "nav.home",
   board: "nav.board",
   repositories: "nav.repositories",
-  worktrees: "nav.worktrees",
   docs: "nav.docs",
   environment: "nav.environment",
   architecture: "nav.architecture",

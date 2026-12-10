@@ -192,7 +192,7 @@ export function RepositoriesPage(props: RepositoriesPageProps) {
                   </View>
 
                   <View class="flex-row flex-wrap items-center gap-1.5 pl-12">
-                    {(["board", "worktrees", "docs", "architecture"] as const).map((ws) => (
+                    {(["board", "docs", "architecture"] as const).map((ws) => (
                       <Button
                         size="sm"
                         variant="ghost"

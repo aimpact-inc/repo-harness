@@ -16,7 +16,6 @@ import {
   type SeatsSettingsV1,
 } from "@rh/core/board/seats-settings";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
-import type { WorktreeView } from "@rh/core/public-projections/worktrees";
 import { TOOL_CATALOG } from "@rh/core/tools/catalog";
 import { decodeAttention, selectNew } from "./desktop/attention";
 import { formatDiagnosticsText } from "./desktop/StartupErrorView";
@@ -44,7 +43,6 @@ import { officeSetupRows } from "./features/board/OfficeSetupChecklist";
 import { setOptionalSeat, setSeatRuntime, workerDeepStarter } from "./features/board/seats-api";
 import { directoryTree, docsLink } from "./features/docs/docs-api";
 import { orderChecks, skillCell } from "./features/setup/setup-api";
-import { cleanupCommand, formatBytes, selectionDigest } from "./features/worktrees/worktrees-api";
 import { translate } from "./i18n";
 
 const REPO_ID = "repo_0123456789abcdef";
@@ -215,6 +213,14 @@ describe("workspace location round-trip and validation", () => {
     expect(parseWorkspaceLocation("#environment")).toEqual({ workspace: "environment", module: null, item: null });
     expect(workspaceHash({ workspace: "environment", module: null, item: null })).toBe("#environment");
   });
+
+  test("falls back to DEFAULT_LOCATION for the removed Worktrees workspace", () => {
+    for (const fragment of ["#worktrees", "worktrees", "#worktrees/extra", `#worktrees/${"wt_" + "a".repeat(64)}`]) {
+      expect(parseWorkspaceLocation(fragment)).toEqual(DEFAULT_LOCATION);
+    }
+    const ids: readonly string[] = WORKSPACES.map((entry) => entry.id);
+    expect(ids).not.toContain("worktrees");
+  });
 });
 
 describe("desktop attention and diagnostics", () => {
@@ -262,8 +268,8 @@ describe("desktop attention and diagnostics", () => {
     expect(diag).toContain("next_action: Install rh");
     expect(diag).toContain("detail: missing binary");
 
-    expect(translate("en", "nav.worktrees")).toBe("Worktrees");
-    expect(translate("zh", "nav.worktrees")).toBe("Worktree");
+    expect(translate("en", "nav.docs")).toBe("Docs");
+    expect(translate("zh", "nav.docs")).toBe("文档");
     expect(translate("en", "nav.board")).toBe("Progress");
     expect(translate("zh", "nav.board")).toBe("进度");
     expect(translate("en", "age.minutes", { count: 7 })).toBe("7m");
@@ -329,11 +335,12 @@ describe("NSH desktop shell rendering", () => {
     expect(app.texts()).not.toContain("Board");
     expect(app.texts()).toContain("Office");
 
-    await app.press("id:nav-item-worktrees");
-    expect(app.texts()).toContain("Worktrees");
+    expect(app.shows("id:nav-item-worktrees")).toBe(false);
+    await app.press("id:nav-item-docs");
+    expect(app.texts()).toContain("Docs");
 
     await app.press("id:locale-toggle");
-    expect(app.texts()).toContain("Worktree");
+    expect(app.texts()).toContain("文档");
     expect(app.texts()).toContain("工作");
 
     await app.press("id:theme-toggle");
@@ -352,35 +359,6 @@ describe("NSH desktop shell rendering", () => {
   });
 });
 
-describe("worktrees API helpers", () => {
-  test("computes SHA-256 selection digest and CLI clean command cleanly", () => {
-    const sampleRow: WorktreeView = {
-      id: "wt_" + "a".repeat(64),
-      repository_id: "repo_0123456789abcdef",
-      directory: "wt-green-merged",
-      branch: "feat/merged-ok",
-      source: "contract",
-      judgment: "green",
-      reasons: [],
-      size_bytes: 2 * 1024 * 1024,
-      size_observed_at: "2026-12-04T10:00:00.000Z",
-      process_count: 0,
-      dirty_files: 0,
-      ignored_entries: 0,
-      unpushed_commits: 0,
-      merge: "ancestor",
-      record: null,
-    };
-
-    const digest = selectionDigest([sampleRow]);
-    expect(digest).toMatch(/^[a-f0-9]{64}$/);
-    expect(cleanupCommand(sampleRow.id, digest)).toBe(
-      `rh worktrees clean --ids ${sampleRow.id} --expected-digest ${digest}`,
-    );
-    expect(formatBytes(3.3 * 1024 * 1024 * 1024)).toBe("3.3 GB");
-  });
-});
-
 describe("Batch 3A workspaces headless UI", () => {
   test("HomePage reactively transitions from error empty state to ready KPIs", async () => {
     const app = await open("./test-entries/Batch3AEntry.tsx");
@@ -391,42 +369,6 @@ describe("Batch 3A workspaces headless UI", () => {
     await app.press("id:toggle-home-state");
     expect(app.texts()).toContain("PR #101 is ready to merge");
     expect(app.texts()).toContain("Building worktree UI");
-  });
-
-  test("WorktreesPage renders green/yellow/red badges, Open controls, and AlertDialog cancel flow", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-worktrees");
-    expect(app.shows("id:worktrees-page")).toBe(true);
-    expect(app.texts()).toContain("wt-green-merged");
-    expect(app.texts()).toContain("wt-yellow-dirty");
-    expect(app.texts()).toContain("main-checkout");
-
-    const greenId = "wt_" + "a".repeat(64);
-    expect(app.shows(`id:open-worktree-terminal-${greenId}`)).toBe(true);
-    expect(app.shows(`id:open-worktree-editor-${greenId}`)).toBe(true);
-    expect(app.shows("id:clean-worktrees-button")).toBe(true);
-
-    // Cancel AlertDialog confirms destructive prompt is wired without leaving idle error.
-    app.onDialog(() => "Cancel");
-    await app.press("id:clean-worktrees-button");
-    expect(app.dialogs().length).toBe(1);
-    expect(app.dialogs()[0]?.buttons).toContain("Clean 1 selected");
-  });
-
-  test("CleanupPlanReview reschedules investigation polling across repeated running responses", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
-    await app.press("id:switch-cleanup-review");
-    await app.waitFor("id:plan-investigate");
-
-    await app.press("id:plan-investigate");
-    await app.waitUntil(
-      () =>
-        app.texts().includes("polls:3") &&
-        app.texts().some((text) => text.includes("Investigation complete safe delete")),
-      { timeout: 2000 },
-    );
-    expect(app.texts()).toContain("polls:3");
-    expect(app.texts().join(" ")).toContain("Investigation complete safe delete");
   });
 
   test("RepositoriesPage renders cleanly", async () => {
@@ -632,9 +574,11 @@ describe("Batch 3B workspaces headless UI", () => {
     const app = await open("./test-entries/Batch3BEntry.tsx");
     expect(app.shows("id:environment-page")).toBe(true);
     expect(app.texts()).toContain(translate("en", "nav.environment"));
-    for (const block of ["runtime", "seats", "skills-hooks", "mcp-notify", "repository"]) {
+    for (const block of ["runtime", "seats", "skills-hooks", "mcp-notify", "repository", "reclaimable-space"]) {
       expect(app.shows(`id:environment-block-${block}`)).toBe(true);
     }
+    expect(app.texts()).toContain(translate("en", "environment.reclaimableSpace"));
+    expect(app.texts()).toContain("rh worktrees list");
     expect(app.texts()).toContain("Reading configuration (about 20 s)");
     expect(app.shows("id:seats-section")).toBe(true);
     expect(app.shows("id:antigravity-acp-section")).toBe(true);

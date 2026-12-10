@@ -1,5 +1,4 @@
 import { sha256Hex } from '../../core/evidence/sha256';
-import { fileURLToPath } from 'node:url';
 
 import type { JsonValue } from '../../core/evidence/types';
 import {
@@ -16,37 +15,27 @@ import {
 import type { WorktreeView } from '../../core/public-projections/worktrees';
 import { resolveGitCommonDirectory } from '../git/common-directory';
 import { managedWorktreeRoot } from '../git/managed-worktree';
-import { withoutRepositorySelectingGitEnv } from '../git/runner';
 import { worktreeId } from '../git/worktree-record';
 import { worktreeProcesses, type WorktreeProcess } from '../git/worktree-processes';
 import { ExclusiveLockContentionError } from '../locking/exclusive-directory-lock';
 import { readRepoHarnessRegistryStrictSnapshot, type RepoHarnessRegisteredRepo } from '../repo-registry';
-import { runSetupProcess, type SetupProcessRunner } from '../setup/collector';
 import { entries, removeGreenWorktrees, WorktreeNotGreenError } from '../state/coordination-worktree-topology';
 import { registeredWorktreePaths, repositoryWorktreeRow, type WorktreeTopologyEntry } from './worktree-collector-worker';
-import type { OperatorWriteRoute } from './write-channel';
 import { OperatorWriteRefusal, type OperatorWriteOperation } from './write-run';
 
 /**
- * Green worktree cleanup (G24, slice 5.1). `runWorktreeCleanup` is the one
- * effect: the CLI runs it in its own process, and the HTTP route runs it in a
- * supervised child so that sync Git never blocks the serve event loop. Both go
- * through `runOperatorWrite` for the target lock, idempotency and audit.
- * Non-green worktrees are refused; authorized removal comes with the cleanup
- * session (5.2).
+ * Green worktree cleanup of `rh worktrees clean`. `runWorktreeCleanup` is the
+ * one effect; the CLI runs it in its own process through `runOperatorWrite`
+ * for the target lock, idempotency and audit. Non-green worktrees are refused.
  */
 
-export const OPERATOR_WORKTREES_CLEANUP_ROUTE = /^\/api\/v1\/worktrees\/cleanup$/u;
-export const WORKTREE_CLEANUP_CHILD_TIMEOUT_MS = 20_000;
-/** The child stops starting new work this long before the parent kills its process group. */
-const CHILD_DEADLINE_MARGIN_MS = 5_000;
 export const WORKTREE_CLEANUP_CLI_DEADLINE_MS = 60_000;
 
 type RefusalCode = 'digest_changed' | 'in_use' | 'not_approved' | 'inventory_unavailable';
 const REFUSALS: Readonly<Record<RefusalCode, { readonly status: number; readonly message: string; readonly next_action: string }>> = Object.freeze({
   digest_changed: { status: 409, message: 'A selected worktree changed or is no longer listed. Nothing was removed.', next_action: 'Reload the worktree list, select again, then send a new request_id.' },
   in_use: { status: 422, message: 'A selected worktree is in use. Nothing was removed.', next_action: 'Stop the process or session that uses it, reload the list, then send a new request_id.' },
-  not_approved: { status: 422, message: 'A selected worktree is not green. Nothing was removed.', next_action: 'Select only green worktrees. A non-green worktree needs a cleanup session.' },
+  not_approved: { status: 422, message: 'A selected worktree is not green. Nothing was removed.', next_action: 'Select only green worktrees.' },
   inventory_unavailable: { status: 503, message: 'The worktree inventory cannot be read. Nothing was removed.', next_action: 'Check the registered repositories, then send a new request_id.' },
 });
 const refusal = (code: RefusalCode) => new OperatorWriteRefusal(REFUSALS[code].status, code, REFUSALS[code].message, REFUSALS[code].next_action);
@@ -162,7 +151,7 @@ export function runWorktreeCleanup(request: WorktreeCleanupRequest, options: Wor
   return decodeWorktreeCleanupResult({ protocol: 1, kind: 'operator_worktree_cleanup', items: request.ids.map(id => items.get(id)!) });
 }
 
-/** The write operation that both the CLI and the HTTP route pass to `runOperatorWrite`. */
+/** The write operation that the CLI passes to `runOperatorWrite`. */
 export function worktreeCleanupOperation(request: WorktreeCleanupRequest, run: () => Promise<WorktreeCleanupResult>): OperatorWriteOperation {
   return {
     operation: 'worktrees_cleanup',
@@ -170,57 +159,4 @@ export function worktreeCleanupOperation(request: WorktreeCleanupRequest, run: (
     input: request as unknown as JsonValue,
     execute: async () => ({ status: 200, body: decodeWorktreeCleanupResult(await run()) as unknown as JsonValue }),
   };
-}
-
-const CHILD_ENTRY = fileURLToPath(import.meta.url);
-
-/**
- * The child prints a refusal code or a result. A timeout, crash or any other
- * output is not a refusal: the run records `reconcile_required`, and the sweep
- * trash receipts let a later sweep finish an interrupted removal.
- */
-export function decodeWorktreeCleanupChildOutput(stdout: string): WorktreeCleanupResult {
-  const value: unknown = JSON.parse(stdout);
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('worktree cleanup child output is invalid');
-  const output = value as Record<string, unknown>;
-  const keys = Object.keys(output).sort().join(',');
-  if (keys === 'ok,result' && output.ok === true) return decodeWorktreeCleanupResult(output.result);
-  if (keys === 'ok,refusal' && output.ok === false && typeof output.refusal === 'string' && Object.hasOwn(REFUSALS, output.refusal)) throw refusal(output.refusal as RefusalCode);
-  throw new Error('worktree cleanup child output is invalid');
-}
-
-export async function runWorktreeCleanupChild(request: WorktreeCleanupRequest, options: { readonly env?: NodeJS.ProcessEnv; readonly run_process?: SetupProcessRunner; readonly timeout_ms?: number } = {}): Promise<WorktreeCleanupResult> {
-  const timeoutMs = options.timeout_ms ?? WORKTREE_CLEANUP_CHILD_TIMEOUT_MS;
-  const env = withoutRepositorySelectingGitEnv({ ...process.env, ...options.env, GIT_TERMINAL_PROMPT: '0' });
-  // Not aborted on server close: a started removal finishes or meets the process-group deadline.
-  const result = await (options.run_process ?? runSetupProcess)([CHILD_ENTRY, JSON.stringify(request), String(Math.max(1_000, timeoutMs - CHILD_DEADLINE_MARGIN_MS))],
-    { cwd: process.cwd(), env, timeout_ms: timeoutMs, signal: new AbortController().signal, service: 'worktree-cleanup' });
-  if (!result.ok) throw new Error(`worktree cleanup child ${result.code}`);
-  return decodeWorktreeCleanupChildOutput(result.stdout);
-}
-
-/** `POST /api/v1/worktrees/cleanup`: decode, then the shared run with the effect in a child. */
-export function worktreeCleanupWriteRoute(env?: NodeJS.ProcessEnv): OperatorWriteRoute {
-  return {
-    id: 'worktrees_cleanup',
-    path: OPERATOR_WORKTREES_CLEANUP_ROUTE,
-    decode(fields) {
-      const request = decodeWorktreeCleanupRequest(fields);
-      return worktreeCleanupOperation(request, () => runWorktreeCleanupChild(request, { env }));
-    },
-  };
-}
-
-if (import.meta.main) {
-  const request = decodeWorktreeCleanupRequest(JSON.parse(process.argv[2] ?? ''));
-  const deadlineMs = Number(process.argv[3]);
-  if (!Number.isSafeInteger(deadlineMs) || deadlineMs <= 0) throw new Error('worktree cleanup deadline is invalid');
-  let output: unknown;
-  try {
-    output = { ok: true, result: runWorktreeCleanup(request, { env: process.env, caller_cwd: process.cwd(), deadline_ms: deadlineMs }) };
-  } catch (error) {
-    if (!(error instanceof OperatorWriteRefusal)) throw error;
-    output = { ok: false, refusal: error.code };
-  }
-  process.stdout.write(JSON.stringify(output) + '\n', () => process.exit(0));
 }

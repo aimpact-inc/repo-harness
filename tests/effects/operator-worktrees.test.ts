@@ -10,13 +10,12 @@ import { worktreeId, recordWorktree, readWorktreeRecord, endWorktreeRecord } fro
 import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
 import { decodeWorktrees } from '../../src/core/public-projections/worktrees';
 import { collectRepositoryWorktrees, registeredWorktreePaths, repositoryWorktreeRow } from '../../src/effects/operator/worktree-collector-worker';
-import { startWorktreeCollector } from '../../src/effects/operator/worktree-collector';
 import { collectOrphanWorktrees } from '../../src/effects/operator/worktree-orphans-worker';
 import { repoHarnessRepoIdFor, type RepoHarnessRegisteredRepo } from '../../src/effects/repo-registry';
 import * as processProbe from '../../src/effects/git/worktree-processes';
 import { classifyWindowsOpenFailure, readWindowsDirectoryAncestry, worktreeProcesses, type LinuxWorktreeProcessProbe, type WindowsDirectoryAncestry, type WindowsProcessInspection, type WindowsWorktreeProcessProbe } from '../../src/effects/git/worktree-processes';
 import { decodeWorktreeCleanupRequest, decodeWorktreeCleanupResult, worktreeDigestRow } from '../../src/core/operator/worktree-cleanup';
-import { decodeWorktreeCleanupChildOutput, runWorktreeCleanup, selectionDigest, type WorktreeProcessProbe } from '../../src/effects/operator/worktree-cleanup';
+import { runWorktreeCleanup, selectionDigest, type WorktreeProcessProbe } from '../../src/effects/operator/worktree-cleanup';
 import { OperatorWriteRefusal } from '../../src/effects/operator/write-run';
 
 // /proc/self/mountinfo lines as Linux prints them (proc_show_options writes the hidepid super option).
@@ -499,20 +498,6 @@ describe('read-only worktree judgment and lifecycle', () => {
       expect(JSON.stringify(result.snapshot)).not.toContain(f.parent);
     } finally { f.cleanup(); }
   });
-
-  test('collector GET reads are inert and failed probes are unavailable', async () => {
-    const f = fixture();
-    let calls = 0;
-    try {
-      writeFileSync(join(f.home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [f.repo] }));
-      const collector = startWorktreeCollector({ env: f.env, interval_ms: 60_000, run_process: async () => { calls++; return { ok: false, code: 'timeout' }; } });
-      try {
-        await collector.settled();
-        for (let index = 0; index < 5; index++) expect(collector.read()).toMatchObject({ status: 'partial', repositories: [{ status: 'unavailable', worktrees: [] }] });
-        expect(calls).toBe(2);
-      } finally { await collector.close(); }
-    } finally { f.cleanup(); }
-  });
 });
 
 /** A registered fixture whose `repo-wt-feature` row is green, with the effect bound to it. */
@@ -645,7 +630,7 @@ describe('green worktree cleanup effect', () => {
     } finally { f.cleanup(); }
   });
 
-  test('the request and child output decoders are closed', () => {
+  test('the request and result decoders are closed', () => {
     const id = `wt_${'a'.repeat(64)}`, other = `wt_${'b'.repeat(64)}`, digest = 'c'.repeat(64);
     expect(decodeWorktreeCleanupRequest({ ids: [other, id], expected_digest: digest })).toEqual({ ids: [id, other], expected_digest: digest });
     for (const fields of [
@@ -658,12 +643,8 @@ describe('green worktree cleanup effect', () => {
       { ids: [id], expected_digest: digest.toUpperCase() },
     ]) expect(() => decodeWorktreeCleanupRequest(fields)).toThrow('worktree_cleanup_request_invalid');
     const item = { id, repository_id: 'repo_0123456789abcdef', directory: 'repo-wt-feature', outcome: 'removed', reason: null };
-    expect(decodeWorktreeCleanupChildOutput(JSON.stringify({ ok: true, result: { protocol: 1, kind: 'operator_worktree_cleanup', items: [item] } })).items).toEqual([item as never]);
-    expect(() => decodeWorktreeCleanupChildOutput(JSON.stringify({ ok: false, refusal: 'in_use' }))).toThrow(OperatorWriteRefusal);
-    for (const output of [{ ok: false, refusal: 'reconcile_required' }, { ok: true, result: { protocol: 1, kind: 'operator_worktree_cleanup', items: [{ ...item, directory: '/tmp/private' }] } }, { ok: true }]) {
-      expect(() => decodeWorktreeCleanupChildOutput(JSON.stringify(output))).toThrow(Error);
-      try { decodeWorktreeCleanupChildOutput(JSON.stringify(output)); } catch (error) { expect(error).not.toBeInstanceOf(OperatorWriteRefusal); }
-    }
+    expect(decodeWorktreeCleanupResult({ protocol: 1, kind: 'operator_worktree_cleanup', items: [item] }).items).toEqual([item as never]);
+    expect(() => decodeWorktreeCleanupResult({ protocol: 1, kind: 'operator_worktree_cleanup', items: [{ ...item, directory: '/tmp/private' }] })).toThrow('worktree_cleanup_result_invalid');
     expect(() => decodeWorktreeCleanupResult({ protocol: 1, kind: 'operator_worktree_cleanup', items: [{ ...item, outcome: 'skipped', reason: 'stale' }] })).toThrow('worktree_cleanup_result_invalid');
   });
 });

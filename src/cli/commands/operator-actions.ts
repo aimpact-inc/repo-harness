@@ -30,8 +30,7 @@ import {
 import type { OperatorAntigravityAcpAdapter } from '../../effects/operator/antigravity-acp-route';
 import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../effects/locking/runtime-transaction-lock';
 import { ExclusiveLockContentionError } from '../../effects/locking/exclusive-directory-lock';
-import { OPERATOR_SERVER_PROTOCOL, OperatorServerError, runCleanupInvestigationJob, startOperatorServer, type CleanupReviewHost, type OperatorLanguageSettingsAdapter, type OperatorServerOptions } from '../../effects/operator/server';
-export type { CleanupReviewHost } from '../../effects/operator/server';
+import { OPERATOR_SERVER_PROTOCOL, OperatorServerError, startOperatorServer, type OperatorLanguageSettingsAdapter, type OperatorServerOptions } from '../../effects/operator/server';
 import { OPERATOR_DEFAULT_HOST, OPERATOR_DEFAULT_MAX_CONCURRENCY, OPERATOR_DEFAULT_PORT, OPERATOR_DEFAULT_TIMEOUT_MS } from '../../core/review/operator-console-port';
 
 export interface OperatorServeRawOptions {
@@ -498,7 +497,6 @@ export async function runOperatorServe(options: OperatorServeOptions): Promise<v
     docs_collector: true,
     tests_collector: true,
     execution_collector: true,
-    worktree_collector: true,
     architecture_map_collector: true,
   });
   process.stdout.write(`${JSON.stringify({ url: server.url, write_token: server.write_token, protocol: OPERATOR_SERVER_PROTOCOL })}\n`);
@@ -541,10 +539,6 @@ export async function serve(raw: OperatorServeRawOptions): Promise<void> {
   } catch (error) {
     outputOperatorError(error);
   }
-}
-
-export async function cleanupInvestigationJob(sessionId: string, jobId: string, deadlineMs: string, reviewHost: CleanupReviewHost): Promise<void> {
-  await runCleanupInvestigationJob(sessionId, jobId, Number(deadlineMs), reviewHost);
 }
 
 type RenderPassFn = (options: RenderPassOptions) => Promise<RenderPassResult>;

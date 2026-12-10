@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
-import { taskReviewRunner } from '../../src/effects/review-runner/task-review-runner';
 import type { PluginId } from '../../src/core/skill-surface/plugin-manifest';
 import { MODULE_ID, MODULE_DOC, MODULE_NODE, moduleRepository, fixtureYaml, fixtureWrite, fixtureCommit, fixtureGit, isNativeExportGitRead } from '../helpers/module-repository';
 import { createHash, randomUUID } from 'node:crypto';
@@ -21,7 +20,6 @@ import type { ArchctxProcessResult } from '../../src/core/architecture/contracts
 import { resolveCompatibleNodeRuntime } from '../../src/effects/architecture/archctx-provider';
 import { ARCHITECTURE_FAILURES } from '../../src/core/operator/architecture';
 import { unavailableDevActivitySnapshot } from '../../src/core/dev-activity/decode';
-import { unavailableWorktrees, type WorktreesSnapshot } from '../../src/core/public-projections/worktrees';
 import type { DevActivitySnapshotV2 } from '../../src/core/dev-activity/types';
 import { unavailableSetupSnapshot } from '../../src/core/setup/decode';
 import { projectSetupSnapshot } from '../../src/core/setup/projection';
@@ -57,20 +55,9 @@ import { acquireRuntimeTransactionLock, globalRuntimeScope } from '../../src/eff
 import { tmpWorkspace } from '../helpers/repo-fixture';
 import { decodeArchitectureMapRefusal, projectArchitectureMap, type ArchitectureMapV1, type ArchitecturePullRequestsSource } from '../../src/core/operator/architecture-map';
 import { startArchitectureMapCollector, type ArchitectureMapRepositoryCache } from '../../src/effects/operator/architecture-map-collector';
-import { worktreeDigestRow } from '../../src/core/operator/worktree-cleanup';
-import { worktreeId } from '../../src/effects/git/worktree-record';
-import { resolveGitCommonDirectory } from '../../src/effects/git/common-directory';
-import { registeredWorktreePaths, repositoryWorktreeRow } from '../../src/effects/operator/worktree-collector-worker';
-import { entries as worktreeEntries } from '../../src/effects/state/coordination-worktree-topology';
-import { decodeWorktreeCleanupRequest } from '../../src/core/operator/worktree-cleanup';
-import { OPERATOR_WORKTREES_CLEANUP_ROUTE, runWorktreeCleanupChild, selectionDigest, worktreeCleanupOperation } from '../../src/effects/operator/worktree-cleanup';
-import { runSetupProcess } from '../../src/effects/setup/collector';
-import type { OperatorWriteRoute } from '../../src/effects/operator/write-channel';
 import { OPERATOR_RECONCILE_ACTION, operatorWriteBinding, runOperatorWrite } from '../../src/effects/operator/write-run';
 import { advisorBossCommandWriteRoute } from '../../src/effects/operator/advisor-seat-route';
-import { controlledWorktreeProcessPreload } from '../helpers/controlled-worktree-processes';
 import { fakeHc } from '../helpers/fake-hc';
-import { collectRepositoryWorktrees } from '../../src/effects/operator/worktree-collector-worker';
 
 describe('Antigravity ACP CLI adapter', () => {
   async function acpServer(profile: 'custom' | 'default' = 'custom') {
@@ -483,7 +470,7 @@ describe('operator serve command and HTTP boundary', () => {
     expect(() => parseOperatorServeOptions({ port: '65536' })).toThrow('port');
     expect(() => parseOperatorServeOptions({ timeoutMs: '999' })).toThrow('timeout-ms');
     expect(parseOperatorServeOptions({ exitOnStdinClose: true }).exit_on_stdin_close).toBe(true);
-    expect(buildOperatorCommand(() => taskReviewRunner).name()).toBe('operator');
+    expect(buildOperatorCommand().name()).toBe('operator');
   });
 
   test('the operator selection gates operator, worktrees and catch-up and the Operator code load', () => {
@@ -519,7 +506,6 @@ describe('operator serve command and HTTP boundary', () => {
       ];
       const commands: [string, string[]][] = [
         ['operator', ['operator', 'serve', '--port', '0']],
-        ['operator', ['operator', 'cleanup-investigation-job', 'a', 'b', '1']],
         // The operator gate is on the subcommand: `rh worktrees` is core and its lifecycle subcommands need no plugin.
         ['worktrees list', ['worktrees', 'list']],
         ['catch-up', ['catch-up', '--json']],
@@ -685,22 +671,6 @@ describe('operator serve command and HTTP boundary', () => {
     } finally { await server.close(); }
   });
 
-  test('worktree route reads only its cache and rejects private or write payloads', async () => {
-    let reads = 0;
-    let current: unknown = { ...unavailableWorktrees(), status: 'ready', collected_at: '2026-10-27T00:00:00.000Z' };
-    const server = await startOperatorServer({ port: 0, worktree_collector: true,
-      read_worktrees: () => { reads++; return current as WorktreesSnapshot; } });
-    try {
-      expect(await (await fetch(`${server.url}/api/v1/worktrees`)).json()).toEqual(current);
-      expect((await fetch(`${server.url}/api/v1/worktrees`, { method: 'HEAD' })).status).toBe(200);
-      expect((await fetch(`${server.url}/api/v1/worktrees?path=/tmp/private`)).status).toBe(400);
-      expect((await fetch(`${server.url}/api/v1/worktrees`, { method: 'POST', headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(405);
-      expect(reads).toBe(2);
-      current = { ...unavailableWorktrees(), path: '/tmp/private' };
-      expect(await (await fetch(`${server.url}/api/v1/worktrees`)).json()).toEqual(unavailableWorktrees());
-    } finally { await server.close(); }
-  });
-
   test('serves only the Dev Activity cache on GET and starts the collector only on request', async () => {
     let reads = 0;
     const ready: DevActivitySnapshotV2 = { ...unavailableDevActivitySnapshot(), status: 'ready', collected_at: '2026-10-10T00:00:00.000Z', unreadable_registrations: 3 };
@@ -830,13 +800,15 @@ describe('operator serve command and HTTP boundary', () => {
       for (const site of ['cross-site', 'same-site']) expect((await get(path, { headers: { 'Sec-Fetch-Site': site } })).status).toBe(403);
       expect((await get(path, { method: 'POST', headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(405);
 
-      // The CLI inventory, rules, notify status and Bot reviews routes are gone: a GET is a missing API route and a POST is refused.
-      for (const removed of ['/api/v1/cli-inventory', '/api/v1/repositories/repo-a/rules', '/api/v1/notify/status', '/api/v1/bot-reviews']) {
+      // The CLI inventory, rules, notify status, Bot reviews and worktree routes are gone: a GET is a missing API route and a POST is refused.
+      for (const removed of ['/api/v1/cli-inventory', '/api/v1/repositories/repo-a/rules', '/api/v1/notify/status', '/api/v1/bot-reviews',
+        '/api/v1/worktrees', `/api/v1/worktrees/cleanup/investigation/${'a'.repeat(32)}`]) {
         const missing = await get(removed);
         expect(missing.status).toBe(404);
         expect(await missing.json()).toMatchObject({ error: { code: 'not_found' } });
       }
-      for (const removed of ['/api/v1/repositories/repo-a/rules/promotions', '/api/v1/repositories/repo-a/rules/promotions/reconcile']) {
+      for (const removed of ['/api/v1/repositories/repo-a/rules/promotions', '/api/v1/repositories/repo-a/rules/promotions/reconcile',
+        '/api/v1/worktrees/cleanup', '/api/v1/worktrees/cleanup/plan', '/api/v1/worktrees/cleanup/execute', '/api/v1/worktrees/cleanup/investigation']) {
         expect((await get(removed, { method: 'POST', headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(405);
       }
       expect(spawnSpy).not.toHaveBeenCalled();
@@ -2011,122 +1983,6 @@ describe('architecture map', () => {
     } finally {
       for (const root of roots) rmSync(root, { recursive: true, force: true });
       rmSync(registry.home, { recursive: true, force: true });
-    }
-  });
-});
-
-describe('worktree cleanup write route', () => {
-  /** A registered repository with a green `repo-wt-feature` and a server whose page hands out the write token. */
-  async function cleanupServer(extraEnv: NodeJS.ProcessEnv = {}, writeRoutes: (env: NodeJS.ProcessEnv) => readonly OperatorWriteRoute[] = () => []) {
-    const parent = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-operator-cleanup-')));
-    const main = join(parent, 'repo'), root = join(parent, 'managed'), home = join(parent, 'home'), ui = join(parent, 'ui');
-    for (const directory of [main, root, home, ui]) mkdirSync(directory);
-    writeFileSync(join(ui, 'index.html'), '<!doctype html><main>operator</main>');
-    const git = (cwd: string, ...args: string[]) => {
-      const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], { cwd, encoding: 'utf8' });
-      if (result.status) throw new Error(result.stderr);
-      return result.stdout.trim();
-    };
-    git(main, 'init', '--quiet', '-b', 'main');
-    writeFileSync(join(main, '.gitignore'), '.env\n'); git(main, 'add', '-A'); git(main, 'commit', '--quiet', '-m', 'base');
-    const tree = join(root, 'repo-wt-feature');
-    git(main, 'worktree', 'add', '--quiet', '-b', 'feature', tree);
-    writeFileSync(join(tree, 'feature.txt'), 'feature'); git(tree, 'add', '-A'); git(tree, 'commit', '--quiet', '-m', 'feature');
-    git(main, 'update-ref', 'refs/remotes/origin/main', git(tree, 'rev-parse', 'HEAD'));
-    const repo = { id: repoHarnessRepoIdFor(main), path: main, accessMode: 'read_only' as const, source: 'adopt' as const, registeredAt: '2026-10-28T00:00:00.000Z', lastSeenAt: '2026-10-28T00:00:00.000Z' };
-    writeFileSync(join(home, 'registered-repos.json'), JSON.stringify({ version: 1, authorizationRevision: 1, repos: [repo] }));
-    const env = { REPO_HARNESS_HOME: home, REPO_HARNESS_WORKTREE_ROOT: root, ...extraEnv };
-    const server = await startOperatorServer({ port: 0, env, write_routes: writeRoutes(env) });
-    const post = (body: unknown) => fetch(`${server.url}/api/v1/worktrees/cleanup`, { method: 'POST', body: JSON.stringify(body),
-      headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': server.write_token } });
-    const audit = () => readFileSync(join(home, 'operator/audit.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
-    return { parent, main, root, tree, repo, env, server, post, audit, close: async () => { await server.close(); rmSync(parent, { recursive: true, force: true }); } };
-  }
-
-  function cleanupRows(f: Awaited<ReturnType<typeof cleanupServer>>) {
-    const rows = collectRepositoryWorktrees(f.repo, {}, { ...process.env, ...f.env }).snapshot.repositories[0]!.worktrees;
-    const row = (directory: string) => rows.find(item => item.directory === directory)!;
-    return { row, digest: (directory: string) => selectionDigest([worktreeDigestRow(row(directory))]) };
-  }
-  /**
-   * The production decoder, operation and child entry, with the controlled
-   * process inventory (#1128) preloaded into the real supervised child. The
-   * server replaces the production binding with the same id (tests only).
-   */
-  const controlledCleanupRoute = (env: NodeJS.ProcessEnv): OperatorWriteRoute => ({
-    id: 'worktrees_cleanup',
-    path: OPERATOR_WORKTREES_CLEANUP_ROUTE,
-    decode(fields) {
-      const request = decodeWorktreeCleanupRequest(fields);
-      return worktreeCleanupOperation(request, () => runWorktreeCleanupChild(request, {
-        env, run_process: (argv, options) => runSetupProcess(['--preload', controlledWorktreeProcessPreload, ...argv], options),
-      }));
-    },
-  });
-
-  // POSIX only: trash ownership needs a uid, and the hold uses a shell script as Git.
-  test.skipIf(process.platform === 'win32')('refuses a yellow worktree through the child effect, audits it, and answers GET with 405', async () => {
-    const f = await cleanupServer();
-    try {
-      const other = join(f.root, 'repo-wt-other');
-      spawnSync('git', ['worktree', 'add', '--quiet', '-b', 'other', other, 'feature'], { cwd: f.main });
-      writeFileSync(join(other, '.env'), 'private');
-      const { row, digest } = cleanupRows(f);
-      expect(row('repo-wt-other').judgment).toBe('yellow');
-      const refused = await f.post({ request_id: '123e4567-e89b-42d3-a456-426614174101', ids: [row('repo-wt-other').id], expected_digest: digest('repo-wt-other') });
-      expect(refused.status).toBe(422);
-      expect((await refused.json()).error.code).toBe('not_approved');
-      expect(existsSync(other) && existsSync(f.tree)).toBe(true);
-      expect(f.audit().map(record => [record.phase, record.status ?? record.operation])).toEqual([['intent', 'worktrees_cleanup'], ['result', 422]]);
-      expect(readFileSync(join(f.env.REPO_HARNESS_HOME!, 'operator/audit.jsonl'), 'utf8')).not.toContain(f.parent);
-      expect((await fetch(`${f.server.url}/api/v1/worktrees/cleanup`)).status).toBe(405);
-    } finally { await f.close(); }
-  });
-
-  test.skipIf(process.platform === 'win32')('removes a green worktree through the child effect and audits it', async () => {
-    const f = await cleanupServer({}, env => [controlledCleanupRoute(env)]);
-    try {
-      // The row the page shows, built with the same empty inventory as the child.
-      const common = resolveGitCommonDirectory(f.main);
-      const found = registeredWorktreePaths(worktreeEntries(f.main)).find(item => item.path === realpathSync(f.tree))!;
-      const green = repositoryWorktreeRow({ repo: f.repo, common, managed_root: realpathSync(f.root), id: worktreeId(common, found.path), path: found.path, entry: found.entry,
-        size_bytes: null, size_observed_at: null, caller_cwd: null, env: { ...process.env, ...f.env }, deadline: Date.now() + 10_000, processes: [] });
-      expect(green.judgment).toBe('green');
-      const removed = await f.post({ request_id: '123e4567-e89b-42d3-a456-426614174102', ids: [green.id], expected_digest: selectionDigest([worktreeDigestRow(green)]) });
-      expect(removed.status).toBe(200);
-      expect(await removed.json()).toEqual({ protocol: 1, kind: 'operator_worktree_cleanup', items: [
-        { id: green.id, repository_id: f.repo.id, directory: 'repo-wt-feature', outcome: 'removed', reason: null },
-      ] });
-      expect(existsSync(f.tree)).toBe(false);
-      expect(f.audit().map(record => [record.phase, record.status ?? record.operation])).toEqual([['intent', 'worktrees_cleanup'], ['result', 200]]);
-    } finally { await f.close(); }
-  });
-
-  test.skipIf(process.platform === 'win32')('a GET completes while a cleanup child is held in Git', async () => {
-    const hold = realpathSync(mkdtempSync(join(tmpdir(), 'repo-harness-operator-cleanup-hold-')));
-    const marker = join(hold, 'entered'), release = join(hold, 'release'), fakeGit = join(hold, 'git');
-    const realGit = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
-    writeFileSync(fakeGit, `#!/bin/sh\n: > '${marker}'\nwhile [ ! -e '${release}' ]; do sleep 0.05; done\nexec '${realGit}' "$@"\n`);
-    chmodSync(fakeGit, 0o755);
-    const f = await cleanupServer({ REPO_HARNESS_GIT_BIN: fakeGit });
-    try {
-      let settled = false;
-      const pending = f.post({ request_id: '123e4567-e89b-42d3-a456-426614174103', ids: [`wt_${'0'.repeat(64)}`], expected_digest: '0'.repeat(64) })
-        .then(response => { settled = true; return response; });
-      await waitFor(() => existsSync(marker), 'the cleanup child did not reach Git', 1_500);
-      const started = Date.now();
-      expect((await fetch(`${f.server.url}/healthz`)).status).toBe(200);
-      expect((await fetch(`${f.server.url}/api/v1/worktrees`)).status).toBe(200);
-      expect(Date.now() - started).toBeLessThan(2_000);
-      expect(settled).toBe(false);
-      writeFileSync(release, '');
-      const response = await pending;
-      expect(response.status).toBe(409);
-      expect((await response.json()).error.code).toBe('digest_changed');
-    } finally {
-      writeFileSync(release, '');
-      await f.close();
-      rmSync(hold, { recursive: true, force: true });
     }
   });
 });

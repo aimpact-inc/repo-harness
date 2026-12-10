@@ -23,7 +23,6 @@ export const en = {
   'home.today.unavailable': 'Unavailable',
   'home.today.truncated': 'more merged PRs than one query reads in {repositories}',
   'home.today.partial': 'repos without data: {count}',
-  'home.today.reclaimable': 'Reclaimable',
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
@@ -51,5 +50,4 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'home.today.unavailable': '不可用',
   'home.today.truncated': '{repositories} 的已合并 PR 超出单次查询上限',
   'home.today.partial': '缺 {count} 个仓库的数据',
-  'home.today.reclaimable': '可回收',
 };

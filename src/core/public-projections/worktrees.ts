@@ -37,10 +37,9 @@ export interface WorktreesSnapshot {
   repositories: { repository_id: string; display_name: string; status: 'ready' | 'unavailable'; worktrees: WorktreeView[] }[];
   unassigned: WorktreeView[];
 }
-export const unavailableWorktrees = (): WorktreesSnapshot => ({ version: 1, status: 'unavailable', collected_at: null, repositories: [], unassigned: [] });
 
 /** Bounded public text: no control character, backslash or absolute path. */
-export const isPublicWorktreeText = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 1024 && !/[\x00-\x1f\x7f]/u.test(v) && isPublicDevActivityText(v) && !v.includes('\\');
+const isPublicWorktreeText = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= 1024 && !/[\x00-\x1f\x7f]/u.test(v) && isPublicDevActivityText(v) && !v.includes('\\');
 /** A worktree directory basename that passed `isPublicWorktreeText`. */
 export const isPublicWorktreeDirectory = (v: unknown): v is string => isPublicWorktreeText(v) && !v.includes('/') && !['.', '..'].includes(v);
 

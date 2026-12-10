@@ -16,5 +16,3 @@ responsibilities:
 source:
   include:
     - "src/core/operator/**"
-  exclude:
-    - "src/core/operator/worktree-cleanup-observation.ts"
