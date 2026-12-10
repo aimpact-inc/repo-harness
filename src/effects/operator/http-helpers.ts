@@ -129,6 +129,6 @@ export function expectedRequestAuthority(host: OperatorServerHost, request: Inco
 
 /** HTTP status for an architecture read failure code. */
 export function architectureStatus(code: string): number {
-  return code === 'timeout' ? 504 : code.endsWith('_not_found') ? 404 : code === 'invalid_request' || code === 'shard_out_of_range' ? 400
-    : code === 'worktree_changed_during_read' ? 409 : code === 'unavailable' || code === 'busy' ? 503 : 422;
+  return code === 'timeout' ? 504 : code.endsWith('_not_found') ? 404 : code === 'invalid_request' ? 400
+    : code === 'unavailable' || code === 'busy' ? 503 : 422;
 }

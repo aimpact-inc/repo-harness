@@ -10,7 +10,7 @@ import { routePath, type Point, type PlacedScene, type SceneBox, type SceneRoute
 export interface SceneLegendEntry {
   readonly key: string;
   readonly text: string;
-  readonly swatch: "line" | "dashed" | "undeclared" | "external" | "writer" | "reader" | "point" | "success" | "error" | "box" | "text" | "added" | "removed" | "renamed" | "inside";
+  readonly swatch: "line" | "dashed" | "undeclared" | "external" | "success" | "error" | "box" | "text" | "added" | "removed" | "renamed" | "inside";
   readonly sampleText?: string;
 }
 
@@ -32,10 +32,6 @@ export interface SceneBoxVisual {
     | "lifeline"
     | "fragment"
     | "terminal"
-    | "topology-box"
-    | "topology-namespace"
-    | "topology-mount"
-    | "topology-member"
     | "history-node"
     | "history-group";
   readonly selection: string | null;
@@ -44,7 +40,7 @@ export interface SceneBoxVisual {
   readonly badge?: string | null;
   readonly mark?: MapMark | null;
   readonly slots?: readonly SceneBoxSlot[];
-  readonly tone?: "danger" | "change" | "info" | "ok" | "neutral" | "muted" | "writer" | "reader" | "point" | "success" | "error" | null;
+  readonly tone?: "danger" | "change" | "info" | "ok" | "neutral" | "muted" | "success" | "error" | null;
   readonly directionBadge?: string | null;
   readonly undeclaredBadge?: string | null;
   readonly diffMark?: "+" | "−" | "~" | "•" | null;
@@ -216,17 +212,11 @@ function LegendSwatch(props: { readonly swatch: SceneLegendEntry["swatch"]; read
                       ? "w-4 h-0.5 bg-destructive"
                       : props.swatch === "external"
                         ? "w-3.5 h-2.5 rounded-xs border border-dashed border-border bg-card"
-                        : props.swatch === "writer"
+                        : props.swatch === "success"
                           ? "w-3.5 h-2.5 rounded-xs border border-success bg-success-tint"
-                          : props.swatch === "reader"
-                            ? "w-3.5 h-2.5 rounded-xs border border-dashed border-border bg-card"
-                            : props.swatch === "point"
-                              ? "w-3.5 h-2.5 rounded-xs border border-info bg-info-tint"
-                              : props.swatch === "success"
-                                ? "w-3.5 h-2.5 rounded-xs border border-success bg-success-tint"
-                                : props.swatch === "error"
-                                  ? "w-3.5 h-2.5 rounded-xs border border-destructive bg-danger-tint"
-                                  : "w-3.5 h-2.5 rounded-xs border border-border bg-recessed"
+                          : props.swatch === "error"
+                            ? "w-3.5 h-2.5 rounded-xs border border-destructive bg-danger-tint"
+                            : "w-3.5 h-2.5 rounded-xs border border-border bg-recessed"
               }
             />
           }
@@ -416,7 +406,7 @@ export function ArchitectureSceneCanvas(props: ArchitectureSceneCanvasProps) {
             let lineWidth = 1;
             let dashed = Boolean(vis.dashed);
 
-            if (vis.role === "domain" || vis.role === "topology-box" || vis.role === "topology-namespace" || vis.role === "history-group") {
+            if (vis.role === "domain" || vis.role === "history-group") {
               fill = pal.recessed;
               stroke = pal.border;
             } else if (vis.role === "process") {
@@ -429,16 +419,6 @@ export function ArchitectureSceneCanvas(props: ArchitectureSceneCanvasProps) {
             } else if (vis.role === "terminal") {
               fill = pal.card;
               stroke = vis.tone === "error" ? pal.danger : pal.success;
-            } else if (vis.tone === "writer") {
-              fill = pal.successTint;
-              stroke = pal.success;
-            } else if (vis.tone === "reader") {
-              fill = pal.card;
-              stroke = pal.line;
-              dashed = true;
-            } else if (vis.tone === "point") {
-              fill = pal.infoTint;
-              stroke = pal.info;
             } else if (vis.tone === "danger" || vis.tone === "error") {
               stroke = pal.danger;
               if (vis.role === "history-node") fill = pal.dangerTint;
@@ -470,16 +450,6 @@ export function ArchitectureSceneCanvas(props: ArchitectureSceneCanvasProps) {
               cx.font = `600 12px ${FONT_SANS}`;
               cx.textBaseline = "top";
               cx.fillText(fitText(cx, vis.title, box.width - 20), box.x + 10, box.y + 8);
-            } else if (vis.role === "topology-box" || vis.role === "topology-namespace") {
-              cx.fillStyle = pal.strong;
-              cx.font = `600 12px ${FONT_SANS}`;
-              cx.textBaseline = "top";
-              cx.fillText(fitText(cx, vis.title, box.width - 24), box.x + 10, box.y + 8);
-              if (vis.subtitle) {
-                cx.fillStyle = pal.muted;
-                cx.font = `11px ${FONT_MONO}`;
-                cx.fillText(fitText(cx, vis.subtitle, box.width - 24), box.x + 10, box.y + 24);
-              }
             } else if (vis.role === "process" || vis.role === "fragment" || vis.role === "terminal") {
               cx.fillStyle = vis.role === "fragment" && vis.tone === "error" ? pal.dangerText : pal.strong;
               cx.font = `600 11px ${FONT_SANS}`;

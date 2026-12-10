@@ -1,4 +1,4 @@
-import { effect, signal, Text, View } from "nsh";
+import { effect, signal, Text, View, type JSX } from "nsh";
 import type {
   ArchctxRefusalV1,
   ArchitectureImpactV1,
@@ -8,12 +8,24 @@ import type {
 } from "@rh/core/operator/architecture-map";
 import { ExternalLink } from "../../components/ExternalLink";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { Alert, AlertDescription, AlertTitle, Button, Card, Select, Separator, Spinner, type SelectOption } from "../../ui";
+import {
+  Alert,
+  AlertDescription,
+  AlertTitle,
+  Button,
+  Card,
+  Select,
+  Separator,
+  Spinner,
+  Tabs,
+  TabsList,
+  TabsTrigger,
+  type SelectOption,
+} from "../../ui";
 import { ArchitectureLayers } from "./ArchitectureLayers";
 import { counted, Gap, Note } from "./ArchitectureMapParts";
 import { ArchitectureModules } from "./ArchitectureModules";
 import { ArchitectureSequence, SequenceLensTools } from "./ArchitectureSequence";
-import { ArchitectureTopology, TopologyLensTools } from "./ArchitectureTopology";
 import {
   fetchArchitectureMap,
   type ArchitectureMapRead,
@@ -28,9 +40,12 @@ import {
   violationItems,
   type MapLayerId,
 } from "./architecture-map-layers";
-import { defaultTopologyBase, type TopologyBase } from "./architecture-topology-layout";
 
-export type ArchitectureBaseMap = "modules" | "layers" | "sequence" | "topology";
+export type ArchitectureBaseMap = "modules" | "layers" | "sequence";
+
+/** The base maps of the map view. The sequence base map opens only in the module drawer. */
+const MAP_BASES = ["modules", "layers"] as const;
+type MapBase = (typeof MAP_BASES)[number];
 
 export interface ArchitectureMapSummary {
   readonly commit: string;
@@ -494,6 +509,7 @@ function LayerSummary(props: {
 function MapUnavailable(props: {
   readonly read: Exclude<ArchitectureMapRead, { readonly state: "ok" }>;
   readonly kept: boolean;
+  readonly onBrowse?: () => void;
 }) {
   const code = () => (props.read.reason === "archctx_error" ? archctxCode(props.read) : undefined);
   const pending = () => props.read.reason === "architecture_map_pending";
@@ -512,6 +528,15 @@ function MapUnavailable(props: {
       <AlertDescription>
         {t(`architecture.map.unavailable.${props.read.reason}.next` as OperatorMessageKey)}
       </AlertDescription>
+      <If when={props.kept ? undefined : props.onBrowse}>
+        {(browse) => (
+          <View class="flex-row pt-1">
+            <Button testID="arch-map-browse-modules" size="sm" variant="outline" onPress={() => browse()()}>
+              {t("architecture.map.browse")}
+            </Button>
+          </View>
+        )}
+      </If>
     </Alert>
   );
 }
@@ -543,16 +568,23 @@ function MapGaps(props: { readonly map: ArchitectureMapV1 }) {
 export function ArchitectureMap(props: {
   readonly repositoryId: string;
   readonly origin: string | null;
-  readonly view?: ArchitectureBaseMap;
+  /** Shows the sequence base map of this module's flows (the module drawer) in place of the map view. */
+  readonly capability?: string;
   readonly read?: ArchitectureMapReader;
   readonly initialMap?: ArchitectureMapV1 | null;
+  readonly initialLayer?: MapLayerId;
   readonly refreshGeneration: number;
   readonly selections: ArchitectureSelections;
   readonly select: (action: ArchitectureSelect) => void;
   readonly onModule: (id: string) => void;
+  /** Opens the module list without a map. The module index is read without the map. */
+  readonly onBrowse?: () => void;
   readonly onSummary: (summary: ArchitectureMapSummary | null) => void;
+  /** More of the decision layer, under its summary while the layer is on. */
+  readonly decisions?: () => JSX.Element;
 }) {
-  const activeView = () => props.view ?? "modules";
+  const base = signal<MapBase>("modules");
+  const activeView = (): ArchitectureBaseMap => (props.capability === undefined ? base() : "sequence");
   const readFn = () => props.read ?? fetchArchitectureMap;
 
   const result = signal<{ readonly repositoryId: string; readonly read: ArchitectureMapRead } | null>(
@@ -562,11 +594,9 @@ export function ArchitectureMap(props: {
     props.initialMap ? { repositoryId: props.repositoryId, map: props.initialMap } : null,
   );
 
-  const layer = signal<MapLayerId>("changes");
+  const layer = signal<MapLayerId>(props.initialLayer ?? "changes");
   const picked = signal<number | null>(null);
   const flow = signal<string | null>(null);
-  const chosenBase = signal<TopologyBase | null>(null);
-  const legacy = signal<boolean>(true);
 
   effect(() => {
     if (props.initialMap) {
@@ -644,15 +674,6 @@ export function ArchitectureMap(props: {
     return listed ? p : firstImpactPullRequest(m);
   };
 
-  const defaultBase = () => {
-    const m = activeMap();
-    return m === null || activeView() !== "topology" ? "namespace" : defaultTopologyBase(m);
-  };
-  const topologyBase = () => chosenBase() ?? defaultBase();
-  const topologyScope = () => `${topologyBase()}:${legacy()}`;
-  const topologySelected = () =>
-    props.selections.topology?.scope === topologyScope() ? props.selections.topology.id : null;
-
   const currentRead = () => {
     const cur = result();
     return cur?.repositoryId === props.repositoryId ? cur.read : null;
@@ -670,11 +691,17 @@ export function ArchitectureMap(props: {
         <MapUnavailable
           read={currentRead() as Exclude<ArchitectureMapRead, { readonly state: "ok" }>}
           kept={activeMap() !== null}
+          onBrowse={props.onBrowse}
         />
       </If>
 
       <If when={activeMap()}>
         {(m) => {
+          // The module drawer shows the flows of its module only.
+          const flowsMap = () =>
+            props.capability === undefined
+              ? m()
+              : { ...m(), flows: m().flows.filter((entry) => entry.capability === props.capability) };
           const sidePanel = (
             <View class="gap-2">
               <MapGaps map={m()} />
@@ -685,118 +712,102 @@ export function ArchitectureMap(props: {
                 pullRequest={pullRequest()}
                 onPullRequest={(num) => picked.set(num)}
               />
+              <If when={layer() === "decisions" ? props.decisions : undefined}>
+                {(decisions) => decisions()()}
+              </If>
               <Separator />
             </View>
           );
 
           return (
-            <If
-              when={activeView() === "layers"}
-              else={
-                <View class="flex-1 flex-col gap-3 min-h-0">
-                  <Card size="xs" class="flex-row flex-wrap items-center justify-between">
-                    <View class="flex-row flex-wrap items-center gap-2">
-                      <Text class="text-xs font-semibold text-muted-foreground">
-                        {t("architecture.layers")}
-                      </Text>
-                      <LayerBar
+            <View class="flex-1 flex-col gap-3 min-h-0">
+              <If when={props.capability === undefined}>
+                <Tabs value={base()} onValueChange={(next) => base.set(next as MapBase)}>
+                  <TabsList testID="arch-base-tabs" accessibilityLabel={t("architecture.base")}>
+                    <Each of={MAP_BASES} key={(item) => item}>
+                      {(item) => (
+                        <TabsTrigger testID={`arch-base-${item()}`} value={item()}>
+                          {t(`architecture.base.${item()}` as OperatorMessageKey)}
+                        </TabsTrigger>
+                      )}
+                    </Each>
+                  </TabsList>
+                </Tabs>
+              </If>
+
+              <If
+                when={activeView() === "layers"}
+                else={
+                  <View class="flex-1 flex-col gap-3 min-h-0">
+                    <Card size="xs" class="flex-row flex-wrap items-center justify-between">
+                      <View class="flex-row flex-wrap items-center gap-2">
+                        <Text class="text-xs font-semibold text-muted-foreground">
+                          {t("architecture.layers")}
+                        </Text>
+                        <LayerBar
+                          map={m()}
+                          layer={layer()}
+                          pullRequest={pullRequest()}
+                          onLayer={(nextLayer) => layer.set(nextLayer)}
+                        />
+                      </View>
+                      <If
+                        when={activeView() === "sequence"}
+                        else={
+                          <Text class="text-xs text-muted-foreground">
+                            {t("architecture.lens.hint")}
+                          </Text>
+                        }
+                      >
+                        <SequenceLensTools
+                          map={flowsMap()}
+                          layer={layer()}
+                          pullRequest={pullRequest()}
+                          flowId={flow()}
+                        />
+                      </If>
+                    </Card>
+
+                    <If when={activeView() === "modules"}>
+                      <ArchitectureModules
                         map={m()}
                         layer={layer()}
                         pullRequest={pullRequest()}
-                        onLayer={(nextLayer) => layer.set(nextLayer)}
+                        selectedId={props.selections.modules?.id ?? null}
+                        onSelect={(id) => props.select({ view: "modules", scope: "", id })}
+                        side={sidePanel}
+                        onModule={props.onModule}
                       />
-                    </View>
-                    <If
-                      when={activeView() === "sequence"}
-                      else={
-                        <If
-                          when={activeView() === "topology"}
-                          else={
-                            <Text class="text-xs text-muted-foreground">
-                              {t("architecture.lens.hint")}
-                            </Text>
-                          }
-                        >
-                          <TopologyLensTools
-                            map={m()}
-                            base={topologyBase()}
-                            onBase={(b) => {
-                              chosenBase.set(b);
-                              props.select({ view: "topology", scope: "", id: null });
-                            }}
-                            legacy={legacy()}
-                            onLegacy={(v) => {
-                              legacy.set(v);
-                              props.select({ view: "topology", scope: "", id: null });
-                            }}
-                          />
-                        </If>
-                      }
-                    >
-                      <SequenceLensTools
-                        map={m()}
+                    </If>
+
+                    <If when={activeView() === "sequence"}>
+                      <ArchitectureSequence
+                        map={flowsMap()}
                         layer={layer()}
                         pullRequest={pullRequest()}
                         flowId={flow()}
+                        onFlow={(id) => {
+                          flow.set(id);
+                          props.select({ view: "sequence", scope: "", id: null });
+                        }}
+                        selection={props.selections.sequence ?? null}
+                        onSelect={(flowId, id) =>
+                          props.select({ view: "sequence", scope: flowId, id })
+                        }
+                        side={sidePanel}
+                        onModule={props.onModule}
                       />
                     </If>
-                  </Card>
-
-                  <If when={activeView() === "modules"}>
-                    <ArchitectureModules
-                      map={m()}
-                      layer={layer()}
-                      pullRequest={pullRequest()}
-                      selectedId={props.selections.modules?.id ?? null}
-                      onSelect={(id) => props.select({ view: "modules", scope: "", id })}
-                      side={sidePanel}
-                      onModule={props.onModule}
-                    />
-                  </If>
-
-                  <If when={activeView() === "sequence"}>
-                    <ArchitectureSequence
-                      map={m()}
-                      layer={layer()}
-                      pullRequest={pullRequest()}
-                      flowId={flow()}
-                      onFlow={(id) => {
-                        flow.set(id);
-                        props.select({ view: "sequence", scope: "", id: null });
-                      }}
-                      selection={props.selections.sequence ?? null}
-                      onSelect={(flowId, id) =>
-                        props.select({ view: "sequence", scope: flowId, id })
-                      }
-                      side={sidePanel}
-                      onModule={props.onModule}
-                    />
-                  </If>
-
-                  <If when={activeView() === "topology"}>
-                    <ArchitectureTopology
-                      map={m()}
-                      layer={layer()}
-                      pullRequest={pullRequest()}
-                      base={topologyBase()}
-                      legacy={legacy()}
-                      selectedId={topologySelected()}
-                      onSelect={(id) =>
-                        props.select({ view: "topology", scope: topologyScope(), id })
-                      }
-                      side={sidePanel}
-                      onModule={props.onModule}
-                    />
-                  </If>
-                </View>
-              }
-            >
-              <ArchitectureLayers
-                map={m()}
-                selectedId={props.selections.layers?.id ?? null}
-                onSelect={(id) => props.select({ view: "layers", scope: "", id })}
-              />
-            </If>
+                  </View>
+                }
+              >
+                <ArchitectureLayers
+                  map={m()}
+                  selectedId={props.selections.layers?.id ?? null}
+                  onSelect={(id) => props.select({ view: "layers", scope: "", id })}
+                />
+              </If>
+            </View>
           );
         }}
       </If>

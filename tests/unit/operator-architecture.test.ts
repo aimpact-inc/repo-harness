@@ -7,7 +7,6 @@ import {
   decodeArchitectureModuleIndex,
   decodeArchitectureModuleDetail,
   decodeArchitectureRefactorDecisions,
-  decodeArchitectureReviewPrompt,
   isArchitectureRequest,
   parseArchitectureRequest,
 } from '../../src/core/operator/architecture';
@@ -50,7 +49,6 @@ const id = reader.list().modules[0].id;
 const fixtures = [
   [decodeArchitectureModuleIndex, reader.list()],
   [decodeArchitectureModuleDetail, reader.detail(id)],
-  [decodeArchitectureReviewPrompt, reader.reviewPrompt(id)],
 ] as const;
 
 describe('operator architecture decoders', () => {
@@ -72,18 +70,11 @@ describe('operator architecture decoders', () => {
       for (const value of [null, [], {}, { ...fixture, commit: '--output=/tmp/out' }]) expect(() => decode(value)).toThrow();
     });
   }
-  test('rejects bad prompt identity and shard range', () => {
-    const packet = reader.reviewPrompt(id);
-    expect(() => decodeArchitectureReviewPrompt({ ...packet, mode: 'diff' })).toThrow();
-    expect(() => decodeArchitectureReviewPrompt({ ...packet, shard: { ...packet.shard, index: packet.shard.count + 1 } })).toThrow();
-  });
 });
 
 
 test('all real module details pass including required flows and nested sinks', () => {
   for (const module of reader.list().modules) expect(decodeArchitectureModuleDetail(reader.detail(module.id)).module.id).toBe(module.id);
-  const committedDiff = reader.reviewPrompt(id, { base: reader.commit, head: reader.commit });
-  expect(decodeArchitectureReviewPrompt(committedDiff).mode).toBe('diff');
 });
 
 test('a committed module with nine callees collapses overflow and rejects an empty group', () => {
@@ -114,24 +105,19 @@ test('a committed module with nine callees collapses overflow and rejects an emp
   }
 });
 
-test('rejects unsafe paths, identity, enums, hashes and numbers with explicit failure codes', () => {
-  const detail = reader.detail(id), prompt = reader.reviewPrompt(id), index = reader.list();
+test('rejects unsafe paths, enums and numbers with explicit failure codes', () => {
+  const detail = reader.detail(id), index = reader.list();
   for (const value of ['/private/root', '../secret', 'a/../b', 'a//b', 'a/', 'a\\b', 'C:/private', 'a\u0000b']) {
-    expect(() => decodeArchitectureReviewPrompt({ ...prompt, sources: [{ ...prompt.sources[0], path: value }] })).toThrow('architecture_review_prompt_invalid');
     expect(() => decodeArchitectureModuleDetail({ ...detail, linked_docs: [{ path: value, kind: 'plan', status: null }] })).toThrow('architecture_module_detail_invalid');
-    expect(() => decodeArchitectureReviewPrompt({ ...prompt, worktree_dirty_paths: [value], dirty_content_sha256: 'a'.repeat(64) })).toThrow('architecture_review_prompt_invalid');
   }
-  for (const value of ['A'.repeat(64), 'a'.repeat(6), '--ext-diff', null]) expect(() => decodeArchitectureReviewPrompt({ ...prompt, digest: value })).toThrow('architecture_review_prompt_invalid');
   for (const value of [-1, 1.5, '1', Infinity]) expect(() => decodeArchitectureModuleIndex({ ...index, modules: [{ ...index.modules[0], components: value }] })).toThrow('architecture_module_index_invalid');
-  expect(() => decodeArchitectureReviewPrompt({ ...prompt, repository_id: '/private/repo' })).toThrow('architecture_review_prompt_invalid');
   expect(() => decodeArchitectureModuleDetail({ ...detail, state: { ...detail.state, section3: 'made-up' } })).toThrow('architecture_module_detail_invalid');
-  expect(() => decodeArchitectureReviewPrompt({ ...prompt, mode: 'diff', base: '--output=file', head: prompt.commit })).toThrow('architecture_review_prompt_invalid');
 });
 
 test('request parser uses closed query fields and mode-specific full SHA inputs', () => {
   const path = '/api/v1/repositories/repo_0123456789abcdef/architecture/modules';
   expect(parseArchitectureRequest(new URL('http://localhost' + path))).toEqual({ kind: 'architecture_modules', repository_id: 'repo_0123456789abcdef' });
-  expect(parseArchitectureRequest(new URL('http://localhost' + path + '/' + id + '/review-prompt?shard=1'))).toMatchObject({ kind: 'architecture_review_prompt', shard: 1 });
+  expect(parseArchitectureRequest(new URL('http://localhost' + path + '/' + id + '/review-prompt?shard=1'))).toBeNull();
   expect(() => parseArchitectureRequest(new URL('http://localhost' + path + '?mode=module'))).toThrow('invalid_request');
   expect(parseArchitectureRequest(new URL('http://localhost' + path + '/bad-cap'))).toBeNull();
   const history = (query: string) => parseArchitectureRequest(new URL('http://localhost/api/v1/repositories/repo_0123456789abcdef/architecture/history' + query));
@@ -149,7 +135,7 @@ test('request parser uses closed query fields and mode-specific full SHA inputs'
 });
 
 
-test('decodes both flow branches, linked documents and dirty content from committed fixtures', () => {
+test('decodes both flow branches and linked documents from committed fixtures', () => {
   const root = moduleRepository();
   try {
     let source = new ArchitectureModelReader(root);
@@ -164,9 +150,6 @@ test('decodes both flow branches, linked documents and dirty content from commit
     const excluded = source.detail(MODULE_ID);
     expect(decodeArchitectureModuleDetail(excluded).flows[0].applicability).toBe('not-applicable');
     expect(() => decodeArchitectureModuleDetail({ ...excluded, flows: [{ ...excluded.flows[0], participants: [] }] })).toThrow('architecture_module_detail_invalid');
-    fixtureWrite(root, 'src/module/read.ts', 'dirty fixture content');
-    const dirty = source.reviewPrompt(MODULE_ID);
-    expect(decodeArchitectureReviewPrompt(dirty).worktree_dirty_paths).toEqual(['src/module/read.ts']);
     const unsafeEntrypoint = { ...excluded.module.entrypoints![0], path: '/private/root' };
     expect(() => decodeArchitectureModuleDetail({ ...excluded, module: { ...excluded.module, entrypoints: [unsafeEntrypoint] } })).toThrow('architecture_module_detail_invalid');
   } finally { rmSync(root, { recursive: true, force: true }); }

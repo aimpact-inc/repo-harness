@@ -5,7 +5,6 @@ import {
   OPERATOR_API_PATH_PREFIX,
   OPERATOR_ARCHITECTURE_MODULES_ROUTE,
   OPERATOR_ARCHITECTURE_MODULE_ROUTE,
-  OPERATOR_ARCHITECTURE_REVIEW_PROMPT_ROUTE,
   OPERATOR_ARCHITECTURE_HISTORY_ROUTE,
   OPERATOR_ARCHITECTURE_REFACTOR_ROUTE,
   OPERATOR_TESTS_ROUTE,
@@ -115,7 +114,6 @@ describe('operator structural write boundary', () => {
       'settings_seat_overrides_revoke',
       'architecture_modules',
       'architecture_module',
-      'architecture_review_prompt',
       'architecture_history',
       'architecture_refactor',
       'architecture_map',
@@ -152,7 +150,6 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'settings_seat_overrides_revoke')).toEqual({ id: 'settings_seat_overrides_revoke', method: 'POST', pattern: OPERATOR_SETTINGS_SEAT_OVERRIDES_REVOKE_ROUTE.source, write: true });
     expect(patterns.get('architecture_modules')).toBe(OPERATOR_ARCHITECTURE_MODULES_ROUTE.source);
     expect(patterns.get('architecture_module')).toBe(OPERATOR_ARCHITECTURE_MODULE_ROUTE.source);
-    expect(patterns.get('architecture_review_prompt')).toBe(OPERATOR_ARCHITECTURE_REVIEW_PROMPT_ROUTE.source);
     expect(OPERATOR_ROUTES.find(route => route.id === 'architecture_history')).toEqual({ id: 'architecture_history', method: 'GET', pattern: OPERATOR_ARCHITECTURE_HISTORY_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'architecture_refactor')).toEqual({ id: 'architecture_refactor', method: 'GET', pattern: OPERATOR_ARCHITECTURE_REFACTOR_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'architecture_map')).toEqual({ id: 'architecture_map', method: 'GET', pattern: OPERATOR_ARCHITECTURE_MAP_ROUTE.source, write: false });

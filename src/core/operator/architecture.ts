@@ -1,12 +1,10 @@
 import { ALL_REFACTOR_DECISION_KINDS, REFACTOR_DECISION_STATUSES, type RefactorDecisionStatus, type RefactorDecisionV1 } from 'archctx-contracts';
 import { isGroupNode, type ModuleIndexV1, type ModuleDetailV1 } from '../architecture/module-view';
-import type { ModuleReviewPromptV1 } from '../review/module-review-prompt';
 
 export const ARCHITECTURE_CAPABILITY_ID = /^capability\.[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 export const ARCHITECTURE_COMMIT = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 export const OPERATOR_ARCHITECTURE_MODULES_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/architecture\/modules$/u;
 export const OPERATOR_ARCHITECTURE_MODULE_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/architecture\/modules\/(capability\.[a-z0-9-]+(?:\.[a-z0-9-]+)+)$/u;
-export const OPERATOR_ARCHITECTURE_REVIEW_PROMPT_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/architecture\/modules\/(capability\.[a-z0-9-]+(?:\.[a-z0-9-]+)+)\/review-prompt$/u;
 export const OPERATOR_ARCHITECTURE_HISTORY_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/architecture\/history$/u;
 export const OPERATOR_ARCHITECTURE_REFACTOR_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/architecture\/refactor$/u;
 
@@ -36,10 +34,10 @@ export interface ArchitectureRefactorDecisionsV1 {
 }
 
 export const ARCHITECTURE_FAILURES = ['repository_not_found', 'capability_not_found', 'commit_not_found', 'invalid_request', 'unavailable', 'timeout',
-  'model_invalid', 'model_missing', 'path_escape', 'secret_detected', 'worktree_changed_during_read', 'shard_out_of_range', 'budget_too_small', 'diff_refs_required', 'dirty_path_invalid', 'git_path_encoding_invalid', 'git_read_failed',
+  'model_invalid', 'model_missing', 'path_escape', 'git_read_failed',
   'model_relation_target_invalid', 'path_invalid',
   'revision_invalid', 'source_missing', 'tree_path_invalid',
-  'capability_uncommitted', 'diff_owner_resolution_failed', 'history_shallow_repository'] as const;
+  'capability_uncommitted', 'history_shallow_repository'] as const;
 
 type Check = (value: unknown) => boolean;
 const text: Check = value => typeof value === 'string';
@@ -64,7 +62,6 @@ const metricsMap: Check = value => {
   return Object.entries(value as Record<string, unknown>).every(([key, metric]) =>
     boundedLine(128)(key) && (metric === null || (typeof metric === 'number' && Number.isFinite(metric))));
 };
-const hash = match(/^[0-9a-f]{64}$/);
 const commit = match(ARCHITECTURE_COMMIT);
 const capability = match(ARCHITECTURE_CAPABILITY_ID);
 const recommendationId = match(/^recommendation\.[0-9a-f]{16}$/u);
@@ -90,12 +87,6 @@ const detail = object({ schema_version: one('repo-harness.architecture-module.v1
     components: list(object({ id: text, kind: nodeKind, name: text, summary: text, source: footprint })) }),
   graph: object({ center: capability, nodes: list(graphNode), edges: list(object({ source: text, target: text, intent: text, relation_kind: text, direction: one('directed') })) }),
   flows: list(flow), section3: nullable(text), linked_docs: list(object({ path, kind: one('contract', 'plan'), status: nullable(text) })), state });
-const prompt = object({ schema_version: one('repo-harness.module-review-prompt.v1'), prompt_version: text, package_version: text,
-  repository_id: match(/^repo_[0-9a-f]{16}$/), capability_id: capability, commit, mode: one('module', 'diff'), base: nullable(commit), head: nullable(commit),
-  worktree_dirty_paths: list(path), dirty_content_sha256: nullable(hash), model_sha256: hash, doc_sha256: nullable(hash),
-  sources: list(object({ path, sha256: hash, bytes: integer, class: one('required', 'optional'), disposition: one('included', 'omitted', 'chunked') })),
-  budget: object({ input_cap_bytes: positive, used_bytes: integer, incomplete: bool, omitted_sections: list(text) }),
-  shard: object({ index: positive, count: positive, bytes: integer }), full_prompt_sha256: hash, prompt: text, digest: hash });
 const refactorCounts = object({ accepted: integer, acknowledged: integer, deferred: integer, resolved: integer, rejected: integer, waived: integer });
 const refactorDecision = object({
   recommendation_id: recommendationId,
@@ -140,13 +131,6 @@ export function decodeArchitectureModuleDetail(value: unknown): ModuleDetailV1 {
     || result.graph.nodes.some(node => isGroupNode(node) && node.count !== node.members.length)) throw new Error('architecture_module_detail_invalid');
   return result;
 }
-export function decodeArchitectureReviewPrompt(value: unknown): ModuleReviewPromptV1 {
-  if (!prompt(value)) throw new Error('architecture_review_prompt_invalid');
-  const result = value as ModuleReviewPromptV1;
-  if (result.shard.index > result.shard.count || (result.mode === 'module' ? result.base !== null || result.head !== null : result.base === null || result.head === null)
-    || (result.worktree_dirty_paths.length === 0) !== (result.dirty_content_sha256 === null)) throw new Error('architecture_review_prompt_invalid');
-  return result;
-}
 export function decodeArchitectureRefactorDecisions(value: unknown): ArchitectureRefactorDecisionsV1 {
   if (!refactorDecisions(value)) throw new Error('architecture_refactor_decisions_invalid');
   const result = value as ArchitectureRefactorDecisionsV1;
@@ -170,7 +154,6 @@ export function decodeArchitectureRefactorDecisions(value: unknown): Architectur
 export type ArchitectureRequest = { repository_id: string } & (
   | { kind: 'architecture_modules' }
   | { kind: 'architecture_module'; capability_id: string }
-  | { kind: 'architecture_review_prompt'; capability_id: string; shard: number; base?: string; head?: string }
   /** One page of `archctx history`. `ref` pins later pages to the `head` of the first page. */
   | { kind: 'architecture_history'; offset: number; limit: number; ref: string | null }
   | { kind: 'architecture_refactor' }
@@ -194,23 +177,10 @@ export function parseArchitectureRequest(url: URL): ArchitectureRequest | null {
   }
   const index = OPERATOR_ARCHITECTURE_MODULES_ROUTE.exec(url.pathname);
   const detail = OPERATOR_ARCHITECTURE_MODULE_ROUTE.exec(url.pathname);
-  const prompt = OPERATOR_ARCHITECTURE_REVIEW_PROMPT_ROUTE.exec(url.pathname);
-  if (!index && !detail && !prompt) return null;
-  if (!prompt) {
-    if (url.search !== '') throw new Error('invalid_request');
-    return index ? { kind: 'architecture_modules', repository_id: index[1] }
-      : { kind: 'architecture_module', repository_id: detail![1], capability_id: detail![2] };
-  }
-  const query = url.searchParams;
-  const keys = [...query.keys()];
-  if (keys.some(key => !['shard', 'mode', 'base', 'head'].includes(key)) || new Set(keys).size !== keys.length
-    || !/^[1-9][0-9]{0,3}$/.test(query.get('shard') ?? '')) throw new Error('invalid_request');
-  const mode = query.get('mode') ?? 'module';
-  if (mode !== 'module' && mode !== 'diff') throw new Error('invalid_request');
-  const base = query.get('base'), head = query.get('head');
-  if (mode === 'module' ? base !== null || head !== null : !base || !head || !ARCHITECTURE_COMMIT.test(base) || !ARCHITECTURE_COMMIT.test(head)) throw new Error('invalid_request');
-  return { kind: 'architecture_review_prompt', repository_id: prompt[1], capability_id: prompt[2], shard: Number(query.get('shard')),
-    ...(mode === 'diff' ? { base: base!, head: head! } : {}) };
+  if (!index && !detail) return null;
+  if (url.search !== '') throw new Error('invalid_request');
+  return index ? { kind: 'architecture_modules', repository_id: index[1] }
+    : { kind: 'architecture_module', repository_id: detail![1], capability_id: detail![2] };
 }
 export function isArchitectureRequest(value: unknown): value is ArchitectureRequest {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -222,9 +192,5 @@ export function isArchitectureRequest(value: unknown): value is ArchitectureRequ
     return object({ kind: one(record.kind), repository_id: text, offset: value => integer(value) && HISTORY_OFFSET.test(String(value)),
       limit: value => integer(value) && HISTORY_LIMIT.test(String(value)), ref: nullable(commit) })(value);
   }
-  if (record.kind !== 'architecture_review_prompt') return false;
-  const fields = { kind: one(record.kind), repository_id: text, capability_id: capability, shard: match(/^[1-9][0-9]{0,3}$/) };
-  const fixed = { ...record, shard: String(record.shard) };
-  return typeof record.shard === 'number' && (Object.hasOwn(record, 'base') || Object.hasOwn(record, 'head')
-    ? object({ ...fields, base: commit, head: commit })(fixed) : object(fields)(fixed));
+  return false;
 }

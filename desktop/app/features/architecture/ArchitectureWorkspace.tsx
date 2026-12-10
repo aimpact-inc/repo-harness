@@ -1,24 +1,22 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { Json } from "archctx-contracts";
 import type {
   ModuleDetailV1,
   ModuleIndexV1,
   ModuleState,
 } from "@rh/core/architecture/module-view";
-import type { ModuleReviewPromptV1 } from "@rh/core/review/module-review-prompt";
 import {
   ARCHITECTURE_CAPABILITY_ID,
   ARCHITECTURE_REFACTOR_STATUS_ORDER,
   decodeArchitectureModuleDetail,
   decodeArchitectureModuleIndex,
   decodeArchitectureRefactorDecisions,
-  decodeArchitectureReviewPrompt,
   type ArchitectureRefactorDecisionsV1,
 } from "@rh/core/operator/architecture";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
-import { CommandLine, CopyButton } from "../../components/CommandLine";
+import { CommandLine } from "../../components/CommandLine";
 import {
   Alert,
   AlertTitle,
@@ -35,13 +33,11 @@ import {
   EmptyDescription,
   Icon,
   Item,
-  Select,
   Spinner,
   Tabs,
   TabsList,
   TabsTrigger,
   type BadgeVariant,
-  type SelectOption,
 } from "../../ui";
 import {
   ArchitectureHistory,
@@ -51,7 +47,6 @@ import {
 } from "./ArchitectureHistory";
 import {
   ArchitectureMap,
-  type ArchitectureBaseMap,
   type ArchitectureSelect,
   type ArchitectureSelections,
   type ArchitectureMapSummary,
@@ -64,38 +59,14 @@ import {
   isAnsweredArchitectureRead,
   refactorArchitecturePath,
   repositoryArchitecturePath,
-  reviewPromptCommand,
   type ArchitectureConditionalReader,
   type ArchitectureMapReader,
 } from "./architecture-api";
+import type { MapLayerId } from "./architecture-map-layers";
 
-export type ArchitectureView =
-  | "map"
-  | "layers"
-  | "sequence"
-  | "topology"
-  | "modules"
-  | "history"
-  | "refactor";
+export type ArchitectureView = "map" | "history";
 
-const ARCHITECTURE_VIEWS: readonly ArchitectureView[] = [
-  "map",
-  "layers",
-  "sequence",
-  "topology",
-  "modules",
-  "history",
-  "refactor",
-];
-
-const BASE_MAPS: Readonly<
-  Record<Exclude<ArchitectureView, "modules" | "history" | "refactor">, ArchitectureBaseMap>
-> = {
-  map: "modules",
-  layers: "layers",
-  sequence: "sequence",
-  topology: "topology",
-};
+const ARCHITECTURE_VIEWS: readonly ArchitectureView[] = ["map", "history"];
 
 interface ReadState<T> {
   readonly path: string | null;
@@ -264,6 +235,8 @@ function ModuleStates(props: { readonly state: ModuleState }) {
 
 function ModuleList(props: {
   readonly index: ModuleIndexV1;
+  /** The open module; `null` in list mode. */
+  readonly current: string | null;
   readonly onModule: (id: string) => void;
 }) {
   const domainEntries = () => {
@@ -296,6 +269,7 @@ function ModuleList(props: {
                       testID={`arch-module-row-${mod().id}`}
                       variant="muted"
                       size="sm"
+                      selected={mod().id === props.current}
                       class="flex-wrap justify-between gap-2"
                     >
                       <View class="flex-row flex-wrap items-center gap-2 min-w-0">
@@ -322,109 +296,6 @@ function ModuleList(props: {
         </Each>
       </Scroll>
     </If>
-  );
-}
-
-function ReviewPromptPanel(props: {
-  readonly origin: string | null;
-  readonly base: string;
-  readonly generation: number;
-  readonly initialPrompt?: ModuleReviewPromptV1 | null;
-  readonly readConditional?: ArchitectureConditionalReader;
-}) {
-  const shard = signal(1);
-  const showText = signal(false);
-
-  const read = useArchitectureRead(
-    () => props.origin,
-    () => `${props.base}/review-prompt?shard=${shard()}`,
-    decodeArchitectureReviewPrompt,
-    () => props.generation,
-    () => props.initialPrompt,
-    props.readConditional,
-  );
-
-  return (
-    <Card testID="arch-review-prompt" size="sm" class="gap-2.5">
-      <CardHeader>
-        <CardTitle>{t("architecture.prompt.title")}</CardTitle>
-        <Text class="text-xs text-muted-foreground">{t("architecture.prompt.boundary")}</Text>
-      </CardHeader>
-      <ReadStatusBanner read={read()} loadingKey="architecture.prompt.loading" />
-      <If when={read().value}>
-        {(prompt) => {
-          const cmd = () => reviewPromptCommand(prompt());
-          const shardItems = (): SelectOption[] =>
-            Array.from({ length: prompt().shard.count }, (_, idx) => ({
-              value: String(idx + 1),
-              title: t("architecture.prompt.shardOf", {
-                index: idx + 1,
-                count: prompt().shard.count,
-              }),
-            }));
-          return (
-            <View class="gap-2">
-              <Text class="text-xs text-muted-foreground">
-                {t("architecture.prompt.digest")}:{" "}
-                <Text class="font-mono text-foreground">{prompt().digest}</Text>
-              </Text>
-              <Text class="text-sm text-foreground">
-                {t("architecture.prompt.budget")}:{" "}
-                {t("architecture.prompt.budgetValue", {
-                  used: prompt().budget.used_bytes,
-                  cap: prompt().budget.input_cap_bytes,
-                })}
-              </Text>
-              <Text class="text-xs text-muted-foreground">
-                {t("architecture.prompt.omitted")}:{" "}
-                {prompt().budget.omitted_sections.length
-                  ? prompt().budget.omitted_sections.join(", ")
-                  : t("architecture.prompt.omittedNone")}
-              </Text>
-              <View class="flex-row items-center gap-2">
-                <Text class="text-xs text-muted-foreground">{t("architecture.prompt.shard")}</Text>
-                <Select
-                  testID="arch-prompt-shard"
-                  size="sm"
-                  items={shardItems()}
-                  value={String(prompt().shard.index)}
-                  onValueChange={(val) => {
-                    const next = Number(val);
-                    if (Number.isInteger(next) && next >= 1) shard.set(next);
-                  }}
-                />
-              </View>
-              <If when={prompt().budget.incomplete}>
-                <Text class="text-xs text-muted-foreground">
-                  {t("architecture.prompt.incomplete", { count: prompt().shard.count })}
-                </Text>
-              </If>
-              <CommandLine command={cmd()} copyLabel={t("architecture.prompt.command")} />
-              <View class="flex-row items-center gap-2">
-                <Button
-                  testID="arch-prompt-toggle-text"
-                  size="sm"
-                  variant="ghost"
-                  expanded={showText()}
-                  onPress={() => showText.update((v) => !v)}
-                >
-                  {t("architecture.prompt.text", { index: prompt().shard.index })}
-                </Button>
-                <CopyButton
-                  label={t("architecture.prompt.textLabel", { index: prompt().shard.index })}
-                  value={prompt().prompt}
-                />
-              </View>
-              <If when={showText()}>
-                <Card variant="muted" size="xs">
-                  <Text class="font-mono text-xs text-foreground">{prompt().prompt}</Text>
-                </Card>
-              </If>
-            </View>
-          );
-        }}
-      </If>
-    </Card>
   );
 }
 
@@ -455,13 +326,10 @@ function FlowLineRow(props: { readonly value: Json; readonly outcome: boolean })
 }
 
 function ModulePage(props: {
-  readonly origin: string | null;
   readonly detail: ModuleDetailV1;
-  readonly base: string;
-  readonly generation: number;
   readonly onModule: (id: string) => void;
-  readonly initialPrompt?: ModuleReviewPromptV1 | null;
-  readonly readConditional?: ArchitectureConditionalReader;
+  /** The sequence base map of the module's flows. */
+  readonly sequence: JSX.Element;
 }) {
   const mod = () => props.detail.module;
   const none = t("architecture.none");
@@ -480,6 +348,8 @@ function ModulePage(props: {
       </Card>
 
       <ModuleGraph graph={props.detail.graph} onSelect={props.onModule} />
+
+      <View class="min-h-96">{props.sequence}</View>
 
       <Card size="sm" class="gap-2">
         <CardTitle>{t("architecture.facts")}</CardTitle>
@@ -611,14 +481,6 @@ function ModulePage(props: {
           </View>
         </If>
       </Card>
-
-      <ReviewPromptPanel
-        origin={props.origin}
-        base={props.base}
-        generation={props.generation}
-        initialPrompt={props.initialPrompt}
-        readConditional={props.readConditional}
-      />
     </Scroll>
   );
 }
@@ -646,7 +508,7 @@ function RefactorDecisionsView(props: {
     !props.value.adopted || props.value.decisions.length === 0 || activeCount() > 0;
 
   return (
-    <Scroll testID="arch-refactor-view" class="flex-1" contentClass="gap-3 pb-4">
+    <View testID="arch-refactor-view" class="gap-3">
       <View class="flex-row flex-wrap gap-2">
         <Each of={ARCHITECTURE_REFACTOR_STATUS_ORDER} key={(s) => s}>
           {(status) => (
@@ -694,7 +556,12 @@ function RefactorDecisionsView(props: {
                               when={ARCHITECTURE_CAPABILITY_ID.test(nodeId())}
                               else={<Text class="font-mono text-xs text-muted-foreground">{nodeId()}</Text>}
                             >
-                              <Button size="sm" variant="outline" onPress={() => props.onModule(nodeId())}>
+                              <Button
+                                testID={`arch-refactor-node-${nodeId()}`}
+                                size="sm"
+                                variant="outline"
+                                onPress={() => props.onModule(nodeId())}
+                              >
                                 {nodeId()}
                               </Button>
                             </If>
@@ -724,7 +591,35 @@ function RefactorDecisionsView(props: {
           </View>
         </If>
       </If>
-    </Scroll>
+    </View>
+  );
+}
+
+/** The refactor decisions of the decision layer. */
+function RefactorDecisionsPanel(props: {
+  readonly origin: string | null;
+  readonly repositoryId: string;
+  readonly generation: number;
+  readonly initialValue?: ArchitectureRefactorDecisionsV1 | null;
+  readonly readConditional?: ArchitectureConditionalReader;
+  readonly onModule: (id: string) => void;
+}) {
+  const read = useArchitectureRead(
+    () => props.origin,
+    () => refactorArchitecturePath(props.repositoryId),
+    decodeArchitectureRefactorDecisions,
+    () => props.generation,
+    () => props.initialValue,
+    props.readConditional,
+  );
+  return (
+    <View class="gap-2">
+      <InspectorSectionHeading title={t("architecture.refactor.title")} />
+      <ReadStatusBanner read={read()} loadingKey="architecture.refactor.loading" />
+      <If when={read().value}>
+        {(val) => <RefactorDecisionsView value={val()} onModule={props.onModule} />}
+      </If>
+    </View>
   );
 }
 
@@ -738,16 +633,16 @@ export interface ArchitectureWorkspaceProps {
   readonly repositoryId: string | null;
   readonly github: string | null;
   readonly origin: string | null;
+  /** The module of the module drawer; `null` shows the views. */
   readonly moduleId: string | null;
   readonly onModule: (id: string | null) => void;
   readonly refreshGeneration: number;
-  readonly initialView?: ArchitectureView;
+  readonly initialLayer?: MapLayerId;
   readonly initialMap?: ArchitectureMapV1 | null;
   readonly initialIndex?: ModuleIndexV1 | null;
   readonly initialDetail?: ModuleDetailV1 | null;
   readonly initialRefactor?: ArchitectureRefactorDecisionsV1 | null;
   readonly initialHistory?: Timeline | null;
-  readonly initialPrompt?: ModuleReviewPromptV1 | null;
   readonly readMap?: ArchitectureMapReader;
   readonly readHistory?: HistoryReader;
   readonly readConditional?: ArchitectureConditionalReader;
@@ -763,7 +658,18 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
   }
 
   const repoId = () => props.repositoryId!;
-  const view = signal<ArchitectureView>(props.initialView ?? "map");
+  const view = signal<ArchitectureView>("map");
+  // List mode of the module drawer: the module list without an open module.
+  const browsing = signal(false);
+  const drawerOpen = () => props.moduleId !== null || browsing();
+  const closeDrawer = () => {
+    browsing.set(false);
+    if (props.moduleId !== null) props.onModule(null);
+  };
+  // An open module ends list mode, so a later route without a module shows the views.
+  effect(() => {
+    if (props.moduleId !== null) browsing.set(false);
+  });
   const selectionStore = signal<SelectionStore>({
     repositoryId: repoId(),
     commit: null,
@@ -812,18 +718,10 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
 
   const indexRead = useArchitectureRead(
     () => props.origin,
-    () => (props.moduleId === null && view() === "modules" ? rootPath() : null),
+    () => (drawerOpen() ? rootPath() : null),
     decodeArchitectureModuleIndex,
     () => props.refreshGeneration,
     () => props.initialIndex,
-    props.readConditional,
-  );
-  const refactorRead = useArchitectureRead(
-    () => props.origin,
-    () => (props.moduleId === null && view() === "refactor" ? refactorArchitecturePath(repoId()) : null),
-    decodeArchitectureRefactorDecisions,
-    () => props.refreshGeneration,
-    () => props.initialRefactor,
     props.readConditional,
   );
   const detailRead = useArchitectureRead(
@@ -835,11 +733,6 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
     props.readConditional,
   );
 
-  effect(() => {
-    const val = refactorRead().value;
-    if (val !== null) updateCounts({ refactor: val.decisions.length });
-  });
-
   const handleMapSummary = (summary: ArchitectureMapSummary | null) => {
     mapSummary.set(summary);
     if (summary !== null) {
@@ -849,7 +742,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
           ? cur
           : { repositoryId: id, commit: summary.commit, selections: {} },
       );
-      updateCounts({ map: summary.modules, sequence: summary.flows });
+      updateCounts({ map: summary.modules });
     }
   };
 
@@ -863,16 +756,10 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
       const commit = detailRead().value?.commit;
       return commit ? commit.slice(0, 7) : null;
     }
-    const v = view();
-    if (v === "history") {
+    if (view() === "history") {
       const hs = historySummary();
       return hs ? t("architectureHistory.header", { head: hs.head.slice(0, 7), read: hs.read, total: hs.total }) : null;
     }
-    if (v === "modules") {
-      const c = indexRead().value?.commit;
-      return c ? c.slice(0, 7) : null;
-    }
-    if (v === "refactor") return null;
     const ms = mapSummary();
     if (!ms) return null;
     return [
@@ -899,7 +786,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
       </If>
 
       <If
-        when={props.moduleId === null}
+        when={!drawerOpen()}
         else={
           <View class="flex-1 flex-col gap-3 min-h-0">
             <View class="flex-row items-center">
@@ -907,23 +794,52 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
                 testID="arch-back-modules"
                 size="sm"
                 variant="outline"
-                onPress={() => props.onModule(null)}
+                onPress={closeDrawer}
               >
                 {t("architecture.back")}
               </Button>
             </View>
-            <ReadStatusBanner read={detailRead()} loadingKey="architecture.module.loading" />
-            <If when={detailRead().value && modulePath()}>
-              <ModulePage
-                origin={props.origin}
-                detail={detailRead().value!}
-                base={modulePath()!}
-                generation={props.refreshGeneration}
-                onModule={(id) => props.onModule(id)}
-                initialPrompt={props.initialPrompt}
-                readConditional={props.readConditional}
-              />
-            </If>
+            <View testID="arch-module-drawer" class="flex-1 flex-row gap-3 min-h-0">
+              <View class="w-80 shrink-0 flex-col gap-3 min-h-0">
+                <ReadStatusBanner read={indexRead()} loadingKey="architecture.loading" />
+                <If when={indexRead().value}>
+                  {(val) => (
+                    <ModuleList
+                      index={val()}
+                      current={props.moduleId}
+                      onModule={(id) => props.onModule(id)}
+                    />
+                  )}
+                </If>
+              </View>
+              <View class="flex-1 flex-col gap-3 min-h-0">
+                <If when={props.moduleId !== null}>
+                  <ReadStatusBanner read={detailRead()} loadingKey="architecture.module.loading" />
+                </If>
+                <If when={props.moduleId === null ? null : detailRead().value}>
+                  {(detail) => (
+                    <ModulePage
+                      detail={detail()}
+                      onModule={(id) => props.onModule(id)}
+                      sequence={
+                        <ArchitectureMap
+                          repositoryId={repoId()}
+                          origin={props.origin}
+                          capability={detail().module.id}
+                          read={props.readMap}
+                          initialMap={props.initialMap}
+                          refreshGeneration={props.refreshGeneration}
+                          selections={selections()}
+                          select={handleSelect}
+                          onModule={(id) => props.onModule(id)}
+                          onSummary={handleMapSummary}
+                        />
+                      }
+                    />
+                  )}
+                </If>
+              </View>
+            </View>
           </View>
         }
       >
@@ -944,7 +860,6 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
             </TabsList>
           </Tabs>
 
-          {/* Active Tab Content */}
           <If when={view() === "history"}>
             <ArchitectureHistory
               origin={props.origin}
@@ -959,38 +874,29 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
             />
           </If>
 
-          <If when={view() === "refactor"}>
-            <View class="flex-1 flex-col gap-3 min-h-0">
-              <ReadStatusBanner read={refactorRead()} loadingKey="architecture.refactor.loading" />
-              <If when={refactorRead().value}>
-                {(val) => (
-                  <RefactorDecisionsView value={val()} onModule={(id) => props.onModule(id)} />
-                )}
-              </If>
-            </View>
-          </If>
-
-          <If when={view() === "modules"}>
-            <View class="flex-1 flex-col gap-3 min-h-0">
-              <ReadStatusBanner read={indexRead()} loadingKey="architecture.loading" />
-              <If when={indexRead().value}>
-                {(val) => <ModuleList index={val()} onModule={(id) => props.onModule(id)} />}
-              </If>
-            </View>
-          </If>
-
-          <If when={view() !== "history" && view() !== "refactor" && view() !== "modules"}>
+          <If when={view() === "map"}>
             <ArchitectureMap
               repositoryId={repoId()}
               origin={props.origin}
-              view={BASE_MAPS[view() as Exclude<ArchitectureView, "modules" | "history" | "refactor">]}
               read={props.readMap}
               initialMap={props.initialMap}
+              initialLayer={props.initialLayer}
               refreshGeneration={props.refreshGeneration}
               selections={selections()}
               select={handleSelect}
               onModule={(id) => props.onModule(id)}
+              onBrowse={() => browsing.set(true)}
               onSummary={handleMapSummary}
+              decisions={() => (
+                <RefactorDecisionsPanel
+                  origin={props.origin}
+                  repositoryId={repoId()}
+                  generation={props.refreshGeneration}
+                  initialValue={props.initialRefactor}
+                  readConditional={props.readConditional}
+                  onModule={(id) => props.onModule(id)}
+                />
+              )}
             />
           </If>
         </View>

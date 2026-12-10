@@ -120,11 +120,12 @@ The Environment page is one `Scroll` with six blocks in this order: runtime (set
 | Startup retry | `Button` `loading`: a `Spinner` before the label. The host enters `starting` at once, so the app swaps the error screen for the loading screen in the same pass | The spinner stops turning; the swap is identical |
 | Status marks, count and route badges | Instant re-render | Identical |
 
-### Architecture map motion inventory (`app/features/architecture/`: `ArchitectureMap`, `ArchitectureMapParts`, `ArchitectureSceneCanvas`, `ArchitectureTopology`, `ModuleGraph`; #4110 b1a)
+### Architecture map motion inventory (`app/features/architecture/`: `ArchitectureMap`, `ArchitectureMapParts`, `ArchitectureSceneCanvas`, `ModuleGraph`; #4110 b1a)
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Layer bar, topology base, legacy and export buttons, zoom buttons, module graph links and groups | `Button` `motion.press` and `motion.color`; the chosen one swaps `ghost` for `secondary` | Scale clamps to `1`, no transition |
+| Base map switch (modules, layers) | `TabsList` `default`: the `nsh/base` indicator slides to the chosen base map; `TabsTrigger` `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
+| Layer bar, export buttons, zoom buttons, module graph links and groups | `Button` `motion.press` and `motion.color`; the chosen one swaps `ghost` for `secondary` | Scale clamps to `1`, no transition |
 | Pull request picker | `Select` `motion.popup` fade and scale | `motion-reduce:transition-none` |
 | Pull request links | `Button` `link`: no hover change; the underline and the `link` color mark it | Identical |
 | Fix command copy | `Button` label swaps `Copy` → `Copied` (or `Copy failed`) for 1.8 s, the icon `copy` → `check` | Identical |
@@ -184,19 +185,19 @@ Screens: `app/features/home/HomePage.tsx`, `app/features/repositories/Repositori
 
 Covers `ArchitectureWorkspace`, `ArchitectureHistory`, `ArchitectureLayers`, `ArchitectureModules` and `ArchitectureSequence`, and the app components `CommandLine`, `CopyButton` and `ExternalLink`. The scene canvases, the map and its parts belong to batch b1a.
 
+The page has two views: the map and the history. The map switches between the module and the layer base maps; the layer bar on the module base map holds the five layers (today's changes, violations and drift, PR impact, test coverage, decisions). The decision layer adds the refactor decisions under its summary in the inspector. The module drawer (`#architecture/<capability>`) holds the module list, the module facts and one-hop graph, and the sequence base map of the module's flows.
+
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| View tab switch (map, layers, sequence, topology, modules, history, refactor) | `TabsList` `line`: the `nsh/base` `Tabs` indicator travels to the chosen tab; `TabsTrigger` `motion.color` on the label | `motion-reduce:transition-none` on the label; NSH moves the indicator at once |
+| View tab switch (map, history) | `TabsList` `line`: the `nsh/base` `Tabs` indicator travels to the chosen tab; `TabsTrigger` `motion.color` on the label | `motion-reduce:transition-none` on the label; NSH moves the indicator at once |
 | Tab panel change | Instant swap of the panel below the tabs | Identical |
-| Buttons (back, export, open module, retry, load more, prompt text, module and node links) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
+| Buttons (back, export, open module, retry, load more, module and node links) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | History focus on and off | `Toggle` `outline`: `motion.color` to `bg-accent` while on | `motion-reduce:transition-none` |
 | History milestone and sequence flow selection | Pressable `Item`: `motion.color` hover wash, `bg-accent` on the chosen row; the selection is `accessibilityState.selected`; the milestone chips are `outline` badges, readable on `accent` | `motion-reduce:transition-none` |
-| Reads loading (module index, module page, refactor decisions, review prompt, history) | `Spinner` `animate-spin` with its label | The spinner stops turning |
+| Reads loading (module index, module page, refactor decisions, history) | `Spinner` `animate-spin` with its label | The spinner stops turning |
 | Read failure, refresh failure | `Alert` `destructive`, mounted at once | Identical |
 | History load-more failure | Inline `text-danger-text` line under the load-more button, mounted at once | Identical |
-| Review prompt shard select | `Select` `motion.popup` fade and scale | `motion-reduce:transition-none` |
-| Review prompt text show and hide | Instant mount and unmount | Identical |
-| Copy command or prompt text | `CopyButton`: instant swap to `check` and "Copied" (or "Copy failed"), back after 1.8 s | Identical |
+| Copy command | `CopyButton`: instant swap to `check` and "Copied" (or "Copy failed"), back after 1.8 s | Identical |
 | Layer size bars | `Progress` at a fixed value, no animation | Identical |
 
 ### Agent settings and tool catalog motion inventory (`app/features/settings/`, `app/components/ToolGroup.tsx`, #4110 b6)

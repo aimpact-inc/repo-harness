@@ -1,8 +1,8 @@
 // Where a model node runs, read from the model's runtime topology on the map.
 // A process node runs as itself; an external system runs outside the
 // repository; any other node runs in the process that its nearest
-// self-or-ancestor `deployed-on` relation names. The sequence and topology
-// base maps share this one reading. It adds no fact to the map.
+// self-or-ancestor `deployed-on` relation names. The sequence base map uses
+// this reading. It adds no fact to the map.
 
 import type { ArchitectureMapV1 } from '@rh/core/operator/architecture-map';
 

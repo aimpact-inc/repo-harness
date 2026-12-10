@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import type { PluginId } from '../../src/core/skill-surface/plugin-manifest';
-import { MODULE_ID, MODULE_DOC, MODULE_NODE, moduleRepository, fixtureYaml, fixtureWrite, fixtureCommit, fixtureGit, isNativeExportGitRead } from '../helpers/module-repository';
+import { MODULE_ID, MODULE_DOC, MODULE_NODE, moduleRepository, fixtureYaml, fixtureWrite, fixtureCommit, isNativeExportGitRead } from '../helpers/module-repository';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, watch, lstatSync, renameSync } from 'node:fs';
 import { spyOn } from 'bun:test';
@@ -17,7 +17,6 @@ import * as childProcess from 'node:child_process';
 import * as fs from 'node:fs';
 import { readArchitecture, readHistory } from '../../src/effects/operator/architecture';
 import type { ArchctxProcessResult } from '../../src/core/architecture/contracts';
-import { resolveCompatibleNodeRuntime } from '../../src/effects/architecture/archctx-provider';
 import { ARCHITECTURE_FAILURES } from '../../src/core/operator/architecture';
 import { unavailableDevActivitySnapshot } from '../../src/core/dev-activity/decode';
 import type { DevActivitySnapshotV2 } from '../../src/core/dev-activity/types';
@@ -800,9 +799,10 @@ describe('operator serve command and HTTP boundary', () => {
       for (const site of ['cross-site', 'same-site']) expect((await get(path, { headers: { 'Sec-Fetch-Site': site } })).status).toBe(403);
       expect((await get(path, { method: 'POST', headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(405);
 
-      // The CLI inventory, rules, notify status, Bot reviews and worktree routes are gone: a GET is a missing API route and a POST is refused.
+      // The CLI inventory, rules, notify status, Bot reviews, worktree and architecture review prompt routes are gone: a GET is a missing API route and a POST is refused.
       for (const removed of ['/api/v1/cli-inventory', '/api/v1/repositories/repo-a/rules', '/api/v1/notify/status', '/api/v1/bot-reviews',
-        '/api/v1/worktrees', `/api/v1/worktrees/cleanup/investigation/${'a'.repeat(32)}`]) {
+        '/api/v1/worktrees', `/api/v1/worktrees/cleanup/investigation/${'a'.repeat(32)}`,
+        '/api/v1/repositories/repo-a/architecture/modules/capability.core.a/review-prompt?shard=1']) {
         const missing = await get(removed);
         expect(missing.status).toBe(404);
         expect(await missing.json()).toMatchObject({ error: { code: 'not_found' } });
@@ -1490,13 +1490,11 @@ function assertArchitectureArgv(records: ReturnType<typeof architectureArgv>): v
 test('architecture GET and HEAD match CLI digests and keep closed argv with zero file changes', async () => {
   const fixture = realpathSync(moduleRepository());
   const scratch = mkdtempSync('/tmp/oui-b-argv-');
-  const base = fixtureGit(fixture, ['rev-parse', 'HEAD']);
-  fixtureWrite(fixture, 'src/module/read.ts', 'export const read = () => 2;\n'); const head = fixtureCommit(fixture);
   const root = watchedPath(fixture);
   const registered = registryHome([{ path: root, accessMode: 'read_only' }]);
   const registry = { ids: registered.ids, home: watchedPath(registered.home) };
   const git = architectureGit(scratch);
-  // The thread root and the CLI root register the ownership port only for a selected plugin; diff mode needs it.
+  // The thread root and the CLI root register the ownership port only for a selected plugin.
   const env = { ...pluginSelectionEnv(), REPO_HARNESS_HOME: registry.home, ...git.env };
   const before = architectureFiles(root), registryBefore = architectureFiles(registry.home);
   const changes: string[] = [];
@@ -1514,7 +1512,7 @@ test('architecture GET and HEAD match CLI digests and keep closed argv with zero
     const list = spawnSync(process.execPath, [cli, 'arch', 'module', 'list', '--json'], { cwd: root, env: cliEnv, encoding: 'utf8' });
     expect(list.status).toBe(0);
     for (const method of ['GET', 'HEAD']) {
-      for (const suffix of ['', `/${MODULE_ID}`, `/${MODULE_ID}/review-prompt?shard=1`, `/${MODULE_ID}/review-prompt?shard=1&mode=diff&base=${base}&head=${head}`]) {
+      for (const suffix of ['', `/${MODULE_ID}`]) {
         // A request has its own resolution authority. Do not let earlier calls authorize operands.
         writeFileSync(git.log, '');
         const response = await fetch(server.url + path + suffix, { method });
@@ -1525,11 +1523,6 @@ test('architecture GET and HEAD match CLI digests and keep closed argv with zero
         else {
           expect(response.headers.get('etag')).toBe('"' + createHash('sha256').update(body).digest('hex') + '"');
           if (!suffix) expect(JSON.parse(body)).toEqual(JSON.parse(list.stdout));
-          if (suffix.includes('review-prompt')) {
-            const args = ['arch', 'module', 'review-prompt', MODULE_ID, '--json', '--shard', '1', ...(suffix.includes('mode=diff') ? ['--base', base, '--head', head] : [])];
-            const packet = spawnSync(process.execPath, [cli, ...args], { cwd: root, env: cliEnv, encoding: 'utf8' });
-            expect(packet.status).toBe(0); expect(JSON.parse(body).digest).toBe(JSON.parse(packet.stdout).digest);
-          }
         }
         assertArchitectureArgv(architectureArgv(git.log));
         const unchanged = await fetch(server.url + path + suffix, { method, headers: { 'If-None-Match': response.headers.get('etag')! } });
@@ -1544,69 +1537,36 @@ test('architecture GET and HEAD match CLI digests and keep closed argv with zero
     await server.close(); spawnSpy.mockRestore(); watchers.forEach(watcher => watcher.close());
     for (const path of [root, scratch, registry.home]) rmSync(path, { recursive: true, force: true });
   }
-  // This scenario makes 16 HTTP reads and three CLI calls. Each HTTP read
+  // This scenario makes 8 HTTP reads and one CLI call. Each HTTP read
   // still has its own 10-second production deadline. Allow the complete chain
   // to finish on a busy host without changing any result or latency assertion.
 }, 120_000);
 
-test('architecture diff mode resolves owners only when the thread root has the selected plugin', async () => {
-  const root = realpathSync(moduleRepository());
-  const base = fixtureGit(root, ['rev-parse', 'HEAD']);
-  fixtureWrite(root, 'src/module/read.ts', 'export const read = () => 2;\n'); const head = fixtureCommit(root);
-  const registry = registryHome([{ path: root, accessMode: 'read_only' }]);
-  const scratch = mkdtempSync('/tmp/oui-b-owners-'), selected = pluginSelectionEnv().HOME!, node = resolveCompatibleNodeRuntime(process.env);
-  const log = join(scratch, 'node-argv.jsonl'), shim = join(scratch, 'node-probe');
-  writeFileSync(shim, `#!${node}\nconst fs = require('node:fs');\nconst args = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + '\\n');\nprocess.exit(require('node:child_process').spawnSync(${JSON.stringify(node)}, args, { stdio: 'inherit' }).status ?? 1);\n`, { mode: 0o755 });
-  const path = `/api/v1/repositories/${registry.ids[0]}/architecture/modules/${MODULE_ID}/review-prompt?shard=1&mode=diff&base=${base}&head=${head}`;
-  try {
-    for (const [name, home, status, code, resolves] of [
-      ['selected', selected, 200, undefined, true],
-      ['not selected', process.env.HOME, 422, 'diff_owner_resolution_failed', false],
-    ] as const) {
-      writeFileSync(log, '');
-      const server = await startOperatorServer({ port: 0, timeout_ms: 10000, env: { ...process.env, HOME: home, ...registry.env, REPO_HARNESS_NODE_BIN: shim } });
-      try {
-        const response = await fetch(server.url + path), body = await response.json() as { code?: string; digest?: string };
-        expect(response.status, name).toBe(status);
-        if (code) expect(body, name).toEqual({ code }); else expect(body.digest, name).toMatch(/^[0-9a-f]{64}$/);
-        const calls = readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line) as string[]);
-        // The model read starts archctx in both cases, so the shim log proves that the probe saw archctx.
-        expect(calls.some(argv => argv.includes('export')), name).toBe(true);
-        expect(calls.some(argv => argv.includes('resolve')), name).toBe(resolves);
-      } finally { await server.close(); }
-    }
-  } finally { for (const dir of [root, scratch, selected, registry.home]) rmSync(dir, { recursive: true, force: true }); }
-}, 60_000);
-
-test('architecture rejects F-01 query injections before any child and refuses cross-site API calls', async () => {
+test('architecture rejects query injections before any child and refuses cross-site API calls', async () => {
   const root = realpathSync(moduleRepository()), scratch = mkdtempSync('/tmp/oui-b-reject-');
   const registry = registryHome([{ path: root, accessMode: 'read_only' }]), git = architectureGit(scratch);
   const processSpy = spyOn(childProcess, 'spawn');
   const server = await startOperatorServer({ port: 0, board_cache: PENDING_BOARD_CACHE, env: { ...process.env, ...registry.env, ...git.env } });
-  const path = `/api/v1/repositories/${registry.ids[0]}/architecture/modules/${MODULE_ID}/review-prompt`;
+  const path = `/api/v1/repositories/${registry.ids[0]}/architecture/modules/${MODULE_ID}`;
   try {
     for (const method of ['GET', 'HEAD']) {
-      for (const query of ['', 'shard=0', 'shard=10000', 'shard=01', 'shard=1&shard=2', 'shard=1&path=/private', 'shard=1&mode=other', 'shard=1&base=' + 'a'.repeat(40),
-        ...['HEAD', 'abc123', '-x', '--output=' + join(root, 'output'), 'A'.repeat(40)].map(value => `shard=1&mode=diff&base=${encodeURIComponent(value)}&head=${'a'.repeat(40)}`),
-        `shard=1&mode=diff&base=${'a'.repeat(40)}`, `shard=1&mode=diff&head=${'a'.repeat(40)}`]) {
+      for (const query of ['shard=0', 'shard=1&shard=2', 'path=/private', 'mode=other', 'base=' + 'a'.repeat(40),
+        ...['HEAD', 'abc123', '-x', '--output=' + join(root, 'output'), 'A'.repeat(40)].map(value => `mode=diff&base=${encodeURIComponent(value)}&head=${'a'.repeat(40)}`)]) {
         expect((await fetch(server.url + path + '?' + query, { method })).status).toBe(400);
       }
-      for (const site of ['cross-site', 'same-site', 'foreign']) expect((await fetch(server.url + path + '?shard=1', { method, headers: { 'Sec-Fetch-Site': site } })).status).toBe(403);
+      for (const site of ['cross-site', 'same-site', 'foreign']) expect((await fetch(server.url + path, { method, headers: { 'Sec-Fetch-Site': site } })).status).toBe(403);
       expect((await fetch(server.url + '/api/v1/dev-activity', { method, headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(403);
     }
     expect(architectureArgv(git.log)).toEqual([]); expect(processSpy.mock.calls).toHaveLength(0);
     expect(existsSync(join(root, 'output'))).toBe(false);
     expect((await fetch(server.url + '/', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(404);
-    expect((await fetch(server.url + path + '?shard=1', { method: 'POST', headers: { Origin: 'http://attacker.example' } })).status).toBe(403);
-    expect((await fetch(server.url + path + '?shard=1', { method: 'POST' })).status).toBe(405);
-    for (const site of ['none', 'same-origin']) expect((await fetch(server.url + path + '?shard=1', { headers: { 'Sec-Fetch-Site': site } })).status).toBe(200);
+    expect((await fetch(server.url + path, { method: 'POST', headers: { Origin: 'http://attacker.example' } })).status).toBe(403);
+    expect((await fetch(server.url + path, { method: 'POST' })).status).toBe(405);
+    for (const site of ['none', 'same-origin']) expect((await fetch(server.url + path, { headers: { 'Sec-Fetch-Site': site } })).status).toBe(200);
     expect((await fetch(server.url + '/healthz', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status).toBe(200);
-    const missing = await fetch(server.url + path + `?shard=1&mode=diff&base=${'0'.repeat(40)}&head=${'0'.repeat(40)}`);
-    expect(missing.status).toBe(404); expect(await missing.json()).toEqual({ code: 'commit_not_found' });
-    expect((await fetch(server.url + path.replace(MODULE_ID, 'capability.test.missing') + '?shard=1')).status).toBe(404);
-    expect((await fetch(server.url + path.replace(registry.ids[0], 'repo_unknown') + '?shard=1')).status).toBe(404);
-    expect((await fetch(server.url + path.replace(MODULE_ID, 'bad-cap') + '?shard=1')).status).toBe(404);
-    expect((await fetch(server.url + path + '?shard=9999')).status).toBe(400);
+    expect((await fetch(server.url + path.replace(MODULE_ID, 'capability.test.missing'))).status).toBe(404);
+    expect((await fetch(server.url + path.replace(registry.ids[0], 'repo_unknown'))).status).toBe(404);
+    expect((await fetch(server.url + path.replace(MODULE_ID, 'bad-cap'))).status).toBe(404);
   } finally { await server.close(); processSpy.mockRestore(); for (const path of [root, scratch, registry.home]) rmSync(path, { recursive: true, force: true }); }
 });
 
@@ -1635,11 +1595,10 @@ test('architecture public outputs hide secrets and path escape never reads an ou
   const server = await startOperatorServer({ port: 0, env: { ...process.env, ...registry.env } });
   const path = `/api/v1/repositories/${registry.ids[0]}/architecture/modules`;
   try {
-    for (const suffix of ['', `/${MODULE_ID}`, `/${MODULE_ID}/review-prompt?shard=1`]) {
+    for (const suffix of ['', `/${MODULE_ID}`]) {
       const response = await fetch(server.url + path + suffix);
-      expect(response.status).toBe(suffix.includes('review-prompt') ? 422 : 200);
+      expect(response.status).toBe(200);
       const text = await response.text(); secrets.forEach(secret => expect(text).not.toContain(secret)); expect(text).not.toContain(root);
-      if (suffix.includes('review-prompt')) expect(JSON.parse(text)).toEqual({ code: 'secret_detected' });
     }
     const outside = mkdtempSync('/tmp/oui-b-outside-'); writeFileSync(join(outside, 'private.md'), 'OUTSIDE PRIVATE CONTENT');
     const original = fs.readFileSync, reads: string[] = [];
@@ -1669,20 +1628,6 @@ test('architecture history names each archctx failure with its public code and s
     expect(ARCHITECTURE_FAILURES).toContain(code as typeof ARCHITECTURE_FAILURES[number]);
     expect(architectureStatus(code)).toBe(status);
   }
-});
-
-test('architecture prompt keeps public absolute-path examples in CLI digest parity', async () => {
-  const root = realpathSync(moduleRepository({ section3: 'The test uses /tmp/x and https://example.invalid/?page=1.' }));
-  const registry = registryHome([{ path: root, accessMode: 'read_only' }]);
-  const env = { ...process.env, ...registry.env };
-  const server = await startOperatorServer({ port: 0, env });
-  try {
-    const cli = new URL('../../src/cli/index.ts', import.meta.url).pathname;
-    const expected = spawnSync(process.execPath, [cli, 'arch', 'module', 'review-prompt', MODULE_ID, '--json'], { cwd: root, env: { ...env, HOME: pluginSelectionEnv().HOME }, encoding: 'utf8' });
-    expect(expected.status).toBe(0);
-    const response = await fetch(`${server.url}/api/v1/repositories/${registry.ids[0]}/architecture/modules/${MODULE_ID}/review-prompt?shard=1`);
-    expect(response.status).toBe(200); expect((await response.json()).digest).toBe(JSON.parse(expected.stdout).digest);
-  } finally { await server.close(); for (const path of [root, registry.home]) rmSync(path, { recursive: true, force: true }); }
 });
 
 test.skipIf(process.platform === 'win32')('operator serve defaults to herdr-core runtime observations and refuses retired native configs', async () => {

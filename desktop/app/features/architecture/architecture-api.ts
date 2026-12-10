@@ -6,7 +6,6 @@ import {
   type ArchitectureMapUnavailableV1,
   type ArchitectureMapV1,
 } from "@rh/core/operator/architecture-map";
-import type { ModuleReviewPromptV1 } from "@rh/core/review/module-review-prompt";
 import { sceneSvg, type PlacedScene, type SceneBox } from "./architecture-scene";
 
 /** The route's typed refusal. */
@@ -100,14 +99,6 @@ export function historyArchitecturePath(repositoryId: string): string {
 
 export function refactorArchitecturePath(repositoryId: string): string {
   return `/api/v1/repositories/${encodeURIComponent(repositoryId)}/architecture/refactor`;
-}
-
-/** Exact CLI command the Bot runs for the selected module review prompt shard. */
-export function reviewPromptCommand(
-  prompt: Pick<ModuleReviewPromptV1, "capability_id" | "shard" | "mode" | "base" | "head">,
-): string {
-  const command = `rh arch module review-prompt ${prompt.capability_id} --shard ${prompt.shard.index}`;
-  return prompt.mode === "diff" ? `${command} --base ${prompt.base} --head ${prompt.head}` : command;
 }
 
 /** Save a rendered PlacedScene SVG through the native macOS save dialog. */

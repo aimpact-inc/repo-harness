@@ -7,7 +7,6 @@ import { ArchctxClientError } from '../../core/architecture/projection';
 import type { ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
 import { ModuleReadError } from '../../core/architecture/module-view';
-import { containsSecret } from '../../core/security/secret-patterns';
 import { publicValue } from '../../core/operator/architecture-public-value';
 import {
   ARCHITECTURE_REFACTOR_STATUS_ORDER,
@@ -16,7 +15,6 @@ import {
   decodeArchitectureModuleIndex,
   decodeArchitectureModuleDetail,
   decodeArchitectureRefactorDecisions,
-  decodeArchitectureReviewPrompt,
   isArchitectureRequest,
   type ArchitectureRefactorCountsV1,
   type ArchitectureRefactorDecisionV1,
@@ -110,18 +108,7 @@ export function readArchitecture(input: ArchitectureRequest, env?: NodeJS.Proces
   if (input.kind === 'architecture_history') return publicValue(readHistory(repo.path, input, { env: env ?? process.env }), repo.path);
   const reader = new ArchitectureModelReader(repo.path);
   if (input.kind === 'architecture_modules') return decodeArchitectureModuleIndex(publicValue(reader.list(), reader.root));
-  if (input.kind === 'architecture_module') return decodeArchitectureModuleDetail(publicValue(reader.detail(input.capability_id), reader.root));
-  // Resolve only validated full SHAs. Missing commits have a distinct public failure.
-  if (input.base !== undefined && input.head !== undefined) {
-    try { reader.resolveCommit(input.base); reader.resolveCommit(input.head); }
-    catch { throw new ModuleReadError('commit_not_found'); }
-  }
-  // GET routes run no probe: no projection check and no docs anchors, so generated_summary stays unknown.
-  // Diff mode still needs `archctx resolve`, because ArchContext owns path ownership.
-  const packet = reader.reviewPrompt(input.capability_id, { shard: input.shard, base: input.base, head: input.head, archctx: { env: env ?? process.env } });
-  const home = env?.HOME ?? process.env.HOME;
-  if (containsSecret(packet.prompt) || packet.prompt.includes(reader.root) || (home && home.length > 1 && packet.prompt.includes(home))) throw new ModuleReadError('secret_detected');
-  return decodeArchitectureReviewPrompt(packet);
+  return decodeArchitectureModuleDetail(publicValue(reader.detail(input.capability_id), reader.root));
 }
 
 /** The public code for an archctx history failure. archctx decides each failure; this only names it. */

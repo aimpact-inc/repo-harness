@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { ArchctxClientError, decodeDocsAnchorsReport, decodeProjectionCheckFreshness } from '../../src/core/architecture/projection';
 import { ArchitectureModelReader } from '../../src/effects/architecture/model-reader';
 import { generatedSummaryState, moduleGraph, type ModelNode } from '../../src/core/architecture/module-view';
-import { decodeArchitectureModuleDetail, decodeArchitectureReviewPrompt } from '../../src/core/operator/architecture';
+import { decodeArchitectureModuleDetail } from '../../src/core/operator/architecture';
 import { projectionResultReceiptDigest } from 'archctx-contracts';
 import { sha256Hex } from '../../src/core/evidence/sha256';
 import type { JsonValue } from '../../src/core/evidence/types';
@@ -481,7 +481,6 @@ describe('issue 677 architecture readers', () => {
     expect(packet.prompt).not.toContain('gone/other.ts');
     expect(packet.sources.find(source => source.path === 'anchors')).toMatchObject({ class: 'optional', disposition: 'included' });
     expect(packet.digest).not.toBe(plain.digest);
-    expect(decodeArchitectureReviewPrompt(packet)).toEqual(packet);
     expect(reader.reviewPrompt(MODULE_ID, { anchors: decodeDocsAnchorsReport(anchorsReport('src/module/core.ts')) }).digest).not.toBe(packet.digest);
     expect(() => decodeDocsAnchorsReport({ ...anchorsReport(), summary: { ...anchorsReport().summary, findings: 5 } })).toThrow('docs anchors report invalid');
     // Uncommitted document edits do not change the report the caller supplied.
@@ -610,7 +609,6 @@ describe('issue 677 architecture readers', () => {
     expect(withDecision.prompt).toContain('Break thin edge in next sprint.');
     expect(withDecision.prompt).not.toContain(recRejected);
     expect(withDecision.sources.map((s) => s.path)).toContain(`.archcontext/refactor-decisions/${recAccepted}.json`);
-    expect(decodeArchitectureReviewPrompt(withDecision)).toEqual(withDecision);
 
     fixtureWrite(root, '.archcontext/refactor-decisions/recommendation.deadbeefdeadbeef.json', '{ malformed\n');
     fixtureCommit(root);

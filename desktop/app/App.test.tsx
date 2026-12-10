@@ -25,7 +25,6 @@ import {
   hitTestScene,
   type SceneBoxVisual,
 } from "./features/architecture/ArchitectureSceneCanvas";
-import { reviewPromptCommand } from "./features/architecture/architecture-api";
 import { layoutLayers } from "./features/architecture/architecture-layers-layout";
 import { layoutArchitectureMap } from "./features/architecture/architecture-map-layout";
 import { layoutModules } from "./features/architecture/architecture-modules-layout";
@@ -853,7 +852,7 @@ describe("Batch 3C pure helpers", () => {
     expect(mini.length).toBeGreaterThan(0);
   });
 
-  test("architecture layout, sceneSvg, hitTestScene, historyShape, and reviewPromptCommand work end-to-end", () => {
+  test("architecture layout, sceneSvg, hitTestScene, and historyShape work end-to-end", () => {
     const modLayout = layoutModules(MIN_MAP);
     expect(modLayout.capabilities.length).toBe(2);
     expect(modLayout.scene.boxes.length).toBeGreaterThanOrEqual(2);
@@ -912,16 +911,6 @@ describe("Batch 3C pure helpers", () => {
     });
     expect(shape.nodes.get("capability.core.a")).toBe("added");
 
-    expect(
-      reviewPromptCommand({
-        capability_id: "capability.core.a",
-        shard: { index: 2, count: 3, bytes: 500 },
-        mode: "diff",
-        base: COMMIT_A,
-        head: COMMIT_B,
-      }),
-    ).toContain("--shard 2 --base");
-
     const action: ArchitectureSelect = { view: "modules", scope: "", id: "capability.core.a" };
     expect(action.id).toBe("capability.core.a");
   });
@@ -967,36 +956,63 @@ describe("Batch 3C headless native views", () => {
     expect(app.texts().join(" ")).toContain("Ready for review.");
   });
 
-  test("ArchitectureWorkspace navigates all 7 tabs and ModulePage details", async () => {
+  test("ArchitectureWorkspace navigates the map, its decision layer, history and the module drawer", async () => {
     const app = await open("./test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-arch");
     expect(app.shows("id:architecture-workspace")).toBe(true);
     expect(app.shows("id:arch-view-modules")).toBe(true);
+    expect(app.shows("id:arch-tab-map")).toBe(true);
+    expect(app.shows("id:arch-tab-history")).toBe(true);
 
-    await app.press("id:arch-tab-layers");
+    await app.press("id:arch-base-layers");
     expect(app.shows("id:arch-view-layers")).toBe(true);
+    await app.press("id:arch-base-modules");
+    expect(app.shows("id:arch-view-modules")).toBe(true);
 
-    await app.press("id:arch-tab-sequence");
-    expect(app.shows("id:arch-view-sequence")).toBe(true);
-
-    await app.press("id:arch-tab-topology");
-    expect(app.shows("id:arch-view-topology")).toBe(true);
+    await app.press("id:arch-layer-decisions");
+    expect(app.shows("id:arch-refactor-view")).toBe(true);
 
     await app.press("id:arch-tab-history");
     expect(app.shows("id:arch-history")).toBe(true);
 
-    await app.press("id:arch-tab-refactor");
-    expect(app.shows("id:arch-refactor-view")).toBe(true);
-
-    await app.press("id:arch-tab-modules");
+    await app.press("id:arch-tab-map");
+    expect(app.shows("id:arch-view-modules")).toBe(true);
+    await app.press("id:arch-layer-decisions");
+    await app.press("id:arch-refactor-node-capability.core.operator");
+    expect(app.shows("id:arch-module-page")).toBe(true);
+    expect(app.shows("id:module-graph")).toBe(true);
+    expect(app.shows("id:arch-view-sequence")).toBe(true);
     expect(app.shows("id:arch-module-list")).toBe(true);
     await app.press("id:arch-open-module-capability.core.operator");
     expect(app.shows("id:arch-module-page")).toBe(true);
-    expect(app.shows("id:module-graph")).toBe(true);
-    expect(app.shows("id:arch-review-prompt")).toBe(true);
 
     await app.press("id:arch-back-modules");
     expect(app.shows("id:arch-view-tabs")).toBe(true);
+  });
+
+  test("ArchitectureWorkspace opens the module list from the map empty state while the map is pending", async () => {
+    const app = await open("./test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
+    await app.press("id:switch-arch-pending");
+    await app.waitFor("id:arch-map-unavailable-architecture_map_pending");
+    expect(app.shows("id:arch-view-modules")).toBe(false);
+
+    await app.press("id:arch-map-browse-modules");
+    expect(app.shows("id:arch-module-drawer")).toBe(true);
+    expect(app.shows("id:arch-view-tabs")).toBe(false);
+    await app.waitFor("id:arch-module-list");
+    expect(app.shows("id:arch-module-page")).toBe(false);
+
+    await app.press("id:arch-open-module-capability.core.operator");
+    await app.waitFor("id:arch-module-page");
+    expect(app.shows("id:arch-module-list")).toBe(true);
+    // The drawer's own map is pending too, and it offers no second way into the list.
+    expect(app.shows("id:arch-map-unavailable-architecture_map_pending")).toBe(true);
+    expect(app.shows("id:arch-map-browse-modules")).toBe(false);
+
+    await app.press("id:arch-back-modules");
+    await app.waitFor("id:arch-module-drawer", { state: "gone" });
+    expect(app.shows("id:arch-view-tabs")).toBe(true);
+    expect(app.shows("id:arch-map-browse-modules")).toBe(true);
   });
 
   test("ArchitectureWorkspace drops its loading banner once a read answers", async () => {
@@ -1022,7 +1038,7 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:architecture-workspace")).toBe(true);
     expect(app.shows("id:arch-view-modules")).toBe(true);
 
-    await app.press("id:arch-tab-layers");
+    await app.press("id:arch-base-layers");
     expect(app.shows("id:arch-view-layers")).toBe(true);
   });
 });
