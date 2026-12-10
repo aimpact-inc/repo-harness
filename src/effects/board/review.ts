@@ -151,7 +151,7 @@ export interface ReviewPorts {
   readonly writeReviewInputFile?: (worktreePath: string, pr: number, round: number, content: string) => string;
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
-  /** Null when Claude Code trusts the primary checkout, which covers its worktrees; else the refusal. */
+  /** Null when Claude Code trusts the primary checkout (written first for a registered repository); else the refusal. */
   readonly claudeRepositoryRefusal: () => string | null;
   readonly launch: ReviewLaunch;
   readonly agy?: { readonly hc: string | null; readonly env: NodeJS.ProcessEnv };

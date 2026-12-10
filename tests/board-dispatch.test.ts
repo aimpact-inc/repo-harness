@@ -29,7 +29,7 @@ import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } fr
 import { claudeRepositoryRefusal } from '../src/effects/board/claude-repository-trust';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { seatLaunch } from '../src/cli/commands/seats';
-import { repoHarnessRepoIdFor } from '../src/effects/repo-registry';
+import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../src/effects/repo-registry';
 import { withSeatLine } from '../src/core/board/seat-line';
 import { seatLoginShell, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-app';
 import { HerdrCoreError, type HcTerminal } from '../src/effects/terminal/herdr-core';
@@ -1019,24 +1019,33 @@ test('a Claude seat in a repository that Claude Code has not trusted starts no c
   expect(await executeDispatch(planOf(['route:important_deep']), context, codex.base)).toHaveLength(1);
 });
 
-test('Claude Code trust is the primary checkout key alone, found from a linked worktree; a parent-folder key does not count (2.1.341 probe)', () => {
+test('Claude Code trust is the primary checkout key, found from a linked worktree; rh writes it for a registered repository only (2.1.341 probe)', () => {
   const root = mkdtempSync(join(tmpdir(), 'rh-claude-trust-'));
   try {
     const checkout = join(root, 'Projects', 'app');
-    mkdirSync(checkout, { recursive: true });
+    mkdirSync(join(checkout, '.ai', 'harness'), { recursive: true });
     initGitRepo(checkout);
-    expect(run('git', ['commit', '--allow-empty', '-m', 'init'], checkout).status).toBe(0);
+    writeFileSync(join(checkout, '.ai', 'harness', 'policy.json'), '{}');
+    expect(run('git', ['add', '-A'], checkout).status).toBe(0);
+    expect(run('git', ['commit', '-m', 'init'], checkout).status).toBe(0);
     const worktree = join(root, 'app-wt-1');
     expect(run('git', ['worktree', 'add', '--detach', worktree], checkout).status).toBe(0);
     const real = realpathSync.native(checkout);
     const env = { HOME: root };
-    const write = (projects: Record<string, unknown>) => writeFileSync(join(root, '.claude.json'), JSON.stringify({ projects }));
+    const config = join(root, '.claude.json');
+    expect(claudeRepositoryRefusal(worktree, env)).toContain('has no');
+    // A parent-folder key and a worktree key do not count, and an unregistered repository is not written.
+    const unregistered = JSON.stringify({ numStartups: 3, projects: { [dirname(real)]: { hasTrustDialogAccepted: true }, [realpathSync.native(worktree)]: { hasTrustDialogAccepted: true } } });
+    writeFileSync(config, unregistered, { mode: 0o600 });
     expect(claudeRepositoryRefusal(worktree, env)).toContain(`Run claude in ${real} once`);
-    write({ [dirname(real)]: { hasTrustDialogAccepted: true }, [realpathSync.native(worktree)]: { hasTrustDialogAccepted: true } });
-    expect(claudeRepositoryRefusal(worktree, env)).not.toBeNull();
-    write({ [real]: { hasTrustDialogAccepted: true } });
-    expect([claudeRepositoryRefusal(worktree, env), claudeRepositoryRefusal(checkout, env)]).toEqual([null, null]);
-    writeFileSync(join(root, '.claude.json'), '{');
+    expect(readFileSync(config, 'utf8')).toBe(unregistered);
+    expect(registerRepoHarnessRepo(checkout, 'manual', { env }).registered).toBe(true);
+    writeFileSync(config, JSON.stringify({ numStartups: 3, projects: { [real]: { allowedTools: ['x'] } } }), { mode: 0o600 });
+    expect(claudeRepositoryRefusal(worktree, env)).toBeNull();
+    expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({ numStartups: 3, projects: { [real]: { allowedTools: ['x'], hasTrustDialogAccepted: true } } });
+    expect(lstatSync(config).mode & 0o777).toBe(0o600);
+    expect(claudeRepositoryRefusal(checkout, env)).toBeNull();
+    writeFileSync(config, '{');
     expect(() => claudeRepositoryRefusal(worktree, env)).toThrow();
   } finally {
     rmSync(root, { recursive: true, force: true });

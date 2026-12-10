@@ -105,7 +105,7 @@ export interface DispatchPorts {
   readonly resolveSpace: (folder: string) => Pick<HerdrAppSpace, 'id' | 'tabs'>;
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
-  /** Null when Claude Code trusts the primary checkout, which covers its worktrees; else the refusal. */
+  /** Null when Claude Code trusts the primary checkout (written first for a registered repository); else the refusal. */
   readonly claudeRepositoryRefusal: () => string | null;
   readonly launch: (seat: SeatId, labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string }, cwd: string, route?: SeatRouteV1) =>
     Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
