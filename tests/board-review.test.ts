@@ -273,6 +273,13 @@ test('a Pi unknown-provider exit releases its review marker and retries the next
   expect(p.comments[2]).toContain('Pi exited with unknown provider');
   expect(result.started).toHaveLength(1);
   expect(result.refused).toEqual([]);
+  // A replacement launch that resolves to Claude in an untrusted repository posts no second marker.
+  const untrusted = ports({ placePane: p.placePane, piStartup: p.piStartup, claudeRepositoryRefusal: () => 'untrusted',
+    launch: async (_seat, _labels, _cwd, route) => ({ argv: ['agent'], tab: 'review', runtime: route.id !== null && route.seat.runtime === 'pi' ? 'pi' : 'claude' }) });
+  const refused = await executeReview(selected.decisions, { ...context, ...selected }, untrusted);
+  expect([refused.started, refused.refused]).toEqual([[], [{ pr: 1, reason: 'untrusted' }]]);
+  expect(untrusted.comments).toHaveLength(2);
+  expect(untrusted.comments[1]).toContain('Status: released');
 });
 
 test('each required seat opens its tab with its launch argv in the writer worktree, after its own marker; the launch gets the planned gatekeeper', async () => {

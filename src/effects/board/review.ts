@@ -610,11 +610,6 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
         launches.push(alternative);
       }
     }
-    const untrusted = launches.some(launch => launch.runtime === 'claude') ? ports.claudeRepositoryRefusal() : null;
-    if (untrusted !== null) {
-      refuse(decision.pr, untrusted);
-      continue;
-    }
     const preferredTerminals = matchingWorkerTerminals({
       terminals: ports.seatTerminals(),
       issues: (ports.closingIssues?.get(decision.pr) ?? []).map(String),
@@ -625,6 +620,12 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       const { start, runtime, argv, baseTabName, startup } = launches[index]!;
       const route = routes[start.seat];
       const substitution = route.id === null ? undefined : route.substitution;
+      // Checked per launch, so a replacement route after a Pi startup exit is checked before its marker too.
+      const untrusted = runtime === 'claude' ? ports.claudeRepositoryRefusal() : null;
+      if (untrusted !== null) {
+        refuse(decision.pr, untrusted);
+        continue;
+      }
       // Read the current space layout before posting the marker so a failing `herdr-app ls` posts no orphaned marker,
       // and merge pending `hc.run` placements so a second seat in the same run counts the first before async adoption.
       const space = ports.resolveSpace(worktree.path);

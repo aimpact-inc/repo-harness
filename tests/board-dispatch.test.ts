@@ -1045,6 +1045,19 @@ test('Claude Code trust is the primary checkout key, found from a linked worktre
     expect(JSON.parse(readFileSync(config, 'utf8'))).toEqual({ numStartups: 3, projects: { [real]: { allowedTools: ['x'], hasTrustDialogAccepted: true } } });
     expect(lstatSync(config).mode & 0o777).toBe(0o600);
     expect(claudeRepositoryRefusal(checkout, env)).toBeNull();
+    // With a separate git directory, Claude keys worktree trust as `worktrees:<common dir>`, and a checkout key does not count.
+    const separate = join(root, 'Projects', 'separate');
+    mkdirSync(join(separate, '.ai', 'harness'), { recursive: true });
+    expect(run('git', ['init', '-b', 'main', `--separate-git-dir=${join(root, 'separate-meta')}`], separate).status).toBe(0);
+    const meta = realpathSync.native(join(root, 'separate-meta'));
+    writeFileSync(config, JSON.stringify({ projects: { [realpathSync.native(separate)]: { hasTrustDialogAccepted: true } } }), { mode: 0o600 });
+    expect(claudeRepositoryRefusal(separate, env)).toContain(`linked worktree of ${meta}`);
+    writeFileSync(join(separate, '.ai', 'harness', 'policy.json'), '{}');
+    expect(run('git', ['add', '-A'], separate).status).toBe(0);
+    expect(run('git', ['commit', '-m', 'init'], separate).status).toBe(0);
+    expect(registerRepoHarnessRepo(separate, 'manual', { env }).registered).toBe(true);
+    expect(claudeRepositoryRefusal(separate, env)).toBeNull();
+    expect(JSON.parse(readFileSync(config, 'utf8')).projects[`worktrees:${meta}`]).toEqual({ hasTrustDialogAccepted: true });
     writeFileSync(config, '{');
     expect(() => claudeRepositoryRefusal(worktree, env)).toThrow();
   } finally {
