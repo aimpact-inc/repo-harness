@@ -51,7 +51,7 @@ import { BOARD_PROTOCOL, type BoardPullRequestV1, type BoardSeatTerminalReadV1, 
 import { sha256Hex } from '../src/core/evidence/sha256';
 import { ADVISOR_PLAN_HEADER, BoardSourceError, DECISION_HEADER, decodeOpenIssuesRead } from '../src/core/board/source';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
-import { SEAT_RESET_TRANSCRIPT_BYTES, seatResetClaimPath, seatResetDirectory } from '../src/core/board/seat-reset';
+import { seatResetTranscriptBytes, seatResetClaimPath, seatResetDirectory } from '../src/core/board/seat-reset';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
 import {
   AGY_QUOTA_DISABLED_REASON,
@@ -2010,13 +2010,13 @@ test('advisor_in_reset enforces 32 MiB transcript threshold, session transcript 
   writeSeatResetRequest(identity, new Date(baseMs), {
     host: 'antigravity',
     transcriptPath: liveTranscript,
-    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES - 1,
+    transcriptBytes: seatResetTranscriptBytes('antigravity') - 1,
     action: 'reset',
   });
   expect(readRequest(identity)).toMatchObject({
     requestedAt: new Date(baseMs).toISOString(),
     transcriptPath: liveTranscript,
-    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES - 1,
+    transcriptBytes: seatResetTranscriptBytes('antigravity') - 1,
   });
   expect(isAdvisorSeatInReset(repoId, baseMs + 60_000)).toBe(false);
   const manualLockPath = `${seatResetClaimPath(identity, new Date(baseMs).toISOString())}.active`;
@@ -2054,7 +2054,7 @@ test('advisor_in_reset enforces 32 MiB transcript threshold, session transcript 
   writeSeatResetRequest(identity, requestedAt, {
     host: 'antigravity',
     transcriptPath: liveTranscript,
-    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES,
+    transcriptBytes: seatResetTranscriptBytes('antigravity'),
     action: 'reset',
   });
   expect(isAdvisorSeatInReset(repoId, requestedAt.getTime() + SEAT_RESET_UNCLAIMED_TTL_MS)).toBe(true);
@@ -2083,8 +2083,9 @@ test('advisor_in_reset enforces 32 MiB transcript threshold, session transcript 
   // 3. Mismatched live session transcriptPath makes even a fresh >= 32 MiB open request inactive.
   expect(isAdvisorResetActive({
     requestState: 'open',
+    host: 'antigravity',
     requestedAtMs: requestedAt.getTime(),
-    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES,
+    transcriptBytes: seatResetTranscriptBytes('antigravity'),
     requestTranscriptPath: liveTranscript,
     sessionTranscriptPath: join(resetDir, 'other.jsonl'),
     hasLiveClaimLock: false,
@@ -2096,8 +2097,9 @@ test('isAdvisorResetActive honors claimed manual handoffs below 32 MiB while enf
   const requestedAtMs = Date.parse('2026-12-02T10:00:00.000Z');
   const base = {
     requestState: 'open' as const,
+    host: 'claude' as const,
     requestedAtMs,
-    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES - 1,
+    transcriptBytes: seatResetTranscriptBytes('claude') - 1,
     requestTranscriptPath: '/tmp/live.jsonl',
     sessionTranscriptPath: '/tmp/live.jsonl',
     hasLiveClaimLock: true,
@@ -2117,6 +2119,26 @@ test('isAdvisorResetActive honors claimed manual handoffs below 32 MiB while enf
 
   // (c) Unclaimed request below 32 MiB still returns false.
   expect(isAdvisorResetActive({ ...base, hasLiveClaimLock: false })).toBe(false);
+});
+
+test('isAdvisorResetActive reads the unclaimed bound of the request host: 4 MiB on Antigravity, 32 MiB on Claude and Pi', () => {
+  const requestedAtMs = Date.parse('2026-12-02T10:00:00.000Z');
+  const unclaimed = {
+    requestState: 'open' as const,
+    requestedAtMs,
+    requestTranscriptPath: '/tmp/live.jsonl',
+    sessionTranscriptPath: '/tmp/live.jsonl',
+    hasLiveClaimLock: false,
+    nowMs: requestedAtMs + 60_000,
+  };
+  const agyBound = 4 * 1024 * 1024;
+  expect(seatResetTranscriptBytes('antigravity')).toBe(agyBound);
+  expect(seatResetTranscriptBytes('claude')).toBe(32 * 1024 * 1024);
+  expect(seatResetTranscriptBytes('pi')).toBe(32 * 1024 * 1024);
+  expect(isAdvisorResetActive({ ...unclaimed, host: 'antigravity', transcriptBytes: agyBound })).toBe(true);
+  expect(isAdvisorResetActive({ ...unclaimed, host: 'antigravity', transcriptBytes: agyBound - 1 })).toBe(false);
+  expect(isAdvisorResetActive({ ...unclaimed, host: 'claude', transcriptBytes: agyBound })).toBe(false);
+  expect(isAdvisorResetActive({ ...unclaimed, host: 'pi', transcriptBytes: agyBound })).toBe(false);
 });
 
 test('advisor timer escalates [rh-attention] P1 autopilot-stalled <reason> once after 4 consecutive identical fault skips, resets on reason change or recovery (#3829)', async () => {

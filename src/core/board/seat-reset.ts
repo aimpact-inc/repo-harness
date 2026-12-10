@@ -28,11 +28,16 @@ export function seatLaunchModel(env: NodeJS.ProcessEnv): SeatLaunchModel {
 /** The interactive hosts that support automated peer-typed reset commands. */
 export type InteractiveResetHost = 'claude' | 'pi' | 'antigravity';
 
+const MIB = 1024 * 1024;
+
 /**
- * Transcript size bound that triggers a handoff reset (#2625, #3757, #3762):
- * 32 MiB of the transcript for Claude, Pi, and Antigravity.
+ * Transcript size bound that triggers a handoff reset (#2625, #3757, #3762): 32 MiB for Claude and Pi.
+ * Antigravity compacts by itself at about 512K tokens into one lossy fixed-template summary. It clears no old tool
+ * output before that and reads no active file back after it. At about 4 bytes per token, 4 MiB is about two such
+ * windows, so the handoff comes before lossy compactions pile up. The soft advisory comes at half the bound.
  */
-export const SEAT_RESET_TRANSCRIPT_BYTES = 32 * 1024 * 1024;
+const SEAT_RESET_TRANSCRIPT_BYTES: Readonly<Record<InteractiveResetHost, number>> = { claude: 32 * MIB, pi: 32 * MIB, antigravity: 4 * MIB };
+export const seatResetTranscriptBytes = (host: InteractiveResetHost): number => SEAT_RESET_TRANSCRIPT_BYTES[host];
 
 /** The one action that the Stop hook records in the request and `seats reset` carries out. */
 export type SeatResetAction = 'reset';
@@ -189,7 +194,7 @@ const PEER: Readonly<Record<ResetSeat, ResetSeat>> = { orchestrator: 'advisor', 
 const hostContextNotice = (host?: InteractiveResetHost): string => {
   if (host === 'claude') return 'Claude Code handles its context.';
   if (host === 'pi') return 'Pi handles its context.';
-  if (host === 'antigravity') return 'Antigravity handles its context.';
+  if (host === 'antigravity') return 'Antigravity compacts its context into a lossy summary, so keep decisions on the board.';
   return 'The host handles its context.';
 };
 
@@ -229,7 +234,7 @@ export function seatResetSteps(identity: SeatResetIdentity, host: InteractiveRes
 
 /** The block reason of the Stop hook: the transcript size and bound, then the handoff steps. */
 export function seatResetReason(identity: SeatResetIdentity, transcriptBytes: number, host: InteractiveResetHost = 'claude'): string {
-  const header = `repo-harness: the ${identity.seat} seat transcript is ${transcriptBytes} bytes, at or above ${SEAT_RESET_TRANSCRIPT_BYTES}.`;
+  const header = `repo-harness: the ${identity.seat} seat transcript is ${transcriptBytes} bytes, at or above ${seatResetTranscriptBytes(host)}.`;
   const reset = host === 'antigravity'
     ? 'Antigravity resets by relaunching in the same pane.'
     : `The reset types ${seatResetCommand(host)}.`;

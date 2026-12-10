@@ -562,7 +562,7 @@ the board. It holds no state of its own, so it cannot drift from the board.
   an open point, post it as a `scope change` or `decision` comment and
   send the URL.
 - **Rebuild.** At session start, and when the queue is empty after a
-  seat reset (`transcript_bytes >= 32 MiB` or `rh seats handoff`), run three
+  seat reset (the transcript size bound or `rh seats handoff`), run three
   commands for each open batch parent:
   - `rh board read --parent <n> --json`: recover any pending Board
     `advisor_plan` and `decisions` comments on the parent thread alongside the
