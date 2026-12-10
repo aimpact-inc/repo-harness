@@ -16,7 +16,7 @@
 
 | 输入 | 版本 | 用法 |
 | --- | --- | --- |
-| PRD | [`docs/prds/20261026-2310-operator-console-uiux.prd.md`](../../docs/prds/20261026-2310-operator-console-uiux.prd.md)，rev 269（#996；rev 269 加 G38），2026-12-10 减法版（#4239）和同日的环境 chat（G40） | 产品意图的唯一权威。#980 里的英文副本 `20261026-2100` 已删除 |
+| PRD | [`docs/prds/20261026-2310-operator-console-uiux.prd.md`](../../docs/prds/20261026-2310-operator-console-uiux.prd.md)，rev 269（#996；rev 269 加 G38），2026-12-10 减法版（#4239）和同日的环境 chat（G40），对应 Claude 文档 rev 381 | 产品意图的唯一权威。#980 里的英文副本 `20261026-2100` 已删除 |
 | 用户决定 | [#997 评论](https://github.com/Ancienttwo/repo-harness/issues/997#issuecomment-6420993596)，2026-10-27 | 10 项待决问题全部按建议批准，见「已批准的决定」 |
 | 减法方案 | https://claude.ai/artifact/7XrqepB1P4TpgouDZDCfxE ，2026-12-10 | 16 页收成 5 页的逐页去留、牵连的路由和后端、PR1–PR8 顺序。决定见 D13–D18 |
 | 设计画布 | https://claude.ai/artifact/JVJiUztNTXwx1wvmFwdcyw ，读到的版本 `1793028533-d1e8`，21 张画板 | 页面布局、文案、示例数据。PRD 写的是 Version 38；画布接口只给版本 id，两者对不上号，以本稿记录的版本 id 为准 |
@@ -375,7 +375,6 @@ PRD、画布和 design system 里与代码事实或彼此不一致的地方。�
 | I13 | 画布内嵌的 design system 副本 | 版本 `1793015921-3114`，比 design system 现版旧，缺 `rh-diagram-bg`、`rh-diagram-dot`、`rh-diagram-line` | 画布 `project/ds/rhconsole/tokens.json` 与 design system `project/tokens.json` 的差异 | 画布重新引入现版 design system |
 | I14 | design system 组件说明 Conversation、DiagramCanvas | 前者写 G3「没定」，后者写用 ELK 布局；与 D2、D7 和 PRD「elkjs 排除」冲突 | #980 初版的英文副本 | repo 副本已改；design system 原件也要改 |
 | I15 | PRD「架构」一节：「分层、时序、拓扑、模块四张底图够用」；PRD「页面需求」架构一行；design system DiagramCanvas：「Layered, sequence and topology diagrams share it」 | 实际是模块（按域分组，域之间有向的线，线粗按 import 次数）、分层、时序、拓扑四张底图；分层是单独的视图 | #1145、#1700、#1701、#2153 | 写成「模块（按域分组）、分层、时序、拓扑四张底图」；选中卡片的关系列在右侧面板 |
-| I16 | PRD 页头：「Source of truth: Claude 文档，rev 369」 | 2026-12-10 的环境 chat（G40）先改了 repo 里的 PRD，Claude 文档还没同步 | PRD 页头的例外说明 | 下次同步 Claude 文档时补上「环境 chat（G40）」一节和写入 API 两行 |
 
 ## Reference Sources
 
