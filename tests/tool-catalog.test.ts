@@ -31,6 +31,7 @@ describe("tool catalog decode", () => {
       ["colab", "skill", null],
       ["gemini-notebook-mcp-cli", "cli", null],
       ["cua-driver", "cli", null],
+      ["lemo-opuscar", "skill", null],
       ["shaders", "resource", null],
       ["awesome-design-md", "resource", null],
       ["claude-quickstarts", "resource", null],
@@ -63,9 +64,19 @@ describe("tool catalog decode", () => {
     expect(() => decodeToolCatalog({ ...catalogJson, catalog_version: "repo-harness.tool-catalog.v2" })).toThrow("catalog_version");
     expect(() => decodeToolCatalog({ ...catalogJson, tools: [] })).toThrow("tools");
     expect(() => decodeToolCatalog(withTool(0, (tool) => { tool.license = "MIT License"; }))).toThrow("license");
+    for (const license of ["MIT AND", "MIT and CC-BY-4.0", "(MIT OR Apache-2.0)", "MIT  AND CC-BY-4.0", "GPL-2.0 WITH Classpath-exception-2.0", "A AND B AND C AND D AND E"]) {
+      expect(() => decodeToolCatalog(withTool(0, (tool) => { tool.license = license; }))).toThrow("license");
+    }
     expect(() => decodeToolCatalog(withTool(0, (tool) => { tool.docs_anchor = "waza"; }))).toThrow("docs_anchor");
     expect(() => decodeToolCatalog(withTool(CLI_TOOL, (tool) => { tool.kind = "local_tool"; tool.detector = "tools.waza"; }))).toThrow("detector");
     expect(() => decodeToolCatalog(withTool(0, (tool) => { tool.id = "Waza"; }))).toThrow("tool id");
+  });
+
+  test("a license may be an SPDX expression of ids joined by AND or OR", () => {
+    for (const license of ["MIT AND CC-BY-NC-4.0", "MIT OR Apache-2.0", "MIT AND CC-BY-4.0 AND CC0-1.0"]) {
+      expect(decodeToolCatalog(withTool(0, (tool) => { tool.license = license; })).tools[0]!.license).toBe(license);
+    }
+    expect(TOOL_CATALOG.tools.find((tool) => tool.id === "lemo-opuscar")?.license).toBe("MIT AND CC-BY-NC-4.0");
   });
 
   test("a duplicate id fails", () => {
@@ -128,7 +139,7 @@ describe("tool status", () => {
   test("a tool with a detector key is unknown; resources and tools without a detector are n/a", () => {
     const status = Object.fromEntries(TOOL_CATALOG.tools.map((tool) => [tool.id, toolStatus(tool)]));
     expect(status).toEqual({
-      waza: "na", "herdr-skill": "unknown", colab: "na", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
+      waza: "na", "herdr-skill": "unknown", colab: "na", "gemini-notebook-mcp-cli": "na", "cua-driver": "na", "lemo-opuscar": "na", shaders: "na", "awesome-design-md": "na", "claude-quickstarts": "na",
     });
   });
 });
