@@ -37,6 +37,7 @@ import { BoardCollectError, runGhText } from './collect-gh';
 import { readIssueComments, readRepositoryId } from './collect-github';
 import { readParent } from './collect-parent';
 import { ensureWorktreeInputFile } from './worktree-input-file';
+import { claudeRepositoryRefusal } from './claude-repository-trust';
 
 type DispatchedV1 = Extract<DispatchDecisionV1, { action: 'dispatch' }>;
 type SkippedV1 = Extract<DispatchDecisionV1, { action: 'skip' }>;
@@ -87,7 +88,7 @@ export interface DispatchInput {
   readonly bundle: readonly number[] | null;
   readonly earlyStart?: boolean;
   readonly gh_runner?: BoardCollectInput['gh_runner'];
-  readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'resolveSpace' | 'placePane' | 'readIssueDocument' | 'writeDispatchInputFile' | 'now'>>;
+  readonly ports?: Partial<Pick<DispatchPorts, 'startWorktree' | 'comment' | 'resolveSpace' | 'placePane' | 'readIssueDocument' | 'writeDispatchInputFile' | 'now' | 'claudeRepositoryRefusal'>>;
   readonly env?: NodeJS.ProcessEnv;
 }
 
@@ -104,6 +105,8 @@ export interface DispatchPorts {
   readonly resolveSpace: (folder: string) => Pick<HerdrAppSpace, 'id' | 'tabs'>;
   /** Place one seat via `herdr-app do tab.new` or `hc run --keep --no-parent --cwd` tab adoption. */
   readonly placePane: (placement: HerdrSeatPlacement) => Record<string, unknown> | void;
+  /** Null when Claude Code trusts the primary checkout, which covers its worktrees; else the refusal. */
+  readonly claudeRepositoryRefusal: () => string | null;
   readonly launch: (seat: SeatId, labels: { readonly repositoryId: string; readonly issue: string; readonly parent: string }, cwd: string, route?: SeatRouteV1) =>
     Promise<{ readonly argv: readonly string[]; readonly tab: string | null; readonly runtime: SeatConfigV1['runtime'] }>;
   /** Optional wall-clock provider for deterministic `dispatched_at` metadata in dispatch-input files. */
@@ -286,6 +289,8 @@ export async function executeDispatch(plan: DispatchPlanV1, context: { readonly 
       }
       // The launch reads the seats configuration again, so the runtime that will run is checked here, not the planned one.
       if (lead.credentials && launch.runtime === 'pi') throw new DispatchError(`${issueList(unit)} touches credentials and its launch resolved to a Pi seat; nothing was started`);
+      const untrusted = launch.runtime === 'claude' ? ports.claudeRepositoryRefusal() : null;
+      if (untrusted !== null) throw new DispatchError(`${untrusted} Nothing was started for ${issueList(unit)}.`);
       // Read the space layout before posting claims so a failing `herdr-app ls` or a missing space leaves no orphaned claim.
       const space = withSpaceGuard(() => ports.resolveSpace(worktree.path));
       const tabs = withPendingTabPlacements(space.tabs, pendingByTab);
@@ -485,6 +490,7 @@ export async function runDispatch(input: DispatchInput): Promise<DispatchResultV
     ...(input.ports?.now === undefined ? {} : { now: input.ports.now }),
     resolveSpace: input.ports?.resolveSpace ?? (folder => resolveRepositorySpace(folder, { env })),
     placePane: input.ports?.placePane ?? (placement => executeHerdrSeatPlacement(placement, { env })),
+    claudeRepositoryRefusal: input.ports?.claudeRepositoryRefusal ?? (() => claudeRepositoryRefusal(input.repo_root, env)),
     launch: (seat, labels, cwd, route) => input.launch(seat, labels, cwd, {
       probes,
       ...(configuration.agy_probe === undefined ? {} : { agyProbe: configuration.agy_probe }),
