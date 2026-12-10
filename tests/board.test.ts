@@ -2497,6 +2497,7 @@ test('auto-pilot Low skip requires verification in the PR body and the active sk
 test.each([
   ['src/core/security/credentials.ts', 'high_security_uncertain'],
   ['src/effects/host-config/gate.ts', 'high_security_uncertain'],
+  ['src/effects/host-config/gate/host-paths.ts', 'high_security_uncertain'],
   ['src/cli/installer/uninstall.ts', 'high_security_uncertain'],
   ['deploy/sql/0001.sql', 'deployment_request'],
 ])('auto-pilot requires parking for %s even after dual sign-off', (previousPath, category) => {
