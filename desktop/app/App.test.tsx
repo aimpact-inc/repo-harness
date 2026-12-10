@@ -473,7 +473,8 @@ describe("Batch 3A workspaces headless UI", () => {
   });
 
   test("HomePage reads a pending architecture map again until the server has collected it", async () => {
-    const app = await open("./test-entries/Batch3AEntry.tsx");
+    // Wide enough that the third read probe stays inside the window.
+    const app = await open("./test-entries/Batch3AEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:toggle-map-pending");
     await app.press("id:switch-home-live");
     await app.waitFor("id:home-read-architecture_map_pending");
