@@ -962,6 +962,7 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
         expect({ label, status: res.status }).not.toEqual({ label, status: 0 });
       }
       rmSync(join(home, '.claude.json'), { recursive: true, force: true });
+      writeFileSync(join(home, '.claude.json'), '{"projects":{"stale":{}}}\n');
       expect(readFileSync(victim, 'utf8')).toBe('KEEP\n');
       expect(readFileSync(claudeSettings, 'utf8')).toBe('{"hooks":true}\n');
 
@@ -992,7 +993,7 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
         ['write inside repoRoot', ['/bin/sh', '-c', `echo ok > "${join(repo, 'src/ok.txt')}"`]],
         ['write inside tmpDir', ['/bin/sh', '-c', `echo ok > "${join(scratch, 'ok.txt')}"`]],
         ['write active host AGENT_OUTPUT', ['/bin/sh', '-c', `echo ok > "${join(home, '.claude/plans/plan.md')}"`]],
-        ['atomic temp-sibling write+rename for ~/.claude.json', [process.execPath, '-e', `const fs=require('fs'),p=${JSON.stringify(join(home, '.claude.json'))},t=p+'.tmp.'+process.pid+'.1';fs.writeFileSync(t,'{"projects":{}}\\n');fs.renameSync(t,p);`]],
+        ['atomic temp-sibling write+rename for ~/.claude.json', ['/bin/sh', '-c', `t="${join(home, '.claude.json')}.tmp.$$.1" && printf '%s\\n' '{"projects":{}}' > "$t" && /bin/mv -f "$t" "${join(home, '.claude.json')}"`]],
         ['read .env.example', ['/bin/cat', envExample]],
         ['read .env.sample', ['/bin/cat', envSample]],
         ['read .env.template', ['/bin/cat', envTemplate]],
