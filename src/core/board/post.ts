@@ -1,3 +1,4 @@
+import { GIT_OID_PREFIX_SOURCE, isGitOid } from '../evidence/git-oid';
 import { AUTOPILOT_PARK_CATEGORIES, isAutopilotParkCategory, type AutopilotParkCategory } from './autopilot';
 import { planFromComments } from './board';
 import { decodePlanBlock, decodePlanBlockValue, PLAN_COMMENT_HEADER, renderPlanComment, type PlanBlockV3, type PlanCommentFieldsV1 } from './plan-block';
@@ -119,13 +120,14 @@ const findingList = (value: unknown): string | null => Array.isArray(value) && v
 const unavailableScopesList = (value: unknown): string | null => Array.isArray(value)
   && value.every(entry => typeof entry === 'string' && entry.trim() !== '' && !entry.includes(',') && !/[\r\n]/u.test(entry))
   ? null : 'not a list of one-line scope names without commas';
-const baseline = (value: unknown): string | null => typeof value === 'string' && /^\S+@[0-9a-f]{7,40}$/u.test(value) ? null : 'not <branch>@<sha>';
+const BASELINE = new RegExp(String.raw`^\S+@${GIT_OID_PREFIX_SOURCE}$`, 'u');
+const baseline = (value: unknown): string | null => typeof value === 'string' && BASELINE.test(value) ? null : 'not <branch>@<sha>';
 const commentUrl = (value: unknown): string | null => (typeof value === 'string' && commentId(value) !== null ? null : 'not a comment URL');
 
 const parkCategory = (value: unknown): string | null =>
   (isAutopilotParkCategory(value) ? null : `expected one of ${AUTOPILOT_PARK_CATEGORIES.join(', ')}`);
 const releaseSubjectSha = (value: unknown): string | null =>
-  (typeof value === 'string' && /^[0-9a-f]{40}$/iu.test(value) ? null : 'not a 40-hex subject sha');
+  (typeof value === 'string' && isGitOid(value.toLowerCase()) ? null : 'not a full subject sha');
 const isoDeadline = (value: unknown): string | null =>
   (typeof value === 'string' && parseIsoDeadline(value) !== null ? null : 'not a valid ISO-8601 date or timestamp');
 const relativeDuration = (value: unknown): string | null =>
@@ -150,7 +152,7 @@ const KINDS: Readonly<Record<BoardPostKind, Readonly<Record<string, FieldSpec>>>
   },
   disposition: {
     record: { required: true, refuse: commentUrl },
-    subject: { required: true, refuse: value => (typeof value === 'string' && /^[0-9a-f]{40}$/u.test(value) ? null : 'not a 40-hex subject sha') },
+    subject: { required: true, refuse: value => (isGitOid(value) ? null : 'not a full subject sha') },
     findings: { required: true, refuse: findingList },
     decision: { required: true, refuse: commentUrl },
   },

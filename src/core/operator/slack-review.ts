@@ -5,6 +5,7 @@
 // is withheld, never echoed.
 
 import { GITHUB_REPOSITORY } from '../board/github-repository';
+import { GIT_OID_PATTERN, GIT_OID_SOURCE } from '../evidence/git-oid';
 import { decodeReaders } from '../evidence/decode-readers';
 import { containsSecret } from '../security/secret-patterns';
 import { isPublicDevActivityText, publicDevActivityText } from '../public-projections/public-text';
@@ -84,12 +85,11 @@ export function slackReviewsUnavailable(reason: SlackReviewReason): SlackReviews
 
 const SLACK_TS = /^\d{1,12}\.\d{6}$/u;
 const SLACK_USER_ID = /^[UW][A-Z0-9]{2,31}$/u;
-const SHA = /^[0-9a-f]{40}$/u;
 const REQUEST_LINE = /^<@([UW][A-Z0-9]{2,31})(?:\|[^>]*)?> repo-harness review request$/u;
 const PR_URL = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/([1-9]\d{0,9})$/u;
 const SLACK_LINK = /^<([^|>]+)(?:\|[^>]*)?>$/u;
-const ACK_LINE = /^ack ([0-9a-f]{40})$/u;
-const RESULT_LINE = /^repo-harness review result PR #([1-9]\d{0,9}) @ ([0-9a-f]{40}): (0|[1-9]\d{0,5}) findings$/u;
+const ACK_LINE = new RegExp(`^ack (${GIT_OID_SOURCE})$`, 'u');
+const RESULT_LINE = new RegExp(String.raw`^repo-harness review result PR #([1-9]\d{0,9}) @ (${GIT_OID_SOURCE}): (0|[1-9]\d{0,5}) findings$`, 'u');
 const REJECTED_LINE = /^repo-harness review rejected: \S/u;
 
 export function isSlackUserId(value: string): boolean {
@@ -135,7 +135,7 @@ export function parseReviewRequest(text: string, dotUserId: string): ParsedReque
   return {
     repo,
     pr: repo === null ? null : Number(pr![2]),
-    head: head !== null && SHA.test(head) ? head : null,
+    head: head !== null && GIT_OID_PATTERN.test(head) ? head : null,
   };
 }
 
@@ -244,7 +244,7 @@ export function decodeSlackReviews(value: unknown): SlackReviewsSnapshotV1 {
     const state = oneOf(t.state, SLACK_REVIEW_STATES, 'state');
     const repo = t.repo === null ? null : typeof t.repo === 'string' && GITHUB_REPOSITORY.test(t.repo) && !containsSecret(t.repo) ? t.repo : fail('repo');
     const pr = t.pr === null ? null : Number.isSafeInteger(t.pr) && (t.pr as number) > 0 ? t.pr as number : fail('pr');
-    const head = t.head === null ? null : typeof t.head === 'string' && SHA.test(t.head) ? t.head : fail('head');
+    const head = t.head === null ? null : typeof t.head === 'string' && GIT_OID_PATTERN.test(t.head) ? t.head : fail('head');
     if ((repo === null) !== (pr === null)) fail('repo and pr');
     if (state !== 'request_invalid' && (repo === null || head === null)) fail('valid request fields');
     const counted = state === 'result' || state === 'head_mismatch';

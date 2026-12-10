@@ -700,13 +700,13 @@ auto-pilot is enabled, §9.4 sets the merge bar and non-blocking parking rules.
   - **PR park / path-required PR park (`--target <pr>`):** clear on that PR's
     non-truncated thread (`truncated: false`) with a strictly newer
     write-access category-and-subject bound release carrying matching
-    `category` and exact normalized 40-hex `subject` (`head_sha`):
+    `category` and exact normalized full (40- or 64-hex) `subject` (`head_sha`):
 
     ```bash
     rh board post release --target <pr> --fields-file <file>
     ```
 
-    `<file>` holds `{"reason": "Owner approved", "category": "<high_security_uncertain|deployment_request|owner_question>", "subject": "<40-hex head_sha>"}`
+    `<file>` holds `{"reason": "Owner approved", "category": "<high_security_uncertain|deployment_request|owner_question>", "subject": "<full head_sha>"}`
     (passing only one of `category` or `subject` fails closed with
     `board_post_fields_invalid`; a plain `Reason:`-only release never clears a
     path-required PR park).

@@ -1,3 +1,4 @@
+import { GIT_OID_SOURCE } from '../../core/evidence/git-oid';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { BOARD_PULL_REQUEST_FILE_LIMIT, type BoardPullRequestReadV1 } from '../../core/board/source';
 import type { BoardReadinessV1 } from '../../core/board/board';
@@ -107,7 +108,7 @@ export function closedPullRequestKey(input: {
   return JSON.stringify([input.repository.toLowerCase(), input.number, input.updated_at]);
 }
 
-const SHA = '[0-9a-f]{40}';
+const SHA = GIT_OID_SOURCE;
 /**
  * Content-addressed reads: a path that names its commit, the rollback parent
  * pull request (stored only once merged), and the jobs and annotations of one

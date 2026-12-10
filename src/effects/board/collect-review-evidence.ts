@@ -1,3 +1,4 @@
+import { isGitOid } from '../../core/evidence/git-oid';
 import type { BoardAcceptanceMergeV1 } from '../../core/board/board';
 import { isAllowedEditPath, readReviewI3Paths, readReviewScopeLineLimit, workflowEditAllowed } from '../../core/board/hazards';
 import type { BoardPullRequestTierEvidenceV1 } from '../../core/board/review-rules';
@@ -139,7 +140,7 @@ export async function fixDeltaFilesAsync(runGh: RunGhAsync, repository: string, 
 function parseMergeBase(result: GhCallResult): string | null {
   try {
     const sha: unknown = result.status === 0 ? (JSON.parse(result.stdout) as { merge_base_commit?: { sha?: unknown } }).merge_base_commit?.sha : null;
-    return typeof sha === 'string' && /^[0-9a-f]{40}$/u.test(sha) ? sha : null;
+    return isGitOid(sha) ? sha : null;
   } catch {
     return null;
   }

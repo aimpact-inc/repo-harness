@@ -1,3 +1,4 @@
+import { isNonNullGitOid } from '../../core/evidence/git-oid';
 import { gitExecFileSync } from '../git/runner';
 import type { RequiredCheckTestExecutionV1 } from '../../core/evidence/test-execution-evidence';
 import {
@@ -28,7 +29,6 @@ import { observeRollbackBoundary } from './merge-readiness-rollback';
 import { observeStack } from './merge-readiness-stack';
 import {
   createProviderReader,
-  validSha,
   type ProviderReader,
 } from './merge-readiness-transport';
 
@@ -173,7 +173,7 @@ export function validatePullRequestSelection(value: unknown): PullRequestSelecti
   if (typeof selection.repository !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(selection.repository)
     || typeof selection.provider_repository_id !== 'string' || !/^[1-9][0-9]*$/.test(selection.provider_repository_id)
     || !Number.isSafeInteger(selection.pr_number) || Number(selection.pr_number) < 1
-    || ![selection.expected_head_sha, selection.expected_base_sha].every(validSha)) {
+    || ![selection.expected_head_sha, selection.expected_base_sha].every(isNonNullGitOid)) {
     throw new MergeReadinessError('provider_data_incomplete', 'explicit PR identity and expected head/base are required');
   }
   return Object.freeze({
@@ -360,13 +360,13 @@ export function collectPullRequestIntegration(
       || String(reader.object(base.repo, 'merged PR repository').id) !== input.provider_repository_id
       || reader.object(base.repo, 'merged PR repository').node_id !== identity.provider_repo_id
       || base.ref !== identity.base_ref || base.sha !== input.expected_base_sha || head.sha !== input.expected_head_sha
-      || !validSha(detail.merge_commit_sha)) {
+      || !isNonNullGitOid(detail.merge_commit_sha)) {
       throw new MergeReadinessError('provider_data_incomplete', 'exact merged PR identity is unavailable');
     }
     const commit = reader.object(reader.gh(['api', `${root}/git/commits/${detail.merge_commit_sha}`]), 'provider merge commit');
     const tree = reader.object(commit.tree, 'provider merge tree');
-    if (commit.sha !== detail.merge_commit_sha || !validSha(tree.sha) || !Array.isArray(commit.parents)
-      || commit.parents.length === 0 || !commit.parents.every(parent => validSha(reader.object(parent, 'merge parent').sha))) {
+    if (commit.sha !== detail.merge_commit_sha || !isNonNullGitOid(tree.sha) || !Array.isArray(commit.parents)
+      || commit.parents.length === 0 || !commit.parents.every(parent => isNonNullGitOid(reader.object(parent, 'merge parent').sha))) {
       throw new MergeReadinessError('provider_data_incomplete', 'merge commit/tree or parents are unavailable');
     }
     return { issue_id: String(issue.id), issue_number: issue.number, merge_commit_sha: detail.merge_commit_sha, merge_tree_sha: tree.sha };
