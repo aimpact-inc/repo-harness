@@ -208,12 +208,12 @@ function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: 
 const high = plan([pr(1)]);
 const context = { repositoryId: '1', parent: 100, dry_run: false, gatekeeper: GATEKEEPER, reviewer: DEFAULT_SEATS_CONFIG.reviewer };
 
-const poolGatekeeper = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon' };
+const poolGatekeeper = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon' };
 const nativePoolCodex: SeatPoolProbe = {
   ...emptySeatPoolProbe('codex', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }],
 };
 const poolPi: SeatPoolProbe = {
-  ...emptySeatPoolProbe('pi', 'available'), piProviders: { 'antigravity-acp': 'provider_missing' },
+  ...emptySeatPoolProbe('pi', 'available'), piProviders: { 'google-ai-ultra': 'provider_missing' },
 };
 function poolReview(prs: BoardPullRequestV1[], probes: readonly SeatPoolProbe[]) {
   const seats = { ...DEFAULT_SEATS_CONFIG, gatekeeper: poolGatekeeper };
@@ -232,9 +232,9 @@ test('missing Pi gatekeeper provider starts native Codex and records the substit
   const result = await executeReview(selected.decisions, { ...context, ...selected }, p);
   expect(launchRoutes).toMatchObject([{ id: 'gatekeeper', seat: { runtime: 'codex', model: 'gpt-6.2-sol' } }]);
   expect(result.started).toMatchObject([{ pr: 1, seat: 'gatekeeper', substitution: {
-    seat: 'gatekeeper', configured: 'pi antigravity-acp/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason: 'seat_provider_unavailable',
+    seat: 'gatekeeper', configured: 'pi google-ai-ultra/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason: 'seat_provider_unavailable',
   } }]);
-  expect(p.comments[0]).toContain('Seat substitution: gatekeeper | pi antigravity-acp/gemini-4-neon high | codex gpt-6.2-sol | seat_provider_unavailable');
+  expect(p.comments[0]).toContain('Seat substitution: gatekeeper | pi google-ai-ultra/gemini-4-neon high | codex gpt-6.2-sol | seat_provider_unavailable');
 });
 
 test('review refuses an empty pool, unknown availability, and two rows in the writer family', () => {
@@ -251,7 +251,7 @@ test('review refuses an empty pool, unknown availability, and two rows in the wr
 });
 
 test('a Pi unknown-provider exit releases its review marker and retries the next available route', async () => {
-  const pi = { ...poolPi, piProviders: { 'antigravity-acp': 'available' as const } };
+  const pi = { ...poolPi, piProviders: { 'google-ai-ultra': 'available' as const } };
   const selected = poolReview([pr(1)], [pi, nativePoolCodex]);
   const launchRuntimes: string[] = [];
   const p = ports({
@@ -264,7 +264,7 @@ test('a Pi unknown-provider exit releases its review marker and retries the next
     piStartup: {
       readTerminal: () => ({ address: 't9', name: null, state: 'finished', turn: 0, status: null, pid: null, reason: 'exited',
         labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '1' }, foreground: null }),
-      readOutput: () => ({ text: 'Error: Unknown provider "antigravity-acp"', complete: true, why: null }),
+      readOutput: () => ({ text: 'Error: Unknown provider "google-ai-ultra"', complete: true, why: null }),
     },
   });
   const result = await executeReview(selected.decisions, { ...context, ...selected }, p);
@@ -568,7 +568,7 @@ test('the packet names the round, tier, head, harness and the RECEIPT-JSON hand-
 });
 
 test('review packet gives each seat the writer claim models and the planned families', () => {
-  const writer_models = ['gemini-4-neon-xhigh', 'antigravity-acp/gemini-4-neon'];
+  const writer_models = ['gemini-4-neon-xhigh', 'google-ai-ultra/gemini-4-neon'];
   const pull = pr(1, { second_review: 'pending', writer_family: 'google', writer_models });
   const [decision] = plan([pull]);
   if (decision?.action !== 'start') throw new Error('expected a review launch');

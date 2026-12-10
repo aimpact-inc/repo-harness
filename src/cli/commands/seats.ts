@@ -674,7 +674,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
       try {
         const members = parseCouncilMembers(options.members);
         const dryRun = options.dryRun === true;
-        const { seats: decodedSeats, overrides, enabled_runtimes, probes, agy_probe, pi_antigravity_path } = configuredSeats(env);
+        const { seats: decodedSeats, overrides, enabled_runtimes, probes, agy_probe } = configuredSeats(env);
         const hasCouncilOverride = overrides.council !== undefined;
         const pendingCouncilByTab = new Map<string, Set<string>>();
         const result = await runCouncilConsult({
@@ -699,7 +699,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
               ...(hasCouncilOverride ? {} : {
                 configuredOverride: resolveCouncilMemberSeat(member, decodedSeats, env, probes === undefined ? undefined : { probes, enabledRuntimes: enabled_runtimes }),
               }),
-              ...(probes === undefined ? {} : { preflight: { probes, agyProbe: agy_probe, piAntigravityPath: pi_antigravity_path } }),
+              ...(probes === undefined ? {} : { preflight: { probes, agyProbe: agy_probe } }),
               ...(councilExtraWritableDirs === undefined ? {} : { extraWritableDirs: councilExtraWritableDirs }),
               prepareFleet: !isDryRun,
               providerUnavailable,

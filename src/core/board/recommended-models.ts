@@ -17,9 +17,9 @@ export const AGENT_TARGET_OVERRIDES: Record<string, AgentTargetOverride> = { ...
 
 const OPUS = catalogEntry('opus', 'native');
 const FABLE = catalogEntry('fable', 'native');
-const NEON = catalogEntry('neon', 'antigravity-acp');
-const CARBON = catalogEntry('carbon', 'antigravity-acp');
-const PI_HYDROGEN = catalogEntry('hydrogen', 'antigravity-acp');
+const NEON = catalogEntry('neon', 'google-ai-ultra');
+const CARBON = catalogEntry('carbon', 'google-ai-ultra');
+const PI_HYDROGEN = catalogEntry('hydrogen', 'google-ai-ultra');
 const PI_SOL = catalogEntry('sol', 'magpie');
 const SOL = catalogEntry('sol', 'native');
 const ASTRA = catalogEntry('astra', 'native');

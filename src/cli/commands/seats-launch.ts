@@ -75,7 +75,6 @@ export type SeatLaunchResult = SeatLaunchV1 & {
 export interface SeatLaunchPreflight {
   readonly probes?: readonly SeatPoolProbe[];
   readonly agyProbe?: AgyProbe;
-  readonly piAntigravityPath?: string | null;
   readonly quota?: SeatAccountQuotas;
   readonly route?: SeatRouteV1;
 }
@@ -129,8 +128,8 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
 }> {
   planned ??= preflight?.route;
   const id = seatId(seat);
-  const resolvedSeats = configuredSeats(env, preflight?.probes, preflight?.agyProbe, preflight?.piAntigravityPath);
-  const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes, agy_probe: resolvedAgyProbe, pi_antigravity_path: resolvedPiAntigravityPath } = resolvedSeats;
+  const resolvedSeats = configuredSeats(env, preflight?.probes, preflight?.agyProbe);
+  const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes, agy_probe: resolvedAgyProbe } = resolvedSeats;
   const configured = configuredOverride ?? getSeatConfig(seats, id);
   if (configured === null) throw new SeatsCommandError('seat_not_configured', `The ${id} seat is not configured. Configure it in the seats section before launch.`);
   // The board review passes the gatekeeper route that its plan checked: the launched seat is the planned one, with no second quota read.
@@ -159,7 +158,6 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   }
   const checkPool = checkAvailability && agyProbe === undefined;
   let poolAgyProbe = resolvedAgyProbe;
-  let poolPiAntigravityPath = resolvedPiAntigravityPath;
   let probes: readonly SeatPoolProbe[] = [];
   if (checkPool) {
     if (resolvedProbes !== undefined) {
@@ -168,7 +166,6 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       const collected = collectSeatPoolSnapshot(env, allSeatIds(seats).some(seatId => getSeatConfig(seats, seatId)?.runtime === 'agy'));
       probes = collected.probes;
       poolAgyProbe ??= collected.agy_probe;
-      poolPiAntigravityPath ??= collected.pi_antigravity_path;
     }
   }
   const unavailable = (modelSeat: SeatId, reason: string) => {
@@ -217,7 +214,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     : [];
   const piRoleDirectory = prepareFleet && effective.runtime === 'pi' && effective.fleet.length > 0 ? writePiFleetRoles(effective.fleet, env, seats.pi_sub_agent_models) : undefined;
   const piHookExtension = explicitPiExtensions ? installedPiExtension(env) : undefined;
-  const piProviderExtension = explicitPiExtensions ? installedPiProviderExtension(effective.model, piEnv, poolPiAntigravityPath) : undefined;
+  const piProviderExtension = explicitPiExtensions ? installedPiProviderExtension(effective.model, piEnv) : undefined;
   const piSubagentsExtension = explicitPiExtensions && piRoleDirectory !== undefined
     ? await installedPiSubagentsExtension(piEnv, cwd)
     : undefined;

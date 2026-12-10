@@ -314,7 +314,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
       extraEnv: {
         REPO_HARNESS_SEAT: identity.seat,
         REPO_HARNESS_SEAT_REPOSITORY: identity.repository,
-        REPO_HARNESS_SEAT_MODEL: 'antigravity-acp/gemini-4-neon',
+        REPO_HARNESS_SEAT_MODEL: 'google-ai-ultra/gemini-4-neon',
         REPO_HARNESS_SEAT_EFFORT: 'xhigh',
       },
     });
@@ -325,7 +325,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
         host: 'pi',
         source: 'startup',
         transcriptPath: sessionFile,
-        model: 'antigravity-acp/gemini-4-neon',
+        model: 'google-ai-ultra/gemini-4-neon',
         effort: 'xhigh',
       });
 

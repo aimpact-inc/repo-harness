@@ -44,7 +44,7 @@ const QUOTA_ACCOUNT_SOURCES = {
   chatgpt: 'codex_app_server',
   agy_gemini: 'agy_usage',
   agy_other: 'agy_usage',
-  antigravity_acp: 'unavailable',
+  google_ai_ultra: 'unavailable',
   gemini_app: 'unavailable',
 } as const;
 const MAGPIE_QUOTA_SOURCE = 'magpie_quota' as const;

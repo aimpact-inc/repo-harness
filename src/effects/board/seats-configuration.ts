@@ -14,6 +14,7 @@ import {
   decodeSeatOverrides,
   effectiveSeatsInvalidMessage,
   normalizeOverrideInstruction,
+  overrideModelShapeValid,
   seatOverridesInvalidMessage,
   type SeatOverrideRevokeRequestV1,
   type SeatOverrideResultV1,
@@ -32,7 +33,8 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settin
 import { isRecord } from '../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../core/evidence/json-object-update';
 import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from '../configuration/global-configuration';
-import { piAntigravityPackages, piProviderAuthStatus } from '../pi-host-probe';
+import { piProviderAuthStatus } from '../pi-host-probe';
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../core/board/google-ai-ultra-models';
 import { runProcess } from '../process-runner';
 import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 import { HerdrCoreError, hcList } from '../terminal/herdr-core';
@@ -118,8 +120,6 @@ export interface SeatsConfiguration {
   readonly unavailable_defaults?: UnavailableDefaultSeats;
   /** Verified agy catalog probe from the same host-probe pass so launch and quota reuse it (#4031). */
   readonly agy_probe?: AgyProbe;
-  /** Verified `pi-antigravity-acp-provider` package directory from the same host-probe pass (#4031). */
-  readonly pi_antigravity_path?: string | null;
 }
 
 export interface ReadSeatsConfigurationOptions {
@@ -144,7 +144,7 @@ function decodeSeatsSection(value: unknown, forEditing = false): SeatsConfigV1 {
 }
 
 function decodeSeatOverridesForEditing(value: unknown): SeatOverridesV1 {
-  try { return decodeSeatOverrides(value, 'seat_overrides_invalid', true); } catch (error) {
+  try { return decodeSeatOverrides(value, 'seat_overrides_invalid'); } catch (error) {
     if (error instanceof SeatsConfigMigrationRequiredError || error instanceof AgySeatSettingsError) throw new SeatsConfigurationError(error.code, error.message);
     throw new SeatsConfigurationError('config_invalid', seatOverridesInvalidMessage(error));
   }
@@ -159,7 +159,7 @@ function decodeEffectiveSeatsDocument(
   try {
     return baseSeats === undefined
       ? decodeEffectiveSeats(config, forEditing)
-      : decodeEffectiveSeatsWithBase(config, baseSeats, forEditing, overrideBase);
+      : decodeEffectiveSeatsWithBase(config, baseSeats, overrideBase);
   } catch (error) {
     if (error instanceof SeatsConfigMigrationRequiredError || error instanceof AgySeatSettingsError || error instanceof SeatOverrideValidationError) {
       throw new SeatsConfigurationError(error.code, error.message, { cause: error });
@@ -200,7 +200,6 @@ function resolveSeatsConfiguration(
       enabled_runtimes,
       unavailable_defaults: EMPTY_UNAVAILABLE_DEFAULTS,
       ...(providedSnapshot?.agy_probe === undefined ? {} : { agy_probe: providedSnapshot.agy_probe }),
-      ...(providedSnapshot?.pi_antigravity_path === undefined ? {} : { pi_antigravity_path: providedSnapshot.pi_antigravity_path }),
     };
   }
   const { overrides: activeOverrides } = decodeEffectiveSeatsDocument(document.config, false);
@@ -216,7 +215,6 @@ function resolveSeatsConfiguration(
     enabled_runtimes,
     unavailable_defaults: defaults.unavailable,
     ...(snapshot.agy_probe === undefined ? {} : { agy_probe: snapshot.agy_probe }),
-    ...(snapshot.pi_antigravity_path === undefined ? {} : { pi_antigravity_path: snapshot.pi_antigravity_path }),
   };
 }
 
@@ -463,18 +461,16 @@ export function resolveSeatRuntimeCommand(
 export function collectSeatPoolSnapshot(env: NodeJS.ProcessEnv = process.env, includeAgy = false): SeatPoolSnapshot {
   const which = (id: SeatRuntime) => resolveSeatRuntimeCommand(id, env);
   const piCommand = which('pi');
-  const antigravity = piCommand === null ? { status: 'provider_missing' as const, installedPath: null } : antigravityPiProviderInfo(env);
   const pi = piCommand === null ? emptySeatPoolProbe('pi', 'not_installed') : {
     ...emptySeatPoolProbe('pi', 'available'),
     piProviders: { zai: zaiPiProvider(env), magpie: magpiePiProvider(env),
-      'antigravity-acp': antigravity.status },
+      [PI_GOOGLE_AI_ULTRA_PROVIDER]: googleAiUltraPiProvider(env) },
   };
   const commands = CATALOG_RUNTIMES.map(id => which(id) ?? '');
   const runtimes = includeAgy ? [...CATALOG_RUNTIMES, 'agy'] as const : CATALOG_RUNTIMES;
   if (!includeAgy && commands.every(command => command === '')) {
     return {
       probes: [...CATALOG_RUNTIMES.map(id => emptySeatPoolProbe(id, 'not_installed')), pi],
-      pi_antigravity_path: antigravity.installedPath,
     };
   }
   const cwd = mkdtempSync(join(tmpdir(), 'rh-seat-pool-'));
@@ -491,7 +487,6 @@ export function collectSeatPoolSnapshot(env: NodeJS.ProcessEnv = process.env, in
         return {
           probes: [...runtimes.map((id, index) => decodeSeatPoolProbe(id, rows[index])), pi],
           ...(agy_probe === undefined ? {} : { agy_probe }),
-          pi_antigravity_path: antigravity.installedPath,
         };
       }
     }
@@ -507,7 +502,6 @@ export function collectSeatPoolSnapshot(env: NodeJS.ProcessEnv = process.env, in
       pi,
     ],
     ...(includeAgy ? { agy_probe: { kind: 'unknown' } as const } : {}),
-    pi_antigravity_path: antigravity.installedPath,
   };
 }
 
@@ -530,17 +524,9 @@ function zaiPiProvider(env: NodeJS.ProcessEnv): PiProviderStatus {
   return piProviderAuthStatus('zai', { HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA, ZAI_API_KEY });
 }
 
-function antigravityPiProviderInfo(env: NodeJS.ProcessEnv): { readonly status: PiProviderStatus; readonly installedPath: string | null } {
+function googleAiUltraPiProvider(env: NodeJS.ProcessEnv): PiProviderStatus {
   const { HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA } = env;
-  try {
-    const installed = piAntigravityPackages({ HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA })
-      .find(entry => entry.installed);
-    return installed === undefined
-      ? { status: 'provider_missing', installedPath: null }
-      : { status: 'available', installedPath: installed.installedPath };
-  } catch {
-    return { status: 'unknown', installedPath: null };
-  }
+  return piProviderAuthStatus(PI_GOOGLE_AI_ULTRA_PROVIDER, { HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA });
 }
 
 export function readSeatPoolCache(env: NodeJS.ProcessEnv = process.env, now = Date.now()): SeatPoolCacheV1 | null {
@@ -785,7 +771,7 @@ function validateOverrideRouteInput(request: SeatOverrideSetRequestV1): string {
   }
   const modelValid = request.runtime === 'agy'
     ? seatModelShapeValid('agy', request.model)
-    : request.model === null || seatModelShapeValid(request.runtime, request.model);
+    : request.model === null || overrideModelShapeValid(request.runtime, request.model);
   if (!modelValid) {
     throw new SeatsConfigurationError('seat_model_invalid', `The model at seat_overrides.${request.seat}.model is not valid for ${request.runtime}.`);
   }
@@ -840,7 +826,7 @@ export async function applySeatOverride(
         instruction,
       };
       const nextOverrides = decodeSeatOverridesForEditing({ ...currentOverrides, [request.seat]: override });
-      decodeEffectiveSeatsWithBase({ ...config, seat_overrides: nextOverrides }, base, true);
+      decodeEffectiveSeatsWithBase({ ...config, seat_overrides: nextOverrides }, base);
       return { config: { ...config, seat_overrides: nextOverrides }, value: override.authorized_at };
     }, { expectedRevision: request.expected_revision, render: renderJsonObjectUpdate });
     return decodeSeatOverrideResult({

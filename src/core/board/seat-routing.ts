@@ -35,7 +35,7 @@ export interface SeatAccountQuotas {
   readonly chatgpt: AccountQuota & { readonly mode: 'normal' | 'unknown'; readonly credits: CodexCreditMode };
   readonly agy_gemini: AccountQuota;
   readonly agy_other: AccountQuota;
-  readonly antigravity_acp: AccountQuota;
+  readonly google_ai_ultra: AccountQuota;
   readonly gemini_app: AccountQuota;
 }
 
@@ -75,7 +75,7 @@ export function seatAccountQuotas(accounts: readonly QuotaAccountReport[], routi
       mode: chatgpt.remaining === null ? 'unknown' : 'normal' },
     agy_gemini: quota('agy_gemini'),
     agy_other: quota('agy_other'),
-    antigravity_acp: quota('antigravity_acp'),
+    google_ai_ultra: quota('google_ai_ultra'),
     gemini_app: quota('gemini_app'),
   };
 }

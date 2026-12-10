@@ -93,7 +93,7 @@ function sampleProbes(): readonly SeatPoolProbe[] {
     { id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
     { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
     { id: 'agy', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gemini-4-neon-high', disabled: false }] },
-    { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { 'antigravity-acp': 'available', magpie: 'available', zai: 'available' } },
+    { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { 'google-ai-ultra': 'available', magpie: 'available', zai: 'available' } },
   ];
 }
 
@@ -193,7 +193,7 @@ describe('capacity snapshot (#3976)', () => {
       },
       { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
       { id: 'agy', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gemini-4-neon-high', disabled: false }] },
-      { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { 'antigravity-acp': 'available' } },
+      { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { 'google-ai-ultra': 'available' } },
     ];
 
     const dirtyHerdr: CapacityHerdrObservationInput = {

@@ -27,7 +27,7 @@ export const HERDR_APP_LABEL = { space: 'herdr.space', tab: 'herdr.tab', where: 
 
 /** `repo-harness.role` values. A surface that needs a new role adds it here. */
 export const RH_ROLE = {
-  notifyRelay: 'notify-relay', taskSession: 'task-session', antigravityAcpLogin: 'antigravity-acp-login',
+  notifyRelay: 'notify-relay', taskSession: 'task-session',
 } as const;
 
 /** Terminals that carry this pair send blocked and done notices through the relay. */

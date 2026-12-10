@@ -23,7 +23,6 @@ export type AgyProbe =
 export interface SeatPoolSnapshot {
   readonly probes: readonly SeatPoolProbe[];
   readonly agy_probe?: AgyProbe;
-  readonly pi_antigravity_path?: string | null;
 }
 
 /** The proxy spellings that undici and the Go child read, in both cases a shell may export. */

@@ -5,17 +5,20 @@ import { homedir } from 'node:os';
 import { piAgentDir } from '../../effects/pi-agent-dir';
 import { realPathOrResolved } from '../../effects/path-identity';
 import { piExecutable, type PiResolutionOptions } from '../../effects/pi-executable';
-import {
-  ANTIGRAVITY_GIT_SOURCE, PI_ANTIGRAVITY_PACKAGE, antigravityNpmSpec, piAntigravityPackages, piUserPackageSources, runPi,
-} from '../../effects/pi-host-probe';
+import { piUserPackageSources, runPi } from '../../effects/pi-host-probe';
 import { decode, openHostConfigGate, type HostConfigGate } from '../../effects/host-config/gate';
 import { expectedOf, hostConfigPaths, observeFile, replaceTarget, resolveHostPath } from '../../effects/host-config/store';
 import { jsonFragment, removeJsonFragment } from '../../core/host-config/json-fragment';
 import { HostConfigError } from '../../core/host-config/types';
 import { MEASURED_INSTALLERS, type HostConfigFragmentDeclaration } from '../../effects/host-config/delegated';
 
-export const PI_ANTIGRAVITY_VERSION = '0.1.23';
-export const PI_ANTIGRAVITY_SOURCE = `npm:${PI_ANTIGRAVITY_PACKAGE}@${PI_ANTIGRAVITY_VERSION}`;
+/** Pi keeps npm and Git sources verbatim in its settings and writes local sources relative to them (normalizePackageSourceForSettings). */
+function isRemotePiPackageSource(source: string): boolean {
+  return /^(?:npm:|git:|(?:https?|ssh|git):\/\/)/u.test(source);
+}
+
+/** The package of the retired antigravity-acp provider, by npm spec or Git URL (owner, 2026-12-11). */
+const RETIRED_ANTIGRAVITY_ACP_PACKAGE = /(?:^npm:|\/)pi-antigravity-acp-provider(?:\.git)?(?:[@#].*)?\/?$/u;
 
 export function piPackagePresent(
   source: string,
@@ -24,14 +27,14 @@ export function piPackagePresent(
 ): boolean {
   const sources = piUserPackageSources(runPi(['list'], env, options));
   if (sources.length === 0) return false;
-  if (antigravityNpmSpec(source)) return sources.includes(source);
+  if (isRemotePiPackageSource(source)) return sources.includes(source);
   const expected = realPathOrResolved(source);
   const agentDir = piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), env);
   return sources.some(entry => realPathOrResolved(resolve(agentDir, entry)) === expected);
 }
 
 export interface PiPackageStep {
-  readonly step: 'install Pi package' | 'install Pi Antigravity ACP provider';
+  readonly step: 'install Pi package' | 'remove retired Pi provider package';
   readonly status: 'ok' | 'skipped' | 'failed';
   readonly detail: string;
   readonly command?: readonly string[];
@@ -44,9 +47,8 @@ export function piSettingsPath(env: NodeJS.ProcessEnv = process.env): string {
   return join(piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), env), 'settings.json');
 }
 
-/** Pi keeps npm sources verbatim and writes local sources relative to settings (normalizePackageSourceForSettings). */
 function piPackageSelector(source: string, env: NodeJS.ProcessEnv): string {
-  const entry = antigravityNpmSpec(source) || ANTIGRAVITY_GIT_SOURCE.test(source) ? source : relative(dirname(piSettingsPath(env)), resolve(source)) || '.';
+  const entry = isRemotePiPackageSource(source) ? source : relative(dirname(piSettingsPath(env)), resolve(source)) || '.';
   return `packages[${entry}]`;
 }
 
@@ -59,7 +61,7 @@ export function recordedPiPackages(env: NodeJS.ProcessEnv = process.env, gate: H
   const settings = piSettingsPath(env);
   return new Map(gate.recorded(settings).flatMap((record) => {
     const entry = record.owner === 'pi' ? /^packages\[(.+)\]$/.exec(record.selector)?.[1] : undefined;
-    return entry === undefined ? [] : [[antigravityNpmSpec(entry) ? entry : resolve(dirname(settings), entry), record.inserted] as const];
+    return entry === undefined ? [] : [[isRemotePiPackageSource(entry) ? entry : resolve(dirname(settings), entry), record.inserted] as const];
   }));
 }
 
@@ -112,18 +114,10 @@ export function planPiPackage(
   env: NodeJS.ProcessEnv = process.env,
   options?: PiResolutionOptions,
 ): PiPackageStep {
-  return planPackage('install Pi package', resolve(source), enabled, env, options);
-}
-
-export function planPiAntigravityPackage(enabled: boolean, env: NodeJS.ProcessEnv = process.env, options?: PiResolutionOptions): PiPackageStep {
-  return planPackage('install Pi Antigravity ACP provider', PI_ANTIGRAVITY_SOURCE, enabled, env, options);
-}
-
-function planPackage(step: PiPackageStep['step'], source: string, enabled: boolean, env: NodeJS.ProcessEnv, options?: PiResolutionOptions): PiPackageStep {
-  const base = { step, source, created: false };
+  const base = { step: 'install Pi package' as const, source: resolve(source), created: false };
   if (!enabled) return { ...base, status: 'skipped', detail: 'Pi host not selected' };
-  if (piExecutable(env, options) === null) return { ...base, status: step === 'install Pi package' ? 'skipped' : 'failed', detail: 'pi not found on PATH' };
-  return { ...base, status: 'ok', detail: 'Pi will check the user package entry before installation', command: ['pi', 'install', source] };
+  if (piExecutable(env, options) === null) return { ...base, status: 'skipped', detail: 'pi not found on PATH' };
+  return { ...base, status: 'ok', detail: 'Pi will check the user package entry before installation', command: ['pi', 'install', base.source] };
 }
 
 export function installPiPackage(
@@ -142,16 +136,6 @@ export function installPiPackage(
     }
     return plan.source;
   }, source => piPackagePresent(source, env, options));
-}
-
-export function installPiAntigravityPackage(enabled: boolean, env: NodeJS.ProcessEnv = process.env, options?: PiResolutionOptions): PiPackageStep {
-  const plan = planPiAntigravityPackage(enabled, env, options);
-  return installPlannedPiPackage(plan, env, options, () => {
-    const packages = piAntigravityPackages(env, options);
-    if (packages.some(entry => entry.installed)) return null;
-    // Pi leaves settings intact when reinstalling the exact configured source.
-    return packages[0]?.source ?? plan.source;
-  }, source => piAntigravityPackages(env, options).some(entry => entry.source === source && entry.installed));
 }
 
 /**
@@ -228,4 +212,26 @@ export function removePiPackage(source: string, recorded: string, env: NodeJS.Pr
     const edit = removeJsonFragment(content, selector);
     replaceTarget(path, Buffer.from(content.slice(0, edit.at) + edit.inserted + content.slice(edit.at + edit.removed.length), 'utf8'), expectedOf(observation, path));
   });
+}
+
+/**
+ * `rh update` takes the antigravity-acp provider entry out of the Pi settings, because the owner retired that provider.
+ * It removes only an entry that the ledger records as rh's, by the same rule as an uninstall; an absent entry releases
+ * its record. An entry that changed since rh wrote it stops the step, and the detail names the Pi command to remove it.
+ */
+export function retirePiAntigravityAcpPackage(env: NodeJS.ProcessEnv = process.env): PiPackageStep {
+  const base = { step: 'remove retired Pi provider package' as const, created: false };
+  try {
+    const retired = [...recordedPiPackages(env)].filter(([source]) => RETIRED_ANTIGRAVITY_ACP_PACKAGE.test(source));
+    if (retired.length === 0) return { ...base, source: '', status: 'skipped', detail: 'no recorded entry of the retired provider' };
+    const sources = retired.map(([source]) => source).join(', ');
+    const edited = retired.find(([source, recorded]) => piPackageRemoval(source, recorded, env) === 'edited');
+    if (edited !== undefined) {
+      return { ...base, source: sources, status: 'failed', detail: `the Pi package entry changed since rh wrote it; run pi remove ${edited[0]}, then rh update` };
+    }
+    for (const [source, recorded] of retired) removePiPackage(source, recorded, env);
+    return { ...base, source: sources, status: 'ok', detail: 'removed the retired provider entry from the Pi settings' };
+  } catch (error) {
+    return { ...base, source: '', status: 'failed', detail: (error as Error).message };
+  }
 }

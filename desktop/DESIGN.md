@@ -172,7 +172,7 @@ The environment chat (G40) is a right-side `Sheet` (`w-96`), not a page. An `Age
 
 ### Home, documentation language, Bot access and Antigravity ACP motion inventory (#4110 b7)
 
-Screens: `app/features/home/HomePage.tsx`, and on the Environment page `app/features/environment/DocumentationLanguageControl.tsx`, `app/features/bots/BotAccessSection.tsx` and `app/features/antigravity-acp/AntigravityAcpSection.tsx`.
+Screens: `app/features/home/HomePage.tsx`, and on the Environment page `app/features/environment/DocumentationLanguageControl.tsx` and `app/features/bots/BotAccessSection.tsx`.
 
 Home is one `Scroll`: the greeting, one summary card with three rows (environment: the setup checks that need repair; architecture: today's commits and changed modules of the current repository; progress: the item that has stayed longest in its stage), each row with a ghost button that opens its page, then Needs you and Continue. Needs you lists the oldest wait first, so its first three rows are the three longest waits. At the bottom are the stage counts (one `xs` card per stage: Planned, Building, Verifying, Ready to merge, Shipped) and the Today card with two rows: the PRs merged since local midnight and the open PRs with failed checks. Both rows read `Unavailable` when every GitHub source failed. Home has no CI repair row and no reclaimable space row. The page reads Dev Activity, the setup snapshot (the read the Environment page shares), the architecture map and the execution state, and nothing else: no worktree, test or CI repair read.
 

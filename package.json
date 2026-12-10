@@ -12,7 +12,7 @@
     "extensions": ["./src/pi/extension.ts"]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.5.2"
+    "@earendil-works/pi-coding-agent": "^1.9.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": { "optional": true }
@@ -78,6 +78,7 @@
     "build:oar-review-host": "bun build src/effects/review-runner/task-oar-host.ts --target=node --format=esm --packages=external --outfile=dist/oar-review-host.js"
   },
   "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.9.0",
     "bun-types": "1.4.4",
     "typescript": "^7.0.2"
   },

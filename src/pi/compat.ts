@@ -3,12 +3,11 @@
  * gate and docs read this one constant. There is no upper bound: a newer Pi is
  * accepted when the runtime capability probe passes.
  *
- * 1.5.2 is the floor, the same as this package's peer range
- * `@earendil-works/pi-coding-agent ^1.5.2`: the review sandbox opens only the
- * auth.json lock directory that pi 1.5.2 creates, and the review resolver and
- * refresh margin are proven only on 1.5.2 (#2732).
+ * 1.9.0 is the floor, the same as this package's peer range
+ * `@earendil-works/pi-coding-agent ^1.9.0`: Pi 1.9.0 is the first release that
+ * ships the `google-ai-ultra` provider, the only Pi route to the Gemini models.
  */
-export const MIN_PI_VERSION = '1.5.2' as const;
+export const MIN_PI_VERSION = '1.9.0' as const;
 
 /** The recovery for a PATH pi below the floor. */
 export const PI_UPGRADE_HINT = `upgrade the PATH pi (@earendil-works/pi-coding-agent) to ${MIN_PI_VERSION} or later with the package manager that installed it`;

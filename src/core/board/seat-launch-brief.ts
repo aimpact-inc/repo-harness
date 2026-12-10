@@ -1,5 +1,4 @@
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, type LaunchSeatId, type SeatConfigV1, type SeatTool } from './seats-settings';
-import { isPiAntigravityAcpModel } from './antigravity-acp-models';
 import type { SeatLimitV1 } from './seat-launch';
 
 type SeatGroup = Exclude<SeatTool, 'read'>;
@@ -101,14 +100,6 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
   ];
 }
 
-function acpExecutionDiscipline(seat: LaunchSeatId, config: SeatConfigV1): string | null {
-  if (config.runtime !== 'pi' || !isPiAntigravityAcpModel(config.model)) return null;
-  const tools = ['pi_read'];
-  if (config.tools.includes('shell')) tools.push('pi_bash');
-  if (config.tools.includes('edit') && !isReviewSeat(seat) && !isCouncilSeat(seat)) tools.push('pi_edit', 'pi_write');
-  return `Antigravity ACP runtime discipline: prefer Pi bridged tools (${tools.join(', ')}, and any active Pi batch/code tools such as pi_codemode when available) over Antigravity native tools so Pi hooks and full-file reads apply.`;
-}
-
 const KEEP_YOURSELF = {
   common_commands: 'The host refuses only common commands for these limits. Keep them yourself.',
   instructions_only: 'These limits are instructions only; the host does not enforce them. Keep them yourself.',
@@ -124,11 +115,9 @@ export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly 
       && !((isCouncilSeat(seat) || (seat === 'orchestrator' && config.runtime === 'agy')) && limit.subject === 'edit') ? [GROUP_TEXT[limit.subject]] : []));
     return groups.length === 0 ? [] : [`${KEEP_YOURSELF[level]} ${groups.join(' ')}`];
   });
-  const acpDiscipline = acpExecutionDiscipline(seat, config);
   return [
     ...roleParagraphs(seat, config, fleet, name),
-    ...(acpDiscipline === null ? [] : [acpDiscipline]),
-    ...(isWorkerSeat(seat) || isCouncilSeat(seat) || acpDiscipline !== null
+    ...(isWorkerSeat(seat) || isCouncilSeat(seat)
       ? ['Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.'] : []),
     ...kept,
   ].join('\n\n');

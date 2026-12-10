@@ -14,7 +14,6 @@ import {
 import { agySeatLimits, buildSeatLaunch, type SeatLimitLevel } from "@rh/core/board/seat-launch";
 import {
   effectiveSeatConfig,
-  seatAccount,
   seatAccountQuotas,
   seatOnCredits,
 } from "@rh/core/board/seat-routing";
@@ -765,11 +764,6 @@ function SeatCard(props: {
                     <Text class="font-mono text-sm font-medium text-strong">
                       {al().model ?? t("seats.model.hostDefault")}
                     </Text>
-                    <If when={seatAccount(al()) === "antigravity_acp"}>
-                      <Text class="text-xs text-muted-foreground">
-                        {t("seats.quota.antigravityAcp")}
-                      </Text>
-                    </If>
                   </Row>
                 )}
               </If>

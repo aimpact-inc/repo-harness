@@ -50,12 +50,11 @@ describe('operator structural write boundary', () => {
     const admittedWrites = [
       'environment_chat_messages', 'environment_chat_abort',
       'advisor_seat_messages', 'advisor_boss_commands', 'settings_report_language_write',
-      'settings_antigravity_acp_install', 'settings_antigravity_acp_permissions', 'settings_antigravity_acp_tool_activity', 'settings_antigravity_acp_login',
       'repository_documentation_language_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
     ];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(admittedWrites);
-    expect(admittedWrites).toHaveLength(14);
+    expect(admittedWrites).toHaveLength(10);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const mutation: OperatorRouteV1 = { id: 'fake_write', method, pattern: '/api/v1/fleet/tasks/anything', write: false };
       expect(writeRouteIds([...OPERATOR_ROUTES, mutation])).toEqual([...admittedWrites, 'fake_write']);
@@ -104,11 +103,6 @@ describe('operator structural write boundary', () => {
       'settings_agents',
       'settings_report_language',
       'settings_report_language_write',
-      'settings_antigravity_acp',
-      'settings_antigravity_acp_install',
-      'settings_antigravity_acp_permissions',
-      'settings_antigravity_acp_tool_activity',
-      'settings_antigravity_acp_login',
       'repository_documentation_language',
       'repository_documentation_language_write',
       'settings_agents_write',

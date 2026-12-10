@@ -50,7 +50,7 @@ const NORMAL: SeatAccountQuotas = {
   chatgpt: { state: 'normal', remaining: 30, mode: 'normal', credits: 'off' },
   agy_gemini: { state: 'unknown', remaining: null },
   agy_other: { state: 'unknown', remaining: null },
-  antigravity_acp: { state: 'unknown', remaining: null },
+  google_ai_ultra: { state: 'unknown', remaining: null },
   gemini_app: { state: 'unknown', remaining: null },
 };
 const comment = (body: string, created_at = '2026-11-09T10:00:00Z'): BoardCommentV1 =>
@@ -476,10 +476,10 @@ test('work that touches credentials never routes to a Pi seat', () => {
   const secretDefault = planDispatch({ seats: magpieSeats, quota: saving, terminals: [], parent: parent(['route:important_fast', 'touches:credentials']) });
   expect(plain.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker' });
   expect(secretDefault.decisions[0]).toMatchObject({ action: 'dispatch', seat: 'worker-neon' });
-  // When worker-neon-deep is explicitly configured on Pi ACP, credentials work never routes to any Pi seat.
+  // When worker-neon-deep is explicitly configured on Pi google-ai-ultra, credentials work never routes to any Pi seat.
   const piNeonDeepSeats = {
     ...magpieSeats,
-    'worker-neon-deep': { ...magpieSeats.worker, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', effort: 'xhigh' },
+    'worker-neon-deep': { ...magpieSeats.worker, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh' },
   };
   const secretPi = planDispatch({ seats: piNeonDeepSeats, quota: saving, terminals: [], parent: parent(['route:important_deep', 'touches:credentials']) });
   expect(secretPi.decisions[0]).toMatchObject({ action: 'skip', reason: 'no_route' });
@@ -1491,7 +1491,7 @@ test('executeDispatch checks Pi worker startup after placement: fails closed on 
 });
 
 test('dispatch retries after a confirmed Pi provider exit and claims the actual replacement', async () => {
-  const configured = { ...DEFAULT_SEATS_CONFIG['worker-opus'], runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon' };
+  const configured = { ...DEFAULT_SEATS_CONFIG['worker-opus'], runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon' };
   const used = { ...configured, runtime: 'codex' as const, model: 'gpt-6.2-sol' };
   const route = { id: 'worker-opus', seat: configured, line: 'configured' } as const;
   const comments: string[] = [];
@@ -1507,7 +1507,7 @@ test('dispatch retries after a confirmed Pi provider exit and claims the actual 
     piStartup: {
       readTerminal: () => ({ address: 't9', name: null, state: 'finished', turn: 0, status: null, pid: null, reason: 'exited', foreground: null,
         labels: { [RH_LABEL.repository]: '9', [RH_LABEL.seat]: 'worker-opus', [RH_LABEL.issue]: '1' } }),
-      readOutput: () => ({ text: 'Error: Unknown provider "antigravity-acp"', complete: true, why: null }),
+      readOutput: () => ({ text: 'Error: Unknown provider "google-ai-ultra"', complete: true, why: null }),
     },
   });
   const result = await executeDispatch(planOf(['route:important_deep']), {
@@ -1518,7 +1518,7 @@ test('dispatch retries after a confirmed Pi provider exit and claims the actual 
   expect(run.calls.filter(call => call.startsWith('worktree'))).toEqual(['worktree 1']);
   expect(comments[1]).toContain('Claim: https://example.test/claim-1\nStatus: released');
   expect(comments[2]).toContain('Runtime: codex\nModel: gpt-6.2-sol');
-  expect(comments[2]).toContain('Seat substitution: worker-opus | pi antigravity-acp/gemini-4-neon high | codex gpt-6.2-sol high | Pi exited with unknown provider');
+  expect(comments[2]).toContain('Seat substitution: worker-opus | pi google-ai-ultra/gemini-4-neon high | codex gpt-6.2-sol high | Pi exited with unknown provider');
   expect(result).toMatchObject([{ claim_url: 'https://example.test/claim-3', substitution: { seat: 'worker-opus', used: 'codex gpt-6.2-sol high' } }]);
 });
 
@@ -1821,7 +1821,7 @@ test('planDispatch and executeDispatch spread a five-issue wave across accounts 
     chatgpt: { state: 'normal', remaining: 75, mode: 'normal', credits: 'off', pace: -64.3, weekly_state: 'surplus', five_hour_state: 'normal' },
     agy_gemini: { state: 'normal', remaining: 66, pace: -16, weekly_state: 'normal', five_hour_state: 'normal' },
     agy_other: { state: 'unknown', remaining: null, pace: null, weekly_state: 'unknown', five_hour_state: 'absent' },
-    antigravity_acp: { state: 'unknown', remaining: null, pace: null, weekly_state: 'unknown', five_hour_state: 'absent' },
+    google_ai_ultra: { state: 'unknown', remaining: null, pace: null, weekly_state: 'unknown', five_hour_state: 'absent' },
     gemini_app: { state: 'unknown', remaining: null, pace: null, weekly_state: 'unknown', five_hour_state: 'absent' },
   };
   const waveSeats = {
@@ -2053,7 +2053,7 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
     { runtime: 'claude', model: 'claude-opus-5-5', effort: 'xhigh' },
     { runtime: 'agy', model: 'claude-opus-5-5-high', effort: null },
     { runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null },
-    { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', effort: 'xhigh' },
+    { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh' },
     { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium' },
   ] as const) {
     expect(isDeepSeatModelEligible(allowed), JSON.stringify(allowed)).toBe(true);
@@ -2070,10 +2070,10 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
     { runtime: 'agy', model: 'gemini-4-neon-low', effort: null },
     { runtime: 'agy', model: 'gemini-4-neon-medium', effort: null },
     { runtime: 'agy', model: 'gemini-4-neon-high', effort: null },
-    { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', effort: null },
-    { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon', effort: 'high' },
+    { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: null },
+    { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'high' },
     { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null },
-    { runtime: 'pi', model: 'antigravity-acp/gemini-4-hydrogen', effort: 'high' },
+    { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen', effort: 'high' },
     { runtime: 'claude', model: 'opus', effort: 'medium' },
     { runtime: 'claude', model: 'fable', effort: 'high' },
     { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'low' },
@@ -2146,8 +2146,6 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     mkdirSync(join(piAgentDir, 'extensions'), { recursive: true });
     writeFileSync(join(piAgentDir, 'extensions', 'magpie.ts'), '// magpie fixture\n');
     writeFileSync(join(piAgentDir, 'auth.json'), JSON.stringify({ zai: { type: 'api_key', key: 'fixture' } }));
-    writeFileSync(join(piAgentDir, 'settings.json'), JSON.stringify({ packages: ['pi-antigravity-acp-provider'] }));
-    mkdirSync(join(piAgentDir, 'npm', 'node_modules', 'pi-antigravity-acp-provider'), { recursive: true });
     writeFileSync(join(bin, 'pi'), `#!${process.execPath}\nif (process.argv[2] === '--version') { console.log('0.70.0'); process.exit(0); }\nprocess.exit(0);\n`, { mode: 0o755 });
     const agyBin = join(bin, 'agy');
     const writeAgy = (models: readonly string[]) => {
@@ -2163,14 +2161,14 @@ if (cmd === 'get') {
   process.exit(0);
 }
 if (cmd === 'read') {
-  console.log(JSON.stringify({ text: 'Error: Unknown provider "antigravity-acp"', complete: true, why: null }));
+  console.log(JSON.stringify({ text: 'Error: Unknown provider "google-ai-ultra"', complete: true, why: null }));
   process.exit(0);
 }
 process.exit(1);
 `, { mode: 0o755 });
     const retrySeats = {
       ...DEFAULT_SEATS_CONFIG,
-      'worker-neon-deep': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon', effort: 'xhigh' },
+      'worker-neon-deep': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh' },
       routing: {
         ...DEFAULT_SEATS_CONFIG.routing,
         important_deep: ['worker-neon-deep'] as const,
@@ -2209,7 +2207,7 @@ process.exit(1);
         env: retryEnv,
       }).catch((error: unknown) => error);
       expect(err, routeLabel).toBeInstanceOf(DispatchError);
-      expect(attemptedModels, routeLabel).toEqual(['antigravity-acp/gemini-4-neon']);
+      expect(attemptedModels, routeLabel).toEqual(['google-ai-ultra/gemini-4-neon']);
     }
 
     // Adding a Tier-S route (gemini-4-neon-xhigh) lets startup retry substitute only that Tier-S route.
@@ -2238,7 +2236,7 @@ process.exit(1);
       env: retryEnv,
     });
     expect(retriedRoutes).toEqual([
-      { runtime: 'pi', model: 'antigravity-acp/gemini-4-neon' },
+      { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon' },
       { runtime: 'agy', model: 'gemini-4-neon-xhigh' },
     ]);
     expect(recovered.started[0]?.substitution).toMatchObject({
