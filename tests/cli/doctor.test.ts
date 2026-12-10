@@ -33,8 +33,8 @@ import {
   type DoctorPorts,
   type DoctorReport,
 } from '../../src/cli/commands/doctor';
-import { advisorTimerLogPath, appendAdvisorTimerLog } from '../../src/effects/board/advisor-timer-log';
-import { resolveSeatRuntimeCommand } from '../../src/effects/board/seats-configuration';
+import { advisorTimerLogPath, appendAdvisorTimerLog } from '../../src/effects/board/attention-inbox/advisor-timer-log';
+import { resolveSeatRuntimeCommand } from '../../src/effects/board/seats-dispatch/seats-configuration';
 import { compareVersions, readLatestPackageVersion } from '../../src/cli/commands/package-version';
 import { writeShellExecutableFixture } from '../helpers/repo-fixture';
 import { writeFakeHc } from '../helpers/fake-hc';

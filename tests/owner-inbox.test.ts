@@ -8,9 +8,9 @@ import { buildAdvisorTimerOwnerDigestRunner, buildBoardCommand } from '../src/cl
 import { buildPublicationCommand } from '../src/cli/commands/publication';
 import { seatLabels } from '../src/cli/commands/seats-labels';
 import { buildProgram } from '../src/cli/index';
-import type { AttentionHostPortsV1 } from '../src/core/board/attention-delivery';
-import { BOARD_PROTOCOL, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardV1 } from '../src/core/board/board';
-import { readMergeHold } from '../src/core/board/merge';
+import type { AttentionHostPortsV1 } from '../src/core/board/attention-inbox/attention-delivery';
+import { BOARD_PROTOCOL, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardV1 } from '../src/core/board/board-snapshot/board';
+import { readMergeHold } from '../src/core/board/acceptance-gate/merge';
 import {
   ATTENTION_FINDING_EVENT_KIND,
   DECISION_HEADER,
@@ -34,12 +34,12 @@ import {
   shouldNotifyHumanChannel,
   splitHumanChannelText,
   type OwnerInboxV1,
-} from '../src/core/board/owner-inbox';
-import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL, type BoardParentsV1 } from '../src/core/board/parents';
+} from '../src/core/board/attention-inbox/owner-inbox';
+import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL, type BoardParentsV1 } from '../src/core/board/board-snapshot/parents';
 import type { BoardCommentPageV1, BoardCommentV1 } from '../src/core/board/source';
-import { runAdvisorTimerCycle, startAdvisorTimer } from '../src/effects/board/advisor-timer';
-import { runAttentionWindow } from '../src/effects/board/attention-watch';
-import * as boardMergeModule from '../src/effects/board/merge';
+import { runAdvisorTimerCycle, startAdvisorTimer } from '../src/effects/board/attention-inbox/advisor-timer';
+import { runAttentionWindow } from '../src/effects/board/attention-inbox/attention-watch';
+import * as boardMergeModule from '../src/effects/board/acceptance-gate/merge';
 import * as pubMergeModule from '../src/effects/publication/merge-executor';
 import {
   classifyBlockedTurnFromBoard,
@@ -51,7 +51,7 @@ import {
   runOwnerInboxDigest,
   type OwnerDigestNotify,
   type OwnerNotifyDeliveryV1,
-} from '../src/effects/board/owner-inbox';
+} from '../src/effects/board/attention-inbox/owner-inbox';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
 import { gitSpawnSync } from '../src/effects/git/runner';
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';

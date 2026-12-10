@@ -45,7 +45,7 @@ import {
   readBlockedByAsync,
   readKnownIssueComments,
   readKnownIssueCommentsAsync,
-} from './collect-github';
+} from './github-reads';
 import {
   GRAPHQL_COMMENT_MAX_PAGES,
   GRAPHQL_COMMENT_PAGE_SIZE,

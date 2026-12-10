@@ -1,5 +1,5 @@
 import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, AGY_OPUS_HIGH_MODEL, ASTRA_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, MODEL_FAMILY_LABELS, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, WORKER_SEAT_IDS, isAstraModelPermittedOnSeat, isBuiltinWorkerSeatId, isCustomWorkerSeatId, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
-import type { QuotaAccount } from './quota';
+import type { QuotaAccount } from './seats-dispatch/quota';
 import { PI_GOOGLE_AI_ULTRA_MODELS, PI_GOOGLE_AI_ULTRA_PREFIX } from './google-ai-ultra-models';
 
 export const LOGICAL_MODEL_IDS = [

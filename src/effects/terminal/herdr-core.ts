@@ -1,7 +1,7 @@
 import { execFile, spawn, spawnSync, type ExecFileException, type SpawnSyncReturns } from 'child_process';
 import { createInterface } from 'readline';
-import type { BoardLiveChildParentsResultV1 } from '../../core/board/board';
-import type { CapacityHerdrMachineInput, CapacityHerdrObservationInput, CapacityHerdrWorkerInput } from '../../core/board/capacity';
+import type { BoardLiveChildParentsResultV1 } from '../../core/board/board-snapshot/board';
+import type { CapacityHerdrMachineInput, CapacityHerdrObservationInput, CapacityHerdrWorkerInput } from '../../core/board/seats-dispatch/capacity';
 import { isWorkerSeat } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { NOTIFY_SECRET_KEYS } from '../../core/decision/notify-secret-keys';

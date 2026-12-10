@@ -32,14 +32,14 @@ import type { DocsRepositoryCache } from '../../src/effects/operator/docs-collec
 import type { DocsTreeV1 } from '../../src/core/operator/docs';
 import type { TestsSnapshotV1 } from '../../src/core/operator/tests';
 import type { TestsRepositoryCache } from '../../src/effects/operator/tests-collector';
-import { decodeBoard } from '../../src/core/board/board';
+import { decodeBoard } from '../../src/core/board/board-snapshot/board';
 import { BoardReadError, readRepositoryAdvisorTranscript, sendRepositoryAdvisor, type BoardReadInput } from '../../src/effects/operator/board-read';
 import { spawnBoardWorker, type BoardDocumentCache, type BoardObserverReads, type BoardParentsCache } from '../../src/effects/operator/board-observer';
 import type { BoardWorkerRequest } from '../../src/effects/operator/board-observer-worker';
 import board1474 from '../fixtures/board/board-1474.json';
 import boardParents from '../fixtures/board/board-parents.json';
 import boardSeats from '../fixtures/board/board-seats.json';
-import { decodeBoardParents, decodeBoardSeats } from '../../src/core/board/parents';
+import { decodeBoardParents, decodeBoardSeats } from '../../src/core/board/board-snapshot/parents';
 
 import {
   architectureStatus,

@@ -10,7 +10,7 @@ import { buildBoardCommand, createAdvisorTimerWatchConfig } from '../src/cli/com
 import {
   SEAT_RESET_UNCLAIMED_TTL_MS,
   isAdvisorResetActive,
-} from '../src/core/board/advisor-turn-state';
+} from '../src/core/board/seats-dispatch/advisor-turn-state';
 import {
   AUTOPILOT_LOCAL_AUTHORITY,
   AUTOPILOT_MERGE_POLICY,
@@ -38,20 +38,20 @@ import {
   validateAdvisorPlan,
   validateBotEventEnvelope,
   type OpenIssueStampV1,
-} from '../src/core/board/autopilot-tick-delivery';
+} from '../src/core/board/seats-dispatch/autopilot-tick-delivery';
 import {
   computeBoardFingerprint,
   normalizeParentPlanDigest,
-} from '../src/core/board/board-fingerprint';
-import { CREDENTIALS_LABEL } from '../src/core/board/dispatch';
-import { seatAccountQuotas } from '../src/core/board/seat-routing';
+} from '../src/core/board/board-snapshot/board-fingerprint';
+import { CREDENTIALS_LABEL } from '../src/core/board/seats-dispatch/dispatch';
+import { seatAccountQuotas } from '../src/core/board/seats-dispatch/seat-routing';
 import { evaluateBoardAttention } from '../src/core/board/attention';
-import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../src/core/board/attention-delivery';
-import { BOARD_PROTOCOL, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board';
+import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../src/core/board/attention-inbox/attention-delivery';
+import { BOARD_PROTOCOL, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board-snapshot/board';
 import { sha256Hex } from '../src/core/evidence/sha256';
 import { ADVISOR_PLAN_HEADER, BoardSourceError, DECISION_HEADER, decodeOpenIssuesRead } from '../src/core/board/source';
-import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
-import { seatResetTranscriptBytes, seatResetClaimPath, seatResetDirectory } from '../src/core/board/seat-reset';
+import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/board-snapshot/parents';
+import { seatResetTranscriptBytes, seatResetClaimPath, seatResetDirectory } from '../src/core/board/seats-dispatch/seat-reset';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
 import {
   AGY_QUOTA_DISABLED_REASON,
@@ -60,36 +60,36 @@ import {
   decodeCodexRateLimitsResult,
   unknownQuotaReading,
   type QuotaReport,
-} from '../src/core/board/quota';
-import { attentionLogPath, runAttentionWindow } from '../src/effects/board/attention-watch';
+} from '../src/core/board/seats-dispatch/quota';
+import { attentionLogPath, runAttentionWindow } from '../src/effects/board/attention-inbox/attention-watch';
 import {
   advisorTimerTerminalRepository,
   runAdvisorTimerCycle,
   startAdvisorTimer,
-} from '../src/effects/board/advisor-timer';
+} from '../src/effects/board/attention-inbox/advisor-timer';
 import {
   advisorTimerEventsPath,
   createAdvisorTimerEventSpoolSubscriber,
   ingestAdvisorTimerBotEvent,
-} from '../src/effects/board/advisor-timer-events';
+} from '../src/effects/board/attention-inbox/advisor-timer-events';
 import {
   readBoardFingerprintSnapshot,
   scanReadyStandaloneIssues,
   scanStandaloneIntakeCandidates,
-} from '../src/effects/board/advisor-timer-intake';
+} from '../src/effects/board/attention-inbox/advisor-timer-intake';
 import {
   advisorTimerLogPath,
   appendAdvisorTimerLog,
   checkAdvisorTimerLogStall,
-} from '../src/effects/board/advisor-timer-log';
+} from '../src/effects/board/attention-inbox/advisor-timer-log';
 import {
   ADVISOR_TIMER_SEND_LOCK_RELATIVE_PATH,
   ADVISOR_TIMER_START_TIMEOUT_MS,
   AUTOPILOT_STATE_REFRESH_MS,
   AdvisorTimerError,
   ISSUE_CHANGE_POLL_MS,
-} from '../src/effects/board/advisor-timer-shared';
-import { advisorTimerTicker } from '../src/effects/board/advisor-timer-ticker';
+} from '../src/effects/board/attention-inbox/advisor-timer-shared';
+import { advisorTimerTicker } from '../src/effects/board/attention-inbox/advisor-timer-ticker';
 import {
   ADVISOR_TIMER_SEND_TIMEOUT_MS,
   advisorTimerHostPorts,
@@ -102,15 +102,15 @@ import {
   type HcStreamItem,
 } from '../src/effects/terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../src/effects/terminal/herdr-labels';
-import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
+import { childPidsDigest } from '../src/effects/board/board-snapshot/collect-seat-observations';
 import { seatScreenHash } from '../src/effects/board/collect';
 import { GhOutputLimitError } from '../src/effects/board/collect-gh';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
-import { BoardParentsError, type BoardParentsReadWithRepositoryV1 } from '../src/effects/board/parents';
-import { readParkedItems } from '../src/effects/board/post';
-import { readRequest, recordSeatSession, writeSeatResetRequest } from '../src/effects/board/seat-reset-store';
-import { renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge';
+import { BoardParentsError, type BoardParentsReadWithRepositoryV1 } from '../src/effects/board/board-snapshot/parents';
+import { readParkedItems } from '../src/effects/board/attention-inbox/post';
+import { readRequest, recordSeatSession, writeSeatResetRequest } from '../src/effects/board/seats-dispatch/seat-reset-store';
+import { renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/acceptance-gate/merge';
 import {
   autopilotStatePath,
   isAdvisorSeatInReset,
@@ -121,7 +121,7 @@ import {
   recordBoardDispatch,
   startAutopilot,
   stopAutopilot,
-} from '../src/effects/board/autopilot-store';
+} from '../src/effects/board/seats-dispatch/autopilot-store';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 
 const readSeats = () => ({ seats: DEFAULT_SEATS_CONFIG, overrides: {} });

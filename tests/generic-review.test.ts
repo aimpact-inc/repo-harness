@@ -473,7 +473,7 @@ console.log(JSON.stringify({session_id:id,model:${JSON.stringify(model)},extensi
 test('Pi review options run the magpie model in the isolated directory; an unobserved model is null for every runtime', async () => {
   const { isReviewRuntimeId } = await import('../src/core/review/review-runtimes');
   const { validateDomainReview } = await import('../src/core/review/acceptance-receipt');
-  const { decodeAgentsConfig } = await import('../src/core/board/agents-settings');
+  const { decodeAgentsConfig } = await import('../src/core/board/seats-dispatch/agents-settings');
   expect(isReviewRuntimeId('pi')).toBe(true);
   const { oarActualModel } = await import('../src/effects/terminal/task-runtime-observation');
   const reported = (value: string | null) => ({ model: () => ({ value }) }) as unknown as Parameters<typeof oarActualModel>[1];

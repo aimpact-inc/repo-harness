@@ -9,7 +9,7 @@ import { probePiCapability, type PiCapability } from './compat';
 import { PiHookBridge, type PiHookRequest } from './hook-bridge';
 import type { BridgeHookOutput } from '../cli/hook/hook-protocol';
 import { writeThroughPath } from '../cli/hook/shell-words';
-import { SEAT_ENV } from '../core/board/seat-reset';
+import { SEAT_ENV } from '../core/board/seats-dispatch/seat-reset';
 import { isReviewSeat } from '../core/board/seats-settings';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../effects/git/runner';
 import { isPathInside } from '../effects/path-containment';

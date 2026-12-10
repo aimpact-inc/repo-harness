@@ -1,13 +1,15 @@
 import { planIssues, planOrderIssues, planOrderUnits } from './plan-block';
-import { boardMergeDecisions, planSkipReason, prHasCommentHold } from './merge';
-import type { BoardItemV1, BoardPullRequestV1, BoardSeatProbeV1, BoardTerminalV1, BoardV1 } from './board';
-import { ADVISOR_SEAT } from './advisor-seat';
-import { moduleOf } from './cluster';
-import { hcStatusClass, liveSeats, seatItem, seatPullRequest } from './desk';
+import { boardMergeDecisions, planSkipReason, prHasCommentHold } from './acceptance-gate/merge';
+import type { BoardItemV1, BoardPullRequestV1, BoardSeatProbeV1, BoardTerminalV1, BoardV1 } from './board-snapshot/board';
+import { ADVISOR_SEAT } from './seats-dispatch/advisor-seat';
+import { A12_NO_PR_MS, STALLED_WORKING_MS } from './attention-constants';
+import { moduleOf } from './seats-dispatch/cluster';
+import { REVIEW_SEATS, STAGE_SEATS, hcStatusClass, isA22ObservedSeat, isTaskSeat, liveSeats, seatItem, seatPullRequest } from './seats-dispatch/desk';
+export { A12_NO_PR_MS, STALLED_WORKING_MS, isA22ObservedSeat, isTaskSeat };
 import { branchPullRequests } from './pull-requests';
-import { pathHazardHits, pathHighHits } from './hazards';
+import { pathHazardHits, pathHighHits } from './acceptance-gate/hazards';
 import { compareHcVersions } from '../terminal/herdr-pin';
-import { SEAT_IDS, isReviewSeat, isWorkerSeat } from './seats-settings';
+import { isWorkerSeat } from './seats-settings';
 
 /**
  * Attention rules over one board. Each rule is a pure function of the board
@@ -23,8 +25,6 @@ const MINUTE = 60_000;
 export const A1_UNMERGED_MS = 15 * MINUTE;
 /** A3: a task seat (worker or review seat) stays blocked or in error this long. */
 export const A3_STUCK_MS = 10 * MINUTE;
-/** A12: a writer claim has no pull request and no claim status for this long. */
-export const A12_NO_PR_MS = 120 * MINUTE;
 /** A13: a worker seat is done or idle this long while its item has no open or merged pull request. A19 reads a review seat with the same bound. */
 export const A13_IDLE_MS = 10 * MINUTE;
 /** A14: the failed required check of an open pull request is this old. */
@@ -37,19 +37,10 @@ export const A15_FAIL_MS = 60 * MINUTE;
 export const A16_QUESTION_MS = 15 * MINUTE;
 /** A17: a blocked claim status is this old. */
 export const A17_BLOCKED_MS = 15 * MINUTE;
-/** A22 uses this window for working status and for minimum unchanged observation age of reported-working and unreported probes. */
-export const STALLED_WORKING_MS = 5 * MINUTE;
 /** R1: this many open items are not in the latest plan. */
 export const R1_UNPLANNED_ITEMS = 3;
 /** R4: an accepted pull request in the merge order waits this long unmerged. */
 export const R4_STALLED_MS = 4 * 60 * MINUTE;
-/** The review seat ids of the seats config; the gatekeeper-fallback seat launches under the gatekeeper label (#2253). */
-const REVIEW_SEATS = new Set<string>(SEAT_IDS.filter(isReviewSeat));
-const STAGE_SEATS: ReadonlySet<string> = new Set(['orchestrator', ADVISOR_SEAT]);
-/** Worker and review task seats monitored for quota reset recovery (A23). */
-export const isTaskSeat = (seat: string): boolean => isWorkerSeat(seat) || REVIEW_SEATS.has(seat);
-/** Every seat observed by A22 liveness monitoring, including `orchestrator` and `advisor` (#3796). */
-export const isA22ObservedSeat = (seat: string): boolean => isTaskSeat(seat) || STAGE_SEATS.has(seat);
 const RED_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure']);
 
 export type BoardRuleId = 'A1' | 'A3' | 'A4' | 'A5' | 'A6' | 'A7' | 'A8' | 'A9' | 'A10' | 'A11' | 'A12' | 'A13' | 'A14' | 'A15' | 'A16' | 'A17' | 'A18' | 'A19' | 'A20' | 'A21' | 'A22' | 'A23' | 'R1' | 'R2' | 'R3' | 'R4' | 'R5' | 'R7' | 'R8' | 'R9';
@@ -469,7 +460,7 @@ function probeChildNote(children: number): string {
 
 function unreportedA22(context: Context, seat: SeatTerminal, probe: BoardSeatProbeV1, elapsed: number, route: BoardAttentionRoute): void {
   const { board } = context;
-  const stageSeat = STAGE_SEATS.has(seat.seat);
+  const stageSeat = STAGE_SEATS.includes(seat.seat);
   const item = stageSeat ? undefined : board.items.find(entry => entry.number === seat.issue);
   const review = REVIEW_SEATS.has(seat.seat);
   const pr = stageSeat ? undefined : (review ? board.pull_requests.find(entry => entry.number === seat.pr) : workerA22PullRequest(board, seat, item));

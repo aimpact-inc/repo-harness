@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
 import { A12_NO_PR_MS } from '../src/core/board/attention';
-import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/dispatch';
+import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/seats-dispatch/dispatch';
 import {
   DEEP_EXECUTION_MODE_LINE,
   DISPATCH_INPUT_VERSION_MARKER,
@@ -19,25 +19,25 @@ import {
   matchModuleAdrPaths,
   renderDispatchInputDocument,
   withDispatchInputOwnershipMarker,
-} from '../src/core/board/dispatch-input';
-import { redactReviewInputText } from '../src/core/board/review';
+} from '../src/core/board/seats-dispatch/dispatch-input';
+import { redactReviewInputText } from '../src/core/board/redaction';
 import { ADVISOR_PLAN_HEADER, decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
-import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/desk';
+import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/seats-dispatch/desk';
 import { BoardCollectError } from '../src/effects/board/collect-gh';
-import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/dispatch';
+import { WORKER_AUTHORITY, executeDispatch, runDispatch, type DispatchPorts } from '../src/effects/board/seats-dispatch/dispatch';
 import { claudeRepositoryRefusal } from '../src/effects/board/claude-repository-trust';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { seatLaunch } from '../src/cli/commands/seats';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../src/effects/repo-registry';
-import { withSeatLine } from '../src/core/board/seat-line';
+import { withSeatLine } from '../src/core/board/seats-dispatch/seat-line';
 import { seatLoginShell, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-app';
 import { HerdrCoreError, type HcTerminal } from '../src/effects/terminal/herdr-core';
 import { RH_LABEL } from '../src/effects/terminal/herdr-labels';
-import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/board/quota';
+import { classifyQuotaReading, decodeClaudeQuotaCapture } from '../src/core/board/seats-dispatch/quota';
 import { issueClaim } from '../src/core/board/protocol-comments';
-import { seatAccountQuotas, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1 } from '../src/core/board/seat-routing';
-import { emptySeatPoolProbe, resolveDefaultSeats, seatModelBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../src/core/board/seat-pool';
+import { seatAccountQuotas, seatSubstitution, type SeatAccountQuotas, type SeatRouteV1 } from '../src/core/board/seats-dispatch/seat-routing';
+import { emptySeatPoolProbe, resolveDefaultSeats, seatModelBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../src/core/board/seats-dispatch/seat-pool';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, getSeatConfig, isDeepSeatModelEligible, isRoutingClassSubstitutionEligible, unavailablePiSeat } from '../src/core/board/seats-settings';
 import type { BoardCommentV1, BoardParentReadV1, BoardSubIssueReadV1 } from '../src/core/board/source';
 import parentFixture from './fixtures/board/parent-1474.graphql.json';

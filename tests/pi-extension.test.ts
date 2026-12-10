@@ -20,8 +20,8 @@ import type { BridgeHookOutput } from '../src/cli/hook/hook-protocol';
 import { commitAll, initGitRepo, sandboxEnv, tmpWorkspace } from './helpers/repo-fixture';
 import { writeNoticeRegistry } from './helpers/agent-notice';
 import { recordPluginSelection } from './helpers/install-ownership';
-import { seatResetDirectory, seatResetRequestPath } from '../src/core/board/seat-reset';
-import { readSeatSession } from '../src/effects/board/seat-reset';
+import { seatResetDirectory, seatResetRequestPath } from '../src/core/board/seats-dispatch/seat-reset';
+import { readSeatSession } from '../src/effects/board/seats-dispatch/seat-reset';
 
 const buildRoot = tmpWorkspace('pi-hook-bundle');
 // test:files builds dist/hook-entry.js before this file. Exercise the same-package default.

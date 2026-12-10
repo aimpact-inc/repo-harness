@@ -1,17 +1,17 @@
 import { lstatSync, realpathSync, type Stats } from 'fs';
 import { dirname, isAbsolute, sep } from 'path';
-import { hcStatusClass, isBusyWorkerStatus } from '../../core/board/desk';
+import { hcStatusClass, isBusyWorkerStatus } from '../../core/board/seats-dispatch/desk';
 import { parseRefs } from '../../core/board/source';
 import type { BoardWorkerCapacityV1 } from '../../core/board/autopilot';
-import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board';
+import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board-contract';
 import { gitSpawnSync, withoutRepositorySelectingGitEnv } from '../git/runner';
 import type { WorktreeProcess } from '../git/worktree-processes';
 import { assertNoOwner, checkoutPath, entries, isBlockedByIgnoredWorktreeReason, protectsCwd, releaseClosedWorktreeMarker, removeExactWorktree } from '../state/coordination-worktree-topology';
 import { cleanupTaskWorktree } from '../terminal/runtime-closeout';
 import { BoardCollectError, readGhJson, type GhInput } from './collect-gh';
-import { readRepositoryId } from './collect-github';
-import type { WorktreeHookCounts } from './lifecycle-index';
-import { readBoardWorkerCapacity } from './attention-autopilot';
+import { readRepositoryId } from './github-reads';
+import type { WorktreeHookCounts } from './board-snapshot/lifecycle-index';
+import { readBoardWorkerCapacity } from './seats-dispatch/autopilot-store';
 
 export { isBlockedByIgnoredWorktreeReason };
 

@@ -5,10 +5,10 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import {
   BoardPostFieldsError, BoardPostSupersedesError, advisorPlanCommentUrls, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, BOARD_POST_KINDS,
-} from '../src/core/board/post';
+} from '../src/core/board/attention-inbox/post';
 import { decodePlanBlock, PLAN_COMMENT_HEADER } from '../src/core/board/plan-block';
-import { isAutopilotParkReleased, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, parseHoldDurationMs, parseMergeHoldRelease, readMergeHold, renderMergeHoldComment } from '../src/core/board/merge';
-import { RELEASE_SET_GO_HEADER } from '../src/core/board/owner-inbox';
+import { isAutopilotParkReleased, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, parseHoldDurationMs, parseMergeHoldRelease, readMergeHold, renderMergeHoldComment } from '../src/core/board/acceptance-gate/merge';
+import { RELEASE_SET_GO_HEADER } from '../src/core/board/attention-inbox/owner-inbox';
 import { protocolComments } from '../src/core/board/protocol-comments';
 import {
   ACCEPTANCE_DISPOSITION_HEADER,
@@ -25,14 +25,14 @@ import {
 } from '../src/core/board/source';
 import * as collectModule from '../src/effects/board/collect';
 import { BoardCollectError } from '../src/effects/board/collect-gh';
-import type { BoardV1 } from '../src/core/board/board';
-import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
-import { gitHubPostPorts, runBoardPost, type BoardPostPorts } from '../src/effects/board/post';
-import { TRIAGE_MANIFEST_SCHEMA_VERSION } from '../src/core/board/triage-apply';
-import type { TriageApplyPorts } from '../src/effects/board/triage-apply';
+import type { BoardV1 } from '../src/core/board/board-snapshot/board';
+import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/board-snapshot/parents';
+import { gitHubPostPorts, runBoardPost, type BoardPostPorts } from '../src/effects/board/attention-inbox/post';
+import { TRIAGE_MANIFEST_SCHEMA_VERSION } from '../src/core/board/attention-inbox/triage-apply';
+import type { TriageApplyPorts } from '../src/effects/board/attention-inbox/triage-apply';
 import { assertBoardPostSeat, assertBoardWriteSeat, BoardWriteSeatError, buildAdvisorPlanPostContext, buildBoardCommand } from '../src/cli/commands/board';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
-import { buildQuotaReport, decodeClaudeQuotaCapture, decodeCodexRateLimitsResult } from '../src/core/board/quota';
+import { buildQuotaReport, decodeClaudeQuotaCapture, decodeCodexRateLimitsResult } from '../src/core/board/seats-dispatch/quota';
 import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
 
 const SHA = 'a'.repeat(40);

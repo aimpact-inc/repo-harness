@@ -4,7 +4,7 @@ import { writeNotifyInstallRecord, writePrivateFile } from '../../effects/termin
 import { NOTIFY_DONE_KEYS, decodeNotifyConfig, notifyConfigPath, notifyDeliveriesPath, notifyInstallRecordPath, type NotifyConfig } from '../../effects/terminal/notify-read.ts';
 import { repoHarnessHome } from '../../effects/repo-harness-home.ts';
 import { NOTIFY_CHANNEL_SECRET_KEYS } from '../../core/decision/notify-secret-keys.ts';
-import { classifyBlockedTurnFromBoard } from '../../effects/board/owner-inbox.ts';
+import { classifyBlockedTurnFromBoard } from '../../effects/board/attention-inbox/owner-inbox.ts';
 import { renderNotifyConfig, runNotifyRelay } from '../../effects/terminal/notify-relay.ts';
 import { withoutOsc7577Token } from '../../effects/terminal/osc7577.ts';
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record.ts';

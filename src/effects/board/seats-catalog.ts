@@ -3,8 +3,8 @@ import type { antigravityRuntime } from '@botiverse/oar/runtimes/antigravity';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { Worker } from 'node:worker_threads';
-import { AGY_DISABLE_AUTO_UPDATE_ENV, AGY_GATEWAY_ENV_PREFIX, AGY_GATEWAY_ENV_VARS } from '../../core/board/seat-launch-runtimes';
-import { catalogProbeModelIds, emptySeatPoolProbe, type SeatPoolProbe } from '../../core/board/seat-pool';
+import { AGY_DISABLE_AUTO_UPDATE_ENV, AGY_GATEWAY_ENV_PREFIX, AGY_GATEWAY_ENV_VARS } from '../../core/board/seats-dispatch/seat-launch-runtimes';
+import { catalogProbeModelIds, emptySeatPoolProbe, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
 import { seatModelShapeValid, type AgyCatalogModel } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
@@ -205,7 +205,7 @@ export function isAgyCatalogModel(row: unknown): row is AgyCatalogModel {
 /** The launch probe in a worker thread, so a slow catalog does not stop the operator's other routes. */
 export function readAgyCatalogOffThread(env: NodeJS.ProcessEnv): Promise<AgyProbe> {
   return new Promise((resolve) => {
-    const worker = new Worker(new URL('./agy-catalog-thread.ts', import.meta.url), { workerData: { env: { ...env } } });
+    const worker = new Worker(new URL('./seats-dispatch/agy-catalog-thread.ts', import.meta.url), { workerData: { env: { ...env } } });
     worker.once('message', resolve);
     worker.once('error', () => resolve({ kind: 'unknown' }));
     worker.once('exit', () => resolve({ kind: 'unknown' }));
@@ -223,7 +223,7 @@ export function collectSeatPoolSnapshotOffThread(env: NodeJS.ProcessEnv, include
     ...(includeAgy ? { agy_probe: { kind: 'unknown' } } : {}),
   };
   return new Promise((resolve) => {
-    const worker = new Worker(new URL('./seat-pool-thread.ts', import.meta.url), {
+    const worker = new Worker(new URL('./seats-dispatch/seat-pool-thread.ts', import.meta.url), {
       workerData: { env: { ...env }, includeAgy },
     });
     worker.once('message', resolve);

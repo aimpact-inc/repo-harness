@@ -8,7 +8,7 @@ import {
   decodeEffectiveSeatsWithBase,
   effectiveSeatsInvalidMessage,
   type SeatOverridesV1,
-} from '../../core/board/seat-overrides';
+} from '../../core/board/seats-dispatch/seat-overrides';
 import {
   AGY_READONLY_SEAT_TOOLS,
   ALLOWED_SEAT_FLEET_ROLES,
@@ -26,19 +26,19 @@ import {
   type SeatId,
   type SeatsConfigV1,
 } from '../../core/board/seats-settings';
-import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
+import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
 import { resolveCatalogRoute } from '../../core/board/model-catalog';
-import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, resolveCatalogRouteFromProbes, resolveDefaultSeats, type SeatPoolProbe, type UnavailableDefaultSeats } from '../../core/board/seat-pool';
-import { claudeReserved, effectiveGatekeeper, effectiveSeatConfig, seatAccount, seatAccountQuotas, seatState, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seat-routing';
-import { type QuotaAccount } from '../../core/board/quota';
+import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, resolveCatalogRouteFromProbes, resolveDefaultSeats, type SeatPoolProbe, type UnavailableDefaultSeats } from '../../core/board/seats-dispatch/seat-pool';
+import { claudeReserved, effectiveGatekeeper, effectiveSeatConfig, seatAccount, seatAccountQuotas, seatState, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
+import { type QuotaAccount } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../../effects/board/quota';
 import { readGlobalConfiguration } from '../../effects/configuration/global-configuration';
 import { bunGlobalPackageRoot } from '../installer/skill-projection';
-import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seat-reset';
+import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { isRecord } from '../../core/evidence/is-record';
-import { type CouncilMember } from '../../core/board/planner-consult';
+import { type CouncilMember } from '../../core/board/seats-dispatch/planner-consult';
 import { type AgyProbe } from '../../effects/board/seats-catalog';
-import { collectSeatPoolSnapshot, enabledRuntimesOf, probeAgySeat, SeatsConfigurationError, type SeatsConfiguration } from '../../effects/board/seats-configuration';
+import { collectSeatPoolSnapshot, enabledRuntimesOf, probeAgySeat, SeatsConfigurationError, type SeatsConfiguration } from '../../effects/board/seats-dispatch/seats-configuration';
 import { checkAntigravityHooks } from '../installer/targets/antigravity';
 import { resolveAntigravityRepository } from '../hook/host-adapter';
 import { EDIT_GUARD_SCOPE_SECTION } from '../hook/session-context';

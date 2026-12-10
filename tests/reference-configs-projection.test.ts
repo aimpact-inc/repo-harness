@@ -4,7 +4,7 @@ import { join } from "path";
 import { renderHazardRegion, renderHighListRegion, renderHookRoutesRegion } from "../scripts/sync-reference-configs";
 import { checkSpan } from "../scripts/check-cli-manifest";
 import { buildProgram } from "../src/cli/index";
-import { REVIEW_HAZARDS, REVIEW_HIGH_LIST } from "../src/core/board/hazards";
+import { REVIEW_HAZARDS, REVIEW_HIGH_LIST } from "../src/core/board/acceptance-gate/hazards";
 import { ROUTES, routesForHost } from "../src/cli/hook/route-registry";
 
 const ROOT = join(import.meta.dir, "..");

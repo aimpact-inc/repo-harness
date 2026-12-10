@@ -10,7 +10,7 @@ import {
   type ProjectionFileRecord,
 } from "../src/effects/source-projection";
 import { TOOL_CATALOG, type ToolCatalogV1 } from "../src/core/tools/catalog";
-import { REVIEW_HAZARDS, REVIEW_HIGH_LIST, type ReviewHazardsV1, type ReviewHighListV1, type ReviewPathEntry } from "../src/core/board/hazards";
+import { REVIEW_HAZARDS, REVIEW_HIGH_LIST, type ReviewHazardsV1, type ReviewHighListV1, type ReviewPathEntry } from "../src/core/board/acceptance-gate/hazards";
 import { antigravityHookMatcher } from "../src/cli/hook/host-adapter";
 import {
   ROUTE_HOSTS,

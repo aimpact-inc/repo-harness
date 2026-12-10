@@ -1,4 +1,4 @@
-import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from './board';
+import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from './board-contract';
 
 /** The pull requests of an item in every state, newest number first. */
 export function itemPullRequests(board: BoardV1, item: BoardItemV1): readonly BoardPullRequestV1[] {

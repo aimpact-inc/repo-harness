@@ -19,7 +19,7 @@ import { join } from 'path';
 import { resolveCompatibleNodeRuntime } from '../src/effects/architecture/archctx-provider';
 import { ANTIGRAVITY_GUARD_DENIAL, HOST_ADAPTERS } from '../src/cli/hook/host-adapter';
 import { runHook } from '../src/cli/hook/runtime';
-import { agySeatBrief } from '../src/core/board/seat-launch';
+import { agySeatBrief } from '../src/core/board/seats-dispatch/seat-launch';
 import { buildTaskMessageEvent } from '../src/core/fleet/admitted-task-message';
 import { sendTaskMessage } from '../src/effects/fleet/task-inbox';
 

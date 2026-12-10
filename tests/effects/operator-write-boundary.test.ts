@@ -32,7 +32,7 @@ import {
   OPERATOR_SETTINGS_SEAT_OVERRIDES_REVOKE_ROUTE,
   OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE,
 } from '../../src/effects/operator/seats-settings-route';
-import { OPERATOR_QUOTA_PATH } from '../../src/core/board/quota';
+import { OPERATOR_QUOTA_PATH } from '../../src/core/board/seats-dispatch/quota';
 import { OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE, OPERATOR_ADVISOR_MESSAGES_ROUTE, OPERATOR_ADVISOR_TRANSCRIPT_PATH } from '../../src/effects/operator/advisor-seat-route';
 import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE } from '../../src/effects/operator/environment-chat-route';
 
