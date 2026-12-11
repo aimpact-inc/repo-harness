@@ -2218,10 +2218,13 @@ process.stdout.write(${JSON.stringify(list)});
       expect(result.status).toBe(0);
       const args: string[] = JSON.parse(result.stdout);
       const instructions = args.at(-1)!;
+      const cwd = realpathSync(process.cwd());
       expect(bare(args).slice(0, -1)).toEqual([
         "codex", "-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="high"', "-s", EXPECTED_CODEX_EDIT_SANDBOX,
         ...(IS_DARWIN ? [] : ["-c", "sandbox_workspace_write.network_access=false"]),
-        "-c", 'web_search="disabled"', "-c",
+        "-c", 'web_search="disabled"',
+        "--cd", cwd, "-c", `projects={${JSON.stringify(cwd)}={trust_level="trusted"}}`,
+        "-c",
       ]);
       expect(instructions).toStartWith('developer_instructions="You are a worker seat.');
       expect(JSON.parse(instructions.slice("developer_instructions=".length))).toContain(handoff);
@@ -5645,7 +5648,7 @@ process.exit(0);
     const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-sandbox-4049-")));
     const home = join(root, "home");
     const repo = join(root, "repo");
-    const worktree = join(root, "worktree");
+    const worktree = join(root, "worktree.with-dots");
     const scratch = join(root, "tmp");
     try {
       for (const dir of [join(home, ".repo-harness"), join(home, ".pi", "agent"), repo, scratch]) mkdirSync(dir, { recursive: true });
@@ -5686,6 +5689,8 @@ process.exit(0);
       expect(darwinWorker.agentArgv[0]).toBe("env");
       expect(darwinWorker.agentArgv).toContain("danger-full-access");
       expect(darwinWorker.agentArgv).not.toContain("workspace-write");
+      const trustedCwd = realpathSync(worktree);
+      const codexTrustArgs = ["--cd", trustedCwd, "-c", `projects={${JSON.stringify(trustedCwd)}={trust_level="trusted"}}`];
       expect(darwinWorker.sandboxWrap(["/bin/true"])).toEqual(["/usr/bin/sandbox-exec", "-f", policyPath, "/bin/true"]);
 
       // 2) darwin: orchestrator denies repoRoot while re-allowing gitCommonDir; reviewer denies worktree & gitCommonDir and omits raw /tmp; advisor gets /tmp/rh-triage only.
@@ -5709,6 +5714,22 @@ process.exit(0);
       expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(posixTmp)})`);
       expect(revDenyBlock).toContain(`(subpath ${JSON.stringify(realpathSync(worktree))})`);
       expect(revDenyBlock).toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
+      expect(revDenyBlock).toContain(`(literal ${JSON.stringify(join(home, ".codex", "config.toml"))})`);
+      const cdIdx = darwinRev.agentArgv.indexOf("--cd");
+      expect(darwinRev.agentArgv.slice(cdIdx, cdIdx + 4)).toEqual(codexTrustArgs);
+      if (process.getuid !== undefined) {
+        const claudeTemp = join(root, "claude-temp");
+        mkdirSync(claudeTemp);
+        const claudeRev = await effectiveSeatLaunch("reviewer", { pr: "4049" }, { ...env, CLAUDE_CODE_TMPDIR: claudeTemp }, worktree, {
+          platform: "darwin", configuredOverride: { ...seats.orchestrator, fleet: [] }, providerUnavailable,
+        });
+        const claudePolicy = readFileSync(claudeRev.launch.argv[2]!, "utf8");
+        const claudeParent = join(claudeTemp, "claude-" + process.getuid());
+        const projectTemp = join(claudeParent, trustedCwd.replace(/[^a-zA-Z0-9]/g, "-"));
+        expect(claudePolicy).toContain(`(subpath ${JSON.stringify(projectTemp)})`);
+        expect(claudePolicy).not.toContain(`(subpath ${JSON.stringify(claudeParent)})`);
+        expect(claudePolicy).not.toContain(`(subpath ${JSON.stringify(claudeTemp)})`);
+      }
       if (process.platform === "darwin") {
         expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo no > "${join(worktree, "pwn.txt")}"`], { encoding: "utf8" }).status).not.toBe(0);
         expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo no > "${join(repo, ".git", "pwn")}"`], { encoding: "utf8" }).status).not.toBe(0);

@@ -222,7 +222,7 @@ export function codexLaunch(
   seat: LaunchSeatId,
   config: SeatConfigV1,
   piExtraAgentDirsEnv: string,
-  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[] } = {},
+  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[]; readonly trustedCwd?: string } = {},
 ): RuntimeLaunch {
   const off = OFF_GROUPS(config);
   const writable = config.tools.includes('edit');
@@ -250,6 +250,11 @@ export function codexLaunch(
       '-s', outerSeatbelt ? 'danger-full-access' : (writable ? 'workspace-write' : 'read-only'),
       ...(!outerSeatbelt && writable ? ['-c', `sandbox_workspace_write.network_access=${network}`] : []),
       ...(network ? [] : ['-c', 'web_search="disabled"']),
+      // The inline table preserves periods inside the project key in Codex's dotted override parser.
+      ...(options.trustedCwd === undefined ? [] : [
+        '--cd', options.trustedCwd,
+        '-c', `projects={${JSON.stringify(options.trustedCwd)}={trust_level="trusted"}}`,
+      ]),
       // A JSON string is a TOML basic string, so `-c` reads it back as the same text.
       '-c', `developer_instructions=${JSON.stringify(text)}`,
     ],

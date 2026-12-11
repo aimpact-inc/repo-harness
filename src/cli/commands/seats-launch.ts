@@ -225,6 +225,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   let sandboxWrap: (innerArgv: readonly string[]) => readonly string[] = innerArgv => innerArgv;
   let outerSeatbelt = false;
   let sandboxEnv: readonly string[] | undefined;
+  let sandboxRepoRoot: string | null = null;
   if (isSeatSandboxSupportedPlatform(platform)) {
     const host = sandboxHostForRuntime(effective.runtime);
     const editScope = sandboxEditScopeForSeat(id, effective);
@@ -291,6 +292,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       runtimeSocketPaths: linuxHerdrSocket === null ? undefined : [linuxHerdrSocket],
       repoHarnessHomeDir: rhHomeDir,
       hostConfigDir,
+      claudeReviewSeat: host === 'claude' && isReviewSeat(id),
       platform,
       env,
       dryRun: !prepareFleet,
@@ -298,13 +300,17 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     outerSeatbelt = wrapper.platform === 'darwin';
     sandboxEnv = wrapper.sandboxEnv;
     sandboxWrap = wrapper.wrapArgv;
+    sandboxRepoRoot = wrapper.profile.repoRoot;
   }
+  const codexTrustedCwd = effective.runtime === 'codex' && (isWorkerSeat(id) || isReviewSeat(id))
+    ? sandboxRepoRoot ?? realpathSync(cwd)
+    : undefined;
   // Live launches (seatTabLaunch and board dispatch's seatLaunch) check availability and stamp worker start time;
   // `rh seats argv` leaves checkAvailability false so its printed argv stays deterministic.
   const effectiveStartedAtMs = startedAtMs ?? (checkAvailability ? Date.now() : undefined);
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
     paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
-    outerSeatbelt, sandboxEnv, startedAtMs: effectiveStartedAtMs,
+    outerSeatbelt, sandboxEnv, codexTrustedCwd, startedAtMs: effectiveStartedAtMs,
   });
   const argv = [...launch.argv];
   if (terminal === 'existing' && effective.runtime !== 'agy' && effective.runtime !== 'codex') {

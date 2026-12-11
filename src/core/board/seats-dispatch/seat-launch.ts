@@ -286,6 +286,7 @@ export interface SeatLaunchOptions {
   readonly agy?: AgyLaunchInputs;
   readonly extraUnsetEnv?: readonly string[];
   readonly outerSeatbelt?: boolean;
+  readonly codexTrustedCwd?: string;
   readonly sandboxEnv?: readonly string[];
   readonly startedAtMs?: number;
 }
@@ -293,7 +294,9 @@ export interface SeatLaunchOptions {
 function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, config: SeatConfigV1, claudeAgentTypes: readonly string[], options: SeatLaunchOptions): RuntimeLaunch {
   switch (runtime) {
     case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs);
-    case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV, { outerSeatbelt: options.outerSeatbelt, sandboxEnv: options.sandboxEnv });
+    case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV, {
+      outerSeatbelt: options.outerSeatbelt, sandboxEnv: options.sandboxEnv, trustedCwd: options.codexTrustedCwd,
+    });
     case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension, options.piSubagentsExtension, options.sandboxEnv, options.startedAtMs);
     case 'agy': {
       if (options.agy === undefined) throw new Error('agy requires verified launch inputs.');

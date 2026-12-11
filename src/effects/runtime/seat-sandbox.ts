@@ -69,6 +69,9 @@ export interface ResolveSeatSandboxInput {
   readonly runtimeSocketPaths?: readonly string[];
   readonly repoHarnessHomeDir?: string | null;
   readonly hostConfigDir?: string | null;
+  /** Review launches retain their existing tmp_only scope. */
+  readonly claudeReviewSeat?: boolean;
+  readonly env?: NodeJS.ProcessEnv;
   readonly platform?: string;
   /** Maximum entries to inspect during Linux credential discovery before failing closed (defaults to 100,000). */
   readonly maxScanEntries?: number;
@@ -79,7 +82,6 @@ export interface PrepareSeatSandboxWrapperInput extends ResolveSeatSandboxInput 
   readonly policyDir?: string;
   /** Optional explicit `.sb` filename inside `policyDir` (defaults to content-addressed `seat-<host>-<scope>-<sha256>.sb`). */
   readonly policyFileName?: string;
-  readonly env?: NodeJS.ProcessEnv;
   readonly sandboxExecBin?: string;
   readonly bwrapBin?: string;
   /** When true, validates and computes deterministic paths/argv without writing policy files or creating Linux state dirs. */
@@ -869,6 +871,10 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   const repoRoot = input.repoRoot == null
     ? null
     : resolveCanonicalSandboxPath(input.repoRoot, 'repoRoot');
+  const claudeProjectTempDir = platform === 'darwin' && input.host === 'claude' && repoRoot !== null
+    && (input.editScope === 'none' || (input.editScope === 'tmp_only' && input.claudeReviewSeat === true))
+    ? resolveClaudeProjectTempDir(repoRoot, input.env ?? process.env)
+    : null;
   const managedWorktreeRoot = input.managedWorktreeRoot == null
     ? null
     : resolveCanonicalSandboxPath(input.managedWorktreeRoot, 'managedWorktreeRoot', { mustExist: false });
@@ -943,6 +949,7 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     editScope: input.editScope,
     homeDir,
     tmpDir,
+    claudeProjectTempDir,
     systemTmpDir,
     repoRoot,
     managedWorktreeRoot,
@@ -956,6 +963,40 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     discoveredSshPublicKeys,
     discoveredMaskedFiles,
   });
+}
+
+function resolveClaudeProjectTempDir(repoRoot: string, env: NodeJS.ProcessEnv): string {
+  // Claude Code uses /tmp on macOS unless CLAUDE_CODE_TMPDIR is set.
+  const base = resolveCanonicalSandboxPath(env.CLAUDE_CODE_TMPDIR || '/tmp', 'Claude temp base', { rejectSymlink: false });
+  const cwd = repoRoot.normalize('NFC');
+  let slug = cwd.replace(/[^a-zA-Z0-9]/g, '-');
+  if (slug.length > 200) {
+    // Claude Code 2.1.345 hashes the canonical cwd as signed 32-bit UTF-16.
+    let hash = 0;
+    for (let index = 0; index < cwd.length; index += 1) {
+      hash = (31 * hash + cwd.charCodeAt(index)) | 0;
+    }
+    slug = slug.slice(0, 200) + '-' + Math.abs(hash).toString(36);
+  }
+  return join(base, 'claude-' + process.getuid!(), slug);
+}
+
+function prepareClaudeProjectTempParent(projectDir: string, dryRun: boolean): void {
+  const parent = dirname(projectDir);
+  // The child may create the project directory. Only the launcher can create its parent.
+  if (!dryRun) {
+    try {
+      mkdirSync(parent, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+  for (const dir of [parent, projectDir]) {
+    const stat = lstatSync(dir, { throwIfNoEntry: false });
+    if (stat !== undefined && (!stat.isDirectory() || stat.uid !== process.getuid!() || (stat.mode & 0o022) !== 0)) {
+      throw new SeatSandboxError('seat_sandbox_invalid_path', 'Claude temp directory must be owned by the current user and protected from other writers: ' + dir);
+    }
+  }
 }
 
 function ensureOwnedPolicyDir(policyDir: string): string {
@@ -1059,6 +1100,9 @@ export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput)
   const env = scrubSandboxEnv(input.env ?? process.env, platform);
 
   if (platform === 'darwin') {
+    if (profile.claudeProjectTempDir !== null) {
+      prepareClaudeProjectTempParent(profile.claudeProjectTempDir, input.dryRun === true);
+    }
     const policyText = renderSeatbeltProfile(profile);
     const digest = createHash('sha256').update(policyText).digest('hex').slice(0, 16);
     const policyDir = input.policyDir ?? join(profile.tmpDir, 'repo-harness-sandbox-policies');
