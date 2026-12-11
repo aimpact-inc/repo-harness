@@ -109,6 +109,15 @@ describe("init-project settings runtime", () => {
         expect(res.status).toBe(1);
         expect(res.stdout).toContain(`Unknown plan: ${plan}`);
       }
+      for (const manager of ["pnpm", "npm"]) {
+        const res = spawnSync(
+          "/bin/bash",
+          ["-lc", `export REPO_HARNESS_SOURCE_ONLY=1; source "${join(ROOT, "scripts/init-project.sh")}" demo D ${manager} >/dev/null; create_project`],
+          { cwd, encoding: "utf-8" }
+        );
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain("Plan D is a Bun workspace");
+      }
       expect(existsSync(join(cwd, "demo"))).toBe(false);
     } finally {
       rmSync(cwd, { recursive: true, force: true });

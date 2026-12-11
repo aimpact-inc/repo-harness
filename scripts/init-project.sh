@@ -173,6 +173,10 @@ HONO_EOF
 
 # Plan D: Bun workspace with the Plan C web app and the Plan E Hono API.
 create_workspace() {
+    if [ "$PKG_MANAGER" != "bun" ]; then
+        echo -e "${RED}Plan D is a Bun workspace. Run it with the bun package manager.${NC}"
+        exit 1
+    fi
     echo -e "${BLUE}Creating Bun workspace (apps/web + services/api)...${NC}"
     mkdir "$PROJECT_NAME"
     cd "$PROJECT_NAME"
