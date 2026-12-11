@@ -19,7 +19,7 @@
 │       ├── src/public-api.ts           # public request/response contracts
 │       └── src/auth.ts                 # auth/session contracts when present
 ├── deploy/
-│   ├── runbooks/                       # Pages/Workers or Node adapter deployment notes
+│   ├── runbooks/                       # Workers deployment notes
 │   └── env/                            # environment examples only
 └── docs/
     └── architecture/                   # shell, content, and runtime boundaries

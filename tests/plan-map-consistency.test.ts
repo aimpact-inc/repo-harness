@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 
 const ROOT = join(import.meta.dir, "..");
@@ -93,8 +93,32 @@ describe("Plan map consistency", () => {
     expect(planMap.plans.D.stack).toContain("Bun Workspaces");
     expect(planMap.plans.E.stack).toContain("Cloudflare");
     expect(planMap.plans.E.defaultTemplateVariables?.TECH_STACK_TABLE).toContain("D1 is opt-in only");
+    expect(planMap.plans.F.name).toBe("NSH native app");
+    expect(planMap.plans.F.stack).toContain("NSH");
+    expect(planMap.plans.H.name).toBe("Go container/long-running service");
+    expect(planMap.plans.J.stack).toContain("workers-rs");
     expect(planMap.plans.H.defaultLsp).toBe("gopls-lsp");
     expect(planMap.plans.J.defaultLsp).toBe("rust-analyzer-lsp");
+  });
+
+  test("stack docs recommend NSH for native apps and keep retired stacks out", () => {
+    const planMap = loadPlanMap();
+    const planMapText = read("assets/plan-map.json");
+    const techStacks = read("references/tech-stacks.md");
+
+    expect(planMapText).not.toContain("\"aliases\"");
+    for (const retired of ["Expo Router", "NativeWind", "Go/Gin", "Vike", "Cloudflare Pages"]) {
+      expect(planMapText).not.toContain(retired);
+      expect(techStacks).not.toContain(retired);
+    }
+    expect(techStacks).toContain("Do not use WebView shells (Tauri,");
+    expect(techStacks).toContain("NSGo only for WeChat/Douyin mini-program trials");
+    expect(techStacks).toContain("The default backend is Hono + TypeScript on Cloudflare Workers.");
+
+    for (const code of Object.keys(planMap.plans)) {
+      const structure = planMap.plans[code].defaultTemplateVariables?.PROJECT_STRUCTURE_FILE;
+      if (structure) expect(existsSync(join(ROOT, structure))).toBe(true);
+    }
   });
 
   test("canonical plan labels live in on-demand stack docs, not the root router", () => {

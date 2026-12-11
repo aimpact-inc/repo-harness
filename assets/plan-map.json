@@ -1,13 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Canonical stack-family mapping for repo-harness. A-F are core stack families. G-J are sidecar/runtime presets. K is fully custom.",
+  "$comment": "Canonical stack-family mapping for repo-harness. A-F are core stack families. G-J are sidecar/runtime presets. K is fully custom. references/tech-stacks.md explains each plan.",
   "planTiers": {
     "core": ["A", "B", "C", "D", "E", "F"],
     "presets": ["G", "H", "I", "J"],
     "custom": ["K"]
-  },
-  "aliases": {
-    "C+": "C"
   },
   "quickDefaults": {
     "USER_NAME": "Developer",
@@ -18,7 +15,7 @@
   "plans": {
     "A": {
       "name": "Astro-first SSR/content shell",
-      "stack": "Astro + TypeScript + Cloudflare/Node adapters",
+      "stack": "Astro + TypeScript + Cloudflare Workers",
       "tier": "core",
       "cloudflareNative": true,
       "webappRenderingDefaults": {
@@ -39,7 +36,7 @@
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
         "PROJECT_STRUCTURE_FILE": "assets/project-structures/astro-ssr.txt",
-        "TECH_STACK_TABLE": "| Frontend shell | Astro + TypeScript |\\n| UI | Astro islands + shadcn/Radix-compatible components where React is needed |\\n| Deploy | Cloudflare Pages/Workers or Node adapter |\\n| Data | Postgres/Supabase or SQLite/Turso by workload |"
+        "TECH_STACK_TABLE": "| Frontend shell | Astro + TypeScript |\\n| UI | Astro islands + shadcn/Radix-compatible components where React is needed |\\n| Use | Docs, blog, and content sites only; product webapps use Plan C |\\n| Deploy | Cloudflare Workers static assets or Worker SSR |\\n| Data | Postgres/Supabase or SQLite/Turso by workload |"
       }
     },
     "B": {
@@ -91,7 +88,7 @@
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
         "PROJECT_STRUCTURE_FILE": "assets/project-structures/tanstack-start-workers.txt",
-        "TECH_STACK_TABLE": "| React webapp | TanStack Start + Vite + React |\\n| Deploy | Cloudflare Workers with `@cloudflare/vite-plugin`, `wrangler.jsonc`, Worker assets, and `wrangler deploy` |\\n| Public route | `/` SSR/prerender-capable landing with meta/OG/canonical |\\n| Workspace route | `/app` client-only via route-level `ssr: false`; lazy-load browser-only/WebGL components |\\n| Frontend count | One deployable frontend component under `apps/web`; do not scaffold `apps/marketing` + `apps/web` by default |\\n| Fallback | Evaluate Vike or React Router Framework Mode only if Start fails the thin gate |\\n| Non-default | Next.js is not the default recommendation |"
+        "TECH_STACK_TABLE": "| React webapp | TanStack Start + Vite + React |\\n| Deploy | Cloudflare Workers with `@cloudflare/vite-plugin`, `wrangler.jsonc`, Worker assets, and `wrangler deploy` |\\n| Public route | `/` SSR/prerender-capable landing with meta/OG/canonical |\\n| Workspace route | `/app` client-only via route-level `ssr: false`; lazy-load browser-only/WebGL components |\\n| Frontend count | One deployable frontend component under `apps/web`; do not scaffold `apps/marketing` + `apps/web` by default |\\n| Fallback | React Router framework mode only if Start fails the thin gate; RedwoodSDK for a Cloudflare-only RSC app |\\n| Non-default | Next.js is not the default recommendation |"
       }
     },
     "D": {
@@ -117,12 +114,12 @@
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
         "PROJECT_STRUCTURE_FILE": "assets/project-structures/monorepo.txt",
-        "TECH_STACK_TABLE": "| Workspace | Bun Workspaces, optional Turborepo only at scale |\\n| Web app | Single `apps/web` frontend by default; use TanStack Start + Workers for SEO/SSR plus app workspace |\\n| Apps | API, Agent, MCP, Expo companion, or admin surfaces only when they own separate runtime authority |\\n| Services | Hono gateways, workers, and sidecars |\\n| Shared packages | contracts, ui, data access, tool adapters, test fixtures |"
+        "TECH_STACK_TABLE": "| Workspace | Bun Workspaces, optional Turborepo only at scale |\\n| Web app | Single `apps/web` frontend by default; use TanStack Start + Workers for SEO/SSR plus app workspace |\\n| Apps | API, Agent, MCP, NSH native app, or admin surfaces only when they own separate runtime authority |\\n| Services | Hono backends on Workers, workers, and sidecars |\\n| Shared packages | contracts, ui, data access, tool adapters, test fixtures |"
       }
     },
     "E": {
       "name": "Cloudflare edge web stack",
-      "stack": "Cloudflare Pages/Workers + R2/KV/Queues/Durable Objects + external SQL",
+      "stack": "Cloudflare Workers + Hono + R2/KV/Queues/Durable Objects + external SQL",
       "tier": "core",
       "cloudflareNative": true,
       "webappRenderingDefaults": {
@@ -142,12 +139,12 @@
       },
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
-        "TECH_STACK_TABLE": "| Edge web | Cloudflare Workers for SSR React webapps; Pages only for static/client-only assets or content shells |\\n| Start deploy | TanStack Start + Vite + `@cloudflare/vite-plugin` + Worker assets + `wrangler deploy` |\\n| Cloudflare storage | R2, KV, Queues, Durable Objects, Hyperdrive when useful |\\n| SQL authority | Postgres/Supabase or SQLite/Turso; D1 is opt-in only |\\n| Agent runtime | VPS behind Hono when Node APIs, tools, or long-lived workers are required |"
+        "TECH_STACK_TABLE": "| Edge web | Cloudflare Workers for SSR React webapps and Hono APIs; Worker static assets for client-only assets or content shells |\\n| Start deploy | TanStack Start + Vite + `@cloudflare/vite-plugin` + Worker assets + `wrangler deploy` |\\n| Cloudflare storage | R2, KV, Queues, Durable Objects, Hyperdrive when useful |\\n| CPU hotspots | Rust compiled to Wasm with workers-rs (beta on Workers) |\\n| SQL authority | Postgres/Supabase or SQLite/Turso; D1 is opt-in only |\\n| Agent runtime | VPS or container behind Hono when Node APIs, tools, or long-lived workers are required |"
       }
     },
     "F": {
-      "name": "Mobile/realtime companion",
-      "stack": "Expo Router + React Native New Architecture + NativeWind",
+      "name": "NSH native app",
+      "stack": "NSH (Rust core + TSX UI) for desktop and mobile",
       "tier": "core",
       "cloudflareNative": false,
       "webappRenderingDefaults": {
@@ -160,15 +157,15 @@
       },
       "defaultHarnessProfiles": {
         "orchestration": "shared-long-running-harness",
-        "evaluation": "browser-qa",
+        "evaluation": "nsh-test",
         "handoff": "artifact-aware",
         "recovery": "hybrid",
         "state": "file-backed"
       },
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
-        "PROJECT_STRUCTURE_FILE": "assets/project-structures/expo-nativewind.txt",
-        "TECH_STACK_TABLE": "| Mobile | Expo Router + React Native New Architecture |\\n| Styling | NativeWind when useful |\\n| State | TanStack Query + Zustand |\\n| Backend | Shared Hono/API boundary, Supabase/Postgres, or realtime/media sidecar |"
+        "PROJECT_STRUCTURE_FILE": "assets/project-structures/nsh-app.txt",
+        "TECH_STACK_TABLE": "| Native app | NSH (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android |\\n| Toolchain | `nsh.json`, `nsh dev`, `nsh check`, `nsh test`, `nsh package --target <platform>`; pin the NSH version |\\n| Native code | Rust extensions under `ext/` |\\n| Backend | Shared Hono/API boundary or Supabase/Postgres |\\n| Mini programs | NSGo only for a WeChat/Douyin trial; its API is not stable |\\n| Non-default | No WebView shells (Tauri, Electron) and no Expo/React Native |"
       }
     },
     "G": {
@@ -194,12 +191,12 @@
       },
       "defaultLsp": "pyright-lsp",
       "defaultTemplateVariables": {
-        "TECH_STACK_TABLE": "| Python runtime | uv + FastAPI or Pydantic AI |\\n| Data/research | DuckDB + Polars + artifact storage |\\n| App boundary | Hono gateway owns auth, run IDs, tools, and approvals |\\n| UI | Vite/assistant-ui report or runtime console when user-visible |"
+        "TECH_STACK_TABLE": "| Python runtime | uv + FastAPI or Pydantic AI |\\n| Data/research | DuckDB + Polars + artifact storage |\\n| App boundary | Hono backend owns auth, run IDs, tools, and approvals |\\n| UI | Vite/assistant-ui report or runtime console when user-visible |"
       }
     },
     "H": {
-      "name": "Go high-concurrency/financial sidecar",
-      "stack": "Go/Gin sidecar + Hono gateway + TypeScript app",
+      "name": "Go container/long-running service",
+      "stack": "Go net/http service in a container + Hono + TypeScript app",
       "tier": "preset",
       "cloudflareNative": false,
       "webappRenderingDefaults": {
@@ -219,7 +216,7 @@
       },
       "defaultLsp": "gopls-lsp",
       "defaultTemplateVariables": {
-        "TECH_STACK_TABLE": "| Go sidecar | Go/Gin or narrow Go workers |\\n| Best fit | Market data, FIX/RFQ, fan-out, infra adapters, high-concurrency jobs |\\n| App gateway | Hono owns product-facing contracts and auth |\\n| Data | Postgres/Supabase for authority; queues/streams by capability |"
+        "TECH_STACK_TABLE": "| Go service | Go standard library `net/http` or narrow Go workers |\\n| Best fit | Container or long-running services; mainland-China clouds |\\n| App boundary | Hono owns product-facing contracts and auth when the product also runs on Workers |\\n| Data | Postgres/Supabase for authority; queues/streams by capability |"
       }
     },
     "I": {
@@ -248,8 +245,8 @@
       }
     },
     "J": {
-      "name": "Rust native/performance sidecar",
-      "stack": "Rust sidecar + TypeScript app/gateway",
+      "name": "Rust hotspot/native kernel",
+      "stack": "Rust (workers-rs Wasm or native crate) + TypeScript app",
       "tier": "preset",
       "cloudflareNative": false,
       "webappRenderingDefaults": {
@@ -269,7 +266,7 @@
       },
       "defaultLsp": "rust-analyzer-lsp",
       "defaultTemplateVariables": {
-        "TECH_STACK_TABLE": "| Rust sidecar | Parsers, indexing, sandboxing, native kernels, low-latency tools |\\n| Interface | MCP tools or narrow HTTP jobs behind Hono |\\n| UI | OpenTUI/Ink or Vite IDE surface when needed |\\n| Constraint | Use only when the team can support Rust operational complexity |"
+        "TECH_STACK_TABLE": "| Workers hotspot | Rust compiled to Wasm with workers-rs, called from the Hono Worker |\\n| Native kernel | Parsers, indexing, sandboxing, native kernels, low-latency tools; NSH Rust extensions for Plan F |\\n| Interface | MCP tools or narrow HTTP jobs behind Hono for standalone tools |\\n| Constraint | Keep the Rust boundary narrow; TypeScript keeps product authority |"
       }
     },
     "K": {
