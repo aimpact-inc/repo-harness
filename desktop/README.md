@@ -1,6 +1,6 @@
 # repo-harness desktop
 
-Native desktop app for the repo-harness Operator console, built with NSH v0.8.1 (`app/`, `nsh.json`) and a Rust host module (`ext/repo-harness-native`).
+Native desktop app for the repo-harness Operator console, built with NSH v0.9.0 (`app/`, `nsh.json`) and a Rust host module (`ext/repo-harness-native`).
 
 ## How it starts
 
@@ -13,7 +13,7 @@ Native desktop app for the repo-harness Operator console, built with NSH v0.8.1 
 
 ## Develop
 
-Requires `nsh` v0.8.1, Rust (`edition = "2024"`, Rust >= 1.85), `bun`, and a Protocol 4 `rh` CLI on `PATH`:
+Requires `nsh` v0.9.0, Rust (`edition = "2024"`, Rust >= 1.85), `bun`, and a Protocol 4 `rh` CLI on `PATH`:
 
 ```bash
 bun install
