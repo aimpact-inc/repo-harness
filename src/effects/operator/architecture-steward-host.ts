@@ -137,6 +137,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
   const activeByRepo = new Map<string, { readonly repair_id: string; readonly controller: AbortController }>();
   const liveSessions = new Set<Session>();
   const pendingWork = new Set<Promise<void>>();
+  let closed = false;
 
   const trimHistory = () => {
     while (repairs.size > MAX_RETAINED_REPAIRS) {
@@ -146,40 +147,71 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
     }
   };
 
+  const track = (work: Promise<unknown>) => {
+    const tracked: Promise<void> = work.then(() => {}, () => {}).finally(() => pendingWork.delete(tracked));
+    pendingWork.add(tracked);
+  };
+
   return {
     async dispatch(input) {
+      if (closed) throw new ArchitectureStewardHostError('runtime_unavailable');
+      // One repair per checkout: claim the repository before the first await,
+      // so a second dispatch during the drift read or the session open is refused.
       if (activeByRepo.has(input.repository_id)) {
         throw new ArchitectureStewardHostError('repair_active');
       }
-      let initialPacket: ContractDriftPacketV1;
-      try {
-        initialPacket = await options.read_drift(input, false);
-      } catch {
-        throw new ArchitectureStewardHostError('drift_unavailable');
-      }
-      const finding = findActiveFinding(initialPacket, input.finding_id);
-      if (finding === null) {
-        throw new ArchitectureStewardHostError('finding_not_active');
-      }
+      const claim = { repair_id: randomUUID(), controller: new AbortController() };
+      activeByRepo.set(input.repository_id, claim);
+      const release = () => {
+        if (activeByRepo.get(input.repository_id) === claim) activeByRepo.delete(input.repository_id);
+      };
 
-      const repairId = randomUUID();
-      const prompt = renderArchitectureOarRepairPrompt(input.repository_id, finding);
+      let finding: ContractDriftFindingV1 | null;
       let session: Session;
       try {
-        session = await options.runtime.open(input.runtime, {
-          cwd: input.repository_path,
-          launchArgs: architectureRepairClaudeLaunchArgs(),
-          userConfiguration: 'exclude',
-          appendSystemPrompt: SYSTEM_PROMPT,
-        });
+        let initialPacket: ContractDriftPacketV1;
+        try {
+          initialPacket = await options.read_drift(input, false);
+        } catch {
+          throw new ArchitectureStewardHostError('drift_unavailable');
+        }
+        finding = findActiveFinding(initialPacket, input.finding_id);
+        if (finding === null) {
+          throw new ArchitectureStewardHostError('finding_not_active');
+        }
+        if (closed) throw new ArchitectureStewardHostError('runtime_unavailable');
+
+        // close() waits for this open, and a session that opens after close() is disposed here.
+        const opening = (async () => {
+          const opened = await options.runtime.open(input.runtime, {
+            cwd: input.repository_path,
+            launchArgs: architectureRepairClaudeLaunchArgs(),
+            userConfiguration: 'exclude',
+            appendSystemPrompt: SYSTEM_PROMPT,
+          });
+          if (closed) {
+            await disposeBounded(opened);
+            throw new ArchitectureStewardHostError('runtime_unavailable');
+          }
+          liveSessions.add(opened);
+          return opened;
+        })();
+        track(opening);
+        try {
+          session = await opening;
+        } catch (error) {
+          if (error instanceof ArchitectureStewardHostError) throw error;
+          throw new ArchitectureStewardHostError('runtime_unavailable');
+        }
       } catch (error) {
-        if (error instanceof ArchitectureStewardHostError) throw error;
-        throw new ArchitectureStewardHostError('runtime_unavailable');
+        release();
+        throw error;
       }
 
-      liveSessions.add(session);
+      const repairId = claim.repair_id;
+      const { controller } = claim;
+      const prompt = renderArchitectureOarRepairPrompt(input.repository_id, finding);
       const recordFrom = session.records().length;
-      const controller = new AbortController();
       const record: RepairRecord = {
         repair_id: repairId,
         repository_id: input.repository_id,
@@ -191,7 +223,6 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
       };
       repairs.set(repairId, record);
       trimHistory();
-      activeByRepo.set(input.repository_id, { repair_id: repairId, controller });
 
       const timeoutMs = options.turn_timeout_ms ?? ARCHITECTURE_REPAIR_TURN_TIMEOUT_MS;
       const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -219,16 +250,14 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
               record.verification = 'unavailable';
             }
           } finally {
-            activeByRepo.delete(input.repository_id);
+            release();
           }
         }
       })();
-      const tracked = job.finally(() => pendingWork.delete(tracked));
-      pendingWork.add(tracked);
+      track(job);
 
       return { repair_id: repairId };
     },
-
     view(repairId) {
       if (!isArchitectureRepairId(repairId)) return null;
       const record = repairs.get(repairId);
@@ -247,6 +276,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
     },
 
     async close() {
+      closed = true;
       for (const active of activeByRepo.values()) {
         active.controller.abort();
       }

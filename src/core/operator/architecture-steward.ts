@@ -443,10 +443,33 @@ export function decodeArchitectureRepairView(value: unknown): ArchitectureRepair
  */
 export const ARCHITECTURE_REPAIR_CLAUDE_TOOLS = Object.freeze(['Read', 'Grep', 'Glob', 'Edit', 'Write'] as const);
 
+/**
+ * I1: no rule pre-approves Read, Grep or Glob. Under `dontAsk`, claude reads
+ * inside the working directory without approval and denies reads outside it,
+ * so `~/.ssh`, `~/.aws` and other home credentials stay out of reach. File
+ * changes are pre-approved only under the working directory: `./` anchors at
+ * the current directory (`//` is absolute, `~/` home-relative), and one Edit
+ * rule covers Write too, because claude matches file changes only against
+ * Edit rules and warns that a `Write(path)` rule matches nothing.
+ */
+const ARCHITECTURE_REPAIR_ALLOWED_RULES = Object.freeze(['Edit(./**)']);
+
+/**
+ * In-repository credential files a repair session must not read. The names
+ * mirror the seat sandbox credential matcher in
+ * `src/effects/runtime/seat-sandbox.ts` (`.env` family and credential JSON),
+ * which `src/core` cannot import. Deny rules win over every allow rule.
+ */
+const ARCHITECTURE_REPAIR_DENIED_RULES = Object.freeze([
+  '.env', '.env.*', '.env_*', '.env-*', '.envrc',
+  'auth.json', '*credentials*.json', 'secrets.json', 'token.json',
+].map(name => `Read(./**/${name})`));
+
 export function architectureRepairClaudeLaunchArgs(): readonly string[] {
   return restrictedClaudeLaunchArgs({
     builtInTools: ARCHITECTURE_REPAIR_CLAUDE_TOOLS,
-    allowedTools: ARCHITECTURE_REPAIR_CLAUDE_TOOLS,
+    allowedTools: ARCHITECTURE_REPAIR_ALLOWED_RULES,
+    deniedTools: ARCHITECTURE_REPAIR_DENIED_RULES,
   });
 }
 

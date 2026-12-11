@@ -9,8 +9,9 @@ import {
   type ContractDriftFindingV1,
   type ContractDriftPacketV1,
 } from 'archctx-contracts';
-import type { Runtime, SessionOptions } from '@botiverse/oar';
+import type { Runtime, Session, SessionOptions } from '@botiverse/oar';
 import { scriptedRuntime } from '@botiverse/oar/testing';
+import { createArchitectureStewardHost } from '../../src/effects/operator/architecture-steward-host';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 
@@ -183,10 +184,16 @@ describe('Architecture Steward drift read and OAR repair bridge (Wave 3 R1+R2)',
       // 3. The session opens without a permission bypass or the user's configuration
       expect(harness.opened).toHaveLength(1);
       const [options] = harness.opened;
+      // No rule pre-approves Read, Grep or Glob, so dontAsk denies reads outside the checkout;
+      // file changes are pre-approved only under it, and in-repo credential reads are denied.
       expect(options!.launchArgs).toEqual([
         '--tools', 'Read,Grep,Glob,Edit,Write',
         '--permission-mode', 'dontAsk',
-        '--allowed-tools', 'Read,Grep,Glob,Edit,Write',
+        '--allowed-tools', 'Edit(./**)',
+        '--disallowed-tools', [
+          'Read(./**/.env)', 'Read(./**/.env.*)', 'Read(./**/.env_*)', 'Read(./**/.env-*)', 'Read(./**/.envrc)',
+          'Read(./**/auth.json)', 'Read(./**/*credentials*.json)', 'Read(./**/secrets.json)', 'Read(./**/token.json)',
+        ].join(','),
       ]);
       expect(options!.launchArgs!.some(arg => /dangerously|bypass|skip-permissions|Bash/u.test(arg))).toBe(false);
       expect(options!.userConfiguration).toBe('exclude');
@@ -228,5 +235,40 @@ describe('Architecture Steward drift read and OAR repair bridge (Wave 3 R1+R2)',
       expect(view?.state).toBe('completed');
       expect(view?.verification).toBe('still_drifting');
     });
+  });
+
+  test('refuses a concurrent second dispatch before the first one opens, and disposes a session that opens after close', async () => {
+    let releaseDrift!: () => void;
+    const driftGate = new Promise<void>(resolve => { releaseDrift = resolve; });
+    let resolveOpen!: (session: Session) => void;
+    let disposed = 0;
+    const lateSession = { records: () => [], dispose: async () => { disposed += 1; } } as unknown as Session;
+    const opened: SessionOptions[] = [];
+    const host = createArchitectureStewardHost({
+      runtime: {
+        open: (_runtime, opts) => {
+          opened.push(opts);
+          return new Promise<Session>(resolve => { resolveOpen = resolve; });
+        },
+      },
+      read_drift: async () => {
+        await driftGate;
+        return makePacket([BLOCKER]);
+      },
+    });
+    const input = { repository_id: 'repo.demo1234', repository_path: '/tmp/demo', finding_id: FINDING_ID, runtime: 'claude' as const };
+
+    const first = host.dispatch(input);
+    await expect(host.dispatch(input)).rejects.toMatchObject({ code: 'repair_active' });
+    releaseDrift();
+    while (opened.length === 0) await new Promise(r => setTimeout(r, 1));
+    await expect(host.dispatch(input)).rejects.toMatchObject({ code: 'repair_active' });
+    expect(opened).toHaveLength(1);
+
+    const closing = host.close();
+    resolveOpen(lateSession);
+    await expect(first).rejects.toMatchObject({ code: 'runtime_unavailable' });
+    await closing;
+    expect(disposed).toBe(1);
   });
 });
