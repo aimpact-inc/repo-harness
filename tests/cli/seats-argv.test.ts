@@ -1697,7 +1697,7 @@ describe("rh seats argv", () => {
         const args = agent(JSON.parse(result.stdout));
         const cd = args.indexOf("--cd");
         expect(args.slice(cd, cd + 2)).toEqual(["--cd", worktree]);
-        expect(args.filter(arg => arg.includes("trust_level="))).toEqual([
+        expect(args.filter(arg => arg.startsWith("projects="))).toEqual([
           `projects={${JSON.stringify(worktree)}={trust_level="untrusted"}}`,
         ]);
       }
@@ -2248,7 +2248,6 @@ process.stdout.write(${JSON.stringify(list)});
         "codex", "-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="high"', "-s", EXPECTED_CODEX_EDIT_SANDBOX,
         ...(IS_DARWIN ? [] : ["-c", "sandbox_workspace_write.network_access=false"]),
         "-c", 'web_search="disabled"',
-        "--cd", worktree, "-c", `projects={${JSON.stringify(worktree)}={trust_level="trusted"}}`,
         "-c",
       ]);
       expect(instructions).toStartWith('developer_instructions="You are a worker seat.');
@@ -2262,7 +2261,7 @@ process.stdout.write(${JSON.stringify(list)});
       expect(result.stderr).toContain("limit mcp: instructions_only (written into the launch instructions only)");
       const outsideTask = run(registryEnv(home), ["worker"], repo);
       expect(outsideTask.status, outsideTask.stderr).toBe(0);
-      expect((JSON.parse(outsideTask.stdout) as string[]).some(arg => arg.includes("trust_level="))).toBe(false);
+      expect((JSON.parse(outsideTask.stdout) as string[]).some(arg => arg.startsWith("projects="))).toBe(false);
     }));
     withHome({ ...seats, worker: { ...seats.worker, runtime: "claude" } }, (home) => {
       expect(launch(home, "worker").brief).not.toContain(handoff);
@@ -2616,6 +2615,7 @@ process.stdout.write(${JSON.stringify(list)});
         } else if (runtime === "codex") {
           expect(args.slice(0, 3)).toEqual(["codex", "-m", model]);
           expect(args).toContain(EXPECTED_CODEX_RO_SANDBOX);
+          expect(args.some(arg => arg.startsWith("projects="))).toBe(false);
         } else {
           const expectedPrefix = [...CLAUDE_TMP_ONLY_TEMP_ARGS, "claude", "-n", "rh-cn-42-fable", "--model", model];
           expect(args.slice(0, expectedPrefix.length)).toEqual(expectedPrefix);

@@ -218,16 +218,11 @@ export function claudeLaunch(
   };
 }
 
-export interface CodexProjectTrust {
-  readonly cwd: string;
-  readonly level: 'trusted' | 'untrusted';
-}
-
 export function codexLaunch(
   seat: LaunchSeatId,
   config: SeatConfigV1,
   piExtraAgentDirsEnv: string,
-  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[]; readonly projectTrust?: CodexProjectTrust } = {},
+  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[]; readonly reviewCwd?: string } = {},
 ): RuntimeLaunch {
   const off = OFF_GROUPS(config);
   const writable = config.tools.includes('edit');
@@ -255,10 +250,11 @@ export function codexLaunch(
       '-s', outerSeatbelt ? 'danger-full-access' : (writable ? 'workspace-write' : 'read-only'),
       ...(!outerSeatbelt && writable ? ['-c', `sandbox_workspace_write.network_access=${network}`] : []),
       ...(network ? [] : ['-c', 'web_search="disabled"']),
+      // PR review uses restricted project settings. Other seats keep the user's saved trust.
       // The inline table preserves periods inside the project key in Codex's dotted override parser.
-      ...(options.projectTrust === undefined ? [] : [
-        '--cd', options.projectTrust.cwd,
-        '-c', `projects={${JSON.stringify(options.projectTrust.cwd)}={trust_level=${JSON.stringify(options.projectTrust.level)}}}`,
+      ...(options.reviewCwd === undefined ? [] : [
+        '--cd', options.reviewCwd,
+        '-c', `projects={${JSON.stringify(options.reviewCwd)}={trust_level="untrusted"}}`,
       ]),
       // A JSON string is a TOML basic string, so `-c` reads it back as the same text.
       '-c', `developer_instructions=${JSON.stringify(text)}`,
