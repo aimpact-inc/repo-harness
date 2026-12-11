@@ -246,7 +246,10 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
             await disposeBounded(session);
             try {
               const afterPacket = await options.read_drift(input, true);
-              record.verification = findActiveFinding(afterPacket, input.finding_id) === null ? 'verified_green' : 'still_drifting';
+              // The finding alone can leave while another blocker keeps the light red.
+              record.verification = findActiveFinding(afterPacket, input.finding_id) === null && afterPacket.autoExtinguishReady
+                ? 'verified_green'
+                : 'still_drifting';
             } catch {
               record.verification = 'unavailable';
             }
