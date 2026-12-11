@@ -443,7 +443,7 @@ function isLocalStoreExemptSubcommand(command: string, args: readonly string[]):
   return false;
 }
 
-/** Returns true when pinned `archctx@0.20.0` opens `ARCHCONTEXT_LOCAL_STORE_PATH` for this command. */
+/** Returns true when the pinned archctx opens `ARCHCONTEXT_LOCAL_STORE_PATH` for this command. */
 export function usesArchctxLocalStore(args: readonly string[]): boolean {
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) return false;
   const command = args[0]!;
@@ -712,7 +712,7 @@ const AUTOMATIC_HOOK_ISOLATED_ENV_KEYS = [
 
 /**
  * Strips caller diagnostic store/state overrides before automatic hook invocations (`prepare`,
- * `checkpoint`). `archctx@0.20.0` isolates v2 cache at `local-cache-v2.sqlite` with zero legacy `DROP`
+ * `checkpoint`). The pinned archctx isolates v2 cache at `local-cache-v2.sqlite` with zero legacy `DROP`
  * paths and enforces `PRAGMA table_xinfo` / `index` / DDL store ownership, and automatic hooks still
  * isolate `ARCHCONTEXT_LOCAL_STORE_PATH`, `ARCHCONTEXT_STATE_DIR`, and
  * `ARCHCONTEXT_CODE_FACTS_STORE_PATH` so user diagnostic paths are never touched implicitly (I2).
@@ -882,7 +882,7 @@ function unprovenLocalStore(message: string): ArchctxClientError {
   });
 }
 
-function isProvenLocalStoreLock(value: unknown, rawStorePath: string, canonicalStorePath: string): boolean {
+function isProvenLocalStoreLock(value: unknown, rawStorePath: string, canonicalStorePath: string): value is { readonly pid: number } {
   if (!isRecord(value)) return false;
   const keys = Object.keys(value).sort();
   if (keys.length !== LOCAL_STORE_LOCK_KEYS.length || !LOCAL_STORE_LOCK_KEYS.every((key, i) => keys[i] === key)) {
@@ -909,6 +909,10 @@ function withCanonicalLocalStoreOverride(
   };
 }
 
+/**
+ * archctx `ensurePrivateDir` chmods only the directories it creates, so an existing parent keeps
+ * its mode. The store holds private architecture data, so its existing parent must already be 0o700.
+ */
 function assertPrivateStoreParentDir(dirPath: string, platform: NodeJS.Platform): void {
   let stat: ReturnType<typeof lstatSync>;
   try {
@@ -923,7 +927,7 @@ function assertPrivateStoreParentDir(dirPath: string, platform: NodeJS.Platform)
   }
   if (platform !== 'win32' && (stat.mode & 0o7777) !== 0o700) {
     throw unprovenLocalStore(
-      `Refusing ARCHCONTEXT_LOCAL_STORE_PATH: existing parent directory ${dirPath} has mode 0o${(stat.mode & 0o7777).toString(8)}, not 0o700, and would be chmodded.`,
+      `Refusing ARCHCONTEXT_LOCAL_STORE_PATH: existing parent directory ${dirPath} has mode 0o${(stat.mode & 0o7777).toString(8)}, not 0o700, so the store would not be private.`,
     );
   }
 }
@@ -1121,13 +1125,28 @@ function assertProvenLocalStoreDatabase(storePath: string): void {
   }
 }
 
+/** archctx's own liveness rule: `kill(pid, 0)` succeeds, or fails with EPERM for another user's process. */
+function isLiveProcess(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 /**
- * Preflights explicit `ARCHCONTEXT_LOCAL_STORE_PATH` overrides before spawning `archctx@0.20.0`,
+ * Preflights explicit `ARCHCONTEXT_LOCAL_STORE_PATH` overrides before spawning archctx,
  * returning the filesystem-canonical path so the child cannot open a different target than preflight.
- * `archctx` runtime startup calls `ensurePrivateDir` (`chmod 0o700`) and acquires/unlinks
- * `<database>.cache.lock` before proving SQLite ownership, so an unproven path, parent mode, foreign
- * lock file, unproven SQLite sidecars (`-wal`, `-shm`, `-journal`), or foreign/spoofed SQLite store
- * must fail closed here before launch (I2).
+ * archctx acquires and unlinks `<database>.cache.lock` before it proves SQLite ownership, so an
+ * unproven path, parent mode, foreign lock file, unproven SQLite sidecars (`-wal`, `-shm`,
+ * `-journal`), or foreign/spoofed SQLite store must fail closed here before launch (I2).
+ *
+ * The singleton `archctxd` holds an opened store, its sidecars and its writer lock until it exits.
+ * A conforming lock with a live pid proves that holder (every archctx opener reuses it or fails with
+ * `runtime-writer-owned`), so it skips the sidecar and schema-copy checks; the copy lacks WAL schema.
+ * TODO(Ancienttwo/arch-context#699): retire these checks once archctx binds sidecars to its
+ * writer and fails closed on locks it does not recognise.
  */
 export function resolveSafeArchctxLocalStoreOverride(
   cwd: string,
@@ -1139,6 +1158,7 @@ export function resolveSafeArchctxLocalStoreOverride(
   const storePath = resolveCanonicalLocalStorePath(cwd, rawStorePath, platform);
 
   const lockPath = `${storePath}.cache.lock`;
+  let liveWriterHeld = false;
   let lockStat: ReturnType<typeof lstatSync> | undefined;
   try {
     lockStat = lstatSync(lockPath, { throwIfNoEntry: false });
@@ -1161,6 +1181,7 @@ export function resolveSafeArchctxLocalStoreOverride(
     if (!isProvenLocalStoreLock(parsedLock, rawStorePath, storePath)) {
       throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${lockPath} does not match an ArchContext writer lock and would be unlinked.`);
     }
+    liveWriterHeld = isLiveProcess(parsedLock.pid);
   }
 
   let dbStat: ReturnType<typeof lstatSync> | undefined;
@@ -1187,6 +1208,7 @@ export function resolveSafeArchctxLocalStoreOverride(
     throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${storePath} is not a valid SQLite 3 database.`);
   }
 
+  if (liveWriterHeld) return storePath;
   assertNoLocalStoreSidecars(storePath, true);
   assertProvenLocalStoreDatabase(storePath);
   return storePath;
@@ -1299,7 +1321,7 @@ function resolveVerifiedGitRoot(
 }
 
 /**
- * Verifies a repository path before invoking pinned `archctx@0.20.0`.
+ * Verifies a repository path before invoking the pinned archctx.
  * Rejects leading/trailing whitespace, control characters (including literal `\r`),
  * and ambiguous Git discovery roots before canonicalizing or mutating state (I2).
  */
@@ -1361,7 +1383,7 @@ const PROJECTION_WRITE_RECONCILE_GUIDANCE =
   'outcome unknown. Run rh arch projection check --json and git diff to reconcile before authorizing a fresh apply.';
 
 /**
- * Structured `archctx@0.20.0` error codes emitted exclusively before `changeSetEngine.apply`
+ * Structured archctx error codes emitted exclusively before `changeSetEngine.apply`
  * writes files. Never include `AC_UNCLASSIFIED_FAILURE`, `AC_RUNTIME_UNAVAILABLE`,
  * or unvetted codes that can surface after partial or committed writes.
  */

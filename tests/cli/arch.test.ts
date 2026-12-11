@@ -9,11 +9,17 @@ import { ARCHCTX_COMMAND_DISPOSITIONS, ARCHCTX_REQUIRED_VERSION, archctxRefusal 
 import { resolveCompatibleNodeRuntime, resolvePackageLocalArchctx, runArchctxIndexSeed, runArchctxPassThrough } from '../../src/effects/architecture/archctx-provider';
 import { pluginSelectionEnv, recordPluginSelection } from '../helpers/install-ownership';
 import { MODULE_DOC, MODULE_ID, MODULE_NODE, fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository } from '../helpers/module-repository';
+import { stopSingletonHost } from '../../scripts/lib/axr5-clean-room-runtime';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const CLI = join(ROOT, 'src', 'cli', 'index.ts');
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+// archctx 0.21.0 serves CLI calls through one singleton archctxd per ARCHCONTEXT_STATE_DIR; stop each before its files go.
+const stateDirs: string[] = [];
+afterEach(() => {
+  for (const stateDir of stateDirs.splice(0)) stopSingletonHost(stateDir);
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
 
 /** A package-local archctx at the required version: `resolve` exits by path, other commands record their argv. */
 function fakeConsumer(): { root: string; argvFile: string } {
@@ -113,6 +119,7 @@ describe('rh arch', () => {
     roots.push(root);
     const stateDir = mkdtempSync(join(tmpdir(), 'repo-harness-slice-state-'));
     roots.push(stateDir);
+    stateDirs.push(stateDir);
     const env = { ...process.env, HOME: join(root, 'home'), ARCHCONTEXT_STATE_DIR: stateDir };
     recordPluginSelection(env);
     fixtureWrite(root, 'home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'archctx', projection_apply: 'manual' } }));
@@ -197,6 +204,7 @@ describe('rh arch', () => {
     roots.push(root);
     const home = join(root, '.test-home');
     const stateDir = join(root, '.test-state');
+    stateDirs.push(stateDir);
     const env = { ...process.env, HOME: home, ARCHCONTEXT_STATE_DIR: stateDir };
     recordPluginSelection(env);
     fixtureWrite(root, '.test-home/.repo-harness/config.json', JSON.stringify({ architecture: { projection_provider: 'archctx', projection_apply: 'disabled' } }));
@@ -236,6 +244,7 @@ describe('rh arch', () => {
       roots.push(home);
       const stateDir = mkdtempSync(join(tmpdir(), `repo-harness-seed-state-${name}-`));
       roots.push(stateDir);
+      stateDirs.push(stateDir);
       const env = { ...process.env, HOME: home, ARCHCONTEXT_STATE_DIR: stateDir };
       recordPluginSelection(env);
       writeFileSync(join(home, '.repo-harness/config.json'), JSON.stringify({ architecture: { projection_provider: 'archctx', projection_apply: 'manual' } }));
@@ -310,6 +319,7 @@ describe('rh arch', () => {
     const spacedSibling = join(wsParent, 'project ');
     const siblingStateDir = mkdtempSync(join(tmpdir(), 'repo-harness-ws-sibling-state-'));
     roots.push(siblingStateDir);
+    stateDirs.push(siblingStateDir);
     const siblingEnv = { ...cleanCase.env, ARCHCONTEXT_STATE_DIR: siblingStateDir };
     for (const dir of [cleanSibling, spacedSibling]) {
       mkdirSync(join(dir, 'src'), { recursive: true });
@@ -730,6 +740,8 @@ describe('rh arch', () => {
       expect((JSON.parse(okOverrideRes.stdout) as { ok: boolean }).ok).toBe(true);
       expect(existsSync(validOverridePath)).toBe(true);
     }
+    // The singleton host holds the store open; stopping it releases the sidecars and the writer lock before 8j's listing and 8k.
+    stopSingletonHost(cleanCase.stateDir);
     expect(readdirSync(validOverrideDir)).toEqual(['local-cache-v2.sqlite']);
 
     // 8k. Foreign sidecars (-shm, -wal, -wal+-shm pair, -journal) beside a genuine v2 cache fail closed

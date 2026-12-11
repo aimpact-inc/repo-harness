@@ -1867,7 +1867,14 @@ describe('package-local ArchContext projection provider', () => {
     expect(readback.consumer.authoritativeNodeSchema).toBe('archcontext.node/v2');
     expect(readback.consumer.authoritativeNodeSchemaDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
     expect(readback.consumer.projection.codeFacts.codeFactsStatus).toBe('ready');
-    expect(readback.consumer.inProcessNoDaemon).toEqual({ daemonCommandAbsent: true, noDaemonArtifacts: true });
+    expect(readback.consumer.inProcessNoDaemon).toBeUndefined();
+    expect(readback.consumer.singletonHost).toEqual({
+      capabilityAdvertised: true,
+      daemonCommandAbsent: true,
+      stateScoped: true,
+      singleDaemonReused: true,
+      cleanShutdown: true,
+    });
     expect(readback.consumer.fixedPoint).toMatchObject({
       applyStatus: 'applied',
       checkStatus: 'noop',
@@ -3596,6 +3603,29 @@ describe('runArchctxIndexSeed and worktree/store I2 boundaries', () => {
       } finally {
         rmSync(sidecarPath, { force: true });
       }
+    }
+
+    // A conforming writer lock held by a live pid proves the holder of the sidecars; a dead holder does not.
+    const lockPath = `${genuineV2Path}.cache.lock`;
+    const writerLock = (pid: number) => `${JSON.stringify({ pid, databasePath: join(canonicalPriv, 'local-cache-v2.sqlite'), acquiredAt: '2026-12-11T00:00:00.000Z', token: '0f8c2a52-3b6e-4d1a-9c7e-5a4b3c2d1e0f' })}\n`;
+    const exited = spawnSync(process.execPath, ['-e', '']);
+    expect(exited.status).toBe(0);
+    const heldSidecarBytes = Buffer.from('wal bytes of the live holder\n');
+    writeFileSync(`${genuineV2Path}-wal`, heldSidecarBytes);
+    try {
+      writeFileSync(lockPath, writerLock(process.pid));
+      expect(resolveSafeArchctxLocalStoreOverride(f.root, { ARCHCONTEXT_LOCAL_STORE_PATH: genuineV2Path }))
+        .toBe(join(canonicalPriv, 'local-cache-v2.sqlite'));
+      const deadLock = writerLock(exited.pid);
+      writeFileSync(lockPath, deadLock);
+      expect(() => resolveSafeArchctxLocalStoreOverride(f.root, { ARCHCONTEXT_LOCAL_STORE_PATH: genuineV2Path }))
+        .toThrow('ownership cannot be proven');
+      expect(readFileSync(lockPath, 'utf8')).toBe(deadLock);
+      expect(readFileSync(`${genuineV2Path}-wal`).equals(heldSidecarBytes)).toBe(true);
+      expect(readFileSync(genuineV2Path).equals(genuineBytes)).toBe(true);
+    } finally {
+      rmSync(lockPath, { force: true });
+      rmSync(`${genuineV2Path}-wal`, { force: true });
     }
   });
 
