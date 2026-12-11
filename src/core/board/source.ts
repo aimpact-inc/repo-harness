@@ -242,10 +242,22 @@ export function decodeRestIssue(value: unknown, repository: string, number?: num
   };
 }
 
-/** A sub-issue row decoded in its own repository, which can differ from the repository of its parent. */
-export function decodeRestSubIssue(value: unknown) {
-  const repository = restIssueRepository(obj(value, 'sub-issue').repository_url, 'sub-issue');
-  return { repository, ...decodeRestIssue(value, repository) };
+/**
+ * The membership fields of a sub-issue row, in its own repository, which can differ from the repository of its parent.
+ * `decodeRestIssue` reads the evidence of a board sub-issue.
+ */
+export function decodeRestSubIssueMember(value: unknown) {
+  const node = obj(value, 'sub-issue');
+  const repository = restIssueRepository(node.repository_url, 'sub-issue');
+  const number = int(node.number, 'sub-issue number');
+  const label = `${repository}#${number}`;
+  if (node.pull_request !== undefined) fail(`${label} is a pull request`);
+  if (node.state !== 'open' && node.state !== 'closed') fail(`${label} has no issue state`);
+  return {
+    repository,
+    issue: { number, title: str(node.title, `${label}.title`), url: str(node.html_url, `${label}.html_url`), state: node.state },
+    parent: node.parent_issue_url == null ? null : parseRestIssueUrl(node.parent_issue_url, `${label}.parent_issue_url`),
+  } as const;
 }
 
 export function decodeRestBlockedBy(rows: readonly unknown[], repository: string): readonly BoardIssueDependencyV1[] {

@@ -30,6 +30,7 @@ export const REVIEW_START_STATUS_HEADER = 'repo-harness review start status';
 const CLAIM_HEADER = 'repo-harness issue claim';
 import {
   ACCEPTANCE_RECORD_HEADER,
+  isParentLink,
   type BoardAcceptanceV1,
   type BoardGatekeeperReviewV1,
   type BoardPullRequestTierEvidenceV1,
@@ -775,7 +776,7 @@ export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly num
   if (observed === null) return 'high';
   const { paths, i3, diff } = observed;
   if (pathHighTierHits(paths, i3, diff.cleared_paths).length > 0) return 'high';
-  const linked = [...new Set([...closes, ...refs])].filter(number => number !== parent.parent.number);
+  const linked = [...new Set([...closes, ...refs])].filter(number => !isParentLink({ number: parent.parent.number, repository: parent.parent_repository }, number));
   const known = linked.map(number => tiers.get(number) ?? null);
   if (linked.length === 0 || known.includes(null)) return null;
   if (known.includes('high')) return 'high';
@@ -813,7 +814,7 @@ export function writerAttribution(read: BoardPullRequestReadV1, closes: readonly
   readonly writer_family: BoardWriterFamily | null;
 } {
   const issues = new Map(parent.sub_issues.map(issue => [issue.number, issue]));
-  const linked = [...new Set([...closes, ...refs])].filter(number => number !== parent.parent.number);
+  const linked = [...new Set([...closes, ...refs])].filter(number => !isParentLink({ number: parent.parent.number, repository: parent.parent_repository }, number));
   const models = new Set<string>();
   const families = new Set<string | null>();
   for (const number of linked) {

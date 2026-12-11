@@ -1,6 +1,6 @@
 import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { linkedPullRequests, planFromComments, projectBoard } from '../../core/board/board-snapshot/board';
-import { bodyLinks, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
+import { bodyLinks, isParentLink, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
 import { linksTouchCredentials } from '../../core/board/board-snapshot/board-projection';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
 import { prMergeNotes } from '../../core/board/acceptance-gate/merge';
@@ -151,7 +151,7 @@ function neededIssueNumbersFor(
   for (const raw of open) {
     const read = pullRequests.find(entry => entry.number === raw.number) ?? raw;
     const { closes, refs } = bodyLinks(repository, read.body);
-    const scopeRefs = refs.filter(number => number !== parent.parent.number);
+    const scopeRefs = refs.filter(number => !isParentLink({ number: parent.parent.number, repository: parent.parent_repository }, number));
     if (closes.length === 0 && scopeRefs.length === 0) continue;
     const required = requiredContextsMap.get(read.base_ref);
     if (required === undefined) continue;

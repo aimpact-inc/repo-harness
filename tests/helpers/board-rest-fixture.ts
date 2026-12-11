@@ -253,13 +253,9 @@ export function boardGraphqlFixture(
       },
     });
   }
-  if (!query.includes('subIssues(')) return;
-  const after = field('after');
-  const pageIdx = after === undefined
-    ? 0
-    : pages.findIndex((p, idx) => idx > 0 && pages[idx - 1]?.data?.repository?.issue?.subIssues?.pageInfo?.endCursor === after);
-  const rawPage = pageIdx >= 0 ? pages[pageIdx] : undefined;
-  if (rawPage === undefined) return;
+  const evidence = [...query.matchAll(/\bi(\d+): issue\(number: (\d+)\)/gu)];
+  if (!query.includes('subIssues(') && evidence.length === 0) return;
+  const normalize = (rawPage: Fixture, pageIdx: number): Fixture => {
   const page = JSON.parse(JSON.stringify(rawPage)) as Fixture;
   const repo = page.data.repository;
   const parent = repo.issue;
@@ -290,6 +286,32 @@ export function boardGraphqlFixture(
         }
       }
     }
+  }
+  return page;
+  };
+  if (evidence.length > 0) {
+    // An aliased `i<n>: issue(number: <n>)` read of the board repository answers each sub-issue node of that repository.
+    const repository = `${field('owner')}/${field('name')}`;
+    const children = pages.flatMap((raw, idx) => normalize(raw, idx).data.repository.issue.subIssues.nodes as Fixture[]);
+    const aliases: Fixture = {};
+    for (const match of evidence) {
+      const node = children.find(child => child.number === Number(match[2]) && child.repository.nameWithOwner === repository);
+      if (node === undefined) return;
+      aliases[`i${match[1]}`] = node;
+    }
+    return ok({ repository: aliases });
+  }
+  const after = field('after');
+  const pageIdx = after === undefined
+    ? 0
+    : pages.findIndex((p, idx) => idx > 0 && pages[idx - 1]?.data?.repository?.issue?.subIssues?.pageInfo?.endCursor === after);
+  const rawPage = pageIdx >= 0 ? pages[pageIdx] : undefined;
+  if (rawPage === undefined) return;
+  const page = normalize(rawPage, pageIdx);
+  if (!query.includes('timelineItems(')) {
+    // The membership query reads no evidence of a sub-issue.
+    const subIssues = page.data.repository.issue.subIssues;
+    subIssues.nodes = subIssues.nodes.map((node: Fixture) => ({ number: node.number, title: node.title, url: node.url, state: node.state, repository: node.repository }));
   }
   return ok(page.data);
 }

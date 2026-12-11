@@ -8,7 +8,7 @@ import {
   decodeRestPrCandidateMeta,
   decodeRestRepairCandidates,
   decodeRestRepository,
-  decodeRestSubIssue,
+  decodeRestSubIssueMember,
   mergePrCandidateMeta,
   type BoardForeignSubIssueV1,
   type BoardParentReadV1,
@@ -21,7 +21,9 @@ import {
   issueCommentsPreviousCursor,
   parentSubIssuesNextCursor,
   subIssueBlockedByNextCursor,
+  subIssueMembersIn,
   subIssuePaginationNeeds,
+  withSubIssueEvidence,
   subIssueTimelinePreviousCursor,
 } from '../../core/board/source-graphql';
 import { isRecord } from '../../core/evidence/is-record';
@@ -56,6 +58,8 @@ import {
   ISSUE_BLOCKED_BY_QUERY,
   ISSUE_COMMENTS_QUERY,
   ISSUE_TIMELINE_QUERY,
+  subIssueEvidenceQuery,
+  PARENT_MEMBERS_QUERY,
   PARENT_QUERY,
   followCursorAsync,
   followCursorSync,
@@ -71,19 +75,20 @@ import {
  * Only a repository-qualified read (`keepForeign`) keeps a sub-issue outside the board repository; otherwise it refuses the read.
  */
 function partitionSubIssues(
-  rows: readonly ReturnType<typeof decodeRestSubIssue>[],
+  values: readonly unknown[],
   expectedCount: number,
   parentNumber: number,
   parentRepository: string,
   repository: string,
   keepForeign: boolean,
-): { readonly children: readonly ReturnType<typeof decodeRestSubIssue>[]; readonly bodies: Map<number, string>; readonly foreign: readonly BoardForeignSubIssueV1[] } {
-  if (rows.length !== expectedCount) throw new BoardSourceError('the sub-issue read does not match the parent count');
+): { readonly children: readonly ReturnType<typeof decodeRestIssue>[]; readonly bodies: Map<number, string>; readonly foreign: readonly BoardForeignSubIssueV1[] } {
+  if (values.length !== expectedCount) throw new BoardSourceError('the sub-issue read does not match the parent count');
   const seen = new Set<string>();
-  const children: ReturnType<typeof decodeRestSubIssue>[] = [];
+  const children: ReturnType<typeof decodeRestIssue>[] = [];
   const bodies = new Map<number, string>();
   const foreign: BoardForeignSubIssueV1[] = [];
-  for (const row of rows) {
+  for (const value of values) {
+    const row = decodeRestSubIssueMember(value);
     const { number, title, url, state } = row.issue;
     const key = `${row.repository.toLowerCase()}#${number}`;
     if (seen.has(key)) throw new BoardSourceError(`sub-issue ${row.repository}#${number} is on more than one page`);
@@ -96,8 +101,9 @@ function partitionSubIssues(
       foreign.push(Object.freeze({ repository: row.repository, number, title, url, state }));
       continue;
     }
-    children.push(row);
-    bodies.set(number, row.body);
+    const child = decodeRestIssue(value, repository, number);
+    children.push(child);
+    bodies.set(number, child.body);
   }
   return { children, bodies, foreign };
 }
@@ -108,16 +114,6 @@ function crossRepositoryFields(parentRepository: string, repository: string, for
     ...(parentRepository.toLowerCase() === repository.toLowerCase() ? {} : { parent_repository: parentRepository }),
     ...(foreign.length === 0 ? {} : { foreign_sub_issues: Object.freeze([...foreign]) }),
   };
-}
-
-/** The board keys its parent by number, so a board sub-issue with the number of a parent in another repository refuses the read. */
-function checkMembership(result: BoardParentCollectResult): BoardParentCollectResult {
-  const { parent } = result;
-  const repository = parent.repository.name_with_owner;
-  if (parent.parent_repository !== undefined && parent.sub_issues.some(issue => issue.number === parent.parent.number)) {
-    throw new BoardSourceError(`sub-issue ${repository}#${parent.parent.number} has the number of the parent ${parent.parent_repository}#${parent.parent.number}`);
-  }
-  return result;
 }
 
 /** The board repository of a repository-qualified read: the current repository, or `selection.repository`. */
@@ -207,20 +203,26 @@ function parentQueryVars(parentRepository: string | undefined, repository: strin
 
 function readParentGraphql(input: GhInput & BoardParentSelection, observedAt: string, home: ReturnType<typeof homeRepository> | undefined): BoardParentCollectResult {
   const expectedParentRepository = input.parent_repository ?? input.repository;
-  const firstPage = runGraphql(input, PARENT_QUERY, parentQueryVars(expectedParentRepository, home?.repo.name_with_owner ?? input.repository, input.parent));
+  const query = home === undefined ? PARENT_QUERY : PARENT_MEMBERS_QUERY;
+  const firstPage = runGraphql(input, query, parentQueryVars(expectedParentRepository, home?.repo.name_with_owner ?? input.repository, input.parent));
   const meta = decodeGraphqlParentPageMeta(firstPage, expectedParentRepository);
   const parentRepository = meta.name_with_owner;
   const repository = home?.repo.name_with_owner ?? parentRepository;
   const [parentOwner, parentName] = parentRepository.split('/') as [string, string];
   const [owner, name] = repository.split('/') as [string, string];
-  const pages = followCursorSync(
+  const memberPages = followCursorSync(
     firstPage,
     parentSubIssuesNextCursor,
-    cursor => runGraphql(input, PARENT_QUERY, parentQueryVars(parentRepository, repository, input.parent, cursor)),
+    cursor => runGraphql(input, query, parentQueryVars(parentRepository, repository, input.parent, cursor)),
     'subIssues',
     BOARD_PAGE.sub_issues,
     BOARD_SUB_ISSUE_PAGES,
   );
+  const pages = home === undefined ? memberPages : memberPages.map((page, at) => {
+    const numbers = subIssueMembersIn(page, at, repository);
+    const evidence = numbers.length === 0 ? null : runGraphql(input, subIssueEvidenceQuery(numbers), [{ key: 'owner', value: owner }, { key: 'name', value: name }]);
+    return withSubIssueEvidence(page, at, evidence, repository);
+  });
   const parentCommentPages = followCursorSync(
     firstPage,
     issueCommentsPreviousCursor,
@@ -311,17 +313,18 @@ async function readParentGraphqlAsync(
   home: ReturnType<typeof homeRepository> | undefined,
 ): Promise<BoardParentCollectResult> {
   const expectedParentRepository = input.parent_repository ?? input.repository;
-  const firstPage = await runGraphqlAsync(gh, PARENT_QUERY, parentQueryVars(expectedParentRepository, home?.repo.name_with_owner ?? input.repository, input.parent));
+  const query = home === undefined ? PARENT_QUERY : PARENT_MEMBERS_QUERY;
+  const firstPage = await runGraphqlAsync(gh, query, parentQueryVars(expectedParentRepository, home?.repo.name_with_owner ?? input.repository, input.parent));
   const meta = decodeGraphqlParentPageMeta(firstPage, expectedParentRepository);
   const parentRepository = meta.name_with_owner;
   const repository = home?.repo.name_with_owner ?? parentRepository;
   const [parentOwner, parentName] = parentRepository.split('/') as [string, string];
   const [owner, name] = repository.split('/') as [string, string];
-  const [pages, parentCommentPages] = await allSettledOrThrow([
+  const [memberPages, parentCommentPages] = await allSettledOrThrow([
     followCursorAsync(
       firstPage,
       parentSubIssuesNextCursor,
-      cursor => runGraphqlAsync(gh, PARENT_QUERY, parentQueryVars(parentRepository, repository, input.parent, cursor)),
+      cursor => runGraphqlAsync(gh, query, parentQueryVars(parentRepository, repository, input.parent, cursor)),
       'subIssues',
       BOARD_PAGE.sub_issues,
       BOARD_SUB_ISSUE_PAGES,
@@ -337,6 +340,11 @@ async function readParentGraphqlAsync(
       GRAPHQL_COMMENT_MAX_PAGES,
     ),
   ]);
+  const pages = home === undefined ? memberPages : await mapConcurrent(memberPages.map((page, at) => ({ page, at })), BOARD_GH_CONCURRENCY, async ({ page, at }) => {
+    const numbers = subIssueMembersIn(page, at, repository);
+    const evidence = numbers.length === 0 ? null : await runGraphqlAsync(gh, subIssueEvidenceQuery(numbers), [{ key: 'owner', value: owner }, { key: 'name', value: name }]);
+    return withSubIssueEvidence(page, at, evidence, repository);
+  });
   const needs = pages.flatMap((page, at) => subIssuePaginationNeeds(page, at, home?.repo.name_with_owner));
   const subIssueExtraComments = new Map<number, unknown[]>();
   const subIssueExtraBlockedBy = new Map<number, unknown[]>();
@@ -428,7 +436,7 @@ export function readParent(input: GhInput & BoardParentSelection): BoardParentCo
   const get = (endpoint: string) => readGhJson(input, ['api', '--hostname', 'github.com', endpoint]);
   if (profile === 'local') {
     const home = input.parent_repository === undefined ? undefined : homeRepository(get(`repos/${input.repository ?? '{owner}/{repo}'}`), input.repository);
-    return checkMembership(readParentGraphql(input, observedAt, home));
+    return readParentGraphql(input, observedAt, home);
   }
   const home = homeRepository(get(`repos/${input.repository ?? '{owner}/{repo}'}`), input.repository);
   const repo = home.repo;
@@ -436,7 +444,7 @@ export function readParent(input: GhInput & BoardParentSelection): BoardParentCo
   const parentRepository = input.parent_repository ?? repository;
   const issuePath = `repos/${parentRepository}/issues/${input.parent}`;
   const root = decodeRestIssue(get(issuePath), parentRepository, input.parent);
-  const rows = readRestList(input, `${issuePath}/sub_issues`, BOARD_PAGE.sub_issues, BOARD_SUB_ISSUE_PAGES).map(decodeRestSubIssue);
+  const rows = readRestList(input, `${issuePath}/sub_issues`, BOARD_PAGE.sub_issues, BOARD_SUB_ISSUE_PAGES);
   const { children, bodies, foreign } = partitionSubIssues(rows, root.sub_issue_count, input.parent, parentRepository, repository, input.parent_repository !== undefined);
   const parentComments = readKnownIssueComments(input, parentRepository, input.parent, root.comment_count, BOARD_PARENT_COMMENT_LIMIT);
   const candidateMeta = new Map<number, BoardPullRequestCandidateMetaV1>();
@@ -460,10 +468,10 @@ export function readParent(input: GhInput & BoardParentSelection): BoardParentCo
     parent: { ...root.issue, comments: parentComments }, sub_issues: subIssues, repair_candidates: repairs,
   };
   const seed = repositoryRestSeed(repo, home.node_id);
-  return checkMembership({
+  return {
     parent, observed_at: observedAt, bodies, candidate_meta: candidateMeta,
     ...(seed === undefined ? {} : { repository_rest_seed: seed }),
-  });
+  };
 }
 
 function assertRepositories(input: BoardParentSelection): void {
@@ -482,7 +490,7 @@ export async function readParentWithRunner(
   const get = (endpoint: string) => readGhJsonWith(gh, ['api', '--hostname', 'github.com', endpoint]);
   if (profile === 'local') {
     const home = input.parent_repository === undefined ? undefined : homeRepository(await get(`repos/${input.repository ?? '{owner}/{repo}'}`), input.repository);
-    return checkMembership(await readParentGraphqlAsync(input, gh, observedAt, home));
+    return readParentGraphqlAsync(input, gh, observedAt, home);
   }
   const home = homeRepository(await get(`repos/${input.repository ?? '{owner}/{repo}'}`), input.repository);
   const repo = home.repo;
@@ -496,7 +504,7 @@ export async function readParentWithRunner(
     get(`search/issues?q=${search}&per_page=${BOARD_PAGE.repairs}`),
   ]);
   const root = decodeRestIssue(rawRoot, parentRepository, input.parent);
-  const { children, bodies, foreign } = partitionSubIssues(rawChildren.map(decodeRestSubIssue), root.sub_issue_count, input.parent, parentRepository, repository, input.parent_repository !== undefined);
+  const { children, bodies, foreign } = partitionSubIssues(rawChildren, root.sub_issue_count, input.parent, parentRepository, repository, input.parent_repository !== undefined);
   const repairs = decodeRestRepairCandidates(rawRepairs);
   const [parentComments, subResults] = await allSettledOrThrow([
     readKnownIssueCommentsAsync(gh, parentRepository, input.parent, root.comment_count, BOARD_PARENT_COMMENT_LIMIT),
@@ -530,10 +538,10 @@ export async function readParentWithRunner(
     repair_candidates: repairs,
   };
   const seed = repositoryRestSeed(repo, home.node_id);
-  return checkMembership({
+  return {
     parent, observed_at: observedAt, bodies, candidate_meta: candidateMeta,
     ...(seed === undefined ? {} : { repository_rest_seed: seed }),
-  });
+  };
 }
 
 /** Async counterpart of `readParent`: reads independent sub-issue threads, blockers and timelines with bounded concurrency. */

@@ -4,6 +4,7 @@ import type { PullRequestReadinessV2 } from '../publication/merge-readiness';
 import type { AutopilotMergeGateV1, AutopilotStateV1 } from './autopilot';
 import type { BoardExternalBlockerV1, BoardMergeHoldParkV1, BoardMergeHoldV1 } from './merge-hold';
 import type { PlanBlockV3 } from './plan-block';
+import type { BoardForeignSubIssueV1 } from './source';
 import type { SeatId } from './seats-settings';
 import {
   parseRefs,
@@ -373,11 +374,16 @@ export interface BoardV1 {
   readonly repository: string;
   readonly default_branch: string;
   readonly acceptance_merge: BoardAcceptanceMergeV1;
-  readonly parent: { readonly number: number; readonly title: string; readonly url: string; readonly state: 'open' | 'closed'; readonly labels: readonly string[]; readonly milestone: string | null };
+  /** `repository` is present only when the parent issue is not in `repository` of the board. */
+  readonly parent: { readonly number: number; readonly title: string; readonly url: string; readonly state: 'open' | 'closed'; readonly labels: readonly string[]; readonly milestone: string | null; readonly repository?: string };
+  /** Holds that name issues of the board repository only (`boardPlanBlock`). */
   readonly plan: BoardPlanV1;
   /** The hold record on the parent: it holds the whole batch, or the issues of its `Issues:` line. */
   readonly merge_hold: BoardMergeHoldV1;
+  /** The sub-issues of the parent in the board repository. */
   readonly items: readonly BoardItemV1[];
+  /** The sub-issues of the parent in other repositories; omitted when there are none. */
+  readonly foreign_items?: readonly BoardForeignSubIssueV1[];
   readonly pull_requests: readonly BoardPullRequestV1[];
   readonly path_owners: BoardPathOwnersV1;
   readonly execution: BoardExecutionV1;
@@ -435,6 +441,11 @@ export interface BoardInputV1 {
   readonly generated_artifact_paths?: readonly string[];
   readonly issue_bodies?: Readonly<Record<string, BoardIssueBodyStateV1>>;
 }
+/** Whether a bare `#n` link of a board pull request names the parent: never when the parent is in another repository. */
+export function isParentLink(parent: { readonly number: number; readonly repository?: string | undefined }, number: number): boolean {
+  return parent.repository === undefined && parent.number === number;
+}
+
 export function bodyLinks(repository: string, body: string): { readonly closes: number[]; readonly refs: number[] } {
   const prefix = `${repository.toLowerCase()}#`;
   const closes = parseClosingReferences(repository, body).references

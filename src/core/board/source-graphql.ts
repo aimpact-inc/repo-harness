@@ -28,6 +28,7 @@ import {
   fail,
   int,
   issue,
+  issueMember,
   nodes,
   nullableStr,
   obj,
@@ -199,6 +200,40 @@ export function subIssuePaginationNeeds(data: unknown, at: number, homeRepositor
   });
 }
 
+/** The board sub-issue numbers of one page of `PARENT_MEMBERS_QUERY`: the sub-issues of `homeRepository`. */
+export function subIssueMembersIn(data: unknown, at: number, homeRepository: string): readonly number[] {
+  const subIssues = obj(parentIssueObj(data, `page ${at}`).subIssues, `page ${at} issue.subIssues`);
+  return nodes(subIssues, `page ${at} issue.subIssues`, null).flatMap((entry, index) => {
+    const node = obj(entry, `page ${at} subIssues[${index}]`);
+    const repository = repositoryName(node.repository, `page ${at} subIssues[${index}].repository`);
+    return repository.toLowerCase() === homeRepository.toLowerCase() ? [int(node.number, `page ${at} subIssues[${index}].number`)] : [];
+  });
+}
+
+/**
+ * One page of `PARENT_MEMBERS_QUERY` with each board sub-issue replaced by its node from `subIssueEvidenceQuery` (`i<n>` aliases
+ * on `homeRepository`), so `decodeGraphqlParentRead` reads evidence for board sub-issues and membership for the others.
+ */
+export function withSubIssueEvidence(data: unknown, at: number, evidence: unknown, homeRepository: string): unknown {
+  const root = obj(data, `page ${at} data`);
+  const repo = obj(root.repository, `page ${at} repository`);
+  const parentIssue = obj(repo.issue, `page ${at} issue`);
+  const subIssues = obj(parentIssue.subIssues, `page ${at} issue.subIssues`);
+  const aliases = evidence === null ? {} : obj(obj(evidence, `page ${at} evidence data`).repository, `page ${at} evidence repository`);
+  const members = nodes(subIssues, `page ${at} issue.subIssues`, null).map((entry, index) => {
+    const label = `page ${at} subIssues[${index}]`;
+    const node = obj(entry, label);
+    if (repositoryName(node.repository, `${label}.repository`).toLowerCase() !== homeRepository.toLowerCase()) return node;
+    const number = int(node.number, `${label}.number`);
+    const full = obj(aliases[`i${number}`], `${label} evidence`);
+    if (full.number !== number || repositoryName(full.repository, `${label} evidence.repository`).toLowerCase() !== homeRepository.toLowerCase()) {
+      fail(`${label} evidence names another issue`);
+    }
+    return full;
+  });
+  return { ...root, repository: { ...repo, issue: { ...parentIssue, subIssues: { ...subIssues, nodes: members } } } };
+}
+
 function decodeTimelineCandidateMeta(items: readonly unknown[], repository: string, label: string): readonly BoardPullRequestCandidateMetaV1[] {
   const entries: BoardPullRequestCandidateMetaV1[] = [];
   for (let index = 0; index < items.length; index += 1) {
@@ -283,15 +318,16 @@ export function decodeGraphqlParentRead(input: DecodeGraphqlParentReadInput): De
     for (const [index, entry] of nodes(pageSubIssues, `page ${at} issue.subIssues`, null).entries()) {
       const label = `page ${at} subIssues[${index}]`;
       const node = obj(entry, label);
-      const base = issue(node, label);
       const childRepository = repositoryName(node.repository, `${label}.repository`);
       if (childRepository.toLowerCase() !== repository.toLowerCase()) {
-        if (input.home === undefined) fail(`sub-issue #${base.number} in ${childRepository} does not match repository ${repository}`);
-        const key = `${childRepository.toLowerCase()}#${base.number}`;
-        if (foreign.has(key)) fail(`sub-issue ${childRepository}#${base.number} is on more than one page`);
-        foreign.set(key, Object.freeze({ repository: childRepository, number: base.number, title: base.title, url: base.url, state: base.state }));
+        const member = issueMember(node, label);
+        if (input.home === undefined) fail(`sub-issue #${member.number} in ${childRepository} does not match repository ${repository}`);
+        const key = `${childRepository.toLowerCase()}#${member.number}`;
+        if (foreign.has(key)) fail(`sub-issue ${childRepository}#${member.number} is on more than one page`);
+        foreign.set(key, Object.freeze({ repository: childRepository, ...member }));
         continue;
       }
+      const base = issue(node, label);
       if (bodies.has(base.number)) fail(`sub-issue #${base.number} is on more than one page`);
       bodies.set(base.number, node.body === null || node.body === undefined ? '' : str(node.body, `${label}.body`));
 

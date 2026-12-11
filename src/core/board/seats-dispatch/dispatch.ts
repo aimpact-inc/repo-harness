@@ -1,6 +1,6 @@
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, isBusyWorkerStatus, parentWorkerCounts } from './desk';
 import { readParkedItem } from '../merge-hold';
-import { PlanBlockError, canonicalSubjectKey, decodePlanBlock, parsePlanEntrySubject, planOrderUnits, type PlanBlockV3 } from '../plan-block';
+import { PlanBlockError, boardPlanBlock, canonicalSubjectKey, decodePlanBlock, parsePlanEntrySubject, planOrderUnits, type PlanBlockV3 } from '../plan-block';
 import { activeCloudIssueClaim } from '../protocol-comments';
 import type { QuotaAccount } from './quota';
 import { tierOf, type BoardTier } from '../tier';
@@ -84,7 +84,8 @@ function planCommentOf(parent: BoardParentReadV1): { readonly comment: BoardComm
   const comment = newestProtocolComment(parent.parent.comments, PLAN_HEADER);
   if (comment === null) throw new DispatchError(`#${parent.parent.number} has no plan comment${parent.parent.comments.truncated ? ' in the comments that were read' : ''}`);
   try {
-    return { comment, plan: decodePlanBlock(comment.body) };
+    const repository = parent.repository.name_with_owner;
+    return { comment, plan: boardPlanBlock(decodePlanBlock(comment.body), parent.parent_repository ?? repository, repository) };
   } catch (error) {
     if (error instanceof PlanBlockError) throw new DispatchError(error.message);
     throw error;
