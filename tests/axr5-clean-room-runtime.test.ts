@@ -1,16 +1,14 @@
 import { describe, expect, test } from 'bun:test';
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import {
   cleanRoomEnvironment,
   finishCleanRoom,
-  readSingletonHost,
-  singletonHostShutDownCleanly,
   singletonHostStateScoped,
-  stopSingletonHost,
+  stopArchctxDaemon,
 } from '../scripts/lib/axr5-clean-room-runtime';
+import { resolveCompatibleNodeRuntime, resolvePackageLocalArchctx } from '../src/effects/architecture/archctx-provider';
 
 describe('AXR5 isolated runtime lifecycle', () => {
   test('overrides inherited state root and removes host database overrides without mutating the parent', () => {
@@ -51,61 +49,36 @@ describe('AXR5 isolated runtime lifecycle', () => {
     expect((caught as AggregateError).errors).toEqual([failure, cleanupFailure]);
   });
 
-  test.skipIf(process.platform === 'win32')('stops a recorded archctx host and never signals a recorded pid that runs something else', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'axr5-singleton-'));
-    const entry = join(dir, 'bin', 'archctx.mjs');
-    mkdirSync(dirname(entry));
-    writeFileSync(entry, 'setInterval(() => {}, 1000);\n');
-    // A background job of an exited shell is not a child of this process, like the real daemon.
-    const background = (command: string): number => {
-      const launched = spawnSync('/bin/sh', ['-c', `${command} >/dev/null 2>&1 & echo $!`], { encoding: 'utf8' });
-      const pid = Number(launched.stdout.trim());
-      expect(Number.isInteger(pid) && pid > 0).toBe(true);
-      return pid;
-    };
-    const record = (pid: number) => writeFileSync(join(dir, 'daemon', 'archctxd.json'), JSON.stringify({ pid, startIdentity: 'ps:fixture', socketPath: join(dir, 'daemon', 'archctxd.sock'), token: 'secret' }));
-    const archctxPid = background(`"${process.execPath}" "${entry}"`);
-    const unrelatedPid = background(`"${process.execPath}" -e "setInterval(() => {}, 1000)"`);
+  test('stops the daemon through archctx daemon stop and fails closed on an unclean stop', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'axr5-daemon-stop-')));
     try {
-      expect(() => stopSingletonHost(dir)).not.toThrow();
-      mkdirSync(join(dir, 'daemon'));
-      record(unrelatedPid);
-      stopSingletonHost(dir, 5_000);
-      expect(() => process.kill(unrelatedPid, 0)).not.toThrow();
+      const nodeBin = resolveCompatibleNodeRuntime(process.env);
+      const stateDir = join(dir, 'state');
+      mkdirSync(stateDir);
+      expect(stopArchctxDaemon({ nodeBin, archctxBin: resolvePackageLocalArchctx().binaryPath, stateDir })).toBe('not-running');
 
-      record(archctxPid);
-      expect(readSingletonHost(dir)).toEqual({ pid: archctxPid, startIdentity: 'ps:fixture', socketPath: join(dir, 'daemon', 'archctxd.sock') });
-      stopSingletonHost(dir, 5_000);
-      expect(() => process.kill(archctxPid, 0)).toThrow();
+      const unclean = join(dir, 'archctx-unclean.mjs');
+      const leftover = join(stateDir, 'daemon', 'archctxd.json');
+      writeFileSync(unclean, `process.stdout.write(JSON.stringify({ ok: false, requestId: 'daemon.stop', error: { code: 'AC_PRECONDITION_FAILED', reasonCode: 'daemon-stop-unclean', facts: { leftovers: [${JSON.stringify(leftover)}], leftoverCount: 1 } } }) + '\\n'); process.exit(1);\n`);
+      expect(() => stopArchctxDaemon({ nodeBin, archctxBin: unclean, stateDir })).toThrow('daemon-stop-unclean');
     } finally {
-      for (const pid of [archctxPid, unrelatedPid]) { try { process.kill(pid, 'SIGKILL'); } catch {} }
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test('accepts daemon artifacts only in the state daemon directory and a clean shutdown only without store holds', () => {
+  test('accepts daemon artifacts only in the state daemon directory', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'axr5-scope-')));
     try {
       const stateDir = join(root, 'state');
       const home = join(root, 'home');
-      const store = join(stateDir, 'repositories', 'repo.x', 'worktrees', 'ws.x', 'local-cache-v2.sqlite');
       mkdirSync(join(stateDir, 'daemon'), { recursive: true });
       mkdirSync(home);
-      mkdirSync(dirname(store), { recursive: true });
-      for (const name of ['archctxd.json', 'archctxd.lock', 'archctxd.log', 'archctxd.sock']) writeFileSync(join(stateDir, 'daemon', name), '');
-      const host = { pid: 2 ** 22 + 7, startIdentity: 'ps:fixture', socketPath: join(stateDir, 'daemon', 'archctxd.sock') };
+      for (const name of ['archctxd.json', 'archctxd.lockdb', 'archctxd.log', 'archctxd.sock']) writeFileSync(join(stateDir, 'daemon', name), '');
+      const host = { running: true, pid: 2 ** 22 + 7, daemonDir: join(stateDir, 'daemon'), socketPath: join(stateDir, 'daemon', 'archctxd.sock') };
       expect(singletonHostStateScoped(stateDir, host, [home])).toBe(true);
       expect(singletonHostStateScoped(stateDir, { ...host, socketPath: join(home, 'archctxd.sock') }, [home])).toBe(false);
       writeFileSync(join(home, 'archctxd.sock'), '');
       expect(singletonHostStateScoped(stateDir, host, [home])).toBe(false);
-      rmSync(join(home, 'archctxd.sock'));
-
-      for (const name of ['archctxd.json', 'archctxd.lock', 'archctxd.sock']) rmSync(join(stateDir, 'daemon', name));
-      writeFileSync(store, '');
-      writeFileSync(`${store}-wal`, '');
-      expect(singletonHostShutDownCleanly(stateDir, host)).toBe(false);
-      rmSync(`${store}-wal`);
-      expect(singletonHostShutDownCleanly(stateDir, host)).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

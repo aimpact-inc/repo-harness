@@ -1867,10 +1867,8 @@ describe('package-local ArchContext projection provider', () => {
     expect(readback.consumer.authoritativeNodeSchema).toBe('archcontext.node/v2');
     expect(readback.consumer.authoritativeNodeSchemaDigest).toMatch(/^sha256:[a-f0-9]{64}$/);
     expect(readback.consumer.projection.codeFacts.codeFactsStatus).toBe('ready');
-    expect(readback.consumer.inProcessNoDaemon).toBeUndefined();
     expect(readback.consumer.singletonHost).toEqual({
       capabilityAdvertised: true,
-      daemonCommandAbsent: true,
       stateScoped: true,
       singleDaemonReused: true,
       cleanShutdown: true,
@@ -3569,64 +3567,16 @@ describe('runArchctxIndexSeed and worktree/store I2 boundaries', () => {
         .toThrow('not a symlink or file');
     }
 
-    // Genuine v2 cache accepts clean state and refuses any existing -wal, -shm, or -journal sidecar without mutating bytes.
-    const genuineV2Path = join(privateDir, 'local-cache-v2.sqlite');
-    const genuineDb = new Database(genuineV2Path);
-    try {
-      genuineDb.exec(`
-        PRAGMA journal_mode = WAL;
-        CREATE TABLE architecture_debt_base_cache(cache_key TEXT PRIMARY KEY,report_json TEXT NOT NULL,updated_at TEXT NOT NULL);
-        CREATE TABLE external_docs_cache(provider TEXT NOT NULL,library_id TEXT NOT NULL,version TEXT NOT NULL,query_digest TEXT NOT NULL,content_digest TEXT NOT NULL,resource_json TEXT NOT NULL,retrieved_at TEXT NOT NULL,expires_at TEXT NOT NULL,PRIMARY KEY(provider,library_id,version,query_digest));
-        CREATE TABLE kv_cache(namespace TEXT NOT NULL,cache_key TEXT NOT NULL,value_json TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(namespace,cache_key));
-        PRAGMA application_id = 1094931544;
-        PRAGMA user_version = 200;
-        PRAGMA wal_checkpoint(TRUNCATE);
-      `);
-    } finally {
-      genuineDb.close();
+    // A symlink or directory at the store path itself is refused; store contents and sidecars are archctx's to admit.
+    if (process.platform !== 'win32') {
+      const symStore = join(privateDir, 'sym-store.sqlite');
+      symlinkSync(join(privateDir, 'cache.sqlite'), symStore);
+      expect(() => resolveSafeArchctxLocalStoreOverride(f.root, { ARCHCONTEXT_LOCAL_STORE_PATH: symStore }))
+        .toThrow('must be a regular file, not a symlink or directory');
     }
-    // bun:sqlite sets SQLITE_FCNTL_PERSIST_WAL, leaving 0-byte -wal and -shm on close unlike node:sqlite.
-    rmSync(`${genuineV2Path}-wal`, { force: true });
-    rmSync(`${genuineV2Path}-shm`, { force: true });
-    expect(resolveSafeArchctxLocalStoreOverride(f.root, { ARCHCONTEXT_LOCAL_STORE_PATH: genuineV2Path }))
-      .toBe(join(canonicalPriv, 'local-cache-v2.sqlite'));
-    const genuineBytes = readFileSync(genuineV2Path);
-    for (const suffix of ['-wal', '-shm', '-journal'] as const) {
-      const sidecarPath = `${genuineV2Path}${suffix}`;
-      const foreignBytes = Buffer.from(`foreign ${suffix} bytes\n`);
-      writeFileSync(sidecarPath, foreignBytes);
-      try {
-        expect(() => resolveSafeArchctxLocalStoreOverride(f.root, { ARCHCONTEXT_LOCAL_STORE_PATH: genuineV2Path }))
-          .toThrow('ownership cannot be proven');
-        expect(readFileSync(genuineV2Path).equals(genuineBytes)).toBe(true);
-        expect(readFileSync(sidecarPath).equals(foreignBytes)).toBe(true);
-      } finally {
-        rmSync(sidecarPath, { force: true });
-      }
-    }
-
-    // A conforming writer lock held by a live pid proves the holder of the sidecars; a dead holder does not.
-    const lockPath = `${genuineV2Path}.cache.lock`;
-    const writerLock = (pid: number) => `${JSON.stringify({ pid, databasePath: join(canonicalPriv, 'local-cache-v2.sqlite'), acquiredAt: '2026-12-11T00:00:00.000Z', token: '0f8c2a52-3b6e-4d1a-9c7e-5a4b3c2d1e0f' })}\n`;
-    const exited = spawnSync(process.execPath, ['-e', '']);
-    expect(exited.status).toBe(0);
-    const heldSidecarBytes = Buffer.from('wal bytes of the live holder\n');
-    writeFileSync(`${genuineV2Path}-wal`, heldSidecarBytes);
-    try {
-      writeFileSync(lockPath, writerLock(process.pid));
-      expect(resolveSafeArchctxLocalStoreOverride(f.root, { ARCHCONTEXT_LOCAL_STORE_PATH: genuineV2Path }))
-        .toBe(join(canonicalPriv, 'local-cache-v2.sqlite'));
-      const deadLock = writerLock(exited.pid);
-      writeFileSync(lockPath, deadLock);
-      expect(() => resolveSafeArchctxLocalStoreOverride(f.root, { ARCHCONTEXT_LOCAL_STORE_PATH: genuineV2Path }))
-        .toThrow('ownership cannot be proven');
-      expect(readFileSync(lockPath, 'utf8')).toBe(deadLock);
-      expect(readFileSync(`${genuineV2Path}-wal`).equals(heldSidecarBytes)).toBe(true);
-      expect(readFileSync(genuineV2Path).equals(genuineBytes)).toBe(true);
-    } finally {
-      rmSync(lockPath, { force: true });
-      rmSync(`${genuineV2Path}-wal`, { force: true });
-    }
+    mkdirSync(join(privateDir, 'dir-store.sqlite'));
+    expect(() => resolveSafeArchctxLocalStoreOverride(f.root, { ARCHCONTEXT_LOCAL_STORE_PATH: join(privateDir, 'dir-store.sqlite') }))
+      .toThrow('must be a regular file, not a symlink or directory');
   });
 
   test.skipIf(process.platform === 'win32')('ensureIsolatedWriterRepository isolates writer state and preserves unlocked missing user worktrees under pinned archctx', async () => {

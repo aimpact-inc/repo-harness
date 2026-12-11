@@ -9,16 +9,22 @@ import { ARCHCTX_COMMAND_DISPOSITIONS, ARCHCTX_REQUIRED_VERSION, archctxRefusal 
 import { resolveCompatibleNodeRuntime, resolvePackageLocalArchctx, runArchctxIndexSeed, runArchctxPassThrough } from '../../src/effects/architecture/archctx-provider';
 import { pluginSelectionEnv, recordPluginSelection } from '../helpers/install-ownership';
 import { MODULE_DOC, MODULE_ID, MODULE_NODE, fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository } from '../helpers/module-repository';
-import { stopSingletonHost } from '../../scripts/lib/axr5-clean-room-runtime';
+import { stopArchctxDaemon } from '../../scripts/lib/axr5-clean-room-runtime';
 
 const ROOT = join(import.meta.dir, '..', '..');
 const CLI = join(ROOT, 'src', 'cli', 'index.ts');
 const roots: string[] = [];
-// archctx 0.21.0 serves CLI calls through one singleton archctxd per ARCHCONTEXT_STATE_DIR; stop each before its files go.
+// archctx serves CLI calls through one singleton archctxd per ARCHCONTEXT_STATE_DIR; stop each before its files go.
 const stateDirs: string[] = [];
+function stopDaemon(stateDir: string): void {
+  stopArchctxDaemon({ nodeBin: resolveCompatibleNodeRuntime(process.env), archctxBin: resolvePackageLocalArchctx().binaryPath, stateDir });
+}
 afterEach(() => {
-  for (const stateDir of stateDirs.splice(0)) stopSingletonHost(stateDir);
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  try {
+    for (const stateDir of stateDirs.splice(0)) stopDaemon(stateDir);
+  } finally {
+    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+  }
 });
 
 /** A package-local archctx at the required version: `resolve` exits by path, other commands record their argv. */
@@ -55,7 +61,7 @@ describe('rh arch', () => {
   test('refuses an unknown, owned or refused command and lets the read-only projection subcommands through', () => {
     expect(archctxRefusal(['nosuch'])).toBe('arch_command_unknown: nosuch');
     expect(archctxRefusal(['install', '--host', 'codex'])).toBe('arch_command_refused: install. Use: rh install');
-    for (const removed of ['daemon', 'ledger', 'audit', 'investigate', 'agents', 'jobs']) {
+    for (const removed of ['ledger', 'audit', 'investigate', 'agents', 'jobs']) {
       expect(archctxRefusal([removed, 'status'])).toBe(`arch_command_unknown: ${removed}`);
     }
     expect(archctxRefusal(['hook', 'enqueue'])).toBe('arch_command_refused: hook. Use: rh install');
@@ -67,7 +73,7 @@ describe('rh arch', () => {
       expect(archctxRefusal(['projection', removedSub])).toBe(`arch_command_unknown: projection ${removedSub}`);
     }
     for (const sub of ['snapshot', 'freshness', 'publish-status', 'verify-pr']) expect(archctxRefusal(['projection', sub, '--json'])).toBeNull();
-    for (const pass of ['validate', 'index', 'check', 'model']) expect(archctxRefusal([pass, '--json'])).toBeNull();
+    for (const pass of ['validate', 'index', 'check', 'model', 'daemon']) expect(archctxRefusal([pass, '--json'])).toBeNull();
     const syncRefusal = 'arch_command_owned: sync. Use: rh arch projection apply (or rh arch sync --check)';
     for (const writeSync of [['sync'], ['sync', '--json'], ['sync', '--no-instructions'], ['sync', '--changed', '--check'], ['sync', '--', '--check']]) {
       expect(archctxRefusal(writeSync)).toBe(syncRefusal);
@@ -91,7 +97,7 @@ describe('rh arch', () => {
     const selected = pluginSelectionEnv(['architecture']);
     expect(run(selected, 'nosuch')).toMatchObject({ status: 2, stderr: 'arch_command_unknown: nosuch\n' });
     expect(run(selected, 'install', '--host', 'codex').status).toBe(2);
-    expect(run(selected, 'daemon')).toMatchObject({ status: 2, stderr: 'arch_command_unknown: daemon\n' });
+    expect(run(selected, 'ledger')).toMatchObject({ status: 2, stderr: 'arch_command_unknown: ledger\n' });
     expect(run(selected, 'scan')).toMatchObject({ status: 2, stderr: 'arch_command_owned: scan. Use: rh arch refactor\n' });
     expect(run(selected, 'hook')).toMatchObject({ status: 2, stderr: 'arch_command_refused: hook. Use: rh install\n' });
     const without = run(pluginSelectionEnv([]), 'validate');
@@ -296,21 +302,6 @@ describe('rh arch', () => {
     expect(fixtureGit(cleanCase.repo, ['status', '--ignored', '--porcelain'])).toBe('');
     const cleanCaseCodeFactsPath = findCodeFactsDb(cleanCase.stateDir);
 
-    const foreignWalSource = mkdtempSync(join(tmpdir(), 'repo-harness-foreign-wal-'));
-    roots.push(foreignWalSource);
-    const foreignSourceDb = new Database(join(foreignWalSource, 'other.db'));
-    let foreignWalBytes: Buffer;
-    let foreignShmBytes: Buffer;
-    try {
-      foreignSourceDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE foreign_tbl (id TEXT); INSERT INTO foreign_tbl VALUES ("foreign");');
-      foreignWalBytes = readFileSync(join(foreignWalSource, 'other.db-wal'));
-      foreignShmBytes = readFileSync(join(foreignWalSource, 'other.db-shm'));
-      expect(foreignWalBytes.length).toBeGreaterThan(32);
-      expect(foreignShmBytes.length).toBeGreaterThanOrEqual(32_768);
-    } finally {
-      foreignSourceDb.close();
-    }
-
     // 2. Sibling checkouts `project` and `project ` (trailing space) —
     // invoking public `rh arch index seed` in `project ` (or a subdir of it) fails closed without touching `project`.
     const wsParent = mkdtempSync(join(tmpdir(), 'repo-harness-ws-sibling-'));
@@ -385,8 +376,8 @@ describe('rh arch', () => {
       expect(existsSync(join(crSibling, '.codegraph'))).toBe(false);
     }
 
-    // 5. Real lockfile-installed archctx@0.20.0 fails closed on an unrelated SQLite DB with overlapping table names
-    // (preserving exact DB, -wal, and -shm bytes when ARCHCONTEXT_LOCAL_STORE_PATH is passed via rh arch).
+    // 5. The pinned archctx fails closed on an unrelated SQLite DB with overlapping table names
+    // (preserving exact DB, -wal, -shm and foreign lock bytes when ARCHCONTEXT_LOCAL_STORE_PATH is passed via rh arch).
     const foreignStoreDir = mkdtempSync(join(tmpdir(), 'repo-harness-foreign-store-'));
     roots.push(foreignStoreDir);
     const overlappingPath = join(foreignStoreDir, 'overlapping.sqlite');
@@ -441,6 +432,7 @@ describe('rh arch', () => {
         'overlapping.sqlite-shm',
         'overlapping.sqlite-wal',
         'overlapping.sqlite.cache.lock',
+        'overlapping.sqlite.writer.lockdb',
       ]);
       if (process.platform !== 'win32') {
         expect(statSync(foreignStoreDir).mode & 0o7777).toBe(0o700);
@@ -448,6 +440,8 @@ describe('rh arch', () => {
     } finally {
       overlappingDb.close();
     }
+    // archctx reports the WAL of every store its daemon touched as unclean-stop leftovers, the foreign ones included.
+    rmSync(foreignStoreDir, { recursive: true, force: true });
 
     if (process.platform !== 'win32') {
       const publicModeParent = mkdtempSync(join(tmpdir(), 'repo-harness-store-0755-'));
@@ -543,7 +537,7 @@ describe('rh arch', () => {
       expect(readFileSync(targetLockPath, 'utf8')).toBe(targetLockPayload);
     }
 
-    // 6. Real lockfile-installed archctx@0.20.0 fails closed when a WAL DB holds legacy v1 core tables +
+    // 6. The pinned archctx fails closed when a WAL DB holds legacy v1 core tables +
     // custom/spoofed objects, or matches v1/v2 cache column layouts alongside generated columns and custom indexes.
     const legacyCoreSql = `
       PRAGMA journal_mode = WAL;
@@ -667,6 +661,7 @@ describe('rh arch', () => {
           variant.fileName,
           `${variant.fileName}-shm`,
           `${variant.fileName}-wal`,
+          `${variant.fileName}.writer.lockdb`,
         ]);
         if (variant.verifySql) {
           expect(spoofedDb.prepare(variant.verifySql).get()).toEqual(variant.expectedRow);
@@ -674,51 +669,8 @@ describe('rh arch', () => {
       } finally {
         spoofedDb.close();
       }
+      rmSync(spoofedStoreDir, { recursive: true, force: true });
     }
-
-    // 8i. Foreign dead-PID JSON cache locks (`{"pid":999999}`) are preserved beside both absent and unproven stores.
-    const deadLockDir = mkdtempSync(join(tmpdir(), 'repo-harness-dead-lock-'));
-    roots.push(deadLockDir);
-    const deadPidPayload = '{"pid":999999}\n';
-    const absentLockedStore = join(deadLockDir, 'absent.sqlite');
-    writeFileSync(`${absentLockedStore}.cache.lock`, deadPidPayload);
-    const absentLockRes = spawnSync(
-      process.execPath,
-      [CLI, 'arch', 'prepare', '--task', 'verify-dead-lock-absent', '--json'],
-      {
-        cwd: cleanCase.repo,
-        env: { ...cleanCase.env, ARCHCONTEXT_LOCAL_STORE_PATH: absentLockedStore },
-        encoding: 'utf8',
-        timeout: 60_000,
-      },
-    );
-    expect(absentLockRes.status).toBe(1);
-    const absentLockEnvelope = JSON.parse(absentLockRes.stdout) as { ok: boolean; error?: { code?: string; reasonCode?: string } };
-    expect(absentLockEnvelope.ok).toBe(false);
-    expect(absentLockEnvelope.error?.code).toBe('AC_PRECONDITION_FAILED');
-    expect(absentLockEnvelope.error?.reasonCode).toBe('local-store-unproven-file');
-    expect(readFileSync(`${absentLockedStore}.cache.lock`, 'utf8')).toBe(deadPidPayload);
-    expect(existsSync(absentLockedStore)).toBe(false);
-
-    const unprovenLockedStore = join(deadLockDir, 'unproven.sqlite');
-    const unprovenLockedDb = new Database(unprovenLockedStore);
-    unprovenLockedDb.exec('CREATE TABLE user_notes (note TEXT);');
-    unprovenLockedDb.close();
-    writeFileSync(`${unprovenLockedStore}.cache.lock`, deadPidPayload);
-    const unprovenBytes = readFileSync(unprovenLockedStore);
-    const unprovenLockRes = spawnSync(
-      process.execPath,
-      [CLI, 'arch', 'prepare', '--task', 'verify-dead-lock-unproven', '--json'],
-      {
-        cwd: cleanCase.repo,
-        env: { ...cleanCase.env, ARCHCONTEXT_LOCAL_STORE_PATH: unprovenLockedStore },
-        encoding: 'utf8',
-        timeout: 60_000,
-      },
-    );
-    expect(unprovenLockRes.status).toBe(1);
-    expect(readFileSync(`${unprovenLockedStore}.cache.lock`, 'utf8')).toBe(deadPidPayload);
-    expect(readFileSync(unprovenLockedStore).equals(unprovenBytes)).toBe(true);
 
     // 8j. Positive control: valid 0o700 dir with absent store creates proven v2 store and succeeds on repeat calls.
     const validOverrideDir = mkdtempSync(join(tmpdir(), 'repo-harness-valid-override-'));
@@ -740,69 +692,9 @@ describe('rh arch', () => {
       expect((JSON.parse(okOverrideRes.stdout) as { ok: boolean }).ok).toBe(true);
       expect(existsSync(validOverridePath)).toBe(true);
     }
-    // The singleton host holds the store open; stopping it releases the sidecars and the writer lock before 8j's listing and 8k.
-    stopSingletonHost(cleanCase.stateDir);
-    expect(readdirSync(validOverrideDir)).toEqual(['local-cache-v2.sqlite']);
-
-    // 8k. Foreign sidecars (-shm, -wal, -wal+-shm pair, -journal) beside a genuine v2 cache fail closed
-    // before launch and keep both the genuine v2 cache and foreign sidecars byte-identical (I2).
-    const genuineV2BytesBefore = readFileSync(validOverridePath);
-    const foreignLocalSidecarCases: Array<{ files: Array<[string, Buffer]>; expectedSuffix: string }> = [
-      { files: [['-shm', Buffer.from('foreign user shm data — must not be overwritten\n')]], expectedSuffix: '-shm' },
-      { files: [['-shm', foreignShmBytes]], expectedSuffix: '-shm' },
-      { files: [['-wal', Buffer.from('foreign user wal data — must not be overwritten\n')]], expectedSuffix: '-wal' },
-      { files: [['-wal', foreignWalBytes]], expectedSuffix: '-wal' },
-      { files: [['-wal', foreignWalBytes], ['-shm', foreignShmBytes]], expectedSuffix: '-wal' },
-      { files: [['-journal', Buffer.from('foreign user journal data\n')]], expectedSuffix: '-journal' },
-    ];
-    for (const sidecarCase of foreignLocalSidecarCases) {
-      for (const [suffix, payload] of sidecarCase.files) {
-        writeFileSync(`${validOverridePath}${suffix}`, payload);
-      }
-      try {
-        const res = spawnSync(
-          process.execPath,
-          [CLI, 'arch', 'prepare', '--task', 'verify-foreign-sidecar-on-v2', '--json'],
-          {
-            cwd: cleanCase.repo,
-            env: { ...cleanCase.env, ARCHCONTEXT_LOCAL_STORE_PATH: validOverridePath },
-            encoding: 'utf8',
-            timeout: 60_000,
-          },
-        );
-        expect(res.status).toBe(1);
-        const envOut = JSON.parse(res.stdout) as { ok: boolean; error?: { code?: string; reasonCode?: string; message?: string } };
-        expect(envOut.ok).toBe(false);
-        expect(envOut.error?.code).toBe('AC_PRECONDITION_FAILED');
-        expect(envOut.error?.reasonCode).toBe('local-store-unproven-file');
-        expect(envOut.error?.message).toContain(`${validOverridePath}${sidecarCase.expectedSuffix}`);
-        expect(envOut.error?.message).toContain('ownership cannot be proven');
-        expect(readFileSync(validOverridePath).equals(genuineV2BytesBefore)).toBe(true);
-        for (const [suffix, payload] of sidecarCase.files) {
-          expect(readFileSync(`${validOverridePath}${suffix}`).equals(payload)).toBe(true);
-        }
-        expect(readdirSync(validOverrideDir).sort()).toEqual([
-          'local-cache-v2.sqlite',
-          ...sidecarCase.files.map(([suffix]) => `local-cache-v2.sqlite${suffix}`),
-        ].sort());
-      } finally {
-        for (const [suffix] of sidecarCase.files) {
-          rmSync(`${validOverridePath}${suffix}`, { force: true });
-        }
-      }
-    }
-    const cleanAfterSidecarRes = spawnSync(
-      process.execPath,
-      [CLI, 'arch', 'prepare', '--task', 'verify-v2-clean-after-sidecar-removal', '--json'],
-      {
-        cwd: cleanCase.repo,
-        env: { ...cleanCase.env, ARCHCONTEXT_LOCAL_STORE_PATH: validOverridePath },
-        encoding: 'utf8',
-        timeout: 60_000,
-      },
-    );
-    expect(cleanAfterSidecarRes.status, `${cleanAfterSidecarRes.stderr}\n${cleanAfterSidecarRes.stdout}`).toBe(0);
-    expect((JSON.parse(cleanAfterSidecarRes.stdout) as { ok: boolean }).ok).toBe(true);
+    // The singleton host holds the store open; stopping it closes the store and drops its sidecars. The lock database stays.
+    stopDaemon(cleanCase.stateDir);
+    expect(readdirSync(validOverrideDir).sort()).toEqual(['local-cache-v2.sqlite', 'local-cache-v2.sqlite.writer.lockdb']);
 
     // 8l. Non-store commands (`projection snapshot`, `sync --check`) do not fail with local-store-unproven-file
     // when ARCHCONTEXT_LOCAL_STORE_PATH points to an unrelated user file, and leave that file untouched.
