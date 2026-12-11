@@ -113,7 +113,14 @@ describe("Plan map consistency", () => {
     }
     expect(techStacks).toContain("Do not use WebView shells (Tauri,");
     expect(techStacks).toContain("NSGo only for WeChat/Douyin mini-program trials");
-    expect(techStacks).toContain("The default backend is Hono + TypeScript on Cloudflare Workers.");
+    expect(techStacks).toContain("The default backend is Hono 5 + TypeScript on Cloudflare Workers.");
+
+    const versions = JSON.parse(read("assets/versions.json")) as Record<string, Record<string, string>>;
+    expect(versions.backend.hono).toBe("5.x");
+    expect(versions.core.vite).toBe("8.x");
+    expect(versions.core.typescript).toBe("7.x");
+    expect(versions.web["react-router"]).toBe("8.x");
+    expect(versions.native.nsh).toBe("0.9.x");
 
     for (const code of Object.keys(planMap.plans)) {
       const structure = planMap.plans[code].defaultTemplateVariables?.PROJECT_STRUCTURE_FILE;

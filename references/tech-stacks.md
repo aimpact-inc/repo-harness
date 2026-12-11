@@ -63,7 +63,10 @@ Use these as sidecar/runtime families, not domain presets:
   Electron, or similar) and do not use Expo/React Native.
 - Use NSGo only for WeChat/Douyin mini-program trials. NSGo is pre-1.0 and its
   API is not stable.
-- The default backend is Hono + TypeScript on Cloudflare Workers. Move a CPU
+- Start new work on the latest stable major in `assets/versions.json`, for
+  example Hono 5, TypeScript 7, Vite 8, and Astro 7. Do not scaffold on an
+  older major. Check the registry before you change that file.
+- The default backend is Hono 5 + TypeScript on Cloudflare Workers. Move a CPU
   hotspot to Rust compiled to Wasm with workers-rs. Use Go (Plan H) for
   container or long-running services and for mainland-China clouds.
 - Prefer a shared monorepo over disconnected frontend/backend repos. Use Bun
@@ -89,7 +92,7 @@ with small interactive islands.
 
 Default stack:
 
-- Astro + TypeScript
+- Astro 7 + TypeScript
 - Astro content collections for docs/blog/reference material
 - React islands only where interaction justifies the runtime
 - Cloudflare Workers static assets or Worker SSR
@@ -133,8 +136,8 @@ Default stack:
 - One deployable frontend component under `apps/web`
 - Next.js is not the default recommendation
 
-If Start + Workers fails a thin scaffold gate, evaluate React Router framework
-mode as the explicit fallback. For a Cloudflare-only app that is built around
+If Start + Workers fails a thin scaffold gate, evaluate React Router 8
+framework mode as the explicit fallback. For a Cloudflare-only app that is built around
 React Server Components, RedwoodSDK is an option. Do not make the fallback a
 default `apps/marketing` + `apps/web` split. If SSR is only for docs/content,
 use Plan A instead. If backend authority is substantial, use Plan D and keep
@@ -150,7 +153,7 @@ Default stack:
 - Bun workspaces
 - Apps: one `apps/web` frontend by default; API, Agent, MCP, NSH native app, or
   admin surfaces only when they own separate runtime authority
-- Services: Hono backends on Workers, workers, and sidecars
+- Services: Hono 5 backends on Workers, workers, and sidecars
 - Packages: contracts, UI, data access, tool adapters, test fixtures
 - Optional Turborepo only when build graph orchestration is worth the cost
 
@@ -163,7 +166,7 @@ Use when the web delivery shape is Cloudflare-first.
 
 Default stack:
 
-- Cloudflare Workers for TanStack Start/Vite SSR webapps and Hono APIs
+- Cloudflare Workers for TanStack Start/Vite SSR webapps and Hono 5 APIs
 - Worker static assets for static/client-only assets or content shells
 - Rust compiled to Wasm with workers-rs for CPU hotspots (Cloudflare marks
   Rust on Workers as beta)
@@ -184,7 +187,7 @@ Use when the product needs a native desktop or mobile app.
 
 Default stack:
 
-- NSH (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android
+- NSH 0.9 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android
 - `nsh.json` manifest, `app/` TSX UI, `nsh dev`, `nsh check`, `nsh test`, and
   `nsh package --target <platform>`
 - Rust extensions under `ext/` for native capabilities and kernels

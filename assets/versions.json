@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Major versions for the stacks in references/tech-stacks.md. Format: 'package': 'version' (use .x for major version tracking).",
+  "$comment": "Latest stable majors for the stacks in references/tech-stacks.md, checked on npm, PyPI and crates.io on 2026-12-11. New work starts on these majors. Format: 'package': 'version' (use .x for major version tracking).",
   "core": {
     "vite": "8.x",
-    "react": "19",
+    "react": "19.x",
     "typescript": "7.x",
     "bun": "1.x"
   },
@@ -16,7 +16,7 @@
     "cloudflare-vite-plugin": "2.x"
   },
   "ui": {
-    "shadcn-ui": "latest",
+    "shadcn": "4.x",
     "tailwindcss": "4.x"
   },
   "state": {
@@ -26,7 +26,7 @@
   "backend": {
     "hono": "5.x",
     "workers-rs": "0.9.x",
-    "fastapi": "0.x"
+    "fastapi": "0.167+"
   },
   "native": {
     "nsh": "0.9.x"

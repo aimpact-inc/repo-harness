@@ -36,7 +36,7 @@
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
         "PROJECT_STRUCTURE_FILE": "assets/project-structures/astro-ssr.txt",
-        "TECH_STACK_TABLE": "| Frontend shell | Astro + TypeScript |\\n| UI | Astro islands + shadcn/Radix-compatible components where React is needed |\\n| Use | Docs, blog, and content sites only; product webapps use Plan C |\\n| Deploy | Cloudflare Workers static assets or Worker SSR |\\n| Data | Postgres/Supabase or SQLite/Turso by workload |"
+        "TECH_STACK_TABLE": "| Frontend shell | Astro 7 + TypeScript |\\n| UI | Astro islands + shadcn/Radix-compatible components where React is needed |\\n| Use | Docs, blog, and content sites only; product webapps use Plan C |\\n| Deploy | Cloudflare Workers static assets or Worker SSR |\\n| Data | Postgres/Supabase or SQLite/Turso by workload |"
       }
     },
     "B": {
@@ -88,7 +88,7 @@
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
         "PROJECT_STRUCTURE_FILE": "assets/project-structures/tanstack-start-workers.txt",
-        "TECH_STACK_TABLE": "| React webapp | TanStack Start + Vite + React |\\n| Deploy | Cloudflare Workers with `@cloudflare/vite-plugin`, `wrangler.jsonc`, Worker assets, and `wrangler deploy` |\\n| Public route | `/` SSR/prerender-capable landing with meta/OG/canonical |\\n| Workspace route | `/app` client-only via route-level `ssr: false`; lazy-load browser-only/WebGL components |\\n| Frontend count | One deployable frontend component under `apps/web`; do not scaffold `apps/marketing` + `apps/web` by default |\\n| Fallback | React Router framework mode only if Start fails the thin gate; RedwoodSDK for a Cloudflare-only RSC app |\\n| Non-default | Next.js is not the default recommendation |"
+        "TECH_STACK_TABLE": "| React webapp | TanStack Start + Vite + React |\\n| Deploy | Cloudflare Workers with `@cloudflare/vite-plugin`, `wrangler.jsonc`, Worker assets, and `wrangler deploy` |\\n| Public route | `/` SSR/prerender-capable landing with meta/OG/canonical |\\n| Workspace route | `/app` client-only via route-level `ssr: false`; lazy-load browser-only/WebGL components |\\n| Frontend count | One deployable frontend component under `apps/web`; do not scaffold `apps/marketing` + `apps/web` by default |\\n| Fallback | React Router 8 framework mode only if Start fails the thin gate; RedwoodSDK for a Cloudflare-only RSC app |\\n| Non-default | Next.js is not the default recommendation |"
       }
     },
     "D": {
@@ -114,7 +114,7 @@
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
         "PROJECT_STRUCTURE_FILE": "assets/project-structures/monorepo.txt",
-        "TECH_STACK_TABLE": "| Workspace | Bun Workspaces, optional Turborepo only at scale |\\n| Web app | Single `apps/web` frontend by default; use TanStack Start + Workers for SEO/SSR plus app workspace |\\n| Apps | API, Agent, MCP, NSH native app, or admin surfaces only when they own separate runtime authority |\\n| Services | Hono backends on Workers, workers, and sidecars |\\n| Shared packages | contracts, ui, data access, tool adapters, test fixtures |"
+        "TECH_STACK_TABLE": "| Workspace | Bun Workspaces, optional Turborepo only at scale |\\n| Web app | Single `apps/web` frontend by default; use TanStack Start + Workers for SEO/SSR plus app workspace |\\n| Apps | API, Agent, MCP, NSH native app, or admin surfaces only when they own separate runtime authority |\\n| Services | Hono 5 backends on Workers, workers, and sidecars |\\n| Shared packages | contracts, ui, data access, tool adapters, test fixtures |"
       }
     },
     "E": {
@@ -139,7 +139,7 @@
       },
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
-        "TECH_STACK_TABLE": "| Edge web | Cloudflare Workers for SSR React webapps and Hono APIs; Worker static assets for client-only assets or content shells |\\n| Start deploy | TanStack Start + Vite + `@cloudflare/vite-plugin` + Worker assets + `wrangler deploy` |\\n| Cloudflare storage | R2, KV, Queues, Durable Objects, Hyperdrive when useful |\\n| CPU hotspots | Rust compiled to Wasm with workers-rs (beta on Workers) |\\n| SQL authority | Postgres/Supabase or SQLite/Turso; D1 is opt-in only |\\n| Agent runtime | VPS or container behind Hono when Node APIs, tools, or long-lived workers are required |"
+        "TECH_STACK_TABLE": "| Edge web | Cloudflare Workers for SSR React webapps and Hono 5 APIs; Worker static assets for client-only assets or content shells |\\n| Start deploy | TanStack Start + Vite + `@cloudflare/vite-plugin` + Worker assets + `wrangler deploy` |\\n| Cloudflare storage | R2, KV, Queues, Durable Objects, Hyperdrive when useful |\\n| CPU hotspots | Rust compiled to Wasm with workers-rs (beta on Workers) |\\n| SQL authority | Postgres/Supabase or SQLite/Turso; D1 is opt-in only |\\n| Agent runtime | VPS or container behind Hono when Node APIs, tools, or long-lived workers are required |"
       }
     },
     "F": {
@@ -165,7 +165,7 @@
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
         "PROJECT_STRUCTURE_FILE": "assets/project-structures/nsh-app.txt",
-        "TECH_STACK_TABLE": "| Native app | NSH (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android |\\n| Toolchain | `nsh.json`, `nsh dev`, `nsh check`, `nsh test`, `nsh package --target <platform>`; pin the NSH version |\\n| Native code | Rust extensions under `ext/` |\\n| Backend | Shared Hono/API boundary or Supabase/Postgres |\\n| Mini programs | NSGo only for a WeChat/Douyin trial; its API is not stable |\\n| Non-default | No WebView shells (Tauri, Electron) and no Expo/React Native |"
+        "TECH_STACK_TABLE": "| Native app | NSH 0.9 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android |\\n| Toolchain | `nsh.json`, `nsh dev`, `nsh check`, `nsh test`, `nsh package --target <platform>`; pin the NSH version |\\n| Native code | Rust extensions under `ext/` |\\n| Backend | Shared Hono/API boundary or Supabase/Postgres |\\n| Mini programs | NSGo only for a WeChat/Douyin trial; its API is not stable |\\n| Non-default | No WebView shells (Tauri, Electron) and no Expo/React Native |"
       }
     },
     "G": {
