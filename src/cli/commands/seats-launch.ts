@@ -26,7 +26,7 @@ import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/seats-dispatch/claude-agent-types';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
 import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv, piAgentDir } from '../../effects/pi-agent-dir';
-import { runPiAsync } from '../../effects/pi-host-probe';
+import { hasInheritedZaiKey, runPiAsync } from '../../effects/pi-host-probe';
 import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
 import {
@@ -194,7 +194,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       checkAgySeatConfig(effectiveId, config, effective);
     }
   }
-  const restriction = piUltraSeatRestriction(effective, platform);
+  const restriction = piUltraSeatRestriction(effective, { platform, zaiEnvAuth: hasInheritedZaiKey(env), piSubAgentModels: seats.pi_sub_agent_models });
   if (restriction !== null) throw new SeatsConfigurationError(restriction, SEAT_POOL_REASONS[restriction]);
   if (checkPool && effective.runtime !== 'agy') {
     const reason = seatModelBlock(effectiveId, effective, seats, probes);
@@ -303,7 +303,8 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     };
     if (piUltra) {
       const agentDirectory = piAgentDir(canonicalHome, nativeEnv);
-      sandboxWrap = argv => piUltraLaunchArgv({ sandbox, agentDirectory, piIndex: argv.indexOf('--provider') - 1 }, argv);
+      sandboxWrap = argv => piUltraLaunchArgv({ sandbox, agentDirectory, piIndex: argv.indexOf('--provider') - 1,
+        requiresZaiEnvAuth: effective.fleet.length > 0 }, argv);
     } else {
       const wrapper = prepareSeatSandboxWrapper({ ...sandbox, env });
       outerSeatbelt = wrapper.platform === 'darwin';

@@ -30,6 +30,7 @@ import {
   type SeatsConfigurationErrorCode,
 } from '../board/seats-dispatch/seats-configuration';
 import type { OperatorWriteRoute } from './write-channel';
+import { hasInheritedZaiKey } from '../pi-host-probe';
 import { OperatorWriteRefusal } from './write-run';
 
 export const OPERATOR_SETTINGS_SEATS_PATH = '/api/v1/settings/seats' as const;
@@ -50,7 +51,7 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
   seat_override_instruction_invalid: { status: 422, next_action: 'Enter a single-line owner instruction between 1 and 280 characters.' },
   seat_pool_entry_invalid: { status: 422, next_action: CHOOSE_FROM_RANGES },
   pi_ultra_sandbox_required: { status: 422, next_action: 'Choose a different route, or launch on macOS or Linux.' },
-  pi_ultra_fleet_unsupported: { status: 422, next_action: 'Clear the seat fleet or choose a different route.' },
+  pi_ultra_fleet_unsupported: { status: 422, next_action: 'Use the built-in Z.ai explorer model with ZAI_API_KEY in the launch environment, clear the fleet, or choose a different route.' },
   seat_not_configured: { status: 422, next_action: 'Configure the seat in Settings before authorizing a route override.' },
   seat_id_invalid: { status: 422, next_action: 'Use a built-in seat id or a custom id matching ^worker-[a-z0-9][a-z0-9-]{0,30}$.' },
   seat_already_exists: { status: 409, next_action: 'Choose a new custom seat id, or update the existing seat.' },
@@ -77,7 +78,8 @@ export async function readSeatsSettings(env?: NodeJS.ProcessEnv): Promise<SeatsS
   const pool = readSeatPoolCache(env);
   const defaults = pool === null
     ? DEFAULT_SEATS_CONFIG
-    : resolveDefaultSeatsFromPool(pool.report, { enabledRuntimes: enabled_runtimes, overrides }).seats;
+    : resolveDefaultSeatsFromPool(pool.report, { enabledRuntimes: enabled_runtimes, overrides,
+      zaiEnvAuth: hasInheritedZaiKey(env) }).seats;
   const displayedSeats = has_stored_seats
     ? base_seats
     : base_seats['worker-deep'] !== null && defaults['worker-deep'] === null

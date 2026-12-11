@@ -33,9 +33,10 @@ import { SeatsConfigMigrationRequiredError } from '../../../core/board/seats-dis
 import { isRecord } from '../../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../../core/evidence/json-object-update';
 import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from '../../configuration/global-configuration';
-import { piProviderAuthStatus } from '../../pi-host-probe';
+import { hasInheritedZaiKey, piProviderAuthStatus } from '../../pi-host-probe';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../core/board/google-ai-ultra-models';
 import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv } from '../../pi-agent-dir';
+import { hasStagedPiUltraBearer } from './pi-ultra-launcher';
 import { runProcess } from '../../process-runner';
 import { resolveWindowsPathCommand } from '../../process-windows-launcher.mjs';
 import { HerdrCoreError, hcList } from '../../terminal/herdr-core';
@@ -464,12 +465,15 @@ export function collectSeatPoolSnapshot(env: NodeJS.ProcessEnv = process.env, in
   const which = (id: SeatRuntime) => resolveSeatRuntimeCommand(id, env);
   const piCommand = which('pi');
   const hostCanCheckAuth = env[NATIVE_PI_AGENT_DIR_ENV] === undefined;
+  const zaiEnvAuth = hasInheritedZaiKey(env);
   const pi: SeatPoolProbe = {
     ...emptySeatPoolProbe('pi', piCommand === null ? 'not_installed' : 'available'),
     platform: process.platform,
+    zaiEnvAuth,
     ...(piCommand === null ? {} : { piProviders: {
-      zai: hostCanCheckAuth ? zaiPiProvider(env) : 'unknown', magpie: magpiePiProvider(nativePiAgentEnv(env)),
-      [PI_GOOGLE_AI_ULTRA_PROVIDER]: hostCanCheckAuth ? googleAiUltraPiProvider(env) : 'unknown',
+      zai: hostCanCheckAuth ? zaiPiProvider(env) : (zaiEnvAuth ? 'available' : 'signed_out'),
+      magpie: magpiePiProvider(nativePiAgentEnv(env)),
+      [PI_GOOGLE_AI_ULTRA_PROVIDER]: hostCanCheckAuth ? googleAiUltraPiProvider(env) : (hasStagedPiUltraBearer(env) ? 'available' : 'unknown'),
     } }),
   };
   const commands = CATALOG_RUNTIMES.map(id => which(id) ?? '');
@@ -632,14 +636,14 @@ interface SeatPoolSelectionRequest {
   readonly audit: (previous: SeatConfigV1, next: SeatConfigV1) => void;
 }
 
-function selectPoolSettings(selection: SeatPoolSelectionRequest, current: SeatsConfiguration, platform: string) {
+function selectPoolSettings(selection: SeatPoolSelectionRequest, current: SeatsConfiguration, platform: string, zaiEnvAuth: boolean) {
   const { seat: id, selector } = selection;
   const entry = seatPoolSelection(id, selector, current.pool_overrides);
   if (entry === undefined) throw new SeatsConfigurationError('seat_pool_entry_invalid', `Choose a route in the ${id} seat pool.`);
   const base = getSeatConfig(current.base_seats, id);
   const previous = getSeatConfig(current.seats, id);
   if (base === null || previous === null) throw new SeatsConfigurationError('seat_not_configured', `Configure the ${id} seat before selecting a pool route.`);
-  const restriction = piUltraSeatRestriction({ ...entry, fleet: base.fleet }, platform);
+  const restriction = piUltraSeatRestriction({ ...entry, fleet: base.fleet }, { platform, zaiEnvAuth, piSubAgentModels: current.seats.pi_sub_agent_models });
   if (restriction !== null) throw new SeatsConfigurationError(restriction, SEAT_POOL_REASONS[restriction]);
   const route = { runtime: entry.runtime, model: entry.model, effort: entry.effort ?? null };
   applySeatOverrideToConfig(id, previous, route);
@@ -676,7 +680,7 @@ export async function applySeatsSettings(
   try {
     const selection = 'selection' in request ? request.selection : undefined;
     const current = selection === undefined ? undefined : readSeatsConfiguration(env);
-    const pool = selection === undefined ? undefined : selectPoolSettings(selection, current!, options.platform ?? process.platform);
+    const pool = selection === undefined ? undefined : selectPoolSettings(selection, current!, options.platform ?? process.platform, hasInheritedZaiKey(env));
     const requested = 'seats' in request ? request.seats : pool!.seats;
     const retired = retiredSeatModelField(requested);
     if (retired !== null) throw new SeatsConfigurationError('seat_model_retired', `The model at ${retired} is retired. Choose another model.`);

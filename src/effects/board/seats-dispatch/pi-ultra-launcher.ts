@@ -1,14 +1,15 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../core/board/google-ai-ultra-models';
+import { SEAT_POOL_REASONS } from '../../../core/board/seats-dispatch/seat-pool';
 import { PI_SEAT_BEARER_FILE } from '../../../core/security/seat-sandbox';
 import { shellQuote } from '../../../core/shell-quote';
 import { NATIVE_PI_AGENT_DIR_ENV } from '../../pi-agent-dir';
 import { resolvePiLaunchTarget, resolvePiPathTarget } from '../../pi-executable';
-import { runPiAsync } from '../../pi-host-probe';
+import { hasInheritedZaiKey, runPiAsync } from '../../pi-host-probe';
 import { repoHarnessHome } from '../../repo-harness-home';
 import { prepareSeatSandboxWrapper, resolveCanonicalSandboxPath, type PrepareSeatSandboxWrapperInput } from '../../runtime/seat-sandbox';
 
@@ -26,10 +27,33 @@ export interface PiUltraLaunchPlan {
   readonly sandbox: Omit<PrepareSeatSandboxWrapperInput, 'env'>;
   readonly agentDirectory: string;
   readonly piIndex: number;
+  readonly requiresZaiEnvAuth: boolean;
 }
 
 export function piUltraLaunchArgv(plan: PiUltraLaunchPlan, argv: readonly string[]): readonly string[] {
   return [process.execPath, fileURLToPath(import.meta.url), JSON.stringify(plan), ...argv];
+}
+
+function stagedPiUltraPaths(root: string) {
+  const bearerDirectory = join(root, 'bearer');
+  return { agent: join(root, 'agent'), bearerDirectory, bearerPath: join(bearerDirectory, PI_SEAT_BEARER_FILE) };
+}
+
+/** The launcher validates and replaces this file. Pool probes only inspect its metadata. */
+export function hasStagedPiUltraBearer(env: NodeJS.ProcessEnv): boolean {
+  const agent = env.PI_CODING_AGENT_DIR;
+  if (agent === undefined || !isAbsolute(agent)) return false;
+  const root = dirname(agent);
+  const paths = stagedPiUltraPaths(root);
+  if (paths.agent !== agent || !SEAT_DIRECTORY_NAME.test(basename(root))) return false;
+  try {
+    const bearer = lstatSync(paths.bearerPath, { throwIfNoEntry: false });
+    if (!bearer?.isFile() || bearer.size === 0 || (bearer.mode & 0o777) !== 0o600) return false;
+    const age = Date.now() - Math.floor(bearer.mtimeMs);
+    return age >= 0 && age < MINIMUM_TOKEN_LIFETIME_MS - TOKEN_LIFETIME_FLOOR_MS;
+  } catch {
+    return false;
+  }
 }
 
 function containsPath(parent: string, path: string): boolean {
@@ -103,6 +127,9 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
   } = {},
 ): Promise<number> {
   const { sandbox, piIndex } = plan;
+  if (plan.requiresZaiEnvAuth && !hasInheritedZaiKey(env)) {
+    throw new Error(`pi_ultra_fleet_unsupported: ${SEAT_POOL_REASONS.pi_ultra_fleet_unsupported}.`);
+  }
   const executable = argv[piIndex];
   if (executable === undefined || (executable !== 'pi' && (!isAbsolute(executable) || basename(executable) !== 'pi'))
     || argv[piIndex + 1] !== '--provider' || argv[piIndex + 2] !== PI_GOOGLE_AI_ULTRA_PROVIDER) {
@@ -125,13 +152,11 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
     const native = realpathSync(plan.agentDirectory);
     const authPath = join(native, 'auth.json');
     const nativeAuthFiles = [...new Set([authPath, realpathSync(authPath)])];
-    const agent = join(root, 'agent');
-    const bearerDirectory = join(root, 'bearer');
+    const { agent, bearerDirectory, bearerPath } = stagedPiUltraPaths(root);
     mkdirSync(agent, { mode: 0o700 });
     mkdirSync(bearerDirectory, { mode: 0o700 });
     const pending = join(bearerDirectory, 'pending');
     mkdirSync(pending, { mode: 0o700 });
-    const bearerPath = join(bearerDirectory, PI_SEAT_BEARER_FILE);
     const { resources, sessions } = scopedAgentFiles(agent, native);
     writeFileSync(join(agent, 'auth.json'), '{}\n', { flag: 'wx', mode: 0o400 });
     // Pi resolves a configured provider's !command key for each request, including after rotation.

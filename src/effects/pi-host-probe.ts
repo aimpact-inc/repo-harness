@@ -110,6 +110,11 @@ function cleanPiEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 const execFileAsync = promisify(execFile);
 
+/** A native-store sign-in is insufficient when Pi will run with an isolated credential store. */
+export function hasInheritedZaiKey(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.ZAI_API_KEY?.trim());
+}
+
 export interface RunPiAsyncOptions {
   readonly cwd?: string;
   readonly timeoutMs?: number;

@@ -186,6 +186,7 @@ function councilMemberRoute(
     const resolved = resolveCatalogRouteFromProbes(`council member ${member}`, candidates, options.probes, {
       enabledRuntimes: options.enabledRuntimes,
       routing: seats.routing,
+      piSubAgentModels: seats.pi_sub_agent_models,
     });
     if (resolved.status === 'resolved') return resolved.route;
     throw new SeatsCommandError('seat_provider_unavailable', resolved.reason);

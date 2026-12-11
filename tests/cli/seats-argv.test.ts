@@ -1813,7 +1813,8 @@ fi
       const link = join(state, `rh-pi-seat-${gone.pid!}-linked`);
       symlinkSync(native, link);
       writeFileSync(join(stale, "synthetic-bearer"), "synthetic-orphan");
-      const result = await runPiUltraSeat({ sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: scratch, repoRoot: repo, platform }, agentDirectory: native, piIndex: 1 }, argv, env, {
+      const result = await runPiUltraSeat({ sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: scratch, repoRoot: repo, platform },
+        agentDirectory: native, piIndex: 1, requiresZaiEnvAuth: false }, argv, env, {
         startSeat(command, args, options) {
           const agent = args.find(arg => arg.startsWith("PI_CODING_AGENT_DIR="))!.slice("PI_CODING_AGENT_DIR=".length);
           expect(args).toContain(`${NATIVE_PI_AGENT_DIR_ENV}=${native}`);
@@ -1908,10 +1909,68 @@ fi
 
   test("Google AI Ultra refuses a configured fleet before writing roles or starting Pi", () => {
     withHome({ ...PI_ULTRA_SEATS, "worker-neon": PI_ULTRA_WORKER_NEON }, home => {
-      const result = argv(home, "worker-neon", "--json");
+      const result = run({ HOME: home, ZAI_API_KEY: "" }, ["worker-neon", "--json"]);
       expect(result.status).toBe(1);
       expect(JSON.parse(result.stderr)).toMatchObject({ error: "pi_ultra_fleet_unsupported", message: SEAT_POOL_REASONS.pi_ultra_fleet_unsupported });
       expect(existsSync(join(home, ".repo-harness", "seats", "pi-fleet"))).toBe(false);
+    });
+  });
+
+  test("an Ultra worker accepts its built-in Z.ai explorer with an inherited key", () => {
+    const seats = { ...PI_ULTRA_SEATS, "worker-neon": PI_ULTRA_WORKER_NEON };
+    withHome(seats, home => {
+      const bin = join(home, ".quota-bin");
+      const packageDirectory = join(home, "pi-subagents");
+      mkdirSync(packageDirectory);
+      writeFileSync(join(packageDirectory, "package.json"), JSON.stringify({ name: "pi-subagents" }));
+      const packages = `User packages:\n  npm:pi-subagents\n    ${packageDirectory}`;
+      writeFileSync(join(bin, "pi"), `#!${process.execPath}\nif (process.argv[2] === 'list') console.log(${JSON.stringify(packages)});\n`, { mode: 0o755 });
+      const key = "synthetic-zai-key";
+      const { status, stdout, stderr } = run({ ...registryEnv(home), PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`, ZAI_API_KEY: key }, ["worker-neon", "--json"]);
+      expect(status, stderr).toBe(0);
+      expect(stdout).not.toContain(key);
+      const launch = JSON.parse(stdout);
+      expect(JSON.parse(launch.argv[2])).toMatchObject({ requiresZaiEnvAuth: true });
+      expect(launch.argv).toContain(packageDirectory);
+      const roles = launch.argv.find((arg: string) => arg.startsWith("PI_SUBAGENT_EXTRA_AGENT_DIRS=")).split("=", 2)[1];
+      expect(readFileSync(join(roles, "rh-explorer.md"), "utf8")).toContain(`model: ${JSON.stringify(PI_SUB_AGENT_DEFAULTS.explorer.model)}`);
+
+      const pi: SeatPoolProbe = { ...emptySeatPoolProbe("pi", "available"), platform: "darwin", zaiEnvAuth: true,
+        piProviders: { zai: "available", "google-ai-ultra": "available" } };
+      const configured = (probe: SeatPoolProbe, config = seats) => buildSeatPool(config, [probe], new Date().toISOString()).seats
+        .find(row => row.seat === "worker-neon")?.configured;
+      expect(configured(pi)).toMatchObject({ in_pool: true, reason: "available" });
+      expect(configured({ ...pi, zaiEnvAuth: false })).toMatchObject({ in_pool: false, reason: "pi_ultra_fleet_unsupported" });
+      expect(configured(pi, { ...seats, pi_sub_agent_models: { explorer: "zai/custom-model" } }))
+        .toMatchObject({ in_pool: false, reason: "pi_ultra_fleet_unsupported" });
+    });
+  });
+
+  test("an isolated Ultra pool uses its staged bearer and inherited Z.ai key without a native auth probe", () => {
+    withHome(undefined, home => {
+      const stagedRoot = join(home, ".repo-harness", "pi-seats", "rh-pi-seat-123-abcdef");
+      const agent = join(stagedRoot, "agent");
+      const bearer = join(stagedRoot, "bearer", "token.json");
+      mkdirSync(agent, { recursive: true });
+      mkdirSync(dirname(bearer), { recursive: true });
+      writeFileSync(bearer, "synthetic-ultra-bearer", { mode: 0o600 });
+      const bin = join(home, "bin");
+      mkdirSync(bin);
+      const probeLog = join(home, "unexpected-pi-probe");
+      writeFileSync(join(bin, "pi"), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(probeLog)}, 'unexpected auth check');\n`, { mode: 0o755 });
+      const env = { ...registryEnv(home), PATH: bin, PI_CODING_AGENT_DIR: agent,
+        [NATIVE_PI_AGENT_DIR_ENV]: join(home, ".pi", "agent"), ZAI_API_KEY: "synthetic-zai-key" };
+      const { probes } = collectSeatPoolSnapshot(env);
+      const pi = probes.find(probe => probe.id === "pi");
+      expect(pi).toMatchObject({ zaiEnvAuth: true, piProviders: { "google-ai-ultra": "available", zai: "available" } });
+      const defaults = resolveDefaultSeats(probes, { enabledRuntimes: ["pi"] });
+      for (const seat of ["worker-light", "gatekeeper-light"] as const) {
+        expect(defaults.resolved[seat]).toMatchObject({ status: "resolved", seat: { model: "google-ai-ultra/gemini-4-hydrogen" } });
+      }
+      utimesSync(bearer, 0, 0);
+      const stale = collectSeatPoolSnapshot({ ...env, ZAI_API_KEY: "" }).probes.find(probe => probe.id === "pi");
+      expect(stale).toMatchObject({ zaiEnvAuth: false, piProviders: { "google-ai-ultra": "unknown", zai: "signed_out" } });
+      expect(existsSync(probeLog)).toBe(false);
     });
   });
 
