@@ -195,7 +195,7 @@ sequenceDiagram
 
 按当前实现，压力顺序是：
 
-1. **`general-repo-access.ts` 的进程内快照缓存。** 上限是 `SNAPSHOT_TTL_MS = 5min`、`MAX_SNAPSHOT_CACHE_ENTRIES = 16`（`general-repo-access.ts:167-168`）。多个大仓交替访问时，快照命中率接近零，每次都全量 walk。
+1. **`general-repo-access` 的进程内快照缓存。** 上限是 `SNAPSHOT_TTL_MS = 5min`、`MAX_SNAPSHOT_CACHE_ENTRIES = 16`（`src/cli/mcp/general-repo-access/constants.ts:26-27`）。多个大仓交替访问时，快照命中率接近零，每次都全量 walk。
 2. **每个 stdio 客户端一个进程。** 客户端数量增长时，进程数和每个进程的快照缓存同比增长。
 
 ### 3.5 已知张力

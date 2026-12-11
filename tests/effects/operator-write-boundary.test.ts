@@ -32,8 +32,9 @@ import {
   OPERATOR_SETTINGS_SEAT_OVERRIDES_REVOKE_ROUTE,
   OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE,
 } from '../../src/effects/operator/seats-settings-route';
-import { OPERATOR_QUOTA_PATH } from '../../src/core/board/quota';
+import { OPERATOR_QUOTA_PATH } from '../../src/core/board/seats-dispatch/quota';
 import { OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE, OPERATOR_ADVISOR_MESSAGES_ROUTE, OPERATOR_ADVISOR_TRANSCRIPT_PATH } from '../../src/effects/operator/advisor-seat-route';
+import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE } from '../../src/effects/operator/environment-chat-route';
 
 /**
  * The inventory claim under test is "zero browser writes". Probing a
@@ -47,12 +48,13 @@ function writeRouteIds(routes: readonly OperatorRouteV1[]): readonly string[] {
 describe('operator structural write boundary', () => {
   test('declares only the admitted write routes and rejects every mutation verb even when mislabeled read-only', () => {
     const admittedWrites = [
+      'environment_chat_messages', 'environment_chat_abort',
       'advisor_seat_messages', 'advisor_boss_commands', 'settings_report_language_write',
-      'settings_antigravity_acp_install', 'settings_antigravity_acp_permissions', 'settings_antigravity_acp_tool_activity', 'settings_antigravity_acp_login',
       'repository_documentation_language_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
     ];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(admittedWrites);
+    expect(admittedWrites).toHaveLength(10);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const mutation: OperatorRouteV1 = { id: 'fake_write', method, pattern: '/api/v1/fleet/tasks/anything', write: false };
       expect(writeRouteIds([...OPERATOR_ROUTES, mutation])).toEqual([...admittedWrites, 'fake_write']);
@@ -81,6 +83,9 @@ describe('operator structural write boundary', () => {
       'dev_activity',
       'repositories',
       'setup',
+      'environment_chat_messages',
+      'environment_chat_abort',
+      'environment_chat',
       'bot_access',
       'tests',
       'board',
@@ -98,11 +103,6 @@ describe('operator structural write boundary', () => {
       'settings_agents',
       'settings_report_language',
       'settings_report_language_write',
-      'settings_antigravity_acp',
-      'settings_antigravity_acp_install',
-      'settings_antigravity_acp_permissions',
-      'settings_antigravity_acp_tool_activity',
-      'settings_antigravity_acp_login',
       'repository_documentation_language',
       'repository_documentation_language_write',
       'settings_agents_write',
@@ -126,6 +126,9 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'repositories')).toEqual({ id: 'repositories', method: 'GET', pattern: '/api/v1/repositories', write: false });
     expect(patterns.get('setup')).toBe(OPERATOR_SETUP_PATH);
     expect(OPERATOR_ROUTES.find(route => route.id === 'setup')).toEqual({ id: 'setup', method: 'GET', pattern: '/api/v1/setup', write: false });
+    expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_messages')).toEqual({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true });
+    expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_abort')).toEqual({ id: 'environment_chat_abort', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE.source, write: true });
+    expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat')).toEqual({ id: 'environment_chat', method: 'GET', pattern: OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.source, write: false });
     expect(patterns.get('bot_access')).toBe(OPERATOR_BOT_ACCESS_PATH);
     expect(OPERATOR_ROUTES.find(route => route.id === 'bot_access')).toEqual({ id: 'bot_access', method: 'GET', pattern: '/api/v1/bot-access', write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'tests')).toEqual({ id: 'tests', method: 'GET', pattern: OPERATOR_TESTS_ROUTE.source, write: false });

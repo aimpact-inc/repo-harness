@@ -24,12 +24,12 @@ import {
   type QuotaCacheEntryMeta,
   type QuotaReading,
   type QuotaReport,
-} from '../../core/board/quota';
-import { seatAccount, unavailableDefaultSeatReason } from '../../core/board/seat-routing';
+} from '../../core/board/seats-dispatch/quota';
+import { seatAccount, unavailableDefaultSeatReason } from '../../core/board/seats-dispatch/seat-routing';
 import { allSeatIds, getSeatConfig, seatHostId } from '../../core/board/seats-settings';
 import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv, type AgyProbe } from './seats-catalog';
-import { readSeatsConfiguration, resolveAgyInstallation, type SeatsConfiguration } from './seats-configuration';
-import { quotaProviderKey, readQuotaCache, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './quota-cache';
+import { readSeatsConfiguration, resolveAgyInstallation, type SeatsConfiguration } from './seats-dispatch/seats-configuration';
+import { quotaProviderKey, readQuotaCache, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './seats-dispatch/quota-cache';
 import { resolveWindowsLaunchTarget, resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 
 const CODEX_READ_TIMEOUT_MS = 20_000;
@@ -99,8 +99,8 @@ export async function readQuotaReport(
         : readAgyQuota(env, agyAccounts, agyEnabled, now, agyProbe),
   ]);
   const readings = [claude, codex, ...agy];
-  if (accounts.has('antigravity_acp')) {
-    readings.push(unknownQuotaReading('antigravity_acp', 'Pi provider quota is in-process only. Use /antigravity-acp quota in Pi.'));
+  if (accounts.has('google_ai_ultra')) {
+    readings.push(unknownQuotaReading('google_ai_ultra', 'no Google AI Ultra quota reader'));
   }
   if (accounts.has('gemini_app')) {
     readings.push(unknownQuotaReading('gemini_app', 'no Gemini App quota reader'));
@@ -118,8 +118,8 @@ export async function readQuotaReport(
       const account = agyAccounts[i]!;
       cacheMeta[account] = reuseAgy ? cachedAgy[i]!.meta : { fetched_at: fetchedAt, provider_key: agyKeys.get(account)! };
     }
-    if (accounts.has('antigravity_acp')) {
-      cacheMeta.antigravity_acp = { fetched_at: fetchedAt, provider_key: quotaProviderKey('antigravity_acp', env) };
+    if (accounts.has('google_ai_ultra')) {
+      cacheMeta.google_ai_ultra = { fetched_at: fetchedAt, provider_key: quotaProviderKey('google_ai_ultra', env) };
     }
     if (accounts.has('gemini_app')) {
       cacheMeta.gemini_app = { fetched_at: fetchedAt, provider_key: quotaProviderKey('gemini_app', env) };

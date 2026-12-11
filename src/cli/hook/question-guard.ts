@@ -3,7 +3,7 @@
  * so one owner wait cannot block asynchronous `hc` notices from other seats (#3466).
  */
 
-import { SEAT_ENV } from '../../core/board/seat-reset';
+import { SEAT_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import type { HookHandlerResult } from './handler-contract';
 import { payloadString, type HookPayload } from './hook-input';
 

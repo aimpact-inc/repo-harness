@@ -6,7 +6,7 @@ import { expectedOf, hostConfigPaths, hostConfigPathsAt, hostPathKey, observeFil
 import { ensureSelfIgnoringDirectory, isSelfIgnoreGuard, SELF_IGNORE_NAME } from '../../effects/self-ignoring-directory';
 import { antigravityAgentsDirHostPath, antigravitySkillsDirHostPath, canAdoptHostSymlink, openHostConfigGate, ownsPathEntry, piGlobalRulesHostPath, planFileRevert, planPathRevert, planPathRevertEntry, recordReleasedPathClaims, recoverRetiredPathWrites, rollbackHostConfigTransaction, type HostConfigAdoption, type HostConfigRevertEntry } from '../../effects/host-config/gate';
 import { snapshotHostConfigWrite, withHostConfigFileTransaction } from '../../effects/host-config/transaction-files';
-import { AGY_SEAT_AGENT_DIR_PATTERN } from '../../core/board/seat-launch';
+import { AGY_SEAT_AGENT_DIR_PATTERN } from '../../core/board/seats-dispatch/seat-launch';
 import { migrateCodexConfigRecords } from './codex-config-migration';
 import { migrateJsonConfigRecords, planJsonConfigMigration } from './json-config-migration';
 import { antigravityDirMatches, pathRecordIsCurrent, pathRecordKey, pathRecordsDigest, readPathRecords, readPathRecordSet, registerSupportedPathRecords, writePathRecords, type PathRecords } from '../../effects/host-config/path-records';
@@ -70,7 +70,7 @@ import { hashManagedTree } from '../../effects/managed-tree';
 import { readWorkflowPolicyDocument } from '../../effects/state/resolve-effective-state';
 import { POLICY_PATH } from '../../core/workflow/policy-schema';
 import { capabilitySourceModeOf } from '../../effects/architecture/capability-resolver';
-import { ownedPiPackages, piPackagePresent, piPackageRemoval, planPiAntigravityPackage, planPiPackage, recordedPiPackages, removePiPackage, type PiPackageStep } from './pi-package';
+import { ownedPiPackages, piPackagePresent, piPackageRemoval, planPiPackage, recordedPiPackages, removePiPackage, type PiPackageStep } from './pi-package';
 import { piExecutable } from '../../effects/pi-executable';
 import { loadSkillSurfaceCatalog } from '../../core/skill-surface/bundled-catalog';
 import { version as PACKAGE_VERSION } from '../../../package.json';
@@ -164,7 +164,6 @@ export interface InstallHostTransaction {
 export interface InstallPlan {
   readonly hosts: typeof INSTALL_HOSTS;
   readonly pi_package: PiPackageStep;
-  readonly pi_antigravity_package: PiPackageStep;
   readonly skill_projections: ReturnType<typeof expectedSkillProjections>;
   readonly protocol: typeof INSTALL_STATE_PROTOCOL;
   readonly selection: PluginSelection;
@@ -1788,7 +1787,6 @@ export function planInstallSelection(
   return {
     hosts: INSTALL_HOSTS,
     pi_package: planPiPackage(packageRoot, resolved.run.includes('pi'), env),
-    pi_antigravity_package: planPiAntigravityPackage(resolved.run.includes('pi'), env),
     skill_projections: expectedSkillProjections(loadSkillSurfaceCatalog(), packageRoot, requireHome(env), resolved.run, env, profile),
     protocol: INSTALL_STATE_PROTOCOL,
     selection,

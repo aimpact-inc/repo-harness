@@ -4,7 +4,7 @@ import { startDevActivityCollector } from '../dev-activity/collector';
 import { decodeDevActivitySnapshot, unavailableDevActivitySnapshot } from '../../core/dev-activity/decode';
 import { architecturePullRequestsSource } from '../../core/dev-activity/architecture';
 import type { DevActivitySnapshotV2 } from '../../core/dev-activity/types';
-import { startSetupCollector } from '../setup/collector';
+import { collectSetupSnapshot, runSetupProcess, startSetupCollector } from '../setup/collector';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../core/setup/decode';
 import type { SetupSnapshotV2 } from '../../core/setup/types';
 import { startBotAccessCollector, type BotAccessCacheV1 } from './bot-access';
@@ -25,17 +25,18 @@ import { decodeRuntimeOverlay, unavailableRuntimeOverlay, type RuntimeOverlay } 
 import { ARCHITECTURE_FAILURES, parseArchitectureRequest, decodeArchitectureModuleIndex, decodeArchitectureModuleDetail, decodeArchitectureRefactorDecisions, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
 import { ARCHITECTURE_HISTORY_TIMEOUT_MS, decodeArchitectureHistoryPage } from '../architecture/architecture-read';
 export { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
-import { decodeQuotaReport, OPERATOR_QUOTA_PATH } from '../../core/board/quota';
+import { decodeQuotaReport, OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../board/quota';
 import { startBoardObserver, type BoardFactsCache, type BoardObserverOptions, type BoardObserverReads } from './board-observer';
 import { BoardReadError, readRepositoryAdvisorTranscript, type BoardReadInput } from './board-read';
 import { ADVISOR_SEAT_REFUSALS, OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE, OPERATOR_ADVISOR_MESSAGES_ROUTE, OPERATOR_ADVISOR_TRANSCRIPT_PATH, advisorBossCommandWriteRoute, advisorSeatWriteRoute } from './advisor-seat-route';
-import { decodeAdvisorSeatRequest, decodeAdvisorSeatTranscript } from '../../core/board/advisor-seat';
+import { decodeAdvisorSeatRequest, decodeAdvisorSeatTranscript } from '../../core/board/seats-dispatch/advisor-seat';
 import { startNotifyCollector, type NotifyCacheV1 } from './notify-collector';
 import { readOperatorRepositories } from './repositories';
 import type { OperatorRepositoriesV1 } from '../../core/operator/repositories';
 import { sha256Hex } from '../../core/evidence/sha256';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { fileURLToPath } from 'node:url';
 import { reapOrphanedProcessGroups } from '../process-group-registry';
 import { createBoundedTaskReadHandler, OPERATOR_READ_ONLY_GIT_ENVIRONMENT, repositoryWorkerEnvironment } from './supervised-read-process';
 import { architectureStatus, assertCollectionOption, assertLoopbackHost, assertPort, errorBody, expectedRequestAuthority, jsonHeaders, OperatorServerError, OPERATOR_SERVICE_NAME, sendJson, sendRefusal } from './http-helpers';
@@ -44,13 +45,15 @@ import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute 
 import { AGENTS_CONFIGURATION_FAILURES, OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSettingsWriteRoute, readAgentsSettings } from './agents-settings-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, requireLanguageSettings, readDocumentationLanguage, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 export type { OperatorLanguageSettingsAdapter } from './language-settings-route';
-import {
-  OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH, OPERATOR_SETTINGS_ANTIGRAVITY_ACP_INSTALL_ROUTE,
-  OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PERMISSIONS_ROUTE, OPERATOR_SETTINGS_ANTIGRAVITY_ACP_LOGIN_ROUTE,
-  OPERATOR_SETTINGS_ANTIGRAVITY_ACP_TOOL_ACTIVITY_ROUTE,
-} from '../../core/operator/antigravity-acp';
-import { antigravityAcpWriteRoutes, readAntigravityAcpStatus, type OperatorAntigravityAcpAdapter } from './antigravity-acp-route';
 import { OperatorWriteRefusal } from './write-run';
+import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
+import {
+  ENVIRONMENT_CHAT_REFUSALS, OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE,
+  environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute,
+} from './environment-chat-route';
+import type { EnvironmentChatToolPorts } from './environment-chat-tools';
+import { readAgentsConfiguration } from '../configuration/agents-configuration';
+import { readRepoHarnessRegistrySnapshot } from '../repo-registry';
 import {
   OPERATOR_SETTINGS_SEATS_PATH,
   OPERATOR_SETTINGS_SEATS_ROUTE,
@@ -64,9 +67,9 @@ import {
   seatOverridesWriteRoute,
   seatsSettingsWriteRoute,
 } from './seats-settings-route';
-import { SeatsConfigurationError, readSeatsConfigurationAsync } from '../board/seats-configuration';
+import { SeatsConfigurationError, readSeatsConfigurationAsync } from '../board/seats-dispatch/seats-configuration';
 import { AgentsConfigurationError } from '../configuration/agents-configuration';
-import type { AgentRuntimesCacheV1 } from '../../core/board/agents-settings';
+import type { AgentRuntimesCacheV1 } from '../../core/board/seats-dispatch/agents-settings';
 import {
   ARCHITECTURE_MAP_UNAVAILABLE, BOARD_PARENTS_UNAVAILABLE, BOARD_UNAVAILABLE, DOCS_READ_REFUSALS, DOCS_UNAVAILABLE, EXECUTION_UNAVAILABLE,
   OPERATOR_ADOPT_ACTION, OPERATOR_REGISTRY_ACTION, TASK_MESSAGES_REFUSALS, TESTS_UNAVAILABLE,
@@ -124,6 +127,10 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'dev_activity', method: 'GET', pattern: OPERATOR_DEV_ACTIVITY_PATH, write: false }),
   Object.freeze({ id: 'repositories', method: 'GET', pattern: OPERATOR_REPOSITORIES_PATH, write: false }),
   Object.freeze({ id: 'setup', method: 'GET', pattern: OPERATOR_SETUP_PATH, write: false }),
+  // The environment chat (G40): one OAR session that repairs the local agent environment with the served rh tools only.
+  Object.freeze({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true }),
+  Object.freeze({ id: 'environment_chat_abort', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE.source, write: true }),
+  Object.freeze({ id: 'environment_chat', method: 'GET', pattern: OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.source, write: false }),
   Object.freeze({ id: 'bot_access', method: 'GET', pattern: OPERATOR_BOT_ACCESS_PATH, write: false }),
   Object.freeze({ id: 'tests', method: 'GET', pattern: OPERATOR_TESTS_ROUTE.source, write: false }),
   Object.freeze({ id: 'board', method: 'GET', pattern: OPERATOR_BOARD_ROUTE.source, write: false }),
@@ -143,11 +150,6 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'settings_agents', method: 'GET', pattern: OPERATOR_SETTINGS_AGENTS_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language', method: 'GET', pattern: OPERATOR_REPORT_LANGUAGE_PATH, write: false }),
   Object.freeze({ id: 'settings_report_language_write', method: 'POST', pattern: OPERATOR_REPORT_LANGUAGE_ROUTE.source, write: true }),
-  Object.freeze({ id: 'settings_antigravity_acp', method: 'GET', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH, write: false }),
-  Object.freeze({ id: 'settings_antigravity_acp_install', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_INSTALL_ROUTE.source, write: true }),
-  Object.freeze({ id: 'settings_antigravity_acp_permissions', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PERMISSIONS_ROUTE.source, write: true }),
-  Object.freeze({ id: 'settings_antigravity_acp_tool_activity', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_TOOL_ACTIVITY_ROUTE.source, write: true }),
-  Object.freeze({ id: 'settings_antigravity_acp_login', method: 'POST', pattern: OPERATOR_SETTINGS_ANTIGRAVITY_ACP_LOGIN_ROUTE.source, write: true }),
   Object.freeze({ id: 'repository_documentation_language', method: 'GET', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: false }),
   Object.freeze({ id: 'repository_documentation_language_write', method: 'POST', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: true }),
   // The first write route: it changes only the host config's `agents` section.
@@ -171,7 +173,6 @@ export type OperatorServerHost = '127.0.0.1' | '::1';
 
 export interface OperatorServerOptions {
   readonly language_settings?: OperatorLanguageSettingsAdapter;
-  readonly antigravity_acp?: OperatorAntigravityAcpAdapter;
   /** Cache read only. Observation lifecycle runs outside the HTTP request. */
   readonly read_runtime_status?: () => RuntimeOverlay;
   readonly runtime_status_config?: string;
@@ -236,6 +237,30 @@ export interface OperatorServerOptions {
   readonly route_inventory?: readonly OperatorRouteV1[];
   /** Agent runtime probe cache reader. GET and POST settings read only this cache; neither probes. */
   readonly read_agent_runtimes?: () => AgentRuntimesCacheV1;
+  /** The environment chat ports. Production opens claude and runs the setup check and the rh CLI; only tests inject others. */
+  readonly environment_chat?: {
+    readonly runtime?: EnvironmentChatRuntimePort;
+    readonly tools?: EnvironmentChatToolPorts;
+    readonly home?: string;
+  };
+}
+
+const ENVIRONMENT_CHAT_CLI_ENTRY = fileURLToPath(new URL('../../cli/index.ts', import.meta.url));
+const ENVIRONMENT_CHAT_REPAIR_TIMEOUT_MS = 5 * 60_000;
+
+/** The production tool ports: the setup collector's child, the rh CLI with fixed argv, and the registry roots. */
+function environmentChatToolPorts(env: NodeJS.ProcessEnv | undefined): EnvironmentChatToolPorts {
+  const childEnv = env ?? process.env;
+  return {
+    check: async (signal) => {
+      const outcome = await collectSetupSnapshot({ env: childEnv, signal });
+      return outcome.ok ? { ok: true, snapshot: outcome.snapshot } : { ok: false };
+    },
+    run_rh: async (argv, signal) => (await runSetupProcess([ENVIRONMENT_CHAT_CLI_ENTRY, ...argv], {
+      cwd: childEnv.HOME ?? process.cwd(), env: childEnv, timeout_ms: ENVIRONMENT_CHAT_REPAIR_TIMEOUT_MS, signal, service: 'environment-chat',
+    })).ok,
+    code_roots: () => readRepoHarnessRegistrySnapshot({ env: childEnv }).repos.map(repo => repo.path),
+  };
 }
 
 export interface OperatorServerHandle {
@@ -396,11 +421,29 @@ export async function startOperatorServer(
   // the production binding with the same id, so a test serves its own handler
   // behind the production inventory entry.
   const injectedWriteRoutes = options.write_routes ?? [];
+  // The host starts on the first chat request, so a server that serves no chat opens no session and writes no chat state.
+  let environmentChat: EnvironmentChatHost | null = null;
+  const environmentChatHost = (): EnvironmentChatHost => {
+    environmentChat ??= createEnvironmentChatHost({
+      env: options.env,
+      home: options.environment_chat?.home,
+      runtime: options.environment_chat?.runtime ?? claudeEnvironmentChatRuntime,
+      tools: options.environment_chat?.tools ?? environmentChatToolPorts(options.env),
+      after_recheck: () => setup?.wake(),
+    });
+    return environmentChat;
+  };
+  const readSetupCache = (): SetupSnapshotV2 => decodeSetupSnapshot((options.read_setup ?? setup?.read ?? unavailableSetupSnapshot)());
   const writeRoutes = [
     agentsSettingsWriteRoute(readAgentRuntimes, options.env),
+    environmentChatMessagesWriteRoute({
+      host: environmentChatHost,
+      enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
+      read_setup: readSetupCache,
+    }),
+    environmentChatAbortWriteRoute({ host: environmentChatHost }),
     reportingLanguageWriteRoute(options.language_settings),
     documentationLanguageWriteRoute(options.env, options.language_settings),
-    ...antigravityAcpWriteRoutes(options.antigravity_acp),
     seatsSettingsWriteRoute(options.env),
     seatOverridesWriteRoute(options.env),
     seatOverridesRevokeWriteRoute(options.env),
@@ -609,19 +652,27 @@ export async function startOperatorServer(
       return;
     }
 
-    if (pathname === OPERATOR_SETTINGS_ANTIGRAVITY_ACP_PATH) {
+    const environmentChatSession = OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.exec(pathname);
+    if (environmentChatSession !== null) {
       if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Antigravity ACP settings accept no query selectors.'), headOnly);
+        sendRefusal(request, response, 400, errorBody('invalid_request', 'The environment chat view accepts no query selectors.'), headOnly);
         return;
       }
-      try {
-        sendJson(response, 200, await readAntigravityAcpStatus(options.antigravity_acp), headOnly);
-      } catch (error) {
-        if (!(error instanceof OperatorWriteRefusal)) throw error;
-        sendRefusal(request, response, error.status, errorBody(error.code, error.message, error.next_action), headOnly);
+      if (closed) {
+        const refusal = ENVIRONMENT_CHAT_REFUSALS.runtime_unavailable;
+        sendRefusal(request, response, refusal.status, errorBody('runtime_unavailable', refusal.message, refusal.next_action), headOnly);
+        return;
       }
+      const view = environmentChatHost().view(environmentChatSession[1]!);
+      if (view === null) {
+        const refusal = ENVIRONMENT_CHAT_REFUSALS.session_not_found;
+        sendRefusal(request, response, refusal.status, errorBody('session_not_found', refusal.message, refusal.next_action), headOnly);
+        return;
+      }
+      sendJson(response, 200, view, headOnly);
       return;
     }
+
 
     const documentationLanguage = OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.exec(pathname);
     if (pathname === OPERATOR_REPORT_LANGUAGE_PATH || documentationLanguage !== null) {
@@ -1067,7 +1118,7 @@ export async function startOperatorServer(
     closed = true;
     runtimeService?.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), diagramRenderer?.close(), tests?.close(), execution?.close(), architectureMap?.close()]);
+      await Promise.all([boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), diagramRenderer?.close(), tests?.close(), execution?.close(), architectureMap?.close(), environmentChat?.close()]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

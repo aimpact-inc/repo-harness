@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { installEvents } from '../src/cli/commands/events-actions';
 import type { AppHookConfig } from '../src/core/publication/publication-writes';
 import * as appHookPublication from '../src/effects/publication/app-hook-config';
-import { validateBotEventEnvelope } from '../src/core/board/autopilot-tick-delivery';
+import { validateBotEventEnvelope } from '../src/core/board/seats-dispatch/autopilot-tick-delivery';
 
 const ROOT = join(import.meta.dir, '..');
 const { default: worker } = await import(join(ROOT, 'assets/herdr/github-events/worker.mjs'));

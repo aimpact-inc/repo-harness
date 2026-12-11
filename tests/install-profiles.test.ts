@@ -54,7 +54,7 @@ import { buildProgram } from '../src/cli/index';
 import { assertCommandRunsInEnvironment, RemoteOnlyCommandError } from '../src/cli/installer/command-environment';
 import { CANDIDATE_RECONCILE_STEP, type GlobalRuntimeOptions, type GlobalRuntimeResult } from '../src/cli/commands/global-runtime';
 import { CandidateRequestProtocolRetiredError, parseCandidateRequest } from '../src/cli/commands/candidate-reconciliation';
-import { PI_ANTIGRAVITY_SOURCE, PI_ANTIGRAVITY_VERSION, installPiAntigravityPackage, installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
+import { adoptPiPackage, installPiPackage, ownedPiPackages } from '../src/cli/installer/pi-package';
 import { adapterCodegraphGateHosts, assertCodegraphRetirementGate, inspectHostCodegraphRetirement, migrateInstallState, recordFreshHostCodegraphMarkers, runtimeCodegraphGateHosts } from '../src/cli/installer/install-state-migration';
 import { configurationReceiptPath } from '../src/cli/installer/configuration-ownership';
 import { withHostConfigFileTransaction } from '../src/effects/host-config/transaction-files';
@@ -133,16 +133,8 @@ function withPi(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
       "const settings = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}; const packages = settings.packages ?? [];",
       "const save = (next) => { mkdirSync(dir, { recursive: true }); writeFileSync(file, JSON.stringify({ ...settings, packages: next }, null, 2) + '\\n'); };",
       "const [command, source] = process.argv.slice(2);",
-      `const providerSource = ${JSON.stringify(PI_ANTIGRAVITY_SOURCE)};`,
-      "const provider = join(dir, 'npm/node_modules/pi-antigravity-acp-provider');",
-      "if (command === 'list') { if (packages.length) { console.log('User packages:'); for (const entry of packages) { console.log('  ' + entry); if (entry === providerSource && existsSync(provider)) console.log('    ' + provider); } } else console.log('No packages installed.'); }",
-      `else if (command === 'install') {
-        if (source === providerSource) {
-          mkdirSync(provider, { recursive: true });
-          writeFileSync(join(provider, 'package.json'), ${JSON.stringify(JSON.stringify({ name: 'pi-antigravity-acp-provider', version: PI_ANTIGRAVITY_VERSION }))});
-        }
-        save([...packages, source.startsWith('npm:') ? source : relative(dir, resolve(source))]);
-      }`,
+      "if (command === 'list') { if (packages.length) { console.log('User packages:'); for (const entry of packages) console.log('  ' + entry); } else console.log('No packages installed.'); }",
+      "else if (command === 'install') save([...packages, source.startsWith('npm:') ? source : relative(dir, resolve(source))]);",
       "else if (command === 'remove') save(packages.filter((entry) => resolve(dir, entry) !== resolve(source)));",
       "else if (command === '--version') console.log('1.4.0');",
       '',
@@ -2943,15 +2935,16 @@ describe('skill projection ownership', () => {
     }));
   }
 
-  test('switching away from Pi removes the provider entry it installed and leaves a user version', () => withHome(base => {
+  test('switching away from Pi removes the npm entry it records and leaves a user version', () => withHome(base => {
     const env = withPi(base);
     recordPluginSelection(env, ['pi']);
-    expect(installPiAntigravityPackage(true, env).created).toBe(true);
+    const recorded = 'npm:pi-antigravity-acp-provider@0.1.23';
     const settings = join(env.HOME!, '.pi/agent/settings.json');
     const userSource = 'npm:pi-antigravity-acp-provider@0.0.1';
-    writePath(settings, JSON.stringify({ packages: [PI_ANTIGRAVITY_SOURCE, userSource] }));
+    writePath(settings, JSON.stringify({ packages: [recorded, userSource] }));
+    adoptPiPackage(recorded, env);
     const transaction = beginInstallHostTransaction(installProfileTransactionPaths(env), env);
-    expect(prepareInstallSelectionSwitch([], env, transaction.backup_root, 'local')).toContain(PI_ANTIGRAVITY_SOURCE);
+    expect(prepareInstallSelectionSwitch([], env, transaction.backup_root, 'local')).toContain(recorded);
     commitInstallHostTransaction(transaction);
     expect(JSON.parse(readFileSync(settings, 'utf8')).packages).toEqual([userSource]);
     expect(ownedPiPackages(env)).toEqual([]);

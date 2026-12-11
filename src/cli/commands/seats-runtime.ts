@@ -3,13 +3,12 @@ import { existsSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
 import { join } from 'path';
-import { isPiAntigravityAcpModel } from '../../core/board/antigravity-acp-models';
 import {
   decodeEffectiveSeats,
   decodeEffectiveSeatsWithBase,
   effectiveSeatsInvalidMessage,
   type SeatOverridesV1,
-} from '../../core/board/seat-overrides';
+} from '../../core/board/seats-dispatch/seat-overrides';
 import {
   AGY_READONLY_SEAT_TOOLS,
   ALLOWED_SEAT_FLEET_ROLES,
@@ -27,20 +26,19 @@ import {
   type SeatId,
   type SeatsConfigV1,
 } from '../../core/board/seats-settings';
-import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
+import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
 import { resolveCatalogRoute } from '../../core/board/model-catalog';
-import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, resolveCatalogRouteFromProbes, resolveDefaultSeats, type SeatPoolProbe, type UnavailableDefaultSeats } from '../../core/board/seat-pool';
-import { claudeReserved, effectiveGatekeeper, effectiveSeatConfig, seatAccount, seatAccountQuotas, seatState, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seat-routing';
-import { type QuotaAccount } from '../../core/board/quota';
+import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, resolveCatalogRouteFromProbes, resolveDefaultSeats, type SeatPoolProbe, type UnavailableDefaultSeats } from '../../core/board/seats-dispatch/seat-pool';
+import { claudeReserved, effectiveGatekeeper, effectiveSeatConfig, seatAccount, seatAccountQuotas, seatState, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
+import { type QuotaAccount } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../../effects/board/quota';
 import { readGlobalConfiguration } from '../../effects/configuration/global-configuration';
-import { piAntigravityPackages } from '../../effects/pi-host-probe';
 import { bunGlobalPackageRoot } from '../installer/skill-projection';
-import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seat-reset';
+import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { isRecord } from '../../core/evidence/is-record';
-import { type CouncilMember } from '../../core/board/planner-consult';
+import { type CouncilMember } from '../../core/board/seats-dispatch/planner-consult';
 import { type AgyProbe } from '../../effects/board/seats-catalog';
-import { collectSeatPoolSnapshot, enabledRuntimesOf, probeAgySeat, SeatsConfigurationError, type SeatsConfiguration } from '../../effects/board/seats-configuration';
+import { collectSeatPoolSnapshot, enabledRuntimesOf, probeAgySeat, SeatsConfigurationError, type SeatsConfiguration } from '../../effects/board/seats-dispatch/seats-configuration';
 import { checkAntigravityHooks } from '../installer/targets/antigravity';
 import { resolveAntigravityRepository } from '../hook/host-adapter';
 import { EDIT_GUARD_SCOPE_SECTION } from '../hook/session-context';
@@ -151,29 +149,15 @@ export function installedPiExtension(env: NodeJS.ProcessEnv): string {
 
 /**
  * The installed Pi provider extension path for isolated `--no-extensions` review seats (#4031).
- * Magpie lives at `<agentDir>/extensions/magpie.ts`; `pi-antigravity-acp-provider` loads from its installed package path.
+ * Magpie lives at `<agentDir>/extensions/magpie.ts`. Pi ships `google-ai-ultra` itself, so that route needs no extension.
  */
-export function installedPiProviderExtension(
-  model: string | null,
-  env: NodeJS.ProcessEnv,
-  cachedAntigravityPath?: string | null,
-): string | undefined {
+export function installedPiProviderExtension(model: string | null, env: NodeJS.ProcessEnv): string | undefined {
   if (model === null) return undefined;
   if (model.startsWith('magpie/')) {
     const agentDirectory = env.PI_CODING_AGENT_DIR || join(env.HOME ?? homedir(), '.pi', 'agent');
     const extensionPath = join(agentDirectory, MAGPIE_EXTENSION_PATH);
     try {
       return lstatSync(extensionPath, { throwIfNoEntry: false })?.isFile() === true ? extensionPath : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  if (isPiAntigravityAcpModel(model)) {
-    if (cachedAntigravityPath !== undefined) return cachedAntigravityPath ?? undefined;
-    const { HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA } = env;
-    try {
-      return piAntigravityPackages({ HOME, USERPROFILE, PATH, Path, PATHEXT, PI_CODING_AGENT_DIR, LOCALAPPDATA, APPDATA })
-        .find(entry => entry.installed)?.installedPath ?? undefined;
     } catch {
       return undefined;
     }
@@ -193,7 +177,7 @@ function councilMemberRoute(
 ) {
   const runtime = seats.council?.runtime;
   const nativeRoute = resolveCatalogRoute(member, 'native');
-  const piRoute = resolveCatalogRoute(member, 'antigravity-acp') ?? resolveCatalogRoute(member, 'magpie');
+  const piRoute = resolveCatalogRoute(member, 'google-ai-ultra') ?? resolveCatalogRoute(member, 'magpie');
   if (runtime === 'pi' && piRoute?.runtime === 'pi') return piRoute;
   if (seats.council === null && options?.probes !== undefined) {
     const candidates = [nativeRoute, piRoute].filter((route): route is NonNullable<typeof route> => route !== null);
@@ -230,7 +214,6 @@ export function configuredSeats(
   env: NodeJS.ProcessEnv,
   providedProbes?: readonly SeatPoolProbe[],
   providedAgyProbe?: AgyProbe,
-  providedPiAntigravityPath?: string | null,
 ): {
   revision: string;
   config: Record<string, unknown>;
@@ -242,7 +225,6 @@ export function configuredSeats(
   unavailable_defaults: UnavailableDefaultSeats;
   probes?: readonly SeatPoolProbe[];
   agy_probe?: AgyProbe;
-  pi_antigravity_path?: string | null;
 } {
   let config: Record<string, unknown>;
   let revision: string;
@@ -256,7 +238,6 @@ export function configuredSeats(
         pool_overrides: resolved.pool_overrides, enabled_runtimes, unavailable_defaults: EMPTY_UNAVAILABLE_DEFAULTS,
         ...(providedProbes === undefined ? {} : { probes: providedProbes }),
         ...(providedAgyProbe === undefined ? {} : { agy_probe: providedAgyProbe }),
-        ...(providedPiAntigravityPath === undefined ? {} : { pi_antigravity_path: providedPiAntigravityPath }),
       };
     }
     const { overrides: activeOverrides } = decodeEffectiveSeats(config);
@@ -265,16 +246,14 @@ export function configuredSeats(
       : {
         probes: providedProbes,
         ...(providedAgyProbe === undefined ? {} : { agy_probe: providedAgyProbe }),
-        ...(providedPiAntigravityPath === undefined ? {} : { pi_antigravity_path: providedPiAntigravityPath }),
       };
     const defaults = resolveDefaultSeats(snapshot.probes, { enabledRuntimes: enabled_runtimes, overrides: activeOverrides });
-    const resolved = decodeEffectiveSeatsWithBase(config, defaults.seats, false, DEFAULT_SEATS_CONFIG);
+    const resolved = decodeEffectiveSeatsWithBase(config, defaults.seats, DEFAULT_SEATS_CONFIG);
     return {
       revision, config, seats: resolved.seats, base_seats: resolved.base_seats, overrides: resolved.overrides,
       pool_overrides: resolved.pool_overrides, enabled_runtimes, unavailable_defaults: defaults.unavailable,
       probes: snapshot.probes,
       ...(snapshot.agy_probe === undefined ? {} : { agy_probe: snapshot.agy_probe }),
-      ...(snapshot.pi_antigravity_path === undefined ? {} : { pi_antigravity_path: snapshot.pi_antigravity_path }),
     };
   } catch (error) {
     if (error instanceof SeatsConfigMigrationRequiredError || error instanceof AgySeatSettingsError || error instanceof SeatsConfigurationError) throw error;

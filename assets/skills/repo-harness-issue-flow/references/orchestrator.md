@@ -308,7 +308,7 @@ when weekly remaining quota is at or above
 own threshold. Only in Claude hyper does a Claude `advisor` take its config
 entry; in every other Claude mode it uses `opus` high. Claude hyper changes no
 worker route and not the `orchestrator` entry. Native `agy` and Pi
-`antigravity-acp/` advisors keep their configured model and effort. A seat takes a new
+`google-ai-ultra/` advisors keep their configured model and effort. A seat takes a new
 model only at a tier-2 reset (`/clear` on Claude, `/new` on Pi), where
 `seats reset` relaunches from argv. To decline an open advisor reset request,
 run `rh seats reset advisor --no-reset`. For a handoff reply, add
@@ -339,7 +339,7 @@ Routing excludes exhausted accounts, reserved Claude seats, and accounts whose
 Eligible seats rank by quota state (`surplus` > `normal` > `tight`), subtracting
 running busy workers per account, then weekly `pace` ascending, then configured
 order. Accounts with no quota data (unmetered Flash APIs such as GLM or DeepSeek,
-then `unknown` accounts such as `antigravity-acp`) rank in fixed tiers below
+then `unknown` accounts such as `google_ai_ultra`) rank in fixed tiers below
 known metered accounts. Claude in saving mode or exhausted is reserved for
 `advisor` and `orchestrator`; routing skips `worker-opus` and ranks the
 remaining eligible seats. `frontend` waits for an eligible Claude or Neon seat.
@@ -368,11 +368,10 @@ ranks below `surplus` and `normal` and does not reserve Claude.
 
 Claude seats use `claude`; native `codex` and `pi` `magpie/codex/*` seats use
 `chatgpt`. Native `agy` seats use `agy_gemini` or `agy_other`. Pi
-`antigravity-acp/*` seats use `antigravity_acp`. Run `/antigravity-acp quota` in
-Pi to read that account. The provider also exposes `antigravity-acp:quota:request`
-in process. `rh quota` reports `unknown` for ACP. Dispatch can select unmetered
+`google-ai-ultra/*` seats use `google_ai_ultra`; `rh quota` has no reader for
+it and reports `unknown`. Dispatch can select unmetered
 Flash API seats or `unknown` accounts below known metered accounts. Direct native
-`agy` and ACP launches do not reserve unknown quota. Flash API `worker-light` and
+`agy` and `google-ai-ultra` launches do not reserve unknown quota. Flash API `worker-light` and
 `gatekeeper-fallback` seats have no account reading. Put the route line in the
 `Dispatch reading:` line of each claim.
 
@@ -562,7 +561,7 @@ the board. It holds no state of its own, so it cannot drift from the board.
   an open point, post it as a `scope change` or `decision` comment and
   send the URL.
 - **Rebuild.** At session start, and when the queue is empty after a
-  seat reset (`transcript_bytes >= 32 MiB` or `rh seats handoff`), run three
+  seat reset (the transcript size bound or `rh seats handoff`), run three
   commands for each open batch parent:
   - `rh board read --parent <n> --json`: recover any pending Board
     `advisor_plan` and `decisions` comments on the parent thread alongside the
@@ -666,7 +665,7 @@ auto-pilot is enabled, §9.4 sets the merge bar and non-blocking parking rules.
   - Hard owner boundaries fail closed (`autopilot_park_required`). Only
     explicit I1 (`touches:credentials`, `paths === null`,
     `src/core/security/**`, `src/effects/evidence/secret-env.ts`), I2
-    (`src/effects/host-config/gate.ts`, `src/cli/installer/uninstall.ts`,
+    (`src/effects/host-config/gate.ts`, `src/effects/host-config/gate/**`, `src/cli/installer/uninstall.ts`,
     `scripts/ship-worktrees.sh`, `src/effects/state/coordination-worktree-topology.ts`), and production
     release/deployment paths (`scripts/release-owner-steps.sh`,
     `deploy/sql/**`) require owner parking. Other

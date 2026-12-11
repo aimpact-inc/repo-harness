@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { defaultCouncilPlanPath, parseCouncilMembers } from '../src/core/board/planner-consult';
-import { runCouncilConsult } from '../src/effects/board/planner-consult';
+import { defaultCouncilPlanPath, parseCouncilMembers } from '../src/core/board/seats-dispatch/planner-consult';
+import { runCouncilConsult } from '../src/effects/board/seats-dispatch/planner-consult';
 import { initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 
 let scratch: string;
@@ -51,7 +51,7 @@ test('opens council tabs for fable and carbon in canonical scratch directory and
   const outputDir = `${repo}-outside`;
   mkdirSync(outputDir);
   symlinkSync(outputDir, outputAlias, 'dir');
-  const ports = councilPorts({ fable: { runtime: 'claude', model: 'fable' }, carbon: { runtime: 'pi', model: 'antigravity-acp/gemini-4-carbon' } });
+  const ports = councilPorts({ fable: { runtime: 'claude', model: 'fable' }, carbon: { runtime: 'pi', model: 'google-ai-ultra/gemini-4-carbon' } });
   const result = await runCouncilConsult({
     cwd: linked, repositoryId: '19', issue: 42, parent: 7, qualifier: 'api',
     members: ['fable', 'carbon'], outDir: join(outputAlias, 'nested'), question: 'Which boundaries change?', dry_run: false,

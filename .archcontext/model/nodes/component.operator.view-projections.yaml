@@ -12,6 +12,7 @@ responsibilities:
   - "Decode each public schema with exact field sets so the server and the native desktop console share one contract."
   - "Parse closed request shapes for session and architecture routes before any process starts."
   - "Own the list of runtimes with verified docs isolation: the agent settings read only this list."
+  - "Own the environment chat contract: the closed message and view decoders, the runtimes that the chat can restrict to rh tools, the environment file whitelist, the repair command rule and the public text redaction."
   - "Validate bounded organization V2 payloads with exact field sets, repository and admitted-session identities, component consistency, SHA syntax and overlay-to-attention digest linkage. Snapshot builders compute content hashes; the decoder does not recompute them."
 source:
   include:

@@ -21,7 +21,7 @@ import { startObservationLoop } from '../observation-loop';
 
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../core/setup/decode';
 import type { SetupReason, SetupSnapshotV2 } from '../../core/setup/types';
-import { decodeAgentRuntimeProbe, type AgentRuntimeProbeV1, type AgentRuntimesCacheV1, type AgentRuntimesReason } from '../../core/board/agents-settings';
+import { decodeAgentRuntimeProbe, type AgentRuntimeProbeV1, type AgentRuntimesCacheV1, type AgentRuntimesReason } from '../../core/board/seats-dispatch/agents-settings';
 
 export const SETUP_INTERVAL_MS = 10 * 60_000;
 export const SETUP_TIMEOUT_MS = 90_000;
@@ -116,6 +116,8 @@ export interface SetupCollectorHandle {
   readonly read_agent_runtimes: () => AgentRuntimesCacheV1;
   /** Resolves when the cycle in flight, if any, has settled. */
   readonly settled: () => Promise<void>;
+  /** Starts the next cycle now: the environment chat calls it after a recheck, so the page shows the repaired state. */
+  readonly wake: () => void;
   readonly close: () => Promise<void>;
 }
 
@@ -218,6 +220,7 @@ export function startSetupCollector(options: SetupCollectorOptions = {}): SetupC
     },
     read_agent_runtimes: () => runtimes,
     settled: loop.settled,
+    wake: loop.wake,
     close: loop.close,
   });
 }

@@ -10,8 +10,8 @@ import {
   type AdvisorSeatRequestV1,
   type AdvisorSeatSendV1,
   type AdvisorSeatTranscriptV1,
-} from "@rh/core/board/advisor-seat";
-import { advisorTurnState } from "@rh/core/board/advisor-turn-state";
+} from "@rh/core/board/seats-dispatch/advisor-seat";
+import { advisorTurnState } from "@rh/core/board/seats-dispatch/advisor-turn-state";
 import { t, type OperatorMessageKey } from "../../i18n";
 import {
   Alert,

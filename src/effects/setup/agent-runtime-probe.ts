@@ -9,6 +9,7 @@
 import type { InstallationProbe, InstallationSnapshot } from '@botiverse/oar/browser';
 import { createMorphRuntime } from '@botiverse/oar/community';
 import { antigravityRuntime } from '@botiverse/oar/runtimes/antigravity';
+import { bottegaRuntime } from '@botiverse/oar/runtimes/bottega';
 import { claudeRuntime } from '@botiverse/oar/runtimes/claude';
 import { codebuddyRuntime } from '@botiverse/oar/runtimes/codebuddy';
 import { codexRuntime } from '@botiverse/oar/runtimes/codex';
@@ -18,13 +19,14 @@ import { dshRuntime } from '@botiverse/oar/runtimes/dsh';
 import { factoryRuntime } from '@botiverse/oar/runtimes/factory';
 import { grokRuntime } from '@botiverse/oar/runtimes/grok';
 import { kimiRuntime } from '@botiverse/oar/runtimes/kimi';
+import { museRuntime } from '@botiverse/oar/runtimes/muse';
 import { opencodeRuntime } from '@botiverse/oar/runtimes/opencode';
 import { piRuntime } from '@botiverse/oar/runtimes/pi';
 import { qoderRuntime } from '@botiverse/oar/runtimes/qoder';
 import { qwenRuntime } from '@botiverse/oar/runtimes/qwen';
 
 import { publicAgentConfigText } from '../../core/operator/agent-config';
-import type { AgentRuntimeGroup, AgentRuntimeInstallationV1, AgentRuntimeProbeEntryV1, AgentRuntimeProbeV1 } from '../../core/board/agents-settings';
+import type { AgentRuntimeGroup, AgentRuntimeInstallationV1, AgentRuntimeProbeEntryV1, AgentRuntimeProbeV1 } from '../../core/board/seats-dispatch/agents-settings';
 import { agyProbeEnvOverlay } from '../board/seats-catalog';
 
 const PROBE_TIMEOUT_MS = 15_000;
@@ -63,8 +65,8 @@ function antigravityProbe(): ProbedRuntime {
 export function registryRuntimes(): readonly ProbedRuntime[] {
   return [
     antigravityProbe(),
-    ...[claudeRuntime, codexRuntime, codebuddyRuntime, devinRuntime, dshRuntime, factoryRuntime,
-      grokRuntime, kimiRuntime, opencodeRuntime, piRuntime, qwenRuntime, qoderRuntime]
+    ...[bottegaRuntime, claudeRuntime, codexRuntime, codebuddyRuntime, devinRuntime, dshRuntime, factoryRuntime,
+      grokRuntime, kimiRuntime, museRuntime, opencodeRuntime, piRuntime, qwenRuntime, qoderRuntime]
       .map(runtime => ({ id: runtime.id, group: 'default' as const, installation: runtime.installation })),
     ...[createMorphRuntime()].map(runtime => ({ id: runtime.id, group: 'community' as const, installation: runtime.installation })),
   ];

@@ -8,8 +8,8 @@ import {
 import { writeFailureFromResult } from "./api/write-result";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
 import type { DevActivityItem, DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
-import type { BoardV1 } from "@rh/core/board/board";
-import type { BoardSeatsV1 } from "@rh/core/board/parents";
+import type { BoardV1 } from "@rh/core/board/board-contract";
+import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import {
   DEFAULT_SEATS_CONFIG,
   SEAT_IDS,
@@ -42,7 +42,7 @@ import { sceneAgent } from "./features/board/office-sprites";
 import { officeSetupRows } from "./features/board/OfficeSetupChecklist";
 import { setOptionalSeat, setSeatRuntime, workerDeepStarter } from "./features/board/seats-api";
 import { directoryTree, docsLink } from "./features/docs/docs-api";
-import { stageCounts, todayCounts } from "./features/home/HomePage";
+import { progressLine, stageCounts, todayCounts } from "./features/home/HomePage";
 import { remoteLine } from "./shell/RepositorySwitcher";
 import { orderChecks, skillCell } from "./features/setup/setup-api";
 import { translate } from "./i18n";
@@ -203,8 +203,8 @@ describe("workspace location round-trip and validation", () => {
     }
   });
 
-  test("falls back to DEFAULT_LOCATION for the Agents, Skills, Hooks, Bots and Antigravity ACP workspaces merged into Environment", () => {
-    const removed = ["agents", "skills", "hooks", "bots", "antigravity-acp"];
+  test("falls back to DEFAULT_LOCATION for the Agents, Skills, Hooks and Bots workspaces merged into Environment", () => {
+    const removed = ["agents", "skills", "hooks", "bots"];
     for (const id of removed) {
       for (const fragment of [`#${id}`, id, `#${id}/extra`]) {
         expect(parseWorkspaceLocation(fragment)).toEqual(DEFAULT_LOCATION);
@@ -371,7 +371,7 @@ describe("NSH desktop shell rendering", () => {
     expect(app.texts()).toContain("架构");
     expect(app.texts()).not.toContain("观测");
 
-    for (const removed of ["agents", "skills", "hooks", "bots", "antigravity-acp"]) {
+    for (const removed of ["agents", "skills", "hooks", "bots"]) {
       expect(app.shows(`id:nav-item-${removed}`)).toBe(false);
     }
     await app.press("id:nav-item-environment");
@@ -470,6 +470,22 @@ describe("Batch 3A workspaces headless UI", () => {
       expect(read).not.toContain("worktree");
       expect(read).not.toContain("repair");
     }
+  });
+
+  test("HomePage reads a pending architecture map again until the server has collected it", async () => {
+    // Wide enough that the third read probe stays inside the window.
+    const app = await open("./test-entries/Batch3AEntry.tsx", { width: 1440, height: 900 });
+    await app.press("id:toggle-map-pending");
+    await app.press("id:switch-home-live");
+    await app.waitFor("id:home-read-architecture_map_pending");
+    expect(app.texts()).toContain(translate("en", "architecture.map.unavailable.architecture_map_pending"));
+    // The second read comes after the pending retry delay, which can be longer than one wait.
+    for (let attempt = 0; attempt < 3 && !app.shows("id:home-read-architecture_map"); attempt += 1) {
+      await app.waitFor("id:home-read-architecture_map").catch(() => {});
+    }
+    expect(app.shows("id:home-read-architecture_map")).toBe(true);
+    expect(app.texts()).toContain(translate("en", "home.summary.architecture.changed", { commits: 2, modules: 1 }));
+    expect(app.texts()).not.toContain(translate("en", "architecture.map.unavailable.architecture_map_pending"));
   });
 
   test("HomePage marks only the environment line unavailable when the setup snapshot fails", async () => {
@@ -634,6 +650,21 @@ describe("Home pure helpers", () => {
     ]);
   });
 
+  test("progressLine names work in progress that has no stage time, such as a branch with no PR", () => {
+    const branchOnly = { ...homeSnapshot("ok"), items: [homeItem("branch-a", "building", null), homeItem("shipped-today", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T09:00:00" })] };
+    const line = progressLine(branchOnly, TODAY_NOW);
+    expect(line.tone).toBe("info");
+    expect(line.value).toBe("branch-a");
+    expect(line.detail).toContain(translate("en", "column.building"));
+    expect(line.value).not.toBe(translate("en", "home.summary.progress.clear"));
+
+    const timed = { ...homeSnapshot("ok"), items: [homeItem("branch-a", "building", null), { ...homeItem("verifying-a", "verifying", { state: "open", ci: "success", merged_at: null }), column_since: "2026-12-10T10:00:00.000Z" }] };
+    expect(progressLine(timed, TODAY_NOW).value).toBe("verifying-a");
+
+    const done = { ...homeSnapshot("ok"), items: [homeItem("shipped-today", "shipped", { state: "merged", ci: null, merged_at: "2026-12-10T09:00:00" }), homeItem("closed-hidden", "building", { state: "closed", ci: "failure", merged_at: null }, "closed_unmerged")] };
+    expect(progressLine(done, TODAY_NOW)).toEqual({ tone: "success", value: translate("en", "home.summary.progress.clear"), detail: null });
+  });
+
   test("todayCounts counts PRs merged since local midnight and open PRs with failed checks", () => {
     expect(todayCounts(homeSnapshot("ok"), TODAY_NOW)).toEqual({ merged: 2, failed: 2 });
   });
@@ -774,7 +805,7 @@ describe("Batch 3B pure helpers", () => {
         "worker-deep": {
           models: [
             { runtime: "claude", model: "opus" },
-            { runtime: "pi", model: "antigravity-acp/gemini-4-neon", effort: "xhigh" },
+            { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" },
           ],
           fleet: ["explorer"],
           tools: ["read", "edit", "shell"],
@@ -783,7 +814,7 @@ describe("Batch 3B pure helpers", () => {
     });
     expect(piStarter).toMatchObject({
       runtime: "pi",
-      model: "antigravity-acp/gemini-4-neon",
+      model: "google-ai-ultra/gemini-4-neon",
       effort: "xhigh",
       fleet: ["explorer"],
     });
@@ -851,7 +882,6 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain("rh worktrees list");
     expect(app.texts()).toContain("Reading configuration (about 20 s)");
     expect(app.shows("id:seats-section")).toBe(true);
-    expect(app.shows("id:antigravity-acp-section")).toBe(true);
     expect(app.shows("id:bot-access-section")).toBe(true);
     expect(app.texts()).toContain(translate("en", "language.report.title"));
 
@@ -891,7 +921,7 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain("rh fleet prune --apply --expected-revision <digest>");
   });
 
-  test("EnvironmentPage keeps every write control: agents, seats, seat overrides, report language and Antigravity ACP", async () => {
+  test("EnvironmentPage keeps every write control: agents, seats, seat overrides and report language", async () => {
     const app = await open("./test-entries/Batch3BEntry.tsx");
     await app.press("id:toggle-setup-state");
     expect(app.shows("id:environment-page")).toBe(true);
@@ -902,17 +932,6 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
     for (const preset of ["language.option.follow", "language.option.zh-CN", "language.option.en"] as const) {
       expect(app.texts()).toContain(translate("en", preset));
-    }
-    for (const control of [
-      "acp-recheck",
-      "acp-install-btn",
-      "acp-login-btn",
-      "acp-permission-select",
-      "acp-permission-save",
-      "acp-tool-activity-select",
-      "acp-tool-activity-save",
-    ]) {
-      expect(app.shows(`id:${control}`)).toBe(true);
     }
   });
 
@@ -960,6 +979,93 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:toggle-seats-unavailable");
     expect(app.shows("id:board-office-room")).toBe(true);
     expect(app.texts()).not.toContain(banner);
+  });
+});
+
+describe("Environment chat headless UI", () => {
+  const prefill = [
+    "Issue: Claude hooks drift",
+    "2 managed hooks differ",
+    `Expected: ${translate("en", "environment.chat.prefill.expectedText")}`,
+    "Suggested command: rh install --target claude --location global",
+  ].join(" | ");
+
+  test("Ask agent to fix fills the input and sends nothing until Send; Send posts repair_prefill with the action_id", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    expect(app.shows("id:environment-chat-open")).toBe(true);
+    expect(app.shows("id:check-repair-status.adapter.claude")).toBe(true);
+    expect(app.shows("id:check-repair-doctor.skill-projection")).toBe(false);
+    expect(app.shows("id:environment-chat-input")).toBe(false);
+    expect(app.texts()).toContain("posts:0");
+
+    await app.press("id:check-repair-status.adapter.claude");
+    expect(app.shows("id:environment-chat-input")).toBe(true);
+    expect(app.texts()).toContain(`draft:${prefill}`);
+    expect(app.shows("id:environment-chat-repair")).toBe(true);
+    expect(app.texts()).toContain("posts:0");
+    expect(app.shows("id:environment-chat-runtime-claude")).toBe(true);
+    expect(app.shows("id:environment-chat-runtime-codex")).toBe(false);
+    expect(app.shows("id:environment-chat-abort")).toBe(false);
+
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-turn-22222222-2222-4222-8222-222222222222");
+    expect(app.texts()).toContain("posts:1");
+    expect(app.texts()).toContain("last:repair_prefill:status.adapter.claude:claude");
+    expect(app.texts()).toContain("draft:");
+    await app.waitFor("id:environment-chat-abort");
+    expect(app.texts()).toContain(translate("en", "environment.chat.tool.write"));
+    expect(app.texts()).toContain(translate("en", "environment.chat.tool.refused", { code: "outside_whitelist" }));
+  });
+
+  test("Abort ends the turn, the check shows Still not fixed, and a refused Send keeps the message without sending it again", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    await app.press("id:check-repair-status.adapter.claude");
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-abort");
+
+    await app.press("id:environment-chat-abort");
+    await app.waitFor("id:check-recheck-status.adapter.claude");
+    expect(app.texts()).toContain("aborts:1");
+    expect(app.shows("id:environment-chat-abort")).toBe(false);
+    expect(app.texts()).toContain(translate("en", "environment.chat.turn.aborted"));
+    expect(app.texts()).toContain(translate("en", "environment.chat.recheck.still_failing"));
+    expect(app.texts()).not.toContain(translate("en", "environment.chat.recheck.passed"));
+
+    await app.press("id:environment-chat-close");
+    await app.press("id:check-repair-status.adapter.claude");
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-failure");
+    expect(app.texts()).toContain(translate("en", "environment.chat.notice.turn_active"));
+    expect(app.texts()).toContain("posts:2");
+    expect(app.texts()).toContain("last:repair_prefill:status.adapter.claude:11111111-1111-4111-8111-111111111111");
+    expect(app.texts()).toContain(`draft:${prefill}`);
+  });
+});
+
+describe("Environment chat polling", () => {
+  test("a read that cannot reach the server keeps the running transcript and its Abort button, and polling resumes", async () => {
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    await app.press("id:check-repair-status.adapter.claude");
+    await app.press("id:environment-chat-send");
+    await app.waitFor("id:environment-chat-abort");
+
+    // The drawer covers the page, so it closes for the probe press; polling goes on without it.
+    await app.press("id:environment-chat-close");
+    await app.press("id:probe-drop-read");
+    await app.waitFor("id:probe-dropped");
+    await app.press("id:environment-chat-open");
+    await app.waitFor("id:environment-chat-abort");
+    expect(app.shows("id:environment-chat-turn-22222222-2222-4222-8222-222222222222")).toBe(true);
+    // The next read comes after the retry delay, which can be longer than one wait.
+    for (let attempt = 0; attempt < 3 && !app.shows("id:probe-recovered"); attempt += 1) {
+      await app.waitFor("id:probe-recovered").catch(() => {});
+    }
+    expect(app.shows("id:probe-recovered")).toBe(true);
+    expect(app.shows("id:environment-chat-abort")).toBe(true);
+
+    await app.press("id:environment-chat-abort");
+    await app.waitFor("id:check-recheck-status.adapter.claude");
+    expect(app.texts()).toContain("aborts:1");
   });
 });
 

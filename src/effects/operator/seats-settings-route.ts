@@ -7,8 +7,8 @@ import {
   decodeSeatOverrideSetRequest,
   decodeSeatOverridesResponse,
   type SeatOverridesResponseV1,
-} from '../../core/board/seat-overrides';
-import { resolveDefaultSeatsFromPool } from '../../core/board/seat-pool';
+} from '../../core/board/seats-dispatch/seat-overrides';
+import { resolveDefaultSeatsFromPool } from '../../core/board/seats-dispatch/seat-pool';
 import {
   AgySeatSettingsError,
   DEFAULT_SEATS_CONFIG,
@@ -17,7 +17,7 @@ import {
   decodeSeatsSettingsResult,
   type SeatsSettingsV1,
 } from '../../core/board/seats-settings';
-import { SEATS_CONFIG_UPDATE_ACTION } from '../../core/board/seats-settings-migration';
+import { SEATS_CONFIG_UPDATE_ACTION } from '../../core/board/seats-dispatch/seats-settings-migration';
 import {
   SeatsConfigurationError,
   agyCatalogModels,
@@ -28,7 +28,7 @@ import {
   revokeSeatOverride,
   seatsRanges,
   type SeatsConfigurationErrorCode,
-} from '../board/seats-configuration';
+} from '../board/seats-dispatch/seats-configuration';
 import type { OperatorWriteRoute } from './write-channel';
 import { OperatorWriteRefusal } from './write-run';
 

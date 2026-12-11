@@ -11,6 +11,15 @@ import { capabilityRegistryFromNativeContext, type ArchcontextPathOwner } from '
 import { ARCHCTX_REQUIRED_VERSION, ARCHCONTEXT_MANIFEST, ArchctxClientError, decodeArchitectureHandEdits, decodeNativeContextExport, decodeRefImpactBatch, decodeRuntimeVerify, firstRenderChangeCommit, type DifferingRenderTarget, type NativeContextSource } from '../../core/architecture/projection';
 import type { ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { ARCH_VERIFY_CONTRACT_CODE, type ArchVerifyCheckErrorV1 } from '../../core/architecture/arch-verify';
+import {
+  HARNESS_CONTRACTS,
+  HARNESS_TIERS,
+  stateBoundaryViolation,
+  type NodeTier,
+  type StateBoundaryViolation,
+  type TierCheckAuthority,
+  type TierOwner,
+} from '../../core/ci/state-boundaries';
 import { gitExecFileSync } from '../git/runner';
 import { ArchctxClient } from './archctx-provider';
 import { loadArchitectureProjectionPolicy } from './projection-config';
@@ -264,3 +273,58 @@ export function readArchVerification(
     return { ok: false, error: { code: ARCH_VERIFY_CONTRACT_CODE, message: error instanceof Error ? error.message : String(error) } };
   }
 }
+
+const TIER_RESOLVE_TIMEOUT_MS = 30_000;
+
+/** Tiers come only from `extensions.harnessTier` and `extensions.harnessContract` in the native model. */
+function readNodeTiers(repoRoot: string): { readonly tiers: Map<string, NodeTier>; readonly modelViolations: StateBoundaryViolation[] } {
+  const { model } = readArchitectureNativeContext(repoRoot, { kind: 'worktree' });
+  const tiers = new Map<string, NodeTier>();
+  const modelViolations: StateBoundaryViolation[] = [];
+  for (const node of model.nodes) {
+    const id = String(node.id);
+    const file = model.sourcePaths.nodes[id] ?? `.archcontext/model/nodes/${id}.yaml`;
+    const extensions = isRecord(node.extensions) ? node.extensions : {};
+    const tier = extensions.harnessTier;
+    if (tier === undefined) {
+      if (node.kind === 'capability') modelViolations.push(stateBoundaryViolation('HARNESS_TIER_MISSING', file, `${id} has no extensions.harnessTier (core, plugin or composition)`));
+      continue;
+    }
+    if (typeof tier !== 'string' || !HARNESS_TIERS.has(tier)) {
+      modelViolations.push(stateBoundaryViolation('HARNESS_TIER_INVALID', file, `${id} has an unknown extensions.harnessTier: ${JSON.stringify(tier)}`));
+      continue;
+    }
+    const contract = extensions.harnessContract;
+    if (tier === 'plugin' && (typeof contract !== 'string' || !HARNESS_CONTRACTS.has(contract))) {
+      modelViolations.push(stateBoundaryViolation('HARNESS_CONTRACT_INVALID', file, `plugin ${id} needs extensions.harnessContract (Host, Event, Review, Surface or Check); found ${JSON.stringify(contract ?? null)}`));
+      continue;
+    }
+    tiers.set(id, { tier, contract: tier === 'plugin' ? contract as string : null });
+  }
+  return { tiers, modelViolations };
+}
+
+/**
+ * The capability resolver keeps only the owning capability. The tier rule
+ * also needs the matched node (`stableId`), because a component can carry its
+ * own tier. Both come from one package-local `archctx resolve` batch.
+ */
+export const resolveTierCheckAuthority: TierCheckAuthority = async (repoRoot, endpoints) => {
+  const { tiers, modelViolations } = readNodeTiers(repoRoot);
+  const resolved = resolveArchitecturePaths(repoRoot, endpoints, {}, TIER_RESOLVE_TIMEOUT_MS);
+  if (!resolved.ok) throw new Error(`archctx resolve rejected the model: ${resolved.error.code}: ${resolved.error.message}`);
+  const owners = new Map<string, TierOwner>();
+  resolved.owners.forEach((result, index) => {
+    const path = endpoints[index]!;
+    const capabilityId = result.owningCapabilityId;
+    if (capabilityId === null) {
+      owners.set(path, result.ambiguous ? { kind: 'ambiguous', candidates: result.candidates } : { kind: 'unowned' });
+      return;
+    }
+    // An ambiguous result between components of one capability names no matched node.
+    const nodeId = result.ambiguous ? capabilityId : result.stableId;
+    if (nodeId === null) throw new Error(`archctx resolve returned an invalid owner for ${path}`);
+    owners.set(path, { kind: 'owned', nodeId, capabilityId, candidates: result.candidates });
+  });
+  return { tiers, owners, modelViolations };
+};

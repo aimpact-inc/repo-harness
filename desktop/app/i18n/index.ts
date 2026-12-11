@@ -10,11 +10,11 @@ import * as architectureHistory from "./architecture-history";
 import * as docs from "./docs";
 import * as tools from "./tools";
 import * as setup from "./setup";
-import * as antigravityAcp from "./antigravity-acp";
 import * as home from "./home";
 import * as skills from "./skills";
 import * as settings from "./settings";
 import * as bots from "./bots";
+import * as environmentChat from "./environment-chat";
 
 export type OperatorLocale = "en" | "zh";
 
@@ -32,11 +32,11 @@ const en = {
   ...docs.en,
   ...tools.en,
   ...setup.en,
-  ...antigravityAcp.en,
   ...home.en,
   ...skills.en,
   ...settings.en,
   ...bots.en,
+  ...environmentChat.en,
 };
 
 export type OperatorMessageKey = keyof typeof en;
@@ -54,11 +54,11 @@ const zh: Readonly<Record<OperatorMessageKey, string>> = {
   ...docs.zh,
   ...tools.zh,
   ...setup.zh,
-  ...antigravityAcp.zh,
   ...home.zh,
   ...skills.zh,
   ...settings.zh,
   ...bots.zh,
+  ...environmentChat.zh,
 };
 
 const dictionaries: Readonly<Record<OperatorLocale, Readonly<Record<OperatorMessageKey, string>>>> = {

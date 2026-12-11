@@ -11,13 +11,16 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
-import {
-  checkStateBoundaries,
-  type StateBoundaryCheckResult,
-} from '../scripts/check-state-boundaries';
+import { checkStateBoundaries as checkWithAuthority } from '../src/effects/rules/code-boundaries';
+import { type StateBoundaryCheckResult } from '../src/core/ci/state-boundaries';
+import { resolveTierCheckAuthority } from '../src/effects/architecture/architecture-read';
+
+function checkStateBoundaries(root: string, allowances?: Readonly<Record<string, string>>): Promise<StateBoundaryCheckResult> {
+  return checkWithAuthority(root, resolveTierCheckAuthority, allowances);
+}
 
 const ROOT = join(import.meta.dir, '..');
-const CHECKER = join(ROOT, 'scripts/check-state-boundaries.ts');
+const CLI = join(ROOT, 'src/cli/index.ts');
 const FIXTURES = new Set<string>();
 
 function write(root: string, path: string, content: string): void {
@@ -110,6 +113,7 @@ function createFixture(): string {
   const projectionPath = join(root, 'assets/templates/helpers/capability-resolver.ts');
   mkdirSync(dirname(projectionPath), { recursive: true });
   cpSync(join(ROOT, 'assets/templates/helpers/capability-resolver.ts'), projectionPath);
+  write(root, '.ai/harness/policy.json', readFileSync(join(ROOT, '.ai/harness/policy.json'), 'utf8'));
   writeTierModel(root);
   return root;
 }
@@ -430,6 +434,19 @@ describe('state architecture boundary checker', () => {
     ]);
   });
 
+  test('catches a renamed CLI authority in a file with no canonical symbol', async () => {
+    const { result } = await checkWith((root) => {
+      write(
+        root,
+        'src/cli/renamed-authority-only.ts',
+        'export function deriveWorkflowProfile() { return null; }\n',
+      );
+    });
+    expect(messages(result, 'CLI_AUTHORITY_REDECLARATION')).toEqual([
+      expect.stringContaining('deriveWorkflowProfile'),
+    ]);
+  });
+
   test('rejects migrated artifact-authority names when they reappear in CLI adapters', async () => {
     const { result } = await checkWith((root) => {
       write(
@@ -621,14 +638,14 @@ describe('state architecture boundary checker', () => {
   test('CLI output is deterministic, actionable, and non-zero on a violation', () => {
     const root = createFixture();
     write(root, 'src/core/state/forbidden.ts', "import 'node:fs';\n");
-    const run = spawnSync('bun', [CHECKER, '--repo', root], {
+    const run = spawnSync('bun', [CLI, 'rules', 'check', 'StateBoundaries', '--repo', root], {
       cwd: ROOT,
       encoding: 'utf8',
     });
     expect(run.status).toBe(1);
-    expect(run.stdout).toBe('');
-    expect(run.stderr).toContain('CORE_FORBIDDEN_IMPORT src/core/state/forbidden.ts:1:1');
-    expect(run.stderr).toContain('[state-boundaries] failed: 1 violation(s)');
+    expect(run.stderr).toBe('');
+    expect(run.stdout).toContain('CORE_FORBIDDEN_IMPORT src/core/state/forbidden.ts:1:1');
+    expect(run.stdout).toContain('[state-boundaries] failed: 1 violation(s)');
   }, 30_000);
 
   test('enforces BossCommandSend synchronous critical sections and retired operator-web paths', async () => {

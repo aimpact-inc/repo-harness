@@ -543,6 +543,28 @@ function reallowedProtectedSubdirs(profile: SeatSandboxProfileV1): readonly stri
 }
 
 /**
+ * Escape POSIX path characters for an SBPL `(regex #"...")` literal.
+ */
+function escapeSbplRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&').replace(/"/gu, '\\"');
+}
+
+function seatbeltWritableFilePredicates(profile: SeatSandboxProfileV1): string[] {
+  const predicates: string[] = [];
+  for (const file of profile.writableLiteralFiles) {
+    predicates.push(`(literal ${sbplString(file)})`);
+    // Claude Code persists ~/.claude.json via atomic temp-sibling write + rename.
+    // Separate anchored regexes avoid `$` inside parentheses and `[._-]`, which macOS `sandbox-exec` miscompiles.
+    if (profile.host === 'claude') {
+      const escaped = escapeSbplRegex(file);
+      predicates.push(`(regex #"^${escaped}\\.tmp$")`);
+      predicates.push(`(regex #"^${escaped}\\.tmp\\.[^/]+$")`);
+    }
+  }
+  return predicates;
+}
+
+/**
  * Render macOS Seatbelt SBPL from a validated `SeatSandboxProfileV1`.
  *
  * Uses `file-read-data` (not `file-read*`) for I1 credential denies so metadata
@@ -560,7 +582,7 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     '(subpath "/dev/fd")',
     '(regex #"^/dev/ttys[0-9]+$")',
     ...profile.writableDirs.map(dir => `(subpath ${sbplString(dir)})`),
-    ...profile.writableLiteralFiles.map(file => `(literal ${sbplString(file)})`),
+    ...seatbeltWritableFilePredicates(profile),
     ...profile.runtimeSocketPaths.map(sock => `(literal ${sbplString(sock)})`),
   ];
 

@@ -4,13 +4,13 @@ import {
   CapacityError,
   formatCapacityPublishResult,
   formatCapacityReadResult,
-} from '../../core/board/capacity';
+} from '../../core/board/seats-dispatch/capacity';
 import {
   publishCapacitySnapshot,
   readCapacitySnapshot,
   type CapacityCollectPorts,
   type CapacityGhInput,
-} from '../../effects/board/capacity';
+} from '../../effects/board/seats-dispatch/capacity';
 import { assertBoardWriteSeat, BoardWriteSeatError } from './board';
 
 export interface CapacityCommandPorts extends CapacityGhInput, CapacityCollectPorts {

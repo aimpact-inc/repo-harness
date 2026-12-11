@@ -1,8 +1,4 @@
 #!/usr/bin/env bun
-import { buildStrategyCommand } from './commands/strategy';
-import { CLI_NAME } from '../core/skill-surface/cli-name';
-import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
-import { hostConfigPaths } from '../effects/host-config/store';
 /**
  * repo-harness CLI entry.
  *
@@ -10,6 +6,10 @@ import { hostConfigPaths } from '../effects/host-config/store';
  * hook adapter, status, doctor, migrate, security, and tool command bodies.
  */
 
+import { buildStrategyCommand } from './commands/strategy';
+import { CLI_NAME } from '../core/skill-surface/cli-name';
+import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
+import { hostConfigPaths } from '../effects/host-config/store';
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
 import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
@@ -36,11 +36,11 @@ import { buildStateCommand } from './commands/state';
 import { buildPublicationCommand } from './commands/publication';
 import { buildAutopilotCommand, buildOwnerCommand } from './commands/autopilot';
 import { buildBoardCommand } from './commands/board';
-import { advisorTimerDoctorCheck } from '../effects/board/advisor-timer';
-import { ADVISOR_TIMER_START_TIMEOUT_MS } from '../effects/board/advisor-timer-shared';
-import { attentionWatchDoctorCheck } from '../effects/board/attention-watch';
-import { readLocalRepositoryId } from '../effects/board/collect-github';
-import { isOwnerNotifyConfigured } from '../effects/board/owner-inbox';
+import { advisorTimerDoctorCheck } from '../effects/board/attention-inbox/advisor-timer';
+import { ADVISOR_TIMER_START_TIMEOUT_MS } from '../effects/board/attention-inbox/advisor-timer-shared';
+import { attentionWatchDoctorCheck } from '../effects/board/attention-inbox/attention-watch';
+import { readLocalRepositoryId } from '../effects/board/github-reads';
+import { isOwnerNotifyConfigured } from '../effects/board/attention-inbox/owner-inbox';
 import { githubRemoteRepository } from '../core/board/source';
 import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-board-ports';
 import { buildFleetCommand } from './commands/fleet';
@@ -577,7 +577,8 @@ export function buildProgram(): Command {
   program.addCommand(pluginCommand(buildCatchUpCommand(), 'operator'));
   program.addCommand(buildQuotaCommand());
   program.addCommand(buildCapacityCommand());
-  program.addCommand(buildRulesCommand(boardHostPorts()));
+  const loadTierCheckAuthority = async () => (await import('../effects/architecture/architecture-read')).resolveTierCheckAuthority;
+  program.addCommand(buildRulesCommand(boardHostPorts(), loadTierCheckAuthority));
   const arch = buildArchCommand();
   // addCommand, not command(): a child made by command() copies the settings of `rh arch` and would lose its help and strict options.
   for (const child of [

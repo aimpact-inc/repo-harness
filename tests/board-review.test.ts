@@ -3,26 +3,29 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { extractOpenReviewPublishThreads, parseReviewPacket, planReview, redactReviewInputText, renderReviewInputDocument, reviewGateSkip, reviewInputRelativePath, reviewPacket, type ReviewDecisionV1, type ReviewOpenThreadsStateV1, type ReviewSeat } from '../src/core/board/review';
-import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, runReview, withReviewLock, type ReviewPorts } from '../src/effects/board/review';
+import { parseReviewPacket, planReview, reviewPacket, type ReviewDecisionV1, type ReviewSeat } from '../src/core/board/acceptance-gate/review';
+import { reviewGateSkip } from '../src/core/board/acceptance-gate/review-gate';
+import { extractOpenReviewPublishThreads, renderReviewInputDocument, reviewInputRelativePath, type ReviewOpenThreadsStateV1 } from '../src/core/board/acceptance-gate/review-input';
+import { redactReviewInputText } from '../src/core/board/redaction';
+import { ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, runReview, withReviewLock, type ReviewPorts } from '../src/effects/board/acceptance-gate/review';
 import { recordPluginSelection } from './helpers/install-ownership';
 import { shellQuote } from '../src/core/shell-quote';
 import { withoutRepositorySelectingGitEnv } from '../src/effects/git/runner';
 import { AGY_REVIEW_LAUNCH_ENV, AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION } from '../src/effects/board/agy-review-session';
-import { emptySeatPoolProbe, type SeatPoolProbe } from '../src/core/board/seat-pool';
-import { effectiveGatekeeper, reviewSeatRoute, seatAccountQuotas } from '../src/core/board/seat-routing';
+import { emptySeatPoolProbe, type SeatPoolProbe } from '../src/core/board/seats-dispatch/seat-pool';
+import { effectiveGatekeeper, reviewSeatRoute, seatAccountQuotas } from '../src/core/board/seats-dispatch/seat-routing';
 import { seatLoginShell, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-app';
 import { HerdrCoreError, type HcTerminal } from '../src/effects/terminal/herdr-core';
 import { RH_LABEL } from '../src/effects/terminal/herdr-labels';
-import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board';
+import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board-contract';
 import type { BoardCommentPageV1, BoardCommentV1, BoardPullRequestReadV1 } from '../src/core/board/source';
 import { parseAcceptanceRecord, renderAcceptanceDispositionComment } from '../src/core/board/protocol-comments';
 import { labeledSeatArgv, SeatProviderUnavailableError } from '../src/cli/commands/seats';
-import type { SeatRouteV1 } from '../src/core/board/seat-routing';
+import type { SeatRouteV1 } from '../src/core/board/seats-dispatch/seat-routing';
 import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/core/board/seats-settings';
-import { acceptance, carriedPassContext, confinedCarriedPasses, draftFastCheck, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, mediumCarriedPasses, resolveCarriedPassesForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/review-rules';
+import { acceptance, carriedPassContext, confinedCarriedPasses, draftFastCheck, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, mediumCarriedPasses, resolveCarriedPassesForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
 import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
-import { redactAdvisorLine } from '../src/core/board/advisor-seat-redaction';
+import { redactAdvisorLine } from '../src/core/board/seats-dispatch/advisor-seat-redaction';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -195,6 +198,7 @@ function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: 
   return {
     comments, tabs,
     worktree: () => ({ path: '/tmp/w' }),
+    claudeRepositoryRefusal: () => null,
     comment: (_pr, body) => { comments.push(body); return `https://example.test/c${comments.length}`; },
     writeReviewInputFile: () => '/tmp/w/.repo-harness/review-input/1-1.md',
     resolveSpace: () => ({ id: 's', tabs: [] }),
@@ -207,12 +211,12 @@ function ports(overrides: Partial<ReviewPorts> = {}): ReviewPorts & { comments: 
 const high = plan([pr(1)]);
 const context = { repositoryId: '1', parent: 100, dry_run: false, gatekeeper: GATEKEEPER, reviewer: DEFAULT_SEATS_CONFIG.reviewer };
 
-const poolGatekeeper = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi' as const, model: 'antigravity-acp/gemini-4-neon' };
+const poolGatekeeper = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon' };
 const nativePoolCodex: SeatPoolProbe = {
   ...emptySeatPoolProbe('codex', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }],
 };
 const poolPi: SeatPoolProbe = {
-  ...emptySeatPoolProbe('pi', 'available'), piProviders: { 'antigravity-acp': 'provider_missing' },
+  ...emptySeatPoolProbe('pi', 'available'), piProviders: { 'google-ai-ultra': 'provider_missing' },
 };
 function poolReview(prs: BoardPullRequestV1[], probes: readonly SeatPoolProbe[]) {
   const seats = { ...DEFAULT_SEATS_CONFIG, gatekeeper: poolGatekeeper };
@@ -231,9 +235,9 @@ test('missing Pi gatekeeper provider starts native Codex and records the substit
   const result = await executeReview(selected.decisions, { ...context, ...selected }, p);
   expect(launchRoutes).toMatchObject([{ id: 'gatekeeper', seat: { runtime: 'codex', model: 'gpt-6.2-sol' } }]);
   expect(result.started).toMatchObject([{ pr: 1, seat: 'gatekeeper', substitution: {
-    seat: 'gatekeeper', configured: 'pi antigravity-acp/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason: 'seat_provider_unavailable',
+    seat: 'gatekeeper', configured: 'pi google-ai-ultra/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason: 'seat_provider_unavailable',
   } }]);
-  expect(p.comments[0]).toContain('Seat substitution: gatekeeper | pi antigravity-acp/gemini-4-neon high | codex gpt-6.2-sol | seat_provider_unavailable');
+  expect(p.comments[0]).toContain('Seat substitution: gatekeeper | pi google-ai-ultra/gemini-4-neon high | codex gpt-6.2-sol | seat_provider_unavailable');
 });
 
 test('review refuses an empty pool, unknown availability, and two rows in the writer family', () => {
@@ -250,7 +254,7 @@ test('review refuses an empty pool, unknown availability, and two rows in the wr
 });
 
 test('a Pi unknown-provider exit releases its review marker and retries the next available route', async () => {
-  const pi = { ...poolPi, piProviders: { 'antigravity-acp': 'available' as const } };
+  const pi = { ...poolPi, piProviders: { 'google-ai-ultra': 'available' as const } };
   const selected = poolReview([pr(1)], [pi, nativePoolCodex]);
   const launchRuntimes: string[] = [];
   const p = ports({
@@ -263,7 +267,7 @@ test('a Pi unknown-provider exit releases its review marker and retries the next
     piStartup: {
       readTerminal: () => ({ address: 't9', name: null, state: 'finished', turn: 0, status: null, pid: null, reason: 'exited',
         labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '1' }, foreground: null }),
-      readOutput: () => ({ text: 'Error: Unknown provider "antigravity-acp"', complete: true, why: null }),
+      readOutput: () => ({ text: 'Error: Unknown provider "google-ai-ultra"', complete: true, why: null }),
     },
   });
   const result = await executeReview(selected.decisions, { ...context, ...selected }, p);
@@ -272,6 +276,13 @@ test('a Pi unknown-provider exit releases its review marker and retries the next
   expect(p.comments[2]).toContain('Pi exited with unknown provider');
   expect(result.started).toHaveLength(1);
   expect(result.refused).toEqual([]);
+  // A replacement launch that resolves to Claude in an untrusted repository posts no second marker.
+  const untrusted = ports({ placePane: p.placePane, piStartup: p.piStartup, claudeRepositoryRefusal: () => 'untrusted',
+    launch: async (_seat, _labels, _cwd, route) => ({ argv: ['agent'], tab: 'review', runtime: route.id !== null && route.seat.runtime === 'pi' ? 'pi' : 'claude' }) });
+  const refused = await executeReview(selected.decisions, { ...context, ...selected }, untrusted);
+  expect([refused.started, refused.refused]).toEqual([[], [{ pr: 1, reason: 'untrusted' }]]);
+  expect(untrusted.comments).toHaveLength(2);
+  expect(untrusted.comments[1]).toContain('Status: released');
 });
 
 test('each required seat opens its tab with its launch argv in the writer worktree, after its own marker; the launch gets the planned gatekeeper', async () => {
@@ -434,6 +445,15 @@ test('a launch that sent nothing releases the marker; an ambiguous one keeps it'
   expect(unknown.comments).toHaveLength(1);
 });
 
+test('a Claude seat in a repository that Claude Code has not trusted refuses the pull request with no marker or tab; other runtimes start', async () => {
+  const untrusted = ports({ claudeRepositoryRefusal: () => 'untrusted', launch: async () => ({ argv: ['agent'], tab: 'review', runtime: 'claude' }) });
+  expect(await executeReview(high, context, untrusted)).toMatchObject({ started: [], refused: [{ pr: 1, reason: 'untrusted' }] });
+  expect([untrusted.comments, untrusted.tabs]).toEqual([[], []]);
+  const codex = ports({ claudeRepositoryRefusal: () => 'untrusted' });
+  expect((await executeReview(high, context, codex)).refused).toEqual([]);
+  expect(codex.tabs.length).toBeGreaterThan(0);
+});
+
 test('a reviewer seat on Pi starts after its marker and gets a packet for its own harness', async () => {
   const p = ports({ launch: async seat => ({ argv: [seat], tab: seat, runtime: 'pi' }) });
   const deepseekReviewer: SeatConfigV1 = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: 'pi', model: 'magpie/cursor/deepseek-v41-flash-1017', effort: null };
@@ -551,7 +571,7 @@ test('the packet names the round, tier, head, harness and the RECEIPT-JSON hand-
 });
 
 test('review packet gives each seat the writer claim models and the planned families', () => {
-  const writer_models = ['gemini-4-neon-xhigh', 'antigravity-acp/gemini-4-neon'];
+  const writer_models = ['gemini-4-neon-xhigh', 'google-ai-ultra/gemini-4-neon'];
   const pull = pr(1, { second_review: 'pending', writer_family: 'google', writer_models });
   const [decision] = plan([pull]);
   if (decision?.action !== 'start') throw new Error('expected a review launch');

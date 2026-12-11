@@ -9,22 +9,23 @@ import { publishCheckpointFromLedger } from '../../effects/evidence/checkpoint-s
 import type { StateInputCollector } from '../../effects/loop/state-input-collector';
 import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
-import { A12_NO_PR_MS } from '../../core/board/attention';
+import { A12_NO_PR_MS } from '../../core/board/attention-constants';
 import {
-  SEAT_RESET_TRANSCRIPT_BYTES,
   seatResetDirectory, seatResetIdentity, seatResetReason, workerMeterDirectory, workerMeterIdentity,
-  type ResetSeat, type SeatResetIdentity, type WorkerMeterIdentity,
-} from '../../core/board/seat-reset';
+  seatResetTranscriptBytes, type InteractiveResetHost, type ResetSeat, type SeatResetIdentity, type WorkerMeterIdentity,
+} from '../../core/board/seats-dispatch/seat-reset';
 import type { WorkerSeatId } from '../../core/board/seats-settings';
 import {
   readSeatSession, readTranscriptBytes, seatResetRequestState, writeSeatResetRequest,
   type SeatSessionRecord,
-} from '../../effects/board/seat-reset';
+} from '../../effects/board/seats-dispatch/seat-reset';
 
 const MIB = 1024 * 1024;
 
-/** Soft watermark (16 MiB) for emitting a single non-blocking context-meter advisory before the 32 MiB reset block. */
-export const SEAT_RESET_SOFT_WARN_BYTES = Math.floor(SEAT_RESET_TRANSCRIPT_BYTES / 2);
+/** Soft watermark for one non-blocking context-meter advisory: half the host reset bound (16 MiB, 2 MiB on Antigravity). */
+export const seatResetSoftWarnBytes = (host: InteractiveResetHost): number => Math.floor(seatResetTranscriptBytes(host) / 2);
+/** The WorkerMeter transcript watermark (16 MiB); worker seats do not reset. */
+export const SEAT_RESET_SOFT_WARN_BYTES = seatResetSoftWarnBytes('claude');
 
 /** Single-authority WorkerMeter soft elapsed threshold (half of the A12 no-PR ceiling = 60 min). */
 export const WORKER_METER_ELAPSED_MS = Math.floor(A12_NO_PR_MS / 2);
@@ -388,11 +389,12 @@ export function consumeAntigravitySoftWarnAdvisory(
   }
 }
 
-function formatContextMeterAdvisory(seat: ResetSeat, transcriptBytes: number): string {
-  const hardResetMib = SEAT_RESET_TRANSCRIPT_BYTES / MIB;
+function formatContextMeterAdvisory(seat: ResetSeat, transcriptBytes: number, host: InteractiveResetHost): string {
+  const hardResetMib = seatResetTranscriptBytes(host) / MIB;
+  const before = host === 'antigravity' ? 'Antigravity compacts it into a lossy summary' : 'prefix cache expires';
   const roundedMib = Number((transcriptBytes / MIB).toFixed(1));
   const transcriptMib = (roundedMib >= hardResetMib ? hardResetMib - 0.1 : roundedMib).toFixed(1);
-  return `[ContextMeter] seat=${seat} transcript_mib=${transcriptMib} hard_reset_mib=${hardResetMib.toFixed(1)} — consider a clean handoff reset at the next wave boundary before prefix cache expires.`;
+  return `[ContextMeter] seat=${seat} transcript_mib=${transcriptMib} hard_reset_mib=${hardResetMib.toFixed(1)} — consider a clean handoff reset at the next wave boundary before ${before}.`;
 }
 
 function workerMarkerScope(transcript: string, sessionId: string | null, startedAtMs: number | null): string | null {
@@ -476,8 +478,8 @@ function workerMeter(
 }
 
 /**
- * A reset seat whose transcript reaches the 32 MiB size bound records a request and asks for a handoff.
- * Between 16 MiB and 32 MiB, it emits one non-blocking ContextMeter advisory per session segment without
+ * A reset seat whose transcript reaches the host size bound records a request and asks for a handoff.
+ * From half the bound up to the bound, it emits one non-blocking ContextMeter advisory per session segment without
  * writing request.json. Claude and Pi deliver at Stop; Antigravity queues a pending advisory at Stop and
  * delivers it on the next foreground PreInvocation. Antigravity repeats an open hard-reset request once
  * per user turn until the peer releases it or the seat starts a new segment.
@@ -502,14 +504,14 @@ function seatReset(
       ? readAntigravityTranscriptBytes(sessionId ?? '', transcript, env)
       : readTranscriptBytes(transcript);
     if (bytes === null) return { notices: [] };
-    if (bytes >= SEAT_RESET_TRANSCRIPT_BYTES) {
+    if (bytes >= seatResetTranscriptBytes(resetHost)) {
       if (state === 'closed') writeSeatResetRequest(identity, now, { transcriptPath: transcript, transcriptBytes: bytes, action: 'reset', host: resetHost });
       const message = seatResetReason(identity, bytes, resetHost);
       return { block: { exitCode: 2, stdout: '', stderr: `${message}\n` } };
     }
-    if (bytes >= SEAT_RESET_SOFT_WARN_BYTES && state === 'closed') {
+    if (bytes >= seatResetSoftWarnBytes(resetHost) && state === 'closed') {
       if (softWarnRecordedForSegment(identity, transcript, sessionId)) return { notices: [] };
-      const advisory = formatContextMeterAdvisory(identity.seat, bytes);
+      const advisory = formatContextMeterAdvisory(identity.seat, bytes, resetHost);
       recordSoftWarnMarker(identity, transcript, sessionId, now, {
         pendingAdvisory: relaunch ? advisory : null,
       });

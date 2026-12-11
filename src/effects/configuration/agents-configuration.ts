@@ -4,11 +4,11 @@ import {
   type AgentsConfigV1,
   type AgentsSettingsRequestV1,
   type AgentsSettingsResultV1,
-} from '../../core/board/agents-settings';
+} from '../../core/board/seats-dispatch/agents-settings';
 import {
   decodeEffectiveSeats,
   effectiveSeatsInvalidMessage,
-} from '../../core/board/seat-overrides';
+} from '../../core/board/seats-dispatch/seat-overrides';
 import {
   SEAT_RUNTIMES,
   allSeatIds,
@@ -16,7 +16,7 @@ import {
   seatHostId,
   seatRequiresEnabledHost,
 } from '../../core/board/seats-settings';
-import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
+import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
 import { isDocsHostRuntimeId } from '../../core/operator/docs-host-runtimes';
 import { isReviewRuntimeId, REVIEW_RUNTIME_IDS } from '../../core/review/review-runtimes';
 import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from './global-configuration';

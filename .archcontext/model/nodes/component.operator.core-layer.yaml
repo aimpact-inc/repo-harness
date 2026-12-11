@@ -30,6 +30,7 @@ source:
     - src/core/operator/bot-access.ts
     - src/core/operator/docs-host-runtimes.ts
     - src/core/operator/docs.ts
+    - src/core/operator/environment-chat.ts
     - src/core/operator/execution-state.ts
     - src/core/operator/notify-status.ts
     - src/core/operator/pull-request-files.ts

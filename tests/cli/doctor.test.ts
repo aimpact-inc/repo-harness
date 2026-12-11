@@ -33,8 +33,8 @@ import {
   type DoctorPorts,
   type DoctorReport,
 } from '../../src/cli/commands/doctor';
-import { advisorTimerLogPath, appendAdvisorTimerLog } from '../../src/effects/board/advisor-timer-log';
-import { resolveSeatRuntimeCommand } from '../../src/effects/board/seats-configuration';
+import { advisorTimerLogPath, appendAdvisorTimerLog } from '../../src/effects/board/attention-inbox/advisor-timer-log';
+import { resolveSeatRuntimeCommand } from '../../src/effects/board/seats-dispatch/seats-configuration';
 import { compareVersions, readLatestPackageVersion } from '../../src/cli/commands/package-version';
 import { writeShellExecutableFixture } from '../helpers/repo-fixture';
 import { writeFakeHc } from '../helpers/fake-hc';
@@ -788,7 +788,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         expect(reportMagpie?.detail).not.toContain('Cannot determine');
       });
 
-      // Retained Pi orchestrator override on DEFAULT_SEATS_CONFIG fails full editing decode (overlay omits edit): offer remove only.
+      // Retained Pi orchestrator override on DEFAULT_SEATS_CONFIG passes the owner model check but its overlay omits edit: offer remove only.
       fs.writeFileSync(configPath, JSON.stringify({
         seats: DEFAULT_SEATS_CONFIG,
         seat_overrides: {
@@ -803,12 +803,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       }));
       const overrideResult = checkSeats(env);
       expect(overrideResult).toMatchObject({ id: 'seats', status: 'fail' });
-      expect(overrideResult.detail).toContain('seat_overrides_invalid');
-      expect(overrideResult.detail).toContain('seat_overrides.orchestrator.model');
+      expect(overrideResult.detail).toContain('seat_tool_not_allowed');
       expect(overrideResult.detail).toContain('remove seat_overrides.orchestrator from ~/.repo-harness/config.json');
       expect(overrideResult.detail).not.toContain('Revoke the orchestrator override in Settings');
 
-      // Retained Pi worker override passes full editing decode: offer Settings revoke or remove.
+      // An owner-approved Pi worker override passes the owner model check, so the stored seats stay valid.
       fs.writeFileSync(configPath, JSON.stringify({
         seats: DEFAULT_SEATS_CONFIG,
         seat_overrides: {
@@ -821,13 +820,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
           },
         },
       }));
-      const revocableOverride = checkSeats(env);
-      expect(revocableOverride).toMatchObject({ id: 'seats', status: 'fail' });
-      expect(revocableOverride.detail).toContain('seat_overrides_invalid');
-      expect(revocableOverride.detail).toContain('seat_overrides.worker.model');
-      expect(revocableOverride.detail).toContain(
-        'Revoke the worker override in Settings or remove seat_overrides.worker from ~/.repo-harness/config.json',
-      );
+      expect(checkSeats(env)).toMatchObject({ id: 'seats', status: 'ok' });
 
       // Non-object seat_overrides must point at seat_overrides (never seats).
       fs.writeFileSync(configPath, JSON.stringify({ seat_overrides: 'bad' }));

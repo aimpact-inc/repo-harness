@@ -15,10 +15,10 @@ import {
   SEAT_STARTED_AT_ENV,
   seatHandoffPath, seatResetDirectory, seatResetLogPath, seatResetReason, seatResetRequestPath, seatSessionPath,
   workerMeterDirectory, workerMeterIdentity,
-} from '../src/core/board/seat-reset';
+} from '../src/core/board/seats-dispatch/seat-reset';
 import { HOST_ADAPTERS, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { HookPayloadError } from '../src/cli/hook/hook-input';
-import { readSeatSession } from '../src/effects/board/seat-reset';
+import { readSeatSession } from '../src/effects/board/seats-dispatch/seat-reset';
 import { resolveCheckpointMarkerPath, resolveLastPublishedCheckpoint } from '../src/effects/evidence/checkpoint-store';
 import { LEDGER_EPOCH_START_SHA } from '../src/effects/evidence/epoch';
 import { appendGenesisRecord } from '../src/effects/evidence/event-log';
@@ -545,9 +545,9 @@ describe('Stop WorkerMeter non-blocking advisory', () => {
 });
 
 describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
-  const agyBound = 32 * 1024 * 1024;
+  const agyBound = 4 * 1024 * 1024;
 
-  test('Antigravity Stop ignores 500,000 context tokens below 32 MiB and requests reset at 32 MiB with small or missing tokens (#3757, #3762)', () => {
+  test('Antigravity Stop ignores 500,000 context tokens below 4 MiB and requests reset at 4 MiB with small or missing tokens (#3757, #3762)', () => {
     const cwd = fixture();
     const home = join(cwd, '.ai/harness/test-home');
     const conversationId = 'agy-below-bound';
@@ -567,7 +567,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     expect(statSync(transcriptPath).size).toBe(agyBound - 1);
     expect(stopAgy()).toEqual({
       exitCode: 0,
-      stdout: '[ContextMeter] seat=advisor transcript_mib=31.9 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+      stdout: '[ContextMeter] seat=advisor transcript_mib=3.9 hard_reset_mib=4.0 — consider a clean handoff reset at the next wave boundary before Antigravity compacts it into a lossy summary.',
       stderr: '',
     });
     expect(stopAgy()).toEqual({ exitCode: 0, stdout: '', stderr: '' });
@@ -577,7 +577,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     const blocked = stopAgy();
     expect([blocked.exitCode, blocked.stdout]).toEqual([2, '']);
     expect(blocked.stderr).toContain(`the advisor seat transcript is ${agyBound} bytes, at or above ${agyBound}. Antigravity resets by relaunching in the same pane.`);
-    expect(blocked.stderr).toContain('When the orchestrator seat is missing or does not answer, continue without a reset: Antigravity handles its context.');
+    expect(blocked.stderr).toContain('When the orchestrator seat is missing or does not answer, continue without a reset: Antigravity compacts its context into a lossy summary, so keep decisions on the board.');
     const recorded = JSON.parse(readFileSync(seatResetRequestPath(identity), 'utf8'));
     expect(recorded).toMatchObject({ transcript_path: transcriptPath, transcript_bytes: agyBound, action: 'reset', host: 'antigravity' });
     expect('context_tokens' in recorded).toBe(false);
@@ -703,7 +703,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     writeFileSync(join(cwd, '.ai/harness/workflow-contract.json'), '{}\n');
     const transcriptPath = join(logs, 'transcript_full.jsonl');
     const mib = 1024 * 1024;
-    writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 1000 })}\n`, 18 * mib);
+    writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 1000 })}\n`, 3 * mib);
 
     const entry = join(import.meta.dir, '../src/cli/hook-entry.ts');
     function invoke(
@@ -722,7 +722,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     }
 
     invoke('SessionStart', 'default');
-    // First Stop at 18 MiB stays non-blocking (empty Antigravity Stop output, no request.json) and queues pending advisory.
+    // First Stop at 3 MiB (above the 2 MiB Antigravity soft watermark) stays non-blocking (empty Antigravity Stop output, no request.json) and queues pending advisory.
     expect(invoke('Stop', 'default', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN' })).toBe('');
     expect(existsSync(seatResetRequestPath(identity))).toBe(false);
 
@@ -741,14 +741,14 @@ describe.skipIf(process.platform === 'win32')('Antigravity Stop', () => {
     expect(JSON.parse(injected)).toEqual({
       injectSteps: [{
         systemMessage: {
-          systemMessage: '[ContextMeter] seat=advisor transcript_mib=18.0 hard_reset_mib=32.0 — consider a clean handoff reset at the next wave boundary before prefix cache expires.',
+          systemMessage: '[ContextMeter] seat=advisor transcript_mib=3.0 hard_reset_mib=4.0 — consider a clean handoff reset at the next wave boundary before Antigravity compacts it into a lossy summary.',
         },
       }],
     });
 
     // Subsequent PreInvocation and Stop in the same segment stay silent.
     expect(invoke('UserPromptSubmit', 'inbox', { hookEventName: 'PreInvocation', invocationNum: 1 })).toBe('');
-    writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 2000 })}\n`, 20 * mib);
+    writeSparseTranscript(transcriptPath, `${JSON.stringify({ type: 'PLANNER_RESPONSE', input_tokens: 2000 })}\n`, 3.5 * mib);
     expect(invoke('Stop', 'default', { executionNum: 0, fullyIdle: true, terminationReason: 'END_TURN' })).toBe('');
     expect(invoke('UserPromptSubmit', 'inbox', { hookEventName: 'PreInvocation', invocationNum: 2 })).toBe('');
     expect(existsSync(seatResetRequestPath(identity))).toBe(false);

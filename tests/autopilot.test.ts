@@ -10,7 +10,7 @@ import { buildBoardCommand, createAdvisorTimerWatchConfig } from '../src/cli/com
 import {
   SEAT_RESET_UNCLAIMED_TTL_MS,
   isAdvisorResetActive,
-} from '../src/core/board/advisor-turn-state';
+} from '../src/core/board/seats-dispatch/advisor-turn-state';
 import {
   AUTOPILOT_LOCAL_AUTHORITY,
   AUTOPILOT_MERGE_POLICY,
@@ -38,20 +38,20 @@ import {
   validateAdvisorPlan,
   validateBotEventEnvelope,
   type OpenIssueStampV1,
-} from '../src/core/board/autopilot-tick-delivery';
+} from '../src/core/board/seats-dispatch/autopilot-tick-delivery';
 import {
   computeBoardFingerprint,
   normalizeParentPlanDigest,
-} from '../src/core/board/board-fingerprint';
-import { CREDENTIALS_LABEL } from '../src/core/board/dispatch';
-import { seatAccountQuotas } from '../src/core/board/seat-routing';
+} from '../src/core/board/board-snapshot/board-fingerprint';
+import { CREDENTIALS_LABEL } from '../src/core/board/seats-dispatch/dispatch';
+import { seatAccountQuotas } from '../src/core/board/seats-dispatch/seat-routing';
 import { evaluateBoardAttention } from '../src/core/board/attention';
-import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../src/core/board/attention-delivery';
-import { BOARD_PROTOCOL, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board';
+import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../src/core/board/attention-inbox/attention-delivery';
+import { BOARD_PROTOCOL, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board-contract';
 import { sha256Hex } from '../src/core/evidence/sha256';
 import { ADVISOR_PLAN_HEADER, BoardSourceError, DECISION_HEADER, decodeOpenIssuesRead } from '../src/core/board/source';
-import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/parents';
-import { SEAT_RESET_TRANSCRIPT_BYTES, seatResetClaimPath, seatResetDirectory } from '../src/core/board/seat-reset';
+import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/board-snapshot/parents';
+import { seatResetTranscriptBytes, seatResetClaimPath, seatResetDirectory } from '../src/core/board/seats-dispatch/seat-reset';
 import { DEFAULT_SEATS_CONFIG } from '../src/core/board/seats-settings';
 import {
   AGY_QUOTA_DISABLED_REASON,
@@ -60,36 +60,36 @@ import {
   decodeCodexRateLimitsResult,
   unknownQuotaReading,
   type QuotaReport,
-} from '../src/core/board/quota';
-import { attentionLogPath, runAttentionWindow } from '../src/effects/board/attention-watch';
+} from '../src/core/board/seats-dispatch/quota';
+import { attentionLogPath, runAttentionWindow } from '../src/effects/board/attention-inbox/attention-watch';
 import {
   advisorTimerTerminalRepository,
   runAdvisorTimerCycle,
   startAdvisorTimer,
-} from '../src/effects/board/advisor-timer';
+} from '../src/effects/board/attention-inbox/advisor-timer';
 import {
   advisorTimerEventsPath,
   createAdvisorTimerEventSpoolSubscriber,
   ingestAdvisorTimerBotEvent,
-} from '../src/effects/board/advisor-timer-events';
+} from '../src/effects/board/attention-inbox/advisor-timer-events';
 import {
   readBoardFingerprintSnapshot,
   scanReadyStandaloneIssues,
   scanStandaloneIntakeCandidates,
-} from '../src/effects/board/advisor-timer-intake';
+} from '../src/effects/board/attention-inbox/advisor-timer-intake';
 import {
   advisorTimerLogPath,
   appendAdvisorTimerLog,
   checkAdvisorTimerLogStall,
-} from '../src/effects/board/advisor-timer-log';
+} from '../src/effects/board/attention-inbox/advisor-timer-log';
 import {
   ADVISOR_TIMER_SEND_LOCK_RELATIVE_PATH,
   ADVISOR_TIMER_START_TIMEOUT_MS,
   AUTOPILOT_STATE_REFRESH_MS,
   AdvisorTimerError,
   ISSUE_CHANGE_POLL_MS,
-} from '../src/effects/board/advisor-timer-shared';
-import { advisorTimerTicker } from '../src/effects/board/advisor-timer-ticker';
+} from '../src/effects/board/attention-inbox/advisor-timer-shared';
+import { advisorTimerTicker } from '../src/effects/board/attention-inbox/advisor-timer-ticker';
 import {
   ADVISOR_TIMER_SEND_TIMEOUT_MS,
   advisorTimerHostPorts,
@@ -102,15 +102,15 @@ import {
   type HcStreamItem,
 } from '../src/effects/terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../src/effects/terminal/herdr-labels';
-import { childPidsDigest } from '../src/effects/board/collect-seat-observations';
+import { childPidsDigest } from '../src/effects/board/board-snapshot/collect-seat-observations';
 import { seatScreenHash } from '../src/effects/board/collect';
 import { GhOutputLimitError } from '../src/effects/board/collect-gh';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
 import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
-import { BoardParentsError, type BoardParentsReadWithRepositoryV1 } from '../src/effects/board/parents';
-import { readParkedItems } from '../src/effects/board/post';
-import { readRequest, recordSeatSession, writeSeatResetRequest } from '../src/effects/board/seat-reset-store';
-import { renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge';
+import { BoardParentsError, type BoardParentsReadWithRepositoryV1 } from '../src/effects/board/board-snapshot/parents';
+import { readParkedItems } from '../src/effects/board/attention-inbox/post';
+import { readRequest, recordSeatSession, writeSeatResetRequest } from '../src/effects/board/seats-dispatch/seat-reset-store';
+import { renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge-hold';
 import {
   autopilotStatePath,
   isAdvisorSeatInReset,
@@ -121,7 +121,7 @@ import {
   recordBoardDispatch,
   startAutopilot,
   stopAutopilot,
-} from '../src/effects/board/autopilot-store';
+} from '../src/effects/board/seats-dispatch/autopilot-store';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 
 const readSeats = () => ({ seats: DEFAULT_SEATS_CONFIG, overrides: {} });
@@ -2010,13 +2010,13 @@ test('advisor_in_reset enforces 32 MiB transcript threshold, session transcript 
   writeSeatResetRequest(identity, new Date(baseMs), {
     host: 'antigravity',
     transcriptPath: liveTranscript,
-    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES - 1,
+    transcriptBytes: seatResetTranscriptBytes('antigravity') - 1,
     action: 'reset',
   });
   expect(readRequest(identity)).toMatchObject({
     requestedAt: new Date(baseMs).toISOString(),
     transcriptPath: liveTranscript,
-    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES - 1,
+    transcriptBytes: seatResetTranscriptBytes('antigravity') - 1,
   });
   expect(isAdvisorSeatInReset(repoId, baseMs + 60_000)).toBe(false);
   const manualLockPath = `${seatResetClaimPath(identity, new Date(baseMs).toISOString())}.active`;
@@ -2054,7 +2054,7 @@ test('advisor_in_reset enforces 32 MiB transcript threshold, session transcript 
   writeSeatResetRequest(identity, requestedAt, {
     host: 'antigravity',
     transcriptPath: liveTranscript,
-    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES,
+    transcriptBytes: seatResetTranscriptBytes('antigravity'),
     action: 'reset',
   });
   expect(isAdvisorSeatInReset(repoId, requestedAt.getTime() + SEAT_RESET_UNCLAIMED_TTL_MS)).toBe(true);
@@ -2083,8 +2083,9 @@ test('advisor_in_reset enforces 32 MiB transcript threshold, session transcript 
   // 3. Mismatched live session transcriptPath makes even a fresh >= 32 MiB open request inactive.
   expect(isAdvisorResetActive({
     requestState: 'open',
+    host: 'antigravity',
     requestedAtMs: requestedAt.getTime(),
-    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES,
+    transcriptBytes: seatResetTranscriptBytes('antigravity'),
     requestTranscriptPath: liveTranscript,
     sessionTranscriptPath: join(resetDir, 'other.jsonl'),
     hasLiveClaimLock: false,
@@ -2096,8 +2097,9 @@ test('isAdvisorResetActive honors claimed manual handoffs below 32 MiB while enf
   const requestedAtMs = Date.parse('2026-12-02T10:00:00.000Z');
   const base = {
     requestState: 'open' as const,
+    host: 'claude' as const,
     requestedAtMs,
-    transcriptBytes: SEAT_RESET_TRANSCRIPT_BYTES - 1,
+    transcriptBytes: seatResetTranscriptBytes('claude') - 1,
     requestTranscriptPath: '/tmp/live.jsonl',
     sessionTranscriptPath: '/tmp/live.jsonl',
     hasLiveClaimLock: true,
@@ -2117,6 +2119,26 @@ test('isAdvisorResetActive honors claimed manual handoffs below 32 MiB while enf
 
   // (c) Unclaimed request below 32 MiB still returns false.
   expect(isAdvisorResetActive({ ...base, hasLiveClaimLock: false })).toBe(false);
+});
+
+test('isAdvisorResetActive reads the unclaimed bound of the request host: 4 MiB on Antigravity, 32 MiB on Claude and Pi', () => {
+  const requestedAtMs = Date.parse('2026-12-02T10:00:00.000Z');
+  const unclaimed = {
+    requestState: 'open' as const,
+    requestedAtMs,
+    requestTranscriptPath: '/tmp/live.jsonl',
+    sessionTranscriptPath: '/tmp/live.jsonl',
+    hasLiveClaimLock: false,
+    nowMs: requestedAtMs + 60_000,
+  };
+  const agyBound = 4 * 1024 * 1024;
+  expect(seatResetTranscriptBytes('antigravity')).toBe(agyBound);
+  expect(seatResetTranscriptBytes('claude')).toBe(32 * 1024 * 1024);
+  expect(seatResetTranscriptBytes('pi')).toBe(32 * 1024 * 1024);
+  expect(isAdvisorResetActive({ ...unclaimed, host: 'antigravity', transcriptBytes: agyBound })).toBe(true);
+  expect(isAdvisorResetActive({ ...unclaimed, host: 'antigravity', transcriptBytes: agyBound - 1 })).toBe(false);
+  expect(isAdvisorResetActive({ ...unclaimed, host: 'claude', transcriptBytes: agyBound })).toBe(false);
+  expect(isAdvisorResetActive({ ...unclaimed, host: 'pi', transcriptBytes: agyBound })).toBe(false);
 });
 
 test('advisor timer escalates [rh-attention] P1 autopilot-stalled <reason> once after 4 consecutive identical fault skips, resets on reason change or recovery (#3829)', async () => {

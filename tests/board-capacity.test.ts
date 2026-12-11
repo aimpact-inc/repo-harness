@@ -13,10 +13,10 @@ import {
   encodeCapacitySnapshotBody,
   type CapacityHerdrObservationInput,
   type CapacitySnapshotV1,
-} from '../src/core/board/capacity';
-import { CLAUDE_QUOTA_CAPTURE_PATH, QUOTA_PROTOCOL, type QuotaReport } from '../src/core/board/quota';
-import { SEAT_ENV } from '../src/core/board/seat-reset';
-import type { SeatPoolProbe } from '../src/core/board/seat-pool';
+} from '../src/core/board/seats-dispatch/capacity';
+import { CLAUDE_QUOTA_CAPTURE_PATH, QUOTA_PROTOCOL, type QuotaReport } from '../src/core/board/seats-dispatch/quota';
+import { SEAT_ENV } from '../src/core/board/seats-dispatch/seat-reset';
+import type { SeatPoolProbe } from '../src/core/board/seats-dispatch/seat-pool';
 import { DEFAULT_SEATS_CONFIG, type SeatsConfigV1 } from '../src/core/board/seats-settings';
 import {
   assertPrivateCapacityRepository,
@@ -24,7 +24,7 @@ import {
   publishCapacitySnapshot,
   readCapacitySnapshot,
   type CapacityGhRunner,
-} from '../src/effects/board/capacity';
+} from '../src/effects/board/seats-dispatch/capacity';
 import {
   buildAdvisorTimerCapacitySnapshotRunner,
   runAdvisorTimerCapacitySnapshotSafely,
@@ -93,7 +93,7 @@ function sampleProbes(): readonly SeatPoolProbe[] {
     { id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
     { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
     { id: 'agy', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gemini-4-neon-high', disabled: false }] },
-    { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { 'antigravity-acp': 'available', magpie: 'available', zai: 'available' } },
+    { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { 'google-ai-ultra': 'available', magpie: 'available', zai: 'available' } },
   ];
 }
 
@@ -193,7 +193,7 @@ describe('capacity snapshot (#3976)', () => {
       },
       { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
       { id: 'agy', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gemini-4-neon-high', disabled: false }] },
-      { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { 'antigravity-acp': 'available' } },
+      { id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked', listed: [], piProviders: { 'google-ai-ultra': 'available' } },
     ];
 
     const dirtyHerdr: CapacityHerdrObservationInput = {

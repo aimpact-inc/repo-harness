@@ -1,7 +1,7 @@
 import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'fs';
 import { join } from 'path';
-import { isJsonlReviewLaunch, parseReviewPacket, type ReviewPacketBinding } from '../../core/board/review';
+import { isJsonlReviewLaunch, parseReviewPacket, type ReviewPacketBinding } from '../../core/board/acceptance-gate/review';
 import { isReviewSeat, type SeatId } from '../../core/board/seats-settings';
 import { sha256Hex } from '../../core/evidence/sha256';
 import {

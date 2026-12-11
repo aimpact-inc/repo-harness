@@ -2,10 +2,10 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { parseJsonText } from '../../core/evidence/file-syntax';
-import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seat-launch';
-import { AGY_GATEWAY_ENV_PREFIX, usesExplicitPiExtensions } from '../../core/board/seat-launch-runtimes';
-import type { SeatLaunchOverrideV1 } from '../../core/board/seat-overrides';
-import { SeatPaneNameError, seatPaneName, seatTabName } from '../../core/board/seat-pane-name';
+import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seats-dispatch/seat-launch';
+import { AGY_GATEWAY_ENV_PREFIX, usesExplicitPiExtensions } from '../../core/board/seats-dispatch/seat-launch-runtimes';
+import type { SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-overrides';
+import { SeatPaneNameError, seatPaneName, seatTabName } from '../../core/board/seats-dispatch/seat-pane-name';
 import {
   AgySeatSettingsError,
   RETIRED_SEAT_FLEET_ROLES,
@@ -20,9 +20,9 @@ import {
   type SeatConfigV1,
   type SeatId,
 } from '../../core/board/seats-settings';
-import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-settings-migration';
-import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seat-routing';
-import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/claude-agent-types';
+import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
+import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
+import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/seats-dispatch/claude-agent-types';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
 import { piAgentDir } from '../../effects/pi-agent-dir';
 import { runPiAsync } from '../../effects/pi-host-probe';
@@ -45,16 +45,16 @@ import {
 import { HERDR_APP_NOT_SENT, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, recordPendingTabPlacement, resolveRepositorySpace, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-app';
 import { boardHostPorts } from '../../effects/terminal/herdr-board-ports';
 import { HerdrCoreError, hcLabelPairs } from '../../effects/terminal/herdr-core';
-import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/board/review';
-import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/pi-fleet-roles';
-import { PiShellError, assertPiShell } from '../../effects/board/pi-shell';
+import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/board/acceptance-gate/review';
+import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/seats-dispatch/pi-fleet-roles';
+import { PiShellError, assertPiShell } from '../../effects/board/seats-dispatch/pi-shell';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
-import { CouncilConsultError } from '../../core/board/planner-consult';
-import { piSeatStartupFailedMessage } from '../../core/board/pi-seat-startup';
-import { seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seat-pool';
-import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/pi-seat-startup';
+import { CouncilConsultError } from '../../core/board/seats-dispatch/planner-consult';
+import { piSeatStartupFailedMessage } from '../../core/board/seats-dispatch/pi-seat-startup';
+import { seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
+import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/seats-dispatch/pi-seat-startup';
 import { type AgyProbe } from '../../effects/board/seats-catalog';
-import { collectSeatPoolSnapshot, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-configuration';
+import { collectSeatPoolSnapshot, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
 import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
 import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, installedPiProviderExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
@@ -75,7 +75,6 @@ export type SeatLaunchResult = SeatLaunchV1 & {
 export interface SeatLaunchPreflight {
   readonly probes?: readonly SeatPoolProbe[];
   readonly agyProbe?: AgyProbe;
-  readonly piAntigravityPath?: string | null;
   readonly quota?: SeatAccountQuotas;
   readonly route?: SeatRouteV1;
 }
@@ -129,8 +128,8 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
 }> {
   planned ??= preflight?.route;
   const id = seatId(seat);
-  const resolvedSeats = configuredSeats(env, preflight?.probes, preflight?.agyProbe, preflight?.piAntigravityPath);
-  const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes, agy_probe: resolvedAgyProbe, pi_antigravity_path: resolvedPiAntigravityPath } = resolvedSeats;
+  const resolvedSeats = configuredSeats(env, preflight?.probes, preflight?.agyProbe);
+  const { config, seats, overrides, unavailable_defaults, probes: resolvedProbes, agy_probe: resolvedAgyProbe } = resolvedSeats;
   const configured = configuredOverride ?? getSeatConfig(seats, id);
   if (configured === null) throw new SeatsCommandError('seat_not_configured', `The ${id} seat is not configured. Configure it in the seats section before launch.`);
   // The board review passes the gatekeeper route that its plan checked: the launched seat is the planned one, with no second quota read.
@@ -159,7 +158,6 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   }
   const checkPool = checkAvailability && agyProbe === undefined;
   let poolAgyProbe = resolvedAgyProbe;
-  let poolPiAntigravityPath = resolvedPiAntigravityPath;
   let probes: readonly SeatPoolProbe[] = [];
   if (checkPool) {
     if (resolvedProbes !== undefined) {
@@ -168,7 +166,6 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       const collected = collectSeatPoolSnapshot(env, allSeatIds(seats).some(seatId => getSeatConfig(seats, seatId)?.runtime === 'agy'));
       probes = collected.probes;
       poolAgyProbe ??= collected.agy_probe;
-      poolPiAntigravityPath ??= collected.pi_antigravity_path;
     }
   }
   const unavailable = (modelSeat: SeatId, reason: string) => {
@@ -217,7 +214,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     : [];
   const piRoleDirectory = prepareFleet && effective.runtime === 'pi' && effective.fleet.length > 0 ? writePiFleetRoles(effective.fleet, env, seats.pi_sub_agent_models) : undefined;
   const piHookExtension = explicitPiExtensions ? installedPiExtension(env) : undefined;
-  const piProviderExtension = explicitPiExtensions ? installedPiProviderExtension(effective.model, piEnv, poolPiAntigravityPath) : undefined;
+  const piProviderExtension = explicitPiExtensions ? installedPiProviderExtension(effective.model, piEnv) : undefined;
   const piSubagentsExtension = explicitPiExtensions && piRoleDirectory !== undefined
     ? await installedPiSubagentsExtension(piEnv, cwd)
     : undefined;

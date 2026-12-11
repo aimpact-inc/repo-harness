@@ -41,6 +41,7 @@ import { ExternalLink } from "../../components/ExternalLink";
 import { Mascot } from "../../components/Mascot";
 import { StatusMark, type StatusTone } from "../../components/StatusMark";
 import {
+  ARCHITECTURE_MAP_PENDING_RETRY_MS,
   fetchArchitectureMap,
   type ArchitectureMapRead,
   type ArchitectureMapReader,
@@ -91,7 +92,7 @@ function itemWhere(
 }
 
 /** One summary line: what the page behind it shows now. */
-interface SummaryLine {
+export interface SummaryLine {
   readonly tone: StatusTone;
   readonly value: string;
   readonly detail: string | null;
@@ -216,20 +217,35 @@ function architectureLine(
   };
 }
 
-/** The progress line: the item that has stayed longest in its stage (of the items with a stage time). The Today card counts the failed checks. */
-function progressLine(snapshot: DevActivitySnapshotV2, now: number): SummaryLine {
+/**
+ * The progress line: the item that has stayed longest in its stage (of the
+ * items with a stage time). An item with no stage time, such as a branch with
+ * no PR yet, is still work in progress: with no timed item, the line names the
+ * first such item without an age. The Today card counts the failed checks.
+ */
+export function progressLine(snapshot: DevActivitySnapshotV2, now: number): SummaryLine {
   if (snapshot.status === "unavailable") {
     return { tone: "warning", value: t("board.unavailable.title"), detail: t("board.unavailable.body") };
   }
   const visible = snapshot.items.filter((item) => item.hidden === null);
-  const stuck = visible
+  const moving = visible.filter((item) => MOVING_COLUMNS.has(item.column));
+  const stuck = moving
     .filter(
-      (item): item is DevActivityItem & { readonly column_since: string } =>
-        MOVING_COLUMNS.has(item.column) && item.column_since !== null,
+      (item): item is DevActivityItem & { readonly column_since: string } => item.column_since !== null,
     )
     .sort((a, b) => parseTime(a.column_since) - parseTime(b.column_since) || (a.id < b.id ? -1 : 1))[0];
   if (stuck === undefined) {
-    return { tone: "success", value: t("home.summary.progress.clear"), detail: null };
+    const untimed = [...moving].sort((a, b) => (a.id < b.id ? -1 : 1))[0];
+    if (untimed === undefined) {
+      return { tone: "success", value: t("home.summary.progress.clear"), detail: null };
+    }
+    return {
+      tone: "info",
+      value: untimed.title,
+      detail: [t(`column.${untimed.column}`), itemWhere(snapshot, untimed, untimed.repository_id)]
+        .filter(Boolean)
+        .join(" · "),
+    };
   }
   return {
     tone: "info",
@@ -348,12 +364,24 @@ export function HomePage(props: HomePageProps) {
     if (!o || id === null) return;
 
     const ctrl = new AbortController();
-    void readArchitectureMap(o, id, ctrl.signal)
-      .then((read) => {
-        if (!ctrl.signal.aborted) mapRead.set(read);
-      })
-      .catch(() => {});
-    return () => ctrl.abort();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    // A pending map reads again, as the Architecture page does, until the server has collected it.
+    const loadOnce = () => {
+      void readArchitectureMap(o, id, ctrl.signal)
+        .then((read) => {
+          if (ctrl.signal.aborted) return;
+          mapRead.set(read);
+          if (read.state === "unavailable" && read.reason === "architecture_map_pending") {
+            timer = setTimeout(loadOnce, ARCHITECTURE_MAP_PENDING_RETRY_MS);
+          }
+        })
+        .catch(() => {});
+    };
+    loadOnce();
+    return () => {
+      ctrl.abort();
+      if (timer !== null) clearTimeout(timer);
+    };
   });
 
   const now = () => Date.now();

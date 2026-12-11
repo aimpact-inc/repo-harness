@@ -1,7 +1,7 @@
 import { decodeRuntimeIdentity, decodeRuntimeObservation, projectRuntimeOverlay, runtimeIdentityKey, runtimeBindingKeys, runtimeInteger,
   unavailableRuntimeOverlay, RUNTIME_LIMIT, type RuntimeIdentity, type RuntimeObservation, type RuntimeOverlay, type RuntimeUnavailableReason } from '../../core/operator/runtime-status';
 import { HcVersionMismatchError } from '../../core/terminal/herdr-pin';
-import { hcStatusClass } from '../../core/board/desk';
+import { hcStatusClass } from '../../core/board/seats-dispatch/desk';
 
 /**
  * Select only the hc status word of the bound terminal. No title, cwd or text inference. A terminal without a

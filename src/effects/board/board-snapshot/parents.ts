@@ -1,0 +1,108 @@
+import { spawnSync } from 'node:child_process';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
+import { projectBoardParents, type BoardParentsV1 } from '../../../core/board/board-snapshot/parents';
+import { decodeOpenIssuesRead, decodeRestRepository, type BoardOpenIssuesReadV1, type BoardOpenIssueSummaryV1 } from '../../../core/board/source';
+import type { ProviderJsonValue } from '../../publication/merge-readiness-transport';
+import { GH_MAX_BUFFER_BYTES, type GhInput } from '../collect-gh';
+
+const GH_TIMEOUT_MS = 60_000;
+
+/** A failed GitHub read refuses the parent facts document. */
+export class BoardParentsError extends Error {
+  constructor(readonly code: 'parents_github_failed', message: string) {
+    super(message);
+    this.name = 'BoardParentsError';
+  }
+}
+
+export interface BoardParentsCollectInput {
+  readonly repo_root: string;
+  /** Kept in the CLI composition input; parent facts do not read hc. */
+  readonly host: BoardHostPortsV1;
+  /** Effect seam for tests: answers the gh argument list. */
+  readonly gh_runner?: (args: readonly string[]) => { readonly status: number; readonly stdout: string; readonly stderr?: string };
+  readonly now?: () => Date;
+}
+
+export interface BoardParentsReadWithRepositoryV1 {
+  readonly repository_id: number;
+  readonly parents: BoardParentsV1;
+  readonly open_issues?: readonly BoardOpenIssueSummaryV1[];
+}
+
+function readJson(input: Pick<GhInput, 'repo_root' | 'gh_runner' | 'gh_bin'>, endpoint: string, paginated = false): ProviderJsonValue {
+  const args = ['api', '--hostname', 'github.com', endpoint, ...(paginated ? ['--paginate', '--slurp'] : [])];
+  let status: number | null;
+  let stdoutText: string;
+  let stderrText: string;
+  let errorMessage: string | undefined;
+  if (input.gh_runner !== undefined) {
+    const result = input.gh_runner(args);
+    status = result.status;
+    stdoutText = result.stdout;
+    stderrText = result.stderr ?? '';
+  } else {
+    // The paginated issue list includes full bodies and can exceed the subprocess buffer.
+    const tempDir = mkdtempSync(join(tmpdir(), 'rh-parents-'));
+    const outPath = join(tempDir, 'stdout.json');
+    let stdoutFd: number | null = null;
+    try {
+      stdoutFd = openSync(outPath, 'wx', 0o600);
+      const result = spawnSync(input.gh_bin ?? process.env.REPO_HARNESS_GH_BIN ?? 'gh', args, {
+        cwd: input.repo_root,
+        env: { ...process.env, GH_HOST: 'github.com' },
+        encoding: 'utf-8',
+        stdio: ['ignore', stdoutFd, 'pipe'],
+        maxBuffer: GH_MAX_BUFFER_BYTES,
+        timeout: GH_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
+      });
+      closeSync(stdoutFd);
+      stdoutFd = null;
+      status = result.status;
+      stderrText = typeof result.stderr === 'string' ? result.stderr : '';
+      errorMessage = result.error?.message;
+      stdoutText = status === 0 ? readFileSync(outPath, 'utf-8') : '';
+    } finally {
+      if (stdoutFd !== null) {
+        try { closeSync(stdoutFd); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EBADF') throw error;
+        }
+      }
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+  if (status !== 0) {
+    const details = [stderrText.trim(), errorMessage?.trim()].filter((part): part is string => Boolean(part));
+    throw new BoardParentsError('parents_github_failed', `gh api ${endpoint} failed: ${details.join('; ') || `exit ${status}`}`);
+  }
+  try {
+    return JSON.parse(stdoutText);
+  } catch {
+    throw new BoardParentsError('parents_github_failed', `gh api ${endpoint} returned invalid JSON`);
+  }
+}
+
+/** Resolve the checkout repository once, then read its full open issue list. */
+export function readBoardOpenIssues(input: Pick<GhInput, 'repo_root' | 'gh_runner' | 'gh_bin'> & Pick<BoardParentsCollectInput, 'now'>): {
+  readonly observed_at: string;
+  readonly issues: BoardOpenIssuesReadV1;
+} {
+  const observedAt = (input.now?.() ?? new Date()).toISOString();
+  const repository = decodeRestRepository(readJson(input, 'repos/{owner}/{repo}'));
+  const pages = readJson(input, `repos/${repository.name_with_owner}/issues?state=open&sort=updated&direction=desc&per_page=100`, true);
+  return { observed_at: observedAt, issues: decodeOpenIssuesRead(repository, pages) };
+}
+
+export function collectBoardParents(input: BoardParentsCollectInput): BoardParentsV1 {
+  return projectBoardParents(readBoardOpenIssues(input));
+}
+
+/** The parent list and its source issue rows, including the repository ID for the advisor timer. */
+export function collectBoardParentsWithRepository(input: BoardParentsCollectInput): BoardParentsReadWithRepositoryV1 {
+  const read = readBoardOpenIssues(input);
+  return { repository_id: read.issues.repository.database_id, parents: projectBoardParents(read), open_issues: read.issues.issues };
+}

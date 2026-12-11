@@ -329,6 +329,9 @@ function Batch3ATestRoot() {
   const tab = signal<Tab>("home");
   const homeErrorFirst = signal(true);
   const setupTimedOut = signal(false);
+  // When set, the next map read answers `architecture_map_pending` once. A plain
+  // variable, not a signal: the Home read effect must not track it.
+  let mapPendingOnce = false;
   const selectedRepo = signal<string | null>(REPO_ID);
   const coldSwitcher = signal<ColdSwitcherState>("loading");
   // Every read that the Home page sends, in order: the page has no other read port.
@@ -342,6 +345,11 @@ function Batch3ATestRoot() {
     return { state: "unavailable", repository_id: repositoryId, reason: "execution_state_pending" };
   };
   const readArchitectureMap = async (_origin: string, repositoryId: string): Promise<ArchitectureMapRead> => {
+    if (mapPendingOnce) {
+      mapPendingOnce = false;
+      await record(`architecture_map_pending:${repositoryId}`);
+      return { state: "unavailable", reason: "architecture_map_pending" };
+    }
     await record(`architecture_map:${repositoryId}`);
     return { state: "ok", map: HOME_MAP };
   };
@@ -375,6 +383,14 @@ function Batch3ATestRoot() {
             onPress={() => setupTimedOut.set(!setupTimedOut())}
           >
             toggle-setup
+          </Button>
+          <Button
+            testID="toggle-map-pending"
+            size="sm"
+            variant="ghost"
+            onPress={() => { mapPendingOnce = true; }}
+          >
+            map-pending
           </Button>
         </View>
 

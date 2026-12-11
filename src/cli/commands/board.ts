@@ -4,105 +4,107 @@ import { readFileSync, realpathSync } from 'fs';
 import { devNull, tmpdir } from 'os';
 import { basename, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import { AdvisorSeatError, advisorSeatSendFailure, readAdvisorSeat, sendToAdvisorSeat } from '../../core/board/advisor-seat';
+import { AdvisorSeatError, advisorSeatSendFailure, readAdvisorSeat, sendToAdvisorSeat } from '../../core/board/seats-dispatch/advisor-seat';
 import { AutopilotError, DEFAULT_AUTOPILOT_TARGET_PARALLEL_WORKERS, formatBoardWorkerCapacity, isAutopilotEnabled, type AutopilotStateV1 } from '../../core/board/autopilot';
-import { autopilotStatePath, isAdvisorSeatInReset, readAutopilotStateAtPath, readAutopilotStateIfGitRepo, recordAutopilotAdvisorTick } from '../../effects/board/autopilot-store';
+import { autopilotStatePath, isAdvisorSeatInReset, readAutopilotStateAtPath, readAutopilotStateIfGitRepo, recordAutopilotAdvisorTick } from '../../effects/board/seats-dispatch/autopilot-store';
 import {
   advisorTimerTerminalRepository,
   runAdvisorTimerCycle,
   startAdvisorTimer,
-} from '../../effects/board/advisor-timer';
+} from '../../effects/board/attention-inbox/advisor-timer';
 import {
   createAdvisorTimerEventSpoolSubscriber,
   ingestAdvisorTimerBotEvent,
-} from '../../effects/board/advisor-timer-events';
-import { scanStandaloneIntakeCandidates } from '../../effects/board/advisor-timer-intake';
-import { advisorTimerLogPath } from '../../effects/board/advisor-timer-log';
+} from '../../effects/board/attention-inbox/advisor-timer-events';
+import { scanStandaloneIntakeCandidates } from '../../effects/board/attention-inbox/advisor-timer-intake';
+import { advisorTimerLogPath } from '../../effects/board/attention-inbox/advisor-timer-log';
 import {
   ADVISOR_TIMER_START_TIMEOUT_MS,
   AdvisorTimerError,
   type AdvisorTimerIssueEventSubscriber,
-} from '../../effects/board/advisor-timer-shared';
-import { advisorTimerTicker } from '../../effects/board/advisor-timer-ticker';
-import { extractTriageManifestPaths, filterReadyStandaloneCandidates, type StandaloneEvaluatedCandidateV1, type StandaloneIntakeScanResultV1 } from '../../core/board/autopilot-tick-delivery';
-import { readAutopilotQuotaAuthority, type AttentionQuotaPorts, type AttentionSeatConfiguration } from '../../effects/board/attention-autopilot';
+} from '../../effects/board/attention-inbox/advisor-timer-shared';
+import { advisorTimerTicker } from '../../effects/board/attention-inbox/advisor-timer-ticker';
+import { extractTriageManifestPaths, filterReadyStandaloneCandidates, type StandaloneEvaluatedCandidateV1, type StandaloneIntakeScanResultV1 } from '../../core/board/seats-dispatch/autopilot-tick-delivery';
+import { readAutopilotQuotaAuthority, type AttentionQuotaPorts, type AttentionSeatConfiguration } from '../../effects/board/attention-inbox/attention-autopilot';
 import {
   createScheduledCapacitySnapshotRunner,
   type ScheduledCapacitySnapshotOutcome,
   type ScheduledCapacitySnapshotRunnerOptions,
-} from '../../effects/board/capacity';
-import { CapacityError } from '../../core/board/capacity';
+} from '../../effects/board/seats-dispatch/capacity';
+import { CapacityError } from '../../core/board/seats-dispatch/capacity';
 import { readQuotaReport } from '../../effects/board/quota';
-import type { QuotaReport } from '../../core/board/quota';
-import { readSeatsConfiguration, type SeatsConfiguration } from '../../effects/board/seats-configuration';
-import { seatAccountQuotas, type SeatAccountQuotas } from '../../core/board/seat-routing';
-import type { SeatOverridesV1 } from '../../core/board/seat-overrides';
+import type { QuotaReport } from '../../core/board/seats-dispatch/quota';
+import { readSeatsConfiguration, type SeatsConfiguration } from '../../effects/board/seats-dispatch/seats-configuration';
+import { seatAccountQuotas, type SeatAccountQuotas } from '../../core/board/seats-dispatch/seat-routing';
+import type { SeatOverridesV1 } from '../../core/board/seats-dispatch/seat-overrides';
 import type { SeatsConfigV1 } from '../../core/board/seats-settings';
-import { busyRepositoryWorkerCount } from '../../core/board/desk';
-import { createAttentionEngineRunner } from '../../effects/board/attention-engine';
-import { AttentionWatchError, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type AttentionWindowReview } from '../../effects/board/attention-watch';
+import { busyRepositoryWorkerCount } from '../../core/board/seats-dispatch/desk';
+import { createAttentionEngineRunner } from '../../effects/board/attention-inbox/attention-engine';
+import { AttentionWatchError, attentionLogPath, attentionQuotaWatcher, attentionReviewCollector, runAttentionWindow, serviceTerminalRepository, startAttentionWatch, type AttentionWindowReview } from '../../effects/board/attention-inbox/attention-watch';
 import { HerdrSpaceMissingError } from '../../effects/terminal/herdr-app';
 import { evaluateBoardAttention, renderAttentionText } from '../../core/board/attention';
-import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../../core/board/attention-delivery';
-import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board';
+import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../../core/board/attention-inbox/attention-delivery';
+import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1, BoardV1 } from '../../core/board/board-contract';
 import { BoardSourceError, newestProtocolComment, type AdvisorPlanCommentFieldsV1, type BoardCommentPageV1, type BoardOpenIssueSummaryV1, type BoardParentReadV1 } from '../../core/board/source';
 import { decodePlanBlock, PLAN_COMMENT_HEADER, PlanBlockError, planOrderUnits } from '../../core/board/plan-block';
 import { collectBoardAsync, collectBoardThroughAsync } from '../../effects/board/collect';
 import { BoardCollectError, readGhJson, runGhText, type GhCallResult } from '../../effects/board/collect-gh';
-import { readIssueComments, readPrCiRuns, readRepositoryId } from '../../effects/board/collect-github';
+import { readPrCiRuns } from '../../effects/board/board-snapshot/collect-github';
+import { readIssueComments, readRepositoryId } from '../../effects/board/github-reads';
 import { readParent } from '../../effects/board/collect-parent';
-import { readPullRequests } from '../../effects/board/collect-pull-requests';
-import { createKeyedSources } from '../../effects/board/keyed-sources';
-import { renderDependencyMigrationPlan } from '../../core/board/dependency-migration';
-import { DependencyMigrationError, runDependencyMigration, type DependencyMigrationResultV1 } from '../../effects/board/dependency-migration';
-import { BoardParentsError, collectBoardParents, collectBoardParentsWithRepository, type BoardParentsReadWithRepositoryV1 } from '../../effects/board/parents';
-import { DEFAULT_CLUSTER_MAX_SIZE } from '../../core/board/cluster';
-import { collectBoardCluster } from '../../effects/board/cluster';
-import { BoardSeatsError, collectBoardSeats } from '../../effects/board/seats';
-import { SEAT_ENV } from '../../core/board/seat-reset';
-import { SEAT_TOOLS_ENV } from '../../core/board/seat-launch-runtimes';
-import { gitHubPostPorts, runBoardPost, type AdvisorPlanPostContextV1, type BoardPostPorts } from '../../effects/board/post';
-import { createOwnerQuestionDefaultRunner, gitHubOwnerQuestionDefaultPorts } from '../../effects/board/owner-question-defaults';
-import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError, BOARD_POST_KINDS, decodePostFields } from '../../core/board/post';
-import { decodeTriageManifest, TriageApplyValidationError, type TriageManifestV1 } from '../../core/board/triage-apply';
-import { gitHubTriageApplyPorts, readDefaultGitHubRepository, readTriageManifestFile, runTriageApply, type TriageApplyPorts, type TriageApplyResultV1 } from '../../effects/board/triage-apply';
-import { DispatchError, planDispatch, type DispatchPlanV1 } from '../../core/board/dispatch';
-import { runDispatch } from '../../effects/board/dispatch';
-import { runReview, type ReviewInput, type ReviewLaunch, type ReviewResultV1 } from '../../effects/board/review';
+import { readPullRequests } from '../../effects/board/board-snapshot/collect-pull-requests';
+import { createKeyedSources } from '../../effects/board/board-snapshot/keyed-sources';
+import { renderDependencyMigrationPlan } from '../../core/board/board-snapshot/dependency-migration';
+import { DependencyMigrationError, runDependencyMigration, type DependencyMigrationResultV1 } from '../../effects/board/board-snapshot/dependency-migration';
+import { BoardParentsError, collectBoardParents, collectBoardParentsWithRepository, type BoardParentsReadWithRepositoryV1 } from '../../effects/board/board-snapshot/parents';
+import { DEFAULT_CLUSTER_MAX_SIZE } from '../../core/board/seats-dispatch/cluster';
+import { collectBoardCluster } from '../../effects/board/board-snapshot/cluster';
+import { BoardSeatsError, collectBoardSeats } from '../../effects/board/board-snapshot/seats';
+import { SEAT_ENV } from '../../core/board/seats-dispatch/seat-reset';
+import { SEAT_TOOLS_ENV } from '../../core/board/seats-dispatch/seat-launch-runtimes';
+import { gitHubPostPorts, runBoardPost, type AdvisorPlanPostContextV1, type BoardPostPorts } from '../../effects/board/attention-inbox/post';
+import { createOwnerQuestionDefaultRunner, gitHubOwnerQuestionDefaultPorts } from '../../effects/board/attention-inbox/owner-question-defaults';
+import { BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError, BOARD_POST_KINDS, decodePostFields } from '../../core/board/attention-inbox/post';
+import { decodeTriageManifest, TriageApplyValidationError, type TriageManifestV1 } from '../../core/board/attention-inbox/triage-apply';
+import { gitHubTriageApplyPorts, readDefaultGitHubRepository, readTriageManifestFile, runTriageApply, type TriageApplyPorts, type TriageApplyResultV1 } from '../../effects/board/attention-inbox/triage-apply';
+import { DispatchError, planDispatch, type DispatchPlanV1 } from '../../core/board/seats-dispatch/dispatch';
+import { runDispatch } from '../../effects/board/seats-dispatch/dispatch';
+import { runReview, type ReviewInput, type ReviewLaunch, type ReviewResultV1 } from '../../effects/board/acceptance-gate/review';
 import { publishSeatReceipt, readSeatReceipt } from '../../effects/review/review-collect';
 import { agyReviewSource } from '../../effects/board/agy-review-session';
 import { ReviewPublishError } from '../../effects/review/review-publish';
-import { runBoardMerge, type BoardMergeResultV1 } from '../../effects/board/merge';
+import { runBoardMerge, type BoardMergeResultV1 } from '../../effects/board/acceptance-gate/merge';
 import {
   OWNER_DIGEST_TIMES_ENV_KEY,
   OwnerInboxError,
   buildMergeOutcomeUnknownNotifyEvent,
   parseDigestTimes,
   resolveConfiguredOwnerDigestTimes,
-} from '../../core/board/owner-inbox';
+} from '../../core/board/attention-inbox/owner-inbox';
 import {
   createScheduledOwnerDigestRunner,
   isOwnerNotifyConfigured,
   type OwnerDigestNotify,
   type OwnerDigestResultV1,
   type ScheduledOwnerDigestRunnerInput,
-} from '../../effects/board/owner-inbox';
+} from '../../effects/board/attention-inbox/owner-inbox';
 import { seatLaunch, SeatProviderUnavailableError } from './seats';
 import { runBoardCloseout } from '../../effects/board/closeout';
-import { formatBoardReapText } from '../../core/board/reap';
-import { runBoardReap } from '../../effects/board/reap';
+import { formatBoardReapText } from '../../core/board/attention-inbox/reap';
+import { runBoardReap } from '../../effects/board/attention-inbox/reap';
 import { worktreeProcesses } from '../../effects/git/worktree-processes';
-import { LIFECYCLE_EVENT_PROTOCOL, lifecycleIndexPath, recordLifecycleEvents, sanitized, summarizeWorktreeHooks, type CliFrictionEvent, type LifecycleEvent } from '../../effects/board/lifecycle-index';
-import { bodyLinks, linkedPullRequests } from '../../core/board/board';
-import { projectBoardRetro, type RetroEventV1, type RetroPullRequestInputV1 } from '../../core/board/retro';
+import { LIFECYCLE_EVENT_PROTOCOL, lifecycleIndexPath, recordLifecycleEvents, sanitized, summarizeWorktreeHooks, type CliFrictionEvent, type LifecycleEvent } from '../../effects/board/board-snapshot/lifecycle-index';
+import { linkedPullRequests } from '../../core/board/board-snapshot/board';
+import { bodyLinks } from '../../core/board/board-contract';
+import { projectBoardRetro, type RetroEventV1, type RetroPullRequestInputV1 } from '../../core/board/acceptance-gate/retro';
 import type { BoardPullRequestReadV1 } from '../../core/board/source';
 import { HOOK_EVENT_TELEMETRY_PATH, HOOK_EVENT_TELEMETRY_PROTOCOL } from '../hook/event-telemetry';
 import { ROUTES } from '../hook/route-registry';
 import { withOsc7577WatchLifecycle } from '../../effects/terminal/osc7577';
 import type { BoardCloseoutV1 } from '../../effects/board/closeout';
-import type { DispatchResultV1 } from '../../effects/board/dispatch';
-import type { DispatchSkipReason } from '../../core/board/dispatch';
-import type { ReviewSkipReason } from '../../core/board/review';
+import type { DispatchResultV1 } from '../../effects/board/seats-dispatch/dispatch';
+import type { DispatchSkipReason } from '../../core/board/seats-dispatch/dispatch';
+import type { ReviewSkipReason } from '../../core/board/acceptance-gate/review-gate';
 
 interface BoardOptions {
   readonly parent?: string;

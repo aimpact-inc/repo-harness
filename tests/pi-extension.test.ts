@@ -20,8 +20,8 @@ import type { BridgeHookOutput } from '../src/cli/hook/hook-protocol';
 import { commitAll, initGitRepo, sandboxEnv, tmpWorkspace } from './helpers/repo-fixture';
 import { writeNoticeRegistry } from './helpers/agent-notice';
 import { recordPluginSelection } from './helpers/install-ownership';
-import { seatResetDirectory, seatResetRequestPath } from '../src/core/board/seat-reset';
-import { readSeatSession } from '../src/effects/board/seat-reset';
+import { seatResetDirectory, seatResetRequestPath } from '../src/core/board/seats-dispatch/seat-reset';
+import { readSeatSession } from '../src/effects/board/seats-dispatch/seat-reset';
 
 const buildRoot = tmpWorkspace('pi-hook-bundle');
 // test:files builds dist/hook-entry.js before this file. Exercise the same-package default.
@@ -314,7 +314,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
       extraEnv: {
         REPO_HARNESS_SEAT: identity.seat,
         REPO_HARNESS_SEAT_REPOSITORY: identity.repository,
-        REPO_HARNESS_SEAT_MODEL: 'antigravity-acp/gemini-4-neon',
+        REPO_HARNESS_SEAT_MODEL: 'google-ai-ultra/gemini-4-neon',
         REPO_HARNESS_SEAT_EFFORT: 'xhigh',
       },
     });
@@ -325,7 +325,7 @@ describe('Pi real SDK with scripted provider fixture', () => {
         host: 'pi',
         source: 'startup',
         transcriptPath: sessionFile,
-        model: 'antigravity-acp/gemini-4-neon',
+        model: 'google-ai-ultra/gemini-4-neon',
         effort: 'xhigh',
       });
 

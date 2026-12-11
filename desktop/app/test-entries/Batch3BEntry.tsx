@@ -4,15 +4,14 @@ import { Window } from "nsh/desktop";
 import type { WorkspaceLocation } from "../api/location";
 import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
-import type { AntigravityAcpStatusV1 } from "@rh/core/operator/antigravity-acp";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
-import type { AgentsSettingsV1 } from "@rh/core/board/agents-settings";
+import type { AgentsSettingsV1 } from "@rh/core/board/seats-dispatch/agents-settings";
 import { DEFAULT_SEATS_CONFIG, SEAT_IDS, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
-import type { SeatOverridesResponseV1 } from "@rh/core/board/seat-overrides";
-import type { QuotaReport } from "@rh/core/board/quota";
-import type { BoardV1 } from "@rh/core/board/board";
-import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/parents";
+import type { SeatOverridesResponseV1 } from "@rh/core/board/seats-dispatch/seat-overrides";
+import type { QuotaReport } from "@rh/core/board/seats-dispatch/quota";
+import type { BoardV1 } from "@rh/core/board/board-contract";
+import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import { Button } from "../ui";
 import { BoardPage } from "../features/board/BoardPage";
 import { EnvironmentPage } from "../features/environment/EnvironmentPage";
@@ -281,35 +280,6 @@ const SAMPLE_QUOTA: QuotaReport = {
   ],
 };
 
-const SAMPLE_ACP: AntigravityAcpStatusV1 = {
-  protocol: 1,
-  package_url: "https://pi.dev/packages/pi-antigravity-acp-provider",
-  pi: { installed: true, version: "1.4.0" },
-  package: {
-    installed: true,
-    configured: true,
-    version: "0.4.2",
-    pinned_version: "0.4.2",
-    source: "npm:pi-antigravity-acp-provider",
-    configured_source: "npm:pi-antigravity-acp-provider",
-    pin_matches: true,
-    managed_by_rh: true,
-  },
-  acp_runtime: { installed: true, version: "2.0.0", source: "managed" },
-  permission_mode: { configured: "yolo", effective: "yolo", recommended: "yolo" },
-  tool_activity: { configured: "full", effective: "full", recommended: "full" },
-  auth: {
-    status: "authenticated",
-    model_count: 2,
-    models: ["gemini-4-neon", "gemini-4-carbon"],
-    detail: null,
-  },
-  login: {
-    herdr_available: true,
-    commands: { install: "rh acp install", login: ["/login antigravity-acp"], setup: ["rh init"] },
-  },
-};
-
 const SAMPLE_BOT_ACCESS: BotAccessSnapshotV1 = {
   protocol: 2,
   kind: "operator_bot_access",
@@ -565,7 +535,6 @@ function Batch3BTestRoot() {
               seatOverrides={seatOverrides}
               quota={quota}
               initialReportingHosts={[{ host: "claude", state: "configured", preset: "follow" }]}
-              initialAcpStatus={SAMPLE_ACP}
               initialBotAccess={SAMPLE_BOT_ACCESS}
               initialDocumentationLanguage="zh-CN"
             />

@@ -10,7 +10,7 @@ import {
   parseAutopilotCadenceMinutes,
   type AutopilotParkedItemV1,
 } from '../../core/board/autopilot';
-import type { BoardHostPortsV1 } from '../../core/board/board';
+import type { BoardHostPortsV1 } from '../../core/board/board-contract';
 import {
   OwnerInboxError,
   assertOwnerDigestNowAllowed,
@@ -18,28 +18,28 @@ import {
   parseOwnerDigestNow,
   resolveConfiguredOwnerDigestTimes,
   type OwnerInboxV1,
-} from '../../core/board/owner-inbox';
+} from '../../core/board/attention-inbox/owner-inbox';
 import { githubRemoteRepository } from '../../core/board/source';
-import { startAdvisorTimer } from '../../effects/board/advisor-timer';
+import { startAdvisorTimer } from '../../effects/board/attention-inbox/advisor-timer';
 import {
   readAdvisorTimerLogLatestSkip,
   type AdvisorTimerLatestSkipV1,
-} from '../../effects/board/advisor-timer-log';
+} from '../../effects/board/attention-inbox/advisor-timer-log';
 import {
   ADVISOR_TIMER_START_TIMEOUT_MS,
   AdvisorTimerError,
-} from '../../effects/board/advisor-timer-shared';
-import { readAutopilotState, readLastBoardDispatchAt, startAutopilot, stopAutopilot } from '../../effects/board/autopilot-store';
+} from '../../effects/board/attention-inbox/advisor-timer-shared';
+import { readAutopilotState, readLastBoardDispatchAt, startAutopilot, stopAutopilot } from '../../effects/board/seats-dispatch/autopilot-store';
 import { BoardCollectError } from '../../effects/board/collect-gh';
-import { readLocalRepositoryId } from '../../effects/board/collect-github';
+import { readLocalRepositoryId } from '../../effects/board/github-reads';
 import {
   collectOwnerInbox,
   formatOwnerDigestResultText,
   runOwnerInboxDigest,
   type OwnerDigestNotify,
   type OwnerDigestResultV1,
-} from '../../effects/board/owner-inbox';
-import { readParkedItems } from '../../effects/board/post';
+} from '../../effects/board/attention-inbox/owner-inbox';
+import { readParkedItems } from '../../effects/board/attention-inbox/post';
 import { ExclusiveLockContentionError } from '../../effects/locking/exclusive-directory-lock';
 import { advisorTimerHostPorts, boardHostPorts } from '../../effects/terminal/herdr-board-ports';
 

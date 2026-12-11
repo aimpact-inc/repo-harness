@@ -1,9 +1,9 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
-import { formatQuotaReport } from '../../core/board/quota';
+import { formatQuotaReport } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../../effects/board/quota';
-import { formatSeatModes, formatSeatRoutes, seatAccountQuotas } from '../../core/board/seat-routing';
-import { readSeatsConfiguration } from '../../effects/board/seats-configuration';
+import { formatSeatModes, formatSeatRoutes, seatAccountQuotas } from '../../core/board/seats-dispatch/seat-routing';
+import { readSeatsConfiguration } from '../../effects/board/seats-dispatch/seats-configuration';
 
 /** Exit 0 when the read completes: a failed source is an `unknown` account with its reason, so the coordinator sees each account. */
 export function buildQuotaCommand(): Command {

@@ -5,11 +5,11 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { buildBoardCommand } from '../src/cli/commands/board';
 import { AUTOPILOT_LOCAL_AUTHORITY } from '../src/core/board/autopilot';
-import { ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/desk';
+import { ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/seats-dispatch/desk';
 import { decodePlanBlock } from '../src/core/board/plan-block';
-import { decodeTriageManifest, DEFAULT_MAX_PARALLEL_WRITERS, planTriageApply, TRIAGE_MANIFEST_SCHEMA_VERSION, TriageApplyValidationError } from '../src/core/board/triage-apply';
-import { startAutopilot } from '../src/effects/board/autopilot-store';
-import { gitHubTriageApplyPorts, runTriageApply, type TriageApplyPorts } from '../src/effects/board/triage-apply';
+import { decodeTriageManifest, DEFAULT_MAX_PARALLEL_WRITERS, planTriageApply, TRIAGE_MANIFEST_SCHEMA_VERSION, TriageApplyValidationError } from '../src/core/board/attention-inbox/triage-apply';
+import { startAutopilot } from '../src/effects/board/seats-dispatch/autopilot-store';
+import { gitHubTriageApplyPorts, runTriageApply, type TriageApplyPorts } from '../src/effects/board/attention-inbox/triage-apply';
 import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../src/effects/terminal/herdr-board-ports';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 

@@ -27,6 +27,7 @@ import { counted, Gap, Note } from "./ArchitectureMapParts";
 import { ArchitectureModules } from "./ArchitectureModules";
 import { ArchitectureSequence, SequenceLensTools } from "./ArchitectureSequence";
 import {
+  ARCHITECTURE_MAP_PENDING_RETRY_MS,
   fetchArchitectureMap,
   type ArchitectureMapRead,
   type ArchitectureMapReader,
@@ -631,7 +632,7 @@ export function ArchitectureMap(props: {
         result.set({ repositoryId: repoId, read: next });
       }
       if (next.state === "unavailable" && next.reason === "architecture_map_pending") {
-        timer = setTimeout(() => void loadOnce(), 4000);
+        timer = setTimeout(() => void loadOnce(), ARCHITECTURE_MAP_PENDING_RETRY_MS);
       }
     };
 

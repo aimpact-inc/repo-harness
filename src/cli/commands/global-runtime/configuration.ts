@@ -1,0 +1,50 @@
+import type { RuntimeTransactionContext } from '../../../effects/locking/runtime-transaction-lock';
+import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../../core/board/seats-dispatch/seat-overrides';
+import { mutateGlobalConfiguration, readGlobalConfiguration } from '../../../effects/configuration/global-configuration';
+import { renderJsonObjectUpdate } from "../../../core/evidence/json-object-update";
+import { CLI_NAME } from "../../../core/skill-surface/cli-name";
+import type { GlobalRuntimeStep } from './types';
+
+export const VERIFY_SEATS_CONFIG_STEP = 'verify seats configuration';
+
+/**
+ * Decode the stored seats section with this release's strict schema after migrations run.
+ * Never rewrites `~/.repo-harness/config.json`; refuses to commit an update whose seats
+ * section this release will reject at launch, naming the refused key and repair command.
+ */
+export function verifySeatsConfiguration(env: NodeJS.ProcessEnv): GlobalRuntimeStep {
+  const step = VERIFY_SEATS_CONFIG_STEP;
+  let config: Record<string, unknown>;
+  try {
+    ({ config } = readGlobalConfiguration(env));
+  } catch (error) {
+    return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
+  }
+  if (config.seats === undefined && config.seat_overrides === undefined) {
+    return { step, status: 'skipped', detail: 'No stored seats configuration.' };
+  }
+  try {
+    decodeEffectiveSeats(config);
+    return { step, status: 'ok', detail: 'Stored seats configuration is valid for this release.' };
+  } catch (error) {
+    const failure = describeEffectiveSeatsFailure(error, config);
+    if (failure === null) {
+      return { step, status: 'failed', detail: error instanceof Error ? error.message : String(error) };
+    }
+    const repair = failure.code === 'seats_config_migration_required'
+      ? ''
+      : ` Repair: ${failure.repair_command}, then rerun ${CLI_NAME} update.`;
+    return {
+      step,
+      status: 'failed',
+      detail: `${failure.code}: ${failure.message}${repair}`,
+    };
+  }
+}
+
+/** Update removes the retired `brainRoot` key once. That key is the only member it edits; every other byte stays. */
+export function removeBrainRootConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: RuntimeTransactionContext, beforeWrite?: (path: string, text: string) => void): boolean {
+  return mutateGlobalConfiguration(env, config => (Object.hasOwn(config, 'brainRoot')
+    ? { config: Object.fromEntries(Object.entries(config).filter(([key]) => key !== 'brainRoot')), value: true }
+    : { value: false }), { runtimeLock, beforeWrite, render: renderJsonObjectUpdate }).value;
+}

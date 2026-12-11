@@ -172,7 +172,7 @@ sequenceDiagram
 3. **只读核验与写投影严格分离。** `readArchVerification`（`rh arch verify`）与 `readArchitectureView` 只调用只读命令并保留上游错误码与消息（`src/effects/architecture/architecture-read.ts`）。`projection apply` 和 `adopt` 受策略开关控制，并在提交后以 `readback` 与 `receiptDigest` 验证（`src/effects/architecture/projection-apply.ts`）。
 4. **Core 与 Plugin 通过契约端口解耦。** `src/core/**` 只通过 `src/core/architecture/contracts.ts` 的注册端口访问 `ownership`、`display`、`notice`、`runtime`、`setup`、`codegraph`；未选择 `architecture` 插件时返回类型化不可用状态，从不直接导入插件实现。
 5. **模型就绪与 Hook 通知在预算内 Fail Closed/Open。** `inspectArchitectureProjectionReadiness` 在清单不兼容、CodeGraph 未就绪或守护进程版本不匹配时阻止 `apply`。`AgentNotice` 严格受限于 3 s 预算、单行诊断与脱敏输出。
-6. **辅助投影与边界检查字节一致。** `scripts/sync-helper-sources.ts`、`scripts/check-state-boundaries.ts` 和 `scripts/project-test-capabilities.ts` 确保独立解析器投影与分层依赖规则无漂移。
+6. **辅助投影字节一致。** `scripts/sync-helper-sources.ts` 和 `scripts/project-test-capabilities.ts` 确保独立解析器投影无漂移。分层依赖与 core/plugin tier 规则由 `rh rules check StateBoundaries`（Evals And Checks 能力）检查；本能力只提供 tier 权威 `resolveTierCheckAuthority`（`src/effects/architecture/architecture-read.ts`），它读 native model 并跑一批 `archctx resolve`。
 
 ### 3.2 关键权衡
 

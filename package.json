@@ -1,6 +1,6 @@
 {
   "name": "repo-harness",
-  "version": "0.42.0",
+  "version": "0.42.1",
   "description": "Bridge between cloud-first agent development and your local machine: drive Claude, Codex, Antigravity and Pi from GitHub issues, run them in sandboxed local seats, review the PR.",
   "license": "MIT",
   "repository": {
@@ -12,7 +12,7 @@
     "extensions": ["./src/pi/extension.ts"]
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": "^1.5.2"
+    "@earendil-works/pi-coding-agent": "^1.9.0"
   },
   "peerDependenciesMeta": {
     "@earendil-works/pi-coding-agent": { "optional": true }
@@ -62,7 +62,7 @@
     "check:reference-configs": "bun scripts/sync-reference-configs.ts --check",
     "project:test-capabilities": "bun scripts/project-test-capabilities.ts --out .ai/harness/runs/test-capability-projection.json",
     "check:archctx-integration": "bun scripts/axr5-archctx-clean-room.ts",
-    "check:state-boundaries": "bun scripts/check-state-boundaries.ts",
+    "check:state-boundaries": "bun src/cli/index.ts rules check StateBoundaries",
     "check:context-map": "bun scripts/check-context-map.ts",
     "check:cli-manifest": "bun scripts/check-cli-manifest.ts",
     "check:ci": "bash scripts/check-ci.sh",
@@ -78,11 +78,12 @@
     "build:oar-review-host": "bun build src/effects/review-runner/task-oar-host.ts --target=node --format=esm --packages=external --outfile=dist/oar-review-host.js"
   },
   "devDependencies": {
+    "@earendil-works/pi-coding-agent": "^1.9.0",
     "bun-types": "1.4.4",
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "@botiverse/oar": "0.140.0",
+    "@botiverse/oar": "0.147.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "archctx": "0.20.0",
     "archctx-contracts": "0.20.0",

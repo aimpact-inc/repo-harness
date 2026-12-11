@@ -1,12 +1,13 @@
-import { computed, Scroll, signal, Text, View, type JSX } from "nsh";
+import { cleanup, computed, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { DocumentationLanguage, ReportingHost } from "../../api/reads";
-import type { AntigravityAcpStatusV1 } from "@rh/core/operator/antigravity-acp";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
-import type { SetupSnapshotV2 } from "@rh/core/setup/types";
+import { environmentRepairPrefill } from "@rh/core/operator/environment-chat";
+import type { SetupCheck, SetupSnapshotV2 } from "@rh/core/setup/types";
 import { CommandLine } from "../../components/CommandLine";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import {
+  Button,
   Collapsible,
   Icon,
   Item,
@@ -17,7 +18,6 @@ import {
   ItemTitle,
   Separator,
 } from "../../ui";
-import { AntigravityAcpSection } from "../antigravity-acp/AntigravityAcpSection";
 import { createQuotaController, type QuotaController } from "../board/quota-api";
 import {
   createSeatOverridesController,
@@ -29,6 +29,13 @@ import { SeatsSection } from "../board/SeatsPage";
 import { BotAccessSection } from "../bots/BotAccessSection";
 import { createAgentsSettingsForm, type AgentsSettingsForm } from "../settings/settings-api";
 import { DocumentationLanguageControl } from "./DocumentationLanguageControl";
+import { EnvironmentChat } from "./EnvironmentChat";
+import {
+  createEnvironmentChat,
+  environmentChatPorts,
+  environmentChatRuntimes,
+  type EnvironmentChatController,
+} from "./environment-chat-api";
 import {
   FleetCard,
   HooksSection,
@@ -57,9 +64,10 @@ export interface EnvironmentPageProps {
   readonly seatOverrides?: SeatOverridesController;
   readonly quota?: QuotaController;
   readonly initialReportingHosts?: readonly ReportingHost[];
-  readonly initialAcpStatus?: AntigravityAcpStatusV1;
   readonly initialBotAccess?: BotAccessSnapshotV1;
   readonly initialDocumentationLanguage?: DocumentationLanguage | null;
+  /** The environment chat; tests inject one with fixed ports. */
+  readonly chat?: EnvironmentChatController;
 }
 
 function EnvironmentBlock(props: {
@@ -121,7 +129,9 @@ function StaleRegistrations(props: { readonly count: number }) {
 }
 
 /**
- * The machine and repository environment on one page, in six blocks:
+ * The machine and repository environment on one page, with the environment
+ * chat drawer (G40) on its right. Each `needs_agent` check has an Ask agent to
+ * fix button that fills the chat input; only Send posts it. Six blocks:
  * runtime, seats, skills and hooks, MCP and notifications, repository settings
  * (report language, the current repository's documentation language, stale
  * registrations) and reclaimable space. Only the blocks that read the setup snapshot show its
@@ -164,12 +174,38 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
 
   const setup = computed(() => readySetup(props.snapshot));
 
+  const chat =
+    props.chat ??
+    createEnvironmentChat(environmentChatPorts(() => props.origin), () =>
+      environmentChatRuntimes(agentsForm.base()?.enabled ?? null),
+    );
+  if (!props.chat) cleanup(() => chat.dispose());
+  const repair = {
+    onRepair: (check: SetupCheck) =>
+      chat.prefill(
+        environmentRepairPrefill(check, {
+          issue: t("environment.chat.prefill.issue"),
+          expected: t("environment.chat.prefill.expected"),
+          command: t("environment.chat.prefill.command"),
+          expected_text: t("environment.chat.prefill.expectedText"),
+        }),
+        { action_id: check.id, title: check.title },
+      ),
+    recheck: (checkId: string) => chat.rechecks().get(checkId) ?? null,
+  };
+
   return (
     <Scroll testID="environment-page" class="flex-1" contentClass="px-8 pt-6 pb-12 gap-8 max-w-6xl">
       <View class="gap-4">
-        <Text role="header" class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
-          {t("nav.environment")}
-        </Text>
+        <View class="flex-row items-center justify-between gap-3">
+          <Text role="header" class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
+            {t("nav.environment")}
+          </Text>
+          <Button testID="environment-chat-open" size="sm" variant="outline" onPress={() => chat.setOpen(true)}>
+            <Icon name="bot" />
+            {t("environment.chat.open")}
+          </Button>
+        </View>
         <Separator />
       </View>
 
@@ -182,12 +218,7 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
           failedReason={props.failedReason}
           icon="bot"
         />
-        <RuntimeSection setup={setup()} agentsForm={agentsForm} />
-        <AntigravityAcpSection
-          origin={props.origin}
-          refreshTick={props.refreshTick}
-          initialStatus={props.initialAcpStatus}
-        />
+        <RuntimeSection setup={setup()} agentsForm={agentsForm} repair={repair} />
       </EnvironmentBlock>
 
       <EnvironmentBlock id="seats" title="seats.title">
@@ -209,7 +240,7 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
           failedReason={props.failedReason}
           icon="sparkles"
         />
-        <SkillsSection setup={setup()} />
+        <SkillsSection setup={setup()} repair={repair} />
         <HooksSection setup={setup()} />
       </EnvironmentBlock>
 
@@ -246,6 +277,8 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
       <EnvironmentBlock id="reclaimable-space" title="environment.reclaimableSpace">
         <CommandLine command="rh worktrees list" />
       </EnvironmentBlock>
+
+      <EnvironmentChat chat={chat} />
     </Scroll>
   );
 }

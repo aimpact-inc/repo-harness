@@ -4,7 +4,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { runAdrContractCheck, runCommentHygieneCheck, runTestBudgetCheck } from '../src/cli/commands/rules';
 import { COMMENT_HYGIENE_RESULT_SCHEMA, evaluateCommentHygiene, parseCommentHygieneDiff } from '../src/core/ci/comment-hygiene';
-import { readReviewScopeLineLimit } from '../src/core/board/hazards';
+import { readReviewScopeLineLimit } from '../src/core/board/acceptance-gate/hazards';
 import { ADR_CONTRACT_RESULT_SCHEMA, renderAdrContractSummary } from '../src/core/ci/adr-contract';
 import { RULES } from '../src/core/ci/rules';
 import { isScopeProductPath, renderTestBudgetSummary, sumScopeProductAdditions, TEST_BUDGET_IMPLEMENTATION_VERSION } from '../src/core/ci/test-budget';

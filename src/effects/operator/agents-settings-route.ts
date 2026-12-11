@@ -6,8 +6,8 @@ import {
   decodeAgentsSettingsResult,
   type AgentRuntimesCacheV1,
   type AgentsSettingsV1,
-} from '../../core/board/agents-settings';
-import { SEATS_CONFIG_UPDATE_ACTION } from '../../core/board/seats-settings-migration';
+} from '../../core/board/seats-dispatch/agents-settings';
+import { SEATS_CONFIG_UPDATE_ACTION } from '../../core/board/seats-dispatch/seats-settings-migration';
 import { isDocsHostRuntimeId } from '../../core/operator/docs-host-runtimes';
 import { isReviewRuntimeId, REVIEW_RUNTIME_IDS } from '../../core/review/review-runtimes';
 import {

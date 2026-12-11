@@ -19,12 +19,12 @@ import {
 } from '../src/cli/hook/event-telemetry';
 import { preflightGlobalContextRefresh } from '../src/cli/installer/global-context';
 import { readSegmentedLog } from '../src/effects/segmented-log';
-import { dispatchInputRelativePath, isHarnessOwnedDispatchInput, renderDispatchInputDocument } from '../src/core/board/dispatch-input';
+import { dispatchInputRelativePath, isHarnessOwnedDispatchInput, renderDispatchInputDocument } from '../src/core/board/seats-dispatch/dispatch-input';
 import { MODEL_CATALOG } from '../src/core/board/model-catalog';
-import { claudeLaunch } from '../src/core/board/seat-launch-runtimes';
+import { claudeLaunch } from '../src/core/board/seats-dispatch/seat-launch-runtimes';
 import { DEFAULT_SEATS_CONFIG, type RoutingClass } from '../src/core/board/seats-settings';
-import { MAGPIE_EXTENSION_PATH } from '../src/core/board/seat-pool';
-import { ensureWorktreeInputFile } from '../src/effects/board/worktree-input-file';
+import { MAGPIE_EXTENSION_PATH } from '../src/core/board/seats-dispatch/seat-pool';
+import { ensureWorktreeInputFile } from '../src/effects/board/seats-dispatch/worktree-input-file';
 import { piAgentDir } from '../src/effects/pi-agent-dir';
 
 const ROOT = resolve(import.meta.dir, '..');

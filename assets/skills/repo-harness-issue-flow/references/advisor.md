@@ -85,7 +85,7 @@ rules for seat authority and independent review.
     next tick. Do not use `hc send --if idle`: it refuses `done`, the normal
     state after a turn.
   - **Seat handoff:** Stop triggers seat handoff reset strictly from
-    `transcript_bytes >= 32 MiB` (`SEAT_RESET_TRANSCRIPT_BYTES`) with zero
+    the host bound (`seatResetTranscriptBytes`: 32 MiB, 4 MiB on Antigravity) with zero
     proactive `compact`; `rh seats handoff` (and `rh seats handoff --write`
     on Antigravity) remains allowed on demand at any size and writes minimal
     board-pointer `handoff.md` (`## Board pointers`, `## Open blockers`,
@@ -94,8 +94,8 @@ rules for seat authority and independent review.
     a handoff reply, add `--requested-at` with the timestamp in the request message.
     An open reset request sets `advisor_in_reset` when its transcript matches
     `session.json` and either a live `claim-<ts>.active` PID holds the reset
-    lock (including on-demand `rh seats handoff` below `32 MiB`) or, when
-    unclaimed, `transcript_bytes >= 32 MiB`, a transcript path is recorded, and
+    lock (including on-demand `rh seats handoff` below the bound) or, when
+    unclaimed, the transcript reaches the bound, a transcript path is recorded, and
     request age is `<= 20` minutes.
 - Collect wide evidence with your read-only sub-agents: on Claude and Pi,
   call `explorer` and `deep-reasoner` (split wide scans across parallel
@@ -120,7 +120,7 @@ rh seats council --issue <n> --members <csv> [--parent <n>] [--question <focus>]
 
 Each selected member opens a read-only `council` pane in the `council` tab and writes its blind proposal outside every worktree under `/tmp/rh-council/<repo>/issue-<n>-<member>.md` (reporting `members[].out_path` in `--json`):
 - `N = 1`: `fable` (backed by `2 × Claude Max`, cross-family to `Neon`), or `carbon`.
-- `N = 2`: `fable,carbon` when Antigravity has quota. For Pi, check `/antigravity-acp quota` in Pi. For native `agy`, check quota in the Antigravity app (`rh quota` reports `agy_gemini` as `unknown`). Use `fable,astra` when quota is low or unknown.
+- `N = 2`: `fable,carbon` when Gemini has quota. For native `agy`, check quota in the Antigravity app; for Pi `google-ai-ultra`, check it in the Google AI Ultra account (`rh quota` reports `agy_gemini` and `google_ai_ultra` as `unknown`). Use `fable,astra` when quota is low or unknown.
 - `N = 3`: `fable,carbon,astra` only for major architectural splits or I1/I2 redesigns.
 
 - **Auto-pilot council restraint.** Keep the L1/L2/L3 ladder above when auto-pilot is off. While auto-pilot is on, keep council at `N = 0` by default. Start with one cross-family member when code inspection and probes do not settle a genuine technical or architectural trade-off. Use `N = 2` only for an unresolved one-member consultation or a multi-module contract fork. Reserve `N = 3` for a rare major architectural fork. Never use council to decide I1, I2, or production deployment boundaries. Park those items for the owner (`orchestrator.md` §9.4). Implementation after council still requires CI plus dual sign-off under auto-pilot.
@@ -156,7 +156,7 @@ rh board cluster --parent <n> --include-loose --json
 - Before opening a second unit, check running-unit absorption: pre-PR absorbs within the claimed write scope; post-PR before review round 1 absorbs Low/Medium work up to 500 combined product lines with a joint decision; never absorb during or after round 1 and never mix `tier:high` with Low/Medium.
 - Keep pre-implementation design in issue `decision` comments rather than standalone pre-code ADR PRs; bundle a new ADR with its first enforcing implementation unit (`[[#a, #b]]`). Check `docs/adr/*.md` records bound to the target capability (`appliesTo`), and include every superseded or revised ADR file in the unit's `target_files` and `Delete in this PR:` scope.
 
-Draft one triage manifest (`repo-harness.triage-manifest/v1`, `src/core/board/triage-apply.ts`) specifying:
+Draft one triage manifest (`repo-harness.triage-manifest/v1`, `src/core/board/attention-inbox/triage-apply.ts`) specifying:
 - `issues`: normalized `module:`, `tier:`, `route:`, optional `pattern:`, `attach_to_parent`, and source-verified `target_files`,
 - `duplicates`: canonical issue + duplicate number + reason,
 - `merge_order`: mandatory `[[#a, #b]]` batch execution units whenever `>= 2` non-conflicting issues share a module, design, or rule change (one worktree, one worker, one CI run, and one review) instead of splitting into micro-PRs,

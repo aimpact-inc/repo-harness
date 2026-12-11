@@ -1,0 +1,348 @@
+import { batch, signal, type Accessor } from "nsh";
+import { OperatorHost } from "repo-harness-native";
+import { getJson } from "../../api/client";
+import type { BadgeVariant } from "../../ui";
+import {
+  postDecodedWrite,
+  type OperatorApiErrorV1,
+  type OperatorWriteAnswer,
+  type OperatorWriteFailure,
+} from "../../api/write-result";
+import {
+  decodeEnvironmentChatAccepted,
+  decodeEnvironmentChatView,
+  ENVIRONMENT_CHAT_RUNTIME_IDS,
+  ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
+  isEnvironmentChatRuntimeId,
+  type EnvironmentChatAcceptedV1,
+  type EnvironmentChatRecheckState,
+  type EnvironmentChatRuntimeId,
+  type EnvironmentChatSource,
+  type EnvironmentChatViewV1,
+} from "@rh/core/operator/environment-chat";
+
+const MESSAGES_PATH = "/api/v1/environment/chat/messages";
+const SESSION_PATH = "/api/v1/environment/chat";
+/** The view poll interval while a turn or its recheck runs. */
+export const ENVIRONMENT_CHAT_POLL_MS = 1000;
+/** The delay before the next read after the operator server could not be reached. */
+export const ENVIRONMENT_CHAT_RETRY_MS = 3000;
+
+export interface EnvironmentChatMessagePost {
+  readonly request_id: string;
+  readonly session_id?: string;
+  readonly runtime?: string;
+  readonly text: string;
+  readonly source: EnvironmentChatSource;
+  readonly action_id?: string;
+}
+
+export type EnvironmentChatWrite = OperatorWriteAnswer<EnvironmentChatAcceptedV1>;
+export type EnvironmentChatViewRead =
+  | { readonly state: "ok"; readonly view: EnvironmentChatViewV1 }
+  | { readonly state: "refused"; readonly error: OperatorApiErrorV1 }
+  | { readonly state: "unreachable" }
+  | { readonly state: "unreadable" };
+
+/** The three calls of the chat; tests inject them. */
+export interface EnvironmentChatPorts {
+  readonly send: (body: EnvironmentChatMessagePost) => Promise<EnvironmentChatWrite>;
+  readonly abort: (sessionId: string, requestId: string) => Promise<EnvironmentChatWrite>;
+  readonly read: (sessionId: string, signalAbort?: AbortSignal) => Promise<EnvironmentChatViewRead>;
+}
+
+export function environmentChatPorts(origin: Accessor<string | null>): EnvironmentChatPorts {
+  return {
+    send: (body) =>
+      postDecodedWrite(
+        MESSAGES_PATH,
+        body as unknown as Record<string, unknown>,
+        decodeEnvironmentChatAccepted,
+        body.request_id,
+      ),
+    abort: (sessionId, requestId) =>
+      postDecodedWrite(
+        `${SESSION_PATH}/${sessionId}/abort`,
+        { request_id: requestId },
+        decodeEnvironmentChatAccepted,
+        requestId,
+      ),
+    read: async (sessionId, signalAbort) => {
+      const o = origin();
+      if (!o) return { state: "unreachable" };
+      const res = await getJson<unknown>(o, `${SESSION_PATH}/${sessionId}`, undefined, signalAbort);
+      if (!res.ok) {
+        if (res.status === 0 || res.code === "network_error") return { state: "unreachable" };
+        return {
+          state: "refused",
+          error: { code: res.code, message: res.message, next_action: res.nextAction ?? "" },
+        };
+      }
+      try {
+        return { state: "ok", view: decodeEnvironmentChatView(res.data) };
+      } catch {
+        return { state: "unreadable" };
+      }
+    },
+  };
+}
+
+/** The runtimes that the picker lists: the enabled runtimes that the chat can restrict to rh tools. */
+export function environmentChatRuntimes(enabled: readonly string[] | null): readonly EnvironmentChatRuntimeId[] {
+  if (enabled === null) return [];
+  return ENVIRONMENT_CHAT_RUNTIME_IDS.filter((id) => enabled.includes(id));
+}
+
+/** The text that Send posts: one line break form, no outer blank space. */
+export function environmentChatOutgoingText(draft: string): string {
+  return draft.replace(/\r\n?/gu, "\n").trim();
+}
+
+export function environmentChatTextTooLongForSend(draft: string): boolean {
+  return [...environmentChatOutgoingText(draft)].length > ENVIRONMENT_CHAT_TEXT_MAX_CHARS;
+}
+
+/** The newest recheck state of each setup check in the view. */
+export function environmentChatRechecks(
+  view: EnvironmentChatViewV1 | null,
+): ReadonlyMap<string, EnvironmentChatRecheckState> {
+  const out = new Map<string, EnvironmentChatRecheckState>();
+  if (view === null) return out;
+  for (const turn of view.turns) {
+    if (turn.recheck !== null) out.set(turn.recheck.action_id, turn.recheck.state);
+  }
+  return out;
+}
+
+/** The badge of a recheck. A recheck that did not pass never takes the success variant. */
+export const RECHECK_BADGE: Readonly<Record<EnvironmentChatRecheckState, BadgeVariant>> = {
+  running: "info",
+  passed: "success",
+  still_failing: "danger",
+  unavailable: "warning",
+};
+
+function viewRunning(view: EnvironmentChatViewV1): boolean {
+  return (
+    view.active_turn !== null || view.turns.some((turn) => turn.recheck?.state === "running")
+  );
+}
+
+export interface EnvironmentChatRepair {
+  readonly action_id: string;
+  readonly title: string;
+}
+
+export interface EnvironmentChatController {
+  /** The picker list: the enabled runtimes that the chat can restrict to rh tools. */
+  readonly runtimes: Accessor<readonly EnvironmentChatRuntimeId[]>;
+  readonly open: Accessor<boolean>;
+  readonly draft: Accessor<string>;
+  /** The setup check of the prefill; Send carries its `action_id` while it is set. */
+  readonly repair: Accessor<EnvironmentChatRepair | null>;
+  readonly runtime: Accessor<EnvironmentChatRuntimeId | null>;
+  readonly sessionId: Accessor<string | null>;
+  readonly view: Accessor<EnvironmentChatViewRead | null>;
+  readonly sending: Accessor<boolean>;
+  readonly aborting: Accessor<boolean>;
+  readonly failure: Accessor<OperatorWriteFailure | null>;
+  readonly rechecks: Accessor<ReadonlyMap<string, EnvironmentChatRecheckState>>;
+  readonly setOpen: (open: boolean) => void;
+  readonly setDraft: (text: string) => void;
+  readonly setRuntime: (runtime: EnvironmentChatRuntimeId) => void;
+  /** Opens the drawer with the repair message in the input. Nothing is sent. */
+  readonly prefill: (text: string, repair: EnvironmentChatRepair) => void;
+  readonly send: () => void;
+  readonly abort: () => void;
+  /** Starts a new session on the next Send; the old session stays on the server. */
+  readonly restart: () => void;
+  readonly dispose: () => void;
+}
+
+/**
+ * The chat state of the Environment page. `runtimes` is the picker list; the
+ * chosen runtime falls back to its first entry, and to none when it is empty.
+ */
+export function createEnvironmentChat(
+  ports: EnvironmentChatPorts,
+  runtimes: Accessor<readonly EnvironmentChatRuntimeId[]>,
+): EnvironmentChatController {
+  const open = signal(false);
+  const draft = signal("");
+  const repair = signal<EnvironmentChatRepair | null>(null);
+  const picked = signal<EnvironmentChatRuntimeId | null>(null);
+  const runtime = (): EnvironmentChatRuntimeId | null => {
+    const list = runtimes();
+    const choice = picked();
+    return choice !== null && list.includes(choice) ? choice : (list[0] ?? null);
+  };
+  const sessionId = signal<string | null>(null);
+  const view = signal<EnvironmentChatViewRead | null>(null);
+  const sending = signal(false);
+  const aborting = signal(false);
+  const failure = signal<OperatorWriteFailure | null>(null);
+  const rechecks = signal<ReadonlyMap<string, EnvironmentChatRecheckState>>(new Map());
+
+  let inFlight = false;
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
+  let readCtrl: AbortController | null = null;
+  let generation = 0;
+
+  const stopPolling = () => {
+    if (pollTimer !== null) clearTimeout(pollTimer);
+    pollTimer = null;
+    readCtrl?.abort();
+    readCtrl = null;
+  };
+
+  const readNow = (sid: string) => {
+    stopPolling();
+    const gen = generation;
+    const ctrl = new AbortController();
+    readCtrl = ctrl;
+    void ports.read(sid, ctrl.signal).then(
+      (answer) => {
+        if (ctrl.signal.aborted || gen !== generation) return;
+        if (answer.state === "unreachable") {
+          unreachable(sid);
+          return;
+        }
+        batch(() => {
+          view.set(answer);
+          if (answer.state === "ok") rechecks.set(environmentChatRechecks(answer.view));
+        });
+        if (answer.state === "ok" && viewRunning(answer.view)) {
+          pollTimer = setTimeout(() => readNow(sid), ENVIRONMENT_CHAT_POLL_MS);
+        }
+      },
+      () => {
+        if (!ctrl.signal.aborted && gen === generation) unreachable(sid);
+      },
+    );
+  };
+
+  // A read that could not reach the server is a pause, not an end: the last
+  // transcript stays in view, with its Abort button, and the read runs again.
+  // A refused or unreadable answer replaces the view and ends the polling.
+  const unreachable = (sid: string) => {
+    if (view()?.state !== "ok") view.set({ state: "unreachable" });
+    pollTimer = setTimeout(() => readNow(sid), ENVIRONMENT_CHAT_RETRY_MS);
+  };
+
+  const setDraft = (text: string) => {
+    batch(() => {
+      draft.set(text);
+      // An empty input drops the repair action: a later typed message carries no repair authority.
+      if (text.trim() === "") repair.set(null);
+    });
+  };
+
+  const send = () => {
+    const text = environmentChatOutgoingText(draft());
+    const sid = sessionId();
+    const rt = runtime();
+    if (inFlight || text === "" || environmentChatTextTooLongForSend(text)) return;
+    if (sid === null && rt === null) return;
+    const action = repair();
+    inFlight = true;
+    batch(() => {
+      sending.set(true);
+      failure.set(null);
+    });
+    const body: EnvironmentChatMessagePost = {
+      request_id: OperatorHost.randomUuid(),
+      ...(sid === null ? { runtime: rt as string } : { session_id: sid }),
+      text,
+      source: action === null ? "typed" : "repair_prefill",
+      ...(action === null ? {} : { action_id: action.action_id }),
+    };
+    void ports.send(body).then(
+      (answer) => {
+        inFlight = false;
+        batch(() => {
+          sending.set(false);
+          if (answer.state === "ok") {
+            draft.set("");
+            repair.set(null);
+            sessionId.set(answer.value.session_id);
+          } else {
+            // The message stays in the input; nothing is sent again by itself.
+            failure.set(answer);
+          }
+        });
+        if (answer.state === "ok") readNow(answer.value.session_id);
+      },
+      () => {
+        inFlight = false;
+        batch(() => {
+          sending.set(false);
+          failure.set({ state: "unreachable" });
+        });
+      },
+    );
+  };
+
+  const abort = () => {
+    const sid = sessionId();
+    if (sid === null || aborting()) return;
+    aborting.set(true);
+    void ports.abort(sid, OperatorHost.randomUuid()).then(
+      (answer) => {
+        batch(() => {
+          aborting.set(false);
+          if (answer.state !== "ok") failure.set(answer);
+        });
+        readNow(sid);
+      },
+      () => {
+        batch(() => {
+          aborting.set(false);
+          failure.set({ state: "unreachable" });
+        });
+      },
+    );
+  };
+
+  return {
+    runtimes,
+    open,
+    draft,
+    repair,
+    runtime,
+    sessionId,
+    view,
+    sending,
+    aborting,
+    failure,
+    rechecks,
+    setOpen: (next) => open.set(next),
+    setDraft,
+    setRuntime: (next) => {
+      if (sessionId() === null && isEnvironmentChatRuntimeId(next)) picked.set(next);
+    },
+    prefill: (text, next) => {
+      batch(() => {
+        draft.set(text);
+        repair.set(next);
+        failure.set(null);
+        open.set(true);
+      });
+    },
+    send,
+    abort,
+    restart: () => {
+      if (inFlight) return;
+      generation += 1;
+      stopPolling();
+      batch(() => {
+        sessionId.set(null);
+        view.set(null);
+        failure.set(null);
+      });
+    },
+    dispose: () => {
+      generation += 1;
+      stopPolling();
+    },
+  };
+}

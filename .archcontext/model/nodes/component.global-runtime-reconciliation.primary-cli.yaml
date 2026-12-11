@@ -11,6 +11,7 @@ responsibilities:
 source:
   include:
     - src/cli/commands/global-runtime.ts
+    - src/cli/commands/global-runtime/**
     - src/cli/commands/candidate-reconciliation.ts
     - src/cli/commands/candidate-package-identity.ts
     - src/cli/commands/candidate-reconciliation-capability.ts
