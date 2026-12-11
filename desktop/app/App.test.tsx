@@ -44,6 +44,8 @@ import { setOptionalSeat, setSeatRuntime, workerDeepStarter } from "./features/b
 import { directoryTree, docsLink } from "./features/docs/docs-api";
 import { progressLine, stageCounts, todayCounts } from "./features/home/HomePage";
 import { remoteLine } from "./shell/RepositorySwitcher";
+import { initProjectCommand, STACK_PLANS, structureOnly } from "./shell/NewProjectDialog";
+import planMap from "@rh/assets/plan-map.json";
 import { orderChecks, skillCell } from "./features/setup/setup-api";
 import { translate } from "./i18n";
 
@@ -526,6 +528,38 @@ describe("Batch 3A workspaces headless UI", () => {
     expect(app.texts()).toContain("repo_fedcba9876543210");
     // The popover fades out (`popupEndingClass`), so its rows stay in the tree until the transition ends.
     await app.waitFor("id:repo-option-repo_fedcba9876543210", { state: "gone" });
+  });
+
+  test("New project lists the plans from plan-map and builds the init-project command", async () => {
+    expect(STACK_PLANS.map((plan) => plan.code)).toEqual(Object.keys(planMap.plans));
+    expect(initProjectCommand("my-app", "C")).toBe("rh run init-project my-app C");
+    expect(initProjectCommand("Bad Name", "C")).toBeNull();
+    expect(initProjectCommand("my-app", "L")).toBeNull();
+    for (const plan of STACK_PLANS) {
+      expect(structureOnly(plan.code)).toBe(planMap.plans[plan.code as keyof typeof planMap.plans].scaffold === "structure");
+    }
+
+    const app = await open("./test-entries/Batch3AEntry.tsx");
+    await app.press("id:switch-switcher");
+    await app.press("id:header-repo-switcher");
+    await app.press("id:header-new-project");
+    expect(app.shows("id:new-project-dialog")).toBe(true);
+    expect(app.texts()).toContain(planMap.plans.F.name);
+    expect(app.texts()).toContain("rh run init-project my-app C");
+    expect(app.shows("id:new-project-structure-only")).toBe(false);
+
+    await app.press("id:new-project-plan-G");
+    expect(app.shows("id:new-project-structure-only")).toBe(true);
+    expect(app.texts()).toContain(translate("en", "newProject.structureOnly"));
+    expect(app.texts()).toContain("rh run init-project my-app G");
+
+    await app.press("id:new-project-plan-F");
+    expect(app.shows("id:new-project-structure-only")).toBe(false);
+    expect(app.texts()).toContain("rh run init-project my-app F");
+
+    await app.type("id:new-project-name", "Bad Name");
+    expect(app.texts()).toContain(translate("en", "newProject.nameInvalid"));
+    expect(app.texts().some((text) => text.startsWith("rh run init-project"))).toBe(false);
   });
 
   test("RepositorySwitcher tells a repository without a Dev Activity record from a repository with no GitHub remote", async () => {

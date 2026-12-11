@@ -1,4 +1,4 @@
-import { computed, Text, View } from "nsh";
+import { computed, signal, Text, View } from "nsh";
 import { TitleBar } from "nsh/base";
 import { titleBar } from "nsh/desktop";
 import type { Workspace } from "../api/location";
@@ -7,6 +7,7 @@ import { t, type OperatorMessageKey } from "../i18n";
 import { LAYOUT } from "../theme/tokens";
 import { Button, Icon, Tooltip } from "../ui";
 import { railWidth, type RailCollapseController } from "./NavRail";
+import { NewProjectDialog } from "./NewProjectDialog";
 import { RepositorySwitcher } from "./RepositorySwitcher";
 import { RuntimeBadges } from "./RuntimeBadges";
 
@@ -32,6 +33,7 @@ export function OperatorHeader(props: OperatorHeaderProps) {
   const currentWorkspace = computed(() => props.store.location().workspace);
   const attentionCount = computed(() => props.store.devActivity()?.attention.length ?? 0);
   const collapsed = computed(() => props.rail.collapsed(currentWorkspace()));
+  const newProjectOpen = signal(false);
   // `TitleBar` pads its left end by the window controls' width; the toggle cluster then reaches the rail's edge, so the
   // breadcrumb starts where the page does.
   const clusterWidth = () => Math.max(railWidth(collapsed()) - titleBar().left, TOGGLE_CLUSTER_WIDTH);
@@ -61,7 +63,9 @@ export function OperatorHeader(props: OperatorHeaderProps) {
           devActivity={props.store.devActivity()}
           devActivityError={props.store.devActivityError()}
           onSelect={(id) => props.store.selectRepo(id)}
+          onNewProject={() => newProjectOpen.set(true)}
         />
+        <NewProjectDialog open={newProjectOpen()} onOpenChange={(open) => newProjectOpen.set(open)} />
         <Icon name="chevron-right" class="size-3.5 text-muted-foreground" />
         <Text testID="header-workspace-title" class="shrink-0 text-sm font-medium text-foreground">
           {t(WORKSPACE_TITLE_KEY[currentWorkspace()])}

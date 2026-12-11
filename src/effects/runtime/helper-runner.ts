@@ -118,6 +118,9 @@ export interface HelperDescriptor {
   description: string;
 }
 
+// Helpers that create a new project run in the caller's folder, not in the Git top level around it.
+const CALLER_DIRECTORY_HELPERS: ReadonlySet<string> = new Set(['init-project']);
+
 function helperId(fileName: string): string {
   const ext = extname(fileName);
   return ext ? fileName.slice(0, -ext.length) : fileName;
@@ -128,6 +131,7 @@ export function helperTimeoutMs(helper: string): number {
     case 'verify-sprint':
       return VERIFIER_HELPER_TIMEOUT_MS;
     case 'contract-worktree':
+    case 'init-project':
     case 'merge-gate':
     case 'ship-worktrees':
       return CLOSEOUT_HELPER_TIMEOUT_MS;
@@ -512,7 +516,7 @@ function executeHelper(opts: RunHelperOptions, visibility: HelperVisibility): Ru
     };
   }
   const child = runBoundedProcess(command, [resolved.path, ...args], {
-    cwd: resolved.repoRoot,
+    cwd: CALLER_DIRECTORY_HELPERS.has(resolved.id) ? cwd : resolved.repoRoot,
     env: childEnv,
     inheritEnv: !protectedHelper,
     stdio: opts.stdio ?? 'inherit',

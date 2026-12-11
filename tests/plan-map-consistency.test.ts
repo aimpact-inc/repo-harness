@@ -11,6 +11,7 @@ function read(relPath: string): string {
 interface PlanEntry {
   name: string;
   stack: string;
+  scaffold: string;
   defaultLsp?: string;
   aiNativeOverlayDefaults?: { defaultProfile?: string; recommendedProfiles?: string[] };
   webappRenderingDefaults?: { defaultModel?: string; recommendedModels?: string[] };
@@ -143,5 +144,22 @@ describe("Plan map consistency", () => {
     expect(skill).not.toContain("Custom Presets (G-K)");
     expect(techStacks).toContain("Core Plans (A-F)");
     expect(techStacks).toContain("Custom Presets (G-K)");
+  });
+  test("scaffold mode is the one source for init-project create commands", () => {
+    const planMap = loadPlanMap();
+    const script = read("scripts/init-project.sh");
+    const block = script.slice(script.indexOf("create_project() {"), script.indexOf("# Plan B:"));
+    const createBranches = [...block.matchAll(/^\s+([A-Z])\) create_/gmu)].map((match) => match[1]).sort();
+    const stackPlans = Object.entries(planMap.plans)
+      .filter(([, plan]) => plan.scaffold === "stack")
+      .map(([code]) => code)
+      .sort();
+
+    for (const plan of Object.values(planMap.plans)) {
+      expect(["stack", "structure"]).toContain(plan.scaffold);
+    }
+    expect(stackPlans).toEqual(["B", "C", "D", "E", "F"]);
+    expect(createBranches).toEqual(stackPlans);
+    expect(block).toContain('"plans.$STACK.scaffold"');
   });
 });

@@ -13,6 +13,7 @@ import { Button } from "../ui";
 import type { ExecutionRead } from "../api/reads";
 import type { ArchitectureMapRead } from "../features/architecture/architecture-api";
 import { HomePage } from "../features/home/HomePage";
+import { NewProjectDialog } from "../shell/NewProjectDialog";
 import { RepositorySwitcher } from "../shell/RepositorySwitcher";
 import { RuntimeBadges } from "../shell/RuntimeBadges";
 
@@ -333,6 +334,7 @@ function Batch3ATestRoot() {
   // variable, not a signal: the Home read effect must not track it.
   let mapPendingOnce = false;
   const selectedRepo = signal<string | null>(REPO_ID);
+  const newProjectOpen = signal(false);
   const coldSwitcher = signal<ColdSwitcherState>("loading");
   // Every read that the Home page sends, in order: the page has no other read port.
   const homeReads = signal<readonly string[]>([]);
@@ -440,8 +442,10 @@ function Batch3ATestRoot() {
                 devActivity={SWITCHER_DEV_ACTIVITY}
                 devActivityError={null}
                 onSelect={(id) => selectedRepo.set(id)}
+                onNewProject={() => newProjectOpen.set(true)}
                 now={Date.parse("2026-12-04T10:05:00.000Z")}
               />
+              <NewProjectDialog open={newProjectOpen()} onOpenChange={(open) => newProjectOpen.set(open)} />
               <Text testID="switcher-selected">{selectedRepo() ?? ""}</Text>
             </View>
           </If>
@@ -464,6 +468,7 @@ function Batch3ATestRoot() {
                 devActivity={coldSwitcher() === "partial" ? SAMPLE_DEV_ACTIVITY : null}
                 devActivityError={coldSwitcher() === "failed" ? "network_error: fetch failed" : null}
                 onSelect={() => {}}
+                onNewProject={() => {}}
                 now={Date.parse("2026-12-04T10:05:00.000Z")}
               />
             </View>
