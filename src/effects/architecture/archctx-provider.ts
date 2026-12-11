@@ -1141,12 +1141,11 @@ function isLiveProcess(pid: number): boolean {
  * archctx acquires and unlinks `<database>.cache.lock` before it proves SQLite ownership, so an
  * unproven path, parent mode, foreign lock file, unproven SQLite sidecars (`-wal`, `-shm`,
  * `-journal`), or foreign/spoofed SQLite store must fail closed here before launch (I2).
- *
- * The singleton `archctxd` holds an opened store, its sidecars and its writer lock until it exits.
- * A conforming lock with a live pid proves that holder (every archctx opener reuses it or fails with
- * `runtime-writer-owned`), so it skips the sidecar and schema-copy checks; the copy lacks WAL schema.
- * TODO(Ancienttwo/arch-context#699): retire these checks once archctx binds sidecars to its
- * writer and fails closed on locks it does not recognise.
+ * The singleton `archctxd` holds an opened store, its sidecars and writer lock until it exits; a
+ * conforming lock with a live pid proves that holder (every archctx opener reuses it or fails with
+ * `runtime-writer-owned`), so it skips the sidecar and schema-copy checks.
+ * TODO(Ancienttwo/arch-context#699): retire these checks once archctx binds sidecars to its writer
+ * and fails closed on locks it does not recognise; the preflight-to-open race is tracked there.
  */
 export function resolveSafeArchctxLocalStoreOverride(
   cwd: string,

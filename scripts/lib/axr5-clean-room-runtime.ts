@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -62,14 +63,23 @@ function sleepSync(ms: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+const ARCHCTX_ENTRY = /(?:^|\/)archctx(?:\.mjs)?(?:\s|$)/u;
+
+/** True only while `pid` runs the archctx entry; a crashed daemon's recycled pid runs something else. */
+function runsArchctxEntry(pid: number): boolean {
+  const ps = spawnSync('ps', ['-o', 'command=', '-p', String(pid)], { encoding: 'utf8' });
+  return ps.status === 0 && ARCHCTX_ENTRY.test(ps.stdout.trim());
+}
+
 /**
  * Stops the singleton `archctxd` of one isolated state directory: SIGTERM to the pid in its
  * connection record, then a poll until that process exits. The daemon drains and removes its
- * connection file, lock and socket on SIGTERM.
+ * connection file, lock and socket on SIGTERM. A recorded pid that no longer runs archctx is
+ * treated as already stopped and is never signalled. POSIX only (`ps`).
  */
 export function stopSingletonHost(stateDir: string, timeoutMs = 15_000): void {
   const host = readSingletonHost(stateDir);
-  if (host === null) return;
+  if (host === null || !runsArchctxEntry(host.pid)) return;
   try {
     process.kill(host.pid, 'SIGTERM');
   } catch (error) {

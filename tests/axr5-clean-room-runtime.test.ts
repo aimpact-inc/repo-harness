@@ -51,21 +51,34 @@ describe('AXR5 isolated runtime lifecycle', () => {
     expect((caught as AggregateError).errors).toEqual([failure, cleanupFailure]);
   });
 
-  // The daemon is not a child of the stopping process; a background job of an exited shell is not one either.
-  test.skipIf(process.platform === 'win32')('stops the singleton host recorded in the isolated state directory and waits for it to exit', () => {
+  test.skipIf(process.platform === 'win32')('stops a recorded archctx host and never signals a recorded pid that runs something else', () => {
     const dir = mkdtempSync(join(tmpdir(), 'axr5-singleton-'));
-    const launched = spawnSync('/bin/sh', ['-c', `"${process.execPath}" -e "setInterval(() => {}, 1000)" >/dev/null 2>&1 & echo $!`], { encoding: 'utf8' });
-    const child = { pid: Number(launched.stdout.trim()) };
-    expect(Number.isInteger(child.pid) && child.pid > 0).toBe(true);
+    const entry = join(dir, 'bin', 'archctx.mjs');
+    mkdirSync(dirname(entry));
+    writeFileSync(entry, 'setInterval(() => {}, 1000);\n');
+    // A background job of an exited shell is not a child of this process, like the real daemon.
+    const background = (command: string): number => {
+      const launched = spawnSync('/bin/sh', ['-c', `${command} >/dev/null 2>&1 & echo $!`], { encoding: 'utf8' });
+      const pid = Number(launched.stdout.trim());
+      expect(Number.isInteger(pid) && pid > 0).toBe(true);
+      return pid;
+    };
+    const record = (pid: number) => writeFileSync(join(dir, 'daemon', 'archctxd.json'), JSON.stringify({ pid, startIdentity: 'ps:fixture', socketPath: join(dir, 'daemon', 'archctxd.sock'), token: 'secret' }));
+    const archctxPid = background(`"${process.execPath}" "${entry}"`);
+    const unrelatedPid = background(`"${process.execPath}" -e "setInterval(() => {}, 1000)"`);
     try {
       expect(() => stopSingletonHost(dir)).not.toThrow();
       mkdirSync(join(dir, 'daemon'));
-      writeFileSync(join(dir, 'daemon', 'archctxd.json'), JSON.stringify({ pid: child.pid, startIdentity: 'ps:fixture', socketPath: join(dir, 'daemon', 'archctxd.sock'), token: 'secret' }));
-      expect(readSingletonHost(dir)).toEqual({ pid: child.pid, startIdentity: 'ps:fixture', socketPath: join(dir, 'daemon', 'archctxd.sock') });
+      record(unrelatedPid);
       stopSingletonHost(dir, 5_000);
-      expect(() => process.kill(child.pid, 0)).toThrow();
+      expect(() => process.kill(unrelatedPid, 0)).not.toThrow();
+
+      record(archctxPid);
+      expect(readSingletonHost(dir)).toEqual({ pid: archctxPid, startIdentity: 'ps:fixture', socketPath: join(dir, 'daemon', 'archctxd.sock') });
+      stopSingletonHost(dir, 5_000);
+      expect(() => process.kill(archctxPid, 0)).toThrow();
     } finally {
-      try { process.kill(child.pid, 'SIGKILL'); } catch {}
+      for (const pid of [archctxPid, unrelatedPid]) { try { process.kill(pid, 'SIGKILL'); } catch {} }
       rmSync(dir, { recursive: true, force: true });
     }
   });
