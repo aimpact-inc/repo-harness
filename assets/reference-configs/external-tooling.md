@@ -469,7 +469,7 @@ update it.
 | ChatGPT plan | The native `codex` CLI (preferred), or `magpie/codex/` from Pi | — |
 | DeepSeek, GLM, or other providers without a native harness | magpie routes from Pi (`magpie/group/`, `magpie/zcode/`) or the vendor CLI | — |
 
-Pi 1.9.0 and later ship the `google-ai-ultra` provider. Run `pi auth login google-ai-ultra` (or `/login google-ai-ultra` in pi) and complete browser consent. The sign-in is per machine and expires every 7 days. `pi auth check --provider google-ai-ultra` reports whether the sign-in is ready. Requests through this provider fall under the Gemini API Unpaid Services terms, so Google may review prompts. Google gives no usage meter for the plan yet, so `rh quota` shows the `google_ai_ultra` account as unavailable.
+Pi 1.9.0 and later ship the `google-ai-ultra` provider. Run `pi auth login google-ai-ultra` (or `/login google-ai-ultra` in pi) and complete browser consent. The sign-in is per machine and expires every 7 days. `pi auth check --provider google-ai-ultra` reports whether the sign-in is ready. Requests through this provider fall under the Gemini API Unpaid Services terms, so Google may review prompts. Google gives no usage meter for the plan yet, so `rh quota` shows the `google_ai_ultra` account as unavailable. When the monthly allowance is used up, run `rh quota exhausted google-ai-ultra --until <reset instant with offset>`. Routing then skips the `google-ai-ultra` seats until that instant, and the mark expires by itself. `rh quota exhausted google-ai-ultra --clear` removes it earlier. Without a known reset time, add `google-ai-ultra` to `seats.routing.unavailable_pi_providers` instead.
 
 ## Cua Driver
 

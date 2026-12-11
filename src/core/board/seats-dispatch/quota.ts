@@ -25,6 +25,11 @@ export const OPERATOR_QUOTA_PATH = '/api/v1/quota' as const;
 export const CLAUDE_QUOTA_CAPTURE_PATH = ['.repo-harness', 'quota', 'claude.json'] as const;
 /** The shared TTL cache file, relative to HOME. Uses `repo-harness.quota.v1` with mode 0600. */
 export const QUOTA_CACHE_PATH = ['.repo-harness', 'quota', 'report.json'] as const;
+/** The operator's Google AI Ultra exhaustion mark, under `$HOME` (#4264). */
+export const GOOGLE_AI_ULTRA_EXHAUSTION_PATH = ['.repo-harness', 'quota', 'google-ai-ultra.json'] as const;
+/** The plan's allowance is monthly. A mark resets at most one longest month after it was set. */
+export const GOOGLE_AI_ULTRA_ALLOWANCE_WINDOW_MINUTES = 31 * 24 * 60;
+export const GOOGLE_AI_ULTRA_NO_READER_REASON = 'no Google AI Ultra quota reader';
 /** Default provider probe interval; strictly shorter than `QUOTA_STALE_MS` so fresh cache hits stay valid. */
 export const QUOTA_CACHE_TTL_MS = 15 * 60_000;
 export const QUOTA_STALE_MS = 30 * 60_000;
@@ -48,6 +53,11 @@ const QUOTA_ACCOUNT_SOURCES = {
   gemini_app: 'unavailable',
 } as const;
 const MAGPIE_QUOTA_SOURCE = 'magpie_quota' as const;
+/**
+ * Neither Google, Pi nor OAR gives a typed allowance reading or a typed exhaustion signal for the Google AI Ultra plan,
+ * so the operator marks exhaustion with its reset time (#4264). Only `google_ai_ultra` takes this source.
+ */
+const OPERATOR_MARK_SOURCE = 'operator_mark' as const;
 
 export const AGY_QUOTA_DISABLED_REASON = 'Antigravity is disabled in Hosts' as const;
 export type QuotaAccount = keyof typeof QUOTA_ACCOUNT_SOURCES;
@@ -91,7 +101,7 @@ interface WindowSample {
 /** A decoded source reading. `reason` set means the whole reading is unknown. */
 export interface QuotaReading {
   account: QuotaAccount;
-  source: typeof QUOTA_ACCOUNT_SOURCES[QuotaAccount] | typeof MAGPIE_QUOTA_SOURCE;
+  source: typeof QUOTA_ACCOUNT_SOURCES[QuotaAccount] | typeof MAGPIE_QUOTA_SOURCE | typeof OPERATOR_MARK_SOURCE;
   observed_at: string | null;
   reason: string | null;
   windows: WindowSample[];
@@ -188,6 +198,7 @@ export function decodeQuotaReport(value: unknown): QuotaReport {
     const account = object(value, ['account', 'source', 'observed_at', 'state', 'reason', 'windows'], ['codex']);
     expectValid(typeof account.account === 'string' && Object.hasOwn(QUOTA_ACCOUNT_SOURCES, account.account)
       && (account.source === MAGPIE_QUOTA_SOURCE ? account.account === 'chatgpt'
+        : account.source === OPERATOR_MARK_SOURCE ? account.account === 'google_ai_ultra'
         : Object.values(QUOTA_ACCOUNT_SOURCES).includes(account.source as typeof QUOTA_ACCOUNT_SOURCES[QuotaAccount]))
       && nullableString(account.observed_at) && state(account.state) && nullableString(account.reason) && Array.isArray(account.windows));
     for (const value of account.windows as unknown[]) {
@@ -223,6 +234,43 @@ const ISO_UTC = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,3})?Z$/;
 
 export function unknownQuotaReading(account: QuotaAccount, reason: string): QuotaReading {
   return { account, source: QUOTA_ACCOUNT_SOURCES[account], observed_at: null, reason, windows: [] };
+}
+
+/** The operator's Google AI Ultra exhaustion mark (#4264): the allowance is used up until `resets_at`. */
+export interface GoogleAiUltraExhaustionMark {
+  readonly marked_at: string;
+  readonly resets_at: string;
+}
+
+/** Strict decoder for the mark file. A reset at or before the mark, or beyond one allowance window after it, is invalid. */
+export function decodeGoogleAiUltraExhaustionMark(value: unknown): GoogleAiUltraExhaustionMark {
+  const row = record(value);
+  if (!row || Object.keys(row).length !== 2 || !Object.hasOwn(row, 'marked_at') || !Object.hasOwn(row, 'resets_at')) {
+    throw new Error('google_ai_ultra_mark_invalid: expected exactly marked_at and resets_at');
+  }
+  const { marked_at: markedAt, resets_at: resetsAt } = row;
+  if (typeof markedAt !== 'string' || !ISO_UTC.test(markedAt) || typeof resetsAt !== 'string' || !ISO_UTC.test(resetsAt)) {
+    throw new Error('google_ai_ultra_mark_invalid: marked_at and resets_at must be ISO UTC instants');
+  }
+  const markedMs = Date.parse(markedAt), resetsMs = Date.parse(resetsAt);
+  if (!Number.isFinite(markedMs) || !Number.isFinite(resetsMs) || resetsMs <= markedMs
+    || resetsMs - markedMs > GOOGLE_AI_ULTRA_ALLOWANCE_WINDOW_MINUTES * 60_000) {
+    throw new Error('google_ai_ultra_mark_invalid: resets_at must be after marked_at and within 31 days of it');
+  }
+  return { marked_at: markedAt, resets_at: resetsAt };
+}
+
+/**
+ * The `google_ai_ultra` reading. Without a mark, or after its reset, the account has no reader. A live mark is one
+ * monthly window at 100 % used that resets at the operator's time, so routing skips the account until then.
+ */
+export function googleAiUltraQuotaReading(mark: GoogleAiUltraExhaustionMark | null, nowMs: number): QuotaReading {
+  if (mark === null || Date.parse(mark.resets_at) <= nowMs) return unknownQuotaReading('google_ai_ultra', GOOGLE_AI_ULTRA_NO_READER_REASON);
+  return {
+    account: 'google_ai_ultra', source: OPERATOR_MARK_SOURCE, observed_at: mark.marked_at, reason: null,
+    windows: [{ window: 'monthly', window_minutes: GOOGLE_AI_ULTRA_ALLOWANCE_WINDOW_MINUTES, used_percent: 100,
+      resets_at: Date.parse(mark.resets_at) / 1000, absent: false, reason: null }],
+  };
 }
 
 function claudeWindow(rateLimits: Record<string, unknown>, window: 'five_hour' | 'seven_day', minutes: number): WindowSample {

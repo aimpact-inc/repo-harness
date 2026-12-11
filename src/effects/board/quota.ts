@@ -13,13 +13,17 @@ import {
   decodeAgyUsage,
   decodeClaudeQuotaCapture,
   decodeCodexRateLimitsResult,
+  decodeGoogleAiUltraExhaustionMark,
   decodeMagpieCodexQuota,
+  GOOGLE_AI_ULTRA_EXHAUSTION_PATH,
+  googleAiUltraQuotaReading,
   QUOTA_CACHE_TTL_MS,
   quotaReadingFromReport,
   unknownQuotaReading,
   type AgyQuotaAccount,
   type ClaudeQuotaCapture,
   type CodexCreditRouting,
+  type GoogleAiUltraExhaustionMark,
   type QuotaAccount,
   type QuotaCacheEntryMeta,
   type QuotaReading,
@@ -100,7 +104,7 @@ export async function readQuotaReport(
   ]);
   const readings = [claude, codex, ...agy];
   if (accounts.has('google_ai_ultra')) {
-    readings.push(unknownQuotaReading('google_ai_ultra', 'no Google AI Ultra quota reader'));
+    readings.push(readGoogleAiUltraQuota(env, nowMs));
   }
   if (accounts.has('gemini_app')) {
     readings.push(unknownQuotaReading('gemini_app', 'no Gemini App quota reader'));
@@ -221,6 +225,54 @@ function runAgyUsage(command: string, cwd: string, env: NodeJS.ProcessEnv): Prom
 
 function claudeCapturePath(env: NodeJS.ProcessEnv): string {
   return join(env.HOME ?? homedir(), ...CLAUDE_QUOTA_CAPTURE_PATH);
+}
+
+export function googleAiUltraExhaustionPath(env: NodeJS.ProcessEnv): string {
+  return join(env.HOME ?? homedir(), ...GOOGLE_AI_ULTRA_EXHAUSTION_PATH);
+}
+
+/** Reads the operator's exhaustion mark (#4264). A missing mark has no reader; an unreadable one is unknown with its reason. */
+export function readGoogleAiUltraQuota(env: NodeJS.ProcessEnv, nowMs: number): QuotaReading {
+  let text: string;
+  try {
+    text = readFileSync(googleAiUltraExhaustionPath(env), 'utf8');
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === 'ENOENT'
+      ? googleAiUltraQuotaReading(null, nowMs)
+      : unknownQuotaReading('google_ai_ultra', `exhaustion mark unreadable (${code})`);
+  }
+  let mark: GoogleAiUltraExhaustionMark;
+  try { mark = decodeGoogleAiUltraExhaustionMark(JSON.parse(text)); }
+  catch { return unknownQuotaReading('google_ai_ultra', 'exhaustion mark invalid'); }
+  return googleAiUltraQuotaReading(mark, nowMs);
+}
+
+/** Marks the Google AI Ultra allowance used up until `resetsAt` (mode 0600, written by unique temp file and rename). */
+export function writeGoogleAiUltraExhaustionMark(resetsAt: Date, env: NodeJS.ProcessEnv = process.env, now: Date = new Date()): GoogleAiUltraExhaustionMark {
+  const mark = decodeGoogleAiUltraExhaustionMark({ marked_at: now.toISOString(), resets_at: resetsAt.toISOString() });
+  const path = googleAiUltraExhaustionPath(env);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, `${JSON.stringify(mark)}\n`, { mode: 0o600, flag: 'wx' });
+    retryWindowsSharingRace(() => renameSync(temp, path));
+  } finally {
+    rmSync(temp, { force: true });
+  }
+  return mark;
+}
+
+/** Removes the mark. Returns false when there was none. */
+export function clearGoogleAiUltraExhaustionMark(env: NodeJS.ProcessEnv = process.env): boolean {
+  const path = googleAiUltraExhaustionPath(env);
+  try {
+    retryWindowsSharingRace(() => rmSync(path));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
 }
 
 /** Reads only the capture file that the Q2 status line route writes. */
