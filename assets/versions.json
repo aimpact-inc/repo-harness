@@ -1,77 +1,43 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Centralized version configuration for repo-harness. Format: 'package': 'version' (use .x for major version tracking)",
-  
+  "$comment": "Latest stable majors for the stacks in references/tech-stacks.md, checked on npm, PyPI and crates.io on 2026-12-11. New work starts on these majors. Format: 'package': 'version' (use .x for major version tracking).",
   "core": {
-    "vite": "7.x",
-    "react": "19",
-    "typescript": "5.x",
+    "vite": "8.x",
+    "react": "19.x",
+    "typescript": "7.x",
     "bun": "1.x"
   },
-  
-  "routing": {
+  "web": {
+    "tanstack-start": "1.x",
     "tanstack-router": "1.x",
     "tanstack-query": "5.x",
-    "remix": "2.x",
-    "expo-router": "4.x"
+    "react-router": "8.x",
+    "astro": "7.x",
+    "cloudflare-vite-plugin": "2.x",
+    "cloudflare-cli-cf": "1.x"
   },
-  
   "ui": {
-    "shadcn-ui": "latest",
-    "ant-design": "5.x",
-    "ant-design-x": "2.0",
-    "ant-design-pro": "6.x",
-    "tailwindcss": "4.x",
-    "nativewind": "4.x",
-    "heroui-native": "1.0.0-beta",
-    "heroui": "3.x-beta"
+    "shadcn": "4.x",
+    "tailwindcss": "4.x"
   },
-  
   "state": {
     "zustand": "5.x",
-    "jotai": "2.x"
+    "jotai": "3.x"
   },
-  
   "backend": {
-    "hono": "4.x",
-    "fastapi": "0.110+",
-    "sqlalchemy": "2.0"
+    "hono": "5.x",
+    "workers-rs": "0.9.x",
+    "fastapi": "0.167+"
   },
-  
-  "mobile": {
-    "react-native": "0.84+",
-    "expo": "55"
+  "native": {
+    "nsh": "0.9.x"
   },
-
   "frameworks": {
-    "umijs": "4.x",
-    "astro": "5.x",
     "turborepo": "2.x"
   },
-  
-  "web3": {
-    "wagmi": "2.x",
-    "viem": "2.x",
-    "connectkit": "2.x",
-    "hardhat": "2.x",
-    "openzeppelin": "5.x"
-  },
-
-  "astro-ui": {
-    "starwind-ui": "1.x"
-  },
-
-  "enhancement": {
-    "shikijs": "3.x",
-    "dnd-kit": "6.x",
-    "framer-motion": "12.x",
-    "lexical": "0.x",
-    "d3": "7.x"
-  },
-
   "tools": {
     "biome": "2.x",
-    "vitest": "4.x",
+    "vitest": "5.x",
     "playwright": "1.x"
   }
 }

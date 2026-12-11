@@ -1,0 +1,35 @@
+# NSH Native App Structure (Rust core + TSX UI)
+
+{{PROJECT_NAME}}/
+├── app/
+│   ├── App.tsx                 # nsh.json entry
+│   ├── App.test.tsx            # nsh test
+│   ├── features/               # Screens and flows
+│   ├── ui/                     # Shared NSH components
+│   ├── api/                    # Hono/API clients
+│   ├── i18n/
+│   └── tsconfig.json
+├── ext/
+│   └── {{PROJECT_NAME}}-native/  # Rust extension crate: native capabilities and kernels
+│       ├── Cargo.toml
+│       └── src/
+├── assets/                     # Icons, images, fonts
+├── docs/                       # Project documentation
+│   ├── architecture/
+│   │   ├── ARCHITECTURE.md
+│   │   └── tech-stack.md
+│   └── CHANGELOG.md
+├── deploy/                     # Trackable deploy/ops docs, scripts, and SQL
+├── _ops/                       # Ignored local secrets, env, state, logs
+├── artifacts/                  # nsh package outputs (not in Git)
+├── nsh.json                    # App manifest: entry, capabilities, windows
+├── nsh.lock                    # Pinned NSH version
+├── package.json                # nsh dev / check / test / build / package scripts
+├── .gitignore
+├── CLAUDE.md                   # AI development guide
+└── README.md
+
+Rules:
+- Pin the NSH version. NSH is pre-1.0; plan one migration for each minor release.
+- Package with `nsh package --target <macos|windows|linux|ios|android>`.
+- Do not add a WebView shell or Expo/React Native.

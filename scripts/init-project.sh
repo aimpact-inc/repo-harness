@@ -104,44 +104,6 @@ create_project() {
             $PKG_MANAGER add clsx tailwind-merge lucide-react date-fns
             ;;
 
-        remix)
-            echo -e "${BLUE}Creating Remix project...${NC}"
-            npx create-remix@latest "$PROJECT_NAME" --yes
-            cd "$PROJECT_NAME"
-
-            # Install shadcn/ui
-            npx shadcn@latest init -y
-            npx shadcn@latest add button input table form dialog select card tabs
-
-            # Install additional deps
-            $PKG_MANAGER add @supabase/supabase-js @supabase/ssr zustand
-            $PKG_MANAGER add react-hook-form @hookform/resolvers zod
-            $PKG_MANAGER add clsx tailwind-merge class-variance-authority
-            $PKG_MANAGER add lucide-react date-fns nanoid
-            ;;
-
-        umi-antd-pro)
-            echo -e "${BLUE}Creating UmiJS + Ant Design Pro project...${NC}"
-            npm create umi -- "$PROJECT_NAME"
-            cd "$PROJECT_NAME"
-
-            $PKG_MANAGER add @supabase/supabase-js
-            $PKG_MANAGER add date-fns lodash-es
-            $PKG_MANAGER add -D @types/lodash-es
-            ;;
-
-        expo-nativewind)
-            echo -e "${BLUE}Creating Expo + NativeWind project...${NC}"
-            npx create-expo-app "$PROJECT_NAME" -t expo-template-blank-typescript
-            cd "$PROJECT_NAME"
-
-            $PKG_MANAGER add nativewind
-            $PKG_MANAGER add -D tailwindcss
-            npx tailwindcss init
-
-            $PKG_MANAGER add @tanstack/react-query @supabase/supabase-js zustand
-            ;;
-
         monorepo)
             echo -e "${BLUE}Creating Bun + Turborepo monorepo...${NC}"
             bunx create-turbo@latest "$PROJECT_NAME"

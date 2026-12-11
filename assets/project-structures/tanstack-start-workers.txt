@@ -19,8 +19,8 @@
 │       │   └── styles.css
 │       ├── public/
 │       ├── vite.config.ts              # cloudflare(), tanstackStart(), react()
-│       ├── wrangler.jsonc              # Worker name, main/assets, compatibility_date
-│       ├── package.json                # build, dev, preview, deploy, cf-typegen
+│       ├── cloudflare.config.ts        # cf project config: Worker name, assets, compatibility_date
+│       ├── package.json                # dev, build, deploy via cf dev / cf build / cf deploy
 │       └── tsconfig.json
 ├── apps/
 │   ├── api/                            # optional Hono Worker only when API owns data authority
@@ -44,7 +44,7 @@ Route boundary:
 
 Deployment boundary:
 - Deploy `apps/web` as one Cloudflare Worker with Worker assets and
-  `wrangler deploy`; do not scaffold a second default frontend component.
+  `cf deploy`; do not scaffold a second default frontend component.
 - Keep backend Workers separate only when they own API, Agent, MCP, queue, or
   storage authority.
 - Keep any legacy `apps/marketing` Pages surface as explicit rollback material,
