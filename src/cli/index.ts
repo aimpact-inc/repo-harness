@@ -1,8 +1,4 @@
 #!/usr/bin/env bun
-import { buildStrategyCommand } from './commands/strategy';
-import { CLI_NAME } from '../core/skill-surface/cli-name';
-import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
-import { hostConfigPaths } from '../effects/host-config/store';
 /**
  * repo-harness CLI entry.
  *
@@ -10,6 +6,10 @@ import { hostConfigPaths } from '../effects/host-config/store';
  * hook adapter, status, doctor, migrate, security, and tool command bodies.
  */
 
+import { buildStrategyCommand } from './commands/strategy';
+import { CLI_NAME } from '../core/skill-surface/cli-name';
+import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
+import { hostConfigPaths } from '../effects/host-config/store';
 import { Command, CommanderError } from 'commander';
 import { resolve } from 'path';
 import { assertOverridesCarried, formatHostConfigPreview, hasRecordedAntigravityState, previewHostConfig, resolveOverrides, runInstall, runUninstall, type InstallCommandOptions, type InstallCommandResult } from './commands/install';
@@ -577,7 +577,8 @@ export function buildProgram(): Command {
   program.addCommand(pluginCommand(buildCatchUpCommand(), 'operator'));
   program.addCommand(buildQuotaCommand());
   program.addCommand(buildCapacityCommand());
-  program.addCommand(buildRulesCommand(boardHostPorts()));
+  const loadTierCheckAuthority = async () => (await import('../effects/architecture/architecture-read')).resolveTierCheckAuthority;
+  program.addCommand(buildRulesCommand(boardHostPorts(), loadTierCheckAuthority));
   const arch = buildArchCommand();
   // addCommand, not command(): a child made by command() copies the settings of `rh arch` and would lose its help and strict options.
   for (const child of [

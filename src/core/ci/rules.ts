@@ -68,6 +68,11 @@ export const RULES = {
     },
     repair: 'Follow each violation Fix: line, or update .ai/harness/policy.json#rules.CodeBoundaries when an architectural boundary changes.',
   },
+  StateBoundaries: {
+    id: 'StateBoundaries',
+    parameters: {},
+    repair: 'Fix each reported state, layer, canonical-symbol, helper-projection, tier, or host-CLI boundary violation in the named file.',
+  },
   CommentHygiene: {
     id: 'CommentHygiene',
     parameters: {
@@ -80,5 +85,6 @@ export const RULES = {
   readonly LedgerEnforcement: RuleEntry<never>;
   readonly AdrContract: RuleEntry<never>;
   readonly CodeBoundaries: RuleEntry<keyof CodeBoundariesParameters>;
+  readonly StateBoundaries: RuleEntry<never>;
   readonly CommentHygiene: RuleEntry<keyof CommentHygieneParameters>;
 };
