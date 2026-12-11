@@ -12,6 +12,7 @@ import { AGY_READONLY_COMMAND_PREFIXES, AGY_WORKER_COMMAND_PREFIXES, agySeatComm
 import { seatPaneName, seatTabName } from "../../src/core/board/seats-dispatch/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-migration";
 import { effectiveSeatLaunch } from "../../src/cli/commands/seats-launch";
+import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { SEAT_SANDBOX_SBPL_HEADER } from "../../src/effects/runtime/seat-sandbox";
 import { HANDOFF_SECTIONS, SEAT_RESET_REQUEST_TTL_MS, SEAT_SESSION_SOURCES, seatResetTranscriptBytes, handoffIdentity, isSeatSessionSource, missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatResetAckPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSessionStartedPath, seatResetSteps, seatResumePrompt } from "../../src/core/board/seats-dispatch/seat-reset";
 import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
@@ -1682,6 +1683,27 @@ describe("rh seats argv", () => {
     });
   });
 
+  test("Codex review seats open a task checkout with untrusted project settings", () => {
+    const seats = {
+      ...DEFAULT_SEATS_CONFIG,
+      gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: "codex" as const, model: "gpt-6.2-sol" },
+      reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.2-sol" },
+    };
+    withHome(seats, home => withRepository(home, "rh", (repo, worktree) => {
+      recordWorktree(repo, worktree, { creator: "contract", purpose: "reviewed task", task_id: "1925" });
+      for (const seat of ["gatekeeper", "reviewer"]) {
+        const result = run(registryEnv(home), [seat, "--repository-id", "1", "--pr", "1925", "--json"], worktree);
+        expect(result.status, result.stderr).toBe(0);
+        const args = agent(JSON.parse(result.stdout));
+        const cd = args.indexOf("--cd");
+        expect(args.slice(cd, cd + 2)).toEqual(["--cd", worktree]);
+        expect(args.filter(arg => arg.includes("trust_level="))).toEqual([
+          `projects={${JSON.stringify(worktree)}={trust_level="untrusted"}}`,
+        ]);
+      }
+    }));
+  });
+
   test("Pi worker and review seats pass the configured provider and model", () => {
     for (const seat of ["worker", "reviewer"] as const) {
       const config = { ...DEFAULT_SEATS_CONFIG[seat], runtime: "pi", model: "magpie/cursor/deepseek-v41-flash-1017", effort: null, fleet: [] };
@@ -2216,17 +2238,17 @@ process.stdout.write(${JSON.stringify(list)});
   test("the Codex argv holds only flags that Codex applies; the fleet goes into the launch instructions only", () => {
     const seats = { ...DEFAULT_SEATS_CONFIG, worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: "codex" as const, model: "gpt-6.1-terra", tools: ["edit", "read", "shell"] } };
     const handoff = "As a Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run `git fetch`, `git commit` or `git push`. In your last message, give the commit subject and body, the PR title and body, and the check results. The orchestrator commits your worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator.";
-    withHome(seats, (home) => {
-      const result = argv(home, "worker");
+    withHome(seats, home => withRepository(home, "rh", (repo, worktree) => {
+      recordWorktree(repo, worktree, { creator: "contract", purpose: "worker task", task_id: "1925" });
+      const result = run(registryEnv(home), ["worker"], worktree);
       expect(result.status).toBe(0);
       const args: string[] = JSON.parse(result.stdout);
       const instructions = args.at(-1)!;
-      const cwd = realpathSync(process.cwd());
       expect(bare(args).slice(0, -1)).toEqual([
         "codex", "-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="high"', "-s", EXPECTED_CODEX_EDIT_SANDBOX,
         ...(IS_DARWIN ? [] : ["-c", "sandbox_workspace_write.network_access=false"]),
         "-c", 'web_search="disabled"',
-        "--cd", cwd, "-c", `projects={${JSON.stringify(cwd)}={trust_level="trusted"}}`,
+        "--cd", worktree, "-c", `projects={${JSON.stringify(worktree)}={trust_level="trusted"}}`,
         "-c",
       ]);
       expect(instructions).toStartWith('developer_instructions="You are a worker seat.');
@@ -2238,7 +2260,10 @@ process.stdout.write(${JSON.stringify(list)});
       );
       expect(result.stderr).toContain("limit fleet: instructions_only (written into the launch instructions only)");
       expect(result.stderr).toContain("limit mcp: instructions_only (written into the launch instructions only)");
-    });
+      const outsideTask = run(registryEnv(home), ["worker"], repo);
+      expect(outsideTask.status, outsideTask.stderr).toBe(0);
+      expect((JSON.parse(outsideTask.stdout) as string[]).some(arg => arg.includes("trust_level="))).toBe(false);
+    }));
     withHome({ ...seats, worker: { ...seats.worker, runtime: "claude" } }, (home) => {
       expect(launch(home, "worker").brief).not.toContain(handoff);
     });
@@ -5694,8 +5719,8 @@ process.exit(0);
       expect(darwinWorker.agentArgv[0]).toBe("env");
       expect(darwinWorker.agentArgv).toContain("danger-full-access");
       expect(darwinWorker.agentArgv).not.toContain("workspace-write");
-      const trustedCwd = realpathSync(worktree);
-      const codexTrustArgs = ["--cd", trustedCwd, "-c", `projects={${JSON.stringify(trustedCwd)}={trust_level="trusted"}}`];
+      const reviewCwd = realpathSync(worktree);
+      const codexTrustArgs = ["--cd", reviewCwd, "-c", `projects={${JSON.stringify(reviewCwd)}={trust_level="untrusted"}}`];
       expect(darwinWorker.sandboxWrap(["/bin/true"])).toEqual(["/usr/bin/sandbox-exec", "-f", policyPath, "/bin/true"]);
 
       // 2) darwin: orchestrator denies repoRoot while re-allowing gitCommonDir; reviewer denies worktree & gitCommonDir and omits raw /tmp; advisor gets /tmp/rh-triage only.

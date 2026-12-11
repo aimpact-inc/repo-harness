@@ -2,7 +2,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { parseJsonText } from '../../core/evidence/file-syntax';
-import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seats-dispatch/seat-launch';
+import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchOptions, type SeatLaunchV1 } from '../../core/board/seats-dispatch/seat-launch';
 import { AGY_GATEWAY_ENV_PREFIX, usesExplicitPiExtensions } from '../../core/board/seats-dispatch/seat-launch-runtimes';
 import type { SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-overrides';
 import { SeatPaneNameError, seatPaneName, seatTabName } from '../../core/board/seats-dispatch/seat-pane-name';
@@ -24,6 +24,7 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispat
 import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/seats-dispatch/claude-agent-types';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
+import { readWorktreeRecord } from '../../effects/git/worktree-record';
 import { piAgentDir } from '../../effects/pi-agent-dir';
 import { runPiAsync } from '../../effects/pi-host-probe';
 import { repoHarnessHome } from '../../effects/repo-harness-home';
@@ -226,7 +227,17 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   let outerSeatbelt = false;
   let sandboxEnv: readonly string[] | undefined;
   let sandboxRepoRoot: string | null = null;
-  if (isSeatSandboxSupportedPlatform(platform)) {
+  const sandboxSupported = isSeatSandboxSupportedPlatform(platform);
+  const codexWorker = effective.runtime === 'codex' && isWorkerSeat(id);
+  let gitCommonDir: string | null = null;
+  if (sandboxSupported || codexWorker) {
+    try {
+      gitCommonDir = resolveGitCommonDirectory(cwd, undefined, undefined, repoCheckoutProbeEnv(env));
+    } catch {
+      gitCommonDir = null;
+    }
+  }
+  if (sandboxSupported) {
     const host = sandboxHostForRuntime(effective.runtime);
     const editScope = sandboxEditScopeForSeat(id, effective);
     const homeDir = env.HOME && env.HOME.length > 0 ? env.HOME : homedir();
@@ -234,12 +245,6 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     const tmpDir = env.TMPDIR && env.TMPDIR.length > 0 ? env.TMPDIR : tmpdir();
     const canonicalTmp = resolveCanonicalSandboxPath(tmpDir, 'tmpDir');
     const rhHomeDir = repoHarnessHome(env);
-    let gitCommonDir: string | null = null;
-    try {
-      gitCommonDir = resolveGitCommonDirectory(cwd, undefined, undefined, repoCheckoutProbeEnv(env));
-    } catch {
-      gitCommonDir = null;
-    }
     const needsWritableGitCommonDir = editScope === 'workspace' || id === 'orchestrator' || id === 'advisor';
     const posixTmp = canonicalPosixTmp();
     const explicitWorktreeRoot = env.REPO_HARNESS_WORKTREE_ROOT && env.REPO_HARNESS_WORKTREE_ROOT.length > 0
@@ -301,15 +306,22 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     sandboxWrap = wrapper.wrapArgv;
     sandboxRepoRoot = wrapper.profile.repoRoot;
   }
-  const codexTrustedCwd = effective.runtime === 'codex' && (isWorkerSeat(id) || isReviewSeat(id))
-    ? sandboxRepoRoot ?? realpathSync(cwd)
-    : undefined;
+  let codexProjectTrust: SeatLaunchOptions['codexProjectTrust'];
+  if (effective.runtime === 'codex' && isReviewSeat(id)) {
+    codexProjectTrust = { cwd: sandboxRepoRoot ?? realpathSync(cwd), level: 'untrusted' };
+  } else if (codexWorker && gitCommonDir !== null) {
+    const checkout = sandboxRepoRoot ?? realpathSync(cwd);
+    const record = readWorktreeRecord(gitCommonDir, checkout);
+    if (record?.end_state === 'open' && record.pull_request === null && (record.creator === 'contract' || record.creator === 'task')) {
+      codexProjectTrust = { cwd: checkout, level: 'trusted' };
+    }
+  }
   // Live launches (seatTabLaunch and board dispatch's seatLaunch) check availability and stamp worker start time;
   // `rh seats argv` leaves checkAvailability false so its printed argv stays deterministic.
   const effectiveStartedAtMs = startedAtMs ?? (checkAvailability ? Date.now() : undefined);
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
     paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
-    outerSeatbelt, sandboxEnv, codexTrustedCwd, startedAtMs: effectiveStartedAtMs,
+    outerSeatbelt, sandboxEnv, codexProjectTrust, startedAtMs: effectiveStartedAtMs,
   });
   const argv = [...launch.argv];
   if (terminal === 'existing' && effective.runtime !== 'agy' && effective.runtime !== 'codex') {

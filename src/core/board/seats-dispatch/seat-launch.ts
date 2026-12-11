@@ -4,7 +4,7 @@
 import { AgySeatSettingsError, agyEffortValid, isWorkerSeat, seatConfigField, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import { brief } from './seat-launch-brief';
-import { ADVISOR_DENIED_POST_COMMANDS, ADVISOR_GH_WRITE_COMMANDS, AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, isPositiveSafeInteger, piLaunch, seatEnv } from './seat-launch-runtimes';
+import { ADVISOR_DENIED_POST_COMMANDS, ADVISOR_GH_WRITE_COMMANDS, AGY_DISABLE_AUTO_UPDATE_ENV, GITHUB_WRITE_COMMANDS, SEAT_TOOLS_ENV, claudeLaunch, codexLaunch, isPositiveSafeInteger, piLaunch, seatEnv, type CodexProjectTrust } from './seat-launch-runtimes';
 
 /** `seats`: the stored section. `defaults`: no section, so `DEFAULT_SEATS_CONFIG`. */
 export type SeatLaunchSource = 'seats' | 'defaults';
@@ -286,7 +286,7 @@ export interface SeatLaunchOptions {
   readonly agy?: AgyLaunchInputs;
   readonly extraUnsetEnv?: readonly string[];
   readonly outerSeatbelt?: boolean;
-  readonly codexTrustedCwd?: string;
+  readonly codexProjectTrust?: CodexProjectTrust;
   readonly sandboxEnv?: readonly string[];
   readonly startedAtMs?: number;
 }
@@ -295,7 +295,7 @@ function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, con
   switch (runtime) {
     case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs);
     case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV, {
-      outerSeatbelt: options.outerSeatbelt, sandboxEnv: options.sandboxEnv, trustedCwd: options.codexTrustedCwd,
+      outerSeatbelt: options.outerSeatbelt, sandboxEnv: options.sandboxEnv, projectTrust: options.codexProjectTrust,
     });
     case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension, options.piSubagentsExtension, options.sandboxEnv, options.startedAtMs);
     case 'agy': {
