@@ -17,12 +17,8 @@ import {
   type ItemOwner,
 } from "../../api/reads";
 import type { BoardFindingV1 } from "@rh/core/board/attention";
-import type {
-  BoardItemV1,
-  BoardPullRequestV1,
-  BoardV1,
-} from "@rh/core/board/board";
-import { joinBoardParents, type BoardParentV1 } from "@rh/core/board/parents";
+import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from "@rh/core/board/board-contract";
+import { joinBoardParents, type BoardParentV1 } from "@rh/core/board/board-snapshot/parents";
 import { primaryPullRequest } from "@rh/core/board/pull-requests";
 import { isTaskMessagesTaskId } from "@rh/core/operator/task-messages";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";

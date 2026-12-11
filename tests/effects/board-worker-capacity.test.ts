@@ -2,8 +2,8 @@ import { expect, test } from 'bun:test';
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { AUTOPILOT_LOCAL_AUTHORITY, formatBoardWorkerCapacity } from '../../src/core/board/autopilot';
-import type { BoardSeatTerminalReadV1 } from '../../src/core/board/board';
-import { startAutopilot } from '../../src/effects/board/autopilot-store';
+import type { BoardSeatTerminalReadV1 } from '../../src/core/board/board-contract';
+import { startAutopilot } from '../../src/effects/board/seats-dispatch/autopilot-store';
 import { runBoardCloseout } from '../../src/effects/board/closeout';
 import { initGitRepo, run, tmpWorkspace } from '../helpers/repo-fixture';
 

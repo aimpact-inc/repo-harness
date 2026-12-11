@@ -11,18 +11,18 @@ import {
   decodeAgentsSettings,
   type AgentRuntimeProbeV1,
   type AgentRuntimesCacheV1,
-} from '../../src/core/board/agents-settings';
-import { decodeSeatOverridesResponse } from '../../src/core/board/seat-overrides';
+} from '../../src/core/board/seats-dispatch/agents-settings';
+import { decodeSeatOverridesResponse } from '../../src/core/board/seats-dispatch/seat-overrides';
 import { decodeSeatsConfig, decodeSeatsSettings, DEFAULT_SEATS_CONFIG, MODEL_FAMILY_LABELS, NATIVE_SEATS_PRESET, ROUTING_CLASSES, SEAT_IDS, WORKER_SEAT_IDS, neonDeepSeatStarter, type SeatRoutingV1 } from '../../src/core/board/seats-settings';
-import { SEAT_POOL_STALE_MS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe } from '../../src/core/board/seat-pool';
+import { SEAT_POOL_STALE_MS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { readSeatOverridesSettings, readSeatsSettings, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
-import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, resolveAgyInstallation, revokeSeatOverride } from '../../src/effects/board/seats-configuration';
+import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, resolveAgyInstallation, revokeSeatOverride } from '../../src/effects/board/seats-dispatch/seats-configuration';
 import { setSeat } from '../../src/cli/commands/seats';
 import { agyProbeEnv, readAgyCatalogOffThread } from '../../src/effects/board/seats-catalog';
-import { buildSeatLaunch } from '../../src/core/board/seat-launch';
-import { seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seat-routing';
-import { migrateSeatsConfiguration } from '../../src/effects/board/seats-migration';
-import { buildQuotaReport, OPERATOR_QUOTA_PATH, unknownQuotaReading } from '../../src/core/board/quota';
+import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch';
+import { seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seats-dispatch/seat-routing';
+import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
+import { buildQuotaReport, OPERATOR_QUOTA_PATH, unknownQuotaReading } from '../../src/core/board/seats-dispatch/quota';
 import { probeAgentRuntimes, registryRuntimes } from '../../src/effects/setup/agent-runtime-probe';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { repoHarnessRepoIdFor, canonicalRepoPath } from '../../src/effects/repo-registry';

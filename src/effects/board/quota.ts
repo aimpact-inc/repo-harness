@@ -24,12 +24,12 @@ import {
   type QuotaCacheEntryMeta,
   type QuotaReading,
   type QuotaReport,
-} from '../../core/board/quota';
-import { seatAccount, unavailableDefaultSeatReason } from '../../core/board/seat-routing';
+} from '../../core/board/seats-dispatch/quota';
+import { seatAccount, unavailableDefaultSeatReason } from '../../core/board/seats-dispatch/seat-routing';
 import { allSeatIds, getSeatConfig, seatHostId } from '../../core/board/seats-settings';
 import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv, type AgyProbe } from './seats-catalog';
-import { readSeatsConfiguration, resolveAgyInstallation, type SeatsConfiguration } from './seats-configuration';
-import { quotaProviderKey, readQuotaCache, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './quota-cache';
+import { readSeatsConfiguration, resolveAgyInstallation, type SeatsConfiguration } from './seats-dispatch/seats-configuration';
+import { quotaProviderKey, readQuotaCache, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './seats-dispatch/quota-cache';
 import { resolveWindowsLaunchTarget, resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 
 const CODEX_READ_TIMEOUT_MS = 20_000;

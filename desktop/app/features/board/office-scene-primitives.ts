@@ -1,6 +1,6 @@
-import type { AdvisorBossCommand } from '@rh/core/board/advisor-boss-commands';
-import type { BoardAcceptanceMergeV1 } from '@rh/core/board/board';
-import type { DeskState } from '@rh/core/board/desk';
+import type { AdvisorBossCommand } from '@rh/core/board/seats-dispatch/advisor-boss-commands';
+import type { BoardAcceptanceMergeV1 } from '@rh/core/board/board-contract';
+import type { DeskState } from '@rh/core/board/seats-dispatch/desk';
 import {
   agentBody, agentPalette, agentTagColor, BOSS, BOSS_PALETTE, CHAIR, CHAIR_PALETTE, glyph, PX_COLORS, SHADE_DARK, textWidth,
   type BossPose, type FrontPose, type Outfit, type Pose, type PxColor, type PxMap, type SceneAgent, type Sprite, type SpritePalette,

@@ -1,8 +1,8 @@
-import { assertValidDate, CONTROL_OR_NEWLINE, decodeAutopilotStateFields, decodeBoundedInt, validateAutopilotStateRecord } from './autopilot-state-validation';
-import { checkAutopilotTickDue, checkQuotaReportAccounts, formatAutopilotParkedLines, planAdvisorSeatDelivery } from './autopilot-tick-delivery';
-import type { BoardHostPortsV1 } from './board';
-import { ISSUE_FLOW_WORKER_LIMIT } from './desk';
-import { decodeQuotaReport, type QuotaReport } from './quota';
+import { assertValidDate, CONTROL_OR_NEWLINE, decodeAutopilotStateFields, decodeBoundedInt, validateAutopilotStateRecord } from './seats-dispatch/autopilot-state-validation';
+import { checkAutopilotTickDue, checkQuotaReportAccounts, formatAutopilotParkedLines, planAdvisorSeatDelivery } from './seats-dispatch/autopilot-tick-delivery';
+import type { BoardHostPortsV1 } from './board-contract';
+import { ISSUE_FLOW_WORKER_LIMIT } from './seats-dispatch/desk';
+import { decodeQuotaReport, type QuotaReport } from './seats-dispatch/quota';
 
 /**
  * Local auto-pilot control state, advisor timer tick planner and status projection (#3574, #3762).

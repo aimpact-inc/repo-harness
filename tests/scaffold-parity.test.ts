@@ -7,7 +7,7 @@ import { planAdoption } from "../src/effects/adoption/plan";
 import { applyAdoptionPlan } from "../src/effects/fs-transaction";
 import { MANAGED_PACKAGE_SCRIPTS, RETIRED_PACKAGE_SCRIPT_KEYS } from "../src/core/adoption/package-scripts";
 import { ROUTING_CLASSES, defaultSeatsConfig } from "../src/core/board/seats-settings";
-import { dispatchInputRelativePath } from "../src/core/board/dispatch-input";
+import { dispatchInputRelativePath } from "../src/core/board/seats-dispatch/dispatch-input";
 
 const ROOT = join(import.meta.dir, "..");
 const SCAFFOLD_PARITY_TIMEOUT_MS = 15000;

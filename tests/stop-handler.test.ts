@@ -15,10 +15,10 @@ import {
   SEAT_STARTED_AT_ENV,
   seatHandoffPath, seatResetDirectory, seatResetLogPath, seatResetReason, seatResetRequestPath, seatSessionPath,
   workerMeterDirectory, workerMeterIdentity,
-} from '../src/core/board/seat-reset';
+} from '../src/core/board/seats-dispatch/seat-reset';
 import { HOST_ADAPTERS, renderAntigravityHookCommand } from '../src/cli/hook/host-adapter';
 import { HookPayloadError } from '../src/cli/hook/hook-input';
-import { readSeatSession } from '../src/effects/board/seat-reset';
+import { readSeatSession } from '../src/effects/board/seats-dispatch/seat-reset';
 import { resolveCheckpointMarkerPath, resolveLastPublishedCheckpoint } from '../src/effects/evidence/checkpoint-store';
 import { LEDGER_EPOCH_START_SHA } from '../src/effects/evidence/epoch';
 import { appendGenesisRecord } from '../src/effects/evidence/event-log';

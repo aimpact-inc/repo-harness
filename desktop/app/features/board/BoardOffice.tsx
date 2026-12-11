@@ -13,14 +13,14 @@ import {
   ADVISOR_BOSS_COMMANDS,
   advisorBossCommandText,
   type AdvisorBossCommand,
-} from "@rh/core/board/advisor-boss-commands";
-import { advisorTurnState } from "@rh/core/board/advisor-turn-state";
+} from "@rh/core/board/seats-dispatch/advisor-boss-commands";
+import { advisorTurnState } from "@rh/core/board/seats-dispatch/advisor-turn-state";
 import {
   DESK_STATES,
   ISSUE_FLOW_LIVE_WORKER_LIMIT,
   ISSUE_FLOW_WORKER_LIMIT,
   type DeskState,
-} from "@rh/core/board/desk";
+} from "@rh/core/board/seats-dispatch/desk";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import { CommandLine } from "../../components/CommandLine";

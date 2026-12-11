@@ -1,9 +1,9 @@
 import { afterAll, expect, test } from 'bun:test';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { clusterIssues, extractIssueTargetPaths, type ClusterIssue } from '../src/core/board/cluster';
+import { clusterIssues, extractIssueTargetPaths, type ClusterIssue } from '../src/core/board/seats-dispatch/cluster';
 import { decodePlanBlockValue, PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL } from '../src/core/board/plan-block';
-import { collectBoardCluster } from '../src/effects/board/cluster';
+import { collectBoardCluster } from '../src/effects/board/board-snapshot/cluster';
 import { run, tmpWorkspace } from './helpers/repo-fixture';
 import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture } from './helpers/board-rest-fixture';
 

@@ -17,7 +17,7 @@ import { homedir, tmpdir } from 'os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path';
 import { managedWorktreeRoot } from '../../effects/git/managed-worktree';
 import { isReviewSeat } from '../../core/board/seats-settings';
-import { SEAT_ENV } from '../../core/board/seat-reset';
+import { SEAT_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { ANTIGRAVITY_BRAIN_ROOTS } from './host-adapter';
 import type { Denial } from './guard-denial';
 import type { RouteHost } from './route-registry';

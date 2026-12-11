@@ -2,8 +2,8 @@ import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'path';
-import { SeatPaneNameError } from '../../core/board/seat-pane-name';
-import { SEAT_OVERRIDES_PROTOCOL, seatOverrideIds, type SeatLaunchOverrideV1 } from '../../core/board/seat-overrides';
+import { SeatPaneNameError } from '../../core/board/seats-dispatch/seat-pane-name';
+import { SEAT_OVERRIDES_PROTOCOL, seatOverrideIds, type SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-overrides';
 import {
   COUNCIL_TOOLS,
   DEFAULT_SEATS_CONFIG,
@@ -28,21 +28,21 @@ import {
   type SeatRuntime,
   type SeatTool,
 } from '../../core/board/seats-settings';
-import { seatRouteLabel, shownModel, type SeatRouteV1 } from '../../core/board/seat-routing';
+import { seatRouteLabel, shownModel, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
 import { readAntigravityTranscriptBytes } from '../../effects/board/antigravity-transcript';
 import { setRepoHarnessPanePrefix } from '../../effects/repo-registry';
 import { HerdrSpaceMissingError, resolveRepositorySpace, seatLoginShell } from '../../effects/terminal/herdr-app';
 import { HerdrCoreError } from '../../effects/terminal/herdr-core';
-import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget } from '../../effects/board/seat-reset';
-import { handoffIdentity, isResetSeat, seatHandoffPath, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seat-reset';
-import { recordLifecycleEvents } from '../../effects/board/lifecycle-index';
-import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/planner-consult';
-import { runCouncilConsult } from '../../effects/board/planner-consult';
-import { formatSeatPool, unavailableDefaultSeatReason } from '../../core/board/seat-pool';
-import { applySeatsSettings, readSeatsConfiguration, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-configuration';
+import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatSession, readTranscriptBytes, runSeatReset, seatResetRequestState, writeSeatHandoff, writeSeatResetRequest, type SeatRelaunch, type SeatResetNotify, type SeatResetTarget } from '../../effects/board/seats-dispatch/seat-reset';
+import { handoffIdentity, isResetSeat, seatHandoffPath, seatResetIdentity, seatResetSteps, type SeatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
+import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
+import { COUNCIL_MEMBERS, parseCouncilMembers } from '../../core/board/seats-dispatch/planner-consult';
+import { runCouncilConsult } from '../../effects/board/seats-dispatch/planner-consult';
+import { formatSeatPool, unavailableDefaultSeatReason } from '../../core/board/seats-dispatch/seat-pool';
+import { applySeatsSettings, readSeatsConfiguration, readSeatsConfigurationForEditing, refreshSeatPool, SeatsConfigurationError, type SeatsConfigurationErrorCode } from '../../effects/board/seats-dispatch/seats-configuration';
 import { SeatsCommandError, consultIssueNumber, labelInput, labelOwnTerminal, selfLabelingArgv, withSeatLabelOptions, type SeatLabelInput } from './seats-labels';
 import { runGhText } from '../../effects/board/collect-gh';
-import { withSeatLine } from '../../core/board/seat-line';
+import { withSeatLine } from '../../core/board/seats-dispatch/seat-line';
 import { configuredSeats, probeClaudeResetStartup, quotaCheckedSeat, resolveCouncilMemberSeat } from './seats-runtime';
 import { effectiveSeatLaunch, openSeatTab, seatTabLaunch, writeLaunchError, type SeatLaunchPreflight, type SeatLaunchResult } from './seats-launch';
 

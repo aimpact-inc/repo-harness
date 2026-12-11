@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { defaultCouncilPlanPath, parseCouncilMembers } from '../src/core/board/planner-consult';
-import { runCouncilConsult } from '../src/effects/board/planner-consult';
+import { defaultCouncilPlanPath, parseCouncilMembers } from '../src/core/board/seats-dispatch/planner-consult';
+import { runCouncilConsult } from '../src/effects/board/seats-dispatch/planner-consult';
 import { initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 
 let scratch: string;

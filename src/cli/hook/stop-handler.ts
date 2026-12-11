@@ -9,16 +9,16 @@ import { publishCheckpointFromLedger } from '../../effects/evidence/checkpoint-s
 import type { StateInputCollector } from '../../effects/loop/state-input-collector';
 import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
-import { A12_NO_PR_MS } from '../../core/board/attention';
+import { A12_NO_PR_MS } from '../../core/board/attention-constants';
 import {
   seatResetDirectory, seatResetIdentity, seatResetReason, workerMeterDirectory, workerMeterIdentity,
   seatResetTranscriptBytes, type InteractiveResetHost, type ResetSeat, type SeatResetIdentity, type WorkerMeterIdentity,
-} from '../../core/board/seat-reset';
+} from '../../core/board/seats-dispatch/seat-reset';
 import type { WorkerSeatId } from '../../core/board/seats-settings';
 import {
   readSeatSession, readTranscriptBytes, seatResetRequestState, writeSeatResetRequest,
   type SeatSessionRecord,
-} from '../../effects/board/seat-reset';
+} from '../../effects/board/seats-dispatch/seat-reset';
 
 const MIB = 1024 * 1024;
 

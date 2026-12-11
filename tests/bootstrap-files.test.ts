@@ -5,7 +5,7 @@ import { tmpdir } from "os";
 import { spawnSync } from "child_process";
 import { buildProgram } from "../src/cli/index";
 import { namesRetiredCli, RETIRED_CLI_PROTOCOL_HEADERS } from "../src/core/skill-surface/cli-name";
-import { REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER } from "../src/core/board/review";
+import { REVIEW_START_HEADER, REVIEW_START_STATUS_HEADER } from "../src/core/board/acceptance-gate/review";
 import { RETIRED_CLI_LINES } from "./helpers/install-ownership";
 
 const ROOT = join(import.meta.dir, "..");

@@ -4,7 +4,7 @@ import { importBunBootstrapRecord } from "../../effects/host-config/tools";
 import { configureRequiredHerdrSkill, HERDR_SKILL_STEP } from "./herdr-skill";
 import { bunGlobalPackageRoot } from "../installer/skill-projection";
 import { installPiPackage, retirePiAntigravityAcpPackage } from '../installer/pi-package';
-import { migrateSeatsConfiguration } from '../../effects/board/seats-migration';
+import { migrateSeatsConfiguration } from '../../effects/board/seats-dispatch/seats-migration';
 import { closeSync, constants, fsyncSync, openSync, unlinkSync } from "fs";
 import { syncDirectoryDurably, writeAllSync } from '../../effects/atomic-append';
 import { delimiter, dirname } from "path";

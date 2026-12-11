@@ -54,15 +54,15 @@ import { readNotifyInstallRecord, relayIsLive } from '../../effects/terminal/not
 import { NOTIFY_INSTALL_COMMAND, NOTIFY_START_COMMAND } from '../../core/decision/notify-relay-record';
 import { CLI_NAME, RETIRED_CLI_NAME } from '../../core/skill-surface/cli-name';
 import { readRecordedSelection, recordedPlugins } from '../installer/architecture-selection';
-import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../core/board/seat-overrides';
-import { configuredSeatsUseMagpie, SeatsConfigurationError } from '../../effects/board/seats-configuration';
+import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../core/board/seats-dispatch/seat-overrides';
+import { configuredSeatsUseMagpie, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
 import { MAGPIE_BASE_URL, MAGPIE_PORT, MAGPIE_PROVIDER } from '../../effects/review/magpie-endpoint';
 import { checkAntigravityGlobalRules, checkAntigravityHooks, checkAntigravitySkills } from '../installer/targets/antigravity';
 import {
   checkAdvisorTimerLogStall,
   formatAdvisorTimerDoctorStallDetail,
   type AdvisorTimerStallSummary,
-} from '../../effects/board/advisor-timer-log';
+} from '../../effects/board/attention-inbox/advisor-timer-log';
 
 const TRUST_STATE_LINE = /^\[hooks\.state\."[^"]+\/\.codex\/hooks\.json:/;
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');

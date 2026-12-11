@@ -13,10 +13,10 @@ import {
   encodeCapacitySnapshotBody,
   type CapacityHerdrObservationInput,
   type CapacitySnapshotV1,
-} from '../src/core/board/capacity';
-import { CLAUDE_QUOTA_CAPTURE_PATH, QUOTA_PROTOCOL, type QuotaReport } from '../src/core/board/quota';
-import { SEAT_ENV } from '../src/core/board/seat-reset';
-import type { SeatPoolProbe } from '../src/core/board/seat-pool';
+} from '../src/core/board/seats-dispatch/capacity';
+import { CLAUDE_QUOTA_CAPTURE_PATH, QUOTA_PROTOCOL, type QuotaReport } from '../src/core/board/seats-dispatch/quota';
+import { SEAT_ENV } from '../src/core/board/seats-dispatch/seat-reset';
+import type { SeatPoolProbe } from '../src/core/board/seats-dispatch/seat-pool';
 import { DEFAULT_SEATS_CONFIG, type SeatsConfigV1 } from '../src/core/board/seats-settings';
 import {
   assertPrivateCapacityRepository,
@@ -24,7 +24,7 @@ import {
   publishCapacitySnapshot,
   readCapacitySnapshot,
   type CapacityGhRunner,
-} from '../src/effects/board/capacity';
+} from '../src/effects/board/seats-dispatch/capacity';
 import {
   buildAdvisorTimerCapacitySnapshotRunner,
   runAdvisorTimerCapacitySnapshotSafely,

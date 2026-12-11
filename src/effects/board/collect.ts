@@ -1,37 +1,12 @@
 import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOptions } from '../../core/architecture/contracts';
-import {
-  bodyLinks,
-  linkedPullRequests,
-  planFromComments,
-  projectBoard,
-  type BoardDailyRunInputV1,
-  type BoardHostPortsV1,
-  type BoardIssueBodyStateV1,
-  type BoardPathOwnerV1,
-  type BoardPathOwnersV1,
-  type BoardRequiredContextsV1,
-  type BoardSeatTerminalInputV1,
-  type BoardSeatTerminalReadV1,
-  type BoardV1,
-} from '../../core/board/board';
-import { linksTouchCredentials } from '../../core/board/board-projection';
+import { linkedPullRequests, planFromComments, projectBoard } from '../../core/board/board-snapshot/board';
+import { bodyLinks, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
+import { linksTouchCredentials } from '../../core/board/board-snapshot/board-projection';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
-import { prMergeNotes } from '../../core/board/merge';
-import {
-  acceptance,
-  carriedPassContext,
-  dualReview,
-  effectiveTier,
-  requiredCheck,
-  reviewedFixHop,
-  reviewRule,
-  round3DualFixCheckContext,
-  round3FixCheckContext,
-  tierOf,
-  type BoardPullRequestTierEvidenceV1,
-  type BoardReviewEvidenceV1,
-  type FixDeltaInputV1,
-} from '../../core/board/review-rules';
+import { prMergeNotes } from '../../core/board/acceptance-gate/merge';
+import { acceptance, carriedPassContext, dualReview, effectiveTier, requiredCheck, reviewedFixHop, reviewRule, round3DualFixCheckContext, round3FixCheckContext, type FixDeltaInputV1 } from '../../core/board/acceptance-gate/review-rules';
+import { type BoardPullRequestTierEvidenceV1, type BoardReviewEvidenceV1 } from '../../core/board/board-contract';
+import { tierOf } from '../../core/board/tier';
 import {
   decodeRestIssue,
   type BoardParentReadV1,
@@ -42,7 +17,7 @@ import { sha256Hex } from '../../core/evidence/sha256';
 import type { PullRequestReadinessV2, PullRequestSelectionV2 } from '../../core/publication/merge-readiness';
 import { readRecordedInstallProfile } from '../host-config/install-state';
 import { collectPullRequestMergeReadiness } from '../publication/merge-readiness';
-import { readAutopilotStateIfGitRepo } from './autopilot-store';
+import { readAutopilotStateIfGitRepo } from './seats-dispatch/autopilot-store';
 import {
   BOARD_GH_CONCURRENCY,
   BoardCollectError,
@@ -61,23 +36,10 @@ import {
   type GhInput,
   type LeafGhAsync,
 } from './collect-gh';
-import {
-  dailyRun,
-  dailyRunAsync,
-  readBaseProtection,
-  readBaseProtectionAsync,
-  readBlockedBy,
-  readBlockedByAsync,
-  readExternalBlockers,
-  readExternalBlockersAsync,
-  readIssueBody,
-  readIssueBodyAsync,
-  readKnownIssueComments,
-  readKnownIssueCommentsAsync,
-  type BaseProtectionReadV1,
-} from './collect-github';
+import { dailyRun, dailyRunAsync, readBaseProtection, readBaseProtectionAsync, readExternalBlockers, readExternalBlockersAsync, readIssueBody, readIssueBodyAsync, type BaseProtectionReadV1 } from './board-snapshot/collect-github';
+import { readBlockedBy, readBlockedByAsync, readKnownIssueComments, readKnownIssueCommentsAsync } from './github-reads';
 import { readParent, readParentWithRunner } from './collect-parent';
-import { readPullRequests, readPullRequestsWithRunner } from './collect-pull-requests';
+import { readPullRequests, readPullRequestsWithRunner } from './board-snapshot/collect-pull-requests';
 import {
   acceptanceMerge,
   boardReadinessTransport,
@@ -90,9 +52,9 @@ import {
   reviewScopeLineLimit,
   tierEvidence,
   tierEvidenceAsync,
-} from './collect-review-evidence';
-import { execution, seatBranch, tooling } from './collect-seat-observations';
-import { createKeyedSources, readinessKey, type KeyedSources } from './keyed-sources';
+} from './acceptance-gate/collect-review-evidence';
+import { execution, seatBranch, tooling } from './board-snapshot/collect-seat-observations';
+import { createKeyedSources, readinessKey, type KeyedSources } from './board-snapshot/keyed-sources';
 
 export interface BoardCollectInput extends GhInput {
   /** Explicit owner/name for reads whose repository is already known. */

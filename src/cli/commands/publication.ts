@@ -1,13 +1,13 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
-import { buildMergeOutcomeUnknownNotifyEvent } from '../../core/board/owner-inbox';
+import { buildMergeOutcomeUnknownNotifyEvent } from '../../core/board/attention-inbox/owner-inbox';
 import {
   MergeReadinessError,
   collectPullRequestMergeReadiness,
 } from '../../effects/publication/merge-readiness';
 import { executePublicationMerge } from '../../effects/publication/merge-executor';
-import { recordLifecycleEvents } from '../../effects/board/lifecycle-index';
-import type { OwnerDigestNotify } from '../../effects/board/owner-inbox';
+import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
+import type { OwnerDigestNotify } from '../../effects/board/attention-inbox/owner-inbox';
 
 interface PullRequestSelectionOptions {
   readonly repository: string;

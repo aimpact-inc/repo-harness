@@ -13,7 +13,7 @@ import {
   shouldNotifyHumanChannel,
   splitHumanChannelText,
   type BlockedBoardContextV1,
-} from '../../core/board/owner-inbox';
+} from '../../core/board/attention-inbox/owner-inbox';
 import { NOTIFY_CHANNEL_SECRET_KEYS } from '../../core/decision/notify-secret-keys';
 import { redactSecretValue } from '../../core/evidence/redaction';
 import { sha256Hex } from '../../core/evidence/sha256';

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { closeoutEvents } from '../../src/cli/commands/board';
-import { lifecycleIndexPath, recordLifecycleEvents, summarizeWorktreeHooks, type LifecycleEvent } from '../../src/effects/board/lifecycle-index';
+import { lifecycleIndexPath, recordLifecycleEvents, summarizeWorktreeHooks, type LifecycleEvent } from '../../src/effects/board/board-snapshot/lifecycle-index';
 
 const scratch = mkdtempSync(join(tmpdir(), 'repo-harness-lifecycle-index-'));
 afterAll(() => rmSync(scratch, { recursive: true, force: true }));

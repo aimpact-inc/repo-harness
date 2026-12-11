@@ -156,7 +156,7 @@ rh board cluster --parent <n> --include-loose --json
 - Before opening a second unit, check running-unit absorption: pre-PR absorbs within the claimed write scope; post-PR before review round 1 absorbs Low/Medium work up to 500 combined product lines with a joint decision; never absorb during or after round 1 and never mix `tier:high` with Low/Medium.
 - Keep pre-implementation design in issue `decision` comments rather than standalone pre-code ADR PRs; bundle a new ADR with its first enforcing implementation unit (`[[#a, #b]]`). Check `docs/adr/*.md` records bound to the target capability (`appliesTo`), and include every superseded or revised ADR file in the unit's `target_files` and `Delete in this PR:` scope.
 
-Draft one triage manifest (`repo-harness.triage-manifest/v1`, `src/core/board/triage-apply.ts`) specifying:
+Draft one triage manifest (`repo-harness.triage-manifest/v1`, `src/core/board/attention-inbox/triage-apply.ts`) specifying:
 - `issues`: normalized `module:`, `tier:`, `route:`, optional `pattern:`, `attach_to_parent`, and source-verified `target_files`,
 - `duplicates`: canonical issue + duplicate number + reason,
 - `merge_order`: mandatory `[[#a, #b]]` batch execution units whenever `>= 2` non-conflicting issues share a module, design, or rule change (one worktree, one worker, one CI run, and one review) instead of splitting into micro-PRs,

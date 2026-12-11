@@ -11,10 +11,10 @@ import type { HookHandlerContext, HookHandlerResult, HookPermission, TypedHookHa
 import type { SessionContextSection } from './session-context-budget';
 import { collectArchitectureNotice } from './hook-protocol';
 import { payloadString, payloadValue } from './hook-input';
-import { isSeatSessionSource, SEAT_ENV, seatLaunchModel, seatResetIdentity } from '../../core/board/seat-reset';
-import { agySeatBrief } from '../../core/board/seat-launch';
+import { isSeatSessionSource, SEAT_ENV, seatLaunchModel, seatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
+import { agySeatBrief } from '../../core/board/seats-dispatch/seat-launch';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
-import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seat-reset';
+import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seats-dispatch/seat-reset';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
 
 /**

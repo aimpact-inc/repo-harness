@@ -3,11 +3,7 @@ import {
   evaluateBoardAttention,
   type BoardAttentionV1,
 } from "@rh/core/board/attention";
-import type {
-  BoardAcceptanceMergeV1,
-  BoardItemV1,
-  BoardV1,
-} from "@rh/core/board/board";
+import type { BoardAcceptanceMergeV1, BoardItemV1, BoardV1 } from "@rh/core/board/board-contract";
 import {
   deskState,
   hasDesk,
@@ -19,12 +15,12 @@ import {
   workerLimit,
   type BoardSeatTerminal,
   type DeskState,
-} from "@rh/core/board/desk";
+} from "@rh/core/board/seats-dispatch/desk";
 import {
   joinBoardParents,
   type BoardParentsV1,
   type BoardSeatsV1,
-} from "@rh/core/board/parents";
+} from "@rh/core/board/board-snapshot/parents";
 import { planOrderIssues } from "@rh/core/board/plan-block";
 import {
   BOARD_CACHE_POLL_MS,

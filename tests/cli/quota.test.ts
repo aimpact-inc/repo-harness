@@ -4,12 +4,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join, sep } from 'node:path';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
-import { lifecycleIndexPath } from '../../src/effects/board/lifecycle-index';
+import { lifecycleIndexPath } from '../../src/effects/board/board-snapshot/lifecycle-index';
 import { readCodexQuota, readQuotaReport } from '../../src/effects/board/quota';
-import { quotaCachePath } from '../../src/effects/board/quota-cache';
+import { quotaCachePath } from '../../src/effects/board/seats-dispatch/quota-cache';
 import { quotaCheckedSeat } from '../../src/cli/commands/seats-runtime';
-import { isWaitingShellForeground, PI_SEAT_STARTUP_TIMEOUT_MS } from '../../src/core/board/pi-seat-startup';
-import { waitForPiSeatStartup } from '../../src/effects/board/pi-seat-startup';
+import { isWaitingShellForeground, PI_SEAT_STARTUP_TIMEOUT_MS } from '../../src/core/board/seats-dispatch/pi-seat-startup';
+import { waitForPiSeatStartup } from '../../src/effects/board/seats-dispatch/pi-seat-startup';
 import { HERDR_CORE_TIMEOUT_MS, HerdrCoreError, type HcTerminal } from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
 import { seatTabLaunch } from '../../src/cli/commands/seats-launch';
@@ -29,13 +29,13 @@ import {
   QUOTA_STALE_MS,
   unknownQuotaReading,
   type QuotaReport,
-} from '../../src/core/board/quota';
-import { applySeatOverrides, type SeatOverridesV1 } from '../../src/core/board/seat-overrides';
-import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, rankWorkerPoolFallback, seatAccount, seatAccountQuotas, seatState, selectSeatRoute, workerQuotaEligible, type SeatAccountQuotas } from '../../src/core/board/seat-routing';
+} from '../../src/core/board/seats-dispatch/quota';
+import { applySeatOverrides, type SeatOverridesV1 } from '../../src/core/board/seats-dispatch/seat-overrides';
+import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, rankWorkerPoolFallback, seatAccount, seatAccountQuotas, seatState, selectSeatRoute, workerQuotaEligible, type SeatAccountQuotas } from '../../src/core/board/seats-dispatch/seat-routing';
 import { modelFamily } from '../../src/core/review/model-family';
 import { AGY_HYDROGEN_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogEntry, catalogModelIds, isCatalogModelPermittedOnSeat, resolveCatalogRoute } from '../../src/core/board/model-catalog';
 import { SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
-import { buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seat-pool';
+import { buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, seatModelShapeValid, type CodexCreditMode, type SeatConfigV1 } from '../../src/core/board/seats-settings';
 import { agyCatalogScript, type AgyCatalogFixture } from '../helpers/agy-cli-fixture';
 

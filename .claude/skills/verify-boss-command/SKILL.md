@@ -1,6 +1,6 @@
 ---
 name: verify-boss-command
-description: "TLA+ model checks of the boss command send: the operator write run and the cooldown from the audit log. Use before you change src/effects/operator/write-run.ts, src/effects/operator/advisor-seat-route.ts, src/effects/operator/write-audit.ts, src/core/board/advisor-seat.ts, src/effects/operator/board-read.ts or src/effects/operator/server.ts."
+description: "TLA+ model checks of the boss command send: the operator write run and the cooldown from the audit log. Use before you change src/effects/operator/write-run.ts, src/effects/operator/advisor-seat-route.ts, src/effects/operator/write-audit.ts, src/core/board/seats-dispatch/advisor-seat.ts, src/effects/operator/board-read.ts or src/effects/operator/server.ts."
 ---
 
 # Verify the boss command
@@ -27,13 +27,13 @@ Sync commit: `b9dee51ee0390b300951123607144d680add2339` (PR base). Move it forwa
 | `Admit`: the cooldown | `src/effects/operator/advisor-seat-route.ts:141-158,193-205` |
 | `UnresolvedCounts`, `ReconcileCounts` | `maySend`, `advisor-seat-route.ts:126-131` |
 | `ReadBack` | `advisor-seat-route.ts:207-222` |
-| `ChildFails` | `ADVISOR_SEAT_NOT_SENT`, `src/core/board/advisor-seat.ts:55-59` |
+| `ChildFails` | `ADVISOR_SEAT_NOT_SENT`, `src/core/board/seats-dispatch/advisor-seat.ts:55-59` |
 | `SendReturns`, `SendTimesOut` | `advisor-seat-route.ts:65-100`, `src/effects/operator/board-read.ts:172-181` |
 | `Record` | `write-run.ts:181-197` |
 
 `Admit` is one step of the model because the lookup, the intent append, the read of the log and the cooldown decision run with no `await` between them. A change that puts an `await` there makes the model wrong: split the step before you run the check.
 
-A change touches the verified code when `git diff b9dee51ee0390b300951123607144d680add2339 -- src/effects/operator/write-run.ts src/effects/operator/advisor-seat-route.ts src/effects/operator/write-audit.ts src/core/board/advisor-seat.ts src/effects/operator/board-read.ts src/effects/operator/server.ts` is not empty.
+A change touches the verified code when `git diff b9dee51ee0390b300951123607144d680add2339 -- src/effects/operator/write-run.ts src/effects/operator/advisor-seat-route.ts src/effects/operator/write-audit.ts src/core/board/seats-dispatch/advisor-seat.ts src/effects/operator/board-read.ts src/effects/operator/server.ts` is not empty.
 
 ## Run
 

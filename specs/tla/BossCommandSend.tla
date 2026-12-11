@@ -8,7 +8,7 @@ Admit           src/effects/operator/write-run.ts runOperatorWrite, lines 145-17
 ReadBack        advisor-seat-route.ts, lines 207-222: the read-back child and the turn
 ChildSends      the `board advisor send` child runs `hc send`
 ChildFails      the child stops with a code of ADVISOR_SEAT_NOT_SENT
-                (src/core/board/advisor-seat.ts:55-59)
+                (src/core/board/seats-dispatch/advisor-seat.ts:55-59)
 SendReturns     sendText, lines 83-100, and childFailure, lines 65-77
 SendTimesOut    src/effects/operator/board-read.ts terminate, lines 172-181
 Record          write-run.ts, lines 181-197: the result record and the lock release

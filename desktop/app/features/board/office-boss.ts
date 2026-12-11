@@ -4,11 +4,11 @@ import { postDecodedWrite, type OperatorWriteFailure } from "../../api/write-res
 import {
   ADVISOR_BOSS_COMMAND_TABLE,
   type AdvisorBossCommand,
-} from "@rh/core/board/advisor-boss-commands";
+} from "@rh/core/board/seats-dispatch/advisor-boss-commands";
 import {
   decodeAdvisorSeatSend,
   type AdvisorBossCommandRequestV1,
-} from "@rh/core/board/advisor-seat";
+} from "@rh/core/board/seats-dispatch/advisor-seat";
 
 const BOSS_COMMANDS_PATH = "/api/v1/seats/advisor/boss-commands";
 

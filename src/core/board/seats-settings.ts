@@ -3,8 +3,8 @@
 // decoders check shape, seat invariants and the shared Claude advisor model range.
 // The configuration effect checks the other model, effort and fleet ranges;
 // the GET body carries them as `ranges`, and the browser renders only that.
-import { DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED, EXHAUSTED_AT_OR_ABOVE_USED_RANGE } from './quota';
-import type { SeatPoolCacheV1 } from './seat-pool';
+import { DEFAULT_EXHAUSTED_AT_OR_ABOVE_USED, EXHAUSTED_AT_OR_ABOVE_USED_RANGE } from './seats-dispatch/quota';
+import type { SeatPoolCacheV1 } from './seats-dispatch/seat-pool';
 import { isRecord } from '../evidence/is-record';
 import { PI_GOOGLE_AI_ULTRA_MODELS, PI_GOOGLE_AI_ULTRA_PREFIX } from './google-ai-ultra-models';
 import { modelFamily } from '../review/model-family';
@@ -20,7 +20,7 @@ import {
   stripRetiredAdvisorTools,
   type ReplaceLegacyAgyRoute,
   type ReplaceRetiredAdvisorTools,
-} from './seats-settings-migration';
+} from './seats-dispatch/seats-settings-migration';
 
 export const WORKER_SEAT_IDS = ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const;
 export type BuiltinWorkerSeatId = typeof WORKER_SEAT_IDS[number];
