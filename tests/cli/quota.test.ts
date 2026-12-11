@@ -23,8 +23,11 @@ import {
   decodeAgyUsage,
   decodeClaudeQuotaCapture,
   decodeCodexRateLimitsResult,
+  decodeGoogleAiUltraExhaustionMark,
   decodeQuotaReport,
   formatQuotaReport,
+  googleAiUltraQuotaReading,
+  parseCalendarInstant,
   QUOTA_CACHE_TTL_MS,
   QUOTA_STALE_MS,
   unknownQuotaReading,
@@ -686,6 +689,56 @@ describe('quota classification', () => {
       }
     }
     for (const value of [null, [], 'report']) expect(() => decodeQuotaReport(value)).toThrow();
+  });
+
+  test('an operator mark is the google_ai_ultra exhaustion source until its reset, and deep routing skips the pool (#4264)', () => {
+    const markedAt = new Date(NOW - HOUR).toISOString(), resetsAt = new Date(NOW + 10 * 24 * HOUR).toISOString();
+    const mark = decodeGoogleAiUltraExhaustionMark({ marked_at: markedAt, resets_at: resetsAt });
+    const account = classifyQuotaReading(googleAiUltraQuotaReading(mark, NOW), NOW);
+    expect(account).toMatchObject({ account: 'google_ai_ultra', source: 'operator_mark', observed_at: markedAt, state: 'exhausted' });
+    expect(classifyQuotaReading(googleAiUltraQuotaReading(mark, Date.parse(resetsAt)), Date.parse(resetsAt)))
+      .toEqual(classifyQuotaReading(unknownQuotaReading('google_ai_ultra', 'no Google AI Ultra quota reader'), NOW));
+    expect(googleAiUltraQuotaReading(null, NOW)).toEqual(unknownQuotaReading('google_ai_ultra', 'no Google AI Ultra quota reader'));
+    // A mark older than the stale limit still holds: the operator set it once for the whole month.
+    const old = decodeGoogleAiUltraExhaustionMark({ marked_at: new Date(NOW - 20 * 24 * HOUR).toISOString(), resets_at: resetsAt });
+    expect(classifyQuotaReading(googleAiUltraQuotaReading(old, NOW), NOW).state).toBe('exhausted');
+
+    const report = buildQuotaReport([googleAiUltraQuotaReading(mark, NOW)], NOW);
+    expect(decodeQuotaReport(report)).toBe(report);
+    const onChatgpt = structuredClone(report);
+    onChatgpt.accounts[0]!.account = 'chatgpt';
+    expect(() => decodeQuotaReport(onChatgpt)).toThrow();
+
+    // Date.parse rolls a day that does not exist into the next month; the parser refuses it (fixed clock: 2027-02-20).
+    expect(Date.parse('2027-02-29T00:00:00+08:00')).toBe(Date.parse('2027-02-28T16:00:00.000Z'));
+    expect(parseCalendarInstant('2027-02-29T00:00:00+08:00')).toBeNull();
+    for (const text of ['2027-02-30T00:00:00Z', '2027-04-31T00:00Z', '2027-13-01T00:00Z', '2027-02-10T24:00:00Z', '2027-02-10T10:60Z',
+      '2027-02-10T10:00:60Z', '2027-02-10T10:00:00+24:00', '2027-02-10T10:00:00+08:60', '2027-02-10T10:00:00', '2027-02-10']) {
+      expect(parseCalendarInstant(text), text).toBeNull();
+    }
+    expect(parseCalendarInstant('2028-02-29T00:00:00+08:00')).toBe(Date.parse('2028-02-28T16:00:00.000Z'));
+    expect(parseCalendarInstant('2027-03-01T00:00:00+08:00')).toBe(Date.parse('2027-02-28T16:00:00.000Z'));
+    expect(parseCalendarInstant('2027-02-28T20:30-05:30')).toBe(Date.parse('2027-03-01T02:00:00.000Z'));
+    expect(parseCalendarInstant('2027-02-20T00:00:00.5Z')).toBe(Date.parse('2027-02-20T00:00:00.500Z'));
+    const febNow = Date.parse('2027-02-20T00:00:00.000Z');
+    expect(() => decodeGoogleAiUltraExhaustionMark({ marked_at: new Date(febNow).toISOString(), resets_at: '2027-02-29T00:00:00.000Z' }))
+      .toThrow('google_ai_ultra_mark_invalid: marked_at and resets_at must be ISO UTC instants');
+
+    for (const invalid of [null, [], { marked_at: markedAt }, { marked_at: markedAt, resets_at: resetsAt, extra: 1 },
+      { marked_at: markedAt, resets_at: '2026-11-14T12:00:00+08:00' }, { marked_at: markedAt, resets_at: markedAt },
+      { marked_at: markedAt, resets_at: new Date(Date.parse(markedAt) + 31 * 24 * HOUR + 1000).toISOString() }]) {
+      expect(() => decodeGoogleAiUltraExhaustionMark(invalid), JSON.stringify(invalid)).toThrow('google_ai_ultra_mark_invalid');
+    }
+    expect(decodeGoogleAiUltraExhaustionMark({ marked_at: markedAt, resets_at: new Date(Date.parse(markedAt) + 31 * 24 * HOUR).toISOString() }).marked_at).toBe(markedAt);
+
+    const ultra = PI_GEMINI_SEATS['worker-neon-deep'];
+    const seats = { ...PI_GEMINI_SEATS, routing: { ...PI_GEMINI_SEATS.routing, simple_deep: ['worker-neon-deep', 'worker'] as const } };
+    const exhausted = seatAccountQuotas([account], seats.routing);
+    expect(workerQuotaEligible('worker-neon-deep', ultra, exhausted)).toBe(false);
+    expect(selectSeatRoute('simple_deep', seats, exhausted)).toMatchObject({ id: 'worker' });
+    expect(selectSeatRoute('simple_deep', seats, exhausted).line).toContain('skipped worker-neon-deep: google_ai_ultra exhausted');
+    const unmarked = seatAccountQuotas([classifyQuotaReading(googleAiUltraQuotaReading(null, NOW), NOW)], seats.routing);
+    expect(selectSeatRoute('simple_deep', seats, unmarked).id).toBe('worker-neon-deep');
   });
 
   test.each([
@@ -2069,6 +2122,81 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         reason: 'no Google AI Ultra quota reader', observed_at: null, windows: [] },
     ]);
     expect(existsSync(f.agyLog)).toBe(false);
+  });
+
+  test('rh quota exhausted marks google-ai-ultra used up until its reset, and routing skips its seats', () => {
+    const f = fixture(null, true);
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: PI_GEMINI_SEATS }));
+    const markPath = join(f.home, '.repo-harness', 'quota', 'google-ai-ultra.json');
+    const resetsAt = new Date(Math.ceil((Date.now() + 10 * 24 * HOUR) / 1000) * 1000);
+    const marked = quota(['exhausted', 'google-ai-ultra', '--until', resetsAt.toISOString()], f.env);
+    expect(marked.status, marked.stderr).toBe(0);
+    expect(marked.stdout).toBe(`google-ai-ultra: used up until ${resetsAt.toISOString()}; routing skips its seats until then\n`);
+    if (process.platform !== 'win32') expect(statSync(markPath).mode & 0o777).toBe(0o600);
+    expect(Object.keys(JSON.parse(readFileSync(markPath, 'utf8')))).toEqual(['marked_at', 'resets_at']);
+
+    const json = quota(['--json'], f.env);
+    expect(json.status, json.stderr).toBe(0);
+    const [ultra] = decodeQuotaReport(JSON.parse(json.stdout)).accounts.slice(2);
+    expect(ultra).toMatchObject({ account: 'google_ai_ultra', source: 'operator_mark', state: 'exhausted', reason: 'no window of 10080 min' });
+    expect(ultra!.windows).toMatchObject([{ window: 'monthly', window_minutes: 31 * 24 * 60, used_percent: 100, resets_at: resetsAt.toISOString(), state: 'exhausted' }]);
+    const text = quota([], f.env);
+    expect(text.status, text.stderr).toBe(0);
+    expect(text.stdout).toContain('skipped worker-neon-deep: google_ai_ultra exhausted');
+    expect(existsSync(f.agyLog)).toBe(false);
+
+    const cleared = quota(['exhausted', 'google-ai-ultra', '--clear'], f.env);
+    expect(cleared.status, cleared.stderr).toBe(0);
+    expect(cleared.stdout).toBe('google-ai-ultra: mark removed\n');
+    expect(existsSync(markPath)).toBe(false);
+    expect(quota(['exhausted', 'google-ai-ultra', '--clear'], f.env).stdout).toBe('google-ai-ultra: no mark\n');
+    expect(decodeQuotaReport(JSON.parse(quota(['--json'], f.env).stdout)).accounts.slice(2)).toEqual([
+      { account: 'google_ai_ultra', source: 'unavailable', state: 'unknown',
+        reason: 'no Google AI Ultra quota reader', observed_at: null, windows: [] },
+    ]);
+  });
+
+  test('rh quota exhausted refuses other providers, relative or out-of-range instants, and mixed flags', () => {
+    const f = fixture(null);
+    const markPath = join(f.home, '.repo-harness', 'quota', 'google-ai-ultra.json');
+    const inDays = (days: number) => new Date(Date.now() + days * 24 * HOUR).toISOString();
+    for (const [args, message] of [
+      [['exhausted', 'zai', '--until', inDays(1)], 'provider must be google-ai-ultra'],
+      [['exhausted', 'google-ai-ultra'], 'give exactly one of --until or --clear'],
+      [['exhausted', 'google-ai-ultra', '--until', inDays(1), '--clear'], 'give exactly one of --until or --clear'],
+      [['exhausted', 'google-ai-ultra', '--until', '2027-01-01T00:00:00'], '--until must be an ISO 8601 instant with Z or an offset on a real calendar date'],
+      [['exhausted', 'google-ai-ultra', '--until', 'tomorrow'], '--until must be an ISO 8601 instant with Z or an offset on a real calendar date'],
+      [['exhausted', 'google-ai-ultra', '--until', '2027-02-29T00:00:00+08:00'], '--until must be an ISO 8601 instant with Z or an offset on a real calendar date'],
+      [['exhausted', 'google-ai-ultra', '--until', inDays(-1)], 'google_ai_ultra_mark_invalid: resets_at must be after marked_at and within 31 days of it'],
+      [['exhausted', 'google-ai-ultra', '--until', inDays(32)], 'google_ai_ultra_mark_invalid: resets_at must be after marked_at and within 31 days of it'],
+    ] as const) {
+      const result = quota([...args], f.env);
+      expect(result.status, args.join(' ')).toBe(2);
+      expect(result.stderr).toBe(`rh quota exhausted: ${message}\n`);
+    }
+    expect(existsSync(markPath)).toBe(false);
+
+    // A real date with an offset is stored as the same instant in UTC.
+    const resetsMs = Math.ceil((Date.now() + 10 * 24 * HOUR) / 1000) * 1000;
+    const hongKong = new Date(resetsMs + 8 * HOUR).toISOString().replace('.000Z', '+08:00');
+    const marked = quota(['exhausted', 'google-ai-ultra', '--until', hongKong], f.env);
+    expect(marked.status, marked.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(markPath, 'utf8')).resets_at).toBe(new Date(resetsMs).toISOString());
+  });
+
+  test('an invalid or expired google-ai-ultra mark never marks the account exhausted', async () => {
+    const f = fixture(null);
+    writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats: PI_GEMINI_SEATS }));
+    const markPath = join(f.home, '.repo-harness', 'quota', 'google-ai-ultra.json');
+    const read = async () => (await readQuotaReport(f.env, 100, { maxAgeMs: 0, extraAccounts: ['google_ai_ultra'] }))
+      .accounts.find(account => account.account === 'google_ai_ultra');
+    writeFileSync(markPath, JSON.stringify({ marked_at: new Date(Date.now() - 2 * HOUR).toISOString(), resets_at: new Date(Date.now() - HOUR).toISOString() }));
+    expect(await read()).toMatchObject({ source: 'unavailable', state: 'unknown', reason: 'no Google AI Ultra quota reader' });
+    for (const body of ['{', JSON.stringify({ resets_at: new Date(Date.now() + HOUR).toISOString() }),
+      JSON.stringify({ marked_at: new Date().toISOString(), resets_at: new Date(Date.now() + HOUR).toISOString(), note: 'x' })]) {
+      writeFileSync(markPath, body);
+      expect(await read()).toMatchObject({ source: 'unavailable', state: 'unknown', reason: 'exhaustion mark invalid' });
+    }
   });
 
   test('retired gemini-app Pi models have no quota account and are refused by seat decoding', () => {
