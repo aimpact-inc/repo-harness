@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$comment": "Canonical stack-family mapping for repo-harness. A-F are core stack families. G-J are sidecar/runtime presets. K is fully custom. references/tech-stacks.md explains each plan.",
+  "$comment": "Canonical stack-family mapping for repo-harness. A-F are core stack families. G-J are sidecar/runtime presets. K is fully custom. references/tech-stacks.md explains each plan. scaffold: stack = rh run init-project runs the official create command of the stack; structure = it writes the harness structure only and does not install the stack.",
   "planTiers": {
     "core": ["A", "B", "C", "D", "E", "F"],
     "presets": ["G", "H", "I", "J"],
@@ -17,6 +17,7 @@
       "name": "Astro-first SSR/content shell",
       "stack": "Astro + TypeScript + Cloudflare Workers",
       "tier": "core",
+      "scaffold": "structure",
       "cloudflareNative": true,
       "webappRenderingDefaults": {
         "defaultModel": "astro-content",
@@ -43,6 +44,7 @@
       "name": "Vite 8 client-only app shell",
       "stack": "Vite 8 + React + TanStack Router/Query",
       "tier": "core",
+      "scaffold": "stack",
       "cloudflareNative": true,
       "webappRenderingDefaults": {
         "defaultModel": "client-only",
@@ -69,6 +71,7 @@
       "name": "TanStack Start Workers webapp",
       "stack": "TanStack Start + Vite + Cloudflare Workers",
       "tier": "core",
+      "scaffold": "stack",
       "cloudflareNative": true,
       "webappRenderingDefaults": {
         "defaultModel": "start-workers",
@@ -95,6 +98,7 @@
       "name": "Shared frontend/backend monorepo",
       "stack": "Bun Workspaces + Hono + Shared Contracts",
       "tier": "core",
+      "scaffold": "stack",
       "cloudflareNative": true,
       "webappRenderingDefaults": {
         "defaultModel": "start-workers",
@@ -121,6 +125,7 @@
       "name": "Cloudflare edge web stack",
       "stack": "Cloudflare Workers + Hono + R2/KV/Queues/Durable Objects + external SQL",
       "tier": "core",
+      "scaffold": "stack",
       "cloudflareNative": true,
       "webappRenderingDefaults": {
         "defaultModel": "start-workers",
@@ -146,6 +151,7 @@
       "name": "NSH native app",
       "stack": "NSH (Rust core + TSX UI) for desktop and mobile",
       "tier": "core",
+      "scaffold": "stack",
       "cloudflareNative": false,
       "webappRenderingDefaults": {
         "defaultModel": "none",
@@ -172,6 +178,7 @@
       "name": "Python research/data/agent sidecar",
       "stack": "uv + FastAPI/Pydantic AI + DuckDB/Polars",
       "tier": "preset",
+      "scaffold": "structure",
       "cloudflareNative": false,
       "factorFactory": true,
       "webappRenderingDefaults": {
@@ -198,6 +205,7 @@
       "name": "Go container/long-running service",
       "stack": "Go net/http service in a container + Hono + TypeScript app",
       "tier": "preset",
+      "scaffold": "structure",
       "cloudflareNative": false,
       "webappRenderingDefaults": {
         "defaultModel": "none",
@@ -223,6 +231,7 @@
       "name": "Local-first/lightweight SQL stack",
       "stack": "SQLite/Turso/libSQL + Turso Sync + optional CRDT",
       "tier": "preset",
+      "scaffold": "structure",
       "cloudflareNative": false,
       "webappRenderingDefaults": {
         "defaultModel": "client-only",
@@ -248,6 +257,7 @@
       "name": "Rust hotspot/native kernel",
       "stack": "Rust (workers-rs Wasm or native crate) + TypeScript app",
       "tier": "preset",
+      "scaffold": "structure",
       "cloudflareNative": false,
       "webappRenderingDefaults": {
         "defaultModel": "none",
@@ -273,6 +283,7 @@
       "name": "Custom Configuration",
       "stack": "Manual stack-family composition",
       "tier": "custom",
+      "scaffold": "structure",
       "cloudflareNative": false,
       "webappRenderingDefaults": {
         "defaultModel": "none",

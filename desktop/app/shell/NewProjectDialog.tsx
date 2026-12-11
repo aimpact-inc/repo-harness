@@ -2,6 +2,8 @@ import { computed, Scroll, signal } from "nsh";
 import planMap from "@rh/assets/plan-map.json";
 import { t } from "../i18n";
 import {
+  Alert,
+  AlertTitle,
   Dialog,
   DialogDescription,
   DialogHeader,
@@ -19,6 +21,8 @@ export interface StackPlan {
   readonly code: string;
   readonly name: string;
   readonly stack: string;
+  /** `stack`: the command runs the official create command. `structure`: it writes the harness structure only. */
+  readonly scaffold: string;
 }
 
 /** The stack plans in catalog order. `assets/plan-map.json` is their one source; the app keeps no copy. */
@@ -26,10 +30,15 @@ export const STACK_PLANS: readonly StackPlan[] = Object.entries(planMap.plans).m
   code,
   name: plan.name,
   stack: plan.stack,
+  scaffold: plan.scaffold,
 }));
 
 const PROJECT_NAME = /^[a-z0-9][a-z0-9._-]*$/u;
 export const DEFAULT_PLAN = "C";
+
+/** True when `rh run init-project` writes only the harness structure for the plan and does not install its stack. */
+export const structureOnly = (plan: string): boolean =>
+  STACK_PLANS.find((entry) => entry.code === plan)?.scaffold === "structure";
 
 export const validProjectName = (name: string): boolean => PROJECT_NAME.test(name);
 
@@ -84,6 +93,11 @@ export function NewProjectDialog(props: { readonly open: boolean; readonly onOpe
           </Each>
         </RadioGroup>
       </Scroll>
+      <If when={structureOnly(plan())}>
+        <Alert testID="new-project-structure-only" variant="warning">
+          <AlertTitle>{t("newProject.structureOnly")}</AlertTitle>
+        </Alert>
+      </If>
       <If when={command()}>{(cmd) => <CommandLine command={cmd()} />}</If>
     </Dialog>
   );

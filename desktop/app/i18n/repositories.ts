@@ -28,6 +28,7 @@ export const en = {
   'newProject.name': 'Name',
   'newProject.nameInvalid': 'Use lowercase letters, digits, dots, dashes and underscores. Start with a letter or digit.',
   'newProject.plan': 'Stack plan',
+  'newProject.structureOnly': 'Structure only. The stack is not installed.',
 } as const;
 
 export const zh: Readonly<Record<keyof typeof en, string>> = {
@@ -60,4 +61,5 @@ export const zh: Readonly<Record<keyof typeof en, string>> = {
   'newProject.name': '名称',
   'newProject.nameInvalid': '只能用小写字母、数字、点、短横线和下划线，并以字母或数字开头。',
   'newProject.plan': '技术栈方案',
+  'newProject.structureOnly': '只建骨架，不安装技术栈。',
 };

@@ -25,6 +25,7 @@ fi
 ASSETS_TEMPLATES_DIR="$SCRIPT_DIR/../assets/templates"
 ASSETS_FACTOR_FACTORY_DIR="$ASSETS_TEMPLATES_DIR/factor-factory"
 ASSETS_WORKFLOW_CONTRACT="$SCRIPT_DIR/../assets/workflow-contract.v1.json"
+ASSETS_PLAN_MAP="$SCRIPT_DIR/../assets/plan-map.json"
 
 echo -e "${BLUE}=== Repo Harness Scaffold ===${NC}"
 echo -e "Project: ${GREEN}$PROJECT_NAME${NC}"
@@ -74,17 +75,33 @@ check_package_manager() {
     esac
 }
 
-# Create the project for the plan code (assets/plan-map.json).
-# Each plan runs the official create command of its stack (references/tech-stacks.md).
+# Create the project for the plan code.
+# assets/plan-map.json `scaffold` decides the mode for each plan (one source for the CLI and the desktop app):
+# stack runs the official create command of the stack (references/tech-stacks.md);
+# structure writes the harness structure only and does not install the stack.
 create_project() {
-    case $STACK in
-        B) create_vite_app ;;
-        C) create_start_app "$PROJECT_NAME"; cd "$PROJECT_NAME" ;;
-        D) create_workspace ;;
-        E) create_hono_worker "$PROJECT_NAME"; cd "$PROJECT_NAME" ;;
-        F) create_nsh_app ;;
-        A|G|H|I|J|K)
-            echo -e "${YELLOW}Plan $STACK has no create command. Writing the harness structure only; build the stack from references/tech-stacks.md.${NC}"
+    local scaffold
+    if [[ ! "$STACK" =~ ^[A-Z]$ ]]; then
+        scaffold=""
+    else
+        scaffold="$(pi_workflow_contract_query_lines "$ASSETS_PLAN_MAP" "plans.$STACK.scaffold" || true)"
+    fi
+    case $scaffold in
+        stack)
+            case $STACK in
+                B) create_vite_app ;;
+                C) create_start_app "$PROJECT_NAME"; cd "$PROJECT_NAME" ;;
+                D) create_workspace ;;
+                E) create_hono_worker "$PROJECT_NAME"; cd "$PROJECT_NAME" ;;
+                F) create_nsh_app ;;
+                *)
+                    echo -e "${RED}Plan $STACK has scaffold \"stack\" in assets/plan-map.json, but this script has no create command for it.${NC}"
+                    exit 1
+                    ;;
+            esac
+            ;;
+        structure)
+            echo -e "${YELLOW}Plan $STACK: structure only. Writing the harness structure; the stack is not installed. Build the stack from references/tech-stacks.md.${NC}"
             mkdir "$PROJECT_NAME"
             cd "$PROJECT_NAME"
             ;;

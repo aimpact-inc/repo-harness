@@ -100,7 +100,7 @@ describe("init-project settings runtime", () => {
   test("create_project fails closed on an unknown plan code", () => {
     const cwd = mkdtempSync(join(tmpdir(), "init-project-plan-"));
     try {
-      for (const plan of ["vite-tanstack", "monorepo", "remix", "L"]) {
+      for (const plan of ["vite-tanstack", "monorepo", "remix", "L", "c"]) {
         const res = spawnSync(
           "/bin/bash",
           ["-lc", `export REPO_HARNESS_SOURCE_ONLY=1; source "${join(ROOT, "scripts/init-project.sh")}" demo ${plan} bun >/dev/null; create_project`],
@@ -124,7 +124,7 @@ describe("init-project settings runtime", () => {
     }
   }, 15000);
 
-  test("create_project writes only the project directory for a plan without a create command", () => {
+  test("create_project writes only the project directory for a plan with scaffold structure", () => {
     const cwd = mkdtempSync(join(tmpdir(), "init-project-manual-"));
     try {
       const res = spawnSync(
@@ -133,7 +133,7 @@ describe("init-project settings runtime", () => {
         { cwd, encoding: "utf-8" }
       );
       expect(res.status).toBe(0);
-      expect(res.stdout).toContain("Plan G has no create command");
+      expect(res.stdout).toContain("Plan G: structure only.");
       expect(res.stdout.trim().endsWith("/demo")).toBe(true);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
