@@ -3,6 +3,7 @@ import type { ContractDriftFindingV1, ContractDriftPacketV1 } from 'archctx-cont
 import { claudeRuntime, type Session, type SessionOptions } from '@botiverse/oar';
 import { initialSessionView, promptAndWait, reduceSessionView } from '@botiverse/oar/observe';
 import {
+  ARCHITECTURE_REPAIR_USER_CONFIGURATION,
   ARCHITECTURE_REPAIR_VIEW_KIND,
   ARCHITECTURE_STEWARD_PROTOCOL,
   architectureRepairClaudeLaunchArgs,
@@ -186,7 +187,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
           const opened = await options.runtime.open(input.runtime, {
             cwd: input.repository_path,
             launchArgs: architectureRepairClaudeLaunchArgs(),
-            userConfiguration: 'exclude',
+            userConfiguration: ARCHITECTURE_REPAIR_USER_CONFIGURATION,
             appendSystemPrompt: SYSTEM_PROMPT,
           });
           if (closed) {

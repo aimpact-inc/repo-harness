@@ -186,7 +186,9 @@ describe('Architecture Steward drift read and OAR repair bridge (Wave 3 R1+R2)',
       const [options] = harness.opened;
       // No rule pre-approves Read, Grep or Glob, so dontAsk denies reads outside the checkout;
       // file changes are pre-approved only under it, and in-repo credential reads are denied.
+      // No settings file loads, so checkout settings cannot add allow rules or directories.
       expect(options!.launchArgs).toEqual([
+        '--setting-sources', '',
         '--tools', 'Read,Grep,Glob,Edit,Write',
         '--permission-mode', 'dontAsk',
         '--allowed-tools', 'Edit(./**)',
@@ -196,7 +198,7 @@ describe('Architecture Steward drift read and OAR repair bridge (Wave 3 R1+R2)',
         ].join(','),
       ]);
       expect(options!.launchArgs!.some(arg => /dangerously|bypass|skip-permissions|Bash/u.test(arg))).toBe(false);
-      expect(options!.userConfiguration).toBe('exclude');
+      expect(options!.userConfiguration).toEqual({ exclude: ['mcp', 'instructions'] });
 
       // 4. Poll repair view until completed + verified_green extinguish
       const view = await settled(harness, accepted.repair_id);
