@@ -1,5 +1,5 @@
 import { describe, test, expect } from "bun:test";
-import { readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 
 const ROOT = join(import.meta.dir, "..");
@@ -11,6 +11,7 @@ function read(relPath: string): string {
 interface PlanEntry {
   name: string;
   stack: string;
+  scaffold: string;
   defaultLsp?: string;
   aiNativeOverlayDefaults?: { defaultProfile?: string; recommendedProfiles?: string[] };
   webappRenderingDefaults?: { defaultModel?: string; recommendedModels?: string[] };
@@ -93,8 +94,41 @@ describe("Plan map consistency", () => {
     expect(planMap.plans.D.stack).toContain("Bun Workspaces");
     expect(planMap.plans.E.stack).toContain("Cloudflare");
     expect(planMap.plans.E.defaultTemplateVariables?.TECH_STACK_TABLE).toContain("D1 is opt-in only");
+    expect(planMap.plans.F.name).toBe("NSH native app");
+    expect(planMap.plans.F.stack).toContain("NSH");
+    expect(planMap.plans.H.name).toBe("Go container/long-running service");
+    expect(planMap.plans.J.stack).toContain("workers-rs");
     expect(planMap.plans.H.defaultLsp).toBe("gopls-lsp");
     expect(planMap.plans.J.defaultLsp).toBe("rust-analyzer-lsp");
+  });
+
+  test("stack docs recommend NSH for native apps and keep retired stacks out", () => {
+    const planMap = loadPlanMap();
+    const planMapText = read("assets/plan-map.json");
+    const techStacks = read("references/tech-stacks.md");
+
+    expect(planMapText).not.toContain("\"aliases\"");
+    expect(planMapText).not.toContain("wrangler deploy");
+    expect(techStacks).toContain("cf deploy");
+    for (const retired of ["Expo Router", "NativeWind", "Go/Gin", "Vike", "Cloudflare Pages"]) {
+      expect(planMapText).not.toContain(retired);
+      expect(techStacks).not.toContain(retired);
+    }
+    expect(techStacks).toContain("Do not use WebView shells (Tauri,");
+    expect(techStacks).toContain("NSGo only for WeChat/Douyin mini-program trials");
+    expect(techStacks).toContain("The default backend is Hono 5 + TypeScript on Cloudflare Workers.");
+
+    const versions = JSON.parse(read("assets/versions.json")) as Record<string, Record<string, string>>;
+    expect(versions.backend.hono).toBe("5.x");
+    expect(versions.core.vite).toBe("8.x");
+    expect(versions.core.typescript).toBe("7.x");
+    expect(versions.web["react-router"]).toBe("8.x");
+    expect(versions.native.nsh).toBe("0.9.x");
+
+    for (const code of Object.keys(planMap.plans)) {
+      const structure = planMap.plans[code].defaultTemplateVariables?.PROJECT_STRUCTURE_FILE;
+      if (structure) expect(existsSync(join(ROOT, structure))).toBe(true);
+    }
   });
 
   test("canonical plan labels live in on-demand stack docs, not the root router", () => {
@@ -110,5 +144,22 @@ describe("Plan map consistency", () => {
     expect(skill).not.toContain("Custom Presets (G-K)");
     expect(techStacks).toContain("Core Plans (A-F)");
     expect(techStacks).toContain("Custom Presets (G-K)");
+  });
+  test("scaffold mode is the one source for init-project create commands", () => {
+    const planMap = loadPlanMap();
+    const script = read("scripts/init-project.sh");
+    const block = script.slice(script.indexOf("create_project() {"), script.indexOf("# Plan B:"));
+    const createBranches = [...block.matchAll(/^\s+([A-Z])\) create_/gmu)].map((match) => match[1]).sort();
+    const stackPlans = Object.entries(planMap.plans)
+      .filter(([, plan]) => plan.scaffold === "stack")
+      .map(([code]) => code)
+      .sort();
+
+    for (const plan of Object.values(planMap.plans)) {
+      expect(["stack", "structure"]).toContain(plan.scaffold);
+    }
+    expect(stackPlans).toEqual(["B", "C", "D", "E", "F"]);
+    expect(createBranches).toEqual(stackPlans);
+    expect(block).toContain('"plans.$STACK.scaffold"');
   });
 });

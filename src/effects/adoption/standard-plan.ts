@@ -488,7 +488,7 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
   }
   operations.push(writeOperation(opts.repoRoot, ".ai/context/context-map.json", jsonContent(jsonFile(opts.repoRoot, ".ai/context/context-map.json") ?? {
     version: 1,
-    root_context_files: ["CLAUDE.md", "AGENTS.md", "docs/spec.md", ".ai/context/capabilities.json", ".ai/harness/policy.json"],
+    root_context_files: ["CLAUDE.md", "AGENTS.md", "GEMINI.md", "docs/spec.md", ".ai/context/capabilities.json", ".ai/harness/policy.json"],
     discoverable_contexts: [],
   }), "Install canonical context map when absent", { ifMissing: true }));
   for (const state of STATE_FILES) operations.push(writeOperation(opts.repoRoot, state.path, state.content, "Ensure canonical harness state artifact exists", { ifMissing: true }));
@@ -497,6 +497,7 @@ export function planStandardAdoption(opts: StandardPlanOptions): { operations: A
     { path: "deploy/README.md", content: deployReadmeContent() },
     { path: "CLAUDE.md", content: rootContextContent() },
     { path: "AGENTS.md", content: rootContextContent() },
+    { path: "GEMINI.md", content: rootContextContent() },
   ]) operations.push(writeOperation(opts.repoRoot, file.path, file.content, "Install canonical root workflow context when absent", { ifMissing: true, risk: "medium" }));
 
   const referenceWarnings = addReferenceOperations(opts.repoRoot, documentationProfile, operations);

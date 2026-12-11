@@ -52,6 +52,25 @@ describe("run command", () => {
     }
   }, 30_000);
 
+  test("init-project creates the project in the caller's folder inside a Git repository", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "repo-harness-run-init-project-"));
+    try {
+      expect(spawnSync("git", ["init", "-q"], { cwd: tmp }).status).toBe(0);
+      const parent = join(tmp, "apps");
+      mkdirSync(parent);
+      const res = spawnSync("bun", [CLI, "run", "init-project", "demo", "G", "bun"], {
+        cwd: parent,
+        encoding: "utf-8",
+        env: { ...packageRuntimeEnv(), REPO_HARNESS_SOURCE_ONLY: undefined },
+      });
+      expect(res.status).toBe(0);
+      expect(existsSync(join(parent, "demo", "docs"))).toBe(true);
+      expect(existsSync(join(tmp, "demo"))).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   test("internal worktree helpers fail closed with their public command and run nothing", () => {
     const tmp = mkdtempSync(join(tmpdir(), "repo-harness-run-internal-"));
     try {

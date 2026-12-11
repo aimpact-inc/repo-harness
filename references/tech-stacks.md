@@ -5,6 +5,16 @@ the plan by frontend shell, backend/runtime boundary, deployment target, data
 authority, and sidecar needs. Product domains such as finance, CRM, Web3,
 healthcare, commerce, and internal operations are overlays on these stacks.
 
+## Language Policy
+
+- TypeScript is the main language. Web UI, native app UI (TSX), the Hono
+  backend, contracts, and tooling use TypeScript.
+- Rust is the second language. Use it for CPU hotspots, native kernels, and
+  NSH native extensions.
+- Go is for container or long-running services and for mainland-China clouds.
+  It is not a second application language.
+- Python is for research, data, and eval sidecars only.
+
 ## Quick Decision Tree
 
 ### Core Plans (A-F)
@@ -12,7 +22,7 @@ healthcare, commerce, and internal operations are overlays on these stacks.
 ```text
 Start -> What stack boundary changes the scaffold most?
 |
-|-- Astro SSR/content/docs shell?
+|-- Docs, blog, or content site with little app state?
 |   `-- Plan A: Astro-first SSR/content shell
 |
 |-- Rich client-only React app?
@@ -22,13 +32,13 @@ Start -> What stack boundary changes the scaffold most?
 |   `-- Plan C: TanStack Start + Vite + Cloudflare Workers
 |
 |-- Shared frontend/backend contracts in one repo?
-|   `-- Plan D: Bun workspace monorepo with Hono gateway
+|   `-- Plan D: Bun workspace monorepo with Hono backend
 |
 |-- Cloudflare web/edge delivery is the primary deployment shape?
 |   `-- Plan E: Workers SSR/static assets/R2/KV/Queues/DO plus external SQL
 |
-|-- Mobile or realtime companion surface?
-|   `-- Plan F: Expo Router / React Native New Architecture
+|-- Native desktop or mobile app?
+|   `-- Plan F: NSH native app (Rust core + TSX UI)
 |
 `-- Need a sidecar/runtime family?
     `-- Choose Custom Presets (G-K)
@@ -39,26 +49,41 @@ Start -> What stack boundary changes the scaffold most?
 Use these as sidecar/runtime families, not domain presets:
 
 - Plan G: Python research/data/agent sidecar
-- Plan H: Go high-concurrency or financial sidecar
+- Plan H: Go container or long-running service
 - Plan I: Local-first or lightweight SQL stack
-- Plan J: Rust native/performance sidecar
+- Plan J: Rust hotspot/native kernel
 - Plan K: Fully custom stack-family composition
 
 ## Default Policy
 
-- Do not default to Next.js. If a React webapp needs public SEO/SSR plus an
-  authenticated workspace, prefer TanStack Start + Vite on Cloudflare Workers
-  first.
+- Web UI is the React ecosystem on Vite. Do not default to Next.js. If a React
+  webapp needs public SEO/SSR plus an authenticated workspace, use TanStack
+  Start + Vite on Cloudflare Workers.
+- Native desktop and mobile apps use NSH. Do not use WebView shells (Tauri,
+  Electron, or similar) and do not use Expo/React Native.
+- Use NSGo only for WeChat/Douyin mini-program trials. NSGo is pre-1.0 and its
+  API is not stable.
+- Start new work on the latest stable major in `assets/versions.json`, for
+  example Hono 5, TypeScript 7, Vite 8, and Astro 7. Do not scaffold on an
+  older major. Check the registry before you change that file.
+- The default backend is Hono 5 + TypeScript on Cloudflare Workers. Move a CPU
+  hotspot to Rust compiled to Wasm with workers-rs. Use Go (Plan H) for
+  container or long-running services and for mainland-China clouds.
 - Prefer a shared monorepo over disconnected frontend/backend repos. Use Bun
   workspaces by default; add Turborepo only when repo scale needs orchestration.
+- Use the Cloudflare CLI `cf` (1.0 GA since 2026-12-08) for Cloudflare
+  projects: `cf init`, `cf dev`, `cf build`, `cf deploy`, and
+  `cloudflare.config.ts`. Do not start new projects on Wrangler or
+  `wrangler.jsonc`. Run `cf migrate` on an existing Wrangler project. `cf` still
+  calls Wrangler internally for Rust Workers.
 - Prefer Cloudflare for web and edge delivery: Workers for TanStack Start SSR
-  webapps, Pages only for static/client-only assets or content shells, and R2,
-  KV, Queues, Durable Objects, and Hyperdrive where they fit.
+  webapps and Hono APIs, static assets on Workers, and R2, KV, Queues, Durable
+  Objects, and Hyperdrive where they fit.
 - Do not default to D1. Use Postgres/Supabase for durable authority and
   SQLite/Turso/libSQL for lightweight, local-first, edge, or embedded workloads.
-- Keep agent runtimes on VPS when they need stable Node APIs, local tools,
-  long-lived processes, heavier sidecars, or predictable filesystem/process
-  behavior. Put them behind a Hono gateway.
+- Keep agent runtimes on a VPS or container when they need stable Node APIs,
+  local tools, long-lived processes, heavier sidecars, or predictable
+  filesystem/process behavior. Put them behind the Hono backend.
 - Treat MCP servers, model providers, and agent frameworks as tool/runtime
   layers. They do not own product authority.
 - Treat object storage, queues, Redis, vector stores, ClickHouse,
@@ -67,19 +92,19 @@ Use these as sidecar/runtime families, not domain presets:
 
 ## Plan A: Astro-first SSR/content shell
 
-Use when the main shell is SSR, docs, content, SEO, public product pages, or a
-mostly-static app with small interactive islands.
+Use when the site is docs, blog, reference material, or public content pages
+with small interactive islands.
 
 Default stack:
 
-- Astro + TypeScript
+- Astro 7 + TypeScript
 - Astro content collections for docs/blog/reference material
 - React islands only where interaction justifies the runtime
-- Cloudflare Pages/Workers or Node adapter depending on SSR/runtime needs
+- Cloudflare Workers static assets or Worker SSR
 - Postgres/Supabase or SQLite/Turso by workload
 
-Avoid turning Plan A into the dense agent console. If the product needs heavy
-interactive state, add Plan B/D surfaces in the same monorepo.
+Do not use Plan A for a product webapp. A webapp that needs SEO landing pages
+uses Plan C.
 
 ## Plan B: Vite 8 client-only app shell
 
@@ -108,19 +133,20 @@ Default stack:
 
 - TanStack Start + Vite + React
 - React + TanStack Query + typed route/server contracts
-- Cloudflare Workers with `@cloudflare/vite-plugin`, Worker assets,
-  `wrangler.jsonc`, and `wrangler deploy`
+- Cloudflare Workers with `@cloudflare/vite-plugin` 2, Worker assets,
+  `cloudflare.config.ts`, and `cf deploy`
 - `/` as SSR/prerender-capable landing route with title/meta/OG/canonical
 - `/app` as route-level client-only boundary with `ssr: false`; lazy-load
   browser-only/WebGL components inside the client route
 - One deployable frontend component under `apps/web`
 - Next.js is not the default recommendation
 
-If Start + Workers fails a thin scaffold gate, evaluate Vike or React Router
-Framework Mode as an explicit fallback. Do not make the fallback a default
-`apps/marketing` + `apps/web` split. If SSR is only for marketing/docs/content,
-use Plan A instead. If backend authority is substantial, use Plan D and keep the
-gateway explicit.
+If Start + Workers fails a thin scaffold gate, evaluate React Router 8
+framework mode as the explicit fallback. For a Cloudflare-only app that is built around
+React Server Components, RedwoodSDK is an option. Do not make the fallback a
+default `apps/marketing` + `apps/web` split. If SSR is only for docs/content,
+use Plan A instead. If backend authority is substantial, use Plan D and keep
+the Hono backend explicit.
 
 ## Plan D: Shared frontend/backend monorepo
 
@@ -130,14 +156,14 @@ together.
 Default stack:
 
 - Bun workspaces
-- Apps: one `apps/web` frontend by default; API, Agent, MCP, Expo companion, or
+- Apps: one `apps/web` frontend by default; API, Agent, MCP, NSH native app, or
   admin surfaces only when they own separate runtime authority
-- Services: Hono gateways, workers, and sidecars
+- Services: Hono 5 backends on Workers, workers, and sidecars
 - Packages: contracts, UI, data access, tool adapters, test fixtures
 - Optional Turborepo only when build graph orchestration is worth the cost
 
 This is the preferred shape for AI-native systems that need shared contracts
-between UI, gateway, tool adapters, approvals, artifacts, and sidecars.
+between UI, backend, tool adapters, approvals, artifacts, and sidecars.
 
 ## Plan E: Cloudflare edge web stack
 
@@ -145,8 +171,10 @@ Use when the web delivery shape is Cloudflare-first.
 
 Default stack:
 
-- Cloudflare Workers for TanStack Start/Vite SSR webapps
-- Cloudflare Pages for static/client-only assets or content shells only
+- Cloudflare Workers for TanStack Start/Vite SSR webapps and Hono 5 APIs
+- Worker static assets for static/client-only assets or content shells
+- Rust compiled to Wasm with workers-rs for CPU hotspots (Cloudflare marks
+  Rust on Workers as beta)
 - R2 for object storage
 - KV for small edge lookup data
 - Queues for async work
@@ -156,19 +184,23 @@ Default stack:
 
 D1 is opt-in only. Do not choose it by default for cost-sensitive or agent-heavy
 workloads. Agent runtimes that need Node compatibility, local tools, long-lived
-workers, or heavier sidecars should run on VPS behind the Hono gateway.
+workers, or heavier sidecars run on a VPS or container behind the Hono backend.
 
-## Plan F: Mobile/realtime companion
+## Plan F: NSH native app
 
-Use when the scaffold needs a mobile surface or realtime media companion.
+Use when the product needs a native desktop or mobile app.
 
 Default stack:
 
-- Expo Router + React Native New Architecture
-- NativeWind when Tailwind-style styling is useful
-- TanStack Query + bounded local state
+- NSH 0.9 (Rust core + TSX UI) for macOS, Windows, Linux, iOS, and Android
+- `nsh.json` manifest, `app/` TSX UI, `nsh dev`, `nsh check`, `nsh test`, and
+  `nsh package --target <platform>`
+- Rust extensions under `ext/` for native capabilities and kernels
 - Shared Hono/API boundary or Supabase/Postgres backend
-- Explicit realtime, voice, media, and permission boundaries when needed
+- NSGo only for a WeChat/Douyin mini-program trial
+
+NSH is pre-1.0. Pin the version and plan one migration for each minor release.
+Do not use WebView shells or Expo/React Native.
 
 ## Plan G: Python research/data/agent sidecar
 
@@ -181,26 +213,27 @@ Default stack:
 - FastAPI or Pydantic AI
 - DuckDB + Polars
 - Artifact storage and reproducible run outputs
-- Hono gateway owns app-facing auth, run IDs, tools, approvals, and telemetry
+- Hono backend owns app-facing auth, run IDs, tools, approvals, and telemetry
 
 Plan G still enables the factor-lab scaffold for research workflows. For pure
 product finance domains, prefer treating finance as a domain overlay rather
 than assuming Plan G is required.
 
-## Plan H: Go high-concurrency or financial sidecar
+## Plan H: Go container or long-running service
 
-Use when a narrow sidecar needs high concurrency, market data handling,
-FIX/RFQ-style adapters, fan-out, infra integration, or operational simplicity.
+Use when a service must run in a container or as a long-running process, or
+must deploy to a mainland-China cloud.
 
 Default stack:
 
-- Go/Gin or narrow Go workers
-- Hono gateway for product-facing contracts and auth
+- Go standard library `net/http`, or narrow Go workers
+- Container deploy on a VPS or the target cloud
+- Hono backend for product-facing contracts and auth when the product also runs
+  on Workers
 - Postgres/Supabase for durable authority
 - Queues/streams only when the capability needs them
 
-Go works well next to TypeScript because it can stay behind a clear HTTP/MCP
-boundary without taking over app authority.
+Go stays behind a clear HTTP/MCP boundary. It does not take over app authority.
 
 ## Plan I: Local-first or lightweight SQL stack
 
@@ -218,19 +251,20 @@ Default stack:
 Keep local-first document state separate from TanStack Query server cache and
 from UI chrome state.
 
-## Plan J: Rust native/performance sidecar
+## Plan J: Rust hotspot/native kernel
 
-Use when community-proven Rust strengths matter enough to justify the team cost.
+Use when a CPU hotspot or native kernel needs Rust.
 
 Default stack:
 
-- Rust for parsers, indexing, sandboxing, native kernels, and low-latency tools
-- MCP tools or narrow HTTP jobs behind Hono
-- OpenTUI/Ink or Vite IDE surface only when the sidecar has a user-visible tool
-  workflow
+- Rust compiled to Wasm with workers-rs, called from the Hono Worker, for CPU
+  hotspots on Workers
+- Rust crates for parsers, indexing, sandboxing, native kernels, and
+  low-latency tools
+- NSH Rust extensions when the kernel serves a Plan F app
+- MCP tools or narrow HTTP jobs behind Hono for standalone tools
 
-Rust should stay a sidecar/kernel until the team is confident maintaining it as
-the primary product runtime.
+Keep the Rust boundary narrow. TypeScript keeps product authority.
 
 ## Plan K: Fully custom composition
 
@@ -238,7 +272,7 @@ Use when the stack cannot be expressed as A-J plus overlays. A good custom plan
 still states:
 
 - frontend shell
-- gateway/runtime boundary
+- backend/runtime boundary
 - data authority
 - deployment target
 - sidecar languages and protocols

@@ -29,7 +29,7 @@ describe("init-project settings runtime", () => {
           "-lc",
           `
             export REPO_HARNESS_SOURCE_ONLY=1
-            source "${join(ROOT, "scripts/init-project.sh")}" demo vite-tanstack bun >/dev/null
+            source "${join(ROOT, "scripts/init-project.sh")}" demo B bun >/dev/null
             create_structure
           `,
         ],
@@ -73,7 +73,7 @@ describe("init-project settings runtime", () => {
           "-lc",
           `
             export REPO_HARNESS_SOURCE_ONLY=1
-            source "${join(ROOT, "scripts/init-project.sh")}" demo vite-tanstack bun >/dev/null
+            source "${join(ROOT, "scripts/init-project.sh")}" demo B bun >/dev/null
             create_structure
           `,
         ],
@@ -93,6 +93,48 @@ describe("init-project settings runtime", () => {
       expect(status.status).toBe(0);
       const untracked = status.stdout.split("\n").filter(Boolean).map((line) => line.slice(3)).sort();
       expect(untracked).toEqual([...sources].sort());
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 15000);
+  test("create_project fails closed on an unknown plan code", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "init-project-plan-"));
+    try {
+      for (const plan of ["vite-tanstack", "monorepo", "remix", "L", "c"]) {
+        const res = spawnSync(
+          "/bin/bash",
+          ["-lc", `export REPO_HARNESS_SOURCE_ONLY=1; source "${join(ROOT, "scripts/init-project.sh")}" demo ${plan} bun >/dev/null; create_project`],
+          { cwd, encoding: "utf-8" }
+        );
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain(`Unknown plan: ${plan}`);
+      }
+      for (const manager of ["pnpm", "npm"]) {
+        const res = spawnSync(
+          "/bin/bash",
+          ["-lc", `export REPO_HARNESS_SOURCE_ONLY=1; source "${join(ROOT, "scripts/init-project.sh")}" demo D ${manager} >/dev/null; create_project`],
+          { cwd, encoding: "utf-8" }
+        );
+        expect(res.status).toBe(1);
+        expect(res.stdout).toContain("Plan D is a Bun workspace");
+      }
+      expect(existsSync(join(cwd, "demo"))).toBe(false);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  test("create_project writes only the project directory for a plan with scaffold structure", () => {
+    const cwd = mkdtempSync(join(tmpdir(), "init-project-manual-"));
+    try {
+      const res = spawnSync(
+        "/bin/bash",
+        ["-lc", `export REPO_HARNESS_SOURCE_ONLY=1; source "${join(ROOT, "scripts/init-project.sh")}" demo G bun >/dev/null; create_project; pwd`],
+        { cwd, encoding: "utf-8" }
+      );
+      expect(res.status).toBe(0);
+      expect(res.stdout).toContain("Plan G: structure only.");
+      expect(res.stdout.trim().endsWith("/demo")).toBe(true);
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

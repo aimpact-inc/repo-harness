@@ -224,8 +224,12 @@ describe("canonical adoption plan", () => {
       expect(scripts["check:task-workflow"]).toBeUndefined();
       expect(scripts.test).toBe("bun test");
       expect(scripts["check:task-sync"]).toBeUndefined();
-      for (const name of ["AGENTS.md", "CLAUDE.md"]) {
+      const rootTemplate = readFileSync(join(ROOT, "assets/templates/root-context.md"), "utf-8");
+      for (const name of ["AGENTS.md", "CLAUDE.md", "GEMINI.md"]) {
         const context = readFileSync(join(repo, name), "utf-8");
+        expect(context).toBe(rootTemplate);
+        expect(context).toContain("「用 UI 说话」 (hard rule): a control is its icon, its name and its state.");
+        expect(context).toContain("Check each screen with all of its text covered.");
         expect(context).toContain("repo-harness-issue-flow");
         expect(context).toContain("docs/architecture/archimap.html");
         expect(context).toContain("Keep four hard boundaries");
@@ -1464,7 +1468,7 @@ describe("documentation language policy datum", () => {
     const repo = tempRepo();
     try {
       const plan = planAdoption({ repoRoot: repo, mode: "standard" });
-      for (const path of ["CLAUDE.md", "AGENTS.md"]) {
+      for (const path of ["CLAUDE.md", "AGENTS.md", "GEMINI.md"]) {
         const operation = plan.operations.find((entry) => entry.path === path);
         if (!operation || operation.kind !== "writeFile") throw new Error(`expected a writeFile operation for ${path}`);
         expect(operation.content).toContain(

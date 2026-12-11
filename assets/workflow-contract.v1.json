@@ -76,6 +76,7 @@
     "runtimeDirectory": "package:scripts",
     "scripts": [
       "new-spec.sh",
+      "init-project.sh",
       "cutover-closure.ts",
       "contract-worktree.sh",
       "contract-worktree-runtime.ts",
@@ -120,6 +121,7 @@
     ],
     "descriptions": {
       "new-spec": "Create docs/spec.md from the product spec template",
+      "init-project": "Create a new project for a stack plan code A-K from assets/plan-map.json",
       "cutover-closure": "Verify explicit refactor cutover closure against an exact Git candidate head",
       "contract-worktree": "Start, clean up, sweep, or inspect an isolated worktree",
       "acceptance-receipt": "Record, project, or verify the single structured semantic acceptance authority",
@@ -1805,15 +1807,18 @@
           "cleanupMode": "exact_fingerprint",
           "paths": [
             "CLAUDE.md",
-            "AGENTS.md"
+            "AGENTS.md",
+            "GEMINI.md"
           ],
           "sourcePaths": {
             "CLAUDE.md": "assets/templates/root-context.md",
-            "AGENTS.md": "assets/templates/root-context.md"
+            "AGENTS.md": "assets/templates/root-context.md",
+            "GEMINI.md": "assets/templates/root-context.md"
           },
           "fingerprints": {
-            "CLAUDE.md": "sha256:07d7bebc329e9d7cd07052d62a5cc04cd3d552baefe65ed36035625dfeaac78c",
-            "AGENTS.md": "sha256:07d7bebc329e9d7cd07052d62a5cc04cd3d552baefe65ed36035625dfeaac78c"
+            "CLAUDE.md": "sha256:6652a50dd91c13e657e34808413cbd9ef58da76fe62191a83fdadb22f220f9db",
+            "AGENTS.md": "sha256:6652a50dd91c13e657e34808413cbd9ef58da76fe62191a83fdadb22f220f9db",
+            "GEMINI.md": "sha256:6652a50dd91c13e657e34808413cbd9ef58da76fe62191a83fdadb22f220f9db"
           },
           "historicalFingerprints": {
             "CLAUDE.md": [
@@ -1826,7 +1831,8 @@
               "sha256:5ec6c523a550df4dc3e36d1bbfa8470fa3dd48e494a1b8c5de52b9bd6276f5a1",
               "sha256:3d6741b137951bd51e3957edd93be78b59d0a1c8063acb2d72b97045ca17955e",
               "sha256:20f383d999c7f3eff2cb4a0abd94c272ee18b7604ba70a7722b91e2aaf3a87c9",
-              "sha256:2c74f2f318a1387778a12e7e49c83922cc0d279f3e670334268683bf3241add5"
+              "sha256:2c74f2f318a1387778a12e7e49c83922cc0d279f3e670334268683bf3241add5",
+              "sha256:07d7bebc329e9d7cd07052d62a5cc04cd3d552baefe65ed36035625dfeaac78c"
             ],
             "AGENTS.md": [
               "sha256:956b22a5a55e517e0253b636d3a4c542b03ccbe2a3ce40c3beea573ef03204db",
@@ -1838,7 +1844,8 @@
               "sha256:5ec6c523a550df4dc3e36d1bbfa8470fa3dd48e494a1b8c5de52b9bd6276f5a1",
               "sha256:3d6741b137951bd51e3957edd93be78b59d0a1c8063acb2d72b97045ca17955e",
               "sha256:20f383d999c7f3eff2cb4a0abd94c272ee18b7604ba70a7722b91e2aaf3a87c9",
-              "sha256:2c74f2f318a1387778a12e7e49c83922cc0d279f3e670334268683bf3241add5"
+              "sha256:2c74f2f318a1387778a12e7e49c83922cc0d279f3e670334268683bf3241add5",
+              "sha256:07d7bebc329e9d7cd07052d62a5cc04cd3d552baefe65ed36035625dfeaac78c"
             ]
           },
           "summary": "Replace the unchanged pre-IPDD root context with the invariant root context; keep any user-edited file as user-owned.",

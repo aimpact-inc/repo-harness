@@ -13,6 +13,7 @@ import {
   ItemDescription,
   ItemTitle,
   Popover,
+  Separator,
 } from "../ui";
 import { CommandLine } from "../components/CommandLine";
 import { StatusMark, type StatusTone } from "../components/StatusMark";
@@ -58,6 +59,7 @@ export interface RepositorySwitcherProps {
   readonly devActivity: DevActivitySnapshotV2 | null;
   readonly devActivityError: string | null;
   readonly onSelect: (repoId: string) => void;
+  readonly onNewProject: () => void;
   readonly now?: number;
 }
 
@@ -164,6 +166,20 @@ export function RepositorySwitcher(props: RepositorySwitcherProps) {
           </Each>
         </View>
       </If>
+      <Separator class="my-1" />
+      <Button
+        testID="header-new-project"
+        variant="ghost"
+        size="sm"
+        class="self-start"
+        onPress={() => {
+          open.set(false);
+          props.onNewProject();
+        }}
+      >
+        <Icon name="plus" class="text-muted-foreground" />
+        {t("newProject.open")}
+      </Button>
     </Popover>
   );
 }
