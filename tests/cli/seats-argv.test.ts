@@ -159,6 +159,7 @@ const IS_LINUX = process.platform === "linux";
 const LINUX_BWRAP_USABLE = IS_LINUX && spawnSync("bwrap", ["--ro-bind", "/", "/", "/bin/true"], { stdio: "ignore" }).status === 0;
 const EXPECTED_CODEX_EDIT_SANDBOX = IS_DARWIN ? "danger-full-access" : "workspace-write";
 const EXPECTED_CODEX_RO_SANDBOX = IS_DARWIN ? "danger-full-access" : "read-only";
+const CLAUDE_TMP_ONLY_TEMP_ARGS = IS_DARWIN ? [`CLAUDE_CODE_TMPDIR=${realpathSync(tmpdir())}`] : [];
 /** `bare` checks and drops the OS sandbox wrapper, shared unset options, and sandbox env markers. */
 const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT",
   "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
@@ -1981,12 +1982,14 @@ process.stdout.write(${JSON.stringify(list)});
       // #2633: the advisor takes its config entry only in Claude hyper (50% or more left); normal gives opus high.
       for (const [used, model] of [[50, "fable"], [51, "opus"]] as const) {
         claudeUsed(used);
-        expect(bare(launch(home, "advisor").argv).slice(0, 8)).toEqual([
+        const expectedPrefix = [
           "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
           "REPO_HARNESS_SEAT=advisor",
           `REPO_HARNESS_SEAT_TOOLS=${seats.advisor.tools.join(",")}`,
+          ...CLAUDE_TMP_ONLY_TEMP_ARGS,
           "claude", "--model", model, "--effort", "high",
-        ]);
+        ];
+        expect(bare(launch(home, "advisor").argv).slice(0, expectedPrefix.length)).toEqual(expectedPrefix);
       }
       for (const used of [81, 95]) {
         claudeUsed(used);
@@ -2510,8 +2513,9 @@ process.stdout.write(${JSON.stringify(list)});
           "REPO_HARNESS_SEAT_EDIT_SCOPE=none", "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-orch"]);
         const advisor = named(repo, "advisor", "--parent", "1000");
         expect([advisor.name, advisor.tab]).toEqual(["rh-adv", "orch"]);
-        expect(stripSandboxEnv(agent(advisor)).slice(0, UNSET_SEAT.length + 9)).toEqual([...UNSET_SEAT, "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=mcp,net,read,shell", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
-          "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-adv"]);
+        const advisorPrefix = [...UNSET_SEAT, "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=mcp,net,read,shell", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
+          "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", ...CLAUDE_TMP_ONLY_TEMP_ARGS, "claude", "-n", "rh-adv"];
+        expect(stripSandboxEnv(agent(advisor)).slice(0, advisorPrefix.length)).toEqual(advisorPrefix);
         // A linked worktree resolves to its primary checkout; the Codex worker has no session name flag.
         const worker = named(worktree, "worker", "--parent", "1000", "--issue", "1508", "--pr", "1521", "--qualifier", "device");
         expect([worker.name, worker.tab]).toEqual(["rh-w-1508-device", "#1508"]);
@@ -2588,7 +2592,8 @@ process.stdout.write(${JSON.stringify(list)});
           expect(args.slice(0, 3)).toEqual(["codex", "-m", model]);
           expect(args).toContain(EXPECTED_CODEX_RO_SANDBOX);
         } else {
-          expect(args.slice(0, 5)).toEqual(["claude", "-n", "rh-cn-42-fable", "--model", model]);
+          const expectedPrefix = [...CLAUDE_TMP_ONLY_TEMP_ARGS, "claude", "-n", "rh-cn-42-fable", "--model", model];
+          expect(args.slice(0, expectedPrefix.length)).toEqual(expectedPrefix);
           expect(tools(args)).toContain("Agent");
           expect(tools(args)).not.toContain("Write");
         }
@@ -5717,22 +5722,17 @@ process.exit(0);
       expect(revDenyBlock).toContain(`(literal ${JSON.stringify(join(home, ".codex", "config.toml"))})`);
       const cdIdx = darwinRev.agentArgv.indexOf("--cd");
       expect(darwinRev.agentArgv.slice(cdIdx, cdIdx + 4)).toEqual(codexTrustArgs);
-      if (process.getuid !== undefined) {
-        const claudeRev = await effectiveSeatLaunch("reviewer", { pr: "4049" }, { ...env, CLAUDE_CODE_TMPDIR: scratch }, worktree, {
-          platform: "darwin", configuredOverride: { ...seats.orchestrator, fleet: [] }, providerUnavailable,
-        });
-        const assignment = claudeRev.agentArgv.slice(0, claudeRev.agentArgv.indexOf("claude"))
-          .find(arg => arg.startsWith("CLAUDE_CODE_TMPDIR="));
-        expect(assignment).toBeDefined();
-        const seatTemp = assignment!.slice("CLAUDE_CODE_TMPDIR=".length);
-        const claudePolicyPath = claudeRev.launch.argv[2]!;
-        const claudePolicy = readFileSync(claudePolicyPath, "utf8");
-        expect(dirname(seatTemp)).toBe(dirname(claudePolicyPath));
-        expect(claudePolicy).toContain(`(subpath ${JSON.stringify(seatTemp)})`);
-        for (const path of [dirname(seatTemp), scratch, posixTmp]) {
-          expect(claudePolicy).not.toContain(`(subpath ${JSON.stringify(path)})`);
-        }
-      }
+      const claudeRev = await effectiveSeatLaunch("reviewer", { pr: "4049" }, { ...env, CLAUDE_CODE_TMPDIR: posixTmp }, worktree, {
+        platform: "darwin", configuredOverride: { ...seats.orchestrator, fleet: [] }, providerUnavailable,
+      });
+      const claudePolicyPath = claudeRev.launch.argv[2]!;
+      expect(basename(claudePolicyPath)).toStartWith("seat-claude-tmp_only-");
+      const claudeFlags = claudeRev.agentArgv.slice(0, claudeRev.agentArgv.indexOf("claude"));
+      expect(claudeFlags.filter(arg => arg.startsWith("CLAUDE_CODE_TMPDIR="))).toEqual([`CLAUDE_CODE_TMPDIR=${scratch}`]);
+      const claudePolicy = readFileSync(claudePolicyPath, "utf8");
+      const claudeAllowBlock = claudePolicy.slice(claudePolicy.indexOf("(allow file-write*\n"), claudePolicy.indexOf("(deny file-write*\n"));
+      expect(claudeAllowBlock).toContain(`(subpath ${JSON.stringify(scratch)})`);
+      expect(claudeAllowBlock).not.toContain(`(subpath ${JSON.stringify(posixTmp)})`);
       if (process.platform === "darwin") {
         expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo no > "${join(worktree, "pwn.txt")}"`], { encoding: "utf8" }).status).not.toBe(0);
         expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo no > "${join(repo, ".git", "pwn")}"`], { encoding: "utf8" }).status).not.toBe(0);

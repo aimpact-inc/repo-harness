@@ -228,9 +228,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   let sandboxRepoRoot: string | null = null;
   if (isSeatSandboxSupportedPlatform(platform)) {
     const host = sandboxHostForRuntime(effective.runtime);
-    const editScope = platform === 'darwin' && host === 'claude' && isReviewSeat(id)
-      ? 'none'
-      : sandboxEditScopeForSeat(id, effective);
+    const editScope = sandboxEditScopeForSeat(id, effective);
     const homeDir = env.HOME && env.HOME.length > 0 ? env.HOME : homedir();
     const canonicalHome = resolveCanonicalSandboxPath(homeDir, 'homeDir');
     const tmpDir = env.TMPDIR && env.TMPDIR.length > 0 ? env.TMPDIR : tmpdir();

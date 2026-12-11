@@ -1106,9 +1106,15 @@ export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput)
     const sandboxEnv = [`${SEAT_SANDBOX_ENV}=darwin`, `${SEAT_SANDBOX_POLICY_ENV}=${policyPath}`];
     if (claudeTempDir !== null) {
       prepareClaudeSeatTempDir(claudeTempDir, input.dryRun === true);
-      // Claude Code creates its own runtime layout beneath this root.
-      env.CLAUDE_CODE_TMPDIR = claudeTempDir;
-      sandboxEnv.push(`CLAUDE_CODE_TMPDIR=${claudeTempDir}`);
+    }
+    const writableTmpDir = claudeTempDir ?? (profile.writableDirs.includes(profile.tmpDir) ? profile.tmpDir : null);
+    if (profile.host === 'claude' && writableTmpDir !== null) {
+      // Claude defaults to /tmp on macOS even when the seat has a different TMPDIR.
+      const defaultTmpDir = realpathSync('/tmp');
+      if (!profile.writableDirs.some(dir => isPathInside(defaultTmpDir, dir))) {
+        env.CLAUDE_CODE_TMPDIR = writableTmpDir;
+        sandboxEnv.push(`CLAUDE_CODE_TMPDIR=${writableTmpDir}`);
+      }
     }
     const sandboxExec = input.sandboxExecBin ?? DEFAULT_SANDBOX_EXEC;
     return {

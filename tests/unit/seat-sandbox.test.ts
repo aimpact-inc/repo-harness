@@ -616,6 +616,22 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       expect(readFileSync(launchA.policyPath, 'utf8')).not.toContain(repoB);
       expect(readFileSync(launchB.policyPath, 'utf8')).toContain(repoB);
       expect(lstatSync(launchA.policyPath).mode & 0o777).toBe(0o400);
+      expect(launchA.env.CLAUDE_CODE_TMPDIR).toBe(scratch);
+
+      const defaultTemp = prepareSeatSandboxWrapper({
+        host: 'claude',
+        editScope: 'workspace',
+        homeDir: home,
+        tmpDir: scratch,
+        repoRoot: repoA,
+        managedWorktreeRoot: realpathSync('/tmp'),
+        policyDir: policies,
+        platform: 'darwin',
+        env: {},
+        dryRun: true,
+      });
+      expect(defaultTemp.env.CLAUDE_CODE_TMPDIR).toBeUndefined();
+      expect(defaultTemp.sandboxEnv.some(arg => arg.startsWith('CLAUDE_CODE_TMPDIR='))).toBe(false);
 
       // Re-preparing an identical profile reuses the immutable policy file cleanly.
       const launchARepeat = prepareSeatSandboxLaunch({
@@ -673,7 +689,13 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       if (dryDarwin.platform !== 'darwin') throw new Error('Expected darwin');
       expect(existsSync(dryPolicies)).toBe(false);
       expect(existsSync(dryDarwin.policyPath)).toBe(false);
-      expect(dryDarwin.sandboxEnv).toEqual([`${SEAT_SANDBOX_ENV}=darwin`, `${SEAT_SANDBOX_POLICY_ENV}=${dryDarwin.policyPath}`]);
+      expect(dryDarwin.sandboxEnv).toEqual([
+        `${SEAT_SANDBOX_ENV}=darwin`,
+        `${SEAT_SANDBOX_POLICY_ENV}=${dryDarwin.policyPath}`,
+        `CLAUDE_CODE_TMPDIR=${scratch}`,
+      ]);
+      expect(dryDarwin.profile.claudeTempDir).toBeNull();
+      expect(dryDarwin.profile.requiredWritableDirs).toEqual([scratch]);
       expect(dryDarwin.wrapArgv(['/bin/true'])).toEqual(['/usr/bin/sandbox-exec', '-f', dryDarwin.policyPath, '/bin/true']);
 
       const dryLinuxHome = join(root, 'dry-linux-home');
