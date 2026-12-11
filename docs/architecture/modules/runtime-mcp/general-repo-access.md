@@ -102,7 +102,7 @@ sequenceDiagram
 | I1 | 路径必须先授权、再读写文件系统 | `readFilePayload`、`statFile` 与写工具统一先经 `resolveRepoPath` / `resolveRepoWritePath`，再走 `readStableResolvedFile` 或原子提交 |
 | I2 | 所有路径（含符号链接目标）过 root 包含、`.git` 拒绝与 `.ignore` 检查 | `resolveRepoPath` 与 `resolveWalkedRepoPath` 对逻辑路径和 `realpath` 物理路径执行 root 包含、`.git` 拒绝与 `isIgnored` 过滤 |
 | I3 | `repo_manifest` 是可见文件集权威，search 不是完整性证明 | manifest 走安全文件系统 walk（`walkVisibleEntries` / `buildManifestPageSnapshot`），`search_text` 的候选集来自 `snapshot.entries` |
-| I4 | 传输上限只产生分页/分块/显式错误，不从 manifest 里删文件 | `pageEntries()`（`general-repo-access.ts:942`）与 `next_cursor`；`repo_manifest` 用流式分页而非截断 |
+| I4 | 传输上限只产生分页/分块/显式错误，不从 manifest 里删文件 | `pageEntries()`（`src/cli/mcp/general-repo-access/read-tools.ts:17`）与 `next_cursor`；`repo_manifest` 用流式分页而非截断 |
 | I5 | 二进制与不可读条目仍以元数据可见 | `metadataForResolved()` 对不可读条目仍产出 entry；`read_file` 才抛 `BINARY_CONTENT` |
 | I6 | 写工具必须有 `read_write` + revision 前置条件 | `assertRepoWriteEnabled()` 在四个写工具（`write_file`、`apply_patch`、`move_path`、`delete_path`）入口执行；覆盖/patch/move/delete 全部强制 `expected_sha256`，新建强制 `must_not_exist` |
 | I7 | 文件正文不进日志、审计、trace、错误 | 事件只写 `file_hashes`、`relative_paths`、revision；错误 message 过 `redactMcpText` |
@@ -114,9 +114,9 @@ sequenceDiagram
 - **`.ignore` 是唯一内容级排除源。** `.gitignore`、`.rgignore`、dotfile、隐藏目录、扩展名、工作流产物身份都不是隐式策略。唯一的硬编码例外是 `.git` 目录（#1028）与 `.ignore` 文件自身恒被排除（`authority.ts:277`）。
 - **单一文件系统后端（#4055）。** 原 CodeGraph reader 适配器、`refresh_repo_index`、索引事件与所有 CodeGraph/index wire 字段已删除，所有响应与 trace 统一返回 `backend: 'filesystem'`，不留任何降级或兼容字段。
 - **快照优先于性能。** `SNAPSHOT_TTL_MS = 5min`、`MAX_SNAPSHOT_CACHE_ENTRIES = 16`、`MAX_ENTRY_METADATA_CACHE_ENTRIES = 200,000`。walk 完还要 `validateSnapshotRevision` 复算一遍 digest；漂移时最多重建一次，仍漂移就把 `stale` / `partial` 如实返回而不是重试到成功。
-- **变更层是 portable v1。** 保留 mode bits，不保留 ownership、xattr、平台特有元数据；mtime 随提交改变。无覆盖改名靠 `bun:ffi` 直调三个平台的原生 syscall（`general-repo-access.ts:1295-1324`），代价是这一段绑死 Bun runtime。
+- **变更层是 portable v1。** 保留 mode bits，不保留 ownership、xattr、平台特有元数据；mtime 随提交改变。无覆盖改名靠 `bun:ffi` 直调三个平台的原生 syscall（`src/cli/mcp/general-repo-access/fs-commit.ts:148-177`），代价是这一段绑死 Bun runtime。
 - **锁是跨进程的但基于文件系统。** `linkSync` + owner.json + PID 存活检测。在 NFS 或容器跨节点共享的仓库上，PID 存活检测会误判。
-- **权威只抽了安全逻辑。** dispatch 留在 `general-repo-access.ts`，没有引入插件接口或公共 API。代价是 ~2,100 行的单文件；收益是新增工具不需要跨模块协商契约。
+- **权威只抽了安全逻辑。** dispatch 留在 `general-repo-access.ts`，并在 `general-repo-access/` 下拆为辅助模块，没有引入插件接口或公共 API。
 
 ### 3.3 10x 规模下先垮的点
 
