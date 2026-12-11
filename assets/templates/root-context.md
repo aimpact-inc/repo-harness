@@ -1,6 +1,6 @@
 # Repo Agent Context
 
-This is the root routing contract for Claude Code, Codex, and Pi. Load this before task-local artifacts.
+This is the root routing contract for Claude Code, Codex, Gemini, and Pi. Load this before task-local artifacts.
 
 ## Workflow
 - Multi-agent work follows the `repo-harness-issue-flow` skill (`~/.claude/skills/repo-harness-issue-flow/` or `~/.codex/skills/repo-harness-issue-flow/`): roles, claims, handoff, dispatch, acceptance and merge.
@@ -41,4 +41,9 @@ This is the root routing contract for Claude Code, Codex, and Pi. Load this befo
 - A conclusion must add a cause, mechanism, constraint, testable prediction or business effect.
 
 ## UI
-- Avoid unnecessary secondary labels and descriptions. Let the layout do the explaining.
+- 「用 UI 说话」 (hard rule): a control is its icon, its name and its state.
+- Do not add a description or help sentence under a row, section or dialog title. Do not add a page intro sentence, a disclaimer, or an "On: … / Off: …" explanation.
+- Do not add a confirmation step that the user did not ask for.
+- Do not show facts that the user does not act on (ids, paths, versions, revisions, hashes, raw error codes). Do not add a "Technical details" disclosure.
+- Show meaning with grouping, alternating light and dark areas, icons and avatars.
+- If a control needs a sentence before people understand it, redesign the control. Check each screen with all of its text covered.

@@ -558,7 +558,7 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     const rootTemplate = readFileSync(join(ROOT, 'assets/templates/root-context.md'), 'utf8');
     const rootHash = legacyPathSnapshot(join(ROOT, 'assets/templates/root-context.md'))?.contentHash;
     const rootFingerprints = workflowContract.migrations.upgrade.actions.find((action) => action.id === 'retired-flow-root-context')?.fingerprints;
-    expect([rootFingerprints?.['CLAUDE.md'], rootFingerprints?.['AGENTS.md']]).toEqual([rootHash, rootHash]);
+    expect([rootFingerprints?.['CLAUDE.md'], rootFingerprints?.['AGENTS.md'], rootFingerprints?.['GEMINI.md']]).toEqual([rootHash, rootHash, rootHash]);
 
     const check = runUpgrade({ ...opts, scope: 'project' });
     for (const name of RETIRED_RC_DOCS.filter((name) => name !== 'sprint-contracts.md')) {
