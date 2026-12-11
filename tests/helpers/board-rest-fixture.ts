@@ -42,9 +42,11 @@ export function boardRestFixture(
   const parent = repo.issue;
   const children = pages.flatMap(page => page.data.repository.issue.subIssues.nodes);
   const ok = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
+  // A sub-issue can live in another repository than its parent.
+  const nodeRepository = (node: Fixture): string => node.repository?.nameWithOwner ?? repository;
   const issue = (node: Fixture) => ({
     number: node.number, state: node.state.toLowerCase(), title: node.title, html_url: node.url,
-    labels: node.labels.nodes, milestone: node.milestone, repository_url: repoUrl, body: node.body ?? null,
+    labels: node.labels.nodes, milestone: node.milestone, repository_url: `https://api.github.com/repos/${nodeRepository(node)}`, body: node.body ?? null,
     comments: node.comments.nodes.length + (node === parent ? olderComments.flat().length : 0),
     issue_dependencies_summary: { total_blocked_by: node.blockedBy?.nodes.length ?? 0 },
     sub_issues_summary: { total: node === parent ? children.length : 0, completed: 0 },
@@ -61,9 +63,11 @@ export function boardRestFixture(
     return ok(pages.map(page => page.data.repository.issue.subIssues.nodes.map(issue)));
   }
   const match = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)(?:\/([^?]+))?(?:\?(.*))?$/u.exec(endpoint ?? '');
-  if (match?.[1] !== repository) return;
-  const [, , number, resource, query] = match;
-  const node = parent.number === Number(number) ? parent : children.find(child => child.number === Number(number));
+  if (match === null) return;
+  const [, matchRepository, number, resource, query] = match;
+  const node = matchRepository === repository && parent.number === Number(number)
+    ? parent
+    : children.find(child => nodeRepository(child) === matchRepository && child.number === Number(number));
   if (node === undefined) return;
   if (resource === undefined && node === parent) return ok(issue(node));
   if (resource === 'comments') {

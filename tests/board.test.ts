@@ -35,6 +35,7 @@ import {
 } from '../src/effects/board/collect-gh';
 import { readLocalRepositoryId, readLocalRepositoryIdAsync } from '../src/effects/board/github-reads';
 import { readParent } from '../src/effects/board/collect-parent';
+import { parseIssueRef } from '../src/core/board/github-repository';
 import { closedPullRequestKey, createKeyedSources, KEYED_SOURCE_MAX_AGE_MS, readinessKey } from '../src/effects/board/board-snapshot/keyed-sources';
 import { Command } from 'commander';
 import { buildBoardCommand } from '../src/cli/commands/board';
@@ -155,6 +156,34 @@ interface Replay {
 
 function issueNode(data: Json, number: number): Json {
   return data.repository.issue.subIssues.nodes.find((node: Json) => node.number === number);
+}
+
+const CROSS_PARENT_REPOSITORY = 'aimpact-inc/byok-sdk';
+const FOREIGN_REPOSITORY = 'astrozi-ai/mingli-ui';
+
+/**
+ * Moves parent #1474 into another repository and adds a closed sub-issue of a third repository with the number of #1475
+ * and no tier label (#4267). The board repository keeps every recorded sub-issue and pull request.
+ */
+function crossRepositoryParent(data: Json): void {
+  const home = data.repository.nameWithOwner;
+  data.repository.nameWithOwner = CROSS_PARENT_REPOSITORY;
+  data.repository.databaseId = 4267;
+  const nodes = data.repository.issue.subIssues.nodes as Json[];
+  for (const node of nodes) node.repository = { nameWithOwner: home };
+  const twin = structuredClone(issueNode(data, 1475));
+  nodes.push({ ...twin, state: 'CLOSED', labels: { ...twin.labels, nodes: [] }, url: `https://github.com/${FOREIGN_REPOSITORY}/issues/1475`, repository: { nameWithOwner: FOREIGN_REPOSITORY } });
+}
+
+/** `replayInput` with the parent of `crossRepositoryParent`, named as `aimpact-inc/byok-sdk#1474` from the board repository. */
+function crossRepositoryInput(options: Replay, calls: string[][] = []): BoardCollectInput {
+  const input = replayInput({ ...options, parent: (data) => { crossRepositoryParent(data); options.parent?.(data); } });
+  const home = { status: 0, stdout: JSON.stringify({ id: 1186405141, full_name: 'Ancienttwo/repo-harness', default_branch: 'main' }) };
+  return {
+    ...input,
+    parent_repository: CROSS_PARENT_REPOSITORY,
+    gh_runner: (args) => { calls.push([...args]); return args[3] === 'repos/{owner}/{repo}' ? home : input.gh_runner!(args); },
+  };
 }
 
 function subIssuePages(read: Json, size: number): Json[] {
@@ -3126,6 +3155,39 @@ test('board read observes every REST parent page and refuses an incomplete paren
     return planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota, terminals: [], parent }).coordinator;
   };
   expect([coordinator(false), coordinator(true)]).toEqual([claim.url, null]);
+});
+
+test('parseIssueRef reads <n> and <owner>/<repo>#<n> and refuses any other text (#4267)', () => {
+  expect(parseIssueRef('2968')).toEqual({ repository: null, number: 2968 });
+  expect(parseIssueRef('aimpact-inc/byok-sdk#2968')).toEqual({ repository: 'aimpact-inc/byok-sdk', number: 2968 });
+  for (const text of ['', '0', '#2968', 'byok-sdk#2968', 'aimpact-inc/byok-sdk', 'aimpact-inc/byok-sdk#', 'aimpact-inc/byok-sdk#0', 'a/b/c#1', 'aimpact-inc/byok-sdk#29x', ' 2968', '99999999999999999999']) {
+    expect(parseIssueRef(text)).toBeNull();
+  }
+});
+
+test.each(['local', 'cloud'] as const)('a repository-qualified parent keeps same-number sub-issues of two repositories and reads the board from the board repository (%s, #4267)', (profile) => {
+  const calls: string[][] = [];
+  const input = crossRepositoryInput({ profile }, calls);
+  const { parent } = readParent(input);
+  expect(parent.repository.name_with_owner).toBe('Ancienttwo/repo-harness');
+  expect(parent.parent_repository).toBe(CROSS_PARENT_REPOSITORY);
+  // The board sub-issues, #1475 included, are those of the single-repository read: the closed twin does not replace it.
+  expect(parent.sub_issues).toEqual(readParent(replayInput({ profile })).parent.sub_issues);
+  expect(parent.foreign_sub_issues).toEqual([{
+    repository: FOREIGN_REPOSITORY, number: 1475, title: parent.sub_issues[0]!.title, url: `https://github.com/${FOREIGN_REPOSITORY}/issues/1475`, state: 'closed',
+  }]);
+  // Pull requests, checks, policy and readiness come from the board repository: the board equals the single-repository board.
+  expect(collectBoard(input)).toEqual(replay({ profile }));
+  expect(calls.filter(args => args.some(arg => arg.includes(FOREIGN_REPOSITORY)))).toEqual([]);
+  const parentReads = calls.flatMap(args => args.filter(arg => arg.startsWith(`repos/${CROSS_PARENT_REPOSITORY}`)));
+  expect(parentReads.filter(arg => !/^repos\/aimpact-inc\/byok-sdk\/issues\/1474(?:\/(?:sub_issues|comments))?(?:\?|$)/u.test(arg))).toEqual([]);
+  if (profile === 'local') expect(calls.filter(args => args.includes('graphql') && args.includes('owner=aimpact-inc') && args.includes('name=byok-sdk'))).not.toHaveLength(0);
+  else expect(parentReads).toContain('repos/aimpact-inc/byok-sdk/issues/1474/sub_issues?per_page=50');
+});
+
+test('a qualified parent refuses a board sub-issue with the number of the parent in another repository (#4267)', () => {
+  const clash = crossRepositoryInput({ parent: (data) => { issueNode(data, 1483).number = 1474; } });
+  expect(() => readParent(clash)).toThrow(`sub-issue Ancienttwo/repo-harness#1474 has the number of the parent ${CROSS_PARENT_REPOSITORY}#1474`);
 });
 
 test('board merge: every hold stays in force until a strictly newer release on its own thread; Issues: scopes only a parent hold', () => {
@@ -6585,9 +6647,9 @@ test('watch window --review: the message to a blocked orchestrator waits for it 
 });
 
 test('watcher ticks share one locked board read for findings and review starts, and standalone runReview reads its own board (#3893, #3900)', async () => {
-  const createFixture = () => {
+  const createFixture = (cross = false) => {
     let reviewHead = '';
-    const base = replayInput({
+    const base = (cross ? crossRepositoryInput : replayInput)({
       profile: 'cloud',
       policy: POLICY_ON,
       parent: (data) => {
@@ -6734,6 +6796,15 @@ test('watcher ticks share one locked board read for findings and review starts, 
   ]);
   expect(standalone.calls.filter(args => args.includes('repos/Ancienttwo/repo-harness/issues/1474'))).toHaveLength(1);
   expect(standalone.calls.filter(args => args.some(arg => arg.startsWith('repos/Ancienttwo/repo-harness/issues/1474/sub_issues?')))).toHaveLength(1);
+
+  // `rh board review --parent aimpact-inc/byok-sdk#1474` from the board repository starts the same seats on the same head (#4267).
+  const cross = createFixture(true);
+  const crossResult = await runReview({ ...cross.base, gh_runner: cross.gh_runner, dry_run: false, env: cross.env, launch: cross.launch, ports: cross.ports });
+  expect(crossResult.started).toEqual(result.started);
+  expect(cross.calls.filter(args => args.includes(`repos/${CROSS_PARENT_REPOSITORY}/issues/1474`))).toHaveLength(1);
+  expect(cross.calls.filter(args => args.some(arg => arg.includes(FOREIGN_REPOSITORY)))).toEqual([]);
+  await expect(runReview({ ...cross.base, gh_runner: cross.gh_runner, dry_run: true, pr: 9999, env: cross.env, launch: cross.launch, ports: cross.ports }))
+    .rejects.toThrow(`#9999 is not a pull request of ${CROSS_PARENT_REPOSITORY}#1474`);
 });
 
 test('review lock contention keeps attention running without unlocked review starts and rejects released lock holds (#3893)', async () => {

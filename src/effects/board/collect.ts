@@ -60,6 +60,8 @@ export interface BoardCollectInput extends GhInput {
   /** Explicit owner/name for reads whose repository is already known. */
   readonly repository?: string;
   readonly parent: number;
+  /** The repository of the parent issue, from a repository-qualified `--parent`; pull requests, checks and policy stay in the board repository. */
+  readonly parent_repository?: string;
   /** Effect seam for tests: the single-PR readiness projection. */
   readonly readiness?: (selection: PullRequestSelectionV2) => PullRequestReadinessV2;
   /** Effect seam for tests: the archctx process of the path owner read. */
