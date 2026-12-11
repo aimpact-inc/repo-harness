@@ -60,6 +60,9 @@ function summarizeDomains(map: ArchitectureMapV1): readonly DomainSummaryPill[] 
     }));
 }
 
+/** Failed repair reads back off 2.4s, 4.8s, 9.6s, 19.2s; the fifth failure marks the row failed. */
+const REPAIR_POLL_MAX_FAILED_READS = 5;
+
 const LIGHT_VARIANT: Readonly<Record<"green" | "yellow" | "red", BadgeVariant>> = {
   green: "success",
   yellow: "warning",
@@ -180,16 +183,37 @@ export function ArchitectureStewardPanel(props: {
       return;
     }
     const repairId = answer.value.repair_id;
+    let failedReads = 0;
+    const schedule = (delayMs: number) => {
+      const timer = setTimeout(() => {
+        pollTimers.delete(timer);
+        void poll();
+      }, delayMs);
+      pollTimers.add(timer);
+    };
     const poll = async () => {
       const read = await fetchArchitectureRepairView(origin, repairId, repairPolls.signal);
-      if (repairPolls.signal.aborted || read.state !== "ok") return;
+      if (repairPolls.signal.aborted) return;
+      if (read.state !== "ok") {
+        failedReads += 1;
+        if (failedReads < REPAIR_POLL_MAX_FAILED_READS) {
+          schedule(ARCHITECTURE_REPAIR_POLL_MS * 2 ** failedReads);
+          return;
+        }
+        repairsByFinding.update((cur) => {
+          const last = cur[finding.id];
+          if (last?.repair_id !== repairId) return cur;
+          return { ...cur, [finding.id]: { ...last, state: "failed", verification: "unavailable" } };
+        });
+        dispatchError.set(
+          read.state === "refused" ? read.error.message : t("architecture.map.unavailable.unreachable"),
+        );
+        return;
+      }
+      failedReads = 0;
       repairsByFinding.update((cur) => ({ ...cur, [finding.id]: read.view }));
       if (read.view.state === "running" || read.view.verification === "pending") {
-        const timer = setTimeout(() => {
-          pollTimers.delete(timer);
-          void poll();
-        }, ARCHITECTURE_REPAIR_POLL_MS);
-        pollTimers.add(timer);
+        schedule(ARCHITECTURE_REPAIR_POLL_MS);
         return;
       }
       if (read.view.verification === "verified_green") {
