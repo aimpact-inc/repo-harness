@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { parseJsonText } from '../../core/evidence/file-syntax';
 import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seats-dispatch/seat-launch';
+import { PI_GOOGLE_AI_ULTRA_PREFIX } from '../../core/board/google-ai-ultra-models';
 import { AGY_GATEWAY_ENV_PREFIX, usesExplicitPiExtensions } from '../../core/board/seats-dispatch/seat-launch-runtimes';
 import type { SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-overrides';
 import { SeatPaneNameError, seatPaneName, seatTabName } from '../../core/board/seats-dispatch/seat-pane-name';
@@ -41,6 +42,7 @@ import {
   resolveHostConfigDirOverride,
   type SeatSandboxEditScope,
   type SeatSandboxHost,
+  type PrepareSeatSandboxWrapperInput,
 } from '../../effects/runtime/seat-sandbox';
 import { HERDR_APP_NOT_SENT, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, recordPendingTabPlacement, resolveRepositorySpace, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-app';
 import { boardHostPorts } from '../../effects/terminal/herdr-board-ports';
@@ -48,6 +50,7 @@ import { HerdrCoreError, hcLabelPairs } from '../../effects/terminal/herdr-core'
 import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/board/acceptance-gate/review';
 import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/seats-dispatch/pi-fleet-roles';
 import { PiShellError, assertPiShell } from '../../effects/board/seats-dispatch/pi-shell';
+import { piUltraLaunchArgv } from '../../effects/board/seats-dispatch/pi-ultra-launcher';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { CouncilConsultError } from '../../core/board/seats-dispatch/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/seats-dispatch/pi-seat-startup';
@@ -199,6 +202,10 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     if (reason !== null) throw new SeatsCommandError('seat_provider_unavailable', `The ${id} seat cannot launch: ${reason}. See the quota routes.`);
   }
   const explicitPiExtensions = effective.runtime === 'pi' && usesExplicitPiExtensions(id);
+  const piUltra = effective.runtime === 'pi' && effective.model?.startsWith(PI_GOOGLE_AI_ULTRA_PREFIX) === true;
+  if (piUltra && !isSeatSandboxSupportedPlatform(platform)) {
+    throw new SeatsCommandError('seat_runtime_unsupported', 'Google AI Ultra Pi seats require a macOS or Linux OS seat sandbox.');
+  }
   const piEnv = explicitPiExtensions
     ? { ...env, PI_CODING_AGENT_DIR: piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), env) }
     : env;
@@ -276,7 +283,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
         ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
       ]
       : undefined;
-    const wrapper = prepareSeatSandboxWrapper({
+    const sandbox: Omit<PrepareSeatSandboxWrapperInput, 'env'> = {
       host,
       editScope,
       homeDir: canonicalHome,
@@ -292,12 +299,17 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       repoHarnessHomeDir: rhHomeDir,
       hostConfigDir,
       platform,
-      env,
       dryRun: !prepareFleet,
-    });
-    outerSeatbelt = wrapper.platform === 'darwin';
-    sandboxEnv = wrapper.sandboxEnv;
-    sandboxWrap = wrapper.wrapArgv;
+    };
+    if (piUltra) {
+      const agentDirectory = piAgentDir(canonicalHome, env);
+      sandboxWrap = argv => piUltraLaunchArgv({ sandbox, agentDirectory, piIndex: argv.indexOf('--provider') - 1 }, argv);
+    } else {
+      const wrapper = prepareSeatSandboxWrapper({ ...sandbox, env });
+      outerSeatbelt = wrapper.platform === 'darwin';
+      sandboxEnv = wrapper.sandboxEnv;
+      sandboxWrap = wrapper.wrapArgv;
+    }
   }
   // Live launches (seatTabLaunch and board dispatch's seatLaunch) check availability and stamp worker start time;
   // `rh seats argv` leaves checkAvailability false so its printed argv stays deterministic.

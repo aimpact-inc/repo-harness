@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync, type SpawnSyncReturns } from "child_process";
+import { spawn, spawnSync, type SpawnSyncReturns } from "child_process";
 import { createHash } from "crypto";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { createServer, type Server } from "node:net";
@@ -31,6 +31,7 @@ import { repoHarnessRepoIdFor } from "../../src/effects/repo-registry";
 import { classifyQuotaReading, decodeCodexRateLimitsResult } from "../../src/core/board/seats-dispatch/quota";
 import { effectiveSeatConfig, formatSeatRoutes, seatAccountQuotas, selectSeatRoute } from "../../src/core/board/seats-dispatch/seat-routing";
 import { assertPiShell } from "../../src/effects/board/seats-dispatch/pi-shell";
+import { runPiUltraSeat } from "../../src/effects/board/seats-dispatch/pi-ultra-launcher";
 import { readClaudeQuota } from "../../src/effects/board/quota";
 import { buildAntigravityHooks } from "../../src/cli/installer/managed-entries";
 import { runUserUninstall } from "../../src/cli/installer/uninstall";
@@ -169,6 +170,7 @@ const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_R
 /** Every native `agy` launch pins its own switch, so an exported `false` cannot leave the background updater running (#3705). */
 const AGY_NO_AUTO_UPDATE = "AGY_CLI_DISABLE_AUTO_UPDATE=true";
 function unwrapSandboxPrefix(args: string[]): { readonly inner: string[]; readonly policyPath?: string } {
+  if (args[1]?.endsWith("/pi-ultra-launcher.ts")) return { inner: args.slice(3) };
   if (args[0] === "/usr/bin/sandbox-exec") {
     expect(args[1]).toBe("-f");
     expect(args[2]).toMatch(/\.sb$/u);
@@ -1757,6 +1759,83 @@ describe("rh seats argv", () => {
     expect(routes).toContain("gatekeeper: gatekeeper (codex seats.gatekeeper.model");
     const reading = decodeCodexRateLimitsResult({ rateLimits: { primary: { usedPercent: 95, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 84 * 3600 } } }, new Date().toISOString());
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, simple_fast: ["worker"] as const } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route simple_fast: none (chatgpt exhausted)");
+  });
+
+  test.each(["darwin", "linux"] as const)("Google AI Ultra launcher rotates an access-only bearer outside the %s sandbox", async (platform) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-")));
+    const home = join(root, "home");
+    const scratch = join(root, "scratch");
+    const repo = join(root, "repo");
+    const native = join(home, ".pi", "agent");
+    const nativeStore = join(native, "synthetic-provider-store");
+    const finished = join(root, "finished");
+    for (const path of [join(native, "sessions"), scratch, repo]) mkdirSync(path, { recursive: true });
+    const nativeRecord = JSON.stringify({ "google-ai-ultra": { refresh: "synthetic-refresh-secret" } });
+    writeFileSync(nativeStore, nativeRecord);
+    symlinkSync(nativeStore, join(native, "auth.json"));
+    const pi = join(root, "pi");
+    writeFileSync(pi, `#!/bin/sh
+[ "$PI_CODING_AGENT_DIR" = "$TEST_NATIVE_PI" ] || exit 2
+[ "$*" = 'auth print-bearer-token --provider google-ai-ultra --min-expiry 15m' ] || exit 3
+if [ -f "$TEST_REFRESHED" ]; then
+  printf '%s\\n' synthetic-second-access
+else
+  touch "$TEST_REFRESHED" && printf '%s\\n' synthetic-first
+fi
+`, { mode: 0o700 });
+    const argv = ["env", platform === "darwin" ? pi : "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-hydrogen"];
+    const path = [...(platform === "darwin" ? [] : [root]), "/usr/bin", "/bin"].join(delimiter);
+    const env = { HOME: home, PATH: path, TEST_NATIVE_PI: native, TEST_REFRESHED: join(root, "refreshed") };
+    let stagedRoot = "";
+    let bearer = "";
+    let rotations = 0;
+    try {
+      const result = await runPiUltraSeat({ sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: scratch, repoRoot: repo, platform }, agentDirectory: native, piIndex: 1 }, argv, env, {
+        startSeat(command, args, options) {
+          const agent = args.find(arg => arg.startsWith("PI_CODING_AGENT_DIR="))!.slice("PI_CODING_AGENT_DIR=".length);
+          stagedRoot = dirname(agent);
+          bearer = join(stagedRoot, "bearer", "token.json");
+          const emptyAuth = join(agent, "auth.json");
+          expect(statSync(emptyAuth).size).toBe(3);
+          expect(statSync(emptyAuth).mode & 0o777).toBe(0o400);
+          expect(statSync(bearer).mode & 0o777).toBe(0o600);
+          expect(statSync(bearer).size).toBe("synthetic-first".length);
+          const { providers } = JSON.parse(readFileSync(join(agent, "models.json"), "utf8"));
+          expect(providers["google-ai-ultra"]).toEqual({ apiKey: `!/bin/cat '${bearer}'`, authHeader: true });
+          expect(JSON.stringify([args, options.env, providers])).not.toMatch(/synthetic-(?:refresh|first|second)/u);
+          if (platform === "darwin") {
+            expect(command).toBe("/usr/bin/sandbox-exec");
+            const policy = readFileSync(args[1]!, "utf8");
+            const [writes, reads] = policy.split("(deny file-read-data");
+            const deniedWrites = writes!.split("(deny file-write*").at(-1);
+            expect(deniedWrites).toContain(`(literal "${emptyAuth}")`);
+            expect(deniedWrites).toContain(`(subpath "${dirname(bearer)}")`);
+            const [deniedReads, allowedReads] = reads!.split("(allow file-read-data");
+            expect(deniedReads).toContain(`(literal "${nativeStore}")`);
+            expect(allowedReads).not.toContain(native);
+            expect(allowedReads).toContain(`(literal "${bearer}")`);
+          } else {
+            expect(command).toBe("bwrap");
+            const mounts = args.join("\n");
+            expect(mounts).toContain(`--ro-bind\n/dev/null\n${nativeStore}`);
+            expect(mounts).toContain(`--ro-bind\n${dirname(bearer)}\n${dirname(bearer)}`);
+            expect(mounts).toContain(`--ro-bind-try\n${emptyAuth}\n${emptyAuth}`);
+          }
+          return spawn("/bin/sh", ["-c", 'while [ ! -f "$1" ]; do sleep .01; done', "sh", finished]);
+        },
+        async waitForRefresh(signal) {
+          if (rotations++ === 0) return;
+          expect(statSync(bearer).size).toBe("synthetic-second-access".length);
+          writeFileSync(finished, "");
+          await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        },
+      });
+      expect(result).toBe(0);
+      expect(existsSync(stagedRoot)).toBe(false);
+      expect(readFileSync(nativeStore, "utf8")).toBe(nativeRecord);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("direct google-ai-ultra worker and advisor launches use the saved model and thinking with unknown quota", () => {

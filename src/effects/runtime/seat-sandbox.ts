@@ -16,6 +16,7 @@ import {
   buildSeatSandboxProfile,
   isSeatSandboxSupportedPlatform,
   renderSeatbeltProfile,
+  type PiSeatCredentialPaths,
   type SeatLandlockRulesetV1,
   type SeatSandboxEditScope,
   type SeatSandboxHost,
@@ -69,6 +70,7 @@ export interface ResolveSeatSandboxInput {
   readonly runtimeSocketPaths?: readonly string[];
   readonly repoHarnessHomeDir?: string | null;
   readonly hostConfigDir?: string | null;
+  readonly piCredentials?: PiSeatCredentialPaths;
   readonly platform?: string;
   /** Maximum entries to inspect during Linux credential discovery before failing closed (defaults to 100,000). */
   readonly maxScanEntries?: number;
@@ -952,6 +954,7 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     runtimeSocketPaths,
     repoHarnessHomeDir: resolvedRhHome,
     hostConfigDir,
+    piCredentials: input.piCredentials,
     hiddenOverlayDirs,
     discoveredSshPublicKeys,
     discoveredMaskedFiles,
