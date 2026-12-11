@@ -49,6 +49,8 @@ export const SEATS_CONFIGURATION_FAILURES: Readonly<Record<SeatsConfigurationErr
   owner_approval_required: { status: 422, next_action: 'Confirm explicit owner approval before authorizing or revoking a seat override.' },
   seat_override_instruction_invalid: { status: 422, next_action: 'Enter a single-line owner instruction between 1 and 280 characters.' },
   seat_pool_entry_invalid: { status: 422, next_action: CHOOSE_FROM_RANGES },
+  pi_ultra_sandbox_required: { status: 422, next_action: 'Choose a different route, or launch on macOS or Linux.' },
+  pi_ultra_fleet_unsupported: { status: 422, next_action: 'Clear the seat fleet or choose a different route.' },
   seat_not_configured: { status: 422, next_action: 'Configure the seat in Settings before authorizing a route override.' },
   seat_id_invalid: { status: 422, next_action: 'Use a built-in seat id or a custom id matching ^worker-[a-z0-9][a-z0-9-]{0,30}$.' },
   seat_already_exists: { status: 409, next_action: 'Choose a new custom seat id, or update the existing seat.' },

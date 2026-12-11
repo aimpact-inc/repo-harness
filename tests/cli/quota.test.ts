@@ -1090,7 +1090,9 @@ process.exit(1);
     const extensions = join(f.home, '.pi', 'agent', 'extensions');
     mkdirSync(extensions, { recursive: true });
     writeFileSync(join(extensions, 'magpie.ts'), '');
-    const seats = { ...PI_GEMINI_SEATS, routing: { ...PI_GEMINI_SEATS.routing, unavailable_pi_providers: ['magpie/group'] } };
+    const seats = { ...PI_GEMINI_SEATS, worker: { ...PI_GEMINI_SEATS.worker, fleet: [] },
+      'worker-neon-deep': { ...PI_GEMINI_SEATS['worker-neon-deep'], fleet: [] },
+      routing: { ...PI_GEMINI_SEATS.routing, unavailable_pi_providers: ['magpie/group'] } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const result = f.run();
     expect(result.status, result.stderr).toBe(0);

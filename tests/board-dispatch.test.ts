@@ -2168,7 +2168,7 @@ process.exit(1);
 `, { mode: 0o755 });
     const retrySeats = {
       ...DEFAULT_SEATS_CONFIG,
-      'worker-neon-deep': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh' },
+      'worker-neon-deep': { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh', fleet: [] },
       routing: {
         ...DEFAULT_SEATS_CONFIG.routing,
         important_deep: ['worker-neon-deep'] as const,

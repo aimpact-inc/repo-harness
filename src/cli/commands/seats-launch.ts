@@ -25,7 +25,7 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispat
 import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/seats-dispatch/claude-agent-types';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
-import { piAgentDir } from '../../effects/pi-agent-dir';
+import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv, piAgentDir } from '../../effects/pi-agent-dir';
 import { runPiAsync } from '../../effects/pi-host-probe';
 import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
@@ -54,7 +54,7 @@ import { piUltraLaunchArgv } from '../../effects/board/seats-dispatch/pi-ultra-l
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { CouncilConsultError } from '../../core/board/seats-dispatch/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/seats-dispatch/pi-seat-startup';
-import { seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
+import { SEAT_POOL_REASONS, piUltraSeatRestriction, seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/seats-dispatch/pi-seat-startup';
 import { type AgyProbe } from '../../effects/board/seats-catalog';
 import { collectSeatPoolSnapshot, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
@@ -194,6 +194,8 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       checkAgySeatConfig(effectiveId, config, effective);
     }
   }
+  const restriction = piUltraSeatRestriction(effective, platform);
+  if (restriction !== null) throw new SeatsConfigurationError(restriction, SEAT_POOL_REASONS[restriction]);
   if (checkPool && effective.runtime !== 'agy') {
     const reason = seatModelBlock(effectiveId, effective, seats, probes);
     if (reason !== null) unavailable(effectiveId, reason);
@@ -203,12 +205,10 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   }
   const explicitPiExtensions = effective.runtime === 'pi' && usesExplicitPiExtensions(id);
   const piUltra = effective.runtime === 'pi' && effective.model?.startsWith(PI_GOOGLE_AI_ULTRA_PREFIX) === true;
-  if (piUltra && !isSeatSandboxSupportedPlatform(platform)) {
-    throw new SeatsCommandError('seat_runtime_unsupported', 'Google AI Ultra Pi seats require a macOS or Linux OS seat sandbox.');
-  }
+  const nativeEnv = nativePiAgentEnv(env);
   const piEnv = explicitPiExtensions
-    ? { ...env, PI_CODING_AGENT_DIR: piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), env) }
-    : env;
+    ? { ...nativeEnv, PI_CODING_AGENT_DIR: piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), nativeEnv) }
+    : nativeEnv;
   if (effective.runtime === 'pi') await assertPiShell(piEnv, cwd);
   // The pane name needs the registry prefix, so it comes only with the seat labels; the base tab name does not.
   const name = labels.repositoryId === undefined ? null : seatPaneName({
@@ -263,7 +263,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       ...(advisorTriageDir === null ? [] : [advisorTriageDir]),
       ...(extraWritableDirs ?? []),
     ];
-    const hostConfigDir = resolveHostConfigDirOverride(host, canonicalHome, env);
+    const hostConfigDir = resolveHostConfigDirOverride(host, canonicalHome, nativeEnv);
     const linuxGhConfigDir = platform === 'linux' ? discoverLinuxGhConfigReadOnlyPath(canonicalHome, env) : null;
     const linuxHerdrSocket = platform === 'linux' ? discoverLinuxHerdrSocketPath(canonicalHome, env) : null;
     const linuxPiRolePaths = platform === 'linux' && piRoleDirectory !== undefined ? [piRoleDirectory] : [];
@@ -302,7 +302,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       dryRun: !prepareFleet,
     };
     if (piUltra) {
-      const agentDirectory = piAgentDir(canonicalHome, env);
+      const agentDirectory = piAgentDir(canonicalHome, nativeEnv);
       sandboxWrap = argv => piUltraLaunchArgv({ sandbox, agentDirectory, piIndex: argv.indexOf('--provider') - 1 }, argv);
     } else {
       const wrapper = prepareSeatSandboxWrapper({ ...sandbox, env });
@@ -311,6 +311,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       sandboxWrap = wrapper.wrapArgv;
     }
   }
+  if (nativeEnv !== env && !piUltra) sandboxEnv = [...(sandboxEnv ?? []), `PI_CODING_AGENT_DIR=${nativeEnv.PI_CODING_AGENT_DIR}`];
   // Live launches (seatTabLaunch and board dispatch's seatLaunch) check availability and stamp worker start time;
   // `rh seats argv` leaves checkAvailability false so its printed argv stays deterministic.
   const effectiveStartedAtMs = startedAtMs ?? (checkAvailability ? Date.now() : undefined);
@@ -319,6 +320,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     outerSeatbelt, sandboxEnv, startedAtMs: effectiveStartedAtMs,
   });
   const argv = [...launch.argv];
+  if (nativeEnv !== env) argv.splice(1, 0, '-u', NATIVE_PI_AGENT_DIR_ENV);
   if (terminal === 'existing' && effective.runtime !== 'agy' && effective.runtime !== 'codex') {
     const executable = Bun.which(effective.runtime, { PATH: env.PATH ?? '' });
     if (executable === null) throw new SeatsCommandError('seat_runtime_missing', `${effective.runtime} is missing from the launch PATH.`);

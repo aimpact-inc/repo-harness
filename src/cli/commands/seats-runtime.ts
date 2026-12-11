@@ -180,7 +180,9 @@ function councilMemberRoute(
   const piRoute = resolveCatalogRoute(member, 'google-ai-ultra') ?? resolveCatalogRoute(member, 'magpie');
   if (runtime === 'pi' && piRoute?.runtime === 'pi') return piRoute;
   if (seats.council === null && options?.probes !== undefined) {
-    const candidates = [nativeRoute, piRoute].filter((route): route is NonNullable<typeof route> => route !== null);
+    const candidates = [nativeRoute, piRoute].flatMap(route => route === null ? [] : [{
+      ...route, fleet: route.runtime === 'agy' ? [] : ALLOWED_SEAT_FLEET_ROLES.council,
+    }]);
     const resolved = resolveCatalogRouteFromProbes(`council member ${member}`, candidates, options.probes, {
       enabledRuntimes: options.enabledRuntimes,
       routing: seats.routing,

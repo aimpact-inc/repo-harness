@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../core/board/google-ai-ultra-models';
 import { PI_SEAT_BEARER_FILE } from '../../../core/security/seat-sandbox';
 import { shellQuote } from '../../../core/shell-quote';
+import { NATIVE_PI_AGENT_DIR_ENV } from '../../pi-agent-dir';
 import { resolvePiLaunchTarget, resolvePiPathTarget } from '../../pi-executable';
 import { runPiAsync } from '../../pi-host-probe';
 import { repoHarnessHome } from '../../repo-harness-home';
@@ -112,6 +113,7 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
   if (pi === null || pi.launchError !== null) throw new Error('pi_ultra_executable_unavailable');
   const lifecycle = new AbortController();
   let child: ChildProcess | undefined;
+  let rotationDone: Promise<void> | undefined;
   const stop = () => {
     lifecycle.abort();
     child?.kill('SIGTERM');
@@ -142,7 +144,7 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
       let token: string;
       try {
         token = await runPiAsync(['auth', 'print-bearer-token', '--provider', PI_GOOGLE_AI_ULTRA_PROVIDER, '--min-expiry', `${MINIMUM_TOKEN_LIFETIME_MS / 60_000}m`],
-          { ...env, PI_CODING_AGENT_DIR: native }, { target: pi, timeoutMs: 30_000, maxBuffer: 16 * 1024 });
+          { ...env, PI_CODING_AGENT_DIR: native }, { target: pi, timeoutMs: 30_000, maxBuffer: 16 * 1024, signal: lifecycle.signal });
       } catch {
         throw new PiUltraRefreshError('pi_ultra_refresh_failed: Pi could not obtain a fresh access token outside the seat. Check the Google AI Ultra sign-in on this host.');
       }
@@ -161,7 +163,8 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
       extraReadOnlyPaths: [...(sandbox.extraReadOnlyPaths ?? []), ...resources],
       piCredentials: { bearerDirectory, nativeAuthFiles },
     });
-    const inner = [...argv.slice(0, piIndex), ...wrapper.sandboxEnv, `PI_CODING_AGENT_DIR=${agent}`, pi.command, ...pi.args, ...argv.slice(piIndex + 1)];
+    const inner = [...argv.slice(0, piIndex), ...wrapper.sandboxEnv, `PI_CODING_AGENT_DIR=${agent}`,
+      `${NATIVE_PI_AGENT_DIR_ENV}=${native}`, pi.command, ...pi.args, ...argv.slice(piIndex + 1)];
     const [command, ...args] = wrapper.wrapArgv(inner);
     child = startSeat(command!, args, { env: wrapper.env, stdio: 'inherit' });
     const exit = new Promise<number>((resolve, reject) => {
@@ -188,15 +191,16 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
           retryDelay = Math.min(REFRESH_RETRY_LIMIT_MS, retryDelay * 2);
         }
       }
-      return exit;
     };
-    return await Promise.race([exit, rotation().catch(error => {
+    rotationDone = rotation();
+    return await Promise.race([exit, rotationDone.then(() => exit, error => {
       if (lifecycle.signal.aborted) return exit;
       throw error;
     })]);
   } finally {
     lifecycle.abort();
     if (child?.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await rotationDone?.catch(() => {});
     for (const signal of signals) process.off(signal, stop);
     rmSync(root, { recursive: true, force: true });
   }
