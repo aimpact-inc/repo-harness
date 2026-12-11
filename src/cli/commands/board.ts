@@ -4,6 +4,7 @@ import { readFileSync, realpathSync } from 'fs';
 import { devNull, tmpdir } from 'os';
 import { basename, resolve } from 'path';
 import { fileURLToPath } from 'url';
+import { parseIssueRef, type IssueRefV1 } from '../../core/board/github-repository';
 import { AdvisorSeatError, advisorSeatSendFailure, readAdvisorSeat, sendToAdvisorSeat } from '../../core/board/seats-dispatch/advisor-seat';
 import { AutopilotError, DEFAULT_AUTOPILOT_TARGET_PARALLEL_WORKERS, formatBoardWorkerCapacity, isAutopilotEnabled, type AutopilotStateV1 } from '../../core/board/autopilot';
 import { autopilotStatePath, isAdvisorSeatInReset, readAutopilotStateAtPath, readAutopilotStateIfGitRepo, recordAutopilotAdvisorTick } from '../../effects/board/seats-dispatch/autopilot-store';
@@ -182,9 +183,17 @@ function writeBoardWriteSeatRefusal(error: BoardWriteSeatError): void {
   process.exitCode = 1;
 }
 
+function parentRef(options: BoardOptions): IssueRefV1 {
+  if (options.parent === undefined) throw new BoardCollectError('--parent <issue number> is required');
+  const ref = parseIssueRef(options.parent);
+  if (ref === null) throw new BoardCollectError(`--parent ${JSON.stringify(options.parent)} is not <number> or <owner>/<repo>#<number>`);
+  return ref;
+}
+
 function parentNumber(options: BoardOptions): number {
-  if (options.parent === undefined || !/^[1-9][0-9]*$/u.test(options.parent)) throw new BoardCollectError('--parent <issue number> is required');
-  return Number(options.parent);
+  const ref = parentRef(options);
+  if (ref.repository !== null) throw new BoardCollectError('only board review accepts --parent <owner>/<repo>#<number>; pass the issue number of this repository');
+  return ref.number;
 }
 
 /** `--issues n[,m,...]`: one or more distinct issue numbers. */
@@ -518,7 +527,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
   notify?: OwnerDigestNotify): Command {
   const board = declareCommandEnvironment(new Command('board'), 'both', { inherit: false })
     .description('Read a parent issue board, or list the parents and seats of this repository')
-    .option('--parent <number>', 'Parent issue number')
+    .option('--parent <number>', 'Parent issue number; board review also accepts <owner>/<repo>#<number>')
     .option('--json', 'Output JSON: the repo-harness.board document, or with attention the repo-harness.board-attention document')
     .action(guarded(async (options: BoardOptions) => {
       if (options.json !== true) throw new BoardCollectError('board prints JSON only; pass --json');
@@ -712,8 +721,10 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
     .action(async (options: { pr?: string; gatekeeperLight?: boolean; dryRun?: boolean }, command: Command) => {
       try {
         if (options.pr !== undefined && !/^[1-9][0-9]*$/u.test(options.pr)) throw new BoardCollectError('--pr must be a pull request number');
+        const parent = parentRef(command.optsWithGlobals<BoardOptions>());
         const result = await runReview({
-          repo_root: process.cwd(), parent: parentNumber(command.optsWithGlobals<BoardOptions>()), host, dry_run: options.dryRun === true,
+          repo_root: process.cwd(), parent: parent.number, ...(parent.repository === null ? {} : { parent_repository: parent.repository }),
+          host, dry_run: options.dryRun === true,
           ...(options.pr === undefined ? {} : { pr: Number(options.pr) }), gatekeeper_light: options.gatekeeperLight === true,
           launch: (seat, labels, cwd, route, probes) => seatLaunch(seat, labels, process.env, cwd, route, { probes }),
         });

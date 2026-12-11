@@ -4,6 +4,8 @@
  * membership (sub-issues), dependencies (blocked-by) and tier (labels); the
  * block holds only what GitHub has no field for.
  */
+import { GITHUB_REPOSITORY } from './github-repository';
+
 export const PLAN_BLOCK_PROTOCOL = 3 as const;
 export const PLAN_BLOCK_KIND = 'repo-harness.plan' as const;
 /** The first line of a plan comment; `board.ts` and `board dispatch` read the newest one (`templates.md`, plan). */
@@ -24,6 +26,8 @@ export interface PlanCommentFieldsV1 {
 
 export interface PlanHoldV1 {
   readonly issue: number;
+  /** The repository of `issue`; omitted for an issue of the parent repository, where the plan comment is. */
+  readonly repository?: string;
   readonly reason: string;
 }
 
@@ -85,12 +89,16 @@ export function decodePlanBlockValue(value: unknown): PlanBlockV3 {
   const block = record(value, ['protocol', 'kind', 'merge_order', 'holds', 'seat_limits'], 'plan block');
   const order = mergeOrder(block.merge_order);
   if (!Array.isArray(block.holds)) fail('holds is not an array');
-  const holds = block.holds.map((entry, index) => {
-    const hold = record(entry, ['issue', 'reason'], `holds[${index}]`);
+  const holds = block.holds.map((entry, index): PlanHoldV1 => {
+    const qualified = typeof entry === 'object' && entry !== null && 'repository' in entry;
+    const hold = record(entry, qualified ? ['issue', 'repository', 'reason'] : ['issue', 'reason'], `holds[${index}]`);
     if (typeof hold.reason !== 'string' || hold.reason.trim() === '') fail(`holds[${index}].reason is empty`);
-    return Object.freeze({ issue: issueNumber(hold.issue, `holds[${index}].issue`), reason: hold.reason });
+    const issue = issueNumber(hold.issue, `holds[${index}].issue`);
+    if (!qualified) return Object.freeze({ issue, reason: hold.reason });
+    if (typeof hold.repository !== 'string' || !GITHUB_REPOSITORY.test(hold.repository)) fail(`holds[${index}].repository is not <owner>/<repo>`);
+    return Object.freeze({ issue, repository: hold.repository, reason: hold.reason });
   });
-  if (new Set(holds.map(hold => hold.issue)).size !== holds.length) fail('holds repeats an issue');
+  if (new Set(holds.map(hold => `${hold.repository?.toLowerCase() ?? ''}#${hold.issue}`)).size !== holds.length) fail('holds repeats an issue');
   const limits = record(block.seat_limits, ['worker'], 'seat_limits');
   return Object.freeze({
     protocol: PLAN_BLOCK_PROTOCOL,
@@ -112,6 +120,17 @@ export function decodePlanBlock(commentBody: string): PlanBlockV3 {
     fail('the fenced block is not JSON');
   }
   return decodePlanBlockValue(value);
+}
+
+/**
+ * The block as the board of `boardRepository` reads it. A hold without `repository` names an issue of the parent repository.
+ * Only holds of `boardRepository` stay, as bare issue numbers, so every board reader keys holds by board issue number.
+ */
+export function boardPlanBlock(block: PlanBlockV3, parentRepository: string, boardRepository: string): PlanBlockV3 {
+  const holds = block.holds
+    .filter(hold => (hold.repository ?? parentRepository).toLowerCase() === boardRepository.toLowerCase())
+    .map(({ issue, reason }) => Object.freeze({ issue, reason }));
+  return Object.freeze({ ...block, holds: Object.freeze(holds) });
 }
 
 /** The units of the merge order: a single issue is a unit of one. */

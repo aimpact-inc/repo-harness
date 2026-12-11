@@ -2,7 +2,7 @@ import { isSeatStatusMessage, seatStatusMessage } from '../seats-dispatch/adviso
 import { projectBoardCollections } from './board-projection';
 import { SWITCH_VALUES, validateBoardEnvelope, validateBoardItems, validateBoardPullRequests } from './board-validation';
 import { readMergeHold } from '../merge-hold';
-import { decodePlanBlock, PlanBlockError, PLAN_COMMENT_HEADER } from '../plan-block';
+import { boardPlanBlock, decodePlanBlock, PlanBlockError, PLAN_COMMENT_HEADER } from '../plan-block';
 import {
   ADVISOR_PLAN_HEADER, DECISION_HEADER, newestProtocolComment, parseAdvisorPlanComment, parseDecisionComment, protocolComments,
   type DecisionCommentV1, type BoardCommentPageV1, type BoardParentReadV1, type BoardPullRequestReadV1,
@@ -71,6 +71,10 @@ export function planFromComments(comments: BoardCommentPageV1): BoardPlanV1 {
   }
 }
 
+function boardPlan(plan: BoardPlanV1, parentRepository: string, boardRepository: string): BoardPlanV1 {
+  return plan.status === 'observed' ? { ...plan, block: boardPlanBlock(plan.block, parentRepository, boardRepository) } : plan;
+}
+
 /** The newest `repo-harness advisor-plan` comment on the thread, or undefined when none was posted. */
 export function advisorPlanFromComments(comments: BoardCommentPageV1): BoardAdvisorPlanV1 | undefined {
   const comment = newestProtocolComment(comments, ADVISOR_PLAN_HEADER);
@@ -113,10 +117,14 @@ export function projectBoard(input: BoardInputV1): BoardV1 {
     repository,
     default_branch: input.parent.repository.default_branch,
     acceptance_merge: input.acceptance_merge,
-    parent: Object.freeze({ number: parent.number, title: parent.title, url: parent.url, state: parent.state, labels: parent.labels, milestone: parent.milestone }),
-    plan: planFromComments(parent.comments),
+    parent: Object.freeze({
+      number: parent.number, title: parent.title, url: parent.url, state: parent.state, labels: parent.labels, milestone: parent.milestone,
+      ...(input.parent.parent_repository === undefined ? {} : { repository: input.parent.parent_repository }),
+    }),
+    plan: boardPlan(planFromComments(parent.comments), input.parent.parent_repository ?? repository, repository),
     merge_hold: readMergeHold(parent.comments, true),
     items: Object.freeze(items),
+    ...(input.parent.foreign_sub_issues === undefined ? {} : { foreign_items: input.parent.foreign_sub_issues }),
     pull_requests: Object.freeze(pullRequests),
     path_owners: input.path_owners,
     execution: input.execution,

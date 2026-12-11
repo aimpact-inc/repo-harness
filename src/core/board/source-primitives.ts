@@ -112,6 +112,12 @@ export function issue(value: unknown, label: string): BoardIssueReadV1 {
   };
 }
 
+/** The membership fields of an issue node: no labels, milestone or comments are read. */
+export function issueMember(value: unknown, label: string): { readonly number: number; readonly title: string; readonly url: string; readonly state: 'open' | 'closed' } {
+  const node = obj(value, label);
+  return { number: int(node.number, `${label}.number`), title: str(node.title, `${label}.title`), url: str(node.url, `${label}.url`), state: issueState(node.state, `${label}.state`) };
+}
+
 export function repositoryName(value: unknown, label: string): string {
   const name = str(obj(value, label).nameWithOwner, `${label}.nameWithOwner`);
   if (!GITHUB_REPOSITORY.test(name)) fail(`${label}.nameWithOwner is not owner/name`);

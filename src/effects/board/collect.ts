@@ -1,6 +1,6 @@
 import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { linkedPullRequests, planFromComments, projectBoard } from '../../core/board/board-snapshot/board';
-import { bodyLinks, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
+import { bodyLinks, isParentLink, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
 import { linksTouchCredentials } from '../../core/board/board-snapshot/board-projection';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
 import { prMergeNotes } from '../../core/board/acceptance-gate/merge';
@@ -60,6 +60,8 @@ export interface BoardCollectInput extends GhInput {
   /** Explicit owner/name for reads whose repository is already known. */
   readonly repository?: string;
   readonly parent: number;
+  /** The repository of the parent issue, from a repository-qualified `--parent`; pull requests, checks and policy stay in the board repository. */
+  readonly parent_repository?: string;
   /** Effect seam for tests: the single-PR readiness projection. */
   readonly readiness?: (selection: PullRequestSelectionV2) => PullRequestReadinessV2;
   /** Effect seam for tests: the archctx process of the path owner read. */
@@ -149,7 +151,7 @@ function neededIssueNumbersFor(
   for (const raw of open) {
     const read = pullRequests.find(entry => entry.number === raw.number) ?? raw;
     const { closes, refs } = bodyLinks(repository, read.body);
-    const scopeRefs = refs.filter(number => number !== parent.parent.number);
+    const scopeRefs = refs.filter(number => !isParentLink({ number: parent.parent.number, repository: parent.parent_repository }, number));
     if (closes.length === 0 && scopeRefs.length === 0) continue;
     const required = requiredContextsMap.get(read.base_ref);
     if (required === undefined) continue;

@@ -1,6 +1,6 @@
 import type { Nodes, PhrasingContent, RootContent } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
-import type { BoardPathOwnerV1, BoardPullRequestV1, BoardV1 } from '../board-contract';
+import { isParentLink, type BoardPathOwnerV1, type BoardPullRequestV1, type BoardV1 } from '../board-contract';
 import { capabilityModuleId, extractIssueScopePaths, MODULE_LABEL_PREFIX, walkPositiveIssueMarkdown } from '../seats-dispatch/cluster';
 import { DEFAULT_REVIEW_SCOPE_LINE_LIMIT, pathHighHits, pathHighTierHits } from './hazards';
 import { planRefusal, prHasCommentHold, requiredCheckDetail } from './merge';
@@ -452,7 +452,7 @@ export function checkScopeGrowth(
   let unavailableBody = false;
   const scopeIssueNumbers = pr.closes.length > 0
     ? [...new Set(pr.closes)]
-    : [...new Set(pr.refs.filter(number => number !== board.parent?.number))];
+    : [...new Set(pr.refs.filter(number => board.parent === undefined || !isParentLink(board.parent, number)))];
 
   for (const issueNumber of scopeIssueNumbers) {
     const item = board.items.find(entry => entry.number === issueNumber);

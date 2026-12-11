@@ -48,6 +48,43 @@ export const PARENT_QUERY = `query($owner: String!, $name: String!, $number: Int
   }
 }`;
 
+/**
+ * One page of a repository-qualified parent read: the same fields as `PARENT_QUERY`, with membership only for each sub-issue.
+ * `subIssueEvidenceQuery` reads the evidence of the sub-issues in the board repository.
+ */
+export const PARENT_MEMBERS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $repairs: String!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    id databaseId nameWithOwner defaultBranchRef { name }
+    issue(number: $number) {
+      ${ISSUE_CORE_FIELDS}
+      ${COMMENT_CONN}
+      subIssues(first: ${BOARD_PAGE.sub_issues}, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { number title url state repository { nameWithOwner } }
+      }
+    }
+  }
+  repairs: search(query: $repairs, type: ISSUE, first: ${BOARD_PAGE.repairs}) {
+    issueCount
+    nodes { ... on Issue { number body } }
+  }
+}`;
+
+/** The `PARENT_QUERY` sub-issue fields of board-repository issues, one `i<n>` alias each. */
+export function subIssueEvidenceQuery(numbers: readonly number[]): string {
+  const aliases = numbers.map(number => `    i${number}: issue(number: ${number}) {
+      ${ISSUE_CORE_FIELDS} body repository { nameWithOwner }
+      ${COMMENT_CONN}
+      ${BLOCKED_BY_CONN}
+      ${TIMELINE_CONN}
+    }`);
+  return `query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+${aliases.join('\n')}
+  }
+}`;
+}
+
 export const ISSUE_COMMENTS_QUERY = `query($owner: String!, $name: String!, $number: Int!, $before: String!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {

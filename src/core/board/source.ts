@@ -51,10 +51,25 @@ export interface BoardSubIssueReadV1 extends BoardIssueReadV1 {
   readonly pull_request_candidates: readonly number[];
 }
 
+/** A sub-issue outside the board repository. Repository and number identify it; the board reads no evidence of it. */
+export interface BoardForeignSubIssueV1 {
+  readonly repository: string;
+  readonly number: number;
+  readonly title: string;
+  readonly url: string;
+  readonly state: 'open' | 'closed';
+}
+
 export interface BoardParentReadV1 {
+  /** The board repository: its pull requests, checks and policy decide the board. */
   readonly repository: BoardRepositoryReadV1;
+  /** The repository of the parent issue, when it is not `repository`. */
+  readonly parent_repository?: string;
   readonly parent: BoardIssueReadV1;
+  /** The sub-issues in `repository`. */
   readonly sub_issues: readonly BoardSubIssueReadV1[];
+  /** The sub-issues in other repositories; omitted when there are none. Only a repository-qualified parent read keeps them. */
+  readonly foreign_sub_issues?: readonly BoardForeignSubIssueV1[];
   /** Open issues whose title matches the CI repair search; the body marker decides. */
   readonly repair_candidates: readonly { readonly number: number; readonly body: string }[];
 }
@@ -225,6 +240,24 @@ export function decodeRestIssue(value: unknown, repository: string, number?: num
     sub_issue_count: count(obj(node.sub_issues_summary, `${label}.sub_issues_summary`).total, `${label} sub-issue total`),
     parent: node.parent_issue_url == null ? null : parseRestIssueUrl(node.parent_issue_url, `${label}.parent_issue_url`),
   };
+}
+
+/**
+ * The membership fields of a sub-issue row, in its own repository, which can differ from the repository of its parent.
+ * `decodeRestIssue` reads the evidence of a board sub-issue.
+ */
+export function decodeRestSubIssueMember(value: unknown) {
+  const node = obj(value, 'sub-issue');
+  const repository = restIssueRepository(node.repository_url, 'sub-issue');
+  const number = int(node.number, 'sub-issue number');
+  const label = `${repository}#${number}`;
+  if (node.pull_request !== undefined) fail(`${label} is a pull request`);
+  if (node.state !== 'open' && node.state !== 'closed') fail(`${label} has no issue state`);
+  return {
+    repository,
+    issue: { number, title: str(node.title, `${label}.title`), url: str(node.html_url, `${label}.html_url`), state: node.state },
+    parent: node.parent_issue_url == null ? null : parseRestIssueUrl(node.parent_issue_url, `${label}.parent_issue_url`),
+  } as const;
 }
 
 export function decodeRestBlockedBy(rows: readonly unknown[], repository: string): readonly BoardIssueDependencyV1[] {

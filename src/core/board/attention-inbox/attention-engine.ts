@@ -1,5 +1,5 @@
 import type { BoardAttentionV1 } from '../attention';
-import type { BoardPullRequestV1, BoardV1 } from '../board-contract';
+import { isParentLink, type BoardPullRequestV1, type BoardV1 } from '../board-contract';
 import { isBusyWorkerStatus, liveSeats, seatItem, seatPullRequest } from '../seats-dispatch/desk';
 import { boardMergeDecisions, planRefusal } from '../acceptance-gate/merge';
 import { commentHoldRefusal } from '../acceptance-gate/merge-order';
@@ -106,13 +106,13 @@ function isBlockingMarkReadyBlocker(
 
 function linkedBoardItems(board: BoardV1, pr: BoardPullRequestV1): readonly number[] {
   return [...new Set([...pr.closes, ...pr.refs])]
-    .filter(number => number !== board.parent.number)
+    .filter(number => !isParentLink(board.parent, number))
     .sort((left, right) => left - right);
 }
 
 function hasPlanHold(board: BoardV1, linked: readonly number[]): boolean {
   if (board.plan.status !== 'observed') return false;
-  return board.plan.block.holds.some(hold => hold.issue !== board.parent.number && linked.includes(hold.issue));
+  return board.plan.block.holds.some(hold => !isParentLink(board.parent, hold.issue) && linked.includes(hold.issue));
 }
 
 function isHeldOrRequiresOwnerPark(board: BoardV1, pr: BoardPullRequestV1, linked: readonly number[]): boolean {
