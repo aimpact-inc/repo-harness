@@ -3,20 +3,20 @@
   "status": "verified",
   "source": {
     "repository": "Ancienttwo/arch-context",
-    "revision": "4269ef0cdeb5128f38e2d767ad7fabfb2db316a7",
+    "revision": "cdcd6aa1413def0a873c915fac2b85d0a2a61b1c",
     "archiveMode": "git-archive",
     "dirtySourceUsed": false
   },
   "packages": {
     "contracts": {
       "name": "archctx-contracts",
-      "version": "0.21.0",
-      "file": "archctx-contracts-0.21.0.tgz"
+      "version": "0.21.1",
+      "file": "archctx-contracts-0.21.1.tgz"
     },
     "archctx": {
       "name": "archctx",
-      "version": "0.21.0",
-      "file": "archctx-0.21.0.tgz"
+      "version": "0.21.1",
+      "file": "archctx-0.21.1.tgz"
     }
   },
   "consumer": {
@@ -27,7 +27,6 @@
     "conflictingPathIgnored": true,
     "singletonHost": {
       "capabilityAdvertised": true,
-      "daemonCommandAbsent": true,
       "stateScoped": true,
       "singleDaemonReused": true,
       "cleanShutdown": true
@@ -38,7 +37,7 @@
       "schemaVersion": "archcontext.capabilities/v1",
       "package": {
         "name": "archctx",
-        "version": "0.21.0"
+        "version": "0.21.1"
       },
       "protocols": {
         "projectionRequest": "archcontext.projection-request/v1",
@@ -61,6 +60,7 @@
         "cli-check-v1",
         "code-facts-unavailable-error-v1",
         "contract-drift-v1",
+        "daemon-stop-v1",
         "deps-calls-matrix-v1",
         "docs-anchors-v2",
         "flow-selector-check-v2",
@@ -97,7 +97,8 @@
         "refactor-scan-untracked-count-v1",
         "refactor-simulate-v1",
         "refactor-symbol-kill-list-v1",
-        "singleton-host-v1"
+        "singleton-host-v1",
+        "store-admission-v1"
       ]
     },
     "projection": {
