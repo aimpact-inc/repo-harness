@@ -1,4 +1,5 @@
 import { hasUnredactedSecret, replaceSecrets } from '../security/secret-patterns';
+import { restrictedClaudeLaunchArgs } from './restricted-claude-launch';
 
 /**
  * The environment chat (G40): one OAR session on the Environment page that
@@ -37,7 +38,7 @@ export const ENVIRONMENT_CHAT_MCP_SERVER = 'rh_environment' as const;
 
 /** The claude launch arguments: no built-in tool, no prompt, no bypass, and only the served server pre-approved. */
 export function environmentChatClaudeLaunchArgs(): readonly string[] {
-  return Object.freeze(['--tools', '', '--permission-mode', 'dontAsk', '--allowed-tools', `mcp__${ENVIRONMENT_CHAT_MCP_SERVER}`]);
+  return restrictedClaudeLaunchArgs({ builtInTools: [], allowedTools: [`mcp__${ENVIRONMENT_CHAT_MCP_SERVER}`] });
 }
 
 export const ENVIRONMENT_CHAT_TEXT_MAX_CHARS = 8000;

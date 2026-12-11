@@ -3,20 +3,20 @@
   "status": "verified",
   "source": {
     "repository": "Ancienttwo/arch-context",
-    "revision": "4732dc7d50eb8e5579abb5a84c6ea88b9b7e36cd",
+    "revision": "cdcd6aa1413def0a873c915fac2b85d0a2a61b1c",
     "archiveMode": "git-archive",
     "dirtySourceUsed": false
   },
   "packages": {
     "contracts": {
       "name": "archctx-contracts",
-      "version": "0.20.0",
-      "file": "archctx-contracts-0.20.0.tgz"
+      "version": "0.21.1",
+      "file": "archctx-contracts-0.21.1.tgz"
     },
     "archctx": {
       "name": "archctx",
-      "version": "0.20.0",
-      "file": "archctx-0.20.0.tgz"
+      "version": "0.21.1",
+      "file": "archctx-0.21.1.tgz"
     }
   },
   "consumer": {
@@ -25,9 +25,11 @@
     "committedFileDependency": false,
     "packageLocalBinary": true,
     "conflictingPathIgnored": true,
-    "inProcessNoDaemon": {
-      "daemonCommandAbsent": true,
-      "noDaemonArtifacts": true
+    "singletonHost": {
+      "capabilityAdvertised": true,
+      "stateScoped": true,
+      "singleDaemonReused": true,
+      "cleanShutdown": true
     },
     "authoritativeNodeSchema": "archcontext.node/v2",
     "authoritativeNodeSchemaDigest": "sha256:38f56056476a82a2d9a543382c5e46e6e46bebf5a1c1b57db4078f38cd421131",
@@ -35,7 +37,7 @@
       "schemaVersion": "archcontext.capabilities/v1",
       "package": {
         "name": "archctx",
-        "version": "0.20.0"
+        "version": "0.21.1"
       },
       "protocols": {
         "projectionRequest": "archcontext.projection-request/v1",
@@ -57,11 +59,14 @@
         "changeset-ownership-delta-v1",
         "cli-check-v1",
         "code-facts-unavailable-error-v1",
+        "contract-drift-v1",
+        "daemon-stop-v1",
         "deps-calls-matrix-v1",
         "docs-anchors-v2",
         "flow-selector-check-v2",
         "host-ownership-isolation-v1",
         "index-seed-v1",
+        "intent-profile-v1",
         "module-statistics-v1",
         "native-context-export-v1",
         "projection-apply-receipt-v1",
@@ -91,7 +96,9 @@
         "refactor-scan-limits-v1",
         "refactor-scan-untracked-count-v1",
         "refactor-simulate-v1",
-        "refactor-symbol-kill-list-v1"
+        "refactor-symbol-kill-list-v1",
+        "singleton-host-v1",
+        "store-admission-v1"
       ]
     },
     "projection": {

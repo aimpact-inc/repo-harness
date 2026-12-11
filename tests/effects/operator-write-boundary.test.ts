@@ -35,6 +35,7 @@ import {
 import { OPERATOR_QUOTA_PATH } from '../../src/core/board/seats-dispatch/quota';
 import { OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE, OPERATOR_ADVISOR_MESSAGES_ROUTE, OPERATOR_ADVISOR_TRANSCRIPT_PATH } from '../../src/effects/operator/advisor-seat-route';
 import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE } from '../../src/effects/operator/environment-chat-route';
+import { OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from '../../src/effects/operator/architecture-steward-route';
 
 /**
  * The inventory claim under test is "zero browser writes". Probing a
@@ -52,9 +53,10 @@ describe('operator structural write boundary', () => {
       'advisor_seat_messages', 'advisor_boss_commands', 'settings_report_language_write',
       'repository_documentation_language_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
+      'architecture_repairs',
     ];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(admittedWrites);
-    expect(admittedWrites).toHaveLength(10);
+    expect(admittedWrites).toHaveLength(11);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const mutation: OperatorRouteV1 = { id: 'fake_write', method, pattern: '/api/v1/fleet/tasks/anything', write: false };
       expect(writeRouteIds([...OPERATOR_ROUTES, mutation])).toEqual([...admittedWrites, 'fake_write']);
@@ -117,6 +119,9 @@ describe('operator structural write boundary', () => {
       'architecture_history',
       'architecture_refactor',
       'architecture_map',
+      'architecture_drift',
+      'architecture_repairs',
+      'architecture_repair',
     ]);
     expect(patterns.get('health')).toBe(OPERATOR_HEALTH_PATH);
     expect(patterns.get('runtime_status')).toBe(OPERATOR_RUNTIME_STATUS_PATH);
@@ -156,6 +161,9 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'architecture_history')).toEqual({ id: 'architecture_history', method: 'GET', pattern: OPERATOR_ARCHITECTURE_HISTORY_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'architecture_refactor')).toEqual({ id: 'architecture_refactor', method: 'GET', pattern: OPERATOR_ARCHITECTURE_REFACTOR_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'architecture_map')).toEqual({ id: 'architecture_map', method: 'GET', pattern: OPERATOR_ARCHITECTURE_MAP_ROUTE.source, write: false });
+    expect(patterns.get('architecture_drift')).toBe(OPERATOR_ARCHITECTURE_DRIFT_ROUTE.source);
+    expect(patterns.get('architecture_repairs')).toBe(OPERATOR_ARCHITECTURE_REPAIRS_ROUTE.source);
+    expect(patterns.get('architecture_repair')).toBe(OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE.source);
 
     expect(OPERATOR_REPOSITORIES_PATH.startsWith(OPERATOR_API_PATH_PREFIX)).toBe(true);
   });
