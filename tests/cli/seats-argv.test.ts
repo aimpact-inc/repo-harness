@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawn, spawnSync, type SpawnSyncReturns } from "child_process";
 import { createHash } from "crypto";
+import { once } from "node:events";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "os";
@@ -1761,15 +1762,16 @@ describe("rh seats argv", () => {
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, simple_fast: ["worker"] as const } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route simple_fast: none (chatgpt exhausted)");
   });
 
-  test.each(["darwin", "linux"] as const)("Google AI Ultra launcher rotates an access-only bearer outside the %s sandbox", async (platform) => {
+  test.each([["darwin", "steady"], ["linux", "steady"], ["darwin", "transient refresh failure"]] as const)("Google AI Ultra launcher rotates an access-only bearer outside the %s sandbox (%s)", async (platform, scenario) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-")));
     const home = join(root, "home");
+    const state = join(home, ".repo-harness", "pi-seats");
     const scratch = join(root, "scratch");
     const repo = join(root, "repo");
     const native = join(home, ".pi", "agent");
     const nativeStore = join(native, "synthetic-provider-store");
     const finished = join(root, "finished");
-    for (const path of [join(native, "sessions"), scratch, repo]) mkdirSync(path, { recursive: true });
+    for (const path of [join(native, "sessions"), scratch, repo, state]) mkdirSync(path, { recursive: true, mode: 0o700 });
     const nativeRecord = JSON.stringify({ "google-ai-ultra": { refresh: "synthetic-refresh-secret" } });
     writeFileSync(nativeStore, nativeRecord);
     symlinkSync(nativeStore, join(native, "auth.json"));
@@ -1778,6 +1780,10 @@ describe("rh seats argv", () => {
 [ "$PI_CODING_AGENT_DIR" = "$TEST_NATIVE_PI" ] || exit 2
 [ "$*" = 'auth print-bearer-token --provider google-ai-ultra --min-expiry 15m' ] || exit 3
 if [ -f "$TEST_REFRESHED" ]; then
+  if [ -n "$TEST_FAIL_ONCE" ] && [ ! -f "$TEST_FAIL_ONCE" ]; then
+    touch "$TEST_FAIL_ONCE"
+    exit 4
+  fi
   printf '%s\\n' synthetic-second-access
 else
   touch "$TEST_REFRESHED" && printf '%s\\n' synthetic-first
@@ -1785,15 +1791,28 @@ fi
 `, { mode: 0o700 });
     const argv = ["env", platform === "darwin" ? pi : "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-hydrogen"];
     const path = [...(platform === "darwin" ? [] : [root]), "/usr/bin", "/bin"].join(delimiter);
-    const env = { HOME: home, PATH: path, TEST_NATIVE_PI: native, TEST_REFRESHED: join(root, "refreshed") };
+    const transient = scenario === "transient refresh failure";
+    const env = { HOME: home, PATH: path, TEST_NATIVE_PI: native, TEST_REFRESHED: join(root, "refreshed"),
+      ...(transient ? { TEST_FAIL_ONCE: join(root, "failed-once") } : {}) };
     let stagedRoot = "";
     let bearer = "";
     let rotations = 0;
     try {
+      const gone = spawn("/bin/sh", ["-c", "exit 0"]);
+      await once(gone, "exit");
+      const stale = mkdtempSync(join(state, `rh-pi-seat-${gone.pid!}-`));
+      const live = mkdtempSync(join(state, `rh-pi-seat-${process.pid}-`));
+      const link = join(state, `rh-pi-seat-${gone.pid!}-linked`);
+      symlinkSync(native, link);
+      writeFileSync(join(stale, "synthetic-bearer"), "synthetic-orphan");
       const result = await runPiUltraSeat({ sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: scratch, repoRoot: repo, platform }, agentDirectory: native, piIndex: 1 }, argv, env, {
         startSeat(command, args, options) {
           const agent = args.find(arg => arg.startsWith("PI_CODING_AGENT_DIR="))!.slice("PI_CODING_AGENT_DIR=".length);
           stagedRoot = dirname(agent);
+          expect(dirname(stagedRoot)).toBe(state);
+          expect(existsSync(stale)).toBe(false);
+          expect(existsSync(live)).toBe(true);
+          expect(lstatSync(link).isSymbolicLink()).toBe(true);
           bearer = join(stagedRoot, "bearer", "token.json");
           const emptyAuth = join(agent, "auth.json");
           expect(statSync(emptyAuth).size).toBe(3);
@@ -1823,8 +1842,14 @@ fi
           }
           return spawn("/bin/sh", ["-c", 'while [ ! -f "$1" ]; do sleep .01; done', "sh", finished]);
         },
-        async waitForRefresh(signal) {
+        async waitForRefresh(signal, delayMs) {
           if (rotations++ === 0) return;
+          if (transient && rotations === 2) {
+            expect(delayMs).toBe(5_000);
+            expect(statSync(bearer).size).toBe("synthetic-first".length);
+            return;
+          }
+          if (transient) expect(delayMs).toBe(5 * 60_000);
           expect(statSync(bearer).size).toBe("synthetic-second-access".length);
           writeFileSync(finished, "");
           await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
