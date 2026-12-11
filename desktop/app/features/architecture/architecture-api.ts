@@ -32,6 +32,9 @@ export type ArchitectureMapRead =
   | ArchitectureMapUnavailableV1
   | { readonly state: "unavailable"; readonly reason: "unreachable" };
 
+/** While the server reads `architecture_map_pending`, each view of the map reads it again after this delay. */
+export const ARCHITECTURE_MAP_PENDING_RETRY_MS = 4000;
+
 export type ArchitectureMapReader = (
   origin: string,
   repositoryId: string,

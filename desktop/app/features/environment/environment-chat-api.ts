@@ -25,6 +25,8 @@ const MESSAGES_PATH = "/api/v1/environment/chat/messages";
 const SESSION_PATH = "/api/v1/environment/chat";
 /** The view poll interval while a turn or its recheck runs. */
 export const ENVIRONMENT_CHAT_POLL_MS = 1000;
+/** The delay before the next read after the operator server could not be reached. */
+export const ENVIRONMENT_CHAT_RETRY_MS = 3000;
 
 export interface EnvironmentChatMessagePost {
   readonly request_id: string;
@@ -201,6 +203,10 @@ export function createEnvironmentChat(
     void ports.read(sid, ctrl.signal).then(
       (answer) => {
         if (ctrl.signal.aborted || gen !== generation) return;
+        if (answer.state === "unreachable") {
+          unreachable(sid);
+          return;
+        }
         batch(() => {
           view.set(answer);
           if (answer.state === "ok") rechecks.set(environmentChatRechecks(answer.view));
@@ -210,9 +216,17 @@ export function createEnvironmentChat(
         }
       },
       () => {
-        if (!ctrl.signal.aborted && gen === generation) view.set({ state: "unreachable" });
+        if (!ctrl.signal.aborted && gen === generation) unreachable(sid);
       },
     );
+  };
+
+  // A read that could not reach the server is a pause, not an end: the last
+  // transcript stays in view, with its Abort button, and the read runs again.
+  // A refused or unreadable answer replaces the view and ends the polling.
+  const unreachable = (sid: string) => {
+    if (view()?.state !== "ok") view.set({ state: "unreachable" });
+    pollTimer = setTimeout(() => readNow(sid), ENVIRONMENT_CHAT_RETRY_MS);
   };
 
   const setDraft = (text: string) => {

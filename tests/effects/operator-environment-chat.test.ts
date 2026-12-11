@@ -18,6 +18,7 @@ import {
   environmentRecheckState,
   environmentRepairPlan,
   environmentRepairPrefill,
+  mergeEnvironmentDocKeys,
   placeEnvironmentDoc,
   publicEnvironmentChatText,
   type EnvironmentChatToolV1,
@@ -29,7 +30,7 @@ import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../src/core/setup/decode';
 import type { SetupCheck, SetupSnapshotV2 } from '../../src/core/setup/types';
 import type { EnvironmentChatRuntimePort } from '../../src/effects/operator/environment-chat-host';
-import { environmentChatTools, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from '../../src/effects/operator/environment-chat-tools';
+import { environmentChatTools, slashPath, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from '../../src/effects/operator/environment-chat-tools';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { operatorAuditPath } from '../../src/effects/operator/write-audit';
 import { seedGlobalPackageFixture } from '../helpers/install-ownership';
@@ -170,6 +171,46 @@ describe('environment chat doc whitelist', () => {
     expect(place('~/.repo-harness/repos/x/notes.md', { code_roots: [`${home}/.repo-harness/repos`] })).toEqual({ ok: false, code: 'code_repository' });
   });
 
+  test('reads a Windows home in / form: the host turns native separators into /', () => {
+    expect(slashPath('C:\\Users\\someone\\.claude\\settings.json', '\\')).toBe('C:/Users/someone/.claude/settings.json');
+    expect(slashPath('/home/someone/a\\b', '/')).toBe('/home/someone/a\\b');
+    const windows = 'C:/Users/someone';
+    const at = (requested: string, resolved: string) => placeEnvironmentDoc({ home: windows, requested, resolved, code_roots: [], in_git_work_tree: false });
+    expect(at('~/.claude/settings.json', `${windows}/.claude/settings.json`)).toMatchObject({ ok: true, display: '~/.claude/settings.json', relative: '.claude/settings.json' });
+    expect(at(`${windows}/.claude/skills/a/SKILL.md`, `${windows}/.claude/skills/a/SKILL.md`)).toMatchObject({ ok: true, display: '~/.claude/skills/a/SKILL.md' });
+    expect(at('D:/tools/settings.json', 'D:/tools/settings.json')).toEqual({ ok: false, code: 'outside_whitelist' });
+    expect(at('~/.claude/settings.json', 'D:/elsewhere/settings.json')).toEqual({ ok: false, code: 'outside_whitelist' });
+    expect(placeEnvironmentDoc({ home: 'C:/Users/someone', requested: '~/.claude/skills/a/SKILL.md', resolved: 'C:/Users/someone/.claude/skills/a/SKILL.md', code_roots: ['C:/Users/someone/.claude/skills'], in_git_work_tree: false }))
+      .toEqual({ ok: false, code: 'code_repository' });
+    expect(placeEnvironmentDoc({ home: 'Users/someone', requested: '~/.claude/settings.json', resolved: 'Users/someone/.claude/settings.json', code_roots: [], in_git_work_tree: false }))
+      .toEqual({ ok: false, code: 'path_invalid' });
+  });
+
+  test('a key update keeps every other key on disk; only hooks may change in claude settings', () => {
+    const settings = ENVIRONMENT_DOC_ZONES.find(zone => zone.id === 'claude_settings')!;
+    const before = JSON.stringify({ env: { MY_TOOL: '/opt/tools/helper' }, permissions: { allow: ['Read'] }, hooks: {} }, null, 4);
+    const hooks = { Stop: [{ hooks: [{ type: 'command', command: 'repo-harness-hook stop' }] }] };
+    const merged = mergeEnvironmentDocKeys(settings, before, { hooks });
+    expect(merged).toEqual({ ok: true, content: `${JSON.stringify({ env: { MY_TOOL: '/opt/tools/helper' }, permissions: { allow: ['Read'] }, hooks }, null, 4)}\n` });
+    expect(mergeEnvironmentDocKeys(settings, null, { hooks })).toEqual({ ok: true, content: `${JSON.stringify({ hooks }, null, 2)}\n` });
+    expect(mergeEnvironmentDocKeys(settings, before, { permissions: { allow: ['Bash'] } })).toEqual({ ok: false, code: 'json_key_not_allowed' });
+    expect(mergeEnvironmentDocKeys(settings, before, { hooks, env: {} })).toEqual({ ok: false, code: 'json_key_not_allowed' });
+    expect(mergeEnvironmentDocKeys(settings, before, {})).toEqual({ ok: false, code: 'json_invalid' });
+    expect(mergeEnvironmentDocKeys(settings, before, [hooks])).toEqual({ ok: false, code: 'json_invalid' });
+    expect(mergeEnvironmentDocKeys(settings, 'not json', { hooks })).toEqual({ ok: false, code: 'json_invalid' });
+    expect(mergeEnvironmentDocKeys(settings, before, { hooks: { Stop: [{ hooks: [{ type: 'command', command: '[private path] stop' }] }] } })).toEqual({ ok: false, code: 'content_has_redaction' });
+    const skills = ENVIRONMENT_DOC_ZONES.find(zone => zone.id === 'claude_skills')!;
+    expect(mergeEnvironmentDocKeys(skills, null, { hooks })).toEqual({ ok: false, code: 'json_key_not_allowed' });
+  });
+
+  test('a write may not add a read mask to the file', () => {
+    const skills = ENVIRONMENT_DOC_ZONES.find(zone => zone.id === 'claude_skills')!;
+    expect(checkEnvironmentDocContent(skills, null, 'run [private path]/helper')).toBe('content_has_redaction');
+    expect(checkEnvironmentDocContent(skills, null, 'token [withheld]')).toBe('content_has_redaction');
+    expect(checkEnvironmentDocContent(skills, null, 'key sk-[REDACTED]')).toBe('content_has_redaction');
+    expect(checkEnvironmentDocContent(skills, 'see [private path] in the docs', 'see [private path] in the docs, updated')).toBeNull();
+  });
+
   test('claude settings may change only hooks; secrets are a hard boundary', () => {
     const settings = ENVIRONMENT_DOC_ZONES.find(zone => zone.id === 'claude_settings')!;
     const before = JSON.stringify({ permissions: { allow: ['Read'] }, hooks: {} });
@@ -239,6 +280,25 @@ describe('environment chat served tools', () => {
     expect(existsSync(join(home, '.codex', 'hooks.json'))).toBe(false);
     expect(turn.entries.map(entry => entry.refusal)).toEqual(['outside_whitelist', 'json_key_not_allowed', 'outside_whitelist', 'code_repository']);
     expect(JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'))).toEqual({ permissions: { allow: ['Read'] } });
+  });
+
+  test('updates hooks in settings that hold a path outside home, and keeps that path on disk', async () => {
+    const { home, turn, tools } = setup();
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(join(home, '.claude', 'settings.json'), JSON.stringify({ env: { MY_TOOL: '/opt/tools/helper' }, hooks: {} }));
+    const read = JSON.parse((await call(tools, 'read_config_file', { path: '~/.claude/settings.json' })).text) as { content: string };
+    expect(read.content).toContain('[private path]');
+    const hooks = { Stop: [{ hooks: [{ type: 'command', command: 'repo-harness-hook stop' }] }] };
+    const masked = { ...JSON.parse(read.content) as Record<string, unknown>, hooks };
+    expect((await call(tools, 'write_config_file', { path: '~/.claude/settings.json', content: JSON.stringify(masked) })).error).toBe(true);
+    expect(await call(tools, 'update_config_keys', { path: '~/.claude/settings.json', values: { hooks } })).toEqual({ text: JSON.stringify({ path: '~/.claude/settings.json', written: true }), error: false });
+    expect(JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'))).toEqual({ env: { MY_TOOL: '/opt/tools/helper' }, hooks });
+    expect(readdirSync(join(home, '.repo-harness', 'operator', 'backups')).filter(name => name.endsWith('.bak'))).toHaveLength(1);
+    expect(turn.entries.filter(entry => entry.category === 'write').map(entry => [entry.name, entry.refusal])).toEqual([
+      ['write_config_file', 'content_has_redaction'], ['update_config_keys', null],
+    ]);
+    expect((await call(tools, 'update_config_keys', { path: '~/.claude/settings.json', values: { permissions: { allow: ['Bash(*)'] } } })).error).toBe(true);
+    expect(JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'))).toEqual({ env: { MY_TOOL: '/opt/tools/helper' }, hooks });
   });
 
   test('refuses a write under a registered repository', async () => {

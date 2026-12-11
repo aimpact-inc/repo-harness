@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 import type { HostTool } from '@botiverse/oar';
@@ -8,10 +8,12 @@ import {
   checkEnvironmentDocContent,
   ENVIRONMENT_DOC_CONTENT_MAX_BYTES,
   environmentRepairPlan,
+  mergeEnvironmentDocKeys,
   placeEnvironmentDoc,
   publicEnvironmentChatText,
   type EnvironmentChatToolCategory,
   type EnvironmentChatToolV1,
+  type EnvironmentDocZone,
 } from '../../core/operator/environment-chat';
 import type { SetupSnapshotV2 } from '../../core/setup/types';
 import { publishFileByRename } from '../atomic-append';
@@ -19,7 +21,7 @@ import { publishFileByRename } from '../atomic-append';
 /**
  * The served rh tools of one environment chat session (G40). They are the only
  * tools the runtime has: the setup check, the setup repair actions, and the
- * read and write of whitelisted config files. Credentials, login, permissions
+ * read, write and key update of whitelisted config files. Credentials, login, permissions
  * and deletion are a hard boundary: a call that needs one gets the command for
  * the user, never an action. Each call lands in the ledger of the turn that
  * runs, so the view shows what the agent did without raw arguments.
@@ -75,10 +77,15 @@ function resolvedPath(absolute: string): string {
   while (!existsSync(current)) {
     const parent = dirname(current);
     if (parent === current) return absolute;
-    rest.unshift(current.slice(parent.length + (parent.endsWith('/') ? 0 : 1)));
+    rest.unshift(basename(current));
     current = parent;
   }
   return join(realpathSync(current), ...rest);
+}
+
+/** A native path in the `/` form that the whitelist rule reads: Windows `\\` separators become `/`. */
+export function slashPath(path: string, separator: string = sep): string {
+  return separator === '\\' ? path.replaceAll('\\', '/') : path;
 }
 
 function absoluteOf(home: string, requested: string): string {
@@ -89,16 +96,16 @@ function absoluteOf(home: string, requested: string): string {
 export function placeRequestedDoc(context: Pick<EnvironmentChatToolContext, 'home' | 'ports'>, requested: unknown) {
   if (typeof requested !== 'string') return { ok: false as const, code: 'path_invalid' as const };
   const absolute = absoluteOf(context.home, requested);
-  if (!absolute.startsWith('/')) return { ok: false as const, code: 'path_invalid' as const };
+  if (!isAbsolute(absolute)) return { ok: false as const, code: 'path_invalid' as const };
   const resolved = resolvedPath(resolve(absolute));
   // The git test starts at the nearest existing directory of the target.
   let directory = dirname(resolved);
   while (!existsSync(directory) && dirname(directory) !== directory) directory = dirname(directory);
   return placeEnvironmentDoc({
-    home: realpathSync(context.home),
-    requested: requested.startsWith('~/') ? requested : resolve(requested),
-    resolved,
-    code_roots: context.ports.code_roots(),
+    home: slashPath(realpathSync(context.home)),
+    requested: requested.startsWith('~/') ? requested : slashPath(resolve(requested)),
+    resolved: slashPath(resolved),
+    code_roots: context.ports.code_roots().map(root => slashPath(root)),
     in_git_work_tree: insideGitWorkTree(directory),
   });
 }
@@ -173,36 +180,57 @@ export function environmentChatTools(context: EnvironmentChatToolContext): reado
     },
   };
 
-  const writeConfig: HostTool = {
-    name: 'write_config_file',
-    description: 'Writes the whole content of one whitelisted config file under the home directory (`~/...`). It never deletes a file, never writes in a code repository and never writes a secret. In `~/.claude/settings.json` only the `hooks` key may change.',
-    inputSchema: OBJECT({ path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']),
-    handler: (input) => {
-      const refuse = (code: string, file: string | null = null) => {
-        note('write', 'write_config_file', 'refused', file, code);
-        return { content: [{ type: 'text' as const, text: reply({ refused: code }) }], isError: true };
-      };
-      if (context.turn() === null) return refuse('no_active_turn');
-      if (typeof input.content !== 'string') return refuse('content_invalid');
-      if (Buffer.byteLength(input.content) > ENVIRONMENT_DOC_CONTENT_MAX_BYTES) return refuse('content_too_large');
-      const place = placeRequestedDoc(context, input.path);
-      if (!place.ok) return refuse(place.code);
-      const target = join(realpathSync(context.home), place.relative);
-      let before: string | null;
-      try { before = readExisting(target); } catch { return refuse('not_a_file', place.display); }
-      const content = checkEnvironmentDocContent(place.zone, before, input.content);
-      if (content !== null) return refuse(content, place.display);
-      if (before !== null) {
-        // The old file stays restorable: a copy goes to the session's private backup directory first.
-        mkdirSync(context.backup_dir, { recursive: true, mode: 0o700 });
-        publishFileByRename(join(context.backup_dir, `${randomUUID()}.bak`), Buffer.from(before), join(context.backup_dir, `.${randomUUID()}.tmp`));
-      }
-      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
-      publishFileByRename(target, Buffer.from(input.content), join(dirname(target), `.rh-environment-${randomUUID()}.tmp`));
-      note('write', 'write_config_file', 'ok', place.display);
-      return reply({ path: place.display, written: true });
-    },
+  /**
+   * One write of a whitelisted file: the place rule, the content rule, a backup
+   * of the old file, then an atomic rename. `contentOf` makes the new content
+   * from the old file, or names the refusal.
+   */
+  const writeDoc = (
+    name: string,
+    path: unknown,
+    contentOf: (zone: EnvironmentDocZone, before: string | null) => { readonly ok: true; readonly content: string } | { readonly ok: false; readonly code: string },
+  ) => {
+    const refuse = (code: string, file: string | null = null) => {
+      note('write', name, 'refused', file, code);
+      return { content: [{ type: 'text' as const, text: reply({ refused: code }) }], isError: true };
+    };
+    if (context.turn() === null) return refuse('no_active_turn');
+    const place = placeRequestedDoc(context, path);
+    if (!place.ok) return refuse(place.code);
+    const target = join(realpathSync(context.home), place.relative);
+    let before: string | null;
+    try { before = readExisting(target); } catch { return refuse('not_a_file', place.display); }
+    const next = contentOf(place.zone, before);
+    if (!next.ok) return refuse(next.code, place.display);
+    if (before !== null) {
+      // The old file stays restorable: a copy goes to the session's private backup directory first.
+      mkdirSync(context.backup_dir, { recursive: true, mode: 0o700 });
+      publishFileByRename(join(context.backup_dir, `${randomUUID()}.bak`), Buffer.from(before), join(context.backup_dir, `.${randomUUID()}.tmp`));
+    }
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    publishFileByRename(target, Buffer.from(next.content), join(dirname(target), `.rh-environment-${randomUUID()}.tmp`));
+    note('write', name, 'ok', place.display);
+    return reply({ path: place.display, written: true });
   };
 
-  return Object.freeze([setupCheck, runRepair, readConfig, writeConfig]);
+  const writeConfig: HostTool = {
+    name: 'write_config_file',
+    description: 'Writes the whole content of one whitelisted config file under the home directory (`~/...`). It never deletes a file, never writes in a code repository and never writes a secret or a read mask such as `[private path]`. For `~/.claude/settings.json` use update_config_keys.',
+    inputSchema: OBJECT({ path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']),
+    handler: (input) => writeDoc('write_config_file', input.path, (zone, before) => {
+      if (typeof input.content !== 'string') return { ok: false, code: 'content_invalid' };
+      if (Buffer.byteLength(input.content) > ENVIRONMENT_DOC_CONTENT_MAX_BYTES) return { ok: false, code: 'content_too_large' };
+      const refusal = checkEnvironmentDocContent(zone, before, input.content);
+      return refusal === null ? { ok: true, content: input.content } : { ok: false, code: refusal };
+    }),
+  };
+
+  const updateConfigKeys: HostTool = {
+    name: 'update_config_keys',
+    description: 'Replaces only the named top-level keys of one whitelisted JSON config file under the home directory (`~/...`) and keeps every other key as it is on disk. In `~/.claude/settings.json` only `hooks` may change. Send the whole new value of each key, without read masks such as `[private path]`.',
+    inputSchema: OBJECT({ path: { type: 'string' }, values: { type: 'object' } }, ['path', 'values']),
+    handler: (input) => writeDoc('update_config_keys', input.path, (zone, before) => mergeEnvironmentDocKeys(zone, before, input.values)),
+  };
+
+  return Object.freeze([setupCheck, runRepair, readConfig, writeConfig, updateConfigKeys]);
 }

@@ -228,9 +228,16 @@ function segments(relative: string): readonly string[] | null {
   return parts.every(part => part.length > 0 && part !== '.' && part !== '..' && !part.includes('\\')) ? parts : null;
 }
 
+// An absolute path in `/` form: POSIX `/...` or a Windows drive `C:/...`. The host turns native `\\` separators into `/` first.
+const SLASH_ABSOLUTE = /^(?:\/|[A-Za-z]:\/)/u;
+
+function isSlashAbsolute(path: string): boolean {
+  return SLASH_ABSOLUTE.test(path);
+}
+
 /**
  * Where one requested path falls. `requested` is the agent's path: `~/...` or
- * an absolute path. `resolved` is the real absolute path that the host found
+ * an absolute path. Every path is in `/` form, also on Windows. `resolved` is the real absolute path that the host found
  * after it resolved every link; both must name the same home-relative place.
  * `code_roots` are the registered repositories and `in_git_work_tree` says
  * whether git finds a work tree at the file's directory. A code repository
@@ -244,7 +251,7 @@ export function placeEnvironmentDoc(input: {
   readonly in_git_work_tree: boolean;
 }): EnvironmentDocPlace {
   const home = input.home.replace(/\/+$/u, '');
-  if (!home.startsWith('/') || input.requested.length === 0 || input.requested.length > ENVIRONMENT_DOC_PATH_MAX_CHARS
+  if (!isSlashAbsolute(home) || input.requested.length === 0 || input.requested.length > ENVIRONMENT_DOC_PATH_MAX_CHARS
     || CONTROL.test(input.requested)) return { ok: false, code: 'path_invalid' };
   const relativeOf = (path: string): string | null => {
     if (path.startsWith('~/')) return path.slice(2);
@@ -253,7 +260,7 @@ export function placeEnvironmentDoc(input: {
   };
   const requested = relativeOf(input.requested);
   const resolved = relativeOf(input.resolved);
-  if (requested === null) return input.requested.startsWith('/') || input.requested.startsWith('~') ? { ok: false, code: 'outside_whitelist' } : { ok: false, code: 'path_invalid' };
+  if (requested === null) return isSlashAbsolute(input.requested) || input.requested.startsWith('~') ? { ok: false, code: 'outside_whitelist' } : { ok: false, code: 'path_invalid' };
   const parts = segments(requested);
   if (parts === null) return { ok: false, code: 'path_invalid' };
   // A link that leaves the requested place is outside the whitelist, wherever it points.
@@ -293,18 +300,29 @@ function jsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
-export type EnvironmentDocContentRefusal = 'content_too_large' | 'content_has_secret' | 'existing_has_secret' | 'json_invalid' | 'json_key_not_allowed';
+export type EnvironmentDocContentRefusal =
+  | 'content_too_large'
+  | 'content_has_secret'
+  | 'existing_has_secret'
+  | 'content_has_redaction'
+  | 'json_invalid'
+  | 'json_key_not_allowed';
+
+// The masks that a read puts in place of a path or a secret. A write that adds one would put the mask on disk.
+const REDACTION_MARKS = Object.freeze([PRIVATE_PATH, ENVIRONMENT_CHAT_WITHHELD, 'REDACTED]']);
 
 /**
  * The content rule of one write. Credentials are a hard boundary: new content
  * that holds a secret is refused, and so is a file that already holds one,
- * because a rewrite could move or drop it. A JSON zone with `json_keys` may
- * change only those top-level keys.
+ * because a rewrite could move or drop it. New content may not add a read
+ * mask (`[private path]`, `[withheld]`, `[REDACTED]`). A JSON zone with
+ * `json_keys` may change only those top-level keys.
  */
 export function checkEnvironmentDocContent(zone: EnvironmentDocZone, before: string | null, after: string): EnvironmentDocContentRefusal | null {
   if (new TextEncoder().encode(after).length > ENVIRONMENT_DOC_CONTENT_MAX_BYTES) return 'content_too_large';
   if (hasUnredactedSecret(after)) return 'content_has_secret';
   if (before !== null && hasUnredactedSecret(before)) return 'existing_has_secret';
+  if (REDACTION_MARKS.some(mark => after.includes(mark) && !(before ?? '').includes(mark))) return 'content_has_redaction';
   if (zone.json_keys === null) return null;
   const next = jsonObject(after);
   const previous = before === null ? {} : jsonObject(before);
@@ -315,6 +333,30 @@ export function checkEnvironmentDocContent(zone: EnvironmentDocZone, before: str
     if (Object.hasOwn(previous, key) !== Object.hasOwn(next, key) || !sameJson(previous[key], next[key])) return 'json_key_not_allowed';
   }
   return null;
+}
+
+/**
+ * The content of a key update in a JSON zone with `json_keys`: the file on disk
+ * with the given top-level keys replaced and every other key kept as it is.
+ * The agent never sends the other keys, so a value that a read masked stays
+ * on disk unchanged. The result passes the same content rule as a whole write.
+ */
+export function mergeEnvironmentDocKeys(
+  zone: EnvironmentDocZone,
+  before: string | null,
+  values: unknown,
+): { readonly ok: true; readonly content: string } | { readonly ok: false; readonly code: EnvironmentDocContentRefusal } {
+  if (zone.json_keys === null) return { ok: false, code: 'json_key_not_allowed' };
+  if (typeof values !== 'object' || values === null || Array.isArray(values) || Object.keys(values).length === 0) return { ok: false, code: 'json_invalid' };
+  const allowed = zone.json_keys;
+  if (Object.keys(values).some(key => !allowed.includes(key))) return { ok: false, code: 'json_key_not_allowed' };
+  const previous = before === null ? {} : jsonObject(before);
+  if (previous === null) return { ok: false, code: 'json_invalid' };
+  // The file keeps its own indent; a new file takes two spaces.
+  const indent = /\n([ \t]+)"/u.exec(before ?? '')?.[1] ?? '  ';
+  const content = `${JSON.stringify({ ...previous, ...values }, null, indent)}\n`;
+  const refusal = checkEnvironmentDocContent(zone, before, content);
+  return refusal === null ? { ok: true, content } : { ok: false, code: refusal };
 }
 
 // ---------------------------------------------------------------------------
@@ -397,6 +439,7 @@ export const ENVIRONMENT_CHAT_TOOLS: Readonly<Record<string, EnvironmentChatTool
   run_repair_action: 'repair',
   read_config_file: 'read',
   write_config_file: 'write',
+  update_config_keys: 'write',
 });
 
 const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/u;
