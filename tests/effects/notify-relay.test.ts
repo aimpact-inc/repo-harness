@@ -58,7 +58,7 @@ const snapshot = (...terminals: HcTerminal[]): HcStreamItem => ({ type: 'snapsho
 
 // Measure per-call synchronous CPU time on POSIX (ignoring OS preemption under parallel CI jobs)
 // and wall time on Windows (where GetProcessTimes ticks at 15.6 ms and CI runs sequentially).
-function measureSyncCallMs(fn: () => void, minSampleMs = 5): number {
+function measureSyncCallMs(fn: () => void, minSampleMs = 4): number {
   const wallStart = performance.now();
   if (process.platform === 'win32') {
     let calls = 0;
@@ -81,9 +81,10 @@ function measureSyncCallMs(fn: () => void, minSampleMs = 5): number {
 }
 
 // Compare 4x vs 1x input cost (~4x linear vs ~16x quadratic) while keeping the large input at the
-// original 64-240 KiB size (below JSC's >=384 KiB regex mode-switch cliff). Alternating pairs and
-// taking the fastest sample of each side cancel transient JIT/GC/background-thread spikes.
+// original 64-240 KiB size (below JSC's >=384 KiB regex mode-switch cliff). Two small warm-ups let
+// JSC tier up before sampling; alternating pairs and min-sampling cancel transient spikes.
 function assertLinearRedactionScaling(label: string, runSmall: () => void, runLarge: () => void): void {
+  runSmall();
   runSmall();
   const start = performance.now();
   let fastestSmall = Infinity;
@@ -1038,8 +1039,30 @@ describe('notify relay', () => {
         mkdirSync(join(webhookOnlyHome, 'herdr'), { recursive: true, mode: 0o700 });
         writeFileSync(notifyConfigPath(linearEnv), `WEBHOOK_URL='https://bot.example/routine'\nWEBHOOK_KEY='linear-key'\n`, { mode: 0o600 });
         const okSend = (async () => new Response('{"ok":true}', { status: 200 })) as unknown as typeof fetch;
+        const noSend = (() => {
+          throw new Error('delivery must stay outside the synchronous redaction timer');
+        }) as unknown as typeof fetch;
         const ciQuotedOpts = { caseInsensitiveKeys: true, allowQuotedKeys: true } as const;
         const proseOpts = { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true } as const;
+        // Exercise postNotifyEventDetailed's synchronous pre-await redaction pipeline
+        // (exact-secret replacement, replaceSecrets, bare-userinfo URL scrubbing, prose
+        // assignment redaction, and high-entropy stage) with webhook delivery skipped.
+        const runNotifyRedactorSync = (input: string) => {
+          let syncRedactionCompleted = false;
+          void postNotifyEventDetailed(linearEnv, {
+            repository: 'repo-harness',
+            kind: 'owner.digest',
+            data: { slot: '2026-12-03@18:00', item_count: 1, text: input },
+            get text() {
+              syncRedactionCompleted = true;
+              return input;
+            },
+            skip_channels: ['webhook'],
+          }, noSend);
+          if (!syncRedactionCompleted) {
+            throw new Error('postNotifyEventDetailed redaction did not finish synchronously before delivery');
+          }
+        };
         for (const { label, fullCount, build } of [
           { label: 'dashes', fullCount: 65536, build: (n: number) => '-'.repeat(n) },
           { label: 'letters', fullCount: 65536, build: (n: number) => 'a'.repeat(n) },
@@ -1066,17 +1089,17 @@ describe('notify relay', () => {
         ]) {
           const smallPayload = build(Math.floor(fullCount / 4));
           const payload = build(fullCount);
-          const runSyncRedaction = (input: string) => {
-            containsSecret(input);
-            redactSecretAssignments(input);
-            redactSecretAssignments(input, ciQuotedOpts);
-            redactSecretAssignments(input, proseOpts);
-          };
           expect(containsSecret(payload)).toBe(false);
           expect(redactSecretAssignments(payload)).toBe(payload);
           expect(redactSecretAssignments(payload, ciQuotedOpts)).toBe(payload);
           expect(redactSecretAssignments(payload, proseOpts)).toBe(payload);
-          assertLinearRedactionScaling(label, () => runSyncRedaction(smallPayload), () => runSyncRedaction(payload));
+          expect(replaceSecrets(payload)).toBe(payload);
+          assertLinearRedactionScaling(`${label} [containsSecret]`, () => { containsSecret(smallPayload); }, () => { containsSecret(payload); });
+          assertLinearRedactionScaling(`${label} [redactSecretAssignments/default]`, () => { redactSecretAssignments(smallPayload); }, () => { redactSecretAssignments(payload); });
+          assertLinearRedactionScaling(`${label} [redactSecretAssignments/ci-quoted]`, () => { redactSecretAssignments(smallPayload, ciQuotedOpts); }, () => { redactSecretAssignments(payload, ciQuotedOpts); });
+          assertLinearRedactionScaling(`${label} [redactSecretAssignments/prose]`, () => { redactSecretAssignments(smallPayload, proseOpts); }, () => { redactSecretAssignments(payload, proseOpts); });
+          assertLinearRedactionScaling(`${label} [replaceSecrets]`, () => { replaceSecrets(smallPayload); }, () => { replaceSecrets(payload); });
+          assertLinearRedactionScaling(`${label} [notify-redactor]`, () => { runNotifyRedactorSync(smallPayload); }, () => { runNotifyRedactorSync(payload); });
           const linearRes = await postNotifyEventDetailed(linearEnv, {
             repository: 'repo-harness',
             kind: 'owner.digest',
@@ -1586,9 +1609,14 @@ describe('notify relay', () => {
       const smallStress = build(Math.floor(fullCount / 4));
       const stress = build(fullCount);
       assertLinearRedactionScaling(
-        label,
-        () => { redactSecretAssignments(smallStress, prose); replaceSecrets(smallStress); },
-        () => { redactSecretAssignments(stress, prose); replaceSecrets(stress); },
+        `${label} [redactSecretAssignments/prose]`,
+        () => { redactSecretAssignments(smallStress, prose); },
+        () => { redactSecretAssignments(stress, prose); },
+      );
+      assertLinearRedactionScaling(
+        `${label} [replaceSecrets]`,
+        () => { replaceSecrets(smallStress); },
+        () => { replaceSecrets(stress); },
       );
     }
   });
