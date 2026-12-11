@@ -10,7 +10,7 @@ import {
   parseAutopilotCadenceMinutes,
   type AutopilotParkedItemV1,
 } from '../../core/board/autopilot';
-import type { BoardHostPortsV1 } from '../../core/board/board-snapshot/board';
+import type { BoardHostPortsV1 } from '../../core/board/board-contract';
 import {
   OwnerInboxError,
   assertOwnerDigestNowAllowed,
@@ -31,7 +31,7 @@ import {
 } from '../../effects/board/attention-inbox/advisor-timer-shared';
 import { readAutopilotState, readLastBoardDispatchAt, startAutopilot, stopAutopilot } from '../../effects/board/seats-dispatch/autopilot-store';
 import { BoardCollectError } from '../../effects/board/collect-gh';
-import { readLocalRepositoryId } from '../../effects/board/board-snapshot/collect-github';
+import { readLocalRepositoryId } from '../../effects/board/github-reads';
 import {
   collectOwnerInbox,
   formatOwnerDigestResultText,

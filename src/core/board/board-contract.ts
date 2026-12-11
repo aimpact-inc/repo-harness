@@ -14,7 +14,6 @@ import {
 import type { BoardTier } from './tier';
 
 export const ACCEPTANCE_RECORD_HEADER = 'repo-harness acceptance record';
-export type { BoardTier };
 
 /** One required status context of the base protection and the state of its newest check run on the head. */
 export interface BoardRequiredContextV1 {

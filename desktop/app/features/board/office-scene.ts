@@ -1,5 +1,5 @@
 import type { AdvisorBossCommand } from '@rh/core/board/seats-dispatch/advisor-boss-commands';
-import type { BoardAcceptanceMergeV1 } from '@rh/core/board/board-snapshot/board';
+import type { BoardAcceptanceMergeV1 } from '@rh/core/board/board-contract';
 import type { DeskState } from '@rh/core/board/seats-dispatch/desk';
 import {
   agentBody, agentPalette, BOSS, BOSS_PALETTE, CARROT, CARROT_PALETTE, miniAgent, SHADE_DARK, SHADE_LIGHT, SHADE_SUN, textWidth,

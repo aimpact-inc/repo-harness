@@ -7,7 +7,7 @@ import {
   BoardPostFieldsError, BoardPostSupersedesError, advisorPlanCommentUrls, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, BOARD_POST_KINDS,
 } from '../src/core/board/attention-inbox/post';
 import { decodePlanBlock, PLAN_COMMENT_HEADER } from '../src/core/board/plan-block';
-import { isAutopilotParkReleased, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, parseHoldDurationMs, parseMergeHoldRelease, readMergeHold, renderMergeHoldComment } from '../src/core/board/acceptance-gate/merge';
+import { isAutopilotParkReleased, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, parseHoldDurationMs, parseMergeHoldRelease, readMergeHold, renderMergeHoldComment } from '../src/core/board/merge-hold';
 import { RELEASE_SET_GO_HEADER } from '../src/core/board/attention-inbox/owner-inbox';
 import { protocolComments } from '../src/core/board/protocol-comments';
 import {
@@ -25,7 +25,7 @@ import {
 } from '../src/core/board/source';
 import * as collectModule from '../src/effects/board/collect';
 import { BoardCollectError } from '../src/effects/board/collect-gh';
-import type { BoardV1 } from '../src/core/board/board-snapshot/board';
+import type { BoardV1 } from '../src/core/board/board-contract';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/board-snapshot/parents';
 import { gitHubPostPorts, runBoardPost, type BoardPostPorts } from '../src/effects/board/attention-inbox/post';
 import { TRIAGE_MANIFEST_SCHEMA_VERSION } from '../src/core/board/attention-inbox/triage-apply';

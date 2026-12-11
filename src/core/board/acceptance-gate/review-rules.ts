@@ -34,7 +34,6 @@ import {
   type BoardGatekeeperReviewV1,
   type BoardPullRequestTierEvidenceV1,
   type BoardRequiredCheckV1,
-  type BoardRequiredContextV1,
   type BoardRequiredContextsV1,
   type BoardReviewEvidenceV1,
   type BoardReviewRecordsV1,
@@ -42,20 +41,6 @@ import {
   type BoardWriterFamily,
   type CarryHopDeltaFilesV1,
 } from '../board-contract';
-export {
-  ACCEPTANCE_RECORD_HEADER,
-  type BoardAcceptanceV1,
-  type BoardGatekeeperReviewV1,
-  type BoardPullRequestTierEvidenceV1,
-  type BoardRequiredCheckV1,
-  type BoardRequiredContextV1,
-  type BoardRequiredContextsV1,
-  type BoardReviewEvidenceV1,
-  type BoardReviewRecordsV1,
-  type BoardSecondReviewV1,
-  type BoardWriterFamily,
-  type CarryHopDeltaFilesV1,
-};
 
 export const DRAFT_FAST_CHECK_NAMES = Object.freeze([
   'Select test coverage',

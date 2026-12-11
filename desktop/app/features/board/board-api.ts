@@ -4,13 +4,8 @@ import {
   type BoardAttentionV1,
   type BoardFindingV1,
 } from "@rh/core/board/attention";
-import {
-  decodeBoard,
-  type BoardItemV1,
-  type BoardPullRequestV1,
-  type BoardTerminalV1,
-  type BoardV1,
-} from "@rh/core/board/board-snapshot/board";
+import { decodeBoard } from "@rh/core/board/board-snapshot/board";
+import { type BoardItemV1, type BoardPullRequestV1, type BoardTerminalV1, type BoardV1 } from "@rh/core/board/board-contract";
 import {
   decodeBoardParents,
   decodeBoardSeats,

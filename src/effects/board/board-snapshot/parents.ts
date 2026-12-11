@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { BoardHostPortsV1 } from '../../../core/board/board-snapshot/board';
+import type { BoardHostPortsV1 } from '../../../core/board/board-contract';
 import { projectBoardParents, type BoardParentsV1 } from '../../../core/board/board-snapshot/parents';
 import { decodeOpenIssuesRead, decodeRestRepository, type BoardOpenIssuesReadV1, type BoardOpenIssueSummaryV1 } from '../../../core/board/source';
 import type { ProviderJsonValue } from '../../publication/merge-readiness-transport';

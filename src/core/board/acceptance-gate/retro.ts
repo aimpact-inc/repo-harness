@@ -4,7 +4,7 @@
  * IDs, SHAs, durations, counts, check and model names of a fixed shape and validated transcript paths only; no URL and no comment text.
  * A metric with no source on the reads is `unavailable` with a reason code, never an estimate.
  */
-import { ACCEPTANCE_RECORD_HEADER } from './review-rules';
+import { ACCEPTANCE_RECORD_HEADER } from '../board-contract';
 import { REVIEW_START_HEADER } from './review';
 import { commentId, parseAcceptanceRecord, protocolComments, type BoardPullRequestReadV1 } from '../source';
 

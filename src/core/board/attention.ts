@@ -1,11 +1,10 @@
 import { planIssues, planOrderIssues, planOrderUnits } from './plan-block';
 import { boardMergeDecisions, planSkipReason, prHasCommentHold } from './acceptance-gate/merge';
-import type { BoardItemV1, BoardPullRequestV1, BoardSeatProbeV1, BoardTerminalV1, BoardV1 } from './board-snapshot/board';
+import type { BoardItemV1, BoardPullRequestV1, BoardSeatProbeV1, BoardTerminalV1, BoardV1 } from './board-contract';
 import { ADVISOR_SEAT } from './seats-dispatch/advisor-seat';
 import { A12_NO_PR_MS, STALLED_WORKING_MS } from './attention-constants';
 import { moduleOf } from './seats-dispatch/cluster';
 import { REVIEW_SEATS, STAGE_SEATS, hcStatusClass, isA22ObservedSeat, isTaskSeat, liveSeats, seatItem, seatPullRequest } from './seats-dispatch/desk';
-export { A12_NO_PR_MS, STALLED_WORKING_MS, isA22ObservedSeat, isTaskSeat };
 import { branchPullRequests } from './pull-requests';
 import { pathHazardHits, pathHighHits } from './acceptance-gate/hazards';
 import { compareHcVersions } from '../terminal/herdr-pin';

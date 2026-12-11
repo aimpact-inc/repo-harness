@@ -146,6 +146,3 @@ export function checkAdvisorTimerSchedule(
   }
   return { ready: true, scheduleKey, cadenceMs };
 }
-
-import { readBoardWorkerCapacity } from '../seats-dispatch/autopilot-store';
-export { readBoardWorkerCapacity };

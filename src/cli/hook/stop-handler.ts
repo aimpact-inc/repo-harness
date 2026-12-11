@@ -9,7 +9,7 @@ import { publishCheckpointFromLedger } from '../../effects/evidence/checkpoint-s
 import type { StateInputCollector } from '../../effects/loop/state-input-collector';
 import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { payloadString, payloadValue, type HookIdentity, type HookPayload } from './hook-input';
-import { A12_NO_PR_MS } from '../../core/board/attention';
+import { A12_NO_PR_MS } from '../../core/board/attention-constants';
 import {
   seatResetDirectory, seatResetIdentity, seatResetReason, workerMeterDirectory, workerMeterIdentity,
   seatResetTranscriptBytes, type InteractiveResetHost, type ResetSeat, type SeatResetIdentity, type WorkerMeterIdentity,

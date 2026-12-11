@@ -1,11 +1,7 @@
 import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from '../board-contract';
 import { planOrderUnits } from '../plan-block';
-import type {
-  BoardBlockerRefV1,
-  blockerKey,
-  planRefusal,
-  reachableOpenBlockers,
-} from './merge';
+import type { planRefusal } from './merge';
+import type { BoardBlockerRefV1, blockerKey, reachableOpenBlockers } from '../merge-hold';
 
 export interface MergeOrderDeps {
   readonly planRefusal: typeof planRefusal;

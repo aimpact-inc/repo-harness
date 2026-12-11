@@ -16,7 +16,7 @@ import { isRecord } from '../../../core/evidence/is-record';
 import { gitSpawnSync } from '../../git/runner';
 import { readAutopilotStateIfGitRepo } from '../seats-dispatch/autopilot-store';
 import { BoardCollectError, readGhJson, type GhCallResult, type GhInput } from '../collect-gh';
-import { readIssueComments } from '../board-snapshot/collect-github';
+import { readIssueComments } from '../github-reads';
 
 const GH_TIMEOUT_MS = 30_000;
 const GH_MAX_BUFFER_BYTES = 10 * 1024 * 1024;

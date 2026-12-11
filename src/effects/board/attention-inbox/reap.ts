@@ -1,7 +1,7 @@
 import { execFile, type ExecFileException } from 'child_process';
 import { lstatSync, readdirSync, realpathSync, type Stats } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'path';
-import type { BoardLiveChildParentsResultV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../../core/board/board-snapshot/board';
+import type { BoardLiveChildParentsResultV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../../core/board/board-contract';
 import {
   BOARD_REAP_KIND,
   evaluateReapSeat,
@@ -25,8 +25,8 @@ import { withoutRepositorySelectingGitEnv } from '../../git/runner';
 import { entries, protectsCwd } from '../../state/coordination-worktree-topology';
 import { commonDirectory, foregroundKeepReason, type MergedPrHeadProof } from '../closeout';
 import { BoardCollectError, GH_MAX_BUFFER_BYTES, type GhAsyncRunner } from '../collect-gh';
-import { readLocalRepositoryIdAsync } from '../board-snapshot/collect-github';
-import { readBoardWorkerCapacity } from './attention-autopilot';
+import { readLocalRepositoryIdAsync } from '../github-reads';
+import { readBoardWorkerCapacity } from '../seats-dispatch/autopilot-store';
 
 export interface BoardReapInput {
   readonly repo_root: string;

@@ -17,7 +17,7 @@ import { effectiveGatekeeper, reviewSeatRoute, seatAccountQuotas } from '../src/
 import { seatLoginShell, type HerdrAppTab, type HerdrSeatPlacement } from '../src/effects/terminal/herdr-app';
 import { HerdrCoreError, type HcTerminal } from '../src/effects/terminal/herdr-core';
 import { RH_LABEL } from '../src/effects/terminal/herdr-labels';
-import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board-snapshot/board';
+import type { BoardPullRequestV1, BoardSeatTerminalReadV1, BoardV1 } from '../src/core/board/board-contract';
 import type { BoardCommentPageV1, BoardCommentV1, BoardPullRequestReadV1 } from '../src/core/board/source';
 import { parseAcceptanceRecord, renderAcceptanceDispositionComment } from '../src/core/board/protocol-comments';
 import { labeledSeatArgv, SeatProviderUnavailableError } from '../src/cli/commands/seats';

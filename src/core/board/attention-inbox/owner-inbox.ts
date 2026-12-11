@@ -3,9 +3,9 @@ import { isRecord } from '../../evidence/is-record';
 import { sha256Hex } from '../../evidence/sha256';
 import type { BoardFindingV1 } from '../attention';
 import { isAutopilotParkCategory, type AutopilotParkCategory } from '../autopilot';
-import type { BoardItemV1, BoardV1 } from '../board-snapshot/board';
+import type { BoardItemV1, BoardV1 } from '../board-contract';
 import { pathHighHits } from '../acceptance-gate/hazards';
-import { autopilotParkRequirements, readMergeHold, type BoardMergeHoldRecordV1, type BoardMergeHoldV1 } from '../acceptance-gate/merge';
+import { autopilotParkRequirements, readMergeHold, type BoardMergeHoldRecordV1, type BoardMergeHoldV1 } from '../merge-hold';
 import {
   DECISION_HEADER,
   commentId,

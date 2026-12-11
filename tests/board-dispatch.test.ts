@@ -2,7 +2,7 @@ import { expect, mock, test } from 'bun:test';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, delimiter, dirname, join } from 'node:path';
-import { A12_NO_PR_MS } from '../src/core/board/attention';
+import { A12_NO_PR_MS } from '../src/core/board/attention-constants';
 import { DispatchError, bundleRouteClass, isAdvisorPlanActiveForPlan, planDispatch, selectActiveAdvisorPlan, type DispatchPlanV1 } from '../src/core/board/seats-dispatch/dispatch';
 import {
   DEEP_EXECUTION_MODE_LINE,

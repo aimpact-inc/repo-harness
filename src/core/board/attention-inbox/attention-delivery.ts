@@ -1,5 +1,5 @@
 import { BOARD_PRIORITY_ORDER, type BoardAttentionRoute, type BoardAttentionV1, type BoardRuleId } from '../attention';
-import type { BoardHostPortsV1, BoardV1 } from '../board-snapshot/board';
+import type { BoardHostPortsV1, BoardV1 } from '../board-contract';
 import { isReviewSeat, isWorkerSeat } from '../seats-settings';
 
 /**
@@ -353,4 +353,3 @@ export interface AdvisorTimerHostPortsV1 {
     { readonly status: 'started'; readonly address: string } | AttentionHostFailureV1;
   readonly send: (terminal: string, text: string) => AdvisorTimerSendResultV1;
 }
-

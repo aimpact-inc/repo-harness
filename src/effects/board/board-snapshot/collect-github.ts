@@ -1,10 +1,5 @@
-import {
-  bodyLinks,
-  type BoardDailyRunInputV1,
-  type BoardIssueBodyStateV1,
-  type BoardRequiredContextsV1,
-} from '../../../core/board/board-snapshot/board';
-import { blockerKey, reachableOpenBlockers, readParkedItem, type BoardExternalBlockerV1 } from '../../../core/board/acceptance-gate/merge';
+import { bodyLinks, type BoardDailyRunInputV1, type BoardIssueBodyStateV1, type BoardRequiredContextsV1 } from '../../../core/board/board-contract';
+import { blockerKey, reachableOpenBlockers, readParkedItem, type BoardExternalBlockerV1 } from '../../../core/board/merge-hold';
 import type { RetroRunV1 } from '../../../core/board/acceptance-gate/retro';
 import {
   type BoardParentReadV1,
@@ -116,22 +111,6 @@ export async function requiredContextsAsync(gh: LeafGhAsync, repository: string,
 }
 
 
-export {
-  readBlockedBy,
-  readBlockedByAsync,
-  readCommitCheckStates,
-  readCommitChecks,
-  readCommitStatuses,
-  readIssueComments,
-  readIssueCommentsAsync,
-  readIssueLabelers,
-  readKnownIssueComments,
-  readKnownIssueCommentsAsync,
-  readLocalRepositoryId,
-  readLocalRepositoryIdAsync,
-  readOpenPullRequests,
-  readRepositoryId,
-} from '../github-reads';
 
 const RETRO_RUN_PAGE = 100;
 const CI_RUN_NAME = /^[A-Za-z0-9][A-Za-z0-9 ._:/()-]{0,127}$/u;

@@ -4,7 +4,8 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixture';
 import { boardGraphqlFixture, boardGraphqlPullFixture, boardRestFixture, boardRestPullFixture, profileEnv } from './helpers/board-rest-fixture';
-import { A12_NO_PR_MS, A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, STALLED_WORKING_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, advanceA22ProbeObservations, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
+import { A13_IDLE_MS, A14_RED_MS, A15_FAIL_MS, A16_QUESTION_MS, A17_BLOCKED_MS, A20_STUCK_MS, BOARD_PRIORITY_ORDER, BOARD_RULE_PRIORITY, advanceA22ProbeObservations, evaluateBoardAttention, renderAttentionText, type BoardPriority, type BoardRuleId } from '../src/core/board/attention';
+import { A12_NO_PR_MS, STALLED_WORKING_MS } from '../src/core/board/attention-constants';
 import { ADVISOR_WAKES_PER_DAY, MAX_SENDS_PER_FINDING, RENUDGE_INTERVAL_MS, WINDOW_WITH_WORKERS_MS, WINDOW_WITHOUT_WORKERS_MS, attentionEscalationKey, attentionFindingKey, planAttentionDeliveries, type AttentionHostPortsV1, type AttentionSentV1 } from '../src/core/board/attention-inbox/attention-delivery';
 import { planAttentionEngineTick, renderEngineMergeIntegrationStatus } from '../src/core/board/attention-inbox/attention-engine';
 import { ENGINE_DUE_MERGE_RETRY_WAKE_MS, ENGINE_MERGE_REFUSAL_RETRY_MS, createAttentionEngineRunner, type AttentionEnginePortsV1 } from '../src/effects/board/attention-inbox/attention-engine';
@@ -16,7 +17,8 @@ import { advisorTimerDoctorCheck } from '../src/effects/board/attention-inbox/ad
 import { advisorTimerLogPath, appendAdvisorTimerLog } from '../src/effects/board/attention-inbox/advisor-timer-log';
 import { ADVISOR_TIMER_START_COMMAND } from '../src/effects/board/attention-inbox/advisor-timer-shared';
 import { busyRepositoryWorkerCount, isBusyWorkerStatus, parentWorkerCounts } from '../src/core/board/seats-dispatch/desk';
-import { BOARD_PROTOCOL, decodeBoard, seatTerminal, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board-snapshot/board';
+import { decodeBoard, seatTerminal } from '../src/core/board/board-snapshot/board';
+import { BOARD_PROTOCOL, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board-contract';
 import { BOARD_REAP_KIND, evaluateReapSeat, formatBoardReapText, type BoardReapSeatInputV1 } from '../src/core/board/attention-inbox/reap';
 import { runBoardReap } from '../src/effects/board/attention-inbox/reap';
 import { decodePlanBlock, PlanBlockError, planOrderIssues, planOrderUnits } from '../src/core/board/plan-block';
@@ -31,7 +33,7 @@ import {
   BOARD_GH_CONCURRENCY, BoardCollectError, GH_MAX_BUFFER_BYTES, GhOutputLimitError,
   boardAvailabilityFailure, readGhJson, readGhJsonAsync,
 } from '../src/effects/board/collect-gh';
-import { readLocalRepositoryId, readLocalRepositoryIdAsync } from '../src/effects/board/board-snapshot/collect-github';
+import { readLocalRepositoryId, readLocalRepositoryIdAsync } from '../src/effects/board/github-reads';
 import { readParent } from '../src/effects/board/collect-parent';
 import { closedPullRequestKey, createKeyedSources, KEYED_SOURCE_MAX_AGE_MS, readinessKey } from '../src/effects/board/board-snapshot/keyed-sources';
 import { Command } from 'commander';
@@ -40,7 +42,8 @@ import { collectCommandManifest } from '../src/cli/commands/commands';
 import { buildProgram } from '../src/cli/index';
 import * as boardMergeModule from '../src/effects/board/acceptance-gate/merge';
 import { runBoardMerge } from '../src/effects/board/acceptance-gate/merge';
-import { autopilotParkRequirement, autopilotParkRequirements, boardMergeDecisions, classifyOwnerQuestionDefaultAction, expiredOwnerQuestionDefaults, isAutopilotParkReleased, mergeHoldNeedsFullThread, nextOwnerQuestionDefaultDueMs, prMergeNotes, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/acceptance-gate/merge';
+import { boardMergeDecisions, classifyOwnerQuestionDefaultAction, expiredOwnerQuestionDefaults, nextOwnerQuestionDefaultDueMs, prMergeNotes } from '../src/core/board/acceptance-gate/merge';
+import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, mergeHoldNeedsFullThread, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge-hold';
 import { createOwnerQuestionDefaultRunner, executeExpiredOwnerQuestionDefaults, gitHubOwnerQuestionDefaultPorts } from '../src/effects/board/attention-inbox/owner-question-defaults';
 import type { BoardPostPorts } from '../src/effects/board/attention-inbox/post';
 import { canAbsorbIntoRunningUnit, clusterIssues, shouldHoldSingleIssueUnit, type ClusterIssue } from '../src/core/board/seats-dispatch/cluster';

@@ -5,7 +5,8 @@ import { activeCloudIssueClaim } from '../protocol-comments';
 import type { QuotaAccount } from './quota';
 import { tierOf, type BoardTier } from '../tier';
 import type { SeatOverridesV1 } from './seat-overrides';
-import { effectiveSeatConfig, seatAccount, selectSeatRoute, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatModelCheck, type SeatRouteV1, type SeatSubstitution } from './seat-routing';
+import { effectiveSeatConfig, seatAccount, selectSeatRoute, type RunningWorkersByAccount, type SeatAccountQuotas, type SeatModelCheck, type SeatRouteV1 } from './seat-routing';
+import { type SeatSubstitution } from '../board-contract';
 import { ROUTING_CLASSES, isWorkerSeat, type RoutingClass, type SeatId, type SeatsConfigV1 } from '../seats-settings';
 import { ADVISOR_PLAN_HEADER, closedClaimUrls, commentId, field, issueClaim, newestProtocolComment, parseAdvisorPlanComment, protocolComments, type AdvisorPlanCommentV1, type BoardCommentPageV1, type BoardCommentV1, type BoardParentReadV1, type BoardSubIssueReadV1, type IssueClaimV1 } from '../source';
 

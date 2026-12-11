@@ -1,7 +1,7 @@
 import { isGitOid } from '../../../core/evidence/git-oid';
 import type { BoardAcceptanceMergeV1 } from '../../../core/board/board-contract';
 import { isAllowedEditPath, readReviewI3Paths, readReviewScopeLineLimit, workflowEditAllowed } from '../../../core/board/acceptance-gate/hazards';
-import type { BoardPullRequestTierEvidenceV1 } from '../../../core/board/acceptance-gate/review-rules';
+import type { BoardPullRequestTierEvidenceV1 } from '../../../core/board/board-contract';
 import type { BoardPullRequestReadV1 } from '../../../core/board/source';
 import { parsePublicationPolicy, policyFileFromContents, PUBLICATION_POLICY_PATH, type PolicyFileAtRef } from '../../../core/publication/acceptance-merge-policy';
 import { parseGeneratedArtifactsBlock } from '../../../core/publication/generated-artifacts';

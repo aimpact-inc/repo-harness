@@ -1,6 +1,6 @@
 import { assertValidDate, CONTROL_OR_NEWLINE, decodeAutopilotStateFields, decodeBoundedInt, validateAutopilotStateRecord } from './seats-dispatch/autopilot-state-validation';
 import { checkAutopilotTickDue, checkQuotaReportAccounts, formatAutopilotParkedLines, planAdvisorSeatDelivery } from './seats-dispatch/autopilot-tick-delivery';
-import type { BoardHostPortsV1 } from './board-snapshot/board';
+import type { BoardHostPortsV1 } from './board-contract';
 import { ISSUE_FLOW_WORKER_LIMIT } from './seats-dispatch/desk';
 import { decodeQuotaReport, type QuotaReport } from './seats-dispatch/quota';
 

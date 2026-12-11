@@ -1,6 +1,6 @@
 import { AutopilotError, type AutopilotParkedItemV1 } from '../../../core/board/autopilot';
 import { validateAdvisorPlan, type StandaloneIntakeCandidateV1 } from '../../../core/board/seats-dispatch/autopilot-tick-delivery';
-import { readParkedItem } from '../../../core/board/acceptance-gate/merge';
+import { readParkedItem } from '../../../core/board/merge-hold';
 import { isRecord } from '../../../core/evidence/is-record';
 import {
   BoardPostFieldsError, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, type BoardPostFieldsV1,
@@ -8,7 +8,7 @@ import {
 import { withSeatLine } from '../../../core/board/seats-dispatch/seat-line';
 import { BoardSourceError, type BoardCommentPageV1 } from '../../../core/board/source';
 import { BoardCollectError, readGhJson, runGhText, type GhInput } from '../collect-gh';
-import { readIssueComments } from '../board-snapshot/collect-github';
+import { readIssueComments } from '../github-reads';
 
 export interface AdvisorPlanPostContextV1 {
   readonly open_issues: readonly number[];

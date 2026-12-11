@@ -1,8 +1,10 @@
 import { isCiRepairIssueBody } from '../../ci/test-report';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../autopilot';
 import { CREDENTIALS_LABEL } from '../seats-dispatch/dispatch';
-import { parseSeatSubstitution, type SeatSubstitution } from '../seats-dispatch/seat-routing';
-import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, prMergeNotes, readMergeHold, type BoardMergeHoldParkV1 } from '../acceptance-gate/merge';
+import { parseSeatSubstitution } from '../seats-dispatch/seat-routing';
+import { type SeatSubstitution } from '../board-contract';
+import { prMergeNotes } from '../acceptance-gate/merge';
+import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, readMergeHold, type BoardMergeHoldParkV1 } from '../merge-hold';
 import {
   REVIEW_START_HEADER,
   acceptance,

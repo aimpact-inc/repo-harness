@@ -1,7 +1,7 @@
 import { GIT_OID_SOURCE } from '../../../core/evidence/git-oid';
 import { sha256Hex } from '../../../core/evidence/sha256';
 import { BOARD_PULL_REQUEST_FILE_LIMIT, type BoardPullRequestReadV1 } from '../../../core/board/source';
-import type { BoardReadinessV1 } from '../../../core/board/board-snapshot/board';
+import type { BoardReadinessV1 } from '../../../core/board/board-contract';
 import type { PullRequestReadinessV2 } from '../../../core/publication/merge-readiness';
 
 /** The inputs outside a key (branch protection, review-bot accounts, the local generated-artifact run) age out after this. */
@@ -21,7 +21,6 @@ const UNSTABLE_BLOCKERS: ReadonlySet<string> = new Set([
 ]);
 
 import type { GhAnswer, GhRunner } from '../github-reads';
-export type { GhRunner };
 
 interface Entry<T> {
   readonly value: T;

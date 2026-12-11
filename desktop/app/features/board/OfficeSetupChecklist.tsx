@@ -1,5 +1,5 @@
 import { Text, View } from "nsh";
-import type { BoardPlanV1 } from "@rh/core/board/board-snapshot/board";
+import type { BoardPlanV1 } from "@rh/core/board/board-contract";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import {
   isTruncatedDevActivityReason,

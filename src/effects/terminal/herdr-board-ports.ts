@@ -7,7 +7,7 @@ import type {
   AttentionHostPortsV1,
   AttentionWatcherV1,
 } from '../../core/board/attention-inbox/attention-delivery';
-import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board-snapshot/board';
+import type { BoardHostPortsV1, BoardReapHostPortsV1, BoardSeatTerminalReadV1 } from '../../core/board/board-contract';
 import type { CapacityHerdrObservationInput } from '../../core/board/seats-dispatch/capacity';
 import { parseWindowsFiletime, readSessionProcessIdentity } from './task-session-io';
 import {

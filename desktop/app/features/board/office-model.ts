@@ -3,11 +3,7 @@ import {
   evaluateBoardAttention,
   type BoardAttentionV1,
 } from "@rh/core/board/attention";
-import type {
-  BoardAcceptanceMergeV1,
-  BoardItemV1,
-  BoardV1,
-} from "@rh/core/board/board-snapshot/board";
+import type { BoardAcceptanceMergeV1, BoardItemV1, BoardV1 } from "@rh/core/board/board-contract";
 import {
   deskState,
   hasDesk,

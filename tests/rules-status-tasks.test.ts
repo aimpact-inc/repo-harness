@@ -1,7 +1,8 @@
 import { afterEach, expect, spyOn, test } from 'bun:test';
 import { mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { join } from 'path';
-import { decodeBoard, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardV1 } from '../src/core/board/board-snapshot/board';
+import { decodeBoard } from '../src/core/board/board-snapshot/board';
+import { type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardV1 } from '../src/core/board/board-contract';
 import { candidateId, describeRuleStatus, ruleStatus, type RuleStatusV1, type RuleTaskProgress } from '../src/core/ci/rule-candidates';
 import { candidateMarker, RULES_PARENT_MARKER } from '../src/core/ci/rule-prompt';
 import * as collector from '../src/effects/board/collect';

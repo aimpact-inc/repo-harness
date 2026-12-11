@@ -1,5 +1,5 @@
 import type { BoardAttentionV1 } from '../attention';
-import type { BoardPullRequestV1, BoardV1 } from '../board-snapshot/board';
+import type { BoardPullRequestV1, BoardV1 } from '../board-contract';
 import { isBusyWorkerStatus, liveSeats, seatItem, seatPullRequest } from '../seats-dispatch/desk';
 import { boardMergeDecisions, planRefusal } from '../acceptance-gate/merge';
 import { commentHoldRefusal } from '../acceptance-gate/merge-order';

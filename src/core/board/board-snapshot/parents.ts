@@ -1,4 +1,5 @@
-import { checkSeatTerminals, seatTerminal, type BoardSeatTerminalInputV1, type BoardTerminalV1 } from './board';
+import { checkSeatTerminals, seatTerminal } from './board';
+import { type BoardSeatTerminalInputV1, type BoardTerminalV1 } from '../board-contract';
 import type { BoardOpenIssuesReadV1 } from '../source';
 
 /** GitHub parent facts only. Live seats have their own observation document. */

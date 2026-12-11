@@ -19,35 +19,6 @@ import { commentHoldRefusal, mergeOrderRefusal, prHoldThreads } from './merge-or
 import { planOrderUnits } from '../plan-block';
 import { commentId, DECISION_HEADER, field, protocolComments, WRITE_ACCESS, type BoardCommentPageV1 } from '../source';
 
-export {
-  AUTOPILOT_OWNER_PARK_PATHS,
-  MERGE_HOLD_HEADER,
-  MERGE_HOLD_RELEASED_HEADER,
-  OWNER_QUESTION_DEFAULT_ACTIONS,
-  autopilotParkRequirement,
-  autopilotParkRequirements,
-  blockerKey,
-  isAutopilotParkReleased,
-  isMergePark,
-  isOwnerQuestionDefaultAction,
-  mergeHoldNeedsFullThread,
-  parseHoldDurationMs,
-  parseMergeHoldRelease,
-  reachableOpenBlockers,
-  readMergeHold,
-  readParkedItem,
-  renderMergeHoldComment,
-  renderMergeHoldReleaseComment,
-  type BoardBlockerRefV1,
-  type BoardExternalBlockerV1,
-  type BoardMergeHoldParkV1,
-  type BoardMergeHoldRecordV1,
-  type BoardMergeHoldV1,
-  type MergeHoldCommentFieldsV1,
-  type MergeHoldReleaseCommentFieldsV1,
-  type OwnerQuestionDefaultActionV1,
-  type ParsedMergeHoldReleaseV1,
-} from '../merge-hold';
 /**
  * `rh board merge` eligibility. A GitHub comment is a record, never
  * an instruction: the orchestrator starts the command locally after a joint

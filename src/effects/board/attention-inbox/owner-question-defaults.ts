@@ -1,4 +1,4 @@
-import type { BoardV1 } from '../../../core/board/board-snapshot/board';
+import type { BoardV1 } from '../../../core/board/board-contract';
 import {
   evaluateOwnerQuestionDefaultExecution,
   expiredOwnerQuestionDefaults,

@@ -7,7 +7,7 @@ import {
   type EngineMergeV1,
 } from '../../../core/board/attention-inbox/attention-engine';
 import { AutopilotError } from '../../../core/board/autopilot';
-import type { BoardV1 } from '../../../core/board/board-snapshot/board';
+import type { BoardV1 } from '../../../core/board/board-contract';
 import type { BoardReapResultV1 } from '../../../core/board/attention-inbox/reap';
 import { BoardSourceError } from '../../../core/board/source';
 import type { PublicationMergeFailure } from '../../publication/merge-executor';

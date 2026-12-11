@@ -1,36 +1,11 @@
 import { architecturePort, isArchitectureUnavailable, type ArchctxProviderOptions } from '../../core/architecture/contracts';
-import {
-  bodyLinks,
-  linkedPullRequests,
-  planFromComments,
-  projectBoard,
-  type BoardDailyRunInputV1,
-  type BoardHostPortsV1,
-  type BoardIssueBodyStateV1,
-  type BoardPathOwnerV1,
-  type BoardPathOwnersV1,
-  type BoardRequiredContextsV1,
-  type BoardSeatTerminalInputV1,
-  type BoardSeatTerminalReadV1,
-  type BoardV1,
-} from '../../core/board/board-snapshot/board';
+import { linkedPullRequests, planFromComments, projectBoard } from '../../core/board/board-snapshot/board';
+import { bodyLinks, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
 import { linksTouchCredentials } from '../../core/board/board-snapshot/board-projection';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
 import { prMergeNotes } from '../../core/board/acceptance-gate/merge';
-import {
-  acceptance,
-  carriedPassContext,
-  dualReview,
-  effectiveTier,
-  requiredCheck,
-  reviewedFixHop,
-  reviewRule,
-  round3DualFixCheckContext,
-  round3FixCheckContext,
-  type BoardPullRequestTierEvidenceV1,
-  type BoardReviewEvidenceV1,
-  type FixDeltaInputV1,
-} from '../../core/board/acceptance-gate/review-rules';
+import { acceptance, carriedPassContext, dualReview, effectiveTier, requiredCheck, reviewedFixHop, reviewRule, round3DualFixCheckContext, round3FixCheckContext, type FixDeltaInputV1 } from '../../core/board/acceptance-gate/review-rules';
+import { type BoardPullRequestTierEvidenceV1, type BoardReviewEvidenceV1 } from '../../core/board/board-contract';
 import { tierOf } from '../../core/board/tier';
 import {
   decodeRestIssue,
@@ -61,21 +36,8 @@ import {
   type GhInput,
   type LeafGhAsync,
 } from './collect-gh';
-import {
-  dailyRun,
-  dailyRunAsync,
-  readBaseProtection,
-  readBaseProtectionAsync,
-  readBlockedBy,
-  readBlockedByAsync,
-  readExternalBlockers,
-  readExternalBlockersAsync,
-  readIssueBody,
-  readIssueBodyAsync,
-  readKnownIssueComments,
-  readKnownIssueCommentsAsync,
-  type BaseProtectionReadV1,
-} from './board-snapshot/collect-github';
+import { dailyRun, dailyRunAsync, readBaseProtection, readBaseProtectionAsync, readExternalBlockers, readExternalBlockersAsync, readIssueBody, readIssueBodyAsync, type BaseProtectionReadV1 } from './board-snapshot/collect-github';
+import { readBlockedBy, readBlockedByAsync, readKnownIssueComments, readKnownIssueCommentsAsync } from './github-reads';
 import { readParent, readParentWithRunner } from './collect-parent';
 import { readPullRequests, readPullRequestsWithRunner } from './board-snapshot/collect-pull-requests';
 import {

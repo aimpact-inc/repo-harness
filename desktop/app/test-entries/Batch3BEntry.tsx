@@ -10,7 +10,7 @@ import type { AgentsSettingsV1 } from "@rh/core/board/seats-dispatch/agents-sett
 import { DEFAULT_SEATS_CONFIG, SEAT_IDS, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { SeatOverridesResponseV1 } from "@rh/core/board/seats-dispatch/seat-overrides";
 import type { QuotaReport } from "@rh/core/board/seats-dispatch/quota";
-import type { BoardV1 } from "@rh/core/board/board-snapshot/board";
+import type { BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import { Button } from "../ui";
 import { BoardPage } from "../features/board/BoardPage";

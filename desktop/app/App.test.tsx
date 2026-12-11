@@ -8,7 +8,7 @@ import {
 import { writeFailureFromResult } from "./api/write-result";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
 import type { DevActivityItem, DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
-import type { BoardV1 } from "@rh/core/board/board-snapshot/board";
+import type { BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import {
   DEFAULT_SEATS_CONFIG,

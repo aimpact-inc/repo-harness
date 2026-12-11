@@ -2,20 +2,7 @@ import { GIT_OID_PREFIX_SOURCE, isGitOid } from '../../evidence/git-oid';
 import { AUTOPILOT_PARK_CATEGORIES, isAutopilotParkCategory, type AutopilotParkCategory } from '../autopilot';
 import { planFromComments } from '../board-snapshot/board';
 import { decodePlanBlock, decodePlanBlockValue, PLAN_COMMENT_HEADER, renderPlanComment, type PlanBlockV3, type PlanCommentFieldsV1 } from '../plan-block';
-import {
-  isAutopilotParkReleased,
-  isOwnerQuestionDefaultAction,
-  MERGE_HOLD_HEADER,
-  MERGE_HOLD_RELEASED_HEADER,
-  OWNER_QUESTION_DEFAULT_ACTIONS,
-  parseHoldDurationMs,
-  parseMergeHoldRelease,
-  readMergeHold,
-  renderMergeHoldComment,
-  renderMergeHoldReleaseComment,
-  type MergeHoldCommentFieldsV1,
-  type MergeHoldReleaseCommentFieldsV1,
-} from '../acceptance-gate/merge';
+import { isAutopilotParkReleased, isOwnerQuestionDefaultAction, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, OWNER_QUESTION_DEFAULT_ACTIONS, parseHoldDurationMs, parseMergeHoldRelease, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment, type MergeHoldCommentFieldsV1, type MergeHoldReleaseCommentFieldsV1 } from '../merge-hold';
 import {
   RELEASE_SET_GO_HEADER,
   parseIsoDeadline,

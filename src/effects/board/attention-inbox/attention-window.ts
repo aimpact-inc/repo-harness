@@ -1,7 +1,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { attentionSentSlot, deliveryTiming, liveSeatTerminals, type AttentionDeliveryV1, type AttentionSentEntryV1, type planAttentionDeliveries } from '../../../core/board/attention-inbox/attention-delivery';
-import type { BoardV1 } from '../../../core/board/board-snapshot/board';
+import type { BoardV1 } from '../../../core/board/board-contract';
 import {
   HerdrCoreError,
   hcEvents,

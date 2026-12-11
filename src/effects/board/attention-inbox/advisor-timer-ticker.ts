@@ -23,7 +23,7 @@ import {
   computeBoardFingerprint,
   type BoardFingerprintInputV1,
 } from '../../../core/board/board-snapshot/board-fingerprint';
-import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../../core/board/board-snapshot/board';
+import type { BoardHostPortsV1, BoardSeatTerminalReadV1 } from '../../../core/board/board-contract';
 import { busyRepositoryWorkerCount } from '../../../core/board/seats-dispatch/desk';
 import type { BoardParentV1 } from '../../../core/board/board-snapshot/parents';
 import {

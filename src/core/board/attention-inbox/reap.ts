@@ -1,6 +1,6 @@
 import { A13_IDLE_MS } from '../attention';
 import { formatBoardWorkerCapacity, type BoardWorkerCapacityV1 } from '../autopilot';
-import type { BoardSeatTerminalReadV1 } from '../board-snapshot/board';
+import type { BoardSeatTerminalReadV1 } from '../board-contract';
 import { isReviewSeat, isWorkerSeat } from '../seats-settings';
 
 /**

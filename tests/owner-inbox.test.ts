@@ -9,8 +9,8 @@ import { buildPublicationCommand } from '../src/cli/commands/publication';
 import { seatLabels } from '../src/cli/commands/seats-labels';
 import { buildProgram } from '../src/cli/index';
 import type { AttentionHostPortsV1 } from '../src/core/board/attention-inbox/attention-delivery';
-import { BOARD_PROTOCOL, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardV1 } from '../src/core/board/board-snapshot/board';
-import { readMergeHold } from '../src/core/board/acceptance-gate/merge';
+import { BOARD_PROTOCOL, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardV1 } from '../src/core/board/board-contract';
+import { readMergeHold } from '../src/core/board/merge-hold';
 import {
   ATTENTION_FINDING_EVENT_KIND,
   DECISION_HEADER,

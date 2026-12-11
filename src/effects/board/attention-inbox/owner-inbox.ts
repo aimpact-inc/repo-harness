@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { bodyLinks, type BoardHostPortsV1, type BoardV1 } from '../../../core/board/board-snapshot/board';
-import { readMergeHold, type BoardMergeHoldV1 } from '../../../core/board/acceptance-gate/merge';
+import { bodyLinks, type BoardHostPortsV1, type BoardV1 } from '../../../core/board/board-contract';
+import { readMergeHold, type BoardMergeHoldV1 } from '../../../core/board/merge-hold';
 import {
   OWNER_DIGEST_EVENT_KIND,
   OWNER_DIGEST_LOCK_RELATIVE_PATH,
@@ -41,7 +41,7 @@ import { readRegisteredRepoHarnessRepos } from '../../repo-registry';
 import { readNotifyConfig } from '../../terminal/notify-read';
 import { collectBoard, type BoardCollectInput } from '../collect';
 import { BoardCollectError, readGhJson, type GhCallResult } from '../collect-gh';
-import { readIssueComments, readLocalRepositoryId } from '../board-snapshot/collect-github';
+import { readIssueComments, readLocalRepositoryId } from '../github-reads';
 import { seatBranch } from '../board-snapshot/collect-seat-observations';
 import { BoardParentsError, collectBoardParents } from '../board-snapshot/parents';
 

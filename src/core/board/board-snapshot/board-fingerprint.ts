@@ -1,5 +1,5 @@
 import { sha256Hex } from '../../evidence/sha256';
-import type { BoardMergeHoldV1 } from '../acceptance-gate/merge';
+import type { BoardMergeHoldV1 } from '../merge-hold';
 import { decodePlanBlock, PlanBlockError, type PlanBlockV3 } from '../plan-block';
 
 export interface BoardFingerprintCheckStateV1 {

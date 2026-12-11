@@ -1,7 +1,7 @@
 import { isSeatStatusMessage, seatStatusMessage } from '../seats-dispatch/advisor-seat';
 import { projectBoardCollections } from './board-projection';
 import { SWITCH_VALUES, validateBoardEnvelope, validateBoardItems, validateBoardPullRequests } from './board-validation';
-import { readMergeHold } from '../acceptance-gate/merge';
+import { readMergeHold } from '../merge-hold';
 import { decodePlanBlock, PlanBlockError, PLAN_COMMENT_HEADER } from '../plan-block';
 import {
   ADVISOR_PLAN_HEADER, DECISION_HEADER, newestProtocolComment, parseAdvisorPlanComment, parseDecisionComment, protocolComments,
@@ -18,7 +18,6 @@ import {
   type BoardTerminalV1,
   type BoardV1,
 } from '../board-contract';
-export * from '../board-contract';
 
 const POSITIVE = /^[1-9][0-9]*$/u;
 

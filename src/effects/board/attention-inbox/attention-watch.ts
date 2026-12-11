@@ -1,12 +1,13 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { advanceA22ProbeObservations, evaluateBoardAttention, isTaskSeat, reviewSeatTerminalFinished, type A22ProbeObservationV1 } from '../../../core/board/attention';
+import { advanceA22ProbeObservations, evaluateBoardAttention, reviewSeatTerminalFinished, type A22ProbeObservationV1 } from '../../../core/board/attention';
+import { isTaskSeat } from '../../../core/board/seats-dispatch/desk';
 import {
   ADVISOR_CAP_SPAN_MS, attentionBaseFindingKey, attentionFindingKey, deliveryTiming, liveSeatTerminals, planAttentionDeliveries,
   type AttentionHostPortsV1, type AttentionSentEntryV1, type AttentionSentV1,
 } from '../../../core/board/attention-inbox/attention-delivery';
 import type { AutopilotQuotaAuthorityV1 } from '../../../core/board/autopilot';
-import type { BoardHostPortsV1, BoardV1 } from '../../../core/board/board-snapshot/board';
+import type { BoardHostPortsV1, BoardV1 } from '../../../core/board/board-contract';
 import { hcStatusClass, liveSeats } from '../../../core/board/seats-dispatch/desk';
 import { nextOwnerQuestionDefaultDueMs } from '../../../core/board/acceptance-gate/merge';
 import {

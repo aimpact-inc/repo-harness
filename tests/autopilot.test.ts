@@ -47,7 +47,7 @@ import { CREDENTIALS_LABEL } from '../src/core/board/seats-dispatch/dispatch';
 import { seatAccountQuotas } from '../src/core/board/seats-dispatch/seat-routing';
 import { evaluateBoardAttention } from '../src/core/board/attention';
 import type { AdvisorTimerHostPortsV1, AttentionHostPortsV1, AttentionSentV1 } from '../src/core/board/attention-inbox/attention-delivery';
-import { BOARD_PROTOCOL, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board-snapshot/board';
+import { BOARD_PROTOCOL, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board-contract';
 import { sha256Hex } from '../src/core/evidence/sha256';
 import { ADVISOR_PLAN_HEADER, BoardSourceError, DECISION_HEADER, decodeOpenIssuesRead } from '../src/core/board/source';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/board-snapshot/parents';
@@ -110,7 +110,7 @@ import { acquireExclusiveDirectoryLock } from '../src/effects/locking/exclusive-
 import { BoardParentsError, type BoardParentsReadWithRepositoryV1 } from '../src/effects/board/board-snapshot/parents';
 import { readParkedItems } from '../src/effects/board/attention-inbox/post';
 import { readRequest, recordSeatSession, writeSeatResetRequest } from '../src/effects/board/seats-dispatch/seat-reset-store';
-import { renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/acceptance-gate/merge';
+import { renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge-hold';
 import {
   autopilotStatePath,
   isAdvisorSeatInReset,

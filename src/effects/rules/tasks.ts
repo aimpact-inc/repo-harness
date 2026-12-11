@@ -1,4 +1,4 @@
-import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from '../../core/board/board-snapshot/board';
+import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from '../../core/board/board-contract';
 import { BoardSourceError, field, issueClaim, type BoardParentReadV1 } from '../../core/board/source';
 import type { RuleOrchestrationV1, RuleStatusV1, RuleTaskV1 } from '../../core/ci/rule-candidates';
 import { RULES_PARENT_MARKER } from '../../core/ci/rule-prompt';

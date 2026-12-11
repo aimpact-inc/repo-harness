@@ -6,11 +6,7 @@ import {
   type VerifiedTask,
 } from "../../api/reads";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
-import type {
-  BoardItemV1,
-  BoardPullRequestV1,
-  BoardV1,
-} from "@rh/core/board/board-snapshot/board";
+import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from "@rh/core/board/board-contract";
 import {
   itemPullRequests,
   primaryPullRequest,

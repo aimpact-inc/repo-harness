@@ -12,8 +12,8 @@ import {
   type BoardFingerprintPlanV1,
   type BoardFingerprintPullRequestV1,
 } from '../../../core/board/board-snapshot/board-fingerprint';
-import { bodyLinks, type BoardSeatTerminalReadV1 } from '../../../core/board/board-snapshot/board';
-import { readMergeHold, readParkedItem } from '../../../core/board/acceptance-gate/merge';
+import { bodyLinks, type BoardSeatTerminalReadV1 } from '../../../core/board/board-contract';
+import { readMergeHold, readParkedItem } from '../../../core/board/merge-hold';
 import type { BoardParentV1 } from '../../../core/board/board-snapshot/parents';
 import { PLAN_COMMENT_HEADER } from '../../../core/board/plan-block';
 import type { SeatOverridesV1 } from '../../../core/board/seats-dispatch/seat-overrides';
@@ -29,13 +29,7 @@ import {
   type BoardOpenIssueSummaryV1,
 } from '../../../core/board/source';
 import { BoardCollectError, type GhCallResult } from '../collect-gh';
-import {
-  readBlockedBy,
-  readCommitCheckStates,
-  readIssueComments,
-  readIssueLabelers,
-  readOpenPullRequests,
-} from '../board-snapshot/collect-github';
+import { readBlockedBy, readCommitCheckStates, readIssueComments, readIssueLabelers, readOpenPullRequests } from '../github-reads';
 import { readCollaboratorWritePermission } from '../collaborator-permission';
 
 export interface ScanStandaloneIntakeCandidatesInput {
