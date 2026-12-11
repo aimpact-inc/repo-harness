@@ -71,6 +71,11 @@ Use these as sidecar/runtime families, not domain presets:
   container or long-running services and for mainland-China clouds.
 - Prefer a shared monorepo over disconnected frontend/backend repos. Use Bun
   workspaces by default; add Turborepo only when repo scale needs orchestration.
+- Use the Cloudflare CLI `cf` (1.0 GA since 2026-12-08) for Cloudflare
+  projects: `cf init`, `cf dev`, `cf build`, `cf deploy`, and
+  `cloudflare.config.ts`. Do not start new projects on Wrangler or
+  `wrangler.jsonc`. Run `cf migrate` on an existing Wrangler project. `cf` still
+  calls Wrangler internally for Rust Workers.
 - Prefer Cloudflare for web and edge delivery: Workers for TanStack Start SSR
   webapps and Hono APIs, static assets on Workers, and R2, KV, Queues, Durable
   Objects, and Hyperdrive where they fit.
@@ -128,8 +133,8 @@ Default stack:
 
 - TanStack Start + Vite + React
 - React + TanStack Query + typed route/server contracts
-- Cloudflare Workers with `@cloudflare/vite-plugin`, Worker assets,
-  `wrangler.jsonc`, and `wrangler deploy`
+- Cloudflare Workers with `@cloudflare/vite-plugin` 2, Worker assets,
+  `cloudflare.config.ts`, and `cf deploy`
 - `/` as SSR/prerender-capable landing route with title/meta/OG/canonical
 - `/app` as route-level client-only boundary with `ssr: false`; lazy-load
   browser-only/WebGL components inside the client route

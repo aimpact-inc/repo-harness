@@ -13,7 +13,8 @@
     "tanstack-query": "5.x",
     "react-router": "8.x",
     "astro": "7.x",
-    "cloudflare-vite-plugin": "2.x"
+    "cloudflare-vite-plugin": "2.x",
+    "cloudflare-cli-cf": "1.x"
   },
   "ui": {
     "shadcn": "4.x",

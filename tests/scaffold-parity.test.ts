@@ -137,8 +137,9 @@ describe("create-project-dirs scaffold parity", () => {
       expect(startWorkers).toContain("index.tsx           # / SSR");
       expect(startWorkers).toContain("app.tsx             # /app client-only");
       expect(startWorkers).toContain("ssr: false");
-      expect(startWorkers).toContain("wrangler.jsonc");
-      expect(startWorkers).toContain("wrangler deploy");
+      expect(startWorkers).toContain("cloudflare.config.ts");
+      expect(startWorkers).toContain("cf deploy");
+      expect(startWorkers).not.toContain("wrangler");
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

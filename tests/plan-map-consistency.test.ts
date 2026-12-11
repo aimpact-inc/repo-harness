@@ -107,6 +107,8 @@ describe("Plan map consistency", () => {
     const techStacks = read("references/tech-stacks.md");
 
     expect(planMapText).not.toContain("\"aliases\"");
+    expect(planMapText).not.toContain("wrangler deploy");
+    expect(techStacks).toContain("cf deploy");
     for (const retired of ["Expo Router", "NativeWind", "Go/Gin", "Vike", "Cloudflare Pages"]) {
       expect(planMapText).not.toContain(retired);
       expect(techStacks).not.toContain(retired);

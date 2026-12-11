@@ -88,7 +88,7 @@
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
         "PROJECT_STRUCTURE_FILE": "assets/project-structures/tanstack-start-workers.txt",
-        "TECH_STACK_TABLE": "| React webapp | TanStack Start + Vite + React |\\n| Deploy | Cloudflare Workers with `@cloudflare/vite-plugin`, `wrangler.jsonc`, Worker assets, and `wrangler deploy` |\\n| Public route | `/` SSR/prerender-capable landing with meta/OG/canonical |\\n| Workspace route | `/app` client-only via route-level `ssr: false`; lazy-load browser-only/WebGL components |\\n| Frontend count | One deployable frontend component under `apps/web`; do not scaffold `apps/marketing` + `apps/web` by default |\\n| Fallback | React Router 8 framework mode only if Start fails the thin gate; RedwoodSDK for a Cloudflare-only RSC app |\\n| Non-default | Next.js is not the default recommendation |"
+        "TECH_STACK_TABLE": "| React webapp | TanStack Start + Vite + React |\\n| Deploy | Cloudflare Workers with `@cloudflare/vite-plugin` 2, `cloudflare.config.ts`, Worker assets, and `cf deploy` |\\n| Public route | `/` SSR/prerender-capable landing with meta/OG/canonical |\\n| Workspace route | `/app` client-only via route-level `ssr: false`; lazy-load browser-only/WebGL components |\\n| Frontend count | One deployable frontend component under `apps/web`; do not scaffold `apps/marketing` + `apps/web` by default |\\n| Fallback | React Router 8 framework mode only if Start fails the thin gate; RedwoodSDK for a Cloudflare-only RSC app |\\n| Non-default | Next.js is not the default recommendation |"
       }
     },
     "D": {
@@ -139,7 +139,7 @@
       },
       "defaultLsp": "typescript-lsp",
       "defaultTemplateVariables": {
-        "TECH_STACK_TABLE": "| Edge web | Cloudflare Workers for SSR React webapps and Hono 5 APIs; Worker static assets for client-only assets or content shells |\\n| Start deploy | TanStack Start + Vite + `@cloudflare/vite-plugin` + Worker assets + `wrangler deploy` |\\n| Cloudflare storage | R2, KV, Queues, Durable Objects, Hyperdrive when useful |\\n| CPU hotspots | Rust compiled to Wasm with workers-rs (beta on Workers) |\\n| SQL authority | Postgres/Supabase or SQLite/Turso; D1 is opt-in only |\\n| Agent runtime | VPS or container behind Hono when Node APIs, tools, or long-lived workers are required |"
+        "TECH_STACK_TABLE": "| Edge web | Cloudflare Workers for SSR React webapps and Hono 5 APIs; Worker static assets for client-only assets or content shells |\\n| Start deploy | TanStack Start + Vite + `@cloudflare/vite-plugin` 2 + Worker assets + `cf deploy` |\n| CLI | Cloudflare CLI `cf` (`cf init`, `cf dev`, `cf deploy`, `cloudflare.config.ts`); `cf migrate` for Wrangler projects |\\n| Cloudflare storage | R2, KV, Queues, Durable Objects, Hyperdrive when useful |\\n| CPU hotspots | Rust compiled to Wasm with workers-rs (beta on Workers) |\\n| SQL authority | Postgres/Supabase or SQLite/Turso; D1 is opt-in only |\\n| Agent runtime | VPS or container behind Hono when Node APIs, tools, or long-lived workers are required |"
       }
     },
     "F": {

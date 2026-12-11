@@ -107,7 +107,8 @@ notes, and the relaunch of both seats from
   TanStack Start + Vite Cloudflare Worker under `apps/web`.
 - Route `/` as SSR/prerender-capable public landing; route `/app` as client-only
   with route-level `ssr: false` when it owns auth, WebGL, or browser-only state.
-- Deploy Start/Workers apps with `wrangler deploy`, not `wrangler pages deploy`.
+- Deploy Start/Workers apps with `cf deploy` (Cloudflare CLI). Do not use
+  `wrangler pages deploy`.
 - Keep API, Agent, MCP, queue, and storage Workers separate only when they own
   distinct runtime authority; static `apps/marketing` Pages is legacy/rollback
   or content scope, not the default SEO/SSR webapp shape.
