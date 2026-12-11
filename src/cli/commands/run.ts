@@ -9,6 +9,7 @@ export const RUN_HELP_GROUPS = [
   {
     label: 'Planning & execution',
     helpers: [
+      'init-project',
       'new-spec',
       'cutover-closure',
     ],

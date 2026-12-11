@@ -64,6 +64,7 @@ describe("workflow contract manifest", () => {
     expect(contract.helpers.scripts).toContain("heartbeat-triage.sh");
     expect(contract.helpers.scripts).not.toContain("prepare-handoff.sh");
     expect(contract.helpers.scripts).toContain("verify-sprint.sh");
+    expect(contract.helpers.scripts).toContain("init-project.sh");
     expect(contract.helpers.scripts).not.toContain("context-budget.ts");
     expect(contract.helpers.scripts).toContain("capability-resolver.ts");
     expect(contract.helpers.scripts).not.toContain("architecture-event.ts");

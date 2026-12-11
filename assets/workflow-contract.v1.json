@@ -76,6 +76,7 @@
     "runtimeDirectory": "package:scripts",
     "scripts": [
       "new-spec.sh",
+      "init-project.sh",
       "cutover-closure.ts",
       "contract-worktree.sh",
       "contract-worktree-runtime.ts",
@@ -120,6 +121,7 @@
     ],
     "descriptions": {
       "new-spec": "Create docs/spec.md from the product spec template",
+      "init-project": "Create a new project for a stack plan code A-K from assets/plan-map.json",
       "cutover-closure": "Verify explicit refactor cutover closure against an exact Git candidate head",
       "contract-worktree": "Start, clean up, sweep, or inspect an isolated worktree",
       "acceptance-receipt": "Record, project, or verify the single structured semantic acceptance authority",

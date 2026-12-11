@@ -128,6 +128,7 @@ export function helperTimeoutMs(helper: string): number {
     case 'verify-sprint':
       return VERIFIER_HELPER_TIMEOUT_MS;
     case 'contract-worktree':
+    case 'init-project':
     case 'merge-gate':
     case 'ship-worktrees':
       return CLOSEOUT_HELPER_TIMEOUT_MS;

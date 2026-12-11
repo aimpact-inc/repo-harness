@@ -169,6 +169,7 @@ describe('closeout runner guardrails', () => {
     expect(helperTimeoutMs('contract-worktree')).toBe(900_000);
     expect(helperTimeoutMs('merge-gate')).toBe(900_000);
     expect(helperTimeoutMs('ship-worktrees')).toBe(900_000);
+    expect(helperTimeoutMs('init-project')).toBe(900_000);
   });
 
   test('outer timeout terminates descendants that ignore TERM before they can publish a sentinel', async () => {

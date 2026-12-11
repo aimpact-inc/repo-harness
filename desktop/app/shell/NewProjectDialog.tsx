@@ -1,0 +1,90 @@
+import { computed, Scroll, signal } from "nsh";
+import planMap from "@rh/assets/plan-map.json";
+import { t } from "../i18n";
+import {
+  Dialog,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  Field,
+  FieldError,
+  FieldLabel,
+  Input,
+  RadioGroup,
+  RadioGroupItem,
+} from "../ui";
+import { CommandLine } from "../components/CommandLine";
+
+export interface StackPlan {
+  readonly code: string;
+  readonly name: string;
+  readonly stack: string;
+}
+
+/** The stack plans in catalog order. `assets/plan-map.json` is their one source; the app keeps no copy. */
+export const STACK_PLANS: readonly StackPlan[] = Object.entries(planMap.plans).map(([code, plan]) => ({
+  code,
+  name: plan.name,
+  stack: plan.stack,
+}));
+
+const PROJECT_NAME = /^[a-z0-9][a-z0-9._-]*$/u;
+export const DEFAULT_PLAN = "C";
+
+export const validProjectName = (name: string): boolean => PROJECT_NAME.test(name);
+
+/** The `rh run init-project` command for a name and a plan code, or null when either is not valid. */
+export function initProjectCommand(name: string, plan: string): string | null {
+  if (!validProjectName(name) || !STACK_PLANS.some((entry) => entry.code === plan)) return null;
+  return `rh run init-project ${name} ${plan}`;
+}
+
+/** Picks a stack plan and a project name, then shows the scaffold command to run in the parent folder. */
+export function NewProjectDialog(props: { readonly open: boolean; readonly onOpenChange: (open: boolean) => void }) {
+  const name = signal("my-app");
+  const plan = signal(DEFAULT_PLAN);
+  const command = computed(() => initProjectCommand(name(), plan()));
+
+  return (
+    <Dialog testID="new-project-dialog" open={props.open} onOpenChange={props.onOpenChange} class="max-w-2xl">
+      <DialogHeader>
+        <DialogTitle>{t("newProject.title")}</DialogTitle>
+        <DialogDescription>{t("newProject.body")}</DialogDescription>
+      </DialogHeader>
+      <Field invalid={!validProjectName(name())}>
+        <FieldLabel>{t("newProject.name")}</FieldLabel>
+        <Input
+          testID="new-project-name"
+          mono
+          value={name()}
+          invalid={!validProjectName(name())}
+          accessibilityLabel={t("newProject.name")}
+          onChange={(e) => name.set(e.value)}
+        />
+        <FieldError testID="new-project-name-error">
+          {validProjectName(name()) ? null : t("newProject.nameInvalid")}
+        </FieldError>
+      </Field>
+      <Scroll class="max-h-80" contentClass="w-full">
+        <RadioGroup
+          testID="new-project-plans"
+          accessibilityLabel={t("newProject.plan")}
+          value={plan()}
+          onValueChange={(next) => plan.set(next)}
+        >
+          <Each of={STACK_PLANS} key={(entry) => entry.code}>
+            {(entry) => (
+              <RadioGroupItem
+                testID={`new-project-plan-${entry().code}`}
+                value={entry().code}
+                label={entry().name}
+                description={entry().stack}
+              />
+            )}
+          </Each>
+        </RadioGroup>
+      </Scroll>
+      <If when={command()}>{(cmd) => <CommandLine command={cmd()} />}</If>
+    </Dialog>
+  );
+}
