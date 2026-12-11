@@ -236,6 +236,25 @@ export function unknownQuotaReading(account: QuotaAccount, reason: string): Quot
   return { account, source: QUOTA_ACCOUNT_SOURCES[account], observed_at: null, reason, windows: [] };
 }
 
+const CALENDAR_INSTANT = /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?(?:Z|([+-])(\d\d):(\d\d))$/;
+
+/**
+ * Epoch ms of an ISO 8601 instant with `Z` or an offset, or null. `Date.parse` rolls a day that does not exist
+ * (`2027-02-29`) into the next month, so every field must name a real calendar date and clock time.
+ */
+export function parseCalendarInstant(text: string): number | null {
+  const match = CALENDAR_INSTANT.exec(text);
+  if (!match) return null;
+  const [year, month, day, hour, minute, second = 0, offsetHour = 0, offsetMinute = 0] =
+    [match[1], match[2], match[3], match[4], match[5], match[6], match[9], match[10]].map(field => field === undefined ? undefined : Number(field));
+  const fraction = match[7] === undefined ? 0 : Number(match[7].padEnd(3, '0'));
+  if (hour! > 23 || minute! > 59 || second > 59 || offsetHour > 23 || offsetMinute > 59) return null;
+  const wall = Date.UTC(year!, month! - 1, day!, hour!, minute!, second, fraction);
+  const date = new Date(wall);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month! - 1 || date.getUTCDate() !== day) return null;
+  return wall - (match[8] === '-' ? -1 : 1) * (offsetHour * 60 + offsetMinute) * 60_000;
+}
+
 /** The operator's Google AI Ultra exhaustion mark (#4264): the allowance is used up until `resets_at`. */
 export interface GoogleAiUltraExhaustionMark {
   readonly marked_at: string;
@@ -249,15 +268,16 @@ export function decodeGoogleAiUltraExhaustionMark(value: unknown): GoogleAiUltra
     throw new Error('google_ai_ultra_mark_invalid: expected exactly marked_at and resets_at');
   }
   const { marked_at: markedAt, resets_at: resetsAt } = row;
-  if (typeof markedAt !== 'string' || !ISO_UTC.test(markedAt) || typeof resetsAt !== 'string' || !ISO_UTC.test(resetsAt)) {
+  const markedMs = typeof markedAt === 'string' && ISO_UTC.test(markedAt) ? parseCalendarInstant(markedAt) : null;
+  const resetsMs = typeof resetsAt === 'string' && ISO_UTC.test(resetsAt) ? parseCalendarInstant(resetsAt) : null;
+  if (markedMs === null || resetsMs === null) {
     throw new Error('google_ai_ultra_mark_invalid: marked_at and resets_at must be ISO UTC instants');
   }
-  const markedMs = Date.parse(markedAt), resetsMs = Date.parse(resetsAt);
-  if (!Number.isFinite(markedMs) || !Number.isFinite(resetsMs) || resetsMs <= markedMs
+  if (resetsMs <= markedMs
     || resetsMs - markedMs > GOOGLE_AI_ULTRA_ALLOWANCE_WINDOW_MINUTES * 60_000) {
     throw new Error('google_ai_ultra_mark_invalid: resets_at must be after marked_at and within 31 days of it');
   }
-  return { marked_at: markedAt, resets_at: resetsAt };
+  return { marked_at: markedAt as string, resets_at: resetsAt as string };
 }
 
 /**

@@ -27,6 +27,7 @@ import {
   decodeQuotaReport,
   formatQuotaReport,
   googleAiUltraQuotaReading,
+  parseCalendarInstant,
   QUOTA_CACHE_TTL_MS,
   QUOTA_STALE_MS,
   unknownQuotaReading,
@@ -707,6 +708,21 @@ describe('quota classification', () => {
     const onChatgpt = structuredClone(report);
     onChatgpt.accounts[0]!.account = 'chatgpt';
     expect(() => decodeQuotaReport(onChatgpt)).toThrow();
+
+    // Date.parse rolls a day that does not exist into the next month; the parser refuses it (fixed clock: 2027-02-20).
+    expect(Date.parse('2027-02-29T00:00:00+08:00')).toBe(Date.parse('2027-02-28T16:00:00.000Z'));
+    expect(parseCalendarInstant('2027-02-29T00:00:00+08:00')).toBeNull();
+    for (const text of ['2027-02-30T00:00:00Z', '2027-04-31T00:00Z', '2027-13-01T00:00Z', '2027-02-10T24:00:00Z', '2027-02-10T10:60Z',
+      '2027-02-10T10:00:60Z', '2027-02-10T10:00:00+24:00', '2027-02-10T10:00:00+08:60', '2027-02-10T10:00:00', '2027-02-10']) {
+      expect(parseCalendarInstant(text), text).toBeNull();
+    }
+    expect(parseCalendarInstant('2028-02-29T00:00:00+08:00')).toBe(Date.parse('2028-02-28T16:00:00.000Z'));
+    expect(parseCalendarInstant('2027-03-01T00:00:00+08:00')).toBe(Date.parse('2027-02-28T16:00:00.000Z'));
+    expect(parseCalendarInstant('2027-02-28T20:30-05:30')).toBe(Date.parse('2027-03-01T02:00:00.000Z'));
+    expect(parseCalendarInstant('2027-02-20T00:00:00.5Z')).toBe(Date.parse('2027-02-20T00:00:00.500Z'));
+    const febNow = Date.parse('2027-02-20T00:00:00.000Z');
+    expect(() => decodeGoogleAiUltraExhaustionMark({ marked_at: new Date(febNow).toISOString(), resets_at: '2027-02-29T00:00:00.000Z' }))
+      .toThrow('google_ai_ultra_mark_invalid: marked_at and resets_at must be ISO UTC instants');
 
     for (const invalid of [null, [], { marked_at: markedAt }, { marked_at: markedAt, resets_at: resetsAt, extra: 1 },
       { marked_at: markedAt, resets_at: '2026-11-14T12:00:00+08:00' }, { marked_at: markedAt, resets_at: markedAt },
@@ -2148,8 +2164,9 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       [['exhausted', 'zai', '--until', inDays(1)], 'provider must be google-ai-ultra'],
       [['exhausted', 'google-ai-ultra'], 'give exactly one of --until or --clear'],
       [['exhausted', 'google-ai-ultra', '--until', inDays(1), '--clear'], 'give exactly one of --until or --clear'],
-      [['exhausted', 'google-ai-ultra', '--until', '2027-01-01T00:00:00'], '--until must be an ISO 8601 instant with Z or an offset'],
-      [['exhausted', 'google-ai-ultra', '--until', 'tomorrow'], '--until must be an ISO 8601 instant with Z or an offset'],
+      [['exhausted', 'google-ai-ultra', '--until', '2027-01-01T00:00:00'], '--until must be an ISO 8601 instant with Z or an offset on a real calendar date'],
+      [['exhausted', 'google-ai-ultra', '--until', 'tomorrow'], '--until must be an ISO 8601 instant with Z or an offset on a real calendar date'],
+      [['exhausted', 'google-ai-ultra', '--until', '2027-02-29T00:00:00+08:00'], '--until must be an ISO 8601 instant with Z or an offset on a real calendar date'],
       [['exhausted', 'google-ai-ultra', '--until', inDays(-1)], 'google_ai_ultra_mark_invalid: resets_at must be after marked_at and within 31 days of it'],
       [['exhausted', 'google-ai-ultra', '--until', inDays(32)], 'google_ai_ultra_mark_invalid: resets_at must be after marked_at and within 31 days of it'],
     ] as const) {
@@ -2158,6 +2175,13 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
       expect(result.stderr).toBe(`rh quota exhausted: ${message}\n`);
     }
     expect(existsSync(markPath)).toBe(false);
+
+    // A real date with an offset is stored as the same instant in UTC.
+    const resetsMs = Math.ceil((Date.now() + 10 * 24 * HOUR) / 1000) * 1000;
+    const hongKong = new Date(resetsMs + 8 * HOUR).toISOString().replace('.000Z', '+08:00');
+    const marked = quota(['exhausted', 'google-ai-ultra', '--until', hongKong], f.env);
+    expect(marked.status, marked.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(markPath, 'utf8')).resets_at).toBe(new Date(resetsMs).toISOString());
   });
 
   test('an invalid or expired google-ai-ultra mark never marks the account exhausted', async () => {

@@ -1,6 +1,6 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
-import { formatQuotaReport } from '../../core/board/seats-dispatch/quota';
+import { formatQuotaReport, parseCalendarInstant } from '../../core/board/seats-dispatch/quota';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../core/board/google-ai-ultra-models';
 import { clearGoogleAiUltraExhaustionMark, readQuotaReport, writeGoogleAiUltraExhaustionMark } from '../../effects/board/quota';
 import { formatSeatModes, formatSeatRoutes, seatAccountQuotas } from '../../core/board/seats-dispatch/seat-routing';
@@ -26,9 +26,6 @@ export function buildQuotaCommand(): Command {
     .addCommand(buildQuotaExhaustedCommand());
 }
 
-/** An absolute instant: the operator must give the offset, so a local clock cannot shift the reset. */
-const UNTIL_INSTANT = /^\d{4}-\d\d-\d\dT\d\d:\d\d(:\d\d(\.\d{1,3})?)?(Z|[+-]\d\d:\d\d)$/;
-
 /**
  * Google, Pi and OAR give no typed allowance reading or exhaustion signal (#4264). The operator marks the pool used up
  * until its reset; routing then skips its seats, and the mark expires by itself at that instant.
@@ -51,9 +48,9 @@ function buildQuotaExhaustedCommand(): Command {
         console.log(clearGoogleAiUltraExhaustionMark() ? `${provider}: mark removed` : `${provider}: no mark`);
         return;
       }
-      const until = options.until as string;
-      const resetsMs = UNTIL_INSTANT.test(until) ? Date.parse(until) : Number.NaN;
-      if (!Number.isFinite(resetsMs)) return fail('--until must be an ISO 8601 instant with Z or an offset');
+      // An absolute instant: the operator gives the offset, so a local clock cannot shift the reset.
+      const resetsMs = parseCalendarInstant(options.until as string);
+      if (resetsMs === null) return fail('--until must be an ISO 8601 instant with Z or an offset on a real calendar date');
       let mark;
       try { mark = writeGoogleAiUltraExhaustionMark(new Date(resetsMs)); }
       catch (error) { return fail((error as Error).message); }
