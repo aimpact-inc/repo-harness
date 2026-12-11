@@ -5718,17 +5718,20 @@ process.exit(0);
       const cdIdx = darwinRev.agentArgv.indexOf("--cd");
       expect(darwinRev.agentArgv.slice(cdIdx, cdIdx + 4)).toEqual(codexTrustArgs);
       if (process.getuid !== undefined) {
-        const claudeTemp = join(root, "claude-temp");
-        mkdirSync(claudeTemp);
-        const claudeRev = await effectiveSeatLaunch("reviewer", { pr: "4049" }, { ...env, CLAUDE_CODE_TMPDIR: claudeTemp }, worktree, {
+        const claudeRev = await effectiveSeatLaunch("reviewer", { pr: "4049" }, { ...env, CLAUDE_CODE_TMPDIR: scratch }, worktree, {
           platform: "darwin", configuredOverride: { ...seats.orchestrator, fleet: [] }, providerUnavailable,
         });
-        const claudePolicy = readFileSync(claudeRev.launch.argv[2]!, "utf8");
-        const claudeParent = join(claudeTemp, "claude-" + process.getuid());
-        const projectTemp = join(claudeParent, trustedCwd.replace(/[^a-zA-Z0-9]/g, "-"));
-        expect(claudePolicy).toContain(`(subpath ${JSON.stringify(projectTemp)})`);
-        expect(claudePolicy).not.toContain(`(subpath ${JSON.stringify(claudeParent)})`);
-        expect(claudePolicy).not.toContain(`(subpath ${JSON.stringify(claudeTemp)})`);
+        const assignment = claudeRev.agentArgv.slice(0, claudeRev.agentArgv.indexOf("claude"))
+          .find(arg => arg.startsWith("CLAUDE_CODE_TMPDIR="));
+        expect(assignment).toBeDefined();
+        const seatTemp = assignment!.slice("CLAUDE_CODE_TMPDIR=".length);
+        const claudePolicyPath = claudeRev.launch.argv[2]!;
+        const claudePolicy = readFileSync(claudePolicyPath, "utf8");
+        expect(dirname(seatTemp)).toBe(dirname(claudePolicyPath));
+        expect(claudePolicy).toContain(`(subpath ${JSON.stringify(seatTemp)})`);
+        for (const path of [dirname(seatTemp), scratch, posixTmp]) {
+          expect(claudePolicy).not.toContain(`(subpath ${JSON.stringify(path)})`);
+        }
       }
       if (process.platform === "darwin") {
         expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo no > "${join(worktree, "pwn.txt")}"`], { encoding: "utf8" }).status).not.toBe(0);

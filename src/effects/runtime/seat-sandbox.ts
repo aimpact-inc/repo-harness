@@ -47,6 +47,7 @@ export {
 } from '../../core/security/seat-sandbox';
 
 const DEFAULT_SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+const SEATBELT_POLICY_SUBDIR = 'repo-harness-sandbox-policies';
 const SANDBOX_SCRUB_KEY_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_SCRUB_ENV_KEYS);
 const SANDBOX_SCRUB_KEY_UPPER_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_SCRUB_ENV_KEYS.map(key => key.toUpperCase()));
 
@@ -69,22 +70,20 @@ export interface ResolveSeatSandboxInput {
   readonly runtimeSocketPaths?: readonly string[];
   readonly repoHarnessHomeDir?: string | null;
   readonly hostConfigDir?: string | null;
-  /** Review launches retain their existing tmp_only scope. */
-  readonly claudeReviewSeat?: boolean;
-  readonly env?: NodeJS.ProcessEnv;
+  /** Directory where macOS Seatbelt policies and private Claude temp roots are placed. */
+  readonly policyDir?: string;
   readonly platform?: string;
   /** Maximum entries to inspect during Linux credential discovery before failing closed (defaults to 100,000). */
   readonly maxScanEntries?: number;
 }
 
 export interface PrepareSeatSandboxWrapperInput extends ResolveSeatSandboxInput {
-  /** Directory where macOS Seatbelt `.sb` policy files are written (required on `darwin`). */
-  readonly policyDir?: string;
   /** Optional explicit `.sb` filename inside `policyDir` (defaults to content-addressed `seat-<host>-<scope>-<sha256>.sb`). */
   readonly policyFileName?: string;
+  readonly env?: NodeJS.ProcessEnv;
   readonly sandboxExecBin?: string;
   readonly bwrapBin?: string;
-  /** When true, validates and computes deterministic paths/argv without writing policy files or creating Linux state dirs. */
+  /** When true, validates and computes deterministic paths/argv without creating files or directories. */
   readonly dryRun?: boolean;
 }
 
@@ -871,9 +870,8 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   const repoRoot = input.repoRoot == null
     ? null
     : resolveCanonicalSandboxPath(input.repoRoot, 'repoRoot');
-  const claudeProjectTempDir = platform === 'darwin' && input.host === 'claude' && repoRoot !== null
-    && (input.editScope === 'none' || (input.editScope === 'tmp_only' && input.claudeReviewSeat === true))
-    ? resolveClaudeProjectTempDir(repoRoot, input.env ?? process.env)
+  const claudeTempDir = platform === 'darwin' && input.host === 'claude' && input.editScope === 'none' && repoRoot !== null
+    ? resolveClaudeSeatTempDir(repoRoot, input.policyDir ?? join(tmpDir, SEATBELT_POLICY_SUBDIR))
     : null;
   const managedWorktreeRoot = input.managedWorktreeRoot == null
     ? null
@@ -949,7 +947,7 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     editScope: input.editScope,
     homeDir,
     tmpDir,
-    claudeProjectTempDir,
+    claudeTempDir,
     systemTmpDir,
     repoRoot,
     managedWorktreeRoot,
@@ -965,37 +963,29 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   });
 }
 
-function resolveClaudeProjectTempDir(repoRoot: string, env: NodeJS.ProcessEnv): string {
-  // Claude Code uses /tmp on macOS unless CLAUDE_CODE_TMPDIR is set.
-  const base = resolveCanonicalSandboxPath(env.CLAUDE_CODE_TMPDIR || '/tmp', 'Claude temp base', { rejectSymlink: false });
-  const cwd = repoRoot.normalize('NFC');
-  let slug = cwd.replace(/[^a-zA-Z0-9]/g, '-');
-  if (slug.length > 200) {
-    // Claude Code 2.1.345 hashes the canonical cwd as signed 32-bit UTF-16.
-    let hash = 0;
-    for (let index = 0; index < cwd.length; index += 1) {
-      hash = (31 * hash + cwd.charCodeAt(index)) | 0;
-    }
-    slug = slug.slice(0, 200) + '-' + Math.abs(hash).toString(36);
+function resolveClaudeSeatTempDir(repoRoot: string, policyDir: string): string {
+  const base = resolveCanonicalSandboxPath(policyDir, 'policyDir', { mustExist: false });
+  // Keep policy previews deterministic and reuse one temp root per checkout.
+  const checkoutKey = createHash('sha256').update(repoRoot).digest('hex').slice(0, 24);
+  const dir = join(base, 'claude-temp-' + checkoutKey);
+  if (isPathInside(dir, repoRoot) || isPathInside(repoRoot, dir)) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', 'Claude seat temp directory must be outside the checkout: ' + dir);
   }
-  return join(base, 'claude-' + process.getuid!(), slug);
+  return dir;
 }
 
-function prepareClaudeProjectTempParent(projectDir: string, dryRun: boolean): void {
-  const parent = dirname(projectDir);
-  // The child may create the project directory. Only the launcher can create its parent.
+function prepareClaudeSeatTempDir(dir: string, dryRun: boolean): void {
   if (!dryRun) {
     try {
-      mkdirSync(parent, { mode: 0o700 });
+      mkdirSync(dir, { mode: 0o700 });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
   }
-  for (const dir of [parent, projectDir]) {
-    const stat = lstatSync(dir, { throwIfNoEntry: false });
-    if (stat !== undefined && (!stat.isDirectory() || stat.uid !== process.getuid!() || (stat.mode & 0o022) !== 0)) {
-      throw new SeatSandboxError('seat_sandbox_invalid_path', 'Claude temp directory must be owned by the current user and protected from other writers: ' + dir);
-    }
+  const stat = lstatSync(dir, { throwIfNoEntry: false });
+  if (stat === undefined && dryRun) return;
+  if (stat === undefined || !stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', 'Claude seat temp directory must be an owned mode-0700 directory: ' + dir);
   }
 }
 
@@ -1085,7 +1075,7 @@ function assertValidCommandArgv(commandArgv: readonly string[]): void {
  *
  * Fails closed with `seat_sandbox_unsupported_platform` on Windows and any non-macOS/Linux platform
  * so the hook stays the active guard there. When `dryRun` is true, validates inputs and computes
- * deterministic paths/argv without writing policy files or creating Linux state directories.
+ * deterministic paths/argv without creating files or directories.
  */
 export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput): PreparedSeatSandboxWrapper {
   const platform = input.platform ?? process.platform;
@@ -1100,12 +1090,12 @@ export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput)
   const env = scrubSandboxEnv(input.env ?? process.env, platform);
 
   if (platform === 'darwin') {
-    if (profile.claudeProjectTempDir !== null) {
-      prepareClaudeProjectTempParent(profile.claudeProjectTempDir, input.dryRun === true);
-    }
     const policyText = renderSeatbeltProfile(profile);
     const digest = createHash('sha256').update(policyText).digest('hex').slice(0, 16);
-    const policyDir = input.policyDir ?? join(profile.tmpDir, 'repo-harness-sandbox-policies');
+    const claudeTempDir = profile.claudeTempDir;
+    const policyDir = claudeTempDir === null
+      ? input.policyDir ?? join(profile.tmpDir, SEATBELT_POLICY_SUBDIR)
+      : dirname(claudeTempDir);
     const policyFileName = input.policyFileName ?? `seat-${profile.host}-${profile.editScope}-${digest}.sb`;
     if (!/^[A-Za-z0-9._-]+\.sb$/u.test(policyFileName)) {
       throw new SeatSandboxError('seat_sandbox_invalid_path', `policyFileName must match /^[A-Za-z0-9._-]+\\.sb$/: ${policyFileName}`);
@@ -1113,6 +1103,13 @@ export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput)
     const policyPath = input.dryRun === true
       ? join(resolveCanonicalSandboxPath(policyDir, 'policyDir', { mustExist: false, rejectSymlink: true }), policyFileName)
       : writeImmutablePolicyFile(policyDir, policyFileName, policyText);
+    const sandboxEnv = [`${SEAT_SANDBOX_ENV}=darwin`, `${SEAT_SANDBOX_POLICY_ENV}=${policyPath}`];
+    if (claudeTempDir !== null) {
+      prepareClaudeSeatTempDir(claudeTempDir, input.dryRun === true);
+      // Claude Code creates its own runtime layout beneath this root.
+      env.CLAUDE_CODE_TMPDIR = claudeTempDir;
+      sandboxEnv.push(`CLAUDE_CODE_TMPDIR=${claudeTempDir}`);
+    }
     const sandboxExec = input.sandboxExecBin ?? DEFAULT_SANDBOX_EXEC;
     return {
       platform: 'darwin',
@@ -1120,7 +1117,7 @@ export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput)
       policyPath,
       policyText,
       env,
-      sandboxEnv: Object.freeze([`${SEAT_SANDBOX_ENV}=darwin`, `${SEAT_SANDBOX_POLICY_ENV}=${policyPath}`]),
+      sandboxEnv: Object.freeze(sandboxEnv),
       wrapArgv: (commandArgv: readonly string[]) => {
         assertValidCommandArgv(commandArgv);
         return Object.freeze([sandboxExec, '-f', policyPath, ...commandArgv]);

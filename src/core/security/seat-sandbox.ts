@@ -49,8 +49,8 @@ export interface SeatSandboxProfileInput {
   readonly homeDir: string;
   /** Canonical absolute POSIX temp root (e.g. resolved TMPDIR). */
   readonly tmpDir: string;
-  /** Canonical per-project Claude Code temp directory for the macOS read-only launch. */
-  readonly claudeProjectTempDir?: string | null;
+  /** Canonical launcher-owned temp root for a read-only Claude Code seat. */
+  readonly claudeTempDir?: string | null;
   /** Required when `editScope === 'workspace'`; on non-workspace scopes, mounted read-only on Linux and write-denied even under a writable ancestor. */
   readonly repoRoot?: string | null;
   /** Optional canonical managed worktree root writable when `editScope === 'workspace'`. */
@@ -83,7 +83,7 @@ export interface SeatSandboxProfileV1 {
   readonly editScope: SeatSandboxEditScope;
   readonly homeDir: string;
   readonly tmpDir: string;
-  readonly claudeProjectTempDir: string | null;
+  readonly claudeTempDir: string | null;
   readonly systemTmpDir: string;
   readonly sharedHostTmp: boolean;
   readonly repoRoot: string | null;
@@ -350,9 +350,9 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
 
   const homeDir = assertCanonicalPosixPath(input.homeDir, 'homeDir', { forbidRoot: true });
   const tmpDir = assertCanonicalPosixPath(input.tmpDir, 'tmpDir', { forbidRoot: true });
-  const claudeProjectTempDir = input.claudeProjectTempDir == null
+  const claudeTempDir = input.claudeTempDir == null
     ? null
-    : assertCanonicalPosixPath(input.claudeProjectTempDir, 'claudeProjectTempDir', { forbidRoot: true });
+    : assertCanonicalPosixPath(input.claudeTempDir, 'claudeTempDir', { forbidRoot: true });
   const repoRoot = input.repoRoot == null
     ? null
     : assertCanonicalPosixPath(input.repoRoot, 'repoRoot', { forbidRoot: true });
@@ -454,7 +454,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     ...(useOverrideConfig
       ? overrideHostWritableDirs.map(joinConfigDir)
       : HOST_WRITABLE_DIRS_RELATIVE[input.host].map(rel => joinHome(homeDir, rel))),
-    ...(claudeProjectTempDir === null ? [] : [claudeProjectTempDir]),
+    ...(claudeTempDir === null ? [] : [claudeTempDir]),
   ]);
   const writableLiteralFiles = dedupe(HOST_WRITABLE_FILES_RELATIVE[input.host].map(rel => joinHome(homeDir, rel)));
   const baseReadOnlyForOverride = input.host === 'codex'
@@ -505,7 +505,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     editScope: input.editScope,
     homeDir,
     tmpDir,
-    claudeProjectTempDir,
+    claudeTempDir,
     systemTmpDir,
     sharedHostTmp,
     repoRoot,
