@@ -109,6 +109,27 @@
       "docs_anchor": "#cua-driver"
     },
     {
+      "id": "lemo-opuscar",
+      "name": "Lemo-Opuscar",
+      "kind": "skill",
+      "category": "agent_skills",
+      "url": "https://github.com/lemomo-ai/lemo-opuscar",
+      "author": "lemomo-ai",
+      "license": "MIT AND CC-BY-NC-4.0",
+      "tags": [
+        "video",
+        "film",
+        "claude-code"
+      ],
+      "owner": null,
+      "summary": {
+        "en": "Claude Code plugin skill with 99 film styles. The agent makes a short film entirely in code, with no video generation. Code is MIT; the skill and style docs are CC BY-NC 4.0 (non-commercial). Needs Node 20+, ffmpeg 7+ and Python 3.11+.",
+        "zh": "带 99 种影片风格的 Claude Code 插件 skill。agent 完全用代码做短片，不用视频生成。代码为 MIT；skill 与风格文档为 CC BY-NC 4.0（非商用）。需要 Node 20+、ffmpeg 7+ 和 Python 3.11+。"
+      },
+      "detector": null,
+      "docs_anchor": "#lemo-opuscar"
+    },
+    {
       "id": "shaders",
       "name": "shader-effects-inc/shaders",
       "kind": "resource",

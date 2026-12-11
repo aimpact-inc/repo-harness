@@ -16,6 +16,8 @@ const TOOL_TAG = /^[a-z0-9][a-z0-9-]{0,31}$/u;
 const TOOL_TAG_LIMIT = 6;
 /** Also the `#tools/<id>` path parameter. */
 const TOOL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+/** SPDX license expression: one or more ids joined by AND or OR. No parentheses, no WITH. */
+const TOOL_LICENSE = /^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}(?: (?:AND|OR) [A-Za-z0-9][A-Za-z0-9.+-]{0,63}){0,3}$/u;
 /** `docs_anchor` values are anchors in this document. */
 export const EXTERNAL_TOOLING_DOC_URL = 'https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/external-tooling.md';
 
@@ -30,7 +32,7 @@ export interface ToolCatalogEntry {
   readonly url: string;
   /** Upstream owner as shown on the card. */
   readonly author: string;
-  /** SPDX id; null when upstream declares none. */
+  /** SPDX license expression (ids joined by AND or OR); null when upstream declares none. */
   readonly license: string | null;
   /** Card tags: unique lowercase slugs. */
   readonly tags: readonly string[];
@@ -91,7 +93,7 @@ export function decodeToolCatalog(value: unknown): ToolCatalogV1 {
       category: oneOf(t.category, TOOL_CATEGORIES, `${id} category`),
       url: httpsUrl(t.url, `${id} url`),
       author: cell(t.author, 64, `${id} author`),
-      license: nullable(t.license, x => match(x, /^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$/u, `${id} license`)),
+      license: nullable(t.license, x => match(x, TOOL_LICENSE, `${id} license`)),
       tags,
       owner,
       tier: kind === 'skill' ? skillTierForOwner(owner) : null,

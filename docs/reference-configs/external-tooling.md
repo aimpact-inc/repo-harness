@@ -502,6 +502,21 @@ Connect agents (or run `cua-driver mcp-config --client <client>` to print the ex
 
 The default daemon permission mode is `standard`, which allows input to every app; review [Cua Driver permissions](https://cua.ai/docs/cua-driver/guides/permissions) (`bounded` mode and capability manifests) before unattended runs. Core `cua-driver` is MIT-licensed; the optional `cua-perception` extension includes an AGPL-3.0-only OmniParser component and is not required.
 
+## Lemo-Opuscar
+
+[Lemo-Opuscar](https://github.com/lemomo-ai/lemo-opuscar) (`lemomo-ai/lemo-opuscar`) is an optional Claude Code plugin skill. It gives a coding agent 99 film styles. The agent makes a short film entirely in code and uses no video generation. Repo-harness does not install, configure, detect or update it.
+
+Install it in Claude Code from the `lemolab` marketplace:
+
+```bash
+claude plugin marketplace add lemomo-ai/lemo-opuscar
+claude plugin install lemo-opuscar@lemolab
+```
+
+The skill needs Node 20+, ffmpeg 7+ and Python 3.11+ (or uv). Ubuntu 24.04 ships ffmpeg 6.1, which is too old. Upstream builds it for Claude and recommends high effort (`/effort high`). Other models may not reproduce the styles well.
+
+The license is split by file. Code is MIT. Markdown, which includes the skill and style docs, is CC BY-NC 4.0, so do not use the skill text for commercial work without upstream permission. Demo films and stills are CC BY 4.0, and third-party material keeps its own license. Read upstream `LICENSE` and `REUSE.toml` before you use it in a project.
+
 ## External Verification Evidence
 
 Runtime-heavy projects often prove work outside normal source files and unit
