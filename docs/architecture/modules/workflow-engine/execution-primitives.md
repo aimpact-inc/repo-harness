@@ -1,6 +1,6 @@
 # workflow-engine/execution-primitives 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:e85f1357e81579e8b3f077bc6333c54a32d3c7be653230c0f386c334ccf4a5e6" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:25bef7c5f7dde147ca9a3dfa56a6521694c5e138f23f4f6eb05bd44324ff186a" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.execution-primitives`(kind `capability`)
 > **Matched Prefixes**:`src/effects/process-runner.ts`、`src/effects/process-supervisor.ts`、`src/effects/process-group-launcher.ts`、`src/effects/process-group-termination.ts`、`src/effects/process-group-registry.ts`、`src/effects/expensive-run-lock.ts`、`src/effects/readonly-observation.ts`、`src/effects/atomic-append.ts`、`src/effects/locking/**`、`src/effects/git/**`
@@ -98,7 +98,7 @@ flowchart LR
 - `calls` ← `component.hook-adapters.session-lifecycle` — Hold the native role evidence lock
 - `calls` ← `component.mcp-sidecar.primary` — Read the registered repository roots for the server scope
 - `calls` ← `component.mcp-sidecar.repo-policy-registry` — Run Git for repository roots, lock guarded writes and read the MCP audit log path
-- `depends-on` ← `capability.runtime-harness.operator` — Read Git topology for task diffs and development activity. Read the task session records, the native session record and the process proof for task execution state. Use the hc client for hc server status, hc ls, hc events, the terminal labels, the herdr-app command and its error type. Read the notify install record, the notify config and the relay delivery record through the notify read contract, and use its relay channel names and record types in the notify status and the Bots page.
+- `depends-on` ← `capability.runtime-harness.operator` — Read Git topology for task diffs and development activity. Read the task session records, the native session record and the process proof for task execution state. Use the hc client for hc server status, hc ls, hc events, the terminal labels, the herdr-app command and its error type. Read the notify install record, the notify config and the relay delivery record through the notify read contract, and use its relay channel names and record types in the notify status and the MCP and notifications block of the environment page.
 - `depends-on` ← `capability.organization.publication` — Resolve the Git common directory for the feedback store, validate the shared task message claim in feedback records, run Git through the shared runner for new remote refs, and use the bounded GitHub CLI runner for draft pull requests
 - `calls` ← `component.publication.primary` — Read the worktree topology and the Git common directory
 - `depends-on` ← `capability.public-surface.strategy-reflection` — Read strategy context through shared Git and runtime observations.

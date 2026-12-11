@@ -1,6 +1,6 @@
 # runtime-harness/task-agent-host 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-task-agent-host" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:65db15a10e454209526b42a08c923171a842954c3f23b09a03c1a2bcc5e54947" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-task-agent-host" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:a3e284ab05f8a5b6842fb4cf87e081087f0f22434d93f064d1c5f65c689d0acb" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.task-agent-host`(kind `capability`)
 > **Matched Prefixes**:`src/effects/terminal/task-session.ts`、`src/effects/terminal/task-runtime-observation.ts`、`assets/herdr/**`、`src/effects/terminal/native-task-session.ts`、`src/effects/review-runner/**`
@@ -77,7 +77,7 @@ flowchart LR
 
 - `calls` ← `component.acceptance-review.primary` — Drive the persistent reviewer session through the runner port that task-agent-host implements; the CLI root injects a loader and guards the four runtime operations with peer-runtime, so core review admission and publication load no task-agent-host module
 - `depends-on` ← `capability.verification.evals-checks` — Test Task Agent Host behavior through its source modules.
-- `calls` ← `component.global-runtime-reconciliation.cli-root` — Load the herdr and events action bodies and the review runner after the peer-runtime selection guards, including the Operator cleanup investigation child
+- `calls` ← `component.global-runtime-reconciliation.cli-root` — Load the herdr and events action bodies and the review runner after the peer-runtime selection guards
 
 組件出向關係:
 

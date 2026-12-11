@@ -1,6 +1,6 @@
 # organization/publication 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:f410bf1b1f83d12c0761f0e5f8ed5223f2cad8e02ea1811b132788fe5e0a4373" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:27a03f7fa58dd35cda966cbe8e5e70bcc00cb5b4e26e2d2eb096be9a50a30902" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.publication`(kind `capability`)
 > **Matched Prefixes**:`src/core/publication/**`、`src/effects/publication/**`、`src/cli/commands/publication.ts`、`scripts/release-owner-steps.sh`
@@ -71,7 +71,6 @@ flowchart LR
 - `depends-on` ← `capability.verification.evals-checks` — Test PR Publication behavior through its source modules.
 - `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the publication command
 - `calls` ← `component.mcp-sidecar.primary` — Read pull request merge readiness
-- `depends-on` ← `capability.runtime-harness.operator` — Use publication readiness types in the Operator fixture, and call the publication operations for every GitHub write of the Operator.
 - `calls` ← `component.task-agent-host.events-cli` — Publish the GitHub App hook config through core publication after explicit deployment approval.
 - `calls` ← `capability.organization.task-fleet` — Plugin → core: read explicit PR readiness and the publication digest helpers, and store provider feedback facts and delivery receipts through the Publication feedback store, for fleet commands, board cards and provider feedback
 
@@ -94,7 +93,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | `component.publication.primary` | PR Readiness and Integration Evidence | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.publication.primary-cli` | PR Readiness and Integration Evidence (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
-| `component.publication.primary-effects` | PR Readiness and Integration Evidence (effects) | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.publication.primary-effects` | PR Readiness and Integration Evidence (effects) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.publication.provider-feedback-core` | Feedback Records (core) | `1–2` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.publication.pstack-watch-pr-experiment` | Private pstack watcher experiment | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 
