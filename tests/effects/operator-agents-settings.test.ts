@@ -1528,10 +1528,11 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
       });
       const launch = JSON.parse(output);
       const mode = id === 'orchestrator' ? 'read-only' : 'workspace-write';
-      expect(launch).toMatchObject({ runtime: 'codex', argv: expect.arrayContaining([
+      expect(launch.runtime).toBe('codex');
+      expect(launch.argv).toEqual(expect.arrayContaining([
         'codex', '-m', route.model, 'model_reasoning_effort="high"',
         process.platform === 'darwin' ? 'danger-full-access' : mode,
-      ]) });
+      ]));
       if (process.platform === 'darwin') {
         expect(launch.argv.slice(0, 2)).toEqual(['/usr/bin/sandbox-exec', '-f']);
         expect(launch.argv).toContain('REPO_HARNESS_SEAT_SANDBOX=darwin');
