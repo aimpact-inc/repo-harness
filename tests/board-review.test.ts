@@ -213,7 +213,7 @@ const context = { repositoryId: '1', parent: 100, dry_run: false, gatekeeper: GA
 
 const poolGatekeeper = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'pi' as const, model: 'google-ai-ultra/gemini-4-neon' };
 const nativePoolCodex: SeatPoolProbe = {
-  ...emptySeatPoolProbe('codex', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }],
+  ...emptySeatPoolProbe('codex', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.3-astra', disabled: false }],
 };
 const poolPi: SeatPoolProbe = {
   ...emptySeatPoolProbe('pi', 'available'), piProviders: { 'google-ai-ultra': 'provider_missing' },
@@ -233,11 +233,11 @@ test('missing Pi gatekeeper provider starts native Codex and records the substit
     return { argv: ['codex'], tab: 'review', runtime: 'codex' };
   } });
   const result = await executeReview(selected.decisions, { ...context, ...selected }, p);
-  expect(launchRoutes).toMatchObject([{ id: 'gatekeeper', seat: { runtime: 'codex', model: 'gpt-6.2-sol' } }]);
+  expect(launchRoutes).toMatchObject([{ id: 'gatekeeper', seat: { runtime: 'codex', model: 'gpt-6.3-astra' } }]);
   expect(result.started).toMatchObject([{ pr: 1, seat: 'gatekeeper', substitution: {
-    seat: 'gatekeeper', configured: 'pi google-ai-ultra/gemini-4-neon high', used: 'codex gpt-6.2-sol', reason: 'seat_provider_unavailable',
+    seat: 'gatekeeper', configured: 'pi google-ai-ultra/gemini-4-neon high', used: 'codex gpt-6.3-astra', reason: 'seat_provider_unavailable',
   } }]);
-  expect(p.comments[0]).toContain('Seat substitution: gatekeeper | pi google-ai-ultra/gemini-4-neon high | codex gpt-6.2-sol | seat_provider_unavailable');
+  expect(p.comments[0]).toContain('Seat substitution: gatekeeper | pi google-ai-ultra/gemini-4-neon high | codex gpt-6.3-astra | seat_provider_unavailable');
 });
 
 test('review refuses an empty pool, unknown availability, and two rows in the writer family', () => {
@@ -1933,7 +1933,7 @@ test('review-input writer refuses symlinks escaping worktree and production work
       },
       ports: {
         probeSeatPool: () => [
-          { ...emptySeatPoolProbe('codex', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
+          { ...emptySeatPoolProbe('codex', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.3-astra', disabled: false }] },
           { ...emptySeatPoolProbe('claude', 'available'), sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
         ],
         resolveSpace: () => ({ id: 's1', tabs: [] }),

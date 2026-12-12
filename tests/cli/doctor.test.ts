@@ -652,7 +652,7 @@ if (args === 'login status') { console.error('Logged in using ChatGPT'); process
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const msg = JSON.parse(line);
   if (msg.method === 'initialize') console.log(JSON.stringify({ id: msg.id, result: {} }));
-  if (msg.method === 'model/list') console.log(JSON.stringify({ id: msg.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } }));
+  if (msg.method === 'model/list') console.log(JSON.stringify({ id: msg.id, result: { data: [{ model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra' }], nextCursor: null } }));
   if (msg.method === 'config/read') console.log(JSON.stringify({ id: msg.id, result: { config: { model: 'gpt-6.2-sol' } } }));
 });
 `;

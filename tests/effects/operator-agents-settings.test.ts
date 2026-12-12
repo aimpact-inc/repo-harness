@@ -687,11 +687,13 @@ describe('seat settings contract without transport', () => {
             opus, { runtime: 'agy', model: 'claude-opus-5-5-high' },
             ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-neon-${effort}` })),
             neon,
-            { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' }, { runtime: 'codex', model: 'gpt-6.2-sol' },
             { runtime: 'pi', model: 'zai/glm-5.3-flash' }, { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
             ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
             { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen' },
-            ...(id === 'worker' ? [{ runtime: 'codex' as const, model: 'gpt-6.3-astra', effort: 'medium' }] : []),
+            ...(id === 'worker' ? [
+              { runtime: 'codex' as const, model: 'gpt-6.3-astra', effort: 'medium' },
+              { runtime: 'pi' as const, model: 'magpie/codex/gpt-6.3-astra', effort: 'medium' },
+            ] : []),
             ...(id === 'worker-light' ? [{ runtime: 'pi' as const, model: 'magpie/zcode/GLM-5.4' }] : []),
           ],
     );
@@ -768,13 +770,21 @@ describe('seat settings contract without transport', () => {
   test.each([
     ['advisor', 'pi', 'magpie/codex/gpt-6.3-astra'],
     ['advisor', 'codex', 'gpt-6.3-astra'],
-    ['worker', 'pi', 'magpie/codex/gpt-6.3-astra'],
     ['worker-deep', 'pi', 'magpie/codex/gpt-6.3-astra'],
+    ['worker-light', 'codex', 'gpt-6.3-astra'],
   ] as const)('refuses a %s on %s/%s at save', (seat, runtime, model) => {
     const config = { ...(PI_GEMINI_SEATS[seat] ?? PI_GEMINI_SEATS.worker), runtime, model, effort: 'medium', fleet: [] };
     const route = seatsSettingsWriteRoute();
     expect(() => route.decode({ expected_revision: 'absent', seats: { ...PI_GEMINI_SEATS, [seat]: config } }, []))
       .toThrow(`seats_settings_request_invalid: seats.${seat}.model`);
+  });
+
+  test.each([
+    ['worker', 'pi', 'magpie/codex/gpt-6.3-astra'],
+    ['gatekeeper', 'pi', 'magpie/codex/gpt-6.3-astra'],
+  ] as const)('accepts a %s on %s/%s at save', (seat, runtime, model) => {
+    const config = { ...PI_GEMINI_SEATS[seat]!, runtime, model, effort: 'medium', fleet: [] };
+    expect(seatsSettingsWriteRoute().decode({ expected_revision: 'absent', seats: { ...PI_GEMINI_SEATS, [seat]: config } }, []).operation).toBe('settings_seats');
   });
 
   test('saves both scaffold roles for a Neon advisor and persists independent Pi role model overrides', async () => {
@@ -847,7 +857,9 @@ describe('seat settings contract without transport', () => {
       frontend_seats: ['worker-opus', 'worker-neon'] });
     for (const id of ['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const) expect(settings.ranges.seats[id]).toEqual({ tools: ['net', 'read', 'shell'], fleet: [],
       models: [
-        { runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' }, { runtime: 'codex', model: 'gpt-6.2-sol' },
+        ...(id === 'gatekeeper'
+          ? [{ runtime: 'codex' as const, model: 'gpt-6.3-astra' }, { runtime: 'pi' as const, model: 'magpie/codex/gpt-6.3-astra' }]
+          : [{ runtime: 'pi' as const, model: 'magpie/codex/gpt-6.2-sol' }, { runtime: 'codex' as const, model: 'gpt-6.2-sol' }]),
         { runtime: 'claude', model: 'opus' }, { runtime: 'pi', model: 'zai/glm-5.3-flash' },
         { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
         ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
@@ -898,7 +910,7 @@ describe('seat settings contract without transport', () => {
       'worker-deep': { ...storedSection.worker, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
       'worker-neon': { ...storedSection['worker-neon'], runtime: 'claude' as const, model: 'opus' },
       'worker-light': null,
-      gatekeeper: { ...storedSection.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' },
+      gatekeeper: { ...storedSection.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.3-astra' },
       routing };
     const response = await seatsSettingsWriteRoute(env).decode({ expected_revision: before.config.revision, seats: section }, []).execute();
     expect(response.status).toBe(200);
@@ -1069,7 +1081,7 @@ describe('seat settings contract without transport', () => {
     expect(legacyDeepSettings.defaults['worker-deep']).toBeNull();
     expect(legacyDeepSettings.config['worker-deep']).toEqual(DEFAULT_SEATS_CONFIG.worker);
     const { revision: overrideRevision, ...editableDraft } = legacyDeepSettings.config;
-    const editedDraft = { ...editableDraft, worker: { ...editableDraft.worker, effort: 'medium' } };
+    const editedDraft = { ...editableDraft, worker: { ...editableDraft.worker, effort: 'high' } };
     expect(seatsSettingsWriteRoute(env).decode({ expected_revision: overrideRevision, seats: editedDraft }, []).operation).toBe('settings_seats');
     const validatedEdit = await applySeatsSettings({ expected_revision: overrideRevision, seats: editedDraft }, env, { dry_run: true });
     expect(validatedEdit.changed_keys).toContain('seats.worker.effort');
@@ -1629,9 +1641,9 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
 
     const fromDefaults = await fetchSettings(harness);
     const slimTools = ['edit', 'gh', 'net', 'read', 'shell'];
-    expect(fromDefaults.defaults.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', tools: slimTools });
+    expect(fromDefaults.defaults.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra', tools: slimTools });
     expect(fromDefaults.defaults['worker-light']).toMatchObject({ runtime: 'pi', model: 'zai/glm-5.3-flash', tools: slimTools });
-    expect(fromDefaults.config.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', tools: slimTools });
+    expect(fromDefaults.config.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra', tools: slimTools });
     expect(fromDefaults.ranges.seats.worker.tools).toEqual(expect.arrayContaining(['mcp', 'tasks']));
 
     const storedTools = ['edit', 'gh', 'mcp', 'net', 'read', 'shell', 'tasks'];
@@ -1639,8 +1651,8 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     mkdirSync(join(saved.home, '.repo-harness', 'seats'), { recursive: true });
     writeFileSync(join(saved.home, '.repo-harness', 'seats', 'pool.json'), JSON.stringify(report));
     const withSavedSeats = await fetchSettings(saved);
-    expect(withSavedSeats.config.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.2-sol', tools: storedTools });
-    expect(withSavedSeats.defaults.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol', tools: slimTools });
+    expect(withSavedSeats.config.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra', tools: storedTools });
+    expect(withSavedSeats.defaults.worker).toMatchObject({ runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra', tools: slimTools });
   });
   test('a frontend route with a Pi Neon worker saves and reads back', async () => {
     const harness = await startHarness({ agents: ALL_PANE_AGENTS });
@@ -1783,7 +1795,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     const { revision, ...section } = (await seats(harness)).config;
     const original = readFileSync(harness.configPath, 'utf8');
     for (const id of SEAT_IDS) {
-      const seat = id === 'council' ? { ...section.reviewer, runtime: 'claude' as const, model: 'fable' } : (section[id] ?? section.gatekeeper);
+      const seat = id === 'council' ? { ...section.reviewer, runtime: 'claude' as const, model: 'fable' } : (section[id] ?? section['gatekeeper-light']!);
       for (const role of ['deep-worker', 'fast-worker', 'gatekeeper', 'root-cause-prover']) {
         const response = await post(harness, { expected_revision: revision, seats: { ...section, [id]: { ...seat, fleet: [role] } } }, 'seats');
         expect([id, role, response.status, (await response.json()).error.code]).toEqual([id, role, 422, 'seat_fleet_not_allowed']);
