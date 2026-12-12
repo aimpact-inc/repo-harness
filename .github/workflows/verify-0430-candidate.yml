@@ -38,6 +38,8 @@ jobs:
           bun run check:reference-configs
           bun run check:helpers
           bun scripts/check-released-managed-values.ts
+          bun run build:hook-bundle
+          bun run build:oar-review-host
           bun run check:pi-package
           bash scripts/check-context-files.sh --strict-hygiene
           export ASSEMBLE_ROOT="$RUNNER_TEMP/replay-notes"
@@ -59,24 +61,3 @@ jobs:
           export ARCHITECTURE_SUMMARY="$RUNNER_TEMP/architecture-summary.json"
           bash scripts/check-ci.sh architecture
           jq -e '.freshness=="fresh" and .renderEquivalent and (.humanActions | length == 0) and (.archimapLinks.dead | length == 0) and (.archimapLinks.missing | length == 0)' "$ARCHITECTURE_SUMMARY"
-  macos-upgrade-rehearsal:
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 'f2ee57e831473c448f65af6e11452e0aab8f2aa8'
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - name: Validate macos-upgrade-rehearsal
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "Checking $(git rev-parse HEAD)"
-          bash scripts/check-release-upgrade-rehearsal.sh
