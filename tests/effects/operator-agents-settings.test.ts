@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { defaultRuntimes } from '@botiverse/oar';
@@ -1523,7 +1523,8 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     expect(response.status).toBe(200);
     for (const id of ['orchestrator', 'advisor'] as const) {
       const output = execFileSync(process.execPath, [resolve(import.meta.dir, '../../src/cli/index.ts'), 'seats', 'argv', id, '--json'], {
-        env: { HOME: harness.home, REPO_HARNESS_HOME: harness.harnessHome, PATH: '' }, encoding: 'utf8',
+        // The child has a clean environment. Without TMPDIR macOS selects /tmp, which is a symlink.
+        env: { HOME: harness.home, REPO_HARNESS_HOME: harness.harnessHome, TMPDIR: realpathSync(tmpdir()), PATH: '' }, encoding: 'utf8',
       });
       expect(JSON.parse(output)).toMatchObject({ runtime: 'codex', argv: expect.arrayContaining([
         'codex', '-m', route.model, 'model_reasoning_effort="high"', id === 'orchestrator' ? 'read-only' : 'workspace-write',
