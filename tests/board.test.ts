@@ -3388,8 +3388,8 @@ test('scoped merge hold on a cross-repo parent keys issues by repository + numbe
   expect(reviewGateSkip(genUiBoard, genUiBoard.pull_requests[0]!)).toMatchObject({ reason: 'merge_hold' });
   expect(boardMergeDecisions(genUiBoard)[0]).toMatchObject({ pr: 29, eligible: false, reason: 'held', detail: `merge hold on parent ${parentRepo}#2968: ${holdUrl}` });
   expect(prHasCommentHold(mingliBoard, mingliBoard.pull_requests[0]!)).toBe(false);
-  expect(reviewGateSkip(mingliBoard, mingliBoard.pull_requests[0]!)).toBeNull();
-  expect(boardMergeDecisions(mingliBoard)[0]).toMatchObject({ pr: 31, eligible: false, reason: 'not_accepted' });
+  expect(reviewGateSkip(mingliBoard, mingliBoard.pull_requests[0]!)).toMatchObject({ reason: 'accepted' });
+  expect(boardMergeDecisions(mingliBoard)[0]).toEqual({ pr: 31, eligible: true });
 
   // Qualified hold for astrozi-ai/mingli-ui#2 (matched case-insensitively) holds only mingli-ui#2.
   const holdMingliBody = renderMergeHoldComment({ issues: [{ repository: 'Astrozi-AI/Mingli-UI', number: 2 }], reason: 'hold mingli-ui only' });
