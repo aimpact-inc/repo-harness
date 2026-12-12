@@ -19,6 +19,7 @@ All notable changes to this skill are documented here.
 - Ordinary low-risk PRs can merge after author checks, green required CI and answers to review-bot comments. Parent plans are optional. High-risk changes retain independent review. Explicit owner requests can authorize a merge even when rule-based merges are off (#4297, #4298).
 - Use GPT-6.3 Astra for `worker` at medium effort and `gatekeeper` at high effort by default. Council and deep workers use Astra at high effort. Custom workers can use native Astra at medium effort. Use `rh seats set` to change a saved Sol worker or gatekeeper, or a saved GPT-6.2 Astra seat (#4307).
 - Board reuses review evidence when it builds a PR view. The npm package includes only the two images that the README uses (#4308).
+- Mark a draft PR ready for review yourself. Board starts each review round only after the PR is ready and required checks pass (#4310).
 
 ### Fixed
 
@@ -39,7 +40,7 @@ All notable changes to this skill are documented here.
 
 ### Upgrade
 
-- Upgrade the CLI and desktop together. Board protocol 18 removes `autopilot_merge.rollback`. Protocol 17 clients reject the new payload (#4308).
+- Upgrade the CLI and desktop together. Board protocol 19 omits `autopilot_merge.rollback` and `draft_fast_check`. Older clients reject the new payload (#4308, #4310).
 - If you use `archctx` 0.21.1, finish pending `docs apply` operations with that CLI. Stop a running 0.21.1 or 0.21.2 daemon with `archctx daemon stop` before you upgrade.
 - Update `archctx` and `archctx-contracts` together to `0.21.3`. Verification now requires freshness evidence when a projection manifest exists. The update includes the TypeScript flow proof fixes (#4253). For versions before 0.21.2, run `rh arch index seed --json` once per repository. The 0.21.2 index already uses `builtin-v4`.
 
