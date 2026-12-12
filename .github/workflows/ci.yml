@@ -5,7 +5,7 @@ on:
   pull_request:
     # `reopened` re-runs the unchanged head: a close and reopen repairs a head
     # whose push met a closed or conflicting base. `ready_for_review` runs the
-    # full PR suite once after a draft passes review. No edit event starts CI.
+    # full PR suite when a draft becomes ready. No edit event starts CI.
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
@@ -342,13 +342,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # The projection follows every import edit, so it is generated on the tested
-  # commit and uploaded beside the JUnit reports instead of being committed.
-  # Evidence only: not part of the Required / CI aggregate.
+  # The Operator reads the projection and JUnit reports from the same daily run.
   test-projection:
     name: Test capability projection
     needs: selection
-    if: (needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true) || needs.selection.outputs.mode == 'daily'
+    if: needs.selection.outputs.mode == 'daily'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

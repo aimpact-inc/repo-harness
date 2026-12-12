@@ -828,7 +828,7 @@ describe('single affected verification and daily fallback', () => {
     expect(jobs['ledger-enforcement'].if).not.toContain('draft');
     expect(jobs.typecheck.steps.at(-1).run).toBe('bun run check:type');
     expect(jobs['projection-provider-windows'].if).toBe("github.event_name != 'push' && needs.selection.outputs.mode != 'documentation' && github.event.pull_request.draft != true");
-    expect(jobs['test-projection'].if).toBe("(needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true) || needs.selection.outputs.mode == 'daily'");
+    expect(jobs['test-projection'].if).toBe("needs.selection.outputs.mode == 'daily'");
 
     const testBudget = Bun.YAML.parse(readFileSync(join(ROOT, '.github/workflows/test-budget.yml'), 'utf8')) as any;
     expect(testBudget.on.pull_request.types).toEqual(['opened', 'synchronize', 'ready_for_review']);
@@ -1074,6 +1074,13 @@ describe('single affected verification and daily fallback', () => {
         expect({ mode, status: lane.status }, lane.stderr).toEqual({ mode, status: 0 });
         expect({ mode, exit: lane.stdout.includes('[ci] Documentation-only diff: no build or test job.') }).toEqual({ mode, exit: !typecheck });
         expect({ mode, typecheck: readFileSync(log, 'utf8').includes('bun run check:type') }).toEqual({ mode, typecheck });
+      }
+      for (const [event, typecheck] of [['pull_request', false], ['workflow_dispatch', true]] as const) {
+        const log = join(repo, `.git/bun-${event}.log`);
+        const shard = spawnSync('/bin/bash', [join(repo, 'scripts/check-ci.sh'), 'affected'], { cwd: repo, encoding: 'utf8',
+          env: { PATH: `${join(repo, 'bin')}:/usr/bin:/bin`, HOME: repo, BUN_LOG: log, GITHUB_EVENT_NAME: event, CI_SHARD: '0/1', REAL_BUN: process.execPath } });
+        expect(shard.status, shard.stderr).toBe(0);
+        expect(readFileSync(log, 'utf8').includes('bun run check:type')).toBe(typecheck);
       }
       // A shard whose plan does not hold one array per shard starts no test.
       writeFileSync(selected, JSON.stringify([['tests/feature.test.ts']]));

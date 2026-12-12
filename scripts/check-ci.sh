@@ -181,7 +181,7 @@ if [[ "$lane" == ledger ]]; then
 fi
 
 if [[ "$lane" == affected ]]; then
-  # CI_SHARD=<index>/<total> runs array <index> of the selection job's shard plan; shard 0 also owns typecheck.
+  # CI_SHARD=<index>/<total> runs array <index> of the selection job's shard plan.
   if [[ -n "$base" ]]; then
     shard_total=1
     if [[ -n "${CI_SHARD:-}" ]]; then shard_total="${CI_SHARD#*/}"; fi
@@ -196,7 +196,8 @@ if [[ "$lane" == affected ]]; then
     fi
   fi
   BUN_TEST_FILES="$(bun scripts/select-test-suite.ts shard ${CI_SHARD:+"$CI_SHARD"})"
-  if [[ -z "${CI_SHARD:-}" || "${CI_SHARD%%/*}" == 0 ]]; then
+  # PRs require the separate Typecheck job. Local and manual shard runs still check types.
+  if [[ -z "${CI_SHARD:-}" || ( "${CI_SHARD%%/*}" == 0 && "${GITHUB_EVENT_NAME:-}" != pull_request ) ]]; then
     echo "[ci] typecheck"
     bun run check:type
   fi
