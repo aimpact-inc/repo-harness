@@ -2905,7 +2905,7 @@ process.stdout.write(${JSON.stringify(list)});
         expect(value.brief).toContain("caller-provided scratch file outside every Git repository and worktree");
         const args = bare(agent(value)) as string[];
         if (runtime === "pi") {
-          expect(args.slice(1, 6)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.2-astra"]);
+          expect(args.slice(1, 6)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.3-astra"]);
           expect(values(args, "--exclude-tools")).toEqual(["edit,write"]);
           expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
             "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
