@@ -26,6 +26,13 @@ import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/cor
 import { acceptance, carriedPassContext, confinedCarriedPasses, draftFastCheck, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, mediumCarriedPasses, resolveCarriedPassesForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
 import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { redactAdvisorLine } from '../src/core/board/seats-dispatch/advisor-seat-redaction';
+import {
+  CODEX_SEAT_STARTUP_TIMEOUT_MS,
+  CODEX_TRUST_CONFIRM_SETTLE_TIMEOUT_MS,
+  CODEX_TRUST_DIALOG_RECORD_ID,
+  hasCodexUntrustedProjectOverride,
+} from '../src/core/board/seats-dispatch/codex-seat-startup';
+import { confirmCodexRestrictedFolderStartup } from '../src/effects/board/seats-dispatch/codex-seat-startup';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -1224,6 +1231,134 @@ test('executeReview checks Pi review startup after placement: releases marker an
   });
   expect(await executeReview(high, context, nonPiPorts)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }] });
   expect(nonPiCheck.calls).toBe(0);
+});
+
+test('Codex restricted-folder startup confirmation requires untrusted project override and confirms OSC 7501 startup/trust once (#4286)', async () => {
+  const cwd = '/private/tmp/wt.with-dot';
+  const untrustedOverride = `projects={${JSON.stringify(cwd)}={trust_level="untrusted"}}`;
+  const codexBase = ['codex', '-m', 'gpt-6.2-sol', '-s', 'danger-full-access', '--cd', cwd, '-c', untrustedOverride, '-c', 'developer_instructions="hi"'];
+  const darwinLaunchArgv = seatLoginShell([
+    '/bin/sh', '-c', 'export PATH="$PATH"; "$0" "$1" seats label gatekeeper --repository-id 1 --pr 1 && shift 2 && exec "$@"',
+    '/usr/local/bin/bun', '/repo/src/cli/index.ts', '/usr/local/bin',
+    '/usr/bin/sandbox-exec', '-f', '/tmp/policy.sb',
+    'env', '-u', 'REPO_HARNESS_SEAT', 'REPO_HARNESS_SEAT_EDIT_SCOPE=none',
+    ...codexBase,
+  ]);
+  const darwinWrapped = [...darwinLaunchArgv, '--', 'Review PR #1'];
+  const ownerExceptionWrapped = [
+    '/bin/sh', '-c', 'export PATH="$PATH"; "$0" "$1" seats label gatekeeper --repository-id 1 --pr 1 --owner-exception "$3" && shift 3 && exec "$@"',
+    '/usr/local/bin/bun', '/repo/src/cli/index.ts', '/usr/local/bin', 'https://github.com/o/r/issues/1',
+    'bwrap', '--ro-bind', '/', '/', '--', 'env', 'FOO=bar', ...codexBase, '--', 'Review PR #1',
+  ];
+  expect(hasCodexUntrustedProjectOverride(codexBase)).toBe(true);
+  expect(hasCodexUntrustedProjectOverride(darwinWrapped)).toBe(true);
+  expect(hasCodexUntrustedProjectOverride(ownerExceptionWrapped)).toBe(true);
+  for (const unsafe of [
+    ['codex', '-m', 'gpt-6.2-sol', '--cd', cwd],
+    ['codex', '--cd', cwd, '-c', `projects={${JSON.stringify(cwd)}={trust_level="trusted"}}`],
+    ['codex', '--cd', cwd, '-c', untrustedOverride, '--trust'],
+    ['codex', '--cd', '/other', '-c', untrustedOverride],
+    ['codex', '--cd', cwd, '-c', untrustedOverride, '-c', `projects={${JSON.stringify(cwd)}={trust_level="trusted"}}`],
+    ['codex', '--', '--cd', cwd, '-c', untrustedOverride],
+    ['claude', '--', 'codex', '--cd', cwd, '-c', untrustedOverride],
+  ]) {
+    expect(hasCodexUntrustedProjectOverride(unsafe)).toBe(false);
+  }
+
+  const expected = { repository: '1', seat: 'gatekeeper', pr: '1' };
+  const matchingLabels = { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '1' };
+  const trustRecord = { [CODEX_TRUST_DIALOG_RECORD_ID]: { state: 'blocked', app: 'codex', kind: 'permission' } };
+  const mkTerm = (overrides: Partial<HcTerminal> = {}): HcTerminal => ({
+    address: 't9', name: null, state: 'live', turn: 0, status: null, records: {}, pid: 100, reason: null,
+    labels: matchingLabels, foreground: { pid: 101, name: 'codex', argv: ['codex'], cwd },
+    ...overrides,
+  });
+
+  const runConfirm = async (
+    argv: readonly string[],
+    reads: readonly (() => HcTerminal)[],
+  ) => {
+    let clock = 0;
+    let readCount = 0;
+    const keysSent: Array<{ readonly address: string; readonly keys: readonly string[] }> = [];
+    const result = await confirmCodexRestrictedFolderStartup({
+      placement: { tab: 'tb1', terminal: 't9' },
+      argv,
+      expected,
+    }, {
+      now: () => clock,
+      wait: async ms => { clock += ms; },
+      readTerminal: () => {
+        const fn = reads[Math.min(readCount, reads.length - 1)]!;
+        readCount += 1;
+        return fn();
+      },
+      sendKeys: (address, keys) => {
+        keysSent.push({ address, keys });
+        return { turn: 0 };
+      },
+    });
+    return { result, readCount, keysSent, elapsed: clock };
+  };
+
+  // Without untrusted override: fail closed with zero hc calls.
+  const skipped = await runConfirm(['codex', '--cd', cwd], [() => mkTerm({ records: trustRecord })]);
+  expect(skipped).toEqual({ result: { status: 'skipped', terminal: null }, readCount: 0, keysSent: [], elapsed: 0 });
+
+  // Normal path: unowned -> wrong label -> startup/trust -> one enter -> cleared -> confirmed.
+  const confirmed = await runConfirm(darwinWrapped, [
+    () => { throw new HerdrCoreError('hc', 'unowned'); },
+    () => mkTerm({ labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '99' }, records: trustRecord }),
+    () => mkTerm({ records: trustRecord }),
+    () => mkTerm({ records: {} }),
+  ]);
+  expect(confirmed.result).toEqual({ status: 'confirmed', terminal: 't9' });
+  expect(confirmed.keysSent).toEqual([{ address: 't9', keys: ['enter'] }]);
+
+  // Refuses to press Enter while another blocked dialog is active, and stops immediately when Codex reports root status or exits.
+  const otherBlocked = await runConfirm(darwinWrapped, [
+    () => mkTerm({ records: { ...trustRecord, 'startup/hooks': { state: 'blocked', app: 'codex', kind: 'permission' } } }),
+  ]);
+  expect(otherBlocked.result).toEqual({ status: 'timeout', terminal: 't9' });
+  expect(otherBlocked.keysSent).toEqual([]);
+  expect(otherBlocked.elapsed).toBe(CODEX_SEAT_STARTUP_TIMEOUT_MS);
+
+  const alreadyReady = await runConfirm(darwinWrapped, [() => mkTerm({ status: { state: 'working', app: 'codex' } })]);
+  expect(alreadyReady.result).toEqual({ status: 'ready', terminal: 't9' });
+  expect(alreadyReady.keysSent).toEqual([]);
+
+  const exitedShell = await runConfirm(darwinWrapped, [
+    () => mkTerm({ foreground: { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-li'], cwd } }),
+  ]);
+  expect(exitedShell.result).toEqual({ status: 'exited', terminal: 't9' });
+  expect(exitedShell.keysSent).toEqual([]);
+
+  // Never sends a second Enter if startup/trust stays active after the first Enter.
+  const stuckAfterEnter = await runConfirm(darwinWrapped, [() => mkTerm({ records: trustRecord })]);
+  expect(stuckAfterEnter.result).toEqual({ status: 'timeout', terminal: 't9' });
+  expect(stuckAfterEnter.keysSent).toEqual([{ address: 't9', keys: ['enter'] }]);
+  expect(stuckAfterEnter.elapsed).toBe(CODEX_TRUST_CONFIRM_SETTLE_TIMEOUT_MS);
+
+  // executeReview integration: confirms startup/trust for a Codex review seat launched with the untrusted override.
+  const reviewKeys: Array<{ readonly address: string; readonly keys: readonly string[] }> = [];
+  let reviewReads = 0;
+  let reviewClock = 0;
+  const high = plan([pr(1, { tier: 'medium', dual_review: false, writer_models: ['claude-opus'], writer_family: 'anthropic' })]);
+  const reviewPorts = ports({
+    launch: async () => ({ argv: darwinLaunchArgv, tab: 'review', runtime: 'codex' }),
+    placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+    codexStartup: {
+      now: () => reviewClock,
+      wait: async ms => { reviewClock += ms; },
+      readTerminal: () => {
+        reviewReads += 1;
+        return reviewReads === 1 ? mkTerm({ records: trustRecord }) : mkTerm({ records: {} });
+      },
+      sendKeys: (address, keys) => { reviewKeys.push({ address, keys }); return { turn: 0 }; },
+    },
+  });
+  expect(await executeReview(high, context, reviewPorts)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }], refused: [] });
+  expect(reviewKeys).toEqual([{ address: 't9', keys: ['enter'] }]);
 });
 
 const reviewBody = (round: number) => `repo-harness acceptance review\nRound: ${round}\nSubject: ${OLD}\nTier: high\nVerdict: FAIL\n`;

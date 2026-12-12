@@ -53,6 +53,7 @@ import { type SeatSubstitution } from '../../../core/board/board-contract';
 import { collectSeatPoolProbes, readSeatsConfiguration, readSeatsConfigurationWithProbes } from '../seats-dispatch/seats-configuration';
 import { readQuotaReport } from '../quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from '../seats-dispatch/pi-seat-startup';
+import { confirmCodexRestrictedFolderStartup, type CodexSeatStartupOptions } from '../seats-dispatch/codex-seat-startup';
 import { ensureWorktreeInputExclude, ensureWorktreeInputFile } from '../seats-dispatch/worktree-input-file';
 import { claudeRepositoryRefusal } from '../claude-repository-trust';
 
@@ -109,6 +110,7 @@ export type ReviewPortOverrides = Partial<Pick<
   | 'claudeRepositoryRefusal'
   | 'agy'
   | 'piStartup'
+  | 'codexStartup'
 >> & { readonly probeSeatPool?: typeof collectSeatPoolProbes };
 
 export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'parent' | 'parent_repository' | 'host' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now'> {
@@ -163,6 +165,8 @@ export interface ReviewPorts {
   readonly agy?: { readonly hc: string | null; readonly env: NodeJS.ProcessEnv };
   /** Optional post-placement Pi startup check overrides. */
   readonly piStartup?: PiSeatStartupOptions;
+  /** Optional post-placement Codex restricted-folder startup confirmation overrides. */
+  readonly codexStartup?: CodexSeatStartupOptions;
 }
 
 export interface WorkerTerminalLookupInput {
@@ -680,6 +684,13 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
           continue;
         }
       }
+      if (runtime === 'codex') {
+        await confirmCodexRestrictedFolderStartup({
+          placement: placed,
+          argv,
+          expected: { repository: context.repositoryId, seat: start.seat, pr: String(decision.pr) },
+        }, ports.codexStartup);
+      }
       if (startup !== undefined) {
         const binding = await waitForAgyReviewBinding(startup);
         if (binding === 'failed') {
@@ -857,6 +868,7 @@ async function runReviewLocked(
         claudeRepositoryRefusal: () => claudeRepositoryRefusal(input.repo_root, env),
         agy: { hc: Bun.which('hc'), env },
         piStartup: { env },
+        codexStartup: { env },
         ...input.ports,
         commentPages: comments,
         pullRequests,
