@@ -1,6 +1,6 @@
 # workflow-engine/execution-primitives 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:25bef7c5f7dde147ca9a3dfa56a6521694c5e138f23f4f6eb05bd44324ff186a" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:66d3dcbce699794728a0584d68994e272f4b6036d968bf413f58383f906cd76d" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.execution-primitives`(kind `capability`)
 > **Matched Prefixes**:`src/effects/process-runner.ts`、`src/effects/process-supervisor.ts`、`src/effects/process-group-launcher.ts`、`src/effects/process-group-termination.ts`、`src/effects/process-group-registry.ts`、`src/effects/expensive-run-lock.ts`、`src/effects/readonly-observation.ts`、`src/effects/atomic-append.ts`、`src/effects/locking/**`、`src/effects/git/**`
@@ -163,7 +163,7 @@ flowchart LR
 | `component.execution-primitives.checkout-filesystem` | Checkout Filesystem Primitives | `5–10` 個文件 / `200–500` 行 | 未宣告 |
 | `component.execution-primitives.cli-layer` | Execution Primitives (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.execution-primitives.github-command` | GitHub CLI Transport | `1–2` 個文件 / `50–100` 行 | 未宣告 |
-| `component.execution-primitives.hc-client` | hc Client | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.execution-primitives.hc-client` | hc Client | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.execution-primitives.host-roots` | Host Root Resolution | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.notify-read` | Notify Read Contract | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.notify-read-core` | Notify Read Contract (core) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
