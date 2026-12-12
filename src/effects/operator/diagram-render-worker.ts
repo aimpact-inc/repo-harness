@@ -39,38 +39,8 @@ function fontsConfig(libraryDir: string) {
   return { roles: { rough: 'ShantellSans', clean: 'Inter', mono: 'JetBrainsMono' }, faces, fallbacks, throwOnFontFail: true };
 }
 
-/** The scene's HTML as a foreignObject SVG, so the docs page shows it as an image. */
-async function wrapAsSvg(html: string, wsEndpoint: string): Promise<string> {
-  const { chromium } = await load('playwright-core');
-  const browser = await chromium.connect(wsEndpoint);
-  try {
-    const page = await browser.newPage();
-    await page.setContent(html, { waitUntil: 'load' });
-    await page.evaluate(() => document.fonts.ready);
-    return await page.evaluate(() => {
-      const scene = document.getElementById('eraser-scene')!;
-      const { width, height } = scene.getBoundingClientRect();
-      const css = [...document.querySelectorAll('head style')].map(style => style.textContent).join('\n');
-      const xml = new XMLSerializer();
-      const clone = scene.cloneNode(true);
-      // XML forbids `--` inside a comment, and the scene's comments can hold it.
-      const walker = document.createTreeWalker(clone, NodeFilter.SHOW_COMMENT);
-      const comments: Node[] = [];
-      while (walker.nextNode()) comments.push(walker.currentNode);
-      comments.forEach(comment => (comment as ChildNode).remove());
-      const body = xml.serializeToString(clone);
-      const style = xml.serializeToString(Object.assign(document.createElement('style'), { textContent: css }));
-      const w = Math.ceil(width);
-      const h = Math.ceil(height);
-      return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><foreignObject x="0" y="0" width="${w}" height="${h}"><div xmlns="http://www.w3.org/1999/xhtml" style="margin:0">${style}${body}</div></foreignObject></svg>`;
-    });
-  } finally {
-    await browser.close();
-  }
-}
-
 async function render(): Promise<Result> {
-  const input = JSON.parse(readFileSync(join(job, 'input.json'), 'utf8')) as { document: unknown; outputs: { svg: boolean; png: boolean } };
+  const input = JSON.parse(readFileSync(join(job, 'input.json'), 'utf8')) as { document: unknown };
   const { chromium } = await load('playwright-core');
   const server = await chromium.launchServer({ executablePath: browserPath });
   writeFileSync(join(job, 'browser.pid'), String(server.process().pid));
@@ -88,14 +58,13 @@ async function render(): Promise<Result> {
       fonts: fontsConfig(libraryDir),
     });
     try {
-      const drawn = await renderer.render({ ...(input.document as object), outputs: { html: input.outputs.svg, png: input.outputs.png } });
+      const drawn = await renderer.render({ ...(input.document as object), outputs: { html: false, png: true } });
       if (!drawn.ok) {
         const errors = drawn.errors as LibraryError[];
         if (errors.some(error => error.code === 'E_UNKNOWN_ICON' || /font/iu.test(error.code))) return { ok: false, kind: 'failed', reason: 'resource_missing' };
         return { ok: false, kind: 'invalid', issues: errors.map(error => ({ element: error.path ?? '/', field: error.code, fix: error.message })) };
       }
-      const svg = input.outputs.svg ? await wrapAsSvg(drawn.html as string, server.wsEndpoint()) : null;
-      return { ok: true, svg, png: input.outputs.png ? Buffer.from(drawn.png as Uint8Array).toString('base64') : null };
+      return { ok: true, png: Buffer.from(drawn.png as Uint8Array).toString('base64') };
     } finally {
       await renderer.close();
     }

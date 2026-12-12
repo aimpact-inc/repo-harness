@@ -769,7 +769,6 @@ export function DocsPage(props: DocsPageProps) {
                                         <DocsMarkdown
                                           text={file().text}
                                           path={file().path}
-                                          origin={props.origin}
                                           mode={resolvedColorScheme()}
                                           onOpen={props.onOpen}
                                           renderMermaid={props.renderMermaid}

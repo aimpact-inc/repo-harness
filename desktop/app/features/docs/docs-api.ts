@@ -1,13 +1,7 @@
-import { OperatorHost } from "repo-harness-native";
-import { getJson } from "../../api/client";
 import {
-  decodeDocsDiagram,
   decodeDocsFile,
   decodeDocsRemoteMismatch,
   decodeDocsTree,
-  diagramSourceIssues,
-  type DocsDiagramFailure,
-  type DocsDiagramV1,
   type DocsFileV1,
   type DocsRemoteMismatchV1,
   type DocsTreeV1,
@@ -235,66 +229,8 @@ export function fetchDocsFile(
   );
 }
 
-export async function fetchDocsDiagram(
-  origin: string,
-  hash: string,
-  signalAbort?: AbortSignal,
-): Promise<DocsDiagramV1> {
-  const answer = await getJson<DocsDiagramV1>(
-    origin,
-    `/api/v1/docs/diagrams/${hash}`,
-    decodeDocsDiagram,
-    signalAbort,
-  );
-  if (!answer.ok) throw new Error("diagram state unavailable");
-  return answer.data;
-}
-
-export interface DiagramIssue {
-  readonly element: string;
-  readonly field: string;
-  readonly fix: string;
-}
-
-export type DiagramCheck =
-  | { readonly state: "valid" }
-  | { readonly state: "invalid"; readonly issues: readonly DiagramIssue[] }
-  | { readonly state: "capability_missing" }
-  | { readonly state: "browser_missing" }
-  | { readonly state: "pending" }
-  | { readonly state: "failed"; readonly reason: DocsDiagramFailure }
-  | { readonly state: "image"; readonly svg: string; readonly stale: boolean };
-
-export type DiagramValidator = (document: unknown) => Promise<DiagramCheck>;
-
 export function svgDataUrl(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
-}
-
-export function createCapabilityDiagramValidator(origin: string | null): DiagramValidator {
-  return async (document) => {
-    if (!origin) return { state: "capability_missing" };
-    const hash = OperatorHost.sha256Hex(JSON.stringify(document));
-    const diagram = await fetchDocsDiagram(origin, hash);
-    const loadImage = async (stale: boolean): Promise<DiagramCheck> => {
-      const response = await fetch(`${origin}/api/v1/docs/diagrams/${hash}/image`);
-      return response.ok
-        ? { state: "image", svg: await response.text(), stale }
-        : { state: "pending" };
-    };
-    switch (diagram.state) {
-      case "rendered":
-        return loadImage(false);
-      case "stale":
-        return loadImage(true);
-      case "invalid":
-        return { state: "invalid", issues: diagram.issues };
-      case "failed":
-        return { state: "failed", reason: diagram.reason! };
-      default:
-        return { state: diagram.state };
-    }
-  };
 }
 
 export const SPEC_DOC_PATH = "docs/spec.md";
@@ -522,5 +458,3 @@ export function parseIntentOverview(path: string, text: string): IntentDocOvervi
     baselineDate: baseline.generatedAt,
   };
 }
-
-export { diagramSourceIssues };

@@ -1,13 +1,9 @@
-// Agent readback of one diagram (G39): one command draws the document in one render
-// pass, the same pass that gives the docs page its SVG, and returns the PNG path or the
-// errors. The PNG is for the agent. It lives outside the docs artifact store.
-
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { diagramSourceIssues, type DocsDiagramFailure, type DocsDiagramIssueV1 } from '../../core/operator/docs';
 import { repoHarnessHome } from '../repo-harness-home';
-import { diagramHash } from './diagram-renderer';
+import { sha256Hex } from '../../core/evidence/sha256';
 import { probeRenderCapability, renderDiagramPass, type RenderPassOptions, type RenderPassResult } from './diagram-render';
 export type { RenderPassOptions, RenderPassResult } from './diagram-render';
 
@@ -26,16 +22,14 @@ export async function readbackDiagram(
   text: string,
   options: { readonly label: string; readonly env: NodeJS.ProcessEnv; readonly signal: AbortSignal; readonly render?: (options: RenderPassOptions) => Promise<RenderPassResult> },
 ): Promise<DiagramReadback> {
-  // The same source validation as the docs page: syntax, depth and remote icon addresses.
   const source = diagramSourceIssues(text, options.label);
   if (source.issues.length > 0) return { ok: false, status: 'invalid', issues: source.issues };
   const document = source.document;
   const capability = probeRenderCapability(options.env);
   if (capability.state !== 'ready') return { ok: false, status: 'unavailable', reason: capability.reason, message: capability.reason === 'capability_missing' ? 'render capability not installed' : 'render browser not found' };
-  const drawn = await (options.render ?? renderDiagramPass)({ capability, document, outputs: { svg: true, png: true }, env: options.env, signal: options.signal });
+  const drawn = await (options.render ?? renderDiagramPass)({ capability, document, env: options.env, signal: options.signal });
   if (!drawn.ok) return drawn.kind === 'invalid' ? { ok: false, status: 'invalid', issues: drawn.issues } : { ok: false, status: 'failed', reason: drawn.reason };
-  if (drawn.png === null) return { ok: false, status: 'failed', reason: 'render_failed' };
-  const hash = diagramHash(document);
+  const hash = sha256Hex(JSON.stringify(document));
   const directory = readbackDirectory(options.env);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const png = join(directory, `${hash}.png`);
