@@ -1010,6 +1010,10 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:board-parent-row-500");
     expect(app.shows("id:task-flow")).toBe(false);
     await app.press("id:map-workflow");
+    const first = app.layout("id:task-flow-node-501")!;
+    const next = app.layout("id:task-flow-node-502")!;
+    expect(next.x > first.x + first.width).toBe(true);
+    expect(app.shows("id:task-flow-node-502 >> text:Validate 中英文排版")).toBe(true);
     const title = " >> text:Port Batch 3B native pages";
     expect(app.spanStyle("id:task-flow-node-501" + title)?.fontFamily).toContain("Inter");
     expect(app.spanStyle("id:task-flow-node-501" + title)?.fontFamily).toContain("PingFang");
@@ -1025,8 +1029,12 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press(note);
     expect(app.shows("id:task-drawer-body")).toBe(true);
     await app.press("id:drawer-close");
+    await app.type("id:board-search-input", "Validate");
+    expect(app.shows(note)).toBe(false);
+    expect(app.shows("id:task-notes-node-502")).toBe(true);
     await app.type("id:board-search-input", "does not match");
     expect(app.shows(note)).toBe(false);
+    expect(app.shows("id:task-notes")).toBe(false);
     await app.press("id:map-list");
     expect(app.shows("id:task-notes")).toBe(false);
   });

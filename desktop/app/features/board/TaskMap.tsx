@@ -1,3 +1,4 @@
+import "../../contracts/shims/runtime-polyfills";
 import * as dagre from "@dagrejs/dagre";
 import { computed, signal, untracked, View, type Point } from "nsh";
 import { DevText, Icon, Workflow, Whiteboard, type Connection, type StickyNote, type WorkflowNode } from "dev-ui";
@@ -7,11 +8,11 @@ import { Tabs, TabsList, TabsTrigger } from "../../ui";
 import { itemStage, type BoardStage } from "./board-api";
 
 const stageStyle = {
-  building: { state: "working", color: "sky" },
-  verifying: { state: "waiting", color: "lemon" },
-  ready: { state: "completed", color: "mint" },
-  closed: { state: "queued", color: "lilac" },
-} as const satisfies Record<BoardStage, { state: WorkflowNode["state"]; color: StickyNote["color"] }>;
+  building: { state: "working", icon: "code-xml", color: "sky" },
+  verifying: { state: "waiting", icon: "flask-conical", color: "lemon" },
+  ready: { state: "completed", icon: "circle-check", color: "mint" },
+  closed: { state: "queued", icon: "archive", color: "lilac" },
+} as const satisfies Record<BoardStage, { state: WorkflowNode["state"]; icon: WorkflowNode["icon"]; color: StickyNote["color"] }>;
 
 /** Only show blockers that resolve to another task in this filtered repository. */
 export function taskEdges(items: readonly Pick<BoardItemV1, "number" | "blocked_by">[], repository: string): Connection[] {
@@ -118,7 +119,10 @@ export function TaskMap(props: {
           onMove={(id, point) => positions.set({ subject: subject(), byId: { ...saved(), [id]: point } })} />
       }>
         <Workflow testID="task-flow" labels={labels()} selected={selected()} onSelect={open}
-          fitKey={graphKey()} nodes={nodes().map(node => ({ ...node, state: stageStyle[node.stage].state }))} edges={edges()} />
+          fitKey={graphKey()} edges={edges()} nodes={nodes().map(node => {
+            const { state, icon } = stageStyle[node.stage];
+            return { ...node, state, icon };
+          })} />
       </If>
     </View>
   );
