@@ -14,6 +14,7 @@ All notable changes to this skill are documented here.
 
 ### Changed
 
+- Prefer native Codex over Pi for GPT Sol and Astra in seat pools. Saved seat choices stay in effect.
 - Run `StateBoundaries` through `rh rules check StateBoundaries`. The existing `bun run check:state-boundaries` command calls this rule (#4261).
 - Update the desktop shell from NSH 0.8.1 to 0.9.0 (#4275).
 - Ordinary low-risk PRs can merge after author checks, green required CI and answers to review-bot comments. Parent plans are optional. High-risk changes retain independent review. Explicit owner requests can authorize a merge even when rule-based merges are off (#4297, #4298).
