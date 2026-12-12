@@ -3,7 +3,7 @@ import { mount, signal, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { Button } from "../ui";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
-import type { BoardV1 } from "@rh/core/board/board-contract";
+import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import type { ArchitectureRefactorDecisionsV1 } from "@rh/core/operator/architecture";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
@@ -72,7 +72,7 @@ const SAMPLE_SRC_FILE: DocsFileV1 = {
 };
 
 const SAMPLE_BOARD: BoardV1 = {
-  protocol: 17,
+  protocol: BOARD_PROTOCOL,
   kind: "repo-harness.board",
   observed_at: "2026-12-04T10:00:00.000Z",
   repository: "aimpact-inc/repo-harness",

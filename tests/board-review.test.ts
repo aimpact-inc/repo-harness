@@ -23,7 +23,7 @@ import { parseAcceptanceRecord, renderAcceptanceDispositionComment } from '../sr
 import { labeledSeatArgv, SeatProviderUnavailableError } from '../src/cli/commands/seats';
 import type { SeatRouteV1 } from '../src/core/board/seats-dispatch/seat-routing';
 import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/core/board/seats-settings';
-import { acceptance, carriedPassContext, confinedCarriedPasses, draftFastCheck, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, mediumCarriedPasses, resolveCarriedPassesForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
+import { acceptance, carriedPassContext, confinedCarriedPasses, draftFastCheck, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, reviewForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
 import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { redactAdvisorLine } from '../src/core/board/seats-dispatch/advisor-seat-redaction';
 import {
@@ -629,8 +629,8 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   const view = (head: string, rows: readonly Row[], options?: { readonly fixDelta?: FixDeltaInputV1 }) => {
     const fixDelta = options && 'fixDelta' in options ? options.fixDelta : (['src/a.ts'] as const);
     const pr = read(head, rows);
-    const carried = resolveCarriedPassesForRule(pr, 'dual', fixDelta);
-    return [gatekeeperReview(pr, carried), secondReview(pr, 'dual', fixDelta), acceptance(pr, { status: 'pending', contexts: [] }, ['high'], 'dual', false, fixDelta).status];
+    const review = reviewForRule(pr, 'dual', fixDelta);
+    return [gatekeeperReview(pr, review.carried), secondReview(review), acceptance(review, { status: 'pending', contexts: [] }, ['high']).status];
   };
   const passThenFail: Row[] = [['pi', OLD, 1, 'PASS'], ['claude', OLD, 1, 'FAIL']];
   const failThenPass: Row[] = [['claude', OLD, 1, 'FAIL'], ['pi', OLD, 1, 'PASS']];
@@ -648,8 +648,8 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(seatsOf(unconfinedHigh[0])).toEqual(['gatekeeper', 'reviewer']);
   const agyPass: Row[] = [['agy', OLD, 1, 'PASS'], ['claude', OLD, 1, 'FAIL']];
   const agyRead = read(FIX, agyPass);
-  const agyCarried = resolveCarriedPassesForRule(agyRead, 'dual', ['src/a.ts']);
-  const agyPr = pr(1, { head_sha: FIX, gatekeeper_review: gatekeeperReview(agyRead, agyCarried), second_review: secondReview(agyRead, 'dual', ['src/a.ts']), carried_fix_confined: true });
+  const agyReview = reviewForRule(agyRead, 'dual', ['src/a.ts']);
+  const agyPr = pr(1, { head_sha: FIX, gatekeeper_review: gatekeeperReview(agyRead, agyReview.carried), second_review: secondReview(agyReview), carried_fix_confined: true });
   const agyRecord = agyRead.comments.comments[1]!;
   expect(parseAcceptanceRecord(agyRecord)?.[0]).toMatchObject({ harness: 'agy', model: models.agy, seat: 'gatekeeper' });
   // A SHA-256 repository records a 64-hex subject.
@@ -663,9 +663,9 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   const fixed = read(FIX, [...failThenPass, ['claude', FIX, 2, 'PASS']]);
   const dual = reviewRule(fixed, 'high', true, { low_tier_skip: true });
   expect(dual).toBe('dual');
-  expect(acceptance(fixed, { status: 'pending', contexts: [] }, ['high'], dual).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(fixed, dual), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
   const highCarryPending = read(FIX, passThenFail);
-  const highDualPr = pr(1, { head_sha: FIX, tier: 'high', writer_family: 'anthropic', gatekeeper_review: gatekeeperReview(highCarryPending, false), second_review: secondReview(highCarryPending, 'dual') });
+  const highDualPr = pr(1, { head_sha: FIX, tier: 'high', writer_family: 'anthropic', gatekeeper_review: gatekeeperReview(highCarryPending, false), second_review: secondReview(reviewForRule(highCarryPending, 'dual')) });
   expect(seatsOf(planReview({ board: { ...board([highDualPr]), autopilot: { low_tier_skip: true } }, comments: new Map([[1, highCarryPending.comments]]), gatekeeper: GATEKEEPER })[0])).toEqual(['gatekeeper', 'reviewer']);
   // Under auto-pilot, Medium keeps rule 'medium' and carries round-1 PASS only when the fix delta is observed and touches no I1/I2 path.
   const mediumRead = (rows: readonly Row[], failFindings: ReviewPublishReceipt['findings'] = [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run it.', evidence: 'Broken.', fix: 'Fix it.' }]) => {
@@ -685,13 +685,13 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   const mediumFixed = mediumRead([['claude', OLD, 1, 'FAIL', true, 'same-family'], ['pi', OLD, 1, 'PASS', true, 'different-family'], ['claude', FIX, 2, 'PASS', true, 'same-family']]);
   const mediumRule = reviewRule(mediumFixed, 'medium', false, { low_tier_skip: true });
   expect(mediumRule).toBe('medium');
-  expect(secondReview(mediumFixed, 'medium')).toBe('not_required');
-  expect(gatekeeperReview(mediumFixed, mediumCarriedPasses(mediumFixed, ['src/a.ts']).length > 0)).toBe('pass');
-  expect(acceptance(mediumFixed, { status: 'pending', contexts: [] }, ['medium'], mediumRule, false, ['src/a.ts']).status).toBe('accepted');
-  expect(acceptance(mediumFixed, { status: 'pending', contexts: [] }, ['medium'], mediumRule, false, ['src/a.ts', 'src/b.ts']).status).toBe('accepted');
-  expect(acceptance(mediumFixed, { status: 'pending', contexts: [] }, ['medium'], mediumRule, false, ['src/a.ts', 'src/core/security/credentials.ts']).status).toBe('not_accepted');
-  expect(acceptance(mediumFixed, { status: 'pending', contexts: [] }, ['medium'], mediumRule, false, null).status).toBe('not_accepted');
-  expect(acceptance(mediumFixed, { status: 'pending', contexts: [] }, ['medium'], mediumRule).status).toBe('not_accepted');
+  expect(secondReview(reviewForRule(mediumFixed, 'medium'))).toBe('not_required');
+  expect(gatekeeperReview(mediumFixed, reviewForRule(mediumFixed, 'medium', ['src/a.ts']).carried.length > 0)).toBe('pass');
+  expect(acceptance(reviewForRule(mediumFixed, mediumRule, ['src/a.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(mediumFixed, mediumRule, ['src/a.ts', 'src/b.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(mediumFixed, mediumRule, ['src/a.ts', 'src/core/security/credentials.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(mediumFixed, mediumRule, null), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(mediumFixed, mediumRule), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
   expect(reviewRule(fixed, 'low', false, { low_tier_skip: true })).toBe('none');
   expect(reviewRule(fixed, 'low', false)).toBe('none');
   // Two reviews only on a dual head (#3885): High and unknown tiers, and Low with low_tier_skip explicitly disabled, take the Medium rule.
@@ -703,10 +703,10 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   const cleanLowRead = { state: 'open', url: 'https://github.com/example/repo/pull/1', head_sha: FIX, comments: page() } as unknown as BoardPullRequestReadV1;
   const failedLowRead = mediumRead([['pi', FIX, 1, 'FAIL', true, 'different-family']]);
   const truncatedLowRead = { state: 'open', url: 'https://github.com/example/repo/pull/1', head_sha: FIX, comments: { truncated: true, comments: [] } } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(cleanLowRead, greenLowCheck, ['low'], 'none', false)).toMatchObject({ status: 'accepted', via: 'tier_low' });
-  expect(acceptance(cleanLowRead, greenLowCheck, [null], 'none', false)).toMatchObject({ status: 'accepted', via: 'tier_low' });
-  expect(acceptance(failedLowRead, greenLowCheck, ['low'], 'none', false)).toEqual({ status: 'not_accepted' });
-  expect(acceptance(truncatedLowRead, greenLowCheck, ['low'], 'none', false)).toMatchObject({ status: 'unknown', reason: 'comments_truncated' });
+  expect(acceptance(reviewForRule(cleanLowRead, 'none'), greenLowCheck, ['low'])).toMatchObject({ status: 'accepted', via: 'tier_low' });
+  expect(acceptance(reviewForRule(cleanLowRead, 'none'), greenLowCheck, [null])).toMatchObject({ status: 'accepted', via: 'tier_low' });
+  expect(acceptance(reviewForRule(failedLowRead, 'none'), greenLowCheck, ['low'])).toEqual({ status: 'not_accepted' });
+  expect(acceptance(reviewForRule(truncatedLowRead, 'none'), greenLowCheck, ['low'])).toMatchObject({ status: 'unknown', reason: 'comments_truncated' });
   // reviewGateSkip and planReview never short-circuit tier_low when review_fail !== null, dual_review === true, or low_tier_skip === false.
   const tierLowAccepted = { status: 'accepted' as const, via: 'tier_low' as const, accepted_at: '2026-11-18T12:00:00Z', evidence_url: 'https://github.com/example/repo/pull/1' };
   for (const [override, autopilotCfg] of [
@@ -784,9 +784,9 @@ test('Medium carry needs an observed delta off I1/I2 paths and routes carried fi
     state: 'open', head_sha: SHA,
     comments: page(...orientAPending.comments, ...makePair('reviewer', 'claude', models.claude, SHA, 2, 'PASS', 'same-family', [], 3)),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(orientADone, { status: 'pending', contexts: [] }, ['medium'], 'medium', false, ['src/a.ts']).status).toBe('accepted');
-  expect(acceptance(orientADone, { status: 'pending', contexts: [] }, ['medium'], 'medium', false, ['src/z.ts', 'CHANGELOG.md']).status).toBe('accepted');
-  expect(acceptance(orientADone, { status: 'pending', contexts: [] }, ['medium'], 'medium', false, ['src/a.ts', 'scripts/ship-worktrees.sh']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(orientADone, 'medium', ['src/a.ts']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(orientADone, 'medium', ['src/z.ts', 'CHANGELOG.md']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(orientADone, 'medium', ['src/a.ts', 'scripts/ship-worktrees.sh']), { status: 'pending', contexts: [] }, ['medium']).status).toBe('not_accepted');
 
   // Orientation B: OpenAI writer; reviewer (DeepSeek) PASSED R1, gatekeeper (OpenAI) FAILED R1 on src/a.ts.
   const orientBPending = page(
@@ -835,8 +835,8 @@ test('Seat: attributes records across mixed Seat: and legacy rows on one head an
   const knownGatekeeperPass = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, c3.url, undefined, 'gatekeeper'), '2026-11-09T10:03:00Z');
   const mixed = prWith([c1, c2, c3, reviewerFail, customGatekeeperPass, knownGatekeeperPass]);
   expect(gatekeeperReview(mixed)).toBe('pass');
-  expect(secondReview(mixed, 'dual')).toBe('recorded');
-  expect(acceptance(mixed, { status: 'pending', contexts: [] }, ['high'], 'dual').status).toBe('not_accepted');
+  expect(secondReview(reviewForRule(mixed, 'dual'))).toBe('recorded');
+  expect(acceptance(reviewForRule(mixed, 'dual'), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
   // Without an established Seat: on claim/record/single-start, an unattributed FAIL still blocks the relay, while an unattributed PASS never opens it.
   const unattributedClaim = comment(stripSeat(renderAcceptanceClaim(mkRecord(SHA, 'claude-opus-5-5', 'FAIL').receipt)), ghUrl(104));
   const unattributedFail = comment(stripSeat(renderAcceptanceRecord(mkRecord(SHA, 'claude-opus-5-5', 'FAIL').receipt, unattributedClaim.url)), '2026-11-09T10:01:00Z');
@@ -849,12 +849,12 @@ test('Seat: attributes records across mixed Seat: and legacy rows on one head an
     reviewer: { harness: 'pi', actual_model: 'magpie/group/deepseek-v4.1-flash' }, verdict: 'PASS', model_relation: 'different-family', summary: 'Ok.', findings: [],
   }, c1.url, undefined, 'reviewer'), '2026-11-09T10:03:00Z');
   const onlyReviewer = prWith([c1, seatReviewerPass]);
-  expect([gatekeeperReview(onlyReviewer), secondReview(onlyReviewer, 'dual')]).toEqual(['none', 'recorded']);
+  expect([gatekeeperReview(onlyReviewer), secondReview(reviewForRule(onlyReviewer, 'dual'))]).toEqual(['none', 'recorded']);
   // Malformed or conflicting Seat: line fails closed as acceptance_record_unparsed rather than misattributing.
   const badSeat = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, c1.url).replace('Seat: gatekeeper', 'Seat: worker'), '2026-11-09T10:04:00Z');
-  expect(acceptance(prWith([c1, badSeat]), { status: 'pending', contexts: [] }, ['high'], 'dual')).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
+  expect(acceptance(reviewForRule(prWith([c1, badSeat]), 'dual'), { status: 'pending', contexts: [] }, ['high'])).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
   const conflictSeat = comment(renderAcceptanceRecord(mkRecord(SHA, 'gpt-6.2-sol', 'PASS').receipt, c1.url, undefined, 'reviewer').replace('| pi (gpt-6.2-sol), read-only |', '| gatekeeper (gpt-6.2-sol), read-only |'), '2026-11-09T10:05:00Z');
-  expect(acceptance(prWith([c1, conflictSeat]), { status: 'pending', contexts: [] }, ['high'], 'dual')).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
+  expect(acceptance(reviewForRule(prWith([c1, conflictSeat]), 'dual'), { status: 'pending', contexts: [] }, ['high'])).toMatchObject({ status: 'unknown', reason: 'acceptance_record_unparsed' });
 });
 
 test.each([
@@ -890,12 +890,13 @@ test.each([
   // The fix changes the finding file and one more file (a shared helper) off every I1/I2 path.
   const fixDelta = ['src/a.ts', 'src/core/board/shared-helper.ts'];
   const securityDelta = [...fixDelta, 'src/core/security/secret-patterns.ts'];
-  expect(gatekeeperReview(fixRead, resolveCarriedPassesForRule(fixRead, 'dual', fixDelta))).toBe('none');
-  expect(secondReview(fixRead, 'dual', fixDelta)).toBe(reviewerState);
-  expect(secondReview(fixRead, 'dual', securityDelta)).toBe('pending');
-  expect(secondReview(fixRead, 'dual', null)).toBe('pending');
-  expect(acceptance(fixRead, { status: 'pending', contexts: [] }, ['high'], 'dual', false, fixDelta).status).toBe('not_accepted');
-  const fixPr = pr(1, { head_sha: SHA, tier: 'high', writer_family: 'anthropic', gatekeeper_review: gatekeeperReview(fixRead, resolveCarriedPassesForRule(fixRead, 'dual', fixDelta)), second_review: secondReview(fixRead, 'dual', fixDelta), carried_fix_confined: true });
+  const fixReview = reviewForRule(fixRead, 'dual', fixDelta);
+  expect(gatekeeperReview(fixRead, fixReview.carried)).toBe('none');
+  expect(secondReview(fixReview)).toBe(reviewerState);
+  expect(secondReview(reviewForRule(fixRead, 'dual', securityDelta))).toBe('pending');
+  expect(secondReview(reviewForRule(fixRead, 'dual', null))).toBe('pending');
+  expect(acceptance(fixReview, { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
+  const fixPr = pr(1, { head_sha: SHA, tier: 'high', writer_family: 'anthropic', gatekeeper_review: gatekeeperReview(fixRead, fixReview.carried), second_review: secondReview(fixReview), carried_fix_confined: true });
   expect(plan([fixPr], fixRead.comments, [], gkConfig, deepseekReviewer)).toEqual([
     { pr: 1, action: 'start', head_ref: 'feat/1', head_sha: SHA, base_ref: 'main', base_sha: SHA, tier: 'high', round: 2, writer_models: [], writer_family: 'anthropic', seats: [{ seat: 'gatekeeper', reviewer_family: 'openai', delta_from: OLD }] },
   ]);
@@ -912,14 +913,14 @@ test.each([
     comment(renderAcceptanceRecord(solPass, ghUrl(205), undefined, 'gatekeeper'), ghUrl(206)),
   ];
   const acceptedRead = { state: 'open', head_sha: SHA, comments: page(...r2Comments) } as unknown as BoardPullRequestReadV1;
-  expect(gatekeeperReview(acceptedRead, resolveCarriedPassesForRule(acceptedRead, 'dual', fixDelta))).toBe('pass');
-  expect(acceptance(acceptedRead, { status: 'pending', contexts: [] }, ['high'], 'dual', false, fixDelta).status).toBe('accepted');
-  expect(acceptance(acceptedRead, { status: 'pending', contexts: [] }, ['high'], 'dual', false, securityDelta).status).toBe('not_accepted');
-  expect(acceptance(acceptedRead, { status: 'pending', contexts: [] }, ['high'], 'dual', false, null).status).toBe('not_accepted');
-  expect(acceptance(acceptedRead, { status: 'pending', contexts: [] }, ['high'], 'dual', false, undefined).status).toBe('not_accepted');
+  expect(gatekeeperReview(acceptedRead, reviewForRule(acceptedRead, 'dual', fixDelta).carried)).toBe('pass');
+  expect(acceptance(reviewForRule(acceptedRead, 'dual', fixDelta), { status: 'pending', contexts: [] }, ['high']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(acceptedRead, 'dual', securityDelta), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(acceptedRead, 'dual', null), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(acceptedRead, 'dual', undefined), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
   // A repository I3 glob blocks carry like an I1/I2 path; an unread I3 list carries nothing.
-  expect(acceptance(acceptedRead, { status: 'pending', contexts: [] }, ['high'], 'dual', false, fixDelta, { i3_paths: ['src/core/board/**'] }).status).toBe('not_accepted');
-  expect(acceptance(acceptedRead, { status: 'pending', contexts: [] }, ['high'], 'dual', false, fixDelta, { i3_paths: null }).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(acceptedRead, 'dual', fixDelta, { i3_paths: ['src/core/board/**'] }), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(acceptedRead, 'dual', fixDelta, { i3_paths: null }), { status: 'pending', contexts: [] }, ['high']).status).toBe('not_accepted');
 });
 
 test('matchingWorkerTerminals orders live worker matches by closing issue, PR label, then canonical worktree cwd', () => {
@@ -2163,8 +2164,8 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   );
   const directReadPending = { state: 'open', head_sha: SHA3, comments: directR2Pending } as unknown as BoardPullRequestReadV1;
   expect(carriedPassContext(directReadPending)).toMatchObject({ source_round: 2, target_round: 3, subject_sha: SHA2 });
-  expect(secondReview(directReadPending, 'dual', ['src/b.ts', 'tests/b.test.ts'])).toBe('pending');
-  expect(gatekeeperReview(directReadPending, confinedCarriedPasses(directReadPending, ['src/b.ts', 'tests/b.test.ts']))).toBe('pass');
+  expect(secondReview(reviewForRule(directReadPending, 'dual', ['src/b.ts', 'tests/b.test.ts']))).toBe('pending');
+  expect(gatekeeperReview(directReadPending, confinedCarriedPasses(carriedPassContext(directReadPending), ['src/b.ts', 'tests/b.test.ts']))).toBe('pass');
   const [directStart] = planReview({
     board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'pass', second_review: 'pending', carried_fix_confined: true, round3_fix_confined: true })]), autopilot: { low_tier_skip: true } },
     comments: new Map([[1, directR2Pending]]),
@@ -2182,10 +2183,10 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
     head_sha: SHA3,
     comments: page(...directR2Pending.comments, ...mkPair('reviewer', 'claude', models.claude, SHA3, 3, 'PASS', 'same-family', [], 3)),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(directR3Pass, check, ['high'], 'dual', false, ['src/b.ts', 'tests/b.test.ts']).status).toBe('accepted');
-  expect(acceptance(directR3Pass, check, ['high'], 'dual', false, ['src/b.ts', 'src/outside.ts']).status).toBe('accepted');
-  expect(acceptance(directR3Pass, check, ['high'], 'dual', false, ['src/b.ts', 'src/effects/evidence/secret-env.ts']).status).toBe('not_accepted');
-  expect(acceptance(directR3Pass, check, ['high'], 'dual', false, null).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(directR3Pass, 'dual', ['src/b.ts', 'tests/b.test.ts']), check, ['high']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(directR3Pass, 'dual', ['src/b.ts', 'src/outside.ts']), check, ['high']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(directR3Pass, 'dual', ['src/b.ts', 'src/effects/evidence/secret-env.ts']), check, ['high']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(directR3Pass, 'dual', null), check, ['high']).status).toBe('not_accepted');
 
   // Negative: Round-3 FAIL blocks acceptance.
   const directR3Fail = {
@@ -2193,7 +2194,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
     head_sha: SHA3,
     comments: page(...directR2Pending.comments, ...mkPair('reviewer', 'claude', models.claude, SHA3, 3, 'FAIL', 'same-family', fB, 4)),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(directR3Fail, check, ['high'], 'dual', false, ['src/b.ts']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(directR3Fail, 'dual', ['src/b.ts']), check, ['high']).status).toBe('not_accepted');
 
   // 2) Multi-hop R1 -> R2 -> R3: carry requires BOTH hops observed and off I1/I2 paths.
   const multiPendingComments = page(
@@ -2221,22 +2222,22 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
     { from: SHA1, to: SHA2, files: ['src/a.ts', 'tests/a.test.ts'] },
     { from: SHA2, to: SHA3, files: ['src/b.ts'] },
   ];
-  expect(acceptance(multiPassRead, check, ['high'], 'dual', false, goodHops).status).toBe('accepted');
-  expect(acceptance(multiPassRead, check, ['high'], 'medium', false, goodHops).status).toBe('accepted');
+  expect(acceptance(reviewForRule(multiPassRead, 'dual', goodHops), check, ['high']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(multiPassRead, 'medium', goodHops), check, ['high']).status).toBe('accepted');
   // A hop on an I1/I2 path, a missing hop, or a flat single array on a 2-hop chain fails closed; a non-finding file carries.
-  expect(acceptance(multiPassRead, check, ['high'], 'dual', false, [
+  expect(acceptance(reviewForRule(multiPassRead, 'dual', [
     { from: SHA1, to: SHA2, files: ['src/a.ts', 'src/other.ts'] },
     { from: SHA2, to: SHA3, files: ['src/b.ts'] },
-  ]).status).toBe('accepted');
-  expect(acceptance(multiPassRead, check, ['high'], 'dual', false, [
+  ]), check, ['high']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(multiPassRead, 'dual', [
     { from: SHA1, to: SHA2, files: ['src/a.ts', 'src/cli/installer/uninstall.ts'] },
     { from: SHA2, to: SHA3, files: ['src/b.ts'] },
-  ]).status).toBe('not_accepted');
-  expect(acceptance(multiPassRead, check, ['high'], 'dual', false, [
+  ]), check, ['high']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(multiPassRead, 'dual', [
     { from: SHA1, to: SHA2, files: null },
     { from: SHA2, to: SHA3, files: ['src/b.ts'] },
-  ]).status).toBe('not_accepted');
-  expect(acceptance(multiPassRead, check, ['high'], 'dual', false, ['src/b.ts']).status).toBe('not_accepted');
+  ]), check, ['high']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(multiPassRead, 'dual', ['src/b.ts']), check, ['high']).status).toBe('not_accepted');
 
   // 3) Negative: an I1/I2 path in the delta refuses carry even when it is the finding file, requiring both seats.
   const i1R1Comments = page(
@@ -2247,8 +2248,8 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
     ...mkPair('reviewer', 'claude', models.claude, SHA2, 2, 'PASS', 'same-family', [], 22),
   );
   const i1Read = { state: 'open', head_sha: SHA2, comments: i1R1Comments } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(i1Read, check, ['high'], 'dual', false, ['src/core/security/credentials.ts']).status).toBe('not_accepted');
-  expect(secondReview(i1Read, 'dual', ['src/core/security/credentials.ts'])).toBe('recorded'); // reviewer recorded R2, gatekeeper missing
+  expect(acceptance(reviewForRule(i1Read, 'dual', ['src/core/security/credentials.ts']), check, ['high']).status).toBe('not_accepted');
+  expect(secondReview(reviewForRule(i1Read, 'dual', ['src/core/security/credentials.ts']))).toBe('recorded'); // reviewer recorded R2, gatekeeper missing
   const [i1Start] = planReview({
     board: { ...board([pr(1, { head_sha: SHA2, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false })]), autopilot: { low_tier_skip: true } },
     comments: new Map([[1, page(...mkPair('gatekeeper', 'codex', models.codex, SHA1, 1, 'PASS', 'different-family', [], 23), ...mkPair('reviewer', 'claude', models.claude, SHA1, 1, 'FAIL', 'same-family', fI1, 24))]]),
@@ -2273,8 +2274,8 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
     ),
   } as unknown as BoardPullRequestReadV1;
   expect(carriedPassContext(bothFailR2).rows).toEqual([]);
-  expect(acceptance(bothFailR2, check, ['high'], 'medium', false, ['src/a.ts']).status).toBe('not_accepted');
-  expect(acceptance(bothFailR2, check, ['high'], 'dual', false, ['src/a.ts']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(bothFailR2, 'medium', ['src/a.ts']), check, ['high']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(bothFailR2, 'dual', ['src/a.ts']), check, ['high']).status).toBe('not_accepted');
   const bothFailR3BothPass = {
     state: 'open',
     head_sha: SHA3,
@@ -2283,8 +2284,8 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
       ...mkPair('gatekeeper', 'codex', models.codex, SHA3, 3, 'PASS', 'different-family', [], 37),
     ),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(bothFailR3BothPass, check, ['high'], 'dual', false, ['src/a.ts', 'src/b.ts']).status).toBe('accepted');
-  expect(acceptance(bothFailR3BothPass, check, ['high'], 'dual', false, null).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(bothFailR3BothPass, 'dual', ['src/a.ts', 'src/b.ts']), check, ['high']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(bothFailR3BothPass, 'dual', null), check, ['high']).status).toBe('not_accepted');
   const manualBothR3Pass = {
     state: 'open',
     head_sha: SHA3,
@@ -2294,8 +2295,8 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
       ...mkPair('reviewer', 'claude', models.claude, SHA3, 3, 'PASS', 'same-family', [], 36),
     ),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(manualBothR3Pass, check, ['high'], 'dual', false, ['src/b.ts', 'src/core/security/credentials.ts']).status).toBe('accepted');
-  expect(acceptance(manualBothR3Pass, check, ['high'], 'dual', false, null).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(manualBothR3Pass, 'dual', ['src/b.ts', 'src/core/security/credentials.ts']), check, ['high']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(manualBothR3Pass, 'dual', null), check, ['high']).status).toBe('not_accepted');
   // Two distinct gatekeeper Round-3 PASS claims without a reviewer Round-3 PASS fail closed on zero-carry dual Round 3.
   const twoGatekeeperR3Pass = {
     state: 'open',
@@ -2306,9 +2307,9 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
       ...mkPair('gatekeeper', 'pi', models.deepseek, SHA3, 3, 'PASS', 'different-family', [], 39),
     ),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(twoGatekeeperR3Pass, check, ['high'], 'dual', false, ['src/b.ts', 'src/core/security/credentials.ts']).status).toBe('not_accepted');
-  expect(acceptance(manualBothR3Pass, check, ['high'], 'medium', false, ['src/b.ts', 'src/core/security/credentials.ts']).status).toBe('not_accepted');
-  expect(acceptance(manualBothR3Pass, check, ['high'], 'medium', false, null).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(twoGatekeeperR3Pass, 'dual', ['src/b.ts', 'src/core/security/credentials.ts']), check, ['high']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(manualBothR3Pass, 'medium', ['src/b.ts', 'src/core/security/credentials.ts']), check, ['high']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(manualBothR3Pass, 'medium', null), check, ['high']).status).toBe('not_accepted');
   const [unconfinedR3Skip] = planReview({
     board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'none', second_review: 'pending', carried_fix_confined: false, round3_dual_eligible: false })]), autopilot: { low_tier_skip: true } },
     comments: new Map([[1, directR2Pending]]),
@@ -2342,7 +2343,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   // 5) Negative: no round-3 row ever carries to a later head (SHA4), and round 4 skips as review_round_cap.
   const afterR3Read = { state: 'open', head_sha: SHA4, comments: directR3Pass.comments } as unknown as BoardPullRequestReadV1;
   expect(carriedPassContext(afterR3Read).rows).toEqual([]);
-  expect(acceptance(afterR3Read, check, ['high'], 'dual', false, ['src/b.ts']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(afterR3Read, 'dual', ['src/b.ts']), check, ['high']).status).toBe('not_accepted');
   const [round4Skip] = planReview({
     board: board([pr(1, { head_sha: SHA4, tier: 'high', writer_family: 'anthropic', second_review: 'pending' })]),
     comments: new Map([[1, directR3Pass.comments]]),
@@ -2360,10 +2361,10 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   );
   const medR2Read = { state: 'open', head_sha: SHA3, comments: medR2PendingComments } as unknown as BoardPullRequestReadV1;
   expect(round3FixCheckContext(medR2Read)).toMatchObject({ source_sha: SHA2, target_sha: SHA3, fail_seat: 'gatekeeper' });
-  expect(isRound3FixCheckConfined(medR2Read, ['src/b.ts', 'tests/b.test.ts'])).toBe(true);
-  expect(isRound3FixCheckConfined(medR2Read, ['src/b.ts', 'src/outside.ts'])).toBe(true);
-  expect(isRound3FixCheckConfined(medR2Read, ['src/b.ts', 'src/core/security/credentials.ts'])).toBe(false);
-  expect(isRound3FixCheckConfined(medR2Read, null)).toBe(false);
+  expect(isRound3FixCheckConfined(round3FixCheckContext(medR2Read), ['src/b.ts', 'tests/b.test.ts'])).toBe(true);
+  expect(isRound3FixCheckConfined(round3FixCheckContext(medR2Read), ['src/b.ts', 'src/outside.ts'])).toBe(true);
+  expect(isRound3FixCheckConfined(round3FixCheckContext(medR2Read), ['src/b.ts', 'src/core/security/credentials.ts'])).toBe(false);
+  expect(isRound3FixCheckConfined(round3FixCheckContext(medR2Read), null)).toBe(false);
   const [medR3Start] = planReview({
     board: board([pr(1, { head_sha: SHA3, tier: 'medium', writer_family: 'anthropic', round3_fix_confined: true })]),
     comments: new Map([[1, medR2PendingComments]]),
@@ -2383,13 +2384,13 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
     head_sha: SHA3,
     comments: page(...medR2PendingComments.comments, ...mkPair('gatekeeper', 'codex', models.codex, SHA3, 3, 'PASS', 'different-family', [], 42)),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(medR3PassRightSeat, check, ['medium'], 'medium', false, ['src/b.ts']).status).toBe('accepted');
+  expect(acceptance(reviewForRule(medR3PassRightSeat, 'medium', ['src/b.ts']), check, ['medium']).status).toBe('accepted');
   const medR3PassWrongSeat = {
     state: 'open',
     head_sha: SHA3,
     comments: page(...medR2PendingComments.comments, ...mkPair('reviewer', 'pi', models.deepseek, SHA3, 3, 'PASS', 'different-family', [], 43)),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(medR3PassWrongSeat, check, ['medium'], 'medium', false, ['src/b.ts']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(medR3PassWrongSeat, 'medium', ['src/b.ts']), check, ['medium']).status).toBe('not_accepted');
 
   // 7) F4: High `--gatekeeper-light` multi-hop R1->R2->R3 keeps R1 reviewer PASS across gatekeeper family switches, and rejects wrong-seat R3 PASS.
   const lightModel = 'gemini-4-neon-xhigh';
@@ -2420,13 +2421,13 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
     head_sha: SHA3,
     comments: page(...lightMultiComments.comments, ...mkPair('gatekeeper', 'pi', lightModel, SHA3, 3, 'PASS', 'different-family', [], 53)),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(lightMultiPass, check, ['high'], 'dual', false, goodHops).status).toBe('accepted');
+  expect(acceptance(reviewForRule(lightMultiPass, 'dual', goodHops), check, ['high']).status).toBe('accepted');
   const directWrongSeatR3Pass = {
     state: 'open',
     head_sha: SHA3,
     comments: page(...directR2Pending.comments, ...mkPair('gatekeeper', 'codex', models.codex, SHA3, 3, 'PASS', 'different-family', [], 54)),
   } as unknown as BoardPullRequestReadV1;
-  expect(acceptance(directWrongSeatR3Pass, check, ['high'], 'dual', false, ['src/b.ts']).status).toBe('not_accepted');
+  expect(acceptance(reviewForRule(directWrongSeatR3Pass, 'dual', ['src/b.ts']), check, ['high']).status).toBe('not_accepted');
 
   // 8) F4: Manual R1/R2 reviews without start markers still provide SHA1/SHA2 as delta_from when Seat: attributes the row.
   const manualR1Comments = page(...mkPair('gatekeeper', 'codex', models.codex, SHA1, 1, 'FAIL', 'different-family', fA, 61));
@@ -2505,12 +2506,12 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   const parentRef = { parent: { number: 99 } } as never;
   const mediumTiers = new Map([[10, 'medium' as const]]);
   expect(effectiveTier(
-    { state: 'open', number: 1, files: ['.github/workflows/check.yml'], changed_lines: 10 } as unknown as BoardPullRequestReadV1,
+    { ...medR2Read, number: 1, files: ['.github/workflows/check.yml'], comments: page() },
     [10], [], parentRef, mediumTiers,
     { i3_paths: [], pull_requests: new Map([[1, { rename_sources: [], cleared_paths: [] }]]) },
   )).toBe('high');
   expect(effectiveTier(
-    { state: 'open', number: 1, files: ['src/core/other/rule.ts'], changed_lines: 10 } as unknown as BoardPullRequestReadV1,
+    { ...medR2Read, number: 1, files: ['src/core/other/rule.ts'], comments: page() },
     [10], [], parentRef, mediumTiers,
     { i3_paths: ['src/core/other/**'], pull_requests: new Map([[1, { rename_sources: [], cleared_paths: [] }]]) },
   )).toBe('high');
@@ -2526,14 +2527,14 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
       ...mkPair('reviewer', 'claude', models.claude, SHA2, 2, 'FAIL', 'same-family', fAllowed, 81),
     );
     const r3AllowedPending = { state: 'open', head_sha: SHA3, comments: r2AllowedComments } as unknown as BoardPullRequestReadV1;
-    expect(confinedCarriedPasses(r3AllowedPending, [allowedPath])).toHaveLength(1);
-    expect(isRound3FixCheckConfined(r3AllowedPending, [allowedPath])).toBe(true);
+    expect(confinedCarriedPasses(carriedPassContext(r3AllowedPending), [allowedPath])).toHaveLength(1);
+    expect(isRound3FixCheckConfined(round3FixCheckContext(r3AllowedPending), [allowedPath])).toBe(true);
     const r3AllowedPass = {
       state: 'open',
       head_sha: SHA3,
       comments: page(...r2AllowedComments.comments, ...mkPair('reviewer', 'claude', models.claude, SHA3, 3, 'PASS', 'same-family', [], 82)),
     } as unknown as BoardPullRequestReadV1;
-    expect(acceptance(r3AllowedPass, check, ['high'], 'dual', false, [allowedPath]).status).toBe('accepted');
+    expect(acceptance(reviewForRule(r3AllowedPass, 'dual', [allowedPath]), check, ['high']).status).toBe('accepted');
   }
   const fI2: ReviewPublishReceipt['findings'] = [
     { id: 'FI2', severity: 'P1', path: 'src/effects/board/closeout.ts', line: 5, trigger: 'Run delete.', evidence: 'Bug.', fix: 'Fix.' },
@@ -2545,10 +2546,10 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
     ...mkPair('reviewer', 'claude', models.claude, SHA2, 2, 'FAIL', 'same-family', fI2, 84),
   );
   const r3I2Read = { state: 'open', head_sha: SHA3, comments: r2I2Comments } as unknown as BoardPullRequestReadV1;
-  expect(confinedCarriedPasses(r3I2Read, ['src/effects/board/closeout.ts'])).toEqual([]);
-  expect(confinedCarriedPasses(r3I2Read, ['src/core/other/rule.ts'], { i3_paths: ['src/core/other/**'] })).toEqual([]);
-  expect(confinedCarriedPasses(r3I2Read, ['src/core/other/rule.ts'], { touches_credentials: true })).toEqual([]);
-  expect(isRound3FixCheckConfined(r3I2Read, ['src/effects/board/closeout.ts'])).toBe(false);
+  expect(confinedCarriedPasses(carriedPassContext(r3I2Read), ['src/effects/board/closeout.ts'])).toEqual([]);
+  expect(confinedCarriedPasses(carriedPassContext(r3I2Read), ['src/core/other/rule.ts'], { i3_paths: ['src/core/other/**'] })).toEqual([]);
+  expect(confinedCarriedPasses(carriedPassContext(r3I2Read), ['src/core/other/rule.ts'], { touches_credentials: true })).toEqual([]);
+  expect(isRound3FixCheckConfined(round3FixCheckContext(r3I2Read), ['src/effects/board/closeout.ts'])).toBe(false);
 
   // 12) PRRT_kwDORrcbFc6_bZtf (F4): Round-2 FAIL finding IDs with spaces/colons still start Round-3 fix checks.
   const fComplexIds: ReviewPublishReceipt['findings'] = [
@@ -2565,7 +2566,7 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   );
   const r3ComplexRead = { state: 'open', head_sha: SHA3, comments: r2ComplexFailComments } as unknown as BoardPullRequestReadV1;
   expect(round3FixCheckContext(r3ComplexRead)).toMatchObject({ source_sha: SHA2, target_sha: SHA3 });
-  expect(isRound3FixCheckConfined(r3ComplexRead, ['src/b.ts'])).toBe(true);
+  expect(isRound3FixCheckConfined(round3FixCheckContext(r3ComplexRead), ['src/b.ts'])).toBe(true);
   expect(planReview({
     board: { ...board([pr(1, { head_sha: SHA3, tier: 'high', writer_family: 'anthropic', gatekeeper_review: 'pass', second_review: 'pending', carried_fix_confined: true, round3_fix_confined: true })]), autopilot: { low_tier_skip: true } },
     comments: new Map([[1, r2ComplexFailComments]]),
