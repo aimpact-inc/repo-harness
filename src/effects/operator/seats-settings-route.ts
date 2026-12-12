@@ -79,7 +79,7 @@ export async function readSeatsSettings(env?: NodeJS.ProcessEnv): Promise<SeatsS
   const defaults = pool === null
     ? DEFAULT_SEATS_CONFIG
     : resolveDefaultSeatsFromPool(pool.report, { enabledRuntimes: enabled_runtimes, overrides,
-      zaiEnvAuth: hasInheritedZaiKey(env) }).seats;
+      platform: process.platform, zaiEnvAuth: hasInheritedZaiKey(env) }).seats;
   const displayedSeats = has_stored_seats
     ? base_seats
     : base_seats['worker-deep'] !== null && defaults['worker-deep'] === null
