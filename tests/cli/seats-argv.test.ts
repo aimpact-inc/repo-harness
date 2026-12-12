@@ -223,9 +223,9 @@ test.each([
   ["unset", null, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
   ["agy", AGY_COUNCIL, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
   ["Claude", { ...PI_COUNCIL, runtime: "claude", model: "fable", effort: "high" }, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
-  ["Codex", { ...PI_COUNCIL, runtime: "codex", model: "gpt-6.2-astra", effort: "high" }, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
+  ["Codex", { ...PI_COUNCIL, runtime: "codex", model: "gpt-6.3-astra", effort: "high" }, { runtime: "agy", model: "gemini-4-carbon-high", effort: null, tools: ["net", "read", "shell"], fleet: [] }],
   ["Pi (matching Carbon)", { ...PI_COUNCIL, effort: "medium" }, { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", effort: "medium" }],
-  ["Pi (other model)", { ...PI_COUNCIL, model: "magpie/codex/gpt-6.2-astra", effort: "low" }, { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", effort: "high" }],
+  ["Pi (other model)", { ...PI_COUNCIL, model: "magpie/codex/gpt-6.3-astra", effort: "low" }, { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", effort: "high" }],
 ] as const)("carbon resolves its catalog route with council runtime %s", (_runtime, council, route) => {
   expect(resolveCouncilMemberSeat("carbon", { ...DEFAULT_SEATS_CONFIG, council }, {})).toMatchObject(route);
 });
@@ -910,7 +910,7 @@ try {
     expect(JSON.parse(defaultDry.stdout).members).toEqual([
       expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
       expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
-      expect.objectContaining({ member: "astra", runtime: "codex", model: "gpt-6.2-astra" }),
+      expect.objectContaining({ member: "astra", runtime: "codex", model: "gpt-6.3-astra" }),
     ]);
 
     // An explicit Pi runtime also selects Astra's Pi route.
@@ -920,7 +920,7 @@ try {
     expect(JSON.parse(piDry.stdout).members).toEqual([
       expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
       expect.objectContaining({ member: "carbon", runtime: "pi", model: "google-ai-ultra/gemini-4-carbon" }),
-      expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.2-astra" }),
+      expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" }),
     ]);
 
     f.configure(AGY_ADVISOR, true, { council: AGY_COUNCIL });
@@ -929,7 +929,7 @@ try {
     expect(JSON.parse(agyDry.stdout).members).toEqual([
       expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
       expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
-      expect.objectContaining({ member: "astra", runtime: "codex", model: "gpt-6.2-astra" }),
+      expect.objectContaining({ member: "astra", runtime: "codex", model: "gpt-6.3-astra" }),
     ]);
 
     // With no stored seats section, Antigravity seats and council Carbon resolve from defaults to native agy without --agent.
@@ -1574,7 +1574,7 @@ describe("rh seats argv", () => {
 
   test("saving routes reject a non-Pi worker-light; its launch is judged on its own account", () => {
     const magpieWorker = defaultSeatsConfig("magpie").worker;
-    for (const configured of [magpieWorker, DEFAULT_SEATS_CONFIG['worker-opus']]) {
+    for (const configured of [{ ...magpieWorker, model: 'magpie/codex/gpt-6.2-sol', effort: 'high' }, DEFAULT_SEATS_CONFIG['worker-opus']]) {
       const seats = { ...DEFAULT_SEATS_CONFIG, 'worker-light': { ...configured, fleet: [] },
         routing: { ...DEFAULT_SEATS_CONFIG.routing, important_deep: ['worker-light'] as const, important_fast: ['worker-light'] as const, simple_fast: ['worker-light', 'worker'] as const } };
       withHome(seats, home => {
@@ -1685,7 +1685,7 @@ describe("rh seats argv", () => {
       const gatekeeper = () => JSON.parse(argv(home, "gatekeeper", "--pr", "2253", "--json").stdout);
       writeFileSync(join(home, "codex-used"), "60");
       clearQuotaCache(home);
-      expect(bare(gatekeeper().argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT=gatekeeper", "codex", "-m", "gpt-6.2-sol", "-c", 'model_reasoning_effort="high"']);
+      expect(bare(gatekeeper().argv).slice(0, 6)).toEqual(["REPO_HARNESS_SEAT=gatekeeper", "codex", "-m", "gpt-6.3-astra", "-c", 'model_reasoning_effort="high"']);
       writeFileSync(join(home, "codex-used"), "97");
       clearQuotaCache(home);
       const value = gatekeeper();
@@ -1773,10 +1773,10 @@ describe("rh seats argv", () => {
     withHome({ ...DEFAULT_SEATS_CONFIG, worker }, home => {
       writeFileSync(join(home, 'codex-used'), '51');
       clearQuotaCache(home);
-      expect(bare(launch(home, "worker").argv).slice(0, 8)).toEqual(["REPO_HARNESS_SEAT=worker", "pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "high"]);
+      expect(bare(launch(home, "worker").argv).slice(0, 8)).toEqual(["REPO_HARNESS_SEAT=worker", "pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "medium"]);
       writeFileSync(join(home, 'codex-used'), '10');
       clearQuotaCache(home);
-      expect(bare(launch(home, "worker").argv).slice(0, 8)).toEqual(["REPO_HARNESS_SEAT=worker", "pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "high"]);
+      expect(bare(launch(home, "worker").argv).slice(0, 8)).toEqual(["REPO_HARNESS_SEAT=worker", "pi", "--provider", "magpie", "--model", "codex/gpt-6.1-terra", "--thinking", "medium"]);
       writeFileSync(join(home, 'codex-used'), '95');
       clearQuotaCache(home);
       const exhausted = argv(home, "worker", "--json");
@@ -1789,7 +1789,7 @@ describe("rh seats argv", () => {
       routing: { ...seats.routing, simple_fast: ["worker"] as const } };
     const routes = formatSeatRoutes(pasted, seatAccountQuotas([], pasted.routing));
     expect(routes).not.toContain("o3sk-live-0123456789");
-    expect(routes).toContain("route simple_fast: worker (pi seats.worker.model high; no quota data)");
+    expect(routes).toContain("route simple_fast: worker (pi seats.worker.model medium; no quota data)");
     expect(routes).toContain("gatekeeper: gatekeeper (codex seats.gatekeeper.model");
     const reading = decodeCodexRateLimitsResult({ rateLimits: { primary: { usedPercent: 95, windowDurationMins: 10080, resetsAt: Math.floor(Date.now() / 1000) + 84 * 3600 } } }, new Date().toISOString());
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, simple_fast: ["worker"] as const } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route simple_fast: none (chatgpt exhausted)");
@@ -2547,7 +2547,7 @@ process.stdout.write(${JSON.stringify(list)});
       const args: string[] = JSON.parse(result.stdout);
       const instructions = args.at(-1)!;
       expect(bare(args).slice(0, -1)).toEqual([
-        "codex", "-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="high"', "-s", EXPECTED_CODEX_EDIT_SANDBOX,
+        "codex", "-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="medium"', "-s", EXPECTED_CODEX_EDIT_SANDBOX,
         ...(IS_DARWIN ? [] : ["-c", "sandbox_workspace_write.network_access=false"]),
         "-c", 'web_search="disabled"',
         "-c",
@@ -2881,7 +2881,7 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("a council launch labels its issue and keeps the configured model on all three hosts", () => {
     expect([isWorkerSeat("council"), isReviewSeat("council"), isCouncilSeat("council")]).toEqual([false, false, true]);
-    for (const [runtime, model] of [["pi", "magpie/codex/gpt-6.2-astra"], ["codex", "gpt-6.2-astra"], ["claude", "fable"]] as const) {
+    for (const [runtime, model] of [["pi", "magpie/codex/gpt-6.3-astra"], ["codex", "gpt-6.3-astra"], ["claude", "fable"]] as const) {
       const council = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime, model, fleet: ["explorer"] };
       withHome({ ...DEFAULT_SEATS_CONFIG, council }, home => withRepository(home, "rh", (_repo, worktree) => {
         writeFileSync(join(home, ".quota-bin", "agy"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
@@ -2905,7 +2905,7 @@ process.stdout.write(${JSON.stringify(list)});
         expect(value.brief).toContain("caller-provided scratch file outside every Git repository and worktree");
         const args = bare(agent(value)) as string[];
         if (runtime === "pi") {
-          expect(args.slice(1, 6)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.2-astra"]);
+          expect(args.slice(1, 6)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.3-astra"]);
           expect(values(args, "--exclude-tools")).toEqual(["edit,write"]);
           expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
             "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
@@ -3466,7 +3466,7 @@ if (cmd === 'tab.new') {
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
       advisor: { ...DEFAULT_SEATS_CONFIG.advisor, runtime: "pi" as const, model: "google-ai-ultra/gemini-4-neon", effort: "high" as const, tools: ["mcp", "net", "read", "shell"] as const, fleet: [] },
-      council: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.2-astra", fleet: [] },
+      council: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.3-astra", fleet: [] },
     };
     withHome(seats, (home) => withRepository(home, "rh", (_repo, worktree) => {
       writeFileSync(join(home, ".quota-bin", "agy"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
@@ -4888,13 +4888,13 @@ test("rh seats use selects a catalog or Settings-authorized gatekeeper route and
     expect(readFileSync(configPath, 'utf8')).toBe(before);
     expect(existsSync(log)).toBe(false);
 
-    const codex = use('codex/gpt-6.2-sol');
+    const codex = use('codex/gpt-6.3-astra');
     expect(codex.status, codex.stderr).toBe(0);
     const saved = JSON.parse(readFileSync(configPath, 'utf8'));
-    expect(saved.seats.gatekeeper).toMatchObject({ runtime: 'codex', model: 'gpt-6.2-sol' });
+    expect(saved.seats.gatekeeper).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra' });
     expect(saved.seat_overrides.gatekeeper).toEqual({ ...owner, active: false });
     expect(JSON.parse(readFileSync(log, 'utf8'))).toMatchObject({ args: ['issue', 'comment', '3925', '--body-file', '-'],
-      body: expect.stringContaining('Old route: pi seats.gatekeeper.model high\nNew route: codex gpt-6.2-sol\nReason: route-preference\nAgent: orchestrator') });
+      body: expect.stringContaining('Old route: pi seats.gatekeeper.model high\nNew route: codex gpt-6.3-astra\nReason: route-preference\nAgent: orchestrator') });
     expect(readFileSync(log, 'utf8')).not.toContain(owner.model);
     const codexArgv = argv(home, 'gatekeeper', '--pr', '3925', '--json');
     expect(codexArgv.status, codexArgv.stderr).toBe(0);
@@ -5371,7 +5371,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     };
     const codexOk: SeatPoolProbe = {
       id: "codex", installation: "available", sign_in: "logged_in", models: "ok",
-      listed: [{ id: "gpt-6.2-sol", disabled: false }, { id: "gpt-6.2-astra", disabled: false }],
+      listed: [{ id: "gpt-6.2-sol", disabled: false }, { id: "gpt-6.3-astra", disabled: false }],
     };
     const agyOk: SeatPoolProbe = {
       id: "agy", installation: "available", sign_in: "logged_in", models: "ok",
@@ -5398,7 +5398,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     expect(allHosts.unavailable).toEqual({});
     expect(allHosts.seats.orchestrator).toMatchObject({ runtime: "claude", model: "opus" });
     expect(allHosts.seats.advisor).toMatchObject({ runtime: "agy", model: "gemini-4-neon-xhigh" });
-    expect(allHosts.seats.worker).toMatchObject({ runtime: "codex", model: "gpt-6.2-sol" });
+    expect(allHosts.seats.worker).toMatchObject({ runtime: "codex", model: "gpt-6.3-astra" });
     expect(allHosts.seats["worker-light"]).toMatchObject({ runtime: "agy", model: "gemini-4-hydrogen-high" });
     expect(allHosts.seats["gatekeeper-light"]).toMatchObject({ runtime: "pi", model: "magpie/group/deepseek-v4.1-flash" });
     expect(allHosts.seats.reviewer).toMatchObject({ runtime: "claude", model: "opus" });
@@ -5408,7 +5408,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       enabledRuntimes: ["claude", "codex"],
     });
     expect(claudeCodex.seats.advisor).toMatchObject({ runtime: "claude", model: "opus" });
-    expect(claudeCodex.seats.worker).toMatchObject({ runtime: "codex", model: "gpt-6.2-sol" });
+    expect(claudeCodex.seats.worker).toMatchObject({ runtime: "codex", model: "gpt-6.3-astra" });
     expect(claudeCodex.seats["worker-deep"]).toBeNull();
     expect(claudeCodex.seats.routing.important_deep).toEqual(["worker-opus"]);
     expect(claudeCodex.seats.routing.simple_deep).toEqual(["worker-opus"]);
@@ -5424,10 +5424,10 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       emptySeatPoolProbe("agy", "not_installed"),
       piMagpieOnly,
     ], { enabledRuntimes: [] });
-    expect(piOnly.seats.worker).toMatchObject({ runtime: "pi", model: "magpie/codex/gpt-6.2-sol" });
+    expect(piOnly.seats.worker).toMatchObject({ runtime: "pi", model: "magpie/codex/gpt-6.3-astra" });
     expect(piOnly.seats["worker-deep"]).toBeNull();
     expect(piOnly.resolved["worker-deep"]).toEqual({ status: "optional_off", seat: null });
-    expect(piOnly.seats.gatekeeper).toMatchObject({ runtime: "pi", model: "magpie/codex/gpt-6.2-sol" });
+    expect(piOnly.seats.gatekeeper).toMatchObject({ runtime: "pi", model: "magpie/codex/gpt-6.3-astra" });
     expect(piOnly.seats["worker-light"]).toMatchObject({ runtime: "pi", model: "zai/glm-5.3-flash" });
     expect(piOnly.seats["gatekeeper-light"]).toMatchObject({ runtime: "pi", model: "magpie/group/deepseek-v4.1-flash" });
     for (const id of ["orchestrator", "advisor", "worker-opus", "worker-neon", "worker-neon-deep", "reviewer"] as const) {
@@ -5436,14 +5436,14 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     }
 
     // Stored worker-deep configured with gpt-6.2-sol decodes cleanly and is marked outside_recommendations in the seat pool (#4181).
-    expect(MODEL_CATALOG.sol.planes).toEqual(["worker", "gatekeeper", "deep-reasoner", "harness-evaluator"]);
+    expect(MODEL_CATALOG.sol.planes).toEqual(["deep-reasoner", "harness-evaluator"]);
     expect(SEAT_RECOMMENDED_MODELS["worker-deep"]).toEqual([
       { runtime: "claude", model: "opus" },
       { runtime: "agy", model: "gemini-4-neon-xhigh" },
       { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" },
-      { runtime: "codex", model: "gpt-6.2-astra", effort: "medium" },
+      { runtime: "codex", model: "gpt-6.3-astra" },
     ]);
-    const storedSolDeep = decodeSeatsConfig({ ...DEFAULT_SEATS_CONFIG, "worker-deep": DEFAULT_SEATS_CONFIG.worker });
+    const storedSolDeep = decodeSeatsConfig({ ...DEFAULT_SEATS_CONFIG, "worker-deep": { ...DEFAULT_SEATS_CONFIG.worker, model: "gpt-6.2-sol", effort: "high" } });
     const solDeepPool = buildSeatPool(storedSolDeep, [claudeOk, codexOk, emptySeatPoolProbe("agy", "not_installed"), emptySeatPoolProbe("pi", "not_installed")], "2026-12-09T00:00:00.000Z");
     expect(solDeepPool.seats.find(row => row.seat === "worker-deep")?.configured).toEqual({
       field: "seats.worker-deep.model", table_entry: false, in_pool: false, reason: "outside_recommendations",
@@ -5457,7 +5457,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     // while an explicit seats["worker-deep"]: null with an active override still fails closed (#4181 R1).
     const astraDeepOverride = {
       runtime: "codex" as const,
-      model: "gpt-6.2-astra",
+      model: "gpt-6.3-astra",
       effort: "medium",
       authorized_at: "2026-12-08T12:00:00.000Z",
       instruction: "Authorize Astra for worker-deep",
@@ -5465,7 +5465,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     const overrideOnlyDeep = decodeEffectiveSeats({ seat_overrides: { "worker-deep": astraDeepOverride } });
     expect(overrideOnlyDeep.seats["worker-deep"]).toMatchObject({
       runtime: "codex",
-      model: "gpt-6.2-astra",
+      model: "gpt-6.3-astra",
       effort: "medium",
       tools: DEFAULT_SEATS_CONFIG.worker.tools,
       fleet: DEFAULT_SEATS_CONFIG.worker.fleet,
@@ -5555,7 +5555,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
         seat_overrides: { "worker-deep": astraDeepOverride, ...activeOverrides },
       }));
       const read = readSeatsConfiguration({ HOME: overrideHome }, { probes: claudeCodexProbes });
-      expect(read.seats["worker-deep"]).toMatchObject({ runtime: "codex", model: "gpt-6.2-astra", effort: "medium" });
+      expect(read.seats["worker-deep"]).toMatchObject({ runtime: "codex", model: "gpt-6.3-astra", effort: "medium" });
       expect(read.seats.routing.simple_deep).toEqual(["worker-neon-deep", "worker-opus"]);
       expect(read.seats.routing.simple_fast).toEqual(["worker-light", "worker"]);
       const quotas = seatAccountQuotas([], read.seats.routing);
@@ -5573,7 +5573,7 @@ const out = (payload) => process.stdout.write(JSON.stringify(payload) + "\\n");
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const m = JSON.parse(line);
   if (m.method === "initialize") out({ id: m.id, result: {} });
-  else if (m.method === "model/list") out({ id: m.id, result: { data: [{ model: "gpt-6.2-sol" }, { model: "gpt-6.2-astra" }], nextCursor: null } });
+  else if (m.method === "model/list") out({ id: m.id, result: { data: [{ model: "gpt-6.2-sol" }, { model: "gpt-6.3-astra" }], nextCursor: null } });
   else if (m.method === "config/read") out({ id: m.id, result: { config: { model: "gpt-6.2-sol" } } });
   else if (m.method === "account/rateLimits/read") {
     out({ id: m.id, result: { rateLimits: {
@@ -5595,7 +5595,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       expect(JSON.parse(deepArgv.stdout)).toMatchObject({
         seat: "worker-deep",
         runtime: "codex",
-        argv: expect.arrayContaining(["-m", "gpt-6.2-astra", 'model_reasoning_effort="medium"']),
+        argv: expect.arrayContaining(["-m", "gpt-6.3-astra", 'model_reasoning_effort="medium"']),
       });
     } finally {
       rmSync(overrideHome, { recursive: true, force: true });
@@ -5627,7 +5627,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
 
     // Disabled host in agents.enabled is skipped in favor of an enabled detected fallback.
     const codexDisabled = resolveDefaultSeatRoute("worker", [codexOk, piMagpieOnly], { enabledRuntimes: ["claude", "pi"] });
-    expect(codexDisabled).toEqual({ status: "resolved", seat: expect.objectContaining({ runtime: "pi", model: "magpie/codex/gpt-6.2-sol" }) });
+    expect(codexDisabled).toEqual({ status: "resolved", seat: expect.objectContaining({ runtime: "pi", model: "magpie/codex/gpt-6.3-astra" }) });
 
     // No hosts detected -> every non-optional built-in seat fails closed; optional seats stay off.
     const none = resolveDefaultSeats([
@@ -5725,7 +5725,7 @@ console.log(JSON.stringify({ terminals: [] }));
         const piWorkerOut = JSON.parse(piWorker.stdout);
         expect(piWorkerOut).toMatchObject({ source: "defaults", runtime: "pi" });
         expect(piWorkerOut.argv).toContain("magpie");
-        expect(piWorkerOut.argv).toContain("codex/gpt-6.2-sol");
+        expect(piWorkerOut.argv).toContain("codex/gpt-6.3-astra");
 
         // Pi Magpie gatekeeper keeps review isolation flags AND loads both the hook and Magpie provider extensions via -e.
         const piGatekeeper = runIsolated(["argv", "gatekeeper", "--pr", "4031", "--json"]);
@@ -5841,11 +5841,11 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         const piLaunchOut = JSON.parse(piLaunch.stdout);
         expect(piLaunchOut).toMatchObject({ ok: true, launch: { seat: "worker", runtime: "pi", source: "defaults" } });
         expect(piLaunchOut.launch.argv).toContain("magpie");
-        expect(piLaunchOut.launch.argv).toContain("codex/gpt-6.2-sol");
+        expect(piLaunchOut.launch.argv).toContain("codex/gpt-6.3-astra");
 
         const astraDry = runIsolated(["council", "--issue", "4031", "--members", "astra", "--repository-id", "1186405141", "--dry-run", "--json"]);
         expect(astraDry.status, astraDry.stderr).toBe(0);
-        expect(JSON.parse(astraDry.stdout).members[0]).toMatchObject({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.2-astra" });
+        expect(JSON.parse(astraDry.stdout).members[0]).toMatchObject({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" });
 
         const fableDry = runIsolated(["council", "--issue", "4031", "--members", "fable", "--repository-id", "1186405141", "--dry-run", "--json"]);
         expect([fableDry.status, JSON.parse(fableDry.stderr).error]).toEqual([1, "seat_provider_unavailable"]);
@@ -5856,7 +5856,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         const explicitWorker = runIsolated(["argv", "worker", "--json"]);
         expect(explicitWorker.status, explicitWorker.stderr).toBe(0);
         expect(JSON.parse(explicitWorker.stdout)).toMatchObject({ source: "seats", runtime: "codex" });
-        expect(JSON.parse(explicitWorker.stdout).argv).toContain("gpt-6.2-sol");
+        expect(JSON.parse(explicitWorker.stdout).argv).toContain("gpt-6.3-astra");
       });
     } finally {
       rmSync(home, { recursive: true, force: true });

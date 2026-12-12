@@ -135,7 +135,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('codex', ASTRA_MODEL, 'high'),
     'google-ai-ultra': null,
     magpie: route('pi', PI_ASTRA_MODEL, 'high'),
-    // Council is the shared plane. The seat rule also permits native Astra on backend workers.
+    // Council is the shared plane. The seat rule also permits Astra on the gatekeeper and worker, and native Astra on the other backend workers.
     planes: ['council'],
   }),
   sol: defineModel({
@@ -145,7 +145,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('codex', 'gpt-6.2-sol', 'high'),
     'google-ai-ultra': null,
     magpie: route('pi', `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, 'high'),
-    planes: ['worker', 'gatekeeper', 'deep-reasoner', 'harness-evaluator'],
+    planes: ['deep-reasoner', 'harness-evaluator'],
   }),
   luna: defineModel({
     id: 'luna',
@@ -217,7 +217,7 @@ export const AGY_HYDROGEN_VARIANTS: readonly SeatModelEntryV1[] = Object.freeze(
 const OPENAI_CODEX_TARGET_LABELS: Readonly<Record<'sol' | 'luna' | 'astra', string>> = Object.freeze({
   sol: 'GPT-6.2 Sol',
   luna: 'GPT-6 Luna',
-  astra: 'GPT-6.2 Astra',
+  astra: 'GPT-6.3 Astra',
 });
 
 export interface AgentTargetOverride {

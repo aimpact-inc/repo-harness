@@ -44,28 +44,26 @@ const WORKER = Object.freeze([
   catalogEntry('agy-opus', 'native'),
   ...AGY_NEON_VARIANTS,
   NEON,
-  SOL,
-  PI_SOL,
   GLM_FLASH,
   DEEPSEEK_FLASH,
   ...AGY_HYDROGEN_VARIANTS,
   PI_HYDROGEN,
 ]);
 const NATIVE_ASTRA_WORKER = Object.freeze({ ...ASTRA, effort: 'medium' });
-const BACKEND_WORKER = Object.freeze([...WORKER, NATIVE_ASTRA_WORKER]);
+const BACKEND_WORKER = Object.freeze([...WORKER, NATIVE_ASTRA_WORKER, Object.freeze({ ...PI_ASTRA, effort: 'medium' })]);
 const PI_NEON_DEEP = Object.freeze({ ...NEON, effort: 'xhigh' });
-const DEEP_WORKER = Object.freeze([OPUS, AGY_NEON_XHIGH_ENTRY, PI_NEON_DEEP, NATIVE_ASTRA_WORKER]);
-const REVIEW = Object.freeze([
-  SOL,
-  PI_SOL,
+const DEEP_WORKER = Object.freeze([OPUS, AGY_NEON_XHIGH_ENTRY, PI_NEON_DEEP, ASTRA]);
+const GATEKEEPER_REVIEW = Object.freeze([
   OPUS,
   GLM_FLASH,
   DEEPSEEK_FLASH,
   ...AGY_HYDROGEN_VARIANTS,
   PI_HYDROGEN,
 ]);
+const REVIEW = Object.freeze([SOL, PI_SOL, ...GATEKEEPER_REVIEW]);
 
-export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Object.freeze([...WORKER, GLM_5_4]);
+const LIGHT_WORKER = Object.freeze([...WORKER, GLM_5_4]);
+export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Object.freeze([...LIGHT_WORKER, NATIVE_ASTRA_WORKER]);
 
 /**
  * The models that rh recommends for each seat kind, derived from `model-catalog.ts` (ADR-0006 §1).
@@ -81,8 +79,8 @@ export const SEAT_RECOMMENDED_MODELS: Readonly<Record<BuiltinSeatId, readonly Se
   'worker-opus': WORKER,
   'worker-neon': WORKER,
   'worker-neon-deep': WORKER,
-  'worker-light': CUSTOM_WORKER_RECOMMENDED_MODELS,
-  gatekeeper: Object.freeze([...REVIEW, AGY_COUNCIL_STARTER]),
+  'worker-light': LIGHT_WORKER,
+  gatekeeper: Object.freeze([ASTRA, PI_ASTRA, ...GATEKEEPER_REVIEW, AGY_COUNCIL_STARTER]),
   'gatekeeper-fallback': REVIEW,
   'gatekeeper-light': REVIEW,
   reviewer: Object.freeze([...REVIEW, GLM_5_4]),
