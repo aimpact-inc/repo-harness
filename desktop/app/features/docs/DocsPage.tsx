@@ -1,7 +1,7 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import type { WorkspaceLocation } from "../../api/location";
 import { ageWords } from "../../api/reads";
-import type { DocsFileV1, DocsTreeV1 } from "@rh/core/operator/docs";
+import type { DocsFileV2, DocsTreeV1 } from "@rh/core/operator/docs";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { resolvedColorScheme } from "../../theme/theme";
 import { FONT_DISPLAY } from "../../theme/fonts";
@@ -42,7 +42,7 @@ export interface DocsPageProps {
   readonly onOpen: (next: WorkspaceLocation) => void;
   readonly renderMermaid?: MermaidRenderer;
   readonly initialTree?: DocsRead<DocsTreeV1>;
-  readonly initialFile?: DocsRead<DocsFileV1>;
+  readonly initialFile?: DocsRead<DocsFileV2>;
 }
 
 const byName = (left: string, right: string) => left.localeCompare(right);
@@ -193,7 +193,7 @@ function DirectoryRows(props: {
   );
 }
 
-function SourceLines(props: { readonly file: DocsFileV1 }) {
+function SourceLines(props: { readonly file: DocsFileV2 }) {
   return (
     <Card testID="docs-source" variant="muted" size="xs" class="w-full gap-0.5">
       <Each of={props.file.lines} key={(line) => String(line.number)}>
@@ -222,7 +222,7 @@ export function DocsPage(props: DocsPageProps) {
   );
   const fileState = signal<{
     readonly key: string;
-    readonly read: DocsRead<DocsFileV1>;
+    readonly read: DocsRead<DocsFileV2>;
   } | null>(
     props.repositoryId && props.path && props.initialFile
       ? { key: `${props.repositoryId}:${props.path}`, read: props.initialFile }
@@ -289,7 +289,7 @@ export function DocsPage(props: DocsPageProps) {
     return () => ctrl.abort();
   });
 
-  const activeFile = computed<DocsRead<DocsFileV1> | null>(() => {
+  const activeFile = computed<DocsRead<DocsFileV2> | null>(() => {
     if (props.initialFile) return props.initialFile;
     const rid = props.repositoryId;
     const p = effectivePath();
@@ -571,12 +571,12 @@ export function DocsPage(props: DocsPageProps) {
                                   const file = () =>
                                     (
                                       fileRead() as Extract<
-                                        DocsRead<DocsFileV1>,
+                                        DocsRead<DocsFileV2>,
                                         { readonly state: "ok" }
                                       >
                                     ).value;
                                   const overview = computed(() =>
-                                    parseIntentOverview(file().path, file().text),
+                                    parseIntentOverview(file().path, file().text, file().adr),
                                   );
                                   const staleBaseline = computed(() =>
                                     isBaselineStale(

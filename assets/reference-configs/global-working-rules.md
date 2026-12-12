@@ -66,7 +66,7 @@ Before non-trivial design or edits, complete P1/P2/P3:
 - Add a test only for changed observable behavior or a reproduced bug; use one case per behavior branch. Do not test a guarantee already enforced by a type, schema, constructor or one boundary validator, and do not test log text or formatting.
 - Extend an existing test before you add a test file.
 - Report the test volume in the PR as data: added test lines (`git diff --numstat <base>...HEAD -- tests`), added product lines (`git diff --numstat <base>...HEAD -- src scripts`) and added test files (`git diff --diff-filter=A --name-only <base>...HEAD -- tests`). Downstream repositories use their own test and product roots. The report has no cap and blocks no merge.
-- Remove a redundant test only when the PR names the retained test covering the same behavior; remove retired-behavior tests per `agentic-development-flow.md#review-by-risk`. Never weaken assertions to pass.
+- Remove a redundant test only when the PR names the retained test that covers the same behavior. For retired behavior, follow `agentic-development-flow.md#review-by-risk`. Never modify or delete assertions just to make a test pass.
 
 ## Reporting
 

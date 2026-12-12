@@ -48,8 +48,15 @@ export interface DocsTreeV1 {
   readonly files: readonly { readonly path: string; readonly size: number; readonly sha256: string }[];
 }
 
-export interface DocsFileV1 {
-  readonly protocol: 1;
+export interface DocsAdrMetadata {
+  readonly title: string;
+  readonly decidedAt: string;
+  readonly appliesTo: readonly string[];
+}
+
+export interface DocsFileV2 {
+  readonly protocol: 2;
+  readonly adr: DocsAdrMetadata | null;
   readonly kind: typeof OPERATOR_DOCS_FILE_KIND;
   readonly repository_id: string;
   readonly ref: string;
@@ -133,10 +140,15 @@ export function decodeDocsTree(value: unknown): DocsTreeV1 {
   return value as DocsTreeV1;
 }
 
-export function decodeDocsFile(value: unknown): DocsFileV1 {
+export function decodeDocsFile(value: unknown): DocsFileV2 {
   const d = decoder('docs file');
-  const v = d.obj(value, ['protocol', 'kind', 'repository_id', 'ref', 'commit', 'committed_at', 'path', 'size', 'sha256', 'text', 'lines', 'worktree_differs'], 'file');
-  if (v.protocol !== 1 || v.kind !== OPERATOR_DOCS_FILE_KIND) d.fail('protocol');
+  const v = d.obj(value, ['protocol', 'kind', 'repository_id', 'ref', 'commit', 'committed_at', 'path', 'size', 'sha256', 'text', 'lines', 'worktree_differs', 'adr'], 'file');
+  if (v.protocol !== 2 || v.kind !== OPERATOR_DOCS_FILE_KIND) d.fail('protocol');
+  if (v.adr !== null) {
+    const adr = d.obj(v.adr, ['title', 'decidedAt', 'appliesTo'], 'adr');
+    if (typeof adr.title !== 'string' || typeof adr.decidedAt !== 'string' ||
+      !Array.isArray(adr.appliesTo) || adr.appliesTo.some(id => typeof id !== 'string')) d.fail('adr');
+  }
   d.match(v.repository_id, REPOSITORY_ID, 'repository_id');
   d.match(v.ref, DOCS_REF, 'ref');
   d.match(v.commit, COMMIT, 'commit');
@@ -152,7 +164,7 @@ export function decodeDocsFile(value: unknown): DocsFileV1 {
     if (line.number !== lines[index].number || line.text !== lines[index].text) d.fail('line');
   }
   if (typeof v.worktree_differs !== 'boolean') d.fail('worktree_differs');
-  return value as DocsFileV1;
+  return value as DocsFileV2;
 }
 
 /** Why the render of one diagram block failed. */

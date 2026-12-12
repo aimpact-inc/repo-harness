@@ -1408,6 +1408,7 @@ describe("Batch 3C headless native views", () => {
     const parsedOverview = parseIntentOverview(
       "docs/architecture/archimap.html",
       '<script id="archimap-meta">{"base":"a819074cb418","generated":"2026-11-28"}</script>',
+      null,
     );
     expect(
       isBaselineStale(

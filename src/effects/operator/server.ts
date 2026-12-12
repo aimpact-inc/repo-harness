@@ -18,6 +18,7 @@ import { decodeTaskExecutionView, type TaskExecutionViewV1 } from '../../core/op
 import { decodeTaskMessagesView, TASK_MESSAGES_FAILURES, type TaskMessagesRefusal } from '../../core/operator/task-messages';
 import { decodeTestsSnapshot } from '../../core/operator/tests';
 import { DocsReadError } from './docs-reader';
+import { isSingleLineNonEmptyString, readAdrFrontmatter } from '../../core/evidence/adr-frontmatter';
 import { decodeDocsFile, decodeDocsTree, OPERATOR_DOCS_FILE_KIND, type DocsRemoteMismatchV1 } from '../../core/operator/docs';
 import { decodeRuntimeOverlay, unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/operator/runtime-status';
 import { ARCHITECTURE_FAILURES, type ArchitectureRequest, parseArchitectureRequest, decodeArchitectureModuleIndex, decodeArchitectureModuleDetail, decodeArchitectureRefactorDecisions, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
@@ -414,7 +415,11 @@ export async function startOperatorServer(
     cache.reader.file(path).then(file => {
       let body;
       try {
-        body = decodeDocsFile({ protocol: 1, kind: OPERATOR_DOCS_FILE_KIND, repository_id: cache.tree.repository_id, ref: cache.tree.ref, ...file });
+        const meta = file.path.startsWith('docs/adr/') && file.path.endsWith('.md') ? readAdrFrontmatter(file.text) : null;
+        const adr = meta && isSingleLineNonEmptyString(meta.title) && isSingleLineNonEmptyString(meta.decidedAt)
+          && Array.isArray(meta.appliesTo) && meta.appliesTo.every(isSingleLineNonEmptyString)
+          ? { title: meta.title, decidedAt: meta.decidedAt, appliesTo: meta.appliesTo } : null;
+        body = decodeDocsFile({ protocol: 2, kind: OPERATOR_DOCS_FILE_KIND, repository_id: cache.tree.repository_id, ref: cache.tree.ref, ...file, adr });
       } catch {
         finish(() => sendRefusal(request, response, 503, errorBody('docs_reader_unavailable', DOCS_UNAVAILABLE.docs_reader_unavailable.message), headOnly));
         return;
