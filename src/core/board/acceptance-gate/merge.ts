@@ -86,11 +86,20 @@ function rollbackInstruction(text: string, section: string): boolean {
     && !/^(?:<[^>]+>[.!]?$|(?:tbd|none|n\/?a|todo|not applicable|no rollback)\b)/iu.test(instruction);
 }
 
+function passedVerificationCount(outcome: string): boolean {
+  const count = /^([1-9][0-9]*)(?:\/([1-9][0-9]*)\b(?!\/)|\s+(?:tests?\s+)?pass(?:ed)?\b)/iu.exec(outcome);
+  if (count === null) return false;
+  if (count[2] !== undefined && count[1] !== count[2]) return false;
+  const remainder = outcome.slice(count[0].length);
+  return !/(?:^\s+(?:tests?\s+)?fail(?:ed|ures?|ing)?\b(?!-)|\b0*[1-9][0-9]*\s+(?:tests?\s+)?fail(?:ed|ures?|ing)?\b(?!-)|\bfail(?:ed|ures?|ing)?(?:\s*[:=]\s*|\s+)0*[1-9][0-9]*\b)/iu.test(remainder);
+}
+
 function executedVerification(paragraph: Paragraph): boolean {
   const at = paragraph.children.findIndex(child => child.type === 'inlineCode' && child.value.trim() !== '');
   if (at < 0) return false;
   const outcome = paragraph.children.slice(at + 1).map(inlineText).join('').trimStart().replace(/^[:–—-]\s*/u, '');
-  return /^(?:pass(?:ed)?\b|success(?:ful)?\b|succeeded\b|ok\b|exit(?: code| status)?[: ]+0\b|[1-9][0-9]*\s+(?:tests?\s+)?pass(?:ed)?\b|[1-9][0-9]*\/[1-9][0-9]*\b)/iu.test(outcome);
+  return /^(?:pass(?:ed)?\b|success(?:ful)?\b|succeeded\b|ok\b|exit(?: code| status)?[: ]+0\b)/iu.test(outcome)
+    || passedVerificationCount(outcome);
 }
 
 /** Read the rollback instruction and recorded successful commands from the PR body template. */
