@@ -8,7 +8,6 @@ import {
   REVIEW_START_HEADER,
   acceptance,
   clearedHazardPaths,
-  draftFastCheck,
   dualReview,
   effectiveTier,
   gatekeeperReview,
@@ -180,7 +179,6 @@ function projectBoardPullRequest(
     } : {}),
     cleared_hazard_paths: Object.freeze(cleared),
     required_check: check,
-    ...(read.state === 'open' && read.is_draft ? { draft_fast_check: draftFastCheck(read) } : {}),
     // An off-board linked issue yields `tier === null` (`medium` rule) and withholds the Low skip; any on-board Low PR without unresolved FAIL or truncated comments accepts on green CI.
     acceptance: acceptance(review, check, [tier]),
     review_fail: reviewFail(read, parsed),

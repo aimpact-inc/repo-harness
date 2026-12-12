@@ -23,7 +23,7 @@ import { parseAcceptanceRecord, renderAcceptanceDispositionComment } from '../sr
 import { labeledSeatArgv, SeatProviderUnavailableError } from '../src/cli/commands/seats';
 import type { SeatRouteV1 } from '../src/core/board/seats-dispatch/seat-routing';
 import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/core/board/seats-settings';
-import { acceptance, carriedPassContext, confinedCarriedPasses, draftFastCheck, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, reviewForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
+import { acceptance, carriedPassContext, confinedCarriedPasses, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, reviewForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
 import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { redactAdvisorLine } from '../src/core/board/seats-dispatch/advisor-seat-redaction';
 import {
@@ -1642,121 +1642,45 @@ test('readOpenReviewThreads uses paginated GraphQL on local and CCR proxy join o
   }
 });
 
-test('non-stacked unheld Medium/High draft PRs start review only when fast checks pass on the head (#3825)', () => {
-  const fastSuccess = { status: 'success', completed_at: '2026-12-03T00:00:00Z', contexts: [] } as const;
-  const fastFail = { status: 'failure', completed_at: '2026-12-03T00:00:00Z', contexts: [{ name: 'Typecheck', status: 'failure' }] } as const;
-  const fastPending = { status: 'pending', contexts: [{ name: 'Typecheck', status: 'pending' }] } as const;
-  const redRequired = { status: 'failure', completed_at: '2026-12-03T00:00:00Z', contexts: [{ name: 'Required / CI', status: 'failure' }] } as const;
-
+test('draft PRs wait for ready and preserve merge holds', () => {
   const decisions = plan([
-    pr(1, { is_draft: true, required_check: redRequired, draft_fast_check: fastSuccess, tier: 'high', writer_family: 'anthropic' }),
-    pr(2, { is_draft: true, required_check: redRequired, draft_fast_check: fastSuccess, tier: 'medium', writer_family: 'anthropic' }),
-    pr(3, { is_draft: true, required_check: redRequired, draft_fast_check: fastFail }),
-    pr(4, { is_draft: true, required_check: redRequired, draft_fast_check: fastPending }),
-    pr(5, { is_draft: true, required_check: redRequired }),
-    pr(6, { is_draft: true, base_ref: 'feat/producer', required_check: redRequired, draft_fast_check: fastSuccess }),
-    pr(7, { is_draft: true, required_check: redRequired, draft_fast_check: fastSuccess, merge_hold: { status: 'held', holds: [{ comment_url: 'https://example.test/h', issues: null }] } }),
-    pr(8, { is_draft: true, required_check: redRequired, draft_fast_check: fastSuccess, tier: 'low' }),
+    pr(1, { is_draft: true, tier: 'high', writer_family: 'anthropic' }),
+    pr(2, { is_draft: true, tier: 'medium', writer_family: 'anthropic' }),
+    pr(6, { is_draft: true, base_ref: 'feat/producer' }),
+    pr(7, { is_draft: true, merge_hold: { status: 'held', holds: [{ comment_url: 'https://example.test/h', issues: null }] } }),
+    pr(8, { is_draft: true, tier: 'low' }),
   ]);
-  expect(label(decisions)).toEqual([
-    '1:start', '2:start', '3:ci_not_green', '4:ci_not_green', '5:draft', '6:draft', '7:merge_hold', '8:accepted',
-  ]);
-  expect(reviewGateSkip(board([decisions[0] as never]), pr(1, { is_draft: true, required_check: redRequired, draft_fast_check: fastSuccess }))).toBeNull();
-  expect(reviewGateSkip(board([pr(6, { is_draft: true, base_ref: 'feat/producer', required_check: redRequired, draft_fast_check: fastSuccess })]), pr(6, { is_draft: true, base_ref: 'feat/producer', required_check: redRequired, draft_fast_check: fastSuccess }))?.reason).toBe('draft');
+  expect(label(decisions)).toEqual(['1:draft', '2:draft', '6:draft', '7:merge_hold', '8:draft']);
 
-  // Linked item merge hold blocks draft review even when fast checks passed.
   const heldItemBoard = {
-    ...board([pr(9, { is_draft: true, closes: [90], required_check: redRequired, draft_fast_check: fastSuccess })]),
+    ...board([pr(9, { is_draft: true, closes: [90] })]),
     items: [{ number: 90, merge_hold: { status: 'held', holds: [{ comment_url: 'https://example.test/ih', issues: null }] } }],
   } as unknown as BoardV1;
   expect(planReview({ board: heldItemBoard, comments: new Map([[9, page()]]), gatekeeper: GATEKEEPER, reviewer: DEFAULT_SEATS_CONFIG.reviewer })[0]).toMatchObject({ action: 'skip', reason: 'merge_hold' });
 
-  // draftFastCheck requires all 4 fast checks on code PRs, and accepts SKIPPED State boundaries/Typecheck when documentationOnly or CI Select test coverage passed.
-  const rollupCheck = (name: string, conclusion: string | null, workflowName = 'CI', status: 'COMPLETED' | 'IN_PROGRESS' = 'COMPLETED') => ({
-    type: 'CheckRun' as const,
-    name,
-    status,
-    conclusion,
-    started_at: '2026-12-03T00:00:00Z',
-    completed_at: status === 'COMPLETED' ? '2026-12-03T00:01:00Z' : null,
-    details_url: null,
-    workflow: { name: workflowName, event: 'pull_request' },
-  });
-  const baseRead = {
-    number: 10, url: '', state: 'open', is_draft: true, base_ref: 'main', base_sha: SHA, head_ref: 'feat/10', head_sha: SHA,
-    head_committed_at: '2026-12-03T00:00:00Z', merged_at: null, body: 'Closes #10', changed_lines: 10,
-    files: ['src/a.ts'], comments: page(),
-  } as unknown as BoardPullRequestReadV1;
-  const readWithRollup = (files: readonly string[] | null, rollup: readonly ReturnType<typeof rollupCheck>[]) => ({
-    ...baseRead,
-    files,
-    readiness_inputs: { rollup },
-  }) as unknown as BoardPullRequestReadV1;
-  expect(draftFastCheck(readWithRollup(['src/a.ts'], [
-    rollupCheck('Select test coverage', 'SUCCESS'),
-    rollupCheck('State boundaries', 'SUCCESS'),
-    rollupCheck('Typecheck', 'SUCCESS'),
-    rollupCheck('LedgerEnforcement', 'SUCCESS'),
-    rollupCheck('Required / CI', 'FAILURE'),
-  ])).status).toBe('success');
-  // Architecture manifest/diagram diffs and null/truncated file lists pass when CI Select test coverage succeeded and downstream doc-skippable checks were SKIPPED.
-  const skippedWithSelectionPass = [
-    rollupCheck('Select test coverage', 'SUCCESS'),
-    rollupCheck('State boundaries', 'SKIPPED'),
-    rollupCheck('Typecheck', 'SKIPPED'),
-    rollupCheck('LedgerEnforcement', 'SUCCESS'),
-  ];
-  const manifestFast = draftFastCheck(readWithRollup(
-    ['docs/architecture/.projection-manifest.json', 'docs/architecture/diagrams/runtime-topology.mmd'],
-    skippedWithSelectionPass,
-  ));
-  expect(manifestFast.status).toBe('success');
-  expect(reviewGateSkip(board([pr(10, { is_draft: true, required_check: redRequired, draft_fast_check: manifestFast })]), pr(10, { is_draft: true, required_check: redRequired, draft_fast_check: manifestFast }))).toBeNull();
-  expect(draftFastCheck(readWithRollup(null, skippedWithSelectionPass)).status).toBe('success');
-  expect(draftFastCheck(readWithRollup(['docs/guide.md'], skippedWithSelectionPass)).status).toBe('success');
-
-  // Negative: SKIPPED State boundaries/Typecheck must still fail/block when Select test coverage did not pass.
-  expect(draftFastCheck(readWithRollup(['src/a.ts'], [
-    rollupCheck('Select test coverage', 'FAILURE'),
-    rollupCheck('State boundaries', 'SKIPPED'),
-    rollupCheck('Typecheck', 'SKIPPED'),
-    rollupCheck('LedgerEnforcement', 'SUCCESS'),
-  ])).status).toBe('failure');
-  expect(draftFastCheck(readWithRollup(['src/a.ts'], [
-    rollupCheck('Select test coverage', null, 'CI', 'IN_PROGRESS'),
-    rollupCheck('State boundaries', 'SKIPPED'),
-    rollupCheck('Typecheck', 'SKIPPED'),
-    rollupCheck('LedgerEnforcement', 'SUCCESS'),
-  ])).status).toBe('pending');
-});
-
-test('draft PRs allow Round 1 on passing fast checks and skip Round 2+ until marked ready with green Required / CI (#3825)', () => {
-  const fastSuccess = { status: 'success', completed_at: '2026-12-03T00:00:00Z', contexts: [] } as const;
   const redRequired = { status: 'failure', completed_at: '2026-12-03T00:00:00Z', contexts: [{ name: 'Required / CI', status: 'failure' }] } as const;
   const greenRequired = { status: 'success', completed_at: '2026-12-03T00:05:00Z', contexts: [{ name: 'Required / CI', status: 'success' }] } as const;
 
-  // Round 1 on draft with passing fast checks starts Round 1.
   expect(plan([
-    pr(11, { is_draft: true, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', draft_fast_check: fastSuccess, required_check: redRequired }),
+    pr(11, { is_draft: false, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', required_check: greenRequired }),
   ])[0]).toMatchObject({ pr: 11, action: 'start', round: 1 });
 
-  // Round 2+ on draft skips with reason 'draft' even when fast checks or Required / CI pass (prior Round-1 record or claim on an earlier head).
   const priorRecord = page(record(OLD, 'codex (gpt-6.2-sol)', 'FAIL', 'gatekeeper'));
   const priorClaim = page(comment(`repo-harness acceptance claim\nSeat: gatekeeper\nRound: 1\nSubject: ${OLD}\nTier: medium`, 'https://example.test/claim-r1'));
   for (const commentsPage of [priorRecord, priorClaim]) {
     for (const required of [redRequired, greenRequired]) {
       expect(plan([
-        pr(11, { is_draft: true, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', draft_fast_check: fastSuccess, required_check: required }),
+        pr(11, { is_draft: true, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', required_check: required }),
       ], commentsPage)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'draft' });
     }
   }
 
   // Round 2 on ready PR skips as ci_not_green until Required / CI succeeds, then starts Round 2.
   expect(plan([
-    pr(11, { is_draft: false, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', draft_fast_check: fastSuccess, required_check: redRequired }),
+    pr(11, { is_draft: false, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', required_check: redRequired }),
   ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'skip', reason: 'ci_not_green' });
   expect(plan([
-    pr(11, { is_draft: false, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', draft_fast_check: fastSuccess, required_check: greenRequired }),
+    pr(11, { is_draft: false, base_ref: 'main', tier: 'medium', writer_family: 'anthropic', required_check: greenRequired }),
   ], priorRecord)[0]).toMatchObject({ pr: 11, action: 'start', round: 2 });
 });
 
