@@ -44,8 +44,8 @@ const WORKER = Object.freeze([
   catalogEntry('agy-opus', 'native'),
   ...AGY_NEON_VARIANTS,
   NEON,
-  PI_SOL,
   SOL,
+  PI_SOL,
   GLM_FLASH,
   DEEPSEEK_FLASH,
   ...AGY_HYDROGEN_VARIANTS,
@@ -56,8 +56,8 @@ const BACKEND_WORKER = Object.freeze([...WORKER, NATIVE_ASTRA_WORKER]);
 const PI_NEON_DEEP = Object.freeze({ ...NEON, effort: 'xhigh' });
 const DEEP_WORKER = Object.freeze([OPUS, AGY_NEON_XHIGH_ENTRY, PI_NEON_DEEP, NATIVE_ASTRA_WORKER]);
 const REVIEW = Object.freeze([
-  PI_SOL,
   SOL,
+  PI_SOL,
   OPUS,
   GLM_FLASH,
   DEEPSEEK_FLASH,
@@ -75,7 +75,7 @@ export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Obj
 export const SEAT_RECOMMENDED_MODELS: Readonly<Record<BuiltinSeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
   orchestrator: Object.freeze([OPUS, NEON]),
   advisor: Object.freeze([OPUS, ...AGY_NEON_VARIANTS, NEON, FABLE, CARBON]),
-  council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, PI_ASTRA, ASTRA]),
+  council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, ASTRA, PI_ASTRA]),
   worker: BACKEND_WORKER,
   'worker-deep': DEEP_WORKER,
   'worker-opus': WORKER,
