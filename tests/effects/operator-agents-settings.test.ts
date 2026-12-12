@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { defaultRuntimes } from '@botiverse/oar';
@@ -368,13 +368,13 @@ describe('agent settings routes', () => {
   test('GET reads the absent section and the probe cache without command paths', async () => {
     const harness = await startHarness();
     const value = await settings(harness);
-    expect(value.config).toEqual({ revision: 'absent', enabled: [], uses: { docs: [], review: [] }, default_docs: null });
+    expect(value.config).toEqual({ revision: 'absent', enabled: [], uses: { review: [] } });
     expect(value.runtimes).toMatchObject({ status: 'ready', reason: null, collected_at: PROBE.collected_at });
     expect(value.runtimes.entries.map(entry => [entry.id, entry.review_supported])).toEqual([
       ['claude', true], ['codex', true], ['grok', false], ['morph', false], ['cursor', false],
     ]);
-    // The launch allowlist is empty (#1234), so no runtime reports docs support.
-    expect(value.runtimes.entries.filter(entry => entry.docs_supported).map(entry => entry.id)).toEqual([]);
+    expect(value.protocol).toBe(2);
+    expect(value.runtimes.entries.every(entry => !Object.hasOwn(entry, 'docs_supported'))).toBe(true);
     expect(value.runtimes.entries[0]!.capabilities).toEqual({ stop: 'available', steer: 'session', withdraw: 'session' });
     expect((await fetch(`${harness.server.url}/api/v1/settings/agents?x=1`)).status).toBe(400);
     expect((await fetch(`${harness.server.url}/api/v1/settings/agents`, { method: 'PUT' })).status).toBe(405);
@@ -399,7 +399,7 @@ describe('agent settings routes', () => {
     const stored = JSON.parse(readFileSync(harness.configPath, 'utf8'));
     expect(stored).toEqual({
       security: { mode: 'strict' }, seats: { untouched: true },
-      agents: { enabled: ['codex', 'grok'], uses: { docs: [], review: ['codex'] }, default_docs: null },
+      agents: { enabled: ['codex', 'grok'], uses: { review: ['codex'] } },
     });
     expect((await settings(harness)).config.revision).toBe(result.config_revision);
     expect(existsSync(join(harness.home, '.repo-harness', 'operator'))).toBe(false);
@@ -427,9 +427,9 @@ describe('agent settings routes', () => {
   });
 
   test('a stale revision gets 409 revision_conflict and leaves the file unchanged', async () => {
-    const harness = await startHarness({ agents: { enabled: ['claude'], uses: { docs: [], review: [] }, default_docs: null } });
+    const harness = await startHarness({ agents: { enabled: ['claude'], uses: { review: [] } } });
     const read = (await settings(harness)).config.revision;
-    writeFileSync(harness.configPath, `${JSON.stringify({ agents: { enabled: ['claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null } })}\n`);
+    writeFileSync(harness.configPath, `${JSON.stringify({ agents: { enabled: ['claude', 'codex'], uses: { review: [] } } })}\n`);
     const changed = readFileSync(harness.configPath, 'utf8');
     const response = await post(harness, { expected_revision: read, changes: [{ runtime: 'grok', enabled: true, uses: [] }] });
     expect(response.status).toBe(409);
@@ -441,11 +441,8 @@ describe('agent settings routes', () => {
     const harness = await startHarness();
     for (const [body, code] of [
       [{ changes: [{ runtime: 'grok', enabled: true, uses: ['review'] }] }, 'use_not_supported'],
-      [{ changes: [{ runtime: 'claude', enabled: true, uses: ['docs'] }] }, 'docs_isolation_unverified'],
       [{ changes: [{ runtime: 'nope', enabled: true, uses: [] }] }, 'runtime_unknown'],
-      [{ changes: [{ runtime: 'codex', enabled: false, uses: ['docs'] }] }, 'runtime_not_enabled'],
-      // No runtime is a docs host now, so a default is refused before the default_docs_invalid relation check.
-      [{ changes: [{ runtime: 'codex', enabled: true, uses: [] }], default_docs_runtime: 'codex' }, 'docs_isolation_unverified'],
+      [{ changes: [{ runtime: 'codex', enabled: false, uses: ['review'] }] }, 'runtime_not_enabled'],
     ] as const) {
       const response = await post(harness, { expected_revision: 'absent', ...body });
       expect([response.status, (await response.json()).error.code]).toEqual([422, code]);
@@ -453,61 +450,19 @@ describe('agent settings routes', () => {
     expect(existsSync(harness.configPath)).toBe(false);
   });
 
-  test('3-SET-N1 a docs use stored before the docs host closed stays and can be removed, but none is added and it cannot become the default', async () => {
-    const harness = await startHarness({ agents: { enabled: ['claude', 'codex'], uses: { docs: ['claude', 'codex'], review: ['claude'] }, default_docs: 'codex' } });
+  test('retired docs fields are invalid requests and never change review settings', async () => {
+    const agents = { enabled: ['claude'], uses: { review: ['claude'] } };
+    const harness = await startHarness({ agents });
     const before = await settings(harness);
-    const keep = await post(harness, { expected_revision: before.config.revision, changes: [{ runtime: 'claude', enabled: true, uses: ['docs'] }] });
-    expect(keep.status).toBe(200);
-    const kept = await keep.json();
-    expect(JSON.parse(readFileSync(harness.configPath, 'utf8')).agents.uses).toEqual({ docs: ['claude', 'codex'], review: [] });
-
-    const unchanged = readFileSync(harness.configPath, 'utf8');
-    const promote = await post(harness, { expected_revision: kept.config_revision, changes: [], default_docs_runtime: 'claude' });
-    expect([promote.status, (await promote.json()).error.code]).toEqual([422, 'docs_isolation_unverified']);
-    expect(readFileSync(harness.configPath, 'utf8')).toBe(unchanged);
-
-    // Dropping the stored default's docs use leaves a reachable default_docs_invalid refusal.
-    const orphan = await post(harness, { expected_revision: kept.config_revision, changes: [{ runtime: 'codex', enabled: true, uses: [] }] });
-    expect([orphan.status, (await orphan.json()).error.code]).toEqual([422, 'default_docs_invalid']);
-    expect(readFileSync(harness.configPath, 'utf8')).toBe(unchanged);
-
-    const remove = await post(harness, { expected_revision: kept.config_revision, changes: [{ runtime: 'claude', enabled: true, uses: [] }] });
-    expect(remove.status).toBe(200);
-    const removed = await remove.json();
-    expect(JSON.parse(readFileSync(harness.configPath, 'utf8')).agents.uses.docs).toEqual(['codex']);
-    const readd = await post(harness, { expected_revision: removed.config_revision, changes: [{ runtime: 'claude', enabled: true, uses: ['docs'] }] });
-    expect([readd.status, (await readd.json()).error.code]).toEqual([422, 'docs_isolation_unverified']);
-  });
-
-  test('a stored legacy docs use stays inert: an unrelated write succeeds, removal works, and a new docs use still refuses', async () => {
-    const harness = await startHarness({ agents: { enabled: ['claude', 'codex'], uses: { docs: ['codex'], review: ['claude'] }, default_docs: 'codex' } });
-    const before = await settings(harness);
-    const stored = readFileSync(harness.configPath, 'utf8');
-
-    // Re-sending the stored docs value is not a new docs use, so it writes nothing and does not throw.
-    const unchanged = await post(harness, { expected_revision: before.config.revision, changes: [{ runtime: 'codex', enabled: true, uses: ['docs'] }] });
-    expect(unchanged.status).toBe(200);
-    expect((await unchanged.json()).changed_keys).toEqual([]);
-    expect(readFileSync(harness.configPath, 'utf8')).toBe(stored);
-
-    // An unrelated write on another runtime succeeds while the legacy docs use and default stay inert.
-    const unrelated = await post(harness, { expected_revision: before.config.revision, changes: [{ runtime: 'grok', enabled: true, uses: [] }] });
-    expect(unrelated.status).toBe(200);
-    const unrelatedResult = await unrelated.json();
-    expect(JSON.parse(readFileSync(harness.configPath, 'utf8')).agents).toEqual({
-      enabled: ['claude', 'codex', 'grok'], uses: { docs: ['codex'], review: ['claude'] }, default_docs: 'codex',
-    });
-
-    // A new docs use still refuses.
-    const enable = await post(harness, { expected_revision: unrelatedResult.config_revision, changes: [{ runtime: 'claude', enabled: true, uses: ['docs'] }] });
-    expect([enable.status, (await enable.json()).error.code]).toEqual([422, 'docs_isolation_unverified']);
-
-    // Removal of the stored docs use and its default stays allowed.
-    const remove = await post(harness, { expected_revision: unrelatedResult.config_revision, changes: [{ runtime: 'codex', enabled: true, uses: [] }], default_docs_runtime: null });
-    expect(remove.status).toBe(200);
-    expect(JSON.parse(readFileSync(harness.configPath, 'utf8')).agents).toEqual({
-      enabled: ['claude', 'codex', 'grok'], uses: { docs: [], review: ['claude'] }, default_docs: null,
-    });
+    const original = readFileSync(harness.configPath);
+    for (const request of [
+      { changes: [{ runtime: 'claude', enabled: true, uses: ['docs'] }] },
+      { changes: [], default_docs_runtime: null },
+    ]) {
+      const response = await post(harness, { expected_revision: before.config.revision, ...request });
+      expect([response.status, (await response.json()).error.code]).toEqual([400, 'invalid_body']);
+    }
+    expect(readFileSync(harness.configPath)).toEqual(original);
   });
 
   test('refuses an unknown field, a missing probe, an invalid section and a linked file', async () => {
@@ -520,7 +475,7 @@ describe('agent settings routes', () => {
     expect([pending.status, (await pending.json()).error.code]).toEqual([503, 'runtimes_unavailable']);
     expect(existsSync(harness.configPath)).toBe(false);
 
-    const invalid = await startHarness({ agents: { enabled: ['codex'], uses: { docs: ['grok'], review: [] }, default_docs: null } });
+    const invalid = await startHarness({ agents: { enabled: ['codex'], uses: { review: ['grok'] } } });
     const get = await fetch(`${invalid.server.url}/api/v1/settings/agents`);
     expect([get.status, (await get.json()).error.code]).toEqual([503, 'config_invalid']);
 
@@ -579,19 +534,19 @@ describe('agent settings routes', () => {
   });
 
   test('disables a runtime that left the registry, and still refuses to enable it', async () => {
-    const harness = await startHarness({ agents: { enabled: ['codex', 'gone'], uses: { docs: ['gone'], review: [] }, default_docs: 'gone' } });
+    const harness = await startHarness({ agents: { enabled: ['codex', 'gone'], uses: { review: ['gone'] } } });
     const revision = (await settings(harness)).config.revision;
-    const enable = await post(harness, { expected_revision: revision, changes: [{ runtime: 'gone', enabled: true, uses: ['docs'] }] });
+    const enable = await post(harness, { expected_revision: revision, changes: [{ runtime: 'gone', enabled: true, uses: ['review'] }] });
     expect([enable.status, (await enable.json()).error.code]).toEqual([422, 'runtime_unknown']);
 
-    const disable = await post(harness, { expected_revision: revision, changes: [{ runtime: 'gone', enabled: false, uses: [] }], default_docs_runtime: null });
+    const disable = await post(harness, { expected_revision: revision, changes: [{ runtime: 'gone', enabled: false, uses: [] }] });
     expect(disable.status).toBe(200);
-    expect((await disable.json()).changed_keys).toEqual(['agents.enabled', 'agents.uses.docs', 'agents.default_docs']);
-    expect(JSON.parse(readFileSync(harness.configPath, 'utf8')).agents).toEqual({ enabled: ['codex'], uses: { docs: [], review: [] }, default_docs: null });
+    expect((await disable.json()).changed_keys).toEqual(['agents.enabled', 'agents.uses.review']);
+    expect(JSON.parse(readFileSync(harness.configPath, 'utf8')).agents).toEqual({ enabled: ['codex'], uses: { review: [] } });
   });
 });
 
-const PANE_AGENTS = { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null };
+const PANE_AGENTS = { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } };
 const ALL_PANE_AGENTS = { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] };
 const PI_GEMINI_SEATS = {
   ...DEFAULT_SEATS_CONFIG,
@@ -1041,7 +996,7 @@ describe('seat settings contract without transport', () => {
       new Date().toISOString(),
     );
     writeFileSync(join(poolDir, 'pool.json'), JSON.stringify(cachedPool), { mode: 0o600 });
-    const agents = { enabled: ['claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null };
+    const agents = { enabled: ['claude', 'codex'], uses: { review: [] } };
     const env = { HOME: home };
 
     // Without active overrides, unavailable optional seats are pruned from cached default chains.
@@ -1351,7 +1306,7 @@ describe('seat settings routes', () => {
   });
 
   test('active owner overrides with absent seats apply to the Settings preset seat in readSeatsConfiguration (#4031)', async () => {
-    const harness = await startHarness({ agents: { enabled: ['claude', 'pi'], uses: { docs: [], review: [] }, default_docs: null } });
+    const harness = await startHarness({ agents: { enabled: ['claude', 'pi'], uses: { review: [] } } });
     const env = { HOME: harness.home, REPO_HARNESS_HOME: harness.harnessHome };
     const { config_revision: rev1 } = decodeSeatOverridesResponse(await (await fetch(`${harness.server.url}/api/v1/settings/seats/overrides`)).json());
     const setOverride = (expected_revision: string, seat: string, runtime: string, model: string, effort: string) =>
@@ -1568,11 +1523,21 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     expect(response.status).toBe(200);
     for (const id of ['orchestrator', 'advisor'] as const) {
       const output = execFileSync(process.execPath, [resolve(import.meta.dir, '../../src/cli/index.ts'), 'seats', 'argv', id, '--json'], {
-        env: { HOME: harness.home, REPO_HARNESS_HOME: harness.harnessHome, PATH: '' }, encoding: 'utf8',
+        // The child has a clean environment. Without TMPDIR macOS selects /tmp, which is a symlink.
+        env: { HOME: harness.home, REPO_HARNESS_HOME: harness.harnessHome, TMPDIR: realpathSync(tmpdir()), PATH: '' }, encoding: 'utf8',
       });
-      expect(JSON.parse(output)).toMatchObject({ runtime: 'codex', argv: expect.arrayContaining([
-        'codex', '-m', route.model, 'model_reasoning_effort="high"', id === 'orchestrator' ? 'read-only' : 'workspace-write',
-      ]) });
+      const launch = JSON.parse(output);
+      const mode = id === 'orchestrator' ? 'read-only' : 'workspace-write';
+      expect(launch.runtime).toBe('codex');
+      expect(launch.argv).toEqual(expect.arrayContaining([
+        'codex', '-m', route.model, 'model_reasoning_effort="high"',
+        process.platform === 'darwin' ? 'danger-full-access' : mode,
+      ]));
+      if (process.platform === 'darwin') {
+        expect(launch.argv.slice(0, 2)).toEqual(['/usr/bin/sandbox-exec', '-f']);
+        expect(launch.argv).toContain('REPO_HARNESS_SEAT_SANDBOX=darwin');
+        expect(launch.argv).toContain(`REPO_HARNESS_SEAT_EDIT_SCOPE=${id === 'orchestrator' ? 'none' : 'tmp_only'}`);
+      }
     }
   });
 
@@ -2223,16 +2188,16 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
 });
 
 describe('agents config decoder', () => {
-  test('requires sorted distinct ids, uses within enabled, and a docs default', () => {
-    expect(decodeAgentsConfig({ enabled: ['claude', 'codex'], uses: { docs: ['codex'], review: ['claude'] }, default_docs: 'codex' }))
-      .toEqual({ enabled: ['claude', 'codex'], uses: { docs: ['codex'], review: ['claude'] }, default_docs: 'codex' });
+  test('requires sorted distinct ids and enabled review runtimes', () => {
+    expect(decodeAgentsConfig({ enabled: ['claude', 'codex'], uses: { review: ['claude'] } }))
+      .toEqual({ enabled: ['claude', 'codex'], uses: { review: ['claude'] } });
     for (const value of [
-      { enabled: ['codex', 'claude'], uses: { docs: [], review: [] }, default_docs: null },
-      { enabled: ['codex', 'codex'], uses: { docs: [], review: [] }, default_docs: null },
-      { enabled: [], uses: { docs: ['codex'], review: [] }, default_docs: null },
-      { enabled: ['codex'], uses: { docs: [], review: [] }, default_docs: 'codex' },
-      { enabled: ['Codex'], uses: { docs: [], review: [] }, default_docs: null },
-      { enabled: [], uses: { docs: [], review: [] }, default_docs: null, extra: 1 },
+      { enabled: ['codex', 'claude'], uses: { review: [] } },
+      { enabled: ['codex', 'codex'], uses: { review: [] } },
+      { enabled: [], uses: { review: ['codex'] } },
+      { enabled: ['codex'], uses: { review: [] }, default_docs: 'codex' },
+      { enabled: ['Codex'], uses: { review: [] } },
+      { enabled: [], uses: { review: [] }, extra: 1 },
     ]) expect(() => decodeAgentsConfig(value)).toThrow('agents_config_invalid');
   });
 });

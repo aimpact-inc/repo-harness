@@ -1266,7 +1266,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
       ...NATIVE_SEATS_PRESET,
       routing: { ...NATIVE_SEATS_PRESET.routing, simple_deep: ['worker-neon'] as const },
     };
-    const agents = { enabled: ['antigravity', 'claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null };
+    const agents = { enabled: ['antigravity', 'claude', 'codex'], uses: { review: [] } };
     const configPath = join(home, '.repo-harness', 'config.json');
     writeFileSync(configPath, JSON.stringify({ agents, seats: nativeOnly }));
     const writable = await runDispatch(baseInput);
@@ -1364,7 +1364,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
       rate_limits: { five_hour: { used_percentage: 20, resets_at: resetsAt }, seven_day: { used_percentage: 85, resets_at: resetsAt } },
     }));
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } },
       seats: defaultSeatsConfig('magpie'),
     }));
     const env: NodeJS.ProcessEnv = {
@@ -1422,7 +1422,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
     // Non-deep classes (important_fast) still substitute an available pool route for the disabled agy seat.
     const magpieSeats = defaultSeatsConfig('magpie');
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } },
       seats: { ...magpieSeats, routing: { ...magpieSeats.routing, important_fast: ['worker-neon'] } },
     }));
     const fastSubstituted = await runDispatch({
@@ -1633,7 +1633,7 @@ test.skipIf(process.platform === 'win32')('runDispatch starting three units prob
       },
     };
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ['claude', 'codex'], uses: { review: [] } },
       seats,
     }));
     const fakeCli = `#!${process.execPath}
@@ -1814,7 +1814,7 @@ test.skipIf(process.platform === 'win32')('runDispatch refuses a Herdr space bou
     writeFileSync(join(home, '.pi', 'agent', 'extensions', 'magpie.ts'), '');
     writeFileSync(join(bin, 'pi'), '#!/bin/sh\necho "0.1.0"\n', { mode: 0o755 });
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['pi'], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ['pi'], uses: { review: [] } },
       seats: { ...DEFAULT_SEATS_CONFIG, routing: { ...DEFAULT_SEATS_CONFIG.routing, simple_fast: ['worker'] } },
     }));
     const layout = {
@@ -1965,7 +1965,7 @@ test.skipIf(process.platform === 'win32')('runDispatch spreads multiple same-cla
       },
     };
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ['claude', 'codex'], uses: { review: [] } },
       seats,
     }));
     const fakeCli = `#!${process.execPath}
@@ -2165,7 +2165,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
 `;
     writeFileSync(join(bin, 'codex'), fakeCodex, { mode: 0o755 });
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['codex'], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ['codex'], uses: { review: [] } },
     }));
     const env: NodeJS.ProcessEnv = { HOME: home, PATH: [bin, '/usr/bin', '/bin'].join(delimiter), TMPDIR: home };
     const threePlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
@@ -2224,7 +2224,7 @@ process.exit(1);
       },
     };
     writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['antigravity', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ['antigravity', 'codex', 'pi'], uses: { review: [] } },
       seats: retrySeats,
     }));
     const onePlan = `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({
@@ -2324,7 +2324,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       writeFileSync(join(ccBin, 'claude'), fakeClaude, { mode: 0o755 });
       writeFileSync(join(ccBin, 'codex'), fakeCodex, { mode: 0o755 });
       writeFileSync(join(claudeCodexHome, '.repo-harness', 'config.json'), JSON.stringify({
-        agents: { enabled: ['claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null },
+        agents: { enabled: ['claude', 'codex'], uses: { review: [] } },
         seat_overrides: {
           'worker-neon-deep': {
             runtime: 'codex',
@@ -2357,7 +2357,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
 
       // Replacing with a qualifying Tier-S override (claude opus high) retains worker-neon-deep in simple_deep.
       writeFileSync(join(claudeCodexHome, '.repo-harness', 'config.json'), JSON.stringify({
-        agents: { enabled: ['claude', 'codex'], uses: { docs: [], review: [] }, default_docs: null },
+        agents: { enabled: ['claude', 'codex'], uses: { review: [] } },
         seat_overrides: {
           'worker-neon-deep': {
             runtime: 'claude',

@@ -17,7 +17,6 @@ import {
   seatRequiresEnabledHost,
 } from '../../core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
-import { isDocsHostRuntimeId } from '../../core/operator/docs-host-runtimes';
 import { isReviewRuntimeId, REVIEW_RUNTIME_IDS } from '../../core/review/review-runtimes';
 import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from './global-configuration';
 
@@ -33,9 +32,7 @@ export type AgentsConfigurationErrorCode =
   | 'runtime_in_use'
   | 'seats_config_invalid'
   | SeatsConfigMigrationRequiredError['code']
-  | 'use_not_supported'
-  | 'docs_isolation_unverified'
-  | 'default_docs_invalid';
+  | 'use_not_supported';
 
 export class AgentsConfigurationError extends Error {
   constructor(readonly code: AgentsConfigurationErrorCode, message: string) {
@@ -64,12 +61,9 @@ function sectionOf(config: Record<string, unknown>): AgentsConfigV1 {
   try {
     return decodeAgentsConfig(config.agents);
   } catch {
-    throw new AgentsConfigurationError('config_invalid', 'The agents section of the repo-harness configuration is not valid.');
+    throw new AgentsConfigurationError('config_invalid', 'The agents section is invalid. Run rh update to migrate retired docs settings.');
   }
 }
-
-const docsIsolationUnverified = (runtime: string) =>
-  new AgentsConfigurationError('docs_isolation_unverified', `Runtime ${runtime} has no verified docs isolation, so it cannot run doc sessions.`);
 
 const sorted = (ids: Iterable<string>): string[] => [...ids].sort();
 const sameList = (left: readonly string[], right: readonly string[]): boolean =>
@@ -77,7 +71,6 @@ const sameList = (left: readonly string[], right: readonly string[]): boolean =>
 
 function nextSection(current: AgentsConfigV1, request: AgentsSettingsRequestV1, knownRuntimes: ReadonlySet<string>): AgentsConfigV1 {
   const enabled = new Set(current.enabled);
-  const docs = new Set(current.uses.docs);
   const review = new Set(current.uses.review);
   for (const change of request.changes) {
     // A runtime that left the registry, for example after an OAR upgrade, can still be turned off.
@@ -91,26 +84,12 @@ function nextSection(current: AgentsConfigV1, request: AgentsSettingsRequestV1, 
     if (change.uses.includes('review') && !isReviewRuntimeId(change.runtime)) {
       throw new AgentsConfigurationError('use_not_supported', `Runtime ${change.runtime} cannot review; supported review runtimes: ${REVIEW_RUNTIME_IDS.join(', ')}.`);
     }
-    // Only a new docs use is a launch decision. A stored docs use stays inert and never blocks a write, and
-    // removing it needs no verification, so a legacy value can still leave.
-    const storedDocsUse = current.uses.docs.includes(change.runtime);
-    if (change.uses.includes('docs') && !storedDocsUse && !isDocsHostRuntimeId(change.runtime)) {
-      throw docsIsolationUnverified(change.runtime);
-    }
     if (change.enabled) enabled.add(change.runtime);
     else enabled.delete(change.runtime);
-    for (const [use, set] of [['docs', docs], ['review', review]] as const) {
-      if (change.uses.includes(use)) set.add(change.runtime);
-      else set.delete(change.runtime);
-    }
+    if (change.uses.includes('review')) review.add(change.runtime);
+    else review.delete(change.runtime);
   }
-  const defaultDocs = request.default_docs_runtime === undefined ? current.default_docs : request.default_docs_runtime;
-  // An unchanged stored default never blocks a write; only a new default needs a verified runtime.
-  if (defaultDocs !== null && defaultDocs !== current.default_docs && !isDocsHostRuntimeId(defaultDocs)) throw docsIsolationUnverified(defaultDocs);
-  if (defaultDocs !== null && !docs.has(defaultDocs)) {
-    throw new AgentsConfigurationError('default_docs_invalid', 'The default docs runtime must be enabled for docs. Choose another default or clear it.');
-  }
-  return { enabled: sorted(enabled), uses: { docs: sorted(docs), review: sorted(review) }, default_docs: defaultDocs };
+  return { enabled: sorted(enabled), uses: { review: sorted(review) } };
 }
 
 function checkSeatRuntimes(config: Record<string, unknown>, before: readonly string[], after: readonly string[]): void {
@@ -141,9 +120,7 @@ function checkSeatRuntimes(config: Record<string, unknown>, before: readonly str
 function changedKeys(current: AgentsConfigV1, next: AgentsConfigV1): string[] {
   return [
     ...(sameList(current.enabled, next.enabled) ? [] : ['agents.enabled']),
-    ...(sameList(current.uses.docs, next.uses.docs) ? [] : ['agents.uses.docs']),
     ...(sameList(current.uses.review, next.uses.review) ? [] : ['agents.uses.review']),
-    ...(current.default_docs === next.default_docs ? [] : ['agents.default_docs']),
   ];
 }
 

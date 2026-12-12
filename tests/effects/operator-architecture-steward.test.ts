@@ -86,7 +86,7 @@ async function withSteward(
     mkdirSync(repoDir, { recursive: true });
     writeFileSync(
       join(home, '.repo-harness', 'config.json'),
-      JSON.stringify({ agents: { enabled: ['claude'], uses: { docs: [], review: [] }, default_docs: null } }, null, 2),
+      JSON.stringify({ agents: { enabled: ['claude'], uses: { review: [] } } }, null, 2),
     );
     const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness') };
     mkdirSync(join(repoDir, '.ai', 'harness'), { recursive: true });

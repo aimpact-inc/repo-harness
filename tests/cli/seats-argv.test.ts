@@ -252,7 +252,7 @@ function withAgySeat(callback: (fixture: AgyFixture) => void) {
     writeFileSync(hooks, JSON.stringify({ "repo-harness": buildAntigravityHooks(setup) }));
     const configure = (advisor: unknown = AGY_ADVISOR, enabled = true, overrides: Record<string, unknown> = {}) => {
       writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
-        agents: { enabled: enabled ? ["antigravity", "claude", "codex", "pi"] : [], uses: { docs: [], review: [] }, default_docs: null },
+        agents: { enabled: enabled ? ["antigravity", "claude", "codex", "pi"] : [], uses: { review: [] } },
         seats: { ...DEFAULT_SEATS_CONFIG, advisor, ...overrides },
       }));
     };
@@ -464,7 +464,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
 
   test("native agy default advisor probes the agy catalog once across default resolution, launch check, and uncached quota, while seats overrides skips probes (#4031)", withAgySeat(f => {
     writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["antigravity"], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ["antigravity"], uses: { review: [] } },
     }));
     f.catalog([{ id: "gemini-4-neon", efforts: ["xhigh"] }]);
     const raw = f.run(["argv", "advisor", "--json"]);
@@ -938,7 +938,7 @@ try {
       { id: "gemini-4-carbon", efforts: ["high"] },
     ]);
     writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { review: [] } },
     }));
     for (const [seat, model] of [["advisor", "gemini-4-neon-xhigh"], ["worker-neon", "gemini-4-neon-high"], ["worker-neon-deep", "gemini-4-neon-xhigh"]] as const) {
       const res = f.run(["argv", seat, "--json"]);
@@ -954,13 +954,13 @@ try {
 
     // With Antigravity disabled in Hosts, default Carbon fails closed even on --dry-run, while explicit Pi council stays allowed.
     writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["claude", "codex", "pi"], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ["claude", "codex", "pi"], uses: { review: [] } },
     }));
     const disabledDry = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
     expect([disabledDry.status, JSON.parse(disabledDry.stderr).error]).toEqual([1, "seat_provider_unavailable"]);
     expect(JSON.parse(disabledDry.stderr).message).toContain("Antigravity is disabled in Hosts");
     writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["claude", "codex", "pi"], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ["claude", "codex", "pi"], uses: { review: [] } },
       seats: { ...DEFAULT_SEATS_CONFIG, council: PI_COUNCIL },
     }));
     const explicitPiDry = f.run(["council", "--issue", "3694", "--members", "carbon", "--repository-id", "1186405141", "--dry-run", "--json"]);
@@ -1038,7 +1038,7 @@ try {
       "worker-light": { ...NATIVE_SEATS_PRESET["worker-light"]!, tools: ["net", "read", "shell"] as const },
     };
     writeFileSync(join(f.home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { review: [] } },
       seats: legacyNativeSeats,
     }));
 
@@ -1533,7 +1533,7 @@ describe("rh seats argv", () => {
       writeFileSync(join(home, '.quota-bin', 'pi'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
       const path = join(home, '.repo-harness', 'config.json');
       mkdirSync(dirname(path), { recursive: true });
-      const bytes = JSON.stringify({ agents: { enabled: ['pi'], uses: { docs: [], review: [] }, default_docs: null }, ...(source === 'stored section' ? { seats: existing } : {}) });
+      const bytes = JSON.stringify({ agents: { enabled: ['pi'], uses: { review: [] } }, ...(source === 'stored section' ? { seats: existing } : {}) });
       writeFileSync(path, bytes);
       const result = argv(home, 'gatekeeper-light', '--pr', '42', '--json');
       expect(result.status, result.stderr).toBe(0);
@@ -4073,7 +4073,7 @@ fs.writeFileSync("${home}/state.json", JSON.stringify(st));
   test("an agy requester stays running when agy is unavailable on the launch PATH", withReset(async ({ home, reset, state, sends, log }) => {
     mkdirSync(join(home, ".repo-harness"));
     writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
-      agents: { enabled: ["antigravity"], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ["antigravity"], uses: { review: [] } },
       seats: { ...DEFAULT_SEATS_CONFIG, advisor: AGY_ADVISOR },
     }));
     state({ foreground: "agy", host: "antigravity", status: agyStatus });
@@ -4878,7 +4878,7 @@ test("rh seats use selects a catalog or Settings-authorized gatekeeper route and
     const use = (entry: string) => spawnSync(process.execPath, [CLI, 'seats', 'use', 'gatekeeper', entry, '--issue', '3925'], { env, encoding: 'utf8' });
     const config = JSON.parse(readFileSync(configPath, 'utf8'));
     const owner = { runtime: 'pi', model: 'example-provider/private-model', effort: 'high', authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Authorize this route' };
-    const agents = { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null };
+    const agents = { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } };
     const before = JSON.stringify({ ...config, agents, seat_overrides: { gatekeeper: owner } });
     writeFileSync(configPath, before);
 
@@ -5551,7 +5551,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     try {
       mkdirSync(join(overrideHome, ".repo-harness"), { recursive: true });
       writeFileSync(join(overrideHome, ".repo-harness", "config.json"), JSON.stringify({
-        agents: { enabled: ["claude", "codex"], uses: { docs: [], review: [] }, default_docs: null },
+        agents: { enabled: ["claude", "codex"], uses: { review: [] } },
         seat_overrides: { "worker-deep": astraDeepOverride, ...activeOverrides },
       }));
       const read = readSeatsConfiguration({ HOME: overrideHome }, { probes: claudeCodexProbes });
@@ -5758,7 +5758,7 @@ console.log(JSON.stringify({ terminals: [] }));
         writeFakePi({ zaiReady: false, ultraReady: true });
         mkdirSync(join(home, ".repo-harness"), { recursive: true });
         writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
-          agents: { enabled: ["pi"], uses: { docs: [], review: [] }, default_docs: null },
+          agents: { enabled: ["pi"], uses: { review: [] } },
         }));
         const piLightUltraReview = runIsolated(["argv", "gatekeeper-light", "--pr", "4031", "--json"]);
         expect(piLightUltraReview.status, piLightUltraReview.stderr).toBe(0);
@@ -5789,7 +5789,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 });
 `, { mode: 0o755 });
         writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
-          agents: { enabled: ["claude", "pi"], uses: { docs: [], review: [] }, default_docs: null },
+          agents: { enabled: ["claude", "pi"], uses: { review: [] } },
         }));
         const claudeAdvisor = runIsolated(["argv", "advisor", "--json"]);
         expect(claudeAdvisor.status, claudeAdvisor.stderr).toBe(0);
@@ -5803,7 +5803,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         })).not.toThrow();
 
         writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
-          agents: { enabled: ["claude", "pi"], uses: { docs: [], review: [] }, default_docs: null },
+          agents: { enabled: ["claude", "pi"], uses: { review: [] } },
           seat_overrides: {
             advisor: { runtime: "pi", model: "magpie/codex/gpt-6.2-sol", effort: "high", authorized_at: "2026-12-06T00:00:00.000Z", instruction: "Use Pi advisor" },
             "worker-neon": { runtime: "claude", model: "sonnet", effort: "high", authorized_at: "2026-12-06T00:00:00.000Z", instruction: "Use Claude worker-neon" },
@@ -5916,7 +5916,7 @@ process.exit(0);
       const writeUnsavedConfig = () => {
         mkdirSync(dirname(configPath), { recursive: true });
         writeFileSync(configPath, JSON.stringify({
-          agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { docs: [], review: [] }, default_docs: null },
+          agents: { enabled: ["antigravity", "claude", "codex", "pi"], uses: { review: [] } },
         }));
       };
       writeUnsavedConfig();

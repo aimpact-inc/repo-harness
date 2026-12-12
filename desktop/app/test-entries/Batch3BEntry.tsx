@@ -6,7 +6,7 @@ import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
-import type { AgentsSettingsV1 } from "@rh/core/board/seats-dispatch/agents-settings";
+import type { AgentsSettingsV2 } from "@rh/core/board/seats-dispatch/agents-settings";
 import { DEFAULT_SEATS_CONFIG, SEAT_IDS, type SeatsSettingsV1 } from "@rh/core/board/seats-settings";
 import type { SeatOverridesResponseV1 } from "@rh/core/board/seats-dispatch/seat-overrides";
 import type { QuotaReport } from "@rh/core/board/seats-dispatch/quota";
@@ -170,13 +170,12 @@ const SAMPLE_SETUP: SetupSnapshotV2 = {
   ],
 };
 
-const SAMPLE_AGENTS_SETTINGS: AgentsSettingsV1 = {
-  protocol: 1,
+const SAMPLE_AGENTS_SETTINGS: AgentsSettingsV2 = {
+  protocol: 2,
   kind: "operator_agents_settings",
   config: {
     enabled: ["claude", "codex"],
-    uses: { docs: ["claude"], review: ["codex"] },
-    default_docs: "claude",
+    uses: { review: ["codex"] },
     revision: "absent",
   },
   runtimes: {
@@ -189,7 +188,6 @@ const SAMPLE_AGENTS_SETTINGS: AgentsSettingsV1 = {
         group: "default",
         installation: { kind: "available", via: "executable", version: "2.1.0" },
         review_supported: true,
-        docs_supported: true,
         capabilities: { stop: "available", steer: "session", withdraw: "session" },
       },
       {
@@ -197,7 +195,6 @@ const SAMPLE_AGENTS_SETTINGS: AgentsSettingsV1 = {
         group: "default",
         installation: { kind: "available", via: "executable", version: "0.95.0" },
         review_supported: true,
-        docs_supported: false,
         capabilities: { stop: "available", steer: "session", withdraw: "session" },
       },
     ],
