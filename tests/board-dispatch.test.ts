@@ -996,6 +996,7 @@ test('the packet carries the worker Authority line, and templates.md quotes the 
   const run = ports({ placePane: placement => { if (placement.command === 'tab.new') tasks.push(String(placement.args.task)); } });
   await executeDispatch(planOf(['route:important_deep']), context, run.base);
   expect(tasks).toHaveLength(1);
+  expect(tasks[0]).toContain('report to the orchestrator with hc send when done or blocked.');
   expect(tasks[0]).toContain(`Authority: ${WORKER_AUTHORITY}`);
   const templates = readFileSync(join(import.meta.dir, '..', 'assets/skills/repo-harness-issue-flow/references/templates.md'), 'utf8');
   expect(templates).toContain(`\nAuthority: ${WORKER_AUTHORITY}\n`);
@@ -1109,6 +1110,7 @@ test('executeDispatch passes -i <task> in argv and omits task when launching an 
   expect(tabs[0]!.task).toBeUndefined();
   expect((tabs[0]!.argv as string[]).slice(0, 4)).toEqual(['agy', '--model', 'gemini-4-neon-high', '-i']);
   expect((tabs[0]!.argv as string[])[4]).toContain('Task: issue #1 ');
+  expect((tabs[0]!.argv as string[])[4]).toContain('report to the orchestrator with hc send when done or blocked.');
 });
 
 test('executeDispatch joins an existing <3-pane issue tab via hc.run with worktree cwd, overflows to <base> 2 at 3 panes, and preserves fail-closed semantics', async () => {

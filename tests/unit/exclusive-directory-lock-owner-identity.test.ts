@@ -11,7 +11,7 @@ import {
   type ExclusiveDirectoryLockOwner,
   readExclusiveDirectoryLockOwner,
 } from '../../src/effects/locking/exclusive-directory-lock';
-import { currentProcessStartTime, readProcessStartTime } from '../../src/effects/locking/process-start-time';
+import { currentProcessStartTime, parseLinuxProcStat, readProcessStartTime } from '../../src/effects/locking/process-start-time';
 
 const LOCK = 'locks/owner.lock';
 const roots: string[] = [];
@@ -181,6 +181,79 @@ describe('exclusive directory lock owner identity', () => {
     child.kill('SIGKILL');
     await exited;
     expect(readProcessStartTime(child.pid!)).toBeNull();
+  });
+
+  test('Linux /proc stat parser handles spaces and parentheses in comm and treats zombie/dead wrapper PIDs as dead', () => {
+    const statRow = (pid: number, comm: string, state: string, pgrp: number, ticks: string) =>
+      `${pid} (${comm}) ${state} 1 ${pgrp} 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 ${ticks} 0 0`;
+    expect(parseLinuxProcStat(statRow(4201, 'bun (worker) 1', 'S', 4200, '424242'))).toEqual({
+      state: 'S', pgrp: 4200, startTicks: '424242',
+    });
+    expect(parseLinuxProcStat('4201 malformed-without-paren S 1 4200')).toBeNull();
+
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const kill = process.kill;
+    const realReaddir = fs.readdirSync.bind(fs);
+    const tasks = new Map<string, string[] | Error>([
+      ['/proc/4202/task', ['4202']],
+      ['/proc/4203/task', ['4203']],
+      ['/proc/4206/task', ['4206', '4209']],
+      ['/proc/4207/task', Object.assign(new Error('EACCES'), { code: 'EACCES' })],
+    ]);
+    const stats = new Map<string, string | NodeJS.ErrnoException>([
+      ['/proc/sys/kernel/random/boot_id', '11111111-2222-3333-4444-555555555555\n'],
+      ['/proc/4201/stat', statRow(4201, 'bun (worker) 1', 'S', 4200, '424242')],
+      ['/proc/4202/stat', statRow(4202, 'bun (zombie)', 'Z', 4200, '424243')],
+      ['/proc/4202/task/4202/stat', statRow(4202, 'bun (zombie)', 'Z', 4200, '424243')],
+      ['/proc/4203/stat', statRow(4203, 'bun (dead)', 'X', 4200, '424244')],
+      ['/proc/4203/task/4203/stat', statRow(4203, 'bun (dead)', 'X', 4200, '424244')],
+      ['/proc/4204/stat', Object.assign(new Error('ENOENT'), { code: 'ENOENT' })],
+      ['/proc/4205/stat', '4205 (broken) S 1'],
+      ['/proc/4206/stat', statRow(4206, 'bun (pthread)', 'Z', 4200, '424246')],
+      ['/proc/4206/task/4206/stat', statRow(4206, 'bun (pthread)', 'Z', 4200, '424246')],
+      ['/proc/4206/task/4209/stat', statRow(4209, 'worker-thread', 'S', 4200, '424247')],
+      ['/proc/4207/stat', statRow(4207, 'bun (unreadable)', 'Z', 4200, '424248')],
+    ]);
+    const readdirSpy = spyOn(fs, 'readdirSync').mockImplementation(((path: Parameters<typeof fs.readdirSync>[0], options?: Parameters<typeof fs.readdirSync>[1]) => {
+      const key = String(path);
+      if (key.startsWith('/proc/')) {
+        const entry = tasks.get(key);
+        if (entry === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        if (entry instanceof Error) throw entry;
+        return entry as unknown as ReturnType<typeof fs.readdirSync>;
+      }
+      return realReaddir(path, options as never);
+    }) as typeof fs.readdirSync);
+    const readSpy = spyOn(fs, 'readFileSync').mockImplementation(((path: Parameters<typeof fs.readFileSync>[0]) => {
+      const entry = stats.get(String(path));
+      if (entry === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      if (entry instanceof Error) throw entry;
+      return entry as unknown as ReturnType<typeof fs.readFileSync>;
+    }) as typeof fs.readFileSync);
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    process.kill = (() => true) as unknown as typeof process.kill;
+    try {
+      const liveStart = readProcessStartTime(4201);
+      expect(liveStart).toMatch(/^linux:[0-9a-f-]{36}:424242$/i);
+      expect(exclusiveDirectoryLockOwnerLiveness({ lockPath: '', pid: 4201, startTime: liveStart, token: 'live' })).toBe('live');
+      expect(readProcessStartTime(4202)).toBeNull();
+      expect(exclusiveDirectoryLockOwnerLiveness({ lockPath: '', pid: 4202, startTime: 'linux:boot:424243', token: 'zombie' })).toBe('dead');
+      expect(readProcessStartTime(4203)).toBeNull();
+      expect(exclusiveDirectoryLockOwnerLiveness({ lockPath: '', pid: 4203, startTime: 'linux:boot:424244', token: 'dead' })).toBe('dead');
+      expect(readProcessStartTime(4204)).toBeNull();
+      expect(() => readProcessStartTime(4205)).toThrow('malformed /proc stat');
+      expect(exclusiveDirectoryLockOwnerLiveness({ lockPath: '', pid: 4205, startTime: 'linux:boot:1', token: 'bad' })).toBe('unverified');
+      const pthreadStart = readProcessStartTime(4206);
+      expect(pthreadStart).toMatch(/^linux:[0-9a-f-]{36}:424246$/i);
+      expect(exclusiveDirectoryLockOwnerLiveness({ lockPath: '', pid: 4206, startTime: pthreadStart, token: 'pthread' })).toBe('live');
+      expect(() => readProcessStartTime(4207)).toThrow('cannot inspect /proc task states');
+      expect(exclusiveDirectoryLockOwnerLiveness({ lockPath: '', pid: 4207, startTime: 'linux:boot:424248', token: 'unreadable' })).toBe('unverified');
+    } finally {
+      process.kill = kill;
+      Object.defineProperty(process, 'platform', platform);
+      readdirSpy.mockRestore();
+      readSpy.mockRestore();
+    }
   });
 });
 
