@@ -84,3 +84,28 @@ describe('AXR5 isolated runtime lifecycle', () => {
     }
   });
 });
+
+/** One-off evidence run for #4253. Replace this test with the generated readback before merge. */
+test('record the 0.21.2 packed provider integration on Linux', async () => {
+  if (process.platform !== 'linux') return;
+  const { execFileSync } = await import('node:child_process');
+  const revision = '2df72eb33d56e09fc7c3b70b74c3410e0d408c2d';
+  const root = mkdtempSync(join(tmpdir(), 'archctx-0212-'));
+  try {
+    const cwd = join(root, 'arch-context');
+    const output = join(root, 'readback.json');
+    execFileSync('git', ['init', '-q', cwd]);
+    execFileSync('git', ['fetch', '--quiet', '--depth=1', 'https://github.com/Ancienttwo/arch-context.git', revision], { cwd });
+    execFileSync('git', ['checkout', '--quiet', '--detach', revision], { cwd });
+    execFileSync('bun', ['install', '--frozen-lockfile', '--ignore-scripts'], { cwd });
+    const run = execFileSync('bun', ['run', 'check:archctx-integration', '--arch-context-root', cwd, '--revision', revision, '--out', output],
+      { cwd: join(import.meta.dir, '..'), encoding: 'utf8' });
+    const report = JSON.parse(run);
+    expect(report.status).toBe('verified');
+    expect(report.source.revision).toBe(revision);
+    expect(report.consumer.projection.codeFacts.codeFactsVersion).toBe('builtin-v4');
+    console.log('AXR5-0212-READBACK ' + JSON.stringify(report));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 180_000);
