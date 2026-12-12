@@ -2,6 +2,7 @@
   "extends": "./.nsh/tsconfig.json",
   "compilerOptions": {
     "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
     "paths": {
       "nsh": ["./.nsh/types/nsh/index.d.ts"],
       "nsh/*": ["./.nsh/types/nsh/*.d.ts"],
