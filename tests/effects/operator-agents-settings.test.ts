@@ -859,7 +859,7 @@ describe('seat settings contract without transport', () => {
       models: [
         ...(id === 'gatekeeper'
           ? [{ runtime: 'codex' as const, model: 'gpt-6.3-astra' }, { runtime: 'pi' as const, model: 'magpie/codex/gpt-6.3-astra' }]
-          : [{ runtime: 'pi' as const, model: 'magpie/codex/gpt-6.2-sol' }, { runtime: 'codex' as const, model: 'gpt-6.2-sol' }]),
+          : [{ runtime: 'codex' as const, model: 'gpt-6.2-sol' }, { runtime: 'pi' as const, model: 'magpie/codex/gpt-6.2-sol' }]),
         { runtime: 'claude', model: 'opus' }, { runtime: 'pi', model: 'zai/glm-5.3-flash' },
         { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
         ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
@@ -873,7 +873,7 @@ describe('seat settings contract without transport', () => {
     expect(settings.ranges.seats.council).toEqual({ tools: ['net', 'read', 'shell'], fleet: ['explorer'], models: [
       { runtime: 'claude', model: 'fable' }, { runtime: 'agy', model: 'gemini-4-carbon-high' },
       { runtime: 'pi', model: 'google-ai-ultra/gemini-4-carbon' },
-      { runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra' }, { runtime: 'codex', model: 'gpt-6.3-astra' },
+      { runtime: 'codex', model: 'gpt-6.3-astra' }, { runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra' },
     ] });
     for (const id of SEAT_IDS.filter(id => id !== 'gatekeeper-fallback' && id !== 'council' && id !== 'worker-deep')) {
       expect(settings.defaults[id]?.tools).toEqual(expect.arrayContaining(['net']));

@@ -60,7 +60,7 @@ const GATEKEEPER_REVIEW = Object.freeze([
   ...AGY_HYDROGEN_VARIANTS,
   PI_HYDROGEN,
 ]);
-const REVIEW = Object.freeze([PI_SOL, SOL, ...GATEKEEPER_REVIEW]);
+const REVIEW = Object.freeze([SOL, PI_SOL, ...GATEKEEPER_REVIEW]);
 
 const LIGHT_WORKER = Object.freeze([...WORKER, GLM_5_4]);
 export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Object.freeze([...LIGHT_WORKER, NATIVE_ASTRA_WORKER]);
@@ -73,7 +73,7 @@ export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Obj
 export const SEAT_RECOMMENDED_MODELS: Readonly<Record<BuiltinSeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
   orchestrator: Object.freeze([OPUS, NEON]),
   advisor: Object.freeze([OPUS, ...AGY_NEON_VARIANTS, NEON, FABLE, CARBON]),
-  council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, PI_ASTRA, ASTRA]),
+  council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, ASTRA, PI_ASTRA]),
   worker: BACKEND_WORKER,
   'worker-deep': DEEP_WORKER,
   'worker-opus': WORKER,
