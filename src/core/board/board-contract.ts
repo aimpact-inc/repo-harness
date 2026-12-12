@@ -39,8 +39,10 @@ export type BoardRequiredContextsV1 =
 
 export type BoardAcceptanceV1 =
   /**
-   * `record`: an acceptance record has a PASS row for the head and no record has a FAIL row for it; an open High or unknown-tier pull request
-   * also needs PASS rows of two distinct claims, one recorded `different-family`; an open Medium one needs one claimed PASS row recorded `different-family` (`acceptor.md` section 2.2). `tier_low`: every closed issue is `tier:low` and the required check passed. */
+   * `record`: an acceptance record has a PASS row for the head and no record has a FAIL row for it; an open dual-review pull request
+   * also needs PASS rows of two distinct claims, one recorded `different-family`; an open Medium/single-review one needs one claimed
+   * PASS row recorded `different-family`. `tier_low`: effective tier is `low`, not dual, no unresolved FAIL, non-truncated comments,
+   * Low skip is not disabled, and the required check passed. */
   | { readonly status: 'accepted'; readonly via: 'record' | 'tier_low'; readonly accepted_at: string; readonly evidence_url: string }
   | { readonly status: 'not_accepted' }
   | { readonly status: 'unknown'; readonly reason: 'acceptance_record_unparsed' | 'comments_truncated'; readonly evidence_url: string | null };
@@ -186,7 +188,7 @@ export interface BoardPullRequestV1 {
   readonly merge_readiness: PullRequestReadinessV2 | null;
   /** The read time of `merge_readiness`: a stored answer keeps the time of its read. Null when `merge_readiness` is null. */
   readonly merge_readiness_observed_at: string | null;
-  /** `effectiveTier`: `high` for an I1/I2, change hazard or I3 path, or incomplete evidence, or a `tier:high` link; null when the pull request links none, or one is outside the board or has no tier label; `low` when the diff meets the Low rule (docs only, tests only, the projection PR, or at most 50 changed lines outside `tests/`); otherwise `medium`. */
+  /** `effectiveTier`: `high` for an I1/I2, change hazard or I3 path, incomplete evidence, or a `tier:high` link; null when the pull request links no issue or an off-board issue; `medium` for `docs/adr/**`, other High-list hits, cleared workflow edits, auto-pilot owner-park paths, or an open PR with a blocking review; otherwise `low`. */
   readonly tier: BoardTier | null;
   /** `dualReview`: the head takes two reviews, one different-family (an I1/I2 or I3 path, a `touches:credentials` link, or incomplete evidence). Every other head takes one different-family review. */
   readonly dual_review: boolean;

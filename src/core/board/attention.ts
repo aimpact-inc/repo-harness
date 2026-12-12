@@ -1,5 +1,6 @@
 import { planIssues, planOrderIssues, planOrderUnits } from './plan-block';
 import { boardMergeDecisions, planSkipReason, prHasCommentHold } from './acceptance-gate/merge';
+import { isLowTierSkipAllowed } from './acceptance-gate/review-rules';
 import type { BoardItemV1, BoardPullRequestV1, BoardSeatProbeV1, BoardTerminalV1, BoardV1 } from './board-contract';
 import { ADVISOR_SEAT } from './seats-dispatch/advisor-seat';
 import { A12_NO_PR_MS, STALLED_WORKING_MS } from './attention-constants';
@@ -161,6 +162,12 @@ function held(board: BoardV1, pr: BoardPullRequestV1): boolean {
   return itemsOf(board, pr).some(number => holds.has(number));
 }
 
+function isAcceptedForBoard(board: BoardV1, pr: BoardPullRequestV1): boolean {
+  return pr.acceptance.status === 'accepted'
+    && pr.review_fail === null
+    && (pr.acceptance.via !== 'tier_low' || isLowTierSkipAllowed(pr, board.autopilot));
+}
+
 /** Open, not held pull requests with a known acceptance. An unknown one is listed for each rule that needs it. */
 function accepted(context: Context, rule: BoardRuleId): (BoardPullRequestV1 & { readonly acceptance: { readonly status: 'accepted'; readonly accepted_at: string } })[] {
   return unheld(context.board).flatMap((pr) => {
@@ -168,7 +175,7 @@ function accepted(context: Context, rule: BoardRuleId): (BoardPullRequestV1 & { 
       skip(context, rule, pr.acceptance.reason, `#${pr.number}`);
       return [];
     }
-    return pr.acceptance.status === 'accepted' ? [pr as BoardPullRequestV1 & { readonly acceptance: { readonly status: 'accepted'; readonly accepted_at: string } }] : [];
+    return isAcceptedForBoard(context.board, pr) ? [pr as BoardPullRequestV1 & { readonly acceptance: { readonly status: 'accepted'; readonly accepted_at: string } }] : [];
   });
 }
 
@@ -727,7 +734,7 @@ function a16(context: Context): void {
   }
 }
 
-/** A17: the claim status of an open item that the plan does not hold says blocked. An unobserved plan cannot rule out a hold. */
+/** A17: the claim status of an open item that the plan does not hold says blocked. An unavailable or truncated plan cannot rule out a hold. */
 function a17(context: Context): void {
   const plan = context.board.plan;
   for (const item of context.board.items.filter(entry => entry.state === 'open')) {
@@ -737,11 +744,11 @@ function a17(context: Context): void {
       continue;
     }
     if (status.status_kind !== 'observed' || !status.status.startsWith('blocked')) continue;
-    if (plan.status !== 'observed') {
+    if (plan.status === 'unavailable' || (plan.status === 'absent' && plan.truncated)) {
       skip(context, 'A17', planSkipReason(plan.status), `#${item.number}`);
       continue;
     }
-    if (plan.block.holds.some(hold => hold.issue === item.number)) continue;
+    if (plan.status === 'observed' && plan.block.holds.some(hold => hold.issue === item.number)) continue;
     const waited = context.now - Date.parse(status.created_at);
     if (waited > A17_BLOCKED_MS) {
       find(context, 'A17', { issues: [item.number] }, `#${item.number} claim status is blocked for ${minutes(waited)} min (${status.url})`);
@@ -764,8 +771,8 @@ function a18(context: Context): void {
 function r1(context: Context): void {
   const plan = context.board.plan;
   if (plan.status === 'unavailable') return skip(context, 'R1', 'plan_unavailable', plan.comment_url);
-  if (plan.status === 'absent' && plan.truncated) return skip(context, 'R1', 'comments_truncated');
-  const planned = plan.status === 'observed' ? planIssues(plan.block) : new Set<number>();
+  if (plan.status === 'absent') return skip(context, 'R1', plan.truncated ? 'comments_truncated' : 'plan_absent');
+  const planned = planIssues(plan.block);
   const unplanned = context.board.items.filter(item => item.state === 'open' && !planned.has(item.number)).map(item => item.number);
   if (unplanned.length >= R1_UNPLANNED_ITEMS) {
     find(context, 'R1', { issues: unplanned }, `${unplanned.length} open items are not in the latest plan: ${unplanned.map(number => `#${number}`).join(' ')}`);
@@ -967,7 +974,7 @@ function r9(context: Context): void {
   const byBase = new Map<string, BoardPullRequestV1[]>();
   for (const pr of unheld(board)) {
     if (pr.is_draft || hasUnknownMergeHold(board, pr)) continue;
-    if (pr.acceptance.status !== 'accepted' || pr.required_check.status !== 'success') continue;
+    if (!isAcceptedForBoard(board, pr) || pr.required_check.status !== 'success') continue;
     if (pr.files === null) {
       skip(context, 'R9', 'files_unavailable', `#${pr.number}`);
       continue;
