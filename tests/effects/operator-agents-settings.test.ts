@@ -1526,9 +1526,17 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
         // The child has a clean environment. Without TMPDIR macOS selects /tmp, which is a symlink.
         env: { HOME: harness.home, REPO_HARNESS_HOME: harness.harnessHome, TMPDIR: realpathSync(tmpdir()), PATH: '' }, encoding: 'utf8',
       });
-      expect(JSON.parse(output)).toMatchObject({ runtime: 'codex', argv: expect.arrayContaining([
-        'codex', '-m', route.model, 'model_reasoning_effort="high"', id === 'orchestrator' ? 'read-only' : 'workspace-write',
+      const launch = JSON.parse(output);
+      const mode = id === 'orchestrator' ? 'read-only' : 'workspace-write';
+      expect(launch).toMatchObject({ runtime: 'codex', argv: expect.arrayContaining([
+        'codex', '-m', route.model, 'model_reasoning_effort="high"',
+        process.platform === 'darwin' ? 'danger-full-access' : mode,
       ]) });
+      if (process.platform === 'darwin') {
+        expect(launch.argv.slice(0, 2)).toEqual(['/usr/bin/sandbox-exec', '-f']);
+        expect(launch.argv).toContain('REPO_HARNESS_SEAT_SANDBOX=darwin');
+        expect(launch.argv).toContain(`REPO_HARNESS_SEAT_EDIT_SCOPE=${id === 'orchestrator' ? 'none' : 'tmp_only'}`);
+      }
     }
   });
 
