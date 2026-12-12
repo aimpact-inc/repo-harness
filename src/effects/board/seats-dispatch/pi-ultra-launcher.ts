@@ -121,9 +121,10 @@ function scopedAgentFiles(agent: string, native: string): { readonly resources: 
 
 /** The host process owns token renewal and never runs inside the seat's OS wrapper. */
 export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly string[], env: NodeJS.ProcessEnv = process.env,
-  { waitForRefresh = (signal, delayMs) => wait(delayMs, undefined, { signal }), startSeat = spawn }: {
+  { waitForRefresh = (signal, delayMs) => wait(delayMs, undefined, { signal }), startSeat = spawn, now = () => performance.now() }: {
     readonly waitForRefresh?: (signal: AbortSignal, delayMs: number) => Promise<void>;
     readonly startSeat?: (command: string, args: string[], options: SpawnOptions) => ChildProcess;
+    readonly now?: () => number;
   } = {},
 ): Promise<number> {
   const { sandbox, piIndex } = plan;
@@ -141,6 +142,7 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
   const lifecycle = new AbortController();
   let child: ChildProcess | undefined;
   let rotationDone: Promise<void> | undefined;
+  let tokenSeq = 0;
   const stop = () => {
     lifecycle.abort();
     child?.kill('SIGTERM');
@@ -149,9 +151,12 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
   const signals = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const;
   for (const signal of signals) process.on(signal, stop);
   try {
-    const native = realpathSync(plan.agentDirectory);
+    const native = existsSync(plan.agentDirectory)
+      ? realpathSync(plan.agentDirectory)
+      : resolveCanonicalSandboxPath(plan.agentDirectory, 'agentDirectory', { mustExist: false });
     const authPath = join(native, 'auth.json');
-    const nativeAuthFiles = [...new Set([authPath, realpathSync(authPath)])];
+    const resolveNativeAuthFiles = (): string[] => [authPath, ...(existsSync(authPath) ? [realpathSync(authPath)] : [])];
+    const preAuthFiles = resolveNativeAuthFiles();
     const { agent, bearerDirectory, bearerPath } = stagedPiUltraPaths(root);
     mkdirSync(agent, { mode: 0o700 });
     mkdirSync(bearerDirectory, { mode: 0o700 });
@@ -165,7 +170,7 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
 
     const refresh = async () => {
       // Pi guarantees at least this lifetime when it returns. The start time is a conservative bound.
-      const validUntil = performance.now() + MINIMUM_TOKEN_LIFETIME_MS;
+      const validUntil = now() + MINIMUM_TOKEN_LIFETIME_MS;
       let token: string;
       try {
         token = await runPiAsync(['auth', 'print-bearer-token', '--provider', PI_GOOGLE_AI_ULTRA_PROVIDER, '--min-expiry', `${MINIMUM_TOKEN_LIFETIME_MS / 60_000}m`],
@@ -175,13 +180,19 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
       }
       if (lifecycle.signal.aborted) return validUntil;
       if (!/^[A-Za-z0-9._~+/-]+=*$/u.test(token)) throw new PiUltraRefreshError('pi_ultra_invalid_bearer');
-      const next = join(pending, PI_SEAT_BEARER_FILE);
-      writeFileSync(next, token, { flag: 'wx', mode: 0o600 });
-      renameSync(next, bearerPath);
+      const next = join(pending, `${PI_SEAT_BEARER_FILE}.${++tokenSeq}`);
+      try {
+        writeFileSync(next, token, { flag: 'wx', mode: 0o600 });
+        renameSync(next, bearerPath);
+      } catch (error) {
+        rmSync(next, { force: true });
+        throw error;
+      }
       return validUntil;
     };
     let validUntil = await refresh();
     if (lifecycle.signal.aborted) return 1;
+    const nativeAuthFiles = [...new Set([...preAuthFiles, ...resolveNativeAuthFiles()])];
     const wrapper = prepareSeatSandboxWrapper({ ...sandbox, env, host: 'pi', hostConfigDir: agent, dryRun: false,
       policyDir: join(root, 'policy'), policyFileName: undefined, sandboxExecBin: undefined, bwrapBin: undefined,
       extraWritableDirs: [...(sandbox.extraWritableDirs ?? []), sessions],
@@ -201,17 +212,17 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
       let retryDelay = REFRESH_RETRY_INITIAL_MS;
       while (!lifecycle.signal.aborted) {
         const deadline = validUntil - TOKEN_LIFETIME_FLOOR_MS;
-        await waitForRefresh(lifecycle.signal, Math.max(0, Math.min(delay, deadline - performance.now())));
+        await waitForRefresh(lifecycle.signal, Math.max(0, Math.min(delay, deadline - now())));
         if (lifecycle.signal.aborted) break;
-        if (performance.now() >= deadline) {
-          throw new PiUltraRefreshError('pi_ultra_refresh_window_closed: Pi could not renew the seat access token before its remaining lifetime fell below one minute. Check the Google AI Ultra sign-in on this host.');
-        }
         try {
           validUntil = await refresh();
           delay = REFRESH_INTERVAL_MS;
           retryDelay = REFRESH_RETRY_INITIAL_MS;
         } catch (error) {
           if (!(error instanceof PiUltraRefreshError)) throw error;
+          if (now() >= deadline) {
+            throw new PiUltraRefreshError('pi_ultra_refresh_window_closed: Pi could not renew the seat access token before its remaining lifetime fell below one minute. Check the Google AI Ultra sign-in on this host.');
+          }
           delay = retryDelay;
           retryDelay = Math.min(REFRESH_RETRY_LIMIT_MS, retryDelay * 2);
         }

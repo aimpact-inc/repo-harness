@@ -38,7 +38,8 @@ import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, rankWorkerPoolF
 import { modelFamily } from '../../src/core/review/model-family';
 import { AGY_HYDROGEN_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogEntry, catalogModelIds, isCatalogModelPermittedOnSeat, resolveCatalogRoute } from '../../src/core/board/model-catalog';
 import { SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
-import { buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
+import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
+import { isSeatSandboxSupportedPlatform } from '../../src/core/security/seat-sandbox';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, seatModelShapeValid, type CodexCreditMode, type SeatConfigV1 } from '../../src/core/board/seats-settings';
 import { agyCatalogScript, type AgyCatalogFixture } from '../helpers/agy-cli-fixture';
 
@@ -1155,14 +1156,20 @@ process.exit(1);
       { model: 'magpie/codex/gpt-6.2-sol', account: 'chatgpt', status: 'available' },
       { model: 'zai/glm-5.3-flash', status: 'available' },
     ]);
+    const ultraSupported = isSeatSandboxSupportedPlatform(process.platform);
     expect(pool.seats.find(row => row.seat === 'worker')?.excluded).toEqual(expect.arrayContaining([
-      expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'signed_out',
-        hint: 'Run pi auth login google-ai-ultra (or /login google-ai-ultra in pi); sign-in expires every 7 days and is per machine.' }),
-      expect.objectContaining({ model: 'google-ai-ultra/gemini-4-hydrogen', status: 'signed_out' }),
+      ultraSupported
+        ? expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'signed_out',
+          hint: 'Run pi auth login google-ai-ultra (or /login google-ai-ultra in pi); sign-in expires every 7 days and is per machine.' })
+        : expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'pi_ultra_sandbox_required',
+          reason: SEAT_POOL_REASONS.pi_ultra_sandbox_required, hint: null }),
+      expect.objectContaining({ model: 'google-ai-ultra/gemini-4-hydrogen', status: ultraSupported ? 'signed_out' : 'pi_ultra_sandbox_required' }),
       expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }),
     ]));
     expect(pool.seats.find(row => row.seat === 'advisor')?.pool).toEqual([]);
-    expect(pool.seats.find(row => row.seat === 'worker-neon-deep')?.configured).toMatchObject({ in_pool: false, reason: 'signed_out' });
+    expect(pool.seats.find(row => row.seat === 'worker-neon-deep')?.configured).toMatchObject({
+      in_pool: false, reason: ultraSupported ? 'signed_out' : 'pi_ultra_sandbox_required',
+    });
     expect(pool.seats.find(row => row.seat === 'worker-light')?.pool).toContainEqual(expect.objectContaining({ model: 'magpie/zcode/GLM-5.4' }));
     expect(result.stdout).not.toContain('signed in');
     expect(JSON.parse(readFileSync(f.cache, 'utf8'))).toEqual(JSON.parse(result.stdout));
@@ -1177,7 +1184,9 @@ process.exit(1);
     const unknown = f.run();
     expect(unknown.status, unknown.stderr).toBe(0);
     const row = decodeSeatPool(JSON.parse(unknown.stdout)).seats.find(entry => entry.seat === 'worker');
-    expect(row?.excluded).toContainEqual(expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'unknown' }));
+    expect(row?.excluded).toContainEqual(expect.objectContaining({
+      model: 'google-ai-ultra/gemini-4-neon', status: ultraSupported ? 'unknown' : 'pi_ultra_sandbox_required',
+    }));
     expect(row?.excluded).toContainEqual(expect.objectContaining({ model: 'zai/glm-5.3-flash', status: 'unknown' }));
   });
 

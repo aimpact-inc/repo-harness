@@ -146,10 +146,9 @@ function runtimeStatus(probe: SeatPoolProbe): ModelStatus {
 }
 
 function modelStatus(entry: SeatModelRoute, probe: SeatPoolProbe, routing: SeatsConfigV1['routing'], checkCatalog: boolean, piSubAgentModels?: PiSubAgentModels): ModelStatus {
-  const restriction = piUltraSeatRestriction(entry, { platform: probe.platform, zaiEnvAuth: probe.zaiEnvAuth, piSubAgentModels });
-  if (restriction === 'pi_ultra_sandbox_required') return restriction;
   const status = runtimeStatus(probe);
   if (status === 'pi_on_path') {
+    const restriction = piUltraSeatRestriction(entry, { platform: probe.platform, zaiEnvAuth: probe.zaiEnvAuth, piSubAgentModels });
     if (restriction !== null) return restriction;
     if (unavailablePiSeat(entry, routing) !== null) return 'provider_unavailable';
     const provider = entry.model?.split('/', 1)[0];
@@ -393,7 +392,7 @@ export function resolveDefaultSeats(
 /** Resolve detected-host default routes from a cached `SeatPoolV1` report without re-probing (Settings GET). */
 export function resolveDefaultSeatsFromPool(
   pool: SeatPoolV1,
-  options: DefaultSeatResolutionOptions & Pick<PiUltraEligibility, 'zaiEnvAuth'> = {},
+  options: DefaultSeatResolutionOptions & Pick<PiUltraEligibility, 'platform' | 'zaiEnvAuth'> = {},
 ): ResolvedDefaultSeatsV1 {
   const routing = options.routing ?? DEFAULT_SEATS_CONFIG.routing;
   const resolvedEntries: Partial<Record<BuiltinSeatId, DefaultSeatResolution>> = {};

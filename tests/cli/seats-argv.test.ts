@@ -1787,7 +1787,14 @@ describe("rh seats argv", () => {
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, simple_fast: ["worker"] as const } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route simple_fast: none (chatgpt exhausted)");
   });
 
-  test.each([["darwin", "steady"], ["linux", "steady"], ["darwin", "transient refresh failure"], ["darwin", "exit during refresh"]] as const)("Google AI Ultra launcher rotates an access-only bearer outside the %s sandbox (%s)", async (platform, scenario) => {
+  test.each([
+    ["darwin", "steady"],
+    ["linux", "steady"],
+    ["darwin", "transient refresh failure"],
+    ["darwin", "sleep past deadline recovers"],
+    ["darwin", "refresh failure past deadline"],
+    ["darwin", "exit during refresh"],
+  ] as const)("Google AI Ultra launcher rotates an access-only bearer outside the %s sandbox (%s)", async (platform, scenario) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-")));
     const home = join(root, "home");
     const state = join(home, ".repo-harness", "pi-seats");
@@ -1805,6 +1812,9 @@ describe("rh seats argv", () => {
 [ "$PI_CODING_AGENT_DIR" = "$TEST_NATIVE_PI" ] || exit 2
 [ "$*" = 'auth print-bearer-token --provider google-ai-ultra --min-expiry 15m' ] || exit 3
 if [ -f "$TEST_REFRESHED" ]; then
+  if [ -n "$TEST_FAIL_ALWAYS" ]; then
+    exit 4
+  fi
   if [ -n "$TEST_FAIL_ONCE" ] && [ ! -f "$TEST_FAIL_ONCE" ]; then
     touch "$TEST_FAIL_ONCE"
     exit 4
@@ -1821,13 +1831,17 @@ fi
     const argv = ["env", platform === "darwin" ? pi : "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-hydrogen"];
     const path = [...(platform === "darwin" ? [] : [root]), "/usr/bin", "/bin"].join(delimiter);
     const transient = scenario === "transient refresh failure";
+    const sleepPastDeadline = scenario === "sleep past deadline recovers";
+    const deadlineExhausted = scenario === "refresh failure past deadline";
     const blockedRefresh = scenario === "exit during refresh" ? join(root, "refresh-pid") : undefined;
     const env = { HOME: home, PATH: path, TEST_NATIVE_PI: native, TEST_REFRESHED: join(root, "refreshed"),
       ...(transient ? { TEST_FAIL_ONCE: join(root, "failed-once") } : {}),
+      ...(deadlineExhausted ? { TEST_FAIL_ALWAYS: "1" } : {}),
       ...(blockedRefresh ? { TEST_BLOCK_REFRESH: blockedRefresh } : {}) };
     let stagedRoot = "";
     let bearer = "";
     let rotations = 0;
+    let fakeNow = 1_000;
     try {
       const gone = spawn("/bin/sh", ["-c", "exit 0"]);
       await once(gone, "exit");
@@ -1836,8 +1850,9 @@ fi
       const link = join(state, `rh-pi-seat-${gone.pid!}-linked`);
       symlinkSync(native, link);
       writeFileSync(join(stale, "synthetic-bearer"), "synthetic-orphan");
-      const result = await runPiUltraSeat({ sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: scratch, repoRoot: repo, platform },
+      const run = () => runPiUltraSeat({ sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: scratch, repoRoot: repo, platform },
         agentDirectory: native, piIndex: 1, requiresZaiEnvAuth: false }, argv, env, {
+        now: () => fakeNow,
         startSeat(command, args, options) {
           const agent = args.find(arg => arg.startsWith("PI_CODING_AGENT_DIR="))!.slice("PI_CODING_AGENT_DIR=".length);
           expect(args).toContain(`${NATIVE_PI_AGENT_DIR_ENV}=${native}`);
@@ -1876,19 +1891,26 @@ fi
           return spawn("/bin/sh", ["-c", 'while [ ! -s "$1" ] && [ ! -f "$2" ]; do sleep .01; done', "sh", blockedRefresh ?? finished, finished]);
         },
         async waitForRefresh(signal, delayMs) {
-          if (rotations++ === 0) return;
+          if (rotations++ === 0) {
+            if (sleepPastDeadline || deadlineExhausted) fakeNow += 20 * 60_000;
+            return;
+          }
           if (transient && rotations === 2) {
             expect(delayMs).toBe(5_000);
             expect(statSync(bearer).size).toBe("synthetic-first".length);
             return;
           }
-          if (transient) expect(delayMs).toBe(5 * 60_000);
+          if (transient || sleepPastDeadline) expect(delayMs).toBe(5 * 60_000);
           expect(statSync(bearer).size).toBe("synthetic-second-access".length);
           writeFileSync(finished, "");
           await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
         },
       });
-      expect(result).toBe(0);
+      if (deadlineExhausted) {
+        await expect(run()).rejects.toThrow(/pi_ultra_refresh_window_closed/u);
+      } else {
+        expect(await run()).toBe(0);
+      }
       if (blockedRefresh !== undefined) {
         const pid = Number(readFileSync(blockedRefresh, "utf8"));
         expect(pid).toBeGreaterThan(0);
@@ -1900,6 +1922,28 @@ fi
       rmSync(root, { recursive: true, force: true });
     }
   }, 10_000);
+
+  test("Google AI Ultra launcher reports pi_ultra_refresh_failed when native auth.json is absent", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-missing-auth-")));
+    const home = join(root, "home");
+    const scratch = join(root, "scratch");
+    const repo = join(root, "repo");
+    const native = join(home, ".pi", "agent");
+    for (const path of [native, scratch, repo, join(home, ".repo-harness", "pi-seats")]) mkdirSync(path, { recursive: true, mode: 0o700 });
+    const pi = join(root, "pi");
+    writeFileSync(pi, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    try {
+      await expect(runPiUltraSeat({
+        sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: scratch, repoRoot: repo, platform: "darwin" },
+        agentDirectory: native, piIndex: 1, requiresZaiEnvAuth: false,
+      }, ["env", pi, "--provider", "google-ai-ultra", "--model", "gemini-4-hydrogen"], {
+        HOME: home, PATH: ["/usr/bin", "/bin"].join(delimiter),
+      })).rejects.toThrow(/pi_ultra_refresh_failed/u);
+      expect(readdirSync(join(home, ".repo-harness", "pi-seats"))).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   test("a subsequent Pi launch uses the native agent directory inherited from an Ultra seat", () => {
     const workerNeon = { ...PI_ULTRA_WORKER_NEON, fleet: [] };
@@ -2012,6 +2056,14 @@ fi
       expect(pool.seats.find(row => row.seat === "worker-neon")).toMatchObject({
         configured: { reason: code, in_pool: false }, excluded: expect.arrayContaining([expect.objectContaining({ model: workerNeon.model, status: code, reason: message })]),
       });
+      const missingPiProbes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "not_installed"), platform: "win32" }];
+      const missingPiPool = decodeSeatPool(buildSeatPool(configuration.seats, missingPiProbes, new Date().toISOString()));
+      expect(missingPiPool.seats.find(row => row.seat === "worker-neon")).toMatchObject({
+        configured: { reason: "not_installed", in_pool: false },
+        excluded: expect.arrayContaining([expect.objectContaining({ model: workerNeon.model, status: "not_installed" })]),
+      });
+      const unknownAuthProbes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "available"), platform: "win32", piProviders: { "google-ai-ultra": "unknown" } }];
+      expect(seatModelBlock("worker-neon", workerNeon, configuration.seats, unknownAuthProbes)).toContain(message);
       expect(seatModelBlock("worker-neon", workerNeon, configuration.seats, probes)).toContain(message);
       expect(seatPoolRoutes("worker-neon", { ...workerNeon, runtime: "agy", model: "gemini-4-neon-high" }, configuration, probes, seatAccountQuotas([], configuration.seats.routing))).toEqual([]);
       await expect(applySeatsSettings({ expected_revision: configuration.revision, selection: {
