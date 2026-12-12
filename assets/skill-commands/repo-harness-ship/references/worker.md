@@ -53,7 +53,8 @@ Then run `rh worktrees sweep` from the primary checkout.
 Only merged, clean, unlocked worktrees qualify for automatic cleanup.
 Retain dirty, locked or unmerged work. Never use reset, clean or stash to hide it.
 
-An external PR or a `tasks/lessons.md` change needs the owner's GO. Its
+An external PR or a skipped-range `tasks/lessons.md` watermark reset needs the
+owner's GO; routine `tasks/lessons.md` updates follow the Low PR path. Its
 merge uses `gh pr merge <pr> --squash --match-head-commit <reviewed-sha>`.
 Default publication opens a PR. Do not commit to or fast-forward main.
 Find an existing open PR for this branch before creation; reuse it.

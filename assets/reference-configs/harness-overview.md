@@ -47,15 +47,16 @@ advice, not a gate. Any host can fill a seat.
 | --- | --- | --- |
 | Orchestrator | Long-lived top-level session, strong reasoning model | Issues, comments and dispatch; no product code |
 | Worker | Capable coding model | One issue's branch and PR |
-| Acceptor | Fresh context, read-only; for High, two reviews of each head, at least one from a model family different from the writer's | Review threads and the acceptance record |
-| Gap reviewer | Different family from the orchestrator | Comments on drafts; no scope decision |
+| Acceptor | Fresh context, read-only. Use the issue-flow review rule below. | Review threads and the acceptance record |
+| Gap reviewer | Different family from the orchestrator (optional, large batches) | Comments on drafts; no scope decision |
 
 `rh seats argv <seat>` prints the launch argv of the
 orchestrator, advisor and worker seats. `agents/fleet/` holds the sub-agent
 roles that a seat may call; the installer projects each role to Claude and
-Codex. The High tier needs two reviews of each head, at least one from a
-model family different from the writer's; the other can be a fresh
-same-family context. Each review records `model_relation` in its receipt.
+Codex. For issue-flow, [Review by risk](agentic-development-flow.md#review-by-risk)
+and the acceptor SOP (§1 and §2.2) select the Low skip, one cross-family
+review or two parallel reviews. High alone does not require two reviews.
+Each review records `model_relation` in its receipt.
 
 ## Tools
 
@@ -91,8 +92,7 @@ same-family context. Each review records `model_relation` in its receipt.
   current base. Review bot threads are advisory.
 - Delete automatically only merged, clean, unowned worktrees and branches.
   Ask the user for every other deletion.
-- Credentials, permissions, sandbox grants and confirmation bypass need
-  user approval of the exact change.
+- Credentials, tokens and secrets (I1) need user approval of the exact change.
 - Release and production effects need user approval of the exact artifact
   and operation.
 
