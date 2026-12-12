@@ -1,7 +1,8 @@
 import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from '../board-contract';
+import { formatIssueRef } from '../github-repository';
 import { planOrderUnits } from '../plan-block';
 import type { planRefusal } from './merge';
-import type { BoardBlockerRefV1, blockerKey, reachableOpenBlockers } from '../merge-hold';
+import { holdRecordMatchesIssues, type BoardBlockerRefV1, type blockerKey, type reachableOpenBlockers } from '../merge-hold';
 
 export interface MergeOrderDeps {
   readonly planRefusal: typeof planRefusal;
@@ -12,9 +13,13 @@ export interface MergeOrderDeps {
 /** All threads whose hold can cover the pull request. A direct park on the parent covers the parent itself. */
 export function prHoldThreads(board: BoardV1, pr: BoardPullRequestV1, items: readonly number[]) {
   const parent = board.merge_hold;
+  const holdContext = { parentRepository: board.parent.repository ?? board.repository, boardRepository: board.repository };
+  const parentLabel = formatIssueRef({ repository: board.parent.repository ?? null, number: board.parent.number });
   return [
-    { where: `parent #${board.parent.number}`, hold: parent, records: parent.status === 'held' ? parent.holds.filter(record =>
-      record.issues === null ? board.autopilot === undefined || record.park === undefined : record.issues.some(number => items.includes(number))) : [] },
+    { where: `parent ${parentLabel}`, hold: parent, records: parent.status === 'held' ? parent.holds.filter(record =>
+      record.issues === null
+        ? board.autopilot === undefined || record.park === undefined
+        : holdRecordMatchesIssues(record, items, holdContext)) : [] },
     ...board.items.filter(item => items.includes(item.number)).map(item => ({ where: `issue #${item.number}`, hold: item.merge_hold,
       records: item.merge_hold.status === 'held' ? item.merge_hold.holds : [] })),
     { where: `PR #${pr.number}`, hold: pr.merge_hold, records: pr.merge_hold.status === 'held' ? pr.merge_hold.holds : [] },
@@ -39,8 +44,9 @@ function issueHoldState(board: BoardV1, item: BoardItemV1, checkPlanRefusal: typ
   if (item.merge_hold.status === 'unknown' || board.merge_hold.status === 'unknown') return 'held';
   if (board.plan.status === 'observed' && board.plan.block.holds.some(hold => hold.issue === item.number)) return 'held';
   const own = item.merge_hold.status === 'held' ? item.merge_hold.holds : [];
+  const holdContext = { parentRepository: board.parent.repository ?? board.repository, boardRepository: board.repository };
   const parent = board.merge_hold.status === 'held' ? board.merge_hold.holds.filter(record => record.park === undefined
-    && (record.issues === null || record.issues.includes(item.number))) : [];
+    && (record.issues === null || holdRecordMatchesIssues(record, [item.number], holdContext))) : [];
   if (parent.length > 0 || own.some(record => record.park === undefined)) return 'held';
   const prs = board.pull_requests.filter(pr => pr.state === 'open' && item.pull_requests.includes(pr.number));
   if (prs.length === 0) return own.length > 0 ? 'parked' : 'clear';

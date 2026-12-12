@@ -108,7 +108,20 @@ describe('each kind renders one comment that its own parser reads back with the 
   test('hold and release: the merge hold reader sees the hold, the Issues: scope and the release', () => {
     const hold = renderPostBody(decodePostFields('hold', HOLD_FIELDS));
     expect(hold).toBe(`${MERGE_HOLD_HEADER}\nIssues: #2864 #2865\nReason: owner said stop`);
-    expect(readMergeHold(page([{ url: PLAN_URL, body: hold }]), true)).toEqual({ status: 'held', holds: [{ comment_url: PLAN_URL, issues: [2864, 2865] }] });
+    expect(readMergeHold(page([{ url: PLAN_URL, body: hold }]), true)).toEqual({
+      status: 'held',
+      holds: [{ comment_url: PLAN_URL, issues: [{ repository: null, number: 2864 }, { repository: null, number: 2865 }] }],
+    });
+    const qualifiedPost = decodePostFields('hold', { issues: ['aimpact-inc/gen-ui#2', 'astrozi-ai/mingli-ui#2'], reason: 'hold cross-repo children' });
+    const qualifiedHold = renderPostBody(qualifiedPost);
+    expect(qualifiedHold).toBe(`${MERGE_HOLD_HEADER}\nIssues: aimpact-inc/gen-ui#2 astrozi-ai/mingli-ui#2\nReason: hold cross-repo children`);
+    expect(() => checkPostBody(qualifiedPost, qualifiedHold)).not.toThrow();
+    expect(() => checkPostBody(qualifiedPost, qualifiedHold.replace('aimpact-inc/gen-ui#2', 'aimpact-inc/byok-sdk#2')))
+      .toThrow(/`Issues:` line reads back with another value/);
+    expect(readMergeHold(page([{ url: PLAN_URL, body: qualifiedHold }]), true)).toEqual({
+      status: 'held',
+      holds: [{ comment_url: PLAN_URL, issues: [{ repository: 'aimpact-inc/gen-ui', number: 2 }, { repository: 'astrozi-ai/mingli-ui', number: 2 }] }],
+    });
     // Without the line the hold covers every item of the thread, which the parser reads as null.
     const all = renderPostBody(decodePostFields('hold', { reason: 'owner said stop' }));
     expect(readMergeHold(page([{ url: PLAN_URL, body: all }]), true)).toEqual({ status: 'held', holds: [{ comment_url: PLAN_URL, issues: null }] });
@@ -287,7 +300,11 @@ describe('a field that the template does not name, a missing field and a wrong t
     expect(refusal('release', { reason: 'go', category: 'deployment_request', subject: 'abc1234' })).toBe('board_post_fields_invalid: subject: not a full subject sha');
     expect(refusal('hold', { reason: 7 })).toBe('board_post_fields_invalid: reason: not a string');
     expect(refusal('hold', { reason: 'two\nlines' })).toBe('board_post_fields_invalid: reason: holds a line break; each field is one line');
-    expect(refusal('hold', { reason: 'stop', issues: [0] })).toBe('board_post_fields_invalid: issues: not a list of issue numbers');
+    expect(refusal('hold', { reason: 'stop', issues: [0] })).toBe('board_post_fields_invalid: issues: not a non-empty list of issue refs (<number> or <owner>/<repo>#<number>)');
+    expect(refusal('hold', { reason: 'stop', issues: [] })).toBe('board_post_fields_invalid: issues: not a non-empty list of issue refs (<number> or <owner>/<repo>#<number>)');
+    expect(refusal('hold', { reason: 'stop', issues: ['#2'] })).toBe('board_post_fields_invalid: issues: not a non-empty list of issue refs (<number> or <owner>/<repo>#<number>)');
+    expect(refusal('hold', { reason: 'stop', issues: ['gen-ui#2'] })).toBe('board_post_fields_invalid: issues: not a non-empty list of issue refs (<number> or <owner>/<repo>#<number>)');
+    expect(refusal('hold', { reason: 'stop', issues: ['aimpact-inc/gen-ui#2', 'Aimpact-Inc/gen-ui#2'] })).toBe('board_post_fields_invalid: issues: contains duplicate issue refs');
     expect(refusal('disposition', { ...DISPOSITION_FIELDS, subject: 'abc' })).toBe('board_post_fields_invalid: subject: not a full subject sha');
     expect(refusal('disposition', { ...DISPOSITION_FIELDS, findings: [] })).toBe('board_post_fields_invalid: findings: not a non-empty list of finding ids, none with a comma');
     // The parser splits the line on commas, so a comma inside one id would become two findings.
@@ -478,6 +495,13 @@ describe('rh board post', () => {
     const result = await run(['board', 'post', 'hold', '--target', '100', '--fields-file', fieldsFile({ reason: 'owner said stop' }), '--dry-run'], fake.ports);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe(`${MERGE_HOLD_HEADER}\nReason: owner said stop\n`);
+    const qualified = await run([
+      'board', 'post', 'hold', '--target', '2968',
+      '--fields-file', fieldsFile({ issues: ['aimpact-inc/gen-ui#2'], reason: 'hold gen-ui only' }),
+      '--dry-run',
+    ], fake.ports);
+    expect(qualified.exitCode).toBe(0);
+    expect(qualified.stdout).toBe(`${MERGE_HOLD_HEADER}\nIssues: aimpact-inc/gen-ui#2\nReason: hold gen-ui only\n`);
     expect(fake.writes).toEqual([]);
   });
 

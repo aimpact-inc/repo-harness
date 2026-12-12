@@ -208,7 +208,7 @@ export function readBoardFingerprintSnapshot(input: {
   for (const parentNumber of [...new Set(input.parents)].sort((left, right) => left - right)) {
     const thread = readThread(input.repository, parentNumber);
     const latestPlan = newestProtocolComment(thread, PLAN_COMMENT_HEADER);
-    const hold = readMergeHold(thread, true);
+    const hold = readMergeHold(thread, true, null, { parentRepository: input.repository, boardRepository: input.repository });
     if (thread.truncated || hold.status === 'unknown') complete = false;
     plans.push(Object.freeze({
       parent: parentNumber,

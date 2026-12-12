@@ -17,7 +17,7 @@ import { advisorTimerDoctorCheck } from '../src/effects/board/attention-inbox/ad
 import { advisorTimerLogPath, appendAdvisorTimerLog } from '../src/effects/board/attention-inbox/advisor-timer-log';
 import { ADVISOR_TIMER_START_COMMAND } from '../src/effects/board/attention-inbox/advisor-timer-shared';
 import { busyRepositoryWorkerCount, isBusyWorkerStatus, parentWorkerCounts } from '../src/core/board/seats-dispatch/desk';
-import { decodeBoard, seatTerminal } from '../src/core/board/board-snapshot/board';
+import { decodeBoard, projectBoard, seatTerminal } from '../src/core/board/board-snapshot/board';
 import { BOARD_PROTOCOL, type BoardHostPortsV1, type BoardItemV1, type BoardPullRequestV1, type BoardSeatTerminalReadV1, type BoardTerminalV1, type BoardV1 } from '../src/core/board/board-contract';
 import { BOARD_REAP_KIND, evaluateReapSeat, formatBoardReapText, type BoardReapSeatInputV1 } from '../src/core/board/attention-inbox/reap';
 import { runBoardReap } from '../src/effects/board/attention-inbox/reap';
@@ -43,7 +43,7 @@ import { collectCommandManifest } from '../src/cli/commands/commands';
 import { buildProgram } from '../src/cli/index';
 import * as boardMergeModule from '../src/effects/board/acceptance-gate/merge';
 import { runBoardMerge } from '../src/effects/board/acceptance-gate/merge';
-import { boardMergeDecisions, classifyOwnerQuestionDefaultAction, expiredOwnerQuestionDefaults, nextOwnerQuestionDefaultDueMs, planRefusal, prMergeNotes } from '../src/core/board/acceptance-gate/merge';
+import { boardMergeDecisions, classifyOwnerQuestionDefaultAction, expiredOwnerQuestionDefaults, nextOwnerQuestionDefaultDueMs, planRefusal, prHasCommentHold, prMergeNotes } from '../src/core/board/acceptance-gate/merge';
 import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, mergeHoldNeedsFullThread, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge-hold';
 import { createOwnerQuestionDefaultRunner, executeExpiredOwnerQuestionDefaults, gitHubOwnerQuestionDefaultPorts } from '../src/effects/board/attention-inbox/owner-question-defaults';
 import type { BoardPostPorts } from '../src/effects/board/attention-inbox/post';
@@ -1386,6 +1386,7 @@ test('decoders refuse an unknown protocol or kind', () => {
   expect(() => decodeBoard({ protocol: 13, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 13');
   expect(() => decodeBoard({ protocol: 14, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 14');
   expect(() => decodeBoard({ protocol: 15, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 15');
+  expect(() => decodeBoard({ protocol: 16, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 16');
   expect(() => decodeBoard({ protocol: BOARD_PROTOCOL, kind: 'fleet_board_snapshot' })).toThrow('unsupported board kind: fleet_board_snapshot');
   const block = (value: Json) => `repo-harness plan\n\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n`;
   const valid = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475], holds: [], seat_limits: { worker: 3 } } as const;
@@ -3245,6 +3246,151 @@ test('the plan gate of a parent in another repository counts sub-issues of every
   // A hold without a repository names aimpact-inc/byok-sdk#1475, not the board sub-issue #1475 that #1491 closes.
   expect(planned([{ issue: 1475, reason: 'held upstream' }])).toBeNull();
   expect(planned([{ issue: 1475, repository: 'Ancienttwo/repo-harness', reason: 'held here' }])).toEqual({ reason: 'plan_hold', detail: 'the plan holds #1475: held here' });
+});
+
+test('scoped merge hold on a cross-repo parent keys issues by repository + number and fails closed on bare refs (#4288)', () => {
+  const parentRepo = CROSS_PARENT_REPOSITORY; // aimpact-inc/byok-sdk
+  const genUiRepo = 'aimpact-inc/gen-ui';
+  const mingliRepo = FOREIGN_REPOSITORY; // astrozi-ai/mingli-ui
+  const holdUrl = `https://github.com/${parentRepo}/issues/2968#issuecomment-4288`;
+  const makeCrossBoard = (boardRepo: string, otherRepo: string, holdBody: string): BoardV1 => {
+    const template = replay(mergeReplay());
+    const prNum = boardRepo === genUiRepo ? 29 : 31;
+    const sha = 'a'.repeat(40);
+    const parentComments = {
+      truncated: false,
+      comments: [
+        {
+          url: `https://github.com/${parentRepo}/issues/2968#issuecomment-4287`,
+          created_at: '2026-11-02T20:00:00Z',
+          author_association: 'OWNER',
+          body: `repo-harness plan\n\n\`\`\`json\n${JSON.stringify({ protocol: 3, kind: 'repo-harness.plan', merge_order: [2], holds: [], seat_limits: { worker: 4 } })}\n\`\`\``,
+        },
+        { url: holdUrl, created_at: '2026-11-02T21:00:00Z', author_association: 'OWNER', body: holdBody },
+      ],
+    } as const;
+    return projectBoard({
+      observed_at: template.observed_at,
+      acceptance_merge: 'on',
+      parent: {
+        repository: { database_id: boardRepo === genUiRepo ? 1001 : 1002, name_with_owner: boardRepo, default_branch: 'main' },
+        parent_repository: parentRepo,
+        parent: {
+          number: 2968, title: 'Cross-repo parent', url: `https://github.com/${parentRepo}/issues/2968`,
+          state: 'open', labels: [], milestone: null, comments: parentComments,
+        },
+        sub_issues: [{
+          number: 2, title: `Child #2 in ${boardRepo}`, url: `https://github.com/${boardRepo}/issues/2`,
+          state: 'open', labels: ['tier:medium'], milestone: null, blocked_by: [], comments: { truncated: false, comments: [] },
+          pull_request_candidates: [prNum],
+        }],
+        foreign_sub_issues: [{
+          repository: otherRepo, number: 2, title: `Child #2 in ${otherRepo}`,
+          url: `https://github.com/${otherRepo}/issues/2`, state: 'open',
+        }],
+        repair_candidates: [],
+      },
+      review_evidence: { i3_paths: [], pull_requests: new Map([[prNum, { rename_sources: [], cleared_paths: [] }]]) },
+      pull_requests: [{
+        number: prNum, url: `https://github.com/${boardRepo}/pull/${prNum}`, state: 'open', is_draft: false,
+        base_ref: 'main', base_sha: 'b'.repeat(40), head_ref: `feat/${prNum}`, head_sha: sha,
+        head_committed_at: '2026-11-02T20:30:00Z', merged_at: null,
+        body: `Closes #2\n\nRefs ${parentRepo}#2968`,
+        files: ['src/app.ts'],
+        non_test_changed_lines: 100,
+        comments: { truncated: false, comments: [] },
+        readiness_inputs: {
+          changed_files: 1, mergeable: 'MERGEABLE', cross_repository: false, updated_at: '2026-11-02T21:00:00Z', review_comment_count: 0,
+          rollup: [{ type: 'CheckRun', name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completed_at: '2026-11-02T21:00:00Z', details_url: null, started_at: '2026-11-02T20:55:00Z', workflow: null }],
+        },
+      }],
+      readiness: [{
+        observed_at: template.observed_at,
+        readiness: {
+          protocol: 2, kind: 'repo-harness.merge-readiness', pr_number: prNum, base_ref: 'main', base_sha: 'b'.repeat(40),
+          head_ref: `feat/${prNum}`, head_sha: sha, ready: true, blockers: [],
+        } as unknown as BoardV1['pull_requests'][number]['merge_readiness'] & object,
+      }],
+      required_contexts: new Map([['main', { status: 'observed', contexts: ['Required / CI'] }]]),
+      path_owners: { status: 'observed', owners: [{ path: 'src/app.ts', status: 'owned', capability: 'ui' }] },
+      execution: { status: 'observed', terminals: [] },
+      seat_liveness: { status: 'observed', probes: [] },
+      daily_run: { status: 'unavailable', reason: 'test' },
+      tooling: template.tooling,
+    });
+  };
+
+  // Qualified hold for aimpact-inc/gen-ui#2 holds only gen-ui#2, not astrozi-ai/mingli-ui#2.
+  const holdGenUiBody = renderMergeHoldComment({ issues: [{ repository: genUiRepo, number: 2 }], reason: 'hold gen-ui only' });
+  expect(holdGenUiBody).toBe(`repo-harness merge hold\nIssues: ${genUiRepo}#2\nReason: hold gen-ui only`);
+  const genUiBoard = makeCrossBoard(genUiRepo, mingliRepo, holdGenUiBody);
+  const mingliBoard = makeCrossBoard(mingliRepo, genUiRepo, holdGenUiBody);
+  expect(decodeBoard(JSON.parse(JSON.stringify(genUiBoard)))).toEqual(genUiBoard);
+  expect(prHasCommentHold(genUiBoard, genUiBoard.pull_requests[0]!)).toBe(true);
+  expect(reviewGateSkip(genUiBoard, genUiBoard.pull_requests[0]!)).toMatchObject({ reason: 'merge_hold' });
+  expect(boardMergeDecisions(genUiBoard)[0]).toMatchObject({ pr: 29, eligible: false, reason: 'held', detail: `merge hold on parent ${parentRepo}#2968: ${holdUrl}` });
+  expect(prHasCommentHold(mingliBoard, mingliBoard.pull_requests[0]!)).toBe(false);
+  expect(reviewGateSkip(mingliBoard, mingliBoard.pull_requests[0]!)).toBeNull();
+  expect(boardMergeDecisions(mingliBoard)[0]).toMatchObject({ pr: 31, eligible: false, reason: 'not_accepted' });
+
+  // Qualified hold for astrozi-ai/mingli-ui#2 (matched case-insensitively) holds only mingli-ui#2.
+  const holdMingliBody = renderMergeHoldComment({ issues: [{ repository: 'Astrozi-AI/Mingli-UI', number: 2 }], reason: 'hold mingli-ui only' });
+  const genUiUnhold = makeCrossBoard(genUiRepo, mingliRepo, holdMingliBody);
+  const mingliHeld = makeCrossBoard(mingliRepo, genUiRepo, holdMingliBody);
+  expect(prHasCommentHold(genUiUnhold, genUiUnhold.pull_requests[0]!)).toBe(false);
+  expect(prHasCommentHold(mingliHeld, mingliHeld.pull_requests[0]!)).toBe(true);
+
+  // Fail closed: bare #<n> on a cross-repository parent throws BoardSourceError during projection, collectBoard, matching, and decodeBoard.
+  const bareHoldBody = renderMergeHoldComment({ issues: [{ repository: null, number: 2 }], reason: 'unqualified ref' });
+  expect(() => makeCrossBoard(genUiRepo, mingliRepo, bareHoldBody)).toThrow(BoardSourceError);
+  expect(() => makeCrossBoard(genUiRepo, mingliRepo, bareHoldBody)).toThrow(/cross-repository parent aimpact-inc\/byok-sdk.*#2.*aimpact-inc\/gen-ui/);
+  expect(() => collectBoard(crossRepositoryInput({
+    parent: (data) => { data.repository.issue.comments.nodes.push(comment('repo-harness merge hold\nIssues: #1475\nReason: bare ref', '2026-11-02T22:00:00Z')); },
+  }))).toThrow(BoardSourceError);
+  const manualBareCrossBoard: BoardV1 = {
+    ...mingliBoard,
+    merge_hold: { status: 'held', holds: [{ comment_url: holdUrl, issues: [{ repository: null, number: 2 }] }] },
+  };
+  expect(() => prHasCommentHold(manualBareCrossBoard, manualBareCrossBoard.pull_requests[0]!)).toThrow(BoardSourceError);
+  expect(() => decodeBoard(JSON.parse(JSON.stringify(manualBareCrossBoard)))).toThrow('invalid board merge_hold');
+
+  // Same-repository parent: bare #2 names the parent's own repo; one optional trailing comma is accepted while other empty/malformed refs fail closed.
+  const sameRepoPage = { truncated: false, comments: [{ url: holdUrl, created_at: '2026-11-02T21:00:00Z', author_association: 'OWNER', body: bareHoldBody }] };
+  expect(readMergeHold(sameRepoPage, true, null, { parentRepository: parentRepo, boardRepository: parentRepo })).toEqual({
+    status: 'held',
+    holds: [{ comment_url: holdUrl, issues: [{ repository: parentRepo, number: 2 }] }],
+  });
+  const trailingComma = (issuesLine: string, context: { parentRepository: string; boardRepository: string }) =>
+    readMergeHold(
+      { truncated: false, comments: [{ url: holdUrl, created_at: '2026-11-02T21:00:00Z', author_association: 'OWNER', body: `repo-harness merge hold\nIssues: ${issuesLine}\nReason: wait` }] },
+      true,
+      null,
+      context,
+    );
+  expect(trailingComma('#2,', { parentRepository: parentRepo, boardRepository: parentRepo })).toEqual({
+    status: 'held',
+    holds: [{ comment_url: holdUrl, issues: [{ repository: parentRepo, number: 2 }] }],
+  });
+  expect(trailingComma(`${genUiRepo}#2,`, { parentRepository: parentRepo, boardRepository: genUiRepo })).toEqual({
+    status: 'held',
+    holds: [{ comment_url: holdUrl, issues: [{ repository: genUiRepo, number: 2 }] }],
+  });
+  expect(() => trailingComma('#2,', { parentRepository: parentRepo, boardRepository: genUiRepo })).toThrow(BoardSourceError);
+  for (const malformed of [',', '#2,,', ', #2', '#2,, #3', 'gen-ui#2']) {
+    expect(() => trailingComma(malformed, { parentRepository: parentRepo, boardRepository: parentRepo })).toThrow(BoardSourceError);
+  }
+  const sameRepoBoard: BoardV1 = {
+    ...genUiBoard,
+    repository: parentRepo,
+    parent: { ...genUiBoard.parent, repository: undefined },
+    merge_hold: readMergeHold(
+      { truncated: false, comments: [{ url: holdUrl, created_at: '2026-11-02T21:00:00Z', author_association: 'OWNER', body: holdGenUiBody }] },
+      true,
+      null,
+      { parentRepository: parentRepo, boardRepository: parentRepo },
+    ),
+  };
+  expect(prHasCommentHold(sameRepoBoard, sameRepoBoard.pull_requests[0]!)).toBe(false);
 });
 
 test('board merge: every hold stays in force until a strictly newer release on its own thread; Issues: scopes only a parent hold', () => {
