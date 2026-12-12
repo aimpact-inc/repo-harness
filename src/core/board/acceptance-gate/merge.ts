@@ -16,6 +16,7 @@ import {
   type BoardMergeHoldV1,
 } from '../merge-hold';
 import { commentHoldRefusal, mergeOrderRefusal, prHoldThreads } from './merge-order';
+import { isLowTierSkipAllowed } from './review-rules';
 import { planOrderUnits } from '../plan-block';
 import { commentId, DECISION_HEADER, field, protocolComments, WRITE_ACCESS, type BoardCommentPageV1 } from '../source';
 
@@ -59,20 +60,15 @@ export function planSkipReason(status: BoardV1['plan']['status']): 'plan_absent'
 }
 
 /**
- * The plan's refusal of a pull request, shared by `board merge` and `board review`: the plan does not decode, the plan is
- * absent on a parent with more than two children, or the plan holds an issue that the pull request links. A parent with two
- * children or fewer needs no plan (`orchestrator.md` §4), so its absent plan refuses nothing.
+ * The plan's refusal of a pull request, shared by `board merge` and `board review`: the plan does not decode, or the plan
+ * holds an issue that the pull request links. An absent plan refuses nothing regardless of child count; blocked-by order
+ * governs when no plan comment exists.
  */
 export function planRefusal(board: BoardV1, pr: BoardPullRequestV1): { readonly reason: 'plan_unavailable' | 'plan_hold'; readonly detail: string } | null {
   // An unavailable plan keeps the decode error of its newest plan comment, so the reader
   // learns why the block does not decode without a second read of that comment.
   if (board.plan.status === 'unavailable') return { reason: 'plan_unavailable', detail: `the plan is unavailable: ${board.plan.reason}` };
-  if (board.plan.status === 'absent') {
-    // `items` and `foreign_items` hold every sub-issue of the parent, open and closed, in any repository.
-    const children = board.items.length + (board.foreign_items?.length ?? 0);
-    if (children <= 2) return null;
-    return { reason: 'plan_unavailable', detail: `the plan is absent and ${board.parent.repository ?? ''}#${board.parent.number} has ${children} children; a parent with more than two children needs a plan` };
-  }
+  if (board.plan.status === 'absent') return null;
   const linked = new Set([...pr.closes, ...pr.refs]);
   const hold = board.plan.block.holds.find(entry => !isParentLink(board.parent, entry.issue) && linked.has(entry.issue));
   return hold === undefined ? null : { reason: 'plan_hold', detail: `the plan holds #${hold.issue}: ${hold.reason}` };
@@ -128,17 +124,17 @@ function refusal(board: BoardV1, pr: BoardPullRequestV1): { readonly reason: Boa
   const holdRefusal = commentHoldRefusal(board, pr, items);
   if (holdRefusal !== null) return holdRefusal;
   if (board.autopilot !== undefined) {
-    const park = pr.autopilot_merge?.required_park;
-    if (park !== undefined && park !== null) return { reason: 'autopilot_park_required', detail: `Park #${pr.number} [${park.category}]. ${park.reason}` };
+    if (pr.autopilot_merge === undefined) {
+      return { reason: 'autopilot_park_required', detail: `Park #${pr.number} [high_security_uncertain]. Auto-pilot park evidence was not observed.` };
+    }
+    const park = pr.autopilot_merge.required_park;
+    if (park !== null) return { reason: 'autopilot_park_required', detail: `Park #${pr.number} [${park.category}]. ${park.reason}` };
   }
   const orderRefusal = mergeOrderRefusal(board, pr, items, onBoard, { planRefusal, blockerKey, reachableOpenBlockers });
   if (orderRefusal !== null) return orderRefusal;
-  const lowSkipAllowed = board.autopilot?.low_tier_skip === true && pr.tier === 'low';
+  const lowSkipAllowed = isLowTierSkipAllowed(pr, board.autopilot);
   if (pr.acceptance.status !== 'accepted' || (pr.acceptance.via === 'tier_low' && !lowSkipAllowed)) {
     return { reason: 'not_accepted', detail: `#${pr.number} has no PASS acceptance record for ${pr.head_sha.slice(0, 9)} (${pr.acceptance.status === 'accepted' ? pr.acceptance.via : pr.acceptance.status})` };
-  }
-  if (board.autopilot !== undefined && pr.autopilot_merge?.rollback !== true) {
-    return { reason: 'not_ready', detail: `#${pr.number} has no rollback instruction in its PR body` };
   }
   if (pr.required_check.status !== 'success') return { reason: 'required_check', detail: requiredCheckDetail(pr.required_check) };
   if (pr.merge_readiness?.ready !== true) {

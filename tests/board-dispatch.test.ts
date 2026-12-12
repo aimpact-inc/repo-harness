@@ -485,9 +485,49 @@ test('work that touches credentials never routes to a Pi seat', () => {
   expect(secretPi.decisions[0]).toMatchObject({ action: 'skip', reason: 'no_route' });
 });
 
-test('a parent without a plan comment fails closed', () => {
-  const parent = read([issue(1)]);
-  expect(() => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: { ...parent, parent: { ...parent.parent, comments: { truncated: false, comments: [] } } } }))
+test('plan-free dispatch runs unblocked sub-issues in blocked-by order, supports singleton --issues, rejects multi-issue bundles, and fails closed on truncated comments or corrupt plans', () => {
+  const base = read([
+    issue(12, { blocked_by: [{ number: 10, state: 'open' }] }),
+    issue(10),
+    issue(11, { state: 'closed' }),
+  ]);
+  const planFree: BoardParentReadV1 = {
+    ...base,
+    parent: { ...base.parent, comments: { truncated: false, comments: [] } },
+  };
+  const plan = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: planFree });
+  expect(plan.plan_comment_url).toBeNull();
+  expect(plan.plan).toEqual({
+    protocol: 3,
+    kind: 'repo-harness.plan',
+    merge_order: [10, 11, 12],
+    holds: [],
+    seat_limits: { worker: 8 },
+  });
+  expect(reasons(plan)).toEqual(['10:dispatch', '11:closed', '12:blocked']);
+  expect(plan.units).toEqual([[10]]);
+
+  // Singleton --issues succeeds without a plan; multi-issue bundle still refuses as not a plan unit.
+  const single = planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle: [10], parent: planFree });
+  expect(reasons(single)).toEqual(['10:dispatch']);
+  expect(single.plan_comment_url).toBeNull();
+  expect(() => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], bundle: [10, 12], parent: planFree }))
+    .toThrow(new DispatchError('not a plan unit; post the plan again with rh board post plan'));
+
+  // Truncated parent comments without a plan fail closed because unread comments may hold a real plan with holds or tighter limits.
+  const truncatedParent: BoardParentReadV1 = {
+    ...base,
+    parent: { ...base.parent, comments: { truncated: true, comments: [] } },
+  };
+  expect(() => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: truncatedParent }))
+    .toThrow(new DispatchError('#100 has no plan comment in the comments that were read'));
+
+  // Corrupt plan comments still fail closed.
+  const corruptParent: BoardParentReadV1 = {
+    ...base,
+    parent: { ...base.parent, comments: { truncated: false, comments: [comment('repo-harness plan\n```json\n{bad\n```')] } },
+  };
+  expect(() => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [], parent: corruptParent }))
     .toThrow(DispatchError);
 });
 
@@ -873,17 +913,23 @@ test('the plan dispatches each unit as one seat; a unit that is not ready in par
   expect(partial.units).toEqual([[101, 102], [103], [106]]);
 });
 
-test('a bundle unit joins its route classes, and a mixed tier, a missing tier or a frontend mix skips the whole unit without a seat', () => {
+test('a bundle unit joins its route classes, allows unlabeled members as low, and skips mixed High, invalid tier, or frontend mixes without a seat', () => {
   const unit = (first: BoardSubIssueReadV1, second: BoardSubIssueReadV1) => planDispatch({ seats: DEFAULT_SEATS_CONFIG, quota: NORMAL, terminals: [],
     parent: read([first, second, medium('route:simple_fast')(103)], 1, [[101, 102], 103]) });
   const escalated = unit(medium('route:simple_deep')(101), medium('route:important_fast')(102));
   expect(escalated.decisions.slice(0, 2).map(decision => decision.action === 'dispatch' && decision.route_class)).toEqual(['important_deep', 'important_deep']);
+  // Unlabeled bundle members default to low and dispatch with other non-high members.
+  expect(reasons(unit(medium('route:simple_fast')(101), issue(102, { labels: ['route:simple_fast'] })))).toEqual(['101:dispatch', '102:dispatch', '103:over_limit']);
+  expect(reasons(unit(issue(101, { labels: ['route:simple_fast'] }), issue(102, { labels: ['route:simple_fast'] })))).toEqual(['101:dispatch', '102:dispatch', '103:over_limit']);
   for (const [first, second, reason] of [
     [issue(101, { labels: ['route:simple_fast', 'tier:high'] }), medium('route:simple_fast')(102), 'tier_mixed'],
-    [medium('route:simple_fast')(101), issue(102, { labels: ['route:simple_fast'] }), 'tier_invalid'],
+    [issue(101, { labels: ['route:simple_fast', 'tier:high'] }), issue(102, { labels: ['route:simple_fast'] }), 'tier_mixed'],
     [medium('route:simple_fast')(101), issue(102, { labels: ['route:simple_fast', 'tier:low', 'tier:medium'] }), 'tier_invalid'],
+    [medium('route:simple_fast')(101), issue(102, { labels: ['route:simple_fast', 'tier:urgent'] }), 'tier_invalid'],
     [medium('route:frontend')(101), medium('route:simple_fast')(102), 'route_conflict'],
   ] as const) expect(reasons(unit(first, second))).toEqual([`101:${reason}`, `102:${reason}`, '103:dispatch']);
+  expect(unit(issue(101, { labels: ['route:simple_fast', 'tier:high'] }), issue(102, { labels: ['route:simple_fast'] })).decisions[0])
+    .toMatchObject({ action: 'skip', reason: 'tier_mixed', detail: expect.stringContaining('unlabeled (low)') });
   expect(bundleRouteClass(['frontend', 'frontend'])).toEqual({ kind: 'frontend' });
   expect(bundleRouteClass(['simple_fast', 'simple_fast'])).toEqual({ kind: 'simple_fast' });
 });

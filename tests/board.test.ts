@@ -424,46 +424,52 @@ test('Low acceptance uses the effective tier of every linked issue: a Low closin
   expect([via(''), via('\nRefs #1476\n'), via('\nRefs #1460\n')]).toEqual(['accepted', 'not_accepted', 'not_accepted']);
 });
 
-test('the diff sets the Low floor: a fix of at most 50 changed lines outside tests/, docs only, tests only or the projection PR is Low under a Low or Medium label; a High label raises it (#3887)', () => {
+test('Low tier covers ordinary changes of any size even without tier: labels; High, ADR, High-list, owner-park, blockingReview, and off-board refs hold higher tiers', () => {
   // #1494 closes only #1479.
-  const tier = (files: Json[], head = 'feat/1479-notify-relay', label = 'tier:low', extra: { renamed?: Record<string, string>; comments?: Json[] } = {}) => replay({
+  const tier = (files: Json[], head = 'feat/1479-notify-relay', label: string | null = 'tier:low', extra: { renamed?: Record<string, string>; comments?: Json[] } = {}) => replay({
     owners: (results) => { results.push(...[...files.map(file => file.path), ...Object.values(extra.renamed ?? {})].map(path => ({ path, matched: false, ambiguous: false, owningCapabilityId: null }))); },
-    parent: (data) => { issueNode(data, 1479).labels.nodes.push({ name: label }); },
+    parent: (data) => { if (label !== null) issueNode(data, 1479).labels.nodes.push({ name: label }); },
     pulls: (data) => {
       Object.assign(data.repository.pr1494, { headRefName: head, files: { totalCount: files.length, nodes: files } });
-      // The fixture has unresolved FAIL records of an older head; a review history keeps the review rule, so the size cases start without one.
+      // The fixture has unresolved FAIL records of an older head; a review history keeps the review rule, so the cases start without one.
       data.repository.pr1494.comments.nodes = extra.comments ?? [];
     },
     renamed: path => extra.renamed?.[path],
   }).pull_requests.find(pr => pr.number === 1494)!.tier;
   const file = (path: string, additions: number, deletions: number) => ({ path, additions, deletions });
   const fix = [file('src/a.ts', 30, 10), file('tests/a.test.ts', 300, 0)];
-  expect([tier(fix, undefined, 'tier:medium'), tier(fix, undefined, 'tier:high'), tier([file('src/a.ts', 100, 20)], undefined, 'tier:medium')]).toEqual(['low', 'high', 'medium']);
+  expect([
+    tier(fix, undefined, 'tier:medium'),
+    tier(fix, undefined, null),
+    tier(fix, undefined, 'tier:high'),
+    tier([file('src/a.ts', 100, 20)], undefined, 'tier:medium'),
+    tier([file('src/a.ts', 600, 250)], undefined, null),
+  ]).toEqual(['low', 'low', 'high', 'low', 'low']);
   expect([
     tier([file('src/a.ts', 30, 20)]),
     tier([file('src/a.ts', 30, 21)]),
-    // A file without a deletion count makes the size unknown.
     tier([{ path: 'src/a.ts', additions: 1 }]),
     tier([file('docs/a.md', 300, 0)]),
     tier([file('README.md', 300, 0)]),
-    // Documentation is what `isDocumentationPath` names: a non-Markdown file under docs/ is not.
     tier([file('docs/architecture/archimap.html', 300, 0)]),
     tier([file('tests/a.test.ts', 300, 0)]),
     tier([file('src/a.ts', 300, 0)], 'archctx/projection'),
-  ]).toEqual(['low', 'medium', 'medium', 'low', 'low', 'medium', 'low', 'low']);
-  // A rename across tests/ hides the moved file's lines from the count, and a rename source sets the floor too: none is Low.
+  ]).toEqual(['low', 'low', 'low', 'low', 'low', 'low', 'low', 'low']);
+  // Ordinary renames stay Low, while a rename from an owner-park / High-list path holds Medium (or High for I1/I2).
   expect([
     tier([file('tests/moved.ts', 0, 0)], undefined, 'tier:medium', { renamed: { 'tests/moved.ts': 'src/moved.ts' } }),
     tier([file('src/helper.ts', 0, 0)], undefined, 'tier:medium', { renamed: { 'src/helper.ts': 'tests/helper.ts' } }),
     tier([file('scripts/owner-steps.sh', 1, 0)], undefined, 'tier:medium', { renamed: { 'scripts/owner-steps.sh': 'scripts/release-owner-steps.sh' } }),
-  ]).toEqual(['medium', 'medium', 'medium']);
-  // Architecture decisions under docs/adr/ hold a Medium floor even when small or labeled tier:low; tier:high still raises it, and a rename source under docs/adr/ holds the floor.
+    tier([file('src/renamed.ts', 1, 0)], undefined, null, { renamed: { 'src/renamed.ts': 'src/core/security/credentials.ts' } }),
+  ]).toEqual(['low', 'low', 'medium', 'high']);
+  // Architecture decisions under docs/adr/ hold a Medium floor even when small or unlabeled; tier:high still raises it, and a rename source under docs/adr/ holds the floor.
   expect([
     tier([file('docs/adr/ADR-0008-contract.md', 20, 0)], undefined, 'tier:low'),
+    tier([file('docs/adr/ADR-0008-contract.md', 20, 0)], undefined, null),
     tier([file('docs/adr/ADR-0008-contract.md', 20, 0)], undefined, 'tier:high'),
     tier([file('docs/notes.md', 5, 0)], undefined, 'tier:low', { renamed: { 'docs/notes.md': 'docs/adr/ADR-0008-contract.md' } }),
-  ]).toEqual(['medium', 'high', 'medium']);
-  // A blocking review keeps the review rule: a fix that shrinks to the Low size after a FAIL is not Low.
+  ]).toEqual(['medium', 'medium', 'high', 'medium']);
+  // A blocking review keeps the review rule: an unresolved FAIL holds Medium even when labeled tier:low or unlabeled.
   const failReceipt: ReviewPublishReceipt = {
     protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1, subject_sha: 'e'.repeat(40), risk_tier: 'medium',
     reviewer: { harness: 'codex', actual_model: 'gpt-6.2-sol' }, verdict: 'FAIL', model_relation: 'different-family', summary: 'Failed.',
@@ -474,7 +480,11 @@ test('the diff sets the Low floor: a fix of at most 50 changed lines outside tes
     comment(renderAcceptanceClaim(failReceipt), claimAt),
     comment(renderAcceptanceRecord(failReceipt, `https://github.com/Ancienttwo/repo-harness/pull/1494#issuecomment-${Date.parse(claimAt)}`), '2026-11-02T20:01:00Z'),
   ];
-  expect([tier(fix, undefined, 'tier:medium', { comments: failed }), tier(fix, undefined, 'tier:low', { comments: failed })]).toEqual(['medium', 'medium']);
+  expect([
+    tier(fix, undefined, 'tier:medium', { comments: failed }),
+    tier(fix, undefined, 'tier:low', { comments: failed }),
+    tier(fix, undefined, null, { comments: failed }),
+  ]).toEqual(['medium', 'medium', 'medium']);
 });
 
 test('High acceptance: PASS rows of the head from two distinct claims, one recorded different-family; second_review and A10 project the same rule', () => {
@@ -2440,6 +2450,8 @@ test('draft fast-CI review lifecycle: draft fast pass starts review, same head m
       const { pr1491 } = data.repository;
       const headSha = pr1491.headRefOid as string;
       pr1491.isDraft = isDraft;
+      pr1491.files.nodes.push({ path: 'docs/adr/ADR-0008-draft-review.md', additions: 10, deletions: 0 });
+      pr1491.files.totalCount = pr1491.files.nodes.length;
       pr1491.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [
         ...fastGreen,
         makeCheck('Required / CI', requiredStatus, requiredConclusion),
@@ -2464,7 +2476,11 @@ test('draft fast-CI review lifecycle: draft fast pass starts review, same head m
   });
   const evaluate = (isDraft: boolean, requiredStatus: 'COMPLETED' | 'IN_PROGRESS', requiredConclusion: string | null, passed: boolean) => {
     const scenario = prData(isDraft, requiredStatus, requiredConclusion, passed);
-    const board = replay(mergeReplay(scenario, { ...AUTOPILOT_ON, ready: [1491] }));
+    const board = replay(mergeReplay(scenario, {
+      ...AUTOPILOT_ON,
+      ready: [1491],
+      owners: (results) => { results.push({ path: 'docs/adr/ADR-0008-draft-review.md', matched: false, ambiguous: false, owningCapabilityId: null }); },
+    }));
     const pr = board.pull_requests.find(entry => entry.number === 1491)!;
     const pullsData = JSON.parse(fixture('pull-requests-1474.graphql.json'));
     scenario.pulls(pullsData.data);
@@ -2529,21 +2545,61 @@ test('draft fast-CI review lifecycle: draft fast pass starts review, same head m
   expect(boardMergeDecisions(lowBoard).find(entry => entry.pr === 1494)).toEqual({ pr: 1494, eligible: true });
 });
 
-test('auto-pilot Low skip requires verification in the PR body and the active skip setting', () => {
-  const run = (verification: boolean, skip: boolean) => mergeReason({
+test('Low skip merges directly inside and outside auto-pilot without Rollback/Verification prose or tier:low label, while low_tier_skip=false, dual_review, and review_fail still refuse', () => {
+  const run = (options: {
+    readonly verification?: boolean;
+    readonly rollback?: boolean;
+    readonly labeledLow?: boolean;
+    readonly autopilot?: { readonly low_tier_skip: boolean };
+  }) => mergeReason({
     order: [1479, 1475],
-    parent: (data) => { issueNode(data, 1479).labels.nodes.push({ name: 'tier:low' }); },
+    parent: (data) => { if (options.labeledLow !== false) issueNode(data, 1479).labels.nodes.push({ name: 'tier:low' }); },
+    pulls: (data) => {
+      const { pr1494 } = data.repository;
+      pr1494.isDraft = false;
+      pr1494.changedFiles = 1;
+      pr1494.files = { totalCount: 1, nodes: [{ path: 'src/effects/terminal/herdr-core.ts', additions: 200, deletions: 40 }] };
+      pr1494.comments.nodes = [];
+      pr1494.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push({ name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } });
+      pr1494.body = 'Closes #1479'
+        + (options.rollback ? '\n\nRollback: Revert the squash commit.' : '')
+        + (options.verification ? '\n\n## Verification\n- `bun run check:type` passed.' : '');
+    },
+  }, { ready: [1494], ...(options.autopilot === undefined ? {} : { autopilot: options.autopilot }) }, 1494);
+  expect([
+    run({ verification: false, rollback: false, labeledLow: false, autopilot: { low_tier_skip: true } }),
+    run({ verification: false, rollback: false, labeledLow: false, autopilot: undefined }),
+    run({ verification: true, rollback: true, labeledLow: true, autopilot: { low_tier_skip: false } }),
+    run({ verification: true, rollback: true, labeledLow: true, autopilot: { low_tier_skip: true } }),
+  ]).toEqual(['eligible', 'eligible', 'not_accepted', 'eligible']);
+
+  // Single-authority negative guard: a tier_low snapshot with dual_review=true or unresolved review_fail refuses merge AND triggers review.
+  const baseLowBoard = replay(mergeReplay({
+    order: [1479, 1475],
     pulls: (data) => {
       const { pr1494 } = data.repository;
       asSmallFix(pr1494);
       pr1494.isDraft = false;
       pr1494.comments.nodes = [];
       pr1494.commits.nodes[0].commit.statusCheckRollup.contexts.nodes.push({ name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } });
-      pr1494.body = 'Closes #1479\n\nRollback: Revert the squash commit.'
-        + (verification ? '\n\n## Verification\n- `bun run check:type` passed.' : '');
+      pr1494.body = 'Closes #1479';
     },
-  }, { ready: [1494], autopilot: { low_tier_skip: skip } }, 1494);
-  expect([run(false, true), run(true, false), run(true, true)]).toEqual(['not_accepted', 'not_accepted', 'eligible']);
+  }, { ready: [1494] }));
+  const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
+  for (const override of [
+    { dual_review: true, second_review: 'pending' as const, writer_family: 'anthropic' as const },
+    { review_fail: { url: 'https://github.com/Ancienttwo/repo-harness/pull/1494#issuecomment-999', recorded_at: '2026-11-02T21:31:00Z' }, writer_family: 'anthropic' as const },
+  ]) {
+    const blockedBoard: BoardV1 = {
+      ...baseLowBoard,
+      pull_requests: baseLowBoard.pull_requests.map(entry => (entry.number === 1494 ? { ...entry, ...override } : entry)),
+    };
+    const blockedPr = blockedBoard.pull_requests.find(entry => entry.number === 1494)!;
+    expect(boardMergeDecisions(blockedBoard).find(entry => entry.pr === 1494)).toMatchObject({ eligible: false, reason: 'not_accepted' });
+    expect(reviewGateSkip(blockedBoard, blockedPr)).toBeNull();
+    expect(planReview({ board: blockedBoard, comments: new Map([[1494, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer }).find(entry => entry.pr === 1494))
+      .toMatchObject({ action: 'start' });
+  }
 });
 
 test.each([
@@ -3230,12 +3286,14 @@ test('a parent in another repository excludes no board link by number: a sub-iss
   expect(tier(collectBoard(crossRepositoryInput({ parent: tiered, pulls: (data) => { data.repository.pr1491.body += '\n\nRefs #1474'; } })))).toBeNull();
 });
 
-test('the plan gate of a parent in another repository counts sub-issues of every repository and applies holds of the board repository only (#4267)', () => {
+test('the plan gate of a parent in another repository treats an absent plan as optional and applies holds of the board repository only (#4267)', () => {
   const board = collectBoard(crossRepositoryInput({}));
   const pr = board.pull_requests.find(entry => entry.number === 1491)!;
   const twoItems: BoardV1 = { ...board, plan: { status: 'absent', truncated: false }, items: board.items.slice(0, 2) };
-  expect(planRefusal(twoItems, pr)).toEqual({ reason: 'plan_unavailable', detail: `the plan is absent and ${CROSS_PARENT_REPOSITORY}#1474 has 3 children; a parent with more than two children needs a plan` });
+  expect(planRefusal(twoItems, pr)).toBeNull();
   expect(planRefusal({ ...twoItems, foreign_items: undefined }, pr)).toBeNull();
+  expect(planRefusal({ ...twoItems, plan: { status: 'unavailable', comment_url: 'https://example.test/p', reason: 'bad plan' } }, pr))
+    .toEqual({ reason: 'plan_unavailable', detail: 'the plan is unavailable: bad plan' });
   const planned = (holds: Json[]) => {
     const held = collectBoard(crossRepositoryInput({ parent: (data) => {
       const block = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1479], holds, seat_limits: { worker: 4 } };
@@ -3330,8 +3388,8 @@ test('scoped merge hold on a cross-repo parent keys issues by repository + numbe
   expect(reviewGateSkip(genUiBoard, genUiBoard.pull_requests[0]!)).toMatchObject({ reason: 'merge_hold' });
   expect(boardMergeDecisions(genUiBoard)[0]).toMatchObject({ pr: 29, eligible: false, reason: 'held', detail: `merge hold on parent ${parentRepo}#2968: ${holdUrl}` });
   expect(prHasCommentHold(mingliBoard, mingliBoard.pull_requests[0]!)).toBe(false);
-  expect(reviewGateSkip(mingliBoard, mingliBoard.pull_requests[0]!)).toBeNull();
-  expect(boardMergeDecisions(mingliBoard)[0]).toMatchObject({ pr: 31, eligible: false, reason: 'not_accepted' });
+  expect(reviewGateSkip(mingliBoard, mingliBoard.pull_requests[0]!)).toMatchObject({ reason: 'accepted' });
+  expect(boardMergeDecisions(mingliBoard)[0]).toEqual({ pr: 31, eligible: true });
 
   // Qualified hold for astrozi-ai/mingli-ui#2 (matched case-insensitively) holds only mingli-ui#2.
   const holdMingliBody = renderMergeHoldComment({ issues: [{ repository: 'Astrozi-AI/Mingli-UI', number: 2 }], reason: 'hold mingli-ui only' });
@@ -3424,7 +3482,7 @@ test('board merge: every hold stays in force until a strictly newer release on i
   ]).toEqual(['held', 'eligible', 'held', 'held', 'held', 'eligible', 'held', 'held', 'held', 'eligible', 'held', 'held', 'eligible']);
 });
 
-test('board merge: no plan, a draft, plan holds, plan order for every linked item, the provisional Low path, a missing Claude review, a red Required / CI, readiness and the policy switch each refuse', () => {
+test('board merge: corrupt plan, a draft, plan holds, plan order for every linked item, disabled Low skip, a missing Claude review, a red Required / CI, readiness and the policy switch each refuse; absent plan and Low tier merge directly', () => {
   const lowGreen = {
     parent: (data: Json) => { issueNode(data, 1479).labels.nodes.push({ name: 'tier:low' }); },
     pulls: (data: Json) => {
@@ -3442,12 +3500,16 @@ test('board merge: no plan, a draft, plan holds, plan order for every linked ite
     mergeReason({ order: [1475, 1479, 1476], pulls: (data) => { data.repository.pr1491.body += '\nRefs #1476\n'; } }),
     mergeReason({ order: [1476, 1475], pulls: (data) => { data.repository.pr1491.body += '\nRefs #1476\n'; } }),
     mergeReason({ order: [1479] }),
-    mergeReason({ ...lowGreen, order: [1479, 1475] }, {}, 1494),
+    mergeReason({ ...lowGreen, order: [1479, 1475] }, { ready: [1494], autopilot: { low_tier_skip: false } }, 1494),
     mergeReason({ dual: true }),
     mergeReason({ pulls: (data) => { for (const check of data.repository.pr1491.commits.nodes[0].commit.statusCheckRollup.contexts.nodes) if (check.name === 'Required / CI') check.conclusion = 'FAILURE'; } }),
     mergeReason({}, { ready: [] }),
     mergeReason({}, { policy: POLICY_ABSENT }),
   ]).toEqual(['plan_unavailable', 'draft', 'plan_hold', 'merge_order', 'merge_order', 'merge_order', 'not_in_merge_order', 'not_accepted', 'not_accepted', 'required_check', 'not_ready', 'acceptance_merge_off']);
+  // A Low PR merges directly via tier_low outside auto-pilot too once ready and green.
+  expect(mergeReason({ ...lowGreen, order: [1479, 1475] }, { ready: [1494] }, 1494)).toBe('eligible');
+  // An absent plan on a >2-child parent merges cleanly in blocked-by order.
+  expect(mergeReason({ parent: (data) => { data.repository.issue.comments.nodes = data.repository.issue.comments.nodes.filter((node: Json) => !node.body.startsWith('repo-harness plan')); } })).toBe('eligible');
   // An issue without a tier label takes the Medium rule: one claimed different-family PASS accepts it (#3885).
   expect(mergeReason({ parent: (data) => { issueNode(data, 1475).labels.nodes = []; } })).toBe('eligible');
   // A PR whose items span two plan units can never see the earlier unit closed first; a linked issue outside the board fails closed.
@@ -3491,7 +3553,7 @@ test('board merge: no plan, a draft, plan holds, plan order for every linked ite
     .toMatchObject({ reason: 'merge_order', detail: 'blocker #1479 is closed only by this PR; split the PR' });
   // A bundle that closes its own blocker passes the order; #1479 has no tier label, so the Medium rule accepts it on one PASS (#3885).
   expect(decision({ parent: (data) => { planless('OPEN')(data); bundleClaims('feat/1475-hc-transport')(data); }, pulls: closesBoth })).toEqual({ pr: 1491, eligible: true });
-  // The Low PR is accepted on the provisional tier_low path, which an unattended merge does not take.
+  // A Low PR is accepted via tier_low both outside and inside auto-pilot.
   expect(replay(mergeReplay({ ...lowGreen, order: [1479, 1475] })).pull_requests.find(pr => pr.number === 1494)!.acceptance).toMatchObject({ status: 'accepted', via: 'tier_low' });
 });
 
@@ -4226,8 +4288,11 @@ test('rules A12 to A18 fire past their threshold with their message, not at it, 
   expect(messages(held(red))).toEqual([]);
   const blocked = (board: BoardV1) => item({ claim_status: { status_kind: 'observed', url, created_at: at(A17_BLOCKED_MS + MIN), status: 'blocked', pr: null, head_sha: null } }, board);
   expect(messages(blocked({ ...base, plan: { ...plan, block: { ...block, holds: [{ issue: 1477, reason: 'held' }] } } }))).toEqual([]);
-  // An unread input is listed as unevaluated and never fires.
-  expect(skipped(blocked({ ...base, plan: { status: 'absent', truncated: false } }))).toEqual([['A17', 'plan_absent', '#1477']]);
+  // An absent non-truncated plan has no holds so A17 still fires (and R1 skips as plan_absent); truncated or unavailable plans stay unevaluated.
+  expect(messages(blocked({ ...base, plan: { status: 'absent', truncated: false } }))).toEqual([`A17 #1477 claim status is blocked for 16 min (${url})`]);
+  expect(evaluateBoardAttention({ ...base, plan: { status: 'absent', truncated: false } }).unevaluated.filter(entry => entry.rule === 'R1')).toEqual([{ rule: 'R1', reason: 'plan_absent', subject: null }]);
+  expect(skipped(blocked({ ...base, plan: { status: 'absent', truncated: true } }))).toEqual([['A17', 'plan_absent', '#1477']]);
+  expect(skipped(blocked({ ...base, plan: { status: 'unavailable', comment_url: url, reason: 'bad plan' } }))).toEqual([['A17', 'plan_unavailable', '#1477']]);
   const truncated = item({ claim: { status: 'unknown' }, open_questions: { status: 'unknown' } });
   expect([messages(truncated), skipped(truncated)]).toEqual([[], [['A12', 'comments_truncated', '#1477'], ['A16', 'comments_truncated', '#1477']]]);
   expect(skipped({ ...base, execution: { status: 'observed', terminals: [terminal(null)] } })).toEqual([['A13', 'status_time_missing', 't1']]);
@@ -9160,10 +9225,11 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
   });
 });
 
-test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PRs and fails closed when unavailable (#3863)', () => {
+test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PRs and fails closed on high-risk paths when unavailable', () => {
   const green = { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } };
   const validPlanBlock = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476, 1479], holds: [], seat_limits: { worker: 4 } };
   const issueCalls: number[] = [];
+  const highRiskPath = 'deploy/sql/0001_init.sql';
   const input = replayInput({
     parent: (data) => {
       data.repository.issue.comments.nodes.push(comment(`repo-harness plan\n\n\`\`\`json\n${JSON.stringify(validPlanBlock)}\n\`\`\``, '2026-11-02T22:00:00Z'));
@@ -9188,18 +9254,14 @@ test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PR
       pr1494.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [green];
       pr1499.isDraft = false;
       pr1499.changedFiles = 1;
-      // 200 changed lines outside tests/ keep #1499 above the Low bound.
-      pr1499.files = { totalCount: 1, nodes: [{ path: 'src/effects/terminal/herdr-core.ts', additions: 200, deletions: 0 }] };
+      // High-list path keeps #1499 non-Low and unaccepted so collectBoard reads #1476's body.
+      pr1499.files = { totalCount: 1, nodes: [{ path: highRiskPath, additions: 20, deletions: 0 }] };
       pr1499.commits.nodes[0].commit.statusCheckRollup.contexts.nodes = [green];
       pr1499.comments.nodes = [];
     },
     owners: (results) => {
-      if (!results.some((entry: Json) => entry.path === 'src/effects/terminal/herdr-core.ts')) {
-        results.push({
-          path: 'src/effects/terminal/herdr-core.ts', matched: true, ambiguous: false,
-          stableId: 'component.task-agent-host.primary', kind: 'component', name: 'Task Agent Host',
-          owningCapabilityId: 'capability.runtime-harness.task-agent-host', source: { include: ['src/effects/terminal/**'] },
-        });
+      if (!results.some((entry: Json) => entry.path === highRiskPath)) {
+        results.push({ path: highRiskPath, matched: false, ambiguous: false, owningCapabilityId: null });
       }
     },
   });
@@ -9215,24 +9277,28 @@ test('collectBoard reads closed-issue bodies only for open non-Low unaccepted PR
   };
   const boardOk = collectBoard({
     ...input,
-    gh_runner: trackingGh(num => ({ status: 0, stdout: JSON.stringify({ number: num, body: '## Acceptance\n- Must pass.', labels: [] }) })),
+    gh_runner: trackingGh(num => ({ status: 0, stdout: JSON.stringify({ number: num, body: `## Do\nUpdate \`${highRiskPath}\`.\n## Acceptance\n- Must pass.`, labels: [] }) })),
   });
   // Only #1476 (closed by open non-Low unaccepted #1499) is read; accepted #1491 (#1475), Low #1494 (#1479), and merged #1462 (#1460) are skipped.
   expect(issueCalls).toEqual([1476]);
-  expect(boardOk.issue_bodies?.['1476']).toMatchObject({ status: 'observed', body: '## Acceptance\n- Must pass.' });
+  expect(boardOk.issue_bodies?.['1476']).toMatchObject({ status: 'observed', body: `## Do\nUpdate \`${highRiskPath}\`.\n## Acceptance\n- Must pass.` });
+  const commentsMap = new Map([[1499, { truncated: false, comments: [] }]]);
+  const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
+  // Missing ## Acceptance check does not block review when the high-risk path is named in the issue body.
+  expect(planReview({ board: boardOk, comments: commentsMap, gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
+    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'start' });
 
   const boardUnavailable = collectBoard({
     ...input,
     gh_runner: trackingGh(() => ({ status: 1, stdout: '', stderr: 'gh: HTTP 500' })),
   });
   expect(boardUnavailable.issue_bodies?.['1476']).toMatchObject({ status: 'unavailable' });
-  const commentsMap = new Map([[1499, { truncated: false, comments: [] }]]);
-  const gkRoute = { id: 'gatekeeper' as const, seat: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'codex' as const, model: 'gpt-6.2-sol' }, line: 'gatekeeper: gatekeeper (codex gpt-6.2-sol high)' };
+  // Unavailable linked issue body still fails closed with scope_growth when the PR touches a high-risk path.
   expect(planReview({ board: boardUnavailable, comments: commentsMap, gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
-    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
+    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 });
 
-test('101-file PR paginates files + additions in both manual and auto-pilot modes and fails closed on page-2 read failure (#3864)', () => {
+test('101-file PR paginates files + additions in both manual and auto-pilot modes, allows ordinary cross-module edits, and fails closed on page-2 high-risk paths, page-2 read failure, or invalid review.i3_paths', () => {
   const green = { name: 'Required / CI', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: '2026-11-02T21:30:00Z', detailsUrl: null, startedAt: null, checkSuite: { workflowRun: null } };
   const validPlanBlock = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475, 1476, 1479], holds: [], seat_limits: { worker: 4 } };
   const filler = Array.from({ length: 100 }, (_, i) => `src/core/board/filler-${i}.ts`);
@@ -9302,7 +9368,11 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
         gatekeeper: gkRoute,
         reviewer: DEFAULT_SEATS_CONFIG.reviewer,
       }).find(entry => entry.pr === 1491)!;
-      expect(decision).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+      expect(decision).toMatchObject(
+        tailPath === highRiskPage2File
+          ? { action: 'skip', reason: 'scope_growth' }
+          : { action: 'skip', reason: 'accepted' },
+      );
     }
 
     const { input: failedInput, all101 } = build101Input(page2File, autopilot);
@@ -9329,11 +9399,11 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
     }).find(entry => entry.pr === 1491)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
   }
 
-  const invalidPolicy: GhAnswer = {
+  const invalidI3Policy: GhAnswer = {
     status: 0,
-    stdout: JSON.stringify({ type: 'file', path: '.ai/harness/policy.json', encoding: 'base64', content: Buffer.from('{"review":{"scope_line_limit":0}}').toString('base64') }),
+    stdout: JSON.stringify({ type: 'file', path: '.ai/harness/policy.json', encoding: 'base64', content: Buffer.from('{"review":{"i3_paths":["../escape"]}}').toString('base64') }),
   };
-  const { input: invalidPolicyInput, all101: files101 } = build101Input('src/core/board/in-module-101.ts', undefined, invalidPolicy);
+  const { input: invalidPolicyInput, all101: files101 } = build101Input('src/core/board/in-module-101.ts', undefined, invalidI3Policy);
   const invalidBaseGh = invalidPolicyInput.gh_runner!;
   const invalidPolicyBoard = collectBoard({
     ...invalidPolicyInput,
@@ -9347,7 +9417,7 @@ test('101-file PR paginates files + additions in both manual and auto-pilot mode
       };
     },
   });
-  expect(invalidPolicyBoard.review_scope_line_limit).toBeNull();
+  expect(invalidPolicyBoard.review_i3_paths).toBeNull();
   expect(planReview({
     board: invalidPolicyBoard,
     comments: new Map([[1491, { truncated: false, comments: [] }]]),
@@ -9429,9 +9499,12 @@ test('collectBoard uses REST rename sources in manual mode, preserves null on fi
   expect(allowedRefsBoard.issue_bodies?.['1474']).toBeUndefined();
   expect(planReview({ board: allowedRefsBoard, comments: new Map([[1499, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
     .find(entry => entry.pr === 1499)).toMatchObject({ action: 'start' });
-  const overLimitRefsBoard = collectBoard(refsInput('## Do\nModify `src/core/board/review.ts`.', 'src/core/board/review.ts', 1501));
-  expect(planReview({ board: overLimitRefsBoard, comments: new Map([[1499, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
+  const unlistedHighRiskRefsBoard = collectBoard(refsInput('## Do\nModify `src/core/board/review.ts`.', source, 5));
+  expect(planReview({ board: unlistedHighRiskRefsBoard, comments: new Map([[1499, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
     .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  const largeOrdinaryRefsBoard = collectBoard(refsInput('## Do\nModify `src/core/board/review.ts`.', 'src/core/board/review.ts', 1501));
+  expect(planReview({ board: largeOrdinaryRefsBoard, comments: new Map([[1499, { truncated: false, comments: [] }]]), gatekeeper: gkRoute, reviewer: DEFAULT_SEATS_CONFIG.reviewer })
+    .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'accepted' });
 });
 
 test('attention engine tick: auto-pilot on merges one eligible PR with integration log, closeout, reap and pointer notice, relays FAIL and red CI to ready workers, and marks eligible drafts ready (#3901)', async () => {

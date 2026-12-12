@@ -27,9 +27,9 @@ This is the root routing contract for Claude Code, Codex, Gemini, and Pi. Load t
 - Never satisfy a requirement with a substitute that only looks compliant; say what cannot be done and flag the deviation in the PR.
 
 ## Testing
-- Run the repository type check and the affected tests once after the implementation is stable.
+- Run required checks once on the stable change. Use the project's documented typecheck and affected tests for code. For prose only, check the changed documents. Keep all mandatory checks.
 - Prefer a focused failing regression before a bug fix. For other work, select tests by observable risk and owning runtime boundary, including error and recovery paths.
-- Use `bun run test:files <affected tests> --timeout 60000 --max-concurrency 1`; extend existing coverage before creating a new test file.
+- Use this project's test runner. Extend existing coverage before creating a new test file. Leave full suites to CI unless the project or task requires a local run.
 - Report added test lines, added product lines and added test files in the PR as data; the report blocks no merge.
 - Never modify or delete a test assertion to make a test pass; justify every necessary test change item by item in the PR.
 - Report failed, timed-out, incomplete or omitted coverage explicitly; do not manufacture receipts.

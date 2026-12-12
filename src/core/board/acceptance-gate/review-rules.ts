@@ -1,4 +1,3 @@
-import { PROJECTION_WRITER_DEFAULT_BRANCH } from 'archctx-contracts';
 import { documentationOnly, isArchitectureDecisionPath } from '../../ci/documentation-path';
 import { modelFamily } from '../../review/model-family';
 import { AUTOPILOT_OWNER_PARK_PATHS, matchedOwnerParkPaths, type AutopilotMergeGateV1 } from '../autopilot';
@@ -34,6 +33,7 @@ import {
   type BoardAcceptanceV1,
   type BoardGatekeeperReviewV1,
   type BoardPullRequestTierEvidenceV1,
+  type BoardPullRequestV1,
   type BoardRequiredCheckV1,
   type BoardRequiredContextsV1,
   type BoardReviewEvidenceV1,
@@ -606,7 +606,7 @@ export function acceptance(
   check: BoardRequiredCheckV1,
   closedTiers: readonly (BoardTier | null)[],
   rule: ReviewRule,
-  verified = false,
+  _verified = false,
   fixDeltaFiles?: FixDeltaInputV1,
   carryOptions: Omit<CarryOptionsV1, 'differentFamilyOnly'> = {},
 ): BoardAcceptanceV1 {
@@ -669,35 +669,48 @@ export function acceptance(
     }
   }
   if (records.length === 0 && read.comments.truncated) return { status: 'unknown', reason: 'comments_truncated', evidence_url: null };
-  // A Low pull request has no accept seat (`agentic-development-flow.md`, Review by risk).
-  const skipAllowed = rule === 'verified_low' ? verified && !failed && !read.comments.truncated : rule === 'none';
-  if (skipAllowed && check.status === 'success' && closedTiers.length > 0 && closedTiers.every(tier => tier === 'low')) {
+  // A Low pull request takes no accept seat: green Required / CI without an unresolved FAIL or truncated comments accepts it.
+  const skipAllowed = rule === 'none' && !failed && !read.comments.truncated;
+  const lowEligible = read.state === 'open'
+    ? closedTiers.every(tier => tier !== 'high' && tier !== 'medium')
+    : closedTiers.length > 0 && closedTiers.every(tier => tier === 'low');
+  if (skipAllowed && check.status === 'success' && lowEligible) {
     return { status: 'accepted', via: 'tier_low', accepted_at: check.completed_at, evidence_url: read.url };
   }
   return { status: 'not_accepted' };
 }
 
-export type ReviewRule = 'dual' | 'medium' | 'none' | 'verified_low';
+export type ReviewRule = 'dual' | 'medium' | 'none';
 
 /**
- * `dual`: two reviews of the head, one different-family, only when `dualReview` holds (#3885). Every other tier, the High tier and an
- * unknown tier included, takes the Medium rule: one different-family review. A Low tier takes no review seat: `none` outside auto-pilot,
- * `verified_low` under auto-pilot with the Low skip, and the Medium rule under auto-pilot without it.
+ * `dual`: two reviews of the head, one different-family, only when `dualReview` holds (#3885). Every other non-Low tier
+ * (`high`, `medium`, or `null`) takes the Medium rule: one different-family review. A Low tier takes no review seat (`none`)
+ * both outside and under auto-pilot unless `autopilot.low_tier_skip === false` explicitly requires single review (`medium`).
  */
 export function reviewRule(read: Pick<BoardPullRequestReadV1, 'state'>, tier: BoardTier | null, dual: boolean, autopilot?: AutopilotMergeGateV1): ReviewRule {
   if (read.state !== 'open') return 'none';
   if (dual) return 'dual';
   if (tier !== 'low') return 'medium';
-  if (autopilot === undefined) return 'none';
-  return autopilot.low_tier_skip ? 'verified_low' : 'medium';
+  return autopilot?.low_tier_skip === false ? 'medium' : 'none';
 }
 
-/** The Low bound of a fix in added plus deleted lines outside `tests/` (`agentic-development-flow.md`, Review by risk). */
-const LOW_FIX_MAX_LINES = 50;
+/** Single-authority review rule for a projected board PR. An unresolved FAIL never skips review. */
+export function boardPullRequestReviewRule(
+  pr: Pick<BoardPullRequestV1, 'state' | 'tier' | 'dual_review' | 'review_fail'>,
+  autopilot?: AutopilotMergeGateV1,
+): ReviewRule {
+  if (pr.state !== 'open') return 'none';
+  if (pr.dual_review) return 'dual';
+  if (pr.review_fail !== null) return 'medium';
+  return reviewRule(pr, pr.tier, pr.dual_review, autopilot);
+}
 
-/** Docs only (outside `docs/adr/`, which holds a Medium floor in `effectiveTier`), tests only and the projection pull request are Low at any size; every other change is a fix that the size bound applies to. */
-function sizeExempt(read: BoardPullRequestReadV1, files: readonly string[]): boolean {
-  return read.head_ref === PROJECTION_WRITER_DEFAULT_BRANCH || documentationOnly(files) || files.every(path => path.startsWith('tests/'));
+/** Single-authority predicate for whether a projected open PR may use the `tier_low` skip path. */
+export function isLowTierSkipAllowed(
+  pr: Pick<BoardPullRequestV1, 'state' | 'tier' | 'dual_review' | 'review_fail'>,
+  autopilot?: AutopilotMergeGateV1,
+): boolean {
+  return pr.state === 'open' && boardPullRequestReviewRule(pr, autopilot) === 'none';
 }
 
 
@@ -764,12 +777,11 @@ function blockingReview(read: BoardPullRequestReadV1): boolean {
 /**
  * The one effective tier of a pull request. High, whatever the labels say: a changed path, or the source of a renamed path, on the
  * I1/I2 High-list signals, on a path-visible change hazard (`.github/**`, except a file that the workflow edit allowlist cleared) or
- * on an I3 glob, or incomplete evidence (`observedPaths`). A path under `docs/adr/` (`isArchitectureDecisionPath`), any other
- * High-list hit, an auto-pilot owner-park path, or a cleared workflow edit, sets at least Medium; R3 and R5 name the labels to fix.
- * Otherwise null unless every linked issue (the parent excluded) is on the board with a tier label. Then the diff sets the floor
- * and a `tier:high` label raises it (#3887): docs only (outside `docs/adr/`), tests only, the projection pull request, or a fix of
- * at most 50 changed lines outside `tests/` is Low; a fix of unknown size is Medium, and so is an open pull request with a blocking
- * review (`blockingReview`). The tier selects the Low skip; `dualReview` selects two reviews.
+ * on an I3 glob, or incomplete evidence (`observedPaths`). Otherwise null when no issue is linked or any linked issue (the parent
+ * excluded) is outside the board. Any on-board linked `tier:high` issue raises the tier to High. A path under `docs/adr/`
+ * (`isArchitectureDecisionPath`), any other High-list hit, a cleared workflow edit, an auto-pilot owner-park path, or an open PR
+ * with an unresolved blocking review (`blockingReview`) sets Medium. Every other on-board change is Low regardless of line count or
+ * omitted `tier:` labels. The tier selects the Low skip; `dualReview` selects two reviews.
  */
 export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly number[], refs: readonly number[], parent: BoardParentReadV1, tiers: ReadonlyMap<number, BoardTier | null>, evidence: BoardReviewEvidenceV1): BoardTier | null {
   const observed = observedPaths(read, evidence);
@@ -777,12 +789,11 @@ export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly num
   const { paths, i3, diff } = observed;
   if (pathHighTierHits(paths, i3, diff.cleared_paths).length > 0) return 'high';
   const linked = [...new Set([...closes, ...refs])].filter(number => !isParentLink({ number: parent.parent.number, repository: parent.parent_repository }, number));
-  const known = linked.map(number => tiers.get(number) ?? null);
-  if (linked.length === 0 || known.includes(null)) return null;
-  if (known.includes('high')) return 'high';
+  if (linked.length === 0 || linked.some(number => !tiers.has(number))) return null;
+  if (linked.some(number => tiers.get(number) === 'high')) return 'high';
   if (paths.some(isArchitectureDecisionPath) || pathHighHits(paths).length > 0 || diff.cleared_paths.length > 0 || matchedOwnerParkPaths(paths, [...AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain, ...AUTOPILOT_OWNER_PARK_PATHS.deployment_request]).length > 0) return 'medium';
   if (blockingReview(read)) return 'medium';
-  return sizeExempt(read, paths) || (read.non_test_changed_lines !== null && read.non_test_changed_lines <= LOW_FIX_MAX_LINES) ? 'low' : 'medium';
+  return 'low';
 }
 
 /**

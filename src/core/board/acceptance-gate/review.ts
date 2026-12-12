@@ -9,13 +9,13 @@ import {
   claimedRows,
   resolvedFail,
 } from './review-acceptance-predicates';
-import { checkAcceptanceChecklist, checkScopeGrowth, reviewGateSkip, type ReviewSkipReason } from './review-gate';
+import { checkScopeGrowth, reviewGateSkip, type ReviewSkipReason } from './review-gate';
 import { reviewInputRelativePath, type ReviewOpenThreadsStateV1 } from './review-input';
 import {
   acceptanceRowSeat,
+  boardPullRequestReviewRule,
   carriedPassContext,
   gatekeeperReviewEvidence,
-  reviewRule,
   round3DualFixCheckContext,
   round3FixCheckContext,
   REVIEW_START_HEADER,
@@ -339,9 +339,9 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const skip = (reason: ReviewSkipReason, detail: string): ReviewDecisionV1 => ({ pr: pr.number, action: 'skip', reason, detail });
     const gated = reviewGateSkip(board, pr);
     if (gated !== null) return skip(gated.reason, gated.detail);
-    // Dual sign-off uses both seats only for an I1/I2, I3 or incomplete-evidence head; every other head takes one cross-family seat.
-    const rule = reviewRule(pr, pr.tier, pr.dual_review, board.autopilot);
-    if (rule === 'none' || rule === 'verified_low') return skip('accepted', 'a Low pull request takes no review seat');
+    // Dual sign-off uses both seats only for an I1/I2, I3 or incomplete-evidence head; every other non-Low head takes one cross-family seat.
+    const rule = boardPullRequestReviewRule(pr, board.autopilot);
+    if (rule === 'none') return skip('accepted', 'a Low pull request takes no review seat');
     const tier = rule === 'dual' ? 'high' : 'medium';
     if (tier === 'medium' && pr.writer_family === null) return skip('writer_family_unknown', 'no writer claim of the head branch has a Model line with a known family, so no seat is sure to be the other family');
     const page = input.comments.get(pr.number);
@@ -357,8 +357,6 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     if (round === 3 && (pr.review_fail !== null || hasBlockingRound3Fail(page, pr.head_sha))) {
       return skip('review_round_cap', `${pr.head_sha} already has a blocking round-3 FAIL; close/narrow and redispatch`);
     }
-    const checklistSkip = checkAcceptanceChecklist(board, pr);
-    if (checklistSkip !== null) return skip(checklistSkip.reason, checklistSkip.detail);
     const scopeSkip = checkScopeGrowth(board, pr, page);
     if (scopeSkip !== null) return skip(scopeSkip.reason, scopeSkip.detail);
     const reviewerSeat = input.reviewer ?? DEFAULT_SEATS_CONFIG.reviewer;

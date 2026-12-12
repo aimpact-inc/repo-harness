@@ -1,104 +1,50 @@
-# Replan
+# Replan (optional, large multi-PR batches)
 
-A replan is a fresh look at the whole board of one parent issue. The
-orchestrator asks its advisor for a proposal. The advisor reads the board
-and returns one proposal. The orchestrator decides each row and writes the
-result to the board. Replan requires the local Herdr `advisor` seat (`hc
-send`, `remote_only` on the `cloud` install profile); a `gh`-only coordinator
-hands off replans to the local host (`coordinator-gh.md`). This file is the
-only authority for replan. Other files link it and do not restate it.
+A replan refreshes the board of a large multi-PR parent issue when an `advisor` seat is active. The orchestrator asks the advisor for a read-only proposal, then decides each row and updates the board. Replan requires a local Herdr `advisor` seat (`remote_only` on `cloud`). This file is the single authority for replan.
 
-The advisor is the long-lived hc terminal in the pane beside the orchestrator
-([Issue-flow topology](https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/herdr-notify.md#issue-flow-topology)).
-It holds no claim role. With `gh` granted, it may write to GitHub only with
-`gh issue comment`, `gh pr comment` (ending each comment with `Seat: advisor
-<hc address>`), and `gh issue create`; an owner decision it logs still reaches
-the orchestrator locally (a comment never starts an action). It does not
-commit, push, merge, close or reopen, label, edit issue or PR bodies, review,
-release, decide, or message a worker. Its other duties are in `advisor.md`.
+The advisor holds no claim role (`advisor.md`). With `gh` granted, it writes to GitHub only with `rh board post advisor-plan`, `rh board post decision`, `rh board post hold`, `rh board post release-set-go`, and `gh issue create` (raw `gh issue comment`, `gh pr comment`, and `gh api` are denied); it does not commit, push, merge, label, edit issue/PR bodies, review, release, decide, or message workers.
 
 ## 1. Triggers
 
-Ask for a replan when any one of these is true:
+Request a replan when an advisor is active and any holds:
 
 - The owner asks for one.
-- At least 3 open issues or PRs are not in the parent's latest `plan`.
-- A claim shows no `issue claim status` for one working session.
-- One PR still has a blocking finding after review round 2
-  (`acceptor.md` §2.2).
-- The lowest unmerged PR in the merge order is blocked.
-- The triage queue (`orchestrator.md` §8.1) holds more P1 and P2 items
-  than active writer seats.
-- No PR merged to main for 4 hours while the plan block's merge order holds
-  an accepted PR or a PR that is ready for review.
-
-The orchestrator itself cannot see the last trigger when it is stuck: an
-idle session runs no tool, so a hook in that session never fires. The
-detection is a scheduled check outside the session. The check sends an
-`[rh-notice] replan #<parent>` message to the orchestrator, and the notice
-enters the triage queue (`orchestrator.md` §8.1) as P1, like a stalled
-worker. The advisor's scheduled review (`advisor.md` §2) is this check.
+- Three or more open issues or PRs fall outside the parent's latest `plan`.
+- A claim has no `issue claim status` for one working session, or the lowest unmerged PR in `merge_order` is blocked.
+- A PR still has a blocking finding after its round-3 fix check, or loses round-3 eligibility (`acceptor.md` §2.2).
+- No PR merged for 4 hours while ready/accepted PRs sit in `merge_order` (detected externally by `advisor.md` §2 via `[rh-notice] replan #<parent>`).
 
 ## 2. Request (orchestrator → advisor)
 
-Send the request through the host channel, for example
-`hc send <advisor terminal> <text>`. The request holds links only:
+Send links only via `hc send <advisor terminal> <text>` (the advisor reads GitHub directly):
 
 ```text
 replan request
 Parent: <parent issue URL>
 Main: <current main SHA>
 Plan: <URL of the latest plan comment, or the parent body>
-Trigger: <the trigger from §1>
+Trigger: <trigger from §1>
 Question: <what the orchestrator wants decided>
-Proposal: <file path in the orchestrator's scratch space>
+Proposal: <scratch file path>
 ```
-
-The advisor reads the board itself with `gh` and `git`, read-only. No
-copy of board state goes into the request, so no second version of the
-board exists.
 
 ## 3. Proposal (advisor → orchestrator)
 
-The advisor writes one file at the `Proposal:` path. The file is in the
-orchestrator's scratch space, never in the repository. Each row gives a
-recommendation, not a decision. Every row cites evidence: a file:line, a
-comment URL, a PR URL or a CI run.
+Write one scratch file at `Proposal:` (never in the repository) citing evidence (file/symbol, comment URL, PR URL, or CI run) in five sections:
 
-The file has these sections, in this order:
+1. **Staleness map:** table `| Item | Recommendation (valid, fix body, close, duplicate of #m, blocked by #m, owner hold) | Evidence |`.
+2. **Edges:** blocked-by links and file-overlap edges (overlapping writers cannot run in parallel).
+3. **Lanes and merge order:** parallel lanes and proposed `merge_order` (`coordinator-gh.md` §9.2).
+4. **Claim changes:** stalled claims to release/reassign with last status URL and branch head.
+5. **Owner questions:** strictly `I1`/`I2`, release/deployment, or explicit product choices.
 
-1. **Staleness map.** One row for each open issue and PR under the parent:
-
-   | Item | Recommendation | Evidence |
-   |---|---|---|
-   | `#<n>` | `valid`, `fix body`, `close`, `duplicate of #<m>`, `blocked by #<m>` or `owner hold` | `<file:line or URL>` |
-
-2. **Edges.** The blocked-by edges and the file-overlap
-   edges between open items. Two items that write one file cannot run in
-   parallel.
-3. **Lanes and merge order.** The proposed parallel lanes and the merge
-   order (`coordinator-gh.md` §9.2).
-4. **Claim changes.** Each claim to reassign or release, with the evidence
-   of a stall: the last `issue claim status` URL and the branch head.
-5. **Owner questions.** The decisions that only the owner can make.
-
-When the file is complete, the advisor sends
-`[rh-notice] replan #<parent> <proposal path>` to the orchestrator. The
-notice enters the triage queue (`orchestrator.md` §8.1).
+Notify the orchestrator with `[rh-notice] replan #<parent> <proposal path>`.
 
 ## 4. Decision (orchestrator)
 
-The orchestrator accepts, changes or rejects each row. The proposal file
-is input only. The board holds the result:
+Accept, modify, or reject each row and record the result on the board:
 
-- Post a `decision` comment on the parent for the decisions, with the
-  reason for each changed or rejected row.
-- Post a new `plan` on the parent that supersedes the previous plan.
-- Fix an issue body with a `scope change`. Close a stale or duplicate
-  issue with a comment that links the decision.
-- Ask the owner each owner question. An owner answer becomes a board rule
-  only through the orchestrator's `decision` or `scope change`.
-- Move a claim role only by the handoff rules in `board.md`. A replan does not
-  release a claim by itself.
-
-After the decision, the orchestrator deletes the proposal file.
+- Post a `decision` comment on the parent noting changed/rejected rows.
+- Post a superseding `plan` comment (`rh board post plan`) if the batch uses a plan block.
+- Apply `scope change` edits, close duplicates/stale issues with a decision link, and move claims only via `board.md` handoff rules.
+- Ask the owner only owner-level questions; delete the scratch proposal file afterward.

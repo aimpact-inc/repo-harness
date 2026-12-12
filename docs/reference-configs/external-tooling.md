@@ -1136,12 +1136,12 @@ can still publish the unaffected targets, the run result is `published` with
 `projectionStatus: "applied-partial"`; the blocked targets keep their committed
 bytes. Treat both results as incomplete. Nothing unproven is published, and the
 model still needs the missing proof. Add it in a model PR; start from
-`rh arch debt --json`. The owner's GO to merge the rolling PR
-is the acceptance. repo-harness keeps no separate accept step. The rolling PR
-body records `Base: main at <sha>`. The Bot merges the rolling PR only with the
-owner's GO for its reviewed head, green checks, a passing
-`rh arch projection verify-pr --base origin/main --json`, and
-`gh pr merge <rolling-pr> --squash --match-head-commit <reviewed-sha>`.
+`rh arch debt --json`. The rolling PR (`archctx/projection`) merges on green CI
+when `publication.acceptance_merge` is `on` (via `rh publication merge`;
+otherwise the owner merges). Its merge is the acceptance, and repo-harness keeps
+no separate accept step. The rolling PR body records `Base: main at <sha>`.
+`rh arch projection verify-pr --base origin/main --json` verifies that generated
+regions match.
 `humanEditedPaths` in the `verify-pr` result means changes to human-owned text,
 not hand edits inside generated regions.
 Service installation and activation are operator steps, not package-install effects.

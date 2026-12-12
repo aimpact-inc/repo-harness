@@ -20,8 +20,9 @@ component. None of them may be invented during implementation.
    evidence or an explicit product decision; a blank is unresolved authority.
 4. Express the frozen decisions as positive, negative/non-goal, and failure
    Given/When/Then scenarios.
-5. Get explicit human confirmation with the rest of the design brief before a
-   frontend Sprint or contract executes.
+5. Get explicit human confirmation with the rest of the design brief only when
+   the task explicitly requests design approval; this guard is not an automatic
+   workflow gate.
 
 ## Authority Chain
 
