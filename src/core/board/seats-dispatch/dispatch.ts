@@ -1,6 +1,6 @@
-import { ISSUE_FLOW_LIVE_WORKER_LIMIT, isBusyWorkerStatus, parentWorkerCounts } from './desk';
+import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT, isBusyWorkerStatus, parentWorkerCounts } from './desk';
 import { readParkedItem } from '../merge-hold';
-import { PlanBlockError, boardPlanBlock, canonicalSubjectKey, decodePlanBlock, parsePlanEntrySubject, planOrderUnits, type PlanBlockV3 } from '../plan-block';
+import { PLAN_BLOCK_KIND, PLAN_BLOCK_PROTOCOL, PlanBlockError, boardPlanBlock, canonicalSubjectKey, decodePlanBlock, parsePlanEntrySubject, planOrderUnits, type PlanBlockV3 } from '../plan-block';
 import { activeCloudIssueClaim } from '../protocol-comments';
 import type { QuotaAccount } from './quota';
 import { tierOf, type BoardTier } from '../tier';
@@ -80,9 +80,24 @@ export interface DispatchPlanV1 {
   readonly decisions: readonly DispatchDecisionV1[];
 }
 
-function planCommentOf(parent: BoardParentReadV1): { readonly comment: BoardCommentV1; readonly plan: PlanBlockV3 } {
+function planCommentOf(parent: BoardParentReadV1): { readonly comment: BoardCommentV1 | null; readonly plan: PlanBlockV3 } {
   const comment = newestProtocolComment(parent.parent.comments, PLAN_HEADER);
-  if (comment === null) throw new DispatchError(`#${parent.parent.number} has no plan comment${parent.parent.comments.truncated ? ' in the comments that were read' : ''}`);
+  if (comment === null) {
+    if (parent.parent.comments.truncated) {
+      throw new DispatchError(`#${parent.parent.number} has no plan comment in the comments that were read`);
+    }
+    const mergeOrder = Object.freeze([...new Set(parent.sub_issues.map(issue => issue.number))].sort((a, b) => a - b));
+    return {
+      comment: null,
+      plan: Object.freeze({
+        protocol: PLAN_BLOCK_PROTOCOL,
+        kind: PLAN_BLOCK_KIND,
+        merge_order: mergeOrder,
+        holds: Object.freeze([]),
+        seat_limits: Object.freeze({ worker: ISSUE_FLOW_WORKER_LIMIT }),
+      }),
+    };
+  }
   try {
     const repository = parent.repository.name_with_owner;
     return { comment, plan: boardPlanBlock(decodePlanBlock(comment.body), parent.parent_repository ?? repository, repository) };
@@ -234,23 +249,29 @@ type CheckedMember =
   | { readonly number: number; readonly failure: Failure }
   | { readonly number: number; readonly issue: BoardSubIssueReadV1; readonly kind: RoutingClass };
 
-/** The tier guard of a bundle unit: every member has one tier label, and High never shares a unit with a lower tier. */
+/** The tier guard of a bundle unit: every present tier label is valid, unlabeled defaults to low, and High never shares a unit with a lower tier. */
 function unitTierFailure(members: readonly { readonly issue: BoardSubIssueReadV1 }[]): Failure | null {
-  const tiers: { readonly number: number; readonly tier: string }[] = [];
+  const tiers: { readonly number: number; readonly tier: BoardTier; readonly labeled: boolean }[] = [];
   for (const { issue } of members) {
-    let tier: string | null;
+    const unknown = issue.labels.filter(label => label.startsWith('tier:') && label !== 'tier:low' && label !== 'tier:medium' && label !== 'tier:high');
+    if (unknown.length > 0) {
+      return { reason: 'tier_invalid', detail: `#${issue.number}: unknown tier label ${unknown.join(', ')}` };
+    }
+    let tier: BoardTier | null;
     try {
       tier = tierOf(issue.labels);
     } catch (error) {
       return { reason: 'tier_invalid', detail: `#${issue.number}: ${(error as Error).message}` };
     }
-    if (tier === null) return { reason: 'tier_invalid', detail: `#${issue.number} has no tier label` };
-    tiers.push({ number: issue.number, tier });
+    tiers.push({ number: issue.number, tier: tier ?? 'low', labeled: tier !== null });
   }
   const high = tiers.find(entry => entry.tier === 'high');
   const lower = tiers.find(entry => entry.tier !== 'high');
   return high !== undefined && lower !== undefined
-    ? { reason: 'tier_mixed', detail: `#${high.number} is tier:high and #${lower.number} is tier:${lower.tier}; a High unit holds only High issues` }
+    ? {
+      reason: 'tier_mixed',
+      detail: `#${high.number} is tier:high and #${lower.number} is ${lower.labeled ? `tier:${lower.tier}` : 'unlabeled (low)'}; a High unit holds only High issues`,
+    }
     : null;
 }
 
@@ -326,7 +347,7 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
     );
     if (match === undefined) throw new DispatchError(NOT_A_PLAN_UNIT);
     selected = [match.unit];
-  } else {
+  } else if (planComment !== null) {
     const advisorPlan = selectActiveAdvisorPlan(comments, planComment);
     if (advisorPlan !== null) selected = orderPlannedByAdvisorPlan(planned, advisorPlan.block.ready_to_dispatch, issues);
   }
@@ -405,7 +426,10 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
       continue;
     }
     if (busy >= plan.seat_limits.worker) {
-      skipAll({ reason: 'over_limit', detail: `${busy} of ${plan.seat_limits.worker} busy worker seats run (plan limit)` });
+      skipAll({
+        reason: 'over_limit',
+        detail: `${busy} of ${plan.seat_limits.worker} busy worker seats run (${planComment === null ? 'default limit' : 'plan limit'})`,
+      });
       continue;
     }
     if (live >= ISSUE_FLOW_LIVE_WORKER_LIMIT) {
@@ -437,7 +461,7 @@ export function planDispatch(input: DispatchInputV1): DispatchPlanV1 {
   }
   return Object.freeze({
     plan,
-    plan_comment_url: planComment.url,
+    plan_comment_url: planComment?.url ?? null,
     bundle,
     units: Object.freeze(ready),
     live_workers: counts.live,

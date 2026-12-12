@@ -804,4 +804,74 @@ describe("repo-harness action command skills", () => {
     const templates = flat(readFileSync(join(SKILLS_ROOT, "repo-harness-issue-flow", "references", "templates.md"), "utf-8"));
     expect(templates).toContain("Adopts: <advisor-plan URL>");
   });
+
+  test("loosened issue-flow SOP and reference configs keep I1/I2/CI guardrails while retiring over-defensive gates", () => {
+    const flat = (text: string) => text.replace(/\s+/g, " ");
+    const triage = flat(readFileSync(join(COMMAND_ROOT, "repo-harness-check/references/review-comment-triage.md"), "utf-8"));
+    expect(triage).toContain("(`I1` credentials or secrets, `I2` irreversible deletion, or migrations)");
+    expect(triage).not.toContain("This reference adds privacy, billing");
+    expect(triage).not.toContain("A dismissal needs a learned pattern");
+    expect(triage).not.toContain("GitHub Issue Claims rule in root `AGENTS.md`");
+
+    const ship = flat(readCommand("repo-harness-ship"));
+    const shipWorker = flat(readFileSync(join(COMMAND_ROOT, "repo-harness-ship/references/worker.md"), "utf-8"));
+    expect(ship).toContain("skipped-range `tasks/lessons.md` watermark reset");
+    expect(ship).not.toContain("An internal `tasks/lessons.md` change also needs that GO");
+    expect(shipWorker).toContain("skipped-range `tasks/lessons.md` watermark reset");
+    expect(shipWorker).not.toContain("An external PR or a `tasks/lessons.md` change needs the owner's GO");
+
+    const archEv = flat(readFileSync(join(COMMAND_ROOT, "repo-harness-check/references/architecture-evidence.md"), "utf-8"));
+    const extTooling = flat(readFileSync(join(ROOT, "assets/reference-configs/external-tooling.md"), "utf-8"));
+    expect(archEv).not.toContain("waits for the owner's GO");
+    expect(archEv).toContain("merges on green CI");
+    expect(extTooling).not.toContain("owner's GO to merge the rolling PR");
+    expect(extTooling).toContain("The rolling PR (`archctx/projection`) merges on green CI");
+
+    const replan = flat(readReference("repo-harness-issue-flow", "replan.md"));
+    expect(replan).toContain("rh board post advisor-plan");
+    expect(replan).not.toContain("may write to GitHub only with `gh issue comment`");
+    expect(replan).toContain("round-3 fix check");
+
+    const boardRef = flat(readReference("repo-harness-issue-flow", "board.md"));
+    expect(boardRef).toContain("Only a dual head (I1/I2/I3) needs two reviews");
+    expect(boardRef).not.toContain("A High head needs two reviews");
+    expect(boardRef).not.toContain("plan_unavailable");
+
+    const worker = flat(readReference("repo-harness-issue-flow", "worker.md"));
+    const coordinatorGh = flat(readReference("repo-harness-issue-flow", "coordinator-gh.md"));
+    const orchestrator = flat(readReference("repo-harness-issue-flow", "orchestrator.md"));
+    const acceptor = flat(readReference("repo-harness-issue-flow", "acceptor.md"));
+    const templates = flat(readReference("repo-harness-issue-flow", "templates.md"));
+    expect(worker).toContain("Run targeted local verification (typecheck, build, and the acceptance or affected tests)");
+    expect(worker).toContain("repository-declared host-sensitive hazards");
+    expect(worker).toContain("On `verification_missing`");
+    expect(worker).toContain("Open ready by default (`gh pr create`)");
+    expect(coordinatorGh).toContain("never a blanket ban on local checks");
+    expect(coordinatorGh).not.toContain("plan_unavailable");
+    expect(orchestrator).toContain("autopilot_park_required");
+    expect(acceptor).toContain("of **any line count**");
+    expect(acceptor).toContain("Dual High (2 parallel reviews)");
+    expect(templates).not.toContain("at most 2 review rounds");
+    expect(templates).toContain("host-sensitive hazards to CI");
+
+    const flow = flat(readFileSync(join(ROOT, "assets/reference-configs/agentic-development-flow.md"), "utf-8"));
+    const globalRules = flat(readFileSync(join(ROOT, "assets/reference-configs/global-working-rules.md"), "utf-8"));
+    const overview = flat(readFileSync(join(ROOT, "assets/reference-configs/harness-overview.md"), "utf-8"));
+    const uxGuard = flat(readFileSync(join(ROOT, "assets/reference-configs/ux-feature-guard.md"), "utf-8"));
+    const issuePipe = flat(readFileSync(join(ROOT, "assets/reference-configs/issue-pipeline.md"), "utf-8"));
+    const rootContext = flat(readFileSync(join(ROOT, "assets/templates/root-context.md"), "utf-8"));
+    expect(flow).toContain("### When work stalls");
+    expect(flow).toContain("merge_outcome_unknown");
+    expect(flow).not.toContain("at most 50 changed lines");
+    expect(globalRules).not.toContain("Security stays with the owner: credentials, tokens and secrets; permissions");
+    expect(globalRules).toContain("list narrowed 2026-11-16");
+    expect(globalRules).toContain("After three failed fixes, stop that loop and report the evidence.");
+    expect(overview).not.toContain("sandbox grants and confirmation bypass");
+    expect(overview).toContain("High alone does not require two reviews.");
+    expect(uxGuard).not.toContain("before a frontend Sprint or contract executes");
+    expect(uxGuard).toContain("only when the task explicitly requests design approval");
+    expect(issuePipe).not.toContain("GitHub Issue Claims rule in root `AGENTS.md`");
+    expect(rootContext).not.toContain("bun run test:files");
+    expect(rootContext).toContain("Use this project's test runner.");
+  });
 });

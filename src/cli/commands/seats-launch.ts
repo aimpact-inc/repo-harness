@@ -61,6 +61,7 @@ import { collectSeatPoolSnapshot, enabledRuntimesOf, SeatsConfigurationError } f
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
 import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
 import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, installedPiProviderExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
+import { confirmCodexRestrictedFolderStartup, type CodexSeatStartupOptions } from '../../effects/board/seats-dispatch/codex-seat-startup';
 
 export type { SeatLaunchOverrideV1 };
 
@@ -381,6 +382,7 @@ export async function seatTabLaunch(
   providerUnavailable: (message: string) => Error,
   env: NodeJS.ProcessEnv = process.env,
   startupOptions?: PiSeatStartupOptions,
+  codexStartupOptions?: CodexSeatStartupOptions,
 ): Promise<{
   readonly launch: Omit<SeatLaunchResult, 'argv'> & { readonly argv?: readonly string[] }; readonly model: string | null;
   readonly modelField: string | null; readonly space: string; readonly placement: Record<string, unknown>;
@@ -393,15 +395,16 @@ export async function seatTabLaunch(
   const preferredTerminals = review && labels.repositoryId !== undefined
     ? reviewPreferredWorkers(labels, input.cwd, env)
     : undefined;
+  const launchedArgv = agy ? [...launch.argv, '-i', input.task]
+    : review ? jsonlReviewLaunchArgv(launch.argv, input.task)
+    : launch.argv;
   const { placement, tabName, space } = openSeatTab({
     ...(launch.tab === null ? {} : { name: launch.tab }),
     folder: input.cwd,
     focus: input.focus,
     ...(labels.repositoryId === undefined ? {} : { repositoryId: labels.repositoryId }),
     ...(preferredTerminals === undefined ? {} : { preferredTerminals }),
-    ...(agy ? { argv: [...launch.argv, '-i', input.task] }
-      : review ? { argv: jsonlReviewLaunchArgv(launch.argv, input.task) }
-      : { argv: launch.argv, task: input.task }),
+    ...(agy || review ? { argv: launchedArgv } : { argv: launchedArgv, task: input.task }),
   }, env, modelField, agy);
   if (launch.runtime === 'pi' && labels.repositoryId !== undefined) {
     const startup = await waitForPiSeatStartup({
@@ -420,6 +423,17 @@ export async function seatTabLaunch(
         terminal: startup.terminal!,
       }));
     }
+  }
+  if (launch.runtime === 'codex' && review && labels.repositoryId !== undefined) {
+    await confirmCodexRestrictedFolderStartup({
+      placement,
+      argv: launchedArgv,
+      expected: {
+        repository: labels.repositoryId,
+        seat: launch.seat,
+        ...(labels.pr === undefined ? {} : { pr: labels.pr }),
+      },
+    }, { env, ...codexStartupOptions });
   }
   const updatedLaunch = { ...launch, tab: tabName };
   const { argv: _argv, ...summary } = updatedLaunch;

@@ -1,145 +1,59 @@
-# GitHub events push
+# GitHub events push (optional, local host)
 
-A Cloudflare Worker receives the webhooks of one GitHub App, filters them in
-code and sends short bot events to the Bot routine webhook. The orchestrator
-then does not poll GitHub. An event is a notice: the Bot reads GitHub again
-for details. The orchestrator still reads the board at start; that read is the
-reconciliation. The Worker never writes to GitHub.
+A Cloudflare Worker receives GitHub App webhooks, filters them in code, and forwards short `repo-harness.bot-event/v1` notices to the Bot routine webhook so the orchestrator avoids polling. Events are wake notices only; always read GitHub for state. The Worker never writes to GitHub.
 
-## When to run
+`rh events install` is `remote_only` on the `cloud` install profile. Without it, a `gh`-only coordinator reads GitHub directly before each decision (`coordinator-gh.md` §8).
 
-`rh events install` is `remote_only` on the `cloud` install profile; run it on
-the local host. A `gh`-only coordinator reads GitHub directly before each
-decision (`coordinator-gh.md` §8).
+## Prerequisites
 
-Run `rh events install` once when the orchestrator starts to use
-pushed events. Run it again to change the Bot webhook, the orchestrator login
-or the App, or after an upgrade of repo-harness changes the Worker. Each run
-replaces the whole config and makes a new webhook secret.
+The owner prepares:
 
-## Before you run
+- A private ("Only on this account") GitHub App with an active placeholder webhook URL, read permissions (`Issues`, `Pull requests`, `Checks`, `Actions`, `Metadata`), and events (`Issues`, `Issue comment`, `Pull request`, `Pull request review`, `Pull request review comment`, `Check run`, `Workflow run`).
+- The App private key outside every repository (never copied).
+- `wrangler login` for the Cloudflare account, plus the Bot routine webhook URL and key (`docs/reference-configs/herdr-notify.md`).
+- A dedicated GitHub login for the orchestrator: the Worker drops deliveries from that login (case-insensitive) so the orchestrator does not wake itself.
 
-The owner prepares these items. The command does not create them.
-
-- A GitHub App that the owner owns, installable "Only on this account". The
-  Worker accepts every delivery that the App signs, so a public App lets
-  other accounts send events. Turn on its webhook (Active) with any
-  placeholder URL; the command sets the URL. Permissions (read): Issues, Pull
-  requests, Checks, Actions, Metadata. Events: Issues, Issue comment, Pull
-  request, Pull request review, Pull request review comment, Check run,
-  Workflow run. The command stops before any change when an event is
-  missing.
-- The App private key in a file outside every repository. The command reads
-  it to sign GitHub JWTs and never copies it.
-- `wrangler login` done for the Cloudflare account of the Worker.
-- The Bot routine webhook URL and key (`docs/reference-configs/herdr-notify.md`,
-  Bot routine webhook).
-- The GitHub login that the orchestrator posts as. The Worker drops issues,
-  comments and reviews from that login (any letter case). When the
-  orchestrator and the workers post as the same login, the Worker drops the
-  worker comments too. Give the orchestrator its own login.
-
-## Run
+## Install
 
 ```sh
 rh events install --app-id <id> --private-key <path> --orchestrator-login <login>
 ```
 
-The command asks for the missing values (input is hidden). It lists three
-steps and asks once. Each step needs the owner's approval:
+Each run replaces the config and rotates the webhook secret after owner approval for three steps: (1) deploy Worker/queue/KV to Cloudflare, (2) write Worker secrets, (3) set the App webhook URL and secret. Non-interactive bots run with `--non-interactive --yes` and `WEBHOOK_URL`/`WEBHOOK_KEY` in the environment (never pass `--webhook-key` in argv).
 
-1. Deploy the Worker to Cloudflare (production). It creates the queue and the
-   KV namespace when they are missing.
-2. Write the Worker secrets: the new webhook secret, the Bot webhook URL and
-   key (credentials).
-3. Set the App webhook URL and secret (repository permissions).
+Install the App on target repositories from the printed link. Configure the Bot routine webhook on the timer host to pipe verified `issue.opened`, `issue.ci_repair`, `issue.edited`, and `issue.labeled` envelopes on stdin to `rh board advisor-timer event --repo <checkout-path>`.
 
-A Bot runs it after the owner approves the three steps in chat:
-`--non-interactive --yes`, with `WEBHOOK_URL` and `WEBHOOK_KEY` in the
-environment. Do not put the key in `--webhook-key`: argv is visible to other
-processes.
-
-The output gives the Worker URL and the App installations. With no
-installation, install the App on each repository from the printed link.
-`rh events install` does not edit the Bot routine webhook receiver; configure
-the Bot routine webhook on the timer host (`docs/reference-configs/herdr-notify.md`,
-Bot routine webhook) to forward verified `issue.opened`, `issue.ci_repair`,
-`issue.edited`, and `issue.labeled` envelopes on stdin to
-`rh board advisor-timer event --repo <checkout-path>`.
-
-## Events
-
-All events use `repo-harness.bot-event/v1` with `source: github` and the
-repository name. `data` holds only numbers, URLs, the head SHA, the comment
-header, the CI conclusion and the workflow name.
+## Events (`repo-harness.bot-event/v1`, `source: github`)
 
 | `kind` | GitHub trigger | `data` |
 |---|---|---|
-| `issue.comment` | New issue comment whose first line is a protocol header from `templates.md` | `number`, `url`, `header` |
-| `issue.opened` | New issue | `number`, `url` |
-| `issue.ci_repair` | New issue whose title starts with `[CI repair]` | `number`, `url` |
-| `issue.edited` | Issue edited | `number`, `url` |
-| `issue.labeled` | Issue labeled | `number`, `url` |
-| `pr.review` | Submitted PR review. An empty `commented` review is dropped: GitHub makes one for each single comment or reply | `number`, `url`, `head_sha` |
+| `issue.comment` | New issue comment starting with a protocol header (`templates.md`) | `number`, `url`, `header` |
+| `issue.opened` / `issue.ci_repair` | New issue (title prefix `[CI repair]` selects `issue.ci_repair`) | `number`, `url` |
+| `issue.edited` / `issue.labeled` | Issue edited or labeled | `number`, `url` |
+| `pr.review` | Submitted PR review (empty `commented` reviews dropped) | `number`, `url`, `head_sha` |
 | `pr.review_thread` | First comment of a new review thread | `number`, `url`, `head_sha` |
-| `pr.review_reply` | Reply in a review thread whose first line is a protocol header, such as `repo-harness review reply`. Other replies are dropped | `number`, `url`, `head_sha`, `header` |
-| `pr.pushed` | PR push. Pushes to one PR within 60 s give one event for the last push | `number`, `url`, `head_sha` |
+| `pr.review_reply` | Review thread reply starting with a protocol header | `number`, `url`, `head_sha`, `header` |
+| `pr.pushed` | PR push (debounced 60 s per PR) | `number`, `url`, `head_sha` |
 | `pr.merged`, `pr.closed` | PR closed | `number`, `url`, `head_sha` |
-| `ci.pr` | Check run named exactly `Required / CI` completed. Other jobs and runs in progress are dropped | `pull_requests`, `url`, `head_sha`, `conclusion` |
-| `ci.main` | Workflow run from a push to the default branch completed. `Required / CI` does not run on push. Cancelled runs are dropped | `branch`, `workflow`, `url`, `head_sha`, `conclusion` |
+| `ci.pr` | Check run named `Required / CI` completed | `pull_requests`, `url`, `head_sha`, `conclusion` |
+| `ci.main` | Push workflow run on default branch completed (cancelled dropped) | `branch`, `workflow`, `url`, `head_sha`, `conclusion` |
 
-Where the GitHub events Worker runs, the Bot routine webhook receiver verifies the
-request key and `assertBotEvent` and pipes `issue.opened`, `issue.ci_repair`,
-`issue.edited`, and `issue.labeled` `repo-harness.bot-event/v1` envelopes (with
-leaf `repository`, such as `"repo-harness"`, canonical UTC `ts`, and
-`data: { number, url }`) on stdin to
-`rh board advisor-timer event --repo <checkout-path>` on the timer host to
-append onto the repository spool and wake `rh board advisor-timer --watch`
-immediately (otherwise the timer falls back to its 15-minute open-issues poll).
-
-Issues, comments and reviews from the orchestrator login are dropped. All
-other deliveries get HTTP 204.
-
-A repository whose PR gate check has another name gets no `ci.pr`. A newer
-push cancels the older PR run, and `Required / CI` then fails for the older
-head: compare `head_sha` with the PR head before you act on a failure.
-
-The Worker sends each `X-GitHub-Delivery` at most once in normal operation.
-KV replicates between locations within about 60 s, and a Bot that answers
-after 5 s counts as failed. Both can repeat an event.
+Deliveries from the orchestrator login and unfiltered events return HTTP 204. Always compare `head_sha` on `ci.pr` failures against the current PR head. KV replication (~60 s) and slow Bot replies (>5 s) can duplicate deliveries; keep handlers idempotent.
 
 ## Verify
 
-1. In the App settings, open **Advanced**, then **Recent Deliveries**. A
-   delivery shows HTTP 200 (sent), 202 (PR push queued), or 204 (filtered).
-2. Post a protocol comment, for example `repo-harness issue claim status`,
-   from a login that is not the orchestrator login. The Bot receives
-   `issue.comment`.
-3. `wrangler tail repo-harness-github-events` shows Worker errors.
-4. Forward one verified `issue.opened` or `issue.edited` envelope from the Bot
-   routine receiver to `rh board advisor-timer event --repo <checkout-path> --json`
-   and confirm `{"ok":true,"accepted":true}` wakes `rh board advisor-timer --watch`
-   without waiting 15 minutes.
+1. App settings -> **Advanced** -> **Recent Deliveries**: expect HTTP 200 (sent), 202 (PR push queued), or 204 (filtered).
+2. Post a protocol comment from a non-orchestrator login and confirm `issue.comment` arrives.
+3. Inspect Worker errors with `wrangler tail repo-harness-github-events`.
+4. Forward one verified `issue.opened` or `issue.edited` envelope to `rh board advisor-timer event --repo <checkout-path> --json` and confirm `{"ok":true,"accepted":true}`.
 
 ## Errors
 
-| Delivery status | Cause | Action |
+| Status | Cause | Action |
 |---|---|---|
-| 401 | The signature does not match the Worker secret. Deliveries between a new deploy and the App update also get 401 | Redeliver them from Recent Deliveries. When new deliveries also get 401, run install again |
-| 500 | A Worker secret or the orchestrator login is missing, or a KV or queue write failed | Run install again when `wrangler tail` shows missing config. Otherwise redeliver |
-| 502 | The Bot webhook failed. The queue retries the event 10 times, 60 s apart | Check the Bot routine webhook. Redeliver when the queue retries also fail |
-| 400, 405, 413 | The request is not a GitHub delivery, or it is larger than 1 MiB | None for GitHub. Check the sender |
+| 401 | Signature mismatch (or delivery raced secret rotation) | Redeliver; reinstall if new deliveries also 401 |
+| 500 | Missing Worker secret/login, or KV/queue write error | Check `wrangler tail`; reinstall if misconfigured, else redeliver |
+| 502 | Bot webhook failed (queue retries 10× at 60 s) | Check Bot webhook, then redeliver |
+| 400, 405, 413 | Not a GitHub delivery or >1 MiB | Check sender |
 
-A queued event that fails all retries is lost without a GitHub record. This
-includes every `pr.pushed`, which GitHub shows as 202. The board read at
-orchestrator start finds what was lost. Rules A12 to A18 of
-`rh board attention` read a stalled writer, an idle worker with no
-PR, a red required check, a FAIL record with no fix, an open question to the
-coordinator, a blocked claim and a PR that does not merge. For these states,
-the attention watcher reports the state within one window.
-
-A command failure prints `GitHub events: <reason>`. A failure before the
-three steps changes nothing. A `wrangler` failure stops before the App
-update. When the App update fails after the deploy, the command says that
-the Worker has a new webhook secret: deliveries get 401 until install
-succeeds. Run install again after you fix the cause.
+Exhausted queue retries drop the event without a GitHub record; orchestrator start reads and `rh board attention` (A12–A18) reconcile missed state.

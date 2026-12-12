@@ -1816,9 +1816,9 @@
             "GEMINI.md": "assets/templates/root-context.md"
           },
           "fingerprints": {
-            "CLAUDE.md": "sha256:820dc2b842f6cce10294fae3f0e00586597cc9460a475b5359387fc3d9f0cc48",
-            "AGENTS.md": "sha256:820dc2b842f6cce10294fae3f0e00586597cc9460a475b5359387fc3d9f0cc48",
-            "GEMINI.md": "sha256:820dc2b842f6cce10294fae3f0e00586597cc9460a475b5359387fc3d9f0cc48"
+            "CLAUDE.md": "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def",
+            "AGENTS.md": "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def",
+            "GEMINI.md": "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def"
           },
           "historicalFingerprints": {
             "CLAUDE.md": [
@@ -1833,7 +1833,8 @@
               "sha256:20f383d999c7f3eff2cb4a0abd94c272ee18b7604ba70a7722b91e2aaf3a87c9",
               "sha256:2c74f2f318a1387778a12e7e49c83922cc0d279f3e670334268683bf3241add5",
               "sha256:07d7bebc329e9d7cd07052d62a5cc04cd3d552baefe65ed36035625dfeaac78c",
-              "sha256:6652a50dd91c13e657e34808413cbd9ef58da76fe62191a83fdadb22f220f9db"
+              "sha256:6652a50dd91c13e657e34808413cbd9ef58da76fe62191a83fdadb22f220f9db",
+              "sha256:4407fea0a22796e60014fa0b84db90f9e9945a118f685d7b8a8163ada8847a27"
             ],
             "AGENTS.md": [
               "sha256:956b22a5a55e517e0253b636d3a4c542b03ccbe2a3ce40c3beea573ef03204db",
@@ -1847,10 +1848,12 @@
               "sha256:20f383d999c7f3eff2cb4a0abd94c272ee18b7604ba70a7722b91e2aaf3a87c9",
               "sha256:2c74f2f318a1387778a12e7e49c83922cc0d279f3e670334268683bf3241add5",
               "sha256:07d7bebc329e9d7cd07052d62a5cc04cd3d552baefe65ed36035625dfeaac78c",
-              "sha256:6652a50dd91c13e657e34808413cbd9ef58da76fe62191a83fdadb22f220f9db"
+              "sha256:6652a50dd91c13e657e34808413cbd9ef58da76fe62191a83fdadb22f220f9db",
+              "sha256:4407fea0a22796e60014fa0b84db90f9e9945a118f685d7b8a8163ada8847a27"
             ],
             "GEMINI.md": [
-              "sha256:6652a50dd91c13e657e34808413cbd9ef58da76fe62191a83fdadb22f220f9db"
+              "sha256:6652a50dd91c13e657e34808413cbd9ef58da76fe62191a83fdadb22f220f9db",
+              "sha256:4407fea0a22796e60014fa0b84db90f9e9945a118f685d7b8a8163ada8847a27"
             ]
           },
           "summary": "Replace the unchanged pre-IPDD root context with the invariant root context; keep any user-edited file as user-owned.",

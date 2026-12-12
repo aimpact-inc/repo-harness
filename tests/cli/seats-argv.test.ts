@@ -753,9 +753,12 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(worker.brief).not.toContain("Do not edit files.");
     expect(worker.brief).not.toContain("Do not write to GitHub.");
     expect(worker.brief).toContain("Never read auth or credential files.");
+    expect(worker.brief).toContain("Report completion or a blocker to the orchestrator with shell `hc send` (find the orchestrator terminal with `hc ls` if needed). Do not call the native `send_message` tool; run `hc send` through `run_command`.");
+    expect(worker.brief).toContain("Before push or handoff, run the required local checks once in your own worktree: for code without declared checks, use the project typecheck, build, and affected tests where available; for prose only, check the changed documents. Leave full suites and repository-declared host-sensitive checks to CI unless required locally. Report actual commands, outcomes, and gaps.");
     expect(worker.brief).not.toContain("When Stop requests a handoff");
     const parsedSettings = JSON.parse(worker.argv[worker.argv.indexOf("--settings") + 1]);
     expect(parsedSettings.permissions.allow).toEqual(expect.arrayContaining([
+      "command(hc ls)", "command(hc send)",
       "command(bun)", "command(git commit)", "command(git push)", "command(gh pr create)", "command(gh run rerun)",
       ...[
         "rh arch projection status", "rh arch projection slice", "rh arch prepare", "rh arch checkpoint", "rh arch complete",
@@ -1612,6 +1615,9 @@ describe("rh seats argv", () => {
           expect(value.argv.slice(modelArgs, modelArgs + 6)).toEqual(['--provider', 'google-ai-ultra', '--model', 'gemini-4-neon', '--thinking', 'xhigh']);
         }
         expect(value.brief).toContain("You are a worker seat.");
+        expect(value.brief).toContain("Report completion or a blocker to the orchestrator with shell `hc send` (find the orchestrator terminal with `hc ls` if needed).");
+        expect(value.brief).toContain("project typecheck, build, and affected tests where available; for prose only, check the changed documents.");
+        expect(value.brief).not.toContain("Do not call the native `send_message` tool");
         expect(value.labels).toContain(`repo-harness.seat=${seat}`);
         expect([value.name, value.tab]).toEqual(["rh-w-1925", "#1925"]);
       }
@@ -1632,6 +1638,8 @@ describe("rh seats argv", () => {
         expect([value.name, value.tab]).toEqual([`rh-${role}-1925`, "PR#1925"]);
         expect(value.brief).toContain("Do not edit files, commit, push, or write to GitHub. Report the verdict first");
         expect(value.brief).toContain("Stay strictly inside the PR worktree");
+        expect(value.brief).toContain("never rerun passing CI checks");
+        expect(value.brief).not.toContain("project typecheck, build, and affected tests");
         expect(value.brief).not.toContain("rh review publish");
         expect(value.brief).not.toContain("You are a worker seat");
         if (seat !== "reviewer") {
@@ -2546,6 +2554,7 @@ process.stdout.write(${JSON.stringify(list)});
       ]);
       expect(instructions).toStartWith('developer_instructions="You are a worker seat.');
       expect(JSON.parse(instructions.slice("developer_instructions=".length))).toContain(handoff);
+      expect(instructions).toContain("project typecheck, build, and affected tests");
       expect(JSON.parse(instructions.slice("developer_instructions=".length))).toContain(
         IS_DARWIN
           ? "These limits are instructions only; the host does not enforce them. Keep them yourself. Do not use the network. Do not use the task list tools. Do not use MCP tools. Do not write to GitHub."

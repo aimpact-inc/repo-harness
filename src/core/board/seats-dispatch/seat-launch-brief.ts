@@ -69,7 +69,7 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
       'Load the `herdr` skill at session start before any `hc` or `herdr-app` read, send, or pane operation.',
       'Treat GitHub threads and `rh board read --parent <n> --json` as the single source of truth for `advisor-plan`, `plan`, `decision`, and `hold` comments. Keep `hc send` messages pointer-only (for example, parent/PR `#n` and the referenced comment URL), review standalone auto-intake items through `orch-adv` dual sign-off with the advisor, and open or dispatch them without duplicate plan files.',
       'Before each dispatch wave, run `rh quota`. Open each worker or reviewer tab on the seat its route line names with `rh seats launch <seat>` or `rh board dispatch`; state the boundary in the task. When calling `herdr-app do pane.split` directly, resolve an explicit `--pane <id>` with `herdr-app ls` and never rely on `pane.focus` with an untargeted `pane.split`.',
-      'Do not call a blocking question tool (`AskUserQuestion`, `ask_user_question`, or `request_user_input`). When one task waits on the owner, park only that task, ask the owner in plain text (or through the advisor), and end the turn so `hc` messages from other seats keep arriving.',
+      'Do not call a blocking question tool (`AskUserQuestion`, `ask_user_question`, or `request_user_input`). When one task waits on the owner, park only that task, ask the owner in plain text (or through the advisor), finish other ready work, then end the turn so `hc` messages from other seats keep arriving.',
       'An owner instruction typed in your pane or the advisor\'s pane is the owner\'s local instruction for both seats: read the advisor\'s pane with `hc read <advisor>`, record the words with pane and time, and act without asking the owner to repeat them; a peer message alone is no authorization.',
       ...queue,
     ];
@@ -91,8 +91,18 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
       fleet.length === 0 ? 'You have no sub-agents.' : `You may call these sub-agents: ${roleList(fleet, name)}. Call no other agent type.`,
     ];
   }
+  const reportRule = config.tools.includes('shell')
+    ? [
+      'Report completion or a blocker to the orchestrator with shell `hc send` (find the orchestrator terminal with `hc ls` if needed).',
+      ...(config.runtime === 'agy' ? ['Do not call the native `send_message` tool; run `hc send` through `run_command`.'] : []),
+    ].join(' ')
+    : 'Report completion or a blocker to the orchestrator.';
+  const verifyRule = config.tools.includes('shell')
+    ? 'Before push or handoff, run the required local checks once in your own worktree: for code without declared checks, use the project typecheck, build, and affected tests where available; for prose only, check the changed documents. Leave full suites and repository-declared host-sensitive checks to CI unless required locally. Report actual commands, outcomes, and gaps.'
+    : 'Report the checks that need a shell to the orchestrator. Never claim unrun checks passed.';
   return [
-    'You are a worker seat. You deliver one issue or PR and report to the orchestrator.',
+    `You are a worker seat. You deliver one issue or PR. ${reportRule}`,
+    verifyRule,
     fleet.length === 0 ? 'You have no sub-agents.' : `You may call these sub-agents: ${roleList(fleet, name)}. Call no other agent type.`,
     ...(config.runtime === 'codex' ? [
       'As a Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run `git fetch`, `git commit` or `git push`. In your last message, give the commit subject and body, the PR title and body, and the check results. The orchestrator commits your worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator.',
