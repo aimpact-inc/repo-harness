@@ -151,7 +151,7 @@ rh board cluster --parent <n> --include-loose --json
   Use Fast Tier B for deterministic Low or Medium work in one module and
   at most 10 files. Use the [configured chains](orchestrator.md#71-quota-check)
   to name seats. `worker-deep` is opt-in with a Tier S model. The default
-  `worker` model is `gpt-6.2-sol` for Fast work.
+  `worker` model is `gpt-6.3-astra` (`medium`) for Fast work.
 - Check `unbundled_candidates` before keeping any single-issue unit. Hold a single-issue unit for at most one advisor cadence when another same-module issue entered within the last cadence or lacks `target_files`; never hold P0, P1, a release-set blocker, an owner-named item, or a unit when a writer seat is free with no other ready unit.
 - Before opening a second unit, check running-unit absorption: pre-PR absorbs within the claimed write scope; post-PR before review round 1 absorbs Low/Medium work up to 500 combined product lines with a joint decision; never absorb during or after round 1 and never mix `tier:high` with Low/Medium.
 - Keep pre-implementation design in issue `decision` comments rather than standalone pre-code ADR PRs; bundle a new ADR with its first enforcing implementation unit (`[[#a, #b]]`). Check `docs/adr/*.md` records bound to the target capability (`appliesTo`), and include every superseded or revised ADR file in the unit's `target_files` and `Delete in this PR:` scope.

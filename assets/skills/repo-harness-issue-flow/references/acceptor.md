@@ -14,7 +14,7 @@ Review by risk). The board marks such a PR `accepted` via `tier_low` from
 provisional: the merging seat confirms the verification evidence in the PR
 body before the merge.
 
-The `gatekeeper` (`Sol`) is the default single acceptor for non-OpenAI writers and dual parallel acceptor #1. `reviewer` (`Opus`) is the single acceptor for OpenAI writers and dual parallel acceptor #2. Each review seat is read-only and has no sub-agents (`fleet: []`); because it has no `net` write path, the coordinator publishes its receipt via `rh review collect`.
+The `gatekeeper` (`Astra`) is the default single acceptor for non-OpenAI writers and dual parallel acceptor #1. `reviewer` (`Opus`) is the single acceptor for OpenAI writers and dual parallel acceptor #2. Each review seat is read-only and has no sub-agents (`fleet: []`); because it has no `net` write path, the coordinator publishes its receipt via `rh review collect`.
 
 No host and no model is mandatory. Any host that can read the PR and
 return the result schema can accept.

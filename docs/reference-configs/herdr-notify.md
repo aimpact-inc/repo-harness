@@ -103,10 +103,10 @@ Before each dispatch wave, run `rh quota`. For a manual dispatch, check the rout
 | `worker-opus` | Claude, `opus`, high; worker tools; `['explorer']` | Claude, `opus`, high |
 | `worker-neon` | `agy`, `gemini-4-neon-high`; `edit`, `gh`, `net`, `read`, `shell`; `[]` (Pi fallback: `google-ai-ultra/gemini-4-neon`, high) | `agy`, `gemini-4-neon-high` |
 | `worker-neon-deep` | `agy`, `gemini-4-neon-xhigh`; `edit`, `gh`, `net`, `read`, `shell`; `[]` (Pi fallback: `google-ai-ultra/gemini-4-neon`, xhigh) | `agy`, `gemini-4-neon-xhigh` |
-| `worker-deep` | Codex, `gpt-6.2-sol`, high; worker tools; `['explorer']` | Pi, `magpie/codex/gpt-6.2-sol`, high |
-| `worker` | Codex, `gpt-6.2-sol`, high; worker tools; `['explorer']` | Pi, `magpie/codex/gpt-6.2-sol`, high |
+| `worker-deep` | `null` (opt-in, for example Codex `gpt-6.3-astra`, high); worker tools; `['explorer']` | `null` |
+| `worker` | Codex, `gpt-6.3-astra`, medium; worker tools; `['explorer']` | Pi, `magpie/codex/gpt-6.3-astra`, medium |
 | `worker-light` | `agy`, `gemini-4-hydrogen-high`, no effort; `edit`, `gh`, `net`, `read`, `shell`; `[]` | Pi, `zai/glm-5.3-flash` (also `magpie/group/deepseek-v4.1-flash` and `magpie/zcode/GLM-5.4`) |
-| `gatekeeper` | Codex, `gpt-6.2-sol`, high; read, shell, network; `[]` | Pi, `magpie/codex/gpt-6.2-sol`, high |
+| `gatekeeper` | Codex, `gpt-6.3-astra`, high; read, shell, network; `[]` | Pi, `magpie/codex/gpt-6.3-astra`, high |
 | `gatekeeper-fallback` | `null` (or `agy`, `gemini-4-hydrogen-high`); read, shell, network; `[]` | `null` (or Pi, `zai/glm-5.3-flash`) |
 | `reviewer` | Claude, `opus`, high; read, shell, network; `[]` | Claude, `opus`, high |
 

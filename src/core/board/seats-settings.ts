@@ -359,7 +359,7 @@ const isAstraModelEntry = (runtime: SeatRuntime, model: string | null): boolean 
   (runtime === 'pi' && model === PI_ASTRA_MODEL) || (runtime === 'codex' && model === ASTRA_MODEL);
 
 export const isAstraModelPermittedOnSeat = (id: SeatId, runtime: SeatRuntime): boolean =>
-  isCouncilSeat(id) || (runtime === 'codex' && (id === 'worker' || id === 'worker-deep' || isCustomWorkerSeatId(id)));
+  isCouncilSeat(id) || id === 'gatekeeper' || id === 'worker' || (runtime === 'codex' && (id === 'worker-deep' || isCustomWorkerSeatId(id)));
 
 const DEFAULT_ROUTING: SeatRoutingV1 = Object.freeze({
   claude_saving_below_remaining: 20,
@@ -400,8 +400,8 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
   ]),
   council: Object.freeze([]),
   worker: Object.freeze([
-    Object.freeze({ runtime: 'codex', model: 'gpt-6.2-sol', advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
-    Object.freeze({ runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+    Object.freeze({ runtime: 'codex', model: ASTRA_MODEL, advisor_model: null, effort: 'medium', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: PI_ASTRA_MODEL, advisor_model: null, effort: 'medium', tools: WORKER_TOOLS, fleet: EXPLORER_ONLY_FLEET }),
   ]),
   'worker-deep': Object.freeze([]),
   'worker-opus': Object.freeze([
@@ -423,8 +423,8 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
     Object.freeze({ runtime: 'pi', model: MAGPIE_DEEPSEEK_FLASH_MODEL, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
   ]),
   gatekeeper: Object.freeze([
-    Object.freeze({ runtime: 'codex', model: 'gpt-6.2-sol', advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
-    Object.freeze({ runtime: 'pi', model: `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'codex', model: ASTRA_MODEL, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: PI_ASTRA_MODEL, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
   ]),
   'gatekeeper-fallback': Object.freeze([]),
   'gatekeeper-light': Object.freeze([

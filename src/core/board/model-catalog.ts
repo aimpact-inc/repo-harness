@@ -135,7 +135,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('codex', ASTRA_MODEL, 'high'),
     'google-ai-ultra': null,
     magpie: route('pi', PI_ASTRA_MODEL, 'high'),
-    // Council is the shared plane. The seat rule also permits native Astra on backend workers.
+    // Council is the shared plane. The seat rule also permits Astra on the gatekeeper and worker, and native Astra on the other backend workers.
     planes: ['council'],
   }),
   sol: defineModel({
@@ -145,7 +145,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     native: route('codex', 'gpt-6.2-sol', 'high'),
     'google-ai-ultra': null,
     magpie: route('pi', `${PI_CODEX_MODEL_PREFIX}gpt-6.2-sol`, 'high'),
-    planes: ['worker', 'gatekeeper', 'deep-reasoner', 'harness-evaluator'],
+    planes: ['deep-reasoner', 'harness-evaluator'],
   }),
   luna: defineModel({
     id: 'luna',
