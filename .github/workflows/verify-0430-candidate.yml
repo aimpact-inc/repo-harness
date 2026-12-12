@@ -1,0 +1,30 @@
+name: 0.43.0 candidate verification
+on:
+  push:
+    branches: ['verify/repo-harness-0430-candidate']
+permissions:
+  contents: read
+jobs:
+  package-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '3ab63f493b8439c8cf3fa3bbfc966987c9a23bc8'
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install-pinned-herdr-core
+      - run: bun install --frozen-lockfile
+      - name: Validate package-smoke
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Checking $(git rev-parse HEAD)"
+          bash scripts/check-tarball-install-smoke.sh
