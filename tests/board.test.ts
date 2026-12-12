@@ -1386,6 +1386,7 @@ test('decoders refuse an unknown protocol or kind', () => {
   expect(() => decodeBoard({ protocol: 13, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 13');
   expect(() => decodeBoard({ protocol: 14, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 14');
   expect(() => decodeBoard({ protocol: 15, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 15');
+  expect(() => decodeBoard({ protocol: 16, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 16');
   expect(() => decodeBoard({ protocol: BOARD_PROTOCOL, kind: 'fleet_board_snapshot' })).toThrow('unsupported board kind: fleet_board_snapshot');
   const block = (value: Json) => `repo-harness plan\n\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n`;
   const valid = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475], holds: [], seat_limits: { worker: 3 } } as const;
@@ -3353,12 +3354,31 @@ test('scoped merge hold on a cross-repo parent keys issues by repository + numbe
   expect(() => prHasCommentHold(manualBareCrossBoard, manualBareCrossBoard.pull_requests[0]!)).toThrow(BoardSourceError);
   expect(() => decodeBoard(JSON.parse(JSON.stringify(manualBareCrossBoard)))).toThrow('invalid board merge_hold');
 
-  // Same-repository parent: bare #2 names the parent's own repo; a qualified ref for another repo does not match it; malformed ref fails closed.
+  // Same-repository parent: bare #2 names the parent's own repo; one optional trailing comma is accepted while other empty/malformed refs fail closed.
   const sameRepoPage = { truncated: false, comments: [{ url: holdUrl, created_at: '2026-11-02T21:00:00Z', author_association: 'OWNER', body: bareHoldBody }] };
   expect(readMergeHold(sameRepoPage, true, null, { parentRepository: parentRepo, boardRepository: parentRepo })).toEqual({
     status: 'held',
     holds: [{ comment_url: holdUrl, issues: [{ repository: parentRepo, number: 2 }] }],
   });
+  const trailingComma = (issuesLine: string, context: { parentRepository: string; boardRepository: string }) =>
+    readMergeHold(
+      { truncated: false, comments: [{ url: holdUrl, created_at: '2026-11-02T21:00:00Z', author_association: 'OWNER', body: `repo-harness merge hold\nIssues: ${issuesLine}\nReason: wait` }] },
+      true,
+      null,
+      context,
+    );
+  expect(trailingComma('#2,', { parentRepository: parentRepo, boardRepository: parentRepo })).toEqual({
+    status: 'held',
+    holds: [{ comment_url: holdUrl, issues: [{ repository: parentRepo, number: 2 }] }],
+  });
+  expect(trailingComma(`${genUiRepo}#2,`, { parentRepository: parentRepo, boardRepository: genUiRepo })).toEqual({
+    status: 'held',
+    holds: [{ comment_url: holdUrl, issues: [{ repository: genUiRepo, number: 2 }] }],
+  });
+  expect(() => trailingComma('#2,', { parentRepository: parentRepo, boardRepository: genUiRepo })).toThrow(BoardSourceError);
+  for (const malformed of [',', '#2,,', ', #2', '#2,, #3', 'gen-ui#2']) {
+    expect(() => trailingComma(malformed, { parentRepository: parentRepo, boardRepository: parentRepo })).toThrow(BoardSourceError);
+  }
   const sameRepoBoard: BoardV1 = {
     ...genUiBoard,
     repository: parentRepo,
@@ -3371,12 +3391,6 @@ test('scoped merge hold on a cross-repo parent keys issues by repository + numbe
     ),
   };
   expect(prHasCommentHold(sameRepoBoard, sameRepoBoard.pull_requests[0]!)).toBe(false);
-  expect(() => readMergeHold(
-    { truncated: false, comments: [{ url: holdUrl, created_at: '2026-11-02T21:00:00Z', author_association: 'OWNER', body: 'repo-harness merge hold\nIssues: gen-ui#2\nReason: bad' }] },
-    true,
-    null,
-    { parentRepository: parentRepo, boardRepository: parentRepo },
-  )).toThrow(BoardSourceError);
 });
 
 test('board merge: every hold stays in force until a strictly newer release on its own thread; Issues: scopes only a parent hold', () => {

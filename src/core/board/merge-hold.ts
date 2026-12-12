@@ -196,7 +196,13 @@ export function holdRecordMatchesIssues(
 }
 
 function parseHoldIssuesLine(rawValue: string, commentUrl: string): readonly IssueRefV1[] {
-  const tokens = rawValue.split(/(?:\s*,\s*|\s+)/u);
+  const normalized = rawValue.replace(/,\s*$/u, '').trimEnd();
+  if (normalized === '') {
+    throw new BoardSourceError(
+      `merge hold (${commentUrl}) has invalid issue ref ${JSON.stringify(rawValue)} in Issues: line; expected #<n>, <n>, or <owner>/<repo>#<n>`,
+    );
+  }
+  const tokens = normalized.split(/(?:\s*,\s*|\s+)/u);
   const refs: IssueRefV1[] = [];
   for (const token of tokens) {
     const parsed = parseHoldIssueRef(token);

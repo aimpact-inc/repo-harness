@@ -112,7 +112,7 @@ export interface SeatSubstitution {
  * It is a read model. GitHub and hc stay the authorities; the board keeps
  * their observation time and never writes back.
  */
-export const BOARD_PROTOCOL = 16 as const;
+export const BOARD_PROTOCOL = 17 as const;
 export const BOARD_KIND = 'repo-harness.board' as const;
 
 export type BoardPlanV1 =
