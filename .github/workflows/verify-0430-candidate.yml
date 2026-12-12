@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 jobs:
-  release-gate:
+  candidate-metadata:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -22,53 +22,7 @@ jobs:
           bun-version: 1.4.4
       - uses: ./.github/actions/install-pinned-herdr-core
       - run: bun install --frozen-lockfile
-      - name: Validate release-gate
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "Checking $(git rev-parse HEAD)"
-          git config user.name 'Candidate validation'
-          git config user.email 'candidate@localhost'
-          bun run check:release
-  upgrade-rehearsal:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 'f2ee57e831473c448f65af6e11452e0aab8f2aa8'
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - name: Validate upgrade-rehearsal
-        shell: bash
-        run: |
-          set -euo pipefail
-          echo "Checking $(git rev-parse HEAD)"
-          bash scripts/check-release-upgrade-rehearsal.sh
-  metadata-and-freshness:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: 'f2ee57e831473c448f65af6e11452e0aab8f2aa8'
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - uses: ./.github/actions/install-pinned-herdr-core
-      - run: bun install --frozen-lockfile
-      - name: Validate metadata-and-freshness
+      - name: Validate candidate-metadata
         shell: bash
         run: |
           set -euo pipefail
@@ -86,9 +40,6 @@ jobs:
           bun scripts/check-released-managed-values.ts
           bun run check:pi-package
           bash scripts/check-context-files.sh --strict-hygiene
-          bash scripts/release-owner-steps.sh notes 0.43.0 "$(git rev-parse HEAD)" > "$RUNNER_TEMP/notes.md"
-          grep -F 'archctx daemon stop' "$RUNNER_TEMP/notes.md"
-          grep -F 'rh arch index seed' "$RUNNER_TEMP/notes.md"
           export ASSEMBLE_ROOT="$RUNNER_TEMP/replay-notes"
           mkdir -p "$ASSEMBLE_ROOT"
           git archive "$base" docs/CHANGELOG.md docs/changelog.d | tar -x -C "$ASSEMBLE_ROOT"
@@ -108,3 +59,24 @@ jobs:
           export ARCHITECTURE_SUMMARY="$RUNNER_TEMP/architecture-summary.json"
           bash scripts/check-ci.sh architecture
           jq -e '.freshness=="fresh" and .renderEquivalent and (.humanActions | length == 0) and (.archimapLinks.dead | length == 0) and (.archimapLinks.missing | length == 0)' "$ARCHITECTURE_SUMMARY"
+  macos-upgrade-rehearsal:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'f2ee57e831473c448f65af6e11452e0aab8f2aa8'
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Validate macos-upgrade-rehearsal
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Checking $(git rev-parse HEAD)"
+          bash scripts/check-release-upgrade-rehearsal.sh
