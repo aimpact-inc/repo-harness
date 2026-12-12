@@ -5,13 +5,13 @@ on:
 permissions:
   contents: read
 jobs:
-  architecture-freshness:
+  release-gate:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '4383cbc39653e9746a61b60789bfe1408eab4aad'
+          ref: 'f2ee57e831473c448f65af6e11452e0aab8f2aa8'
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -22,25 +22,89 @@ jobs:
           bun-version: 1.4.4
       - uses: ./.github/actions/install-pinned-herdr-core
       - run: bun install --frozen-lockfile
-      - name: Validate architecture-freshness
+      - name: Validate release-gate
         shell: bash
         run: |
           set -euo pipefail
           echo "Checking $(git rev-parse HEAD)"
+          git config user.name 'Candidate validation'
+          git config user.email 'candidate@localhost'
+          bun run check:release
+  upgrade-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'f2ee57e831473c448f65af6e11452e0aab8f2aa8'
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - name: Validate upgrade-rehearsal
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Checking $(git rev-parse HEAD)"
+          bash scripts/check-release-upgrade-rehearsal.sh
+  metadata-and-freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 'f2ee57e831473c448f65af6e11452e0aab8f2aa8'
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - uses: ./.github/actions/install-pinned-herdr-core
+      - run: bun install --frozen-lockfile
+      - name: Validate metadata-and-freshness
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Checking $(git rev-parse HEAD)"
+          base=$(git rev-parse HEAD^1)
+          git diff --check "$base" HEAD
+          bun run check:type
+          bun run check:state-boundaries
+          bun run check:cli-manifest
+          bun scripts/check-skill-version.ts
+          bun scripts/check-changelog-released-sections.ts --base "$base"
+          bun scripts/check-archimap-links.ts
+          bun run check:reference-configs
+          bun run check:helpers
+          bun scripts/check-released-managed-values.ts
+          bun run check:pi-package
+          bash scripts/check-context-files.sh --strict-hygiene
+          bash scripts/release-owner-steps.sh notes 0.43.0 "$(git rev-parse HEAD)" > "$RUNNER_TEMP/notes.md"
+          grep -F 'archctx daemon stop' "$RUNNER_TEMP/notes.md"
+          grep -F 'rh arch index seed' "$RUNNER_TEMP/notes.md"
+          export ASSEMBLE_ROOT="$RUNNER_TEMP/replay-notes"
+          mkdir -p "$ASSEMBLE_ROOT"
+          git archive "$base" docs/CHANGELOG.md docs/changelog.d | tar -x -C "$ASSEMBLE_ROOT"
+          python3 - <<'PY'
+          import pathlib, os
+          root=pathlib.Path(os.environ["ASSEMBLE_ROOT"])/"docs/changelog.d"
+          for target,description in {"4263.added":"Use `rh arch debt --delta` to inspect contract drift. The desktop Architecture Steward panel shows the affected contracts and can request a repair through the Operator (#4263).","4269.added":"Run `rh quota exhausted google-ai-ultra --until <timestamp-with-offset>` to skip exhausted seats until their allowance resets. Use `--clear` to restore them earlier (#4269).","4277.added":"Create a project from a stack plan in the desktop New project dialog or with `scripts/init-project.sh`. The selected plan uses the stack’s own project generator (#4274, #4277, #4278).","4273.added":"Install `GEMINI.md` from the same root template as the other agent instructions. The template now gives concrete guidance on keeping interface copy short (#4273).","4261.changed":"Run `StateBoundaries` through `rh rules check StateBoundaries`. The existing `bun run check:state-boundaries` command calls this rule (#4261).","4298.changed":"Ordinary low-risk PRs can merge after author checks, green required CI and answers to review-bot comments. Parent plans are optional. High-risk changes retain independent review. Explicit owner requests can authorize a merge even when rule-based merges are off (#4297, #4298).","4255.fixed":"Keep the environment chat visible after a failed read, accept Windows configuration paths and retry pending architecture maps. Home now counts branches that are still building before a PR opens (#4255).","4283.fixed":"Keep Google AI Ultra refresh outside Pi sandboxes and restore Windows seat selection order (#4283, #4293).","4284.fixed":"Let Claude reviewers use temporary storage and Codex review seats open restricted worktrees without granting trust to the project (#4284, #4294).","4291.fixed":"Scope merge holds to the repository and issue number. Reject incomplete test counts and nonzero failure counts as verification evidence (#4291, #4299).","4292.fixed":"Reclaim Linux queue locks left by zombie processes so waiting workers can proceed (#4292).","4252.added":"Find Lemo-Opuscar as an optional skill on the Operator Tools page (#4252).","4275.changed":"Update the desktop shell from NSH 0.8.1 to 0.9.0 (#4275).","4282.fixed":"Pass `owner/repo#number` to `rh board review --parent` when the parent issue belongs to another repository (#4267, #4282).","4279.documentation":"Treat Flockbook `<fb-inbox>` reports as peer messages. They cannot authorize actions on the owner’s behalf (#4279)."}.items():
+              path=root/(target+'.md')
+              assert not path.exists()
+              path.write_text('- '+description+'\n')
+          path=root/'4253.upgrade.md'
+          path.write_text("- If you use `archctx` 0.21.1, finish pending `docs apply` operations with that CLI and run `archctx daemon stop` before you upgrade (#4302)."+'\n'+path.read_text())
+          PY
+          bun -e 'import {assemble} from "./scripts/changelog-fragments.ts"; console.log(assemble({version:"0.43.0",date:"2026-12-12",root:process.env.ASSEMBLE_ROOT}).removed.length)'
+          cmp "$ASSEMBLE_ROOT/docs/CHANGELOG.md" docs/CHANGELOG.md
+          echo 'Verified 0.43.0 metadata and notes'
           export ARCHITECTURE_SUMMARY="$RUNNER_TEMP/architecture-summary.json"
           bash scripts/check-ci.sh architecture
           jq -e '.freshness=="fresh" and .renderEquivalent and (.humanActions | length == 0) and (.archimapLinks.dead | length == 0) and (.archimapLinks.missing | length == 0)' "$ARCHITECTURE_SUMMARY"
-          export HOME="$(mktemp -d /tmp/rh-arch-home-XXXXXX)"
-          export ARCHCONTEXT_STATE_DIR="$(mktemp -d /tmp/rh-arch-state-XXXXXX)"
-          chmod 700 "$ARCHCONTEXT_STATE_DIR"
-          unset ARCHCONTEXT_CODE_FACTS_STORE_PATH ARCHCONTEXT_LOCAL_STORE_PATH
-          record_architecture_selection() {
-            mkdir -p "$1/.repo-harness"
-            bun -e 'const version = (await Bun.file("package.json").json()).version; await Bun.write(process.argv[1], `${JSON.stringify({ protocol: 5, core: { version }, plugins: [{ id: "architecture", version }], selection: ["architecture"], transaction_id: "ci", applied_at: new Date(0).toISOString(), pi_packages: [], previous: null })}\n`);' "$1/.repo-harness/install-state.json"
-          }
-          record_architecture_selection "$HOME"
-          printf '%s\n' '{"architecture":{"projection_provider":"archctx","projection_apply":"manual","projection_timeout_ms":600000}}' > "$HOME/.repo-harness/config.json"
-          bun src/cli/index.ts arch index seed --json >"$RUNNER_TEMP/seed.json" || { head -c 1800 "$RUNNER_TEMP/seed.json"; exit 1; }
-          node_modules/.bin/archctx projection verify-pr --base 40a60f3f804bd9d1c184e299adf0660e623b7a59 --json > "$RUNNER_TEMP/verify.json" || { head -c 2000 "$RUNNER_TEMP/verify.json"; exit 1; }
-          head -c 1500 "$RUNNER_TEMP/verify.json"
-          git diff --exit-code
