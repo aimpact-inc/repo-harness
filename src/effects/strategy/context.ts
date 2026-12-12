@@ -11,8 +11,6 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { activeMemory, parseStrategyDocument, validateProposal, type Evidence, type StrategyPacket } from '../../core/strategy/contracts';
 
 export const STRATEGY_DOCUMENT = 'docs/strategy/context.json';
-export const REPOSITORY_PILOT_DOCUMENT = 'docs/strategy/repository-pilot.json';
-export const REPOSITORY_PILOT_READ_LIMITS = Object.freeze({ profile: 'repository_pilot' as const, fileBytes: 131072, totalBytes: 4194304, durationMs: 5000 });
 const FILE_LIMIT = 65536;
 const TOTAL_LIMIT = 1048576;
 const OUTPUT_LIMIT = 131072;
@@ -50,7 +48,7 @@ export class StrategySourceDriftError extends Error {}
 
 export class StrategyBudgetError extends ObservationViolation {}
 
-export interface StrategyReadLimits { profile?: 'repository_pilot'; fileBytes?: number; totalBytes?: number; durationMs?: number }
+export interface StrategyReadLimits { fileBytes?: number; totalBytes?: number; durationMs?: number }
 function trustedAuthorityHome(override: string | undefined): string | null {
   try { return realpathSync(override ?? osAccountHome()); } catch { return null; }
 }
@@ -86,17 +84,14 @@ export class StrategyReader {
   private readonly deadline: number;
   constructor(readonly root: string, limits: StrategyReadLimits = {}, private readonly clock: () => number = () => performance.now()) {
     if (!limits || typeof limits !== 'object' || Array.isArray(limits)
-      || Object.keys(limits).some(key => !['profile', 'fileBytes', 'totalBytes', 'durationMs'].includes(key))
-      || (limits.profile !== undefined && limits.profile !== 'repository_pilot')
+      || Object.keys(limits).some(key => !['fileBytes', 'totalBytes', 'durationMs'].includes(key))
       || ['fileBytes', 'totalBytes', 'durationMs'].some(key => limits[key as keyof StrategyReadLimits] !== undefined && typeof limits[key as keyof StrategyReadLimits] !== 'number')) throw new Error('Invalid strategy read limits');
     this.fileLimit = limits.fileBytes ?? FILE_LIMIT;
     this.totalLimit = limits.totalBytes ?? TOTAL_LIMIT;
-    const fileCap = limits.profile === 'repository_pilot' ? REPOSITORY_PILOT_READ_LIMITS.fileBytes : FILE_LIMIT;
-    const totalCap = limits.profile === 'repository_pilot' ? REPOSITORY_PILOT_READ_LIMITS.totalBytes : TOTAL_LIMIT;
-    const duration = limits.durationMs ?? (limits.profile === 'repository_pilot' ? REPOSITORY_PILOT_READ_LIMITS.durationMs : Infinity);
-    if (!Number.isSafeInteger(this.fileLimit) || this.fileLimit < 1 || this.fileLimit > fileCap
-      || !Number.isSafeInteger(this.totalLimit) || this.totalLimit < 1 || this.totalLimit > totalCap
-      || (limits.durationMs !== undefined && (!Number.isSafeInteger(duration) || duration < 1 || duration > (limits.profile === 'repository_pilot' ? REPOSITORY_PILOT_READ_LIMITS.durationMs : 60000)))) throw new Error('Invalid strategy read limits');
+    const duration = limits.durationMs ?? Infinity;
+    if (!Number.isSafeInteger(this.fileLimit) || this.fileLimit < 1 || this.fileLimit > FILE_LIMIT
+      || !Number.isSafeInteger(this.totalLimit) || this.totalLimit < 1 || this.totalLimit > TOTAL_LIMIT
+      || (limits.durationMs !== undefined && (!Number.isSafeInteger(duration) || duration < 1 || duration > 60000))) throw new Error('Invalid strategy read limits');
     this.deadline = this.clock() + duration;
   }
   get bytesRead(): number { return this.bytes; }
@@ -305,18 +300,12 @@ function collectContext(reader: StrategyReader, opts: StrategyCollectionOptions,
   return packet;
 }
 
-function assertReadProfile(opts: StrategyCollectionOptions): void {
-  if (opts.limits?.profile === 'repository_pilot' && opts.documentPath !== REPOSITORY_PILOT_DOCUMENT) throw new Error('Pilot limits require the explicit repository-pilot document');
-}
-
 export function collectStrategyContext(repo: string, opts: StrategyCollectionOptions = {}, effects: StrategyCollectionEffects = {}): StrategyPacket {
-  assertReadProfile(opts);
   return collectContext(requestReader(repo, opts.limits, effects.clock), opts, effects);
 }
 
 /** Proposal, context, history, state and confirmations share one IO budget. */
 export function validateStrategyRequest(repo: string, path: string, opts: StrategyCollectionOptions = {}, effects: StrategyCollectionEffects = {}) {
-  assertReadProfile(opts);
   const reader = requestReader(repo, opts.limits, effects.clock);
   const raw = reader.read(path);
   const proposal = parseJsonText(raw, path);

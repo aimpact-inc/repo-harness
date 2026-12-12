@@ -5,11 +5,10 @@ import { readAcceptedEvents } from '../src/effects/evidence/event-log';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, utimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { parseStrategyDocument, validateProposal, type StrategyDocument, type StrategyPacket } from '../src/core/strategy/contracts';
-import { collectStrategyContext, validateStrategyRequest, StrategySourceDriftError, StrategyReader, strategyHash, strategyStatus, REPOSITORY_PILOT_READ_LIMITS } from '../src/effects/strategy/context';
+import { collectStrategyContext, validateStrategyRequest, StrategySourceDriftError, StrategyReader, strategyHash, strategyStatus } from '../src/effects/strategy/context';
 import { projectStrategySkill } from '../src/effects/strategy/skill';
 import { buildStrategyCommand } from '../src/cli/commands/strategy';
 import { facadesForSelection, hostSkillPlacements, parseSkillSurfaceCatalog } from '../src/core/skill-surface/catalog';
@@ -77,7 +76,7 @@ describe('optional strategy and progressive memory', () => {
     const { root } = fixture(); const other = temp(); git(other, 'init', '-b', 'main');
     expect(strategyStatus(other).enabled).toBe(false);
     expect(strategyStatus(root).enabled).toBe(true);
-    expect(buildStrategyCommand().commands.map(c => c.name())).toEqual(['status', 'pilot', 'context', 'validate', 'install-skill', 'uninstall-skill']);
+    expect(buildStrategyCommand().commands.map(c => c.name())).toEqual(['status', 'context', 'validate', 'install-skill', 'uninstall-skill']);
     expect(() => collect(other)).toThrow();
   });
   test('fixed-clock projection is deterministic and read-only on success and error', () => {
@@ -196,7 +195,7 @@ describe('optional strategy and progressive memory', () => {
     const unreadable = { ...process.env, HOME: temp() }; write(unreadable.HOME, relative(unreadable.HOME, installStateFixturePath(unreadable)), '{');
     const repo = ['--repo', root];
     const blocked: [string, NodeJS.ProcessEnv, string[], string][] = [
-      ...[['status'], ['pilot'], ['context'], ['validate', 'proposal.json'], ['install-skill', '--dry-run'], ['uninstall-skill', '--dry-run']].map((args): [string, NodeJS.ProcessEnv, string[], string] =>
+      ...[['status'], ['context'], ['validate', 'proposal.json'], ['install-skill', '--dry-run'], ['uninstall-skill', '--dry-run']].map((args): [string, NodeJS.ProcessEnv, string[], string] =>
         [`product, ${args[0]}`, selectedEnv(['product']), args[0]!.endsWith('-skill') ? args : [...args, ...repo], 'rh strategy needs the strategy-memory plugin: the strategy-memory plugin is not selected; run: rh install --plugins product,strategy-memory\n']),
       ['core only', selectedEnv([]), ['status', ...repo], 'not selected; run: rh install --plugins strategy-memory\n'],
       ['no install state', noState, ['status', ...repo], 'not selected; run: rh install\n'],
@@ -575,78 +574,41 @@ describe('optional strategy and progressive memory', () => {
     expect(child.exitCode, child.stderr.toString()).toBe(0);
     expect(child.stdout.toString().trim()).toBe('rejected');
   });
-  test('explicit pilot document selection leaves the default marker disabled', () => {
+  test('explicit document selection leaves the default marker disabled', () => {
     const { root, doc } = fixture(); rmSync(join(root, 'docs/strategy/context.json'));
-    write(root, 'docs/strategy/repository-pilot.json', JSON.stringify({ ...doc, owner: 'Aimpact' }));
+    const documentPath = 'docs/strategy/alternate.json';
+    write(root, documentPath, JSON.stringify(doc));
     const before = snapshot(root);
     expect(strategyStatus(root).enabled).toBe(false);
-    const packet = collectStrategyContext(root, { nowMs, documentPath: 'docs/strategy/repository-pilot.json', stateObservation: 'unavailable_export' });
+    const packet = collectStrategyContext(root, { nowMs, documentPath, stateObservation: 'unavailable_export' });
     expect(packet.stateRevision).toBe('unavailable');
     expect(validateProposal(proposal(packet), packet).status).toBe('blocked');
-    expect(packet.document.owner).toBe('Aimpact'); expect(packet.sources[0]?.path).toBe('docs/strategy/repository-pilot.json');
+    expect(packet.document.owner).toBe(doc.owner); expect(packet.sources[0]?.path).toBe(documentPath);
     expect(packet.executionAuthorized).toBe(false); expect(snapshot(root)).toEqual(before);
-    const cli = join(import.meta.dir, '../src/cli/index.ts');
-    const runPilot = (...args: string[]) => spawnSync(process.execPath, [cli, 'strategy', 'pilot', '--repo', root, ...args],
-      { encoding: 'utf8', env: { ...selectedEnv(), BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' } });
-    const exported = runPilot(); expect(exported.status).toBe(0);
-    const cliPacket = JSON.parse(exported.stdout); expect(cliPacket.stateRevision).not.toBe('unavailable');
-    write(root, '.ai/harness/pilot-proposal.json', JSON.stringify(proposal(cliPacket)));
-    const checked = runPilot('.ai/harness/pilot-proposal.json'); expect(checked.status).toBe(0);
-    expect(JSON.parse(checked.stdout).status).toBe('reviewable');
-    expect(JSON.parse(checked.stdout).executionAuthorized).toBe(false);
     expect(() => collectStrategyContext(root, { nowMs, documentPath: '../foreign.json' })).toThrow();
-    expect(() => new StrategyReader(root, { durationMs: Infinity })).toThrow('limits');
-    expect(() => new StrategyReader(root, { totalBytes: 1048577 })).toThrow('limits');
   });
-  test('committed repository pilot binds every evidence reference to its recorded revision', () => {
-    const repository = join(import.meta.dir, '..');
-    const pilot = JSON.parse(readFileSync(join(repository, 'docs/strategy/repository-pilot.json'), 'utf8')) as StrategyDocument;
-    expect(() => parseStrategyDocument(pilot)).not.toThrow();
-    const bound = [...pilot.evidence, ...pilot.memory.flatMap(memory => memory.body ? [memory.body] : [])];
-    expect(bound.length).toBeGreaterThan(0);
-    for (const entry of bound) {
-      const blob = execFileSync('git', ['-C', repository, 'show', `${entry.revision}:${entry.path}`]);
-      expect(createHash('sha256').update(blob).digest('hex')).toBe(entry.sha256);
-    }
-    expect(existsSync(join(repository, 'docs/strategy/optional-strategy-memory.md'))).toBe(true);
-  });
-  test('pilot budgets are explicit, scoped and bounded; standard defaults stay unchanged', () => {
-    const root = temp(); write(root, 'payload.txt', 'x'.repeat(131072));
+  test('source reads enforce the request deadline and byte limits', () => {
+    const root = temp(); write(root, 'payload.txt', 'x'.repeat(65536));
     const before = snapshot(root);
     let tick = 0;
-    const deadlineReader = new StrategyReader(root, { profile: 'repository_pilot', fileBytes: 131072 }, () => tick += 5000);
+    const deadlineReader = new StrategyReader(root, { durationMs: 5000 }, () => tick += 5000);
     expect(() => deadlineReader.read('payload.txt')).toThrow('deadline');
-    expect(() => new StrategyReader(root).read('payload.txt')).toThrow('byte limit');
-    expect(() => new StrategyReader(root, { profile: 'repository_pilot' }).read('payload.txt')).toThrow('byte limit');
-    const reader = new StrategyReader(root, REPOSITORY_PILOT_READ_LIMITS);
-    for (let i = 0; i < 32; i++) expect(reader.read('payload.txt').length).toBe(131072);
-    expect(reader.bytesRead).toBe(4194304);
-    expect(() => reader.read('payload.txt')).toThrow('byte limit');
-    expect(reader.bytesRead).toBe(4194304);
-    write(root, 'payload.txt', 'x'.repeat(131073));
-    expect(() => new StrategyReader(root, REPOSITORY_PILOT_READ_LIMITS).read('payload.txt')).toThrow('byte limit');
-    write(root, 'payload.txt', 'x'.repeat(65536));
     const standard = new StrategyReader(root);
     for (let i = 0; i < 16; i++) standard.read('payload.txt');
     expect(standard.bytesRead).toBe(1048576);
     expect(() => standard.read('payload.txt')).toThrow('byte limit');
+    expect(standard.bytesRead).toBe(1048576);
+    expect(snapshot(root)).toEqual(before);
     write(root, 'payload.txt', 'x'.repeat(65537));
     expect(() => new StrategyReader(root).read('payload.txt')).toThrow('byte limit');
-    write(root, 'payload.txt', 'x'.repeat(131072)); expect(snapshot(root)).toEqual(before);
-    const { root: repository } = fixture(); const repositoryBefore = snapshot(repository);
-    expect(() => collectStrategyContext(repository, { nowMs, limits: REPOSITORY_PILOT_READ_LIMITS })).toThrow('pilot document');
-    expect(() => validateStrategyRequest(repository, 'proposal.json', { nowMs, documentPath: 'docs/strategy/context.json', limits: REPOSITORY_PILOT_READ_LIMITS })).toThrow('pilot document');
-    expect(snapshot(repository)).toEqual(repositoryBefore);
   });
   test('read-limit configuration rejects malformed and above-cap values', () => {
     const root = temp();
     const invalid: unknown[] = [null, [], { extra: 1 }, { profile: 'other' }, { fileBytes: 65537 },
-      { totalBytes: 1048577 }, { profile: 'repository_pilot', fileBytes: 131073 },
-      { profile: 'repository_pilot', totalBytes: 4194305 }];
+      { totalBytes: 1048577 }, { durationMs: 60001 }];
     for (const key of ['fileBytes', 'totalBytes', 'durationMs']) {
       for (const value of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, '1', null]) invalid.push({ [key]: value });
     }
-    invalid.push({ durationMs: 60001 }, { profile: 'repository_pilot', durationMs: 5001 });
     for (const limits of invalid) expect(() => new StrategyReader(root, limits as never)).toThrow('limits');
   });
   test('strict schemas reject extra authority and malformed references', () => {

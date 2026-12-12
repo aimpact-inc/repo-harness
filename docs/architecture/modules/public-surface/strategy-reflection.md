@@ -105,7 +105,7 @@ sequenceDiagram
 
 1. **策略数据是惰性数据。** `StrategyPacket` 和 `Validation` 的 `executionAuthorized` 字段类型是字面量 `false`（`src/core/strategy/contracts.ts:20`、`:33`）。没有函数能产生 `true`。最好的结果是 `reviewable`，它的理由文本是"Owner and Bot review required"（`contracts.ts:121`）。CLI 的错误输出也带 `executionAuthorized: false`（`src/cli/commands/strategy.ts:8`）。
 2. **只在显式请求时运行。** 本 capability 默认关闭。`strategy status` 只检查 `STRATEGY_DOCUMENT` 指定的文档是否存在，不读文档，也不读 lesson（`src/effects/strategy/context.ts#strategyStatus`）。skill 必须保持 `profiles: []` 和 `discoverability: explicit-setup`，否则投影直接失败（`src/effects/strategy/skill.ts:16`）。
-3. **一个请求只有一份 IO 预算。** 提议、文档、Git 历史、Effective State 和最终复核共用同一个 `StrategyReader`（`context.ts:304-310`）。默认上限是单文件 64 KiB、总量 1 MiB、输出 128 KiB；repository pilot 是 128 KiB、4 MiB、5 秒（`context.ts:12-15`）。超出预算就失败，不跳过输入。
+3. **一个请求只有一份 IO 预算。** 文档、Git 历史、状态和最终复核共用 `StrategyReader`。默认单文件 64 KiB、总量 1 MiB、输出 128 KiB。超出预算时停止读取。
 4. **只读仓库内的普通文件。** 路径不能是绝对路径，不能含 `..` 或 `.git`。任何一级是 symlink 就拒绝，中间目录是嵌套仓库也拒绝（`context.ts:25-44`）。
 5. **证据要同时对上工作树和历史。** 每条 evidence 的 SHA-256 必须等于工作树内容，也必须等于记录的 Git revision 中的 blob（`context.ts:191-203`）。对不上的证据进入 `unknowns`，不进入 `sources`。
 6. **收集结束前复核一次。** 文档、HEAD、每条已证明的证据、选中的 memory 正文、提议文件和 Effective State 都重读一次。任何一项变化都抛 `StrategySourceDriftError`，CLI 报告 `stale`（`context.ts:285-289`）。
@@ -117,22 +117,18 @@ sequenceDiagram
 
 | 决策 | 权衡 |
 | --- | --- |
-| 固定的读取上限，超出即失败 | 结果有界，并且可以复现。代价是大仓库的 pilot 跑不完。PR #604 记录：真实仓库 pilot 读到 `docs/CHANGELOG.md`（193,534 字节）时在 128 KiB 单文件上限处失败。2026-10-09 所有者决定不提高上限，接受这次失败关闭的结果。 |
+| 读取上限 | 超限时拒绝请求，避免用不完整的证据验证提案。 |
 | 提议校验只做结构与出处检查，`semanticConsistency` 恒为 `unknown` | 校验器不假装理解策略内容。代价是 `reviewable` 只表示"可以给人和 Bot 审"，不表示提议正确。 |
 | 上下文 digest 绑定所有选择字段 | 旧 digest 上的提议一定得到 `stale`。代价是任何源文件改动都会让在途提议失效。 |
 | 作为独立的小 capability（约 0.7k 行） | 惰性提议这条不变量有自己的入口、存储和测试。先例是 refactor-program（"never executes a refactor"）。代价是多一个 capability 节点。归属提议 §7 的另一方案是并入 action-commands。 |
 
 ### 3.3 组件与依赖
 
-本 capability 只有一个组件 `component.strategy-reflection.primary`（Strategy Context Collector），5 个文件共 627 行。
+该能力包含 CLI、策略收集器与提案校验逻辑。
 
 出向调用：
 - 到 action-commands 的 skill-surface-catalog 组件：`projectStrategySkill` 读取 manifest，检查 strategy skill 仍是 explicit-setup（`skill.ts:14-16`）。已声明为 relation。
 - 到 Effective State：`resolveEffectiveStateReadOnly`（`src/effects/state/resolve-effective-state.ts`）和 `readonly-observation.ts`。这两个文件归 workflow-state。集成步骤声明了 primary → workflow-state（`reads`）。
-
-### 3.4 开放问题
-
-- 本仓库没有默认策略文档（路径定义见 `src/effects/strategy/context.ts#STRATEGY_DOCUMENT`），只有 `docs/strategy/repository-pilot.json`。所以 `strategy status` 在本仓库返回 `enabled: false`。PR #604 要求合并后在 main 上重跑一次 pilot。是否已经重跑？没有记录。
 
 ## 4. 歷史決策記錄(append-only)
 

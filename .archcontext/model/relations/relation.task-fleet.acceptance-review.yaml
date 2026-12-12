@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.task-fleet.acceptance-review
+kind: calls
+source: capability.organization.task-fleet
+target: capability.verification.acceptance-review
+intent: "Read the active review admission and verify the session and claim before sending or acknowledging task messages."

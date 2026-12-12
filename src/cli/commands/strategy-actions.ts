@@ -1,4 +1,4 @@
-import { collectStrategyContext, validateStrategyRequest, strategyStatus, StrategySourceDriftError, REPOSITORY_PILOT_DOCUMENT, REPOSITORY_PILOT_READ_LIMITS } from '../../effects/strategy/context';
+import { collectStrategyContext, validateStrategyRequest, strategyStatus, StrategySourceDriftError } from '../../effects/strategy/context';
 import { projectStrategySkill } from '../../effects/strategy/skill';
 import type { StrategyCommandOptions } from './strategy';
 import { hasRecordedAntigravityState } from '../installer/targets/antigravity';
@@ -13,17 +13,6 @@ function run(action: () => unknown): void {
 
 export function status(o: StrategyCommandOptions): void {
   run(() => strategyStatus(o.repo));
-}
-
-export function pilot(path: string | undefined, o: StrategyCommandOptions): void {
-  run(() => {
-    const options = { documentPath: REPOSITORY_PILOT_DOCUMENT,
-      load: o.load, topics: o.topic, limits: REPOSITORY_PILOT_READ_LIMITS };
-    if (!path) return collectStrategyContext(o.repo, options);
-    const result = validateStrategyRequest(o.repo, path, options);
-    if (result.status !== 'reviewable') process.exitCode = 1;
-    return result;
-  });
 }
 
 export function context(o: StrategyCommandOptions): void {

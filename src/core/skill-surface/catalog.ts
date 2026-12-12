@@ -117,7 +117,7 @@ export interface IntegrityBoundExternalSkillInstallGroup extends Omit<ExternalSk
 }
 
 export type RequiredExternalDependencyInstallGroups =
-  | { readonly status: "selected"; readonly groups: readonly IntegrityBoundExternalSkillInstallGroup[] }
+  | { readonly status: "selected"; readonly owner: SurfaceOwner; readonly groups: readonly IntegrityBoundExternalSkillInstallGroup[] }
   | { readonly status: "missing"; readonly name: string }
   | { readonly status: "not_explicit_only"; readonly name: string }
   | { readonly status: "missing_integrity"; readonly name: string };
@@ -800,7 +800,7 @@ export function requiredExplicitExternalDependencyInstallGroups(
     groups.set(key, group);
   }
   if (groups.size === 0) return { status: "missing", name: rootName };
-  return { status: "selected", groups: [...groups.values()] };
+  return { status: "selected", owner: root.owner, groups: [...groups.values()] };
 }
 
 /**

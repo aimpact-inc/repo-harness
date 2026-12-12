@@ -241,7 +241,7 @@ sequenceDiagram
 
 | 组件 | 层 | footprint | 职责 |
 | --- | --- | --- | --- |
-| `component.execution-primitives.task-message-claim`（Task Message Claim Primitives） | core | `src/core/messages/{task-message-claim,task-message-error,mechanics}.ts`（3 个文件，106 行） | task inbox 与 feedback 记录共用的 claim 校验、消息错误类型与封闭字段检查 |
+| `component.execution-primitives.task-message-claim`（Task Message Claim Primitives） | core | `src/core/messages/{task-message-claim,task-message-error,mechanics}.ts`（3 个文件，106 行） | task inbox 使用的 claim 校验、消息错误类型与封闭字段检查 |
 | `component.execution-primitives.session-artifact-io`（Immutable Session Artifact I/O） | effects | `src/effects/terminal/task-session-io.ts`（29 行） | 持久写入与读取 session JSON 产物，读取进程身份 |
 | `component.execution-primitives.task-session-record`（Task Session Record） | effects | `src/effects/terminal/task-session-record.ts`（133 行） | task session 与 task workspace 的记录类型、`HerdrEndpoint` 记录字段、不连接 Herdr 的 binding reader，以及 `taskWorktreeRuntimeClosed` |
 

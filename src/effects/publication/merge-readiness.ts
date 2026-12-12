@@ -218,11 +218,6 @@ function confirmRepositoryIdentity(
 }
 
 /**
- * The one PR identity read. Readiness, fleet feedback and product acceptance
- * all observe their identity through it, so every field here must be answered
- * by any provider stand-in: `changedFiles` sets the exact coverage page count.
- */
-/**
  * The readiness target keeps the repository default branch. Stack detection
  * needs it to decide membership; the strict identity adapter below rejects a
  * non-default base for every other consumer.

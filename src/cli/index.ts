@@ -578,7 +578,7 @@ export function buildProgram(): Command {
   program.addCommand(buildQuotaCommand());
   program.addCommand(buildCapacityCommand());
   const loadTierCheckAuthority = async () => (await import('../effects/architecture/architecture-read')).resolveTierCheckAuthority;
-  program.addCommand(buildRulesCommand(boardHostPorts(), loadTierCheckAuthority));
+  program.addCommand(buildRulesCommand(loadTierCheckAuthority));
   const arch = buildArchCommand();
   // addCommand, not command(): a child made by command() copies the settings of `rh arch` and would lose its help and strict options.
   for (const child of [

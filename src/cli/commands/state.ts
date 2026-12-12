@@ -1,25 +1,12 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import {
-  ATTEMPT_OUTCOME_VALUES,
-  buildAttemptReceipt,
-} from '../../core/state/attempt-ledger';
-import {
   decodeEffectiveState,
-  type AttemptReceiptV1,
-  type ContinuationEnvelopeV2,
   type EffectiveState,
   type EffectiveStateRiskInput,
 } from '../../core/state/types';
 import type { CommandOutcome } from '../../core/state/command-outcome';
 import type { WorkflowOperationKind, WorkflowProfile } from '../../core/workflow/profile';
-import {
-  appendAttemptReceipt,
-  ATTEMPT_LEDGER_PATH,
-  repairAttemptLedgerTail,
-  type AttemptLedgerRepair,
-} from '../../effects/state/attempt-ledger-store';
-import { resolveContinuationEnvelope } from '../../effects/state/resolve-continuation-envelope';
 import { resolveEffectiveState } from '../../effects/state/resolve-effective-state';
 
 export interface StateCommandOptions {
@@ -89,101 +76,6 @@ export function resolveStateCommand(
   };
 }
 
-export type ResolveContinuationEnvelope = (
-  repoRoot: string,
-  nowMs: number,
-) => ContinuationEnvelopeV2;
-
-export interface ContinuationCommandDependencies {
-  readonly repoRoot: string;
-  readonly nowMs: number;
-  readonly resolveEnvelope: ResolveContinuationEnvelope;
-}
-
-/**
- * Pure command projection for `state next`. A well-formed envelope always
- * exits 0 -- `halt` is an answer, not a command failure -- so only an
- * operational resolution error produces a non-zero exit.
- */
-export function nextStateCommand(deps: ContinuationCommandDependencies): CommandOutcome {
-  let envelope: ContinuationEnvelopeV2;
-  try {
-    envelope = deps.resolveEnvelope(deps.repoRoot, deps.nowMs);
-  } catch (error) {
-    return operationalFailure(error);
-  }
-  return { exitCode: 0, stdout: `${JSON.stringify(envelope, null, 2)}\n`, stderr: '' };
-}
-
-export interface AttemptCommandOptions {
-  readonly unitRef?: string;
-  readonly outcome?: string;
-  readonly beforeProgressToken?: string;
-  readonly afterProgressToken?: string;
-}
-
-export type AppendAttemptReceipt = (repoRoot: string, receipt: AttemptReceiptV1) => void;
-
-export interface AttemptCommandDependencies {
-  readonly repoRoot: string;
-  readonly nowMs: number;
-  readonly append: AppendAttemptReceipt;
-}
-
-/**
- * Pure command projection for `state attempt`. The recorder is dumb on
- * purpose: it validates the caller's claim, stamps `recorded_at`, and appends
- * one line. It resolves no state, derives no token, and writes no tracked file,
- * so a receipt can never become an authority for the state it describes.
- */
-export function attemptStateCommand(
-  options: AttemptCommandOptions,
-  deps: AttemptCommandDependencies,
-): CommandOutcome {
-  const built = buildAttemptReceipt({
-    unitRef: options.unitRef ?? '',
-    outcome: options.outcome ?? '',
-    beforeProgressToken: options.beforeProgressToken,
-    afterProgressToken: options.afterProgressToken,
-    recordedAt: new Date(deps.nowMs).toISOString(),
-  });
-  if (!built.ok) return { exitCode: 2, stdout: '', stderr: `${built.error}\n` };
-
-  try {
-    deps.append(deps.repoRoot, built.receipt);
-  } catch (error) {
-    return operationalFailure(error);
-  }
-  return { exitCode: 0, stdout: `${JSON.stringify(built.receipt, null, 2)}\n`, stderr: '' };
-}
-
-export interface AttemptRepairCommandDependencies {
-  readonly repoRoot: string;
-  readonly nowMs: number;
-  readonly repair: (repoRoot: string, nowMs: number) => AttemptLedgerRepair;
-}
-
-/**
- * Pure command projection for `state attempt-repair`. A repair that leaves a
- * malformed middle line is still a document: `ledger_status` reports it, and
- * that line needs a manual fix.
- */
-export function attemptRepairStateCommand(deps: AttemptRepairCommandDependencies): CommandOutcome {
-  let result: AttemptLedgerRepair;
-  try {
-    result = deps.repair(deps.repoRoot, deps.nowMs);
-  } catch (error) {
-    return operationalFailure(error);
-  }
-  const document = {
-    ledger_path: ATTEMPT_LEDGER_PATH,
-    quarantined_path: result.quarantinedPath,
-    ledger_status: result.ledger.status,
-    unreadable_line: result.ledger.status === 'unreadable' ? result.ledger.line : null,
-  };
-  return { exitCode: 0, stdout: `${JSON.stringify(document, null, 2)}\n`, stderr: '' };
-}
-
 function writeOutcome(outcome: CommandOutcome): void {
   if (outcome.stdout) process.stdout.write(outcome.stdout);
   if (outcome.stderr) process.stderr.write(outcome.stderr);
@@ -209,52 +101,6 @@ export function buildStateCommand(): Command {
         repoRoot: process.cwd(),
         nowMs: Date.now(),
         resolve: resolveEffectiveState,
-      }));
-    });
-
-  state
-    .command('next')
-    .description('Project the read-only continuation envelope for the next unit of work')
-    .requiredOption('--json', 'Output the continuation envelope as JSON')
-    .action(() => {
-      writeOutcome(nextStateCommand({
-        repoRoot: process.cwd(),
-        nowMs: Date.now(),
-        resolveEnvelope: resolveContinuationEnvelope,
-      }));
-    });
-
-  state
-    .command('attempt')
-    .description('Append one continuation attempt receipt to the ignored runtime ledger')
-    .requiredOption('--json', 'Output the appended receipt as JSON')
-    .requiredOption('--unit-ref <ref>', 'Unit reference printed by `rh state next --json`')
-    .requiredOption('--outcome <outcome>', `One of: ${ATTEMPT_OUTCOME_VALUES.join(', ')}`)
-    .option(
-      '--before-progress-token <token>',
-      'Envelope progress_token observed before the attempt; required unless --outcome resumed',
-    )
-    .option(
-      '--after-progress-token <token>',
-      'Envelope progress_token observed after the attempt; required unless --outcome resumed',
-    )
-    .action((opts: AttemptCommandOptions) => {
-      writeOutcome(attemptStateCommand(opts, {
-        repoRoot: process.cwd(),
-        nowMs: Date.now(),
-        append: appendAttemptReceipt,
-      }));
-    });
-
-  state
-    .command('attempt-repair')
-    .description('Quarantine an unterminated last line of the attempt ledger and truncate to the last complete receipt')
-    .requiredOption('--json', 'Output the repair result as JSON')
-    .action(() => {
-      writeOutcome(attemptRepairStateCommand({
-        repoRoot: process.cwd(),
-        nowMs: Date.now(),
-        repair: repairAttemptLedgerTail,
       }));
     });
 

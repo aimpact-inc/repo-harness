@@ -3,7 +3,6 @@ import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import { RETENTION_CLASSES, runArtifactRetention, type RetentionConfig, type RetentionReport } from '../../effects/artifact-retention';
 import { gitExecFileSync } from '../../effects/git/runner';
-import { FEEDBACK_ROOT_RELATIVE_PATH } from '../../effects/publication/feedback-store';
 import { TASK_SESSIONS_PATH } from '../../effects/terminal/task-session-record';
 import { SEGMENTED_LOG_ARCHIVE_BYTES, SEGMENTED_LOG_ARCHIVE_SEGMENTS, SEGMENTED_LOG_SEGMENT_BYTES } from '../../effects/segmented-log';
 import { HOOK_EVENT_TELEMETRY_PATH } from '../hook/event-telemetry';
@@ -55,7 +54,7 @@ export function retentionRoots(config: RetentionConfig, ports: RetentionPorts): 
     { path: TASK_SESSIONS_PATH, rule: 'keep', detail: 'kept: a closed.json tombstone blocks a session restart' },
     { path: '.ai/harness/runs/task-workspaces', rule: 'keep', detail: 'kept: a closed.json tombstone blocks a workspace restart' },
     ...ports.commonProtocolRoots.map((path): RetentionRoot => ({ path: `{common}/${path}`, rule: 'keep', detail: noRule })),
-    { path: `{common}/${FEEDBACK_ROOT_RELATIVE_PATH}`, rule: 'keep', detail: noRule },
+    { path: '{common}/repo-harness/feedback/v1', rule: 'keep', detail: noRule },
     { path: '{common}/repo-harness/integration/v1', rule: 'keep', detail: 'Historical integration evidence; no active authority reader.' },
     { path: '{common}/repo-harness/integration/v2', rule: 'keep', detail: 'Historical integration evidence; no active authority reader.' },
     { path: '{common}/repo-harness/agent-runtime-effects/admitted-v2', rule: 'keep', detail: 'Historical agent runtime effects; no active authority reader.' },

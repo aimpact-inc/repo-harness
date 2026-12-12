@@ -14,8 +14,6 @@ export function buildStrategyCommand(): Command {
   const strategy = declareCommandEnvironment(new Command('strategy'), 'both').description('Explicit read-only strategic reflection; proposals never authorize execution');
   strategy.command('status').option('--repo <path>', 'Exact project worktree root', '.')
     .action(async (o: StrategyCommandOptions) => (await actions()).status(o));
-  contextOptions(strategy.command('pilot').argument('[proposal]', 'Optional project-local proposal to validate against the canonical pilot'))
-    .action(async (path: string | undefined, o: StrategyCommandOptions) => (await actions()).pilot(path, o));
   contextOptions(strategy.command('context')).action(async (o: StrategyCommandOptions) => (await actions()).context(o));
   contextOptions(strategy.command('validate').argument('<proposal>', 'Repository-relative proposal JSON').option('--document <path>', 'Explicit project-local context document'))
     .action(async (path: string, o: StrategyCommandOptions) => (await actions()).validate(path, o));

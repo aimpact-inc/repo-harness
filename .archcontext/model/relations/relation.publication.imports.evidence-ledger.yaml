@@ -4,5 +4,5 @@
   "kind": "depends-on",
   "source": "capability.organization.publication",
   "target": "capability.runtime-harness.evidence-ledger",
-  "intent": "Decode and hash publication feedback and readiness evidence."
+  "intent": "Decode and hash publication readiness evidence."
 }

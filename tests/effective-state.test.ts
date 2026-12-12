@@ -59,6 +59,18 @@ describe('effective state ignores the retired task chain', () => {
 });
 
 describe('effective state resolver', () => {
+  for (const branch of ['feature/no-issue-here', 'feat/1234', 'feat/01234-fixture']) {
+    test(`branch ${branch} supplies no issue or next action`, () => {
+      withRepo(cwd => {
+        execFileSync('git', ['checkout', '-q', '-b', branch], { cwd });
+        const state = resolveEffectiveState(cwd);
+        expect(state.phase).toBe('idle');
+        expect(state.next_action).toBeNull();
+        expect(state.task_id).toBeNull();
+      });
+    }, 30_000);
+  }
+
   test('ignores draft_plan_path in the pending orchestration file', () => {
     const fixture = createEffectiveStateFixture();
     const outsidePath = join(fixture.cwd, '..', `${basename(fixture.cwd)}-outside-draft.md`);

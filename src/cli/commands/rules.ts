@@ -56,16 +56,8 @@ import {
 } from '../../core/ci/comment-hygiene';
 import { RULES } from '../../core/ci/rules';
 import { runCodeBoundariesCheck, runStateBoundariesCheck } from '../../effects/rules/code-boundaries';
-import {
-  DEFAULT_PROMPT_ROUTE, RULES_PROMOTE_KIND, RulesPromoteError,
-  promotionCandidate, renderPromotionPrompt,
-} from '../../core/ci/rule-prompt';
-import { promoteRules, promotionRoute, reconcileRules, type RulesPromoteResult } from '../../effects/rules/promote';
 import { describeRuleProposals, type RuleProposalReport } from '../../core/ci/rule-proposals';
 import { collectRulesProposals, RulesProposalsError } from '../../effects/rules/proposals';
-import { collectRulesTasks } from '../../effects/rules/tasks';
-import type { BoardHostPortsV1 } from '../../core/board/board-contract';
-import type { GithubCommandRunner } from '../../effects/github/command';
 import { POLICY_PATH, decodeWorkflowPolicy } from '../../core/workflow/policy-schema';
 import { githubRemoteRepository } from '../../core/board/source';
 import { sha256Hex } from '../../core/evidence/sha256';
@@ -496,44 +488,10 @@ interface RulesCheckOptions {
 interface RulesStatusOptions {
   target?: string;
   json?: boolean;
-  tasks?: boolean;
   proposals?: boolean;
   since?: string;
   includeLow?: boolean;
   includeBot?: boolean;
-}
-
-export interface RulesPromoteOptions {
-  candidate: string;
-  target?: string;
-  route?: string;
-  ledgerBlob?: string;
-  promptFile?: string;
-  printPrompt?: boolean;
-  reconcile?: boolean;
-  json?: boolean;
-}
-
-/** Print is read-only; reconcile depends only on the repository and the filed marker. */
-export function runRulesPromote(options: RulesPromoteOptions, runner?: GithubCommandRunner): RulesPromoteResult | string {
-  if (!/^[a-f0-9]{64}$/u.test(options.candidate)) throw new RulesPromoteError('candidate_not_found');
-  if ((options.reconcile && (options.printPrompt || options.route || options.ledgerBlob || options.promptFile))
-    || (options.printPrompt && (options.promptFile || options.ledgerBlob))
-    || (!options.reconcile && !options.printPrompt && (!options.route || !options.ledgerBlob))) {
-    throw new RulesPromoteError('options_invalid');
-  }
-  const target = statusGit(resolve(options.target ?? process.cwd()), ['rev-parse', '--show-toplevel'], 'repository_unavailable').trim();
-  if (options.reconcile) return reconcileRules({ repository_id: repositoryIdentity(target), candidate_id: options.candidate }, runner);
-  const status = runRulesStatus({ target });
-  const route = promotionRoute(options.route ?? DEFAULT_PROMPT_ROUTE);
-  const candidate = promotionCandidate(status, options.candidate, options.ledgerBlob);
-  if (options.printPrompt) return renderPromotionPrompt(candidate, route);
-  let prompt: string | undefined;
-  if (options.promptFile !== undefined) {
-    try { prompt = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(options.promptFile)); }
-    catch { throw new RulesPromoteError('prompt_unreadable'); }
-  }
-  return promoteRules({ status, candidate_id: options.candidate, route, ledger_blob: options.ledgerBlob!, prompt }, runner);
 }
 
 /** The refusal document of `rh rules status`: one error code, no partial status. */
@@ -543,10 +501,7 @@ function statusRefusal(code: string, message: string): void {
   process.exitCode = 1;
 }
 
-export function buildRulesCommand(
-  host: BoardHostPortsV1,
-  loadTierAuthority: () => Promise<TierCheckAuthority>,
-): Command {
+export function buildRulesCommand(loadTierAuthority: () => Promise<TierCheckAuthority>): Command {
   const rules = declareCommandEnvironment(new Command('rules'), 'both').description('Run a repository rule check');
   rules
     .command('check')
@@ -645,7 +600,6 @@ export function buildRulesCommand(
     .description(`Read ${RULES_LEDGER_PATH} and print the ledger state, every theme and the open promotion actions; exit 1 on an invalid ledger`)
     .option('--target <path>', 'checkout to read (default: the working directory)')
     .option('--json', 'print the status document instead of the text lines')
-    .option('--tasks', 'read promotion task progress from GitHub')
     .option('--proposals', 'read review findings and proposals (experimental)')
     .option('--since <commit>', 'start the proposals scan at or after the ledger watermark')
     .option('--include-low', 'include P2 and P3 review findings in proposals status')
@@ -660,7 +614,6 @@ export function buildRulesCommand(
       let proposals: RuleProposalReport | undefined;
       try {
         status = runRulesStatus({ target });
-        if (options.tasks) status = collectRulesTasks(status, { repo_root: resolve(target), host });
         if (options.proposals) proposals = collectRulesProposals(status, { ...options, repo_root: resolve(target) });
       } catch (error) {
         if (!(error instanceof RulesStatusError) && !(error instanceof RulesProposalsError)) throw error;
@@ -674,30 +627,6 @@ export function buildRulesCommand(
         process.stdout.write(`${lines.join('\n')}\n`);
       }
       process.exitCode = status.ledger.valid ? 0 : 1;
-    });
-  rules
-    .command('promote')
-    .description('Print, file or reconcile one rules promotion task; never dispatch a seat')
-    .requiredOption('--candidate <id>', 'promotion candidate id from rules status')
-    .option('--target <path>', 'target checkout (default: the working directory)')
-    .option('--print-prompt', 'print the prompt without any GitHub call')
-    .option('--route <class>', 'routing class (print-prompt default: important_fast)')
-    .option('--ledger-blob <sha>', 'expected committed ledger blob')
-    .option('--prompt-file <path>', 'UTF-8 prompt to file byte for byte')
-    .option('--reconcile', 'complete the label and parent link of a filed task')
-    .option('--json', 'print the result document')
-    .action((options: RulesPromoteOptions) => {
-      try {
-        const result = runRulesPromote(options);
-        process.stdout.write(typeof result === 'string' ? result : `${JSON.stringify(result)}\n`);
-        process.exitCode = 0;
-      } catch (error) {
-        if (!(error instanceof RulesPromoteError) && !(error instanceof RulesStatusError)) throw error;
-        const code = error instanceof RulesStatusError && error.code !== 'repository_unavailable' ? 'ledger_invalid' : error.code;
-        process.stdout.write(`${JSON.stringify({ kind: RULES_PROMOTE_KIND, protocol: 1,
-          error: { code, issue: error instanceof RulesPromoteError ? error.issue : null } })}\n`);
-        process.exitCode = 1;
-      }
     });
   return rules;
 }
