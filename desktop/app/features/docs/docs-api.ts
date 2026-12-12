@@ -8,7 +8,7 @@ import {
   diagramSourceIssues,
   type DocsDiagramFailure,
   type DocsDiagramV1,
-  type DocsFileV1,
+  type DocsFileV2,
   type DocsRemoteMismatchV1,
   type DocsTreeV1,
   type DocsUnavailableReason,
@@ -225,7 +225,7 @@ export function fetchDocsFile(
   repositoryId: string,
   path: string,
   signalAbort?: AbortSignal,
-): Promise<DocsRead<DocsFileV1>> {
+): Promise<DocsRead<DocsFileV2>> {
   const query = new URLSearchParams({ path }).toString();
   return readDocs(
     origin,
@@ -460,56 +460,12 @@ function parseRetiredOptions(text: string): readonly RetiredOptionItem[] {
   });
 }
 
-export function parseIntentOverview(path: string, text: string): IntentDocOverview {
+export function parseIntentOverview(path: string, text: string, adr: DocsFileV2["adr"]): IntentDocOverview {
   const isSpec = path === SPEC_DOC_PATH;
   const isAdr = isAdrDocPath(path);
-  let title: string | null = null;
-  let decidedAt: string | null = null;
-  const appliesTo: string[] = [];
-
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u.exec(text);
-  if (fm) {
-    let readingApplies = false;
-    for (const rawLine of fm[1]!.split(/\r?\n/u)) {
-      const line = rawLine.trim();
-      const titleMatch = /^title\s*:\s*(.+)$/u.exec(line);
-      if (titleMatch) {
-        title = titleMatch[1]!.replace(/^["']|["']$/gu, "").trim();
-        readingApplies = false;
-        continue;
-      }
-      const decidedMatch = /^decidedAt\s*:\s*(.+)$/u.exec(line);
-      if (decidedMatch) {
-        decidedAt = decidedMatch[1]!.replace(/^["']|["']$/gu, "").trim();
-        readingApplies = false;
-        continue;
-      }
-      const appliesMatch = /^appliesTo\s*:\s*(.*)$/u.exec(line);
-      if (appliesMatch) {
-        const inline = appliesMatch[1]!.trim();
-        if (inline.startsWith("[") && inline.endsWith("]")) {
-          for (const entry of inline.slice(1, -1).split(",")) {
-            const clean = entry.replace(/^["'\s]+|["'\s]+$/gu, "");
-            if (CAPABILITY_TOKEN.test(clean)) appliesTo.push(clean);
-          }
-          readingApplies = false;
-        } else {
-          readingApplies = true;
-        }
-        continue;
-      }
-      if (readingApplies) {
-        const item = /^-\s*(.+)$/u.exec(line);
-        if (item) {
-          const clean = item[1]!.replace(/^["'\s]+|["'\s]+$/gu, "");
-          if (CAPABILITY_TOKEN.test(clean)) appliesTo.push(clean);
-        } else if (line !== "" && !line.startsWith("#")) {
-          readingApplies = false;
-        }
-      }
-    }
-  }
-
+  const title = adr?.title ?? null;
+  const decidedAt = adr?.decidedAt ?? null;
+  const appliesTo = adr?.appliesTo.filter((id) => CAPABILITY_TOKEN.test(id)) ?? [];
   const baseline = detectArtifactBaseline(path, text);
   return {
     isSpec,

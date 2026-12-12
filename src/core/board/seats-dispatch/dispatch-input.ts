@@ -1,3 +1,4 @@
+import { readAdrFrontmatter } from '../../evidence/adr-frontmatter';
 import type { Nodes, Paragraph } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { sha256Hex } from '../../evidence/sha256';
@@ -117,18 +118,10 @@ export interface DispatchInputDocumentV1 {
 export const resolveUnitTier = (tiers: readonly (BoardTier | null | undefined)[]): BoardTier | null =>
   tiers.includes('high') ? 'high' : tiers.includes('medium') ? 'medium' : tiers.includes('low') ? 'low' : null;
 
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /** Extract validated `appliesTo` architecture node IDs from an `archcontext.adr/v1` YAML frontmatter block. */
 export function extractAdrAppliesTo(content: string): readonly string[] {
-  const lines = content.replace(/^\uFEFF/u, '').replace(/\r\n/gu, '\n').split('\n');
-  if (lines.length === 0 || !/^--- *$/u.test(lines[0]!)) return [];
-  const closeIndex = lines.findIndex((line, index) => index > 0 && /^(?:---|\.\.\.) *$/u.test(line));
-  if (closeIndex < 0) return [];
-  let parsed: unknown;
-  try { parsed = Bun.YAML.parse(lines.slice(1, closeIndex).join('\n')); } catch { return []; }
-  if (!isPlainRecord(parsed) || !Array.isArray(parsed.appliesTo)) return [];
+  const parsed = readAdrFrontmatter(content);
+  if (!parsed || !Array.isArray(parsed.appliesTo)) return [];
   return Object.freeze([...new Set(
     parsed.appliesTo.filter((item): item is string => typeof item === 'string' && item.trim().length > 0 && !/[\r\n]/u.test(item)).map(item => item.trim()),
   )]);

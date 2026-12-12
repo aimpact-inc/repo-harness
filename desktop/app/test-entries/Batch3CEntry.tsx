@@ -8,7 +8,7 @@ import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot
 import type { ArchitectureRefactorDecisionsV1 } from "@rh/core/operator/architecture";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import type { ModuleDetailV1, ModuleIndexV1 } from "@rh/core/architecture/module-view";
-import { docsLines, type DocsFileV1, type DocsTreeV1 } from "@rh/core/operator/docs";
+import { docsLines, type DocsFileV2, type DocsTreeV1 } from "@rh/core/operator/docs";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import type { Timeline } from "../features/architecture/ArchitectureHistory";
 import {
@@ -40,9 +40,10 @@ const SAMPLE_TREE: DocsTreeV1 = {
 };
 
 const MD_TEXT = "# Architecture Guide\n\nNative documentation reader.";
-const SAMPLE_MD_FILE: DocsFileV1 = {
-  protocol: 1,
+const SAMPLE_MD_FILE: DocsFileV2 = {
+  protocol: 2,
   kind: "operator_docs_file",
+  adr: null,
   repository_id: REPO_ID,
   ref: "refs/heads/main",
   commit: COMMIT_A,
@@ -56,9 +57,10 @@ const SAMPLE_MD_FILE: DocsFileV1 = {
 };
 
 const SRC_TEXT = "export const version = 4;";
-const SAMPLE_SRC_FILE: DocsFileV1 = {
-  protocol: 1,
+const SAMPLE_SRC_FILE: DocsFileV2 = {
+  protocol: 2,
   kind: "operator_docs_file",
+  adr: null,
   repository_id: REPO_ID,
   ref: "refs/heads/main",
   commit: COMMIT_A,
@@ -102,9 +104,10 @@ const ADR_TEXT = [
   "- **2026-12-11 (#4265) — Antigravity ACP provider:** Retired in favor of native agy.",
 ].join("\n");
 
-const SAMPLE_ADR_FILE: DocsFileV1 = {
-  protocol: 1,
+const SAMPLE_ADR_FILE: DocsFileV2 = {
+  protocol: 2,
   kind: "operator_docs_file",
+  adr: { title: "Seat decoupling", decidedAt: "2026-11-20", appliesTo: ["capability.organization.board"] },
   repository_id: REPO_ID,
   ref: "refs/heads/main",
   commit: COMMIT_B,
@@ -119,9 +122,10 @@ const SAMPLE_ADR_FILE: DocsFileV1 = {
 
 const STALE_ARCHIMAP_TEXT =
   '<html><body><script type="application/json" id="archimap-meta">{"base":"a819074cb418eb23c9a2e9bcd13b4cc88f143fc2","generated":"2026-11-28"}</script></body></html>';
-const SAMPLE_STALE_MAP_FILE: DocsFileV1 = {
-  protocol: 1,
+const SAMPLE_STALE_MAP_FILE: DocsFileV2 = {
+  protocol: 2,
   kind: "operator_docs_file",
+  adr: null,
   repository_id: REPO_ID,
   ref: "refs/heads/main",
   commit: COMMIT_B,
