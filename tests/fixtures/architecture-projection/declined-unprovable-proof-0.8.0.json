@@ -17,7 +17,7 @@
     "layoutVersion": "archcontext.docs-layout/v1",
     "generatedFrom": {
       "codeFactsProvider": "builtin",
-      "codeFactsVersion": "builtin-v3",
+      "codeFactsVersion": "builtin-v4",
       "codeFactsStatus": "unavailable"
     }
   },
@@ -36,7 +36,7 @@
     "layoutVersion": "archcontext.docs-layout/v1",
     "generatedFrom": {
       "codeFactsProvider": "builtin",
-      "codeFactsVersion": "builtin-v3",
+      "codeFactsVersion": "builtin-v4",
       "codeFactsStatus": "unavailable"
     }
   },
@@ -154,9 +154,9 @@
       },
       "signalId": "sha256:943b4073f5f892c672886888c8c47149ed0e612eddec023f5b26b69fd14da501",
       "idempotencyKey": "sha256:943b4073f5f892c672886888c8c47149ed0e612eddec023f5b26b69fd14da501",
-      "projectionReceiptDigest": "sha256:92500999c589fc68da40f9aafc1475ec84335ed1a93def3a1823643acb8b607e"
+      "projectionReceiptDigest": "sha256:c0b10bb962dd9a5343b20d1d0789a208dac22e81a0fe03e8a22c04e487cb5e4c"
     }
   ],
   "majorChangeAcceptance": "declined-unprovable-proof",
-  "receiptDigest": "sha256:92500999c589fc68da40f9aafc1475ec84335ed1a93def3a1823643acb8b607e"
+  "receiptDigest": "sha256:c0b10bb962dd9a5343b20d1d0789a208dac22e81a0fe03e8a22c04e487cb5e4c"
 }

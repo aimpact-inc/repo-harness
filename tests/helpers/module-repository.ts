@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { projectionResultReceiptDigest, type ProjectionFreshnessReasonCode, type ProjectionResultV4 } from 'archctx-contracts';
+import { ARCHCONTEXT_CODE_FACTS_VERSION, projectionResultReceiptDigest, type ProjectionFreshnessReasonCode, type ProjectionResultV4 } from 'archctx-contracts';
 
 export const MODULE_ID = 'capability.test.module';
 export const MODULE_DOC = 'docs/architecture/modules/test/module.md';
@@ -75,7 +75,7 @@ export function projectionCheckResult(commit: string, stalePaths: string[],
     repositoryId: 'repo.0123456789abcdef', workspaceId: 'workspace.0123456789abcdef', headSha: commit, worktreeDigest: digest('1'),
     baseHeadSha: commit, sourceTreeDigest: digest('2'), modelDigest: digest('3'), codeFactsDigest: digest('4'), indexedWorktreeDigest: digest('1'),
     projectionInputDigest: digest('5'), rendererVersion: 'archcontext.docs-renderer/v6', layoutVersion: 'archcontext.docs-layout/v1',
-    generatedFrom: { codeFactsProvider: 'builtin', codeFactsVersion: 'builtin-v3', codeFactsStatus: 'ready' },
+    generatedFrom: { codeFactsProvider: 'builtin', codeFactsVersion: ARCHCONTEXT_CODE_FACTS_VERSION, codeFactsStatus: 'ready' },
   };
   const body: Omit<ProjectionResultV4, 'receiptDigest'> = {
     schemaVersion: 'archcontext.projection-result/v4', requestId: 'repo-harness.check', status: 'noop',
