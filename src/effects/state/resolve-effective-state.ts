@@ -138,8 +138,7 @@ export function parseIssueBranch(branch: string): { issue: number; slug: string 
  * The next unit when the branch is the canonical `<type>/<digits>-<slug>` form:
  * the branch names one GitHub issue and the message names both. Any other
  * branch (no issue, a leading zero, no slug, extra path segments, detached
- * HEAD) yields null, so the continuation envelope stays idle. It reads Git
- * only.
+ * HEAD) yields no next action.
  */
 function branchIssueNextAction(cwd: string): string | null {
   let branch: string;

@@ -283,13 +283,7 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
     }
   }
 
-  if (opts.obsidianSkills === true && !plugins.includes('strategy-memory')) {
-    steps.push({
-      step: "configure Obsidian companion Skills",
-      status: "failed",
-      detail: `--with-obsidian-skills needs the strategy-memory plugin; run: ${installSelectionCommand(withPlugin(plugins, 'strategy-memory'))} --with-obsidian-skills`,
-    });
-  } else if (opts.obsidianSkills === true) {
+  if (opts.obsidianSkills === true) {
     const catalog = loadSkillSurfaceCatalog(sourceRoot);
     const selection = requiredExplicitExternalDependencyInstallGroups(
       catalog,
@@ -305,6 +299,12 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
           : selection.status === "not_explicit_only"
             ? `catalog package ${selection.name} must remain explicit-only`
             : `catalog package ${selection.name} requires a pinned tree integrity digest`,
+      });
+    } else if (selection.owner !== 'core' && !plugins.includes(selection.owner)) {
+      steps.push({
+        step: "configure Obsidian companion Skills",
+        status: "failed",
+        detail: `--with-obsidian-skills needs the ${selection.owner} plugin; run: ${installSelectionCommand(withPlugin(plugins, selection.owner))} --with-obsidian-skills`,
       });
     } else {
       for (const { provider, hosts, skills, integrityBySkill } of selection.groups) {

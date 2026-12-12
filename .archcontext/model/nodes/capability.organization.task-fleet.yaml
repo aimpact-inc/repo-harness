@@ -4,10 +4,9 @@ kind: "capability"
 name: "Task Fleet"
 status: "active"
 layer: "core"
-summary: "Owns admitted task message storage, records admitted manual provider feedback and registers repositories."
+summary: "Owns admitted task message storage and registers repositories."
 responsibilities:
   - "Store immutable admitted messages and separate receipts fenced by admission digest and exact claim reference and revision; preserve explicit historical reads."
-  - "Record manual feedback against the exact admitted claim and provider PR evidence; the Publication feedback store keeps the feedback facts and separate delivery receipts."
 source:
   include:
     - "src/core/fleet/**"

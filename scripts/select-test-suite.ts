@@ -6,7 +6,6 @@ import type { TestFileResultV1 } from '../src/core/ci/test-report';
 export const integrationFiles = new Set([
   'tests/herdr-task-lifecycle.test.ts',
   'tests/contract-worktree-closeout-journal.test.ts',
-  'tests/continuation-conformance.test.ts',
 ]);
 
 // Keep sensitive HOME cases and real process deadlines in the serial tail.

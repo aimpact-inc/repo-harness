@@ -161,20 +161,11 @@ unsupported and fails closed. Git file modes use normalized booleans and the
 owner execute bit. Both command output streams count in the shared budget on
 success and failure.
 
-## Repository pilot
+## Read limits
 
-`rh strategy pilot --repo <root>` explicitly reads
-`docs/strategy/repository-pilot.json` with canonical state observation. The
-repository pilot owner is Aimpact. README and the approved first-scope plan are
-pinned evidence. The command does not create docs/strategy/context.json or
-change ordinary activation. Its explicit repository-pilot profile permits
-128 KiB per file, 4 MiB per request and a 5 second observation deadline.
-Ordinary context reads keep their 64 KiB/1 MiB defaults. Larger limits
-are rejected, and this profile requires the fixed pilot document path.
-`strategy pilot <proposal>` validates against a fresh canonical pilot context.
-Use `--load strategy-boundaries` to select the pilot's memory body. A source-budget violation fails closed. Within each canonical read-only pass,
-policy and capability text is shared with its hash projection. Each subsequent
-pass reopens those sources. All four passes and final comparisons remain. There is no business-success verdict.
+Each read-only pass uses the same policy and capability text to compute its
+hashes. The next pass reopens those sources. A read that exceeds the source
+budget fails.
 
 Source IO defaults to a 1 MiB request limit, 64 KiB per payload and a 128 KiB
 packet bound. Smaller byte/time limits are allowed. Synchronous filesystem IO

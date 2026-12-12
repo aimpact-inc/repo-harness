@@ -10,47 +10,13 @@ import { BotRegistryError, readBotRegistry, type BotRecordV1 } from '../../effec
 import { randomUUID } from 'crypto';
 import { readFileSync } from 'fs';
 
-import { MergeReadinessError } from '../../effects/publication/merge-readiness';
 import { observeTaskInboxContext, type TaskInboxSessionSource, ackTaskInbox, deliverTaskInbox, listTaskInbox, sendTaskMessage, TaskInboxError } from '../../effects/fleet/task-inbox';
 import { buildTaskMessageEvent, type TaskMessageEventInput, type TaskMessageRecipient } from '../../core/fleet/admitted-task-message';
-import { prepareFeedbackSubject, FeedbackError, intakeGitHubFeedback, projectPendingFeedbackOffer, showGitHubFeedback, transitionFeedbackDelivery } from '../../effects/fleet/provider-feedback';
-import { FeedbackStoreError, readFeedbackDeliveryReceipt } from '../../effects/publication/feedback-store';
 
-function outputError(error: unknown): void {
-  const code = error instanceof MergeReadinessError
-    || error instanceof FeedbackError
-    || error instanceof FeedbackStoreError
-    || error instanceof TaskInboxError
-    || error instanceof TaskMessageError
-    ? error.code
-    : 'provider_unavailable';
-  const message = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`${JSON.stringify({ ok: false, error: code, message })}\n`);
-  process.exitCode = 1;
-}
-
-function outputFeedbackValidation(error: unknown): void {
+function outputRegistryError(error: unknown): void {
   const message = error instanceof Error ? error.message : String(error);
   process.stderr.write(`${JSON.stringify({ ok: false, error: 'invalid_argument', message })}\n`);
   process.exitCode = 2;
-}
-
-function requireJson(json: boolean | undefined): void {
-  if (json !== true) throw new Error('--json is required');
-}
-
-function requiredStringOption(value: string | undefined, name: string): string {
-  const result = optionalStringOption(value, name);
-  if (result === undefined) throw new Error(`--${name} is required`);
-  return result;
-}
-
-function feedbackEnvironment() {
-  return {
-    repo_root: process.cwd(),
-    gh_bin: process.env.REPO_HARNESS_GH_BIN,
-    git_bin: process.env.REPO_HARNESS_GIT_BIN,
-  } as const;
 }
 
 function outputTaskInboxError(error: unknown): void {
@@ -66,9 +32,7 @@ type TaskMessageScope = 'task' | 'claim';
 type TaskMessageAudience = 'owner' | 'orchestrator' | 'user';
 
 function admittedInboxContext(repoRoot: string, taskId: string, contextFile: string) {
-  return parseAdmittedInboxContext(repoRoot, taskId, parseJsonText(readFileSync(contextFile, 'utf8'), contextFile));
-}
-function parseAdmittedInboxContext(repoRoot: string, taskId: string, value: any) {
+  const value = parseJsonText(readFileSync(contextFile, 'utf8'), contextFile) as any;
   if (!value || typeof value !== 'object' || Array.isArray(value)
     || JSON.stringify(Object.keys(value).sort()) !== JSON.stringify(['admission', 'claim', 'session'])) throw new Error('inbox context fields are invalid');
   const selector = value.admission;
@@ -133,21 +97,8 @@ function optionalStringOption(value: string | undefined, name: string): string |
   return trimmed;
 }
 
-
-function feedbackContext(contextFile: string, publicationId?: string) {
-  const value = parseJsonText(readFileSync(contextFile, 'utf8'), contextFile) as any;
-  if (!value || typeof value !== 'object' || Array.isArray(value)
-    || Object.keys(value).sort().join(',') !== 'admission,claim,selection,session') throw new Error('feedback context fields are invalid');
-  const context = parseAdmittedInboxContext(process.cwd(), value.session?.task,
-    { admission: value.admission, claim: value.claim, session: value.session });
-  const input = { ...feedbackEnvironment(), source: context.source, selection: value.selection };
-  const subject = prepareFeedbackSubject(input);
-  if (publicationId !== undefined && subject.publication_id !== publicationId) throw new Error('publication-id differs from explicit feedback context');
-  return { ...input, publication_id: subject.publication_id };
-}
-
 export function buildFleetCommand(): Command {
-  const fleet = declareCommandEnvironment(new Command('fleet'), 'both').description('Project fleet workflow views and task acquisition');
+  const fleet = declareCommandEnvironment(new Command('fleet'), 'both').description('Manage registered repositories and task messages');
   fleet.command('register')
     .description('Register explicit adopted primary checkouts with source manual; never scans directories')
     .argument('<paths...>', 'Repository roots to register; each is checked and reported on its own')
@@ -157,7 +108,7 @@ export function buildFleetCommand(): Command {
         const ok = result.rejected.length === 0;
         process.stdout.write(`${JSON.stringify({ ok, ...result }, null, 2)}\n`);
         if (!ok) process.exitCode = 1;
-      } catch (error) { outputFeedbackValidation(error); }
+      } catch (error) { outputRegistryError(error); }
     });
   fleet.command('prune')
     .description('Preview missing and linked-worktree repository registrations; --apply removes registry rows only, without backup')
@@ -169,7 +120,7 @@ export function buildFleetCommand(): Command {
         const result = pruneRepoHarnessRegistry({ apply: options.apply,
           expectedRevision: options.expectedRevision, repoIds: options.repoId });
         process.stdout.write(`${JSON.stringify({ ok: true, ...result }, null, 2)}\n`);
-      } catch (error) { outputFeedbackValidation(error); }
+      } catch (error) { outputRegistryError(error); }
     });
   fleet.command('remove')
     .description('Preview the registry rows of the named repository IDs, also when their paths are present; --apply removes those rows only, without backup')
@@ -181,135 +132,7 @@ export function buildFleetCommand(): Command {
         const result = pruneRepoHarnessRegistry({ apply: options.apply,
           expectedRevision: options.expectedRevision, repoIds, named: true });
         process.stdout.write(`${JSON.stringify({ ok: true, ...result }, null, 2)}\n`);
-      } catch (error) { outputFeedbackValidation(error); }
-    });
-
-  const feedback = fleet
-    .command('feedback')
-    .description('Observe and acknowledge immutable provider feedback for a publication');
-
-  feedback
-    .command('intake')
-    .description('Observe GitHub checks and review threads and persist immutable feedback events')
-    .option('--json', 'Output JSON')
-    .requiredOption('--context <file>', 'JSON {admission,claim,session,selection}; explicit provider and admitted session context')
-    .option('--publication-id <publicationId>', 'Publication identity to observe')
-    .action((options: { readonly context: string; readonly json?: boolean; readonly publicationId?: string }) => {
-      let publicationId: string | undefined;
-      try {
-        requireJson(options.json);
-      } catch (error) {
-        outputFeedbackValidation(error);
-        return;
-      }
-      try {
-        publicationId = options.publicationId === undefined ? undefined : requiredStringOption(options.publicationId, 'publication-id');
-        const result = intakeGitHubFeedback({
-          ...feedbackContext(options.context, publicationId),
-        });
-        process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
-      } catch (error) {
-        outputError(error);
-      }
-    });
-
-  feedback
-    .command('offers')
-    .description('Project the pending provider feedback repair offer')
-    .option('--json', 'Output JSON')
-    .requiredOption('--context <file>', 'JSON {admission,claim,session,selection}; explicit provider and admitted session context')
-    .option('--publication-id <publicationId>', 'Publication identity to inspect')
-    .action((options: { readonly context: string; readonly json?: boolean; readonly publicationId?: string }) => {
-      let publicationId: string;
-      try {
-        requireJson(options.json);
-        publicationId = requiredStringOption(options.publicationId, 'publication-id');
-      } catch (error) {
-        outputFeedbackValidation(error);
-        return;
-      }
-      try {
-        const result = projectPendingFeedbackOffer({
-          ...feedbackContext(options.context, publicationId),
-        });
-        process.stdout.write(`${JSON.stringify(result)}\n`);
-      } catch (error) {
-        outputError(error);
-      }
-    });
-
-  feedback
-    .command('ack')
-    .description('Acknowledge one durable provider feedback delivery receipt')
-    .option('--json', 'Output JSON')
-    .requiredOption('--context <file>', 'JSON {admission,claim,session,selection}; explicit provider and admitted session context')
-    .option('--publication-id <publicationId>', 'Publication identity to acknowledge')
-    .option('--provider-event-id <providerEventId>', 'Opaque provider event identity')
-    .action((options: {
-      readonly context: string; readonly json?: boolean;
-      readonly publicationId?: string;
-      readonly providerEventId?: string;
-    }) => {
-      let publicationId: string;
-      let providerEventId: string;
-      try {
-        requireJson(options.json);
-        publicationId = requiredStringOption(options.publicationId, 'publication-id');
-        providerEventId = requiredStringOption(options.providerEventId, 'provider-event-id');
-      } catch (error) {
-        outputFeedbackValidation(error);
-        return;
-      }
-      try {
-        const gitBin = process.env.REPO_HARNESS_GIT_BIN;
-        const current = readFeedbackDeliveryReceipt(process.cwd(), publicationId, providerEventId, gitBin);
-        const receipt = transitionFeedbackDelivery({
-          ...feedbackContext(options.context, publicationId),
-          provider_event_id: providerEventId,
-          git_bin: gitBin,
-          transition: {
-            delivery_state: 'acknowledged',
-            ...(current === null || current.delivery_state === 'pending' ? { delivery_channel: 'manual' as const } : {}),
-            transitioned_at: new Date().toISOString(),
-          },
-        });
-        process.stdout.write(`${JSON.stringify({ ok: true, receipt })}\n`);
-      } catch (error) {
-        outputError(error);
-      }
-    });
-
-  feedback
-    .command('show')
-    .description('Display one provider feedback body as untrusted text')
-    .option('--json', 'Output JSON')
-    .requiredOption('--context <file>', 'JSON {admission,claim,session,selection}; explicit provider and admitted session context')
-    .option('--publication-id <publicationId>', 'Publication identity to inspect')
-    .option('--provider-event-id <providerEventId>', 'Opaque provider event identity')
-    .action((options: {
-      readonly context: string; readonly json?: boolean;
-      readonly publicationId?: string;
-      readonly providerEventId?: string;
-    }) => {
-      let publicationId: string;
-      let providerEventId: string;
-      try {
-        requireJson(options.json);
-        publicationId = requiredStringOption(options.publicationId, 'publication-id');
-        providerEventId = requiredStringOption(options.providerEventId, 'provider-event-id');
-      } catch (error) {
-        outputFeedbackValidation(error);
-        return;
-      }
-      try {
-        const result = showGitHubFeedback({
-          ...feedbackContext(options.context, publicationId),
-          provider_event_id: providerEventId,
-        });
-        process.stdout.write(`${JSON.stringify({ ok: true, ...result })}\n`);
-      } catch (error) {
-        outputError(error);
-      }
+      } catch (error) { outputRegistryError(error); }
     });
 
   const message = fleet

@@ -15,5 +15,3 @@ responsibilities:
 source:
   include:
     - src/core/publication/**
-  exclude:
-    - src/core/publication/feedback.ts

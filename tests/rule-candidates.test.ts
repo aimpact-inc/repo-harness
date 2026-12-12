@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import {
   CANDIDATE_ID_DOMAIN,
@@ -189,6 +189,26 @@ function status(repo: string, ...extra: string[]) {
 }
 
 describe('rh rules status on a checkout', () => {
+  test('reads candidates offline and rejects the retired task options', () => {
+    const repo = ledgerRepo(entry('alpha', '3×'));
+    try {
+      expect(run('git', ['remote', 'add', 'origin', 'https://github.com/acme/app.git'], repo).status).toBe(0);
+      const log = join(repo, 'gh-calls');
+      const gh = join(repo, 'gh');
+      writeFileSync(gh, `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(log)}, 'called'); process.exit(1);\n`, { mode: 0o755 });
+      const rules = (...args: string[]) => run('bun', [CLI, 'rules', ...args], repo, { REPO_HARNESS_GH_BIN: gh });
+      const offline = rules('status', '--json');
+      expect(offline.status).toBe(0);
+      const plain = JSON.parse(offline.stdout);
+      expect(plain).not.toHaveProperty('orchestration');
+      const action = plain.themes[0].actions[0];
+      expect(action).not.toHaveProperty('task');
+      expect(rules('status', '--tasks').status).toBe(1);
+      expect(rules('promote', '--candidate', action.candidate_id, '--print-prompt').status).toBe(1);
+      expect(existsSync(log)).toBe(false);
+    } finally { rmSync(repo, { recursive: true, force: true }); }
+  });
+
   test('lesson prose longer than 500 characters survives the real ledger parser', () => {
     const prevention = 'Trace each trigger to its observable effect. '.repeat(20).trim();
     const why = 'A symptom fix left the original cause in place. '.repeat(20).trim();
