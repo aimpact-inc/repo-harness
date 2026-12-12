@@ -4,9 +4,9 @@
     {
       "name": "dev-ui",
       "version": "0.1.0",
-      "source": "git+https://github.com/aimpact-inc/nsh-dev-ui?rev=a67788ff52526648a3d6a6385f7d9b22f5257cde",
-      "commit": "a67788ff52526648a3d6a6385f7d9b22f5257cde",
-      "dir": "github.com/aimpact-inc/nsh-dev-ui/a67788ff5252",
+      "source": "git+https://github.com/aimpact-inc/nsh-dev-ui?rev=b7f2eb43fa93ded2f975ba93f3fe563a40966688",
+      "commit": "b7f2eb43fa93ded2f975ba93f3fe563a40966688",
+      "dir": "github.com/aimpact-inc/nsh-dev-ui/b7f2eb43fa93",
       "exports": {
         "dev-ui": "./src/index.ts",
         "dev-ui/catalog": "./src/catalog.tsx",

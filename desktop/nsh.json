@@ -60,7 +60,7 @@
     },
     "dev-ui": {
       "github": "aimpact-inc/nsh-dev-ui",
-      "rev": "a67788ff52526648a3d6a6385f7d9b22f5257cde"
+      "rev": "b7f2eb43fa93ded2f975ba93f3fe563a40966688"
     }
   },
   "tailwind": {
