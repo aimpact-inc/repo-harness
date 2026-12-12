@@ -1,5 +1,3 @@
-import type { Nodes, Paragraph } from 'mdast';
-import { fromMarkdown } from 'mdast-util-from-markdown';
 import { isParentLink, type BoardPullRequestV1, type BoardRequiredCheckV1, type BoardV1 } from '../board-contract';
 import {
   MERGE_HOLD_HEADER,
@@ -72,49 +70,6 @@ export function planRefusal(board: BoardV1, pr: BoardPullRequestV1): { readonly 
   const linked = new Set([...pr.closes, ...pr.refs]);
   const hold = board.plan.block.holds.find(entry => !isParentLink(board.parent, entry.issue) && linked.has(entry.issue));
   return hold === undefined ? null : { reason: 'plan_hold', detail: `the plan holds #${hold.issue}: ${hold.reason}` };
-}
-function inlineText(node: Nodes): string {
-  if (node.type === 'text' || node.type === 'inlineCode') return node.value;
-  return 'children' in node ? node.children.map(inlineText).join('') : '';
-}
-
-function rollbackInstruction(text: string, section: string): boolean {
-  const explicit = /(?:^|\n)[ \t]*Rollback:[ \t]*([^\n]*)/iu.exec(text)?.[1];
-  const inline = section === 'risk and rollback' ? /\bRollback:[ \t]*([^\n]*)/iu.exec(text)?.[1] : undefined;
-  const instruction = (explicit ?? inline ?? (section === 'rollback' ? text : '')).trim();
-  return /[\p{L}\p{N}]/u.test(instruction)
-    && !/^(?:<[^>]+>[.!]?$|(?:tbd|none|n\/?a|todo|not applicable|no rollback)\b)/iu.test(instruction);
-}
-
-function passedVerificationCount(outcome: string): boolean {
-  const count = /^([1-9][0-9]*)(?:\/([1-9][0-9]*)\b(?!\/)|\s+(?:tests?\s+)?pass(?:ed)?\b)/iu.exec(outcome);
-  if (count === null) return false;
-  if (count[2] !== undefined && count[1] !== count[2]) return false;
-  const remainder = outcome.slice(count[0].length);
-  return !/(?:^\s+(?:tests?\s+)?fail(?:ed|ures?|ing)?\b(?!-)|\b0*[1-9][0-9]*\s+(?:tests?\s+)?fail(?:ed|ures?|ing)?\b(?!-)|\bfail(?:ed|ures?|ing)?(?:\s*[:=]\s*|\s+)0*[1-9][0-9]*\b)/iu.test(remainder);
-}
-
-function executedVerification(paragraph: Paragraph): boolean {
-  const at = paragraph.children.findIndex(child => child.type === 'inlineCode' && child.value.trim() !== '');
-  if (at < 0) return false;
-  const outcome = paragraph.children.slice(at + 1).map(inlineText).join('').trimStart().replace(/^[:–—-]\s*/u, '');
-  return /^(?:pass(?:ed)?\b|success(?:ful)?\b|succeeded\b|ok\b|exit(?: code| status)?[: ]+0\b)/iu.test(outcome)
-    || passedVerificationCount(outcome);
-}
-
-/** Read the rollback instruction and recorded successful commands from the PR body template. */
-export function prMergeNotes(body: string): { readonly rollback: boolean; readonly verification: boolean } {
-  let section = '';
-  let rollback = false;
-  let verification = false;
-  for (const node of fromMarkdown(body).children) {
-    if (node.type === 'heading' && node.depth <= 2) section = inlineText(node).trim().toLowerCase();
-    if (node.type === 'paragraph') rollback ||= rollbackInstruction(inlineText(node), section);
-    if (section === 'verification' && node.type === 'list') {
-      verification ||= node.children.some(item => item.children.some(paragraph => paragraph.type === 'paragraph' && executedVerification(paragraph)));
-    }
-  }
-  return { rollback, verification };
 }
 function refusal(board: BoardV1, pr: BoardPullRequestV1): { readonly reason: BoardMergeRefusalV1; readonly detail: string } | null {
   if (board.acceptance_merge !== 'on') return { reason: 'acceptance_merge_off', detail: `publication.acceptance_merge is ${board.acceptance_merge} on ${board.default_branch}` };

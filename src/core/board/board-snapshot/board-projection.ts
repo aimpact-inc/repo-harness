@@ -3,27 +3,21 @@ import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../autopilot';
 import { CREDENTIALS_LABEL } from '../seats-dispatch/dispatch';
 import { parseSeatSubstitution } from '../seats-dispatch/seat-routing';
 import { type SeatSubstitution } from '../board-contract';
-import { prMergeNotes } from '../acceptance-gate/merge';
 import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, readMergeHold, type BoardMergeHoldParkV1 } from '../merge-hold';
 import {
   REVIEW_START_HEADER,
   acceptance,
-  carriedPassContext,
   clearedHazardPaths,
-  confinedCarriedPasses,
   draftFastCheck,
   dualReview,
   effectiveTier,
   gatekeeperReview,
-  isRound3DualFixCheckEligible,
-  isRound3FixCheckConfined,
   requiredCheck,
-  resolveCarriedPassesForRule,
+  parseReviewComments,
+  reviewForRule,
   reviewFail,
   reviewRecords,
   reviewRule,
-  round3DualFixCheckContext,
-  round3FixCheckContext,
   secondReview,
   writerAttribution,
   type FixDeltaInputV1,
@@ -145,34 +139,20 @@ function projectBoardPullRequest(
   const required = input.required_contexts.get(read.base_ref);
   if (required === undefined) throw new Error(`board input has no required contexts for base ${read.base_ref} of PR #${read.number}`);
   const check = requiredCheck(read, required);
-  const tier = effectiveTier(read, closes, refs, input.parent, tiers, input.review_evidence);
+  const parsed = parseReviewComments(read.comments);
+  const tier = effectiveTier(read, closes, refs, input.parent, tiers, input.review_evidence, parsed);
   const touchesCredentials = linksTouchCredentials(links, input.parent.sub_issues);
-  const dual = dualReview(read, input.review_evidence, touchesCredentials);
+  const dual = dualReview(read, input.review_evidence, touchesCredentials, parsed);
   const rule = reviewRule(read, tier, dual, autopilot);
   const prEvidence = input.review_evidence.pull_requests.get(read.number);
   const cleared = [...clearedHazardPaths(read, input.review_evidence)];
   const fixDelta: FixDeltaInputV1 = prEvidence?.fix_delta_hops ?? prEvidence?.fix_delta_files;
   const carryOptions = { touches_credentials: touchesCredentials, i3_paths: input.review_evidence.i3_paths };
-  const carryCtx = carriedPassContext(read);
-  const carried = resolveCarriedPassesForRule(read, rule, fixDelta, carryOptions);
-  const second = secondReview(read, rule, fixDelta, carryOptions);
-  const carriedFixConfined = read.state === 'open'
-    && carryCtx.hops.length > 0
-    && (rule === 'medium' || rule === 'dual')
-    ? confinedCarriedPasses(read, fixDelta, { ...carryOptions, differentFamilyOnly: rule === 'medium' }).length > 0
-    : undefined;
-  const r3Ctx = round3FixCheckContext(read);
-  const round3FixConfined = read.state === 'open' && rule !== 'none' && r3Ctx !== null
-    ? isRound3FixCheckConfined(read, fixDelta, carryOptions)
-    : undefined;
-  const r3DualCtx = rule === 'dual' ? round3DualFixCheckContext(read) : null;
-  const round3DualEligible = read.state === 'open' && rule === 'dual' && r3DualCtx !== null
-    ? isRound3DualFixCheckEligible(read, fixDelta)
-    : undefined;
+  const review = reviewForRule(read, rule, fixDelta, carryOptions, parsed);
+  const { carriedFixConfined, round3FixConfined, round3DualEligible } = review;
   const prComments = input.hold_comments?.get(read.number) ?? read.comments;
-  const notes = autopilot === undefined || read.state !== 'open' ? null : prMergeNotes(read.body);
   const renameSources = prEvidence?.rename_sources;
-  const parkCheck = notes === null ? null : prAutopilotParkRequirements(read, links, input.parent.sub_issues, renameSources);
+  const parkCheck = autopilot === undefined || read.state !== 'open' ? null : prAutopilotParkRequirements(read, links, input.parent.sub_issues, renameSources);
   const requiredPark = parkCheck === null ? null
     : !parkCheck.complete
       ? autopilotParkRequirement(null, false)
@@ -202,23 +182,23 @@ function projectBoardPullRequest(
     required_check: check,
     ...(read.state === 'open' && read.is_draft ? { draft_fast_check: draftFastCheck(read) } : {}),
     // An off-board linked issue yields `tier === null` (`medium` rule) and withholds the Low skip; any on-board Low PR without unresolved FAIL or truncated comments accepts on green CI.
-    acceptance: acceptance(read, check, [tier], rule, false, fixDelta, carryOptions),
-    review_fail: reviewFail(read),
-    review_records: reviewRecords(read),
+    acceptance: acceptance(review, check, [tier]),
+    review_fail: reviewFail(read, parsed),
+    review_records: reviewRecords(read, parsed),
     open_questions: openQuestions(read.comments),
     ...seatSubstitutions(read.comments, REVIEW_START_HEADER),
     merge_readiness: readiness?.readiness ?? null,
     merge_readiness_observed_at: readiness?.observed_at ?? null,
     tier,
     dual_review: dual,
-    second_review: second,
-    gatekeeper_review: gatekeeperReview(read, carried),
+    second_review: secondReview(review),
+    gatekeeper_review: gatekeeperReview(read, review.carried, parsed),
     ...(carriedFixConfined === undefined ? {} : { carried_fix_confined: carriedFixConfined }),
     ...(round3FixConfined === undefined ? {} : { round3_fix_confined: round3FixConfined }),
     ...(round3DualEligible === undefined ? {} : { round3_dual_eligible: round3DualEligible }),
     ...writerAttribution(read, closes, refs, input.parent),
     merge_hold: readMergeHold(prComments, false, read.head_sha),
-    ...(notes === null ? {} : { autopilot_merge: Object.freeze({ required_park: requiredPark, rollback: notes.rollback }) }),
+    ...(parkCheck === null ? {} : { autopilot_merge: Object.freeze({ required_park: requiredPark }) }),
   });
 }
 
