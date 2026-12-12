@@ -10,6 +10,7 @@ import {
   HOST_TEST_RUN_KINDS,
   isHostTestQueueHolder,
   readHostTestQueueState,
+  testGroupHasLiveMembers,
   type HostTestQueueHandle,
   type HostTestQueueEntry,
   type HostTestRunKind,
@@ -68,7 +69,7 @@ function runNested(command: readonly string[]): Promise<number> {
   });
 }
 
-function signalGroup(pgid: number, signal: NodeJS.Signals | 0): boolean {
+function signalGroup(pgid: number, signal: NodeJS.Signals): boolean {
   try {
     process.kill(-pgid, signal);
     return true;
@@ -82,7 +83,7 @@ function signalGroup(pgid: number, signal: NodeJS.Signals | 0): boolean {
 async function drainGroup(pgid: number): Promise<void> {
   if (!signalGroup(pgid, 'SIGTERM')) return;
   const deadline = Date.now() + GROUP_TERM_GRACE_MS;
-  while (signalGroup(pgid, 0)) {
+  while (testGroupHasLiveMembers(pgid)) {
     if (Date.now() >= deadline) signalGroup(pgid, 'SIGKILL');
     await Bun.sleep(100);
   }

@@ -1,5 +1,5 @@
 import { GIT_OID_PREFIX_SOURCE } from '../../evidence/git-oid';
-import { GITHUB_REPOSITORY } from '../github-repository';
+import { GITHUB_REPOSITORY, parseIssueRef } from '../github-repository';
 import { isMergePark } from '../merge-hold';
 import { parseSeatSubstitution } from '../seats-dispatch/seat-routing';
 import type { BoardGatekeeperReviewV1, BoardSecondReviewV1 } from '../board-contract';
@@ -112,11 +112,39 @@ function isFileAdditionsMap(value: unknown): boolean {
   return Object.values(value).every(count => typeof count === 'number' && Number.isSafeInteger(count) && count >= 0);
 }
 
+function isHoldIssueRef(value: unknown, requireQualified: boolean): boolean {
+  if (!isBoardRecord(value) || Array.isArray(value) || typeof value.number !== 'number' || !Number.isSafeInteger(value.number)) return false;
+  if (value.repository === null) return !requireQualified && parseIssueRef(String(value.number)) !== null;
+  if (typeof value.repository !== 'string') return false;
+  const parsed = parseIssueRef(`${value.repository}#${value.number}`);
+  return parsed !== null && parsed.repository !== null;
+}
+
+function isMergeHold(value: unknown, scoped: boolean, requireQualified: boolean): boolean {
+  if (!isBoardRecord(value) || Array.isArray(value)) return false;
+  if (value.status === 'none') return true;
+  if (value.status === 'unknown') return value.reason === 'comments_truncated';
+  if (value.status !== 'held' || !Array.isArray(value.holds)) return false;
+  return value.holds.every((record: unknown) => {
+    if (!isBoardRecord(record) || Array.isArray(record)) return false;
+    if (!isNonEmptyString(record.comment_url)) return false;
+    const issuesOk = record.issues === null
+      || (scoped && Array.isArray(record.issues) && record.issues.length > 0 && record.issues.every(ref => isHoldIssueRef(ref, requireQualified)));
+    if (!issuesOk) return false;
+    if (record.created_at !== undefined && !isTime(record.created_at)) return false;
+    return record.park === undefined || isMergePark(record.park);
+  });
+}
+
 export function validateBoardEnvelope(board: Partial<BoardV1>): void {
   if (board.plan?.status === 'observed') {
     const { revision } = board.plan;
     if (revision !== null && (!Number.isSafeInteger(revision) || revision < 1)) throw new Error(`invalid board plan revision: ${String(revision)}`);
   }
+  const crossRepoParent = typeof board.parent?.repository === 'string'
+    && typeof board.repository === 'string'
+    && board.parent.repository.toLowerCase() !== board.repository.toLowerCase();
+  if (!isMergeHold(board.merge_hold, true, crossRepoParent)) throw new Error('invalid board merge_hold');
   if (!isSeatLiveness(board.seat_liveness)) throw new Error('invalid board seat_liveness');
   if (board.autopilot !== undefined && (!isBoardRecord(board.autopilot) || typeof board.autopilot.low_tier_skip !== 'boolean')) throw new Error('invalid board autopilot');
   const external: unknown = board.autopilot_external_blockers;
@@ -159,6 +187,7 @@ export function validateBoardItems(items: readonly BoardItemV1[]): void {
     if (!isIssueClaim(item.claim)) throw new Error(`invalid board claim on #${item.number}`);
     if (!isWriterCompletion(item.writer_completion)) throw new Error(`invalid board writer_completion on #${item.number}`);
     if (!isOpenQuestions(item.open_questions)) throw new Error(`invalid board open_questions on #${item.number}`);
+    if (!isMergeHold(item.merge_hold, false, false)) throw new Error(`invalid board merge_hold on #${item.number}`);
   }
 }
 
@@ -178,6 +207,7 @@ export function validateBoardPullRequests(pullRequests: readonly BoardPullReques
   for (const pr of pullRequests) {
     if (!validSeatSubstitutions(pr.seat_substitutions)) throw new Error(`invalid board seat_substitutions on PR #${pr.number}`);
     if (!isOpenQuestions(pr.open_questions)) throw new Error(`invalid board open_questions on PR #${pr.number}`);
+    if (!isMergeHold(pr.merge_hold, false, false)) throw new Error(`invalid board merge_hold on PR #${pr.number}`);
     if (pr.draft_fast_check !== undefined && !isRequiredCheckValue(pr.draft_fast_check)) {
       throw new Error(`invalid board draft_fast_check on PR #${pr.number}`);
     }

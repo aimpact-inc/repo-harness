@@ -201,8 +201,8 @@ function projectBoardPullRequest(
     cleared_hazard_paths: Object.freeze(cleared),
     required_check: check,
     ...(read.state === 'open' && read.is_draft ? { draft_fast_check: draftFastCheck(read) } : {}),
-    // An issue outside this board has no observed tier, so it withholds the Low path; so does any non-Low linked issue.
-    acceptance: acceptance(read, check, [tier], rule, notes?.verification, fixDelta, carryOptions),
+    // An off-board linked issue yields `tier === null` (`medium` rule) and withholds the Low skip; any on-board Low PR without unresolved FAIL or truncated comments accepts on green CI.
+    acceptance: acceptance(read, check, [tier], rule, false, fixDelta, carryOptions),
     review_fail: reviewFail(read),
     review_records: reviewRecords(read),
     open_questions: openQuestions(read.comments),

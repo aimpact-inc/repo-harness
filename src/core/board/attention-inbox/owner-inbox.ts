@@ -5,8 +5,9 @@ import type { BoardFindingV1 } from '../attention';
 import { isAutopilotParkCategory, type AutopilotParkCategory } from '../autopilot';
 import type { BoardItemV1, BoardV1 } from '../board-contract';
 import { pathHighHits } from '../acceptance-gate/hazards';
-import { autopilotParkRequirements, readMergeHold, type BoardMergeHoldRecordV1, type BoardMergeHoldV1 } from '../merge-hold';
+import { autopilotParkRequirements, holdRecordMatchesIssues, readMergeHold, type BoardMergeHoldRecordV1, type BoardMergeHoldV1, type MergeHoldRepositoryContextV1 } from '../merge-hold';
 import {
+  BoardSourceError,
   DECISION_HEADER,
   commentId,
   field,
@@ -309,9 +310,10 @@ function effectiveMergeHold(
   page: BoardCommentPageV1 | undefined,
   scoped: boolean,
   headSha?: string | null,
+  context?: MergeHoldRepositoryContextV1,
 ): BoardMergeHoldV1 {
   if (existing.status === 'unknown' && page !== undefined && !page.truncated) {
-    return readMergeHold(page, scoped, headSha);
+    return readMergeHold(page, scoped, headSha, context);
   }
   return existing;
 }
@@ -423,7 +425,10 @@ function projectBoardOwnerItems(entry: OwnerInboxBoardInputV1): OwnerInboxItemV1
   const items: OwnerInboxItemV1[] = [];
 
   const parentPage = comments?.get(parentNumber);
-  const parentHold = effectiveMergeHold(board.merge_hold, parentPage, true);
+  const parentHold = effectiveMergeHold(board.merge_hold, parentPage, true, undefined, {
+    parentRepository: board.parent.repository ?? board.repository,
+    boardRepository: board.repository,
+  });
   items.push(...projectHoldRecords(parentNumber, 'parent', parentNumber, parentHold, parentPage, board.observed_at));
   items.push(...projectOpenReleaseSetGoEntries(parentNumber, 'parent', parentNumber, parentPage));
 
@@ -1128,13 +1133,18 @@ function prFilesTouchI1OrI2(files: readonly string[] | null | undefined): boolea
 function holdParkCategories(
   hold: BoardMergeHoldV1 | null | undefined,
   issueNumbers?: readonly number[],
+  context?: MergeHoldRepositoryContextV1,
 ): AutopilotParkCategory[] {
   if (hold == null || hold.status !== 'held') return [];
-  const targetSet = issueNumbers !== undefined ? new Set(issueNumbers) : null;
   const categories: AutopilotParkCategory[] = [];
   for (const record of hold.holds) {
     if (record.park === undefined) continue;
-    if (record.issues !== null && targetSet !== null && !record.issues.some(number => targetSet.has(number))) continue;
+    if (record.issues !== null && issueNumbers !== undefined) {
+      if (context === undefined) {
+        throw new BoardSourceError('repository is required to match a scoped parent merge hold');
+      }
+      if (!holdRecordMatchesIssues(record, issueNumbers, context)) continue;
+    }
     categories.push(record.park.category);
   }
   return categories;
@@ -1166,7 +1176,10 @@ export function findingTouchesI1OrI2(board: BoardV1, finding: Pick<BoardFindingV
     if (prLinkedItems.some(item => holdParkCategories(item.merge_hold).includes('high_security_uncertain'))) return true;
     if (prFilesTouchI1OrI2(pr.files)) return true;
   }
-  return holdParkCategories(board.merge_hold, [...linkedIssueNumbers]).includes('high_security_uncertain');
+  return holdParkCategories(board.merge_hold, [...linkedIssueNumbers], {
+    parentRepository: board.parent.repository ?? board.repository,
+    boardRepository: board.repository,
+  }).includes('high_security_uncertain');
 }
 
 /** Build the dotted `attention.finding` notify event payload for an urgent new attention finding. */
@@ -1239,11 +1252,16 @@ export function classifyBoardBlockedContext(input: {
   readonly issue_labels?: readonly string[];
   readonly parent_hold?: BoardMergeHoldV1 | null;
   readonly issue_numbers?: readonly number[];
+  readonly repository?: string;
+  readonly parent_repository?: string;
 }): BlockedBoardContextV1 | null {
+  const holdContext = input.repository === undefined
+    ? undefined
+    : { parentRepository: input.parent_repository ?? input.repository, boardRepository: input.repository };
   const categories = new Set<AutopilotParkCategory>([
     ...holdParkCategories(input.pr_hold),
     ...(input.issue_holds ?? []).flatMap(hold => holdParkCategories(hold)),
-    ...holdParkCategories(input.parent_hold, input.issue_numbers),
+    ...holdParkCategories(input.parent_hold, input.issue_numbers, holdContext),
   ]);
   const touchesCredentials = hasCredentialLabel(input.pr_labels) || hasCredentialLabel(input.issue_labels);
   const touchesI1OrI2 = touchesCredentials

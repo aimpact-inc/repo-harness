@@ -41,6 +41,7 @@ import {
 } from '../src/core/board/seats-dispatch/autopilot-tick-delivery';
 import {
   computeBoardFingerprint,
+  normalizeParentHoldDigest,
   normalizeParentPlanDigest,
 } from '../src/core/board/board-snapshot/board-fingerprint';
 import { CREDENTIALS_LABEL } from '../src/core/board/seats-dispatch/dispatch';
@@ -4467,6 +4468,23 @@ test('GitHub events Worker -> Bot webhook handler -> rh board advisor-timer even
     abort.abort();
     botServer.stop(true);
   }
+});
+
+test('normalizeParentHoldDigest keys scoped holds by repository + number case-insensitively and order-independently (#4288)', () => {
+  expect(normalizeParentHoldDigest({
+    status: 'held',
+    holds: [{ comment_url: 'https://github.com/aimpact-inc/byok-sdk/issues/2968#issuecomment-1', issues: [{ repository: 'aimpact-inc/gen-ui', number: 2 }] }],
+  })).not.toBe(normalizeParentHoldDigest({
+    status: 'held',
+    holds: [{ comment_url: 'https://github.com/aimpact-inc/byok-sdk/issues/2968#issuecomment-2', issues: [{ repository: 'astrozi-ai/mingli-ui', number: 2 }] }],
+  }));
+  expect(normalizeParentHoldDigest({
+    status: 'held',
+    holds: [{ comment_url: 'https://github.com/aimpact-inc/byok-sdk/issues/2968#issuecomment-1', issues: [{ repository: 'Aimpact-Inc/Gen-UI', number: 2 }, { repository: 'astrozi-ai/mingli-ui', number: 2 }] }],
+  })).toBe(normalizeParentHoldDigest({
+    status: 'held',
+    holds: [{ comment_url: 'https://github.com/aimpact-inc/byok-sdk/issues/2968#issuecomment-9', issues: [{ repository: 'astrozi-ai/mingli-ui', number: 2 }, { repository: 'aimpact-inc/gen-ui', number: 2 }] }],
+  }));
 });
 
 test('board fingerprint skips unchanged scheduled ticks (logged board_unchanged), wakes on PR head/check/issue/plan/hold changes, and separates same-tick receipts (#3828)', async () => {

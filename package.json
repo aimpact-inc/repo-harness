@@ -1,6 +1,6 @@
 {
   "name": "repo-harness",
-  "version": "0.42.1",
+  "version": "0.43.0",
   "description": "Bridge between cloud-first agent development and your local machine: drive Claude, Codex, Antigravity and Pi from GitHub issues, run them in sandboxed local seats, review the PR.",
   "license": "MIT",
   "repository": {
@@ -85,8 +85,8 @@
   "dependencies": {
     "@botiverse/oar": "0.147.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "archctx": "0.21.1",
-    "archctx-contracts": "0.21.1",
+    "archctx": "0.21.2",
+    "archctx-contracts": "0.21.2",
     "commander": "^15.1.0",
     "mdast-util-from-markdown": "2.1.0"
   }

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ARCHCONTEXT_NODE_RANGE, ARCHITECTURE_DEBT_DELTA_SCHEMA_VERSION, digestJson, errorEnvelope, type ArchitectureDebtDeltaReportV1, type ArchitectureDebtReportV1, type Json } from 'archctx-contracts';
+import { ARCHCONTEXT_CODE_FACTS_VERSION, ARCHCONTEXT_NODE_RANGE, ARCHITECTURE_DEBT_DELTA_SCHEMA_VERSION, digestJson, errorEnvelope, type ArchitectureDebtDeltaReportV1, type ArchitectureDebtReportV1, type Json } from 'archctx-contracts';
 import { ARCHCTX_REQUIRED_VERSION, ArchctxClientError, decodeArchitectureDebtReport } from '../src/core/architecture/projection';
 import type { ArchctxProcessResult, ArchitectureProjectionPolicy, RunArchctxProcess } from '../src/core/architecture/contracts';
 import { completeArchitectureDebt, checkpointArchitectureDebt } from '../src/effects/architecture/archctx-provider';
@@ -37,7 +37,7 @@ const completeEnvelope = (headSha: string, debt: unknown) => ({ ...clone(recorde
 // The code facts shape comes from package-local archctx@0.8.0 doctor in a disposable repository.
 const doctorEnvelope = (state = 'ready', issues: Array<{ code: string; message: string }> = []) => ({
   schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'doctor',
-  data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state, indexPresent: state !== 'index-missing', codeFactsVersion: 'builtin-v3', issues } },
+  data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state, indexPresent: state !== 'index-missing', codeFactsVersion: ARCHCONTEXT_CODE_FACTS_VERSION, issues } },
 });
 
 function git(cwd: string, args: string[], date?: string): string {
@@ -183,7 +183,7 @@ describe('completeArchitectureDebt', () => {
 
   test('doctor index-missing and unavailable use the same typed error without complete', () => {
     const f = fixture();
-    const unavailable = { ...doctorEnvelope(), data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state: 'unavailable', codeFactsVersion: 'builtin-v3', reasonCode: 'index-open-failed', message: 'Code-facts SQLite store could not be opened and read read-only' } } };
+    const unavailable = { ...doctorEnvelope(), data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state: 'unavailable', codeFactsVersion: ARCHCONTEXT_CODE_FACTS_VERSION, reasonCode: 'index-open-failed', message: 'Code-facts SQLite store could not be opened and read read-only' } } };
     for (const envelope of [doctorEnvelope('index-missing'), unavailable]) {
       const calls: Array<readonly string[]> = [];
       const run: RunArchctxProcess = (_binary, args) => { calls.push(args); return ok(envelope); };

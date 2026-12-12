@@ -53,6 +53,7 @@ import { type SeatSubstitution } from '../../../core/board/board-contract';
 import { collectSeatPoolProbes, readSeatsConfiguration, readSeatsConfigurationWithProbes } from '../seats-dispatch/seats-configuration';
 import { readQuotaReport } from '../quota';
 import { piExitedWithUnknownProvider, waitForPiSeatStartup, type PiSeatStartupOptions } from '../seats-dispatch/pi-seat-startup';
+import { confirmCodexRestrictedFolderStartup, type CodexSeatStartupOptions } from '../seats-dispatch/codex-seat-startup';
 import { ensureWorktreeInputExclude, ensureWorktreeInputFile } from '../seats-dispatch/worktree-input-file';
 import { claudeRepositoryRefusal } from '../claude-repository-trust';
 
@@ -109,6 +110,7 @@ export type ReviewPortOverrides = Partial<Pick<
   | 'claudeRepositoryRefusal'
   | 'agy'
   | 'piStartup'
+  | 'codexStartup'
 >> & { readonly probeSeatPool?: typeof collectSeatPoolProbes };
 
 export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'parent' | 'parent_repository' | 'host' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now'> {
@@ -163,6 +165,8 @@ export interface ReviewPorts {
   readonly agy?: { readonly hc: string | null; readonly env: NodeJS.ProcessEnv };
   /** Optional post-placement Pi startup check overrides. */
   readonly piStartup?: PiSeatStartupOptions;
+  /** Optional post-placement Codex restricted-folder startup confirmation overrides. */
+  readonly codexStartup?: CodexSeatStartupOptions;
 }
 
 export interface WorkerTerminalLookupInput {
@@ -680,6 +684,13 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
           continue;
         }
       }
+      if (runtime === 'codex') {
+        await confirmCodexRestrictedFolderStartup({
+          placement: placed,
+          argv,
+          expected: { repository: context.repositoryId, seat: start.seat, pr: String(decision.pr) },
+        }, ports.codexStartup);
+      }
       if (startup !== undefined) {
         const binding = await waitForAgyReviewBinding(startup);
         if (binding === 'failed') {
@@ -824,11 +835,17 @@ async function runReviewLocked(
   if (input.pr !== undefined && !board.pull_requests.some(pr => pr.number === input.pr)) {
     throw new BoardCollectError(`#${input.pr} is not a pull request of ${formatIssueRef({ repository: input.parent_repository ?? null, number: input.parent })}`);
   }
-  const open = board.pull_requests.filter(pr => (input.pr === undefined || pr.number === input.pr) && reviewGateSkip(board, pr) === null);
+  const open: BoardPullRequestV1[] = [];
+  const skipped: ReviewDecisionV1[] = [];
+  for (const pr of board.pull_requests) {
+    if (input.pr !== undefined && pr.number !== input.pr) continue;
+    const gate = reviewGateSkip(board, pr);
+    if (gate === null) open.push(pr);
+    else skipped.push({ pr: pr.number, action: 'skip', ...gate });
+  }
+  if (open.length === 0) return { decisions: skipped, started: [], refused: [] };
   const comments = new Map(open.map(pr => [pr.number, readIssueComments(input, '{owner}/{repo}', pr.number)]));
-  const { configuration, probes } = open.length === 0
-    ? { configuration: readSeatsConfiguration(env), probes: [] as readonly SeatPoolProbe[] }
-    : readSeatsConfigurationWithProbes(env, { collectProbes: input.ports?.probeSeatPool });
+  const { configuration, probes } = readSeatsConfigurationWithProbes(env, { collectProbes: input.ports?.probeSeatPool });
   const { seats } = configuration;
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { seatsConfiguration: configuration })).accounts, seats.routing);
   const selected = planReviewSeatPool(board, comments, configuration, probes, quota, input.gatekeeper_light === true);
@@ -857,6 +874,7 @@ async function runReviewLocked(
         claudeRepositoryRefusal: () => claudeRepositoryRefusal(input.repo_root, env),
         agy: { hc: Bun.which('hc'), env },
         piStartup: { env },
+        codexStartup: { env },
         ...input.ports,
         commentPages: comments,
         pullRequests,

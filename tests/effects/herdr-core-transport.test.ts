@@ -218,6 +218,9 @@ posixTest('hc get decodes launch argv separately from foreground argv', () => {
     const get = fake('ok', { ...TERMINAL, argv: launch, foreground });
     expect(hcGet('t4', { env: get.env })).toMatchObject({ argv: launch, foreground });
   }
+  const trustRecords = { 'startup/trust': { state: 'blocked', app: 'codex', kind: 'permission' } };
+  expect(hcGet('t4', { env: fake('ok', { ...TERMINAL, records: trustRecords }).env }).records).toEqual(trustRecords);
+  expect(hcGet('t4', { env: fake('ok', { ...TERMINAL, records: {} }).env }).records).toEqual({});
 });
 
 posixTest('boardSeatTerminals and boardHostPorts expose foreground_cwd separately from launch cwd', () => {
@@ -454,7 +457,8 @@ posixTest('hc error: the exit code and hc error kind are kept; malformed replies
     expect((await asyncFailure(() => hcListAsync(RH_NOTIFY_LABELS, { env: bad.env }))).reason).toBe('invalid_response');
   }
   for (const invalid of [{ labels: { n: 1 } }, { pid: 0 }, { foreground: { pid: 9, name: 'claude', argv: ['claude'] } }, { reason: 1 },
-    { argv: 'pi' }, { argv: ['pi', 1] }, { status: { state: 'idle', app: 23 } }, { status: { state: 'idle', kind: [] } }, { status: { state: 'idle', msg: {} } }]) {
+    { argv: 'pi' }, { argv: ['pi', 1] }, { status: { state: 'idle', app: 23 } }, { status: { state: 'idle', kind: [] } }, { status: { state: 'idle', msg: {} } },
+    { records: [] }, { records: { 'startup/trust': null } }, { records: { 'startup/trust': { state: 'blocked', app: 1 } } }]) {
     expect(failure(() => hcGet('t4', { env: fake('ok', { ...TERMINAL, ...invalid }).env })).reason).toBe('invalid_response');
   }
   expect(failure(() => hcRm('t4', { env: fake('ok', TERMINAL, { rm: { gone: 't4' } }).env })).reason).toBe('invalid_response');

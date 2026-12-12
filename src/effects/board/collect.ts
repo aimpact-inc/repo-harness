@@ -3,7 +3,6 @@ import { linkedPullRequests, planFromComments, projectBoard } from '../../core/b
 import { bodyLinks, isParentLink, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
 import { linksTouchCredentials } from '../../core/board/board-snapshot/board-projection';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
-import { prMergeNotes } from '../../core/board/acceptance-gate/merge';
 import { acceptance, carriedPassContext, dualReview, effectiveTier, requiredCheck, reviewedFixHop, reviewRule, round3DualFixCheckContext, round3FixCheckContext, type FixDeltaInputV1 } from '../../core/board/acceptance-gate/review-rules';
 import { type BoardPullRequestTierEvidenceV1, type BoardReviewEvidenceV1 } from '../../core/board/board-contract';
 import { tierOf } from '../../core/board/tier';
@@ -159,12 +158,11 @@ function neededIssueNumbersFor(
     const tier = effectiveTier(read, closes, refs, parent, tiers, reviewEvidence);
     const touchesCredentials = linksTouchCredentials({ closes, refs }, parent.sub_issues);
     const rule = reviewRule(read, tier, dualReview(read, reviewEvidence, touchesCredentials), autopilotGate);
-    if (rule === 'none' || rule === 'verified_low') continue;
-    const notes = autopilotGate === undefined ? null : prMergeNotes(read.body);
+    if (rule === 'none') continue;
     const prEvidence = evidence.get(read.number);
     const fixDelta: FixDeltaInputV1 = prEvidence?.fix_delta_hops ?? prEvidence?.fix_delta_files;
     const carryOptions = { touches_credentials: touchesCredentials, i3_paths: reviewEvidence.i3_paths };
-    const acc = acceptance(read, check, [tier], rule, notes?.verification, fixDelta, carryOptions);
+    const acc = acceptance(read, check, [tier], rule, false, fixDelta, carryOptions);
     if (acc.status !== 'not_accepted') continue;
     for (const number of closes) neededIssueNumbers.add(number);
     for (const number of scopeRefs) neededIssueNumbers.add(number);

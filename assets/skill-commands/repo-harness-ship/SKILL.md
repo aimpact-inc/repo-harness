@@ -22,6 +22,8 @@ The paragraph above is the internal PR flow. Classify each PR with the
 `repo-harness-check` reference `references/pr-verification.md`. An external PR
 never uses the internal flow. It merges only with a current verification bundle,
 passing automated checks and the owner's explicit GO for the reviewed head SHA.
-An internal `tasks/lessons.md` change also needs that GO.
+A skipped-range `tasks/lessons.md` watermark reset also needs that GO; routine
+`tasks/lessons.md` updates follow the Low PR path (`agentic-development-flow.md`,
+Lessons Retro).
 Auto-delete only merged, clean worktrees/branches. Ask for other deletion.
 Return PR URL, head SHA, verification, risk and rollback.

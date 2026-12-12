@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+  ARCHCONTEXT_CODE_FACTS_VERSION,
   ARCHCONTEXT_NODE_RANGE,
   PROJECTION_HUMAN_ACTION_REASON_CODES,
   PROJECTION_REQUEST_SCHEMA_VERSION,
@@ -299,7 +300,7 @@ function snapshotEnvelope(expected: ProjectionExpectedSnapshotV1 = expectedSnaps
 
 const doctorEnvelope = (state = 'index-missing', issues: Array<{ code: string; message: string }> = []) => ({
   schemaVersion: 'archcontext.envelope/v1', ok: true, requestId: 'doctor',
-  data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state, indexPresent: state !== 'index-missing', codeFactsVersion: 'builtin-v3', issues } },
+  data: { codeFacts: { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state, indexPresent: state !== 'index-missing', codeFactsVersion: ARCHCONTEXT_CODE_FACTS_VERSION, issues } },
 });
 
 /** Answers `projection snapshot` before the wrapped runner sees or records a call. */
@@ -320,7 +321,7 @@ function projectionEnvelope(expected: ProjectionRequestV1['expected']) {
     projectionInputDigest: digest('5'),
     rendererVersion: 'archcontext.docs-renderer/v6' as const,
     layoutVersion: 'archcontext.docs-layout/v1' as const,
-    generatedFrom: { codeFactsProvider: 'builtin' as const, codeFactsVersion: 'builtin-v3' as const, codeFactsStatus: 'ready' as const },
+    generatedFrom: { codeFactsProvider: 'builtin' as const, codeFactsVersion: ARCHCONTEXT_CODE_FACTS_VERSION, codeFactsStatus: 'ready' as const },
   };
   const withoutReceipt = {
     schemaVersion: 'archcontext.projection-result/v4' as const,
@@ -348,7 +349,7 @@ function applyEnvelope(
     sourceTreeDigest: digest('2'), modelDigest: digest('3'), codeFactsDigest: digest('4'), indexedWorktreeDigest: digest('1'), projectionInputDigest: digest('5'),
     rendererVersion: 'archcontext.docs-renderer/v6' as const,
     layoutVersion: 'archcontext.docs-layout/v1' as const,
-    generatedFrom: { codeFactsProvider: 'builtin' as const, codeFactsVersion: 'builtin-v3' as const, codeFactsStatus: 'ready' as const },
+    generatedFrom: { codeFactsProvider: 'builtin' as const, codeFactsVersion: ARCHCONTEXT_CODE_FACTS_VERSION, codeFactsStatus: 'ready' as const },
   };
   const applyReceipt = {
     schemaVersion: 'archcontext.projection-apply-identity/v1' as const,
@@ -958,7 +959,7 @@ describe('package-local ArchContext projection provider', () => {
     expect(invalid.projectionProvider.state).toBe('error');
     expect(invalid.projectionProvider.reason).toContain('RH_ARCHCTX_DOCTOR_INVALID');
     expect(invalid.apply.enabled).toBe(false);
-    const facts = { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state: 'unavailable' as const, codeFactsVersion: 'builtin-v3', reasonCode: 'index-open-failed', message: 'Code-facts SQLite store could not be opened and read read-only' };
+    const facts = { schemaVersion: 'archcontext.repository-code-facts/v2', provider: 'builtin', state: 'unavailable' as const, codeFactsVersion: ARCHCONTEXT_CODE_FACTS_VERSION, reasonCode: 'index-open-failed', message: 'Code-facts SQLite store could not be opened and read read-only' };
     doctor = { ...doctorEnvelope(), data: { codeFacts: facts } };
     const unavailable = inspectArchitectureProjectionReadiness(f.repoRoot, architectureModelReady, options);
     expect(unavailable.codeFacts).toEqual({ requirement: 'required', state: facts.state, issues: [], reasonCode: facts.reasonCode, message: facts.message });

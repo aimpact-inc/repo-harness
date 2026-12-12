@@ -217,7 +217,7 @@ function packet(unit: readonly DispatchedV1[], worktree: string, claimUrls: read
   const lead = unit[0]!;
   const inputPath = dispatchInputRelativePath(lead.issue);
   const modeLine = dispatchExecutionModeLine(lead.route_class);
-  const authority = `Work as the writer of repo-harness-issue-flow and report to the orchestrator when done. Authority: ${WORKER_AUTHORITY}`;
+  const authority = `Work as the writer of repo-harness-issue-flow and report to the orchestrator with hc send when done or blocked. Authority: ${WORKER_AUTHORITY}`;
   if (unit.length === 1) {
     return `Task: issue #${lead.issue} (${lead.title}). Worktree: ${worktree}. Claim: ${claimUrls[0]}. Read ${inputPath} first (online fallback: gh issue view ${lead.issue} --comments). ${authority}\n${modeLine}`;
   }

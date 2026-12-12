@@ -1,8 +1,9 @@
 import { GIT_OID_PREFIX_SOURCE, isGitOid } from '../../evidence/git-oid';
 import { AUTOPILOT_PARK_CATEGORIES, isAutopilotParkCategory, type AutopilotParkCategory } from '../autopilot';
 import { planFromComments } from '../board-snapshot/board';
+import { formatIssueRef, parseIssueRef, type IssueRefV1 } from '../github-repository';
 import { decodePlanBlock, decodePlanBlockValue, PLAN_COMMENT_HEADER, renderPlanComment, type PlanBlockV3, type PlanCommentFieldsV1 } from '../plan-block';
-import { isAutopilotParkReleased, isOwnerQuestionDefaultAction, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, OWNER_QUESTION_DEFAULT_ACTIONS, parseHoldDurationMs, parseMergeHoldRelease, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment, type MergeHoldCommentFieldsV1, type MergeHoldReleaseCommentFieldsV1 } from '../merge-hold';
+import { holdIssueKey, isAutopilotParkReleased, isOwnerQuestionDefaultAction, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, OWNER_QUESTION_DEFAULT_ACTIONS, parseHoldDurationMs, parseMergeHoldRelease, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment, type BoardMergeHoldV1, type MergeHoldCommentFieldsV1, type MergeHoldReleaseCommentFieldsV1 } from '../merge-hold';
 import {
   RELEASE_SET_GO_HEADER,
   parseIsoDeadline,
@@ -16,6 +17,7 @@ import {
   ACCEPTANCE_DISPOSITION_HEADER,
   ADVISOR_PLAN_HEADER,
   BOUNDARY_QUESTION_HEADER,
+  BoardSourceError,
   DECISION_HEADER,
   commentId,
   decodeAdvisorPlanBlockValue,
@@ -94,6 +96,24 @@ interface FieldSpec {
 
 const issueNumberList = (value: unknown): string | null => Array.isArray(value) && value.every(entry => Number.isSafeInteger(entry) && (entry as number) > 0)
   ? null : 'not a list of issue numbers';
+const parseHoldIssueFieldEntry = (entry: unknown): IssueRefV1 | null => {
+  if (typeof entry === 'number') {
+    return Number.isSafeInteger(entry) && entry > 0 ? parseIssueRef(String(entry)) : null;
+  }
+  return typeof entry === 'string' ? parseIssueRef(entry) : null;
+};
+const holdIssueRefList = (value: unknown): string | null => {
+  if (!Array.isArray(value) || value.length === 0) {
+    return 'not a non-empty list of issue refs (<number> or <owner>/<repo>#<number>)';
+  }
+  const refs: IssueRefV1[] = [];
+  for (const entry of value) {
+    const parsed = parseHoldIssueFieldEntry(entry);
+    if (parsed === null) return 'not a non-empty list of issue refs (<number> or <owner>/<repo>#<number>)';
+    refs.push(parsed);
+  }
+  return new Set(refs.map(holdIssueKey)).size === refs.length ? null : 'contains duplicate issue refs';
+};
 const uniqueIssueNumberList = (value: unknown): string | null => {
   const err = issueNumberList(value);
   if (err !== null) return err;
@@ -124,7 +144,7 @@ const relativeDuration = (value: unknown): string | null =>
 const KINDS: Readonly<Record<BoardPostKind, Readonly<Record<string, FieldSpec>>>> = {
   plan: { coordinator: { required: true, refuse: commentUrl }, baseline: { required: true, refuse: baseline }, supersedes: { required: false, refuse: commentUrl }, adopts: { required: false, refuse: commentUrl }, block: { required: true } },
   hold: {
-    issues: { required: false, refuse: issueNumberList },
+    issues: { required: false, refuse: holdIssueRefList },
     reason: { required: true },
     park: { required: false, refuse: parkCategory },
     recommendation: { required: false },
@@ -264,7 +284,10 @@ export function decodePostFields(kindName: string, value: unknown): BoardPostFie
       }) };
     }
     case 'hold': {
-      const issues = optional<readonly number[]>(value, 'issues', specs.issues!);
+      const rawIssues = optional<readonly unknown[]>(value, 'issues', specs.issues!);
+      const issues = rawIssues === null
+        ? null
+        : Object.freeze(rawIssues.map(entry => Object.freeze(parseHoldIssueFieldEntry(entry)!)));
       const park = optional<AutopilotParkCategory>(value, 'park', specs.park!);
       const hasDefault = value.default_action !== undefined && value.default_action !== null;
       const hasAfter = value.after !== undefined && value.after !== null;
@@ -408,10 +431,20 @@ export function checkPostBody(post: BoardPostFieldsV1, body: string): void {
       return;
     }
     case 'hold': {
-      const hold = readMergeHold(page([posted(body, '2026-01-01T00:00:00Z')]), post.fields.issues !== null);
+      let hold: BoardMergeHoldV1;
+      try {
+        hold = readMergeHold(page([posted(body, '2026-01-01T00:00:00Z')]), post.fields.issues !== null);
+      } catch (error) {
+        if (error instanceof BoardSourceError) throw new BoardPostRoundtripError(post.kind, error.message);
+        throw error;
+      }
       if (hold.status !== 'held' || hold.holds.length !== 1) return disagree('the hold');
       const { issues, park } = hold.holds[0]!;
-      if (post.fields.issues !== null && (issues === null || issues.join(',') !== post.fields.issues.join(','))) return disagree('the `Issues:` line');
+      if (post.fields.issues !== null && (issues === null
+        || issues.length !== post.fields.issues.length
+        || issues.some((ref, index) => formatIssueRef(ref) !== formatIssueRef(post.fields.issues![index]!)))) {
+        return disagree('the `Issues:` line');
+      }
       if ((park?.category ?? null) !== (post.fields.park ?? null)
         || (park !== undefined && park.reason !== post.fields.reason)
         || (park?.default_action ?? null) !== (post.fields.default_action ?? null)

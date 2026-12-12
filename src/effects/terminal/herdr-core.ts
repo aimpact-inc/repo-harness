@@ -54,6 +54,8 @@ export interface HcForeground { readonly pid: number; readonly name: string; rea
 export interface HcTerminal extends HcTerminalSummary {
   readonly labels: HcLabels;
   readonly status: HcStatus | null;
+  /** Other OSC 7501 records keyed by id (e.g. Codex `startup/trust`); absent when hc omits it. */
+  readonly records?: Readonly<Record<string, HcStatus>>;
   /** When the status word last changed, ms since the epoch; absent when hc omits it (schema default null). */
   readonly status_ms?: number | null;
   readonly turn: number;
@@ -247,6 +249,18 @@ function status(value: unknown, where: string): HcStatus | null {
   return { state: value.state, ...(app === undefined ? {} : { app }), ...(kind === undefined ? {} : { kind }), ...(msg === undefined ? {} : { msg }) };
 }
 
+function statusRecords(value: unknown, where: string): Readonly<Record<string, HcStatus>> | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) throw invalidResponse(`${where} has invalid records`);
+  const records: Record<string, HcStatus> = {};
+  for (const [id, entry] of Object.entries(value)) {
+    const parsed = status(entry, `${where} records.${id}`);
+    if (parsed === null) throw invalidResponse(`${where} records.${id} has an invalid status`);
+    records[id] = parsed;
+  }
+  return records;
+}
+
 function terminalSummary(value: unknown, isAddress = isHcAddress): HcTerminalSummary {
   if (!isRecord(value) || !isString(value.address) || !isAddress(value.address) || (value.state !== 'live' && value.state !== 'finished')) {
     throw invalidResponse('terminal is missing address or state');
@@ -267,11 +281,13 @@ function decodeTerminal(value: unknown, isAddress: (value: string) => boolean): 
   if (!isRecord(labels) || !Object.values(labels).every(isString)) throw invalidResponse(`${where} has invalid labels`);
   if (!Number.isSafeInteger(record.turn)) throw invalidResponse(`${where} has an invalid turn`);
   const current = optional(record, 'foreground', orNull(isForeground), where) ?? null;
+  const records = statusRecords(record.records, where);
   const statusMs = optional(record, 'status_ms', orNull(isMs), where);
   const cwd = optional(record, 'cwd', orNull(isString), where);
   const argv = optional(record, 'argv', orNull(isArgv), where);
   return {
     ...summary, labels: labels as HcLabels, status: status(record.status ?? null, where),
+    ...(records === undefined ? {} : { records }),
     ...(statusMs === undefined ? {} : { status_ms: statusMs }), ...(cwd === undefined ? {} : { cwd }), turn: record.turn as number,
     ...(argv === undefined ? {} : { argv }),
     pid: optional(record, 'pid', orNull(isPid), where) ?? null,

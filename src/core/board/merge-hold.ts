@@ -7,7 +7,8 @@ import {
   type AutopilotParkCategory,
   type AutopilotParkedItemV1,
 } from './autopilot';
-import { field, newestProtocolComment, protocolComments, type BoardCommentPageV1, type BoardIssueDependencyV1 } from './source';
+import { GITHUB_REPOSITORY, formatIssueRef, parseIssueRef, type IssueRefV1 } from './github-repository';
+import { BoardSourceError, field, newestProtocolComment, protocolComments, type BoardCommentPageV1, type BoardIssueDependencyV1 } from './source';
 
 export { AUTOPILOT_OWNER_PARK_PATHS };
 
@@ -17,7 +18,7 @@ export const MERGE_HOLD_RELEASED_HEADER = 'repo-harness merge hold released';
 /** The fields of one `merge hold` comment, as `templates.md` names them. `rh board post hold` renders them. */
 export interface MergeHoldCommentFieldsV1 {
   /** The issues that the hold narrows to; null holds every item of the thread. Only a parent hold carries the line. */
-  readonly issues: readonly number[] | null;
+  readonly issues: readonly IssueRefV1[] | null;
   /** Optional typed non-blocking park category; absent or null renders a regular blocking hold. */
   readonly park?: AutopilotParkCategory | null;
   /** Optional default action executed after `after` elapses; allowed only when `park === 'owner_question'`. */
@@ -113,12 +114,119 @@ function uniqueField(lines: readonly string[], name: string): { readonly present
   return { present: true, value: trimmed === '' ? null : trimmed };
 }
 
+/** Repository context for resolving and matching a parent-scoped merge hold. */
+export interface MergeHoldRepositoryContextV1 {
+  /** Repository of the parent issue that holds the comment. */
+  readonly parentRepository: string;
+  /** Repository of the board or pull request evaluated against the hold; defaults to `parentRepository`. */
+  readonly boardRepository?: string;
+}
+
+/**
+ * Parse one issue reference from a merge hold (`#<n>`, `<n>`, or `<owner>/<repo>#<n>`).
+ * Reuses `parseIssueRef` as the single parser authority.
+ */
+export function parseHoldIssueRef(text: string): IssueRefV1 | null {
+  if (text.startsWith('#')) {
+    const parsed = parseIssueRef(text.slice(1));
+    return parsed !== null && parsed.repository === null ? Object.freeze(parsed) : null;
+  }
+  const parsed = parseIssueRef(text);
+  return parsed === null ? null : Object.freeze(parsed);
+}
+
+/** Canonical case-insensitive key for one hold issue ref. */
+export function holdIssueKey(ref: IssueRefV1): string {
+  return ref.repository === null ? `#${ref.number}` : blockerKey({ repository: ref.repository, number: ref.number });
+}
+
+function validatedHoldIssueRef(ref: IssueRefV1): IssueRefV1 {
+  const text = ref.repository === null ? String(ref.number) : `${ref.repository}#${ref.number}`;
+  const parsed = parseIssueRef(text);
+  if (parsed === null) throw new Error(`invalid hold issue ref: ${JSON.stringify(ref)}`);
+  return Object.freeze(parsed);
+}
+
+/**
+ * Resolve one hold issue ref to an explicit `{ repository, number }` key.
+ * A bare `<n>` names an issue in the parent's own repository when the parent is in the board repository,
+ * and fails closed with `BoardSourceError` when the parent lives in another repository than the board/PR.
+ */
+export function resolveHoldIssueRef(
+  ref: IssueRefV1,
+  context: MergeHoldRepositoryContextV1 & { readonly commentUrl?: string },
+): BoardBlockerRefV1 {
+  const { parentRepository } = context;
+  const boardRepository = context.boardRepository ?? parentRepository;
+  const where = context.commentUrl === undefined ? '' : ` (${context.commentUrl})`;
+  if (!GITHUB_REPOSITORY.test(parentRepository) || !GITHUB_REPOSITORY.test(boardRepository)) {
+    throw new BoardSourceError(`scoped merge hold${where} requires valid <owner>/<repo> parent and board repositories`);
+  }
+  if (ref.repository !== null) {
+    const validated = parseIssueRef(`${ref.repository}#${ref.number}`);
+    if (validated === null || validated.repository === null) {
+      throw new BoardSourceError(`scoped merge hold${where} has invalid issue ref ${formatIssueRef(ref)}`);
+    }
+    return Object.freeze({ repository: validated.repository, number: validated.number });
+  }
+  if (parentRepository.toLowerCase() !== boardRepository.toLowerCase()) {
+    throw new BoardSourceError(
+      `scoped merge hold${where} on cross-repository parent ${parentRepository} contains unqualified issue ref #${ref.number}; qualify each issue as <owner>/<repo>#<n> (cannot assume ${boardRepository})`,
+    );
+  }
+  const validated = parseIssueRef(String(ref.number));
+  if (validated === null) {
+    throw new BoardSourceError(`scoped merge hold${where} has invalid issue number ${ref.number}`);
+  }
+  return Object.freeze({ repository: parentRepository, number: validated.number });
+}
+
+/** True when a merge hold record covers any issue in `issues` of `context.boardRepository` (always matching repository + number). */
+export function holdRecordMatchesIssues(
+  record: Pick<BoardMergeHoldRecordV1, 'issues' | 'comment_url'>,
+  issues: readonly number[],
+  context: MergeHoldRepositoryContextV1,
+): boolean {
+  if (record.issues === null) return true;
+  const boardRepository = context.boardRepository ?? context.parentRepository;
+  // Resolve every ref before checking targets so an unqualified ref on a cross-repository parent always fails closed.
+  const resolved = record.issues.map(ref => resolveHoldIssueRef(ref, { ...context, commentUrl: record.comment_url }));
+  const targets = new Set(issues.map(number => blockerKey({ repository: boardRepository, number })));
+  return resolved.some(ref => targets.has(blockerKey(ref)));
+}
+
+function parseHoldIssuesLine(rawValue: string, commentUrl: string): readonly IssueRefV1[] {
+  const normalized = rawValue.replace(/,\s*$/u, '').trimEnd();
+  if (normalized === '') {
+    throw new BoardSourceError(
+      `merge hold (${commentUrl}) has invalid issue ref ${JSON.stringify(rawValue)} in Issues: line; expected #<n>, <n>, or <owner>/<repo>#<n>`,
+    );
+  }
+  const tokens = normalized.split(/(?:\s*,\s*|\s+)/u);
+  const refs: IssueRefV1[] = [];
+  for (const token of tokens) {
+    const parsed = parseHoldIssueRef(token);
+    if (parsed === null) {
+      throw new BoardSourceError(
+        `merge hold (${commentUrl}) has invalid issue ref ${JSON.stringify(token)} in Issues: line; expected #<n>, <n>, or <owner>/<repo>#<n>`,
+      );
+    }
+    refs.push(parsed);
+  }
+  return Object.freeze(refs);
+}
+
 /** One `merge hold` comment: the header, optional `Issues:`, optional park lines, optional owner-question default/after lines, the reason, and optional owner inbox metadata. */
 export function renderMergeHoldComment(fields: MergeHoldCommentFieldsV1): string {
   const defaultPair = validateHoldDefaultPair(fields.park, fields.default_action, fields.after);
+  let issuesLine: string | null = null;
+  if (fields.issues !== null) {
+    if (fields.issues.length === 0) throw new Error('issues must be non-empty when present');
+    issuesLine = `Issues: ${fields.issues.map(ref => formatIssueRef(validatedHoldIssueRef(ref))).join(' ')}`;
+  }
   return [
     MERGE_HOLD_HEADER,
-    ...(fields.issues === null ? [] : [`Issues: ${fields.issues.map(issue => `#${issue}`).join(' ')}`]),
+    ...(issuesLine === null ? [] : [issuesLine]),
     ...(fields.park != null ? [`Category: ${fields.park}`, 'Non-blocking: true'] : []),
     ...(defaultPair === null ? [] : [`Default: ${defaultPair.default_action}`, `After: ${defaultPair.after}`]),
     `Reason: ${fields.reason}`,
@@ -172,7 +280,7 @@ export function isMergePark(value: unknown): value is BoardMergeHoldParkV1 {
 export interface BoardMergeHoldRecordV1 {
   readonly comment_url: string;
   /** The `Issues:` line of a parent hold; null holds every item of the thread. Always null on an issue or a PR thread. */
-  readonly issues: readonly number[] | null;
+  readonly issues: readonly IssueRefV1[] | null;
   /** Comment creation timestamp (ISO 8601), populated on parked hold records for timeout evaluation. */
   readonly created_at?: string;
   /** Present only when the hold is a valid typed non-blocking park (`Category:` + `Non-blocking: true` + `Reason:`). */
@@ -241,16 +349,31 @@ export function mergeHoldNeedsFullThread(page: BoardCommentPageV1): boolean {
  * another park category, an issue/parent hold, or a truncated thread). `scoped`
  * reads the `Issues:` line (the parent).
  */
-export function readMergeHold(page: BoardCommentPageV1, scoped: boolean, headSha?: string | null): BoardMergeHoldV1 {
+export function readMergeHold(
+  page: BoardCommentPageV1,
+  scoped: boolean,
+  headSha?: string | null,
+  context?: MergeHoldRepositoryContextV1,
+): BoardMergeHoldV1 {
   const released = newestPlainReleaseTime(page);
   const boundary = page.comments.map(comment => comment.created_at).sort()[0];
   if (page.truncated && (released === undefined || boundary === undefined || released <= boundary)) return { status: 'unknown', reason: 'comments_truncated' };
   const boundTimes = scoped ? new Map<AutopilotParkCategory, number>() : boundParkReleaseTimes(page, normalizeFullSha(headSha ?? null));
   const holds = activeMergeHolds(page, released)
     .flatMap((record) => {
-      const line = record.body.replace(/\r\n/gu, '\n').split('\n').find(entry => entry.startsWith('Issues: '));
-      const issues = !scoped || line === undefined ? [] : [...line.matchAll(/#([1-9][0-9]*)/gu)].map(match => Number(match[1]));
-      const park = line === undefined ? parseParkFields(record.body) : undefined;
+      const lines = record.body.replace(/\r\n/gu, '\n').split('\n').slice(1);
+      const issuesField = uniqueField(lines, 'Issues');
+      let issues: readonly IssueRefV1[] | null = null;
+      if (scoped && issuesField.present) {
+        if (issuesField.value === null) {
+          throw new BoardSourceError(`merge hold (${record.url}) has empty or duplicated Issues: line`);
+        }
+        const parsed = parseHoldIssuesLine(issuesField.value, record.url);
+        issues = context === undefined
+          ? parsed
+          : Object.freeze(parsed.map(ref => resolveHoldIssueRef(ref, { ...context, commentUrl: record.url })));
+      }
+      const park = !issuesField.present ? parseParkFields(record.body) : undefined;
       if (park !== undefined) {
         const boundSec = boundTimes.get(park.category);
         const holdSec = commentSecond(record.created_at);
@@ -258,7 +381,7 @@ export function readMergeHold(page: BoardCommentPageV1, scoped: boolean, headSha
       }
       return [Object.freeze({
         comment_url: record.url,
-        issues: issues.length === 0 ? null : Object.freeze(issues),
+        issues,
         ...(park === undefined ? {} : { created_at: record.created_at, park }),
       })];
     });
@@ -338,7 +461,8 @@ export function isAutopilotParkReleased(page: BoardCommentPageV1, category: Auto
   if (normalizedHeadSha === null) return false;
   let latestParkSec: number | null = null;
   for (const record of protocolComments(page, MERGE_HOLD_HEADER)) {
-    if (record.body.replace(/\r\n/gu, '\n').split('\n').some(entry => entry.startsWith('Issues: '))
+    const lines = record.body.replace(/\r\n/gu, '\n').split('\n').slice(1);
+    if (uniqueField(lines, 'Issues').present
       || parseParkFields(record.body)?.category !== category) continue;
     const parkSec = commentSecond(record.created_at);
     if (parkSec === null) return false;
@@ -354,7 +478,7 @@ export function isAutopilotParkReleased(page: BoardCommentPageV1, category: Auto
 }
 /** The newest active park on this thread, using the same release and write-access rules as merge. */
 export function readParkedItem(kind: AutopilotParkedItemV1['kind'], number: number, comments: BoardCommentPageV1): AutopilotParkedItemV1 | null {
-  const hold = readMergeHold(comments, true);
+  const hold = readMergeHold(comments, false);
   if (hold.status !== 'held') return null;
   const park = hold.holds.filter(record => record.park !== undefined).at(-1)?.park;
   return park === undefined ? null : { kind, number, ...park };

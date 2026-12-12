@@ -25,6 +25,13 @@ export type SeatSandboxEditScope = (typeof SEAT_SANDBOX_EDIT_SCOPES)[number];
 
 export type SeatSandboxPlatform = 'darwin' | 'linux';
 
+export const PI_SEAT_BEARER_FILE = 'token.json';
+
+export interface PiSeatCredentialPaths {
+  readonly bearerDirectory: string;
+  readonly nativeAuthFiles: readonly string[];
+}
+
 export type SeatSandboxErrorCode =
   | 'seat_sandbox_unsupported_platform'
   | 'seat_sandbox_invalid_path'
@@ -65,6 +72,7 @@ export interface SeatSandboxProfileInput {
   readonly repoHarnessHomeDir?: string | null;
   /** Optional canonical active host config directory override (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`). */
   readonly hostConfigDir?: string | null;
+  readonly piCredentials?: PiSeatCredentialPaths;
   /** Optional canonical OS shared temp root (defaults to `'/tmp'`); isolated with `--tmpfs` on Linux unless explicitly shared. */
   readonly systemTmpDir?: string | null;
   /** Existing foreign directories overlaid with `--tmpfs` on Linux when host `systemTmpDir` is shared. */
@@ -110,6 +118,7 @@ export interface SeatSandboxProfileV1 {
   readonly allowedAuthFiles: readonly string[];
   /** The other 3 hosts' runtime auth files denied for `file-read-data`. */
   readonly deniedAuthFiles: readonly string[];
+  readonly piCredentials?: PiSeatCredentialPaths;
   /** Repo-harness notify secret env files denied for `file-read-data` / masked on Linux. */
   readonly deniedNotifyEnvFiles: readonly string[];
   /** Keychain directories/files denied on macOS (empty for user Keychains per A1; System.keychain stays denied). */
@@ -379,6 +388,14 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   const hostConfigDir = input.hostConfigDir == null
     ? null
     : assertCanonicalPosixPath(input.hostConfigDir, 'hostConfigDir', { forbidRoot: true });
+  const piCredentials = input.piCredentials;
+  if (piCredentials !== undefined && (input.host !== 'pi' || hostConfigDir === null)) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', 'Pi access-only credentials require an isolated Pi config directory.');
+  }
+  const bearerDirectory = piCredentials === undefined ? undefined
+    : assertCanonicalPosixPath(piCredentials.bearerDirectory, 'piCredentials.bearerDirectory', { forbidRoot: true });
+  const nativeAuthFiles = (piCredentials?.nativeAuthFiles ?? []).map(file =>
+    assertCanonicalPosixPath(file, 'piCredentials.nativeAuthFiles', { forbidRoot: true }));
   if (hostConfigDir !== null && hostConfigDir === homeDir) {
     throw new SeatSandboxError('seat_sandbox_invalid_path', 'hostConfigDir cannot be equal to homeDir.');
   }
@@ -442,7 +459,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     overrideProtectedWriteFiles.push('AGENTS.md', 'config.toml', 'hooks.json', 'auth.json');
   } else if (hostConfigDir !== null && input.host === 'pi') {
     activeAuthFiles = [`${hostConfigDir}/auth.json`];
-    overrideHostWritableDirs.push('', 'sessions', 'cache', 'logs');
+    overrideHostWritableDirs.push('', ...(piCredentials === undefined ? ['sessions'] : []), 'cache', 'logs');
     overrideHostReadOnlyPaths.push('extensions', 'settings.json', 'models.json');
     overrideProtectedWriteDirs.push('extensions');
     overrideProtectedWriteFiles.push('settings.json', 'models.json', 'auth.json');
@@ -478,15 +495,20 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     ...repoHarnessReadOnlyDirs,
     ...(input.editScope !== 'workspace' && repoRoot !== null ? [repoRoot] : []),
     ...extraProtectedWriteDirs,
+    ...(bearerDirectory === undefined ? [] : [bearerDirectory]),
   ]);
   const protectedWriteFiles = dedupe([
     ...PROTECTED_WRITE_FILES_RELATIVE.map(rel => joinHome(homeDir, rel)),
     ...(useOverrideConfig ? overrideProtectedWriteFiles.map(joinConfigDir) : []),
     ...repoHarnessReadOnlyFiles,
+    ...nativeAuthFiles,
   ]);
 
   const allowedAuthFiles = dedupe(activeAuthFiles);
   const allowedAuthSet = new Set(allowedAuthFiles);
+  if (nativeAuthFiles.some(file => allowedAuthSet.has(file))) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', 'Pi access-only credentials cannot use the native auth store.');
+  }
   const deniedAuthFiles = dedupe(
     SEAT_SANDBOX_HOSTS
       .filter(candidate => candidate !== input.host)
@@ -521,6 +543,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     protectedWriteFiles,
     allowedAuthFiles,
     deniedAuthFiles,
+    ...(bearerDirectory === undefined ? {} : { piCredentials: { bearerDirectory, nativeAuthFiles } }),
     deniedNotifyEnvFiles,
     deniedKeychainDirs: Object.freeze([]),
     deniedKeychainFiles: Object.freeze(['/Library/Keychains/System.keychain']),
@@ -612,6 +635,7 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     '(regex #"/[Ss][Ee][Cc][Rr][Ee][Tt][Ss]\\.[Jj][Ss][Oo][Nn]$")',
     '(regex #"/[Tt][Oo][Kk][Ee][Nn]\\.[Jj][Ss][Oo][Nn]$")',
     ...allHostAuthLiterals.map(file => `(literal ${sbplString(file)})`),
+    ...(profile.piCredentials?.nativeAuthFiles ?? []).map(file => `(literal ${sbplString(file)})`),
     ...profile.deniedNotifyEnvFiles.map(file => `(literal ${sbplString(file)})`),
     ...profile.deniedKeychainDirs.map(dir => `(subpath ${sbplString(dir)})`),
     ...profile.deniedKeychainFiles.map(file => `(literal ${sbplString(file)})`),
@@ -623,6 +647,7 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     '(regex #"/\\.[Ee][Nn][Vv]\\.[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee]$")',
     '(regex #"/\\.[Ss][Ss][Hh]/[Ii][Dd]_[^/]+\\.[Pp][Uu][Bb]$")',
     ...profile.allowedAuthFiles.map(file => `(literal ${sbplString(file)})`),
+    ...(profile.piCredentials === undefined ? [] : [`(literal ${sbplString(`${profile.piCredentials.bearerDirectory}/${PI_SEAT_BEARER_FILE}`)})`]),
   ];
 
   const reallowedWritableDirs = reallowedProtectedSubdirs(profile);
@@ -765,6 +790,12 @@ export function buildBwrapArgv(
   for (const maskedFile of profile.maskedReadFiles) {
     args.push('--ro-bind', '/dev/null', maskedFile);
   }
+  if (profile.piCredentials !== undefined) {
+    // Bind the directory so atomic token replacement remains visible to the seat.
+    const { bearerDirectory, nativeAuthFiles } = profile.piCredentials;
+    args.push('--ro-bind', bearerDirectory, bearerDirectory);
+    for (const file of nativeAuthFiles) args.push('--ro-bind', '/dev/null', file);
+  }
 
   args.push('--', ...commandArgv);
   return Object.freeze(args);
@@ -786,6 +817,7 @@ export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandloc
       ...profile.allowedAuthFiles,
       ...profile.hostReadOnlyPaths,
       ...profile.extraReadOnlyPaths,
+      ...(profile.piCredentials === undefined ? [] : [profile.piCredentials.bearerDirectory]),
       ...(profile.editScope !== 'workspace' && profile.repoRoot !== null ? [profile.repoRoot] : []),
       ...profile.sshPublicKeys,
     ]),
@@ -796,6 +828,7 @@ export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandloc
       profile.sshDir,
       ...profile.hiddenOverlayDirs,
       ...profile.deniedAuthFiles,
+      ...(profile.piCredentials?.nativeAuthFiles ?? []),
       ...profile.deniedNotifyEnvFiles,
       ...profile.maskedReadFiles,
     ]),

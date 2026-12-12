@@ -36,7 +36,7 @@ import {
   type OwnerInboxV1,
 } from '../src/core/board/attention-inbox/owner-inbox';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL, type BoardParentsV1 } from '../src/core/board/board-snapshot/parents';
-import type { BoardCommentPageV1, BoardCommentV1 } from '../src/core/board/source';
+import { BoardSourceError, type BoardCommentPageV1, type BoardCommentV1 } from '../src/core/board/source';
 import { runAdvisorTimerCycle, startAdvisorTimer } from '../src/effects/board/attention-inbox/advisor-timer';
 import { runAttentionWindow } from '../src/effects/board/attention-inbox/attention-watch';
 import * as boardMergeModule from '../src/effects/board/acceptance-gate/merge';
@@ -1373,13 +1373,30 @@ describe('human-channel immediate push gating and urgent producers', () => {
       ...routineBoard,
       merge_hold: {
         status: 'held',
-        holds: [{ comment_url: `https://github.com/${REPO}/issues/3800#issuecomment-8101`, issues: [310], park: { category: 'high_security_uncertain', reason: 'Scoped security hold.' } }],
+        holds: [{ comment_url: `https://github.com/${REPO}/issues/3800#issuecomment-8101`, issues: [{ repository: REPO, number: 310 }], park: { category: 'high_security_uncertain', reason: 'Scoped security hold.' } }],
       },
     };
     expect(findingTouchesI1OrI2(parentScopedHoldBoard, { issues: [310], pull_requests: [] })).toBe(true);
     expect(findingTouchesI1OrI2(parentScopedHoldBoard, { issues: [], pull_requests: [410] })).toBe(true);
     expect(findingTouchesI1OrI2(parentScopedHoldBoard, { issues: [311], pull_requests: [] })).toBe(false);
     expect(findingTouchesI1OrI2(parentScopedHoldBoard, { issues: [], pull_requests: [] })).toBe(false);
+    const crossRepoOtherChildHoldBoard: BoardV1 = {
+      ...routineBoard,
+      repository: 'aimpact-inc/gen-ui',
+      parent: { ...routineBoard.parent, number: 2968, repository: 'aimpact-inc/byok-sdk' },
+      merge_hold: {
+        status: 'held',
+        holds: [{ comment_url: 'https://github.com/aimpact-inc/byok-sdk/issues/2968#issuecomment-8103', issues: [{ repository: 'astrozi-ai/mingli-ui', number: 310 }], park: { category: 'high_security_uncertain', reason: 'Foreign repo security hold.' } }],
+      },
+    };
+    expect(findingTouchesI1OrI2(crossRepoOtherChildHoldBoard, { issues: [310], pull_requests: [] })).toBe(false);
+    expect(() => findingTouchesI1OrI2({
+      ...crossRepoOtherChildHoldBoard,
+      merge_hold: {
+        status: 'held',
+        holds: [{ comment_url: 'https://github.com/aimpact-inc/byok-sdk/issues/2968#issuecomment-8104', issues: [{ repository: null, number: 310 }], park: { category: 'high_security_uncertain', reason: 'Bare ref.' } }],
+      },
+    }, { issues: [310], pull_requests: [] })).toThrow(BoardSourceError);
     const parentWholeHoldBoard: BoardV1 = {
       ...routineBoard,
       merge_hold: {
@@ -2057,26 +2074,45 @@ describe('human-channel immediate push gating and urgent producers', () => {
       }],
     })).toEqual({ owner_park_category: 'deployment_request', touches_i1_or_i2: false });
     expect(classifyBoardBlockedContext({
+      repository: REPO,
       parent_hold: {
         status: 'held',
-        holds: [{ comment_url: `https://github.com/${REPO}/issues/3800#issuecomment-8203`, issues: [520], park: { category: 'deployment_request', reason: 'Scoped park.' } }],
+        holds: [{ comment_url: `https://github.com/${REPO}/issues/3800#issuecomment-8203`, issues: [{ repository: REPO, number: 520 }], park: { category: 'deployment_request', reason: 'Scoped park.' } }],
       },
       issue_numbers: [521, 520],
     })).toEqual({ owner_park_category: 'deployment_request', touches_i1_or_i2: false });
     expect(classifyBoardBlockedContext({
+      repository: REPO,
       parent_hold: {
         status: 'held',
-        holds: [{ comment_url: `https://github.com/${REPO}/issues/3800#issuecomment-8203`, issues: [777], park: { category: 'deployment_request', reason: 'Unrelated sibling.' } }],
+        holds: [{ comment_url: `https://github.com/${REPO}/issues/3800#issuecomment-8203`, issues: [{ repository: REPO, number: 777 }], park: { category: 'deployment_request', reason: 'Unrelated sibling.' } }],
       },
       issue_numbers: [520],
     })).toBeNull();
     expect(classifyBoardBlockedContext({
+      repository: REPO,
       parent_hold: {
         status: 'held',
-        holds: [{ comment_url: `https://github.com/${REPO}/issues/3800#issuecomment-8204`, issues: [777], park: { category: 'high_security_uncertain', reason: 'Unrelated sibling security.' } }],
+        holds: [{ comment_url: `https://github.com/${REPO}/issues/3800#issuecomment-8204`, issues: [{ repository: REPO, number: 777 }], park: { category: 'high_security_uncertain', reason: 'Unrelated sibling security.' } }],
       },
       issue_numbers: [],
     })).toBeNull();
+    expect(classifyBoardBlockedContext({
+      repository: 'aimpact-inc/gen-ui',
+      parent_repository: 'aimpact-inc/byok-sdk',
+      parent_hold: {
+        status: 'held',
+        holds: [{ comment_url: 'https://github.com/aimpact-inc/byok-sdk/issues/2968#issuecomment-8205', issues: [{ repository: 'astrozi-ai/mingli-ui', number: 2 }], park: { category: 'deployment_request', reason: 'Other repo child.' } }],
+      },
+      issue_numbers: [2],
+    })).toBeNull();
+    expect(() => classifyBoardBlockedContext({
+      parent_hold: {
+        status: 'held',
+        holds: [{ comment_url: `https://github.com/${REPO}/issues/3800#issuecomment-8203`, issues: [{ repository: REPO, number: 520 }], park: { category: 'deployment_request', reason: 'Missing board repository.' } }],
+      },
+      issue_numbers: [520],
+    })).toThrow(BoardSourceError);
 
     // Lead-issue bundled worker inspects holds and labels on EVERY linked issue of its PR (not only the lead issue).
     const bundledWorkerSecondaryPark = classifyBlockedTurnFromBoard(

@@ -26,6 +26,13 @@ import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/cor
 import { acceptance, carriedPassContext, confinedCarriedPasses, draftFastCheck, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, mediumCarriedPasses, resolveCarriedPassesForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
 import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { redactAdvisorLine } from '../src/core/board/seats-dispatch/advisor-seat-redaction';
+import {
+  CODEX_SEAT_STARTUP_TIMEOUT_MS,
+  CODEX_TRUST_CONFIRM_SETTLE_TIMEOUT_MS,
+  CODEX_TRUST_DIALOG_RECORD_ID,
+  hasCodexUntrustedProjectOverride,
+} from '../src/core/board/seats-dispatch/codex-seat-startup';
+import { confirmCodexRestrictedFolderStartup } from '../src/effects/board/seats-dispatch/codex-seat-startup';
 
 const SHA = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
@@ -105,12 +112,11 @@ test('a pull request that links a plan-held issue is skipped; the others still s
   expect(label(plan([pr(1), pr(2)], page(), [{ issue: 10, reason: 'owner decision' }]))).toEqual(['1:plan_hold', '2:start']);
 });
 
-test('an absent plan skips every pull request of a parent with more than two children and none of a smaller parent', () => {
+test('an absent plan never skips pull requests regardless of child count', () => {
   const unplanned = (children: number) => ({ ...board([pr(1), pr(2)]), items: Array.from({ length: children }, (_, at) => ({ number: 10 + at, merge_hold: { status: 'none' } })), plan: { status: 'absent', truncated: false } }) as unknown as BoardV1;
   const comments = new Map([[1, page()], [2, page()]]);
-  expect(label(planReview({ board: unplanned(3), comments, gatekeeper: GATEKEEPER }))).toEqual(['1:plan_unavailable', '2:plan_unavailable']);
-  expect(planReview({ board: unplanned(3), comments, gatekeeper: GATEKEEPER })[0])
-    .toMatchObject({ reason: 'plan_unavailable', detail: 'the plan is absent and #1 has 3 children; a parent with more than two children needs a plan' });
+  expect(label(planReview({ board: unplanned(3), comments, gatekeeper: GATEKEEPER }))).toEqual(['1:start', '2:start']);
+  expect(label(planReview({ board: unplanned(6), comments, gatekeeper: GATEKEEPER }))).toEqual(['1:start', '2:start']);
   expect(label(planReview({ board: unplanned(2), comments, gatekeeper: GATEKEEPER }))).toEqual(['1:start', '2:start']);
 });
 
@@ -686,11 +692,34 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   expect(acceptance(mediumFixed, { status: 'pending', contexts: [] }, ['medium'], mediumRule, false, ['src/a.ts', 'src/core/security/credentials.ts']).status).toBe('not_accepted');
   expect(acceptance(mediumFixed, { status: 'pending', contexts: [] }, ['medium'], mediumRule, false, null).status).toBe('not_accepted');
   expect(acceptance(mediumFixed, { status: 'pending', contexts: [] }, ['medium'], mediumRule).status).toBe('not_accepted');
-  expect(reviewRule(fixed, 'low', false, { low_tier_skip: true })).toBe('verified_low');
-  // Two reviews only on a dual head (#3885): High and unknown tiers, and Low without the auto-pilot skip, take the Medium rule.
+  expect(reviewRule(fixed, 'low', false, { low_tier_skip: true })).toBe('none');
+  expect(reviewRule(fixed, 'low', false)).toBe('none');
+  // Two reviews only on a dual head (#3885): High and unknown tiers, and Low with low_tier_skip explicitly disabled, take the Medium rule.
   expect(reviewRule(fixed, 'low', false, { low_tier_skip: false })).toBe('medium');
   expect([reviewRule(fixed, 'high', false), reviewRule(fixed, null, false), reviewRule(fixed, 'high', false, { low_tier_skip: true })]).toEqual(['medium', 'medium', 'medium']);
   expect(reviewRule(fixed, 'low', true)).toBe('dual');
+  // Low acceptance accepts on green CI without verified prose or explicit tier:low, and never accepts on unresolved FAIL or truncated comments.
+  const greenLowCheck = { status: 'success' as const, completed_at: '2026-11-18T12:00:00Z', contexts: [{ name: 'Required / CI', status: 'success' as const }] };
+  const cleanLowRead = { state: 'open', url: 'https://github.com/example/repo/pull/1', head_sha: FIX, comments: page() } as unknown as BoardPullRequestReadV1;
+  const failedLowRead = mediumRead([['pi', FIX, 1, 'FAIL', true, 'different-family']]);
+  const truncatedLowRead = { state: 'open', url: 'https://github.com/example/repo/pull/1', head_sha: FIX, comments: { truncated: true, comments: [] } } as unknown as BoardPullRequestReadV1;
+  expect(acceptance(cleanLowRead, greenLowCheck, ['low'], 'none', false)).toMatchObject({ status: 'accepted', via: 'tier_low' });
+  expect(acceptance(cleanLowRead, greenLowCheck, [null], 'none', false)).toMatchObject({ status: 'accepted', via: 'tier_low' });
+  expect(acceptance(failedLowRead, greenLowCheck, ['low'], 'none', false)).toEqual({ status: 'not_accepted' });
+  expect(acceptance(truncatedLowRead, greenLowCheck, ['low'], 'none', false)).toMatchObject({ status: 'unknown', reason: 'comments_truncated' });
+  // reviewGateSkip and planReview never short-circuit tier_low when review_fail !== null, dual_review === true, or low_tier_skip === false.
+  const tierLowAccepted = { status: 'accepted' as const, via: 'tier_low' as const, accepted_at: '2026-11-18T12:00:00Z', evidence_url: 'https://github.com/example/repo/pull/1' };
+  for (const [override, autopilotCfg] of [
+    [{ tier: 'low' as const, dual_review: false, writer_family: 'anthropic' as const, acceptance: tierLowAccepted, review_fail: { url: 'https://example.test/fail', recorded_at: '2026-11-18T12:01:00Z' } }, undefined],
+    [{ tier: 'low' as const, dual_review: false, writer_family: 'anthropic' as const, acceptance: tierLowAccepted, review_fail: { url: 'https://example.test/fail', recorded_at: '2026-11-18T12:01:00Z' } }, { low_tier_skip: true }],
+    [{ tier: 'low' as const, dual_review: true, second_review: 'pending' as const, writer_family: 'anthropic' as const, acceptance: tierLowAccepted }, { low_tier_skip: true }],
+    [{ tier: 'low' as const, dual_review: false, writer_family: 'anthropic' as const, acceptance: tierLowAccepted }, { low_tier_skip: false }],
+  ] as const) {
+    const candidate = pr(1, override);
+    const b = { ...board([candidate]), ...(autopilotCfg === undefined ? {} : { autopilot: autopilotCfg }) };
+    expect(reviewGateSkip(b, candidate)).toBeNull();
+    expect(planReview({ board: b, comments: new Map([[1, page()]]), gatekeeper: GATEKEEPER })[0]).toMatchObject({ action: 'start' });
+  }
   // A later head after round 2 gets no carry: both seats review it.
   expect(view(LATER, [...passThenFail, ['claude', FIX, 2, 'PASS']])).toEqual(['none', 'pending', 'not_accepted']);
   // Unclaimed rows carry nothing.
@@ -1224,6 +1253,134 @@ test('executeReview checks Pi review startup after placement: releases marker an
   });
   expect(await executeReview(high, context, nonPiPorts)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }] });
   expect(nonPiCheck.calls).toBe(0);
+});
+
+test('Codex restricted-folder startup confirmation requires untrusted project override and confirms OSC 7501 startup/trust once (#4286)', async () => {
+  const cwd = '/private/tmp/wt.with-dot';
+  const untrustedOverride = `projects={${JSON.stringify(cwd)}={trust_level="untrusted"}}`;
+  const codexBase = ['codex', '-m', 'gpt-6.2-sol', '-s', 'danger-full-access', '--cd', cwd, '-c', untrustedOverride, '-c', 'developer_instructions="hi"'];
+  const darwinLaunchArgv = seatLoginShell([
+    '/bin/sh', '-c', 'export PATH="$PATH"; "$0" "$1" seats label gatekeeper --repository-id 1 --pr 1 && shift 2 && exec "$@"',
+    '/usr/local/bin/bun', '/repo/src/cli/index.ts', '/usr/local/bin',
+    '/usr/bin/sandbox-exec', '-f', '/tmp/policy.sb',
+    'env', '-u', 'REPO_HARNESS_SEAT', 'REPO_HARNESS_SEAT_EDIT_SCOPE=none',
+    ...codexBase,
+  ]);
+  const darwinWrapped = [...darwinLaunchArgv, '--', 'Review PR #1'];
+  const ownerExceptionWrapped = [
+    '/bin/sh', '-c', 'export PATH="$PATH"; "$0" "$1" seats label gatekeeper --repository-id 1 --pr 1 --owner-exception "$3" && shift 3 && exec "$@"',
+    '/usr/local/bin/bun', '/repo/src/cli/index.ts', '/usr/local/bin', 'https://github.com/o/r/issues/1',
+    'bwrap', '--ro-bind', '/', '/', '--', 'env', 'FOO=bar', ...codexBase, '--', 'Review PR #1',
+  ];
+  expect(hasCodexUntrustedProjectOverride(codexBase)).toBe(true);
+  expect(hasCodexUntrustedProjectOverride(darwinWrapped)).toBe(true);
+  expect(hasCodexUntrustedProjectOverride(ownerExceptionWrapped)).toBe(true);
+  for (const unsafe of [
+    ['codex', '-m', 'gpt-6.2-sol', '--cd', cwd],
+    ['codex', '--cd', cwd, '-c', `projects={${JSON.stringify(cwd)}={trust_level="trusted"}}`],
+    ['codex', '--cd', cwd, '-c', untrustedOverride, '--trust'],
+    ['codex', '--cd', '/other', '-c', untrustedOverride],
+    ['codex', '--cd', cwd, '-c', untrustedOverride, '-c', `projects={${JSON.stringify(cwd)}={trust_level="trusted"}}`],
+    ['codex', '--', '--cd', cwd, '-c', untrustedOverride],
+    ['claude', '--', 'codex', '--cd', cwd, '-c', untrustedOverride],
+  ]) {
+    expect(hasCodexUntrustedProjectOverride(unsafe)).toBe(false);
+  }
+
+  const expected = { repository: '1', seat: 'gatekeeper', pr: '1' };
+  const matchingLabels = { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '1' };
+  const trustRecord = { [CODEX_TRUST_DIALOG_RECORD_ID]: { state: 'blocked', app: 'codex', kind: 'permission' } };
+  const mkTerm = (overrides: Partial<HcTerminal> = {}): HcTerminal => ({
+    address: 't9', name: null, state: 'live', turn: 0, status: null, records: {}, pid: 100, reason: null,
+    labels: matchingLabels, foreground: { pid: 101, name: 'codex', argv: ['codex'], cwd },
+    ...overrides,
+  });
+
+  const runConfirm = async (
+    argv: readonly string[],
+    reads: readonly (() => HcTerminal)[],
+  ) => {
+    let clock = 0;
+    let readCount = 0;
+    const keysSent: Array<{ readonly address: string; readonly keys: readonly string[] }> = [];
+    const result = await confirmCodexRestrictedFolderStartup({
+      placement: { tab: 'tb1', terminal: 't9' },
+      argv,
+      expected,
+    }, {
+      now: () => clock,
+      wait: async ms => { clock += ms; },
+      readTerminal: () => {
+        const fn = reads[Math.min(readCount, reads.length - 1)]!;
+        readCount += 1;
+        return fn();
+      },
+      sendKeys: (address, keys) => {
+        keysSent.push({ address, keys });
+        return { turn: 0 };
+      },
+    });
+    return { result, readCount, keysSent, elapsed: clock };
+  };
+
+  // Without untrusted override: fail closed with zero hc calls.
+  const skipped = await runConfirm(['codex', '--cd', cwd], [() => mkTerm({ records: trustRecord })]);
+  expect(skipped).toEqual({ result: { status: 'skipped', terminal: null }, readCount: 0, keysSent: [], elapsed: 0 });
+
+  // Normal path: unowned -> wrong label -> startup/trust -> one enter -> cleared -> confirmed.
+  const confirmed = await runConfirm(darwinWrapped, [
+    () => { throw new HerdrCoreError('hc', 'unowned'); },
+    () => mkTerm({ labels: { [RH_LABEL.repository]: '1', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '99' }, records: trustRecord }),
+    () => mkTerm({ records: trustRecord }),
+    () => mkTerm({ records: {} }),
+  ]);
+  expect(confirmed.result).toEqual({ status: 'confirmed', terminal: 't9' });
+  expect(confirmed.keysSent).toEqual([{ address: 't9', keys: ['enter'] }]);
+
+  // Refuses to press Enter while another blocked dialog is active, and stops immediately when Codex reports root status or exits.
+  const otherBlocked = await runConfirm(darwinWrapped, [
+    () => mkTerm({ records: { ...trustRecord, 'startup/hooks': { state: 'blocked', app: 'codex', kind: 'permission' } } }),
+  ]);
+  expect(otherBlocked.result).toEqual({ status: 'timeout', terminal: 't9' });
+  expect(otherBlocked.keysSent).toEqual([]);
+  expect(otherBlocked.elapsed).toBe(CODEX_SEAT_STARTUP_TIMEOUT_MS);
+
+  const alreadyReady = await runConfirm(darwinWrapped, [() => mkTerm({ status: { state: 'working', app: 'codex' } })]);
+  expect(alreadyReady.result).toEqual({ status: 'ready', terminal: 't9' });
+  expect(alreadyReady.keysSent).toEqual([]);
+
+  const exitedShell = await runConfirm(darwinWrapped, [
+    () => mkTerm({ foreground: { pid: 101, name: 'zsh', argv: ['/bin/zsh', '-li'], cwd } }),
+  ]);
+  expect(exitedShell.result).toEqual({ status: 'exited', terminal: 't9' });
+  expect(exitedShell.keysSent).toEqual([]);
+
+  // Never sends a second Enter if startup/trust stays active after the first Enter.
+  const stuckAfterEnter = await runConfirm(darwinWrapped, [() => mkTerm({ records: trustRecord })]);
+  expect(stuckAfterEnter.result).toEqual({ status: 'timeout', terminal: 't9' });
+  expect(stuckAfterEnter.keysSent).toEqual([{ address: 't9', keys: ['enter'] }]);
+  expect(stuckAfterEnter.elapsed).toBe(CODEX_TRUST_CONFIRM_SETTLE_TIMEOUT_MS);
+
+  // executeReview integration: confirms startup/trust for a Codex review seat launched with the untrusted override.
+  const reviewKeys: Array<{ readonly address: string; readonly keys: readonly string[] }> = [];
+  let reviewReads = 0;
+  let reviewClock = 0;
+  const high = plan([pr(1, { tier: 'medium', dual_review: false, writer_models: ['claude-opus'], writer_family: 'anthropic' })]);
+  const reviewPorts = ports({
+    launch: async () => ({ argv: darwinLaunchArgv, tab: 'review', runtime: 'codex' }),
+    placePane: () => ({ tab: 'tb1', terminal: 't9' }),
+    codexStartup: {
+      now: () => reviewClock,
+      wait: async ms => { reviewClock += ms; },
+      readTerminal: () => {
+        reviewReads += 1;
+        return reviewReads === 1 ? mkTerm({ records: trustRecord }) : mkTerm({ records: {} });
+      },
+      sendKeys: (address, keys) => { reviewKeys.push({ address, keys }); return { turn: 0 }; },
+    },
+  });
+  expect(await executeReview(high, context, reviewPorts)).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }], refused: [] });
+  expect(reviewKeys).toEqual([{ address: 't9', keys: ['enter'] }]);
 });
 
 const reviewBody = (round: number) => `repo-harness acceptance review\nRound: ${round}\nSubject: ${OLD}\nTier: high\nVerdict: FAIL\n`;
@@ -2417,20 +2574,13 @@ test('round-3 focused fix check, multi-hop R1->R2->R3 carry, rule === dual confi
   })[0]).toMatchObject({ action: 'start', round: 3, seats: [{ seat: 'reviewer', delta_from: SHA2 }] });
 });
 
-test('planReview enforces ## Acceptance check identity matching and fails closed on unavailable issue bodies (#3863)', () => {
+test('planReview does not stall on missing ## Acceptance check bullets while still skipping Low PRs', () => {
   const issue10 = [
     '## Do',
     '- Update review gate.',
     '## Acceptance',
     '- First bullet works.',
-    '  - Nested implementation note should be ignored.',
     '- Second bullet works.',
-    '- Verify: `bun run test:files tests/board-review.test.ts`',
-  ].join('\n');
-  const issue11 = [
-    '## Acceptance',
-    '- Third bundle bullet works.',
-    '- Verify: `bun run check:type`',
   ].join('\n');
   const makeBoard = (
     prs: BoardPullRequestV1[],
@@ -2450,178 +2600,20 @@ test('planReview enforces ## Acceptance check identity matching and fails closed
       reviewer: DEFAULT_SEATS_CONFIG.reviewer,
     })[0]!;
 
-  // Single-issue pass (with checked + valid deferred unchecked item, ignoring Verify: and nested sub-bullets).
-  expect(planWith({
-    body: [
-      'Closes #10',
-      '## Acceptance check',
-      '- [x] First bullet works. — tests/board-review.test.ts:1360',
-      '- [ ] Second bullet works. — deferred: split out (#3900)',
-    ].join('\n'),
-  }, { '10': { status: 'observed', body: issue10 } })).toMatchObject({ action: 'start' });
-
-  // Multi-issue bundle pass.
-  expect(planWith({
-    closes: [10, 11],
-    body: [
-      'Closes #10',
-      'Closes #11',
-      '## Acceptance check',
-      '- [x] First bullet works. — tests/board-review.test.ts:1',
-      '- [x] Second bullet works. — tests/board-review.test.ts:2',
-      '- [x] Third bundle bullet works. — tests/board-review.test.ts:3',
-    ].join('\n'),
-  }, {
-    '10': { status: 'observed', body: issue10 },
-    '11': { status: 'observed', body: issue11 },
-  })).toMatchObject({ action: 'start' });
-
-  // Missing ## Acceptance check section.
+  // Missing ## Acceptance check or unchecked bullets without deferred text no longer block review.
   expect(planWith({ body: 'Closes #10\n## Goal\nDone.' }, { '10': { status: 'observed', body: issue10 } }))
-    .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-
-  // Missing bullet in bundle PR (covers #10, misses #11).
-  expect(planWith({
-    closes: [10, 11],
-    body: [
-      '## Acceptance check',
-      '- [x] First bullet works. — tests/a.ts:1',
-      '- [x] Second bullet works. — tests/a.ts:2',
-    ].join('\n'),
-  }, {
-    '10': { status: 'observed', body: issue10 },
-    '11': { status: 'observed', body: issue11 },
-  })).toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-
-  // Duplicate-bullet padding negative case: repeating #10's bullet cannot satisfy #11's missing bullet.
-  expect(planWith({
-    closes: [10, 11],
-    body: [
-      '## Acceptance check',
-      '- [x] First bullet works. — tests/a.ts:1',
-      '- [x] Second bullet works. — tests/a.ts:2',
-      '- [x] First bullet works. — duplicate padding should fail',
-    ].join('\n'),
-  }, {
-    '10': { status: 'observed', body: issue10 },
-    '11': { status: 'observed', body: issue11 },
-  })).toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-
-  // Fabricated extra bullet negative case: an unlisted bullet cannot replace a missing acceptance bullet.
-  expect(planWith({
-    closes: [10, 11],
-    body: [
-      '## Acceptance check',
-      '- [x] First bullet works. — tests/a.ts:1',
-      '- [x] Second bullet works. — tests/a.ts:2',
-      '- [x] Fabricated extra check. — tests/a.ts:3',
-    ].join('\n'),
-  }, {
-    '10': { status: 'observed', body: issue10 },
-    '11': { status: 'observed', body: issue11 },
-  })).toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-
-  // Checked line without supporting evidence skips with acceptance_check_missing (Codex #4788260396); `-` and `--` separators with non-empty evidence pass.
-  for (const checkedNoEvidence of [
-    '- [x] Second bullet works.',
-    '- [x] Second bullet works. — ',
-    '- [x] Second bullet works. -   ',
-  ]) {
-    expect(planWith({
-      body: ['## Acceptance check', '- [x] First bullet works. — tests/a.ts:1', checkedNoEvidence].join('\n'),
-    }, { '10': { status: 'observed', body: issue10 } }))
-      .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-  }
-  for (const checkedWithEvidence of [
-    '- [x] Second bullet works. - tests/a.ts:2',
-    '- [x] Second bullet works. -- bun test',
-  ]) {
-    expect(planWith({
-      body: ['## Acceptance check', '- [x] First bullet works. — tests/a.ts:1', checkedWithEvidence].join('\n'),
-    }, { '10': { status: 'observed', body: issue10 } }))
-      .toMatchObject({ action: 'start' });
-  }
-
-  // Unchecked line without deferred: and owning issue (#<n>).
-  for (const line of [
-    '- [ ] Second bullet works. — TODO later (#3900)',
-    '- [ ] Second bullet works. — deferred: later',
-    '- [ ] Second bullet works.',
-  ]) {
-    expect(planWith({
-      body: ['## Acceptance check', '- [x] First bullet works. — tests/a.ts:1', line].join('\n'),
-    }, { '10': { status: 'observed', body: issue10 } }))
-      .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-  }
-
-  // Unreadable issue body fails closed with acceptance_check_missing.
-  expect(planWith({
-    body: '## Acceptance check\n- [x] First bullet works. — tests/a.ts:1',
-  }, { '10': { status: 'unavailable', reason: 'gh api issue #10 failed (exit 1)' } }))
-    .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-  expect(planWith({ body: '## Acceptance check' }, {}))
-    .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-
-  // Issue without ## Acceptance heading is exempt.
-  expect(planWith({ body: 'Closes #10\n## Goal\nLegacy issue.' }, { '10': { status: 'observed', body: '## Goal\nNo acceptance heading.' } }))
     .toMatchObject({ action: 'start' });
-
-  // Low accept-seat-skip PR is exempt even when closed issue has ## Acceptance and PR omits ## Acceptance check.
-  expect(planWith({ tier: 'low', body: 'Closes #10' }, { '10': { status: 'observed', body: issue10 } }))
+  expect(planWith({ body: '## Acceptance check\n- [ ] First bullet works.' }, { '10': { status: 'observed', body: issue10 } }))
+    .toMatchObject({ action: 'start' });
+  // Non-high-risk PR with unavailable issue body is not blocked by checklist parsing.
+  expect(planWith({ body: 'Closes #10', files: ['src/core/board/review.ts'] }, { '10': { status: 'unavailable', reason: 'gh api issue #10 failed (exit 1)' } }))
+    .toMatchObject({ action: 'start' });
+  // Low PR still skips as accepted.
+  expect(planWith({ tier: 'low', dual_review: false, body: 'Closes #10' }, { '10': { status: 'observed', body: issue10 } }))
     .toMatchObject({ action: 'skip', reason: 'accepted' });
-
-  // P2-01: HTML comments do not satisfy checked evidence, and unchecked deferral requires visible reason beyond `deferred: #n`.
-  expect(planWith({
-    body: ['## Acceptance check', '- [x] First bullet works. — tests/a.ts:1', '- [x] Second bullet works. — <!-- placeholder -->'].join('\n'),
-  }, { '10': { status: 'observed', body: issue10 } }))
-    .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-  expect(planWith({
-    body: ['## Acceptance check', '- [x] First bullet works. — tests/a.ts:1', '- [ ] Second bullet works. — deferred: #100'].join('\n'),
-  }, { '10': { status: 'observed', body: issue10 } }))
-    .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-
-  // P2-02: bilingual `## Acceptance / 验收`, multiple acceptance sections, and Verify-only Acceptance still requiring `## Acceptance check`.
-  const bilingualMultiIssue = [
-    '## Acceptance / 验收',
-    '- Bilingual bullet passes.',
-    '## Notes',
-    '- Ignore me.',
-    '## Acceptance',
-    '- Second section bullet passes.',
-  ].join('\n');
-  expect(planWith({
-    body: ['## Acceptance check', '- [x] Bilingual bullet passes. — tests/a.ts:1'].join('\n'),
-  }, { '10': { status: 'observed', body: bilingualMultiIssue } }))
-    .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-  expect(planWith({
-    body: ['## Acceptance check', '- [x] Bilingual bullet passes. — tests/a.ts:1', '- [x] Second section bullet passes. — tests/a.ts:2'].join('\n'),
-  }, { '10': { status: 'observed', body: bilingualMultiIssue } }))
-    .toMatchObject({ action: 'start' });
-  const verifyOnlyIssue = '## Acceptance / 验收\n- Verify: bun run test:files tests/board-review.test.ts';
-  expect(planWith({ body: 'Closes #10\n## Goal\nDone.' }, { '10': { status: 'observed', body: verifyOnlyIssue } }))
-    .toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
-  expect(planWith({ body: 'Closes #10\n## Acceptance check\n- [x] Verify: bun test — passed locally' }, { '10': { status: 'observed', body: verifyOnlyIssue } }))
-    .toMatchObject({ action: 'start' });
-
-  // P2-03: issue-qualified rows (`#10: ...`) bind to their named issue first before unqualified rows match identical text on #11.
-  const identicalIssue = '## Acceptance\n- Identical check passes.';
-  expect(planWith({
-    closes: [10, 11],
-    body: ['## Acceptance check', '- [x] Identical check passes. — tests/b.ts:2', '- [x] #10: Identical check passes. — tests/a.ts:1'].join('\n'),
-  }, {
-    '10': { status: 'observed', body: identicalIssue },
-    '11': { status: 'observed', body: identicalIssue },
-  })).toMatchObject({ action: 'start' });
-  expect(planWith({
-    closes: [10, 11],
-    body: ['## Acceptance check', '- [x] #10: Identical check passes. — tests/a.ts:1', '- [x] #10 — Identical check passes. — tests/b.ts:2'].join('\n'),
-  }, {
-    '10': { status: 'observed', body: identicalIssue },
-    '11': { status: 'observed', body: identicalIssue },
-  })).toMatchObject({ action: 'skip', reason: 'acceptance_check_missing' });
 });
 
-test('planReview flags scope_growth for unlisted archctx modules, unlisted high-risk paths, or exceeded product-line limit (#3864)', () => {
+test('planReview flags scope_growth only for unlisted high-risk paths and incomplete high-risk evidence while allowing ordinary cross-module and large diffs', () => {
   const itemWithLabels = (number: number, labels: readonly string[]) => ({ number, labels, merge_hold: { status: 'none' as const } });
   const owner = (path: string, capability: string | null) => capability === null
     ? { path, status: 'unowned' as const }
@@ -2657,45 +2649,24 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
     reviewer: DEFAULT_SEATS_CONFIG.reviewer,
   })[0]!;
 
-  // In-scope pass: same-module helper + CLI registration in module + tests + docs + changelog + unowned generated file under limit.
-  expect(runPlan({
-    files: [
-      'src/core/board/review.ts',
-      'src/cli/commands/board.ts',
-      'tests/board-review.test.ts',
-      'docs/changelog.d/3864.md',
-      'docs/architecture/modules/organization/board.md',
-      'src/core/board/helpers.generated.ts',
-    ],
-    file_additions: {
-      'src/core/board/review.ts': 900,
-      'src/cli/commands/board.ts': 200,
-      'tests/board-review.test.ts': 3000,
-      'docs/changelog.d/3864.md': 2000,
-      'docs/architecture/modules/organization/board.md': 2000,
-      'src/core/board/helpers.generated.ts': 2000,
-    },
-  }, {
-    owners: [
-      owner('src/core/board/review.ts', 'capability.organization.board'),
-      owner('src/cli/commands/board.ts', 'capability.organization.board'),
-      owner('tests/board-review.test.ts', 'capability.verification.evals-checks'),
-      owner('docs/changelog.d/3864.md', null),
-      owner('docs/architecture/modules/organization/board.md', null),
-      owner('src/core/board/helpers.generated.ts', null),
-    ],
-  })).toMatchObject({ action: 'start' });
-
-  // Unlisted archctx module -> scope_growth.
+  // Ordinary cross-module edits, large diffs, missing file_additions, unavailable path_owners, and invalid scope_line_limit all pass without scope_growth.
   expect(runPlan({
     files: ['src/core/board/review.ts', 'src/effects/terminal/task-session.ts'],
-    file_additions: { 'src/core/board/review.ts': 100, 'src/effects/terminal/task-session.ts': 20 },
+    file_additions: { 'src/core/board/review.ts': 2500, 'src/effects/terminal/task-session.ts': 500 },
   }, {
     owners: [
       owner('src/core/board/review.ts', 'capability.organization.board'),
       owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host'),
     ],
-  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+    review_scope_line_limit: null,
+  })).toMatchObject({ action: 'start' });
+
+  expect(runPlan({
+    files: ['src/core/board/review.ts'],
+    file_additions: null,
+  }, {
+    path_owners: { status: 'unavailable', reason: 'archctx unavailable' },
+  })).toMatchObject({ action: 'start' });
 
   // Unlisted I1/I2/review-high-list path -> scope_growth; naming it in issue body clears; naming only in Out of scope still skips.
   for (const highPath of ['src/core/security/secret-patterns.ts', 'src/effects/board/closeout.ts', 'deploy/sql/0001_init.sql']) {
@@ -2724,35 +2695,7 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
     })).toMatchObject({ action: 'start' });
   }
 
-  // Product-line addition limit exceeded -> scope_growth; custom policy limit respected; invalid policy fails closed.
-  expect(runPlan({
-    files: ['src/core/board/review.ts'],
-    file_additions: { 'src/core/board/review.ts': 1501 },
-  }, { owners: [owner('src/core/board/review.ts', 'capability.organization.board')] }))
-    .toMatchObject({ action: 'skip', reason: 'scope_growth' });
-
-  expect(runPlan({
-    files: ['src/core/board/review.ts'],
-    file_additions: { 'src/core/board/review.ts': 401 },
-  }, { owners: [owner('src/core/board/review.ts', 'capability.organization.board')], review_scope_line_limit: 400 }))
-    .toMatchObject({ action: 'skip', reason: 'scope_growth' });
-
-  expect(runPlan({
-    files: ['src/core/board/review.ts'],
-    file_additions: { 'src/core/board/review.ts': 10 },
-  }, { owners: [owner('src/core/board/review.ts', 'capability.organization.board')], review_scope_line_limit: null }))
-    .toMatchObject({ action: 'skip', reason: 'scope_growth' });
-
-  // Declared generated_artifact_paths globs are excluded from product additions.
-  expect(runPlan({
-    files: ['src/core/board/review.ts', 'src/generated/table.ts'],
-    file_additions: { 'src/core/board/review.ts': 100, 'src/generated/table.ts': 5000 },
-  }, {
-    owners: [owner('src/core/board/review.ts', 'capability.organization.board'), owner('src/generated/table.ts', null)],
-    generated_artifact_paths: ['src/generated/**'],
-  })).toMatchObject({ action: 'start' });
-
-  // Multi-issue bundle takes union of modules, named high-risk paths, and scaled line limit.
+  // Multi-issue bundle unions named high-risk paths across closed issues.
   expect(runPlan({
     closes: [10, 11],
     files: ['src/core/board/review.ts', 'src/effects/terminal/task-session.ts', 'src/core/security/credentials.ts'],
@@ -2777,23 +2720,7 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
     },
   })).toMatchObject({ action: 'start' });
 
-  expect(runPlan({
-    closes: [10, 11],
-    files: ['src/core/board/review.ts'],
-    file_additions: { 'src/core/board/review.ts': 3001 },
-  }, {
-    items: [
-      itemWithLabels(10, ['module:capability.organization.board', 'tier:medium']),
-      itemWithLabels(11, ['module:capability.organization.board', 'tier:medium']),
-    ],
-    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
-    issue_bodies: {
-      '10': { status: 'observed', body: '## Do\nPart 1.' },
-      '11': { status: 'observed', body: '## Do\nPart 2.' },
-    },
-  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
-
-  // Joint decision (orchestrator + advisor) from write-access user naming extra scope clears scope_growth; non-write or incomplete comment does not.
+  // Joint decision (orchestrator + advisor) from write-access user naming the high-risk path clears scope_growth; cloud, non-write, partial, negated, or suffix-mismatched comments do not.
   const scopeFailPr: Partial<BoardPullRequestV1> = {
     files: ['src/effects/terminal/task-session.ts', 'src/core/security/secret-patterns.ts'],
     file_additions: { 'src/effects/terminal/task-session.ts': 1000, 'src/core/security/secret-patterns.ts': 700 },
@@ -2805,7 +2732,7 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
     ],
   };
   const validJoint = comment(
-    'Joint decision (orchestrator + advisor): include capability.runtime-harness.task-agent-host, src/core/security/secret-patterns.ts, and +1700 product lines.',
+    'Joint decision (orchestrator + advisor): include src/core/security/secret-patterns.ts.',
   );
   expect(runPlan(scopeFailPr, scopeFailBoard, page(validJoint))).toMatchObject({ action: 'start' });
 
@@ -2818,11 +2745,15 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
   const partialJoint = comment('Joint decision (orchestrator + advisor): include capability.runtime-harness.task-agent-host.');
   expect(runPlan(scopeFailPr, scopeFailBoard, page(partialJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
-  // Incomplete file_additions fails closed with scope_growth.
-  expect(runPlan({ files: ['src/core/board/review.ts'], file_additions: null }, { owners: [owner('src/core/board/review.ts', 'capability.organization.board')] }))
-    .toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  const suffixMismatchJoint = comment('Joint decision (orchestrator + advisor): approve src/core/security/secret-patterns.ts.bak');
+  expect(runPlan(scopeFailPr, scopeFailBoard, page(suffixMismatchJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
-  // Declared I3 paths outside fixed prefixes (e.g. package.json, .ai/harness/policy.json) pass when named in issue body and skip when unlisted or only in Out of scope (Codex #4788260378).
+  // Incomplete files, rename_sources, or review_i3_paths fail closed with scope_growth.
+  expect(runPlan({ files: null })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  expect(runPlan({ files: ['src/core/board/review.ts'], rename_sources: null })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  expect(runPlan({ files: ['src/core/board/review.ts'] }, { review_i3_paths: null })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+
+  // Declared I3 paths outside fixed prefixes pass when named in issue body and skip when unlisted or only in Out of scope.
   for (const i3Path of ['package.json', '.ai/harness/policy.json']) {
     expect(runPlan({
       files: [i3Path],
@@ -2843,7 +2774,7 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
     })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
   }
 
-  // P1-01: formatted exclusion headings, negative boundary bullets, AST module sections (both Module and files + Architecture slice), and link URLs.
+  // Formatted exclusion headings and negative boundary bullets never authorize high-risk paths.
   for (const excludedBody of [
     '## **Out of scope**\n- `deploy/sql/.gitkeep`',
     '## Out of scope / 不做\n- `deploy/sql/.gitkeep`',
@@ -2857,36 +2788,8 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
       issue_bodies: { '10': { status: 'observed', body: excludedBody } },
     })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
   }
-  const docLinkBody = [
-    '## Module and files',
-    '- `src/core/board/review.ts`',
-    '```',
-    'Module: capability.runtime-harness.task-agent-host',
-    '```',
-    '> Module: capability.runtime-harness.task-agent-host',
-    '## **Out of scope**',
-    'Module: capability.runtime-harness.task-agent-host',
-    '## Architecture slice / 架构切片',
-    '- [board](docs/architecture/modules/organization/board.md)',
-  ].join('\n');
-  expect(runPlan({
-    files: ['src/core/board/review.ts'],
-    file_additions: { 'src/core/board/review.ts': 20 },
-  }, {
-    items: [itemWithLabels(10, ['tier:medium'])],
-    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
-    issue_bodies: { '10': { status: 'observed', body: docLinkBody } },
-  })).toMatchObject({ action: 'start' });
-  expect(runPlan({
-    files: ['src/effects/terminal/task-session.ts'],
-    file_additions: { 'src/effects/terminal/task-session.ts': 20 },
-  }, {
-    items: [itemWithLabels(10, ['tier:medium'])],
-    owners: [owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host')],
-    issue_bodies: { '10': { status: 'observed', body: docLinkBody } },
-  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
-  // P1-02: Joint decision clause negation rejection, trailing punctuation boundary, and numeric line-limit comparison.
+  // Negation clause rejects high-risk path approval; renamed high-risk source still triggers scope_growth.
   expect(runPlan({
     files: ['src/effects/terminal/task-session.ts', 'deploy/sql/.gitkeep'],
     file_additions: { 'src/effects/terminal/task-session.ts': 10, 'deploy/sql/.gitkeep': 1 },
@@ -2896,49 +2799,7 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
       owner('deploy/sql/.gitkeep', 'capability.organization.board'),
     ],
   }, page(comment('Joint decision (orchestrator + advisor): approve src/effects/terminal/task-session.ts; do not add `deploy/sql/.gitkeep`.')))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
-  expect(runPlan({
-    files: ['src/effects/terminal/task-session.ts'],
-    file_additions: { 'src/effects/terminal/task-session.ts': 10 },
-  }, {
-    owners: [owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host')],
-  }, page(comment('Joint decision (orchestrator + advisor): approve src/effects/terminal/task-session.ts.')))).toMatchObject({ action: 'start' });
-  expect(runPlan({
-    files: ['src/effects/terminal/task-session.ts'],
-    file_additions: { 'src/effects/terminal/task-session.ts': 10 },
-  }, {
-    owners: [owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host')],
-  }, page(comment('Joint decision (orchestrator + advisor): approve src/effects/terminal/task-session.ts.bak')))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
-  expect(runPlan({
-    files: ['src/core/board/review.ts'],
-    file_additions: { 'src/core/board/review.ts': 2200 },
-  }, {
-    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
-  }, page(comment('Joint decision (orchestrator + advisor): approve up to 1600 product lines.')))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
-  expect(runPlan({
-    files: ['src/core/board/review.ts'],
-    file_additions: { 'src/core/board/review.ts': 1600 },
-  }, {
-    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
-  }, page(comment('Joint decision (orchestrator + advisor): approve up to 1600 product lines.')))).toMatchObject({ action: 'start' });
 
-  // P1-03: rename_sources null fails closed; unlisted rename source fails module or high-risk check even when destination is exempt/in-module.
-  expect(runPlan({
-    files: ['src/core/board/review.ts'],
-    rename_sources: null,
-    file_additions: { 'src/core/board/review.ts': 5 },
-  }, {
-    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
-  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
-  expect(runPlan({
-    files: ['src/core/board/review.ts'],
-    rename_sources: ['src/effects/terminal/task-session.ts'],
-    file_additions: { 'src/core/board/review.ts': 5 },
-  }, {
-    owners: [
-      owner('src/core/board/review.ts', 'capability.organization.board'),
-      owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host'),
-    ],
-  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
   expect(runPlan({
     files: ['docs/retired-migrations/.gitkeep'],
     rename_sources: ['deploy/sql/.gitkeep'],
@@ -2947,7 +2808,7 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
     owners: [owner('docs/retired-migrations/.gitkeep', null), owner('deploy/sql/.gitkeep', null)],
   })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
-  // P1-04: non-final `Refs #n`-only PR uses referenced issue scope (excluding parent #1) without requiring `## Acceptance check`.
+  // Non-final `Refs #n`-only PR binds high-risk scope to referenced issue (excluding parent #1).
   const refIssueBody = '## Do\nUpdate `deploy/sql/.gitkeep`.\n## Acceptance\n- Must finish later.';
   expect(runPlan({
     closes: [],
@@ -2959,18 +2820,8 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
     owners: [owner('deploy/sql/.gitkeep', 'capability.organization.board')],
     issue_bodies: { '10': { status: 'observed', body: refIssueBody } },
   })).toMatchObject({ action: 'start' });
-  expect(runPlan({
-    closes: [],
-    refs: [1, 10],
-    body: 'Refs #1\nRefs #10\n## Goal\nNon-final slot.',
-    files: ['src/core/board/review.ts'],
-    file_additions: { 'src/core/board/review.ts': 1501 },
-  }, {
-    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
-    issue_bodies: { '10': { status: 'observed', body: refIssueBody } },
-  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
-  // P1-05: a PR closing #10 while referencing unrelated `Refs #1498` keeps scope tied only to #10 (never importing #1498 high-risk paths or doubling line limit).
+  // A PR closing #10 while referencing unrelated `Refs #1498` keeps high-risk scope tied only to #10.
   const unrelatedRefBodies = {
     '10': { status: 'observed' as const, body: '## Goal\nBoard fix.' },
     '1498': { status: 'observed' as const, body: '## Do\nAllow `deploy/sql/.gitkeep`.' },
@@ -2983,16 +2834,6 @@ test('planReview flags scope_growth for unlisted archctx modules, unlisted high-
     file_additions: { 'deploy/sql/.gitkeep': 5 },
   }, {
     owners: [owner('deploy/sql/.gitkeep', 'capability.organization.board')],
-    issue_bodies: unrelatedRefBodies,
-  })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
-  expect(runPlan({
-    closes: [10],
-    refs: [1498],
-    body: 'Closes #10\nRefs #1498\n## Goal\nClose #10 only.',
-    files: ['src/core/board/review.ts'],
-    file_additions: { 'src/core/board/review.ts': 2100 },
-  }, {
-    owners: [owner('src/core/board/review.ts', 'capability.organization.board')],
     issue_bodies: unrelatedRefBodies,
   })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 });

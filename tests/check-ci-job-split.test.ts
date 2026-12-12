@@ -839,24 +839,16 @@ describe('single affected verification and daily fallback', () => {
     const acceptorDoc = norm(readFileSync(join(ROOT, 'assets/skills/repo-harness-issue-flow/references/acceptor.md'), 'utf8'));
     const coordinatorGhDoc = norm(readFileSync(join(ROOT, 'assets/skills/repo-harness-issue-flow/references/coordinator-gh.md'), 'utf8'));
     const orchestratorDoc = norm(readFileSync(join(ROOT, 'assets/skills/repo-harness-issue-flow/references/orchestrator.md'), 'utf8'));
-    expect(workerDoc).toContain('Open **Medium** and **High** PRs as **draft**');
-    expect(workerDoc).toContain('Keep **Low** PRs **ready**');
-    expect(workerDoc).toContain('fast test command');
+    expect(workerDoc).toContain('Open ready by default (`gh pr create`)');
     expect(workerDoc).toContain('stacked consumer PR');
-    expect(workerDoc).toContain('Round 1 returns `FAIL` on a Medium or High draft, push the Round-1 fix once and mark the PR ready');
-    expect(workerDoc).toContain('downstream repositories without those four draft fast-check jobs and `ready_for_review` trigger');
-    expect(workerDoc).toContain('non-stacked PRs targeting a non-default maintenance/release branch');
-    expect(acceptorDoc).toContain('Round 1 on Medium and High PRs runs on their **draft** head');
-    expect(acceptorDoc).toContain('`ready_for_review`');
-    expect(acceptorDoc).toContain('without resetting the PR to Round 1');
-    expect(acceptorDoc).toContain('When Round 1 returns `FAIL` on a draft PR, mark it ready on the Round-1 fix head so full `Required / CI` runs before Round 2 starts');
-    expect(acceptorDoc).toContain('non-stacked PRs targeting non-default maintenance/release branches');
+    expect(workerDoc).not.toContain('Open **Medium** and **High** PRs as **draft**');
+    expect(acceptorDoc).toContain('PRs open **ready** by default');
+    expect(acceptorDoc).toContain('stacked consumer PRs stay draft until their producer merges');
     expect(coordinatorGhDoc).toContain('gh pr ready <pr>');
-    expect(orchestratorDoc).toContain('non-stacked, unheld Medium/High draft pull requests targeting the default branch (`main`)');
-    expect(coordinatorGhDoc).toContain('without resetting to Round 1');
-    expect(coordinatorGhDoc).toContain('If Round 1 returns `FAIL` on a Medium or High draft PR, mark the PR ready (`gh pr ready <pr>`) on the Round-1 fix head so full `Required / CI` runs **before** Round 2 starts');
-    expect(coordinatorGhDoc).toContain('Stacked consumer draft PRs keep their existing draft rule');
-    expect(coordinatorGhDoc).toContain('Keep the ready-first workflow');
+    expect(coordinatorGhDoc).toContain('Workers push and open PRs **ready** (`gh pr create`)');
+    expect(coordinatorGhDoc).toContain('Stacked consumer PRs stay **draft** until their producer merges');
+    expect(orchestratorDoc).toContain('ready PRs with green `Required / CI` that require review');
+    expect(orchestratorDoc).toContain('Stacked consumer draft PRs stay skipped as `draft` until their producer merges');
   });
 
   test('platform triggers use bundle inputs, full test import closures and configured preloads', async () => {

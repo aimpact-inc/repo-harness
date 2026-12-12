@@ -16,6 +16,7 @@ import {
   buildSeatSandboxProfile,
   isSeatSandboxSupportedPlatform,
   renderSeatbeltProfile,
+  type PiSeatCredentialPaths,
   type SeatLandlockRulesetV1,
   type SeatSandboxEditScope,
   type SeatSandboxHost,
@@ -70,6 +71,7 @@ export interface ResolveSeatSandboxInput {
   readonly runtimeSocketPaths?: readonly string[];
   readonly repoHarnessHomeDir?: string | null;
   readonly hostConfigDir?: string | null;
+  readonly piCredentials?: PiSeatCredentialPaths;
   /** Directory where macOS Seatbelt policies and private Claude temp roots are placed. */
   readonly policyDir?: string;
   readonly platform?: string;
@@ -957,6 +959,7 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     runtimeSocketPaths,
     repoHarnessHomeDir: resolvedRhHome,
     hostConfigDir,
+    piCredentials: input.piCredentials,
     hiddenOverlayDirs,
     discoveredSshPublicKeys,
     discoveredMaskedFiles,

@@ -1,5 +1,5 @@
 import { sha256Hex } from '../../evidence/sha256';
-import type { BoardMergeHoldV1 } from '../merge-hold';
+import { holdIssueKey, type BoardMergeHoldV1 } from '../merge-hold';
 import { decodePlanBlock, PlanBlockError, type PlanBlockV3 } from '../plan-block';
 
 export interface BoardFingerprintCheckStateV1 {
@@ -64,7 +64,7 @@ export function normalizeParentHoldDigest(hold: BoardMergeHoldV1): string | null
   if (hold.status === 'unknown') return 'unknown';
   const normalized = hold.holds
     .map(entry => ({
-      issues: entry.issues === null ? null : [...new Set(entry.issues)].sort((left, right) => left - right),
+      issues: entry.issues === null ? null : [...new Set(entry.issues.map(holdIssueKey))].sort(lexCompare),
       park: entry.park === undefined ? null : { category: entry.park.category, reason: entry.park.reason },
     }))
     .sort((left, right) =>

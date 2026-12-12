@@ -296,7 +296,7 @@ A dedicated linked checkout hosts one fleet `deep-reasoner` task-agent in the ad
 
 ## Bot merge
 
-A local Herdr Bot runs `rh publication merge` in its shell. A cloud-only Bot runs the same command in a sandbox that has repo-harness, a working `gh auth` and a checkout. It merges only when `publication.acceptance_merge` is `on` in the policy on the PR base, and it needs required checks and enforce_admins on the default branch. The required checks need not be strict. A Bot record does not grant merge permission. See [the control Bot boundary](control-bot-boundary.md#bot-modes-and-merge).
+A local Herdr Bot runs `rh publication merge` in its shell. A cloud-only Bot runs the same command in a sandbox that has repo-harness, a working `gh auth` and a checkout. It merges unless `publication.acceptance_merge` is `off` in the policy on the PR base. The executor requires the base protection's required checks (and ruleset required checks); on a base with neither, it requires every check that ran on the head. A red or pending check blocks the merge. A Bot record does not grant merge permission. See [the control Bot boundary](control-bot-boundary.md#bot-modes-and-merge).
 
 
 ## Hooks

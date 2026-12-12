@@ -63,19 +63,17 @@ A PR that meets the Low accept-seat skip in
 gets no acceptance pane and no acceptance record.
 
 - A Bot record does not grant merge permission. This covers `review admit`
-  grants and `acceptance record` comments. The executor merges only when
-  `publication.acceptance_merge` is `on` in `.ai/harness/policy.json` on the
-  PR base SHA. With `off`, it exits 3 and merges nothing.
-- The executor needs default-branch protection with required checks and
-  enforce_admins. Without them it refuses with
-  `base_protection_insufficient`. The checks do not need to be strict. The
-  executor merges by direct squash only; a base that requires a merge queue
+  grants and `acceptance record` comments. The executor merges unless
+  `publication.acceptance_merge` is `off` in `.ai/harness/policy.json` on the
+  PR base SHA; a missing switch means `on`. With `off`, it exits 3 and merges
+  nothing.
+- The executor requires the base protection's required checks and ruleset
+  required checks. On a base with neither, it requires every check that ran
+  on the head. A red or pending check blocks the merge. The executor merges
+  by direct squash only; a base that requires a merge queue
   is not supported. When main moved after the reviewed base, the merge proof
   also needs a git checkout whose `origin` remote git can fetch.
-- The Bot owner manages the GitHub token permissions. In cloud-only mode the
-  token needs Administration read permission, so that the executor can read
-  branch protection. Without it the executor refuses with
-  `base_protection_insufficient`.
+- The Bot owner manages the GitHub token permissions.
 - Exit codes and the handling of each: the
   [issue-flow orchestrator guide](../assets/skills/repo-harness-issue-flow/references/orchestrator.md).
 

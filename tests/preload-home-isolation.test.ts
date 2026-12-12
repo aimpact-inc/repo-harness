@@ -494,6 +494,29 @@ describe("test HOME and TMPDIR isolation", () => {
     } finally { f.close(); }
   });
 
+  test.skipIf(process.platform === "win32")("cloud smoke selects only the locked Pi ahead of a conflicting app Pi", () => {
+    const f = fixture();
+    try {
+      const smoke = readFileSync(join(ROOT, "scripts/check-tarball-install-smoke.sh"), "utf8");
+      const start = smoke.indexOf('export HOME="$SMOKE_HOME/cloud"');
+      const end = smoke.indexOf("# Doctor resolves the installed skill sources", start);
+      expect(start).toBeGreaterThan(0);
+      expect(end).toBeGreaterThan(start);
+      const app = join(f.temp, "app");
+      const appBin = join(app, "node_modules", ".bin");
+      mkdirSync(appBin, { recursive: true });
+      symlinkSync(process.execPath, join(appBin, "pi"));
+      symlinkSync(process.execPath, join(appBin, "rh"));
+      const result = spawnSync("bash", ["-ec", smoke.slice(start, end) + "\ncommand -v pi\ncommand -v rh"], {
+        cwd: f.temp, env: { ...f.env, APP_DIR: app, ROOT, TMP_DIR: f.temp, SMOKE_HOME: f.home }, encoding: "utf8",
+      });
+      expect(result.status, result.stderr).toBe(0);
+      const [pi, rh] = result.stdout.trim().split("\n");
+      expect(realpathSync(pi!)).toBe(realpathSync(join(ROOT, "node_modules", ".bin", "pi")));
+      expect(rh).toBe(join(appBin, "rh"));
+    } finally { f.close(); }
+  });
+
   test("tarball smoke setup permits a nested installed test runner with its explicit registry", () => {
     const f = fixture();
     try {

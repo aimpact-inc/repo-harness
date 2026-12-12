@@ -363,7 +363,7 @@ const SAMPLE_SEATS_BOARD: BoardSeatsV1 = {
 };
 
 const SAMPLE_BOARD: BoardV1 = {
-  protocol: 16,
+  protocol: 17,
   kind: "repo-harness.board",
   observed_at: "2026-12-04T10:00:00.000Z",
   repository: "aimpact-inc/repo-harness",

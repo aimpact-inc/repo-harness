@@ -1,6 +1,6 @@
 import { dlopen, type Pointer } from 'bun:ffi';
 import { spawnSync } from 'child_process';
-import { readFileSync } from 'fs';
+import { readdirSync, readFileSync } from 'fs';
 import { processExists } from '../process-group-termination';
 
 const PROCESS_TABLE_TIMEOUT_MS = 10_000;
@@ -21,6 +21,66 @@ function readLinuxBootId(): string {
   return linuxBootId;
 }
 
+export interface LinuxProcStat {
+  readonly state: string;
+  readonly pgrp: number;
+  readonly startTicks: string;
+}
+
+export function isLinuxDeadState(state: string): boolean {
+  return state === 'Z' || state === 'X' || state === 'x';
+}
+
+export function parseLinuxProcStat(stat: string): LinuxProcStat | null {
+  const close = stat.lastIndexOf(')');
+  if (close === -1 || stat[close + 1] !== ' ') return null;
+  // The command name in field 2 may hold spaces and parentheses; fields after
+  // its closing parenthesis start at field 3 (state=0, pgrp=2, starttime=19).
+  const fields = stat.slice(close + 2).trimEnd().split(' ');
+  const state = fields[0];
+  const pgrpText = fields[2];
+  const startTicks = fields[19];
+  if (state === undefined || state.length !== 1) return null;
+  if (pgrpText === undefined || !/^-?\d+$/.test(pgrpText)) return null;
+  const pgrp = Number(pgrpText);
+  if (!Number.isSafeInteger(pgrp)) return null;
+  if (startTicks === undefined || !/^\d+$/.test(startTicks)) return null;
+  return { state, pgrp, startTicks };
+}
+
+/**
+ * On Linux, a process whose main thread called `pthread_exit()` has a zombie
+ * thread-group leader (`/proc/<pid>/stat` = `Z`) while sibling threads remain
+ * live under `/proc/<pid>/task/<tid>/stat`. Returns `'dead'` only when every
+ * observed task is dead (or `/proc/<pid>/task` vanished with `ENOENT`/`ESRCH`),
+ * `'live'` if any task is running, and `'unreadable'` on non-transient errors.
+ */
+export function linuxProcessTasksState(pid: number | string): 'dead' | 'live' | 'unreadable' {
+  let tasks: string[];
+  try {
+    tasks = readdirSync(`/proc/${pid}/task`);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ESRCH') return 'dead';
+    return 'unreadable';
+  }
+  for (const tid of tasks) {
+    if (!/^\d+$/.test(tid)) continue;
+    let stat: string;
+    try {
+      stat = readFileSync(`/proc/${pid}/task/${tid}/stat`, 'utf-8');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ESRCH') continue;
+      return 'unreadable';
+    }
+    const parsed = parseLinuxProcStat(stat);
+    if (parsed === null) return 'unreadable';
+    if (!isLinuxDeadState(parsed.state)) return 'live';
+  }
+  return 'dead';
+}
+
 function linuxStartTime(pid: number): string | null {
   let stat: string;
   try {
@@ -30,12 +90,16 @@ function linuxStartTime(pid: number): string | null {
     if (code === 'ENOENT' || code === 'ESRCH') return null;
     throw error;
   }
-  // The command name in field 2 may hold spaces and parentheses; fields after
-  // its closing parenthesis start at field 3, so field 22 is index 19.
-  const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-  const ticks = fields[19];
-  if (ticks === undefined || !/^\d+$/.test(ticks)) throw unreadable(pid, 'malformed /proc stat');
-  return `linux:${readLinuxBootId()}:${ticks}`;
+  const parsed = parseLinuxProcStat(stat);
+  if (parsed === null) throw unreadable(pid, 'malformed /proc stat');
+  // An exited process left unreaped as a zombie or dead task is no longer running
+  // once none of its sibling threads under /proc/<pid>/task remain live.
+  if (isLinuxDeadState(parsed.state)) {
+    const tasksState = linuxProcessTasksState(pid);
+    if (tasksState === 'dead') return null;
+    if (tasksState === 'unreadable') throw unreadable(pid, 'cannot inspect /proc task states');
+  }
+  return `linux:${readLinuxBootId()}:${parsed.startTicks}`;
 }
 
 function darwinStartTime(pid: number): string | null {

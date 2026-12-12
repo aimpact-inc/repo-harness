@@ -1,7 +1,8 @@
 /**
  * `publication.acceptance_merge` in `.ai/harness/policy.json` is the only
- * on/off switch for the publication merge executor. A missing `publication` object or
- * a missing field means "off"; every other shape is invalid.
+ * on/off switch for the publication merge executor. A missing file, `publication`
+ * object or field means "on": git can revert a merge, so agents merge by default,
+ * and `off` is the explicit stop. Every other shape is invalid.
  *
  * `publication.required_check_coverage` declares protected paths and the
  * required checks that must have run for them (issue #1205).
@@ -91,10 +92,10 @@ export function policyFileFromContents(value: unknown): PolicyFileAtRef | null {
 
 export function parsePublicationPolicy(file: PolicyFileAtRef): PublicationPolicy {
   const parsed = policyRoot(file);
-  if (parsed.status === 'absent') return { ok: true, acceptance_merge: 'off', coverage: null, generated_artifacts: null, subtree: canonicalJson(undefined) };
+  if (parsed.status === 'absent') return { ok: true, acceptance_merge: 'on', coverage: null, generated_artifacts: null, subtree: canonicalJson(undefined) };
   if (parsed.status === 'invalid') return { ok: false, message: parsed.message };
   const publication = parsed.root.publication;
-  if (publication === undefined) return { ok: true, acceptance_merge: 'off', coverage: null, generated_artifacts: null, subtree: canonicalJson(undefined) };
+  if (publication === undefined) return { ok: true, acceptance_merge: 'on', coverage: null, generated_artifacts: null, subtree: canonicalJson(undefined) };
   if (!isObject(publication)) return { ok: false, message: 'publication must be an object' };
   const unknown = Object.keys(publication).filter((key) => key !== 'acceptance_merge'
     && key !== 'required_check_coverage' && key !== 'generated_artifacts');
@@ -109,7 +110,7 @@ export function parsePublicationPolicy(file: PolicyFileAtRef): PublicationPolicy
   if (!generated.ok) return { ok: false, message: generated.message };
   return {
     ok: true,
-    acceptance_merge: value ?? 'off',
+    acceptance_merge: value ?? 'on',
     coverage: coverage.policy,
     generated_artifacts: generated.policy,
     subtree: canonicalJson(publication),

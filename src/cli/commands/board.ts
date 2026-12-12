@@ -686,7 +686,7 @@ export function buildBoardCommand(host: BoardReapHostPortsV1, attentionHost: Att
       runTriageCommand(options, options.dryRun !== true, triagePorts, 'board triage-apply');
     });
   declareCommandEnvironment(board.command('dispatch'), 'local')
-    .description('Start a seat for each ready unit of the plan (takes --parent): worktree, claim comment on each open issue of the unit and worker tab, on the seat that the quota route names')
+    .description('Start a seat for each ready unit of the parent plan, or each unblocked sub-issue in blocked-by order when no plan comment exists (takes --parent): worktree, claim comment and worker tab on the routed seat')
     .option('--dry-run', 'Print the decision for each plan issue and start nothing')
     .option('--issues <n[,m,...]>', 'Start only the plan unit with exactly these issues (one singleton issue or a comma-separated bundle); each claim names the bundle when >1 issue, and nothing starts unless every open issue of the unit is ready')
     .option('--early-start', 'Allow the plan unit selected by --issues to start before its blockers close')

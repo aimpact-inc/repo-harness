@@ -3,6 +3,7 @@ import { isParentLink, type BoardPullRequestV1, type BoardV1 } from '../board-co
 import { isBusyWorkerStatus, liveSeats, seatItem, seatPullRequest } from '../seats-dispatch/desk';
 import { boardMergeDecisions, planRefusal } from '../acceptance-gate/merge';
 import { commentHoldRefusal } from '../acceptance-gate/merge-order';
+import { isLowTierSkipAllowed } from '../acceptance-gate/review-rules';
 import { isWorkerSeat, type SeatId } from '../seats-settings';
 
 /**
@@ -124,7 +125,7 @@ function isHeldOrRequiresOwnerPark(board: BoardV1, pr: BoardPullRequestV1, linke
 
 function markReadyReason(board: BoardV1, pr: BoardPullRequestV1): EngineMarkReadyV1['reason'] | null {
   if (pr.review_fail !== null) return null;
-  const lowSkipAllowed = board.autopilot?.low_tier_skip === true && pr.tier === 'low';
+  const lowSkipAllowed = isLowTierSkipAllowed(pr, board.autopilot);
   if (pr.acceptance.status === 'accepted'
     && (pr.acceptance.via === 'record' || (pr.acceptance.via === 'tier_low' && lowSkipAllowed))) {
     return 'round1_pass';
