@@ -41,7 +41,14 @@ import {
 import { sceneAgent } from "./features/board/office-sprites";
 import { officeSetupRows } from "./features/board/OfficeSetupChecklist";
 import { setOptionalSeat, setSeatRuntime, workerDeepStarter } from "./features/board/seats-api";
-import { directoryTree, docsLink } from "./features/docs/docs-api";
+import {
+  directoryTree,
+  docsLink,
+  isBaselineStale,
+  parseIntentOverview,
+  partitionIntentDocs,
+  resolveActiveDocsPath,
+} from "./features/docs/docs-api";
 import { progressLine, stageCounts, todayCounts } from "./features/home/HomePage";
 import { remoteLine } from "./shell/RepositorySwitcher";
 import { initProjectCommand, STACK_PLANS, structureOnly } from "./shell/NewProjectDialog";
@@ -1358,6 +1365,68 @@ describe("Batch 3C headless native views", () => {
 
     await app.press("id:switch-docs-refusal");
     expect(app.shows("id:docs-refusal")).toBe(true);
+
+    await app.press("id:switch-docs-intent");
+    expect(app.shows("id:docs-intent-list")).toBe(true);
+    expect(app.shows("id:docs-adr-applies")).toBe(true);
+    expect(app.shows("id:docs-retired-options")).toBe(true);
+    expect(app.texts().join(" ")).toContain("Antigravity ACP provider");
+
+    await app.press("id:switch-docs-stale");
+    expect(app.shows("id:docs-baseline-stale")).toBe(true);
+    expect(app.texts().join(" ")).toContain("a819074c");
+
+    const treePart = partitionIntentDocs({
+      protocol: 1,
+      kind: "operator_docs_tree",
+      repository_id: REPO_ID,
+      ref: "refs/heads/main",
+      commit: COMMIT_B,
+      collected_at: "2026-12-13T00:00:00.000Z",
+      files: [
+        { path: "docs/CHANGELOG.md", size: 10, sha256: "1".repeat(64) },
+        { path: "docs/spec.md", size: 20, sha256: "2".repeat(64) },
+        { path: "docs/adr/ADR-0006-seats.md", size: 30, sha256: "3".repeat(64) },
+      ],
+    });
+    expect(treePart.specPath).toBe("docs/spec.md");
+    expect(treePart.adrPaths).toEqual(["docs/adr/ADR-0006-seats.md"]);
+    expect(
+      resolveActiveDocsPath(
+        {
+          protocol: 1,
+          kind: "operator_docs_tree",
+          repository_id: REPO_ID,
+          ref: "refs/heads/main",
+          commit: COMMIT_B,
+          collected_at: "2026-12-13T00:00:00.000Z",
+          files: [{ path: "docs/spec.md", size: 20, sha256: "2".repeat(64) }],
+        },
+        null,
+      ),
+    ).toBe("docs/spec.md");
+    const parsedOverview = parseIntentOverview(
+      "docs/architecture/archimap.html",
+      '<script id="archimap-meta">{"base":"a819074cb418","generated":"2026-11-28"}</script>',
+      null,
+    );
+    expect(
+      isBaselineStale(
+        parsedOverview.baselineCommit,
+        COMMIT_B,
+        parsedOverview.baselineDate,
+        "2026-12-13T00:00:00.000Z",
+      ),
+    ).toBe(true);
+    expect(
+      isBaselineStale(
+        "9f5272501",
+        COMMIT_B,
+        "2026-12-13",
+        "2026-12-13T02:00:00.000Z",
+      ),
+    ).toBe(false);
+    expect(isBaselineStale(COMMIT_B.slice(0, 8), COMMIT_B)).toBe(false);
   });
 
   test("BoardOfficeOverview and BoardOfficeRoom render scenes, boss confirmation, and advisor dialog", async () => {

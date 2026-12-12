@@ -912,6 +912,11 @@ describe('operator serve command and HTTP boundary', () => {
     const gitIn = (...args: string[]) => spawnSync('git', args, { cwd: root, env: gitEnv, encoding: 'utf8' }).stdout.trim();
     mkdirSync(join(root, 'docs'));
     writeFileSync(join(root, 'docs/guide.md'), '# Guide\n');
+    mkdirSync(join(root, 'docs/adr'));
+    writeFileSync(join(root, 'docs/adr/ADR-0001-example.md'), [
+      '---', 'schemaVersion: archcontext.adr/v1', 'title: "A: B" # display title',
+      'decidedAt: 2026-12-13 # decision date', 'appliesTo: [capability.organization.board] # module', '---',
+    ].join('\n'));
     writeFileSync(join(root, '.env'), 'TOKEN=secret\n');
     mkdirSync(join(root, 'src'));
     writeFileSync(join(root, 'src/private.ts'), 'private source\n');
@@ -943,10 +948,12 @@ describe('operator serve command and HTTP boundary', () => {
       const treeResponse = await get('/api/v1/repositories/repo-a/docs/tree');
       expect(treeResponse.status).toBe(200);
       expect(await treeResponse.json()).toEqual(tree);
-      expect(tree.files.map(entry => entry.path)).toEqual(['docs/guide.md']);
+      expect(tree.files.map(entry => entry.path)).toEqual(['docs/adr/ADR-0001-example.md', 'docs/guide.md']);
+      const decision = await file('repo-a', 'path=docs/adr/ADR-0001-example.md');
+      expect((await decision.json()).adr).toEqual({ title: 'A: B', decidedAt: '2026-12-13', appliesTo: ['capability.organization.board'] });
       const ok = await file('repo-a', 'path=docs/guide.md');
       expect(ok.status).toBe(200);
-      expect(await ok.json()).toEqual({ protocol: 1, kind: 'operator_docs_file', repository_id: 'repo-a', ref: 'refs/remotes/origin/main', commit,
+      expect(await ok.json()).toEqual({ protocol: 2, kind: 'operator_docs_file', adr: null, repository_id: 'repo-a', ref: 'refs/remotes/origin/main', commit,
         committed_at: new Date(gitIn('log', '-1', '--format=%cI', commit)).toISOString(), path: 'docs/guide.md', size: 8, sha256: createHash('sha256').update('# Guide\n').digest('hex'), text: '# Guide\n',
         lines: [{ number: 1, text: '# Guide\n' }], worktree_differs: false });
       const head = await file('repo-a', 'path=docs/guide.md', { method: 'HEAD' });

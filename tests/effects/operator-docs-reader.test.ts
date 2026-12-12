@@ -110,7 +110,7 @@ test('numbered lines preserve committed UTF-8 bytes, blank lines, CRLF and final
     expect(result.lines.map(line => line.text).join('')).toBe(result.text);
     expect(result.size).toBe(Buffer.byteLength(item.text));
     expect(result.sha256).toBe(hash(result.text));
-    const wire = { protocol: 1, kind: 'operator_docs_file', repository_id: 'repo-a', ref: docs.ref, ...result } as const;
+    const wire = { protocol: 2, kind: 'operator_docs_file', adr: null, repository_id: 'repo-a', ref: docs.ref, ...result } as const;
     expect(decodeDocsFile(wire)).toEqual(wire);
     expect(() => decodeDocsFile({ ...wire, lines: undefined })).toThrow();
     expect(() => decodeDocsFile({ ...wire, committed_at: undefined })).toThrow();

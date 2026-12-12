@@ -8,7 +8,7 @@ import {
   diagramSourceIssues,
   type DocsDiagramFailure,
   type DocsDiagramV1,
-  type DocsFileV1,
+  type DocsFileV2,
   type DocsRemoteMismatchV1,
   type DocsTreeV1,
   type DocsUnavailableReason,
@@ -225,7 +225,7 @@ export function fetchDocsFile(
   repositoryId: string,
   path: string,
   signalAbort?: AbortSignal,
-): Promise<DocsRead<DocsFileV1>> {
+): Promise<DocsRead<DocsFileV2>> {
   const query = new URLSearchParams({ path }).toString();
   return readDocs(
     origin,
@@ -294,6 +294,188 @@ export function createCapabilityDiagramValidator(origin: string | null): Diagram
       default:
         return { state: diagram.state };
     }
+  };
+}
+
+export const SPEC_DOC_PATH = "docs/spec.md";
+export const ARCHIMAP_DOC_PATH = "docs/architecture/archimap.html";
+
+const ADR_FILE_PATTERN = /^docs\/adr\/(ADR-[0-9]{4,})(?:-(.+))?\.md$/u;
+const CAPABILITY_TOKEN = /^capability\.[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u;
+
+export function isAdrDocPath(path: string): boolean {
+  return ADR_FILE_PATTERN.test(path);
+}
+
+export function adrDisplayParts(path: string): { readonly code: string; readonly slug: string } {
+  const match = ADR_FILE_PATTERN.exec(path);
+  if (!match) return { code: path, slug: "" };
+  return {
+    code: match[1]!,
+    slug: (match[2] ?? "").replace(/-/gu, " "),
+  };
+}
+
+export interface IntentDocsPartition {
+  readonly specPath: string | null;
+  readonly adrPaths: readonly string[];
+  readonly archimapPath: string | null;
+  readonly otherCount: number;
+  readonly hasIntentCore: boolean;
+}
+
+export function partitionIntentDocs(tree: DocsTreeV1): IntentDocsPartition {
+  let specPath: string | null = null;
+  let archimapPath: string | null = null;
+  const adrPaths: string[] = [];
+  for (const { path } of tree.files) {
+    if (path === SPEC_DOC_PATH) specPath = path;
+    else if (path === ARCHIMAP_DOC_PATH) archimapPath = path;
+    else if (isAdrDocPath(path)) adrPaths.push(path);
+  }
+  adrPaths.sort((left, right) => left.localeCompare(right));
+  const pinnedCount =
+    (specPath === null ? 0 : 1) + adrPaths.length + (archimapPath === null ? 0 : 1);
+  return {
+    specPath,
+    adrPaths,
+    archimapPath,
+    otherCount: Math.max(0, tree.files.length - pinnedCount),
+    hasIntentCore: specPath !== null || adrPaths.length > 0,
+  };
+}
+
+export function isPinnedIntentDocPath(path: string): boolean {
+  return path === SPEC_DOC_PATH || path === ARCHIMAP_DOC_PATH || isAdrDocPath(path);
+}
+
+export function resolveActiveDocsPath(
+  tree: DocsTreeV1 | null,
+  requestedPath: string | null,
+): string | null {
+  if (requestedPath !== null) return requestedPath;
+  if (tree === null) return null;
+  const part = partitionIntentDocs(tree);
+  return part.specPath ?? part.adrPaths[0] ?? null;
+}
+
+export interface RetiredOptionItem {
+  readonly label: string;
+  readonly reason: string;
+}
+
+export interface IntentDocOverview {
+  readonly isSpec: boolean;
+  readonly isAdr: boolean;
+  readonly title: string | null;
+  readonly decidedAt: string | null;
+  readonly appliesTo: readonly string[];
+  readonly retiredOptions: readonly RetiredOptionItem[];
+  readonly baselineCommit: string | null;
+  readonly baselineDate: string | null;
+}
+
+const STALE_ARTIFACT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function detectArtifactBaseline(
+  path: string,
+  text: string,
+): { readonly commit: string | null; readonly generatedAt: string | null } {
+  if (/\.html?$/iu.test(path)) {
+    const metaMatch =
+      /<script[^>]*id=["']archimap-meta["'][^>]*>([\s\S]*?)<\/script>/iu.exec(text);
+    const body = metaMatch ? metaMatch[1]! : text;
+    const baseMatch = /"base"\s*:\s*"([0-9a-f]{7,64})"/iu.exec(body);
+    const genMatch = /"generated"\s*:\s*"(\d{4}-\d{2}-\d{2})"/iu.exec(body);
+    return {
+      commit: baseMatch ? baseMatch[1]!.toLowerCase() : null,
+      generatedAt: genMatch ? genMatch[1]! : null,
+    };
+  }
+  const mdBase =
+    /(?:^|\n)\s*(?:[-*]\s*)?(?:\*\*Baseline\*\*|Baseline|base_commit)\s*:\s*`?(?:[A-Za-z0-9._/-]+@)?([0-9a-f]{7,64})`?/iu.exec(
+      text.slice(0, 2000),
+    );
+  return { commit: mdBase ? mdBase[1]!.toLowerCase() : null, generatedAt: null };
+}
+
+export function detectArtifactBaselineCommit(path: string, text: string): string | null {
+  return detectArtifactBaseline(path, text).commit;
+}
+
+/**
+ * Flags a projected artifact as stale when its embedded baseline commit differs from the served
+ * branch tip AND either no generation date is recorded or its generation date trails the branch
+ * commit date by more than 7 days (avoiding false positives on the commit that writes the map).
+ */
+export function isBaselineStale(
+  baselineCommit: string | null,
+  servedCommit: string,
+  baselineDate: string | null = null,
+  servedCommittedAt: string | null = null,
+): boolean {
+  if (baselineCommit === null || servedCommit === "") return false;
+  const base = baselineCommit.toLowerCase();
+  const head = servedCommit.toLowerCase();
+  if (head.startsWith(base) || base.startsWith(head)) return false;
+  if (baselineDate !== null && servedCommittedAt !== null) {
+    const baseMs = Date.parse(baselineDate);
+    const headMs = Date.parse(servedCommittedAt);
+    if (!Number.isNaN(baseMs) && !Number.isNaN(headMs)) {
+      return headMs - baseMs > STALE_ARTIFACT_WINDOW_MS;
+    }
+  }
+  return true;
+}
+
+function parseRetiredOptions(text: string): readonly RetiredOptionItem[] {
+  const lines = text.replace(/\r\n/gu, "\n").split("\n");
+  let inSection = false;
+  const rawBullets: string[] = [];
+  for (const line of lines) {
+    if (/^##\s+Retired Options\s*$/iu.test(line)) {
+      inSection = true;
+      continue;
+    }
+    if (inSection && /^##\s+/u.test(line)) break;
+    if (!inSection) continue;
+    const bullet = /^[-*]\s+(.+)$/u.exec(line.trim());
+    if (bullet) {
+      rawBullets.push(bullet[1]!.trim());
+    } else if (rawBullets.length > 0 && line.trim() !== "") {
+      rawBullets[rawBullets.length - 1] = `${rawBullets[rawBullets.length - 1]!} ${line.trim()}`;
+    }
+  }
+  return rawBullets.map((item) => {
+    const boldColon = /^\*\*(.+?)\*\*\s*:?\s*(.*)$/u.exec(item);
+    if (boldColon) {
+      const label = boldColon[1]!.replace(/:$/u, "").trim();
+      const reason = boldColon[2]!.replace(/^:\s*/u, "").trim();
+      return { label, reason };
+    }
+    const split = item.indexOf(":");
+    return split > 0
+      ? { label: item.slice(0, split).trim(), reason: item.slice(split + 1).trim() }
+      : { label: item, reason: "" };
+  });
+}
+
+export function parseIntentOverview(path: string, text: string, adr: DocsFileV2["adr"]): IntentDocOverview {
+  const isSpec = path === SPEC_DOC_PATH;
+  const isAdr = isAdrDocPath(path);
+  const title = adr?.title ?? null;
+  const decidedAt = adr?.decidedAt ?? null;
+  const appliesTo = adr?.appliesTo.filter((id) => CAPABILITY_TOKEN.test(id)) ?? [];
+  const baseline = detectArtifactBaseline(path, text);
+  return {
+    isSpec,
+    isAdr,
+    title,
+    decidedAt,
+    appliesTo,
+    retiredOptions: parseRetiredOptions(text),
+    baselineCommit: baseline.commit,
+    baselineDate: baseline.generatedAt,
   };
 }
 

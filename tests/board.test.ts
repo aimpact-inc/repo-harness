@@ -463,13 +463,17 @@ test('Low tier covers ordinary changes of any size even without tier: labels; Hi
     tier([file('scripts/owner-steps.sh', 1, 0)], undefined, 'tier:medium', { renamed: { 'scripts/owner-steps.sh': 'scripts/release-owner-steps.sh' } }),
     tier([file('src/renamed.ts', 1, 0)], undefined, null, { renamed: { 'src/renamed.ts': 'src/core/security/credentials.ts' } }),
   ]).toEqual(['low', 'low', 'medium', 'high']);
-  // Architecture decisions under docs/adr/ hold a Medium floor even when small or unlabeled; tier:high still raises it, and a rename source under docs/adr/ holds the floor.
+  // Product spec (docs/spec.md) and architecture decisions (docs/adr/) hold a Medium floor even when small or unlabeled; tier:high still raises it, and a rename source holds the floor.
   expect([
     tier([file('docs/adr/ADR-0008-contract.md', 20, 0)], undefined, 'tier:low'),
     tier([file('docs/adr/ADR-0008-contract.md', 20, 0)], undefined, null),
     tier([file('docs/adr/ADR-0008-contract.md', 20, 0)], undefined, 'tier:high'),
     tier([file('docs/notes.md', 5, 0)], undefined, 'tier:low', { renamed: { 'docs/notes.md': 'docs/adr/ADR-0008-contract.md' } }),
-  ]).toEqual(['medium', 'medium', 'high', 'medium']);
+    tier([file('docs/spec.md', 12, 4)], undefined, 'tier:low'),
+    tier([file('docs/spec.md', 12, 4)], undefined, null),
+    tier([file('docs/spec.md', 12, 4)], undefined, 'tier:high'),
+    tier([file('docs/notes.md', 5, 0)], undefined, 'tier:low', { renamed: { 'docs/notes.md': 'docs/spec.md' } }),
+  ]).toEqual(['medium', 'medium', 'high', 'medium', 'medium', 'medium', 'high', 'medium']);
   // A blocking review keeps the review rule: an unresolved FAIL holds Medium even when labeled tier:low or unlabeled.
   const failReceipt: ReviewPublishReceipt = {
     protocol: 3, kind: 'repo-harness-review-publish-receipt', confirmed_fixed: [], round: 1, subject_sha: 'e'.repeat(40), risk_tier: 'medium',

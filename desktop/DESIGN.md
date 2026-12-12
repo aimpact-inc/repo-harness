@@ -147,8 +147,10 @@ The environment chat (G40) is a right-side `Sheet` (`w-96`), not a page. An `Age
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
 | Copy (Mermaid, diagram source) | `Button` `motion.press`; the label swaps to `Copied` / `Copy failed` for 1.8 s | Scale clamps to `1`, no transition; the label swap stays |
-| Refusal notices | `Alert` appears in place, no motion | Identical |
-| Docs tree folder toggle | `Button` (`ghost`) `motion.color`; the chevron swaps and the children appear in place | `motion-reduce:transition-none` |
+| Refusal and stale-baseline notices | `Alert` (`warning` / `destructive`) appears in place, no motion | Identical |
+| Intent row pick (`docs/spec.md`, `docs/adr/ADR-*.md`, `archimap.html`) | `Button` (`ghost`) `selected`: `motion.color` to `bg-accent`; instant swap of the preview and retired-options strip | `motion-reduce:transition-none` |
+| Cross-surface jump (`#board`, `#architecture`, `#architecture/<cap>`) | `Button` (`outline` / `ghost`) `motion.press` and `motion.color`; workspace swaps in the same pass | Scale clamps to `1`, no transition |
+| All `docs/` archive disclosure and tree folder toggle | `Button` (`ghost`) `motion.color`; the chevron swaps and the children appear in place | `motion-reduce:transition-none` |
 | Docs file pick | `Button` (`ghost`) `selected`: `motion.color` to `bg-accent`; instant swap of the preview | `motion-reduce:transition-none` |
 | Reads in flight (docs tree, docs file) | `Spinner` (`animate-spin` on `loader-circle`) | The spinner stops turning |
 | Mermaid and diagram images | Instant swap from the status text to the image; while an image is pending or stale, the diagram check re-polls every 5 s with no motion | Identical |

@@ -1,7 +1,7 @@
 import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import type { WorkspaceLocation } from "../../api/location";
 import { ageWords } from "../../api/reads";
-import type { DocsFileV1, DocsTreeV1 } from "@rh/core/operator/docs";
+import type { DocsFileV2, DocsTreeV1 } from "@rh/core/operator/docs";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { resolvedColorScheme } from "../../theme/theme";
 import { FONT_DISPLAY } from "../../theme/fonts";
@@ -20,9 +20,15 @@ import {
   Spinner,
 } from "../../ui";
 import {
+  adrDisplayParts,
   directoryTree,
   fetchDocsFile,
   fetchDocsTree,
+  isBaselineStale,
+  isPinnedIntentDocPath,
+  parseIntentOverview,
+  partitionIntentDocs,
+  resolveActiveDocsPath,
   type DocsDirectory,
   type DocsRead,
 } from "./docs-api";
@@ -36,7 +42,7 @@ export interface DocsPageProps {
   readonly onOpen: (next: WorkspaceLocation) => void;
   readonly renderMermaid?: MermaidRenderer;
   readonly initialTree?: DocsRead<DocsTreeV1>;
-  readonly initialFile?: DocsRead<DocsFileV1>;
+  readonly initialFile?: DocsRead<DocsFileV2>;
 }
 
 const byName = (left: string, right: string) => left.localeCompare(right);
@@ -187,7 +193,7 @@ function DirectoryRows(props: {
   );
 }
 
-function SourceLines(props: { readonly file: DocsFileV1 }) {
+function SourceLines(props: { readonly file: DocsFileV2 }) {
   return (
     <Card testID="docs-source" variant="muted" size="xs" class="w-full gap-0.5">
       <Each of={props.file.lines} key={(line) => String(line.number)}>
@@ -216,13 +222,14 @@ export function DocsPage(props: DocsPageProps) {
   );
   const fileState = signal<{
     readonly key: string;
-    readonly read: DocsRead<DocsFileV1>;
+    readonly read: DocsRead<DocsFileV2>;
   } | null>(
     props.repositoryId && props.path && props.initialFile
       ? { key: `${props.repositoryId}:${props.path}`, read: props.initialFile }
       : null,
   );
   const toggled = signal<Readonly<Record<string, boolean>>>({});
+  const archiveOpen = signal<boolean | null>(null);
 
   effect(() => {
     const rid = props.repositoryId;
@@ -249,14 +256,20 @@ export function DocsPage(props: DocsPageProps) {
     return cur && cur.repoId === props.repositoryId ? cur.read : null;
   });
 
-  const treeCommit = computed(() => {
+  const activeTreeValue = computed<DocsTreeV1 | null>(() => {
     const tr = activeTree();
-    return tr?.state === "ok" ? tr.value.commit : "";
+    return tr?.state === "ok" ? tr.value : null;
   });
+
+  const effectivePath = computed<string | null>(() =>
+    resolveActiveDocsPath(activeTreeValue(), props.path),
+  );
+
+  const treeCommit = computed(() => activeTreeValue()?.commit ?? "");
 
   effect(() => {
     const rid = props.repositoryId;
-    const path = props.path;
+    const path = effectivePath();
     const o = props.origin;
     const _commit = treeCommit();
     const _tick = props.refreshTick;
@@ -276,10 +289,10 @@ export function DocsPage(props: DocsPageProps) {
     return () => ctrl.abort();
   });
 
-  const activeFile = computed<DocsRead<DocsFileV1> | null>(() => {
+  const activeFile = computed<DocsRead<DocsFileV2> | null>(() => {
     if (props.initialFile) return props.initialFile;
     const rid = props.repositoryId;
-    const p = props.path;
+    const p = effectivePath();
     if (!rid || !p) return null;
     const cur = fileState();
     return cur && cur.key === `${rid}:${p}` ? cur.read : null;
@@ -328,6 +341,14 @@ export function DocsPage(props: DocsPageProps) {
                 const tree = () =>
                   (treeRead() as Extract<DocsRead<DocsTreeV1>, { readonly state: "ok" }>).value;
                 const rootDir = computed(() => directoryTree(tree()));
+                const intent = computed(() => partitionIntentDocs(tree()));
+                const isArchiveShown = computed(() => {
+                  if (!intent().hasIntentCore) return true;
+                  const manual = archiveOpen();
+                  if (manual !== null) return manual;
+                  const sel = effectivePath();
+                  return sel !== null && !isPinnedIntentDocPath(sel);
+                });
                 return (
                   <View class="flex-1 flex-row min-h-0">
                     <Scroll
@@ -336,7 +357,9 @@ export function DocsPage(props: DocsPageProps) {
                     >
                       <View class="pb-2 border-b border-border gap-0.5">
                         <View class="flex-row items-baseline justify-between gap-2">
-                          <Text class="font-mono text-sm font-medium text-foreground">docs/</Text>
+                          <Text class="text-sm font-medium text-foreground">
+                            {intent().hasIntentCore ? t("docs.intent.heading") : "docs/"}
+                          </Text>
                           <Text class="font-mono text-xs text-muted-foreground tabular-nums">
                             {t("docs.tree.count", { count: tree().files.length })}
                           </Text>
@@ -357,22 +380,163 @@ export function DocsPage(props: DocsPageProps) {
                           </Text>
                         }
                       >
-                        <DirectoryRows
-                          directory={rootDir()}
-                          depth={0}
-                          selected={props.path}
-                          toggled={toggled()}
-                          onToggle={(dirPath, isOpen) =>
-                            toggled.set({ ...toggled(), [dirPath]: isOpen })
-                          }
-                          onOpen={props.onOpen}
-                        />
+                        <View class="gap-2">
+                          <If when={intent().hasIntentCore}>
+                            <View testID="docs-intent-list" class="gap-1 pb-2 border-b border-border">
+                              <If when={intent().specPath}>
+                                {(specPath) => (
+                                  <Button
+                                    testID={`docs-intent-${specPath()}`}
+                                    variant="ghost"
+                                    size="sm"
+                                    class="w-full"
+                                    selected={effectivePath() === specPath()}
+                                    onPress={() =>
+                                      props.onOpen({
+                                        workspace: "docs",
+                                        module: null,
+                                        item: specPath(),
+                                      })
+                                    }
+                                  >
+                                    <View class="flex-1 min-w-0 flex-row items-center justify-between gap-2">
+                                      <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+                                        <Icon
+                                          name="book-open"
+                                          class="size-3.5 text-muted-foreground shrink-0"
+                                        />
+                                        <Text class="min-w-0 shrink line-clamp-1 text-sm font-medium text-foreground">
+                                          {t("docs.intent.spec")}
+                                        </Text>
+                                      </View>
+                                      <Text class="font-mono text-xs text-muted-foreground shrink-0">
+                                        spec.md
+                                      </Text>
+                                    </View>
+                                  </Button>
+                                )}
+                              </If>
+
+                              <If when={intent().archimapPath}>
+                                {(mapPath) => (
+                                  <Button
+                                    testID={`docs-intent-${mapPath()}`}
+                                    variant="ghost"
+                                    size="sm"
+                                    class="w-full"
+                                    selected={effectivePath() === mapPath()}
+                                    onPress={() =>
+                                      props.onOpen({
+                                        workspace: "docs",
+                                        module: null,
+                                        item: mapPath(),
+                                      })
+                                    }
+                                  >
+                                    <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+                                      <Icon
+                                        name="network"
+                                        class="size-3.5 text-muted-foreground shrink-0"
+                                      />
+                                      <Text class="min-w-0 shrink line-clamp-1 text-sm text-foreground">
+                                        {t("docs.intent.archimap")}
+                                      </Text>
+                                    </View>
+                                  </Button>
+                                )}
+                              </If>
+
+                              <If when={intent().adrPaths.length > 0}>
+                                <View class="pt-1 gap-0.5">
+                                  <Text class="px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                                    {t("docs.intent.adrs")}
+                                  </Text>
+                                  <Each of={intent().adrPaths} key={(p) => p}>
+                                    {(adrPath) => {
+                                      const parts = () => adrDisplayParts(adrPath());
+                                      const active = () => effectivePath() === adrPath();
+                                      return (
+                                        <Button
+                                          testID={`docs-intent-${adrPath()}`}
+                                          variant="ghost"
+                                          size="sm"
+                                          class="w-full"
+                                          selected={active()}
+                                          onPress={() =>
+                                            props.onOpen({
+                                              workspace: "docs",
+                                              module: null,
+                                              item: adrPath(),
+                                            })
+                                          }
+                                        >
+                                          <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+                                            <Icon
+                                              name="scale"
+                                              class="size-3.5 text-muted-foreground shrink-0"
+                                            />
+                                            <Text class="font-mono text-xs text-muted-foreground shrink-0">
+                                              {parts().code}
+                                            </Text>
+                                            <Text
+                                              class={`min-w-0 shrink line-clamp-1 text-sm ${
+                                                active()
+                                                  ? "font-medium text-accent-foreground"
+                                                  : "text-foreground"
+                                              }`}
+                                            >
+                                              {parts().slug || parts().code}
+                                            </Text>
+                                          </View>
+                                        </Button>
+                                      );
+                                    }}
+                                  </Each>
+                                </View>
+                              </If>
+                            </View>
+                          </If>
+
+                          <If when={intent().hasIntentCore}>
+                            <Button
+                              testID="docs-archive-toggle"
+                              variant="ghost"
+                              size="sm"
+                              class="w-full"
+                              expanded={isArchiveShown()}
+                              onPress={() => archiveOpen.set(!isArchiveShown())}
+                            >
+                              <View class="flex-1 min-w-0 flex-row items-center gap-1.5">
+                                <Icon
+                                  name={isArchiveShown() ? "chevron-down" : "chevron-right"}
+                                  class="size-3.5 text-muted-foreground"
+                                />
+                                <Text class="text-xs font-medium text-muted-foreground">
+                                  {t("docs.intent.other", { count: tree().files.length })}
+                                </Text>
+                              </View>
+                            </Button>
+                          </If>
+
+                          <If when={isArchiveShown()}>
+                            <DirectoryRows
+                              directory={rootDir()}
+                              depth={0}
+                              selected={effectivePath()}
+                              toggled={toggled()}
+                              onToggle={(dirPath, isOpen) =>
+                                toggled.set({ ...toggled(), [dirPath]: isOpen })
+                              }
+                              onOpen={props.onOpen}
+                            />
+                          </If>
+                        </View>
                       </If>
                     </Scroll>
 
                     <Scroll class="flex-1" contentClass="w-full p-6 gap-4 max-w-4xl">
                       <If
-                        when={props.path}
+                        when={effectivePath()}
                         else={
                           <DocsEmpty title={t("docs.choose")} />
                         }
@@ -407,16 +571,72 @@ export function DocsPage(props: DocsPageProps) {
                                   const file = () =>
                                     (
                                       fileRead() as Extract<
-                                        DocsRead<DocsFileV1>,
+                                        DocsRead<DocsFileV2>,
                                         { readonly state: "ok" }
                                       >
                                     ).value;
+                                  const overview = computed(() =>
+                                    parseIntentOverview(file().path, file().text, file().adr),
+                                  );
+                                  const staleBaseline = computed(() =>
+                                    isBaselineStale(
+                                      overview().baselineCommit,
+                                      file().commit,
+                                      overview().baselineDate,
+                                      file().committed_at,
+                                    ),
+                                  );
                                   return (
                                     <View class="w-full gap-4">
-                                      <View class="pb-3 border-b border-border gap-1.5">
-                                        <Text class="font-mono text-base font-semibold text-foreground">
-                                          {file().path}
-                                        </Text>
+                                      <View class="pb-3 border-b border-border gap-2">
+                                        <View class="flex-row flex-wrap items-center justify-between gap-2">
+                                          <Text class="font-mono text-base font-semibold text-foreground">
+                                            {file().path}
+                                          </Text>
+                                          <If when={overview().isSpec}>
+                                            <View class="flex-row items-center gap-2">
+                                              <Button
+                                                testID="docs-jump-progress"
+                                                variant="outline"
+                                                size="sm"
+                                                onPress={() =>
+                                                  props.onOpen({
+                                                    workspace: "board",
+                                                    module: null,
+                                                    item: null,
+                                                  })
+                                                }
+                                              >
+                                                <View class="flex-row items-center gap-1.5">
+                                                  <Icon name="square-kanban" class="size-3.5" />
+                                                  <Text class="text-xs">
+                                                    {t("docs.intent.openProgress")}
+                                                  </Text>
+                                                </View>
+                                              </Button>
+                                              <Button
+                                                testID="docs-jump-architecture"
+                                                variant="outline"
+                                                size="sm"
+                                                onPress={() =>
+                                                  props.onOpen({
+                                                    workspace: "architecture",
+                                                    module: null,
+                                                    item: null,
+                                                  })
+                                                }
+                                              >
+                                                <View class="flex-row items-center gap-1.5">
+                                                  <Icon name="network" class="size-3.5" />
+                                                  <Text class="text-xs">
+                                                    {t("docs.intent.openArchitecture")}
+                                                  </Text>
+                                                </View>
+                                              </Button>
+                                            </View>
+                                          </If>
+                                        </View>
+
                                         <View class="flex-row flex-wrap items-center gap-2">
                                           <Text class="font-mono text-xs text-muted-foreground">
                                             {`${refName(file().ref)} @ ${file().commit.slice(0, 7)}`}
@@ -429,11 +649,118 @@ export function DocsPage(props: DocsPageProps) {
                                           <Text class="font-mono text-xs text-muted-foreground">
                                             {t("docs.lines", { count: file().lines.length })}
                                           </Text>
+                                          <If when={overview().decidedAt}>
+                                            {(date) => (
+                                              <Badge variant="outline">
+                                                {t("docs.intent.decidedAt", { date: date() })}
+                                              </Badge>
+                                            )}
+                                          </If>
+                                          <If when={overview().baselineCommit}>
+                                            {(baseSha) => (
+                                              <Badge
+                                                testID="docs-provenance-badge"
+                                                variant={staleBaseline() ? "warning" : "outline"}
+                                              >
+                                                {t("docs.intent.measuredAt", {
+                                                  baseline: baseSha().slice(0, 8),
+                                                  head: file().commit.slice(0, 8),
+                                                })}
+                                              </Badge>
+                                            )}
+                                          </If>
                                           <If when={file().worktree_differs}>
                                             <Badge variant="warning">{t("docs.dirty")}</Badge>
                                           </If>
                                         </View>
+
+                                        <If when={overview().appliesTo.length > 0}>
+                                          <View
+                                            testID="docs-adr-applies"
+                                            class="flex-row flex-wrap items-center gap-1.5 pt-0.5"
+                                          >
+                                            <Each of={overview().appliesTo} key={(cap) => cap}>
+                                              {(cap) => (
+                                                <Button
+                                                  testID={`docs-adr-cap-${cap()}`}
+                                                  variant="outline"
+                                                  size="sm"
+                                                  onPress={() =>
+                                                    props.onOpen({
+                                                      workspace: "architecture",
+                                                      module: cap(),
+                                                      item: null,
+                                                    })
+                                                  }
+                                                >
+                                                  <View class="flex-row items-center gap-1">
+                                                    <Icon
+                                                      name="network"
+                                                      class="size-3 text-muted-foreground"
+                                                    />
+                                                    <Text class="font-mono text-xs">{cap()}</Text>
+                                                  </View>
+                                                </Button>
+                                              )}
+                                            </Each>
+                                          </View>
+                                        </If>
                                       </View>
+
+                                      <If when={staleBaseline()}>
+                                        <Alert testID="docs-baseline-stale" variant="warning">
+                                          <AlertTitle>{t("docs.baseline.staleTitle")}</AlertTitle>
+                                          <AlertDescription>
+                                            <Text class="font-mono text-xs text-muted-foreground">
+                                              {t("docs.baseline.staleBody", {
+                                                baseline: (overview().baselineCommit ?? "").slice(
+                                                  0,
+                                                  8,
+                                                ),
+                                                head: file().commit.slice(0, 8),
+                                              })}
+                                            </Text>
+                                          </AlertDescription>
+                                        </Alert>
+                                      </If>
+
+                                      <If when={overview().retiredOptions.length > 0}>
+                                        <Card
+                                          testID="docs-retired-options"
+                                          variant="muted"
+                                          size="xs"
+                                          class="w-full gap-2"
+                                        >
+                                          <Text class="text-xs font-semibold text-foreground">
+                                            {t("docs.intent.retiredHeading", {
+                                              count: overview().retiredOptions.length,
+                                            })}
+                                          </Text>
+                                          <Each
+                                            of={overview().retiredOptions}
+                                            key={(_item, idx) => String(idx)}
+                                          >
+                                            {(item, idx) => (
+                                              <View
+                                                class={
+                                                  idx() === 0
+                                                    ? "gap-0.5"
+                                                    : "pt-2 border-t border-border gap-0.5"
+                                                }
+                                              >
+                                                <Text class="text-sm font-medium text-foreground">
+                                                  {item().label}
+                                                </Text>
+                                                <If when={item().reason !== ""}>
+                                                  <Text class="text-xs text-muted-foreground">
+                                                    {item().reason}
+                                                  </Text>
+                                                </If>
+                                              </View>
+                                            )}
+                                          </Each>
+                                        </Card>
+                                      </If>
 
                                       <If
                                         when={MARKDOWN.test(file().path)}

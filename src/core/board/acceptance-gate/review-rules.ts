@@ -702,8 +702,8 @@ function blockingReview(read: BoardPullRequestReadV1, parsedComments: ReturnType
  * The one effective tier of a pull request. High, whatever the labels say: a changed path, or the source of a renamed path, on the
  * I1/I2 High-list signals, on a path-visible change hazard (`.github/**`, except a file that the workflow edit allowlist cleared) or
  * on an I3 glob, or incomplete evidence (`observedPaths`). Otherwise null when no issue is linked or any linked issue (the parent
- * excluded) is outside the board. Any on-board linked `tier:high` issue raises the tier to High. A path under `docs/adr/`
- * (`isArchitectureDecisionPath`), any other High-list hit, a cleared workflow edit, an auto-pilot owner-park path, or an open PR
+ * excluded) is outside the board. Any on-board linked `tier:high` issue raises the tier to High. `docs/spec.md` or a path under
+ * `docs/adr/` (`isArchitectureDecisionPath`), any other High-list hit, a cleared workflow edit, an auto-pilot owner-park path, or an open PR
  * with an unresolved blocking review (`blockingReview`) sets Medium. Every other on-board change is Low regardless of line count or
  * omitted `tier:` labels. The tier selects the Low skip; `dualReview` selects two reviews.
  */

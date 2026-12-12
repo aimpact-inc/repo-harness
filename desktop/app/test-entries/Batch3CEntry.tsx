@@ -8,7 +8,7 @@ import type { BoardParentsV1, BoardSeatsV1 } from "@rh/core/board/board-snapshot
 import type { ArchitectureRefactorDecisionsV1 } from "@rh/core/operator/architecture";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import type { ModuleDetailV1, ModuleIndexV1 } from "@rh/core/architecture/module-view";
-import { docsLines, type DocsFileV1, type DocsTreeV1 } from "@rh/core/operator/docs";
+import { docsLines, type DocsFileV2, type DocsTreeV1 } from "@rh/core/operator/docs";
 import { ArchitectureWorkspace } from "../features/architecture/ArchitectureWorkspace";
 import type { Timeline } from "../features/architecture/ArchitectureHistory";
 import {
@@ -40,9 +40,10 @@ const SAMPLE_TREE: DocsTreeV1 = {
 };
 
 const MD_TEXT = "# Architecture Guide\n\nNative documentation reader.";
-const SAMPLE_MD_FILE: DocsFileV1 = {
-  protocol: 1,
+const SAMPLE_MD_FILE: DocsFileV2 = {
+  protocol: 2,
   kind: "operator_docs_file",
+  adr: null,
   repository_id: REPO_ID,
   ref: "refs/heads/main",
   commit: COMMIT_A,
@@ -56,9 +57,10 @@ const SAMPLE_MD_FILE: DocsFileV1 = {
 };
 
 const SRC_TEXT = "export const version = 4;";
-const SAMPLE_SRC_FILE: DocsFileV1 = {
-  protocol: 1,
+const SAMPLE_SRC_FILE: DocsFileV2 = {
+  protocol: 2,
   kind: "operator_docs_file",
+  adr: null,
   repository_id: REPO_ID,
   ref: "refs/heads/main",
   commit: COMMIT_A,
@@ -68,6 +70,71 @@ const SAMPLE_SRC_FILE: DocsFileV1 = {
   sha256: "3".repeat(64),
   text: SRC_TEXT,
   lines: docsLines(SRC_TEXT),
+  worktree_differs: false,
+};
+
+const SAMPLE_INTENT_TREE: DocsTreeV1 = {
+  protocol: 1,
+  kind: "operator_docs_tree",
+  repository_id: REPO_ID,
+  ref: "refs/heads/main",
+  commit: COMMIT_B,
+  collected_at: "2026-12-13T00:00:00.000Z",
+  files: [
+    { path: "docs/spec.md", size: 300, sha256: "4".repeat(64) },
+    { path: "docs/adr/ADR-0006-seat-decoupling.md", size: 420, sha256: "5".repeat(64) },
+    { path: "docs/architecture/archimap.html", size: 512, sha256: "6".repeat(64) },
+    { path: "docs/CHANGELOG.md", size: 128, sha256: "7".repeat(64) },
+  ],
+};
+
+const ADR_TEXT = [
+  "---",
+  "schemaVersion: archcontext.adr/v1",
+  "title: Seat decoupling",
+  "decidedAt: 2026-11-20",
+  "appliesTo:",
+  "  - capability.organization.board",
+  "---",
+  "",
+  "# ADR-0006: Seat decoupling",
+  "",
+  "## Retired Options",
+  "",
+  "- **2026-12-11 (#4265) — Antigravity ACP provider:** Retired in favor of native agy.",
+].join("\n");
+
+const SAMPLE_ADR_FILE: DocsFileV2 = {
+  protocol: 2,
+  kind: "operator_docs_file",
+  adr: { title: "Seat decoupling", decidedAt: "2026-11-20", appliesTo: ["capability.organization.board"] },
+  repository_id: REPO_ID,
+  ref: "refs/heads/main",
+  commit: COMMIT_B,
+  committed_at: "2026-12-13T00:00:00.000Z",
+  path: "docs/adr/ADR-0006-seat-decoupling.md",
+  size: ADR_TEXT.length,
+  sha256: "5".repeat(64),
+  text: ADR_TEXT,
+  lines: docsLines(ADR_TEXT),
+  worktree_differs: false,
+};
+
+const STALE_ARCHIMAP_TEXT =
+  '<html><body><script type="application/json" id="archimap-meta">{"base":"a819074cb418eb23c9a2e9bcd13b4cc88f143fc2","generated":"2026-11-28"}</script></body></html>';
+const SAMPLE_STALE_MAP_FILE: DocsFileV2 = {
+  protocol: 2,
+  kind: "operator_docs_file",
+  adr: null,
+  repository_id: REPO_ID,
+  ref: "refs/heads/main",
+  commit: COMMIT_B,
+  committed_at: "2026-12-13T00:00:00.000Z",
+  path: "docs/architecture/archimap.html",
+  size: STALE_ARCHIMAP_TEXT.length,
+  sha256: "6".repeat(64),
+  text: STALE_ARCHIMAP_TEXT,
+  lines: docsLines(STALE_ARCHIMAP_TEXT),
   worktree_differs: false,
 };
 
@@ -503,6 +570,8 @@ type Tab =
   | "docs"
   | "docs-source"
   | "docs-refusal"
+  | "docs-intent"
+  | "docs-stale"
   | "office-overview"
   | "office-room"
   | "arch"
@@ -562,6 +631,22 @@ function Batch3CTestRoot() {
           Docs Refusal
         </Button>
         <Button
+          testID="switch-docs-intent"
+          variant="outline"
+          size="sm"
+          onPress={() => tab.set("docs-intent")}
+        >
+          Docs Intent
+        </Button>
+        <Button
+          testID="switch-docs-stale"
+          variant="outline"
+          size="sm"
+          onPress={() => tab.set("docs-stale")}
+        >
+          Docs Stale
+        </Button>
+        <Button
           testID="switch-office-overview"
           variant="outline"
           size="sm"
@@ -617,6 +702,30 @@ function Batch3CTestRoot() {
           origin="http://127.0.0.1:43123"
           refreshTick={0}
           initialTree={{ state: "unavailable", reason: "docs_pending" }}
+          onOpen={() => {}}
+        />
+      </If>
+
+      <If when={tab() === "docs-intent"}>
+        <DocsPage
+          repositoryId={REPO_ID}
+          path={null}
+          origin="http://127.0.0.1:43123"
+          refreshTick={0}
+          initialTree={{ state: "ok", value: SAMPLE_INTENT_TREE }}
+          initialFile={{ state: "ok", value: SAMPLE_ADR_FILE }}
+          onOpen={() => {}}
+        />
+      </If>
+
+      <If when={tab() === "docs-stale"}>
+        <DocsPage
+          repositoryId={REPO_ID}
+          path="docs/architecture/archimap.html"
+          origin="http://127.0.0.1:43123"
+          refreshTick={0}
+          initialTree={{ state: "ok", value: SAMPLE_INTENT_TREE }}
+          initialFile={{ state: "ok", value: SAMPLE_STALE_MAP_FILE }}
           onOpen={() => {}}
         />
       </If>

@@ -149,9 +149,9 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 <section>
 <h2 class="caption">1 · Layered overview · <a href="history.md">Architecture history: milestones and their changes</a></h2>
 <div class="board" style="height:1640px">
-  <div class="kicker">repo-harness · ARCHITECTURE · a819074c</div>
+  <div class="kicker">repo-harness · ARCHITECTURE · 9f5272501</div>
   <div class="title">Layered overview</div>
-  <div class="legend">Thick line: value import, number = import count<br>Thin line: runtime call<br>Module size: non-test LOC · Dashed box: not provided by the project</div>
+  <div class="legend">Thick line: value import, number = import count<br>Thin line: runtime call or alias contract<br>Module size: non-test LOC · Dashed box: not provided by the project</div>
 
   <div class="band" style="left:64px;top:184px;width:1104px;height:240px"></div>
   <div class="band" style="left:64px;top:424px;width:1104px;height:240px"></div>
@@ -160,24 +160,24 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
   <div class="band" style="left:64px;top:904px;width:1104px;height:376px"></div>
 
   <div class="layer" style="left:88px;top:248px"><b>L5</b> Entry<small>rules · skills</small></div>
-  <div class="layer" style="left:88px;top:488px"><b>L4</b> Interfaces<small>CLI · console</small></div>
+  <div class="layer" style="left:88px;top:488px"><b>L4</b> Interfaces<small>CLI · desktop</small></div>
   <div class="layer" style="left:88px;top:696px"><b>L3</b> Runtime<small>effects layer</small></div>
   <div class="layer" style="left:88px;top:816px"><b>L2</b> Core<small>pure contracts</small></div>
   <div class="layer" style="left:88px;top:960px"><b>L1</b> Support<small>scripts · tests · model</small></div>
 
-  <a class="node k-app" data-module="root" href="modules/public-surface/root-router.md" style="left:296px;top:200px;width:760px;height:104px"><span><b>root</b> <span class="loc">29.1k</span></span><small>Root contract, workflow rules and PRDs</small><span class="id">root · 222 files</span></a>
-  <a class="node k-contract" data-module="assets" href="modules/public-surface/action-commands.md" style="left:296px;top:320px;width:760px;height:104px"><span><b>assets</b> <span class="loc">22.6k</span></span><small>Command facades and bundled skills</small><span class="id">assets · 133 files</span></a>
-  <a class="node k-compose" data-module="cli" href="modules/runtime-harness/hook-adapters.md" style="left:296px;top:440px;width:760px;height:104px"><span><b>cli</b> <span class="loc">33.3k</span></span><small>Command surface, host adapters, MCP</small><span class="id">cli · 159 files +2</span></a>
-  <a class="node k-remote" data-module="web" href="modules/runtime-harness/operator.md" style="left:296px;top:560px;width:760px;height:104px"><span><b>operator-web</b> <span class="loc">22.4k</span></span><small>Operator console · package repo-harness-operator-web</small><span class="id">web · 104 files</span></a>
-  <a class="node k-compose" data-module="effects" href="modules/organization/publication.md" style="left:296px;top:680px;width:760px;height:104px"><span><b>effects</b> <span class="loc">58.8k</span></span><small>Runtime, evidence, publication, operator</small><span class="id">effects · 284 files +9</span></a>
-  <a class="node k-kernel" data-module="core" href="modules/organization/board.md" style="left:296px;top:800px;width:760px;height:104px"><span><b>core</b> <span class="loc">31.8k</span></span><small>Pure state, workflow and capability core</small><span class="id">core · 217 files +2</span></a>
-  <a class="node k-contract" data-module="scripts" href="modules/workflow-engine/inspection-migration.md" style="left:296px;top:920px;width:760px;height:104px"><span><b>scripts</b> <span class="loc">23.9k</span></span><small>Contract, worktree and migration helpers</small><span class="id">scripts · 89 files</span></a>
-  <a class="node k-app" data-module="verification" href="modules/verification/evals-checks.md" style="left:296px;top:1040px;width:760px;height:104px"><span><b>verification</b> <span class="loc">10.1k</span></span><small>Tests, evals and CI selection</small><span class="id">verification · 29 files</span></a>
-  <a class="node k-contract" data-module="architecture" href="modules/workflow-engine/contract-assets.md" style="left:296px;top:1160px;width:760px;height:104px"><span><b>architecture-model</b> <span class="loc">26.1k</span></span><small>Model, generated docs and policy</small><span class="id">architecture · 758 files</span></a>
+  <a class="node k-app" data-module="root" href="modules/public-surface/root-router.md" style="left:296px;top:200px;width:760px;height:104px"><span><b>root</b> <span class="loc">28.7k</span></span><small>Root contract, Product Spec, rules and PRDs</small><span class="id">root · 225 files</span></a>
+  <a class="node k-contract" data-module="assets" href="modules/public-surface/action-commands.md" style="left:296px;top:320px;width:760px;height:104px"><span><b>assets</b> <span class="loc">21.2k</span></span><small>Command facades and bundled skills</small><span class="id">assets · 145 files</span></a>
+  <a class="node k-compose" data-module="cli" href="modules/runtime-harness/hook-adapters.md" style="left:296px;top:440px;width:760px;height:104px"><span><b>cli</b> <span class="loc">36.9k</span></span><small>Command surface, host adapters, MCP</small><span class="id">cli · 181 files +2</span></a>
+  <a class="node k-remote" data-module="desktop" href="modules/runtime-harness/operator.md" style="left:296px;top:560px;width:760px;height:104px"><span><b>desktop (RH.app)</b> <span class="loc">38.4k</span></span><small>Native NSH desktop shell · protocol 4</small><span class="id">desktop · 235 files</span></a>
+  <a class="node k-compose" data-module="effects" href="modules/organization/publication.md" style="left:296px;top:680px;width:760px;height:104px"><span><b>effects</b> <span class="loc">83.1k</span></span><small>Runtime, board, review, publication, operator</small><span class="id">effects · 312 files +9</span></a>
+  <a class="node k-kernel" data-module="core" href="modules/organization/board.md" style="left:296px;top:800px;width:760px;height:104px"><span><b>core</b> <span class="loc">50.7k</span></span><small>Pure board, state, review and operator contracts</small><span class="id">core · 242 files +2</span></a>
+  <a class="node k-contract" data-module="scripts" href="modules/workflow-engine/inspection-migration.md" style="left:296px;top:920px;width:760px;height:104px"><span><b>scripts</b> <span class="loc">24.9k</span></span><small>CI selection, boundary, worktree and release checks</small><span class="id">scripts · 86 files</span></a>
+  <a class="node k-app" data-module="verification" href="modules/verification/evals-checks.md" style="left:296px;top:1040px;width:760px;height:104px"><span><b>verification</b> <span class="loc">10.1k</span></span><small>Tests, evals and CI selection</small><span class="id">verification · 30 files</span></a>
+  <a class="node k-contract" data-module="architecture" href="modules/workflow-engine/contract-assets.md" style="left:296px;top:1160px;width:760px;height:104px"><span><b>architecture-model</b> <span class="loc">24.3k</span></span><small>Model, ADRs, generated docs and policy</small><span class="id">architecture · 718 files</span></a>
 
   <div class="zone" style="left:1224px;top:184px;width:392px;height:600px"></div>
   <div class="zone-label" style="left:1248px;top:200px"><b>Outside the repository</b></div>
-  <div class="node k-external" style="left:1248px;top:248px;width:336px;height:104px"><span><b>Agent host</b></span><small>Claude Code · Codex · Pi</small></div>
+  <div class="node k-external" style="left:1248px;top:248px;width:336px;height:104px"><span><b>Agent host</b></span><small>Claude Code · Codex · Antigravity · Pi</small></div>
   <div class="node k-external" style="left:1248px;top:392px;width:336px;height:104px"><span><b>GitHub</b></span><small>issues · PRs · checks</small></div>
   <div class="node k-external" style="left:1248px;top:536px;width:336px;height:104px"><span><b>archctx daemon</b></span><small>model · resolve · projection</small></div>
   <div class="foot" style="left:1248px;top:664px;width:336px">Calls to these sides are on the runtime topology board.</div>
@@ -189,7 +189,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
       <tr><td>root</td><td>1</td><td>—</td></tr>
       <tr><td>assets</td><td>1</td><td>—</td></tr>
       <tr><td>cli</td><td>1</td><td>2</td></tr>
-      <tr><td>operator-web</td><td>—</td><td>1</td></tr>
+      <tr><td>desktop</td><td>—</td><td>1</td></tr>
       <tr><td>effects</td><td>6</td><td>4</td></tr>
       <tr><td>core</td><td>2</td><td>1</td></tr>
       <tr><td>scripts</td><td>1</td><td>—</td></tr>
@@ -211,13 +211,12 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
     <path class="e-call" d="M1056 972 H1104 V732 H1060" marker-end="url(#a-call)"/>
     <path class="e-call" d="M1056 852 H1080 V372 H1060" marker-end="url(#a-call)"/>
   </svg>
-  <div class="badge" style="left:1096px;top:468px">401</div>
-  <div class="badge" style="left:690px;top:778px">538</div>
-  <div class="badge" style="left:284px;top:660px">224</div>
-  <div class="badge" style="left:1136px;top:700px">69</div>
-  <div class="badge" style="left:1108px;top:900px">26</div>
-  <div class="badge" style="left:1084px;top:620px">4</div>
-  <div class="foot" style="left:64px;top:1328px;width:1552px">Size is non-test LOC at a819074c. Edges shown: six structural value imports. root→core, root→effects, cli→assets, effects→assets, web→root, scripts→cli and scripts→core are in board 2. Module path globs are the map footprint; capability ownership stays in the model. <span class="mono">web</span> adds <span class="mono">packages/operator-web/**</span>, as the operator nodes do since #1908.</div>
+  <div class="badge" style="left:1096px;top:468px">477</div>
+  <div class="badge" style="left:690px;top:778px">656</div>
+  <div class="badge" style="left:284px;top:660px">257</div>
+  <div class="badge" style="left:1108px;top:900px">27</div>
+  <div class="badge" style="left:1084px;top:620px">6</div>
+  <div class="foot" style="left:64px;top:1328px;width:1552px">Size is non-test LOC at 9f5272501. Edges shown: five measured cross-module value imports plus <span class="mono">desktop→core</span> via <span class="mono">@rh/core</span> path alias in <span class="mono">desktop/nsh.json</span> (thin edge, omitted by relative-specifier scan). <span class="mono">root→core</span>, <span class="mono">root→effects</span>, <span class="mono">effects→assets</span>, <span class="mono">scripts→cli</span> and <span class="mono">scripts→core</span> are in board 2. <span class="mono">desktop</span> replaces retired <span class="mono">operator-web</span> (#3922, protocol 4).</div>
 
   <div class="panel" style="left:64px;top:1376px;width:1552px;height:240px">
     <h3 style="margin:0 0 8px;font-size:17px">Command and rule entries · #2809 / #2861 / #2869 / #2879</h3>
@@ -238,23 +237,23 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 <section>
 <h2 class="caption">2 · Dependency direction (measured)</h2>
 <div class="board" style="height:1000px">
-  <div class="kicker">repo-harness · DEPENDENCIES · a819074c</div>
+  <div class="kicker">repo-harness · DEPENDENCIES · 9f5272501</div>
   <div class="title">Dependency direction (measured)</div>
   <div class="legend"><span class="swatch h1"></span>1–5<span class="swatch h2"></span>6–20<span class="swatch h3"></span>21–50<span class="swatch h4"></span>51+ value imports<br><span class="swatch forbid"></span>forbidden, satisfied</div>
   <div class="panel" style="left:64px;top:184px;width:1312px;height:780px">
     <table class="matrix">
-      <tr><th></th><th>root</th><th>assets</th><th>cli</th><th>core</th><th>effects</th><th>operator-web</th><th>scripts</th><th>verification</th><th>architecture-model</th></tr>
+      <tr><th></th><th>root</th><th>assets</th><th>cli</th><th>core</th><th>effects</th><th>desktop</th><th>scripts</th><th>verification</th><th>architecture-model</th></tr>
       <tr><th class="row">root</th><td>·</td><td>—</td><td>—</td><td class="h1">1</td><td class="h1">1</td><td>—</td><td>—</td><td>—</td><td>—</td></tr>
       <tr><th class="row">assets</th><td>—</td><td>·</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td>—</td></tr>
-      <tr><th class="row">cli</th><td>—</td><td class="h1">1</td><td>·</td><td class="h4">224</td><td class="h4">401</td><td>—</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td>—</td></tr>
-      <tr><th class="row">core</th><td>—</td><td class="h1">4</td><td class="forbid">forbidden · 0</td><td>·</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td>—</td></tr>
-      <tr><th class="row">effects</th><td>—</td><td class="h1">1</td><td class="forbid">forbidden · 0</td><td class="h4">538</td><td>·</td><td>—</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td>—</td></tr>
-      <tr><th class="row">operator-web</th><td class="h1">1</td><td>—</td><td class="forbid">forbidden · 0</td><td class="h4">69</td><td class="forbid">forbidden · 0</td><td>·</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td>—</td></tr>
-      <tr><th class="row">scripts</th><td>—</td><td>—</td><td class="h2">9</td><td class="h3">25</td><td class="h3">26</td><td>—</td><td>·</td><td class="forbid">forbidden · 0</td><td>—</td></tr>
+      <tr><th class="row">cli</th><td>—</td><td>—</td><td>·</td><td class="h4">257</td><td class="h4">477</td><td>—</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td>—</td></tr>
+      <tr><th class="row">core</th><td>—</td><td class="h2">6</td><td class="forbid">forbidden · 0</td><td>·</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td>—</td></tr>
+      <tr><th class="row">effects</th><td>—</td><td class="h1">1</td><td class="forbid">forbidden · 0</td><td class="h4">656</td><td>·</td><td>—</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td>—</td></tr>
+      <tr><th class="row">desktop</th><td>—</td><td>—</td><td class="forbid">forbidden · 0</td><td>—</td><td class="forbid">forbidden · 0</td><td>·</td><td class="forbid">forbidden · 0</td><td class="forbid">forbidden · 0</td><td>—</td></tr>
+      <tr><th class="row">scripts</th><td>—</td><td>—</td><td class="h2">13</td><td class="h3">29</td><td class="h3">27</td><td>—</td><td>·</td><td class="forbid">forbidden · 0</td><td>—</td></tr>
       <tr><th class="row">verification</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>·</td><td>—</td></tr>
       <tr><th class="row">architecture-model</th><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>—</td><td>·</td></tr>
     </table>
-    <p class="foot">Rows import columns. Value imports only, tests excluded, tracked files only (measure.ts at a819074c). The diagonal is · and a missing edge is —. Forbidden cells follow the layer order in <span class="mono">.archcontext/manifest.yaml</span>. No file was unparsed and no import was unresolved. One tracked code file is in no map module: <span class="mono">specs/tla/check.sh</span> (81 LOC), which the model gives to <span class="mono">component.operator.primary</span>.</p>
+    <p class="foot">Rows import columns. Value imports only, tests excluded, tracked files only (measure.ts at 9f5272501). The diagonal is · and a missing edge is —. <span class="mono">desktop</span> imports pure contracts via <span class="mono">@rh/core</span> and <span class="mono">@rh/assets</span> aliases in <span class="mono">desktop/nsh.json</span> (path aliases are outside <span class="mono">measure.ts</span>'s relative resolver). Forbidden cells follow <span class="mono">.archcontext/manifest.yaml</span>. 0 unparsed, 0 unresolved. Unassigned code: <span class="mono">specs/tla/check.sh</span> (81 LOC, <span class="mono">component.operator.primary</span>).</p>
   </div>
   <div class="panel" style="left:1392px;top:184px;width:224px;height:400px">
     <h3 style="margin:0 0 8px;font-size:17px">No cycles or reverse imports</h3>
@@ -274,7 +273,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 <section>
 <h2 class="caption">3 · Runtime topology</h2>
 <div class="board" style="height:1200px">
-  <div class="kicker">repo-harness · TOPOLOGY · a819074c</div>
+  <div class="kicker">repo-harness · TOPOLOGY · 9f5272501</div>
   <div class="title">Runtime topology</div>
   <div class="legend">Solid: long-lived or per-event process · Dashed: detached child or sandbox<br>Channel labels name the transport. No launchd, systemd or container unit is installed.</div>
 
@@ -286,11 +285,11 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
   <div class="foot mono" style="left:1168px;top:208px">hc terminals</div>
   <div class="foot mono" style="left:104px;top:832px">External services</div>
 
-  <div class="node k-app" style="left:104px;top:240px;width:240px;height:80px"><span><b>Agent host</b></span><small>Claude Code · Codex · Pi</small></div>
+  <div class="node k-app" style="left:104px;top:240px;width:240px;height:80px"><span><b>Agent host</b></span><small>Claude Code · Codex · Antigravity · Pi</small></div>
   <div class="node k-compose" style="left:400px;top:240px;width:220px;height:80px"><span><b>hook</b></span><small>one bun process per event</small></div>
   <div class="node k-compose" style="left:104px;top:376px;width:240px;height:80px"><span><b>CLI</b></span><small>one bun process per command</small></div>
   <div class="node k-compose" style="left:400px;top:376px;width:220px;height:80px"><span><b>MCP server</b></span><small>stdio, one per host session</small></div>
-  <div class="node k-remote" style="left:104px;top:512px;width:240px;height:80px"><span><b>Browser console</b></span><small>repo-harness-operator-web</small></div>
+  <div class="node k-remote" style="left:104px;top:512px;width:240px;height:80px"><span><b>Desktop (RH.app)</b></span><small>Native NSH shell · protocol 4</small></div>
   <div class="node k-compose" style="left:400px;top:512px;width:220px;height:80px"><span><b>operator server</b></span><small>loopback HTTP</small></div>
   <div class="node k-external" style="left:104px;top:648px;width:240px;height:80px"><span><b>operator collector</b></span><small>detached child · probes</small></div>
   <div class="node k-compose" style="left:400px;top:648px;width:220px;height:80px"><span><b>board facts worker</b></span><small>resident child · 90 s deadline</small></div>
@@ -310,7 +309,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
   <div class="node k-external" style="left:400px;top:864px;width:220px;height:80px"><span><b>archctx daemon</b></span><small>loopback HTTP</small></div>
   <div class="node k-external" style="left:680px;top:864px;width:220px;height:80px"><span><b>npm registry</b></span><small>HTTPS</small></div>
   <div class="node k-external" style="left:928px;top:864px;width:152px;height:80px"><span><b>Herdr.app</b></span><small>tabs · panes</small></div>
-  <div class="note" style="left:400px;top:984px;width:500px">The operator server reads cached collector results. Fourteen POST routes write: four worktree cleanup routes, two advisor seat routes, rules promotion and reconciliation, report language, documentation language, agent settings, seat settings and two seat override routes. It serves pages only from an installed console package of its own version; otherwise pages return 503 and <span class="mono">/healthz</span> (protocol 2) and the API stay up.</div>
+  <div class="note" style="left:400px;top:984px;width:500px">The operator server serves protocol 4 JSON (<span class="mono">ADR-0003</span>) to the native NSH shell (<span class="mono">RH.app</span>) over loopback HTTP with an in-memory write token. Thirty GET routes read cached collectors; eleven POST routes write (environment chat, advisor messages &amp; boss commands, report/docs language, agent/seat settings, seat overrides, architecture repairs).</div>
 
   <svg class="edges" width="1680" height="1200">
     <defs>
@@ -355,7 +354,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 <section>
 <h2 class="caption">4 · Key sequence</h2>
 <div class="board" style="height:1000px">
-  <div class="kicker">repo-harness · SEQUENCE · a819074c</div>
+  <div class="kicker">repo-harness · SEQUENCE · 9f5272501</div>
   <div class="title">Resolve and publish Effective State</div>
   <div class="legend">Purple: caller side · Grey: internal call · Grey dashed: return<br>Flow <span class="mono">flow.workflow-state.primary</span> · selectors proven at 52d029dc</div>
 
@@ -395,14 +394,14 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 <section>
 <h2 class="caption">5 · Interfaces and mounts</h2>
 <div class="board" style="height:1000px">
-  <div class="kicker">repo-harness · INTERFACES · a819074c</div>
+  <div class="kicker">repo-harness · INTERFACES · 9f5272501</div>
   <div class="title">Interfaces and mounts</div>
-  <div class="legend">One chip = one callable surface. The console mounts only loopback HTTP.</div>
+  <div class="legend">One chip = one callable surface. RH.app connects to loopback HTTP protocol 4.</div>
 
   <div class="panel" style="left:64px;top:184px;width:760px;height:336px">
     <h3 style="margin:0 0 16px;font-size:18px">CLI commands</h3>
-    <p class="mono" style="font-size:13px;line-height:24px;margin:0"><b>commands --json</b> command tree · <b>setup check</b> diagnostics · <b>init / upgrade</b> adoption · <b>worktrees start|cleanup|notify-merged|sweep|status|runtime|ship</b> core lifecycle · <b>worktrees list|clean|path</b> (operator) · <b>verify / verify plan</b> checks · <b>capability resolve|config|context</b> ownership · <b>arch projection|debt|module|refactor|verify</b> + archctx pass-through (architecture) · <b>board / board post</b> issue protocol · <b>bots register|list|show</b> attribution · <b>rules check|status|promote</b> rules tasks · <b>publication</b> readiness · <b>operator serve</b> (operator) · <b>mcp serve</b> (mcp)</p>
-    <p class="foot" style="margin:8px 0 0">Selected entries; <span class="mono">rh commands --json</span> lists the full tree. A name in parentheses is the required plugin selection. <span class="mono">operator</span> also gates catch-up; <span class="mono">peer-runtime</span> also gates review round, status, close and cancel and the operator cleanup investigation child.</p>
+    <p class="mono" style="font-size:13px;line-height:24px;margin:0"><b>commands --json</b> command tree · <b>setup check</b> diagnostics · <b>init / update</b> adoption · <b>worktrees start|cleanup|notify-merged|sweep|status|runtime|ship</b> core lifecycle · <b>worktrees list|path</b> (operator) · <b>verify / verify plan</b> checks · <b>capability resolve|config|context</b> ownership · <b>arch projection|debt|module|refactor|verify</b> + archctx pass-through (architecture) · <b>board / board post / seats / quota / autopilot</b> issue flow · <b>rules check</b> CI rules · <b>publication</b> readiness · <b>operator serve</b> (operator) · <b>mcp serve</b> (mcp)</p>
+    <p class="foot" style="margin:8px 0 0">Selected entries; <span class="mono">rh commands --json</span> lists the full tree. A name in parentheses is the required plugin selection. <span class="mono">peer-runtime</span> gates generic <span class="mono">review round|status|close|cancel</span>.</p>
   </div>
 
   <div class="panel" style="left:64px;top:536px;width:760px;height:400px">
@@ -417,111 +416,19 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
   </div>
 
   <div class="panel" style="left:856px;top:184px;width:760px;height:752px">
-    <h3 style="margin:0 0 16px;font-size:18px">HTTP routes and mounts</h3>
-    <p class="foot" style="margin:0 0 12px">Loopback only. 36 GET routes and 14 POST write routes; selected paths below. Pages need the installed console package of the same version.</p>
-    <p class="mono" style="font-size:12.5px;line-height:24px;margin:0">GET /healthz · protocol 2 + version<br>GET /api/v1/quota<br>GET /api/v1/repositories<br>GET /api/v1/repositories/:repo/architecture/{map,history,modules}<br>GET /api/v1/repositories/:repo/{tests,execution,docs/tree}<br>GET /api/v1/repositories/:repo/board/{parents,seats}<br>POST /api/v1/worktrees/cleanup<br>POST /api/v1/worktrees/cleanup/{plan,execute,investigation}<br>POST /api/v1/seats/advisor/{messages,boss-commands}<br>POST /api/v1/settings/agents<br>POST /api/v1/settings/seats<br>GET /api/v1/settings/seats/overrides<br>POST /api/v1/settings/seats/overrides{,/revoke}<br>GET /api/v1/repositories/:repo/rules<br>POST /api/v1/repositories/:repo/rules/promotions<br>POST /api/v1/repositories/:repo/rules/promotions/reconcile</p>
+    <h3 style="margin:0 0 16px;font-size:18px">HTTP routes and mounts (protocol 4)</h3>
+    <p class="foot" style="margin:0 0 12px">Loopback only (<span class="mono">ADR-0003</span>). 30 GET read routes and 11 POST write routes across the 5 native <span class="mono">RH.app</span> workspaces (<span class="mono">Home · Progress · Architecture · Docs · Environment</span>).</p>
+    <p class="mono" style="font-size:12.5px;line-height:24px;margin:0">GET /healthz · protocol 4 + version<br>GET /api/v1/{runtime/status,dev-activity,repositories,setup,bot-access,quota}<br>GET /api/v1/repositories/:repo/architecture/{map,history,modules,refactor,drift}<br>GET /api/v1/repositories/:repo/{tests,execution,docs/tree,docs/file}<br>GET /api/v1/repositories/:repo/board{,/parents,/seats}<br>POST /api/v1/environment-chat/{messages,abort}<br>POST /api/v1/seats/advisor/{messages,boss-commands}<br>POST /api/v1/settings/{agents,seats,report-language}<br>POST /api/v1/repositories/:repo/documentation-language<br>POST /api/v1/settings/seats/overrides{,/revoke}<br>POST /api/v1/repositories/:repo/architecture/repairs</p>
     <h3 style="margin:24px 0 12px;font-size:18px">Mounts</h3>
     <table class="matrix" style="border-spacing:2px">
-      <tr><th></th><th>shell</th><th>host session</th><th>browser</th><th>hc terminal</th></tr>
-      <tr><th class="row">CLI</th><td class="h2">yes</td><td>—</td><td>—</td><td>yes</td></tr>
+      <tr><th></th><th>shell</th><th>host session</th><th>desktop (NSH)</th><th>hc terminal</th></tr>
+      <tr><th class="row">CLI</th><td class="h2">yes</td><td>—</td><td class="h1">spawn</td><td>yes</td></tr>
       <tr><th class="row">hook</th><td>—</td><td class="h2">yes</td><td>—</td><td>yes</td></tr>
       <tr><th class="row">MCP</th><td>—</td><td class="h2">stdio</td><td>—</td><td>yes</td></tr>
-      <tr><th class="row">operator</th><td class="h2">loopback</td><td>—</td><td class="h2">loopback</td><td>—</td></tr>
+      <tr><th class="row">operator</th><td class="h2">loopback</td><td>—</td><td class="h2">protocol 4</td><td>—</td></tr>
     </table>
   </div>
-  <div class="foot" style="left:64px;top:952px;width:1552px">The CLI root, hook and MCP server are the three entry processes. The console reads cached collector output; its fourteen POST routes are the only HTTP writes.</div>
-</div>
-</section>
-
-
-<section>
-<h2 class="caption">5 · Interfaces and mounts · Rules</h2>
-<div class="board" style="height:1000px">
-  <div class="kicker">repo-harness · RULE RESULTS · a819074c</div>
-  <div class="title">Rules and merge readiness</div>
-  <div class="legend">Verification produces the result · Publication checks its inputs<br>Links open the owning capability document or ADR-0004</div>
-
-  <div class="panel rule-copy" style="left:64px;top:184px;width:760px;height:336px">
-    <h3><a href="modules/verification/evals-checks.md">LedgerEnforcement · Required / CI</a></h3>
-    <p>Every PR runs <code>bash scripts/check-ci.sh ledger --base &lt;sha&gt;</code>, including a PR that changes only documentation. <code>Required / CI</code> requires the ledger job to pass.</p>
-    <p><code>Mistake pattern</code> is the immutable theme key. <code>Seen</code> is cumulative. A consolidation preserves the promotion and enforcement obligations of the entries that it replaces.</p>
-    <p>The check reads <code>tasks/lessons.md</code>, the base ledger and the cited enforcement targets. It reports each broken contract rule.</p>
-    <div class="ref">component.evals-checks.ci-selection · .github/workflows/ci.yml:315<br>scripts/check-ledger-enforcement.ts · #2894, #3024, #3029, #3032</div>
-  </div>
-
-  <div class="panel rule-copy" style="left:856px;top:184px;width:760px;height:336px">
-    <h3><a href="modules/verification/evals-checks.md">TestBudget · producer and result store</a></h3>
-    <p><code>.github/workflows/test-budget.yml</code> runs <code>rh rules check TestBudget</code> when a PR opens, its head changes or its body changes. Its own concurrency group keeps a body edit from cancelling the main CI run.</p>
-    <p>The Actions check annotation stores <code>repo-harness/test-budget-result/v1</code>. The job summary renders that same result. An allowed exception preserves the original counts and the over-budget flag.</p>
-    <p>The result belongs to the Actions check run. The per-worktree evidence log does not store it.</p>
-    <div class="ref">component.evals-checks.rules-cli · component.evals-checks.ci-report-core<br><a href="../adr/ADR-0004-test-budget-result-contract.md">ADR-0004</a> · #2856, #2891</div>
-  </div>
-
-  <div class="panel rule-copy" style="left:64px;top:544px;width:760px;height:376px">
-    <h3><a href="modules/public-surface/root-router.md">One authority for rule parameters</a></h3>
-    <p><code>.ai/harness/policy.json#rules</code> owns each enabled rule and its parameter values. <code>src/core/ci/rules.ts</code> owns rule ids, parameter names and repair hints.</p>
-    <p>The root <code>AGENTS.md</code> and <code>CLAUDE.md</code> point to those sources. They carry no copy of the budget caps. The producer reads the effective TestBudget configuration from the PR base.</p>
-    <p>No configuration, an explicit disabled rule and invalid configuration remain distinct states.</p>
-    <div class="ref">capability.public-surface.root-router · component.evals-checks.ci-report-core<br>src/core/ci/rules.ts:1 · #3016</div>
-  </div>
-
-  <div class="panel rule-copy" style="left:856px;top:544px;width:760px;height:376px">
-    <h3><a href="modules/organization/publication.md">Publication · compare live bound inputs</a></h3>
-    <table class="tiers moves">
-      <tr><th>bound field</th><th>live input</th></tr>
-      <tr><td>head_sha</td><td>current PR head</td></tr>
-      <tr><td>diff_start</td><td>merge-base of the live base and head</td></tr>
-      <tr><td>policy_digest</td><td>effective TestBudget config at the base tip</td></tr>
-      <tr><td>implementation_version</td><td>rule version in the running rh</td></tr>
-      <tr><td>exception_digest</td><td>parsed exception in the current PR body</td></tr>
-    </table>
-    <p>Readiness reads the newest completed check attempt and requires one valid result annotation. Missing, stale, error or violation results block it. The merge executor checks the accepted inputs again before the merge request.</p>
-    <div class="ref">component.publication.primary · component.publication.primary-effects<br>src/effects/publication/merge-readiness.ts:1023 · #2893</div>
-  </div>
-  <div class="foot" style="left:64px;top:944px;width:1552px">Owners: verification/evals-checks produces rule results; organization/publication consumes TestBudget. The existing relation <span class="mono">relation.publication.imports.evals-checks</span> binds both to the rule's parser. The merge decision uses the result document and its bound inputs.</div>
-</div>
-</section>
-
-
-<section>
-<h2 class="caption">5 · Interfaces and mounts · Rules workspace</h2>
-<div class="board" style="height:1000px">
-  <div class="kicker">repo-harness · RULES WORKSPACE · a819074c</div>
-  <div class="title">From a ledger theme to a promotion task</div>
-  <div class="legend">Operator shows and files · Verification owns promotion semantics<br>The coordinator dispatches the filed issue through the existing board</div>
-
-  <div class="panel rule-copy" style="left:64px;top:184px;width:760px;height:336px">
-    <h3><a href="modules/runtime-harness/operator.md">Read the repository snapshot</a></h3>
-    <p>The Rules collector runs <code>rh rules status --json --tasks</code> for each registered repository every five minutes. A bounded child and a fixed GitHub call limit contain the task read.</p>
-    <p><code>GET /api/v1/repositories/:repo/rules</code> reads the decoded cache. The snapshot includes ledger themes, tasks, route choices, prefilled prompts and Herdr availability.</p>
-    <p>The page shows the ledger source and dirty or stale data. Invalid ledger data shows its errors. Evidence gaps remain visible.</p>
-    <div class="ref">component.operator.console-collectors · component.operator.web-console<br>src/effects/operator/rules-collector.ts · #2962, #2968, #2971, #2982</div>
-  </div>
-
-  <div class="panel rule-copy" style="left:856px;top:184px;width:760px;height:336px">
-    <h3><a href="modules/verification/evals-checks.md">Derive a candidate from the ledger</a></h3>
-    <p>The status reader uses <code>maintenance-triage --json</code> and the strict theme decoder. It derives governance and the open actions from ledger fields, then hashes the candidate identity.</p>
-    <p>The candidate drawer opens at <code>#rules/candidate/&lt;candidate_id&gt;</code>. A person edits the prompt and selects a routing class. The class supplies a route label; the coordinator selects the seat at dispatch.</p>
-    <p>Task progress and ledger governance are separate. A merged task PR changes governance only when it changes the ledger.</p>
-    <div class="ref">component.evals-checks.ci-report-core · component.evals-checks.rules-cli<br>src/core/ci/rule-candidates.ts · #2928, #2946, #2967, #2987</div>
-  </div>
-
-  <div class="panel rule-copy" style="left:64px;top:544px;width:760px;height:376px">
-    <h3><a href="modules/verification/evals-checks.md">File once, then reconcile</a></h3>
-    <p><code>rh rules promote</code> binds the repository, candidate and committed ledger blob. It files the edited prompt as an issue under the rules parent, with the selected route label.</p>
-    <p>A matching candidate marker in the parent's open sub-issues prevents another filing. <code>rh rules promote --reconcile</code> completes a partial route label or parent link and preserves the existing parent.</p>
-    <p><code>rh rules status --tasks</code> reads progress through the board reader. Unavailable task evidence reports <code>unknown</code> with its reason.</p>
-    <div class="ref">component.evals-checks.rules-effects · component.evals-checks.rules-cli<br>src/effects/rules/ · #2961, #2966, #2967, #2972</div>
-  </div>
-
-  <div class="panel rule-copy" style="left:856px;top:544px;width:760px;height:376px">
-    <h3><a href="modules/runtime-harness/operator.md">Submit through the console write boundary</a></h3>
-    <p><code>rules_promote</code> and <code>rules_reconcile</code> run on the candidate target. Herdr must be available before a child starts. A prompt file and the intent record bind the submitted text.</p>
-    <p>Each click gets a new request id. An unconfirmed result keeps recovery available. Reconcile runs on a click and removes a leftover prompt file before its child; it never retries on a timer.</p>
-    <p>The console files the issue. It does not dispatch, merge, write the ledger or send follow-up text into a task inbox. <a href="../adr/ADR-0005-operator-task-message-binding.md">ADR-0005</a> keeps that inbox write closed.</p>
-    <div class="ref">component.operator.primary · component.operator.web-console<br>src/effects/operator/rules-promote-route.ts · #2929, #2982, #2987, #2991</div>
-  </div>
-  <div class="foot" style="left:64px;top:944px;width:1552px">Model authority: operator owns the cached browser surface and HTTP writes; verification/evals-checks owns candidates, filing and task reads. The issue body is the prompt. The existing coordinator and worker loop own execution.</div>
+  <div class="foot" style="left:64px;top:952px;width:1552px">The CLI root, hook, MCP server and native NSH desktop shell (<span class="mono">desktop/</span>) are the active interfaces. <span class="mono">TestBudget</span> runs as non-blocking PR telemetry (<span class="mono">ADR-0004</span>); retired browser <span class="mono">operator-web</span> and <span class="mono">#rules</span>/<span class="mono">#tools</span>/<span class="mono">#cli</span> workspaces were removed (#3922, #4239).</div>
 </div>
 </section>
 
@@ -529,39 +436,39 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 <section>
 <h2 class="caption">6 · Remarks</h2>
 <div class="board" style="height:1000px">
-  <div class="kicker">repo-harness · REMARKS · a819074c · observations only; not scheduled work</div>
+  <div class="kicker">repo-harness · REMARKS · 9f5272501 · observations only; not scheduled work</div>
   <div class="title">Remarks · 5</div>
   <div class="legend"><span class="swatch" style="background:#B7791F"></span>Medium · structural burden<span class="swatch" style="background:#9AA0A8"></span>Low · naming and cleanup</div>
   <div class="remarks" style="left:64px;top:184px;width:1552px">
     <div class="remark medium">
       <div class="meta">R-A2 · medium · size</div>
       <h3>The architecture module is mostly rendered text</h3>
-      <p>758 tracked files and 26.1k LOC sit in the model and generated architecture docs. Generated regions are writer-owned, so a feature diff should review the model YAML, not the rendered pages.</p>
+      <p>718 tracked files and 24.3k LOC sit in the model, ADRs and generated architecture docs. Generated regions are writer-owned, so a feature diff reviews the model YAML and ADRs, not the rendered pages.</p>
       <div class="ref">docs/architecture/modules/workflow-engine/contract-assets.md:2</div>
-    </div>
-    <div class="remark">
-      <div class="meta">R-A10 · low · citations</div>
-      <h3>Three out-of-range citations in one document</h3>
-      <p>The docs anchor report at a819074c lists 3 findings in 1228 citations of 23 documents, all <span class="mono">line-out-of-range</span> in one document: <span class="mono">projection-apply.ts:24-30</span> of a 21-line file, <span class="mono">src/cli/index.ts:862</span> and <span class="mono">src/cli/index.ts:804-869</span> of a 627-line file. No path is ambiguous and no citation is unchecked. Direction: the rolling writer owns generated module docs; record these findings with the refresh.</p>
-      <div class="ref">docs/architecture/modules/runtime-harness/global-runtime-reconciliation.md:229</div>
     </div>
     <div class="remark medium">
       <div class="meta">R-A4 · medium · concentration</div>
-      <h3>Effects owns the largest runtime surface</h3>
-      <p>effects holds 58.8k LOC and 10 capabilities (6 core, 4 plugin), and imports core 538 times. Keep new runtime code in effects components so the core stays pure.</p>
-      <div class="ref">src/effects/** · measure at a819074c</div>
+      <h3>Effects and Core Board carry the largest runtime and rule surface</h3>
+      <p><span class="mono">effects</span> holds 83.1k LOC across 10 capabilities (6 core, 4 plugin) and imports <span class="mono">core</span> 656 times; <span class="mono">src/{core,effects}/board/</span> is split into 4 vertical subdomains (#4262). Keep pure decision rules in <span class="mono">src/core/</span>.</p>
+      <div class="ref">src/effects/** · src/core/board/** · measure at 9f5272501</div>
     </div>
     <div class="remark medium">
       <div class="meta">R-A6 · medium · write surface</div>
-      <h3>The console has fourteen write routes</h3>
-      <p>The operator server declares fourteen POST routes with <span class="mono">write: true</span>: four worktree cleanup routes, two advisor seat routes, two rules routes, report language, documentation language, agent settings, seat settings and two seat override routes. Each write route must match the route inventory, or the server does not start. Keep new console reads on the GET reader and cached collectors.</p>
-      <div class="ref">src/effects/operator/server.ts:141</div>
+      <h3>The operator server declares eleven write routes</h3>
+      <p><span class="mono">OPERATOR_ROUTES</span> declares 30 GET routes and 11 POST routes with <span class="mono">write: true</span> under protocol 4 (<span class="mono">ADR-0003</span>): environment chat (2), advisor messages/boss commands (2), settings &amp; overrides (6), and architecture repairs (1).</p>
+      <div class="ref">src/effects/operator/server.ts:140</div>
     </div>
     <div class="remark">
       <div class="meta">R-A7 · low · tiers</div>
       <h3>Map modules mix harness tiers</h3>
-      <p>The cli module holds 1 core and 3 plugin capabilities, and core holds the plugin task-fleet. A tier is a property of a model node, not of a map module; read the tier panel on board 1 before you split work by module.</p>
+      <p>The <span class="mono">cli</span> module holds 1 core and 2 plugin capabilities, and <span class="mono">core</span> holds the plugin <span class="mono">task-fleet</span>. A tier is a property of a model node, not of a map module; read the tier panel on board 1 before splitting work by module.</p>
       <div class="ref">.archcontext/model/nodes/*.yaml · extensions.harnessTier</div>
+    </div>
+    <div class="remark">
+      <div class="meta">R-A11 · low · aliases</div>
+      <h3>Desktop NSH imports core contracts via nsh.json aliases</h3>
+      <p><span class="mono">desktop/app/**</span> imports <span class="mono">@rh/core/*</span> and <span class="mono">@rh/assets/*</span> mapped in <span class="mono">desktop/nsh.json</span>, while <span class="mono">desktop/scripts/check-ui.mjs</span> enforces kit-only UI boundaries.</p>
+      <div class="ref">desktop/nsh.json:35 · desktop/scripts/check-ui.mjs:1</div>
     </div>
   </div>
   <div class="foot" style="left:64px;top:944px;width:1552px">A remark that needs work becomes a GitHub issue through repo-harness-issue-flow. The map records the observation; it does not schedule the fix.</div>
@@ -572,7 +479,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 <section>
 <h2 class="caption">7 · Behavior (statechart) · ship-closeout-claim</h2>
 <div class="board" style="height:1640px">
-  <div class="kicker">repo-harness · BEHAVIOR · specs/tla/ShipCloseoutClaim.tla · a819074c</div>
+  <div class="kicker">repo-harness · BEHAVIOR · specs/tla/ShipCloseoutClaim.tla · 9f5272501</div>
   <div class="title">Ship closeout claim</div>
   <div class="legend">Rounded box: spec state value · Grey frame: compound state<br>Dot: initial state · Line: transition, label = spec action<br>Dashed line: only with a fix off · Dashed frame: one region<br><span class="swatch" style="background:#B42318"></span>Red number: last state of a fix-off counterexample, rows below</div>
   <div class="state-compound" style="left:64px;top:184px;width:1552px;height:1280px"></div>
@@ -751,7 +658,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
   <div class="elabel" style="left:104px;top:1524px"><b>NoElectionInRetiredDir</b> broken without remove-by-rename (#1634, #1637) · <span class="mono">ShipCloseoutClaim.no-remove-by-rename.cfg</span> · 12 states · ends when a ship's Elect reaches <span class="mono">write</span> while the owner walks the claim</div>
   <div class="cx-marker" style="left:64px;top:1552px">3</div>
   <div class="elabel" style="left:104px;top:1556px"><b>RecoveryActsOnCheckedGeneration</b> broken without the recovery generation check (#1641, #1645) · <span class="mono">ShipCloseoutClaim.no-generation-check.cfg</span> · 19 states · ends when CheckClaimGeneration reaches <span class="mono">recover</span> on a changed claim</div>
-  <div class="foot" style="left:64px;top:1592px;width:1552px">Spec: <span class="mono">specs/tla/ShipCloseoutClaim.tla</span> at a819074c (no change since 7716f464), a model of <span class="mono">scripts/ship-worktrees.sh</span> (base 29b23f542); its action table maps each action to the bash lines. Dashed: <span class="mono">ElectByExclusiveCreate = FALSE</span> (ship MakeDir to write), <span class="mono">RemoveByRename = FALSE</span> (BeginRemove and FinishRemove inside <span class="mono">claimDir = "present"</span>). Rows: <span class="mono">bash scripts/contract-closeout-tla.sh</span> output in #1736.</div>
+  <div class="foot" style="left:64px;top:1592px;width:1552px">Spec: <span class="mono">specs/tla/ShipCloseoutClaim.tla</span> at 9f5272501 (no change since 7716f464), a model of <span class="mono">scripts/ship-worktrees.sh</span> (base 29b23f542); its action table maps each action to the bash lines. Dashed: <span class="mono">ElectByExclusiveCreate = FALSE</span> (ship MakeDir to write), <span class="mono">RemoveByRename = FALSE</span> (BeginRemove and FinishRemove inside <span class="mono">claimDir = "present"</span>). Rows: <span class="mono">bash scripts/contract-closeout-tla.sh</span> output in #1736.</div>
 </div>
 </section>
 
@@ -759,7 +666,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 <section>
 <h2 class="caption">7 · Behavior (statechart) · boss-command-send</h2>
 <div class="board" style="height:1320px">
-  <div class="kicker">repo-harness · BEHAVIOR · specs/tla/BossCommandSend.tla · a819074c</div>
+  <div class="kicker">repo-harness · BEHAVIOR · specs/tla/BossCommandSend.tla · 9f5272501</div>
   <div class="title">Boss command send</div>
   <div class="legend">Rounded box: spec state value · Grey frame: all regions at the same time<br>Dot: initial state · Line: transition, label = spec action<br>Dashed frame: one region · Amber note: more actions of a region<br><span class="swatch" style="background:#B42318"></span>Red number: last state of a fix-off counterexample, rows below</div>
   <div class="state-compound" style="left:64px;top:184px;width:1552px;height:912px"></div>
@@ -831,29 +738,24 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
   <div class="elabel" style="left:104px;top:1156px"><b>CooldownHolds</b> broken when maySend does not count <span class="mono">reconcile_required</span> (#2180, #2191) · <span class="mono">BossCommandSend.reconcile-not-counted.cfg</span> · 9 states · ends when ChildSends puts a second request in <span class="mono">sent</span> inside the cooldown</div>
   <div class="cx-marker" style="left:64px;top:1184px">3</div>
   <div class="elabel" style="left:104px;top:1188px"><b>OneSendPerRequest</b> broken without the request lookup of write-run.ts lines 152-153 (#2180, #2191) · <span class="mono">BossCommandSend.no-request-lookup.cfg</span> · 8 states · ends when ChildSends of the retry c2 reaches <span class="mono">sent</span></div>
-  <div class="foot" style="left:64px;top:1224px;width:1552px">Spec: <span class="mono">specs/tla/BossCommandSend.tla</span> at a819074c (no change since be6f14e5a), a model of the boss command send in <span class="mono">src/effects/operator/write-run.ts</span> and <span class="mono">advisor-seat-route.ts</span> (base b9dee51ee); its header maps each action to the code lines. No transition exists only with a fix off: <span class="mono">UnresolvedCounts = FALSE</span>, <span class="mono">ReconcileCounts = FALSE</span> and <span class="mono">IdempotentAdmission = FALSE</span> change only the Admit guard, so the board has no dashed line. Each marker sits on <span class="mono">sent</span>: only ChildSends changes <span class="mono">sent</span>, and both broken invariants read it. Rows: <span class="mono">bash specs/tla/check.sh BossCommandSend</span> output in #2191.</div>
+  <div class="foot" style="left:64px;top:1224px;width:1552px">Spec: <span class="mono">specs/tla/BossCommandSend.tla</span> at 9f5272501 (no change since be6f14e5a), a model of the boss command send in <span class="mono">src/effects/operator/write-run.ts</span> and <span class="mono">advisor-seat-route.ts</span> (base b9dee51ee); its header maps each action to the code lines. No transition exists only with a fix off: <span class="mono">UnresolvedCounts = FALSE</span>, <span class="mono">ReconcileCounts = FALSE</span> and <span class="mono">IdempotentAdmission = FALSE</span> change only the Admit guard, so the board has no dashed line. Each marker sits on <span class="mono">sent</span>: only ChildSends changes <span class="mono">sent</span>, and both broken invariants read it. Rows: <span class="mono">bash specs/tla/check.sh BossCommandSend</span> output in #2191.</div>
 </div>
 </section>
 
 
 <section>
-<h2 class="caption">7 · Behavior (declared machines) · operator-web</h2>
-<div class="board" style="height:480px">
-  <div class="kicker">repo-harness · BEHAVIOR · .archcontext/model/state-machines · a819074c</div>
-  <div class="title">Declared state machines of operator-web</div>
+<h2 class="caption">7 · Behavior (declared machines) · desktop</h2>
+<div class="board" style="height:360px">
+  <div class="kicker">repo-harness · BEHAVIOR · .archcontext/model/state-machines · 9f5272501</div>
+  <div class="title">Declared state machines of desktop</div>
   <div class="legend">One row for each declared machine<br>Link: the stateDiagram-v2 that archctx projected</div>
-  <div class="panel" data-module="web" style="left:64px;top:184px;width:1552px;height:200px">
+  <div class="panel" data-module="desktop" style="left:64px;top:184px;width:1552px;height:112px">
     <table class="tiers moves">
       <tr><th>machine · diagram in runtime-harness/operator.md §2.1</th><th>id</th></tr>
-      <tr><td><a href="modules/runtime-harness/operator.md#open-the-architecture-page-and-get-the-first-map-of-one-repository">Open the architecture page and get the first map of one repository</a></td><td>state-machine.operator.architecture-first-map</td></tr>
-      <tr><td><a href="modules/runtime-harness/operator.md#the-tabs-the-topology-segment-and-the-selection-of-the-architecture-page">The tabs, the topology segment and the selection of the architecture page</a></td><td>state-machine.operator.architecture-tabs-segment</td></tr>
-      <tr><td><a href="modules/runtime-harness/operator.md#send-a-boss-command-to-the-advisor-seat-as-the-room-shows-it">Send a boss command to the advisor seat, as the room shows it</a></td><td>state-machine.operator.boss-command-room</td></tr>
-      <tr><td><a href="modules/runtime-harness/operator.md#watch-one-room-of-the-office">Watch one room of the Office</a></td><td>state-machine.operator.office-room</td></tr>
-      <tr><td><a href="modules/runtime-harness/operator.md#one-read-loop-of-a-console-page">One read loop of a console page</a></td><td>state-machine.operator.read-loop</td></tr>
       <tr><td><a href="modules/runtime-harness/operator.md#the-cycle-of-a-resident-collector-over-two-repositories">The cycle of a resident collector over two repositories</a></td><td>state-machine.operator.resident-collector</td></tr>
     </table>
   </div>
-  <div class="foot" style="left:64px;top:416px;width:1552px">Every entry of <span class="mono">modules[].stateMachines</span> from measure.ts at a819074c: 6 machines of <span class="mono">capability.runtime-harness.operator</span>, each checked by archctx. The map draws no state and no transition of a declared machine.</div>
+  <div class="foot" style="left:64px;top:312px;width:1552px">Every entry of <span class="mono">modules[].stateMachines</span> from measure.ts at 9f5272501: 1 machine of <span class="mono">capability.runtime-harness.operator</span>, checked by archctx. The map draws no state and no transition of a declared machine.</div>
 </div>
 </section>
 
@@ -861,7 +763,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 <section>
 <h2 class="caption">8 · Module documents</h2>
 <div class="board" style="height:1000px">
-  <div class="kicker">repo-harness · DOCUMENTS · a819074c</div>
+  <div class="kicker">repo-harness · DOCUMENTS · 9f5272501</div>
   <div class="title">Module documents</div>
   <div class="legend">One link for each capability document of a module</div>
   <div class="docs" style="left:64px;top:184px;width:1552px">
@@ -876,7 +778,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
       <li><a href="modules/runtime-harness/mcp-sidecar.md">runtime-harness/mcp-sidecar.md</a></li>
       <li><a href="modules/runtime-mcp/general-repo-access.md">runtime-mcp/general-repo-access.md</a></li>
     </ul></div>
-    <div class="panel" data-module="web"><h3>operator-web<span class="id">web</span></h3><ul>
+    <div class="panel" data-module="desktop"><h3>desktop (RH.app)<span class="id">desktop</span></h3><ul>
       <li><a href="modules/runtime-harness/operator.md">runtime-harness/operator.md</a></li>
     </ul></div>
     <div class="panel" data-module="effects"><h3>effects<span class="id">effects</span></h3><ul>
@@ -906,7 +808,7 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
       <li><a href="modules/workflow-engine/contract-assets.md">workflow-engine/contract-assets.md</a></li>
     </ul></div>
   </div>
-  <div class="foot" style="left:64px;top:944px;width:1552px">Every path of <span class="mono">modules[].docs</span> from measure.ts at a819074c, in its order: 22 documents for 22 capability nodes. The overview node links the first path of its module.</div>
+  <div class="foot" style="left:64px;top:944px;width:1552px">Every path of <span class="mono">modules[].docs</span> from measure.ts at 9f5272501, in its order: 22 documents for 22 capability nodes. The overview node links the first path of its module.</div>
 </div>
 </section>
 
@@ -915,8 +817,8 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
 {
   "schema": "archimap/v1",
   "project": "repo-harness",
-  "base": "a819074cb418eb23c9a2e9bcd13b4cc88f143fc2",
-  "generated": "2026-11-28",
+  "base": "9f52725011e7ac3088f093a3629a707eb339e54d",
+  "generated": "2026-12-13",
   "sources": [
     ".archcontext/model",
     ".archcontext/model/flows/flow.mcp-sidecar.stdio-session.yaml",
@@ -928,8 +830,6 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
     "topology",
     "sequence",
     "interfaces",
-    "rule-results",
-    "rules-workspace",
     "remarks",
     "behavior",
     "behavior-machines",
@@ -1062,14 +962,14 @@ table.matrix { border-collapse: separate; border-spacing: 4px; font-size: 13px; 
       ]
     },
     {
-      "id": "web",
-      "label": "Operator web",
+      "id": "desktop",
+      "label": "Desktop (RH.app)",
       "include": [
-        "src/operator-web/**",
-        "packages/operator-web/**",
-        "vite.operator.config.ts"
+        "desktop/**"
       ],
-      "exclude": [],
+      "exclude": [
+        "desktop/**/*.test.*"
+      ],
       "nodes": [
         "capability.runtime-harness.operator"
       ],
