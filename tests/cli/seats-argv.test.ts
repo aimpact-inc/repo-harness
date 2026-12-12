@@ -5138,7 +5138,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       { runtime: "claude", model: "opus" },
       { runtime: "agy", model: "gemini-4-neon-xhigh" },
       { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "xhigh" },
-      { runtime: "codex", model: "gpt-6.3-astra", effort: "medium" },
+      { runtime: "codex", model: "gpt-6.3-astra" },
     ]);
     const storedSolDeep = decodeSeatsConfig({ ...DEFAULT_SEATS_CONFIG, "worker-deep": { ...DEFAULT_SEATS_CONFIG.worker, model: "gpt-6.2-sol", effort: "high" } });
     const solDeepPool = buildSeatPool(storedSolDeep, [claudeOk, codexOk, emptySeatPoolProbe("agy", "not_installed"), emptySeatPoolProbe("pi", "not_installed")], "2026-12-09T00:00:00.000Z");

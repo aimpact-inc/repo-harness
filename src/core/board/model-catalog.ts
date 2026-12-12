@@ -217,7 +217,7 @@ export const AGY_HYDROGEN_VARIANTS: readonly SeatModelEntryV1[] = Object.freeze(
 const OPENAI_CODEX_TARGET_LABELS: Readonly<Record<'sol' | 'luna' | 'astra', string>> = Object.freeze({
   sol: 'GPT-6.2 Sol',
   luna: 'GPT-6 Luna',
-  astra: 'GPT-6.2 Astra',
+  astra: 'GPT-6.3 Astra',
 });
 
 export interface AgentTargetOverride {

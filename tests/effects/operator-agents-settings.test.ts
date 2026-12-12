@@ -681,7 +681,7 @@ describe('seat settings contract without transport', () => {
             opus,
             { runtime: 'agy', model: 'gemini-4-neon-xhigh' },
             { ...neon, effort: 'xhigh' },
-            { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
+            { runtime: 'codex', model: 'gpt-6.3-astra' },
           ]
         : [
             opus, { runtime: 'agy', model: 'claude-opus-5-5-high' },
