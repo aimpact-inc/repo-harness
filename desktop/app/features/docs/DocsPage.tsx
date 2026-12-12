@@ -664,6 +664,7 @@ export function DocsPage(props: DocsPageProps) {
                                               >
                                                 {t("docs.intent.measuredAt", {
                                                   baseline: baseSha().slice(0, 8),
+                                                  head: file().commit.slice(0, 8),
                                                 })}
                                               </Badge>
                                             )}

@@ -30,9 +30,8 @@ At `main@8d7017ea6682ca840a84163f1d96c75675c80b54`, model metadata, transport fl
 
 ### 1. Single logical model catalog decoupled from host transport
 
-`SEAT_RUNTIMES = ['claude', 'codex', 'pi', 'agy']` is backed by one code authority: `src/core/board/model-catalog.ts` (`MODEL_CATALOG`), paired with `src/core/board/seats-settings.ts` and `src/core/board/recommended-models.ts`.
+`src/core/board/model-catalog.ts` defines logical models and their transport routes. `seats-settings.ts` owns the stored configuration contract and default candidates. `recommended-models.ts` defines the recommendations for each seat. Changing a version or preference order leaves the role contract intact.
 
-- **Single source for concrete model IDs and presets:** `MODEL_CATALOG` owns the live logical model lines, vendor families (`anthropic`, `google`, `openai`, `zhipu`, `deepseek`), quota accounts, permitted planes, and per-host transport routes (`native`, `google-ai-ultra`, `magpie`). Concrete model versions and default seat presets evolve in `model-catalog.ts` and `seats-settings.ts` without duplicating mutable lookup tables in ADR prose.
 - **Stored launch authority:** Once written to `~/.repo-harness/config.json#seats`, the stored `{ runtime, model }` is the sole launch authority (no silent cross-runtime fallback). Credential-touching work (`touches:credentials`) excludes `pi` proxy transports where host policy requires native CLI isolation.
 - **Quota isolation:** Native `agy` accounts report `unknown` (`source: 'unavailable'`) without third-party usage scraping; dispatch selects an unknown-quota seat only after eligible seats with observed remaining quota or zero-account cost are evaluated.
 
@@ -77,7 +76,6 @@ Per-runtime sub-agent profiles (`explorer`, `deep-reasoner`, `harness-evaluator`
 
 ## Retired Options
 
-- **2026-12-09 (`#4181`) — Defaulting `worker-deep` / `*_deep` routes to `gpt-6.2-sol` and including `worker-light` in `important_fast`:** Retired because `gpt-6.2-sol` excelled on boundary-locked `important_fast` tasks but underperformed on open-ended Tier-S meta-planning, and `worker-light` belongs strictly to bounded Fast Tier B (`simple_fast`).
-- **2026-12-10 (`#4198`) — Allowing implicit Tier-S `*_deep` fallback onto non-Tier-S seats:** Retired in favor of explicit Tier-S seat eligibility and `no_route` fail-closed dispatch.
-- **2026-12-11 (`#4265`) — `pi-antigravity-acp-provider` (`antigravity-acp/*` transport and `antigravity_acp` quota pool):** Retired and migrated via `seats-settings-migration.ts` to native `agy` and `pi` `google-ai-ultra/*` routes (`src/core/board/google-ai-ultra-models.ts`).
-- **2026-12-12 (`#4307`) — Duplicating concrete per-seat model tables (`gpt-6.2-sol` on `worker`/`gatekeeper`) in ADR prose:** Retired when `worker` and `gatekeeper` moved to `gpt-6.3-astra`; `src/core/board/model-catalog.ts` and `seats-settings.ts` are now the sole authority for live model bindings.
+- **2026-12-09 (`#4198`) — Sol for Deep work:** Open-ended planning required capabilities that bounded execution did not. The team removed `gpt-6.2-sol` from Deep routing, retained it for bounded work, and excluded light workers from important Fast tasks. Dispatch reports `no_route` if no eligible Tier-S seat is available.
+- **2026-12-11 (`#4265`) — Antigravity ACP on Pi:** The owner retired this provider because of account suspension risk. Pi moved to the Google AI Ultra provider. The native `agy` route stayed available.
+- **2026-12-13 (`#4307`) — Sol on worker and gatekeeper:** The owner reported poor work quality on these two seats and chose Astra instead. Other review seats and selected sub-agents retained Sol. The feedback applied to the two named roles.

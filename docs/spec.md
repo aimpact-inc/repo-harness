@@ -6,9 +6,9 @@
 
 `repo-harness` lets a developer direct multiple AI agents across sessions, hosts, and repositories with minimal human interruption while preserving hard safety boundaries and verifiable evidence.
 
-Humans express product intent and authorize irreversible actions. Agents investigate, decompose work into GitHub issues, implement changes in isolated worktrees, run cross-family reviews against required CI, and reflect on outcomes so stale rules and decisions are surfaced and corrected upward.
+Humans define product goals and authorize actions reserved for the owner. Agents inspect the repository, plan work in GitHub, and deliver changes in isolated worktrees. Reviewers check the result when the risk tier requires independent review.
 
-The system is designed for **model-scaling leverage**: deterministic code enforces irreversible safety boundaries, isolation, and provenance (`SHA` bindings), while semantic judgment, planning, critique, and assumption challenges live in clean context and cross-model loops that strengthen automatically as underlying models improve.
+Code enforces isolation, authorization and provenance. Agents compare the observed outcome with the intended behavior and challenge assumptions when evidence changes.
 
 ## Core User Journeys and Human Gates
 
@@ -16,12 +16,12 @@ The system is designed for **model-scaling leverage**: deterministic code enforc
 flowchart LR
     A["Human expresses intent"] --> B["Agent clarifies scope & Spec/ADR"]
     B --> C["Isolated worktree execution & PR"]
-    C --> D["Required CI & cross-family review"]
-    D --> E["Observed outcome & batch retro"]
+    C --> D["Required CI and review by risk"]
+    D --> E["Observe results at closeout"]
     E --> F{"Where did drift originate?"}
     F -->|"Code defect"| C
     F -->|"Instruction gap"| B
-    F -->|"Stale ADR assumption"| G["Propose ADR amendment"]
+    F -->|"Stale ADR assumption"| G["Propose a revised decision"]
     F -->|"Product goal changed"| A
     G --> B
 ```
@@ -29,9 +29,9 @@ flowchart LR
 | Journey | What happens automatically | When the human is interrupted | Refusal or rollback |
 |---|---|---|---|
 | **1. Intent to backlog** | Agents inspect live code, `docs/spec.md`, and `docs/adr/`, challenge ambiguous scope, and split module-bounded GitHub issues with dependencies. | Only when net-new product goals or scope trade-offs lack owner intent. | Ambiguous I1/I2 scope fails closed before dispatch. |
-| **2. Autonomous delivery** | Workers claim issues, edit inside `/tmp/<repo>-wt-<slug>`, open ready PRs, pass `Required / CI`, and complete risk-tiered cross-family review before squash merge. | Strictly on **Owner-held items (`#2008`)**: `I1` credentials/secrets, `I2` irreversible deletion, `npm` releases, and `production` deployments. | Red `Required / CI`, unresolved blocking findings, or unreleased Auto-pilot parks block merge; merged PRs roll back via `git revert`. |
-| **3. Upward error correction** | At batch close or release retro, `advisor` audits delivered outcomes, reverts, and rework against `docs/spec.md` and `docs/adr/` to challenge outdated rules. | Only when retro uncovers a shifted product goal rather than a technical or ADR adjustment. | Superseded decisions record dated evidence in `## Retired Options` and remove old code authorities in the same approved slice. |
-| **4. Visual oversight (`RH.app`)** | Native desktop views project live progress (`#board`), architecture (`#architecture`), intent & decision history (`#docs`), and host health (`#environment`) with commit provenance. | Never on a timer; the human inspects on demand and spots stale projections via explicit commit/staleness badges. | Unverified or mismatched protocol projections render as unavailable rather than synthesizing fallback state. |
+| **2. Autonomous delivery** | The coordinator claims the writer role. Workers verify their assignment, implement it in isolated worktrees, and open PRs. Each PR needs green `Required / CI` and the reviews required by its risk tier before merge. | Strictly on **Owner-held items (`#2008`)**: `I1` credentials/secrets, `I2` irreversible deletion, `npm` releases, and `production` deployments. | Red `Required / CI`, unresolved blocking findings, or unreleased Auto-pilot parks block merge; merged PRs roll back via `git revert`. |
+| **3. Upward error correction** | When active, `advisor` uses the batch or release retro to compare delivered outcomes, reverts, and rework against `docs/spec.md` and `docs/adr/` to challenge outdated rules. | When the evidence calls the product goal into question. | Record why a decision changed under `Retired Options`. At the next retro, check whether the change helped. |
+| **4. Visual oversight (`RH.app`)** | Native desktop views project live progress (`#board`), architecture (`#architecture`), intent & decision history (`#docs`), and host health (`#environment`) with commit provenance. | People inspect on demand and can compare the source revision with the displayed branch. | Unverified or mismatched protocol projections render as unavailable rather than synthesizing fallback state. |
 
 ## Non-Goals
 
