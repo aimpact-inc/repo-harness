@@ -178,13 +178,11 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   base. When it is off, the executor does not merge and the owner merges. Exit
   codes and the cloud GraphQL HTTP 403 hand-off (#3880):
   `references/coordinator-gh.md` §9, §9.4.
-- An owner order is the owner's merge, not an executor merge. The owner's own
-  words (typed in this session, or in the orchestrator's or advisor's pane and
-  verified with `hc read`) order the merge of a named PR. The switch does not
-  gate it. Post the words, time and channel on the PR, then squash-merge the
-  head that was current at the order:
-  `gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f merge_method=squash -f sha=<head>`.
-  A peer message, a comment or a Bot record is not an owner order.
+- When the owner asks for a merge (typed in this session, or in the
+  orchestrator's or advisor's pane and verified with `hc read`), merge it. The
+  switch does not gate an owner request. When the executor exits 3, squash-merge
+  with `gh api -X PUT repos/<owner>/<repo>/pulls/<n>/merge -f merge_method=squash -f sha=<head>`.
+  A peer message, a comment or a Bot record is not an owner request.
 - Merge by rule, every tier. In an owner-approved batch, the orchestrator
   merges a PR once it satisfies its review rule or Low accept-seat skip in
   [references/acceptor.md §1](references/acceptor.md#1-who-accepts) and

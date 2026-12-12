@@ -1816,9 +1816,9 @@
             "GEMINI.md": "assets/templates/root-context.md"
           },
           "fingerprints": {
-            "CLAUDE.md": "sha256:e4936ab2f053365b0c5ac4ed51aea1ac45b00be5ef01f1f792306601b263804c",
-            "AGENTS.md": "sha256:e4936ab2f053365b0c5ac4ed51aea1ac45b00be5ef01f1f792306601b263804c",
-            "GEMINI.md": "sha256:e4936ab2f053365b0c5ac4ed51aea1ac45b00be5ef01f1f792306601b263804c"
+            "CLAUDE.md": "sha256:820dc2b842f6cce10294fae3f0e00586597cc9460a475b5359387fc3d9f0cc48",
+            "AGENTS.md": "sha256:820dc2b842f6cce10294fae3f0e00586597cc9460a475b5359387fc3d9f0cc48",
+            "GEMINI.md": "sha256:820dc2b842f6cce10294fae3f0e00586597cc9460a475b5359387fc3d9f0cc48"
           },
           "historicalFingerprints": {
             "CLAUDE.md": [
