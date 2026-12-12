@@ -274,8 +274,8 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('serves 42 routes with 11 writes, including the environment chat send, abort and view', async () => {
-    expect(OPERATOR_ROUTES).toHaveLength(42);
+  test('serves 40 routes with 11 writes, including the environment chat send, abort and view', async () => {
+    expect(OPERATOR_ROUTES).toHaveLength(40);
     expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(11);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([
       ['environment_chat_messages', 'POST', true],
@@ -285,6 +285,8 @@ describe('operator serve command and HTTP boundary', () => {
     const home = mkdtempSync(join(tmpdir(), 'rh-operator-chat-'));
     const server = await startOperatorServer({ port: 0, env: { HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness') } });
     try {
+      const diagram = `${server.url}/api/v1/docs/diagrams/${'a'.repeat(64)}`;
+      for (const path of [diagram, `${diagram}/image`]) expect((await fetch(path)).status).toBe(404);
       const sessionId = randomUUID();
       const view = await fetch(`${server.url}/api/v1/environment/chat/${sessionId}`);
       expect([view.status, ((await view.json()) as { error: { code: string } }).error.code]).toEqual([404, 'session_not_found']);

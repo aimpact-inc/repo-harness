@@ -1,168 +1,22 @@
 import { effect, Image, openUrl, signal, Text, View } from "nsh";
-import { OperatorHost } from "repo-harness-native";
 import type { WorkspaceLocation } from "../../api/location";
 import { t } from "../../i18n";
 import { CopyButton } from "../../components/CommandLine";
 import {
   Badge,
-  Button,
   Card,
   CardDescription,
   Markdown,
   type MarkdownCustomNode,
   type MarkdownImage,
 } from "../../ui";
-import {
-  createCapabilityDiagramValidator,
-  diagramSourceIssues,
-  docsLink,
-  svgDataUrl,
-  type DiagramCheck,
-  type DiagramValidator,
-} from "./docs-api";
+import { docsLink, svgDataUrl } from "./docs-api";
 
 export type MermaidRenderer = (
   id: string,
   source: string,
   mode: "light" | "dark",
 ) => Promise<string>;
-
-const DIAGRAM_LANGUAGE = "eraser-diagram";
-const DIAGRAM_REFRESH_MS = 5_000;
-
-function diagramStatusNote(check: DiagramCheck): string {
-  switch (check.state) {
-    case "capability_missing":
-      return t("docs.diagram.capability_missing");
-    case "browser_missing":
-      return t("docs.diagram.browser_missing");
-    case "pending":
-      return t("docs.diagram.pending");
-    case "failed":
-      return t(`docs.diagram.failed.${check.reason}`);
-    default:
-      return "";
-  }
-}
-
-function DiagramBlock(props: {
-  readonly source: string;
-  readonly validate: DiagramValidator;
-}) {
-  const checked = signal<{ readonly source: string; readonly check: DiagramCheck } | null>(null);
-  const round = signal(0);
-
-  effect(() => {
-    const src = props.source;
-    const validate = props.validate;
-    const _r = round();
-    let live = true;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const finish = (check: DiagramCheck) => {
-      if (!live) return;
-      checked.set({ source: src, check });
-      if (check.state === "pending" || (check.state === "image" && check.stale)) {
-        timer = setTimeout(() => round.update((n) => n + 1), DIAGRAM_REFRESH_MS);
-      }
-    };
-
-    const own = diagramSourceIssues(src, null);
-    if (own.issues.length > 0) {
-      finish({ state: "invalid", issues: own.issues });
-    } else {
-      void validate(own.document).then(finish, () => finish({ state: "capability_missing" }));
-    }
-
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  });
-
-  const current = () => {
-    const c = checked();
-    return c && c.source === props.source ? c.check : null;
-  };
-
-  return (
-    <Card variant="muted" size="xs">
-      <If
-        when={current()}
-        else={<Text class="text-xs text-muted-foreground">{t("docs.diagram.checking")}</Text>}
-      >
-        {(check) => (
-          <View class="gap-2">
-            <If when={check().state === "valid"}>
-              <Text class="text-xs text-muted-foreground">{t("docs.diagram.valid")}</Text>
-            </If>
-            <If when={check().state === "image"}>
-              <View class="gap-2">
-                <If when={(check() as Extract<DiagramCheck, { state: "image" }>).stale}>
-                  <Text class="text-sm text-warning-text">{t("docs.diagram.stale")}</Text>
-                </If>
-                <Image
-                  src={svgDataUrl((check() as Extract<DiagramCheck, { state: "image" }>).svg)}
-                  accessibilityLabel={t("docs.diagram.alt")}
-                  class="w-full h-72 rounded-md bg-card border border-border object-contain"
-                />
-                <View class="flex-row items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onPress={() => {
-                      void OperatorHost.saveSvgFile(
-                        "diagram.svg",
-                        (check() as Extract<DiagramCheck, { state: "image" }>).svg,
-                      );
-                    }}
-                  >
-                    {t("docs.diagram.export")}
-                  </Button>
-                </View>
-              </View>
-            </If>
-            <If when={check().state === "invalid"}>
-              <View class="gap-1.5">
-                <Text class="text-sm text-danger-text">{t("docs.diagram.invalid")}</Text>
-                <Each of={(check() as Extract<DiagramCheck, { state: "invalid" }>).issues} key={(_i, idx) => String(idx)}>
-                  {(issue) => (
-                    <Text class="text-sm text-foreground">
-                      {t("docs.diagram.issue", {
-                        element: issue().element,
-                        field: issue().field,
-                        fix: issue().fix,
-                      })}
-                    </Text>
-                  )}
-                </Each>
-              </View>
-            </If>
-            <If
-              when={
-                check().state !== "valid" &&
-                check().state !== "image" &&
-                check().state !== "invalid"
-              }
-            >
-              <Text class="text-xs text-muted-foreground">
-                {diagramStatusNote(check())}
-              </Text>
-            </If>
-            <If when={check().state !== "image"}>
-              <Card size="xs">
-                <Text class="font-mono text-sm text-foreground">{props.source}</Text>
-                <View class="flex-row">
-                  <CopyButton label="Copy source" value={props.source} />
-                </View>
-              </Card>
-            </If>
-          </View>
-        )}
-      </If>
-    </Card>
-  );
-}
 
 function MermaidBlock(props: {
   readonly source: string;
@@ -241,17 +95,12 @@ function MermaidBlock(props: {
 export interface DocsMarkdownProps {
   readonly text: string;
   readonly path: string;
-  readonly origin: string | null;
   readonly mode: "light" | "dark";
   readonly onOpen: (next: WorkspaceLocation) => void;
   readonly renderMermaid?: MermaidRenderer;
-  readonly validateDiagram?: DiagramValidator;
 }
 
 export function DocsMarkdown(props: DocsMarkdownProps) {
-  const validator = (): DiagramValidator =>
-    props.validateDiagram ?? createCapabilityDiagramValidator(props.origin);
-
   const handleLinkPress = (target: string) => {
     const link = docsLink(target, props.path);
     if (link.kind === "external") {
@@ -272,9 +121,6 @@ export function DocsMarkdown(props: DocsMarkdownProps) {
         />
       );
     }
-    if (node.name === DIAGRAM_LANGUAGE) {
-      return <DiagramBlock source={source} validate={validator()} />;
-    }
     return (
       <Card variant="muted" size="xs">
         <Text class="font-mono text-sm text-foreground">{source}</Text>
@@ -294,10 +140,7 @@ export function DocsMarkdown(props: DocsMarkdownProps) {
       <Markdown
         markdown={props.text}
         onLinkPress={handleLinkPress}
-        extensions={[
-          { name: "mermaid", language: "mermaid" },
-          { name: DIAGRAM_LANGUAGE, language: DIAGRAM_LANGUAGE },
-        ]}
+        extensions={[{ name: "mermaid", language: "mermaid" }]}
         renderCustom={renderCustom}
         renderImage={renderImage}
       />

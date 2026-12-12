@@ -1,15 +1,14 @@
-// The optional render capability for docs diagrams (G39). Its library, fonts and
+// The optional render capability for `rh operator diagram`. Its library, fonts and
 // icons live in one directory under the harness home and never in the core
 // package. `renderDiagramPass` is the one render entry: a one-shot child with a
 // deadline draws one document, and the parent ends the child's process group and
 // the browser's own group, then deletes the child's scratch directory.
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { sha256Hex } from '../../core/evidence/sha256';
 import type { DocsDiagramFailure, DocsDiagramIssueV1 } from '../../core/operator/docs';
 import { repoHarnessHome } from '../repo-harness-home';
 import { terminateProcessGroup } from '../process-group-termination';
@@ -21,10 +20,9 @@ export const RENDER_DEADLINE_MS = 60_000;
 export const RENDER_CHILD_ENTRY = fileURLToPath(new URL('./diagram-render-worker.ts', import.meta.url));
 
 export const renderCapabilityDir = (env: NodeJS.ProcessEnv): string => join(repoHarnessHome(env), 'operator', 'render-capability');
-export const diagramArtifactDir = (env: NodeJS.ProcessEnv): string => join(repoHarnessHome(env), 'operator', 'docs-diagrams');
 
 export type RenderCapability =
-  | { readonly state: 'ready'; readonly directory: string; readonly browser: string; readonly fingerprint: string }
+  | { readonly state: 'ready'; readonly directory: string; readonly browser: string }
   | { readonly state: 'unavailable'; readonly reason: 'capability_missing' | 'browser_missing' };
 
 function browserCandidates(env: NodeJS.ProcessEnv): readonly string[] {
@@ -38,13 +36,6 @@ function browserCandidates(env: NodeJS.ProcessEnv): readonly string[] {
   return ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome'];
 }
 
-/** Files of one capability folder as `name:size:mtime`, so a changed font or icon set changes the fingerprint. */
-function folderFacts(directory: string): string[] {
-  try {
-    return readdirSync(directory).sort().map(name => { const stat = statSync(join(directory, name)); return `${name}:${stat.size}:${stat.mtimeMs}`; });
-  } catch { return []; }
-}
-
 /** Reads the installation on disk. It starts no process. */
 export function probeRenderCapability(env: NodeJS.ProcessEnv): RenderCapability {
   const directory = renderCapabilityDir(env);
@@ -54,13 +45,11 @@ export function probeRenderCapability(env: NodeJS.ProcessEnv): RenderCapability 
   if (version !== RENDER_LIBRARY_VERSION) return { state: 'unavailable', reason: 'capability_missing' };
   const browser = browserCandidates(env).find(path => existsSync(path));
   if (browser === undefined) return { state: 'unavailable', reason: 'browser_missing' };
-  const fingerprint = sha256Hex(JSON.stringify({ library: version, fonts: folderFacts(join(directory, 'fonts')), icons: folderFacts(join(directory, 'icons')) }));
-  return { state: 'ready', directory, browser, fingerprint };
+  return { state: 'ready', directory, browser };
 }
 
-export interface RenderOutputs { readonly svg: boolean; readonly png: boolean }
 export type RenderPassResult =
-  | { readonly ok: true; readonly svg: string | null; readonly png: Buffer | null }
+  | { readonly ok: true; readonly png: Buffer }
   | { readonly ok: false; readonly kind: 'invalid'; readonly issues: readonly DocsDiagramIssueV1[] }
   | { readonly ok: false; readonly kind: 'failed'; readonly reason: DocsDiagramFailure };
 
@@ -68,7 +57,6 @@ export interface RenderPassOptions {
   readonly capability: Extract<RenderCapability, { state: 'ready' }>;
   /** A parsed Eraser JSON document; the library validates it. */
   readonly document: unknown;
-  readonly outputs: RenderOutputs;
   readonly env: NodeJS.ProcessEnv;
   readonly signal: AbortSignal;
   readonly deadline_ms?: number;
@@ -81,9 +69,8 @@ const FAILURES: readonly unknown[] = ['timeout', 'resource_missing', 'render_fai
 function decodeResult(text: string): RenderPassResult {
   const value = JSON.parse(text) as Record<string, unknown>;
   if (value.ok === true) {
-    const { svg, png } = value;
-    if ((svg !== null && typeof svg !== 'string') || (png !== null && typeof png !== 'string')) throw new Error('result outputs');
-    return { ok: true, svg, png: png === null ? null : Buffer.from(png as string, 'base64') };
+    if (typeof value.png !== 'string') throw new Error('result PNG');
+    return { ok: true, png: Buffer.from(value.png, 'base64') };
   }
   if (value.kind === 'invalid' && Array.isArray(value.issues)) {
     const issues = value.issues.slice(0, 100).map((raw: Record<string, unknown>) => ({ element: String(raw.element), field: String(raw.field), fix: String(raw.fix) }));
@@ -101,7 +88,7 @@ export async function renderDiagramPass(options: RenderPassOptions): Promise<Ren
   const job = mkdtempSync(join(tmpdir(), 'repo-harness-diagram-'));
   try {
     mkdirSync(join(job, 'tmp'));
-    writeFileSync(join(job, 'input.json'), JSON.stringify({ document: options.document, outputs: options.outputs }), { mode: 0o600 });
+    writeFileSync(join(job, 'input.json'), JSON.stringify({ document: options.document }), { mode: 0o600 });
     const run = options.run_process ?? runSetupProcess;
     const result = await run([RENDER_CHILD_ENTRY, options.capability.directory, options.capability.browser, job], {
       cwd: options.capability.directory, service: 'diagram-render', signal: options.signal, timeout_ms: options.deadline_ms ?? RENDER_DEADLINE_MS,
@@ -119,44 +106,4 @@ export async function renderDiagramPass(options: RenderPassOptions): Promise<Ren
   } finally {
     rmSync(job, { recursive: true, force: true });
   }
-}
-
-/** What the store keeps for one hash. The image, when there is one, is `<hash>.svg` beside it. */
-export type StoredDiagram =
-  | { readonly status: 'ok'; readonly fingerprint: string }
-  | { readonly status: 'invalid'; readonly fingerprint: string; readonly issues: readonly DocsDiagramIssueV1[] }
-  | { readonly status: 'failed'; readonly fingerprint: string; readonly reason: DocsDiagramFailure };
-
-const HASH = /^[0-9a-f]{64}$/u;
-
-/** A cache of values that can be computed again; the documents stay the authority. */
-export function readStoredDiagram(env: NodeJS.ProcessEnv, hash: string): StoredDiagram | null {
-  if (!HASH.test(hash)) return null;
-  try {
-    const value = JSON.parse(readFileSync(join(diagramArtifactDir(env), `${hash}.json`), 'utf8')) as Record<string, unknown>;
-    if (typeof value.fingerprint !== 'string') return null;
-    if (value.status === 'ok') return { status: 'ok', fingerprint: value.fingerprint };
-    if (value.status === 'invalid' && Array.isArray(value.issues)) return value as unknown as StoredDiagram;
-    if (value.status === 'failed' && FAILURES.includes(value.reason)) return value as unknown as StoredDiagram;
-    return null;
-  } catch { return null; }
-}
-
-export function readDiagramImage(env: NodeJS.ProcessEnv, hash: string): Buffer | null {
-  if (!HASH.test(hash)) return null;
-  try { return readFileSync(join(diagramArtifactDir(env), `${hash}.svg`)); } catch { return null; }
-}
-
-function atomicWrite(path: string, data: string): void {
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, data, { mode: 0o600 });
-  renameSync(temporary, path);
-}
-
-/** The image is written before its record, so a record `ok` always has an image. */
-export function storeDiagram(env: NodeJS.ProcessEnv, hash: string, record: StoredDiagram, svg: string | null): void {
-  const directory = diagramArtifactDir(env);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  if (svg !== null) atomicWrite(join(directory, `${hash}.svg`), svg);
-  atomicWrite(join(directory, `${hash}.json`), JSON.stringify(record));
 }
