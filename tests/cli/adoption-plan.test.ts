@@ -232,7 +232,7 @@ describe("canonical adoption plan", () => {
         expect(context).toContain("Check each screen with all of its text covered.");
         expect(context).toContain("repo-harness-issue-flow");
         expect(context).toContain("docs/architecture/archimap.html");
-        expect(context).toContain("Keep four hard boundaries");
+        expect(context).toContain("Ask the user only for credentials, tokens and secrets; release and production operations; and deletion that git cannot restore.");
         expect(context).toContain("Review by risk");
         expect(context).toContain("rh worktrees start --issue <number>");
         expect(context).not.toContain("--plan <plan-file>");
