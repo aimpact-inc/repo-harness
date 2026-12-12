@@ -1,10 +1,16 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertNoDaemonArtifacts, cleanRoomEnvironment, finishCleanRoom } from '../scripts/lib/axr5-clean-room-runtime';
+import {
+  cleanRoomEnvironment,
+  finishCleanRoom,
+  singletonHostStateScoped,
+  stopArchctxDaemon,
+} from '../scripts/lib/axr5-clean-room-runtime';
+import { resolveCompatibleNodeRuntime, resolvePackageLocalArchctx } from '../src/effects/architecture/archctx-provider';
 
-describe('AXR5 isolated in-process runtime lifecycle', () => {
+describe('AXR5 isolated runtime lifecycle', () => {
   test('overrides inherited state root and removes host database overrides without mutating the parent', () => {
     const inherited = {
       HOME: '/host',
@@ -43,21 +49,38 @@ describe('AXR5 isolated in-process runtime lifecycle', () => {
     expect((caught as AggregateError).errors).toEqual([failure, cleanupFailure]);
   });
 
-  test('rejects daemon control, pid and socket artifacts in the isolated state directory', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'axr5-no-daemon-'));
+  test('stops the daemon through archctx daemon stop and fails closed on an unclean stop', () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'axr5-daemon-stop-')));
     try {
-      expect(() => assertNoDaemonArtifacts(join(dir, 'absent'))).not.toThrow();
-      mkdirSync(join(dir, 'nested'), { recursive: true });
-      writeFileSync(join(dir, 'nested', 'cache.sqlite'), '');
-      expect(() => assertNoDaemonArtifacts(dir)).not.toThrow();
-      for (const name of ['archctxd.json', 'daemon.pid', 'runtime.sock']) {
-        const file = join(dir, 'nested', name);
-        writeFileSync(file, '');
-        expect(() => assertNoDaemonArtifacts(dir)).toThrow('unexpected daemon artifact');
-        rmSync(file);
-      }
+      const nodeBin = resolveCompatibleNodeRuntime(process.env);
+      const stateDir = join(dir, 'state');
+      mkdirSync(stateDir);
+      expect(stopArchctxDaemon({ nodeBin, archctxBin: resolvePackageLocalArchctx().binaryPath, stateDir })).toBe('not-running');
+
+      const unclean = join(dir, 'archctx-unclean.mjs');
+      const leftover = join(stateDir, 'daemon', 'archctxd.json');
+      writeFileSync(unclean, `process.stdout.write(JSON.stringify({ ok: false, requestId: 'daemon.stop', error: { code: 'AC_PRECONDITION_FAILED', reasonCode: 'daemon-stop-unclean', facts: { leftovers: [${JSON.stringify(leftover)}], leftoverCount: 1 } } }) + '\\n'); process.exit(1);\n`);
+      expect(() => stopArchctxDaemon({ nodeBin, archctxBin: unclean, stateDir })).toThrow('daemon-stop-unclean');
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('accepts daemon artifacts only in the state daemon directory', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'axr5-scope-')));
+    try {
+      const stateDir = join(root, 'state');
+      const home = join(root, 'home');
+      mkdirSync(join(stateDir, 'daemon'), { recursive: true });
+      mkdirSync(home);
+      for (const name of ['archctxd.json', 'archctxd.lockdb', 'archctxd.log', 'archctxd.sock']) writeFileSync(join(stateDir, 'daemon', name), '');
+      const host = { running: true, pid: 2 ** 22 + 7, daemonDir: join(stateDir, 'daemon'), socketPath: join(stateDir, 'daemon', 'archctxd.sock') };
+      expect(singletonHostStateScoped(stateDir, host, [home])).toBe(true);
+      expect(singletonHostStateScoped(stateDir, { ...host, socketPath: join(home, 'archctxd.sock') }, [home])).toBe(false);
+      writeFileSync(join(home, 'archctxd.sock'), '');
+      expect(singletonHostStateScoped(stateDir, host, [home])).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

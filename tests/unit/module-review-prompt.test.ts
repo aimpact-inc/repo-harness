@@ -16,32 +16,13 @@ import { redactReviewInputText } from '../../src/core/board/redaction';
 import { containsSecret, replaceSecrets } from '../../src/core/security/secret-patterns';
 import { applyRedactionSpans } from '../../src/core/security/secret-text-utils';
 import { MODULE_DOC, MODULE_FLOW, MODULE_ID, MODULE_NODE, fixtureCommit, fixtureGit, fixtureWrite, fixtureYaml, moduleRepository, projectionCheckResult } from '../helpers/module-repository';
+import { assertLinearRedactionScaling } from '../helpers/redaction-scaling';
 
 // Fits the instructions and shard header while the fixtures still need several shards.
 const SHARD_BUDGET_BYTES = 2_560;
 const roots: string[] = [];
 function repo(options: Parameters<typeof moduleRepository>[0] = {}): string { const root = moduleRepository(options); roots.push(root); return root; }
 afterEach(() => { roots.splice(0).forEach(root => rmSync(root, { recursive: true, force: true })); });
-
-// A sample repeats calls over >= 5ms so timer quantization does not skew fast inputs.
-function timedCall(fn: () => void): number {
-  const start = performance.now();
-  let calls = 0;
-  do { fn(); calls++; } while (performance.now() - start < 5);
-  return (performance.now() - start) / calls;
-}
-
-// Load only slows runs down, so compare the fastest sample of each side across >= 3 pairs (up to 3s).
-function lowestScalingRatio(runSmall: () => void, runLarge: () => void): number {
-  const start = performance.now();
-  let fastestSmall = Infinity, fastestLarge = Infinity, ratio = Infinity;
-  for (let pairs = 1; pairs <= 3 || (ratio >= 8 && performance.now() - start < 3000); pairs++) {
-    fastestSmall = Math.min(fastestSmall, timedCall(runSmall));
-    fastestLarge = Math.min(fastestLarge, timedCall(runLarge));
-    ratio = fastestLarge / fastestSmall;
-  }
-  return ratio;
-}
 
 describe('committed module review prompt', () => {
   test('reads schema-valid facts, real flow evidence, section 3 and document metadata deterministically', () => {
@@ -312,16 +293,21 @@ test('narrowed secret rules preserve absent values', () => {
   expect(containsSecret('curl --url https://svc.example/ && git diff -u file.ts')).toBe(false);
   expect(containsSecret('https://svc.example/?access_key=fake%21access7')).toBe(true);
   expect(containsSecret('https://svc.example/?accessKey=fake%21access7')).toBe(true);
-  for (const stressInput of [
-    'PASSWORD' + '\n'.repeat(65536) + ' '.repeat(65536),
-    'PASSWORD="";'.repeat(10000),
-    'PASSWORD="";'.repeat(20000),
-    '//'.repeat(32768),
-    'curl ' + '-s '.repeat(20000),
+  for (const { label, fullCount, build } of [
+    { label: 'PASSWORD+newlines+spaces', fullCount: 65536, build: (n: number) => 'PASSWORD' + '\n'.repeat(n) + ' '.repeat(n) },
+    { label: 'empty-quoted-10k', fullCount: 10000, build: (n: number) => 'PASSWORD="";'.repeat(n) },
+    { label: 'empty-quoted-20k', fullCount: 20000, build: (n: number) => 'PASSWORD="";'.repeat(n) },
+    { label: 'double-slashes', fullCount: 32768, build: (n: number) => '//'.repeat(n) },
+    { label: 'curl-flags', fullCount: 20000, build: (n: number) => 'curl ' + '-s '.repeat(n) },
   ]) {
-    const start = performance.now();
+    const smallInput = build(Math.floor(fullCount / 4));
+    const stressInput = build(fullCount);
     expect(containsSecret(stressInput)).toBe(false);
-    expect(performance.now() - start).toBeLessThan(300);
+    assertLinearRedactionScaling(
+      `${label} [containsSecret]`,
+      () => { containsSecret(smallInput); },
+      () => { containsSecret(stressInput); },
+    );
   }
 });
 
@@ -378,7 +364,13 @@ test('each formerly quadratic secret rule stays linear from a 64 KiB to a 256 Ki
   // The pair stays far below 384 KiB: past a size that depends on the row (384 to 1024 KiB) the regex engine changes mode and the time steps up about 8 times, with no change in order.
   const small = makeRows(64 * 1024), medium = makeRows(256 * 1024);
   makeRows(1024 * 1024).forEach((row, index) => {
-    expect(lowestScalingRatio(() => exercise(small[index]!), () => exercise(medium[index]!))).toBeLessThan(8);
+    const smallRow = small[index]!, mediumRow = medium[index]!;
+    const redact = row.redact ?? replaceSecrets;
+    const smallText = smallRow.run + smallRow.sample, mediumText = mediumRow.run + mediumRow.sample;
+    assertLinearRedactionScaling(`row-${index} [containsSecret/bare]`, () => { containsSecret(smallRow.run); }, () => { containsSecret(mediumRow.run); });
+    assertLinearRedactionScaling(`row-${index} [redact/bare]`, () => { redact(smallRow.run); }, () => { redact(mediumRow.run); });
+    assertLinearRedactionScaling(`row-${index} [containsSecret/matched]`, () => { containsSecret(smallText); }, () => { containsSecret(mediumText); });
+    assertLinearRedactionScaling(`row-${index} [redact/matched]`, () => { redact(smallText); }, () => { redact(mediumText); });
     const result = exercise(row);
     expect(result.bare).toBe(false);
     expect(result.unchanged).toBe(true);
@@ -827,12 +819,16 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     expect(redactReviewInputText('default settings leave login enabled\npassword field is required')).toBe(
       'default settings leave login enabled\npassword field is required',
     );
-    const adversarial = `machine "example.invalid" ${'login "test" '.repeat(500)}note`;
-    const t0 = performance.now();
+    const buildAdversarial = (n: number) => `machine "example.invalid" ${'login "test" '.repeat(n)}note`;
+    const smallAdversarial = buildAdversarial(125);
+    const adversarial = buildAdversarial(500);
     const adversarialOut = redactReviewInputText(adversarial);
-    const elapsedMs = performance.now() - t0;
     expect(adversarialOut).toBe(adversarial);
-    expect(elapsedMs).toBeLessThan(100);
+    assertLinearRedactionScaling(
+      'netrc-quoted-login [redactReviewInputText]',
+      () => { redactReviewInputText(smallAdversarial); },
+      () => { redactReviewInputText(adversarial); },
+    );
   });
 
   test('redacts escaped quotes and blank-line wrapped .netrc passwords and avoids catastrophic emphasis parsing (#3861 R2-1/R2-2)', () => {
@@ -877,24 +873,39 @@ describe('offline review-input document and packet rendering (#3861)', () => {
       '```netrc\nmachine example.invalid\nlogin alice\npassword [REDACTED]\n```\nprose stays intact',
     );
 
-    const repeatedUnclosedFenced = '```netrc\nmachine example.invalid\nlogin alice\npassword "unclosed\n```\n'.repeat(500);
-    const tQuote0 = performance.now();
+    const buildRepeatedUnclosedFenced = (n: number) => '```netrc\nmachine example.invalid\nlogin alice\npassword "unclosed\n```\n'.repeat(n);
+    const smallRepeatedUnclosedFenced = buildRepeatedUnclosedFenced(125);
+    const repeatedUnclosedFenced = buildRepeatedUnclosedFenced(500);
     const repeatedUnclosedFencedOut = redactReviewInputText(repeatedUnclosedFenced);
-    expect(performance.now() - tQuote0).toBeLessThan(100);
     expect(repeatedUnclosedFencedOut).not.toContain('unclosed');
+    assertLinearRedactionScaling(
+      'netrc-repeated-unclosed-fenced [redactReviewInputText]',
+      () => { redactReviewInputText(smallRepeatedUnclosedFenced); },
+      () => { redactReviewInputText(repeatedUnclosedFenced); },
+    );
 
-    const longUnclosed = `\`\`\`netrc\nmachine example.invalid\nlogin alice\npassword "unclosed\n${'prose line without quotes\n'.repeat(500)}\`\`\`\nlater "quote" stays intact`;
-    const tLong0 = performance.now();
+    const buildLongUnclosed = (n: number) => `\`\`\`netrc\nmachine example.invalid\nlogin alice\npassword "unclosed\n${'prose line without quotes\n'.repeat(n)}\`\`\`\nlater "quote" stays intact`;
+    const smallLongUnclosed = buildLongUnclosed(125);
+    const longUnclosed = buildLongUnclosed(500);
     const longUnclosedOut = redactReviewInputText(longUnclosed);
-    expect(performance.now() - tLong0).toBeLessThan(100);
     expect(longUnclosedOut).not.toContain('unclosed');
     expect(longUnclosedOut).toContain('later "quote" stays intact');
+    assertLinearRedactionScaling(
+      'netrc-long-unclosed [redactReviewInputText]',
+      () => { redactReviewInputText(smallLongUnclosed); },
+      () => { redactReviewInputText(longUnclosed); },
+    );
 
-    const unfencedLongUnclosed = `machine example.invalid\nlogin alice\npassword "unclosed\n${'prose line without double quotes\n'.repeat(500)}`;
-    const tUnfenced0 = performance.now();
+    const buildUnfencedLongUnclosed = (n: number) => `machine example.invalid\nlogin alice\npassword "unclosed\n${'prose line without double quotes\n'.repeat(n)}`;
+    const smallUnfencedLongUnclosed = buildUnfencedLongUnclosed(125);
+    const unfencedLongUnclosed = buildUnfencedLongUnclosed(500);
     const unfencedLongUnclosedOut = redactReviewInputText(unfencedLongUnclosed);
-    expect(performance.now() - tUnfenced0).toBeLessThan(100);
     expect(unfencedLongUnclosedOut).toBe(`machine example.invalid\nlogin alice\npassword [REDACTED]\n${'prose line without double quotes\n'.repeat(500)}`);
+    assertLinearRedactionScaling(
+      'netrc-unfenced-long-unclosed [redactReviewInputText]',
+      () => { redactReviewInputText(smallUnfencedLongUnclosed); },
+      () => { redactReviewInputText(unfencedLongUnclosed); },
+    );
 
     // All 6 sibling `.netrc` redaction classes across fenced/unfenced, inline backticks, escaped newlines, fences inside multiline quotes, adjacent quoted values, and blockquotes (#3869 R1 P1).
     const siblingCases: readonly (readonly [string, string, string])[] = [
@@ -1698,14 +1709,23 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     }
 
     // 10-deep nested markdown fences hit MAX_NETRC_MARKDOWN_FENCE_DEPTH safely without runaway recursion.
-    const deepFenceOpen = Array.from({ length: 10 }, (_, idx) => `${'`'.repeat(14 - idx)}md`).join('\n');
-    const deepFenceClose = Array.from({ length: 10 }, (_, idx) => `${'`'.repeat(5 + idx)}`).join('\n');
-    const deepFenceDoc = `${deepFenceOpen}\nmachine deep.invalid\nlogin alice\npassword deep-sec\n${deepFenceClose}`;
-    const tDeepFence0 = performance.now();
+    const buildDeepFenceDoc = (depth: number) => {
+      const open = Array.from({ length: depth }, (_, idx) => `${'`'.repeat(depth + 4 - idx)}md`).join('\n');
+      const close = Array.from({ length: depth }, (_, idx) => `${'`'.repeat(5 + idx)}`).join('\n');
+      return `${open}\nmachine deep.invalid\nlogin alice\npassword deep-sec\n${close}`;
+    };
+    const deepFenceDoc = buildDeepFenceDoc(10);
     const deepFenceOut = redactReviewInputText(deepFenceDoc);
-    expect(performance.now() - tDeepFence0).toBeLessThan(100);
     expect(deepFenceOut).not.toContain('deep-sec');
     expect(deepFenceOut).toContain('password [REDACTED]');
+    // Nested fence byte length grows quadratically with depth, so depth 50 vs 100 is a ~3.5x input-size pair.
+    const smallDeepFenceDoc = buildDeepFenceDoc(50);
+    const largeDeepFenceDoc = buildDeepFenceDoc(100);
+    assertLinearRedactionScaling(
+      'netrc-deep-nested-fence [redactReviewInputText]',
+      () => { redactReviewInputText(smallDeepFenceDoc); },
+      () => { redactReviewInputText(largeDeepFenceDoc); },
+    );
 
     const f1PacketDoc = renderReviewInputDocument({
       pr: 3871,
@@ -1754,42 +1774,74 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     }
     expect(f1PacketDoc).toContain('prose-word');
 
-    // Stress tests proving strict O(n log n) / O(n) worst-case under 100ms each.
-    const tTilde0 = performance.now();
-    expect(redactReviewInputText('~~~foo\n'.repeat(500))).toBe('~~~foo\n'.repeat(500));
-    expect(performance.now() - tTilde0).toBeLessThan(100);
+    // Stress tests proving linear scaling on adversarial Markdown / `.netrc` payloads.
+    const smallTildeInput = '~~~foo\n'.repeat(125);
+    const tildeInput = '~~~foo\n'.repeat(500);
+    expect(redactReviewInputText(tildeInput)).toBe(tildeInput);
+    assertLinearRedactionScaling(
+      'netrc-tilde-lines [redactReviewInputText]',
+      () => { redactReviewInputText(smallTildeInput); },
+      () => { redactReviewInputText(tildeInput); },
+    );
 
-    const tUnfencedQuotes0 = performance.now();
-    const unfenced500Input = `machine ex.invalid\nlogin alice\npassword "unclosed-line\n${'login alice\npassword secret-pw\n'.repeat(500)}plain end\n`;
+    const buildUnfenced500Input = (n: number) => `machine ex.invalid\nlogin alice\npassword "unclosed-line\n${'login alice\npassword secret-pw\n'.repeat(n)}plain end\n`;
+    const smallUnfenced500Input = buildUnfenced500Input(125);
+    const unfenced500Input = buildUnfenced500Input(500);
     const unfenced500Out = redactReviewInputText(unfenced500Input);
-    expect(performance.now() - tUnfencedQuotes0).toBeLessThan(100);
     expect(unfenced500Out).not.toContain('unclosed-line');
     expect(unfenced500Out).not.toContain('secret-pw');
     expect(unfenced500Out).toContain('plain end\n');
+    assertLinearRedactionScaling(
+      'netrc-unfenced-repeated-passwords [redactReviewInputText]',
+      () => { redactReviewInputText(smallUnfenced500Input); },
+      () => { redactReviewInputText(unfenced500Input); },
+    );
 
-    const tDeepQuotes0 = performance.now();
-    const staircaseQuotes = `${Array.from({ length: 200 }, (_, d) => `${'> '.repeat(d + 1)}~~~tag\n`).join('')}plain end\n`;
+    // Triangular quote staircases grow quadratically in byte length, so n/2 vs n is a ~4x input-size pair.
+    const buildStaircaseQuotes = (n: number) => `${Array.from({ length: n }, (_, d) => `${'> '.repeat(d + 1)}~~~tag\n`).join('')}plain end\n`;
+    const smallStaircaseQuotes = buildStaircaseQuotes(100);
+    const staircaseQuotes = buildStaircaseQuotes(200);
     expect(redactReviewInputText(staircaseQuotes)).toBe(staircaseQuotes);
-    expect(performance.now() - tDeepQuotes0).toBeLessThan(100);
+    assertLinearRedactionScaling(
+      'netrc-staircase-quotes [redactReviewInputText]',
+      () => { redactReviewInputText(smallStaircaseQuotes); },
+      () => { redactReviewInputText(staircaseQuotes); },
+    );
 
-    const tBqUnclosed0 = performance.now();
-    const bqUnclosedOut = redactReviewInputText('> machine ex.invalid\n> login alice\n> password "unclosed-bq\nplain\n\n'.repeat(250));
-    expect(performance.now() - tBqUnclosed0).toBeLessThan(100);
+    const buildBqUnclosed = (n: number) => '> machine ex.invalid\n> login alice\n> password "unclosed-bq\nplain\n\n'.repeat(n);
+    const smallBqUnclosed = buildBqUnclosed(62);
+    const bqUnclosed = buildBqUnclosed(250);
+    const bqUnclosedOut = redactReviewInputText(bqUnclosed);
     expect(bqUnclosedOut).not.toContain('unclosed-bq');
+    assertLinearRedactionScaling(
+      'netrc-bq-unclosed [redactReviewInputText]',
+      () => { redactReviewInputText(smallBqUnclosed); },
+      () => { redactReviewInputText(bqUnclosed); },
+    );
 
-    const tToggledBq0 = performance.now();
-    const toggledInput = `> > machine ex.invalid\n> > password "unclosed-d2\n${'> depth1 line\nplain line\n> > depth2 line\n'.repeat(200)}\n\n> password secret-after-toggled\n`;
+    const buildToggledInput = (n: number) => `> > machine ex.invalid\n> > password "unclosed-d2\n${'> depth1 line\nplain line\n> > depth2 line\n'.repeat(n)}\n\n> password secret-after-toggled\n`;
+    const smallToggledInput = buildToggledInput(50);
+    const toggledInput = buildToggledInput(200);
     const toggledOut = redactReviewInputText(toggledInput);
-    expect(performance.now() - tToggledBq0).toBeLessThan(100);
     expect(toggledOut).not.toContain('unclosed-d2');
     expect(toggledOut).not.toContain('secret-after-toggled');
+    assertLinearRedactionScaling(
+      'netrc-toggled-bq [redactReviewInputText]',
+      () => { redactReviewInputText(smallToggledInput); },
+      () => { redactReviewInputText(toggledInput); },
+    );
 
-    const tDescendingBq0 = performance.now();
-    const descendingLazyChain = `${'> '.repeat(150)}password "u0\n${Array.from({ length: 149 }, (_, idx) => `${'> '.repeat(149 - idx)}continuation\n`).join('')}plain\n`;
+    const buildDescendingLazyChain = (n: number) => `${'> '.repeat(n)}password "u0\n${Array.from({ length: n - 1 }, (_, idx) => `${'> '.repeat(n - 1 - idx)}continuation\n`).join('')}plain\n`;
+    const smallDescendingLazyChain = buildDescendingLazyChain(75);
+    const descendingLazyChain = buildDescendingLazyChain(150);
     const descendingOut = redactReviewInputText(descendingLazyChain);
-    expect(performance.now() - tDescendingBq0).toBeLessThan(100);
     expect(descendingOut).not.toContain('u0');
     expect(descendingOut).toContain('plain\n');
+    assertLinearRedactionScaling(
+      'netrc-descending-lazy-chain [redactReviewInputText]',
+      () => { redactReviewInputText(smallDescendingLazyChain); },
+      () => { redactReviewInputText(descendingLazyChain); },
+    );
 
     const packetDoc = renderReviewInputDocument({
       pr: 44,
@@ -1841,8 +1893,8 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     expect(packetDoc).toContain('> password [REDACTED]\n> ```');
     expect(packetDoc).toContain('password [REDACTED]login bob');
 
-    const adversarialBody = [
-      `## ${'*a **b *c **d '.repeat(4400)}`,
+    const buildAdversarialBody = (n: number) => [
+      `## ${'*a **b *c **d '.repeat(n)}`,
       '',
       '## **Goal**',
       'Formatted goal body.',
@@ -1853,13 +1905,17 @@ describe('offline review-input document and packet rendering (#3861)', () => {
       '## Acceptance ##',
       '- Fast extraction item.',
     ].join('\n');
-    const t0 = performance.now();
+    const smallAdversarialBody = buildAdversarialBody(1100);
+    const adversarialBody = buildAdversarialBody(4400);
     const sections = extractIssueReviewSections(adversarialBody);
-    const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(500);
     expect(sections.Goal).toBe('Formatted goal body.');
     expect(sections.Do).toBe('- Do item.');
     expect(sections.Acceptance).toBe('- Fast extraction item.');
+    assertLinearRedactionScaling(
+      'emphasis-heading [extractIssueReviewSections]',
+      () => { extractIssueReviewSections(smallAdversarialBody); },
+      () => { extractIssueReviewSections(adversarialBody); },
+    );
 
     // PRRT_kwDORrcbFc6_bZtg (F5): deeply nested block containers and 2000-line staircases scale linearly and keep sections verbatim.
     const heavyIssueBody = (prefix: string) => [
@@ -1888,7 +1944,11 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     ] as const) {
       const smallBody = heavyIssueBody(smallPrefix);
       const largeBody = heavyIssueBody(largePrefix);
-      expect(lowestScalingRatio(() => extractIssueReviewSections(smallBody), () => extractIssueReviewSections(largeBody)), label).toBeLessThan(8);
+      assertLinearRedactionScaling(
+        `${label} [extractIssueReviewSections]`,
+        () => { extractIssueReviewSections(smallBody); },
+        () => { extractIssueReviewSections(largeBody); },
+      );
       const heavySections = extractIssueReviewSections(largeBody);
       expect(heavySections.Goal, label).toBe('Exact goal text.');
       expect(heavySections.Do, label).toBe('- Exact do text.');

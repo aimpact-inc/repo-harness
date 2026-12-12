@@ -11,8 +11,10 @@ import {
   BOARD_PULL_REQUEST_FILE_LIMIT,
   mergePrCandidateMeta,
   restAppOrigin,
+  type BoardForeignSubIssueV1,
   type BoardIssueDependencyV1,
   type BoardParentReadV1,
+  type BoardRepositoryReadV1,
   type BoardPullRequestCandidateMetaV1,
   type BoardPullRequestFileV1,
   type BoardPullRequestReadV1,
@@ -26,6 +28,7 @@ import {
   fail,
   int,
   issue,
+  issueMember,
   nodes,
   nullableStr,
   obj,
@@ -170,26 +173,65 @@ export interface GraphqlSubIssuePaginationNeed {
   readonly timeline_cursor: string | null;
 }
 
-/** Inspect one page of `PARENT_QUERY` and report which sub-issues have additional pages to follow. */
-export function subIssuePaginationNeeds(data: unknown, at: number, expectedRepository?: string): readonly GraphqlSubIssuePaginationNeed[] {
+/**
+ * Inspect one page of `PARENT_QUERY` and report which sub-issues have additional pages to follow.
+ * Without `homeRepository`, a sub-issue outside the page repository refuses the read. With it (a repository-qualified
+ * read), only sub-issues of `homeRepository` have board evidence to page.
+ */
+export function subIssuePaginationNeeds(data: unknown, at: number, homeRepository?: string): readonly GraphqlSubIssuePaginationNeed[] {
   const repo = obj(obj(data, `page ${at} data`).repository, `page ${at} repository`);
-  const repository = expectedRepository ?? repositoryName(repo, `page ${at} repository`);
+  const repository = homeRepository ?? repositoryName(repo, `page ${at} repository`);
   const subIssues = obj(parentIssueObj(data, `page ${at}`).subIssues, `page ${at} issue.subIssues`);
-  return nodes(subIssues, `page ${at} issue.subIssues`, null).map((entry, index) => {
+  return nodes(subIssues, `page ${at} issue.subIssues`, null).flatMap((entry, index) => {
     const label = `page ${at} subIssues[${index}]`;
     const node = obj(entry, label);
     const number = int(node.number, `${label}.number`);
     const childRepository = repositoryName(node.repository, `${label}.repository`);
     if (childRepository.toLowerCase() !== repository.toLowerCase()) {
+      if (homeRepository !== undefined) return [];
       fail(`sub-issue #${number} in ${childRepository} does not match repository ${repository}`);
     }
-    return {
+    return [{
       number,
       comments_cursor: previousCursor(obj(node.comments, `${label}.comments`), `${label}.comments`),
       blocked_by_cursor: nextCursor(obj(node.blockedBy, `${label}.blockedBy`), `${label}.blockedBy`),
       timeline_cursor: previousCursor(obj(node.timelineItems, `${label}.timelineItems`), `${label}.timelineItems`),
-    };
+    }];
   });
+}
+
+/** The board sub-issue numbers of one page of `PARENT_MEMBERS_QUERY`: the sub-issues of `homeRepository`. */
+export function subIssueMembersIn(data: unknown, at: number, homeRepository: string): readonly number[] {
+  const subIssues = obj(parentIssueObj(data, `page ${at}`).subIssues, `page ${at} issue.subIssues`);
+  return nodes(subIssues, `page ${at} issue.subIssues`, null).flatMap((entry, index) => {
+    const node = obj(entry, `page ${at} subIssues[${index}]`);
+    const repository = repositoryName(node.repository, `page ${at} subIssues[${index}].repository`);
+    return repository.toLowerCase() === homeRepository.toLowerCase() ? [int(node.number, `page ${at} subIssues[${index}].number`)] : [];
+  });
+}
+
+/**
+ * One page of `PARENT_MEMBERS_QUERY` with each board sub-issue replaced by its node from `subIssueEvidenceQuery` (`i<n>` aliases
+ * on `homeRepository`), so `decodeGraphqlParentRead` reads evidence for board sub-issues and membership for the others.
+ */
+export function withSubIssueEvidence(data: unknown, at: number, evidence: unknown, homeRepository: string): unknown {
+  const root = obj(data, `page ${at} data`);
+  const repo = obj(root.repository, `page ${at} repository`);
+  const parentIssue = obj(repo.issue, `page ${at} issue`);
+  const subIssues = obj(parentIssue.subIssues, `page ${at} issue.subIssues`);
+  const aliases = evidence === null ? {} : obj(obj(evidence, `page ${at} evidence data`).repository, `page ${at} evidence repository`);
+  const members = nodes(subIssues, `page ${at} issue.subIssues`, null).map((entry, index) => {
+    const label = `page ${at} subIssues[${index}]`;
+    const node = obj(entry, label);
+    if (repositoryName(node.repository, `${label}.repository`).toLowerCase() !== homeRepository.toLowerCase()) return node;
+    const number = int(node.number, `${label}.number`);
+    const full = obj(aliases[`i${number}`], `${label} evidence`);
+    if (full.number !== number || repositoryName(full.repository, `${label} evidence.repository`).toLowerCase() !== homeRepository.toLowerCase()) {
+      fail(`${label} evidence names another issue`);
+    }
+    return full;
+  });
+  return { ...root, repository: { ...repo, issue: { ...parentIssue, subIssues: { ...subIssues, nodes: members } } } };
 }
 
 function decodeTimelineCandidateMeta(items: readonly unknown[], repository: string, label: string): readonly BoardPullRequestCandidateMetaV1[] {
@@ -226,7 +268,13 @@ export interface DecodeGraphqlParentReadInput {
   readonly subIssueExtraComments?: ReadonlyMap<number, readonly unknown[]>;
   readonly subIssueExtraBlockedBy?: ReadonlyMap<number, readonly unknown[]>;
   readonly subIssueExtraTimelines?: ReadonlyMap<number, readonly unknown[]>;
+  /** The repository of the parent issue. */
   readonly expectedRepository?: string;
+  /**
+   * The board repository of a repository-qualified read, which keeps sub-issues of other repositories.
+   * Without it, the parent repository is the board repository and such a sub-issue refuses the read.
+   */
+  readonly home?: BoardRepositoryReadV1;
 }
 
 export interface DecodedGraphqlParentRead {
@@ -239,7 +287,8 @@ export interface DecodedGraphqlParentRead {
 export function decodeGraphqlParentRead(input: DecodeGraphqlParentReadInput): DecodedGraphqlParentRead {
   if (input.pages.length === 0) fail('the parent read has no page');
   const meta = decodeGraphqlParentPageMeta(input.pages[0], input.expectedRepository);
-  const repository = meta.name_with_owner;
+  const parentRepository = meta.name_with_owner;
+  const repository = input.home?.name_with_owner ?? parentRepository;
   const root = obj(input.pages[0], 'data');
   const parentNode = obj(obj(root.repository, 'repository').issue, 'issue');
 
@@ -254,11 +303,12 @@ export function decodeGraphqlParentRead(input: DecodeGraphqlParentReadInput): De
   const bodies = new Map<number, string>();
   const candidateMeta = new Map<number, BoardPullRequestCandidateMetaV1>();
   const subIssues: BoardSubIssueReadV1[] = [];
+  const foreign = new Map<string, BoardForeignSubIssueV1>();
 
   for (let at = 0; at < input.pages.length; at += 1) {
     const page = input.pages[at];
     const pageRepo = obj(obj(page, `page ${at} data`).repository, `page ${at} repository`);
-    if (pageRepo.nameWithOwner !== repository || obj(pageRepo.issue, `page ${at} issue`).number !== meta.parent_number) {
+    if (pageRepo.nameWithOwner !== parentRepository || obj(pageRepo.issue, `page ${at} issue`).number !== meta.parent_number) {
       fail(`page ${at} names another repository or parent`);
     }
     if ((parentSubIssuesNextCursor(page, at) !== null) !== (at < input.pages.length - 1)) {
@@ -268,11 +318,16 @@ export function decodeGraphqlParentRead(input: DecodeGraphqlParentReadInput): De
     for (const [index, entry] of nodes(pageSubIssues, `page ${at} issue.subIssues`, null).entries()) {
       const label = `page ${at} subIssues[${index}]`;
       const node = obj(entry, label);
-      const base = issue(node, label);
       const childRepository = repositoryName(node.repository, `${label}.repository`);
       if (childRepository.toLowerCase() !== repository.toLowerCase()) {
-        fail(`sub-issue #${base.number} in ${childRepository} does not match repository ${repository}`);
+        const member = issueMember(node, label);
+        if (input.home === undefined) fail(`sub-issue #${member.number} in ${childRepository} does not match repository ${repository}`);
+        const key = `${childRepository.toLowerCase()}#${member.number}`;
+        if (foreign.has(key)) fail(`sub-issue ${childRepository}#${member.number} is on more than one page`);
+        foreign.set(key, Object.freeze({ repository: childRepository, ...member }));
+        continue;
       }
+      const base = issue(node, label);
       if (bodies.has(base.number)) fail(`sub-issue #${base.number} is on more than one page`);
       bodies.set(base.number, node.body === null || node.body === undefined ? '' : str(node.body, `${label}.body`));
 
@@ -354,17 +409,20 @@ export function decodeGraphqlParentRead(input: DecodeGraphqlParentReadInput): De
   }));
 
   const parent: BoardParentReadV1 = Object.freeze({
-    repository: Object.freeze({
+    repository: input.home ?? Object.freeze({
       database_id: meta.database_id,
       name_with_owner: repository,
       default_branch: meta.default_branch,
     }),
+    ...(parentRepository.toLowerCase() === repository.toLowerCase() ? {} : { parent_repository: parentRepository }),
     parent: Object.freeze({ ...issue(parentNode, 'issue'), comments: parentComments }),
     sub_issues: Object.freeze(subIssues),
+    ...(foreign.size === 0 ? {} : { foreign_sub_issues: Object.freeze([...foreign.values()]) }),
     repair_candidates: repairs,
   });
 
-  return { parent, bodies, candidate_meta: candidateMeta, repository_node_id: meta.node_id };
+  // `meta` describes the parent repository; the caller owns the node id of a separate home repository.
+  return { parent, bodies, candidate_meta: candidateMeta, repository_node_id: input.home === undefined ? meta.node_id : null };
 }
 
 function pullRequestState(value: unknown, label: string): BoardPullRequestReadV1['state'] {

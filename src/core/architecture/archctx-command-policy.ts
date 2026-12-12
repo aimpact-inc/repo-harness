@@ -6,7 +6,7 @@ type CommandDisposition = {
 const passCommands = [
   'capabilities', 'init', 'index', 'validate', 'check', 'model', 'context', 'status', 'repo', 'landscape', 'explore', 'prepare',
   'practices', 'checkpoint', 'plan', 'apply', 'hash', 'review', 'complete', 'manifest', 'doctor', 'paths', 'export',
-  'resolve', 'impact', 'history', 'flows', 'state-machines', 'deps', 'constraints', 'docs',
+  'resolve', 'impact', 'history', 'flows', 'state-machines', 'deps', 'constraints', 'docs', 'daemon',
 ] as const;
 
 const owned = (use: string): CommandDisposition => ({ disposition: 'owned', use });

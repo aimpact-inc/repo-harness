@@ -2,6 +2,7 @@ import type { ArchitectureDebtDeltaReportV1, ArchitectureDebtItemV1, Architectur
 import { ArchctxClientError } from '../../core/architecture/projection';
 import type { ArchctxProviderOptions } from '../../core/architecture/contracts';
 import { completeArchitectureDebt, readArchitectureDebtDelta } from '../../effects/architecture/archctx-provider';
+import { readArchitectureContractDrift } from '../../effects/architecture/architecture-read';
 import { gitSpawnSync } from '../../effects/git/runner';
 
 export interface ArchitectureDebtOutputV1 {
@@ -48,9 +49,24 @@ function resolveCommit(repoRoot: string, ref: string): string {
 }
 
 /** `rh arch debt` loads this module only after the architecture selection check. */
-export function runArchitectureDebtCommand(options: { json?: boolean; base?: string }): void {
+export function runArchitectureDebtCommand(options: { json?: boolean; base?: string; delta?: boolean }): void {
   try {
-    const output = architectureDebtReport(git(process.cwd(), ['rev-parse', '--show-toplevel']), options.base);
+    const repoRoot = git(process.cwd(), ['rev-parse', '--show-toplevel']);
+    if (options.delta) {
+      const packet = readArchitectureContractDrift(repoRoot, { baseRef: options.base });
+      if (options.json) {
+        process.stdout.write(`${JSON.stringify(packet, null, 2)}\n`);
+      } else {
+        const lines = [
+          `contract drift [${packet.light.toUpperCase()}] (${packet.blockers.length} blockers, ${packet.advisories.length} advisories, ${packet.provenance.filesEvaluated} files evaluated)`,
+          ...packet.blockers.map(item => `  [BLOCKER] ${item.id} (${item.kind}) ${item.diffAttribution.file}: ${item.humanSummary}`),
+          ...packet.advisories.map(item => `  [ADVISORY] ${item.id} (${item.kind}) ${item.diffAttribution.file}: ${item.humanSummary}`),
+        ];
+        process.stdout.write(`${lines.join('\n')}\n`);
+      }
+      return;
+    }
+    const output = architectureDebtReport(repoRoot, options.base);
     process.stdout.write(options.json ? `${JSON.stringify(output, null, 2)}\n` : architectureDebtSummary(output));
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);

@@ -16,6 +16,7 @@
       "mdast-util-from-markdown": ["../node_modules/mdast-util-from-markdown/index.d.ts"],
       "crypto": ["./contracts/shims/crypto.ts"],
       "node:crypto": ["./contracts/shims/crypto.ts"],
+      "node:path": ["./contracts/shims/path.ts"],
       "node:util/types": ["./contracts/shims/util-types.ts"],
       "*": ["./.nsh/types/*.d.ts"]
     }

@@ -41,6 +41,7 @@
       "mdast-util-from-markdown": "./node_modules/mdast-util-from-markdown/index.js",
       "crypto": "./app/contracts/shims/crypto.ts",
       "node:crypto": "./app/contracts/shims/crypto.ts",
+      "node:path": "./app/contracts/shims/path.ts",
       "node:util/types": "./app/contracts/shims/util-types.ts"
     }
   },

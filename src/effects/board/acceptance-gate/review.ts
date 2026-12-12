@@ -29,6 +29,7 @@ import {
   type ReviewTextReadV1,
 } from '../../../core/board/acceptance-gate/review-input';
 import type { BoardCommentPageV1 } from '../../../core/board/source';
+import { formatIssueRef } from '../../../core/board/github-repository';
 import { errorMessage } from '../../../core/evidence/error-message';
 import { isRecord } from '../../../core/evidence/is-record';
 import { readRestReviewThreads, readReviewRows } from '../../publication/merge-readiness-reviews';
@@ -110,7 +111,7 @@ export type ReviewPortOverrides = Partial<Pick<
   | 'piStartup'
 >> & { readonly probeSeatPool?: typeof collectSeatPoolProbes };
 
-export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'parent' | 'host' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now'> {
+export interface ReviewInput extends Pick<BoardCollectInput, 'repo_root' | 'parent' | 'parent_repository' | 'host' | 'gh_bin' | 'timeout_ms' | 'gh_runner' | 'readiness' | 'archctx' | 'now'> {
   readonly launch: ReviewLaunch;
   /** Plan only: no marker, no seat. */
   readonly dry_run: boolean;
@@ -821,7 +822,7 @@ async function runReviewLocked(
   env: NodeJS.ProcessEnv,
 ): Promise<ReviewResultV1> {
   if (input.pr !== undefined && !board.pull_requests.some(pr => pr.number === input.pr)) {
-    throw new BoardCollectError(`#${input.pr} is not a pull request of #${input.parent}`);
+    throw new BoardCollectError(`#${input.pr} is not a pull request of ${formatIssueRef({ repository: input.parent_repository ?? null, number: input.parent })}`);
   }
   const open = board.pull_requests.filter(pr => (input.pr === undefined || pr.number === input.pr) && reviewGateSkip(board, pr) === null);
   const comments = new Map(open.map(pr => [pr.number, readIssueComments(input, '{owner}/{repo}', pr.number)]));
@@ -891,6 +892,7 @@ export async function runReview(input: ReviewInput): Promise<ReviewResultV1> {
     const board = collectBoard({
       repo_root: input.repo_root,
       parent: input.parent,
+      ...(input.parent_repository === undefined ? {} : { parent_repository: input.parent_repository }),
       host: input.host,
       ...(input.env === undefined ? {} : { env: input.env }),
       ...(input.gh_bin === undefined ? {} : { gh_bin: input.gh_bin }),

@@ -16,6 +16,7 @@ import { notifyConfigPath, notifyDeliveriesPath, notifyInstallRecordPath } from 
 import { createNotifyRelay, postNotifyEvent, postNotifyEventDetailed, runNotifyRelay } from '../../src/effects/terminal/notify-relay';
 import { encodeOsc7577Clear, encodeOsc7577Register } from '../../src/core/terminal/osc7577';
 import type { Osc7577Stdout } from '../../src/effects/terminal/osc7577';
+import { assertLinearRedactionScaling } from '../helpers/redaction-scaling';
 import { tmpWorkspace } from '../helpers/repo-fixture';
 
 const ROOT = join(import.meta.dir, '../..');
@@ -986,35 +987,67 @@ describe('notify relay', () => {
         mkdirSync(join(webhookOnlyHome, 'herdr'), { recursive: true, mode: 0o700 });
         writeFileSync(notifyConfigPath(linearEnv), `WEBHOOK_URL='https://bot.example/routine'\nWEBHOOK_KEY='linear-key'\n`, { mode: 0o600 });
         const okSend = (async () => new Response('{"ok":true}', { status: 200 })) as unknown as typeof fetch;
-        for (const payload of [
-          '-'.repeat(65536),
-          'a'.repeat(65536),
-          '_'.repeat(65536),
-          '*'.repeat(65536),
-          '~'.repeat(65536),
-          '"'.repeat(65536),
-          '`'.repeat(65536),
-          'PASSWORD' + '*'.repeat(65536),
-          '*PASSWORD' + '*'.repeat(65536),
-          'PASSWORD' + '\n'.repeat(65536) + ' '.repeat(65536),
-          'PASSWORD="";'.repeat(10000),
-          'PASSWORD="";'.repeat(20000),
-          '//'.repeat(32768),
-          'curl ' + '-s '.repeat(20000),
-          'curl ' + '"a" '.repeat(16384),
-          'curl -H "' + 'a'.repeat(65536),
-          'curl ' + 'foo:\\"bar '.repeat(6554),
-          "curl -s 'unclosed\n".repeat(4000),
-          'Cookie: [REDACTED]\n'.repeat(3200),
-          'Cookie:' + ' '.repeat(65536),
-          '*a '.repeat(20000),
-          'https://example.com/?' + 'a_'.repeat(20000),
+        const noSend = (() => {
+          throw new Error('delivery must stay outside the synchronous redaction timer');
+        }) as unknown as typeof fetch;
+        const ciQuotedOpts = { caseInsensitiveKeys: true, allowQuotedKeys: true } as const;
+        const proseOpts = { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true } as const;
+        // Exercise postNotifyEventDetailed's synchronous pre-await redaction pipeline
+        // (exact-secret replacement, replaceSecrets, bare-userinfo URL scrubbing, prose
+        // assignment redaction, and high-entropy stage) with webhook delivery skipped.
+        const runNotifyRedactorSync = (input: string) => {
+          let syncRedactionCompleted = false;
+          void postNotifyEventDetailed(linearEnv, {
+            repository: 'repo-harness',
+            kind: 'owner.digest',
+            data: { slot: '2026-12-03@18:00', item_count: 1, text: input },
+            get text() {
+              syncRedactionCompleted = true;
+              return input;
+            },
+            skip_channels: ['webhook'],
+          }, noSend);
+          if (!syncRedactionCompleted) {
+            throw new Error('postNotifyEventDetailed redaction did not finish synchronously before delivery');
+          }
+        };
+        for (const { label, fullCount, build } of [
+          { label: 'dashes', fullCount: 65536, build: (n: number) => '-'.repeat(n) },
+          { label: 'letters', fullCount: 65536, build: (n: number) => 'a'.repeat(n) },
+          { label: 'underscores', fullCount: 65536, build: (n: number) => '_'.repeat(n) },
+          { label: 'asterisks', fullCount: 65536, build: (n: number) => '*'.repeat(n) },
+          { label: 'tildes', fullCount: 65536, build: (n: number) => '~'.repeat(n) },
+          { label: 'double-quotes', fullCount: 65536, build: (n: number) => '"'.repeat(n) },
+          { label: 'backticks', fullCount: 65536, build: (n: number) => '`'.repeat(n) },
+          { label: 'PASSWORD+asterisks', fullCount: 65536, build: (n: number) => 'PASSWORD' + '*'.repeat(n) },
+          { label: '*PASSWORD+asterisks', fullCount: 65536, build: (n: number) => '*PASSWORD' + '*'.repeat(n) },
+          { label: 'PASSWORD+newlines+spaces', fullCount: 65536, build: (n: number) => 'PASSWORD' + '\n'.repeat(n) + ' '.repeat(n) },
+          { label: 'empty-quoted-10k', fullCount: 10000, build: (n: number) => 'PASSWORD="";'.repeat(n) },
+          { label: 'empty-quoted-20k', fullCount: 20000, build: (n: number) => 'PASSWORD="";'.repeat(n) },
+          { label: 'double-slashes', fullCount: 32768, build: (n: number) => '//'.repeat(n) },
+          { label: 'curl-flags', fullCount: 20000, build: (n: number) => 'curl ' + '-s '.repeat(n) },
+          { label: 'curl-quoted-args', fullCount: 16384, build: (n: number) => 'curl ' + '"a" '.repeat(n) },
+          { label: 'curl-unclosed-header', fullCount: 65536, build: (n: number) => 'curl -H "' + 'a'.repeat(n) },
+          { label: 'curl-escaped-quotes', fullCount: 6554, build: (n: number) => 'curl ' + 'foo:\\"bar '.repeat(n) },
+          { label: 'curl-unclosed-single-quotes', fullCount: 4000, build: (n: number) => "curl -s 'unclosed\n".repeat(n) },
+          { label: 'cookie-redacted', fullCount: 3200, build: (n: number) => 'Cookie: [REDACTED]\n'.repeat(n) },
+          { label: 'cookie-spaces', fullCount: 65536, build: (n: number) => 'Cookie:' + ' '.repeat(n) },
+          { label: 'asterisk-words', fullCount: 20000, build: (n: number) => '*a '.repeat(n) },
+          { label: 'url-query-underscores', fullCount: 20000, build: (n: number) => 'https://example.com/?' + 'a_'.repeat(n) },
         ]) {
-          const t0 = performance.now();
+          const smallPayload = build(Math.floor(fullCount / 4));
+          const payload = build(fullCount);
           expect(containsSecret(payload)).toBe(false);
           expect(redactSecretAssignments(payload)).toBe(payload);
-          expect(redactSecretAssignments(payload, { caseInsensitiveKeys: true, allowQuotedKeys: true })).toBe(payload);
-          expect(redactSecretAssignments(payload, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true })).toBe(payload);
+          expect(redactSecretAssignments(payload, ciQuotedOpts)).toBe(payload);
+          expect(redactSecretAssignments(payload, proseOpts)).toBe(payload);
+          expect(replaceSecrets(payload)).toBe(payload);
+          assertLinearRedactionScaling(`${label} [containsSecret]`, () => { containsSecret(smallPayload); }, () => { containsSecret(payload); });
+          assertLinearRedactionScaling(`${label} [redactSecretAssignments/default]`, () => { redactSecretAssignments(smallPayload); }, () => { redactSecretAssignments(payload); });
+          assertLinearRedactionScaling(`${label} [redactSecretAssignments/ci-quoted]`, () => { redactSecretAssignments(smallPayload, ciQuotedOpts); }, () => { redactSecretAssignments(payload, ciQuotedOpts); });
+          assertLinearRedactionScaling(`${label} [redactSecretAssignments/prose]`, () => { redactSecretAssignments(smallPayload, proseOpts); }, () => { redactSecretAssignments(payload, proseOpts); });
+          assertLinearRedactionScaling(`${label} [replaceSecrets]`, () => { replaceSecrets(smallPayload); }, () => { replaceSecrets(payload); });
+          assertLinearRedactionScaling(`${label} [notify-redactor]`, () => { runNotifyRedactorSync(smallPayload); }, () => { runNotifyRedactorSync(payload); });
           const linearRes = await postNotifyEventDetailed(linearEnv, {
             repository: 'repo-harness',
             kind: 'owner.digest',
@@ -1022,43 +1055,62 @@ describe('notify relay', () => {
             text: payload,
           }, okSend);
           expect(linearRes.status).toBe('sent');
-          expect(performance.now() - t0).toBeLessThan(300);
         }
         const pairedMultilineQuotes = 'PASSWORD="a\nb"\n'.repeat(5000);
-        const tPaired = performance.now();
-        expect(redactSecretAssignments(pairedMultilineQuotes, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        const smallPairedMultilineQuotes = 'PASSWORD="a\nb"\n'.repeat(1250);
+        expect(redactSecretAssignments(pairedMultilineQuotes, proseOpts))
           .toBe('PASSWORD=[REDACTED]\n'.repeat(5000));
-        expect(performance.now() - tPaired).toBeLessThan(300);
+        assertLinearRedactionScaling(
+          'paired-multiline-quotes',
+          () => { redactSecretAssignments(smallPairedMultilineQuotes, proseOpts); },
+          () => { redactSecretAssignments(pairedMultilineQuotes, proseOpts); },
+        );
         const interleavedMultilineQuotes = 'PASSWORD="a\n'.repeat(10000);
-        const tInterleaved = performance.now();
-        expect(redactSecretAssignments(interleavedMultilineQuotes, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        const smallInterleavedMultilineQuotes = 'PASSWORD="a\n'.repeat(2500);
+        expect(redactSecretAssignments(interleavedMultilineQuotes, proseOpts))
           .toBe('PASSWORD=[REDACTED]\n');
-        expect(performance.now() - tInterleaved).toBeLessThan(300);
+        assertLinearRedactionScaling(
+          'interleaved-multiline-quotes',
+          () => { redactSecretAssignments(smallInterleavedMultilineQuotes, proseOpts); },
+          () => { redactSecretAssignments(interleavedMultilineQuotes, proseOpts); },
+        );
         const unclosedQuote = 'PASSWORD="unclosed\n' + 'visible=ok\n'.repeat(5000);
-        const tUnclosed = performance.now();
-        expect(redactSecretAssignments(unclosedQuote, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true }))
+        const smallUnclosedQuote = 'PASSWORD="unclosed\n' + 'visible=ok\n'.repeat(1250);
+        expect(redactSecretAssignments(unclosedQuote, proseOpts))
           .toBe('PASSWORD=[REDACTED]\n' + 'visible=ok\n'.repeat(5000));
-        expect(performance.now() - tUnclosed).toBeLessThan(300);
-        for (const largeProse of [
-          'password: |-\n'.repeat(10000),
-          'PASSWORD="\n   Recommendation: none\n'.repeat(5000),
-          'password: ' + '&'.repeat(65536),
-          'password: ' + '!'.repeat(65536),
-          'password: &a !!str |-\n'.repeat(3200),
-          'password: &a\n'.repeat(5200),
-          'PASSWORD=' + 'a\\\n'.repeat(16384),
-          'PASSWORD="a" "b\n' + 'visible=ok\n'.repeat(5000),
-          'PASSWORD="a" x; '.repeat(4096),
-          'Cookie: [REDACTED] '.repeat(3200),
+        assertLinearRedactionScaling(
+          'unclosed-quote',
+          () => { redactSecretAssignments(smallUnclosedQuote, proseOpts); },
+          () => { redactSecretAssignments(unclosedQuote, proseOpts); },
+        );
+        for (const { label, fullCount, build } of [
+          { label: 'yaml-block-headers', fullCount: 10000, build: (n: number) => 'password: |-\n'.repeat(n) },
+          { label: 'prose-recommendation-boundary', fullCount: 5000, build: (n: number) => 'PASSWORD="\n   Recommendation: none\n'.repeat(n) },
+          { label: 'yaml-anchors', fullCount: 65536, build: (n: number) => 'password: ' + '&'.repeat(n) },
+          { label: 'yaml-tags', fullCount: 65536, build: (n: number) => 'password: ' + '!'.repeat(n) },
+          { label: 'yaml-anchor-tag-blocks', fullCount: 3200, build: (n: number) => 'password: &a !!str |-\n'.repeat(n) },
+          { label: 'yaml-anchor-lines', fullCount: 5200, build: (n: number) => 'password: &a\n'.repeat(n) },
+          { label: 'backslash-continuations', fullCount: 16384, build: (n: number) => 'PASSWORD=' + 'a\\\n'.repeat(n) },
+          { label: 'second-unclosed-quote', fullCount: 5000, build: (n: number) => 'PASSWORD="a" "b\n' + 'visible=ok\n'.repeat(n) },
+          { label: 'quoted-semicolons', fullCount: 4096, build: (n: number) => 'PASSWORD="a" x; '.repeat(n) },
+          { label: 'cookie-redacted-spaces', fullCount: 3200, build: (n: number) => 'Cookie: [REDACTED] '.repeat(n) },
         ]) {
-          const tLarge = performance.now();
-          redactSecretAssignments(largeProse, { caseInsensitiveKeys: true, allowQuotedKeys: true, notificationProse: true });
-          expect(performance.now() - tLarge).toBeLessThan(300);
+          const smallLargeProse = build(Math.floor(fullCount / 4));
+          const largeProse = build(fullCount);
+          assertLinearRedactionScaling(
+            label,
+            () => { redactSecretAssignments(smallLargeProse, proseOpts); },
+            () => { redactSecretAssignments(largeProse, proseOpts); },
+          );
         }
         const curlBackslashStress = 'curl --user ' + 'a\\\n'.repeat(16384) + 'end https://svc.example/';
-        const tCurlCont = performance.now();
+        const smallCurlBackslashStress = 'curl --user ' + 'a\\\n'.repeat(4096) + 'end https://svc.example/';
         expect(replaceSecrets(curlBackslashStress)).toBe('curl --user [REDACTED] https://svc.example/');
-        expect(performance.now() - tCurlCont).toBeLessThan(300);
+        assertLinearRedactionScaling(
+          'curl-backslash-continuation',
+          () => { replaceSecrets(smallCurlBackslashStress); },
+          () => { replaceSecrets(curlBackslashStress); },
+        );
       } finally {
         rmSync(webhookOnlyHome, { recursive: true, force: true });
       }
@@ -1478,34 +1530,42 @@ describe('notify relay', () => {
     expect(urlSubstOut).not.toContain('https://example.invalid/value');
     expect(urlSubstOut).toContain('## Acceptance\nVerify.');
 
-    // 7. Linear O(N) timing guards on 64 KiB adversarial payloads (including 10,900 same-line operands after an in-loop multiline paren and fenced unclosed constructs).
-    for (const stress of [
-      'curl $(' .repeat(4000),
-      'curl -s $(\n'.repeat(4000),
-      'curl $(\n'.repeat(8000) + ')'.repeat(8000),
-      'PASSWORD=(\n'.repeat(4000),
-      'PASSWORD="""\n'.repeat(4000),
-      'A\\\n'.repeat(16000) + 'B=1',
-      'API_TOKEN=`<!-- x '.repeat(4000) + '\n   Recommendation: ok\n-->',
-      '`PASSWORD=`<!-- \n'.repeat(4000) + '-->',
-      `${'a.'.repeat(2000)}x\n${'PASSWORD=""\n'.repeat(4000)}`,
-      `PASSWORD=${' '.repeat(60000)}`,
-      `curl $(echo x) -d 'curl --user u:p https://a'\n`.repeat(2000),
-      `PASSWORD = "x" + (\n  "a"\n) ${'+ "b" '.repeat(10900).trimEnd()}`,
-      `\`\`\`python\n${'PASSWORD = (\n'.repeat(4000)}\`\`\`\n)`,
-      `\`\`\`sh\n${'curl --user $(\n'.repeat(4000)}\`\`\`\n)`,
-      `${'```sh\ncurl --user $(\n```\n'.repeat(2000)})`,
-      '``PASSWORD=`` '.repeat(4000) + 'curl --user u:p https://x',
-      'curl a '.repeat(4000),
-      'PASSWORD=`a${'.repeat(4000),
-      'os.environ["PASSWORD"]="";'.repeat(2000),
-      '<!-- x --> PASSWORD=a; '.repeat(2000),
-      '`PASSWORD=""` '.repeat(4000),
+    // 7. Linear O(N) scaling guards on 64 KiB adversarial payloads (including 10,900 same-line operands after an in-loop multiline paren and fenced unclosed constructs).
+    for (const { label, fullCount, build } of [
+      { label: 'curl-unclosed-subst', fullCount: 4000, build: (n: number) => 'curl $('.repeat(n) },
+      { label: 'curl-multiline-subst', fullCount: 4000, build: (n: number) => 'curl -s $(\n'.repeat(n) },
+      { label: 'curl-nested-subst', fullCount: 8000, build: (n: number) => 'curl $(\n'.repeat(n) + ')'.repeat(n) },
+      { label: 'unclosed-paren-assign', fullCount: 4000, build: (n: number) => 'PASSWORD=(\n'.repeat(n) },
+      { label: 'unclosed-triple-quote', fullCount: 4000, build: (n: number) => 'PASSWORD="""\n'.repeat(n) },
+      { label: 'split-key-continuations', fullCount: 16000, build: (n: number) => 'A\\\n'.repeat(n) + 'B=1' },
+      { label: 'inline-code-html-comment', fullCount: 4000, build: (n: number) => 'API_TOKEN=`<!-- x '.repeat(n) + '\n   Recommendation: ok\n-->' },
+      { label: 'backtick-key-html-comment', fullCount: 4000, build: (n: number) => '`PASSWORD=`<!-- \n'.repeat(n) + '-->' },
+      { label: 'dotted-prefix-empty-assign', fullCount: 2000, build: (n: number) => `${'a.'.repeat(n)}x\n${'PASSWORD=""\n'.repeat(n * 2)}` },
+      { label: 'trailing-spaces-assign', fullCount: 60000, build: (n: number) => `PASSWORD=${' '.repeat(n)}` },
+      { label: 'curl-subst-and-quoted-curl', fullCount: 2000, build: (n: number) => `curl $(echo x) -d 'curl --user u:p https://a'\n`.repeat(n) },
+      { label: 'chained-plus-operands', fullCount: 10900, build: (n: number) => `PASSWORD = "x" + (\n  "a"\n) ${'+ "b" '.repeat(n).trimEnd()}` },
+      { label: 'fenced-python-unclosed-paren', fullCount: 4000, build: (n: number) => `\`\`\`python\n${'PASSWORD = (\n'.repeat(n)}\`\`\`\n)` },
+      { label: 'fenced-sh-unclosed-curl-subst', fullCount: 4000, build: (n: number) => `\`\`\`sh\n${'curl --user $(\n'.repeat(n)}\`\`\`\n)` },
+      { label: 'repeated-fenced-curl-subst', fullCount: 2000, build: (n: number) => `${'```sh\ncurl --user $(\n```\n'.repeat(n)})` },
+      { label: 'double-backtick-empty-assign', fullCount: 4000, build: (n: number) => '``PASSWORD=`` '.repeat(n) + 'curl --user u:p https://x' },
+      { label: 'curl-plain-words', fullCount: 4000, build: (n: number) => 'curl a '.repeat(n) },
+      { label: 'unclosed-template-expr', fullCount: 4000, build: (n: number) => 'PASSWORD=`a${'.repeat(n) },
+      { label: 'env-subscript-empty', fullCount: 2000, build: (n: number) => 'os.environ["PASSWORD"]="";'.repeat(n) },
+      { label: 'html-comment-assign', fullCount: 2000, build: (n: number) => '<!-- x --> PASSWORD=a; '.repeat(n) },
+      { label: 'inline-code-empty-assign', fullCount: 4000, build: (n: number) => '`PASSWORD=""` '.repeat(n) },
     ]) {
-      const t0 = performance.now();
-      redactSecretAssignments(stress, prose);
-      replaceSecrets(stress);
-      expect(performance.now() - t0).toBeLessThan(300);
+      const smallStress = build(Math.floor(fullCount / 4));
+      const stress = build(fullCount);
+      assertLinearRedactionScaling(
+        `${label} [redactSecretAssignments/prose]`,
+        () => { redactSecretAssignments(smallStress, prose); },
+        () => { redactSecretAssignments(stress, prose); },
+      );
+      assertLinearRedactionScaling(
+        `${label} [replaceSecrets]`,
+        () => { replaceSecrets(smallStress); },
+        () => { replaceSecrets(stress); },
+      );
     }
   });
 

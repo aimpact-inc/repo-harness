@@ -1,6 +1,6 @@
 # runtime-harness/global-runtime-reconciliation 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:a2e6ba894d6510d8f2ceda2ceaf119b50ec55660aa75099e8f718b48e2a25f5d" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:9026e75afcaba169da74e5d52042c63861f94d63aa951be5e40d33dbb35c604b" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.global-runtime-reconciliation`(kind `capability`)
 > **Matched Prefixes**:`package.json`、`bun.lock`、`scripts/check-managed-runtime.ts`、`scripts/sync-codex-installed-copies.sh`、`assets/reference-configs/external-tooling.md`、`docs/reference-configs/external-tooling.md`、`docs/reference-configs/install-profiles.md`、`src/effects/upgrade/**`、`src/effects/runtime/node-candidates.ts`、`src/effects/runtime/protected-helper-platform.ts`、`src/effects/skill-tree-integrity.ts`、`src/effects/configuration/**`、`src/core/release/**`、`src/effects/release/**`、`scripts/check-npm-release.sh`、`scripts/check-release-published.sh`、`scripts/check-tarball-install-smoke.sh`、`scripts/check-release-upgrade-rehearsal.sh`、`scripts/check-pi-package-smoke.ts`、`scripts/runtime-evidence-receipt.ts`、`install.sh`、`install.ps1`、`tsconfig.json`、`src/effects/runtime/node-runtime.ts`
@@ -57,9 +57,9 @@ flowchart LR
 
 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- |
-| `entrypoint.global-runtime-reconciliation.update` | `src/cli/commands/global-runtime.ts#runGlobalRuntimeSetupInTransaction` | `sink.global-runtime-reconciliation.readback` → `src/cli/commands/global-runtime.ts#reconcileManagedRuntime`、`sink.global-runtime-reconciliation.architecture-configuration` → `src/cli/commands/global-runtime.ts#configureArchitectureProjection`、`sink.global-runtime-reconciliation.pi-package` → `src/cli/installer/pi-package.ts#installPiPackage` |
+| `entrypoint.global-runtime-reconciliation.update` | `src/cli/commands/global-runtime.ts#runGlobalRuntimeSetupInTransaction` | `sink.global-runtime-reconciliation.readback` → `src/cli/commands/global-runtime/managed-runtime.ts#reconcileManagedRuntime`、`sink.global-runtime-reconciliation.architecture-configuration` → `src/cli/commands/global-runtime/managed-runtime.ts#configureArchitectureProjection`、`sink.global-runtime-reconciliation.pi-package` → `src/cli/installer/pi-package.ts#installPiPackage` |
 | `entrypoint.global-runtime-reconciliation.update` | `src/cli/commands/global-runtime.ts#installHostAdapters` | `sink.global-runtime-reconciliation.host-adapters` → `src/cli/commands/install.ts#runInstall` |
-| `entrypoint.global-runtime-reconciliation.candidate-readback` | `src/cli/commands/global-runtime.ts#verifyInstalledManagedRuntime` | `sink.global-runtime-reconciliation.candidate-readback` → `src/cli/commands/global-runtime.ts#reconcileManagedRuntime` |
+| `entrypoint.global-runtime-reconciliation.candidate-readback` | `src/cli/commands/global-runtime/managed-runtime.ts#verifyInstalledManagedRuntime` | `sink.global-runtime-reconciliation.candidate-readback` → `src/cli/commands/global-runtime/managed-runtime.ts#reconcileManagedRuntime` |
 | `entrypoint.global-runtime-reconciliation.node-runtime` | `src/effects/runtime/node-runtime.ts#selectCompatibleNode` | `sink.global-runtime-reconciliation.node-runtime-executable` → `src/effects/runtime/node-runtime.ts#isExecutableRuntime`、`sink.global-runtime-reconciliation.node-runtime-range` → `src/effects/runtime/node-runtime.ts#satisfies` |
 | `entrypoint.global-runtime-reconciliation.node-candidates` | `src/effects/runtime/node-candidates.ts#trustedNodeCandidates` | `sink.global-runtime-reconciliation.node-candidates-scan` → `src/effects/runtime/node-candidates.ts#childDirectories` |
 
@@ -139,7 +139,7 @@ flowchart LR
   - `calls` → `capability.public-surface.root-router` — Register the docs command
   - `calls` → `component.action-commands.skill-surface-catalog` — Parse the skill surface catalog for CLI commands
   - `calls` → `capability.public-surface.strategy-reflection` — Register the strategy command
-  - `calls` → `capability.runtime-harness.task-agent-host` — Load the herdr and events action bodies and the review runner after the peer-runtime selection guards, including the Operator cleanup investigation child
+  - `calls` → `capability.runtime-harness.task-agent-host` — Load the herdr and events action bodies and the review runner after the peer-runtime selection guards
   - `calls` → `capability.organization.task-fleet` — Register the fleet command and pass the task inbox root to retention
   - `calls` → `capability.workflow-engine.workflow-state` — Register the state command
 - `component.global-runtime-reconciliation.global-configuration`:
@@ -179,7 +179,7 @@ flowchart LR
 | `component.global-runtime-reconciliation.global-configuration` | Global Configuration Store | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.managed-runtime-root` | Managed Runtime Check Process Root | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.primary` | Global Runtime Reconciler | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.global-runtime-reconciliation.primary-cli` | Global Runtime Reconciler (cli) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.global-runtime-reconciliation.primary-cli` | Global Runtime Reconciler (cli) | `20–50` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.primary-scripts` | Global Runtime Reconciler (scripts) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.release-packaging` | Release Packaging | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.global-runtime-reconciliation.release-packaging-assets` | Release Packaging (assets) | `1–2` 個文件 / `50–100` 行 | 未宣告 |

@@ -1,5 +1,5 @@
 # runtime-harness/hook-adapters 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:34ff2e407404ceee5ec46b94b837c681eb737a668f4cea12f59915e5ede818e0" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:f9605fef3bb55886b560b39cd4e977cb4ef705aeca0fb76a9b1122474249abf4" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.hook-adapters`(kind `capability`)
 > **Matched Prefixes**:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/cli/hook-entry.ts`、`src/effects/loop/**`、`src/effects/segmented-log.ts`、`src/effects/run-summary-retention.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
@@ -126,7 +126,7 @@ flowchart LR
 - `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the install and status and security and hook commands and run host transactions for the plugin selection
 - `calls` ← `component.global-runtime-reconciliation.primary` — Install host adapters, project owned host skills, and register the Pi package from the installed candidate after mandatory setup succeeds
 - `calls` ← `component.mcp-sidecar.repo-policy-registry` — Append the MCP audit log through the shared segmented log writer
-- `reads` ← `component.operator.activity-feeds` — Read the hook route registry for the Hooks and Agents pages
+- `reads` ← `component.operator.activity-feeds` — Read the hook route registry for the runtime and the skills and hooks blocks of the environment page
 - `calls` ← `external.pi` — Pi loads the native extension, which sends mapped session, prompt and tool events to the same-package Bun hook process.
 - `depends-on` ← `capability.runtime-harness.task-agent-host` — Resolve the Pi executable for task review sessions.
 
@@ -188,7 +188,7 @@ flowchart LR
 | `component.hook-adapters.host-config` | Host Config Write Gate | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.hook-adapters.host-config-effects` | Host Config Write Gate (effects) | `10–20` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.hook-adapters.host-installer` | Host Adapter Installer | `20–50` 個文件 / `5000–10000` 行 | `entrypoint.hook-adapters.managed-entries`、`entrypoint.hook-adapters.pi-extension`、`entrypoint.hook-adapters.skill-projection`、`entrypoint.hook-adapters.install-command`、`entrypoint.hook-adapters.config-command`、`entrypoint.hook-adapters.status-command`、`entrypoint.hook-adapters.security-command`、`entrypoint.hook-adapters.architecture-selection`、`entrypoint.hook-adapters.codex-config-migration`、`entrypoint.hook-adapters.configuration-ownership`、`entrypoint.hook-adapters.global-context`、`entrypoint.hook-adapters.install-profile`、`entrypoint.hook-adapters.install-state-migration`、`entrypoint.hook-adapters.install-state`、`entrypoint.hook-adapters.json-config-migration`、`entrypoint.hook-adapters.pi-package`、`entrypoint.hook-adapters.repository-excludes`、`entrypoint.hook-adapters.selection-lines`、`entrypoint.hook-adapters.installer-shared`、`entrypoint.hook-adapters.skill-sync`、`entrypoint.hook-adapters.antigravity-target`、`entrypoint.hook-adapters.target-registry`、`entrypoint.hook-adapters.uninstall` |
-| `component.hook-adapters.host-installer-effects` | Host Adapter Installer (effects) | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
+| `component.hook-adapters.host-installer-effects` | Host Adapter Installer (effects) | `5–10` 個文件 / `200–500` 行 | 未宣告 |
 | `component.hook-adapters.primary` | Hook Route Runtime | `2–5` 個文件 / `500–1000` 行 | `entrypoint.hook-adapters.handler-bindings`、`entrypoint.hook-adapters.runtime`、`entrypoint.hook-adapters.event-telemetry` |
 | `component.hook-adapters.primary-effects` | Hook Route Runtime (effects) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.hook-adapters.session-lifecycle` | Session Lifecycle Handlers | `5–10` 個文件 / `1000–2000` 行 | `entrypoint.hook-adapters.stop`、`entrypoint.hook-adapters.session-context`、`entrypoint.hook-adapters.return-channel`、`entrypoint.hook-adapters.subagent-context` |

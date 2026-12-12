@@ -5,7 +5,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { PROJECTION_REQUEST_SCHEMA_VERSION, type ProjectionRequestV1 } from 'archctx-contracts';
-import { assertNoDaemonArtifacts, cleanRoomEnvironment, finishCleanRoom } from './lib/axr5-clean-room-runtime';
+import { cleanRoomEnvironment, finishCleanRoom, readSingletonHostStatus, singletonHostStateScoped, stopArchctxDaemon, type ArchctxStateDirInvocation } from './lib/axr5-clean-room-runtime';
 import { ARCHCTX_REQUIRED_VERSION, summarizeArchitectureRender } from '../src/core/architecture/projection';
 import { archctxCapabilities, architectureProjectionRequest, readArchitectureProjectionSnapshot, resolveCompatibleNodeRuntime, runArchctxIndexSeed, runArchitectureProjection } from '../src/effects/architecture/archctx-provider';
 import { applyArchitectureProjection } from '../src/effects/architecture/projection-apply';
@@ -22,6 +22,7 @@ const workspace = mkdtempSync(join(tmpdir(), 'repo-harness-axr5-clean-room-'));
 const offlineEnv = cleanRoomEnvironment(workspace, process.env);
 let failure: { error: unknown } | undefined;
 let readbackBody: string | undefined;
+let cleanRoomDaemon: ArchctxStateDirInvocation | undefined;
 
 try {
   const revision = git(archContextRoot, ['rev-parse', '--verify', `${requestedRevision ?? 'HEAD'}^{commit}`]);
@@ -195,12 +196,8 @@ try {
   if (!packageLocalBinary || !conflictingPathIgnored) throw new Error('package-local provider authority was not proven');
   const runtimeEnv = { ...offlineEnv, PATH: `${conflictDir}:${process.env.PATH ?? ''}` };
   const nodeBin = resolveCompatibleNodeRuntime(runtimeEnv);
-  const helpProbe = JSON.parse(run(nodeBin, [installedBinary, 'help', '--json'], fixtureRepo, runtimeEnv).stdout) as { requestId?: unknown; data?: { commands?: unknown } };
-  const daemonCommandAbsent = helpProbe.requestId === 'help'
-    && Array.isArray(helpProbe.data?.commands)
-    && !helpProbe.data.commands.includes('daemon');
-  if (!daemonCommandAbsent) throw new Error('clean-room archctx still advertises retired daemon command');
-
+  const daemon: ArchctxStateDirInvocation = { nodeBin, archctxBin: installedBinary, stateDir: runtimeEnv.ARCHCONTEXT_STATE_DIR, env: runtimeEnv, cwd: fixtureRepo };
+  cleanRoomDaemon = daemon;
   runArchctxIndexSeed(fixtureRepo, { consumerRoot: consumer, env: runtimeEnv });
   const validateProbe = JSON.parse(run(nodeBin, [installedBinary, 'validate', '--json'], fixtureRepo, runtimeEnv).stdout) as { ok?: boolean; data?: { valid?: boolean; diagnostics?: unknown[] } };
   if (validateProbe.ok !== true || validateProbe.data?.valid !== true) {
@@ -232,7 +229,20 @@ try {
   if (secondApply.status !== 'noop' || secondApply.files.length !== 0) {
     throw new Error(`clean-room second projection apply was not a noop: status=${secondApply.status}, files=${secondApply.files.length}`);
   }
-  assertNoDaemonArtifacts(runtimeEnv.ARCHCONTEXT_STATE_DIR!);
+  // archctx serves each CLI call through one singleton archctxd per state directory.
+  const stateDir = runtimeEnv.ARCHCONTEXT_STATE_DIR;
+  run(nodeBin, [installedBinary, 'prepare', '--task', 'axr5-clean-room-reuse-1', '--json'], fixtureRepo, runtimeEnv);
+  const firstHost = readSingletonHostStatus(daemon);
+  run(nodeBin, [installedBinary, 'prepare', '--task', 'axr5-clean-room-reuse-2', '--json'], fixtureRepo, runtimeEnv);
+  const secondHost = readSingletonHostStatus(daemon);
+  if (!firstHost.running || !secondHost.running || firstHost.pid === undefined) throw new Error('clean-room archctx runs no singleton host');
+  const singletonHost = {
+    capabilityAdvertised: handshake.capabilities.features.includes('singleton-host-v1'),
+    stateScoped: singletonHostStateScoped(stateDir, firstHost, [runtimeEnv.HOME, fixtureRepo]),
+    singleDaemonReused: firstHost.pid === secondHost.pid,
+    cleanShutdown: stopArchctxDaemon(daemon) === 'stopped' && !readSingletonHostStatus(daemon).running,
+  };
+  if (!Object.values(singletonHost).every(Boolean)) throw new Error(`clean-room singleton host proof failed: ${JSON.stringify(singletonHost)}`);
 
   const readback = {
     schemaVersion: 'repo-harness.axr5-clean-room/v1',
@@ -248,10 +258,7 @@ try {
       committedFileDependency: false,
       packageLocalBinary,
       conflictingPathIgnored,
-      inProcessNoDaemon: {
-        daemonCommandAbsent,
-        noDaemonArtifacts: true,
-      },
+      singletonHost,
       authoritativeNodeSchema: installedNodeSchema.properties.schemaVersion.const,
       authoritativeNodeSchemaDigest: `sha256:${createHash('sha256').update(installedNodeSchemaBody).digest('hex')}`,
       capabilities: handshake.capabilities,
@@ -279,6 +286,7 @@ try {
   throw error;
 } finally {
   finishCleanRoom({ failure, cleanup: () => {
+    if (cleanRoomDaemon !== undefined) stopArchctxDaemon(cleanRoomDaemon);
     rmSync(stagedOutputPath, { force: true });
     if (!keep) rmSync(workspace, { recursive: true, force: true });
   } });

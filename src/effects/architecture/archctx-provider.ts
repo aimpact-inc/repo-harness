@@ -1,9 +1,8 @@
 import { FileSyntaxError, parseJsonText } from '../../core/evidence/file-syntax';
 import { loadArchitectureProjectionPolicy, readGlobalArchitectureConfiguration } from './projection-config';
-import { Database } from 'bun:sqlite';
-import { accessSync, chmodSync, closeSync, constants as fsConstants, copyFileSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { accessSync, constants as fsConstants, existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { tmpdir, userInfo } from 'node:os';
+import { userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -443,7 +442,7 @@ function isLocalStoreExemptSubcommand(command: string, args: readonly string[]):
   return false;
 }
 
-/** Returns true when pinned `archctx@0.20.0` opens `ARCHCONTEXT_LOCAL_STORE_PATH` for this command. */
+/** Returns true when the pinned archctx opens `ARCHCONTEXT_LOCAL_STORE_PATH` for this command. */
 export function usesArchctxLocalStore(args: readonly string[]): boolean {
   if (args.length === 0 || args.includes('--help') || args.includes('-h')) return false;
   const command = args[0]!;
@@ -712,7 +711,7 @@ const AUTOMATIC_HOOK_ISOLATED_ENV_KEYS = [
 
 /**
  * Strips caller diagnostic store/state overrides before automatic hook invocations (`prepare`,
- * `checkpoint`). `archctx@0.20.0` isolates v2 cache at `local-cache-v2.sqlite` with zero legacy `DROP`
+ * `checkpoint`). The pinned archctx isolates v2 cache at `local-cache-v2.sqlite` with zero legacy `DROP`
  * paths and enforces `PRAGMA table_xinfo` / `index` / DDL store ownership, and automatic hooks still
  * isolate `ARCHCONTEXT_LOCAL_STORE_PATH`, `ARCHCONTEXT_STATE_DIR`, and
  * `ARCHCONTEXT_CODE_FACTS_STORE_PATH` so user diagnostic paths are never touched implicitly (I2).
@@ -789,7 +788,6 @@ function decodeCompleteArchitectureDebt(data: unknown, headSha: string): Archite
   }
 }
 
-const SQLITE_HEADER_MAGIC = Buffer.from('SQLite format 3\0', 'ascii');
 export const GIT_DISCOVERY_ENV_KEYS = [
   'GIT_CEILING_DIRECTORIES',
   'GIT_DIR',
@@ -802,33 +800,6 @@ export const GIT_DISCOVERY_ENV_KEYS = [
 
 const LOCAL_STORE_PATH_ENV = 'ARCHCONTEXT_LOCAL_STORE_PATH';
 const LOCAL_STORE_UNPROVEN_REASON_CODE = 'local-store-unproven-file';
-const LOCAL_CACHE_SCHEMA_VERSION = 200;
-const ARCHCONTEXT_SQLITE_APPLICATION_ID = 1094931544;
-const LOCAL_STORE_LOCK_MAX_BYTES = 4096;
-const LOCAL_STORE_LOCK_KEYS = ['acquiredAt', 'databasePath', 'pid', 'token'] as const;
-const LOCAL_STORE_LOCK_ISO_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/;
-const LOCAL_STORE_LOCK_UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SQLITE_VIRTUAL_TABLE_PATTERN = /^\s*CREATE\s+VIRTUAL\s+TABLE\b/i;
-const V2_CACHE_TABLE_COLUMNS: Record<string, readonly string[]> = {
-  architecture_debt_base_cache: ['cache_key|TEXT|0|1|0', 'report_json|TEXT|1|0|0', 'updated_at|TEXT|1|0|0'],
-  external_docs_cache: [
-    'provider|TEXT|1|1|0',
-    'library_id|TEXT|1|2|0',
-    'version|TEXT|1|3|0',
-    'query_digest|TEXT|1|4|0',
-    'content_digest|TEXT|1|0|0',
-    'resource_json|TEXT|1|0|0',
-    'retrieved_at|TEXT|1|0|0',
-    'expires_at|TEXT|1|0|0',
-  ],
-  kv_cache: ['namespace|TEXT|1|1|0', 'cache_key|TEXT|1|2|0', 'value_json|TEXT|1|0|0', 'updated_at|TEXT|1|0|0'],
-};
-const V2_CACHE_TABLE_SQL: Record<string, string> = {
-  architecture_debt_base_cache: 'CREATE TABLE architecture_debt_base_cache(cache_key TEXT PRIMARY KEY,report_json TEXT NOT NULL,updated_at TEXT NOT NULL)',
-  external_docs_cache: 'CREATE TABLE external_docs_cache(provider TEXT NOT NULL,library_id TEXT NOT NULL,version TEXT NOT NULL,query_digest TEXT NOT NULL,content_digest TEXT NOT NULL,resource_json TEXT NOT NULL,retrieved_at TEXT NOT NULL,expires_at TEXT NOT NULL,PRIMARY KEY(provider,library_id,version,query_digest))',
-  kv_cache: 'CREATE TABLE kv_cache(namespace TEXT NOT NULL,cache_key TEXT NOT NULL,value_json TEXT NOT NULL,updated_at TEXT NOT NULL,PRIMARY KEY(namespace,cache_key))',
-};
-
 function readEnvKey(
   env: NodeJS.ProcessEnv,
   key: string,
@@ -882,21 +853,6 @@ function unprovenLocalStore(message: string): ArchctxClientError {
   });
 }
 
-function isProvenLocalStoreLock(value: unknown, rawStorePath: string, canonicalStorePath: string): boolean {
-  if (!isRecord(value)) return false;
-  const keys = Object.keys(value).sort();
-  if (keys.length !== LOCAL_STORE_LOCK_KEYS.length || !LOCAL_STORE_LOCK_KEYS.every((key, i) => keys[i] === key)) {
-    return false;
-  }
-  if (typeof value.pid !== 'number' || !Number.isInteger(value.pid) || value.pid <= 0) return false;
-  if (typeof value.databasePath !== 'string' || (value.databasePath !== canonicalStorePath && value.databasePath !== rawStorePath)) {
-    return false;
-  }
-  if (typeof value.acquiredAt !== 'string' || !LOCAL_STORE_LOCK_ISO_PATTERN.test(value.acquiredAt)) return false;
-  if (typeof value.token !== 'string' || !LOCAL_STORE_LOCK_UUID_PATTERN.test(value.token)) return false;
-  return true;
-}
-
 function withCanonicalLocalStoreOverride(
   env: NodeJS.ProcessEnv,
   canonicalStorePath: string | undefined,
@@ -909,6 +865,10 @@ function withCanonicalLocalStoreOverride(
   };
 }
 
+/**
+ * archctx `ensurePrivateDir` chmods only the directories it creates, so an existing parent keeps
+ * its mode. The store holds private architecture data, so its existing parent must already be 0o700.
+ */
 function assertPrivateStoreParentDir(dirPath: string, platform: NodeJS.Platform): void {
   let stat: ReturnType<typeof lstatSync>;
   try {
@@ -923,7 +883,7 @@ function assertPrivateStoreParentDir(dirPath: string, platform: NodeJS.Platform)
   }
   if (platform !== 'win32' && (stat.mode & 0o7777) !== 0o700) {
     throw unprovenLocalStore(
-      `Refusing ARCHCONTEXT_LOCAL_STORE_PATH: existing parent directory ${dirPath} has mode 0o${(stat.mode & 0o7777).toString(8)}, not 0o700, and would be chmodded.`,
+      `Refusing ARCHCONTEXT_LOCAL_STORE_PATH: existing parent directory ${dirPath} has mode 0o${(stat.mode & 0o7777).toString(8)}, not 0o700, so the store would not be private.`,
     );
   }
 }
@@ -1021,113 +981,12 @@ function resolveCanonicalLocalStorePath(cwd: string, rawStorePath: string, platf
   return join(canonicalAncestor, ...missingSegments, fileName);
 }
 
-function normalizeSqliteDdl(sql: unknown): string {
-  return String(sql ?? '').replace(/\s+/g, ' ').replace(/\s*([(),])\s*/g, '$1').trim();
-}
-
-const LOCAL_STORE_SQLITE_SIDECARS = ['-wal', '-shm', '-journal'] as const;
-
 /**
- * Refuses any existing SQLite sidecar (`-wal`, `-shm`, `-journal`) beside `ARCHCONTEXT_LOCAL_STORE_PATH`.
- * SQLite WAL/SHM salts are not stored in the main cache database, so sidecar ownership cannot be
- * proven from the database file; opening writable WAL mode beside an unproven sidecar could replay
- * foreign frames or overwrite/unlink the user's file (I2).
- */
-function assertNoLocalStoreSidecars(storePath: string, hasDatabase: boolean): void {
-  for (const suffix of LOCAL_STORE_SQLITE_SIDECARS) {
-    let sidecarStat: ReturnType<typeof lstatSync> | undefined;
-    try {
-      sidecarStat = lstatSync(`${storePath}${suffix}`, { throwIfNoEntry: false });
-    } catch (error) {
-      throw unprovenLocalStore(
-        `Refusing ARCHCONTEXT_LOCAL_STORE_PATH: sidecar ${storePath}${suffix} check failed (${error instanceof Error ? error.message : String(error)}).`,
-      );
-    }
-    if (sidecarStat) {
-      throw unprovenLocalStore(
-        hasDatabase
-          ? `Refusing ARCHCONTEXT_LOCAL_STORE_PATH: sidecar ${storePath}${suffix} is present and its ownership cannot be proven. Stop active archctx processes or inspect ${storePath}${suffix} before retrying.`
-          : `Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${storePath}${suffix} exists without a proven store database.`,
-      );
-    }
-  }
-}
-
-function assertProvenLocalStoreDatabase(storePath: string): void {
-  let probeDir: string | undefined;
-  let db: Database | undefined;
-  try {
-    probeDir = mkdtempSync(join(realpathSync(tmpdir()), 'rh-local-store-probe-'));
-    const stagedDb = join(probeDir, 'store.sqlite');
-    copyFileSync(storePath, stagedDb, fsConstants.COPYFILE_FICLONE);
-    chmodSync(stagedDb, 0o600);
-    db = new Database(stagedDb, { create: false });
-    db.exec('PRAGMA query_only = ON;');
-    const appRow = db.query('PRAGMA application_id').get() as { application_id?: unknown } | null;
-    const applicationId = Number(appRow?.application_id ?? 0);
-    const versionRow = db.query('PRAGMA user_version').get() as { user_version?: unknown } | null;
-    const userVersion = Number(versionRow?.user_version ?? 0);
-    const masterRows = db.query(
-      "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'view', 'trigger', 'index') AND name NOT LIKE 'sqlite_%' AND (type != 'index' OR sql IS NOT NULL)",
-    ).all() as Array<{ type?: unknown; name?: unknown; sql?: unknown }>;
-
-    const expectedTableNames = Object.keys(V2_CACHE_TABLE_SQL);
-    if (
-      userVersion !== LOCAL_CACHE_SCHEMA_VERSION
-      || (applicationId !== 0 && applicationId !== ARCHCONTEXT_SQLITE_APPLICATION_ID)
-      || masterRows.length !== expectedTableNames.length
-    ) {
-      throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${storePath} is not a proven ArchContext v2 cache database.`);
-    }
-
-    const seenTables = new Set<string>();
-    for (const row of masterRows) {
-      const name = String(row.name ?? '');
-      const expectedSql = Object.hasOwn(V2_CACHE_TABLE_SQL, name) ? V2_CACHE_TABLE_SQL[name] : undefined;
-      const expectedCols = Object.hasOwn(V2_CACHE_TABLE_COLUMNS, name) ? V2_CACHE_TABLE_COLUMNS[name] : undefined;
-      if (
-        String(row.type) !== 'table'
-        || (typeof row.sql === 'string' && SQLITE_VIRTUAL_TABLE_PATTERN.test(row.sql))
-        || !expectedSql
-        || !expectedCols
-        || seenTables.has(name)
-        || normalizeSqliteDdl(row.sql) !== expectedSql
-      ) {
-        throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${storePath} contains unproven SQLite objects.`);
-      }
-      seenTables.add(name);
-      const quotedName = `"${name.replaceAll('"', '""')}"`;
-      const columns = db.query(`PRAGMA table_xinfo(${quotedName})`).all() as Array<{
-        name?: unknown; type?: unknown; notnull?: unknown; pk?: unknown; hidden?: unknown;
-      }>;
-      if (
-        columns.length !== expectedCols.length
-        || !columns.every((col, index) => `${String(col.name)}|${String(col.type)}|${Number(col.notnull)}|${Number(col.pk)}|${Number(col.hidden)}` === expectedCols[index])
-      ) {
-        throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${storePath} table ${name} does not match the pinned ArchContext v2 schema.`);
-      }
-    }
-  } catch (error) {
-    if (error instanceof ArchctxClientError) throw error;
-    throw unprovenLocalStore(
-      `Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${storePath} failed read-only ownership proof (${error instanceof Error ? error.message : String(error)}).`,
-    );
-  } finally {
-    try {
-      db?.close();
-    } finally {
-      if (probeDir !== undefined) rmSync(probeDir, { recursive: true, force: true, maxRetries: 3 });
-    }
-  }
-}
-
-/**
- * Preflights explicit `ARCHCONTEXT_LOCAL_STORE_PATH` overrides before spawning `archctx@0.20.0`,
- * returning the filesystem-canonical path so the child cannot open a different target than preflight.
- * `archctx` runtime startup calls `ensurePrivateDir` (`chmod 0o700`) and acquires/unlinks
- * `<database>.cache.lock` before proving SQLite ownership, so an unproven path, parent mode, foreign
- * lock file, unproven SQLite sidecars (`-wal`, `-shm`, `-journal`), or foreign/spoofed SQLite store
- * must fail closed here before launch (I2).
+ * Preflights explicit `ARCHCONTEXT_LOCAL_STORE_PATH` overrides before spawning archctx and returns
+ * the filesystem-canonical path, so the child opens the target that preflight checked. repo-harness
+ * owns only the path: canonical and absolute, an existing parent at 0o700, and no symlink or other
+ * non-file at the store path. archctx owns store admission under its OS writer lock (contention,
+ * sidecars, lock and daemon files, foreign databases) and reports its own failure reasons.
  */
 export function resolveSafeArchctxLocalStoreOverride(
   cwd: string,
@@ -1137,58 +996,15 @@ export function resolveSafeArchctxLocalStoreOverride(
   const rawStorePath = readEnvKey(env, LOCAL_STORE_PATH_ENV, platform);
   if (rawStorePath === undefined || rawStorePath === ':memory:') return undefined;
   const storePath = resolveCanonicalLocalStorePath(cwd, rawStorePath, platform);
-
-  const lockPath = `${storePath}.cache.lock`;
-  let lockStat: ReturnType<typeof lstatSync> | undefined;
+  let storeStat: ReturnType<typeof lstatSync> | undefined;
   try {
-    lockStat = lstatSync(lockPath, { throwIfNoEntry: false });
-  } catch (error) {
-    throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: lock path ${lockPath} is unreadable (${error instanceof Error ? error.message : String(error)}).`);
-  }
-  if (lockStat) {
-    if (!lockStat.isFile()) {
-      throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${lockPath} must be a regular file, not a symlink or directory.`);
-    }
-    if (lockStat.size === 0 || lockStat.size > LOCAL_STORE_LOCK_MAX_BYTES) {
-      throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${lockPath} does not match the ArchContext cache lock format and would be unlinked.`);
-    }
-    let parsedLock: unknown;
-    try {
-      parsedLock = JSON.parse(readFileSync(lockPath, 'utf8'));
-    } catch {
-      throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${lockPath} is not valid JSON and would be unlinked.`);
-    }
-    if (!isProvenLocalStoreLock(parsedLock, rawStorePath, storePath)) {
-      throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${lockPath} does not match an ArchContext writer lock and would be unlinked.`);
-    }
-  }
-
-  let dbStat: ReturnType<typeof lstatSync> | undefined;
-  try {
-    dbStat = lstatSync(storePath, { throwIfNoEntry: false });
+    storeStat = lstatSync(storePath, { throwIfNoEntry: false });
   } catch (error) {
     throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: store path ${storePath} is unreadable (${error instanceof Error ? error.message : String(error)}).`);
   }
-  if (!dbStat) {
-    assertNoLocalStoreSidecars(storePath, false);
-    return storePath;
+  if (storeStat && !storeStat.isFile()) {
+    throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${storePath} must be a regular file, not a symlink or directory.`);
   }
-
-  if (!dbStat.isFile() || dbStat.size < SQLITE_HEADER_MAGIC.length) {
-    throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${storePath} is not a valid SQLite 3 database.`);
-  }
-  let header: Buffer;
-  try {
-    header = readPrefixBytes(storePath, SQLITE_HEADER_MAGIC.length);
-  } catch (error) {
-    throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${storePath} is unreadable (${error instanceof Error ? error.message : String(error)}).`);
-  }
-  if (!header.equals(SQLITE_HEADER_MAGIC)) {
-    throw unprovenLocalStore(`Refusing ARCHCONTEXT_LOCAL_STORE_PATH: ${storePath} is not a valid SQLite 3 database.`);
-  }
-
-  assertNoLocalStoreSidecars(storePath, true);
-  assertProvenLocalStoreDatabase(storePath);
   return storePath;
 }
 
@@ -1299,7 +1115,7 @@ function resolveVerifiedGitRoot(
 }
 
 /**
- * Verifies a repository path before invoking pinned `archctx@0.20.0`.
+ * Verifies a repository path before invoking the pinned archctx.
  * Rejects leading/trailing whitespace, control characters (including literal `\r`),
  * and ambiguous Git discovery roots before canonicalizing or mutating state (I2).
  */
@@ -1309,17 +1125,6 @@ export function assertSafeArchctxRepoRoot(
   contextLabel = 'ArchContext operation',
 ): string {
   return resolveVerifiedGitRoot(repoRoot, callerEnv, contextLabel, unsafeArchctxRepoRoot, true);
-}
-
-function readPrefixBytes(path: string, maxBytes: number): Buffer {
-  const fd = openSync(path, 'r');
-  try {
-    const buffer = Buffer.alloc(maxBytes);
-    const bytesRead = readSync(fd, buffer, 0, maxBytes, 0);
-    return buffer.subarray(0, bytesRead);
-  } finally {
-    closeSync(fd);
-  }
 }
 
 export interface RunArchctxIndexSeedOptions extends ArchctxProviderOptions {
@@ -1361,7 +1166,7 @@ const PROJECTION_WRITE_RECONCILE_GUIDANCE =
   'outcome unknown. Run rh arch projection check --json and git diff to reconcile before authorizing a fresh apply.';
 
 /**
- * Structured `archctx@0.20.0` error codes emitted exclusively before `changeSetEngine.apply`
+ * Structured archctx error codes emitted exclusively before `changeSetEngine.apply`
  * writes files. Never include `AC_UNCLASSIFIED_FAILURE`, `AC_RUNTIME_UNAVAILABLE`,
  * or unvetted codes that can surface after partial or committed writes.
  */
@@ -1422,6 +1227,8 @@ const PRE_WRITE_PROJECTION_PRECONDITION_REASONS = new Set<string>([
   'apply-preimage-changed',
   'runtime-writer-locked',
   'runtime-writer-owned',
+  'daemon-foreign-running',
+  'daemon-control-file-unrecognized',
 ]);
 
 function isProvenPreWriteProjectionRefusal(error: ArchctxClientError): boolean {

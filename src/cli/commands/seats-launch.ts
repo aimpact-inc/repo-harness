@@ -232,6 +232,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   let sandboxWrap: (innerArgv: readonly string[]) => readonly string[] = innerArgv => innerArgv;
   let outerSeatbelt = false;
   let sandboxEnv: readonly string[] | undefined;
+  let sandboxRepoRoot: string | null = null;
   if (isSeatSandboxSupportedPlatform(platform)) {
     const host = sandboxHostForRuntime(effective.runtime);
     const editScope = sandboxEditScopeForSeat(id, effective);
@@ -310,15 +311,19 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       outerSeatbelt = wrapper.platform === 'darwin';
       sandboxEnv = wrapper.sandboxEnv;
       sandboxWrap = wrapper.wrapArgv;
+      sandboxRepoRoot = wrapper.profile.repoRoot;
     }
   }
   if (nativeEnv !== env && !piUltra) sandboxEnv = [...(sandboxEnv ?? []), `PI_CODING_AGENT_DIR=${nativeEnv.PI_CODING_AGENT_DIR}`];
+  const codexReviewCwd = effective.runtime === 'codex' && isReviewSeat(id)
+    ? sandboxRepoRoot ?? realpathSync(cwd)
+    : undefined;
   // Live launches (seatTabLaunch and board dispatch's seatLaunch) check availability and stamp worker start time;
   // `rh seats argv` leaves checkAvailability false so its printed argv stays deterministic.
   const effectiveStartedAtMs = startedAtMs ?? (checkAvailability ? Date.now() : undefined);
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
     paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
-    outerSeatbelt, sandboxEnv, startedAtMs: effectiveStartedAtMs,
+    outerSeatbelt, sandboxEnv, codexReviewCwd, startedAtMs: effectiveStartedAtMs,
   });
   const argv = [...launch.argv];
   if (nativeEnv !== env) argv.splice(1, 0, '-u', NATIVE_PI_AGENT_DIR_ENV);

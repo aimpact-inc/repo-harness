@@ -5,7 +5,7 @@ import {
 } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   LANDLOCK_FS_ACCESS_FLAGS,
   SEAT_SANDBOX_ENV,
@@ -534,6 +534,51 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
     }
   });
 
+  test.skipIf(process.getuid === undefined)('macOS Claude none scope grants only its launcher-owned temp root', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'seat-claude-temp-')));
+    try {
+      const home = join(root, 'home');
+      const repo = join(root, 'Repo ._é😀');
+      const tmp = join(root, 'tmp');
+      const policyDir = join(tmp, 'policies');
+      for (const dir of [home, repo, tmp]) mkdirSync(dir);
+      const input = {
+        host: 'claude', editScope: 'none', platform: 'darwin', homeDir: home, tmpDir: tmp, repoRoot: repo, policyDir,
+        env: { CLAUDE_CODE_TMPDIR: tmp },
+      } as const;
+      const preview = prepareSeatSandboxWrapper({ ...input, dryRun: true });
+      const seatTemp = preview.profile.claudeTempDir!;
+      expect(dirname(seatTemp)).toBe(policyDir);
+      expect(existsSync(policyDir)).toBe(false);
+      const launch = prepareSeatSandboxWrapper(input);
+      if (launch.platform !== 'darwin' || preview.platform !== 'darwin') throw new Error('Expected darwin');
+      expect(launch.policyText).toBe(preview.policyText);
+      expect(launch.sandboxEnv).toEqual(preview.sandboxEnv);
+      expect(launch.sandboxEnv).toContain(`CLAUDE_CODE_TMPDIR=${seatTemp}`);
+      expect(launch.env.CLAUDE_CODE_TMPDIR).toBe(seatTemp);
+      const stat = lstatSync(seatTemp);
+      expect(stat.isDirectory()).toBe(true);
+      expect(stat.mode & 0o777).toBe(0o700);
+      expect(stat.uid).toBe(process.getuid!());
+
+      const baseline = buildSeatSandboxProfile({ host: 'claude', editScope: 'none', homeDir: home, tmpDir: tmp, repoRoot: repo });
+      expect(launch.profile.writableDirs).toEqual([...baseline.writableDirs, seatTemp]);
+      const projectGrant = `\n  (subpath ${JSON.stringify(seatTemp)})`;
+      expect(launch.policyText).toContain(projectGrant);
+      expect(launch.policyText.replace(projectGrant, '')).toBe(renderSeatbeltProfile(baseline));
+      expect(launch.profile.deniedAuthFiles).toEqual(baseline.deniedAuthFiles);
+      expect(launch.profile.protectedWriteFiles).toEqual(baseline.protectedWriteFiles);
+      expectSandboxError(() => prepareSeatSandboxWrapper({ ...input, policyDir: join(repo, 'policies'), dryRun: true }), 'seat_sandbox_invalid_path');
+      chmodSync(seatTemp, 0o755);
+      expectSandboxError(() => prepareSeatSandboxWrapper(input), 'seat_sandbox_invalid_path');
+      rmSync(seatTemp, { recursive: true });
+      symlinkSync(home, seatTemp, 'dir');
+      expectSandboxError(() => prepareSeatSandboxWrapper({ ...input, dryRun: true }), 'seat_sandbox_invalid_path');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('macOS prepare emits immutable content-addressed policy files so concurrent or sequential launches never overwrite each other', async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'seat-sandbox-policy-')));
     try {
@@ -571,6 +616,22 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       expect(readFileSync(launchA.policyPath, 'utf8')).not.toContain(repoB);
       expect(readFileSync(launchB.policyPath, 'utf8')).toContain(repoB);
       expect(lstatSync(launchA.policyPath).mode & 0o777).toBe(0o400);
+      expect(launchA.env.CLAUDE_CODE_TMPDIR).toBe(scratch);
+
+      const defaultTemp = prepareSeatSandboxWrapper({
+        host: 'claude',
+        editScope: 'workspace',
+        homeDir: home,
+        tmpDir: scratch,
+        repoRoot: repoA,
+        managedWorktreeRoot: realpathSync('/tmp'),
+        policyDir: policies,
+        platform: 'darwin',
+        env: {},
+        dryRun: true,
+      });
+      expect(defaultTemp.env.CLAUDE_CODE_TMPDIR).toBeUndefined();
+      expect(defaultTemp.sandboxEnv.some(arg => arg.startsWith('CLAUDE_CODE_TMPDIR='))).toBe(false);
 
       // Re-preparing an identical profile reuses the immutable policy file cleanly.
       const launchARepeat = prepareSeatSandboxLaunch({
@@ -628,7 +689,13 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       if (dryDarwin.platform !== 'darwin') throw new Error('Expected darwin');
       expect(existsSync(dryPolicies)).toBe(false);
       expect(existsSync(dryDarwin.policyPath)).toBe(false);
-      expect(dryDarwin.sandboxEnv).toEqual([`${SEAT_SANDBOX_ENV}=darwin`, `${SEAT_SANDBOX_POLICY_ENV}=${dryDarwin.policyPath}`]);
+      expect(dryDarwin.sandboxEnv).toEqual([
+        `${SEAT_SANDBOX_ENV}=darwin`,
+        `${SEAT_SANDBOX_POLICY_ENV}=${dryDarwin.policyPath}`,
+        `CLAUDE_CODE_TMPDIR=${scratch}`,
+      ]);
+      expect(dryDarwin.profile.claudeTempDir).toBeNull();
+      expect(dryDarwin.profile.requiredWritableDirs).toEqual([scratch]);
       expect(dryDarwin.wrapArgv(['/bin/true'])).toEqual(['/usr/bin/sandbox-exec', '-f', dryDarwin.policyPath, '/bin/true']);
 
       const dryLinuxHome = join(root, 'dry-linux-home');
@@ -1045,6 +1112,14 @@ describe('live macOS Seatbelt enforcement (#4049 bypass and I1/I2 matrix)', () =
       expect(runUnder('none', ['/bin/sh', '-c', `echo no > "${join(repo, 'src/denied.txt')}"`], [extraHandoff]).status).not.toBe(0);
       expect(runUnder('none', ['/bin/sh', '-c', `echo no > "${join(scratch, 'denied.txt')}"`], [extraHandoff]).status).not.toBe(0);
       expect(runUnder('none', ['/bin/sh', '-c', `echo yes > "${join(extraHandoff, 'handoff.md')}"`], [extraHandoff]).status).toBe(0);
+      expect(runUnder('none', ['/bin/sh', '-c', 'mkdir -p "$CLAUDE_CODE_TMPDIR/runtime/project" && touch "$CLAUDE_CODE_TMPDIR/runtime/project/scratch.txt"']).status).toBe(0);
+      expect(runUnder('none', ['/bin/mkdir', join(policies, 'sibling-temp')]).status).not.toBe(0);
+      for (const file of [codexAuth, piAuth, agyAuth, notifyEnv]) {
+        expect(runUnder('none', ['/bin/cat', file]).status).not.toBe(0);
+      }
+      for (const file of [codexAuth, claudeAuth, piAuth, userKeychain]) {
+        expect(runUnder('none', ['/bin/sh', '-c', 'printf unsafe > "$1"', 'sh', file]).status).not.toBe(0);
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

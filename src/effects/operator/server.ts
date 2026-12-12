@@ -22,8 +22,24 @@ import { startDiagramRenderer, docsDiagramState, type DiagramRendererHandle } fr
 import { readDiagramImage } from './diagram-render';
 import { decodeDocsFile, decodeDocsTree, OPERATOR_DOCS_FILE_KIND, type DocsRemoteMismatchV1 } from '../../core/operator/docs';
 import { decodeRuntimeOverlay, unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/operator/runtime-status';
-import { ARCHITECTURE_FAILURES, parseArchitectureRequest, decodeArchitectureModuleIndex, decodeArchitectureModuleDetail, decodeArchitectureRefactorDecisions, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
-import { ARCHITECTURE_HISTORY_TIMEOUT_MS, decodeArchitectureHistoryPage } from '../architecture/architecture-read';
+import { ARCHITECTURE_FAILURES, type ArchitectureRequest, parseArchitectureRequest, decodeArchitectureModuleIndex, decodeArchitectureModuleDetail, decodeArchitectureRefactorDecisions, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
+import { ARCHITECTURE_HISTORY_TIMEOUT_MS, ARCHITECTURE_VIEW_TIMEOUT_MS, decodeArchitectureHistoryPage } from '../architecture/architecture-read';
+import { decodeContractDriftPacket, type ContractDriftPacketV1 } from 'archctx-contracts';
+import { projectPublicContractDrift } from '../../core/operator/architecture-steward';
+import {
+  claudeArchitectureStewardRuntime,
+  createArchitectureStewardHost,
+  type ArchitectureDriftReadTarget,
+  type ArchitectureStewardHost,
+  type ArchitectureStewardRuntimePort,
+} from './architecture-steward-host';
+import {
+  ARCHITECTURE_STEWARD_REFUSALS,
+  architectureRepairsWriteRoute,
+  OPERATOR_ARCHITECTURE_DRIFT_ROUTE,
+  OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE,
+  OPERATOR_ARCHITECTURE_REPAIRS_ROUTE,
+} from './architecture-steward-route';
 export { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
 import { decodeQuotaReport, OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
 import { readQuotaReport } from '../board/quota';
@@ -38,7 +54,7 @@ import { sha256Hex } from '../../core/evidence/sha256';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { reapOrphanedProcessGroups } from '../process-group-registry';
-import { createBoundedTaskReadHandler, OPERATOR_READ_ONLY_GIT_ENVIRONMENT, repositoryWorkerEnvironment } from './supervised-read-process';
+import { createBoundedTaskReadHandler, OPERATOR_READ_ONLY_GIT_ENVIRONMENT, readOperatorTaskProcess, repositoryWorkerEnvironment } from './supervised-read-process';
 import { architectureStatus, assertCollectionOption, assertLoopbackHost, assertPort, errorBody, expectedRequestAuthority, jsonHeaders, OperatorServerError, OPERATOR_SERVICE_NAME, sendJson, sendRefusal } from './http-helpers';
 export { architectureStatus, OperatorServerError, OPERATOR_SERVICE_NAME } from './http-helpers';
 import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute } from './write-channel';
@@ -167,6 +183,9 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'architecture_history', method: 'GET', pattern: OPERATOR_ARCHITECTURE_HISTORY_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_refactor', method: 'GET', pattern: OPERATOR_ARCHITECTURE_REFACTOR_ROUTE.source, write: false }),
   Object.freeze({ id: 'architecture_map', method: 'GET', pattern: OPERATOR_ARCHITECTURE_MAP_ROUTE.source, write: false }),
+  Object.freeze({ id: 'architecture_drift', method: 'GET', pattern: OPERATOR_ARCHITECTURE_DRIFT_ROUTE.source, write: false }),
+  Object.freeze({ id: 'architecture_repairs', method: 'POST', pattern: OPERATOR_ARCHITECTURE_REPAIRS_ROUTE.source, write: true }),
+  Object.freeze({ id: 'architecture_repair', method: 'GET', pattern: OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE.source, write: false }),
 ] as const);
 
 export type OperatorServerHost = '127.0.0.1' | '::1';
@@ -242,6 +261,11 @@ export interface OperatorServerOptions {
     readonly runtime?: EnvironmentChatRuntimePort;
     readonly tools?: EnvironmentChatToolPorts;
     readonly home?: string;
+  };
+  /** Architecture Steward OAR repair & live contract-drift ports (tests inject fake runtime / drift reader). */
+  readonly architecture_steward?: {
+    readonly runtime?: ArchitectureStewardRuntimePort;
+    readonly read_drift?: (repoPath: string, verifyGreen: boolean) => Promise<ContractDriftPacketV1> | ContractDriftPacketV1;
   };
 }
 
@@ -434,6 +458,29 @@ export async function startOperatorServer(
     return environmentChat;
   };
   const readSetupCache = (): SetupSnapshotV2 => decodeSetupSnapshot((options.read_setup ?? setup?.read ?? unavailableSetupSnapshot)());
+  const injectedDriftRead = options.architecture_steward?.read_drift;
+  // Close aborts the drift reads of running repairs; each read also has the archctx view budget.
+  const stewardReads = new AbortController();
+  const readLiveDrift = (target: ArchitectureDriftReadTarget, verifyGreen: boolean): Promise<ContractDriftPacketV1> => {
+    if (injectedDriftRead) return Promise.resolve().then(() => injectedDriftRead(target.repository_path, verifyGreen));
+    const request: ArchitectureRequest = { kind: 'architecture_drift', repository_id: target.repository_id, verify_green: verifyGreen };
+    return readOperatorTaskProcess({
+      env: options.env, kind: 'architecture', request, decode: value => decodeContractDriftPacket(value), failures: ARCHITECTURE_FAILURES,
+      signal: AbortSignal.any([stewardReads.signal, AbortSignal.timeout(ARCHITECTURE_VIEW_TIMEOUT_MS)]),
+    });
+  };
+  const resolveRegisteredRepoPath = (repositoryId: string): string | null => {
+    const match = readRepoHarnessRegistrySnapshot({ env: options.env }).repos.find(entry => entry.id === repositoryId);
+    return match ? match.path : null;
+  };
+  let architectureSteward: ArchitectureStewardHost | null = null;
+  const architectureStewardHost = (): ArchitectureStewardHost => {
+    architectureSteward ??= createArchitectureStewardHost({
+      runtime: options.architecture_steward?.runtime ?? claudeArchitectureStewardRuntime,
+      read_drift: readLiveDrift,
+    });
+    return architectureSteward;
+  };
   const writeRoutes = [
     agentsSettingsWriteRoute(readAgentRuntimes, options.env),
     environmentChatMessagesWriteRoute({
@@ -451,6 +498,11 @@ export async function startOperatorServer(
     advisorSeatWriteRoute({ admit: run => admitBoardCli(run)?.result ?? null, env: boardEnvironment, send: options.send_advisor }),
     advisorBossCommandWriteRoute({ admit: run => admitBoardCli(run)?.result ?? null, env: boardEnvironment, audit_env: options.env,
       send: options.send_advisor, read: options.read_advisor_transcript }),
+    architectureRepairsWriteRoute({
+      host: architectureStewardHost,
+      enabled_runtimes: () => readAgentsConfiguration(options.env).agents.enabled,
+      resolve_repository_path: resolveRegisteredRepoPath,
+    }),
   ].filter(route => !injectedWriteRoutes.some(injected => injected.id === route.id))
     .concat(injectedWriteRoutes);
   // The inventory is the one write authority: a handler it does not declare
@@ -649,6 +701,46 @@ export async function startOperatorServer(
         setupSnapshot = unavailableSetupSnapshot('setup_check_invalid');
       }
       sendJson(response, 200, setupSnapshot, headOnly);
+      return;
+    }
+
+    const architectureDriftMatch = OPERATOR_ARCHITECTURE_DRIFT_ROUTE.exec(pathname);
+    if (architectureDriftMatch !== null) {
+      if (url.search !== '') {
+        sendRefusal(request, response, 400, errorBody('invalid_request', 'Architecture drift accepts no query selectors.', 'Remove query parameters.'), headOnly);
+        return;
+      }
+      const input: Extract<ArchitectureRequest, { kind: 'architecture_drift' }> = { kind: 'architecture_drift', repository_id: architectureDriftMatch[1]!, verify_green: false };
+      handleBoundedTaskRead(response, headOnly, input,
+        (value, read) => projectPublicContractDrift(read.repository_id, decodeContractDriftPacket(value)),
+        ARCHITECTURE_FAILURES, 'architecture',
+        injectedDriftRead === undefined ? undefined : async read => {
+          const repoPath = resolveRegisteredRepoPath(read.repository_id);
+          if (repoPath === null) throw new Error('repository_not_found');
+          return injectedDriftRead(repoPath, read.verify_green);
+        },
+        architectureStatus, request, ARCHITECTURE_VIEW_TIMEOUT_MS);
+      return;
+    }
+
+    const architectureRepairMatch = OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE.exec(pathname);
+    if (architectureRepairMatch !== null) {
+      if (url.search !== '') {
+        sendRefusal(request, response, 400, errorBody('invalid_request', 'Architecture repair view accepts no query selectors.', 'Remove query parameters.'), headOnly);
+        return;
+      }
+      if (closed) {
+        const refusal = ARCHITECTURE_STEWARD_REFUSALS.runtime_unavailable;
+        sendRefusal(request, response, refusal.status, errorBody('runtime_unavailable', refusal.message, refusal.next_action), headOnly);
+        return;
+      }
+      const view = architectureStewardHost().view(architectureRepairMatch[1]!);
+      if (view === null) {
+        const refusal = ARCHITECTURE_STEWARD_REFUSALS.repair_not_found;
+        sendRefusal(request, response, refusal.status, errorBody('repair_not_found', refusal.message, refusal.next_action), headOnly);
+        return;
+      }
+      sendJson(response, 200, view, headOnly);
       return;
     }
 
@@ -1116,9 +1208,10 @@ export async function startOperatorServer(
   const close = (): Promise<void> => {
     if (closeCompletion) return closeCompletion;
     closed = true;
+    stewardReads.abort();
     runtimeService?.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), diagramRenderer?.close(), tests?.close(), execution?.close(), architectureMap?.close(), environmentChat?.close()]);
+      await Promise.all([boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), diagramRenderer?.close(), tests?.close(), execution?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

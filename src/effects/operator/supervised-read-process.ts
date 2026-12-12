@@ -335,6 +335,40 @@ function readSupervisedOperatorProcess<T>(input: {
   });
 }
 
+/**
+ * One read in the supervised task-read process. The bounded HTTP handler and
+ * the Architecture Steward host share it, so no caller runs archctx or Git on
+ * the server event loop. It rejects with the failure code or a cancellation.
+ */
+export function readOperatorTaskProcess<TRequest extends object, TSnapshot>(input: {
+  readonly env: NodeJS.ProcessEnv | undefined;
+  readonly kind: 'architecture' | 'task_messages';
+  readonly request: TRequest;
+  readonly decode: (value: unknown, request: TRequest) => TSnapshot;
+  readonly failures: readonly string[];
+  readonly signal: AbortSignal;
+}): Promise<TSnapshot> {
+  return readSupervisedOperatorProcess<TSnapshot>({
+    process_path:fileURLToPath(new URL('./task-read-process.ts',import.meta.url)),
+    env:input.env,
+    signal:input.signal,
+    start:{type:'start',protocol:1,kind:input.kind,request:input.request,env:repositoryWorkerEnvironment(input.env)},
+    response:value=>{
+      if (!value || typeof value !== 'object') return null;
+      const record=value as Record<string,unknown>;
+      if (record.ok === true && Object.keys(record).length === 2 && 'snapshot' in record) {
+        try { return {ok:true,snapshot:input.decode(record.snapshot,input.request)}; } catch { return null; }
+      }
+      if (record.ok === false && Object.keys(record).length === 2 && typeof record.code === 'string' && input.failures.includes(record.code)) {
+        return {ok:false,code:record.code};
+      }
+      if (record.ok === false && Object.keys(record).length === 2 && record.cancelled === true) return {ok:false,cancelled:true};
+      return null;
+    },
+    failure:code=>new OperatorTaskReadError(code),
+  });
+}
+
 export function createBoundedTaskReadHandler(
   options: Pick<OperatorServerOptions, 'env'>,
   maxConcurrency: number,
@@ -347,7 +381,8 @@ export function createBoundedTaskReadHandler(
     response: ServerResponse, headOnly: boolean, input: TRequest,
     decode: (value: unknown, request: TRequest) => TSnapshot,
     failures: readonly string[], kind: 'architecture' | 'task_messages',
-    injected?: (request: TRequest & { readonly signal: AbortSignal }) => Promise<TSnapshot>,
+    /** Returns the raw value that the read process would answer; `decode` still checks it. */
+    injected?: (request: TRequest & { readonly signal: AbortSignal }) => Promise<unknown>,
     failureStatus: (failure: string) => number = failure => failure === 'history_unavailable' || failure === 'task_not_found' ? 404 : failure === 'stale' ? 409 : failure === 'too_large' ? 413 : 503,
     cacheRequest?: IncomingMessage,
     readTimeoutMs = timeoutMs,
@@ -374,39 +409,17 @@ export function createBoundedTaskReadHandler(
         } else sendJson(response, 200, snapshot, headOnly, { ETag: etag });
       } else sendJson(response,200,snapshot,headOnly);
     };
-    const accept = (value: unknown) => {
-      try { finish(undefined,decode(value,input)); }
-      catch { finish('unavailable'); }
-    };
     activeTaskReadCancellers.add(cancel);
     response.once('close',cancel);
     timer = setTimeout(()=>finish('timeout'),readTimeoutMs);
-    const pending = injected
-      ? Promise.resolve().then(()=>{
+    const pending: Promise<TSnapshot> = injected
+      ? Promise.resolve().then(async ()=>{
         if (controller.signal.aborted) throw new OperatorTaskReadError('unavailable');
-        return injected({...input,signal:controller.signal});
+        return decode(await injected({...input,signal:controller.signal}),input);
       })
-      : readSupervisedOperatorProcess<TSnapshot>({
-        process_path:fileURLToPath(new URL('./task-read-process.ts',import.meta.url)),
-        env:options.env,
-        signal:controller.signal,
-        start:{type:'start',protocol:1,kind,request:input,env:repositoryWorkerEnvironment(options.env)},
-        response:value=>{
-          if (!value || typeof value !== 'object') return null;
-          const record=value as Record<string,unknown>;
-          if (record.ok === true && Object.keys(record).length === 2 && 'snapshot' in record) {
-            try { return {ok:true,snapshot:decode(record.snapshot,input)}; } catch { return null; }
-          }
-          if (record.ok === false && Object.keys(record).length === 2 && typeof record.code === 'string' && failures.includes(record.code)) {
-            return {ok:false,code:record.code};
-          }
-          if (record.ok === false && Object.keys(record).length === 2 && record.cancelled === true) return {ok:false,cancelled:true};
-          return null;
-        },
-        failure:code=>new OperatorTaskReadError(code),
-      });
+      : readOperatorTaskProcess({ env: options.env, kind, request: input, decode, failures, signal: controller.signal });
     // The supervisor settles only after process-tree cleanup, including blocked sync Git.
-    const completion = pending.then(accept,error=>finish(error instanceof OperatorTaskReadError ? error.code : 'unavailable')).finally(release);
+    const completion = pending.then(snapshot=>finish(undefined,snapshot),error=>finish(error instanceof OperatorTaskReadError ? error.code : 'unavailable')).finally(release);
     activeTaskReadCompletions.add(completion);
     void completion.finally(()=>activeTaskReadCompletions.delete(completion));
   };

@@ -1,6 +1,6 @@
 import type { Nodes, Paragraph } from 'mdast';
 import { fromMarkdown } from 'mdast-util-from-markdown';
-import type { BoardPullRequestV1, BoardRequiredCheckV1, BoardV1 } from '../board-contract';
+import { isParentLink, type BoardPullRequestV1, type BoardRequiredCheckV1, type BoardV1 } from '../board-contract';
 import {
   MERGE_HOLD_HEADER,
   MERGE_HOLD_RELEASED_HEADER,
@@ -68,13 +68,13 @@ export function planRefusal(board: BoardV1, pr: BoardPullRequestV1): { readonly 
   // learns why the block does not decode without a second read of that comment.
   if (board.plan.status === 'unavailable') return { reason: 'plan_unavailable', detail: `the plan is unavailable: ${board.plan.reason}` };
   if (board.plan.status === 'absent') {
-    // `items` holds every sub-issue of the parent, open and closed.
-    const children = board.items.length;
+    // `items` and `foreign_items` hold every sub-issue of the parent, open and closed, in any repository.
+    const children = board.items.length + (board.foreign_items?.length ?? 0);
     if (children <= 2) return null;
-    return { reason: 'plan_unavailable', detail: `the plan is absent and #${board.parent.number} has ${children} children; a parent with more than two children needs a plan` };
+    return { reason: 'plan_unavailable', detail: `the plan is absent and ${board.parent.repository ?? ''}#${board.parent.number} has ${children} children; a parent with more than two children needs a plan` };
   }
   const linked = new Set([...pr.closes, ...pr.refs]);
-  const hold = board.plan.block.holds.find(entry => entry.issue !== board.parent.number && linked.has(entry.issue));
+  const hold = board.plan.block.holds.find(entry => !isParentLink(board.parent, entry.issue) && linked.has(entry.issue));
   return hold === undefined ? null : { reason: 'plan_hold', detail: `the plan holds #${hold.issue}: ${hold.reason}` };
 }
 function inlineText(node: Nodes): string {
@@ -119,7 +119,7 @@ function refusal(board: BoardV1, pr: BoardPullRequestV1): { readonly reason: Boa
   }
   if (pr.is_draft) return { reason: 'draft', detail: `#${pr.number} is a draft` };
   const onBoard = new Map(board.items.map(item => [item.number, item] as const));
-  const linked = [...new Set([...pr.closes, ...pr.refs])].filter(number => number !== board.parent.number).sort((left, right) => left - right);
+  const linked = [...new Set([...pr.closes, ...pr.refs])].filter(number => !isParentLink(board.parent, number)).sort((left, right) => left - right);
   // An issue outside the board has no observed state, holds or plan position, so it fails closed.
   const offBoard = linked.filter(number => !onBoard.has(number));
   if (offBoard.length > 0) return { reason: 'item_off_board', detail: `${offBoard.map(number => `#${number}`).join(' ')} not a sub-issue of #${board.parent.number}` };
