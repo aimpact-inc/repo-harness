@@ -300,6 +300,8 @@ describe('seat quota routing', () => {
     expect(isCatalogModelPermittedOnSeat('worker', catalogEntry('astra', 'native'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('worker-deep', catalogEntry('astra', 'native'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('worker', catalogEntry('astra', 'magpie'))).toBe(false);
+    expect(isCatalogModelPermittedOnSeat('worker-astra', catalogEntry('astra', 'native'))).toBe(true);
+    expect(isCatalogModelPermittedOnSeat('worker-light', catalogEntry('astra', 'native'))).toBe(false);
     expect(isCatalogModelPermittedOnSeat('council', catalogEntry('astra', 'native'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('council', catalogEntry('fable', 'native'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('council', catalogEntry('carbon', 'google-ai-ultra'))).toBe(true);
@@ -1103,7 +1105,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     case 'initialize': out({ id: message.id, result: {} }); break;
     case 'initialized': break;
     case 'model/list': out({ id: message.id, result: { data: [
-      { model: 'gpt-6.2-sol' }, { model: 'gpt-6.2-astra', hidden: true },
+      { model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra', hidden: true },
       ...(mode === 'terra_listed' ? [{ model: 'gpt-6.1-terra' }] : []),
     ], nextCursor: null } }); break;
     case 'config/read': out({ id: message.id, result: { config: { model: 'private-free-id' } } }); break;
@@ -1235,7 +1237,7 @@ process.exit(1);
       ['zai/glm-5.3-flash', 'not_installed'], ['magpie/group/deepseek-v4.1-flash', 'not_installed'],
       ...['low', 'medium', 'high', 'xhigh'].map(effort => [`gemini-4-hydrogen-${effort}`, 'not_installed']),
       ['google-ai-ultra/gemini-4-hydrogen', 'not_installed'],
-      ['gpt-6.2-astra', 'not_listed'],
+      ['gpt-6.3-astra', 'not_listed'],
     ]);
     expect(row.configured).toEqual({ field: 'seats.worker.model', table_entry: false, in_pool: false, reason: 'outside_recommendations' });
     const calls = readFileSync(f.env.SEAT_POOL_LOG, 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -1344,7 +1346,7 @@ process.exit(1);
   // Launches that expect a POSIX herdr-app tab creation stay POSIX-only.
   test.skipIf(process.platform === 'win32')('a recommended codex worker checks the native runtime catalog before launch', () => {
     const f = poolFixture('codex');
-    const model = 'gpt-6.2-astra';
+    const model = 'gpt-6.3-astra';
     const seats = { ...DEFAULT_SEATS_CONFIG, worker: { ...NATIVE_SEATS_PRESET.worker, model } };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({ seats }));
     const tab = join(f.home, 'tab.json');

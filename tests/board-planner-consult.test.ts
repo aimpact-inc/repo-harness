@@ -81,7 +81,7 @@ test('opens council tabs for fable and carbon in canonical scratch directory and
 
   const astraOut = join(outputAlias, 'nested', 'astra.md');
   const astraReal = join(outputDir, 'nested', 'astra.md');
-  const codexPorts = councilPorts({ astra: { runtime: 'codex', model: 'gpt-6.2-astra', shell: false } });
+  const codexPorts = councilPorts({ astra: { runtime: 'codex', model: 'gpt-6.3-astra', shell: false } });
   await runCouncilConsult({ cwd: linked, repositoryId: '19', issue: 42, members: ['astra'], out: astraOut, dry_run: false }, codexPorts);
   const codexTab = codexPorts.openTab.mock.calls[0]![0];
   expect(codexTab.task).toBeUndefined();

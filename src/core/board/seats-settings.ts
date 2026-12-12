@@ -341,7 +341,7 @@ export function seatRequiresEnabledHost(id: SeatId, seat: SeatConfigV1): boolean
 
 export const COUNCIL_TOOLS: readonly SeatTool[] = Object.freeze(['net', 'read', 'shell'] as const);
 
-export const ASTRA_MODEL = 'gpt-6.2-astra';
+export const ASTRA_MODEL = 'gpt-6.3-astra';
 export const PI_ASTRA_MODEL = `${PI_CODEX_MODEL_PREFIX}${ASTRA_MODEL}`;
 
 const COUNCIL_MODEL_ENTRIES = Object.freeze([
@@ -359,7 +359,7 @@ const isAstraModelEntry = (runtime: SeatRuntime, model: string | null): boolean 
   (runtime === 'pi' && model === PI_ASTRA_MODEL) || (runtime === 'codex' && model === ASTRA_MODEL);
 
 export const isAstraModelPermittedOnSeat = (id: SeatId, runtime: SeatRuntime): boolean =>
-  isCouncilSeat(id) || (runtime === 'codex' && (id === 'worker' || id === 'worker-deep'));
+  isCouncilSeat(id) || (runtime === 'codex' && (id === 'worker' || id === 'worker-deep' || isCustomWorkerSeatId(id)));
 
 const DEFAULT_ROUTING: SeatRoutingV1 = Object.freeze({
   claude_saving_below_remaining: 20,

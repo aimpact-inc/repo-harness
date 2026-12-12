@@ -2007,7 +2007,7 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
     expect(config.routing.simple_fast).toEqual(['worker-light', 'worker']);
     expect(config.routing.frontend).toEqual(['worker-opus', 'worker-neon']);
     for (const seat of ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const) {
-      expect(config[seat]?.model ?? '').not.toContain('gpt-6.2-astra');
+      expect(config[seat]?.model ?? '').not.toContain('gpt-6.3-astra');
     }
   }
   expect(() => decodeSeatsConfig({
@@ -2022,7 +2022,7 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
 
   const codexOnly = resolveDefaultSeats([
     emptySeatPoolProbe('claude', 'not_installed'),
-    { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }, { id: 'gpt-6.2-astra', disabled: false }] },
+    { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }, { id: 'gpt-6.3-astra', disabled: false }] },
     emptySeatPoolProbe('agy', 'not_installed'),
     emptySeatPoolProbe('pi', 'not_installed'),
   ], { enabledRuntimes: ['codex'] });
@@ -2054,7 +2054,7 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
     { runtime: 'agy', model: 'claude-opus-5-5-high', effort: null },
     { runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null },
     { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh' },
-    { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium' },
+    { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
   ] as const) {
     expect(isDeepSeatModelEligible(allowed), JSON.stringify(allowed)).toBe(true);
     expect(isRoutingClassSubstitutionEligible('important_deep', allowed)).toBe(true);
@@ -2076,7 +2076,7 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
     { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen', effort: 'high' },
     { runtime: 'claude', model: 'opus', effort: 'medium' },
     { runtime: 'claude', model: 'fable', effort: 'high' },
-    { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'low' },
+    { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'low' },
   ] as const) {
     expect(isDeepSeatModelEligible(rejected), JSON.stringify(rejected)).toBe(false);
     expect(isRoutingClassSubstitutionEligible('important_deep', rejected)).toBe(false);
@@ -2102,7 +2102,7 @@ const out = (payload) => process.stdout.write(JSON.stringify(payload) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
   const message = JSON.parse(line);
   if (message.method === 'initialize') out({ id: message.id, result: {} });
-  else if (message.method === 'model/list') out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }, { model: 'gpt-6.2-astra' }], nextCursor: null } });
+  else if (message.method === 'model/list') out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra' }], nextCursor: null } });
   else if (message.method === 'config/read') out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } });
   else if (message.method === 'account/rateLimits/read') {
     out({ id: message.id, result: { rateLimits: {

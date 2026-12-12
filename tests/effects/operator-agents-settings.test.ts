@@ -681,7 +681,7 @@ describe('seat settings contract without transport', () => {
             opus,
             { runtime: 'agy', model: 'gemini-4-neon-xhigh' },
             { ...neon, effort: 'xhigh' },
-            { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium' },
+            { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
           ]
         : [
             opus, { runtime: 'agy', model: 'claude-opus-5-5-high' },
@@ -691,7 +691,7 @@ describe('seat settings contract without transport', () => {
             { runtime: 'pi', model: 'zai/glm-5.3-flash' }, { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
             ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
             { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen' },
-            ...(id === 'worker' ? [{ runtime: 'codex' as const, model: 'gpt-6.2-astra', effort: 'medium' }] : []),
+            ...(id === 'worker' ? [{ runtime: 'codex' as const, model: 'gpt-6.3-astra', effort: 'medium' }] : []),
             ...(id === 'worker-light' ? [{ runtime: 'pi' as const, model: 'magpie/zcode/GLM-5.4' }] : []),
           ],
     );
@@ -732,11 +732,11 @@ describe('seat settings contract without transport', () => {
     ['advisor', 'pi', 'google-ai-ultra/gemini-4-carbon', 'high', ['pi', '--provider', 'google-ai-ultra', '--model', 'gemini-4-carbon', '--thinking', 'high']],
     ['advisor', 'pi', 'google-ai-ultra/gemini-4-neon', 'high', ['pi', '--provider', 'google-ai-ultra', '--model', 'gemini-4-neon', '--thinking', 'high']],
     ['advisor', 'pi', 'magpie/codex/gpt-6.2-sol', 'high', ['pi', '--provider', 'magpie', '--model', 'codex/gpt-6.2-sol', '--thinking', 'high']],
-    ['council', 'pi', 'magpie/codex/gpt-6.2-astra', 'high', ['pi', '--provider', 'magpie', '--model', 'codex/gpt-6.2-astra', '--thinking', 'high']],
+    ['council', 'pi', 'magpie/codex/gpt-6.3-astra', 'high', ['pi', '--provider', 'magpie', '--model', 'codex/gpt-6.3-astra', '--thinking', 'high']],
     ['advisor', 'codex', 'gpt-6.2-sol', 'high', ['codex', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="high"']],
-    ['council', 'codex', 'gpt-6.2-astra', 'high', ['codex', '-m', 'gpt-6.2-astra', '-c', 'model_reasoning_effort="high"']],
-    ['worker', 'codex', 'gpt-6.2-astra', 'medium', ['codex', '-m', 'gpt-6.2-astra', '-c', 'model_reasoning_effort="medium"']],
-    ['worker-deep', 'codex', 'gpt-6.2-astra', 'medium', ['codex', '-m', 'gpt-6.2-astra', '-c', 'model_reasoning_effort="medium"']],
+    ['council', 'codex', 'gpt-6.3-astra', 'high', ['codex', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="high"']],
+    ['worker', 'codex', 'gpt-6.3-astra', 'medium', ['codex', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="medium"']],
+    ['worker-deep', 'codex', 'gpt-6.3-astra', 'medium', ['codex', '-m', 'gpt-6.3-astra', '-c', 'model_reasoning_effort="medium"']],
   ] as const)('saves a %s on %s/%s at %s and builds its launch argv', async (seatId, runtime, model, effort, expectedArgv) => {
     const seatConfig = {
       ...(PI_GEMINI_SEATS[seatId] ?? PI_GEMINI_SEATS.gatekeeper),
@@ -766,10 +766,10 @@ describe('seat settings contract without transport', () => {
   });
 
   test.each([
-    ['advisor', 'pi', 'magpie/codex/gpt-6.2-astra'],
-    ['advisor', 'codex', 'gpt-6.2-astra'],
-    ['worker', 'pi', 'magpie/codex/gpt-6.2-astra'],
-    ['worker-deep', 'pi', 'magpie/codex/gpt-6.2-astra'],
+    ['advisor', 'pi', 'magpie/codex/gpt-6.3-astra'],
+    ['advisor', 'codex', 'gpt-6.3-astra'],
+    ['worker', 'pi', 'magpie/codex/gpt-6.3-astra'],
+    ['worker-deep', 'pi', 'magpie/codex/gpt-6.3-astra'],
   ] as const)('refuses a %s on %s/%s at save', (seat, runtime, model) => {
     const config = { ...(PI_GEMINI_SEATS[seat] ?? PI_GEMINI_SEATS.worker), runtime, model, effort: 'medium', fleet: [] };
     const route = seatsSettingsWriteRoute();
@@ -861,7 +861,7 @@ describe('seat settings contract without transport', () => {
     expect(settings.ranges.seats.council).toEqual({ tools: ['net', 'read', 'shell'], fleet: ['explorer'], models: [
       { runtime: 'claude', model: 'fable' }, { runtime: 'agy', model: 'gemini-4-carbon-high' },
       { runtime: 'pi', model: 'google-ai-ultra/gemini-4-carbon' },
-      { runtime: 'pi', model: 'magpie/codex/gpt-6.2-astra' }, { runtime: 'codex', model: 'gpt-6.2-astra' },
+      { runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra' }, { runtime: 'codex', model: 'gpt-6.3-astra' },
     ] });
     for (const id of SEAT_IDS.filter(id => id !== 'gatekeeper-fallback' && id !== 'council' && id !== 'worker-deep')) {
       expect(settings.defaults[id]?.tools).toEqual(expect.arrayContaining(['net']));
@@ -1022,7 +1022,7 @@ describe('seat settings contract without transport', () => {
       DEFAULT_SEATS_CONFIG,
       [
         { id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
-        { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }, { id: 'gpt-6.2-astra', disabled: false }] },
+        { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }, { id: 'gpt-6.3-astra', disabled: false }] },
         emptySeatPoolProbe('agy', 'not_installed'),
         emptySeatPoolProbe('pi', 'not_installed'),
       ],
@@ -1043,7 +1043,7 @@ describe('seat settings contract without transport', () => {
     writeFileSync(join(dir, 'config.json'), JSON.stringify({
       agents,
       seat_overrides: {
-        'worker-deep': { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Astra deep' },
+        'worker-deep': { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Astra deep' },
         'worker-neon-deep': { runtime: 'claude', model: 'opus', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Opus neon deep' },
         'worker-light': { runtime: 'codex', model: 'gpt-6.2-sol', effort: 'high', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Sol light' },
       },
@@ -1056,13 +1056,13 @@ describe('seat settings contract without transport', () => {
     expect(withOverrides.defaults.routing.simple_fast).toEqual(['worker-light', 'worker']);
     expect(withOverrides.config.routing.simple_deep).toEqual(['worker-neon-deep', 'worker-opus']);
     expect(withOverrides.config.routing.simple_fast).toEqual(['worker-light', 'worker']);
-    expect(readSeatOverridesSettings(env).overrides['worker-deep']?.model).toBe('gpt-6.2-astra');
+    expect(readSeatOverridesSettings(env).overrides['worker-deep']?.model).toBe('gpt-6.3-astra');
 
     // Editing an unrelated seat effort from the returned Settings draft validates without seat_override_active (#4181 R2).
     writeFileSync(join(dir, 'config.json'), JSON.stringify({
       agents: ALL_PANE_AGENTS,
       seat_overrides: {
-        'worker-deep': { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Astra deep' },
+        'worker-deep': { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium', authorized_at: '2026-12-08T12:00:00.000Z', instruction: 'Astra deep' },
       },
     }));
     const legacyDeepSettings = await readSeatsSettings(env);
@@ -1123,7 +1123,7 @@ describe('seat settings routes', () => {
     expect(() => readSeatsConfiguration(env)).toThrow('seats.worker.model');
     expect((await readSeatsSettings(env)).config.worker.model).toBe(forbidden);
     expect(readSeatOverridesSettings(env).overrides['worker-light']?.model).toBe(forbidden);
-    await setSeat('worker-deep', { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium' }, env);
+    await setSeat('worker-deep', { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' }, env);
     const { revision, ...section } = (await readSeatsSettings(env)).config;
     const saved = await seatsSettingsWriteRoute(env).decode({
       expected_revision: revision, seats: { ...section, worker: PI_GEMINI_SEATS.worker },
@@ -1134,7 +1134,7 @@ describe('seat settings routes', () => {
     const first = revokeSeatOverride({ expected_revision: config_revision, seat: 'worker', owner_approved: true }, env);
     revokeSeatOverride({ expected_revision: first.config_revision, seat: 'worker-light', owner_approved: true }, env);
     expect(readSeatsConfiguration(env).seats.worker).toEqual(PI_GEMINI_SEATS.worker);
-    expect(readSeatsConfiguration(env).seats['worker-deep']?.model).toBe('gpt-6.2-astra');
+    expect(readSeatsConfiguration(env).seats['worker-deep']?.model).toBe('gpt-6.3-astra');
   });
 
   test.each([

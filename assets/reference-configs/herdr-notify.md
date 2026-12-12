@@ -99,7 +99,7 @@ Before each dispatch wave, run `rh quota`. For a manual dispatch, check the rout
 |---|---|---|
 | `orchestrator` | Claude, `opus`, high; `gh`, `mcp`, `net`, `read`, `shell`, `tasks`; `['explorer']` | Claude, `opus`, high |
 | `advisor` | `agy`, `gemini-4-neon-xhigh`; `edit`, `gh`, `mcp`, `net`, `read`, `shell`; `[]` (read-only `research` subagent; Pi fallback: `google-ai-ultra/gemini-4-neon`, xhigh) | `agy`, `gemini-4-neon-xhigh` |
-| `council` | L3 member pool `{claude:fable, agy:gemini-4-carbon-high, codex:gpt-6.2-astra}`, read-only, `['explorer']` (`[]` on `agy`); opened via `rh seats council` | `{claude:fable, agy:gemini-4-carbon-high, codex:gpt-6.2-astra}` |
+| `council` | L3 member pool `{claude:fable, agy:gemini-4-carbon-high, codex:gpt-6.3-astra}`, read-only, `['explorer']` (`[]` on `agy`); opened via `rh seats council` | `{claude:fable, agy:gemini-4-carbon-high, codex:gpt-6.3-astra}` |
 | `worker-opus` | Claude, `opus`, high; worker tools; `['explorer']` | Claude, `opus`, high |
 | `worker-neon` | `agy`, `gemini-4-neon-high`; `edit`, `gh`, `net`, `read`, `shell`; `[]` (Pi fallback: `google-ai-ultra/gemini-4-neon`, high) | `agy`, `gemini-4-neon-high` |
 | `worker-neon-deep` | `agy`, `gemini-4-neon-xhigh`; `edit`, `gh`, `net`, `read`, `shell`; `[]` (Pi fallback: `google-ai-ultra/gemini-4-neon`, xhigh) | `agy`, `gemini-4-neon-xhigh` |

@@ -65,7 +65,8 @@ const REVIEW = Object.freeze([
   PI_HYDROGEN,
 ]);
 
-export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Object.freeze([...WORKER, GLM_5_4]);
+const LIGHT_WORKER = Object.freeze([...WORKER, GLM_5_4]);
+export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Object.freeze([...LIGHT_WORKER, NATIVE_ASTRA_WORKER]);
 
 /**
  * The models that rh recommends for each seat kind, derived from `model-catalog.ts` (ADR-0006 §1).
@@ -81,7 +82,7 @@ export const SEAT_RECOMMENDED_MODELS: Readonly<Record<BuiltinSeatId, readonly Se
   'worker-opus': WORKER,
   'worker-neon': WORKER,
   'worker-neon-deep': WORKER,
-  'worker-light': CUSTOM_WORKER_RECOMMENDED_MODELS,
+  'worker-light': LIGHT_WORKER,
   gatekeeper: Object.freeze([...REVIEW, AGY_COUNCIL_STARTER]),
   'gatekeeper-fallback': REVIEW,
   'gatekeeper-light': REVIEW,

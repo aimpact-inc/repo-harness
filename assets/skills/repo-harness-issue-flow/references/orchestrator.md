@@ -330,7 +330,7 @@ and custom `worker-<name>` seats. The defaults are:
 
 Tier S uses Opus or Neon `xhigh` by default. `worker-deep` is an optional
 seat with no default model or route. Configure it explicitly with an eligible
-Tier S model, such as native Codex `gpt-6.2-astra`, to opt in. Reassess
+Tier S model, such as native Codex `gpt-6.3-astra`, to opt in. Reassess
 `gpt-6.3-sol` when it is available. The `worker` default, `gpt-6.2-sol`, leads
 Fast Tier A, whose default chain excludes `worker-light`.
 
