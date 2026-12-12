@@ -78,5 +78,6 @@ Run after a batch parent closes or a release ships (before §4):
 
 1. Run `rh board retro --parent <n> --json` (or `--since 14d --json`); report missing/invalid lifecycle index rather than estimating.
 2. Inspect `outliers` via read-only `explorer` (`transcript_path`, `gh run view <id> --log-failed`, `comment_ids`).
-3. Summarize in `<= 30` lines: top 1–3 bottlenecks (`over-engineered` / `over-relaxed`), guardrail metrics (`issues_per_merged_pr`, `ci_jobs_per_closed_issue`, `weekly_revert_count`, `owner_touch_count`), wasted time/rounds, and exact levers.
-4. Run the §1 target check and send the retro inline via `hc send` to the orchestrator for posting on the closed parent (`templates.md`). Open non-I1/I2 workflow improvement issues (`gh issue create`) under the active workshop batch; pause only I1/I2/production levers for the owner.
+3. Audit upward against `docs/spec.md` and `docs/adr/ADR-*.md`: check whether merged changes, reverts, or repeated review/CI rework expose a stale ADR assumption, an over-rigid rule, or drift from current product intent rather than a local execution slip.
+4. Summarize in `<= 30` lines: top 1–3 bottlenecks (`over-engineered` / `over-relaxed` / `stale-decision`), guardrail metrics (`issues_per_merged_pr`, `ci_jobs_per_closed_issue`, `weekly_revert_count`, `owner_touch_count`), wasted time/rounds, and exact levers.
+5. Run the §1 target check and send the retro inline via `hc send` to the orchestrator for posting on the closed parent (`templates.md`). Open non-I1/I2 workflow or ADR-amendment issues (`gh issue create`, citing `Retired Options` evidence) under the active workshop batch; pause only I1/I2/production levers or contested product goals for the owner.
