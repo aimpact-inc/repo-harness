@@ -110,12 +110,18 @@ function cleanPiEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 
 const execFileAsync = promisify(execFile);
 
+/** A native-store sign-in is insufficient when Pi will run with an isolated credential store. */
+export function hasInheritedZaiKey(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.ZAI_API_KEY?.trim());
+}
+
 export interface RunPiAsyncOptions {
   readonly cwd?: string;
   readonly timeoutMs?: number;
   readonly maxBuffer?: number;
   readonly target?: WindowsLaunchTarget;
   readonly resolution?: PiResolutionOptions;
+  readonly signal?: AbortSignal;
 }
 
 /** Run `pi` asynchronously through the shared Windows launch target and sanitized Pi environment. */
@@ -131,7 +137,8 @@ export async function runPiAsync(
   });
   if (target === null) throw new Error('pi not found on PATH');
   if (target.launchError !== null) throw new Error(target.launchError);
-  const { stdout } = await execFileAsync(target.command, [...target.args, ...args], {
+  options?.signal?.throwIfAborted();
+  const execution = execFileAsync(target.command, [...target.args, ...args], {
     cwd: options?.cwd ?? env.HOME ?? env.USERPROFILE,
     env: cleanPiEnv(env),
     encoding: 'utf8',
@@ -139,8 +146,16 @@ export async function runPiAsync(
     killSignal: 'SIGKILL',
     maxBuffer: options?.maxBuffer ?? 64 * 1024,
     windowsHide: true,
+    signal: options?.signal,
   });
-  return stripVTControlCharacters(stdout).trim();
+  const closed = options?.signal === undefined ? undefined
+    : new Promise<void>(resolve => execution.child.once('close', () => resolve()));
+  try {
+    const { stdout } = await execution;
+    return stripVTControlCharacters(stdout).trim();
+  } finally {
+    await closed;
+  }
 }
 
 /** Package commands run at HOME so project settings cannot supply ownership. */

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { spawnSync, type SpawnSyncReturns } from "child_process";
+import { spawn, spawnSync, type SpawnSyncReturns } from "child_process";
 import { createHash } from "crypto";
+import { once } from "node:events";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "os";
@@ -24,14 +25,16 @@ import { MODEL_CATALOG } from "../../src/core/board/model-catalog";
 import { SEAT_RECOMMENDED_MODELS } from "../../src/core/board/recommended-models";
 import { AGY_ADVISOR_ALLOWED_SEAT_TOOLS, AGY_ADVISOR_SEAT_TOOLS, AGY_WORKER_SEAT_TOOLS, DEFAULT_SEATS_CONFIG, LAUNCH_SEAT_IDS, NATIVE_SEATS_PRESET, PI_SUB_AGENT_DEFAULTS, SEAT_IDS, WORKER_SEAT_IDS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat } from "../../src/core/board/seats-settings";
 import { decodeEffectiveSeats } from "../../src/core/board/seats-dispatch/seat-overrides";
-import { buildSeatPool, emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, resolveDefaultSeatsFromPool, type SeatPoolProbe } from "../../src/core/board/seats-dispatch/seat-pool";
-import { readSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-configuration";
+import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, resolveDefaultSeatRoute, resolveDefaultSeats, resolveDefaultSeatsFromPool, seatModelBlock, seatPoolRoutes, type SeatPoolProbe } from "../../src/core/board/seats-dispatch/seat-pool";
+import { applySeatsSettings, collectSeatPoolSnapshot, readSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-configuration";
+import { NATIVE_PI_AGENT_DIR_ENV } from "../../src/effects/pi-agent-dir";
 import { migrateAdvisorTools, stripRetiredAdvisorTools } from "../../src/core/board/seats-dispatch/seats-settings-migration";
 import { SEAT_RANGES } from "../../src/effects/board/seats-dispatch/seats-settings-ranges";
 import { repoHarnessRepoIdFor } from "../../src/effects/repo-registry";
 import { classifyQuotaReading, decodeCodexRateLimitsResult } from "../../src/core/board/seats-dispatch/quota";
 import { effectiveSeatConfig, formatSeatRoutes, seatAccountQuotas, selectSeatRoute } from "../../src/core/board/seats-dispatch/seat-routing";
 import { assertPiShell } from "../../src/effects/board/seats-dispatch/pi-shell";
+import { runPiUltraSeat } from "../../src/effects/board/seats-dispatch/pi-ultra-launcher";
 import { readClaudeQuota } from "../../src/effects/board/quota";
 import { buildAntigravityHooks } from "../../src/cli/installer/managed-entries";
 import { runUserUninstall } from "../../src/cli/installer/uninstall";
@@ -171,6 +174,7 @@ const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_R
 /** Every native `agy` launch pins its own switch, so an exported `false` cannot leave the background updater running (#3705). */
 const AGY_NO_AUTO_UPDATE = "AGY_CLI_DISABLE_AUTO_UPDATE=true";
 function unwrapSandboxPrefix(args: string[]): { readonly inner: string[]; readonly policyPath?: string } {
+  if (args[1]?.endsWith("/pi-ultra-launcher.ts")) return { inner: args.slice(3) };
   if (args[0] === "/usr/bin/sandbox-exec") {
     expect(args[1]).toBe("-f");
     expect(args[2]).toMatch(/\.sb$/u);
@@ -208,7 +212,8 @@ const PI_ULTRA_ADVISOR = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon"
 const PI_ULTRA_WORKER_NEON = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ["explorer"] } as const;
 const PI_ULTRA_WORKER_NEON_DEEP = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ["explorer"] } as const;
 const PI_WORKER_LIGHT = { runtime: "pi", model: "zai/glm-5.3-flash", advisor_model: null, effort: null, tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: [] } as const;
-const PI_ULTRA_SEATS = { ...DEFAULT_SEATS_CONFIG, advisor: PI_ULTRA_ADVISOR, "worker-neon": PI_ULTRA_WORKER_NEON, "worker-neon-deep": PI_ULTRA_WORKER_NEON_DEEP, "worker-light": PI_WORKER_LIGHT };
+const PI_ULTRA_SEATS = { ...DEFAULT_SEATS_CONFIG, advisor: { ...PI_ULTRA_ADVISOR, fleet: [] },
+  "worker-neon": { ...PI_ULTRA_WORKER_NEON, fleet: [] }, "worker-neon-deep": { ...PI_ULTRA_WORKER_NEON_DEEP, fleet: [] }, "worker-light": PI_WORKER_LIGHT };
 const CLAUDE_ADVISOR = { runtime: "claude", model: "opus", advisor_model: null, effort: "high", tools: ["mcp", "net", "read", "shell"], fleet: ["deep-reasoner", "explorer"] } as const;
 /** A stored council seat whose runtime is `pi` selects the Pi route of each member that has one (#3644). */
 const PI_COUNCIL = { runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
@@ -1782,8 +1787,246 @@ describe("rh seats argv", () => {
     expect(formatSeatRoutes({ ...seats, routing: { ...seats.routing, simple_fast: ["worker"] as const } }, seatAccountQuotas([classifyQuotaReading(reading, Date.now())], seats.routing))).toContain("route simple_fast: none (chatgpt exhausted)");
   });
 
+  test.each([["darwin", "steady"], ["linux", "steady"], ["darwin", "transient refresh failure"], ["darwin", "exit during refresh"]] as const)("Google AI Ultra launcher rotates an access-only bearer outside the %s sandbox (%s)", async (platform, scenario) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-")));
+    const home = join(root, "home");
+    const state = join(home, ".repo-harness", "pi-seats");
+    const scratch = join(root, "scratch");
+    const repo = join(root, "repo");
+    const native = join(home, ".pi", "agent");
+    const nativeStore = join(native, "synthetic-provider-store");
+    const finished = join(root, "finished");
+    for (const path of [join(native, "sessions"), scratch, repo, state]) mkdirSync(path, { recursive: true, mode: 0o700 });
+    const nativeRecord = JSON.stringify({ "google-ai-ultra": { refresh: "synthetic-refresh-secret" } });
+    writeFileSync(nativeStore, nativeRecord);
+    symlinkSync(nativeStore, join(native, "auth.json"));
+    const pi = join(root, "pi");
+    writeFileSync(pi, `#!/bin/sh
+[ "$PI_CODING_AGENT_DIR" = "$TEST_NATIVE_PI" ] || exit 2
+[ "$*" = 'auth print-bearer-token --provider google-ai-ultra --min-expiry 15m' ] || exit 3
+if [ -f "$TEST_REFRESHED" ]; then
+  if [ -n "$TEST_FAIL_ONCE" ] && [ ! -f "$TEST_FAIL_ONCE" ]; then
+    touch "$TEST_FAIL_ONCE"
+    exit 4
+  fi
+  if [ -n "$TEST_BLOCK_REFRESH" ]; then
+    printf '%s\\n' "$$" > "$TEST_BLOCK_REFRESH"
+    exec /bin/sleep 30
+  fi
+  printf '%s\\n' synthetic-second-access
+else
+  touch "$TEST_REFRESHED" && printf '%s\\n' synthetic-first
+fi
+`, { mode: 0o700 });
+    const argv = ["env", platform === "darwin" ? pi : "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-hydrogen"];
+    const path = [...(platform === "darwin" ? [] : [root]), "/usr/bin", "/bin"].join(delimiter);
+    const transient = scenario === "transient refresh failure";
+    const blockedRefresh = scenario === "exit during refresh" ? join(root, "refresh-pid") : undefined;
+    const env = { HOME: home, PATH: path, TEST_NATIVE_PI: native, TEST_REFRESHED: join(root, "refreshed"),
+      ...(transient ? { TEST_FAIL_ONCE: join(root, "failed-once") } : {}),
+      ...(blockedRefresh ? { TEST_BLOCK_REFRESH: blockedRefresh } : {}) };
+    let stagedRoot = "";
+    let bearer = "";
+    let rotations = 0;
+    try {
+      const gone = spawn("/bin/sh", ["-c", "exit 0"]);
+      await once(gone, "exit");
+      const stale = mkdtempSync(join(state, `rh-pi-seat-${gone.pid!}-`));
+      const live = mkdtempSync(join(state, `rh-pi-seat-${process.pid}-`));
+      const link = join(state, `rh-pi-seat-${gone.pid!}-linked`);
+      symlinkSync(native, link);
+      writeFileSync(join(stale, "synthetic-bearer"), "synthetic-orphan");
+      const result = await runPiUltraSeat({ sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: scratch, repoRoot: repo, platform },
+        agentDirectory: native, piIndex: 1, requiresZaiEnvAuth: false }, argv, env, {
+        startSeat(command, args, options) {
+          const agent = args.find(arg => arg.startsWith("PI_CODING_AGENT_DIR="))!.slice("PI_CODING_AGENT_DIR=".length);
+          expect(args).toContain(`${NATIVE_PI_AGENT_DIR_ENV}=${native}`);
+          stagedRoot = dirname(agent);
+          expect(dirname(stagedRoot)).toBe(state);
+          expect(existsSync(stale)).toBe(false);
+          expect(existsSync(live)).toBe(true);
+          expect(lstatSync(link).isSymbolicLink()).toBe(true);
+          bearer = join(stagedRoot, "bearer", "token.json");
+          const emptyAuth = join(agent, "auth.json");
+          expect(statSync(emptyAuth).size).toBe(3);
+          expect(statSync(emptyAuth).mode & 0o777).toBe(0o400);
+          expect(statSync(bearer).mode & 0o777).toBe(0o600);
+          expect(statSync(bearer).size).toBe("synthetic-first".length);
+          const { providers } = JSON.parse(readFileSync(join(agent, "models.json"), "utf8"));
+          expect(providers["google-ai-ultra"]).toEqual({ apiKey: `!/bin/cat '${bearer}'`, authHeader: true });
+          expect(JSON.stringify([args, options.env, providers])).not.toMatch(/synthetic-(?:refresh|first|second)/u);
+          if (platform === "darwin") {
+            expect(command).toBe("/usr/bin/sandbox-exec");
+            const policy = readFileSync(args[1]!, "utf8");
+            const [writes, reads] = policy.split("(deny file-read-data");
+            const deniedWrites = writes!.split("(deny file-write*").at(-1);
+            expect(deniedWrites).toContain(`(literal "${emptyAuth}")`);
+            expect(deniedWrites).toContain(`(subpath "${dirname(bearer)}")`);
+            const [deniedReads, allowedReads] = reads!.split("(allow file-read-data");
+            expect(deniedReads).toContain(`(literal "${nativeStore}")`);
+            expect(allowedReads).not.toContain(native);
+            expect(allowedReads).toContain(`(literal "${bearer}")`);
+          } else {
+            expect(command).toBe("bwrap");
+            const mounts = args.join("\n");
+            expect(mounts).toContain(`--ro-bind\n/dev/null\n${nativeStore}`);
+            expect(mounts).toContain(`--ro-bind\n${dirname(bearer)}\n${dirname(bearer)}`);
+            expect(mounts).toContain(`--ro-bind-try\n${emptyAuth}\n${emptyAuth}`);
+          }
+          return spawn("/bin/sh", ["-c", 'while [ ! -s "$1" ] && [ ! -f "$2" ]; do sleep .01; done', "sh", blockedRefresh ?? finished, finished]);
+        },
+        async waitForRefresh(signal, delayMs) {
+          if (rotations++ === 0) return;
+          if (transient && rotations === 2) {
+            expect(delayMs).toBe(5_000);
+            expect(statSync(bearer).size).toBe("synthetic-first".length);
+            return;
+          }
+          if (transient) expect(delayMs).toBe(5 * 60_000);
+          expect(statSync(bearer).size).toBe("synthetic-second-access".length);
+          writeFileSync(finished, "");
+          await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+        },
+      });
+      expect(result).toBe(0);
+      if (blockedRefresh !== undefined) {
+        const pid = Number(readFileSync(blockedRefresh, "utf8"));
+        expect(pid).toBeGreaterThan(0);
+        expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+      }
+      expect(existsSync(stagedRoot)).toBe(false);
+      expect(readFileSync(nativeStore, "utf8")).toBe(nativeRecord);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 10_000);
+
+  test("a subsequent Pi launch uses the native agent directory inherited from an Ultra seat", () => {
+    const workerNeon = { ...PI_ULTRA_WORKER_NEON, fleet: [] };
+    withHome({ ...PI_ULTRA_SEATS, "worker-neon": workerNeon }, home => {
+      const native = join(home, "custom-pi");
+      mkdirSync(native);
+      writeFileSync(join(native, "settings.json"), JSON.stringify({ shellPath: join(home, "good-shell") }));
+      const staged = join(home, ".repo-harness", "pi-seats", "rh-pi-seat-123-abcdef", "agent");
+      const env = { ...registryEnv(home), PI_CODING_AGENT_DIR: staged, [NATIVE_PI_AGENT_DIR_ENV]: native };
+      const probeLog = join(home, "unexpected-pi-probe");
+      const bin = join(home, "bin");
+      mkdirSync(bin);
+      writeFileSync(join(bin, "pi"), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(probeLog)}, 'unexpected auth check');\n`, { mode: 0o755 });
+      expect(collectSeatPoolSnapshot({ ...env, PATH: bin }).probes.find(p => p.id === "pi")?.piProviders?.["google-ai-ultra"]).toBe("unknown");
+      expect(existsSync(probeLog)).toBe(false);
+
+      const ultra = run(env, ["worker-neon", "--json"]);
+      expect(ultra.status, ultra.stderr).toBe(0);
+      const plan = JSON.parse(JSON.parse(ultra.stdout).argv[2]);
+      expect(plan.agentDirectory).toBe(native);
+      expect(plan.sandbox.hostConfigDir).toBe(native);
+
+      const otherPi = run(env, ["worker-light", "--json"]);
+      expect(otherPi.status, otherPi.stderr).toBe(0);
+      expect(JSON.parse(otherPi.stdout).argv).toEqual(expect.arrayContaining([
+        NATIVE_PI_AGENT_DIR_ENV, `PI_CODING_AGENT_DIR=${native}`,
+      ]));
+    });
+  });
+
+  test("Google AI Ultra refuses a configured fleet before writing roles or starting Pi", () => {
+    withHome({ ...PI_ULTRA_SEATS, "worker-neon": PI_ULTRA_WORKER_NEON }, home => {
+      const result = run({ HOME: home, ZAI_API_KEY: "" }, ["worker-neon", "--json"]);
+      expect(result.status).toBe(1);
+      expect(JSON.parse(result.stderr)).toMatchObject({ error: "pi_ultra_fleet_unsupported", message: SEAT_POOL_REASONS.pi_ultra_fleet_unsupported });
+      expect(existsSync(join(home, ".repo-harness", "seats", "pi-fleet"))).toBe(false);
+    });
+  });
+
+  test("an Ultra worker accepts its built-in Z.ai explorer with an inherited key", () => {
+    const seats = { ...PI_ULTRA_SEATS, "worker-neon": PI_ULTRA_WORKER_NEON };
+    withHome(seats, home => {
+      const bin = join(home, ".quota-bin");
+      const packageDirectory = join(home, "pi-subagents");
+      mkdirSync(packageDirectory);
+      writeFileSync(join(packageDirectory, "package.json"), JSON.stringify({ name: "pi-subagents" }));
+      const packages = `User packages:\n  npm:pi-subagents\n    ${packageDirectory}`;
+      writeFileSync(join(bin, "pi"), `#!${process.execPath}\nif (process.argv[2] === 'list') console.log(${JSON.stringify(packages)});\n`, { mode: 0o755 });
+      const key = "synthetic-zai-key";
+      const { status, stdout, stderr } = run({ ...registryEnv(home), PATH: `${bin}${delimiter}/usr/bin${delimiter}/bin`, ZAI_API_KEY: key }, ["worker-neon", "--json"]);
+      expect(status, stderr).toBe(0);
+      expect(stdout).not.toContain(key);
+      const launch = JSON.parse(stdout);
+      expect(JSON.parse(launch.argv[2])).toMatchObject({ requiresZaiEnvAuth: true });
+      expect(launch.argv).toContain(packageDirectory);
+      const roles = launch.argv.find((arg: string) => arg.startsWith("PI_SUBAGENT_EXTRA_AGENT_DIRS=")).split("=", 2)[1];
+      expect(readFileSync(join(roles, "rh-explorer.md"), "utf8")).toContain(`model: ${JSON.stringify(PI_SUB_AGENT_DEFAULTS.explorer.model)}`);
+
+      const pi: SeatPoolProbe = { ...emptySeatPoolProbe("pi", "available"), platform: "darwin", zaiEnvAuth: true,
+        piProviders: { zai: "available", "google-ai-ultra": "available" } };
+      const configured = (probe: SeatPoolProbe, config = seats) => buildSeatPool(config, [probe], new Date().toISOString()).seats
+        .find(row => row.seat === "worker-neon")?.configured;
+      expect(configured(pi)).toMatchObject({ in_pool: true, reason: "available" });
+      expect(configured({ ...pi, zaiEnvAuth: false })).toMatchObject({ in_pool: false, reason: "pi_ultra_fleet_unsupported" });
+      expect(configured(pi, { ...seats, pi_sub_agent_models: { explorer: "zai/custom-model" } }))
+        .toMatchObject({ in_pool: false, reason: "pi_ultra_fleet_unsupported" });
+    });
+  });
+
+  test("an isolated Ultra pool uses its staged bearer and inherited Z.ai key without a native auth probe", () => {
+    withHome(undefined, home => {
+      const stagedRoot = join(home, ".repo-harness", "pi-seats", "rh-pi-seat-123-abcdef");
+      const agent = join(stagedRoot, "agent");
+      const bearer = join(stagedRoot, "bearer", "token.json");
+      mkdirSync(agent, { recursive: true });
+      mkdirSync(dirname(bearer), { recursive: true });
+      writeFileSync(bearer, "synthetic-ultra-bearer", { mode: 0o600 });
+      const bin = join(home, "bin");
+      mkdirSync(bin);
+      const probeLog = join(home, "unexpected-pi-probe");
+      writeFileSync(join(bin, "pi"), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(probeLog)}, 'unexpected auth check');\n`, { mode: 0o755 });
+      const env = { ...registryEnv(home), PATH: bin, PI_CODING_AGENT_DIR: agent,
+        [NATIVE_PI_AGENT_DIR_ENV]: join(home, ".pi", "agent"), ZAI_API_KEY: "synthetic-zai-key" };
+      const { probes } = collectSeatPoolSnapshot(env);
+      const pi = probes.find(probe => probe.id === "pi");
+      expect(pi).toMatchObject({ zaiEnvAuth: true, piProviders: { "google-ai-ultra": "available", zai: "available" } });
+      const defaults = resolveDefaultSeats(probes, { enabledRuntimes: ["pi"] });
+      for (const seat of ["worker-light", "gatekeeper-light"] as const) {
+        expect(defaults.resolved[seat]).toMatchObject({ status: "resolved", seat: { model: "google-ai-ultra/gemini-4-hydrogen" } });
+      }
+      utimesSync(bearer, 0, 0);
+      const stale = collectSeatPoolSnapshot({ ...env, ZAI_API_KEY: "" }).probes.find(probe => probe.id === "pi");
+      expect(stale).toMatchObject({ zaiEnvAuth: false, piProviders: { "google-ai-ultra": "unknown", zai: "signed_out" } });
+      expect(existsSync(probeLog)).toBe(false);
+    });
+  });
+
+  test("Windows Google AI Ultra is excluded by pool and board and refused by use and launch", async () => {
+    const home = mkdtempSync(join(tmpdir(), "seats-ultra-windows-"));
+    try {
+      const env = registryEnv(home);
+      mkdirSync(env.REPO_HARNESS_HOME);
+      const workerNeon = { ...PI_ULTRA_WORKER_NEON, fleet: [] };
+      writeFileSync(join(env.REPO_HARNESS_HOME, "config.json"), JSON.stringify({ seats: { ...PI_ULTRA_SEATS, "worker-neon": workerNeon } }));
+      const configuration = readSeatsConfiguration(env);
+      const probes: SeatPoolProbe[] = [{ ...emptySeatPoolProbe("pi", "available"), platform: "win32", piProviders: { "google-ai-ultra": "available" } }];
+      const code = "pi_ultra_sandbox_required";
+      const message = SEAT_POOL_REASONS[code];
+      const pool = decodeSeatPool(buildSeatPool(configuration.seats, probes, new Date().toISOString()));
+      expect(pool.seats.find(row => row.seat === "worker-neon")).toMatchObject({
+        configured: { reason: code, in_pool: false }, excluded: expect.arrayContaining([expect.objectContaining({ model: workerNeon.model, status: code, reason: message })]),
+      });
+      expect(seatModelBlock("worker-neon", workerNeon, configuration.seats, probes)).toContain(message);
+      expect(seatPoolRoutes("worker-neon", { ...workerNeon, runtime: "agy", model: "gemini-4-neon-high" }, configuration, probes, seatAccountQuotas([], configuration.seats.routing))).toEqual([]);
+      await expect(applySeatsSettings({ expected_revision: configuration.revision, selection: {
+        seat: "worker-neon", selector: `pi/${workerNeon.model}`, audit: () => { throw new Error("unexpected audit"); },
+      } }, env, { platform: "win32" })).rejects.toMatchObject({ code, message });
+      await expect(effectiveSeatLaunch("worker-neon", {}, env, home, {
+        platform: "win32", providerUnavailable: reason => new Error(reason),
+      })).rejects.toMatchObject({ code, message });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("direct google-ai-ultra worker and advisor launches use the saved model and thinking with unknown quota", () => {
-    const advisor = { ...PI_ULTRA_ADVISOR, model: "google-ai-ultra/gemini-4-carbon", effort: "medium" };
+    const advisor = { ...PI_ULTRA_SEATS.advisor, model: "google-ai-ultra/gemini-4-carbon", effort: "medium" };
     withHome({ ...PI_ULTRA_SEATS, advisor }, home => {
       const log = join(home, "agy-calls");
       writeFileSync(join(home, ".quota-bin", "agy"), `#!${process.execPath}
@@ -1839,8 +2082,8 @@ process.stdout.write(${JSON.stringify(list)});
     });
   });
 
-  test("a Neon Pi advisor gets its own read-only roles on the default or overridden model", () => {
-    const advisor = PI_ULTRA_ADVISOR;
+  test("a Pi advisor gets its own read-only roles on the default or overridden model", () => {
+    const advisor = { ...PI_ULTRA_ADVISOR, model: PI_WORKER_LIGHT.model };
     const seats = { ...PI_ULTRA_SEATS, advisor };
     withHome(seats, home => {
       const neon = launch(home, "advisor");
@@ -1852,7 +2095,7 @@ process.stdout.write(${JSON.stringify(list)});
       ]);
       const directory = assignment!.replace("PI_SUBAGENT_EXTRA_AGENT_DIRS=", "");
       expect(directory.startsWith(join(realpathSync(home), ".repo-harness", "seats", "pi-fleet"))).toBe(true);
-      expect([command, providerFlag, provider, modelFlag, model]).toEqual(["pi", "--provider", "google-ai-ultra", "--model", "gemini-4-neon"]);
+      expect([command, providerFlag, provider, modelFlag, model]).toEqual(["pi", "--provider", "zai", "--model", "glm-5.3-flash"]);
       expect(readdirSync(directory).sort()).toEqual(["rh-deep-reasoner.md", "rh-explorer.md"]);
       const explorer = readFileSync(join(directory, "rh-explorer.md"), "utf8");
       expect(explorer).toContain("name: rh-explorer\n");
@@ -1918,7 +2161,7 @@ process.stdout.write(${JSON.stringify(list)});
   });
 
   test.skipIf(process.platform === "win32")("Pi role overrides stay private under umask 022", () => {
-    const advisor = PI_ULTRA_ADVISOR;
+    const advisor = { ...PI_ULTRA_ADVISOR, model: PI_WORKER_LIGHT.model };
     const override = "synthetic/example-private-model";
     withHome({ ...PI_ULTRA_SEATS, advisor, pi_sub_agent_models: { explorer: override } }, home => {
       const previousUmask = process.umask(0o022);
@@ -2085,7 +2328,7 @@ process.stdout.write(${JSON.stringify(list)});
     }));
   });
 
-  test("without a seats section default advisor fails closed when no host is available; explicit Pi google-ai-ultra and Claude advisors keep fleet and limits", () => {
+  test("without a seats section default advisor fails closed when no host is available; explicit Pi advisors keep limits and Claude keeps its fleet", () => {
     withHome(undefined, (home) => {
       const refused = argv(home, "advisor", "--json");
       expect([refused.status, JSON.parse(refused.stderr).error]).toEqual([1, "seat_provider_unavailable"]);
@@ -2093,12 +2336,11 @@ process.stdout.write(${JSON.stringify(list)});
       withHome(PI_ULTRA_SEATS, piHome => {
         const advisor = launch(piHome, "advisor");
         expect(advisor.source).toBe("seats");
-        expect(advisor.brief).toContain("Collect evidence through your sub-agents: `rh-deep-reasoner`, `rh-explorer`.");
-        expect(bare(advisor.argv).slice(0, 9)).toEqual([
+        expect(advisor.brief).toContain("You have no sub-agents.");
+        expect(bare(advisor.argv).slice(0, 8)).toEqual([
           "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
           "REPO_HARNESS_SEAT=advisor",
           `REPO_HARNESS_SEAT_TOOLS=${PI_ULTRA_ADVISOR.tools.join(",")}`,
-          expect.stringMatching(/^PI_SUBAGENT_EXTRA_AGENT_DIRS=/u),
           "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-neon",
         ]);
         expect(advisor.argv.at(-1)).toBe(advisor.brief);
@@ -2203,7 +2445,7 @@ process.stdout.write(${JSON.stringify(list)});
         expect(withSchedule).toEqual(withoutSchedule);
       });
     }
-    const stored = { ...PI_ULTRA_SEATS, advisor: { ...PI_ULTRA_ADVISOR, tools: ["mcp", "net", "read", "shell"] } };
+    const stored = { ...PI_ULTRA_SEATS, advisor: { ...PI_ULTRA_SEATS.advisor, tools: ["mcp", "net", "read", "shell"] } };
     withHome(stored, home => expect(launch(home, "advisor").source).toBe("seats"));
   });
 
@@ -2578,7 +2820,7 @@ process.stdout.write(${JSON.stringify(list)});
 
   test("a council launch labels its issue and keeps the configured model on all three hosts", () => {
     expect([isWorkerSeat("council"), isReviewSeat("council"), isCouncilSeat("council")]).toEqual([false, false, true]);
-    for (const [runtime, model] of [["pi", "google-ai-ultra/gemini-4-carbon"], ["codex", "gpt-6.2-astra"], ["claude", "fable"]] as const) {
+    for (const [runtime, model] of [["pi", "magpie/codex/gpt-6.2-astra"], ["codex", "gpt-6.2-astra"], ["claude", "fable"]] as const) {
       const council = { ...DEFAULT_SEATS_CONFIG.reviewer, runtime, model, fleet: ["explorer"] };
       withHome({ ...DEFAULT_SEATS_CONFIG, council }, home => withRepository(home, "rh", (_repo, worktree) => {
         writeFileSync(join(home, ".quota-bin", "agy"), "#!/bin/sh\nexit 2\n", { mode: 0o755 });
@@ -2602,7 +2844,7 @@ process.stdout.write(${JSON.stringify(list)});
         expect(value.brief).toContain("caller-provided scratch file outside every Git repository and worktree");
         const args = bare(agent(value)) as string[];
         if (runtime === "pi") {
-          expect(args.slice(1, 6)).toEqual(["pi", "--provider", "google-ai-ultra", "--model", "gemini-4-carbon"]);
+          expect(args.slice(1, 6)).toEqual(["pi", "--provider", "magpie", "--model", "codex/gpt-6.2-astra"]);
           expect(values(args, "--exclude-tools")).toEqual(["edit,write"]);
           expect(args.slice(args.indexOf("--no-extensions"), args.indexOf("--append-system-prompt"))).toEqual([
             "--no-extensions", "-e", join(home, ".bun", "install", "global", "node_modules", "repo-harness", "src", "pi", "extension.ts"),
@@ -5298,17 +5540,16 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       rmSync(overrideHome, { recursive: true, force: true });
     }
 
-    // Pi + google-ai-ultra only -> Neon/Hydrogen/orchestrator/advisor resolve through google-ai-ultra.
+    // Only the fleet-free Hydrogen defaults can use Google AI Ultra.
     const ultraOnly = resolveDefaultSeats([
       emptySeatPoolProbe("claude", "not_installed"),
       emptySeatPoolProbe("codex", "not_installed"),
       emptySeatPoolProbe("agy", "not_installed"),
       piUltraOnly,
     ], { enabledRuntimes: [] });
-    expect(ultraOnly.seats.orchestrator).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-neon" });
-    expect(ultraOnly.seats.advisor).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-neon" });
-    expect(ultraOnly.seats.advisor.tools).toContain("gh");
-    expect(ultraOnly.seats["worker-neon"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-neon" });
+    for (const id of ["orchestrator", "advisor", "worker-neon"] as const) {
+      expect(ultraOnly.unavailable[id]).toContain(SEAT_POOL_REASONS.pi_ultra_fleet_unsupported);
+    }
     expect(ultraOnly.seats["worker-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-hydrogen" });
     expect(ultraOnly.unavailable.worker).toContain("No detected host can serve");
     expect(ultraOnly.unavailable.reviewer).toContain("No detected host can serve");
@@ -5452,7 +5693,7 @@ console.log(JSON.stringify({ terminals: [] }));
         const piLightMissing = runIsolated(["argv", "worker-light", "--json"]);
         expect([piLightMissing.status, JSON.parse(piLightMissing.stderr).error]).toEqual([1, "seat_provider_unavailable"]);
 
-        // Pi with google-ai-ultra signed in: gatekeeper-light needs no provider extension, keeps isolation, and advisor includes gh.
+        // Ultra can run a fleet-free light review. The default advisor has a fleet.
         writeFakePi({ zaiReady: false, ultraReady: true });
         mkdirSync(join(home, ".repo-harness"), { recursive: true });
         writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
@@ -5468,13 +5709,8 @@ console.log(JSON.stringify({ terminals: [] }));
           "--no-skills", "--no-prompt-templates", "--no-context-files", "--no-mcp",
         ]));
         const piAdvisor = runIsolated(["argv", "advisor", "--json"]);
-        expect(piAdvisor.status, piAdvisor.stderr).toBe(0);
-        const piAdvisorTools = (JSON.parse(piAdvisor.stdout).argv as string[]).find(arg => arg.startsWith("REPO_HARNESS_SEAT_TOOLS="));
-        expect(piAdvisorTools).toContain("gh");
-        expect(() => assertBoardPostSeat("advisor-plan", {
-          REPO_HARNESS_SEAT: "advisor",
-          REPO_HARNESS_SEAT_TOOLS: piAdvisorTools!.slice("REPO_HARNESS_SEAT_TOOLS=".length),
-        })).not.toThrow();
+        expect([piAdvisor.status, JSON.parse(piAdvisor.stderr).error]).toEqual([1, "seat_provider_unavailable"]);
+        expect(JSON.parse(piAdvisor.stderr).message).toContain(SEAT_POOL_REASONS.pi_ultra_fleet_unsupported);
 
         // Active owner overrides with absent config.seats apply to DEFAULT_SEATS_CONFIG, not detected defaults:
         // (a) Claude worker-neon override keeps agy preset tools/empty fleet when Pi google-ai-ultra is detected.
@@ -5508,7 +5744,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
         writeFileSync(join(home, ".repo-harness", "config.json"), JSON.stringify({
           agents: { enabled: ["claude", "pi"], uses: { docs: [], review: [] }, default_docs: null },
           seat_overrides: {
-            advisor: { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", effort: "high", authorized_at: "2026-12-06T00:00:00.000Z", instruction: "Use Pi advisor" },
+            advisor: { runtime: "pi", model: "magpie/codex/gpt-6.2-sol", effort: "high", authorized_at: "2026-12-06T00:00:00.000Z", instruction: "Use Pi advisor" },
             "worker-neon": { runtime: "claude", model: "sonnet", effort: "high", authorized_at: "2026-12-06T00:00:00.000Z", instruction: "Use Claude worker-neon" },
           },
         }));
@@ -5566,7 +5802,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     }
   });
 
-  test.skipIf(process.platform === "win32")("rh seats add and set on unsaved seats preserve detected advisor and worker-neon routes instead of writing the static preset (#4031)", () => {
+  test.skipIf(process.platform === "win32")("rh seats add and set on unsaved seats preserve detected advisor and worker-light routes instead of writing the static preset (#4031)", () => {
     const home = mkdtempSync(join(tmpdir(), "seats-add-detected-"));
     const bin = join(home, "bin");
     try {
@@ -5640,12 +5876,12 @@ process.exit(0);
           });
         };
 
-        // 1) `rh seats add` on unsaved Seats preserves detected Claude advisor and Pi worker-neon (never saves unavailable agy).
+        // `rh seats add` on unsaved Seats preserves the detected Claude advisor and Pi worker-light routes.
         const added = runIsolated(["add", "worker-extra", "--runtime", "claude", "--model", "opus", "--json"]);
         expect(added.status, added.stderr).toBe(0);
         const afterAdd = JSON.parse(readFileSync(configPath, "utf8")).seats;
         expect(afterAdd.advisor).toMatchObject({ runtime: "claude", model: "opus" });
-        expect(afterAdd["worker-neon"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-neon" });
+        expect(afterAdd["worker-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-hydrogen" });
         expect(afterAdd.custom["worker-extra"]).toMatchObject({ runtime: "claude", model: "opus" });
 
         const advisorArgv = runIsolated(["argv", "advisor", "--json"]);
@@ -5659,7 +5895,7 @@ process.exit(0);
         const afterSet = JSON.parse(readFileSync(configPath, "utf8")).seats;
         expect(afterSet.worker).toMatchObject({ runtime: "claude", model: "opus" });
         expect(afterSet.advisor).toMatchObject({ runtime: "claude", model: "opus" });
-        expect(afterSet["worker-neon"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-neon" });
+        expect(afterSet["worker-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-hydrogen" });
       });
     } finally {
       rmSync(home, { recursive: true, force: true });

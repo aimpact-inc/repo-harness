@@ -1,5 +1,13 @@
 import { isAbsolute, join } from 'node:path';
 
+export const NATIVE_PI_AGENT_DIR_ENV = 'REPO_HARNESS_NATIVE_PI_AGENT_DIR';
+
+/** Seat preparation targets the native Pi profile even when its caller runs in an isolated Pi profile. */
+export function nativePiAgentEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const native = env[NATIVE_PI_AGENT_DIR_ENV];
+  return native === undefined ? env : { ...env, PI_CODING_AGENT_DIR: native };
+}
+
 /** Pi expands only a leading home shorthand in its agent directory override. */
 export function piAgentDir(home: string, env: Readonly<Record<string, string | undefined>> = process.env): string {
   const configured = env.PI_CODING_AGENT_DIR;

@@ -3,7 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeAgentsConfig } from '../../../core/board/seats-dispatch/agents-settings';
-import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, SEAT_POOL_STALE_MS, buildSeatPool, catalogProbeModelIds, decodeSeatPool, decodeSeatPoolProbe, emptySeatPoolProbe, resolveDefaultSeats, seatPoolSelection, unavailableDefaultSeatReason, type PiProviderStatus, type SeatPoolCacheV1, type SeatPoolProbe, type SeatPoolV1, type UnavailableDefaultSeats } from '../../../core/board/seats-dispatch/seat-pool';
+import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, SEAT_POOL_REASONS, SEAT_POOL_STALE_MS, buildSeatPool, catalogProbeModelIds, decodeSeatPool, decodeSeatPoolProbe, emptySeatPoolProbe, piUltraSeatRestriction, resolveDefaultSeats, seatPoolSelection, unavailableDefaultSeatReason, type PiProviderStatus, type PiUltraSeatRestriction, type SeatPoolCacheV1, type SeatPoolProbe, type SeatPoolV1, type UnavailableDefaultSeats } from '../../../core/board/seats-dispatch/seat-pool';
 import {
   SeatOverrideValidationError,
   applySeatOverrideToConfig,
@@ -33,8 +33,10 @@ import { SeatsConfigMigrationRequiredError } from '../../../core/board/seats-dis
 import { isRecord } from '../../../core/evidence/is-record';
 import { renderJsonObjectUpdate } from '../../../core/evidence/json-object-update';
 import { GlobalConfigurationError, mutateGlobalConfiguration, readGlobalConfiguration } from '../../configuration/global-configuration';
-import { piProviderAuthStatus } from '../../pi-host-probe';
+import { hasInheritedZaiKey, piProviderAuthStatus } from '../../pi-host-probe';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../core/board/google-ai-ultra-models';
+import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv } from '../../pi-agent-dir';
+import { hasStagedPiUltraBearer } from './pi-ultra-launcher';
 import { runProcess } from '../../process-runner';
 import { resolveWindowsPathCommand } from '../../process-windows-launcher.mjs';
 import { HerdrCoreError, hcList } from '../../terminal/herdr-core';
@@ -50,6 +52,7 @@ import { RUNTIME_RANGES, SEAT_RANGES, changedKeys, seatRangeFor } from './seats-
 
 export type SeatsConfigurationErrorCode =
   | 'busy'
+  | PiUltraSeatRestriction
   | 'config_invalid'
   | SeatsConfigMigrationRequiredError['code']
   | 'config_is_link'
@@ -461,10 +464,17 @@ export function resolveSeatRuntimeCommand(
 export function collectSeatPoolSnapshot(env: NodeJS.ProcessEnv = process.env, includeAgy = false): SeatPoolSnapshot {
   const which = (id: SeatRuntime) => resolveSeatRuntimeCommand(id, env);
   const piCommand = which('pi');
-  const pi = piCommand === null ? emptySeatPoolProbe('pi', 'not_installed') : {
-    ...emptySeatPoolProbe('pi', 'available'),
-    piProviders: { zai: zaiPiProvider(env), magpie: magpiePiProvider(env),
-      [PI_GOOGLE_AI_ULTRA_PROVIDER]: googleAiUltraPiProvider(env) },
+  const hostCanCheckAuth = env[NATIVE_PI_AGENT_DIR_ENV] === undefined;
+  const zaiEnvAuth = hasInheritedZaiKey(env);
+  const pi: SeatPoolProbe = {
+    ...emptySeatPoolProbe('pi', piCommand === null ? 'not_installed' : 'available'),
+    platform: process.platform,
+    zaiEnvAuth,
+    ...(piCommand === null ? {} : { piProviders: {
+      zai: hostCanCheckAuth ? zaiPiProvider(env) : (zaiEnvAuth ? 'available' : 'signed_out'),
+      magpie: magpiePiProvider(nativePiAgentEnv(env)),
+      [PI_GOOGLE_AI_ULTRA_PROVIDER]: hostCanCheckAuth ? googleAiUltraPiProvider(env) : (hasStagedPiUltraBearer(env) ? 'available' : 'unknown'),
+    } }),
   };
   const commands = CATALOG_RUNTIMES.map(id => which(id) ?? '');
   const runtimes = includeAgy ? [...CATALOG_RUNTIMES, 'agy'] as const : CATALOG_RUNTIMES;
@@ -543,8 +553,8 @@ export function readSeatPoolCache(env: NodeJS.ProcessEnv = process.env, now = Da
 
 /** The cache only serves settings. A request for the pool always observes the environment again. */
 export function refreshSeatPool(env: NodeJS.ProcessEnv = process.env): { readonly report: SeatPoolV1; readonly stored: boolean } {
-  const { configuration: { seats, pool_overrides, unavailable_defaults }, probes } = readSeatsConfigurationWithProbes(env, { includeAgy: true });
-  const report = buildSeatPool(seats, probes, new Date().toISOString(), pool_overrides, unavailable_defaults);
+  const { configuration: { seats, base_seats, pool_overrides, unavailable_defaults }, probes } = readSeatsConfigurationWithProbes(env, { includeAgy: true });
+  const report = buildSeatPool(seats, probes, new Date().toISOString(), pool_overrides, unavailable_defaults, base_seats);
   try {
     storeSeatPool(report);
     return { report, stored: true };
@@ -581,6 +591,7 @@ function assertNoActiveOverrideCleared(next: SeatsConfigV1, overrides: SeatOverr
 
 export interface ApplySeatsSettingsOptions {
   readonly dry_run?: boolean;
+  readonly platform?: string;
   /** A CLI set edits one seat at a time and can leave other blocked routes for repair. */
   readonly edit_seat?: SeatId;
   /** Enforce seat model catalog membership on these seats (used by CLI add/set). */
@@ -625,13 +636,15 @@ interface SeatPoolSelectionRequest {
   readonly audit: (previous: SeatConfigV1, next: SeatConfigV1) => void;
 }
 
-function selectPoolSettings(selection: SeatPoolSelectionRequest, current: SeatsConfiguration) {
+function selectPoolSettings(selection: SeatPoolSelectionRequest, current: SeatsConfiguration, platform: string, zaiEnvAuth: boolean) {
   const { seat: id, selector } = selection;
   const entry = seatPoolSelection(id, selector, current.pool_overrides);
   if (entry === undefined) throw new SeatsConfigurationError('seat_pool_entry_invalid', `Choose a route in the ${id} seat pool.`);
   const base = getSeatConfig(current.base_seats, id);
   const previous = getSeatConfig(current.seats, id);
   if (base === null || previous === null) throw new SeatsConfigurationError('seat_not_configured', `Configure the ${id} seat before selecting a pool route.`);
+  const restriction = piUltraSeatRestriction({ ...entry, fleet: base.fleet }, { platform, zaiEnvAuth, piSubAgentModels: current.seats.pi_sub_agent_models });
+  if (restriction !== null) throw new SeatsConfigurationError(restriction, SEAT_POOL_REASONS[restriction]);
   const route = { runtime: entry.runtime, model: entry.model, effort: entry.effort ?? null };
   applySeatOverrideToConfig(id, previous, route);
   const next = applySeatOverrideToConfig(id, base, route);
@@ -667,7 +680,7 @@ export async function applySeatsSettings(
   try {
     const selection = 'selection' in request ? request.selection : undefined;
     const current = selection === undefined ? undefined : readSeatsConfiguration(env);
-    const pool = selection === undefined ? undefined : selectPoolSettings(selection, current!);
+    const pool = selection === undefined ? undefined : selectPoolSettings(selection, current!, options.platform ?? process.platform, hasInheritedZaiKey(env));
     const requested = 'seats' in request ? request.seats : pool!.seats;
     const retired = retiredSeatModelField(requested);
     if (retired !== null) throw new SeatsConfigurationError('seat_model_retired', `The model at ${retired} is retired. Choose another model.`);

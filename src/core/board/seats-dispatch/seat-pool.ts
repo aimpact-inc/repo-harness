@@ -1,10 +1,11 @@
 import { isRecord } from '../../evidence/is-record';
 import { PI_GOOGLE_AI_ULTRA_LOGIN_COMMAND, PI_GOOGLE_AI_ULTRA_PREFIX, PI_GOOGLE_AI_ULTRA_PROVIDER } from '../google-ai-ultra-models';
 import { modelFamily } from '../../review/model-family';
+import { isSeatSandboxSupportedPlatform } from '../../security/seat-sandbox';
 import { SEAT_RECOMMENDED_MODELS, recommendedModelsForSeat } from '../recommended-models';
 import { applySeatOverrideToConfig, SeatOverrideValidationError, type SeatOverridesV1 } from './seat-overrides';
 import { disabledAgySeat, EMPTY_UNAVAILABLE_DEFAULTS, seatAccount, seatRoutingBlocked, unavailableDefaultSeatReason, type SeatAccountQuotas, type UnavailableDefaultSeats } from './seat-routing';
-import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, RETIRED_SEAT_MODELS, ROUTING_CLASSES, SEAT_IDS, SEAT_RUNTIMES, allSeatIds, getSeatConfig, isBuiltinSeatId, isCustomWorkerSeatId, isDeepRoutingClass, isDeepSeatModelEligible, isOptionalSeat, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type RoutingClass, type SeatConfigV1, type SeatId, type SeatModelEntryV1, type SeatRoutingV1, type SeatRuntime, type SeatsConfigV1 } from '../seats-settings';
+import { DEFAULT_SEAT_CANDIDATES, DEFAULT_SEATS_CONFIG, PI_SUB_AGENT_DEFAULTS, RETIRED_SEAT_MODELS, ROUTING_CLASSES, SEAT_IDS, SEAT_RUNTIMES, allSeatIds, getSeatConfig, isBuiltinSeatId, isCustomWorkerSeatId, isDeepRoutingClass, isDeepSeatModelEligible, isOptionalSeat, isSeatScaffoldSubAgent, piSubAgentModel, seatConfigField, seatHostId, unavailablePiSeat, type BuiltinSeatId, type PiSubAgentModels, type RoutingClass, type SeatConfigV1, type SeatId, type SeatModelEntryV1, type SeatRoutingV1, type SeatRuntime, type SeatsConfigV1 } from '../seats-settings';
 
 export { EMPTY_UNAVAILABLE_DEFAULTS, unavailableDefaultSeatReason, type UnavailableDefaultSeats };
 
@@ -22,14 +23,33 @@ export const SEAT_POOL_REASONS = {
   not_listed: 'Model missing from the runtime catalog',
   disabled: 'Model disabled by the runtime',
   provider_unavailable: 'Provider marked unavailable in seats.routing.unavailable_pi_providers',
+  pi_ultra_sandbox_required: 'Google AI Ultra Pi seats require a macOS or Linux OS seat sandbox',
+  pi_ultra_fleet_unsupported: 'Google AI Ultra Pi fleets require the built-in Z.ai explorer model and an inherited ZAI_API_KEY',
   unknown: 'Runtime or catalog check failed',
   outside_recommendations: 'Configured model is outside this seat’s recommendations',
   no_model: 'No explicit model is configured',
 } as const;
 
 type SeatPoolReason = keyof typeof SEAT_POOL_REASONS;
+export type PiUltraSeatRestriction = 'pi_ultra_sandbox_required' | 'pi_ultra_fleet_unsupported';
 type ModelStatus = Exclude<SeatPoolReason, 'outside_recommendations' | 'no_model'>;
 const available = (status: SeatPoolReason): boolean => status === 'available';
+
+type SeatModelRoute = Pick<SeatConfigV1, 'runtime' | 'model'> & Partial<Pick<SeatConfigV1, 'fleet'>>;
+
+interface PiUltraEligibility {
+  readonly platform?: string;
+  readonly zaiEnvAuth?: boolean;
+  readonly piSubAgentModels?: PiSubAgentModels;
+}
+
+export function piUltraSeatRestriction(route: SeatModelRoute, { platform, zaiEnvAuth, piSubAgentModels }: PiUltraEligibility = {}): PiUltraSeatRestriction | null {
+  if (route.runtime !== 'pi' || route.model?.startsWith(PI_GOOGLE_AI_ULTRA_PREFIX) !== true) return null;
+  if (platform !== undefined && !isSeatSandboxSupportedPlatform(platform)) return 'pi_ultra_sandbox_required';
+  const unsupported = route.fleet?.some(role => !zaiEnvAuth || !isSeatScaffoldSubAgent(role)
+    || piSubAgentModel(role, piSubAgentModels) !== PI_SUB_AGENT_DEFAULTS.explorer.model);
+  return unsupported ? 'pi_ultra_fleet_unsupported' : null;
+}
 
 const installHints = { claude: 'Install Claude Code and add claude to PATH.', codex: 'Install Codex and add codex to PATH.', pi: 'Install Pi and add pi to PATH.', agy: `Install a stable agy release of ${AGY_MINIMUM_VERSION} or later.` };
 const loginHints = { claude: 'Run claude auth login.', codex: 'Run codex login.', pi: 'Set ZAI_API_KEY for Pi.', agy: 'Sign in through agy.' };
@@ -62,6 +82,8 @@ export interface SeatPoolRuntimeV1 {
 export type PiProviderStatus = 'available' | 'signed_out' | 'provider_missing' | 'unknown';
 
 export interface SeatPoolProbe extends SeatPoolRuntimeV1 {
+  readonly platform?: string;
+  readonly zaiEnvAuth?: boolean;
   readonly piProviders?: Readonly<Partial<Record<string, PiProviderStatus>>>;
   readonly listed: readonly { readonly id: string; readonly disabled: boolean }[];
 }
@@ -123,9 +145,12 @@ function runtimeStatus(probe: SeatPoolProbe): ModelStatus {
   return probe.sign_in === 'logged_in' ? 'available' : 'unknown';
 }
 
-function modelStatus(entry: Pick<SeatConfigV1, 'runtime' | 'model'>, probe: SeatPoolProbe, routing: SeatsConfigV1['routing'], checkCatalog: boolean): ModelStatus {
+function modelStatus(entry: SeatModelRoute, probe: SeatPoolProbe, routing: SeatsConfigV1['routing'], checkCatalog: boolean, piSubAgentModels?: PiSubAgentModels): ModelStatus {
+  const restriction = piUltraSeatRestriction(entry, { platform: probe.platform, zaiEnvAuth: probe.zaiEnvAuth, piSubAgentModels });
+  if (restriction === 'pi_ultra_sandbox_required') return restriction;
   const status = runtimeStatus(probe);
   if (status === 'pi_on_path') {
+    if (restriction !== null) return restriction;
     if (unavailablePiSeat(entry, routing) !== null) return 'provider_unavailable';
     const provider = entry.model?.split('/', 1)[0];
     const providers = probe.piProviders;
@@ -159,7 +184,7 @@ export function seatModelBlock(id: SeatId, seat: SeatConfigV1, seats: SeatsConfi
   const probe = runtimeProbe(probes, seat.runtime);
   const recommended = recommendedModelsForSeat(id).some(entry => entry.model === seat.model && entry.runtime === seat.runtime);
   const retired = RETIRED_SEAT_MODELS.some(entry => entry.runtime === seat.runtime && entry.model === seat.model);
-  const status = modelStatus(seat, probe, seats.routing, recommended || retired);
+  const status = modelStatus(seat, probe, seats.routing, recommended || retired, seats.pi_sub_agent_models);
   if (seat.runtime === 'pi') {
     if (status === 'provider_missing' && seat.model?.startsWith('magpie/')) return `${MAGPIE_MISSING} See ${seatConfigField(id, 'model')}.`;
     // An unverified configured Pi route can still start. It is never a pool candidate.
@@ -168,8 +193,8 @@ export function seatModelBlock(id: SeatId, seat: SeatConfigV1, seats: SeatsConfi
   return availabilityBlock(id, seat.runtime, status, seat.model);
 }
 
-function recommendedEntries(id: SeatId, routing: SeatsConfigV1['routing'], probes: readonly SeatPoolProbe[]): PoolEntry[] {
-  return recommendedModelsForSeat(id).map(entry => poolEntry(entry, modelStatus(entry, runtimeProbe(probes, entry.runtime), routing, true)));
+function recommendedEntries(id: SeatId, base: SeatConfigV1 | null, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[]): PoolEntry[] {
+  return recommendedModelsForSeat(id).map(entry => poolEntry(entry, modelStatus({ ...entry, fleet: base?.fleet }, runtimeProbe(probes, entry.runtime), seats.routing, true, seats.pi_sub_agent_models)));
 }
 
 export function seatPoolSelection(id: SeatId, selector: string, overrides: SeatOverridesV1) {
@@ -187,7 +212,7 @@ export function seatPoolRoutes(id: SeatId, configured: SeatConfigV1, { seats, ba
   const base = getSeatConfig(base_seats, id) ?? configured;
   return entries.flatMap(entry => {
     if (entry.runtime === configured.runtime && entry.model === configured.model) return [];
-    if (!available(modelStatus(entry, runtimeProbe(probes, entry.runtime), seats.routing, true))) return [];
+    if (!available(modelStatus({ ...entry, fleet: base.fleet }, runtimeProbe(probes, entry.runtime), seats.routing, true, seats.pi_sub_agent_models))) return [];
     try {
       const route = { ...entry, effort: entry.effort ?? null };
       const seat = applySeatOverrideToConfig(id, base, route);
@@ -201,7 +226,7 @@ export function seatPoolRoutes(id: SeatId, configured: SeatConfigV1, { seats, ba
 }
 
 export function availableSeatPoolEntries(id: SeatId, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[]): readonly SeatModelEntryV1[] {
-  return recommendedEntries(id, seats.routing, probes).filter(entry => available(entry.status));
+  return recommendedEntries(id, getSeatConfig(seats, id), seats, probes).filter(entry => available(entry.status));
 }
 
 export function seatPoolHint(id: SeatId, seats: SeatsConfigV1, probes: readonly SeatPoolProbe[]): string {
@@ -255,6 +280,7 @@ function candidateProbeFailure(
   probes: readonly SeatPoolProbe[],
   routing: SeatRoutingV1,
   enabledRuntimes: readonly string[] | undefined,
+  piSubAgentModels?: PiSubAgentModels,
 ): string | null {
   if (candidate.runtime === 'agy' && disabledAgySeat(candidate, enabledRuntimes) !== null) {
     return `${candidate.runtime} ${candidate.model}: Antigravity is disabled in Hosts`;
@@ -262,7 +288,7 @@ function candidateProbeFailure(
   if (enabledRuntimes !== undefined && enabledRuntimes.length > 0 && !enabledRuntimes.includes(seatHostId(candidate.runtime))) {
     return `${candidate.runtime} ${candidate.model}: ${seatHostId(candidate.runtime)} is disabled in Hosts`;
   }
-  const status = modelStatus(candidate, runtimeProbe(probes, candidate.runtime), routing, true);
+  const status = modelStatus(candidate, runtimeProbe(probes, candidate.runtime), routing, true, piSubAgentModels);
   if (available(status)) return null;
   const hint = entryHint(candidate.runtime, status, candidate.model);
   return `${candidate.runtime} ${candidate.model}: ${SEAT_POOL_REASONS[status]}${hint === null ? '' : `. ${hint}`}`;
@@ -276,12 +302,12 @@ export function resolveCatalogRouteFromProbes<T extends { readonly runtime: Seat
   subject: string,
   candidates: readonly T[],
   probes: readonly SeatPoolProbe[],
-  options: DefaultSeatResolutionOptions & { readonly field?: string } = {},
+  options: DefaultSeatResolutionOptions & { readonly field?: string; readonly piSubAgentModels?: PiSubAgentModels } = {},
 ): CatalogRouteProbeResolution<T> {
   const routing = options.routing ?? DEFAULT_SEATS_CONFIG.routing;
   const checked: string[] = [];
   for (const candidate of candidates) {
-    const failure = candidateProbeFailure(candidate, probes, routing, options.enabledRuntimes);
+    const failure = candidateProbeFailure(candidate, probes, routing, options.enabledRuntimes, options.piSubAgentModels);
     if (failure === null) return { status: 'resolved', route: candidate };
     checked.push(failure);
   }
@@ -367,7 +393,7 @@ export function resolveDefaultSeats(
 /** Resolve detected-host default routes from a cached `SeatPoolV1` report without re-probing (Settings GET). */
 export function resolveDefaultSeatsFromPool(
   pool: SeatPoolV1,
-  options: DefaultSeatResolutionOptions = {},
+  options: DefaultSeatResolutionOptions & Pick<PiUltraEligibility, 'zaiEnvAuth'> = {},
 ): ResolvedDefaultSeatsV1 {
   const routing = options.routing ?? DEFAULT_SEATS_CONFIG.routing;
   const resolvedEntries: Partial<Record<BuiltinSeatId, DefaultSeatResolution>> = {};
@@ -384,6 +410,11 @@ export function resolveDefaultSeatsFromPool(
     const checked: string[] = [];
     let picked: SeatConfigV1 | null = null;
     for (const candidate of candidates) {
+      const restriction = piUltraSeatRestriction(candidate, options);
+      if (restriction !== null) {
+        checked.push(`${candidate.runtime} ${candidate.model}: ${SEAT_POOL_REASONS[restriction]}`);
+        continue;
+      }
       if (candidate.runtime === 'agy' && disabledAgySeat(candidate, options.enabledRuntimes) !== null) {
         checked.push(`${candidate.runtime} ${candidate.model}: Antigravity is disabled in Hosts`);
         continue;
@@ -425,12 +456,14 @@ export function buildSeatPool(
   collectedAt: string,
   overrides: SeatOverridesV1 = {},
   unavailable: UnavailableDefaultSeats = EMPTY_UNAVAILABLE_DEFAULTS,
+  baseSeats: SeatsConfigV1 = seats,
 ): SeatPoolV1 {
   return report(collectedAt, SEAT_RUNTIMES.map(id => publicRuntime(runtimeProbe(probes, id))), allSeatIds(seats).map(id => {
     const seat = unavailableDefaultSeatReason(id, unavailable, overrides) !== null ? null : getSeatConfig(seats, id);
-    const entries = recommendedEntries(id, seats.routing, probes);
+    const base = getSeatConfig(baseSeats, id);
+    const entries = recommendedEntries(id, base, seats, probes);
     const owner = overrides[id];
-    if (owner !== undefined) entries.push(ownerPoolEntry(id, owner.runtime, modelStatus(owner, runtimeProbe(probes, owner.runtime), seats.routing, true)));
+    if (owner !== undefined) entries.push(ownerPoolEntry(id, owner.runtime, modelStatus({ ...owner, fleet: base?.fleet }, runtimeProbe(probes, owner.runtime), seats.routing, true, seats.pi_sub_agent_models)));
     const match = entries.find(entry => entry.selector === 'owner' ? seat?.runtime === owner?.runtime && seat?.model === owner?.model
       : entry.runtime === seat?.runtime && entry.model === seat.model);
     return poolRow(id, match?.status ?? (seat?.model == null ? 'no_model' : 'outside_recommendations'), entries);
@@ -463,7 +496,8 @@ export function decodeSeatPoolProbe(id: SeatRuntime, value: unknown): SeatPoolPr
   return { ...runtime, listed };
 }
 
-const MODEL_STATUSES = ['available', 'pi_on_path', 'not_installed', 'signed_out', 'not_listed', 'disabled', 'provider_unavailable', 'provider_missing', 'unknown'] as const satisfies readonly ModelStatus[];
+const PI_ONLY_STATUSES = ['pi_on_path', 'provider_unavailable', 'provider_missing', 'pi_ultra_sandbox_required', 'pi_ultra_fleet_unsupported'] as const;
+const MODEL_STATUSES = ['available', 'not_installed', 'signed_out', 'not_listed', 'disabled', 'unknown', ...PI_ONLY_STATUSES] as const satisfies readonly ModelStatus[];
 
 function decodePoolRow(seat: SeatId, value: unknown): SeatPoolRow {
   if (!isRecord(value) || value.seat !== seat || !isRecord(value.configured)
@@ -475,8 +509,8 @@ function decodePoolRow(seat: SeatId, value: unknown): SeatPoolRow {
   const entries = table.map(entry => {
     const row = candidates.find(item => isRecord(item) && item.runtime === entry.runtime && item.model === entry.model);
     if (!isRecord(row) || !oneOf(MODEL_STATUSES, row.status)) throw new Error('seat_pool_invalid');
-    if (entry.runtime === 'pi' ? !oneOf(['available', 'pi_on_path', 'signed_out', 'provider_unavailable', 'provider_missing', 'not_installed', 'unknown'], row.status)
-      : row.status === 'pi_on_path' || row.status === 'provider_unavailable' || row.status === 'provider_missing') throw new Error('seat_pool_invalid');
+    if (entry.runtime === 'pi' ? !oneOf(['available', 'signed_out', 'not_installed', 'unknown', ...PI_ONLY_STATUSES], row.status)
+      : oneOf(PI_ONLY_STATUSES, row.status)) throw new Error('seat_pool_invalid');
     return poolEntry(entry, row.status === 'pi_on_path' ? 'unknown' : row.status);
   });
   if (owner !== undefined) {

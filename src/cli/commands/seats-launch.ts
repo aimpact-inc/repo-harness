@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { parseJsonText } from '../../core/evidence/file-syntax';
 import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seats-dispatch/seat-launch';
+import { PI_GOOGLE_AI_ULTRA_PREFIX } from '../../core/board/google-ai-ultra-models';
 import { AGY_GATEWAY_ENV_PREFIX, usesExplicitPiExtensions } from '../../core/board/seats-dispatch/seat-launch-runtimes';
 import type { SeatLaunchOverrideV1 } from '../../core/board/seats-dispatch/seat-overrides';
 import { SeatPaneNameError, seatPaneName, seatTabName } from '../../core/board/seats-dispatch/seat-pane-name';
@@ -24,8 +25,8 @@ import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispat
 import { shownModel, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
 import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board/seats-dispatch/claude-agent-types';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
-import { piAgentDir } from '../../effects/pi-agent-dir';
-import { runPiAsync } from '../../effects/pi-host-probe';
+import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv, piAgentDir } from '../../effects/pi-agent-dir';
+import { hasInheritedZaiKey, runPiAsync } from '../../effects/pi-host-probe';
 import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
 import {
@@ -41,6 +42,7 @@ import {
   resolveHostConfigDirOverride,
   type SeatSandboxEditScope,
   type SeatSandboxHost,
+  type PrepareSeatSandboxWrapperInput,
 } from '../../effects/runtime/seat-sandbox';
 import { HERDR_APP_NOT_SENT, HerdrSpaceMissingError, buildHerdrSeatPlacement, executeHerdrSeatPlacement, recordPendingTabPlacement, resolveRepositorySpace, seatLoginShell, withPendingTabPlacements, type HerdrAppTab } from '../../effects/terminal/herdr-app';
 import { boardHostPorts } from '../../effects/terminal/herdr-board-ports';
@@ -48,10 +50,11 @@ import { HerdrCoreError, hcLabelPairs } from '../../effects/terminal/herdr-core'
 import { jsonlReviewLaunchArgv, matchingWorkerTerminals } from '../../effects/board/acceptance-gate/review';
 import { PiFleetRolesError, writePiFleetRoles } from '../../effects/board/seats-dispatch/pi-fleet-roles';
 import { PiShellError, assertPiShell } from '../../effects/board/seats-dispatch/pi-shell';
+import { piUltraLaunchArgv } from '../../effects/board/seats-dispatch/pi-ultra-launcher';
 import { MANAGED_AGENTS } from '../../effects/terminal/task-role-profiles';
 import { CouncilConsultError } from '../../core/board/seats-dispatch/planner-consult';
 import { piSeatStartupFailedMessage } from '../../core/board/seats-dispatch/pi-seat-startup';
-import { seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
+import { SEAT_POOL_REASONS, piUltraSeatRestriction, seatModelBlock, seatPoolHint, seatRuntimeBlock, unavailableDefaultSeatReason, type SeatPoolProbe } from '../../core/board/seats-dispatch/seat-pool';
 import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/board/seats-dispatch/pi-seat-startup';
 import { type AgyProbe } from '../../effects/board/seats-catalog';
 import { collectSeatPoolSnapshot, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
@@ -191,6 +194,8 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       checkAgySeatConfig(effectiveId, config, effective);
     }
   }
+  const restriction = piUltraSeatRestriction(effective, { platform, zaiEnvAuth: hasInheritedZaiKey(env), piSubAgentModels: seats.pi_sub_agent_models });
+  if (restriction !== null) throw new SeatsConfigurationError(restriction, SEAT_POOL_REASONS[restriction]);
   if (checkPool && effective.runtime !== 'agy') {
     const reason = seatModelBlock(effectiveId, effective, seats, probes);
     if (reason !== null) unavailable(effectiveId, reason);
@@ -199,9 +204,11 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     if (reason !== null) throw new SeatsCommandError('seat_provider_unavailable', `The ${id} seat cannot launch: ${reason}. See the quota routes.`);
   }
   const explicitPiExtensions = effective.runtime === 'pi' && usesExplicitPiExtensions(id);
+  const piUltra = effective.runtime === 'pi' && effective.model?.startsWith(PI_GOOGLE_AI_ULTRA_PREFIX) === true;
+  const nativeEnv = nativePiAgentEnv(env);
   const piEnv = explicitPiExtensions
-    ? { ...env, PI_CODING_AGENT_DIR: piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), env) }
-    : env;
+    ? { ...nativeEnv, PI_CODING_AGENT_DIR: piAgentDir(env.HOME ?? env.USERPROFILE ?? homedir(), nativeEnv) }
+    : nativeEnv;
   if (effective.runtime === 'pi') await assertPiShell(piEnv, cwd);
   // The pane name needs the registry prefix, so it comes only with the seat labels; the base tab name does not.
   const name = labels.repositoryId === undefined ? null : seatPaneName({
@@ -257,7 +264,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       ...(advisorTriageDir === null ? [] : [advisorTriageDir]),
       ...(extraWritableDirs ?? []),
     ];
-    const hostConfigDir = resolveHostConfigDirOverride(host, canonicalHome, env);
+    const hostConfigDir = resolveHostConfigDirOverride(host, canonicalHome, nativeEnv);
     const linuxGhConfigDir = platform === 'linux' ? discoverLinuxGhConfigReadOnlyPath(canonicalHome, env) : null;
     const linuxHerdrSocket = platform === 'linux' ? discoverLinuxHerdrSocketPath(canonicalHome, env) : null;
     const linuxPiRolePaths = platform === 'linux' && piRoleDirectory !== undefined ? [piRoleDirectory] : [];
@@ -277,7 +284,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
         ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
       ]
       : undefined;
-    const wrapper = prepareSeatSandboxWrapper({
+    const sandbox: Omit<PrepareSeatSandboxWrapperInput, 'env'> = {
       host,
       editScope,
       homeDir: canonicalHome,
@@ -293,14 +300,21 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       repoHarnessHomeDir: rhHomeDir,
       hostConfigDir,
       platform,
-      env,
       dryRun: !prepareFleet,
-    });
-    outerSeatbelt = wrapper.platform === 'darwin';
-    sandboxEnv = wrapper.sandboxEnv;
-    sandboxWrap = wrapper.wrapArgv;
-    sandboxRepoRoot = wrapper.profile.repoRoot;
+    };
+    if (piUltra) {
+      const agentDirectory = piAgentDir(canonicalHome, nativeEnv);
+      sandboxWrap = argv => piUltraLaunchArgv({ sandbox, agentDirectory, piIndex: argv.indexOf('--provider') - 1,
+        requiresZaiEnvAuth: effective.fleet.length > 0 }, argv);
+    } else {
+      const wrapper = prepareSeatSandboxWrapper({ ...sandbox, env });
+      outerSeatbelt = wrapper.platform === 'darwin';
+      sandboxEnv = wrapper.sandboxEnv;
+      sandboxWrap = wrapper.wrapArgv;
+      sandboxRepoRoot = wrapper.profile.repoRoot;
+    }
   }
+  if (nativeEnv !== env && !piUltra) sandboxEnv = [...(sandboxEnv ?? []), `PI_CODING_AGENT_DIR=${nativeEnv.PI_CODING_AGENT_DIR}`];
   const codexReviewCwd = effective.runtime === 'codex' && isReviewSeat(id)
     ? sandboxRepoRoot ?? realpathSync(cwd)
     : undefined;
@@ -312,6 +326,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     outerSeatbelt, sandboxEnv, codexReviewCwd, startedAtMs: effectiveStartedAtMs,
   });
   const argv = [...launch.argv];
+  if (nativeEnv !== env) argv.splice(1, 0, '-u', NATIVE_PI_AGENT_DIR_ENV);
   if (terminal === 'existing' && effective.runtime !== 'agy' && effective.runtime !== 'codex') {
     const executable = Bun.which(effective.runtime, { PATH: env.PATH ?? '' });
     if (executable === null) throw new SeatsCommandError('seat_runtime_missing', `${effective.runtime} is missing from the launch PATH.`);
