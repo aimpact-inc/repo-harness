@@ -38,7 +38,7 @@ import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, rankWorkerPoolF
 import { modelFamily } from '../../src/core/review/model-family';
 import { AGY_HYDROGEN_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogEntry, catalogModelIds, isCatalogModelPermittedOnSeat, resolveCatalogRoute } from '../../src/core/board/model-catalog';
 import { SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
-import { buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
+import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { DEFAULT_SEATS_CONFIG, NATIVE_SEATS_PRESET, decodeSeatsConfig, defaultSeatsConfig, seatModelShapeValid, type CodexCreditMode, type SeatConfigV1 } from '../../src/core/board/seats-settings';
 import { agyCatalogScript, type AgyCatalogFixture } from '../helpers/agy-cli-fixture';
 
@@ -1123,6 +1123,31 @@ function poolFixture(...runtimes: string[]) {
 }
 
 describe('rh seats pool', () => {
+  const ultraSandboxSupported = process.platform === 'darwin' || process.platform === 'linux';
+  const ultraExcludedExpectation = (
+    sandboxSupported: boolean,
+    fallbackStatus: 'signed_out' | 'unknown',
+    fallbackHint?: string,
+  ) => (
+    sandboxSupported
+      ? { status: fallbackStatus, ...(fallbackHint === undefined ? {} : { hint: fallbackHint }) }
+      : { status: 'pi_ultra_sandbox_required', reason: SEAT_POOL_REASONS.pi_ultra_sandbox_required, hint: null }
+  );
+  const expectedWorkerExcludedWhenPiMissing = (sandboxSupported: boolean) => {
+    const ultraStatus = sandboxSupported ? 'not_installed' : 'pi_ultra_sandbox_required';
+    return [
+      ['claude-opus-5-5-high', 'not_installed'],
+      ['gemini-4-neon-low', 'not_installed'], ['gemini-4-neon-medium', 'not_installed'],
+      ['gemini-4-neon-high', 'not_installed'], ['gemini-4-neon-xhigh', 'not_installed'],
+      ['google-ai-ultra/gemini-4-neon', ultraStatus],
+      ['magpie/codex/gpt-6.2-sol', 'not_installed'],
+      ['zai/glm-5.3-flash', 'not_installed'], ['magpie/group/deepseek-v4.1-flash', 'not_installed'],
+      ...['low', 'medium', 'high', 'xhigh'].map(effort => [`gemini-4-hydrogen-${effort}`, 'not_installed']),
+      ['google-ai-ultra/gemini-4-hydrogen', ultraStatus],
+      ['gpt-6.2-astra', 'not_listed'],
+    ];
+  };
+
   test('Pi verifies Magpie and Z.ai auth and excludes missing, signed-out, blocked, and unknown providers', () => {
     const f = poolFixture();
     const writeZaiPi = (zaiMode: 'ready' | 'not_ready') => writePiFixture(f.bin, `
@@ -1151,18 +1176,34 @@ process.exit(1);
     expect(result.status, result.stderr).toBe(0);
     const pool = decodeSeatPool(JSON.parse(result.stdout));
     expect(pool.runtimes.find(entry => entry.id === 'pi')).toEqual({ id: 'pi', installation: 'available', sign_in: 'not_checked', models: 'not_checked' });
-    expect(pool.seats.find(row => row.seat === 'worker')?.pool).toMatchObject([
+    const workerRow = pool.seats.find(row => row.seat === 'worker');
+    expect(workerRow?.pool).toMatchObject([
       { model: 'magpie/codex/gpt-6.2-sol', account: 'chatgpt', status: 'available' },
       { model: 'zai/glm-5.3-flash', status: 'available' },
     ]);
-    expect(pool.seats.find(row => row.seat === 'worker')?.excluded).toEqual(expect.arrayContaining([
-      expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'signed_out',
-        hint: 'Run pi auth login google-ai-ultra (or /login google-ai-ultra in pi); sign-in expires every 7 days and is per machine.' }),
-      expect.objectContaining({ model: 'google-ai-ultra/gemini-4-hydrogen', status: 'signed_out' }),
+    expect(workerRow?.excluded).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        model: 'google-ai-ultra/gemini-4-neon',
+        ...ultraExcludedExpectation(
+          ultraSandboxSupported,
+          'signed_out',
+          'Run pi auth login google-ai-ultra (or /login google-ai-ultra in pi); sign-in expires every 7 days and is per machine.',
+        ),
+      }),
+      expect.objectContaining({
+        model: 'google-ai-ultra/gemini-4-hydrogen',
+        ...ultraExcludedExpectation(ultraSandboxSupported, 'signed_out'),
+      }),
       expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }),
     ]));
+    expect(workerRow?.excluded.filter(entry => entry.status === 'pi_ultra_sandbox_required').map(entry => entry.model)).toEqual(
+      ultraSandboxSupported ? [] : ['google-ai-ultra/gemini-4-neon', 'google-ai-ultra/gemini-4-hydrogen'],
+    );
     expect(pool.seats.find(row => row.seat === 'advisor')?.pool).toEqual([]);
-    expect(pool.seats.find(row => row.seat === 'worker-neon-deep')?.configured).toMatchObject({ in_pool: false, reason: 'signed_out' });
+    expect(pool.seats.find(row => row.seat === 'worker-neon-deep')?.configured).toMatchObject({
+      in_pool: false,
+      reason: ultraSandboxSupported ? 'signed_out' : 'pi_ultra_sandbox_required',
+    });
     expect(pool.seats.find(row => row.seat === 'worker-light')?.pool).toContainEqual(expect.objectContaining({ model: 'magpie/zcode/GLM-5.4' }));
     expect(result.stdout).not.toContain('signed in');
     expect(JSON.parse(readFileSync(f.cache, 'utf8'))).toEqual(JSON.parse(result.stdout));
@@ -1177,7 +1218,10 @@ process.exit(1);
     const unknown = f.run();
     expect(unknown.status, unknown.stderr).toBe(0);
     const row = decodeSeatPool(JSON.parse(unknown.stdout)).seats.find(entry => entry.seat === 'worker');
-    expect(row?.excluded).toContainEqual(expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'unknown' }));
+    expect(row?.excluded).toContainEqual(expect.objectContaining({
+      model: 'google-ai-ultra/gemini-4-neon',
+      ...ultraExcludedExpectation(ultraSandboxSupported, 'unknown'),
+    }));
     expect(row?.excluded).toContainEqual(expect.objectContaining({ model: 'zai/glm-5.3-flash', status: 'unknown' }));
   });
 
@@ -1228,17 +1272,7 @@ process.exit(1);
     expect(row.pool.map(entry => [entry.runtime, entry.model, entry.account])).toEqual([
       ['claude', 'opus', 'claude'], ['codex', 'gpt-6.2-sol', 'chatgpt'],
     ]);
-    expect(row.excluded.map(entry => [entry.model, entry.status])).toEqual([
-      ['claude-opus-5-5-high', 'not_installed'],
-      ['gemini-4-neon-low', 'not_installed'], ['gemini-4-neon-medium', 'not_installed'],
-      ['gemini-4-neon-high', 'not_installed'], ['gemini-4-neon-xhigh', 'not_installed'],
-      ['google-ai-ultra/gemini-4-neon', 'not_installed'],
-      ['magpie/codex/gpt-6.2-sol', 'not_installed'],
-      ['zai/glm-5.3-flash', 'not_installed'], ['magpie/group/deepseek-v4.1-flash', 'not_installed'],
-      ...['low', 'medium', 'high', 'xhigh'].map(effort => [`gemini-4-hydrogen-${effort}`, 'not_installed']),
-      ['google-ai-ultra/gemini-4-hydrogen', 'not_installed'],
-      ['gpt-6.2-astra', 'not_listed'],
-    ]);
+    expect(row.excluded.map(entry => [entry.model, entry.status])).toEqual(expectedWorkerExcludedWhenPiMissing(ultraSandboxSupported));
     expect(row.configured).toEqual({ field: 'seats.worker.model', table_entry: false, in_pool: false, reason: 'outside_recommendations' });
     const calls = readFileSync(f.env.SEAT_POOL_LOG, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(calls.map(({ id, call }) => `${id} ${call.startsWith('-p ') ? '-p' : call}`)).toEqual([
@@ -1256,6 +1290,97 @@ process.exit(1);
       expect(output).not.toContain('private-catalog-fixture');
     }
     expect(readFileSync(configPath, 'utf8')).toBe(config);
+  });
+
+  test.each([
+    ['darwin', true],
+    ['linux', true],
+    ['win32', false],
+  ] as const)('buildSeatPool enforces the Google AI Ultra sandbox rule per platform on %s', (platform, sandboxSupported) => {
+    const seats = {
+      ...PI_GEMINI_SEATS,
+      worker: { ...PI_GEMINI_SEATS.worker, fleet: [] as const },
+      'worker-neon-deep': { ...PI_GEMINI_SEATS['worker-neon-deep'], fleet: [] as const },
+      routing: { ...PI_GEMINI_SEATS.routing, unavailable_pi_providers: ['magpie/group'] },
+    };
+    const collectedAt = '2026-12-12T00:00:00.000Z';
+    const unavailableRuntimes: SeatPoolProbe[] = [
+      emptySeatPoolProbe('claude', 'not_installed'),
+      emptySeatPoolProbe('codex', 'not_installed'),
+      emptySeatPoolProbe('agy', 'not_installed'),
+    ];
+    const piAvailablePool = decodeSeatPool(buildSeatPool(seats, [
+      ...unavailableRuntimes,
+      {
+        ...emptySeatPoolProbe('pi', 'available'),
+        platform,
+        piProviders: { magpie: 'available', zai: 'available', 'google-ai-ultra': 'signed_out' },
+      },
+    ], collectedAt));
+    const workerWhenPiAvailable = piAvailablePool.seats.find(entry => entry.seat === 'worker')!;
+    expect(workerWhenPiAvailable.pool.map(entry => entry.model)).toEqual(['magpie/codex/gpt-6.2-sol', 'zai/glm-5.3-flash']);
+    expect(workerWhenPiAvailable.excluded).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        model: 'google-ai-ultra/gemini-4-neon',
+        ...ultraExcludedExpectation(
+          sandboxSupported,
+          'signed_out',
+          'Run pi auth login google-ai-ultra (or /login google-ai-ultra in pi); sign-in expires every 7 days and is per machine.',
+        ),
+      }),
+      expect.objectContaining({
+        model: 'google-ai-ultra/gemini-4-hydrogen',
+        ...ultraExcludedExpectation(sandboxSupported, 'signed_out'),
+      }),
+      expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }),
+    ]));
+    expect(piAvailablePool.seats.find(entry => entry.seat === 'worker-neon-deep')?.configured).toMatchObject({
+      in_pool: false,
+      reason: sandboxSupported ? 'signed_out' : 'pi_ultra_sandbox_required',
+    });
+
+    const piUnknownPool = decodeSeatPool(buildSeatPool(seats, [
+      ...unavailableRuntimes,
+      {
+        ...emptySeatPoolProbe('pi', 'available'),
+        platform,
+        piProviders: { magpie: 'available', zai: 'unknown', 'google-ai-ultra': 'unknown' },
+      },
+    ], collectedAt));
+    const workerWhenPiUnknown = piUnknownPool.seats.find(entry => entry.seat === 'worker')!;
+    expect(workerWhenPiUnknown.excluded).toContainEqual(expect.objectContaining({
+      model: 'google-ai-ultra/gemini-4-neon',
+      ...ultraExcludedExpectation(sandboxSupported, 'unknown'),
+    }));
+    expect(workerWhenPiUnknown.excluded).toContainEqual(expect.objectContaining({ model: 'zai/glm-5.3-flash', status: 'unknown' }));
+
+    const piMissingPool = decodeSeatPool(buildSeatPool(
+      { ...DEFAULT_SEATS_CONFIG, worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex', model: 'private-free-id' } },
+      [
+        { id: 'claude', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'opus', disabled: false }] },
+        { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }] },
+        emptySeatPoolProbe('agy', 'not_installed'),
+        { ...emptySeatPoolProbe('pi', 'not_installed'), platform },
+      ],
+      collectedAt,
+    ));
+    const workerWhenPiMissing = piMissingPool.seats.find(entry => entry.seat === 'worker')!;
+    expect(workerWhenPiMissing.configured).toEqual({
+      field: 'seats.worker.model', table_entry: false, in_pool: false, reason: 'outside_recommendations',
+    });
+    expect(workerWhenPiMissing.excluded.map(entry => [entry.model, entry.status])).toEqual(expectedWorkerExcludedWhenPiMissing(sandboxSupported));
+    for (const poolReport of [piAvailablePool, piUnknownPool, piMissingPool]) {
+      for (const seatRow of poolReport.seats) {
+        for (const entry of [...seatRow.pool, ...seatRow.excluded]) {
+          const isUltra = entry.runtime === 'pi' && entry.model.startsWith('google-ai-ultra/');
+          if (isUltra && !sandboxSupported) {
+            expect(entry.status).toBe('pi_ultra_sandbox_required');
+          } else {
+            expect(entry.status).not.toBe('pi_ultra_sandbox_required');
+          }
+        }
+      }
+    }
   });
 
   test('a new probe replaces a stale signed-out result and maps a failed catalog to unknown', () => {
