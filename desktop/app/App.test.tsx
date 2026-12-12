@@ -1010,11 +1010,15 @@ describe("Batch 3B workspaces headless UI", () => {
     await app.press("id:board-parent-row-500");
     expect(app.shows("id:task-flow")).toBe(false);
     await app.press("id:map-workflow");
+    const title = " >> text:Port Batch 3B native pages";
+    expect(app.spanStyle("id:task-flow-node-501" + title)?.fontFamily).toContain("Inter");
+    expect(app.spanStyle("id:task-flow-node-501" + title)?.fontFamily).toContain("PingFang");
     await app.press("id:task-flow-node-501");
     expect(app.shows("id:task-drawer-body")).toBe(true);
     await app.press("id:drawer-close");
     await app.press("id:map-whiteboard");
     const note = "id:task-notes-node-501";
+    expect(app.spanStyle(note + title)?.fontFamily).toContain("Inter");
     const before = app.layout(note)!.x;
     await app.drag(note, { x: 40, y: 15 });
     expect(Math.round(app.layout(note)!.x - before)).toBe(40);

@@ -93,7 +93,7 @@ import {
   officeToolingFails,
   SKILL_UPDATE_COMMAND,
 } from "./OfficeSetupChecklist";
-import { TaskMap } from "./TaskMap";
+import { TaskMap, TaskMapTabs, type TaskMapMode } from "./TaskMap";
 import { TaskDrawer } from "./TaskDrawer";
 
 const INFLIGHT_PREVIEW = 4;
@@ -175,7 +175,7 @@ export interface BoardPageProps {
 
 export function BoardPage(props: BoardPageProps) {
   const parentQuery = signal("");
-  const mapMode = signal<"list" | "workflow" | "whiteboard">("list");
+  const mapMode = signal<TaskMapMode>("list");
   const boardTab = signal<BoardTab>("all");
   const boardQuery = signal("");
   const inflightExpanded = signal(false);
@@ -786,15 +786,7 @@ export function BoardPage(props: BoardPageProps) {
                     <ExternalLink href={b().parent.url} label={b().parent.title} />
                     <Text class="text-xs text-muted-foreground">{b().repository}</Text>
                   </View>
-                  <Tabs value={mapMode()} onValueChange={value => {
-                    if (value === "list" || value === "workflow" || value === "whiteboard") mapMode.set(value);
-                  }}>
-                    <TabsList accessibilityLabel={t("board.map.label")}>
-                      <TabsTrigger testID="map-list" value="list">{t("board.office.layout.list")}</TabsTrigger>
-                      <TabsTrigger testID="map-workflow" value="workflow">{t("board.map.workflow")}</TabsTrigger>
-                      <TabsTrigger testID="map-whiteboard" value="whiteboard">{t("board.map.whiteboard")}</TabsTrigger>
-                    </TabsList>
-                  </Tabs>
+                  <TaskMapTabs mode={mapMode()} onChange={mode => mapMode.set(mode)} />
                   <Button size="sm" variant="ghost" onPress={() => props.onOpen(boardHomeLocation("list"))}>
                     {t("board.subject.title")}
                   </Button>

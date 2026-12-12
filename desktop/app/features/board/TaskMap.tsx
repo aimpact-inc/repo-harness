@@ -1,8 +1,9 @@
 import * as dagre from "@dagrejs/dagre";
 import { computed, signal, untracked, View, type Point } from "nsh";
-import { Workflow, Whiteboard, type Connection, type StickyNote, type WorkflowNode } from "dev-ui";
+import { DevText, Icon, Workflow, Whiteboard, type Connection, type StickyNote, type WorkflowNode } from "dev-ui";
 import type { BoardItemV1, BoardV1 } from "@rh/core/board/board-contract";
 import { t } from "../../i18n";
+import { Tabs, TabsList, TabsTrigger } from "../../ui";
 import { itemStage, type BoardStage } from "./board-api";
 
 const stageStyle = {
@@ -41,8 +42,41 @@ function layout(ids: readonly string[], edges: readonly Connection[]) {
   });
 }
 
+const mapViews = [
+  { mode: "list", icon: "list", label: "board.office.layout.list" },
+  { mode: "workflow", icon: "workflow", label: "board.map.workflow" },
+  { mode: "whiteboard", icon: "layers", label: "board.map.whiteboard" },
+] as const;
+export type TaskMapMode = (typeof mapViews)[number]["mode"];
+
+export function TaskMapTabs(props: { mode: TaskMapMode; onChange: (mode: TaskMapMode) => void }) {
+  return (
+    <Tabs
+      value={props.mode}
+      onValueChange={(value) => {
+        const selected = mapViews.find((item) => item.mode === value);
+        if (selected) props.onChange(selected.mode);
+      }}
+    >
+      <TabsList accessibilityLabel={t("board.map.label")}>
+        <Each of={mapViews} key={(item) => item.mode}>
+          {(item) => {
+            const color = () => props.mode === item().mode ? "text-foreground" : "text-muted-foreground";
+            return (
+              <TabsTrigger testID={"map-" + item().mode} value={item().mode} accessibilityLabel={t(item().label)}>
+                <Icon name={item().icon} size={16} class={color()} />
+                <DevText class={`text-sm font-medium ${color()}`}>{t(item().label)}</DevText>
+              </TabsTrigger>
+            );
+          }}
+        </Each>
+      </TabsList>
+    </Tabs>
+  );
+}
+
 export function TaskMap(props: {
-  mode: "workflow" | "whiteboard";
+  mode: Exclude<TaskMapMode, "list">;
   board: BoardV1;
   items: readonly BoardItemV1[];
   selected: number | null;
