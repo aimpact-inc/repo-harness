@@ -47,6 +47,7 @@ export {
 } from '../../core/security/seat-sandbox';
 
 const DEFAULT_SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+const SEATBELT_POLICY_SUBDIR = 'repo-harness-sandbox-policies';
 const SANDBOX_SCRUB_KEY_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_SCRUB_ENV_KEYS);
 const SANDBOX_SCRUB_KEY_UPPER_SET: ReadonlySet<string> = new Set(SEAT_SANDBOX_SCRUB_ENV_KEYS.map(key => key.toUpperCase()));
 
@@ -69,20 +70,20 @@ export interface ResolveSeatSandboxInput {
   readonly runtimeSocketPaths?: readonly string[];
   readonly repoHarnessHomeDir?: string | null;
   readonly hostConfigDir?: string | null;
+  /** Directory where macOS Seatbelt policies and private Claude temp roots are placed. */
+  readonly policyDir?: string;
   readonly platform?: string;
   /** Maximum entries to inspect during Linux credential discovery before failing closed (defaults to 100,000). */
   readonly maxScanEntries?: number;
 }
 
 export interface PrepareSeatSandboxWrapperInput extends ResolveSeatSandboxInput {
-  /** Directory where macOS Seatbelt `.sb` policy files are written (required on `darwin`). */
-  readonly policyDir?: string;
   /** Optional explicit `.sb` filename inside `policyDir` (defaults to content-addressed `seat-<host>-<scope>-<sha256>.sb`). */
   readonly policyFileName?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly sandboxExecBin?: string;
   readonly bwrapBin?: string;
-  /** When true, validates and computes deterministic paths/argv without writing policy files or creating Linux state dirs. */
+  /** When true, validates and computes deterministic paths/argv without creating files or directories. */
   readonly dryRun?: boolean;
 }
 
@@ -869,6 +870,9 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
   const repoRoot = input.repoRoot == null
     ? null
     : resolveCanonicalSandboxPath(input.repoRoot, 'repoRoot');
+  const claudeTempDir = platform === 'darwin' && input.host === 'claude' && input.editScope === 'none' && repoRoot !== null
+    ? resolveClaudeSeatTempDir(repoRoot, input.policyDir ?? join(tmpDir, SEATBELT_POLICY_SUBDIR))
+    : null;
   const managedWorktreeRoot = input.managedWorktreeRoot == null
     ? null
     : resolveCanonicalSandboxPath(input.managedWorktreeRoot, 'managedWorktreeRoot', { mustExist: false });
@@ -943,6 +947,7 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     editScope: input.editScope,
     homeDir,
     tmpDir,
+    claudeTempDir,
     systemTmpDir,
     repoRoot,
     managedWorktreeRoot,
@@ -956,6 +961,32 @@ export function resolveSeatSandboxProfile(input: ResolveSeatSandboxInput): SeatS
     discoveredSshPublicKeys,
     discoveredMaskedFiles,
   });
+}
+
+function resolveClaudeSeatTempDir(repoRoot: string, policyDir: string): string {
+  const base = resolveCanonicalSandboxPath(policyDir, 'policyDir', { mustExist: false });
+  // Keep policy previews deterministic and reuse one temp root per checkout.
+  const checkoutKey = createHash('sha256').update(repoRoot).digest('hex').slice(0, 24);
+  const dir = join(base, 'claude-temp-' + checkoutKey);
+  if (isPathInside(dir, repoRoot) || isPathInside(repoRoot, dir)) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', 'Claude seat temp directory must be outside the checkout: ' + dir);
+  }
+  return dir;
+}
+
+function prepareClaudeSeatTempDir(dir: string, dryRun: boolean): void {
+  if (!dryRun) {
+    try {
+      mkdirSync(dir, { mode: 0o700 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
+  const stat = lstatSync(dir, { throwIfNoEntry: false });
+  if (stat === undefined && dryRun) return;
+  if (stat === undefined || !stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o700) {
+    throw new SeatSandboxError('seat_sandbox_invalid_path', 'Claude seat temp directory must be an owned mode-0700 directory: ' + dir);
+  }
 }
 
 function ensureOwnedPolicyDir(policyDir: string): string {
@@ -1044,7 +1075,7 @@ function assertValidCommandArgv(commandArgv: readonly string[]): void {
  *
  * Fails closed with `seat_sandbox_unsupported_platform` on Windows and any non-macOS/Linux platform
  * so the hook stays the active guard there. When `dryRun` is true, validates inputs and computes
- * deterministic paths/argv without writing policy files or creating Linux state directories.
+ * deterministic paths/argv without creating files or directories.
  */
 export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput): PreparedSeatSandboxWrapper {
   const platform = input.platform ?? process.platform;
@@ -1061,7 +1092,10 @@ export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput)
   if (platform === 'darwin') {
     const policyText = renderSeatbeltProfile(profile);
     const digest = createHash('sha256').update(policyText).digest('hex').slice(0, 16);
-    const policyDir = input.policyDir ?? join(profile.tmpDir, 'repo-harness-sandbox-policies');
+    const claudeTempDir = profile.claudeTempDir;
+    const policyDir = claudeTempDir === null
+      ? input.policyDir ?? join(profile.tmpDir, SEATBELT_POLICY_SUBDIR)
+      : dirname(claudeTempDir);
     const policyFileName = input.policyFileName ?? `seat-${profile.host}-${profile.editScope}-${digest}.sb`;
     if (!/^[A-Za-z0-9._-]+\.sb$/u.test(policyFileName)) {
       throw new SeatSandboxError('seat_sandbox_invalid_path', `policyFileName must match /^[A-Za-z0-9._-]+\\.sb$/: ${policyFileName}`);
@@ -1069,6 +1103,19 @@ export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput)
     const policyPath = input.dryRun === true
       ? join(resolveCanonicalSandboxPath(policyDir, 'policyDir', { mustExist: false, rejectSymlink: true }), policyFileName)
       : writeImmutablePolicyFile(policyDir, policyFileName, policyText);
+    const sandboxEnv = [`${SEAT_SANDBOX_ENV}=darwin`, `${SEAT_SANDBOX_POLICY_ENV}=${policyPath}`];
+    if (claudeTempDir !== null) {
+      prepareClaudeSeatTempDir(claudeTempDir, input.dryRun === true);
+    }
+    const writableTmpDir = claudeTempDir ?? (profile.writableDirs.includes(profile.tmpDir) ? profile.tmpDir : null);
+    if (profile.host === 'claude' && writableTmpDir !== null) {
+      // Claude defaults to /tmp on macOS even when the seat has a different TMPDIR.
+      const defaultTmpDir = realpathSync('/tmp');
+      if (!profile.writableDirs.some(dir => isPathInside(defaultTmpDir, dir))) {
+        env.CLAUDE_CODE_TMPDIR = writableTmpDir;
+        sandboxEnv.push(`CLAUDE_CODE_TMPDIR=${writableTmpDir}`);
+      }
+    }
     const sandboxExec = input.sandboxExecBin ?? DEFAULT_SANDBOX_EXEC;
     return {
       platform: 'darwin',
@@ -1076,7 +1123,7 @@ export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput)
       policyPath,
       policyText,
       env,
-      sandboxEnv: Object.freeze([`${SEAT_SANDBOX_ENV}=darwin`, `${SEAT_SANDBOX_POLICY_ENV}=${policyPath}`]),
+      sandboxEnv: Object.freeze(sandboxEnv),
       wrapArgv: (commandArgv: readonly string[]) => {
         assertValidCommandArgv(commandArgv);
         return Object.freeze([sandboxExec, '-f', policyPath, ...commandArgv]);

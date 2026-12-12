@@ -12,6 +12,7 @@ import { AGY_READONLY_COMMAND_PREFIXES, AGY_WORKER_COMMAND_PREFIXES, agySeatComm
 import { seatPaneName, seatTabName } from "../../src/core/board/seats-dispatch/seat-pane-name";
 import { migrateSeatsConfiguration } from "../../src/effects/board/seats-dispatch/seats-migration";
 import { effectiveSeatLaunch } from "../../src/cli/commands/seats-launch";
+import { recordWorktree } from "../../src/effects/git/worktree-record";
 import { SEAT_SANDBOX_SBPL_HEADER } from "../../src/effects/runtime/seat-sandbox";
 import { HANDOFF_SECTIONS, SEAT_RESET_REQUEST_TTL_MS, SEAT_SESSION_SOURCES, seatResetTranscriptBytes, handoffIdentity, isSeatSessionSource, missingHandoffSections, seatHandoffPath, seatHandoffTemplate, seatResetAckPath, seatResetReason, seatResetRelaunchPath, seatResetRequestPath, seatResetSessionStartedPath, seatResetSteps, seatResumePrompt } from "../../src/core/board/seats-dispatch/seat-reset";
 import { EDIT_GUARD_SCOPE_SECTION } from "../../src/cli/hook/session-context";
@@ -159,6 +160,7 @@ const IS_LINUX = process.platform === "linux";
 const LINUX_BWRAP_USABLE = IS_LINUX && spawnSync("bwrap", ["--ro-bind", "/", "/", "/bin/true"], { stdio: "ignore" }).status === 0;
 const EXPECTED_CODEX_EDIT_SANDBOX = IS_DARWIN ? "danger-full-access" : "workspace-write";
 const EXPECTED_CODEX_RO_SANDBOX = IS_DARWIN ? "danger-full-access" : "read-only";
+const CLAUDE_TMP_ONLY_TEMP_ARGS = IS_DARWIN ? [`CLAUDE_CODE_TMPDIR=${realpathSync(tmpdir())}`] : [];
 /** `bare` checks and drops the OS sandbox wrapper, shared unset options, and sandbox env markers. */
 const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT",
   "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
@@ -1681,6 +1683,27 @@ describe("rh seats argv", () => {
     });
   });
 
+  test("Codex review seats open a task checkout with untrusted project settings", () => {
+    const seats = {
+      ...DEFAULT_SEATS_CONFIG,
+      gatekeeper: { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: "codex" as const, model: "gpt-6.2-sol" },
+      reviewer: { ...DEFAULT_SEATS_CONFIG.reviewer, runtime: "codex" as const, model: "gpt-6.2-sol" },
+    };
+    withHome(seats, home => withRepository(home, "rh", (repo, worktree) => {
+      recordWorktree(repo, worktree, { creator: "contract", purpose: "reviewed task", task_id: "1925" });
+      for (const seat of ["gatekeeper", "reviewer"]) {
+        const result = run(registryEnv(home), [seat, "--repository-id", "1", "--pr", "1925", "--json"], worktree);
+        expect(result.status, result.stderr).toBe(0);
+        const args = agent(JSON.parse(result.stdout));
+        const cd = args.indexOf("--cd");
+        expect(args.slice(cd, cd + 2)).toEqual(["--cd", worktree]);
+        expect(args.filter(arg => arg.startsWith("projects="))).toEqual([
+          `projects={${JSON.stringify(worktree)}={trust_level="untrusted"}}`,
+        ]);
+      }
+    }));
+  });
+
   test("Pi worker and review seats pass the configured provider and model", () => {
     for (const seat of ["worker", "reviewer"] as const) {
       const config = { ...DEFAULT_SEATS_CONFIG[seat], runtime: "pi", model: "magpie/cursor/deepseek-v41-flash-1017", effort: null, fleet: [] };
@@ -1981,12 +2004,14 @@ process.stdout.write(${JSON.stringify(list)});
       // #2633: the advisor takes its config entry only in Claude hyper (50% or more left); normal gives opus high.
       for (const [used, model] of [[50, "fable"], [51, "opus"]] as const) {
         claudeUsed(used);
-        expect(bare(launch(home, "advisor").argv).slice(0, 8)).toEqual([
+        const expectedPrefix = [
           "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only",
           "REPO_HARNESS_SEAT=advisor",
           `REPO_HARNESS_SEAT_TOOLS=${seats.advisor.tools.join(",")}`,
+          ...CLAUDE_TMP_ONLY_TEMP_ARGS,
           "claude", "--model", model, "--effort", "high",
-        ]);
+        ];
+        expect(bare(launch(home, "advisor").argv).slice(0, expectedPrefix.length)).toEqual(expectedPrefix);
       }
       for (const used of [81, 95]) {
         claudeUsed(used);
@@ -2213,15 +2238,17 @@ process.stdout.write(${JSON.stringify(list)});
   test("the Codex argv holds only flags that Codex applies; the fleet goes into the launch instructions only", () => {
     const seats = { ...DEFAULT_SEATS_CONFIG, worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: "codex" as const, model: "gpt-6.1-terra", tools: ["edit", "read", "shell"] } };
     const handoff = "As a Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run `git fetch`, `git commit` or `git push`. In your last message, give the commit subject and body, the PR title and body, and the check results. The orchestrator commits your worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator.";
-    withHome(seats, (home) => {
-      const result = argv(home, "worker");
+    withHome(seats, home => withRepository(home, "rh", (repo, worktree) => {
+      recordWorktree(repo, worktree, { creator: "contract", purpose: "worker task", task_id: "1925" });
+      const result = run(registryEnv(home), ["worker"], worktree);
       expect(result.status).toBe(0);
       const args: string[] = JSON.parse(result.stdout);
       const instructions = args.at(-1)!;
       expect(bare(args).slice(0, -1)).toEqual([
         "codex", "-m", "gpt-6.1-terra", "-c", 'model_reasoning_effort="high"', "-s", EXPECTED_CODEX_EDIT_SANDBOX,
         ...(IS_DARWIN ? [] : ["-c", "sandbox_workspace_write.network_access=false"]),
-        "-c", 'web_search="disabled"', "-c",
+        "-c", 'web_search="disabled"',
+        "-c",
       ]);
       expect(instructions).toStartWith('developer_instructions="You are a worker seat.');
       expect(JSON.parse(instructions.slice("developer_instructions=".length))).toContain(handoff);
@@ -2232,7 +2259,10 @@ process.stdout.write(${JSON.stringify(list)});
       );
       expect(result.stderr).toContain("limit fleet: instructions_only (written into the launch instructions only)");
       expect(result.stderr).toContain("limit mcp: instructions_only (written into the launch instructions only)");
-    });
+      const outsideTask = run(registryEnv(home), ["worker"], repo);
+      expect(outsideTask.status, outsideTask.stderr).toBe(0);
+      expect((JSON.parse(outsideTask.stdout) as string[]).some(arg => arg.startsWith("projects="))).toBe(false);
+    }));
     withHome({ ...seats, worker: { ...seats.worker, runtime: "claude" } }, (home) => {
       expect(launch(home, "worker").brief).not.toContain(handoff);
     });
@@ -2507,8 +2537,9 @@ process.stdout.write(${JSON.stringify(list)});
           "REPO_HARNESS_SEAT_EDIT_SCOPE=none", "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-orch"]);
         const advisor = named(repo, "advisor", "--parent", "1000");
         expect([advisor.name, advisor.tab]).toEqual(["rh-adv", "orch"]);
-        expect(stripSandboxEnv(agent(advisor)).slice(0, UNSET_SEAT.length + 9)).toEqual([...UNSET_SEAT, "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=mcp,net,read,shell", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
-          "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-adv"]);
+        const advisorPrefix = [...UNSET_SEAT, "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=mcp,net,read,shell", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
+          "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", ...CLAUDE_TMP_ONLY_TEMP_ARGS, "claude", "-n", "rh-adv"];
+        expect(stripSandboxEnv(agent(advisor)).slice(0, advisorPrefix.length)).toEqual(advisorPrefix);
         // A linked worktree resolves to its primary checkout; the Codex worker has no session name flag.
         const worker = named(worktree, "worker", "--parent", "1000", "--issue", "1508", "--pr", "1521", "--qualifier", "device");
         expect([worker.name, worker.tab]).toEqual(["rh-w-1508-device", "#1508"]);
@@ -2584,8 +2615,10 @@ process.stdout.write(${JSON.stringify(list)});
         } else if (runtime === "codex") {
           expect(args.slice(0, 3)).toEqual(["codex", "-m", model]);
           expect(args).toContain(EXPECTED_CODEX_RO_SANDBOX);
+          expect(args.some(arg => arg.startsWith("projects="))).toBe(false);
         } else {
-          expect(args.slice(0, 5)).toEqual(["claude", "-n", "rh-cn-42-fable", "--model", model]);
+          const expectedPrefix = [...CLAUDE_TMP_ONLY_TEMP_ARGS, "claude", "-n", "rh-cn-42-fable", "--model", model];
+          expect(args.slice(0, expectedPrefix.length)).toEqual(expectedPrefix);
           expect(tools(args)).toContain("Agent");
           expect(tools(args)).not.toContain("Write");
         }
@@ -5645,7 +5678,7 @@ process.exit(0);
     const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-sandbox-4049-")));
     const home = join(root, "home");
     const repo = join(root, "repo");
-    const worktree = join(root, "worktree");
+    const worktree = join(root, "worktree.with-dots");
     const scratch = join(root, "tmp");
     try {
       for (const dir of [join(home, ".repo-harness"), join(home, ".pi", "agent"), repo, scratch]) mkdirSync(dir, { recursive: true });
@@ -5686,6 +5719,8 @@ process.exit(0);
       expect(darwinWorker.agentArgv[0]).toBe("env");
       expect(darwinWorker.agentArgv).toContain("danger-full-access");
       expect(darwinWorker.agentArgv).not.toContain("workspace-write");
+      const reviewCwd = realpathSync(worktree);
+      const codexTrustArgs = ["--cd", reviewCwd, "-c", `projects={${JSON.stringify(reviewCwd)}={trust_level="untrusted"}}`];
       expect(darwinWorker.sandboxWrap(["/bin/true"])).toEqual(["/usr/bin/sandbox-exec", "-f", policyPath, "/bin/true"]);
 
       // 2) darwin: orchestrator denies repoRoot while re-allowing gitCommonDir; reviewer denies worktree & gitCommonDir and omits raw /tmp; advisor gets /tmp/rh-triage only.
@@ -5709,6 +5744,20 @@ process.exit(0);
       expect(revAllowBlock).not.toContain(`(subpath ${JSON.stringify(posixTmp)})`);
       expect(revDenyBlock).toContain(`(subpath ${JSON.stringify(realpathSync(worktree))})`);
       expect(revDenyBlock).toContain(`(subpath ${JSON.stringify(realpathSync(join(repo, ".git")))})`);
+      expect(revDenyBlock).toContain(`(literal ${JSON.stringify(join(home, ".codex", "config.toml"))})`);
+      const cdIdx = darwinRev.agentArgv.indexOf("--cd");
+      expect(darwinRev.agentArgv.slice(cdIdx, cdIdx + 4)).toEqual(codexTrustArgs);
+      const claudeRev = await effectiveSeatLaunch("reviewer", { pr: "4049" }, { ...env, CLAUDE_CODE_TMPDIR: posixTmp }, worktree, {
+        platform: "darwin", configuredOverride: { ...seats.orchestrator, fleet: [] }, providerUnavailable,
+      });
+      const claudePolicyPath = claudeRev.launch.argv[2]!;
+      expect(basename(claudePolicyPath)).toStartWith("seat-claude-tmp_only-");
+      const claudeFlags = claudeRev.agentArgv.slice(0, claudeRev.agentArgv.indexOf("claude"));
+      expect(claudeFlags.filter(arg => arg.startsWith("CLAUDE_CODE_TMPDIR="))).toEqual([`CLAUDE_CODE_TMPDIR=${scratch}`]);
+      const claudePolicy = readFileSync(claudePolicyPath, "utf8");
+      const claudeAllowBlock = claudePolicy.slice(claudePolicy.indexOf("(allow file-write*\n"), claudePolicy.indexOf("(deny file-write*\n"));
+      expect(claudeAllowBlock).toContain(`(subpath ${JSON.stringify(scratch)})`);
+      expect(claudeAllowBlock).not.toContain(`(subpath ${JSON.stringify(posixTmp)})`);
       if (process.platform === "darwin") {
         expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo no > "${join(worktree, "pwn.txt")}"`], { encoding: "utf8" }).status).not.toBe(0);
         expect(spawnSync("/usr/bin/sandbox-exec", ["-f", revPolicyPath, "/bin/sh", "-c", `echo no > "${join(repo, ".git", "pwn")}"`], { encoding: "utf8" }).status).not.toBe(0);
