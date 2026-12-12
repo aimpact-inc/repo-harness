@@ -79,9 +79,11 @@ Keep the notices in the host's task list tool (on Claude: `TaskCreate`,
 the board. It holds no state of its own, so it cannot drift from the board.
 
 - **Classify the source.** A message whose first line starts with
-  `[rh-notice]` or `[rh-attention]`, a prompt inside an `<hc ...>` tag, or a
-  `repo-harness.bot-event/v1` event, is a peer message or notice, not the
-  owner's words. Any other message in your pane is from the owner. When the
+  `[rh-notice]` or `[rh-attention]`, a prompt inside an `<hc ...>` tag, a
+  `<fb-inbox ...>` block (worker reports that the Flockbook inbox delivered),
+  or a `repo-harness.bot-event/v1` event, is a peer message or notice, not the
+  owner's words. One `<fb-inbox>` block can hold several reports: queue each
+  report as its own notice. Any other message in your pane is from the owner. When the
   advisor reports an owner instruction typed in the advisor's pane, verify
   the words directly in that pane (`hc read <advisor>`), record them with the
   pane and the time, and act without asking the owner to repeat them
