@@ -965,8 +965,12 @@ JS_EOF
 if [[ "$(bun -p 'process.platform')" == linux ]]; then
   (
     export HOME="$SMOKE_HOME/cloud" BUN_INSTALL="$TMP_DIR/cloud-bun" TMPDIR="$TMP_DIR/cloud-tmp"
-    export PATH="$APP_DIR/node_modules/.bin:$PATH"
-    mkdir -p "$HOME" "$TMPDIR" "$BUN_INSTALL/install/global/node_modules"
+    # OAR can hoist an older optional Pi into the tarball app. Expose only
+    # the checkout's locked Pi host ahead of it. Keep rh and hooks in the app.
+    mkdir -p "$HOME" "$TMPDIR" "$BUN_INSTALL/install/global/node_modules" "$TMP_DIR/cloud-pi-bin"
+    test -x "$ROOT/node_modules/.bin/pi"
+    ln -s "$ROOT/node_modules/.bin/pi" "$TMP_DIR/cloud-pi-bin/pi"
+    export PATH="$TMP_DIR/cloud-pi-bin:$APP_DIR/node_modules/.bin:$PATH"
     # Doctor resolves the installed skill sources through the global package from the same tarball.
     ln -s "$INSTALLED_ROOT" "$BUN_INSTALL/install/global/node_modules/$PACKAGE_NAME"
     cd "$TARGET_REPO"
@@ -994,6 +998,14 @@ if (await Bun.file(join(home, '.codex', 'skills', 'repo-harness-cloud-bridge', '
   throw new Error('cloud install wrote repo-harness-cloud-bridge into codex skills');
 }
 const { checks } = await Bun.file(join(tmp, 'cloud-doctor.json')).json();
+const { realpathSync } = await import('node:fs');
+const expectedPi = realpathSync(join(tmp, 'cloud-pi-bin', 'pi'));
+const piPath = checks.find(row => row.id === 'pi-path');
+const piVersion = checks.find(row => row.id === 'pi-cli-version');
+console.log(`[tarball-smoke] cloud Pi: ${piPath?.detail} (${piVersion?.detail})`);
+if (piPath?.status !== 'ok' || piPath.detail !== expectedPi || piVersion?.status !== 'ok') {
+  throw new Error(`cloud doctor must probe the supported Pi host at ${expectedPi}`);
+}
 const profile = checks.find(row => row.id === 'install-profile');
 if (profile?.status !== 'ok' || !profile.remote_only?.includes('board dispatch') || !profile.remote_only?.includes('seats')) {
   throw new Error(`cloud doctor install-profile: ${JSON.stringify(profile)}`);
