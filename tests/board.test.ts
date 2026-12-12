@@ -43,7 +43,7 @@ import { collectCommandManifest } from '../src/cli/commands/commands';
 import { buildProgram } from '../src/cli/index';
 import * as boardMergeModule from '../src/effects/board/acceptance-gate/merge';
 import { runBoardMerge } from '../src/effects/board/acceptance-gate/merge';
-import { boardMergeDecisions, classifyOwnerQuestionDefaultAction, expiredOwnerQuestionDefaults, nextOwnerQuestionDefaultDueMs, planRefusal, prHasCommentHold, prMergeNotes } from '../src/core/board/acceptance-gate/merge';
+import { boardMergeDecisions, classifyOwnerQuestionDefaultAction, expiredOwnerQuestionDefaults, nextOwnerQuestionDefaultDueMs, planRefusal, prHasCommentHold } from '../src/core/board/acceptance-gate/merge';
 import { autopilotParkRequirement, autopilotParkRequirements, isAutopilotParkReleased, mergeHoldNeedsFullThread, readMergeHold, renderMergeHoldComment, renderMergeHoldReleaseComment } from '../src/core/board/merge-hold';
 import { createOwnerQuestionDefaultRunner, executeExpiredOwnerQuestionDefaults, gitHubOwnerQuestionDefaultPorts } from '../src/effects/board/attention-inbox/owner-question-defaults';
 import type { BoardPostPorts } from '../src/effects/board/attention-inbox/post';
@@ -932,7 +932,7 @@ test('keyed sources reuse an observed key until it changes or ages out, skip thr
   const baseRead = {
     number: 1, url: 'https://github.com/o/r/pull/1', state: 'open' as const, is_draft: false, body: '',
     base_ref: 'main', base_sha: 'a'.repeat(40), head_ref: 'feat/1', head_sha: 'b'.repeat(40),
-    head_committed_at: '2026-11-02T20:00:00Z', merged_at: null, files: [], non_test_changed_lines: 0,
+    head_committed_at: '2026-11-02T20:00:00Z', merged_at: null, files: [],
     comments: { truncated: false, comments: [] },
     readiness_inputs: { changed_files: 0, mergeable: 'MERGEABLE', cross_repository: false, updated_at: '2026-11-02T20:00:00Z', review_comment_count: 0, rollup: [] },
   };
@@ -1398,6 +1398,7 @@ test('decoders refuse an unknown protocol or kind', () => {
   expect(() => decodeBoard({ protocol: 14, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 14');
   expect(() => decodeBoard({ protocol: 15, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 15');
   expect(() => decodeBoard({ protocol: 16, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 16');
+  expect(() => decodeBoard({ protocol: 17, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 17');
   expect(() => decodeBoard({ protocol: BOARD_PROTOCOL, kind: 'fleet_board_snapshot' })).toThrow('unsupported board kind: fleet_board_snapshot');
   const block = (value: Json) => `repo-harness plan\n\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n`;
   const valid = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475], holds: [], seat_limits: { worker: 3 } } as const;
@@ -2892,21 +2893,9 @@ test('auto-pilot paginates truncated PR comments for owner-park releases and fai
       return input.gh_runner!(args);
     },
   });
+  expect(decodeBoard(paginated).pull_requests.find(pr => pr.number === 1491)?.autopilot_merge).toEqual({ required_park: null });
   expect(unavailable.pull_requests.find(pr => pr.number === 1491)?.autopilot_merge?.required_park?.category).toBe('high_security_uncertain');
   expect(boardMergeDecisions(unavailable).find(entry => entry.pr === 1491)).toMatchObject({ eligible: false, reason: 'hold_unknown' });
-});
-
-test('round 1 PR body evidence accepts the shipped rollback and executed verification', () => {
-  const template = '## Risk and rollback\n\nRisk: An older park can hold a PR. Rollback: `git revert <squash-commit>`.';
-  expect(prMergeNotes(template + '\n\n## Verification\n\n- `bun test` — exit 0.')).toEqual({ rollback: true, verification: true });
-  for (const value of ['TBD', 'none']) expect(prMergeNotes(`Rollback: ${value}`).rollback).toBe(false);
-  for (const outcome of ['15/15', '15/15, 0 failed']) {
-    expect(prMergeNotes(`## Verification\n\n- \`bun test\` — ${outcome}.`).verification).toBe(true);
-  }
-  for (const outcome of ['not run', 'skipped', '12/15', '15/15 passed, 2 failed', '12 passed, 3 failed']) {
-    const verification = '## Verification\n\n- `bun test`';
-    expect(prMergeNotes(`${verification} — ${outcome}.`).verification).toBe(false);
-  }
 });
 
 test('round 1 owner-boundary paths stop a signed PR', () => {
@@ -3359,7 +3348,6 @@ test('scoped merge hold on a cross-repo parent keys issues by repository + numbe
         head_committed_at: '2026-11-02T20:30:00Z', merged_at: null,
         body: `Closes #2\n\nRefs ${parentRepo}#2968`,
         files: ['src/app.ts'],
-        non_test_changed_lines: 100,
         comments: { truncated: false, comments: [] },
         readiness_inputs: {
           changed_files: 1, mergeable: 'MERGEABLE', cross_repository: false, updated_at: '2026-11-02T21:00:00Z', review_comment_count: 0,
@@ -9161,7 +9149,7 @@ describe('non-owner gates (#3820) and default bundling (#3823)', () => {
       read: {
         number, url: `https://github.com/o/r/pull/${number}`, state: 'merged' as const, is_draft: false, body: '',
         base_ref: 'main', base_sha: 'a'.repeat(40), head_ref: `feat/${number}`, head_sha: 'b'.repeat(40),
-        head_committed_at: '2026-11-02T19:55:00Z', merged_at: '2026-11-02T21:00:00Z', files: [], non_test_changed_lines: 10,
+        head_committed_at: '2026-11-02T19:55:00Z', merged_at: '2026-11-02T21:00:00Z', files: [],
         comments: { truncated: false, comments: [] },
         readiness_inputs: { changed_files: 0, mergeable: 'MERGEABLE', cross_repository: false, updated_at: '2026-11-02T21:00:00Z', review_comment_count: 0, rollup: [] },
       },

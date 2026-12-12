@@ -8,7 +8,7 @@ import {
 import { writeFailureFromResult } from "./api/write-result";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
 import type { DevActivityItem, DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
-import type { BoardV1 } from "@rh/core/board/board-contract";
+import { BOARD_PROTOCOL, type BoardV1 } from "@rh/core/board/board-contract";
 import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
 import {
   DEFAULT_SEATS_CONFIG,
@@ -1159,7 +1159,7 @@ describe("Batch 3C pure helpers", () => {
       ],
     };
     const board = {
-      protocol: 17,
+      protocol: BOARD_PROTOCOL,
       kind: "repo-harness.board",
       observed_at: "2026-12-04T10:00:00.000Z",
       repository: "aimpact-inc/repo-harness",

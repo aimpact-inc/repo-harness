@@ -212,7 +212,7 @@ export function validateBoardPullRequests(pullRequests: readonly BoardPullReques
       throw new Error(`invalid board draft_fast_check on PR #${pr.number}`);
     }
     const merge: unknown = pr.autopilot_merge;
-    if (autopilotEnabled && pr.state === 'open' && !(isBoardRecord(merge) && typeof merge.rollback === 'boolean'
+    if (autopilotEnabled && pr.state === 'open' && !(isBoardRecord(merge)
       && (merge.required_park === null || isMergePark(merge.required_park)))) throw new Error(`invalid board autopilot_merge on PR #${pr.number}`);
     const fail: unknown = pr.review_fail;
     if (fail !== null && !(isBoardRecord(fail) && typeof fail.url === 'string' && isTime(fail.recorded_at))) throw new Error(`invalid board review_fail on PR #${pr.number}`);

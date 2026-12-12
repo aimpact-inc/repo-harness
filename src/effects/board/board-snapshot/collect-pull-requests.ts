@@ -234,11 +234,6 @@ function assemblePullRequestRead(
 ): BoardPullRequestReadV1 {
   const additions = details?.every(file => file.additions !== null)
     ? Object.fromEntries(details.map(file => [file.path, file.additions!])) : null;
-  // A rename across tests/ counts the whole moved file outside tests/ in `git diff --numstat`; REST gives only the content change, so the count is unknown.
-  const crossesTests = details?.some(file => file.previous_path !== null && file.previous_path.startsWith('tests/') !== file.path.startsWith('tests/')) === true;
-  const nonTest = details?.filter(file => !file.path.startsWith('tests/'));
-  const nonTestChangedLines = !crossesTests && nonTest?.every(file => file.additions !== null && file.deletions !== null)
-    ? nonTest.reduce((sum, file) => sum + file.additions! + file.deletions!, 0) : null;
   return {
     number,
     url: pr.url,
@@ -255,7 +250,6 @@ function assemblePullRequestRead(
     file_details: details,
     has_renamed_files: details?.some(file => file.previous_path !== null) ?? null,
     file_additions: additions,
-    non_test_changed_lines: nonTestChangedLines,
     comments,
     readiness_inputs: {
       changed_files: pr.changed_files, mergeable: pr.mergeable, cross_repository: pr.cross_repository,

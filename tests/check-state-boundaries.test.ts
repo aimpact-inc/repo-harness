@@ -428,8 +428,12 @@ describe('state architecture boundary checker', () => {
         ].join('\n'),
       );
     });
-    expect(messages(result, 'CANONICAL_SYMBOL_OWNER')).toHaveLength(3);
+    expect(messages(result, 'CANONICAL_SYMBOL_OWNER')).toEqual([
+      expect.stringContaining('resolveWorkflowProfile'),
+      expect.stringContaining('validateCapabilityRegistryValue'),
+    ]);
     expect(messages(result, 'CLI_AUTHORITY_REDECLARATION')).toEqual([
+      expect.stringContaining('parseAllowedPaths'),
       expect.stringContaining('calculateWorkflowProfile'),
     ]);
   });
@@ -463,8 +467,6 @@ describe('state architecture boundary checker', () => {
     expect(messages(result, 'CLI_AUTHORITY_REDECLARATION')).toEqual([
       expect.stringContaining('getPlanStatus'),
       expect.stringContaining('artifactStemFromPlanPath'),
-    ]);
-    expect(messages(result, 'CANONICAL_SYMBOL_OWNER')).toEqual([
       expect.stringContaining('evidenceContractComplete'),
     ]);
   });

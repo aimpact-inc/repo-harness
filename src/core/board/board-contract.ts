@@ -114,7 +114,7 @@ export interface SeatSubstitution {
  * It is a read model. GitHub and hc stay the authorities; the board keeps
  * their observation time and never writes back.
  */
-export const BOARD_PROTOCOL = 17 as const;
+export const BOARD_PROTOCOL = 18 as const;
 export const BOARD_KIND = 'repo-harness.board' as const;
 
 export type BoardPlanV1 =
@@ -211,7 +211,7 @@ export interface BoardPullRequestV1 {
   readonly writer_family: BoardWriterFamily | null;
   readonly merge_hold: BoardMergeHoldV1;
   /** Evidence for the enabled auto-pilot merge gate, derived from this PR read. */
-  readonly autopilot_merge?: { readonly required_park: BoardMergeHoldParkV1 | null; readonly rollback: boolean };
+  readonly autopilot_merge?: { readonly required_park: BoardMergeHoldParkV1 | null };
 }
 
 export type BoardTerminalV1 = {
