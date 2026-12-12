@@ -1056,9 +1056,6 @@ async function watchAttention(
             return state !== undefined && isAutopilotEnabled(state);
           },
           sendToWorker: (terminal, text) => attentionHost.send(terminal, text),
-          markPrReady: (pr, repository) => {
-            runGhText({ repo_root: repoRoot }, ['pr', 'ready', String(pr), '--repo', repository]);
-          },
           mergePr: (board, pr) => runBoardMerge({
             repo_root: repoRoot,
             parent,

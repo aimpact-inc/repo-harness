@@ -351,9 +351,6 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     if (round > 3) {
       return skip('review_round_cap', `pull request reached round ${round}; at most 3 review rounds are allowed on one PR`);
     }
-    if (pr.is_draft && round >= 2) {
-      return skip('draft', 'round 2 and later reviews require a ready pull request with green Required / CI');
-    }
     if (round === 3 && (pr.review_fail !== null || hasBlockingRound3Fail(page, pr.head_sha))) {
       return skip('review_round_cap', `${pr.head_sha} already has a blocking round-3 FAIL; close/narrow and redispatch`);
     }

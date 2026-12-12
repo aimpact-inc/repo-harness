@@ -114,7 +114,7 @@ export interface SeatSubstitution {
  * It is a read model. GitHub and hc stay the authorities; the board keeps
  * their observation time and never writes back.
  */
-export const BOARD_PROTOCOL = 18 as const;
+export const BOARD_PROTOCOL = 19 as const;
 export const BOARD_KIND = 'repo-harness.board' as const;
 
 export type BoardPlanV1 =
@@ -176,8 +176,6 @@ export interface BoardPullRequestV1 {
   /** The changed `.github/workflows/` files that the workflow edit allowlist cleared (#3187): no change hazard hit for the tier or R3. */
   readonly cleared_hazard_paths: readonly string[];
   readonly required_check: BoardRequiredCheckV1;
-  /** Fast CI check rollup (`Select test coverage`, `State boundaries`, `Typecheck`, `LedgerEnforcement`) projected for open draft pull requests. */
-  readonly draft_fast_check?: BoardRequiredCheckV1;
   readonly acceptance: BoardAcceptanceV1;
   /** The newest acceptance record with a FAIL row for the head that no disposition resolves; `recorded_at` is the record's comment time. */
   readonly review_fail: { readonly url: string; readonly recorded_at: string } | null;

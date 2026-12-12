@@ -1,4 +1,4 @@
-import { documentationOnly, isArchitectureDecisionPath } from '../../ci/documentation-path';
+import { isArchitectureDecisionPath } from '../../ci/documentation-path';
 import { modelFamily } from '../../review/model-family';
 import { AUTOPILOT_OWNER_PARK_PATHS, matchedOwnerParkPaths, type AutopilotMergeGateV1 } from '../autopilot';
 import { pathHighHits, pathHighTierHits, pathInvariantHits } from './hazards';
@@ -18,7 +18,6 @@ import {
   type BoardCommentV1,
   type BoardParentReadV1,
   type BoardPullRequestReadV1,
-  type BoardRollupContextV1,
   type AcceptanceRowV1,
 } from '../source';
 import type { BoardTier } from '../tier';
@@ -43,56 +42,16 @@ import {
   type CarryHopDeltaFilesV1,
 } from '../board-contract';
 
-export const DRAFT_FAST_CHECK_NAMES = Object.freeze([
-  'Select test coverage',
-  'State boundaries',
-  'Typecheck',
-  'LedgerEnforcement',
-] as const);
-
-const DOC_SKIPPABLE_FAST_CHECKS: ReadonlySet<string> = new Set(['State boundaries', 'Typecheck']);
-
-function summarizeContextChecks(
-  named: readonly { readonly name: string; readonly reports: readonly BoardRollupContextV1[] }[],
-  statusOf: (name: string, report: BoardRollupContextV1) => 'success' | 'failure' | 'pending' | 'missing',
-): BoardRequiredCheckV1 {
-  const contexts = Object.freeze(named.map(({ name, reports }) => Object.freeze({ name, status: joinStatuses(reports.map(report => statusOf(name, report))) })));
-  const status = joinStatuses(contexts.map(context => context.status));
-  if (status === 'missing' || status === 'pending') return Object.freeze({ status, contexts });
-  const completedAt = named.flatMap(({ name, reports }) => reports.filter(report => statusOf(name, report) === status))
-    .map(report => report.completed_at!)
-    .reduce((newest, at) => (at > newest ? at : newest));
-  return Object.freeze({ status, completed_at: completedAt, contexts });
-}
-
 export function requiredCheck(read: BoardPullRequestReadV1, required: BoardRequiredContextsV1): BoardRequiredCheckV1 {
   if (required.status === 'unavailable') return Object.freeze({ status: 'unavailable', reason: required.reason });
   const named = required.contexts.map(name => ({ name, reports: contextReports(read, name) }));
-  return summarizeContextChecks(named, (_name, report) => reportStatus(report));
-}
-
-/**
- * The join of the CI fast checks (`Select test coverage`, `State boundaries`, `Typecheck`, `LedgerEnforcement`) on a PR head.
- * Documentation-only diffs (and docs/manifest runs where CI `Select test coverage` succeeded and skipped downstream code checks)
- * treat `SKIPPED` on `State boundaries` and `Typecheck` as passing.
- */
-export function draftFastCheck(read: BoardPullRequestReadV1): BoardRequiredCheckV1 {
-  const ciReports = (name: string): readonly BoardRollupContextV1[] => contextReports(read, name).filter(
-    report => report.type === 'CheckRun' && (report.workflow === null || (report.workflow.name === 'CI' && report.workflow.event === 'pull_request')),
-  );
-  const docOnly = read.files !== null && documentationOnly(read.files);
-  const selectionPassed = ciReports('Select test coverage').some(
-    report => report.type === 'CheckRun' && report.status === 'COMPLETED' && report.completed_at !== null && report.conclusion === 'SUCCESS',
-  );
-  const statusOf = (name: string, report: BoardRollupContextV1): 'success' | 'failure' | 'pending' | 'missing' => {
-    if (report.type === 'StatusContext') return 'failure';
-    if (report.status !== 'COMPLETED' || report.completed_at === null) return 'pending';
-    if (report.conclusion === 'SUCCESS') return 'success';
-    if ((docOnly || selectionPassed) && DOC_SKIPPABLE_FAST_CHECKS.has(name) && report.conclusion === 'SKIPPED') return 'success';
-    return 'failure';
-  };
-  const named = DRAFT_FAST_CHECK_NAMES.map(name => ({ name, reports: ciReports(name) }));
-  return summarizeContextChecks(named, statusOf);
+  const contexts = Object.freeze(named.map(({ name, reports }) => Object.freeze({ name, status: joinStatuses(reports.map(reportStatus)) })));
+  const status = joinStatuses(contexts.map(context => context.status));
+  if (status === 'missing' || status === 'pending') return Object.freeze({ status, contexts });
+  const completedAt = named.flatMap(({ reports }) => reports.filter(report => reportStatus(report) === status))
+    .map(report => report.completed_at!)
+    .reduce((newest, at) => (at > newest ? at : newest));
+  return Object.freeze({ status, completed_at: completedAt, contexts });
 }
 
 /** Keep malformed records and their order. A missing row and an unreadable record have different verdicts. */

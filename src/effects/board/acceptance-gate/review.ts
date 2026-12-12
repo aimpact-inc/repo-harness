@@ -549,14 +549,12 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
       head_sha: decision.head_sha,
       base_ref: baseRef,
       base_sha: baseSha,
-      is_draft: prBoard?.is_draft,
       closed_issues: closedIssues,
       issue_reads: issueReads,
       pr_body: prBody,
       comments: ports.commentPages?.get(decision.pr) ?? null,
       open_threads: openThreads,
       required_check: prBoard?.required_check,
-      draft_fast_check: prBoard?.draft_fast_check,
     });
     try {
       (ports.writeReviewInputFile ?? ensureWorktreeReviewInputFile)(worktree.path, decision.pr, decision.round, reviewInputDoc);

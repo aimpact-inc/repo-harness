@@ -1399,6 +1399,7 @@ test('decoders refuse an unknown protocol or kind', () => {
   expect(() => decodeBoard({ protocol: 15, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 15');
   expect(() => decodeBoard({ protocol: 16, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 16');
   expect(() => decodeBoard({ protocol: 17, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 17');
+  expect(() => decodeBoard({ protocol: 18, kind: 'repo-harness.board' })).toThrow('unsupported board protocol: 18');
   expect(() => decodeBoard({ protocol: BOARD_PROTOCOL, kind: 'fleet_board_snapshot' })).toThrow('unsupported board kind: fleet_board_snapshot');
   const block = (value: Json) => `repo-harness plan\n\n\`\`\`json\n${JSON.stringify(value)}\n\`\`\`\n`;
   const valid = { protocol: 3, kind: 'repo-harness.plan', merge_order: [1475], holds: [], seat_limits: { worker: 3 } } as const;
@@ -2419,7 +2420,7 @@ test('collectBoard collects per-hop fix deltas for multi-hop R1->R2->R3 carry un
   expect(mergeReason(credCarryBlocked(true), { ...AUTOPILOT_ON, compare: () => compareAnswer([{ filename: 'src/effects/terminal/herdr-core.ts', status: 'modified' }]) })).toBe('not_accepted');
 });
 
-test('draft fast-CI review lifecycle: draft fast pass starts review, same head marked ready queues full CI, full Required / CI enables merge (#3825)', () => {
+test('drafts wait for ready and full CI before review or merge', () => {
   const setTier = (tierLabel: 'tier:low' | 'tier:medium' | 'tier:high') => (data: Json) => {
     const labels = issueNode(data, 1475).labels.nodes;
     labels[labels.length - 1] = { name: tierLabel };
@@ -2495,21 +2496,23 @@ test('draft fast-CI review lifecycle: draft fast pass starts review, same head m
     return { board, pr, reviewDecision, mergeDecision };
   };
 
-  // 1) Draft with fast checks green & Required / CI red: starts review, stays blocked from merge as draft.
   const step1 = evaluate(true, 'COMPLETED', 'FAILURE', false);
-  expect(step1.pr.draft_fast_check?.status).toBe('success');
+  expect(step1.pr).not.toHaveProperty('draft_fast_check');
   expect(step1.pr.required_check.status).toBe('failure');
-  expect(reviewGateSkip(step1.board, step1.pr)).toBeNull();
-  expect(step1.reviewDecision).toMatchObject({ action: 'start', tier: 'medium', round: 1, seats: [{ seat: 'gatekeeper', delta_from: null }] });
+  expect(reviewGateSkip(step1.board, step1.pr)?.reason).toBe('draft');
+  expect(step1.reviewDecision).toMatchObject({ action: 'skip', reason: 'draft' });
+  expect(evaluate(false, 'COMPLETED', 'SUCCESS', false).reviewDecision).toMatchObject({
+    action: 'start', tier: 'medium', round: 1, seats: [{ seat: 'gatekeeper', delta_from: null }],
+  });
   expect(step1.mergeDecision).toMatchObject({ eligible: false, reason: 'draft' });
 
-  // 2) Draft head accepted by gatekeeper: still blocked from merge until marked ready.
+  // Draft head accepted by gatekeeper: still blocked from merge until marked ready.
   const step2 = evaluate(true, 'COMPLETED', 'FAILURE', true);
   expect(step2.pr.acceptance.status).toBe('accepted');
   expect(step2.reviewDecision).toMatchObject({ action: 'skip', reason: 'accepted' });
   expect(step2.mergeDecision).toMatchObject({ eligible: false, reason: 'draft' });
 
-  // 3) Same head marked ready while full Required / CI is pending: no re-review, merge waits for Required / CI.
+  // Same head marked ready while full Required / CI is pending: no re-review, merge waits for Required / CI.
   const step3 = evaluate(false, 'IN_PROGRESS', null, true);
   expect(step3.pr.is_draft).toBe(false);
   expect(step3.pr.acceptance.status).toBe('accepted');
@@ -2517,7 +2520,7 @@ test('draft fast-CI review lifecycle: draft fast pass starts review, same head m
   expect(step3.reviewDecision).toMatchObject({ action: 'skip', reason: 'accepted' });
   expect(step3.mergeDecision).toMatchObject({ eligible: false, reason: 'required_check' });
 
-  // 4) Full Required / CI passes on that exact reviewed head: eligible to merge without a second review.
+  // Full Required / CI passes on that exact reviewed head: eligible to merge without a second review.
   const step4 = evaluate(false, 'COMPLETED', 'SUCCESS', true);
   expect(step4.pr.required_check.status).toBe('success');
   expect(step4.pr.acceptance.status).toBe('accepted');
@@ -9501,7 +9504,7 @@ test('collectBoard uses REST rename sources in manual mode, preserves null on fi
     .find(entry => entry.pr === 1499)).toMatchObject({ action: 'skip', reason: 'accepted' });
 });
 
-test('attention engine tick: auto-pilot on merges one eligible PR with integration log, closeout, reap and pointer notice, relays FAIL and red CI to ready workers, and marks eligible drafts ready (#3901)', async () => {
+test('attention engine tick: auto-pilot on merges one eligible PR with integration log, closeout, reap and pointer notice, relays FAIL and red CI to ready workers, and leaves drafts unchanged', async () => {
   const dir = tmpWorkspace('rh-engine-3901-');
   const logPath = attentionLogPath(1186405141, 1474, { REPO_HARNESS_HOME: dir });
   const baseBoard = replay(mergeReplay({
@@ -9577,7 +9580,7 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
       required_check: { status: 'failure', completed_at: '2026-11-02T21:42:00Z', contexts: [{ name: 'Required / CI', status: 'failure' }] },
       merge_readiness: { ...templatePr.merge_readiness!, pr_number: 2002, ready: false, blockers: [{ code: 'checks_failed', attention_owner: 'agent' }] },
     },
-    // 2003: non-stacked draft PR with Round-1 PASS and missing Required / CI readiness blocker -> mark ready (`round1_pass`).
+    // Even a draft with a prior PASS stays draft until its author marks it ready.
     {
       ...templatePr,
       number: 2003, url: 'https://github.com/Ancienttwo/repo-harness/pull/2003',
@@ -9590,13 +9593,11 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
         blockers: [{ code: 'provider_data_incomplete', attention_owner: 'agent', detail: 'a base protection required_status_checks context is missing from the required checks' }],
       },
     },
-    // 2004: non-stacked draft PR on Round-1 fix head with passing fast checks -> mark ready (`round1_fix`).
     {
       ...templatePr,
       number: 2004, url: 'https://github.com/Ancienttwo/repo-harness/pull/2004',
       is_draft: true, base_ref: 'main', head_ref: 'feat/draft-fix', head_sha: '4'.repeat(40), closes: [1475], refs: [],
       acceptance: { status: 'not_accepted' },
-      draft_fast_check: { status: 'success', completed_at: '2026-11-02T21:43:00Z', contexts: [{ name: 'Typecheck', status: 'success' }] },
       review_records: { status: 'observed', gatekeeper: '2026-11-02T21:00:00Z', reviewer: null, head: { gatekeeper: false, reviewer: false } },
       merge_readiness: { ...templatePr.merge_readiness!, pr_number: 2004, ready: false, blockers: [{ code: 'draft', attention_owner: 'agent' }] },
     },
@@ -9606,14 +9607,6 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
       number: 2005, url: 'https://github.com/Ancienttwo/repo-harness/pull/2005',
       is_draft: true, base_ref: 'feat/1475-base', head_ref: 'feat/stacked-draft', head_sha: '5'.repeat(40), closes: [1475], refs: [],
       merge_readiness: { ...templatePr.merge_readiness!, pr_number: 2005, ready: false, blockers: [{ code: 'draft', attention_owner: 'agent' }, { code: 'stack_member', attention_owner: 'agent' }] },
-    },
-    // 2007: draft PR with unresolved human threads -> must NOT be marked ready.
-    {
-      ...templatePr,
-      number: 2007, url: 'https://github.com/Ancienttwo/repo-harness/pull/2007',
-      is_draft: true, base_ref: 'main', head_ref: 'feat/draft-threads', head_sha: '7'.repeat(40), closes: [1475], refs: [],
-      required_check: { status: 'missing', contexts: [{ name: 'Required / CI', status: 'missing' }] },
-      merge_readiness: { ...templatePr.merge_readiness!, pr_number: 2007, ready: false, blockers: [{ code: 'draft', attention_owner: 'agent' }, { code: 'unresolved_threads', attention_owner: 'agent' }] },
     },
     // 2006: already merged PR with live bound seat t7 (A9) -> closeout runs and suppresses A9.
     {
@@ -9631,7 +9624,6 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
 
   const sentToHost: { terminal: string; text: string }[] = [];
   const workerRelays: { terminal: string; text: string }[] = [];
-  const markedReady: { pr: number; repository: string }[] = [];
   const mergedPrs: number[] = [];
   const postedLogs: { pr: number; repository: string; body: string }[] = [];
   const closeouts: number[] = [];
@@ -9640,7 +9632,6 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
   const ports: AttentionEnginePortsV1 = {
     isAutopilotActive: () => true,
     sendToWorker: (terminal, text) => { workerRelays.push({ terminal, text }); return { status: 'sent' }; },
-    markPrReady: (pr, repository) => { markedReady.push({ pr, repository }); },
     mergePr: (snapshot, pr) => {
       mergedPrs.push(pr);
       return runBoardMerge({
@@ -9706,11 +9697,6 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
   expect(workerRelays[0]!.text).toContain('P2 review-fail: PR #2001');
   expect(workerRelays[0]!.text).toContain('#issuecomment-500');
   expect(workerRelays[1]!.text).toContain('P2 ci-red: PR #2001');
-  // Mark ready: only eligible non-stacked drafts 2003 (round1_pass) and 2004 (round1_fix); stacked 2005 skipped.
-  expect(markedReady).toEqual([
-    { pr: 2003, repository: 'Ancienttwo/repo-harness' },
-    { pr: 2004, repository: 'Ancienttwo/repo-harness' },
-  ]);
   // Single-PR merge (`--all` deferred), integration status comment posted, closeout ran for merged #1491 and A9 #2006, reap ran.
   expect(mergedPrs).toEqual([1491]);
   expect(postedLogs).toHaveLength(1);
@@ -9733,21 +9719,18 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
   expect(engineLogs.map(record => [record.act.action, record.act.outcome])).toEqual([
     ['relay_fail', 'sent'],
     ['relay_ci_red', 'sent'],
-    ['mark_ready', 'ok'],
-    ['mark_ready', 'ok'],
     ['merge', 'merged'],
     ['closeout', 'closed'],
     ['closeout', 'closed'],
     ['reap', 'closed'],
   ]);
 
-  // Wake 2 on the same board state deduplicates relays, mark_ready, already-merged #1491 and completed A9 #2006, and advances to the second eligible PR #1494.
+  // Wake 2 on the same board state deduplicates relays, already-merged #1491 and completed A9 #2006, and advances to the second eligible PR #1494.
   const sent2 = await runAttentionWindow({
     parent: 1474, repository_id: 1186405141, deliver: true, log_path: logPath, sent: sent1,
     collect: () => board, host, run_engine: runner, now: () => REPLAY_NOW, sleep: async () => {},
   });
   expect(workerRelays).toHaveLength(2);
-  expect(markedReady).toHaveLength(2);
   expect(mergedPrs).toEqual([1491, 1494]);
   expect(closeouts).toEqual([1491, 2006, 1494]);
 
@@ -9767,7 +9750,6 @@ test('attention engine tick: auto-pilot on merges one eligible PR with integrati
   const unknownRunner = createAttentionEngineRunner({
     ...ports,
     sendToWorker: () => ({ status: 'sent' }),
-    markPrReady: () => {},
     mergePr: () => {
       unknownMergeAttempts += 1;
       return {
@@ -9824,7 +9806,6 @@ test('attention engine tick negatives: auto-pilot off, local stop, parked/held P
   const makeRunner = () => createAttentionEngineRunner({
     isAutopilotActive: () => autopilotActive,
     sendToWorker: () => { calls.push('relay'); return { status: 'sent' }; },
-    markPrReady: (pr) => { calls.push(`ready:${pr}`); },
     mergePr: (_b, pr) => { calls.push(`merge:${pr}`); return { decisions: [], target: null, merge: null, exit_code: 4 }; },
     postIntegrationStatus: () => { calls.push('post'); return 'https://example.test/c'; },
     closeoutPr: async (pr) => { calls.push(`closeout:${pr}`); throw new Error('unexpected closeout'); },
@@ -9891,7 +9872,7 @@ test('attention engine tick negatives: auto-pilot off, local stop, parked/held P
   };
   for (const blockedBoard of [heldBoard, parkedBoard]) {
     const plan = planAttentionEngineTick(blockedBoard, evaluateBoardAttention(blockedBoard));
-    expect([plan.merges, plan.mark_ready, plan.relays]).toEqual([[], [], []]);
+    expect([plan.merges, plan.relays]).toEqual([[], []]);
     await runAttentionWindow({
       parent: 1474, repository_id: 1186405141, deliver: true,
       log_path: attentionLogPath(1186405141, 1476, { REPO_HARNESS_HOME: dir }),
@@ -9922,18 +9903,18 @@ test('attention engine tick negatives: auto-pilot off, local stop, parked/held P
     expect(boardMergeDecisions(deployBoard).find(entry => entry.pr === 1491))
       .toMatchObject({ eligible: false, reason: 'autopilot_park_required', detail: expect.stringContaining('[deployment_request]') });
     expect(planAttentionEngineTick(deployBoard, evaluateBoardAttention(deployBoard)).merges).toEqual([]);
-    expect(planAttentionEngineTick(deployDraftBoard, evaluateBoardAttention(deployDraftBoard)).mark_ready).toEqual([]);
+    expect(planAttentionEngineTick(deployDraftBoard, evaluateBoardAttention(deployDraftBoard)).merges).toEqual([]);
   }
   expect(calls.filter(entry => entry !== 'reap')).toEqual([]);
 
-  // 5. Negative: publication.acceptance_merge off stops both merge and mark_ready.
+  // 5. Negative: publication.acceptance_merge off stops merge.
   const offPolicyBoard: BoardV1 = { ...onEligibleBoard, acceptance_merge: 'off' };
   const offPolicyDraftBoard: BoardV1 = {
     ...offPolicyBoard,
     pull_requests: offPolicyBoard.pull_requests.map(pr => (pr.number === 1491 ? { ...pr, is_draft: true } : pr)),
   };
   expect(planAttentionEngineTick(offPolicyBoard, evaluateBoardAttention(offPolicyBoard)).merges).toEqual([]);
-  expect(planAttentionEngineTick(offPolicyDraftBoard, evaluateBoardAttention(offPolicyDraftBoard)).mark_ready).toEqual([]);
+  expect(planAttentionEngineTick(offPolicyDraftBoard, evaluateBoardAttention(offPolicyDraftBoard)).merges).toEqual([]);
 });
 
 test('auto-closeout fail-closed on ignored worktree data removes known harness/toolchain runtime files while keeping dist/repro-notes.txt and unknown ignored user files (I2, #3901, #4039)', async () => {
@@ -10283,7 +10264,7 @@ test('auto-closeout fail-closed on ignored worktree data removes known harness/t
   expect(existsSync(withDistNote)).toBe(false);
 });
 
-test('attention engine draft promotion allows unresolved_threads on round1_fix while keeping it blocked for round1_pass and merges (#3901)', () => {
+test('attention engine never merges a ready PR with unresolved threads', () => {
   const baseBoard = replay(mergeReplay({
     pulls: (data) => {
       data.repository.pr1491.body = `${data.repository.pr1491.body}\n\n## Rollback\nRollback: git revert.`;
@@ -10293,50 +10274,6 @@ test('attention engine draft promotion allows unresolved_threads on round1_fix w
   const board: BoardV1 = {
     ...baseBoard,
     pull_requests: [
-      // 3001: default-branch draft on Round-1 fix head with open inline finding thread -> MUST mark ready (`round1_fix`).
-      {
-        ...templatePr,
-        number: 3001, url: 'https://github.com/Ancienttwo/repo-harness/pull/3001',
-        is_draft: true, base_ref: 'main', head_ref: 'feat/r1-fix', head_sha: '1'.repeat(40), closes: [1475], refs: [],
-        acceptance: { status: 'not_accepted' }, review_fail: null,
-        draft_fast_check: { status: 'success', completed_at: '2026-11-02T21:43:00Z', contexts: [{ name: 'Typecheck', status: 'success' }] },
-        review_records: { status: 'observed', gatekeeper: '2026-11-02T21:00:00Z', reviewer: null, head: { gatekeeper: false, reviewer: false } },
-        required_check: { status: 'missing', contexts: [{ name: 'Required / CI', status: 'missing' }] },
-        merge_readiness: {
-          ...templatePr.merge_readiness!,
-          pr_number: 3001, ready: false,
-          blockers: [
-            { code: 'draft', attention_owner: 'agent' },
-            { code: 'unresolved_threads', attention_owner: 'agent' },
-            { code: 'provider_data_incomplete', attention_owner: 'agent', detail: 'a base protection required_status_checks context is missing from the required checks' },
-          ],
-        },
-      },
-      // 3002: round1_fix draft that also has a real mergeability conflict -> must NOT mark ready.
-      {
-        ...templatePr,
-        number: 3002, url: 'https://github.com/Ancienttwo/repo-harness/pull/3002',
-        is_draft: true, base_ref: 'main', head_ref: 'feat/r1-fix-conflict', head_sha: '2'.repeat(40), closes: [1475], refs: [],
-        acceptance: { status: 'not_accepted' }, review_fail: null,
-        draft_fast_check: { status: 'success', completed_at: '2026-11-02T21:43:00Z', contexts: [{ name: 'Typecheck', status: 'success' }] },
-        review_records: { status: 'observed', gatekeeper: '2026-11-02T21:00:00Z', reviewer: null, head: { gatekeeper: false, reviewer: false } },
-        merge_readiness: {
-          ...templatePr.merge_readiness!,
-          pr_number: 3002, ready: false,
-          blockers: [{ code: 'draft', attention_owner: 'agent' }, { code: 'unresolved_threads', attention_owner: 'agent' }, { code: 'not_mergeable', attention_owner: 'agent' }],
-        },
-      },
-      // 3003: round1_pass draft with unresolved human threads -> must NOT mark ready.
-      {
-        ...templatePr,
-        number: 3003, url: 'https://github.com/Ancienttwo/repo-harness/pull/3003',
-        is_draft: true, base_ref: 'main', head_ref: 'feat/r1-pass-threads', head_sha: '3'.repeat(40), closes: [1475], refs: [],
-        merge_readiness: {
-          ...templatePr.merge_readiness!,
-          pr_number: 3003, ready: false,
-          blockers: [{ code: 'draft', attention_owner: 'agent' }, { code: 'unresolved_threads', attention_owner: 'agent' }],
-        },
-      },
       // 3004: ready PR with unresolved threads -> merge must STILL refuse.
       {
         ...templatePr,
@@ -10352,7 +10289,6 @@ test('attention engine draft promotion allows unresolved_threads on round1_fix w
   };
 
   const plan = planAttentionEngineTick(board, evaluateBoardAttention(board));
-  expect(plan.mark_ready).toEqual([{ pr: 3001, head_sha: '1'.repeat(40), reason: 'round1_fix' }]);
   expect(plan.merges).toEqual([]);
   expect(boardMergeDecisions(board).find(entry => entry.pr === 3004)).toMatchObject({ eligible: false, reason: 'not_ready' });
 });
@@ -10407,7 +10343,6 @@ test('attention engine merge refusal cools down exits 3/4/6 so later eligible PR
   const runner = createAttentionEngineRunner({
     isAutopilotActive: () => true,
     sendToWorker: () => ({ status: 'sent' }),
-    markPrReady: () => {},
     mergePr: (_board, pr) => {
       attempts.push(pr);
       if (pr === 1491 && !pr1491Fixed) {
@@ -10443,7 +10378,7 @@ test('attention engine merge refusal cools down exits 3/4/6 so later eligible PR
   for (const exitCode of [3, 6] as const) {
     let calls = 0;
     const retryRunner = createAttentionEngineRunner({
-      isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }), markPrReady: () => {},
+      isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }),
       mergePr: (_board, pr) => {
         calls += 1;
         if (calls === 1) {
@@ -10468,7 +10403,7 @@ test('attention engine merge refusal cools down exits 3/4/6 so later eligible PR
 
   const exit5Attempts: number[] = [];
   const exit5Runner = createAttentionEngineRunner({
-    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }), markPrReady: () => {},
+    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }),
     mergePr: (_board, pr) => {
       exit5Attempts.push(pr);
       if (pr === 1491) {
@@ -10489,7 +10424,7 @@ test('attention engine merge refusal cools down exits 3/4/6 so later eligible PR
   // Deadline-only wakes (#4039): at cooldown expiry, an unattempted eligible PR (#1494) gets its turn instead of persistently refused #1491 retaking the slot.
   const deadlineAttempts: number[] = [];
   const deadlineRunner = createAttentionEngineRunner({
-    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }), markPrReady: () => {},
+    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }),
     mergePr: (_board, pr) => {
       deadlineAttempts.push(pr);
       if (pr === 1491) {
@@ -10521,7 +10456,7 @@ test('attention engine merge refusal cools down exits 3/4/6 so later eligible PR
   // Deadline-only wakes with two persistently refused PRs rotate by oldest due retry instead of starving the second PR.
   const rotateAttempts: number[] = [];
   const rotateRunner = createAttentionEngineRunner({
-    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }), markPrReady: () => {},
+    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }),
     mergePr: (_board, pr) => {
       rotateAttempts.push(pr);
       return {
@@ -10558,7 +10493,7 @@ test('attention engine merge refusal cools down exits 3/4/6 so later eligible PR
   expect(planAttentionEngineTick(threePrBoard, threePrAttention).merges.map(entry => entry.pr)).toEqual([1491, 1494, 1495]);
   const threePrAttempts: number[] = [];
   const threePrRunner = createAttentionEngineRunner({
-    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }), markPrReady: () => {},
+    isAutopilotActive: () => true, sendToWorker: () => ({ status: 'sent' }),
     mergePr: (_board, pr) => {
       threePrAttempts.push(pr);
       if (pr === 1491 || pr === 1494) {
@@ -10610,7 +10545,6 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
   const runner = createAttentionEngineRunner({
     isAutopilotActive: () => true,
     sendToWorker: () => ({ status: 'sent' }),
-    markPrReady: () => {},
     mergePr: () => ({ decisions: [], target: null, merge: null, exit_code: 4 }),
     postIntegrationStatus: () => 'https://example.test/c',
     closeoutPr: async (pr) => {
@@ -10666,7 +10600,6 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
   const ignoredRunner = createAttentionEngineRunner({
     isAutopilotActive: () => true,
     sendToWorker: () => ({ status: 'sent' }),
-    markPrReady: () => {},
     mergePr: () => ({ decisions: [], target: null, merge: null, exit_code: 4 }),
     postIntegrationStatus: () => 'https://example.test/c',
     closeoutPr: async (pr) => {
@@ -10705,7 +10638,6 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
   const explicitPrefixRunner = createAttentionEngineRunner({
     isAutopilotActive: () => true,
     sendToWorker: () => ({ status: 'sent' }),
-    markPrReady: () => {},
     mergePr: () => ({ decisions: [], target: null, merge: null, exit_code: 4 }),
     postIntegrationStatus: () => 'https://example.test/c',
     closeoutPr: async (pr) => {
@@ -10733,7 +10665,6 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
   const noWorktreeRunner = createAttentionEngineRunner({
     isAutopilotActive: () => true,
     sendToWorker: () => ({ status: 'sent' }),
-    markPrReady: () => {},
     mergePr: () => ({ decisions: [], target: null, merge: null, exit_code: 4 }),
     postIntegrationStatus: () => 'https://example.test/c',
     closeoutPr: async (pr) => {
@@ -10777,7 +10708,6 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
   const partialNoWtRunner = createAttentionEngineRunner({
     isAutopilotActive: () => true,
     sendToWorker: () => ({ status: 'sent' }),
-    markPrReady: () => {},
     mergePr: () => ({ decisions: [], target: null, merge: null, exit_code: 4 }),
     postIntegrationStatus: () => 'https://example.test/c',
     closeoutPr: async (pr) => ({
@@ -10804,7 +10734,6 @@ test('attention engine keeps incomplete closeouts pending across wakes after err
   const emptyNoWtRunner = createAttentionEngineRunner({
     isAutopilotActive: () => true,
     sendToWorker: () => ({ status: 'sent' }),
-    markPrReady: () => {},
     mergePr: () => ({ decisions: [], target: null, merge: null, exit_code: 4 }),
     postIntegrationStatus: () => 'https://example.test/c',
     closeoutPr: async (pr) => ({

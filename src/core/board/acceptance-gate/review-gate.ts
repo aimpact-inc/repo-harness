@@ -148,18 +148,8 @@ export function reviewGateSkip(board: BoardV1, pr: BoardPullRequestV1): { readon
     return { reason: 'accepted', detail: `an acceptance covers ${pr.head_sha}` };
   }
   if (pr.acceptance.status === 'unknown') return { reason: 'acceptance_unknown', detail: pr.acceptance.reason };
-  if (pr.is_draft) {
-    if (pr.base_ref !== board.default_branch) {
-      return { reason: 'draft', detail: `the pull request is a stacked draft on ${pr.base_ref}` };
-    }
-    const fastCheck = pr.draft_fast_check;
-    if (fastCheck === undefined || fastCheck.status === 'missing') {
-      return { reason: 'draft', detail: 'the pull request is a draft without passing fast checks' };
-    }
-    if (fastCheck.status !== 'success') {
-      return { reason: 'ci_not_green', detail: requiredCheckDetail(fastCheck) };
-    }
-  } else if (pr.required_check.status !== 'success') {
+  if (pr.is_draft) return { reason: 'draft', detail: 'review requires a ready pull request' };
+  if (pr.required_check.status !== 'success') {
     return { reason: 'ci_not_green', detail: requiredCheckDetail(pr.required_check) };
   }
   return null;
