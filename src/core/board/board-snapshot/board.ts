@@ -108,6 +108,7 @@ export function projectBoard(input: BoardInputV1): BoardV1 {
     input, linkedPullRequests(input.parent, input.pull_requests), read => bodyLinks(repository, read.body),
   );
   const parent = input.parent.parent;
+  const parentRepository = input.parent.parent_repository ?? repository;
   const advisorPlan = advisorPlanFromComments(parent.comments);
   const decisions = decisionsFromComments(parent.comments);
   return Object.freeze({
@@ -121,8 +122,8 @@ export function projectBoard(input: BoardInputV1): BoardV1 {
       number: parent.number, title: parent.title, url: parent.url, state: parent.state, labels: parent.labels, milestone: parent.milestone,
       ...(input.parent.parent_repository === undefined ? {} : { repository: input.parent.parent_repository }),
     }),
-    plan: boardPlan(planFromComments(parent.comments), input.parent.parent_repository ?? repository, repository),
-    merge_hold: readMergeHold(parent.comments, true),
+    plan: boardPlan(planFromComments(parent.comments), parentRepository, repository),
+    merge_hold: readMergeHold(parent.comments, true, null, { parentRepository, boardRepository: repository }),
     items: Object.freeze(items),
     ...(input.parent.foreign_sub_issues === undefined ? {} : { foreign_items: input.parent.foreign_sub_issues }),
     pull_requests: Object.freeze(pullRequests),
