@@ -271,6 +271,17 @@ function supersedeRequiredActionsCheckRuns(
   return selectSupersedingRequiredChecks(candidates);
 }
 
+/** The base protection's `required_status_checks`; null when the branch has no protection or no required checks. */
+export function readBaseRequiredStatusChecks(identity: ProviderIdentityData, reader: ProviderReader): unknown {
+  const protection = reader.ghOptional(['api', `repos/${identity.repo_name_with_owner}/branches/${encodeURIComponent(identity.base_ref)}/protection`]);
+  return protection === null ? null : reader.object(protection, 'base protection').required_status_checks ?? null;
+}
+
+/**
+ * The checks that must pass: base protection contexts and ruleset required checks.
+ * A base with neither requires every check on the head that ran (skipped checks
+ * excluded), so an unprotected repository still merges only on green CI.
+ */
 export function protectedChecks(
   identity: ProviderIdentityData,
   rollup: readonly CommitCheck[],
@@ -279,16 +290,11 @@ export function protectedChecks(
   cachedRuns: Map<string, CachedRequiredCheckRun> = new Map(),
 ): ProviderCheck[] {
   const required = requiredStatusChecksAtBase === undefined
-    ? reader.object(
-      reader.gh(['api', `repos/${identity.repo_name_with_owner}/branches/${encodeURIComponent(identity.base_ref)}/protection`]),
-      'base protection',
-    ).required_status_checks
+    ? readBaseRequiredStatusChecks(identity, reader)
     : requiredStatusChecksAtBase;
-  const protection = reader.object(required, 'base required status checks');
+  const protection = required === null ? { contexts: [] } : reader.object(required, 'base required status checks');
   const contexts = protection.contexts;
-  if (!Array.isArray(contexts) || contexts.length === 0) {
-    reader.fail('provider_data_incomplete', 'base protection must require at least one status check context');
-  }
+  if (!Array.isArray(contexts)) reader.fail('provider_data_incomplete', 'base protection status check contexts are invalid');
   const requiredApps = new Map<string, Set<number | null>>();
   const add = (context: unknown, app: unknown): void => {
     const name = reader.string(context, 'protected check context');
@@ -320,6 +326,9 @@ export function protectedChecks(
       const check = reader.object(row, 'base required rule check');
       add(check.context, check.integration_id ?? null);
     }
+  }
+  if (requiredApps.size === 0) {
+    for (const check of rollup) if (check.bucket !== 'skipping') add(check.name, null);
   }
   const statusContexts = new Set(rollup.filter(check => check.kind === 'status').map(check => check.name));
   const pinnedStatusTargets: { readonly name: string; readonly app_id: number }[] = [];

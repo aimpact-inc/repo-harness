@@ -118,7 +118,7 @@ describe('publication merge uses base protection contexts', () => {
     ['ruleset startup failure', [...checks, { name: 'Ruleset Check', bucket: 'fail', conclusion: 'startup_failure', link: 'https://ci.example.com/ruleset/42' }], contexts, {}, 'checks_failed'],
     ['ruleset pending', [...checks, { name: 'Ruleset Check', bucket: 'pending', link: 'https://ci.example.com/ruleset/42' }], contexts, {}, 'checks_pending'],
     ['ruleset Actions head mismatch', [...checks.map(check => ({ ...check, link: 'https://ci.example.com/build/42' })), { name: 'Ruleset Check', bucket: 'pass', link: checks[0]!.link }], contexts, { head_sha: 'f'.repeat(40) }, 'provider_data_incomplete'],
-    ['empty protection', checks, [], {}, 'provider_data_incomplete'],
+    ['empty protection with a red check', [checks[0]!, { ...checks[1]!, bucket: 'fail' }], [], {}, 'checks_failed'],
     ['another Actions head', checks, contexts, { head_sha: 'f'.repeat(40) }, 'provider_data_incomplete'],
     ['second Actions context has another head', [{ ...checks[0]!, link: checks[1]!.link }, { ...checks[1]!, link: checks[0]!.link }], contexts, { head_sha: 'f'.repeat(40) }, 'provider_data_incomplete'],
     ['Actions link missing', [{ ...checks[0]!, workflow: 'Verify', link: '' }, checks[1]!], contexts, {}, 'provider_data_incomplete'],
@@ -134,16 +134,22 @@ describe('publication merge uses base protection contexts', () => {
 });
 
 describe('publication merge refusals send no merge request', () => {
-  test.each([
-    ['off', policy({ publication: { acceptance_merge: 'off' } })],
-    ['missing publication', policy({ merge_gate: { enabled: true } })],
-    ['missing field', policy({ publication: {} })],
-    ['missing policy file', null],
-  ] as const)('base switch %s exits 3', (_label, policyBase) => {
-    const { result, mutations } = mergeInProcess(passingScenario({ policyBase }));
+  test('base switch off exits 3', () => {
+    const { result, mutations } = mergeInProcess(passingScenario({ policyBase: policy({ publication: { acceptance_merge: 'off' } }) }));
     expect(result.exit_code).toBe(3);
     expect(result.document).toMatchObject({ ok: false, exit_code: 3, error: 'acceptance_merge_off' });
+    expect(failureOf(result).message).toContain('When the owner asked for this merge, squash-merge it with gh');
     expect(mutations).toHaveLength(0);
+  });
+
+  test.each([
+    ['missing publication', policy({ merge_gate: { enabled: true } }), policy({ merge_gate: { enabled: true } })],
+    ['missing field', policy({ publication: {} }), policy({ publication: {} })],
+    ['missing policy file', null, null],
+  ] as const)('base switch %s means on and merges', (_label, policyBase, policyHead) => {
+    const { result, mutations } = mergeInProcess(passingScenario({ policyBase, policyHead }));
+    expect(result.exit_code).toBe(0);
+    expect(mutations).toHaveLength(1);
   });
 
   test('a switch turned off at the live tip of main refuses a PR whose recorded base predates it', () => {
@@ -181,8 +187,6 @@ describe('publication merge refusals send no merge request', () => {
   test.each([
     ['fork PR', { isCrossRepository: true }, 'cross_repository_pr'],
     ['auto-merge request', { autoMerge: true }, 'auto_merge_enabled'],
-    ['enforce_admins=false', { protection: { strict: true, enforce_admins: false } }, 'base_protection_insufficient'],
-    ['unprotected branch', { protection: null }, 'base_protection_insufficient'],
   ] as const)('%s is refused', (_label, overrides, error) => {
     const { result, mutations } = mergeInProcess(passingScenario(overrides));
     expect(result.document).toMatchObject({ ok: false, exit_code: 4, error });
@@ -223,10 +227,19 @@ describe('publication merge refusals send no merge request', () => {
     expect(mutations).toHaveLength(0);
   });
 
-  test('an unreadable protection endpoint names the missing Administration read', () => {
-    const { result, mutations } = mergeInProcess(passingScenario({ protection: null }));
-    expect(failureOf(result)).toMatchObject({ exit_code: 4, error: 'base_protection_insufficient' });
-    expect(failureOf(result).message).toContain('protection is absent or the token cannot read it (needs Administration read)');
+  test.each([
+    ['enforce_admins=false', { protection: { strict: true, enforce_admins: false } }],
+    ['an unprotected or unreadable base', { protection: null }],
+  ] as const)('%s merges on green checks', (_label, overrides) => {
+    const { result, mutations } = mergeInProcess(passingScenario(overrides));
+    expect(result.exit_code).toBe(0);
+    expect(mutations).toHaveLength(1);
+  });
+
+  test('an unprotected base with a pending check is refused', () => {
+    const { result, mutations } = mergeInProcess(passingScenario({ protection: null, checks: 'pending' }));
+    expect(result.document).toMatchObject({ ok: false, exit_code: 4, error: 'merge_readiness_blocked' });
+    expect(failureOf(result).blockers?.map((blocker) => blocker.code)).toContain('checks_pending');
     expect(mutations).toHaveLength(0);
   });
 
@@ -361,14 +374,14 @@ describe('publication merge execution', () => {
   }, 120_000);
 
   test('the CLI exits 4 for a pre-mutation refusal', () => {
-    const run = mergeCli(passingScenario({ protection: { strict: false, enforce_admins: false } }));
+    const run = mergeCli(passingScenario({ autoMerge: true }));
     expect(run.status).toBe(4);
-    expect(run.document).toMatchObject({ ok: false, exit_code: 4, error: 'base_protection_insufficient' });
+    expect(run.document).toMatchObject({ ok: false, exit_code: 4, error: 'auto_merge_enabled' });
     expect(run.mutations).toHaveLength(0);
     // #3204: the refusal appends one sanitized friction event, and the message text stays out of the owner-only index.
     const events = readFileSync(run.index, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(events).toEqual([{ protocol: 'repo-harness.lifecycle-event/v1', at: expect.any(String), repository_id: Number(REPOSITORY_ID), kind: 'cli.friction',
-      command: 'publication_merge', issue: null, pr: PR, error_code: 'base_protection_insufficient', blocker_codes: [] }]);
+      command: 'publication_merge', issue: null, pr: PR, error_code: 'auto_merge_enabled', blocker_codes: [] }]);
     if (process.platform !== 'win32') expect(statSync(run.index).mode & 0o777).toBe(0o600);
   }, 120_000);
 

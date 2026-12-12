@@ -115,15 +115,12 @@ Formal production coding stays with Worker-Herdr (Herdr), not cloud.
 | Mode | Dispatch | Acceptance | Merge |
 | --- | --- | --- | --- |
 | Local Herdr | A Herdr pane | The worker produces check results locally; acceptance panes review them | `rh publication merge` in the Bot's shell |
-| Cloud only | GitHub issues and comments | CI and the `acceptance record` on the PR | Cloud sandbox with repo-harness, working `gh auth` (token with Administration read permission) and a checkout runs `rh publication merge` |
+| Cloud only | GitHub issues and comments | CI and the `acceptance record` on the PR | Cloud sandbox with repo-harness, working `gh auth` and a checkout runs `rh publication merge` |
 
-A Bot record does not grant merge permission. The executor merges only when
-`publication.acceptance_merge` is `on` on the PR base, and it needs required
-checks and enforce_admins on the default branch. The checks do not need to
-be strict. The executor merges by direct squash only. The Bot owner
-manages the GitHub token permissions. A cloud-only token needs Administration
-read permission to let the executor read branch protection; without it the
-executor refuses with `base_protection_insufficient`. See
+A Bot record does not grant merge permission. The executor merges unless
+`publication.acceptance_merge` is `off` on the PR base. The executor requires the base protection's required checks (and ruleset required checks); on a base with neither, it requires every check that ran on the head. A red or pending check blocks the merge. The executor
+merges by direct squash only. The Bot owner manages the GitHub token
+permissions. See
 [Control Bot integration boundary](control-bot-boundary.md#bot-modes-and-merge).
 
 ## Lean load and exclusions

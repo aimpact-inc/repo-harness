@@ -43,7 +43,6 @@ export type PublicationMergeRefusalCode =
   | 'auto_merge_enabled'
   | 'publication_policy_invalid'
   | 'publication_policy_changed_in_pr'
-  | 'base_protection_insufficient'
   | 'merge_readiness_blocked'
   | 'pr_changed_after_readiness'
   | 'closing_references_incomplete'
@@ -257,20 +256,15 @@ function readDefaultBranch(input: PullRequestReadinessInput): string {
  * names the parent and binds the merge commit to the reviewed head on it
  * (`proveSquashContent`). Returns the status checks read from the protection.
  */
-function assertBaseProtection(input: PublicationMergeInput, branch: string): Record<string, unknown> {
-  const root = `repos/${input.repository}/branches/${encodeURIComponent(branch)}`;
-  const value = read(input, ['api', `${root}/protection`], true);
-  if (value === null) {
-    throw new Refusal('base_protection_insufficient',
-      `the protection endpoint for ${branch} returned 404: protection is absent or the token cannot read it (needs Administration read)`);
-  }
-  const protection = field(value, 'branch protection');
-  const checks = protection.required_status_checks;
-  const admins = protection.enforce_admins;
-  if (!isObject(checks) || !isObject(admins) || admins.enabled !== true) {
-    throw new Refusal('base_protection_insufficient', `${branch} protection must require status checks and enforce_admins`);
-  }
-  return checks;
+/**
+ * The base protection's required checks, or null for an unprotected base (or a
+ * token without Administration read). Readiness then requires every check that ran.
+ */
+function readBaseRequiredChecks(input: PublicationMergeInput, branch: string): Record<string, unknown> | null {
+  const value = read(input, ['api', `repos/${input.repository}/branches/${encodeURIComponent(branch)}/protection`], true);
+  if (value === null) return null;
+  const checks = field(value, 'branch protection').required_status_checks;
+  return isObject(checks) ? checks : null;
 }
 
 interface GatingPolicy {
@@ -300,7 +294,7 @@ function readGatingPolicy(input: PullRequestReadinessInput, branch: string): Gat
   const policy = parsePublicationPolicy(file);
   if (!policy.ok) throw new Refusal('publication_policy_invalid', `${PUBLICATION_POLICY_PATH} at ${ref}: ${policy.message}`);
   if (policy.acceptance_merge === 'off') {
-    throw new Refusal('acceptance_merge_off', `publication.acceptance_merge is off at the live tip ${ref} of ${branch}`);
+    throw new Refusal('acceptance_merge_off', `publication.acceptance_merge is off at the live tip ${ref} of ${branch}; the executor merges only by rule. When the owner asked for this merge, squash-merge it with gh`);
   }
   return { ref, policy, file };
 }
@@ -572,7 +566,7 @@ function prepareMerge(input: PublicationMergeInput): PreparedMerge {
   const defaultBranch = readDefaultBranch(input);
   const gating = readGatingPolicy(input, defaultBranch);
   assertMergeKeepsPolicy(input, gating, defaultBranch);
-  const requiredStatusChecks = assertBaseProtection(input, defaultBranch);
+  const requiredStatusChecks = readBaseRequiredChecks(input, defaultBranch);
   // Reuse the protection read, and the policy read when the live tip is the base that readiness reads.
   const verdict = collectPullRequestMergeReadiness({ ...input,
     ...(gating.ref === input.expected_base_sha ? { policy_file_at_base: gating.file } : {}),

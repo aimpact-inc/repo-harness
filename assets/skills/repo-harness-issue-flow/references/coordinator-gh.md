@@ -105,13 +105,13 @@ Merge **only** through `rh board merge --parent <n>` (batch parents, invoking `r
 rh publication merge --repository <owner/name> --repository-id <id> --pr <n> --head <sha> --base <sha> --json
 ```
 
-`publication.acceptance_merge` on the PR base controls merge permission (direct squash; default branch requires checks + `enforce_admins`; no merge queue). Do not sync a PR with `main` for a stale base; merge `main` only on conflict. Record every merge outcome as `integration status`:
+`publication.acceptance_merge` `off` on the PR base stops the executor; a missing switch means `on` (direct squash; no merge queue). The executor requires the base protection and ruleset required checks; on a base with neither, every check that ran on the head must pass. Do not sync a PR with `main` for a stale base; merge `main` only on conflict. Record every merge outcome as `integration status`:
 
 | Exit | Meaning | Action |
 |---|---|---|
 | 0 | Merged | Post `Merge SHA:`, parent SHA, and `git revert --no-edit <squash-commit>`; post `unblocked` on stacked dependents |
-| 3 | `acceptance_merge_off` | Post `To: owner`: PR ready, owner merges |
-| 4 | Refused before merge | Diagnose blockers and hand to head owner; escalate to owner only for `base_protection_insufficient`, `publication_policy_invalid`, or unresolved `provider_unavailable` |
+| 3 | `acceptance_merge_off` | Post `To: owner`: PR ready, owner merges. If the owner already asked for this merge, squash-merge with `gh api` (SKILL.md Hard rules) |
+| 4 | Refused before merge | Diagnose blockers and hand to head owner; escalate to owner only for `publication_policy_invalid` or unresolved `provider_unavailable` |
 | 5 | `merge_outcome_unknown` | Stop immediately. Report to owner. Never retry |
 | 6 | `provider_rejected` | Post GitHub error verbatim; route conflicts/checks to head owner; escalate only owner-only restrictions |
 

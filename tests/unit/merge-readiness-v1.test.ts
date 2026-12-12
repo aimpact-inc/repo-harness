@@ -328,11 +328,12 @@ describe('closing reference check', () => {
 describe('acceptance merge policy switch', () => {
   const file = (value: unknown) => ({ status: 'present' as const, text: JSON.stringify(value) });
 
-  test('a missing file, object or field is off', () => {
+  test('a missing file, object or field is on; only an explicit off stops agent merges', () => {
     for (const policy of [{ status: 'missing' as const }, file({}), file({ publication: {} })]) {
-      expect(parsePublicationPolicy(policy)).toMatchObject({ ok: true, acceptance_merge: 'off' });
+      expect(parsePublicationPolicy(policy)).toMatchObject({ ok: true, acceptance_merge: 'on' });
     }
     expect(parsePublicationPolicy(file({ publication: { acceptance_merge: 'on' } }))).toMatchObject({ ok: true, acceptance_merge: 'on' });
+    expect(parsePublicationPolicy(file({ publication: { acceptance_merge: 'off' } }))).toMatchObject({ ok: true, acceptance_merge: 'off' });
   });
 
   test('any other value or shape is invalid', () => {
