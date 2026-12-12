@@ -76,6 +76,7 @@ APP_DIR="$TMP_DIR/app"
 TARGET_REPO="$TMP_DIR/target-repo"
 
 bun - "$PACK_JSON" <<'JS_EOF'
+import { listHelperFiles } from './src/effects/runtime/helper-runner';
 const [, , path] = process.argv;
 const pack = await Bun.file(path).json();
 const entry = Array.isArray(pack) ? pack[0] : pack;
@@ -89,7 +90,22 @@ if ([...files].some(path => path.startsWith('dist/operator-ui/') || path.startsW
   process.exit(1);
 }
 console.log(`[tarball-smoke] core unpacked size: ${entry.unpackedSize} bytes`);
+// The helper contract covers public and internal commands. The other scripts support
+// source detection, installation, shell helpers and benchmark validation.
+const scripts = new Set([
+  ...listHelperFiles({}).map(name => `scripts/${name}`),
+  "scripts/check-ci.sh",
+  "scripts/check-managed-runtime.ts",
+  "scripts/lib/architecture-plugin.sh",
+  "scripts/lib/project-init-lib.sh",
+  "scripts/run-harness-profile-benchmark.ts",
+  "scripts/skill-surface-select.ts",
+  "scripts/sync-codex-installed-copies.sh",
+]);
 const required = [
+  ...scripts,
+  "AGENTS.md",
+  "CLAUDE.md",
   "src/pi/extension.ts",
   "src/pi/hook-bridge.ts",
   "src/pi/compat.ts",
@@ -101,45 +117,32 @@ const required = [
   "assets/skill-commands/repo-harness-check/SKILL.md",
   "assets/skills/repo-harness-cloud-bridge/SKILL.md",
   "assets/templates/helpers/capability-resolver.ts",
-  "scripts/capability-config.ts",
-  "scripts/change-assessment.ts",
-  "scripts/runtime-evidence-receipt.ts",
   "interfaces/effective-state-v2.ts",
   "interfaces/types.ts",
-  "scripts/verification-plan.ts",
   "src/core/evidence/verification-plan.ts",
   "src/effects/evidence/verification-execution.ts",
   "assets/operator/windows-job-controller.ps1",
   "src/effects/review-runner/task-oar-host.ts",
 ];
 const retired = [
-  "scripts/axr6-stop-host-cycle.ts",
-  "scripts/axr7-build-flow-repair-proposal.ts",
-  "scripts/axr7-build-model-proposal.ts",
-  "scripts/axr7-build-selector-repair-proposal.ts",
-  "scripts/canary-global-hook.sh",
   "assets/initializer-question-pack.v1.json",
   "assets/initializer-question-pack.v1.schema.json",
   "assets/initializer-question-pack.v3.schema.json",
-  "scripts/lib/AGENTS.md",
-  "scripts/lib/CLAUDE.md",
   "src/effects/operator/task-message-process.ts",
   "src/effects/fleet/task-message-request.ts",
   "src/core/adoption/workflow-contract-plan.ts",
   "assets/hooks/run-hook.sh",
   "assets/hooks/lib/workflow-state.sh",
-  "scripts/hook-shim.sh",
-  "scripts/repo-harness.sh",
 ];
 const missing = required.filter((file) => !files.has(file));
-const leaked = retired.filter((file) => files.has(file));
+const leaked = [...files].filter(file => file.startsWith("scripts/") ? !scripts.has(file) : retired.includes(file));
 const aiHooks = [...files].filter((file) => file.startsWith(".ai/hooks/"));
 if (missing.length > 0 || leaked.length > 0 || aiHooks.length > 0) {
   if (missing.length > 0) {
-    console.error(`[tarball-smoke] ERROR: package is missing hook assets: ${missing.join(", ")}`);
+    console.error(`[tarball-smoke] ERROR: package is missing runtime files: ${missing.join(", ")}`);
   }
   if (leaked.length > 0) {
-    console.error(`[tarball-smoke] ERROR: package still contains retired hook runtime: ${leaked.join(", ")}`);
+    console.error(`[tarball-smoke] ERROR: package contains unexpected scripts or retired files: ${leaked.join(", ")}`);
   }
   if (aiHooks.length > 0) {
     console.error(`[tarball-smoke] ERROR: package should not depend on .ai/hooks assets: ${aiHooks.join(", ")}`);

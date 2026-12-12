@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { dirname, join, relative } from "path";
+import { dirname, join, posix, relative } from "path";
 import { spawnSync } from "child_process";
 import { planSkillSync } from "../src/cli/installer/install-profile";
 import { stageInstalledSkillCopy, syncInstalledSkillCopies } from "../src/cli/installer/skill-sync";
@@ -1310,7 +1310,7 @@ test('canonical projection keeps every tracked include file and every existing d
     }
   };
   for (const file of packageFiles) {
-    if (existsSync(join(ROOT, file))) visit(file);
+    if (existsSync(join(ROOT, file))) visit(posix.normalize(file));
   }
   expect(existingPackageFiles.length).toBeGreaterThan(0);
   expect(existingPackageFiles.filter(file => !projected.has(file))).toEqual([]);
