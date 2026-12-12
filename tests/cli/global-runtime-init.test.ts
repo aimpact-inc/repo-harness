@@ -195,7 +195,7 @@ test('update renames retired seats, remaps routing, strips disallowed fleet role
       },
       pi_sub_agent_models: { explorer: 'custom/model' },
     };
-    const agents = { enabled: ['claude'], uses: { docs: [], review: [] }, default_docs: null };
+    const agents = { enabled: ['claude'], uses: { review: [] } };
     expect(decodeSeatsConfig(undefined).council).toBeNull();
     expect(() => decodeSeatsConfig(legacySeats)).toThrow(SeatsConfigMigrationRequiredError);
     writeFileSync(path, JSON.stringify({ seats: legacySeats, agents }));
@@ -302,7 +302,7 @@ test('update strips retired fleet roles once and leaves the saved seats ready fo
       'worker-light': { ...PI_ACP_SEATS['worker-light']!, model: 'magpie/codex/gpt-6.2-sol', fleet: legacyFleet },
       routing: { ...PI_ACP_SEATS.routing, simple_fast: ['worker-light', 'worker'], claude_saving_below_remaining: 35 },
     };
-    const agents = { enabled: ['claude', 'codex', 'pi'], uses: { review: [], docs: [] }, default_docs: null };
+    const agents = { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } };
     const original = JSON.stringify({ agents, seats, custom: 'keep me' });
     writeFileSync(path, original);
     expect(() => decodeSeatsConfig(JSON.parse(readFileSync(path, 'utf8')).seats)).toThrow(SeatsConfigMigrationRequiredError);
@@ -366,7 +366,7 @@ test('update adds a null Neon deep seat and preserves saved routes with a Neon h
         simple_deep: ['worker-deep'], important_fast: ['worker-neon'], simple_fast: ['worker'] },
     } satisfies Omit<SeatsConfigV1, 'worker-neon-deep'>;
     const enabled = ['antigravity', 'claude', 'pi'];
-    const agents = { enabled, uses: { docs: [], review: [] }, default_docs: null };
+    const agents = { enabled, uses: { review: [] } };
     const original = JSON.stringify({ agents, seats }, null, 4);
     writeFileSync(path, original);
     const update = runGlobalRuntimeSetup({
@@ -381,25 +381,30 @@ test('update adds a null Neon deep seat and preserves saved routes with a Neon h
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
 
-test('update keeps one exact configuration backup for both migrations, skips unchanged files and stops on backup failure', () => {
+test('update keeps one exact configuration backup for update migrations, skips unchanged files and stops on backup failure', () => {
   const timestamp = '2026-11-17T00:00:00.000Z';
   const clock = spyOn(Date.prototype, 'toISOString').mockReturnValue(timestamp);
   try {
-    for (const kind of ['both', 'threshold-only', 'brain-only', 'unchanged', 'backup-failure', 'malformed-agy-threshold'] as const) {
+    for (const kind of ['both', 'threshold-only', 'brain-only', 'unchanged', 'backup-failure', 'malformed-agy-threshold', 'malformed-docs'] as const) {
       const home = mkdtempSync(join(tmpdir(), 'update-config-backup-'));
       try {
         const directory = join(home, '.repo-harness');
         mkdirSync(directory);
         const path = join(directory, 'config.json');
         const backup = `${path}.bak-${timestamp.replace(/[:.]/g, '-')}-update`;
-        const routing = kind === 'brain-only' || kind === 'unchanged' ? PI_ACP_SEATS.routing
+        const routing = kind === 'brain-only' || kind === 'unchanged' || kind === 'malformed-docs' ? PI_ACP_SEATS.routing
           : kind === 'malformed-agy-threshold' ? { ...PI_ACP_SEATS.routing, agy_saving_below_remaining: '25' }
           : { ...PI_ACP_SEATS.routing, codex_hyper_at_or_above_remaining: 70, agy_saving_below_remaining: 25 };
         const seats = kind === 'both' || kind === 'backup-failure'
           ? { ...PI_ACP_SEATS, routing, 'gatekeeper-fallback': undefined } : { ...PI_ACP_SEATS, routing };
         const advisor = kind === 'both' ? { ...seats.advisor, model: 'magpie/agy-cli/gemini-4-neon' } : seats.advisor;
         const override = { runtime: 'pi', effort: 'medium', authorized_at: '2026-11-17T00:00:00.000Z', instruction: 'Use Carbon' };
+        const currentAgents = { enabled: ['claude', 'codex'], uses: { review: ['codex'] } };
         const original = Buffer.from(`${JSON.stringify({ seats: { ...seats, advisor },
+          ...(kind === 'threshold-only' || kind === 'malformed-docs' ? { agents: {
+            enabled: currentAgents.enabled, uses: { docs: ['claude'], ...currentAgents.uses },
+            default_docs: kind === 'threshold-only' ? 'claude' : 'codex',
+          } } : {}),
           ...(kind === 'both' ? { seat_overrides: { advisor: { ...override, model: 'magpie/agy-cli/gemini-4-carbon' } } } : {}),
           ...(kind === 'unchanged' || kind === 'threshold-only' || kind === 'malformed-agy-threshold' ? {} : { brainRoot: '/old-vault' }), custom: '雪',
         }, null, 4)}\r\n`);
@@ -426,6 +431,13 @@ test('update keeps one exact configuration backup for both migrations, skips unc
           expect(lstatSync(backup).isDirectory()).toBe(true);
           continue;
         }
+        if (kind === 'malformed-docs') {
+          expect(result.exitCode).toBe(1);
+          expect(result.steps.at(-1)).toMatchObject({ step: 'remove retired docs host settings', status: 'failed' });
+          expect(readFileSync(path)).toEqual(original);
+          expect(backups).toEqual([]);
+          continue;
+        }
         if (kind === 'malformed-agy-threshold') {
           expect(result.exitCode).toBe(1);
           expect(result.steps.at(-1)).toMatchObject({ step: 'migrate seats configuration', status: 'failed', detail: 'seats_config_invalid' });
@@ -441,13 +453,16 @@ test('update keeps one exact configuration backup for both migrations, skips unc
           expect(readFileSync(backup)).toEqual(original);
           expect(result.stdout).toContain(backup);
           expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ seats: PI_ACP_SEATS, custom: '雪',
+            ...(kind === 'threshold-only' ? { agents: currentAgents } : {}),
             ...(kind === 'both' ? { seat_overrides: { advisor: { ...override, model: 'google-ai-ultra/gemini-4-carbon' } } } : {}),
           });
           if (kind === 'threshold-only') {
+            expect(result.steps.find(step => step.step === 'remove retired docs host settings')?.status).toBe('ok');
             const migratedBytes = readFileSync(path);
             const rerun = runUpdate();
             expect(rerun.exitCode, rerun.stdout).toBe(0);
             expect(rerun.steps.find(step => step.step === 'migrate seats configuration')?.status).toBe('skipped');
+            expect(rerun.steps.find(step => step.step === 'remove retired docs host settings')?.status).toBe('skipped');
             expect(readFileSync(path)).toEqual(migratedBytes);
             expect(readdirSync(directory).filter(name => name.startsWith('config.json.bak-'))).toEqual(backups);
           }

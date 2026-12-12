@@ -479,7 +479,7 @@ test('Pi review options run the magpie model in the isolated directory; an unobs
   const reported = (value: string | null) => ({ model: () => ({ value }) }) as unknown as Parameters<typeof oarActualModel>[1];
   expect(() => oarActualModel('pi', reported('unknown/unknown'))).toThrow('pi_actual_model_unresolved');
   expect(oarActualModel('pi', reported(null))).toBeNull();
-  expect(decodeAgentsConfig({ enabled: ['pi'], uses: { docs: [], review: ['pi'] }, default_docs: null }).uses.review).toEqual(['pi']);
+  expect(decodeAgentsConfig({ enabled: ['pi'], uses: { review: ['pi'] } }).uses.review).toEqual(['pi']);
   expect(() => reviewSessionOptions('pi', '/fixture')).toThrow('review_runtime_home_required');
   const options = reviewSessionOptions('pi', '/fixture', '/fixture/.pi-agent');
   expect(options.env).toEqual({ PI_CODING_AGENT_DIR: '/fixture/.pi-agent', OAR_PI_AGENT_DIR: '/fixture/.pi-agent' });

@@ -303,9 +303,9 @@ Linux.
 
 <img src="docs/images/operator-console/console-home.png" alt="repo-harness operator console home page with Needs you, Continue, Stages and Today panels" width="900">
 
-The console is read-only except for three bounded writes: local agent config,
-docs sessions that return a Draft PR, and worktree cleanup. It never sends
-messages to coding sessions or dispatches work. Details:
+The document viewer reads committed files. Change product intent and decisions
+through a PR. In Environment, configure enabled runtimes and review assignments.
+Run `rh update` to migrate retired document settings. See the
 [usage guide](docs/usage.md#local-operator-console).
 
 ## Skills

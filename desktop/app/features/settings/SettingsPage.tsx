@@ -3,8 +3,7 @@ import { ageWords } from "../../api/reads";
 import type { OperatorApiErrorV1 } from "../../api/write-result";
 import type {
   AgentRuntimeSettingsEntryV1,
-  AgentUse,
-  AgentsSettingsV1,
+  AgentsSettingsV2,
 } from "@rh/core/board/seats-dispatch/agents-settings";
 import { isOperatorMessageKey, t, type OperatorMessageKey } from "../../i18n";
 import { FONT_MONO } from "../../theme/fonts";
@@ -12,11 +11,8 @@ import {
   Alert,
   AlertDescription,
   AlertTitle,
-  Badge,
   Button,
   Icon,
-  RadioGroup,
-  RadioGroupItem,
   Separator,
   Spinner,
   Switch,
@@ -26,9 +22,8 @@ import {
   formLocked,
   runtimeRowOf,
   saveNeedsReload,
-  setDefaultDocs,
   setEnabled,
-  setUse,
+  setReview,
   type AgentsDraft,
   type AgentsSettingsForm,
   type Row,
@@ -92,24 +87,15 @@ function installText(entry: AgentRuntimeSettingsEntryV1): string {
   }
 }
 
-const UNSUPPORTED_REASON = {
-  docs: "settings.use.docsIsolationUnverified",
-  review: "settings.use.reviewUnsupported",
-} as const satisfies Record<AgentUse, OperatorMessageKey>;
-
-function UseToggle(props: {
-  readonly use: AgentUse;
+function ReviewToggle(props: {
   readonly row: Row;
   readonly draft: AgentsDraft;
   readonly locked: boolean;
   readonly onEdit: (change: (draft: AgentsDraft) => AgentsDraft) => void;
 }) {
-  const on = () =>
-    (props.use === "docs" ? props.draft.docs : props.draft.review).includes(props.row.id);
+  const on = () => props.draft.review.includes(props.row.id);
   const enabled = () => props.draft.enabled.includes(props.row.id);
-  const unsupported = () =>
-    props.row.entry !== null &&
-    !(props.use === "review" ? props.row.entry.review_supported : props.row.entry.docs_supported);
+  const unsupported = () => props.row.entry !== null && !props.row.entry.review_supported;
   const disabled = () =>
     props.locked ||
     props.row.entry === null ||
@@ -122,10 +108,10 @@ function UseToggle(props: {
       disabled={disabled()}
       selected={on()}
       onPress={() =>
-        props.onEdit((current) => setUse(current, props.row.id, props.use, !on()))
+        props.onEdit((current) => setReview(current, props.row.id, !on()))
       }
     >
-      {t(`settings.use.${props.use}`)}
+      {t("settings.use.review")}
     </Button>
   );
 }
@@ -157,29 +143,12 @@ export function HostRuntimeControls(props: {
   readonly id: string;
 }) {
   const row = computed(() => runtimeRowOf(props.form, props.id));
-  const ready = computed(() => {
-    const v = props.form.view();
-    return v.kind === "ready" ? v.settings : null;
-  });
-  const docsAvailable = computed(
-    () => ready()?.runtimes.entries.some((entry) => entry.docs_supported) ?? false,
-  );
 
   return (
     <If when={row() && props.form.draft()}>
       <View class="gap-1 items-end shrink-0">
         <View class="flex-row flex-wrap items-center gap-2">
-          <If when={docsAvailable()}>
-            <UseToggle
-              use="docs"
-              row={row()!}
-              draft={props.form.draft()!}
-              locked={formLocked(props.form)}
-              onEdit={props.form.edit}
-            />
-          </If>
-          <UseToggle
-            use="review"
+          <ReviewToggle
             row={row()!}
             draft={props.form.draft()!}
             locked={formLocked(props.form)}
@@ -301,7 +270,6 @@ function RuntimeGroup(props: {
   readonly rows: readonly Row[];
   readonly draft: AgentsDraft;
   readonly locked: boolean;
-  readonly docsAvailable: boolean;
   readonly onEdit: (change: (draft: AgentsDraft) => AgentsDraft) => void;
 }) {
   return (
@@ -319,9 +287,6 @@ function RuntimeGroup(props: {
                       <Text class="text-sm font-medium text-strong" style={{ fontFamily: FONT_MONO }}>
                         {row().id}
                       </Text>
-                      <If when={props.docsAvailable && props.draft.default_docs === row().id}>
-                        <Badge variant="outline">{t("settings.default")}</Badge>
-                      </If>
                     </View>
                     <View class="flex-row items-center gap-2">
                       <Icon name={installMark(row()).icon} class={`size-3.5 ${installMark(row()).class}`} />
@@ -332,17 +297,7 @@ function RuntimeGroup(props: {
                   </View>
 
                   <View class="flex-row flex-wrap items-center gap-2 shrink-0">
-                    <If when={props.docsAvailable}>
-                      <UseToggle
-                        use="docs"
-                        row={row()}
-                        draft={props.draft}
-                        locked={props.locked}
-                        onEdit={props.onEdit}
-                      />
-                    </If>
-                    <UseToggle
-                      use="review"
+                    <ReviewToggle
                       row={row()}
                       draft={props.draft}
                       locked={props.locked}
@@ -375,7 +330,7 @@ export function AgentSettings(props: {
   const base = props.form.base;
   const now = () => Date.now();
 
-  const readySettings = computed<AgentsSettingsV1 | null>(() => {
+  const readySettings = computed<AgentsSettingsV2 | null>(() => {
     const v = view();
     return v.kind === "ready" ? v.settings : null;
   });
@@ -406,9 +361,6 @@ export function AgentSettings(props: {
     };
   });
 
-  const docsAvailable = computed(
-    () => readySettings()?.runtimes.entries.some((e) => e.docs_supported) ?? false,
-  );
   const changedElsewhere = computed(() => {
     const s = readySettings();
     const b = base();
@@ -419,22 +371,6 @@ export function AgentSettings(props: {
       props.form.save().kind !== "saving" &&
       s.config.revision !== b.revision
     );
-  });
-
-  const defaultDocsOptions = computed<readonly { readonly value: string; readonly label: string }[]>(() => {
-    const s = readySettings();
-    const d = draft();
-    if (!s || !d) return [];
-    const supported = new Set(
-      s.runtimes.entries.filter((e) => e.docs_supported).map((e) => e.id),
-    );
-    const choices = d.docs.filter(
-      (id) => supported.has(id) || id === s.config.default_docs,
-    );
-    return [
-      { value: "", label: t("settings.defaultDocs.none") },
-      ...choices.map((id) => ({ value: id, label: id })),
-    ];
   });
 
   return (
@@ -502,7 +438,6 @@ export function AgentSettings(props: {
                   rows={rows().main}
                   draft={draft()!}
                   locked={formLocked(props.form)}
-                  docsAvailable={docsAvailable()}
                   onEdit={props.form.edit}
                 />
                 <RuntimeGroup
@@ -510,7 +445,6 @@ export function AgentSettings(props: {
                   rows={rows().extra}
                   draft={draft()!}
                   locked={formLocked(props.form)}
-                  docsAvailable={docsAvailable()}
                   onEdit={props.form.edit}
                 />
                 <RuntimeGroup
@@ -518,41 +452,8 @@ export function AgentSettings(props: {
                   rows={rows().missing}
                   draft={draft()!}
                   locked={formLocked(props.form)}
-                  docsAvailable={docsAvailable()}
                   onEdit={props.form.edit}
                 />
-
-                <If when={docsAvailable()}>
-                  <View class="gap-2">
-                    <Text class="text-sm font-medium text-strong">{t("settings.defaultDocs.title")}</Text>
-                    <If
-                      when={draft()!.docs.length > 0}
-                      else={
-                        <Text class="text-xs text-muted-foreground">{t("settings.defaultDocs.empty")}</Text>
-                      }
-                    >
-                      <RadioGroup
-                        accessibilityLabel={t("settings.defaultDocs.title")}
-                        value={draft()!.default_docs ?? ""}
-                        onValueChange={(val) =>
-                          props.form.edit((cur) => setDefaultDocs(cur, val === "" ? null : val))
-                        }
-                        axis="horizontal"
-                        class="items-center"
-                      >
-                        <Each of={defaultDocsOptions()} key={(opt) => opt.value}>
-                          {(opt) => (
-                            <RadioGroupItem
-                              value={opt().value}
-                              label={opt().label}
-                              disabled={formLocked(props.form)}
-                            />
-                          )}
-                        </Each>
-                      </RadioGroup>
-                    </If>
-                  </View>
-                </If>
 
                 <SaveResult
                   save={props.form.save()}

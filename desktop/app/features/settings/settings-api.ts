@@ -7,15 +7,13 @@ import {
   type OperatorWriteFailure,
 } from "../../api/write-result";
 import {
-  AGENT_USES,
   decodeAgentsSettings,
   decodeAgentsSettingsResult,
   type AgentRuntimeSettingsEntryV1,
-  type AgentUse,
   type AgentsConfigV1,
   type AgentsSettingsChangeV1,
   type AgentsSettingsRequestV1,
-  type AgentsSettingsV1,
+  type AgentsSettingsV2,
 } from "@rh/core/board/seats-dispatch/agents-settings";
 
 const AGENTS_SETTINGS_PATH = "/api/v1/settings/agents";
@@ -50,7 +48,7 @@ export async function fetchSettings<S>(
 export function fetchAgentsSettings(
   origin: string | null,
   signalAbort?: AbortSignal,
-): Promise<SettingsRead<AgentsSettingsV1>> {
+): Promise<SettingsRead<AgentsSettingsV2>> {
   return fetchSettings(origin, AGENTS_SETTINGS_PATH, decodeAgentsSettings, signalAbort);
 }
 
@@ -87,17 +85,13 @@ export const postAgentsSettings: AgentsSettingsWriter = (body) =>
 
 export interface AgentsDraft {
   readonly enabled: readonly string[];
-  readonly docs: readonly string[];
   readonly review: readonly string[];
-  readonly default_docs: string | null;
 }
 
 export function draftOf(config: AgentsConfigV1): AgentsDraft {
   return {
     enabled: config.enabled,
-    docs: config.uses.docs,
     review: config.uses.review,
-    default_docs: config.default_docs,
   };
 }
 
@@ -108,42 +102,24 @@ export function setEnabled(draft: AgentsDraft, runtime: string, on: boolean): Ag
   if (on) return { ...draft, enabled: toggled(draft.enabled, runtime, true) };
   return {
     enabled: toggled(draft.enabled, runtime, false),
-    docs: toggled(draft.docs, runtime, false),
     review: toggled(draft.review, runtime, false),
-    default_docs: draft.default_docs === runtime ? null : draft.default_docs,
   };
 }
 
-export function setUse(
-  draft: AgentsDraft,
-  runtime: string,
-  use: AgentUse,
-  on: boolean,
-): AgentsDraft {
-  if (use === "review") return { ...draft, review: toggled(draft.review, runtime, on) };
-  return {
-    ...draft,
-    docs: toggled(draft.docs, runtime, on),
-    default_docs: !on && draft.default_docs === runtime ? null : draft.default_docs,
-  };
-}
-
-export function setDefaultDocs(draft: AgentsDraft, runtime: string | null): AgentsDraft {
-  return { ...draft, default_docs: runtime };
+export function setReview(draft: AgentsDraft, runtime: string, on: boolean): AgentsDraft {
+  return { ...draft, review: toggled(draft.review, runtime, on) };
 }
 
 function runtimeState(draft: AgentsDraft, runtime: string): AgentsSettingsChangeV1 {
   return {
     runtime,
     enabled: draft.enabled.includes(runtime),
-    uses: AGENT_USES.filter((use) =>
-      (use === "docs" ? draft.docs : draft.review).includes(runtime),
-    ),
+    uses: draft.review.includes(runtime) ? ["review"] : [],
   };
 }
 
 export function draftRequest(
-  base: AgentsSettingsV1["config"],
+  base: AgentsSettingsV2["config"],
   draft: AgentsDraft,
 ): AgentsSettingsRequestV1 | null {
   const before = draftOf(base);
@@ -155,11 +131,7 @@ export function draftRequest(
         old.enabled !== next.enabled || old.uses.join() !== next.uses.join(),
     )
     .map(({ next }) => next);
-  const defaultChanged = before.default_docs !== draft.default_docs;
-  if (changes.length === 0 && !defaultChanged) return null;
-  return defaultChanged
-    ? { expected_revision: base.revision, changes, default_docs_runtime: draft.default_docs }
-    : { expected_revision: base.revision, changes };
+  return changes.length === 0 ? null : { expected_revision: base.revision, changes };
 }
 
 const RETRY_SAME_REQUEST = new Set(["busy", "audit_unavailable", "body_timeout"]);
@@ -201,8 +173,8 @@ export interface SettingsForm<S, C, D, R> {
 }
 
 export type AgentsSettingsForm = SettingsForm<
-  AgentsSettingsV1,
-  AgentsSettingsV1["config"],
+  AgentsSettingsV2,
+  AgentsSettingsV2["config"],
   AgentsDraft,
   AgentsSettingsRequestV1
 >;
@@ -393,14 +365,12 @@ export function createSettingsForm<S, C extends { readonly revision: string }, D
 }
 
 const sameAgentsDraft = (left: AgentsDraft, right: AgentsDraft): boolean =>
-  left.default_docs === right.default_docs &&
   left.enabled.join() === right.enabled.join() &&
-  left.docs.join() === right.docs.join() &&
   left.review.join() === right.review.join();
 
 const AGENTS_SECTION: SettingsSection<
-  AgentsSettingsV1,
-  AgentsSettingsV1["config"],
+  AgentsSettingsV2,
+  AgentsSettingsV2["config"],
   AgentsDraft,
   AgentsSettingsRequestV1
 > = {
@@ -412,8 +382,7 @@ const AGENTS_SECTION: SettingsSection<
   applied: (revision, draft) => ({
     revision,
     enabled: draft.enabled,
-    uses: { docs: draft.docs, review: draft.review },
-    default_docs: draft.default_docs,
+    uses: { review: draft.review },
   }),
 };
 
@@ -422,7 +391,7 @@ export function createAgentsSettingsForm(
   refreshTick: Accessor<number>,
   seatsSaves: Accessor<number>,
   enabled: Accessor<boolean>,
-  initialSettings?: AgentsSettingsV1,
+  initialSettings?: AgentsSettingsV2,
 ): AgentsSettingsForm {
   return createSettingsForm(
     AGENTS_SECTION,

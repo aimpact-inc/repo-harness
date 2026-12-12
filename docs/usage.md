@@ -350,17 +350,24 @@ Without the plugin, each command exits 1 and prints this repair, and no port is
 bound. `rh seats`, `rh quota` and `rh bots` need
 no plugin.
 
-The approved design allows three bounded writes and nothing else. They open in
-this order: local agent config in `~/.repo-harness/config.json`, docs sessions
-that return changes as a Draft PR, and worktree cleanup. Green worktree cleanup
-also has a terminal form:
+The document viewer is read-only. Use an ordinary PR for edits. Agent settings
+let you enable runtimes and assign them to review. The settings response uses
+protocol 2. Update the desktop and operator together.
+
+Run `rh update` to remove `agents.uses.docs` and `agents.default_docs` from
+a previous installation. Update backs up the configuration before the first
+change. It preserves enabled runtimes and review assignments. An invalid
+agents section stops migration. A second run leaves migrated settings intact.
+
+Use the terminal to inspect and clean worktrees:
 
 ```bash
 rh worktrees list            # add --json for ids and selection digests
 rh worktrees clean --ids <id,...> --expected-digest <digest>
 rh worktrees path --repository <repo-id> --worktree <id>  # JSON line with the absolute path; the desktop shell uses it
 ```
- Each write passes an origin check, a write token and a
+
+Each console write passes an origin check, a write token and a
 precondition check, and is audited before it runs. Host projection (install,
 update, profile switch), registry cleanup and CLI uninstall stay commands that
 you run in a terminal. The console does not send messages to coding sessions,
