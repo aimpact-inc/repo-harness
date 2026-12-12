@@ -2900,7 +2900,10 @@ test('round 1 PR body evidence accepts the shipped rollback and executed verific
   const template = '## Risk and rollback\n\nRisk: An older park can hold a PR. Rollback: `git revert <squash-commit>`.';
   expect(prMergeNotes(template + '\n\n## Verification\n\n- `bun test` — exit 0.')).toEqual({ rollback: true, verification: true });
   for (const value of ['TBD', 'none']) expect(prMergeNotes(`Rollback: ${value}`).rollback).toBe(false);
-  for (const outcome of ['not run', 'skipped']) {
+  for (const outcome of ['15/15', '15/15, 0 failed']) {
+    expect(prMergeNotes(`## Verification\n\n- \`bun test\` — ${outcome}.`).verification).toBe(true);
+  }
+  for (const outcome of ['not run', 'skipped', '12/15', '15/15 passed, 2 failed', '12 passed, 3 failed']) {
     const verification = '## Verification\n\n- `bun test`';
     expect(prMergeNotes(`${verification} — ${outcome}.`).verification).toBe(false);
   }
