@@ -619,7 +619,6 @@ describe('offline review-input document and packet rendering (#3861)', () => {
       pr: 42,
       round: 2,
       head_sha: HEAD,
-      is_draft: true,
       closed_issues: [101, 102],
       issue_reads: [
         {
@@ -696,7 +695,6 @@ describe('offline review-input document and packet rendering (#3861)', () => {
         threads: [{ id: 'PRRT_kwDO_1', round: 1, finding: 'P1 f1', url: 'https://github.com/o/r/pull/42#discussion_r1' }],
       },
       required_check: { status: 'success', completed_at: '2026-12-03T10:10:00Z', contexts: [{ name: 'Required / CI', status: 'success' }] },
-      draft_fast_check: { status: 'failure', completed_at: '2026-12-03T10:09:00Z', contexts: [{ name: 'Typecheck', status: 'failure' }] },
     });
 
     expect(doc).not.toContain('codegraph:');
@@ -717,7 +715,7 @@ describe('offline review-input document and packet rendering (#3861)', () => {
     expect(doc).not.toContain('Third party noise');
     expect(doc).toContain('## 4. CI Status for Subject SHA');
     expect(doc).toContain('Required / CI: success');
-    expect(doc).toContain('Draft fast check: failure');
+    expect(doc).not.toContain('Draft fast check');
 
     for (const secretValue of ['top-secret-goal', 'super-secret-pr-value', 'leak-value']) {
       expect(doc).not.toContain(secretValue);

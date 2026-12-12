@@ -19,7 +19,7 @@ import type { BoardMergeResultV1 } from '../acceptance-gate/merge';
  * Effects runner for deterministic auto-pilot acts inside the attention watcher (#3901).
  *
  * Re-checks local auto-pilot state before every mutating act so `rh autopilot stop`
- * stops execution immediately, deduplicates repeated relays/ready/merge/closeout
+ * stops execution immediately, deduplicates repeated relays/merge/closeout
  * attempts across wakes, logs each act, and returns pointer notices for the
  * orchestrator seat.
  */
@@ -28,8 +28,6 @@ export interface AttentionEnginePortsV1 {
   readonly isAutopilotActive: () => boolean;
   /** Send a worker relay notice via `hc send`. */
   readonly sendToWorker: (terminal: string, text: string) => { readonly status: 'sent' } | AttentionHostFailureV1;
-  /** Mark an eligible non-stacked draft PR ready (`gh pr ready`). */
-  readonly markPrReady: (pr: number, repository: string) => void;
   /** Execute single-PR `rh board merge` through the same merge bar and executor. */
   readonly mergePr: (board: BoardV1, pr: number) => BoardMergeResultV1;
   /** Post `repo-harness integration status` on the PR and return its comment URL. */
@@ -56,7 +54,6 @@ export const ENGINE_DUE_MERGE_RETRY_WAKE_MS = 1_000;
 
 export type AttentionEngineActLogV1 =
   | { readonly action: 'relay_fail' | 'relay_ci_red'; readonly pr: number; readonly terminal: string; readonly outcome: 'sent' | 'failed'; readonly detail: string | null }
-  | { readonly action: 'mark_ready'; readonly pr: number; readonly outcome: 'ok' | 'failed'; readonly detail: string | null }
   | {
     readonly action: 'merge';
     readonly pr: number;
@@ -185,11 +182,9 @@ function integrationStatusInput(
   return null;
 }
 
-/** Stateful runner retained across watcher windows so relays, mark-ready, merges and closeouts never repeat on unchanged state. */
+/** Stateful runner retained across watcher windows so relays, merges and closeouts never repeat on unchanged state. */
 export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): AttentionEngineRunner {
   const relayedKeys = new Set<string>();
-  const markedReadyKeys = new Set<string>();
-  const reportedMarkReadyErrors = new Set<string>();
   /** Permanently settled PR+head keys (exit 0 merged or exit 5 merge_outcome_unknown); never auto-replayed. */
   const permanentMergeKeys = new Set<string>();
   /** Retryable PR+head merge refusals (exits 3, 4, 6, skipped, or transient errors) with cooldown deadlines. */
@@ -217,8 +212,6 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
     const openPrs = new Set(board.pull_requests.filter(pr => pr.state === 'open').map(pr => pr.number));
     const openPrHeadKeys = new Set(board.pull_requests.filter(pr => pr.state === 'open').map(pr => `${pr.number}:${pr.head_sha}`));
     pruneClosedPrKeys(relayedKeys, openPrs, 1);
-    pruneClosedPrKeys(markedReadyKeys, openPrs, 0);
-    pruneClosedPrKeys(reportedMarkReadyErrors, openPrs, 0);
     pruneClosedPrKeys(permanentMergeKeys, openPrs, 0);
     for (const key of retryableMergeCooldowns.keys()) {
       if (!openPrHeadKeys.has(key)) retryableMergeCooldowns.delete(key);
@@ -234,7 +227,7 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
       }
     };
 
-    // 1. Relay unresolved FAIL records and red Required / CI to ready worker terminals.
+    // Relay unresolved FAIL records and red Required / CI to ready worker terminals.
     for (const relay of plan.relays) {
       const key = `${relay.kind}:${relay.pr}:${relay.head_sha}:${relay.event_key}:${relay.terminal}`;
       if (relayedKeys.has(key)) continue;
@@ -253,29 +246,7 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
       }
     }
 
-    // 2. Promote eligible non-stacked draft PRs to ready for review (`gh pr ready`).
-    for (const entry of plan.mark_ready) {
-      const key = `${entry.pr}:${entry.head_sha}`;
-      if (markedReadyKeys.has(key)) continue;
-      if (!isActive()) break;
-      try {
-        ports.markPrReady(entry.pr, board.repository);
-        markedReadyKeys.add(key);
-        acts.push(Object.freeze({ action: 'mark_ready', pr: entry.pr, outcome: 'ok', detail: entry.reason }));
-        notices.push(Object.freeze({ priority: 'P3', text: `PR #${entry.pr} marked ready (${entry.reason})` }));
-      } catch (error) {
-        if (!isHandledEngineError(error)) throw error;
-        const detail = errorSummary(error);
-        acts.push(Object.freeze({ action: 'mark_ready', pr: entry.pr, outcome: 'failed', detail }));
-        const errKey = `${entry.pr}:${entry.head_sha}:${detail}`;
-        if (!reportedMarkReadyErrors.has(errKey)) {
-          reportedMarkReadyErrors.add(errKey);
-          notices.push(Object.freeze({ priority: 'P1', text: `PR #${entry.pr} mark ready failed: ${detail}` }));
-        }
-      }
-    }
-
-    // 3. Merge at most one eligible PR outside any refusal retry interval through `rh board merge` (`--all` is deferred).
+    // Merge at most one eligible PR outside any refusal retry interval through `rh board merge` (`--all` is deferred).
     // Prefer unattempted eligible heads first, then the oldest due retry (tie-breaking by board order) so a persistent
     // refusal never starves other eligible PRs on deadline-only wakes (#4039).
     let mergedPr: number | null = null;
@@ -447,7 +418,7 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
       }
     }
 
-    // 4. Post-merge closeout for the PR merged in this tick, open A9 PRs, and incomplete closeouts pending worktree removal.
+    // Post-merge closeout for the PR merged in this tick, open A9 PRs, and incomplete closeouts pending worktree removal.
     const a9ByPr = new Map(plan.closeout.map(entry => [entry.pr, entry.terminals] as const));
     for (const pr of completedCloseoutTerminals.keys()) {
       if (!a9ByPr.has(pr)) completedCloseoutTerminals.delete(pr);
@@ -521,7 +492,7 @@ export function createAttentionEngineRunner(ports: AttentionEnginePortsV1): Atte
       }
     }
 
-    // 5. Reap finished worker and review seats whose managed worktree is gone.
+    // Reap finished worker and review seats whose managed worktree is gone.
     if (plan.run_reap && isActive()) {
       try {
         const result = await ports.reapSeats();

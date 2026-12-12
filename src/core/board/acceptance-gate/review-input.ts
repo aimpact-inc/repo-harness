@@ -83,14 +83,12 @@ export interface ReviewInputDocumentV1 {
   readonly head_sha: string;
   readonly base_ref?: string;
   readonly base_sha?: string;
-  readonly is_draft?: boolean;
   readonly closed_issues: readonly number[];
   readonly issue_reads: readonly ReviewIssueReadV1[];
   readonly pr_body: ReviewTextReadV1;
   readonly comments?: BoardCommentPageV1 | null;
   readonly open_threads?: ReviewOpenThreadsStateV1;
   readonly required_check?: BoardRequiredCheckV1;
-  readonly draft_fast_check?: BoardRequiredCheckV1;
 }
 
 const ISSUE_REVIEW_SECTIONS = ['Goal', 'Do', 'Acceptance', 'Out of scope'] as const;
@@ -307,12 +305,12 @@ export function extractIssueReviewSections(body: string): Readonly<Record<(typeo
   };
 }
 
-function renderCheckStatusLines(label: string, check?: BoardRequiredCheckV1): readonly string[] {
-  if (check === undefined) return [`${label}: unavailable: status not queried`];
-  if (check.status === 'unavailable') return [`${label}: unavailable: ${check.reason}`];
+function renderCheckStatusLines(check?: BoardRequiredCheckV1): readonly string[] {
+  if (check === undefined) return [`Required / CI: unavailable: status not queried`];
+  if (check.status === 'unavailable') return [`Required / CI: unavailable: ${check.reason}`];
   const completed = 'completed_at' in check ? ` (completed ${check.completed_at})` : '';
   return [
-    `${label}: ${check.status}${completed}`,
+    `Required / CI: ${check.status}${completed}`,
     ...check.contexts.map(ctx => `- ${ctx.name}: ${ctx.status}`),
   ];
 }
@@ -376,7 +374,7 @@ function renderProtocolFindingsLines(input: ReviewInputDocumentV1): readonly str
  * 1. Closed issues (`Goal`, `Do`, `Acceptance`, `Out of scope`),
  * 2. PR body,
  * 3. Earlier-round protocol findings, dispositions, and open review-publish threads (no third-party comments or emails),
- * 4. CI status (`Required / CI` and draft fast check) for the subject SHA,
+ * 4. CI status (`Required / CI`) for the subject SHA,
  * redacted over the entire document before leaving this function.
  */
 export function renderReviewInputDocument(input: ReviewInputDocumentV1): string {
@@ -422,10 +420,7 @@ export function renderReviewInputDocument(input: ReviewInputDocumentV1): string 
   }
   sections.push('', '## 3. Earlier-Round Protocol Findings and Dispositions', '', ...renderProtocolFindingsLines(input));
   sections.push('', '## 4. CI Status for Subject SHA', '', `Subject SHA: ${input.head_sha}`);
-  sections.push(...renderCheckStatusLines('Required / CI', input.required_check));
-  if (input.is_draft) {
-    sections.push(...renderCheckStatusLines('Draft fast check', input.draft_fast_check));
-  }
+  sections.push(...renderCheckStatusLines(input.required_check));
   sections.push('');
   return withReviewInputOwnershipMarker(input.pr, input.round, redactReviewInputText(sections.join('\n')));
 }
