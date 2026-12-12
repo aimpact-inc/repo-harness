@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "os";
 import { join } from "path";
 import { spawnSync } from "child_process";
+import { ANTIGRAVITY_SEAT_TOOL_DENIAL, ANTIGRAVITY_SEND_MESSAGE_DENIAL } from "../src/cli/hook/handler-registry";
 import { runMutationGuard } from "../src/cli/hook/mutation-guard";
 import { renderAntigravityHookCommand } from "../src/cli/hook/host-adapter";
 import { ORCHESTRATOR_QUESTION_DENIAL } from "../src/cli/hook/question-guard";
@@ -378,10 +379,14 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     const run = (name: string, args: Record<string, unknown>, ...env: string[]) => f.run('PreToolUse', 'seat-tools', {
       cwd: f.cwd, toolCall: { name, args },
     }, env);
-    const denial = 'rh hook: the native seat tool scope forbids this tool';
-    for (const name of ['invoke_subagent', 'define_subagent', 'manage_subagents', 'send_message', 'run_workflow', 'swarm']) {
+    const denial = ANTIGRAVITY_SEAT_TOOL_DENIAL;
+    for (const name of ['invoke_subagent', 'define_subagent', 'manage_subagents', 'run_workflow', 'swarm']) {
       expectAntigravityDeny(run(name, { prompt: 'opaque-payload' }, 'REPO_HARNESS_SEAT=worker', 'REPO_HARNESS_SEAT_TOOLS=read,schedule'), denial);
     }
+    expectAntigravityDeny(
+      run('send_message', { prompt: 'opaque-payload' }, 'REPO_HARNESS_SEAT=worker', 'REPO_HARNESS_SEAT_TOOLS=read,schedule'),
+      ANTIGRAVITY_SEND_MESSAGE_DENIAL,
+    );
     expectAntigravityDeny(run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT='), denial);
     for (const tools of [[], ['REPO_HARNESS_SEAT_TOOLS='], ['REPO_HARNESS_SEAT_TOOLS=read,schedule,opaque-invalid'], ['REPO_HARNESS_SEAT_TOOLS=read,shell'], ['REPO_HARNESS_SEAT_TOOLS=read,schedule']]) {
       expectAntigravityDeny(run('schedule', {}, 'REPO_HARNESS_SEAT=advisor', ...tools), denial);
@@ -392,6 +397,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity hook protocol', () =>
     expectAntigravityDeny(run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=worker-light'), denial);
     for (const allowed of [
       run('run_workflow', {}),
+      run('send_message', {}),
       run('schedule', {}),
       run('invoke_subagent', { TypeName: 'research' }, 'REPO_HARNESS_SEAT=advisor'),
       run('invoke_subagent', { TypeName: 'research', Workspace: 'inherit' }, 'REPO_HARNESS_SEAT=orchestrator'),

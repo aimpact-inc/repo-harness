@@ -824,11 +824,17 @@ async function runReviewLocked(
   if (input.pr !== undefined && !board.pull_requests.some(pr => pr.number === input.pr)) {
     throw new BoardCollectError(`#${input.pr} is not a pull request of ${formatIssueRef({ repository: input.parent_repository ?? null, number: input.parent })}`);
   }
-  const open = board.pull_requests.filter(pr => (input.pr === undefined || pr.number === input.pr) && reviewGateSkip(board, pr) === null);
+  const open: BoardPullRequestV1[] = [];
+  const skipped: ReviewDecisionV1[] = [];
+  for (const pr of board.pull_requests) {
+    if (input.pr !== undefined && pr.number !== input.pr) continue;
+    const gate = reviewGateSkip(board, pr);
+    if (gate === null) open.push(pr);
+    else skipped.push({ pr: pr.number, action: 'skip', ...gate });
+  }
+  if (open.length === 0) return { decisions: skipped, started: [], refused: [] };
   const comments = new Map(open.map(pr => [pr.number, readIssueComments(input, '{owner}/{repo}', pr.number)]));
-  const { configuration, probes } = open.length === 0
-    ? { configuration: readSeatsConfiguration(env), probes: [] as readonly SeatPoolProbe[] }
-    : readSeatsConfigurationWithProbes(env, { collectProbes: input.ports?.probeSeatPool });
+  const { configuration, probes } = readSeatsConfigurationWithProbes(env, { collectProbes: input.ports?.probeSeatPool });
   const { seats } = configuration;
   const quota = seatAccountQuotas((await readQuotaReport(env, seats.routing.exhausted_at_or_above_used, { seatsConfiguration: configuration })).accounts, seats.routing);
   const selected = planReviewSeatPool(board, comments, configuration, probes, quota, input.gatekeeper_light === true);

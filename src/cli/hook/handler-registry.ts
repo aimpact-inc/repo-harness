@@ -81,14 +81,20 @@ function isAllowedAntigravityResearchSubagent(seat: string, payload: HookHandler
   return workspace === undefined || workspace === 'inherit';
 }
 
+export const ANTIGRAVITY_SEAT_TOOL_DENIAL = 'rh hook: the native seat tool scope forbids this tool';
+export const ANTIGRAVITY_SEND_MESSAGE_DENIAL = 'rh hook: native send_message is forbidden on managed seats; report via run_command with hc send instead';
+
 function runAntigravitySeatTools({ env, payload }: HookHandlerContext): HookHandlerResult {
   const seat = env[SEAT_ENV];
   if (seat === undefined) return { exitCode: 0 };
   if (isAllowedAntigravityResearchSubagent(seat, payload)) return { exitCode: 0 };
+  const reason = payloadString(payload, 'tool_name') === 'send_message'
+    ? ANTIGRAVITY_SEND_MESSAGE_DENIAL
+    : ANTIGRAVITY_SEAT_TOOL_DENIAL;
   return {
     exitCode: 2,
     reason: 'seat-tool-scope',
-    permission: { decision: 'deny', reason: 'rh hook: the native seat tool scope forbids this tool' },
+    permission: { decision: 'deny', reason },
   };
 }
 

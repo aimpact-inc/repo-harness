@@ -12,7 +12,7 @@ import {
   type ExclusiveDirectoryLockHandle,
   type ExclusiveDirectoryLockOwnerLiveness,
 } from './exclusive-directory-lock.ts';
-import { currentProcessStartTime } from './process-start-time.ts';
+import { currentProcessStartTime, isLinuxDeadState, linuxProcessTasksState, parseLinuxProcStat } from './process-start-time.ts';
 
 /**
  * Set in the environment of a queued run to the slot's run id. A nested gate
@@ -216,11 +216,47 @@ function readTickets(root: string): Ticket[] {
   return tickets;
 }
 
+/**
+ * In Linux containers PID 1 can leave exited grandchildren unreaped.
+ * Signal 0 still sees their group. Only release an existing group when
+ * `/proc` positively identifies every observed member as dead (`Z`/`X`),
+ * or when the group has already vanished.
+ */
+export function testGroupHasLiveMembers(pgid: number): boolean {
+  if (!processGroupExists(pgid)) return false;
+  if (process.platform !== 'linux') return true;
+  let entries: string[];
+  try {
+    entries = readdirSync('/proc');
+  } catch {
+    return true;
+  }
+  let sawMember = false;
+  for (const entry of entries) {
+    if (!/^\d+$/.test(entry)) continue;
+    let stat: string;
+    try {
+      stat = readFileSync(`/proc/${entry}/stat`, 'utf-8');
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ESRCH') continue;
+      return true;
+    }
+    const parsed = parseLinuxProcStat(stat);
+    if (parsed === null) return true;
+    if (parsed.pgrp !== pgid) continue;
+    if (!isLinuxDeadState(parsed.state)) return true;
+    if (linuxProcessTasksState(entry) !== 'dead') return true;
+    sawMember = true;
+  }
+  return sawMember ? false : processGroupExists(pgid);
+}
+
 /** A run is live while its wrapper runs or a member of its command group runs. */
 function liveness(entry: HostTestQueueEntry): ExclusiveDirectoryLockOwnerLiveness {
   const wrapper = exclusiveDirectoryLockOwnerLiveness({ lockPath: '', pid: entry.pid, startTime: entry.startTime, token: entry.token });
   if (wrapper !== 'dead') return wrapper;
-  return entry.pgid != null && processGroupExists(entry.pgid) ? 'live' : 'dead';
+  return entry.pgid != null && testGroupHasLiveMembers(entry.pgid) ? 'live' : 'dead';
 }
 
 function isActiveEntry(entry: HostTestQueueEntry): boolean {

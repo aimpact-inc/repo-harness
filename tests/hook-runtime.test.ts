@@ -17,6 +17,7 @@ import { agentNoticeFixture, registryNoticeFixture, registryProjectedFixture, re
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { resolveCompatibleNodeRuntime } from '../src/effects/architecture/archctx-provider';
+import { ANTIGRAVITY_SEAT_TOOL_DENIAL, ANTIGRAVITY_SEND_MESSAGE_DENIAL } from '../src/cli/hook/handler-registry';
 import { ANTIGRAVITY_GUARD_DENIAL, HOST_ADAPTERS } from '../src/cli/hook/host-adapter';
 import { runHook } from '../src/cli/hook/runtime';
 import { agySeatBrief } from '../src/core/board/seats-dispatch/seat-launch';
@@ -342,6 +343,13 @@ describe('host envelopes on the real hook entry (#678)', () => {
       };
       const seat = { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_TOOLS: tools.join(',') };
       expect(run(seat)).toContain(wanted);
+      const workerTools = ['edit', 'gh', 'net', 'read', 'shell'] as const;
+      const workerBrief = run({ REPO_HARNESS_SEAT: 'worker-neon', REPO_HARNESS_SEAT_TOOLS: workerTools.join(',') });
+      expect(workerBrief).toContain('Do not call the native `send_message` tool; run `hc send` through `run_command`.');
+      expect(workerBrief).toContain('Before push or handoff, run the required local checks once in your own worktree:');
+      const noShellBrief = run({ REPO_HARNESS_SEAT: 'worker-neon', REPO_HARNESS_SEAT_TOOLS: 'edit,read' });
+      expect(noShellBrief).toContain('Report the checks that need a shell to the orchestrator.');
+      expect(noShellBrief).not.toContain('with shell `hc send`');
       for (const env of [{}, { REPO_HARNESS_SEAT_TOOLS: tools.join(',') }, { REPO_HARNESS_SEAT: 'advisor' }]) {
         const context = run(env);
         expect(context).toContain('[EditGuardScope]');
@@ -403,7 +411,8 @@ describe('host envelopes on the real hook entry (#678)', () => {
 
       const run = (name: string, args: Record<string, unknown>, extraEnv: NodeJS.ProcessEnv = {}) =>
         host(root, 'antigravity', 'PreToolUse', 'seat-tools', { cwd: root, toolCall: { name, args } }, extraEnv);
-      const denied = `${JSON.stringify({ decision: 'deny', reason: 'rh hook: the native seat tool scope forbids this tool' })}\n`;
+      const denied = `${JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_SEAT_TOOL_DENIAL })}\n`;
+      const sendMessageDenied = `${JSON.stringify({ decision: 'deny', reason: ANTIGRAVITY_SEND_MESSAGE_DENIAL })}\n`;
 
       // Eligible seats allow research with absent or inherit Workspace.
       for (const seat of ['advisor', 'orchestrator', 'worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep']) {
@@ -440,9 +449,10 @@ describe('host envelopes on the real hook entry (#678)', () => {
         ['run_workflow', {}],
         ['swarm', {}],
       ] as const) {
+        const expected = name === 'send_message' ? sendMessageDenied : denied;
         for (const seat of ['advisor', 'orchestrator', 'worker']) {
           const res = run(name, args, { REPO_HARNESS_SEAT: seat, REPO_HARNESS_SEAT_TOOLS: 'edit,gh,mcp,net,read,schedule,shell' });
-          expect([seat, name, args, res.status, res.stdout, res.stderr]).toEqual([seat, name, args, 0, denied, '']);
+          expect([seat, name, args, res.status, res.stdout, res.stderr]).toEqual([seat, name, args, 0, expected, '']);
         }
       }
     } finally { rmSync(root, { recursive: true, force: true }); }

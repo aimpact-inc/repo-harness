@@ -11,6 +11,7 @@ import {
   isHostTestQueueHolder,
   readHostTestQueueState,
   resolveHostTestQueueSlots,
+  testGroupHasLiveMembers,
   type HostTestQueueHandle,
   type HostTestRunKind,
 } from '../../src/effects/locking/host-test-queue.ts';
@@ -304,6 +305,123 @@ describe('host test queue', () => {
     } finally {
       Object.defineProperty(process, 'platform', platform);
       read.mockRestore();
+    }
+  });
+
+  test('Linux /proc scan releases zombie-only groups, keeps mixed live+zombie groups, and fails closed on unreadable /proc', () => {
+    const statRow = (pid: number, comm: string, state: string, pgrp: number, ticks: string) =>
+      `${pid} (${comm}) ${state} 1 ${pgrp} 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 ${ticks} 0 0`;
+    const env = queueEnv();
+    const directory = join(env.REPO_HARNESS_HOME!, 'host-test-queue', 'tickets');
+    mkdirSync(directory, { recursive: true });
+    const wrapperPid = 5100;
+    const pgid = 5200;
+    writeFileSync(join(directory, '0-zombie.json'), JSON.stringify({
+      token: 'zombie-holder', pid: wrapperPid, start_time: 'linux:boot:100', kind: 'affected', cwd: ROOT,
+      command: ['bun', 'test'], enqueued_at: new Date().toISOString(), acquired_at: new Date().toISOString(),
+      lock_token: 'zombie-lock', pgid,
+    }));
+
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    const originalKill = process.kill;
+    const realReaddir = fs.readdirSync.bind(fs);
+    const realReadFile = fs.readFileSync.bind(fs);
+    let procEntries: string[] | Error = ['self', 'cpuinfo', '5100', '5200', '5201', '5202', '9999'];
+    let procTasks = new Map<string, string[] | Error>();
+    let procStats = new Map<string, string | NodeJS.ErrnoException>();
+    let groupAlive = true;
+
+    const readdirSpy = spyOn(fs, 'readdirSync').mockImplementation(((target: Parameters<typeof fs.readdirSync>[0], options?: Parameters<typeof fs.readdirSync>[1]) => {
+      const key = String(target);
+      if (key === '/proc') {
+        if (procEntries instanceof Error) throw procEntries;
+        return procEntries as unknown as ReturnType<typeof fs.readdirSync>;
+      }
+      if (key.startsWith('/proc/')) {
+        const entry = procTasks.get(key);
+        if (entry === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        if (entry instanceof Error) throw entry;
+        return entry as unknown as ReturnType<typeof fs.readdirSync>;
+      }
+      return realReaddir(target, options as never);
+    }) as typeof fs.readdirSync);
+    const readFileSpy = spyOn(fs, 'readFileSync').mockImplementation(((target: Parameters<typeof fs.readFileSync>[0], options?: Parameters<typeof fs.readFileSync>[1]) => {
+      const key = String(target);
+      if (key.startsWith('/proc/')) {
+        const entry = procStats.get(key);
+        if (entry === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+        if (entry instanceof Error) throw entry;
+        return entry as unknown as ReturnType<typeof fs.readFileSync>;
+      }
+      return realReadFile(target, options as never);
+    }) as typeof fs.readFileSync);
+    Object.defineProperty(process, 'platform', { ...platform, value: 'linux' });
+    process.kill = ((target: number) => {
+      if (target === -pgid && !groupAlive) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+      return true;
+    }) as unknown as typeof process.kill;
+
+    try {
+      // Zombie wrapper + zombie/dead group members (with spaces/parens in comm) + transient ENOENT/ESRCH on unrelated PID -> dead.
+      procTasks = new Map<string, string[] | Error>([
+        ['/proc/5100/task', ['5100']],
+        ['/proc/5200/task', ['5200']],
+        ['/proc/5201/task', ['5201']],
+      ]);
+      procStats = new Map<string, string | NodeJS.ErrnoException>([
+        ['/proc/5100/stat', statRow(5100, 'bun (wrapper)', 'Z', 5100, '100')],
+        ['/proc/5100/task/5100/stat', statRow(5100, 'bun (wrapper)', 'Z', 5100, '100')],
+        ['/proc/5200/stat', statRow(5200, 'bun (test worker) 1', 'Z', pgid, '200')],
+        ['/proc/5200/task/5200/stat', statRow(5200, 'bun (test worker) 1', 'Z', pgid, '200')],
+        ['/proc/5201/stat', statRow(5201, 'sh (child)', 'X', pgid, '201')],
+        ['/proc/5201/task/5201/stat', statRow(5201, 'sh (child)', 'X', pgid, '201')],
+        ['/proc/5202/stat', Object.assign(new Error('ESRCH'), { code: 'ESRCH' })],
+        ['/proc/9999/stat', statRow(9999, 'other', 'S', 9999, '999')],
+      ]);
+      expect(testGroupHasLiveMembers(pgid)).toBe(false);
+      expect(readHostTestQueueState(env).holders[0]?.liveness).toBe('dead');
+
+      // Zombie thread-group leader (pthread_exit) with a live sibling thread stays live.
+      procTasks.set('/proc/5200/task', ['5200', '5209']);
+      procStats.set('/proc/5200/task/5209/stat', statRow(5209, 'worker-thread', 'S', pgid, '202'));
+      expect(testGroupHasLiveMembers(pgid)).toBe(true);
+      expect(readHostTestQueueState(env).holders[0]?.liveness).toBe('live');
+
+      // Unreadable /proc/<pid>/task fails closed.
+      procTasks.set('/proc/5200/task', Object.assign(new Error('EACCES'), { code: 'EACCES' }));
+      expect(testGroupHasLiveMembers(pgid)).toBe(true);
+      procTasks.set('/proc/5200/task', ['5200']);
+
+      // Mixed live + zombie group stays live.
+      procStats.set('/proc/5201/stat', statRow(5201, 'bun (live) 2', 'S', pgid, '201'));
+      expect(testGroupHasLiveMembers(pgid)).toBe(true);
+      expect(readHostTestQueueState(env).holders[0]?.liveness).toBe('live');
+
+      // Malformed /proc/<pid>/stat fails closed.
+      procStats.set('/proc/5201/stat', statRow(5201, 'sh', 'Z', pgid, '201'));
+      procStats.set('/proc/9999/stat', '9999 broken');
+      expect(testGroupHasLiveMembers(pgid)).toBe(true);
+
+      // Non-transient /proc/<pid>/stat read error fails closed.
+      procStats.set('/proc/9999/stat', Object.assign(new Error('EIO'), { code: 'EIO' }));
+      expect(testGroupHasLiveMembers(pgid)).toBe(true);
+
+      // Visible-none while process group still exists fails closed.
+      procStats = new Map([['/proc/9999/stat', statRow(9999, 'other', 'S', 9999, '999')]]);
+      expect(testGroupHasLiveMembers(pgid)).toBe(true);
+
+      // Unreadable /proc fails closed.
+      procEntries = Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      expect(testGroupHasLiveMembers(pgid)).toBe(true);
+
+      // Absent process group short-circuits to false without scanning /proc.
+      groupAlive = false;
+      expect(testGroupHasLiveMembers(pgid)).toBe(false);
+    } finally {
+      process.kill = originalKill;
+      Object.defineProperty(process, 'platform', platform);
+      readdirSpy.mockRestore();
+      readFileSpy.mockRestore();
     }
   });
 });
