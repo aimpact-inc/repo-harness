@@ -24,7 +24,7 @@ import { projectAvailableAntigravitySkills, refreshAntigravityRuntime } from './
 import { BUN_BOOTSTRAP_STEP, bindBunRuntimeEnv, ensureSupportedBunRuntime, resolveBunExecutable } from './global-runtime/bun-runtime';
 import { reconcileWithInstalledCandidate } from './global-runtime/candidate-handoff';
 import { installCli } from './global-runtime/cli-install';
-import { removeBrainRootConfiguration, verifySeatsConfiguration } from './global-runtime/configuration';
+import { removeBrainRootConfiguration, removeDocsHostConfiguration, verifySeatsConfiguration } from './global-runtime/configuration';
 import { installExternalSkillGroup, installMermaidSkill } from './global-runtime/external-skills';
 import { HERDR_CORE_STEP, ensureHerdrCore } from './global-runtime/herdr-core';
 import { GLOBAL_RULES_REFRESH_STEP, configureProtectedHelperPlatform, installAgentFleet, syncRuntimeSkill, writeRuntimeIgnoreRules } from './global-runtime/host-setup';
@@ -184,6 +184,14 @@ function runGlobalRuntimeSetupInTransaction(opts: GlobalRuntimeOptions): GlobalR
       steps.push({ step, status: migrated ? 'ok' : 'skipped', detail: migrated ? 'Wrote the migrated seat configuration.' : 'No seats migration required.' });
     } catch (error) {
       steps.push({ step, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
+      return finalizeRuntimeResult(steps);
+    }
+    const docsStep = 'remove retired docs host settings';
+    try {
+      const removed = removeDocsHostConfiguration(env, opts.runtimeLock, beforeWrite);
+      steps.push({ step: docsStep, status: removed ? 'ok' : 'skipped', detail: removed ? 'Removed docs host settings.' : 'No docs host settings.' });
+    } catch (error) {
+      steps.push({ step: docsStep, status: 'failed', detail: error instanceof Error ? error.message : String(error) });
       return finalizeRuntimeResult(steps);
     }
     const brainStep = 'remove the retired brainRoot configuration key';

@@ -1,3 +1,4 @@
+import { migrateDocsHostSettings } from '../../../core/board/seats-dispatch/agents-settings';
 import type { RuntimeTransactionContext } from '../../../effects/locking/runtime-transaction-lock';
 import { decodeEffectiveSeats, describeEffectiveSeatsFailure } from '../../../core/board/seats-dispatch/seat-overrides';
 import { mutateGlobalConfiguration, readGlobalConfiguration } from '../../../effects/configuration/global-configuration';
@@ -47,4 +48,12 @@ export function removeBrainRootConfiguration(env: NodeJS.ProcessEnv, runtimeLock
   return mutateGlobalConfiguration(env, config => (Object.hasOwn(config, 'brainRoot')
     ? { config: Object.fromEntries(Object.entries(config).filter(([key]) => key !== 'brainRoot')), value: true }
     : { value: false }), { runtimeLock, beforeWrite, render: renderJsonObjectUpdate }).value;
+}
+
+export function removeDocsHostConfiguration(env: NodeJS.ProcessEnv, runtimeLock?: RuntimeTransactionContext, beforeWrite?: (path: string, text: string) => void): boolean {
+  return mutateGlobalConfiguration(env, config => {
+    if (!Object.hasOwn(config, 'agents')) return { value: false };
+    const agents = migrateDocsHostSettings(config.agents);
+    return agents === null ? { value: false } : { config: { ...config, agents }, value: true };
+  }, { runtimeLock, beforeWrite, render: renderJsonObjectUpdate }).value;
 }

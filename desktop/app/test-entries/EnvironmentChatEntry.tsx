@@ -1,7 +1,7 @@
 import "../theme/fonts";
 import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import type { AgentsSettingsV1 } from "@rh/core/board/seats-dispatch/agents-settings";
+import type { AgentsSettingsV2 } from "@rh/core/board/seats-dispatch/agents-settings";
 import {
   ENVIRONMENT_CHAT_ACCEPTED_KIND,
   ENVIRONMENT_CHAT_PROTOCOL,
@@ -55,13 +55,12 @@ const SETUP: SetupSnapshotV2 = {
   fleet: [],
 };
 
-const AGENTS: AgentsSettingsV1 = {
-  protocol: 1,
+const AGENTS: AgentsSettingsV2 = {
+  protocol: 2,
   kind: "operator_agents_settings",
   config: {
     enabled: ["claude", "codex"],
-    uses: { docs: ["claude"], review: ["codex"] },
-    default_docs: "claude",
+    uses: { review: ["codex"] },
     revision: "absent",
   },
   runtimes: {
@@ -74,7 +73,6 @@ const AGENTS: AgentsSettingsV1 = {
         group: "default",
         installation: { kind: "available", via: "executable", version: "2.1.0" },
         review_supported: true,
-        docs_supported: true,
         capabilities: { stop: "available", steer: "session", withdraw: "session" },
       },
       {
@@ -82,7 +80,6 @@ const AGENTS: AgentsSettingsV1 = {
         group: "default",
         installation: { kind: "available", via: "executable", version: "0.95.0" },
         review_supported: true,
-        docs_supported: false,
         capabilities: { stop: "available", steer: "session", withdraw: "session" },
       },
     ],

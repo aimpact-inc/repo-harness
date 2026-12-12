@@ -3,7 +3,7 @@
 // runs, and GET/POST /api/v1/settings/agents. The server and the browser use
 // these decoders; each one rejects unknown fields.
 
-export const AGENT_USES = ['docs', 'review'] as const;
+export const AGENT_USES = ['review'] as const;
 export type AgentUse = typeof AGENT_USES[number];
 
 const RUNTIME_ID = /^[a-z][a-z0-9-]{0,63}$/u;
@@ -12,14 +12,12 @@ const REVISION = /^(?:absent|sha256:[0-9a-f]{64})$/u;
 /** The `agents` section. Absent means nothing is enabled. */
 export interface AgentsConfigV1 {
   readonly enabled: readonly string[];
-  readonly uses: { readonly docs: readonly string[]; readonly review: readonly string[] };
-  readonly default_docs: string | null;
+  readonly uses: { readonly review: readonly string[] };
 }
 
 export const EMPTY_AGENTS_CONFIG: AgentsConfigV1 = Object.freeze({
   enabled: Object.freeze([]),
-  uses: Object.freeze({ docs: Object.freeze([]), review: Object.freeze([]) }),
-  default_docs: null,
+  uses: Object.freeze({ review: Object.freeze([]) }),
 });
 
 /**
@@ -71,10 +69,8 @@ export interface AgentRuntimeCapabilitiesV1 {
 
 export const AGENT_RUNTIME_CAPABILITIES: AgentRuntimeCapabilitiesV1 = Object.freeze({ stop: 'available', steer: 'session', withdraw: 'session' });
 
-/** `docs_supported`: the runtime's docs isolation is verified, so it may get the docs use. */
 export interface AgentRuntimeSettingsEntryV1 extends AgentRuntimeProbeEntryV1 {
   readonly review_supported: boolean;
-  readonly docs_supported: boolean;
   readonly capabilities: AgentRuntimeCapabilitiesV1;
 }
 
@@ -90,8 +86,8 @@ export type AgentRuntimesCacheV1 =
   | { readonly status: 'unavailable'; readonly reason: AgentRuntimesReason };
 
 /** GET /api/v1/settings/agents. */
-export interface AgentsSettingsV1 {
-  readonly protocol: 1;
+export interface AgentsSettingsV2 {
+  readonly protocol: 2;
   readonly kind: 'operator_agents_settings';
   readonly config: AgentsConfigV1 & { readonly revision: string };
   readonly runtimes: {
@@ -109,11 +105,10 @@ export interface AgentsSettingsChangeV1 {
   readonly uses: readonly AgentUse[];
 }
 
-/** POST /api/v1/settings/agents without `request_id`. Absent `default_docs_runtime` keeps the default; null clears it. */
+/** POST /api/v1/settings/agents without `request_id`. */
 export interface AgentsSettingsRequestV1 {
   readonly expected_revision: string;
   readonly changes: readonly AgentsSettingsChangeV1[];
-  readonly default_docs_runtime?: string | null;
 }
 
 /** POST success. `changed_keys` names the config keys whose value changed. */
@@ -154,23 +149,30 @@ function runtimeIds(value: unknown, code: string): readonly string[] {
   return ids;
 }
 
-/**
- * The stored `agents` section. Every runtime in `uses` is enabled, and the
- * default docs runtime is one of the docs runtimes. The review and docs lists
- * are checked where they are written, against the review host's and the docs
- * host's lists.
- */
 export function decodeAgentsConfig(value: unknown): AgentsConfigV1 {
   const code = 'agents_config_invalid';
-  const record = object(value, ['enabled', 'uses', 'default_docs'], [], code);
+  const record = object(value, ['enabled', 'uses'], [], code);
   const enabled = runtimeIds(record.enabled, code);
-  const uses = object(record.uses, ['docs', 'review'], [], code);
-  const docs = runtimeIds(uses.docs, code);
+  const uses = object(record.uses, ['review'], [], code);
   const review = runtimeIds(uses.review, code);
-  const defaultDocs = record.default_docs === null ? null : runtimeId(record.default_docs, code);
-  if ([...docs, ...review].some(id => !enabled.includes(id))) invalid(code);
-  if (defaultDocs !== null && !docs.includes(defaultDocs)) invalid(code);
-  return { enabled, uses: { docs, review }, default_docs: defaultDocs };
+  if (review.some(id => !enabled.includes(id))) invalid(code);
+  return { enabled, uses: { review } };
+}
+
+/** Only rh update admits the retired docs host fields. Reject incomplete or malformed sections before removing anything. */
+export function migrateDocsHostSettings(value: unknown): AgentsConfigV1 | null {
+  const code = 'agents_config_invalid';
+  const record = object(value, ['enabled', 'uses'], ['default_docs'], code);
+  if (!Object.hasOwn(record, 'default_docs')) {
+    decodeAgentsConfig(value);
+    return null;
+  }
+  const uses = object(record.uses, ['docs', 'review'], [], code);
+  const next = decodeAgentsConfig({ enabled: record.enabled, uses: { review: uses.review } });
+  const docs = runtimeIds(uses.docs, code);
+  if (docs.some(id => !next.enabled.includes(id))) invalid(code);
+  if (record.default_docs !== null && !docs.includes(runtimeId(record.default_docs, code))) invalid(code);
+  return next;
 }
 
 function decodeInstallation(value: unknown): AgentRuntimeInstallationV1 {
@@ -219,11 +221,11 @@ export function decodeAgentRuntimeProbe(value: unknown): AgentRuntimeProbeV1 {
   return { protocol: 1, kind: 'agent_runtime_probe', collected_at: text(record.collected_at, code), entries };
 }
 
-export function decodeAgentsSettings(value: unknown): AgentsSettingsV1 {
+export function decodeAgentsSettings(value: unknown): AgentsSettingsV2 {
   const code = 'agents_settings_invalid';
   const record = object(value, ['protocol', 'kind', 'config', 'runtimes'], [], code);
-  if (record.protocol !== 1 || record.kind !== 'operator_agents_settings') invalid(code);
-  const config = object(record.config, ['revision', 'enabled', 'uses', 'default_docs'], [], code);
+  if (record.protocol !== 2 || record.kind !== 'operator_agents_settings') invalid(code);
+  const config = object(record.config, ['revision', 'enabled', 'uses'], [], code);
   const revision = text(config.revision, code);
   if (!REVISION.test(revision)) invalid(code);
   const { revision: _revision, ...section } = config;
@@ -234,16 +236,16 @@ export function decodeAgentsSettings(value: unknown): AgentsSettingsV1 {
   if (runtimes.collected_at !== null && typeof runtimes.collected_at !== 'string') invalid(code);
   if (!Array.isArray(runtimes.entries)) invalid(code);
   const entries = runtimes.entries.map((entry) => {
-    const decoded = decodeProbeEntry(entry, ['review_supported', 'docs_supported', 'capabilities']);
-    if (typeof decoded.review_supported !== 'boolean' || typeof decoded.docs_supported !== 'boolean') invalid(code);
+    const decoded = decodeProbeEntry(entry, ['review_supported', 'capabilities']);
+    if (typeof decoded.review_supported !== 'boolean') invalid(code);
     const capabilities = object(decoded.capabilities, ['stop', 'steer', 'withdraw'], [], code);
     if (capabilities.stop !== 'available' || capabilities.steer !== 'session' || capabilities.withdraw !== 'session') invalid(code);
     return { id: decoded.id, group: decoded.group, installation: decoded.installation, review_supported: decoded.review_supported,
-      docs_supported: decoded.docs_supported, capabilities: AGENT_RUNTIME_CAPABILITIES };
+      capabilities: AGENT_RUNTIME_CAPABILITIES };
   });
   distinctIds(entries, code);
   return {
-    protocol: 1,
+    protocol: 2,
     kind: 'operator_agents_settings',
     config: { revision, ...decodeAgentsConfig(section) },
     runtimes: {
@@ -258,7 +260,7 @@ export function decodeAgentsSettings(value: unknown): AgentsSettingsV1 {
 /** The closed POST body without `request_id`. A runtime may appear in one change only. */
 export function decodeAgentsSettingsRequest(fields: Readonly<Record<string, unknown>>): AgentsSettingsRequestV1 {
   const code = 'agents_settings_request_invalid';
-  const record = object(fields, ['expected_revision', 'changes'], ['default_docs_runtime'], code);
+  const record = object(fields, ['expected_revision', 'changes'], [], code);
   const expected = text(record.expected_revision, code);
   if (!REVISION.test(expected) || !Array.isArray(record.changes)) invalid(code);
   const changes = record.changes.map((value) => {
@@ -269,9 +271,7 @@ export function decodeAgentsSettingsRequest(fields: Readonly<Record<string, unkn
     return { runtime: runtimeId(change.runtime, code), enabled: change.enabled, uses };
   });
   if (new Set(changes.map(change => change.runtime)).size !== changes.length) invalid(code);
-  if (!('default_docs_runtime' in record)) return { expected_revision: expected, changes };
-  const defaultDocs = record.default_docs_runtime === null ? null : runtimeId(record.default_docs_runtime, code);
-  return { expected_revision: expected, changes, default_docs_runtime: defaultDocs };
+  return { expected_revision: expected, changes };
 }
 
 export function decodeAgentsSettingsResult(value: unknown): AgentsSettingsResultV1 {

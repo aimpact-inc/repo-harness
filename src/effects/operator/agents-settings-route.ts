@@ -5,10 +5,9 @@ import {
   decodeAgentsSettingsRequest,
   decodeAgentsSettingsResult,
   type AgentRuntimesCacheV1,
-  type AgentsSettingsV1,
+  type AgentsSettingsV2,
 } from '../../core/board/seats-dispatch/agents-settings';
 import { SEATS_CONFIG_UPDATE_ACTION } from '../../core/board/seats-dispatch/seats-settings-migration';
-import { isDocsHostRuntimeId } from '../../core/operator/docs-host-runtimes';
 import { isReviewRuntimeId, REVIEW_RUNTIME_IDS } from '../../core/review/review-runtimes';
 import {
   AgentsConfigurationError,
@@ -35,17 +34,15 @@ export const AGENTS_CONFIGURATION_FAILURES: Readonly<Record<AgentsConfigurationE
   seats_config_invalid: { status: 503, next_action: 'Fix the seats section of ~/.repo-harness/config.json, then reload the page.' },
   seats_config_migration_required: { status: 503, next_action: SEATS_CONFIG_UPDATE_ACTION },
   use_not_supported: { status: 422, next_action: `Use ${REVIEW_RUNTIME_IDS.join(', ')} for review.` },
-  docs_isolation_unverified: { status: 422, next_action: 'Give the docs use only to a runtime with verified docs isolation.' },
-  default_docs_invalid: { status: 422, next_action: 'Choose a docs runtime as the default, or clear the default.' },
 });
 
 /** GET: the stored section with its revision, and the probe cache. It reads the file and the cache; it starts no probe. */
-export function readAgentsSettings(readRuntimes: () => AgentRuntimesCacheV1, env?: NodeJS.ProcessEnv): AgentsSettingsV1 {
+export function readAgentsSettings(readRuntimes: () => AgentRuntimesCacheV1, env?: NodeJS.ProcessEnv): AgentsSettingsV2 {
   const { revision, agents } = readAgentsConfiguration(env);
   const cache = readRuntimes();
   const probe = cache.status === 'unavailable' ? null : cache.probe;
   return decodeAgentsSettings({
-    protocol: 1,
+    protocol: 2,
     kind: 'operator_agents_settings',
     config: { revision, ...agents },
     runtimes: {
@@ -55,7 +52,6 @@ export function readAgentsSettings(readRuntimes: () => AgentRuntimesCacheV1, env
       entries: (probe?.entries ?? []).map(entry => ({
         ...entry,
         review_supported: isReviewRuntimeId(entry.id),
-        docs_supported: isDocsHostRuntimeId(entry.id),
         capabilities: AGENT_RUNTIME_CAPABILITIES,
       })),
     },

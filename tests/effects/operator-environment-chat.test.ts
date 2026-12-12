@@ -357,7 +357,7 @@ async function startChat(script: Script, enabled: readonly string[] = ['claude']
   const home = temporary('rh-envchat-home-');
   const harnessHome = temporary('rh-envchat-state-');
   mkdirSync(join(home, '.repo-harness'), { recursive: true });
-  writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: { enabled, uses: { docs: [], review: [] }, default_docs: null } }));
+  writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: { enabled, uses: { review: [] } } }));
   const opened: SessionOptions[] = [];
   const ran: (readonly string[])[] = [];
   const runtime: Runtime = scriptedRuntime({ id: 'claude', model: 'scripted', turn: script });

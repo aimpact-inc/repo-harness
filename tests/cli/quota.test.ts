@@ -1070,7 +1070,7 @@ function configureAgySeats(home: string): void {
   const workerDeep = { ...worker, model: 'claude-opus-5-5-high' };
   const advisor = { ...base.advisor, model: 'gemini-4-carbon-high' };
   writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({
-    agents: { enabled: ['antigravity', 'claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+    agents: { enabled: ['antigravity', 'claude', 'codex', 'pi'], uses: { review: [] } },
     seats: { ...base, worker, advisor,
       'worker-deep': workerDeep, routing: { ...base.routing, simple_fast: ['worker', 'worker-deep'] },
     },
@@ -2105,7 +2105,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
   test('skips default native agy seats in route preview and advisor when Antigravity is disabled in Hosts (#3694)', () => {
     const f = fixture('90-left', true);
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } },
       seats: DEFAULT_SEATS_CONFIG,
     }));
     const nowSec = Math.floor(Date.now() / 1000);
@@ -2448,7 +2448,7 @@ process.exit(0);
       },
     };
     writeFileSync(join(f.home, '.repo-harness', 'config.json'), JSON.stringify({
-      agents: { enabled: ['claude', 'codex', 'pi'], uses: { docs: [], review: [] }, default_docs: null },
+      agents: { enabled: ['claude', 'codex', 'pi'], uses: { review: [] } },
       seats,
     }));
     const report = JSON.parse(quota(['--json'], f.env).stdout) as QuotaReport;
