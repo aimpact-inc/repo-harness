@@ -80,6 +80,10 @@ const [, , path] = process.argv;
 const pack = await Bun.file(path).json();
 const entry = Array.isArray(pack) ? pack[0] : pack;
 const files = new Set((entry.files ?? []).map((file) => file.path));
+const readme = await Bun.file('README.md').text();
+for (const [image] of readme.matchAll(/docs\/images\/[^\s"'<>)]+/gu)) {
+  if (!files.has(image)) throw new Error(`[tarball-smoke] missing README image: ${image}`);
+}
 if ([...files].some(path => path.startsWith('dist/operator-ui/') || path.startsWith('src/operator-web/'))) {
   console.error('[tarball-smoke] ERROR: package still contains retired operator-web files');
   process.exit(1);
