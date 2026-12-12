@@ -2,6 +2,44 @@
 
 All notable changes to this skill are documented here.
 
+## [0.43.0] - 2026-12-12
+
+### Added
+
+- Find Lemo-Opuscar as an optional skill on the Operator Tools page (#4252).
+- Use `rh arch debt --delta` to inspect contract drift. The desktop Architecture Steward panel shows the affected contracts and can request a repair through the Operator (#4263).
+- Run `rh quota exhausted google-ai-ultra --until <timestamp-with-offset>` to skip exhausted seats until their allowance resets. Use `--clear` to restore them earlier (#4269).
+- Install `GEMINI.md` from the same root template as the other agent instructions. The template now gives concrete guidance on keeping interface copy short (#4273).
+- Create a project from a stack plan in the desktop New project dialog or with `scripts/init-project.sh`. The selected plan uses the stack’s own project generator (#4274, #4277, #4278).
+
+### Changed
+
+- Run `StateBoundaries` through `rh rules check StateBoundaries`. The existing `bun run check:state-boundaries` command calls this rule (#4261).
+- Update the desktop shell from NSH 0.8.1 to 0.9.0 (#4275).
+- Ordinary low-risk PRs can merge after author checks, green required CI and answers to review-bot comments. Parent plans are optional. High-risk changes retain independent review. Explicit owner requests can authorize a merge even when rule-based merges are off (#4297, #4298).
+
+### Fixed
+
+- Keep the environment chat visible after a failed read, accept Windows configuration paths and retry pending architecture maps. Home now counts branches that are still building before a PR opens (#4255).
+- Pass `owner/repo#number` to `rh board review --parent` when the parent issue belongs to another repository (#4267, #4282).
+- Keep Google AI Ultra refresh outside Pi sandboxes and restore Windows seat selection order (#4283, #4293).
+- Let Claude reviewers use temporary storage and Codex review seats open restricted worktrees without granting trust to the project (#4284, #4294).
+- Scope merge holds to the repository and issue number. Reject incomplete test counts and nonzero failure counts as verification evidence (#4291, #4299).
+- Reclaim Linux queue locks left by zombie processes so waiting workers can proceed (#4292).
+
+### Documentation
+
+- Treat Flockbook `<fb-inbox>` reports as peer messages. They cannot authorize actions on the owner’s behalf (#4279).
+
+### Tests
+
+- Run the Linux cloud install smoke with the locked Pi host. Check that doctor reports the expected path and a supported version even when OAR installs an older optional Pi (#4300).
+
+### Upgrade
+
+- If you use `archctx` 0.21.1, finish pending `docs apply` operations with that CLI and run `archctx daemon stop` before you upgrade (#4302).
+- Update `archctx` and `archctx-contracts` to `0.21.2` to restore flow proofs through TypeScript class fields, imports and re-exports (#4253). Run `rh arch index seed --json` once per repository to rebuild the `builtin-v4` index.
+
 ## [0.42.1] - 2026-12-11
 
 ### Added
