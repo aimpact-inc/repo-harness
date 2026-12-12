@@ -5,13 +5,13 @@ on:
 permissions:
   contents: read
 jobs:
-  generate-projection:
+  architecture-freshness:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '40a60f3f804bd9d1c184e299adf0660e623b7a59'
+          ref: '4383cbc39653e9746a61b60789bfe1408eab4aad'
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -22,11 +22,14 @@ jobs:
           bun-version: 1.4.4
       - uses: ./.github/actions/install-pinned-herdr-core
       - run: bun install --frozen-lockfile
-      - name: Validate generate-projection
+      - name: Validate architecture-freshness
         shell: bash
         run: |
           set -euo pipefail
           echo "Checking $(git rev-parse HEAD)"
+          export ARCHITECTURE_SUMMARY="$RUNNER_TEMP/architecture-summary.json"
+          bash scripts/check-ci.sh architecture
+          jq -e '.freshness=="fresh" and .renderEquivalent and (.humanActions | length == 0) and (.archimapLinks.dead | length == 0) and (.archimapLinks.missing | length == 0)' "$ARCHITECTURE_SUMMARY"
           export HOME="$(mktemp -d /tmp/rh-arch-home-XXXXXX)"
           export ARCHCONTEXT_STATE_DIR="$(mktemp -d /tmp/rh-arch-state-XXXXXX)"
           chmod 700 "$ARCHCONTEXT_STATE_DIR"
@@ -38,27 +41,6 @@ jobs:
           record_architecture_selection "$HOME"
           printf '%s\n' '{"architecture":{"projection_provider":"archctx","projection_apply":"manual","projection_timeout_ms":600000}}' > "$HOME/.repo-harness/config.json"
           bun src/cli/index.ts arch index seed --json >"$RUNNER_TEMP/seed.json" || { head -c 1800 "$RUNNER_TEMP/seed.json"; exit 1; }
-          git status --porcelain
-          bun src/cli/index.ts arch projection apply --json >"$RUNNER_TEMP/apply.json" || { head -c 2300 "$RUNNER_TEMP/apply.json"; exit 1; }
-          jq '{status,humanActions,codeFacts}' "$RUNNER_TEMP/apply.json"
-          git status --porcelain
-          git add -- docs/architecture
-          git diff --stat HEAD
-          git diff --cached --check
-          python3 - <<'PY'
-          import json,subprocess,pathlib
-          def git(*args):
-              return subprocess.check_output(['git', *args]).decode().strip()
-          for path in git('diff', '--name-only', 'HEAD', '--', 'docs/architecture', 'assets/released-managed-values.v1.json').splitlines():
-              if path != 'assets/released-managed-values.v1.json' and not (path.startswith('docs/architecture/') and path.endswith(('.md', '.json', '.html'))):
-                  raise ValueError(path)
-              p=pathlib.Path(path)
-              assert p.is_file() and not p.is_symlink()
-              body=p.read_bytes().decode()
-              sha=git('hash-object',path)
-              for i in range(0,len(body),3400):
-                  print('RH-BLOB '+json.dumps([path,sha,i,body[i:i+3400]],ensure_ascii=True))
-          PY
-          bun src/cli/index.ts arch projection render-check --json | tee "$RUNNER_TEMP/render.json"
-          jq -e '.renderEquivalent == true and (.humanActions | length == 0)' "$RUNNER_TEMP/render.json"
-          bun scripts/check-archimap-links.ts
+          node_modules/.bin/archctx projection verify-pr --base 40a60f3f804bd9d1c184e299adf0660e623b7a59 --json > "$RUNNER_TEMP/verify.json" || { head -c 2000 "$RUNNER_TEMP/verify.json"; exit 1; }
+          head -c 1500 "$RUNNER_TEMP/verify.json"
+          git diff --exit-code
