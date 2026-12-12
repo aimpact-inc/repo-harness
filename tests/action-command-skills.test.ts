@@ -389,7 +389,7 @@ describe("repo-harness action command skills", () => {
     for (const text of [skill, coordinatorGh, orchestrator, board]) expect(text).toContain("rh publication merge");
     expect(skill).toContain("rh seats argv orchestrator");
     expect(skill).toContain("publication.acceptance_merge");
-    for (const code of ["acceptance_merge_off", "base_protection_insufficient", "merge_outcome_unknown", "provider_rejected"]) {
+    for (const code of ["acceptance_merge_off", "publication_policy_invalid", "merge_outcome_unknown", "provider_rejected"]) {
       expect(coordinatorGh).toContain(code);
     }
     expect(coordinatorGh).toMatch(/\| 0 \|[\s\S]*\| 3 \|[\s\S]*\| 4 \|[\s\S]*\| 5 \|[\s\S]*\| 6 \|/);

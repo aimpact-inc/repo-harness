@@ -173,9 +173,10 @@ map ─▶ split ─▶ gap review ─▶ publish ─▶ dispatch ─▶ worker 
   (`references/board.md`): the orchestrator pushes for it.
 - Only the orchestrator (coordinator/integrator) merges, and only with
   `rh board merge` (for batch-parent PRs) and `rh publication merge` (the
-  executor; never substitute a raw `gh` pull-request merge command). The owner
-  turns that on with `publication.acceptance_merge` in the policy on the PR
-  base. When it is off, the executor does not merge and the owner merges. Exit
+  executor; never substitute a raw `gh` pull-request merge command). The
+  executor merges unless `publication.acceptance_merge` is `off` in the
+  policy on the PR base (a missing switch means `on`). When it is off, the
+  executor does not merge and the owner merges. Exit
   codes and the cloud GraphQL HTTP 403 hand-off (#3880):
   `references/coordinator-gh.md` §9, §9.4.
 - When the owner asks for a merge (typed in this session, or in the

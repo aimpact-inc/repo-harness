@@ -396,7 +396,7 @@ test.each([
 
 test.each([
   [['Governance Verify'], true],
-  [[], false],
+  [[], true],
   [['Governance Verify', 'missing'], false],
 ] as const)('standalone readiness reads protected contexts %j', (contexts, ready) => {
   const source = passingGh();
@@ -412,6 +412,26 @@ test.each([
   const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner });
   expect(verdict.ready).toBe(ready);
   expect(verdict.blockers.map(blocker => blocker.code)).toEqual(ready ? [] : ['provider_data_incomplete']);
+});
+
+test.each([
+  ['pass', true, []],
+  ['fail', false, ['checks_failed']],
+  ['pending', false, ['checks_pending']],
+] as const)('an unprotected base requires every check that ran on the head: %s', (bucket, ready, blockers) => {
+  const source = passingGh();
+  const gh_runner: NonNullable<PublicationReadinessInput['gh_runner']> = args => {
+    if (args[1] === 'repos/example/repo-harness/branches/main/protection') {
+      return { status: 1, stdout: JSON.stringify({ message: 'Branch not protected', status: '404' }) };
+    }
+    if (isCheckRead(args)) {
+      return checkReply([{ name: 'Governance Verify', bucket: 'pass' }, { name: 'Lint', bucket }, { name: 'Nightly', bucket: 'skipping' }]);
+    }
+    return source(args);
+  };
+  const verdict = collectPullRequestMergeReadiness({ ...input, gh_runner });
+  expect(verdict.ready).toBe(ready);
+  expect(verdict.blockers.map(blocker => blocker.code)).toEqual([...blockers]);
 });
 
 test('ordinary PR consumer uses trusted CI head/base once and needs no local artifact or marker', () => {

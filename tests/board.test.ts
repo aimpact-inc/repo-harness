@@ -214,6 +214,7 @@ function comment(body: string, createdAt: string): Json {
 
 // `gh api` of an absent path, as the live CLI answers it: exit 1, the JSON body on stdout, the message on stderr.
 const POLICY_ABSENT = { status: 1, stdout: '{"message":"Not Found","status":"404"}', stderr: 'gh: Not Found (HTTP 404)' };
+const POLICY_OFF = { status: 0, stdout: JSON.stringify({ type: 'file', path: '.ai/harness/policy.json', encoding: 'base64', content: Buffer.from('{"publication":{"acceptance_merge":"off"}}').toString('base64') }) };
 
 function replay(options: Replay = {}): BoardV1 {
   return collectBoard(replayInput(options));
@@ -3446,8 +3447,10 @@ test('board merge: no plan, a draft, plan holds, plan order for every linked ite
     mergeReason({ dual: true }),
     mergeReason({ pulls: (data) => { for (const check of data.repository.pr1491.commits.nodes[0].commit.statusCheckRollup.contexts.nodes) if (check.name === 'Required / CI') check.conclusion = 'FAILURE'; } }),
     mergeReason({}, { ready: [] }),
-    mergeReason({}, { policy: POLICY_ABSENT }),
+    mergeReason({}, { policy: POLICY_OFF }),
   ]).toEqual(['plan_unavailable', 'draft', 'plan_hold', 'merge_order', 'merge_order', 'merge_order', 'not_in_merge_order', 'not_accepted', 'not_accepted', 'required_check', 'not_ready', 'acceptance_merge_off']);
+  // A missing policy file means on (2026-12-12): only an explicit off stops board merges.
+  expect(mergeReason({}, { policy: POLICY_ABSENT })).toBe('eligible');
   // An issue without a tier label takes the Medium rule: one claimed different-family PASS accepts it (#3885).
   expect(mergeReason({ parent: (data) => { issueNode(data, 1475).labels.nodes = []; } })).toBe('eligible');
   // A PR whose items span two plan units can never see the earlier unit closed first; a linked issue outside the board fails closed.
@@ -3495,14 +3498,14 @@ test('board merge: no plan, a draft, plan holds, plan order for every linked ite
   expect(replay(mergeReplay({ ...lowGreen, order: [1479, 1475] })).pull_requests.find(pr => pr.number === 1494)!.acceptance).toMatchObject({ status: 'accepted', via: 'tier_low' });
 });
 
-test('merge policy: the policy file of the default branch through the one parser; only an absent file or key reads as off', () => {
+test('merge policy: the policy file of the default branch through the one parser; an absent file or key reads as on', () => {
   const file = (text: string) => ({ status: 0, stdout: JSON.stringify({ type: 'file', path: '.ai/harness/policy.json', encoding: 'base64', content: Buffer.from(text).toString('base64') }) });
   const cases: readonly (readonly [GhAnswer | undefined, string])[] = [
     [file('{"publication":{"acceptance_merge":"on"}}'), 'on'],
     [file('{"publication":{"acceptance_merge":"off"}}'), 'off'],
-    [file('{"publication":{}}'), 'off'],
-    [file('{}'), 'off'],
-    [undefined, 'off'],
+    [file('{"publication":{}}'), 'on'],
+    [file('{}'), 'on'],
+    [undefined, 'on'],
     // The parser refuses: not JSON, a bad switch value, an unknown publication field.
     [file('{'), 'unknown'],
     [file('{"publication":{"acceptance_merge":"maybe"}}'), 'unknown'],
