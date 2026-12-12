@@ -95,12 +95,21 @@ export function draftFastCheck(read: BoardPullRequestReadV1): BoardRequiredCheck
   return summarizeContextChecks(named, statusOf);
 }
 
+/** Keep malformed records and their order. A missing row and an unreadable record have different verdicts. */
+export function parseReviewComments(page: BoardCommentPageV1) {
+  const records = protocolComments(page, ACCEPTANCE_RECORD_HEADER).map(record => ({ record, rows: parseAcceptanceRecord(record) }));
+  const dispositions = protocolComments(page, ACCEPTANCE_DISPOSITION_HEADER).flatMap(comment => parseAcceptanceDisposition(comment) ?? []);
+  return { records, dispositions };
+}
+
 /** The newest acceptance record with a FAIL row for the head that no disposition resolves, by the test of `acceptance`. An unparsed record has no row. */
-export function reviewFail(read: BoardPullRequestReadV1): { readonly url: string; readonly recorded_at: string } | null {
-  const dispositions = protocolComments(read.comments, ACCEPTANCE_DISPOSITION_HEADER).flatMap(comment => parseAcceptanceDisposition(comment) ?? []);
-  const failing = protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER).filter(record => (parseAcceptanceRecord(record) ?? [])
-    .some(row => row.subject_sha === read.head_sha && row.verdict === 'FAIL' && !resolvedFail(record, row, dispositions)));
-  const newest = failing.reduce<BoardCommentV1 | null>((latest, record) => (latest === null || record.created_at >= latest.created_at ? record : latest), null);
+export function reviewFail(read: BoardPullRequestReadV1, parsedComments: ReturnType<typeof parseReviewComments>): { readonly url: string; readonly recorded_at: string } | null {
+  const { dispositions } = parsedComments;
+  let newest: BoardCommentV1 | null = null;
+  for (const { record, rows } of parsedComments.records) {
+    if (rows?.some(row => row.subject_sha === read.head_sha && row.verdict === 'FAIL' && !resolvedFail(record, row, dispositions))
+      && (newest === null || record.created_at >= newest.created_at)) newest = record;
+  }
   return newest === null ? null : Object.freeze({ url: newest.url, recorded_at: newest.created_at });
 }
 
@@ -160,20 +169,20 @@ export function acceptanceRowSeat(
  * The verdict of the rows of the head that belong to the gatekeeper (`BoardPullRequestV1.gatekeeper_review`).
  * A `FAIL` row that does not belong to `reviewer` (explicit `gatekeeper` or unestablished `seat === null`) fails the relay unless a disposition resolves it.
  * A `PASS` row opens the relay only when `acceptanceRowSeat(row, read.comments) === 'gatekeeper'` and any named model has a known family (#3250).
- * With no row of the head, a carried `PASS` attributed to `gatekeeper` (`carriedPasses`) opens the relay, so a fix round starts only the seat that failed.
+ * With no row of the head, a carried `PASS` attributed to `gatekeeper` opens the relay, so a fix round starts only the seat that failed.
  */
 export function gatekeeperReviewEvidence(
   read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
   carry: boolean | readonly AcceptanceRowV1[] = true,
+  parsedComments = parseReviewComments(read.comments),
 ): {
   readonly verdict: BoardGatekeeperReviewV1; readonly passFamilies: readonly string[];
 } {
   if (read.comments.truncated) return { verdict: 'unknown', passFamilies: [] };
-  const dispositions = protocolComments(read.comments, ACCEPTANCE_DISPOSITION_HEADER).flatMap(comment => parseAcceptanceDisposition(comment) ?? []);
+  const { dispositions } = parsedComments;
   let passed = false;
   const passFamilies: string[] = [];
-  for (const record of protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER)) {
-    const rows = parseAcceptanceRecord(record);
+  for (const { record, rows } of parsedComments.records) {
     if (rows === null) return { verdict: 'unknown', passFamilies: [] };
     for (const row of rows.filter(row => row.subject_sha === read.head_sha)) {
       const seat = acceptanceRowSeat(row, read.comments);
@@ -191,7 +200,7 @@ export function gatekeeperReviewEvidence(
     }
   }
   if (passed) return { verdict: 'pass', passFamilies };
-  const carriedRows = Array.isArray(carry) ? carry : carry ? carriedPasses(read) : [];
+  const carriedRows = Array.isArray(carry) ? carry : carry ? carriedPassContext(read, parsedComments).rows : [];
   for (const row of carriedRows) {
     if (acceptanceRowSeat(row, read.comments) !== 'gatekeeper') continue;
     const family = row.model === null ? null : modelFamily(row.model);
@@ -200,8 +209,8 @@ export function gatekeeperReviewEvidence(
   return { verdict: passFamilies.length === 0 ? 'none' : 'pass', passFamilies };
 }
 
-export function gatekeeperReview(read: BoardPullRequestReadV1, carry: boolean | readonly AcceptanceRowV1[] = true): BoardGatekeeperReviewV1 {
-  return gatekeeperReviewEvidence(read, carry).verdict;
+export function gatekeeperReview(read: BoardPullRequestReadV1, carry: boolean | readonly AcceptanceRowV1[] = true, parsedComments = parseReviewComments(read.comments)): BoardGatekeeperReviewV1 {
+  return gatekeeperReviewEvidence(read, carry, parsedComments).verdict;
 }
 
 /** Only a known family differs from another family: an unknown family, such as a custom model id (#3250), is never the other family. */
@@ -249,7 +258,7 @@ export interface Round3DualFixCheckContextV1 {
   readonly hop: CarryHopV1;
 }
 
-/** Resolved carry context of a PR head (`carriedPasses`, failing rows, and ordered fix hops). */
+/** Resolved carry context of a PR head (failing rows and ordered fix hops). */
 export interface CarriedPassContextV1 {
   readonly source_round: 1 | 2 | null;
   readonly target_round: 2 | 3 | null;
@@ -287,13 +296,14 @@ function hasExternalRound3OrBeyondBinding(
   return false;
 }
 
-function parseRound2BlockingFails(
+/** A blocking Round-2 subject supplies the delta for both dual and single-seat fix checks. */
+export function round3DualFixCheckContext(
   read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
-): { readonly sha2: string; readonly fail_items: readonly { readonly record: BoardCommentV1; readonly row: AcceptanceRowV1 }[] } | null {
+  parsedComments = parseReviewComments(read.comments),
+): Round3DualFixCheckContextV1 | null {
   if (read.comments.truncated) return null;
   const parsed: Array<{ readonly record: BoardCommentV1; readonly row: AcceptanceRowV1 }> = [];
-  for (const record of protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER)) {
-    const recordRows = parseAcceptanceRecord(record);
+  for (const { record, rows: recordRows } of parsedComments.records) {
     if (recordRows === null) return null;
     for (const row of recordRows) parsed.push({ record, row });
   }
@@ -301,7 +311,7 @@ function parseRound2BlockingFails(
   const rows = parsed.filter(item => claimedSet.has(item.row));
   if (hasExternalRound3OrBeyondBinding(read, rows)) return null;
   if (rows.some(item => item.row.round === 2 && item.row.subject_sha === read.head_sha)) return null;
-  const dispositions = protocolComments(read.comments, ACCEPTANCE_DISPOSITION_HEADER).flatMap(comment => parseAcceptanceDisposition(comment) ?? []);
+  const { dispositions } = parsedComments;
   const failItems2 = rows.filter(
     item => item.row.round === 2 && item.row.subject_sha !== read.head_sha && item.row.verdict === 'FAIL' && !resolvedFail(item.record, item.row, dispositions),
   );
@@ -312,21 +322,11 @@ function parseRound2BlockingFails(
   const sha2FailItems = rows.filter(
     item => item.row.subject_sha === sha2 && item.row.verdict === 'FAIL' && !resolvedFail(item.record, item.row, dispositions),
   );
-  return { sha2, fail_items: sha2FailItems };
-}
-
-/**
- * Dual-seat Round-2 blocking FAIL context eligible for a zero-carry dual Round-3 delta fix check
- * on a dual-review head (single or dual seat Round-2 FAIL on one prior `sha2 !== head_sha`).
- */
-export function round3DualFixCheckContext(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): Round3DualFixCheckContextV1 | null {
-  const found = parseRound2BlockingFails(read);
-  if (found === null) return null;
   return Object.freeze({
-    source_sha: found.sha2,
+    source_sha: sha2,
     target_sha: read.head_sha,
-    fail_rows: Object.freeze(found.fail_items.map(item => item.row)),
-    hop: Object.freeze({ from: found.sha2, to: read.head_sha }),
+    fail_rows: Object.freeze(sha2FailItems.map(item => item.row)),
+    hop: Object.freeze({ from: sha2, to: read.head_sha }),
   });
 }
 
@@ -335,16 +335,14 @@ export function round3DualFixCheckContext(read: Pick<BoardPullRequestReadV1, 'he
  * an earlier PASS row exists to carry. Returns null when comments are truncated, Round 2 covers head_sha, Round 3+ already
  * bound another SHA, or Round 2 fails on multiple SHAs / roles / unknown role.
  */
-export function round3FixCheckContext(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): Round3FixCheckContextV1 | null {
-  const found = parseRound2BlockingFails(read);
+export function round3FixCheckContext(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>, found = round3DualFixCheckContext(read)): Round3FixCheckContextV1 | null {
   if (found === null) return null;
-  const { sha2, fail_items: sha2FailItems } = found;
   const failSeats = new Set<'gatekeeper' | 'reviewer'>();
   const failFamilies = new Set<string>();
   const roleKeys = new Set<string>();
-  for (const item of sha2FailItems) {
-    const seat = acceptanceRowSeat(item.row, read.comments);
-    const rowFamily = item.row.model === null ? null : modelFamily(item.row.model);
+  for (const row of found.fail_rows) {
+    const seat = acceptanceRowSeat(row, read.comments);
+    const rowFamily = row.model === null ? null : modelFamily(row.model);
     if (seat === null && rowFamily === null) return null;
     roleKeys.add(seat !== null ? `seat:${seat}` : `family:${rowFamily}`);
     if (seat !== null) failSeats.add(seat);
@@ -353,12 +351,9 @@ export function round3FixCheckContext(read: Pick<BoardPullRequestReadV1, 'head_s
   if (roleKeys.size !== 1) return null;
   if (failSeats.size > 1 || (failSeats.size === 0 && failFamilies.size !== 1)) return null;
   return Object.freeze({
-    source_sha: sha2,
-    target_sha: read.head_sha,
+    ...found,
     fail_seat: failSeats.size === 1 ? [...failSeats][0]! : null,
     fail_family: failFamilies.size === 1 ? [...failFamilies][0]! : null,
-    fail_rows: Object.freeze(sha2FailItems.map(item => item.row)),
-    hop: Object.freeze({ from: sha2, to: read.head_sha }),
   });
 }
 
@@ -367,9 +362,9 @@ export function round3FixCheckContext(read: Pick<BoardPullRequestReadV1, 'head_s
  * returned FAIL reviews again. Matches reviewer roles by seat first (preserving carry across `--gatekeeper-light` model changes),
  * falling back to model family for legacy seatless records.
  */
-export function carriedPassContext(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): CarriedPassContextV1 {
+export function carriedPassContext(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>, parsedComments = parseReviewComments(read.comments)): CarriedPassContextV1 {
   if (read.comments.truncated) return NO_CARRY_CONTEXT;
-  const parsed = protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER).flatMap(record => (parseAcceptanceRecord(record) ?? []).map(row => ({ record, row })));
+  const parsed = parsedComments.records.flatMap(({ record, rows }) => (rows ?? []).map(row => ({ record, row })));
   const family = (row: AcceptanceRowV1): string | null => (row.model === null ? null : modelFamily(row.model));
   const sameReviewerRole = (left: AcceptanceRowV1, right: AcceptanceRowV1): boolean => {
     const leftSeat = acceptanceRowSeat(left, read.comments);
@@ -388,7 +383,7 @@ export function carriedPassContext(read: Pick<BoardPullRequestReadV1, 'head_sha'
     && family(pass) !== null
     && !roundRows.some(fail => fail.row.subject_sha === pass.subject_sha && fail.row.verdict === 'FAIL' && sameReviewerRole(fail.row, pass))
     && roundRows.some(fail => fail.row.subject_sha === pass.subject_sha && fail.row.verdict === 'FAIL' && !sameReviewerRole(fail.row, pass) && otherFamily(family(fail.row), family(pass)) && fail.row.claim !== pass.claim);
-  const dispositions = protocolComments(read.comments, ACCEPTANCE_DISPOSITION_HEADER).flatMap(comment => parseAcceptanceDisposition(comment) ?? []);
+  const { dispositions } = parsedComments;
 
   // Direct R2 -> R3: one round-2 subject (prior to head) with a PASS/FAIL pair from distinct claims/roles.
   const round2 = rows.filter(item => item.row.round === 2);
@@ -477,11 +472,6 @@ export function carriedPassContext(read: Pick<BoardPullRequestReadV1, 'head_sha'
   });
 }
 
-/** Carried earlier-round PASS rows under the High rule (#3187). */
-export function carriedPasses(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): readonly AcceptanceRowV1[] {
-  return carriedPassContext(read).rows;
-}
-
 /**
  * The changed paths that take two reviews, one different-family (#3885): the I1 (credentials) and I2 (deletion) High-list signals,
  * the auto-pilot `high_security_uncertain` owner-park paths and the repository I3 globs.
@@ -519,29 +509,13 @@ function hopCarries(hop: CarryHopV1, totalHops: number, fixDelta: FixDeltaInputV
  * carries `touches:credentials`.
  */
 export function isRound3FixCheckConfined(
-  read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
+  ctx: Round3FixCheckContextV1 | null,
   fixDelta: FixDeltaInputV1,
   options: CarryOptionsV1 = {},
 ): boolean {
   if (fixDelta == null || options.touches_credentials === true) return false;
-  const ctx = round3FixCheckContext(read);
   if (ctx === null) return false;
   return hopCarries(ctx.hop, 1, fixDelta, options);
-}
-
-/**
- * True when a dual-review head can run a zero-carry dual-seat Round-3 delta fix check: a single prior
- * Round-2 head had at least one blocking FAIL and the Round-2 -> Round-3 hop delta is observed (non-null).
- * Both `gatekeeper` and `reviewer` must sign off on `head_sha` at Round 3; missing/unobserved deltas fail closed.
- */
-export function isRound3DualFixCheckEligible(
-  read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
-  fixDelta: FixDeltaInputV1,
-): boolean {
-  if (fixDelta == null) return false;
-  const ctx = round3DualFixCheckContext(read);
-  if (ctx === null) return false;
-  return resolveHopDeltaFiles(ctx.hop, 1, fixDelta) !== null;
 }
 
 /**
@@ -549,12 +523,11 @@ export function isRound3DualFixCheckEligible(
  * `touches:credentials` (#3884): a fix round reruns only the seat that failed.
  */
 export function confinedCarriedPasses(
-  read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
+  ctx: CarriedPassContextV1,
   fixDelta: FixDeltaInputV1,
   options: CarryOptionsV1 = {},
 ): readonly AcceptanceRowV1[] {
   if (fixDelta == null || options.touches_credentials === true) return [];
-  const ctx = carriedPassContext(read);
   if (ctx.hops.length === 0 || ctx.rows.length === 0) return [];
   for (const hop of ctx.hops) {
     if (!hopCarries(hop, ctx.hops.length, fixDelta, options)) return [];
@@ -562,34 +535,32 @@ export function confinedCarriedPasses(
   return options.differentFamilyOnly === true ? ctx.rows.filter(row => row.different_family) : ctx.rows;
 }
 
-/** Carried earlier-round `different-family` PASS rows under the Medium rule. */
-export function mediumCarriedPasses(
-  read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
-  fixDeltaFiles: FixDeltaInputV1,
-  options: Omit<CarryOptionsV1, 'differentFamilyOnly'> = {},
-): readonly AcceptanceRowV1[] {
-  return confinedCarriedPasses(read, fixDeltaFiles, { ...options, differentFamilyOnly: true });
-}
-
-/** Carried PASS rows allowed by `rule`: `medium` carries `different-family` rows, `dual` carries every row. */
-export function resolveCarriedPassesForRule(
-  read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>,
+/** Use the same parsed records, fix deltas and reviewer families for every decision about this head. */
+export function reviewForRule(
+  read: BoardPullRequestReadV1,
   rule: ReviewRule,
-  fixDeltaFiles?: FixDeltaInputV1,
+  fixDelta?: FixDeltaInputV1,
   options: Omit<CarryOptionsV1, 'differentFamilyOnly'> = {},
-): readonly AcceptanceRowV1[] {
-  if (rule === 'medium') return mediumCarriedPasses(read, fixDeltaFiles, options);
-  if (rule === 'dual') return confinedCarriedPasses(read, fixDeltaFiles, options);
-  return [];
+  parsedComments = parseReviewComments(read.comments),
+) {
+  const carry = rule === 'none' ? NO_CARRY_CONTEXT : carriedPassContext(read, parsedComments);
+  const carried = rule === 'none' ? [] : confinedCarriedPasses(carry, fixDelta, { ...options, differentFamilyOnly: rule === 'medium' });
+  const blocking = rule === 'none' ? null : round3DualFixCheckContext(read, parsedComments);
+  const round3 = round3FixCheckContext(read, blocking);
+  return {
+    read, rule, parsedComments, carried, round3,
+    carriedFixConfined: rule !== 'none' && carry.hops.length > 0 ? carried.length > 0 : undefined,
+    round3FixConfined: round3 === null ? undefined : isRound3FixCheckConfined(round3, fixDelta, options),
+    round3DualEligible: rule === 'dual' && blocking !== null ? resolveHopDeltaFiles(blocking.hop, 1, fixDelta) !== null : undefined,
+  };
 }
 
 /** The newest acceptance record and current-head record presence of each review seat (`BoardPullRequestV1.review_records`). */
-export function reviewRecords(read: BoardPullRequestReadV1): BoardReviewRecordsV1 {
+export function reviewRecords(read: BoardPullRequestReadV1, parsedComments = parseReviewComments(read.comments)): BoardReviewRecordsV1 {
   if (read.comments.truncated) return Object.freeze({ status: 'unknown', reason: 'comments_truncated' });
   const newest = { gatekeeper: '', reviewer: '' };
   const head = { gatekeeper: false, reviewer: false };
-  for (const record of protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER)) {
-    const rows = parseAcceptanceRecord(record);
+  for (const { record, rows } of parsedComments.records) {
     if (rows === null) return Object.freeze({ status: 'unknown', reason: 'acceptance_record_unparsed' });
     for (const row of rows) {
       const seat = acceptanceRowSeat(row, read.comments);
@@ -602,22 +573,18 @@ export function reviewRecords(read: BoardPullRequestReadV1): BoardReviewRecordsV
 }
 
 export function acceptance(
-  read: BoardPullRequestReadV1,
+  review: ReturnType<typeof reviewForRule>,
   check: BoardRequiredCheckV1,
   closedTiers: readonly (BoardTier | null)[],
-  rule: ReviewRule,
-  _verified = false,
-  fixDeltaFiles?: FixDeltaInputV1,
-  carryOptions: Omit<CarryOptionsV1, 'differentFamilyOnly'> = {},
 ): BoardAcceptanceV1 {
+  const { read, rule, parsedComments, carried } = review;
   // One round is one subject SHA, and a dual round has two reviews of it (`acceptor.md`, section 2): every record counts.
-  const records = protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER);
+  const { records } = parsedComments;
   const passes: BoardCommentV1[] = [];
   const head: AcceptanceRowV1[] = [];
-  const dispositions = protocolComments(read.comments, ACCEPTANCE_DISPOSITION_HEADER).flatMap(comment => parseAcceptanceDisposition(comment) ?? []);
+  const { dispositions } = parsedComments;
   let failed = false;
-  for (const record of records) {
-    const rows = parseAcceptanceRecord(record);
+  for (const { record, rows } of records) {
     if (rows === null) return { status: 'unknown', reason: 'acceptance_record_unparsed', evidence_url: record.url };
     const own = rows.filter(row => row.subject_sha === read.head_sha && !resolvedFail(record, row, dispositions));
     head.push(...own);
@@ -627,7 +594,6 @@ export function acceptance(
   if (!failed && passes.length > 0) {
     // An older comment outside the read can hold a FAIL on the head.
     if (read.comments.truncated) return { status: 'unknown', reason: 'comments_truncated', evidence_url: null };
-    const carried = resolveCarriedPassesForRule(read, rule, fixDeltaFiles, carryOptions);
     const claimedHead = claimedRows(read, head);
     if (rule !== 'none') {
       if (claimedHead.some(row => row.round > 3)) return { status: 'not_accepted' };
@@ -639,14 +605,14 @@ export function acceptance(
             .filter((seat): seat is 'gatekeeper' | 'reviewer' => seat !== null),
         );
         const dualR3MetOnHead = rule === 'dual'
-          && isRound3DualFixCheckEligible(read, fixDeltaFiles)
+          && review.round3DualEligible === true
           && r3Seats.has('gatekeeper')
           && r3Seats.has('reviewer')
           && highRuleMet(read, r3HeadPasses);
         if (!dualR3MetOnHead) {
-          const r3 = round3FixCheckContext(read);
+          const r3 = review.round3;
           if (r3 === null) return { status: 'not_accepted' };
-          if (!isRound3FixCheckConfined(read, fixDeltaFiles, carryOptions)) {
+          if (!review.round3FixConfined) {
             return { status: 'not_accepted' };
           }
           const matchingR3Pass = claimedHead.some((row) => {
@@ -736,10 +702,10 @@ function observedPaths(read: BoardPullRequestReadV1, evidence: BoardReviewEviden
  * The hop from the newest reviewed head before `read.head_sha` to the head: a review that ran on a protected path takes two reviews
  * of the fix head even when the fix removed the path from the net diff. Null when no earlier head has an acceptance record.
  */
-export function reviewedFixHop(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>): CarryHopV1 | null {
+export function reviewedFixHop(read: Pick<BoardPullRequestReadV1, 'head_sha' | 'comments'>, parsedComments = parseReviewComments(read.comments)): CarryHopV1 | null {
   let newest: { readonly at: string; readonly subject: string } | null = null;
-  for (const record of protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER)) {
-    for (const row of parseAcceptanceRecord(record) ?? []) {
+  for (const { record, rows } of parsedComments.records) {
+    for (const row of rows ?? []) {
       if (row.subject_sha !== read.head_sha && (newest === null || record.created_at > newest.at)) newest = { at: record.created_at, subject: row.subject_sha };
     }
   }
@@ -752,10 +718,10 @@ export function reviewedFixHop(read: Pick<BoardPullRequestReadV1, 'head_sha' | '
  * issue with `touches:credentials`, or incomplete evidence that can hide such a hit (an incomplete file list, an I3 list that the
  * board could not read, or no rename sources while I3 globs exist).
  */
-export function dualReview(read: BoardPullRequestReadV1, evidence: BoardReviewEvidenceV1, touchesCredentials: boolean): boolean {
+export function dualReview(read: BoardPullRequestReadV1, evidence: BoardReviewEvidenceV1, touchesCredentials: boolean, parsedComments = parseReviewComments(read.comments)): boolean {
   const observed = observedPaths(read, evidence);
   if (observed === null || touchesCredentials || dualReviewPaths(observed.paths, observed.i3).length > 0) return true;
-  const hop = read.state === 'open' ? reviewedFixHop(read) : null;
+  const hop = read.state === 'open' ? reviewedFixHop(read, parsedComments) : null;
   const delta = hop === null ? null : resolveHopDeltaFiles(hop, 1, observed.diff.fix_delta_hops ?? observed.diff.fix_delta_files);
   return delta !== null && dualReviewPaths(delta, observed.i3).length > 0;
 }
@@ -764,12 +730,11 @@ export function dualReview(read: BoardPullRequestReadV1, evidence: BoardReviewEv
  * An acceptance FAIL that no disposition resolved, an acceptance record that does not parse, or comments that the board did not
  * read in full: the open pull request keeps its review rule through the fix check and the round cap, so it is never Low.
  */
-function blockingReview(read: BoardPullRequestReadV1): boolean {
+function blockingReview(read: BoardPullRequestReadV1, parsedComments: ReturnType<typeof parseReviewComments>): boolean {
   if (read.state !== 'open') return false;
   if (read.comments.truncated) return true;
-  const dispositions = protocolComments(read.comments, ACCEPTANCE_DISPOSITION_HEADER).flatMap(comment => parseAcceptanceDisposition(comment) ?? []);
-  return protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER).some((record) => {
-    const rows = parseAcceptanceRecord(record);
+  const { dispositions } = parsedComments;
+  return parsedComments.records.some(({ record, rows }) => {
     return rows === null || rows.some(row => row.verdict === 'FAIL' && !resolvedFail(record, row, dispositions));
   });
 }
@@ -783,7 +748,7 @@ function blockingReview(read: BoardPullRequestReadV1): boolean {
  * with an unresolved blocking review (`blockingReview`) sets Medium. Every other on-board change is Low regardless of line count or
  * omitted `tier:` labels. The tier selects the Low skip; `dualReview` selects two reviews.
  */
-export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly number[], refs: readonly number[], parent: BoardParentReadV1, tiers: ReadonlyMap<number, BoardTier | null>, evidence: BoardReviewEvidenceV1): BoardTier | null {
+export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly number[], refs: readonly number[], parent: BoardParentReadV1, tiers: ReadonlyMap<number, BoardTier | null>, evidence: BoardReviewEvidenceV1, parsedComments = parseReviewComments(read.comments)): BoardTier | null {
   const observed = observedPaths(read, evidence);
   if (observed === null) return 'high';
   const { paths, i3, diff } = observed;
@@ -792,25 +757,21 @@ export function effectiveTier(read: BoardPullRequestReadV1, closes: readonly num
   if (linked.length === 0 || linked.some(number => !tiers.has(number))) return null;
   if (linked.some(number => tiers.get(number) === 'high')) return 'high';
   if (paths.some(isArchitectureDecisionPath) || pathHighHits(paths).length > 0 || diff.cleared_paths.length > 0 || matchedOwnerParkPaths(paths, [...AUTOPILOT_OWNER_PARK_PATHS.high_security_uncertain, ...AUTOPILOT_OWNER_PARK_PATHS.deployment_request]).length > 0) return 'medium';
-  if (blockingReview(read)) return 'medium';
+  if (blockingReview(read, parsedComments)) return 'medium';
   return 'low';
 }
 
 /**
  * The second-review state of a pull request: a projection of the dual rule, not a second rule. `recorded`: a reviewer row
- * (`acceptanceRowSeat(row, read.comments) === 'reviewer'`) exists for the head, or carries to it (`carriedPasses`). `pending`: the dual rule is
+ * (`acceptanceRowSeat(row, read.comments) === 'reviewer'`) exists for the head, or carries to it. `pending`: the dual rule is
  * not met for the head and no such row exists, so the reviewer seat supplies the missing review.
  */
-export function secondReview(
-  read: BoardPullRequestReadV1,
-  rule: ReviewRule,
-  fixDeltaFiles?: FixDeltaInputV1,
-  carryOptions: Omit<CarryOptionsV1, 'differentFamilyOnly'> = {},
-): BoardSecondReviewV1 {
+export function secondReview(review: ReturnType<typeof reviewForRule>): BoardSecondReviewV1 {
+  const { read, rule, parsedComments, carried } = review;
   if (rule !== 'dual') return 'not_required';
-  const head = protocolComments(read.comments, ACCEPTANCE_RECORD_HEADER).flatMap(record => parseAcceptanceRecord(record) ?? [])
+  const head = parsedComments.records.flatMap(({ rows }) => rows ?? [])
     .filter(row => row.subject_sha === read.head_sha);
-  head.push(...resolveCarriedPassesForRule(read, rule, fixDeltaFiles, carryOptions));
+  head.push(...carried);
   if (head.some(row => acceptanceRowSeat(row, read.comments) === 'reviewer' && (row.model === null || modelFamily(row.model) !== null))) return 'recorded';
   return highRuleMet(read, head) ? 'not_required' : 'pending';
 }

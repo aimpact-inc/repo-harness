@@ -3,7 +3,7 @@ import { linkedPullRequests, planFromComments, projectBoard } from '../../core/b
 import { bodyLinks, isParentLink, type BoardDailyRunInputV1, type BoardHostPortsV1, type BoardIssueBodyStateV1, type BoardPathOwnerV1, type BoardPathOwnersV1, type BoardRequiredContextsV1, type BoardSeatTerminalInputV1, type BoardSeatTerminalReadV1, type BoardV1 } from '../../core/board/board-contract';
 import { linksTouchCredentials } from '../../core/board/board-snapshot/board-projection';
 import { isAutopilotEnabled, type AutopilotMergeGateV1 } from '../../core/board/autopilot';
-import { acceptance, carriedPassContext, dualReview, effectiveTier, requiredCheck, reviewedFixHop, reviewRule, round3DualFixCheckContext, round3FixCheckContext, type FixDeltaInputV1 } from '../../core/board/acceptance-gate/review-rules';
+import { acceptance, carriedPassContext, dualReview, effectiveTier, parseReviewComments, requiredCheck, reviewForRule, reviewedFixHop, reviewRule, round3DualFixCheckContext, type FixDeltaInputV1 } from '../../core/board/acceptance-gate/review-rules';
 import { type BoardPullRequestTierEvidenceV1, type BoardReviewEvidenceV1 } from '../../core/board/board-contract';
 import { tierOf } from '../../core/board/tier';
 import {
@@ -128,8 +128,9 @@ export async function collectBoardAsync(input: BoardCollectAsyncInput): Promise<
 
 /** The carry hops, the round-3 hops and the hop since the newest reviewed head (`reviewedFixHop`, read whatever the carry), once each. */
 function fixDeltaHopsFor(read: BoardPullRequestReadV1) {
-  const hops = [...carriedPassContext(read).hops];
-  for (const extra of [round3FixCheckContext(read)?.hop, round3DualFixCheckContext(read)?.hop, reviewedFixHop(read) ?? undefined]) {
+  const parsed = parseReviewComments(read.comments);
+  const hops = [...carriedPassContext(read, parsed).hops];
+  for (const extra of [round3DualFixCheckContext(read, parsed)?.hop, reviewedFixHop(read, parsed) ?? undefined]) {
     if (extra !== undefined && !hops.some(hop => hop.from === extra.from && hop.to === extra.to)) hops.push(extra);
   }
   return hops;
@@ -155,14 +156,15 @@ function neededIssueNumbersFor(
     const required = requiredContextsMap.get(read.base_ref);
     if (required === undefined) continue;
     const check = requiredCheck(read, required);
-    const tier = effectiveTier(read, closes, refs, parent, tiers, reviewEvidence);
+    const parsed = parseReviewComments(read.comments);
+    const tier = effectiveTier(read, closes, refs, parent, tiers, reviewEvidence, parsed);
     const touchesCredentials = linksTouchCredentials({ closes, refs }, parent.sub_issues);
-    const rule = reviewRule(read, tier, dualReview(read, reviewEvidence, touchesCredentials), autopilotGate);
+    const rule = reviewRule(read, tier, dualReview(read, reviewEvidence, touchesCredentials, parsed), autopilotGate);
     if (rule === 'none') continue;
     const prEvidence = evidence.get(read.number);
     const fixDelta: FixDeltaInputV1 = prEvidence?.fix_delta_hops ?? prEvidence?.fix_delta_files;
     const carryOptions = { touches_credentials: touchesCredentials, i3_paths: reviewEvidence.i3_paths };
-    const acc = acceptance(read, check, [tier], rule, false, fixDelta, carryOptions);
+    const acc = acceptance(reviewForRule(read, rule, fixDelta, carryOptions, parsed), check, [tier]);
     if (acc.status !== 'not_accepted') continue;
     for (const number of closes) neededIssueNumbers.add(number);
     for (const number of scopeRefs) neededIssueNumbers.add(number);

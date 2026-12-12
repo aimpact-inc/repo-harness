@@ -9,7 +9,7 @@ import { taskReviewRunner } from '../../src/effects/review-runner/task-review-ru
 import { buildReviewCommand, pullRequestSelectionFromOptions } from '../../src/cli/commands/review';
 import { renderAcceptanceClaim, renderAcceptanceRecord, validateReviewPublishReceipt } from '../../src/core/review/review-publish';
 import { claimedRows } from '../../src/core/board/acceptance-gate/review-acceptance-predicates';
-import { acceptance, reviewRecords, secondReview } from '../../src/core/board/acceptance-gate/review-rules';
+import { acceptance, reviewForRule, reviewRecords, secondReview } from '../../src/core/board/acceptance-gate/review-rules';
 import { parseAcceptanceRecord, type BoardCommentV1, type BoardPullRequestReadV1 } from '../../src/core/board/source';
 import { parseReceipt, publishReview } from '../../src/effects/review/review-publish';
 import { AGY_REVIEW_LAUNCH_LINE, AGY_REVIEW_PROMPT_OPTION, agyReviewSource, recordAgyReviewSession } from '../../src/effects/board/agy-review-session';
@@ -1366,11 +1366,11 @@ test('collect posts distinct rows for gatekeeper and gatekeeper-light on the sam
   const claimed = claimedRows(prRead, parsedRows);
   expect(claimed).toHaveLength(2);
   expect(new Set(claimed.map((row) => row.claim)).size).toBe(2);
-  expect(acceptance(prRead, { status: 'success', completed_at: '2026-12-06T05:00:00Z', contexts: [] }, ['high'], 'dual')).toMatchObject({
+  expect(acceptance(reviewForRule(prRead, 'dual'), { status: 'success', completed_at: '2026-12-06T05:00:00Z', contexts: [] }, ['high'])).toMatchObject({
     status: 'accepted',
     via: 'record',
   });
-  expect(secondReview(prRead, 'dual')).toBe('not_required');
+  expect(secondReview(reviewForRule(prRead, 'dual'))).toBe('not_required');
   expect(reviewRecords(prRead)).toMatchObject({
     status: 'observed',
     head: { gatekeeper: true, reviewer: false },
