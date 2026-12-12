@@ -300,7 +300,7 @@ function readGatingPolicy(input: PullRequestReadinessInput, branch: string): Gat
   const policy = parsePublicationPolicy(file);
   if (!policy.ok) throw new Refusal('publication_policy_invalid', `${PUBLICATION_POLICY_PATH} at ${ref}: ${policy.message}`);
   if (policy.acceptance_merge === 'off') {
-    throw new Refusal('acceptance_merge_off', `publication.acceptance_merge is off at the live tip ${ref} of ${branch}`);
+    throw new Refusal('acceptance_merge_off', `publication.acceptance_merge is off at the live tip ${ref} of ${branch}; the executor merges only by rule, and an owner order for this PR is the owner's merge outside the executor`);
   }
   return { ref, policy, file };
 }

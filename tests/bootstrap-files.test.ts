@@ -115,7 +115,7 @@ describe("Bootstrap Script Contracts", () => {
     // Both standalone hosts must share all rules before host-specific guidance.
     const sharedRules = (content: string) => content.split(/\n## (?:Claude Code|Codex)\n/)[0]!;
     expect(sharedRules(claude)).toBe(sharedRules(agents));
-    expect(agents).toContain('current task explicitly authorizes main publication');
+    expect(agents).toContain("An owner order to merge a named PR is an owner merge");
     expect(claude).toContain("## Claude Code");
     expect(claude).toContain("~/.claude/settings.json");
     expect(agents).toContain("## Codex");

@@ -152,6 +152,8 @@ describe("global working rules distribution", () => {
     expect(rootContext).toContain("Write human-facing documents in the language set by `.ai/harness/policy.json#documentation.language`");
     expect(rootContext).toContain("Write output text in a plain technical style: short sentences, one idea per sentence, active voice. For `en`, follow ASD-STE100 Simplified Technical English. For `zh-CN`, write plain Chinese (简明中文) with the same rules and keep technical terms in English. For `follow-user`, use the user's language with the same rules.");
     expect(rootContext).toContain("`docs/adr/` holds only in-force `archcontext.adr/v1` decisions with no `status`");
+    expect(rootContext).toContain("A user order is the user's merge: the user's own words in the current task explicitly authorize main publication of a named PR. `publication.acceptance_merge` does not gate it.");
+    expect(rootContext).toContain("Any other main publication needs `publication.acceptance_merge` `on` in the policy on the PR base");
     expect(readFileSync(STANDARD_PLAN, "utf-8")).toContain("root-context.md");
   });
 
@@ -415,8 +417,8 @@ describe("root rule invariants", () => {
     for (const file of RULE_FILES) {
       const content = rootRules(file);
       expect(content).toContain("The owner keeps (owner, 2026-11-09, #2008; list narrowed 2026-11-16): credentials, tokens and secrets");
-      expect(content).toContain("current task explicitly authorizes main publication");
-      expect(content).toContain("`publication.acceptance_merge` is `on` in the policy on the PR base");
+      expect(content).toContain("An owner order to merge a named PR is an owner merge; `publication.acceptance_merge` does not gate it.");
+      expect(content).toContain("Log it on the PR. Other merges need it `on` on the PR base and rule (2) or (3).");
       expect(content).toContain("A production deployment needs an explicit owner authorization for that deployment; no standing GO and no joint decision covers it.");
       expect(content).toContain("[Review by risk](docs/reference-configs/agentic-development-flow.md#review-by-risk)");
       expect(content).toContain("Changing implementation and test assertions together does not raise the tier.");

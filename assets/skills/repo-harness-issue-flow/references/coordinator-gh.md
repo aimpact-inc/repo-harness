@@ -591,7 +591,7 @@ Act on the exit code. Post every result as `integration status` on the PR.
 | Exit | Meaning | Action |
 |---|---|---|
 | 0 | Merged | Post the merge SHA, the parent SHA and the revert command. Post `unblocked` on each dependent PR |
-| 3 | Switch is off (`acceptance_merge_off`) | Post `To: owner`: the PR is ready, the owner merges. Do not merge another way |
+| 3 | Switch is off (`acceptance_merge_off`) | Post `To: owner`: the PR is ready, the owner merges. Do not merge another way. An owner order for this PR is the owner's merge (SKILL.md Hard rules) |
 | 4 | Refused before any merge request | Diagnose the blocker first. Resolve fixable blockers or hand the PR to its head owner with the `blockers`. Escalate to the owner only when the cause needs owner authority (`base_protection_insufficient`, `publication_policy_invalid`, or unresolved `provider_unavailable` after diagnosis) |
 | 5 | `merge_outcome_unknown` | Stop. Report to the owner. Never retry |
 | 6 | `provider_rejected` | Post the GitHub error as it is and diagnose the cause first (stale base, required check, or branch conflict goes to the head owner). Escalate to the owner only for an owner-only repository restriction or an unresolved provider error |
