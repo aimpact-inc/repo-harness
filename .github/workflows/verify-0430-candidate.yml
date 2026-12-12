@@ -5,13 +5,13 @@ on:
 permissions:
   contents: read
 jobs:
-  managed-values:
+  generate-projection:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: '3ab63f493b8439c8cf3fa3bbfc966987c9a23bc8'
+          ref: '40a60f3f804bd9d1c184e299adf0660e623b7a59'
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -20,34 +20,31 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      - name: Validate managed-values
+      - uses: ./.github/actions/install-pinned-herdr-core
+      - run: bun install --frozen-lockfile
+      - name: Validate generate-projection
         shell: bash
         run: |
           set -euo pipefail
           echo "Checking $(git rev-parse HEAD)"
-          git config user.name 'Candidate validation'
-          git config user.email 'candidate@localhost'
-          git diff --binary 40806bfbf259759be5a595fca43da5554e2be3da 859d5a3952ac8ac86e1bca5a96dfa917bd11be1b | git apply --index
-          git commit --quiet -m 'Combine reviewed package and provider inputs on this disposable runner'
-          bun install --frozen-lockfile
-          python3 - <<'PY'
-          import pathlib
-          for name in ['package.json','assets/skill-version.json','README.md']:
-              p=pathlib.Path(name)
-              s=p.read_text()
-              assert "0.42.1" in s
-              p.write_text(s.replace('0.42.1','0.43.0'))
-          for target,description in {"4263.added":"Use `rh arch debt --delta` to inspect contract drift. The desktop Architecture Steward panel shows the affected contracts and can request a repair through the Operator (#4263).","4269.added":"Run `rh quota exhausted google-ai-ultra --until <timestamp-with-offset>` to skip exhausted seats until their allowance resets. Use `--clear` to restore them earlier (#4269).","4277.added":"Create a project from a stack plan in the desktop New project dialog or with `scripts/init-project.sh`. The selected plan uses the stack’s own project generator (#4274, #4277, #4278).","4273.added":"Install `GEMINI.md` from the same root template as the other agent instructions. The template now gives concrete guidance on keeping interface copy short (#4273).","4261.changed":"Run `StateBoundaries` through `rh rules check StateBoundaries`. The existing `bun run check:state-boundaries` command calls this rule (#4261).","4298.changed":"Ordinary low-risk PRs can merge after author checks, green required CI and answers to review-bot comments. Parent plans are optional. High-risk changes retain independent review. Explicit owner requests can authorize a merge even when rule-based merges are off (#4297, #4298).","4255.fixed":"Keep the environment chat visible after a failed read, accept Windows configuration paths and retry pending architecture maps. Home now counts branches that are still building before a PR opens (#4255).","4283.fixed":"Keep Google AI Ultra refresh outside Pi sandboxes and restore Windows seat selection order (#4283, #4293).","4284.fixed":"Let Claude reviewers use temporary storage and Codex review seats open restricted worktrees without granting trust to the project (#4284, #4294).","4291.fixed":"Scope merge holds to the repository and issue number. Reject incomplete test counts and nonzero failure counts as verification evidence (#4291, #4299).","4292.fixed":"Reclaim Linux queue locks left by zombie processes so waiting workers can proceed (#4292).","4252.added":"Find Lemo-Opuscar as an optional skill on the Operator Tools page (#4252).","4275.changed":"Update the desktop shell from NSH 0.8.1 to 0.9.0 (#4275).","4282.fixed":"Pass `owner/repo#number` to `rh board review --parent` when the parent issue belongs to another repository (#4267, #4282).","4279.documentation":"Treat Flockbook `<fb-inbox>` reports as peer messages. They cannot authorize actions on the owner’s behalf (#4279)."}.items():
-              p=pathlib.Path('docs/changelog.d')/(target+'.md')
-              assert not p.exists()
-              p.write_text('- '+description+'\n')
-          PY
-          bun scripts/changelog-fragments.ts assemble --version 0.43.0 --date 2026-12-12
-          git add -- package.json assets/skill-version.json README.md docs/CHANGELOG.md docs/changelog.d
-          git commit --quiet -m 'Prepare disposable release tree at 0.43.0 for the managed value generator'
-          git ls-files -s -- package.json README.md assets/skill-version.json docs/CHANGELOG.md
-          bun scripts/check-released-managed-values.ts --write
-          git diff --stat
+          export HOME="$(mktemp -d /tmp/rh-arch-home-XXXXXX)"
+          export ARCHCONTEXT_STATE_DIR="$(mktemp -d /tmp/rh-arch-state-XXXXXX)"
+          chmod 700 "$ARCHCONTEXT_STATE_DIR"
+          unset ARCHCONTEXT_CODE_FACTS_STORE_PATH ARCHCONTEXT_LOCAL_STORE_PATH
+          record_architecture_selection() {
+            mkdir -p "$1/.repo-harness"
+            bun -e 'const version = (await Bun.file("package.json").json()).version; await Bun.write(process.argv[1], `${JSON.stringify({ protocol: 5, core: { version }, plugins: [{ id: "architecture", version }], selection: ["architecture"], transaction_id: "ci", applied_at: new Date(0).toISOString(), pi_packages: [], previous: null })}\n`);' "$1/.repo-harness/install-state.json"
+          }
+          record_architecture_selection "$HOME"
+          printf '%s\n' '{"architecture":{"projection_provider":"archctx","projection_apply":"manual","projection_timeout_ms":600000}}' > "$HOME/.repo-harness/config.json"
+          bun src/cli/index.ts arch index seed --json >"$RUNNER_TEMP/seed.json" || { head -c 1800 "$RUNNER_TEMP/seed.json"; exit 1; }
+          git status --porcelain
+          bun src/cli/index.ts arch projection apply --json >"$RUNNER_TEMP/apply.json" || { head -c 2300 "$RUNNER_TEMP/apply.json"; exit 1; }
+          jq '{status,humanActions,codeFacts}' "$RUNNER_TEMP/apply.json"
+          git status --porcelain
+          git add -- docs/architecture
+          git diff --stat HEAD
+          git diff --cached --check
           python3 - <<'PY'
           import json,subprocess,pathlib
           def git(*args):
@@ -62,7 +59,6 @@ jobs:
               for i in range(0,len(body),3400):
                   print('RH-BLOB '+json.dumps([path,sha,i,body[i:i+3400]],ensure_ascii=True))
           PY
-          bun scripts/check-released-managed-values.ts
-          bun scripts/check-skill-version.ts
-          bun scripts/check-changelog-released-sections.ts --base HEAD~1
-          git diff --check
+          bun src/cli/index.ts arch projection render-check --json | tee "$RUNNER_TEMP/render.json"
+          jq -e '.renderEquivalent == true and (.humanActions | length == 0)' "$RUNNER_TEMP/render.json"
+          bun scripts/check-archimap-links.ts
