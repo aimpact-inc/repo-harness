@@ -822,7 +822,7 @@ describe("Batch 3B pure helpers", () => {
         "worker-deep": {
           models: [
             { runtime: "claude", model: "opus" },
-            { runtime: "codex", model: "gpt-6.2-astra", effort: "medium" },
+            { runtime: "codex", model: "gpt-6.3-astra", effort: "medium" },
           ],
           fleet: ["explorer"],
           tools: ["read", "edit", "shell"],

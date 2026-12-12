@@ -348,7 +348,7 @@ test('dispatch skips a signed-out worker and uses the next available seat in tha
 });
 
 test('dispatch skips a recommended worker model that the native catalog disables', () => {
-  const worker = { ...NATIVE_SEATS_PRESET.worker, model: 'gpt-6.2-sol' };
+  const worker = { ...NATIVE_SEATS_PRESET.worker, model: 'gpt-6.3-astra' };
   const seats = { ...DEFAULT_SEATS_CONFIG, worker, routing: { ...DEFAULT_SEATS_CONFIG.routing, simple_fast: ['worker'] as const } };
   const probe: SeatPoolProbe = { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: worker.model, disabled: true }] };
   const plan = planDispatch({ seats, quota: NORMAL, terminals: [], parent: read([issue(1, { labels: ['route:simple_fast'] })]),
@@ -1407,9 +1407,9 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
       expect.objectContaining({
         action: 'dispatch',
         issue: 3,
-        seat: 'worker',
+        seat: 'worker-neon',
         route_class: 'important_fast',
-        route_line: expect.stringContaining('pi magpie/codex/gpt-6.2-sol high'),
+        route_line: expect.stringContaining('pi magpie/group/deepseek-v4.1-flash; no quota data'),
       }),
       expect.objectContaining({
         action: 'skip',
@@ -1444,7 +1444,7 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high', 'xhigh'] }], undefi
         issue: 1,
         seat: 'worker-neon',
         route_class: 'important_fast',
-        substitution: expect.objectContaining({ seat: 'worker-neon', configured: expect.stringMatching(/^agy /u), used: 'pi magpie/codex/gpt-6.2-sol' }),
+        substitution: expect.objectContaining({ seat: 'worker-neon', configured: expect.stringMatching(/^agy /u), used: 'pi magpie/group/deepseek-v4.1-flash' }),
       }),
     ]);
   } finally {
@@ -1912,10 +1912,10 @@ test('planDispatch and executeDispatch spread a five-issue wave across accounts 
     launch: async (seat) => ({ argv: ['codex'], tab: '#1', runtime: seat === 'worker-neon-deep' ? 'agy' : 'codex' }),
   });
   expect(claimBodies.map(body => body.split('\n').find(line => line.startsWith('Dispatch reading:')))).toEqual([
-    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.2-sol high; chatgpt surplus, pace -64.3, 0 running)',
-    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.2-sol high; chatgpt surplus, pace -64.3, 1 running)',
+    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt surplus, pace -64.3, 0 running)',
+    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt surplus, pace -64.3, 1 running)',
     'Dispatch reading: route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16, 0 running)',
-    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.2-sol high; chatgpt surplus, pace -64.3, 2 running)',
+    'Dispatch reading: route important_deep: worker-deep (codex gpt-6.3-astra medium; chatgpt surplus, pace -64.3, 2 running)',
     'Dispatch reading: route important_deep: worker-neon-deep (agy gemini-4-neon-xhigh; agy_gemini normal, pace -16, 1 running)',
   ]);
 
@@ -1983,7 +1983,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
   const method = id === 'claude' ? message.request.subtype : message.method;
   if (method === 'list_models') out({ type: 'control_response', response: { request_id: message.request_id, subtype: 'success', response: { models: [{ value: 'opus' }] } } });
   else if (method === 'initialize') out({ id: message.id, result: {} });
-  else if (method === 'model/list') out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }], nextCursor: null } });
+  else if (method === 'model/list') out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra' }], nextCursor: null } });
   else if (method === 'config/read') out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } });
   else if (method === 'account/rateLimits/read') {
     out({ id: message.id, result: { rateLimits: {
@@ -2048,14 +2048,14 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
   for (const preset of ['native', 'magpie'] as const) {
     const config = defaultSeatsConfig(preset);
     expect(config['worker-deep']).toBeNull();
-    expect(config.worker.model).toBe(preset === 'native' ? 'gpt-6.2-sol' : 'magpie/codex/gpt-6.2-sol');
+    expect(config.worker.model).toBe(preset === 'native' ? 'gpt-6.3-astra' : 'magpie/codex/gpt-6.3-astra');
     expect(config.routing.important_deep).toEqual(['worker-opus', 'worker-neon-deep']);
     expect(config.routing.simple_deep).toEqual(['worker-neon-deep', 'worker-opus']);
     expect(config.routing.important_fast).toEqual(['worker', 'worker-neon', 'worker-opus']);
     expect(config.routing.simple_fast).toEqual(['worker-light', 'worker']);
     expect(config.routing.frontend).toEqual(['worker-opus', 'worker-neon']);
-    for (const seat of ['worker', 'worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const) {
-      expect(config[seat]?.model ?? '').not.toContain('gpt-6.2-astra');
+    for (const seat of ['worker-deep', 'worker-opus', 'worker-neon', 'worker-neon-deep', 'worker-light'] as const) {
+      expect(config[seat]?.model ?? '').not.toContain('gpt-6.3-astra');
     }
   }
   expect(() => decodeSeatsConfig({
@@ -2070,12 +2070,12 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
 
   const codexOnly = resolveDefaultSeats([
     emptySeatPoolProbe('claude', 'not_installed'),
-    { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }, { id: 'gpt-6.2-astra', disabled: false }] },
+    { id: 'codex', installation: 'available', sign_in: 'logged_in', models: 'ok', listed: [{ id: 'gpt-6.2-sol', disabled: false }, { id: 'gpt-6.3-astra', disabled: false }] },
     emptySeatPoolProbe('agy', 'not_installed'),
     emptySeatPoolProbe('pi', 'not_installed'),
   ], { enabledRuntimes: ['codex'] });
   expect(codexOnly.seats['worker-deep']).toBeNull();
-  expect(codexOnly.seats.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.2-sol' });
+  expect(codexOnly.seats.worker).toMatchObject({ runtime: 'codex', model: 'gpt-6.3-astra' });
   expect(codexOnly.seats.routing.important_deep).toEqual(['worker-opus']);
   expect(codexOnly.seats.routing.simple_deep).toEqual(['worker-opus']);
   expect(codexOnly.seats.routing.simple_fast).toEqual(['worker']);
@@ -2102,7 +2102,7 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
     { runtime: 'agy', model: 'claude-opus-5-5-high', effort: null },
     { runtime: 'agy', model: 'gemini-4-neon-xhigh', effort: null },
     { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh' },
-    { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'medium' },
+    { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'medium' },
   ] as const) {
     expect(isDeepSeatModelEligible(allowed), JSON.stringify(allowed)).toBe(true);
     expect(isRoutingClassSubstitutionEligible('important_deep', allowed)).toBe(true);
@@ -2124,7 +2124,7 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
     { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen', effort: 'high' },
     { runtime: 'claude', model: 'opus', effort: 'medium' },
     { runtime: 'claude', model: 'fable', effort: 'high' },
-    { runtime: 'codex', model: 'gpt-6.2-astra', effort: 'low' },
+    { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'low' },
   ] as const) {
     expect(isDeepSeatModelEligible(rejected), JSON.stringify(rejected)).toBe(false);
     expect(isRoutingClassSubstitutionEligible('important_deep', rejected)).toBe(false);
@@ -2150,7 +2150,7 @@ const out = (payload) => process.stdout.write(JSON.stringify(payload) + '\\n');
 require('node:readline').createInterface({ input: process.stdin }).on('line', (line) => {
   const message = JSON.parse(line);
   if (message.method === 'initialize') out({ id: message.id, result: {} });
-  else if (message.method === 'model/list') out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }, { model: 'gpt-6.2-astra' }], nextCursor: null } });
+  else if (message.method === 'model/list') out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra' }], nextCursor: null } });
   else if (message.method === 'config/read') out({ id: message.id, result: { config: { model: 'gpt-6.2-sol' } } });
   else if (message.method === 'account/rateLimits/read') {
     out({ id: message.id, result: { rateLimits: {
