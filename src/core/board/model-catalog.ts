@@ -187,6 +187,9 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
 
 export type TransportPreset = 'native' | 'google-ai-ultra' | 'magpie';
 
+/** Council launch and its Settings pool must offer the same Astra preference order. */
+export const COUNCIL_ASTRA_PRESETS = ['magpie', 'native'] as const;
+
 export function resolveCatalogRoute(id: LogicalModelId, preset: TransportPreset): LogicalModelRoute | null {
   return MODEL_CATALOG[id][preset];
 }

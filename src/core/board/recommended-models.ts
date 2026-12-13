@@ -4,6 +4,7 @@ import {
   AGY_NEON_VARIANTS,
   AGY_NEON_XHIGH_ENTRY,
   CATALOG_AGENT_TARGET_OVERRIDES,
+  COUNCIL_ASTRA_PRESETS,
   catalogEntry,
   catalogModelIds,
   type AgentTargetOverride,
@@ -73,7 +74,7 @@ export const CUSTOM_WORKER_RECOMMENDED_MODELS: readonly SeatModelEntryV1[] = Obj
 export const SEAT_RECOMMENDED_MODELS: Readonly<Record<BuiltinSeatId, readonly SeatModelEntryV1[]>> = Object.freeze({
   orchestrator: Object.freeze([OPUS, NEON]),
   advisor: Object.freeze([OPUS, ...AGY_NEON_VARIANTS, NEON, FABLE, CARBON]),
-  council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, ASTRA, PI_ASTRA]),
+  council: Object.freeze([FABLE, AGY_COUNCIL_STARTER, CARBON, ...COUNCIL_ASTRA_PRESETS.map(preset => catalogEntry('astra', preset))]),
   worker: BACKEND_WORKER,
   'worker-deep': DEEP_WORKER,
   'worker-opus': WORKER,

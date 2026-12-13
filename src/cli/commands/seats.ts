@@ -661,6 +661,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .description(`Open 1 to 3 read-only council panes (${COUNCIL_MEMBERS.join(', ')}) for one issue and write proposals outside Git worktrees`)
     .requiredOption('--issue <number>', 'Issue number to consult on')
     .requiredOption('--members <csv>', `Comma-separated council members from: ${COUNCIL_MEMBERS.join(', ')}`)
+    .option('--astra-runtime <runtime>', 'Pin Astra to pi or codex for this consultation only. Unconfigured Astra prefers Pi/Magpie, then native Codex')
     .option('--parent <number>', 'Parent issue number')
     .option('--qualifier <word>', 'Round-1 pane and file suffix. Use critique to cross-examine the same members and question at the same HEAD')
     .option('--out-dir <path>', 'Dedicated proposal directory. For critique, reuse the Round-1 out_dir (required for a custom directory or suffix)')
@@ -669,13 +670,20 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .option('--repository-id <id>', 'GitHub numeric repository ID, defaults to the current checkout’s repository')
     .option('--dry-run', 'Preview outputs and validated critique inputs as JSON without creating directories or opening tabs')
     .option('--json', 'Print the consultation as JSON')
-    .action(async (options: { issue: string; members: string; parent?: string; qualifier?: string; outDir?: string; out?: string; question?: string; repositoryId?: string; dryRun?: boolean; json?: boolean }) => {
+    .action(async (options: { issue: string; members: string; astraRuntime?: string; parent?: string; qualifier?: string; outDir?: string; out?: string; question?: string; repositoryId?: string; dryRun?: boolean; json?: boolean }) => {
       const env = process.env;
       try {
         const members = parseCouncilMembers(options.members);
+        const { astraRuntime } = options;
+        if (astraRuntime !== undefined && (astraRuntime !== 'pi' && astraRuntime !== 'codex' || !members.includes('astra'))) {
+          throw new SeatsCommandError('seat_runtime_unsupported', '--astra-runtime requires pi or codex and astra in --members.');
+        }
         const dryRun = options.dryRun === true;
         const { seats: decodedSeats, overrides, enabled_runtimes, probes, agy_probe } = configuredSeats(env);
         const hasCouncilOverride = overrides.council !== undefined;
+        if (hasCouncilOverride && astraRuntime !== undefined) {
+          throw new SeatsCommandError('seat_runtime_unsupported', '--astra-runtime cannot replace an active council owner override.');
+        }
         const pendingCouncilByTab = new Map<string, Set<string>>();
         const result = await runCouncilConsult({
           cwd: process.cwd(),
@@ -697,7 +705,7 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
                 : undefined;
             const { launch, effective } = await effectiveSeatLaunch('council', labels, env, cwd, {
               ...(hasCouncilOverride ? {} : {
-                configuredOverride: resolveCouncilMemberSeat(member, decodedSeats, env, probes === undefined ? undefined : { probes, enabledRuntimes: enabled_runtimes }),
+                configuredOverride: resolveCouncilMemberSeat(member, decodedSeats, env, { probes, enabledRuntimes: enabled_runtimes, astraRuntime }),
               }),
               ...(probes === undefined ? {} : { preflight: { probes, agyProbe: agy_probe } }),
               ...(councilExtraWritableDirs === undefined ? {} : { extraWritableDirs: councilExtraWritableDirs }),

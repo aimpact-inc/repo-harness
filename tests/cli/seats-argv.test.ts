@@ -900,7 +900,7 @@ try {
     rmSync(dirname(out.members[0].out_path), { recursive: true, force: true });
   }));
 
-  test("seats council defaults Carbon to native agy and honors explicit Pi and agy council runtimes", withAgySeat(f => {
+  test("seats council prefers Pi Astra, keeps Carbon native and honors saved and per-call runtime choices", withAgySeat(f => {
     mkdirSync(join(f.home, ".pi", "agent", "extensions"), { recursive: true });
     writeFileSync(join(f.home, ".pi", "agent", "extensions", "magpie.ts"), "");
     writeFileSync(join(f.home, "bin", "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -910,7 +910,7 @@ try {
     expect(JSON.parse(defaultDry.stdout).members).toEqual([
       expect.objectContaining({ member: "fable", runtime: "claude", model: "fable" }),
       expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
-      expect.objectContaining({ member: "astra", runtime: "codex", model: "gpt-6.3-astra" }),
+      expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" }),
     ]);
 
     // An explicit Pi runtime also selects Astra's Pi route.
@@ -931,6 +931,14 @@ try {
       expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
       expect.objectContaining({ member: "astra", runtime: "codex", model: "gpt-6.3-astra" }),
     ]);
+    const saved = readFileSync(join(f.home, ".repo-harness", "config.json"));
+    const pinned = f.run(["council", "--issue", "3587", "--members", "carbon,astra", "--repository-id", "1186405141", "--astra-runtime", "pi", "--dry-run"]);
+    expect(pinned.status, pinned.stderr).toBe(0);
+    expect(JSON.parse(pinned.stdout).members).toEqual([
+      expect.objectContaining({ member: "carbon", runtime: "agy", model: "gemini-4-carbon-high" }),
+      expect.objectContaining({ member: "astra", runtime: "pi", model: "magpie/codex/gpt-6.3-astra" }),
+    ]);
+    expect(readFileSync(join(f.home, ".repo-harness", "config.json"))).toEqual(saved);
 
     // With no stored seats section, Antigravity seats and council Carbon resolve from defaults to native agy without --agent.
     f.catalog([
@@ -3090,6 +3098,8 @@ if (cmd === 'tab.new') {
       };
       expect(councilError("--issue", "42", "--members", "neon", "--dry-run")).toBe("council_member_invalid");
       expect(councilError("--issue", "42", "--members", "fable,fable", "--dry-run")).toBe("council_member_invalid");
+      expect(councilError("--issue", "42", "--members", "astra", "--astra-runtime", "agy", "--dry-run")).toBe("seat_runtime_unsupported");
+      expect(councilError("--issue", "42", "--members", "carbon", "--astra-runtime", "pi", "--dry-run")).toBe("seat_runtime_unsupported");
       expect(councilError("--issue", "42", "--members", "fable", "--dry-run")).toBe("repository_id_required");
       const labels = ["--issue", "42", "--members", "fable", "--repository-id", "19"];
       expect(councilError(...labels, "--parent", "0", "--dry-run")).toBe("label_value_invalid");
@@ -5106,6 +5116,9 @@ describe("rh seats overrides (#3641)", () => {
         }),
       ]);
       expect(overridden.stderr).toContain(`owner override: codex gpt-6.2-sol low (authorized ${authorizedAt})`);
+      const conflict = runCouncil("--members", "astra", "--astra-runtime", "pi");
+      expect(conflict.status).toBe(1);
+      expect(JSON.parse(conflict.stderr).error).toBe("seat_runtime_unsupported");
 
       // Launch argv carries runtime, model, and effort from the override.
       const argvRun = spawnSync(
@@ -5417,7 +5430,18 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       piProviders: { zai: "available", magpie: "provider_missing", "google-ai-ultra": "available" },
     };
 
-    // All four hosts detected with Antigravity enabled -> native-first routes across every seat.
+    const both = [codexOk, piMagpieOnly];
+    const nativeAstra = { runtime: "codex", model: "gpt-6.3-astra", effort: "high" } as const;
+    const piAstra = { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", effort: "high" } as const;
+    expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: both })).toMatchObject(piAstra);
+    expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: both, astraRuntime: "codex" })).toMatchObject(nativeAstra);
+    expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: [codexOk, piUltraOnly] })).toMatchObject(nativeAstra);
+    expect(() => resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: [codexOk, piUltraOnly], astraRuntime: "pi" }))
+      .toThrow(expect.objectContaining({ code: "seat_provider_unavailable" }));
+    expect(resolveCouncilMemberSeat("astra", { ...DEFAULT_SEATS_CONFIG, council: { ...PI_COUNCIL, ...nativeAstra } }, {}, { probes: both }))
+      .toMatchObject(nativeAstra);
+
+    // Council preference does not affect the independent worker and review routes.
     const allHosts = resolveDefaultSeats([claudeOk, codexOk, agyOk, piMagpieOnly], {
       enabledRuntimes: ["antigravity", "claude", "codex", "pi"],
     });

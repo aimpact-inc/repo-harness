@@ -828,7 +828,7 @@ describe('seat settings contract without transport', () => {
     expect(settings.ranges.seats.council).toEqual({ tools: ['net', 'read', 'shell'], fleet: ['explorer'], models: [
       { runtime: 'claude', model: 'fable' }, { runtime: 'agy', model: 'gemini-4-carbon-high' },
       { runtime: 'pi', model: 'google-ai-ultra/gemini-4-carbon' },
-      { runtime: 'codex', model: 'gpt-6.3-astra' }, { runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra' },
+      { runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra' }, { runtime: 'codex', model: 'gpt-6.3-astra' },
     ] });
     for (const id of SEAT_IDS.filter(id => id !== 'gatekeeper-fallback' && id !== 'council' && id !== 'worker-deep')) {
       expect(settings.defaults[id]?.tools).toEqual(expect.arrayContaining(['net']));
