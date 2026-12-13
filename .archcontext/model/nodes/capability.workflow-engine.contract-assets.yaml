@@ -10,7 +10,7 @@ responsibilities:
   - Own the package workflow contract body and the repo opt-in marker.
   - "Own policy seeders, capability authority, and the projected standalone resolver helper file."
   - "Own the list of managed values that each release rendered, and the check that rebuilds it from the release tags."
-  - "Own isolated worktree start and cleanup, branch-only PR shipping, the spec, triage and factor-lab helpers listed by the package contract."
+  - "Own isolated worktree start and cleanup, branch-only PR shipping, and the spec and operations helpers listed by the package contract."
 source:
   include:
     - agents/fleet/**
@@ -47,12 +47,7 @@ source:
     - scripts/cutover-closure.ts
     - scripts/new-spec.sh
     - scripts/summarize-failures.sh
-    - scripts/heartbeat-triage.sh
     - scripts/check-deploy-sql-order.sh
-    - scripts/factor-lab-new.sh
-    - scripts/factor-lab-promote.sh
-    - scripts/factor-lab-reject.sh
-    - scripts/factor-lab-check.sh
   exclude:
     - assets/reference-configs/external-tooling.md
     - docs/reference-configs/external-tooling.md
