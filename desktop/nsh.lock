@@ -3,10 +3,10 @@
   "packages": [
     {
       "name": "dev-ui",
-      "version": "0.4.2",
-      "source": "git+https://github.com/aimpact-inc/nsh-dev-ui?rev=0cdbfe18a0fe76af7ad11c14804b5a15c789408b",
-      "commit": "0cdbfe18a0fe76af7ad11c14804b5a15c789408b",
-      "dir": "github.com/aimpact-inc/nsh-dev-ui/0.4.2",
+      "version": "0.4.3",
+      "source": "git+https://github.com/aimpact-inc/nsh-dev-ui?rev=7a75a6f284bdcaafdd7872c2fcfef8ff2b520988",
+      "commit": "7a75a6f284bdcaafdd7872c2fcfef8ff2b520988",
+      "dir": "github.com/aimpact-inc/nsh-dev-ui/0.4.3",
       "exports": {
         "dev-ui": "./src/index.ts",
         "dev-ui/catalog": "./src/catalog.tsx",
