@@ -1,19 +1,18 @@
 // The placed scene of an architecture view: boxes, point routes and label
-// boxes in canvas pixels. The canvas shell draws it, `sceneSvg` writes it as a
-// file and `sceneFindings` checks it, so the screen, the file and the check
-// read one geometry. `placeLayered` places a free graph with dagre. This
-// module has no React and no DOM.
+// boxes in canvas pixels. `ArchitectureDiagram` draws it and `sceneSvg` writes
+// it as a file. Both take the line of a route from `routePath` of Dev UI, so
+// the file matches the screen. `placeLayered` places a free graph with dagre.
 
 import "../../contracts/shims/runtime-polyfills";
 import * as dagre from '@dagrejs/dagre';
+import { routeGeometry, routePath } from 'dev-ui';
+import type { Point } from 'nsh';
 import {
   SCENE_SVG_ARROW_FILL,
   SCENE_SVG_BG_FILL,
   SCENE_SVG_STYLE,
   SCENE_SVG_VIEW_STYLE,
 } from '../../theme/architecture-palette';
-
-export type Point = readonly [number, number];
 
 export interface SceneBox {
   readonly id: string;
@@ -82,63 +81,13 @@ export function textWidth(text: string, font: 'label' | 'title'): number {
 const DETOUR_GAP = 12;
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
-const round2 = (value: number) => Math.round(value * 100) / 100;
-const middle = (a: Point, b: Point): Point => [round2((a[0] + b[0]) / 2), round2((a[1] + b[1]) / 2)];
-const coordinates = ([x, y]: Point) => `${x} ${y}`;
-
-/**
- * The SVG path of a route: straight to the middle of the first segment, a quadratic curve through each inner
- * point to the middle of the next segment, and straight into the last point.
- */
-export function routePath(points: readonly Point[]): string {
-  const last = points.length - 1;
-  if (last === 1) return `M${coordinates(points[0]!)} L${coordinates(points[1]!)}`;
-  const parts = [`M${coordinates(points[0]!)}`, `L${coordinates(middle(points[0]!, points[1]!))}`];
-  for (let index = 1; index < last; index++) parts.push(`Q${coordinates(points[index]!)} ${coordinates(middle(points[index]!, points[index + 1]!))}`);
-  parts.push(`L${coordinates(points[last]!)}`);
-  return parts.join(' ');
-}
-
-/** Points on each quadratic curve of the drawn geometry. */
-const CURVE_STEPS = 16;
-
-function quadratic(from: Point, control: Point, to: Point): Point[] {
-  return Array.from({ length: CURVE_STEPS }, (_, index) => {
-    const t = (index + 1) / CURVE_STEPS, u = 1 - t;
-    return [u * u * from[0] + 2 * u * t * control[0] + t * t * to[0], u * u * from[1] + 2 * u * t * control[1] + t * t * to[1]] as const;
-  });
-}
-
-/** The line that `routePath` draws, as a polyline: the straight ends and each curve in `CURVE_STEPS` points. */
-export function routeGeometry(points: readonly Point[]): Point[] {
-  const last = points.length - 1;
-  if (last === 1) return [points[0]!, points[1]!];
-  const line: Point[] = [points[0]!, middle(points[0]!, points[1]!)];
-  for (let index = 1; index < last; index++) line.push(...quadratic(middle(points[index - 1]!, points[index]!), points[index]!, middle(points[index]!, points[index + 1]!)));
-  line.push(points[last]!);
-  return line;
-}
 
 const pairs = (line: readonly Point[]) => line.slice(1).map((point, index) => [line[index]!, point] as const);
 
 /** The label box of `text` centred on `at`. */
 export function labelAt(text: string, at: Point, route: string | null): SceneLabel {
   const width = textWidth(text, 'label');
-  return { text, x: round1(at[0] - width / 2), y: round1(at[1] - LABEL_HEIGHT / 2), width, height: LABEL_HEIGHT, route };
-}
-
-/** The point at half the length of a route's polyline. */
-export function routeMiddle(points: readonly Point[]): Point {
-  const lengths = points.slice(1).map((point, index) => Math.hypot(point[0] - points[index]![0], point[1] - points[index]![1]));
-  let rest = lengths.reduce((sum, length) => sum + length, 0) / 2;
-  for (const [index, length] of lengths.entries()) {
-    if (rest <= length && length > 0) {
-      const [a, b] = [points[index]!, points[index + 1]!];
-      return [round1(a[0] + ((b[0] - a[0]) * rest) / length), round1(a[1] + ((b[1] - a[1]) * rest) / length)];
-    }
-    rest -= length;
-  }
-  return points[points.length - 1]!;
+  return { text, x: round1(at.x - width / 2), y: round1(at.y - LABEL_HEIGHT / 2), width, height: LABEL_HEIGHT, route };
 }
 
 type Rect = Pick<SceneBox, 'x' | 'y' | 'width' | 'height'>;
@@ -146,19 +95,19 @@ type Rect = Pick<SceneBox, 'x' | 'y' | 'width' | 'height'>;
 /** The point where the ray from the centre of `box` toward `toward` leaves the box. */
 export function borderPoint(box: Rect, toward: Point): Point {
   const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
-  const dx = toward[0] - cx, dy = toward[1] - cy;
-  if (dx === 0 && dy === 0) return [round1(cx), round1(box.y)];
+  const dx = toward.x - cx, dy = toward.y - cy;
+  if (dx === 0 && dy === 0) return { x: round1(cx), y: round1(box.y) };
   const scale = Math.min(dx === 0 ? Infinity : box.width / 2 / Math.abs(dx), dy === 0 ? Infinity : box.height / 2 / Math.abs(dy));
-  return [round1(cx + dx * scale), round1(cy + dy * scale)];
+  return { x: round1(cx + dx * scale), y: round1(cy + dy * scale) };
 }
 
 /** The part of segment a-b inside `rect` grown by `grow` px, as a parameter range, or null (Liang-Barsky). */
 function clip(a: Point, b: Point, rect: Rect, grow: number): readonly [number, number] | null {
-  const dx = b[0] - a[0], dy = b[1] - a[1];
+  const dx = b.x - a.x, dy = b.y - a.y;
   let low = 0, high = 1;
   const sides: readonly (readonly [number, number])[] = [
-    [-dx, a[0] - (rect.x - grow)], [dx, rect.x + rect.width + grow - a[0]],
-    [-dy, a[1] - (rect.y - grow)], [dy, rect.y + rect.height + grow - a[1]],
+    [-dx, a.x - (rect.x - grow)], [dx, rect.x + rect.width + grow - a.x],
+    [-dy, a.y - (rect.y - grow)], [dy, rect.y + rect.height + grow - a.y],
   ];
   for (const [p, q] of sides) {
     if (p === 0) { if (q < 0) return null; continue; }
@@ -172,25 +121,19 @@ function clip(a: Point, b: Point, rect: Rect, grow: number): readonly [number, n
 /** Segment a-b passes through the inside of `rect`; touching or running along its border does not count. */
 function enters(a: Point, b: Point, rect: Rect): boolean {
   const range = clip(a, b, rect, -0.5);
-  return range !== null && (range[1] - range[0]) * Math.hypot(b[0] - a[0], b[1] - a[1]) > 0.01;
+  return range !== null && (range[1] - range[0]) * distance(a, b) > 0.01;
 }
 
-/** Segment a-b touches `rect`, its border included. */
-const touchesRect = (a: Point, b: Point, rect: Rect) => clip(a, b, rect, 0) !== null;
-
-const overlaps = (a: Rect, b: Rect) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-const touchesBox = (a: Rect, b: Rect) => a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height;
-
-const distance = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
 /** The corners of `box`, each `DETOUR_GAP` px outside it on both axes. */
 const corners = (box: Rect): readonly Point[] => [
-  [box.x - DETOUR_GAP, box.y - DETOUR_GAP], [box.x + box.width + DETOUR_GAP, box.y - DETOUR_GAP],
-  [box.x - DETOUR_GAP, box.y + box.height + DETOUR_GAP], [box.x + box.width + DETOUR_GAP, box.y + box.height + DETOUR_GAP],
+  { x: box.x - DETOUR_GAP, y: box.y - DETOUR_GAP }, { x: box.x + box.width + DETOUR_GAP, y: box.y - DETOUR_GAP },
+  { x: box.x - DETOUR_GAP, y: box.y + box.height + DETOUR_GAP }, { x: box.x + box.width + DETOUR_GAP, y: box.y + box.height + DETOUR_GAP },
 ];
 
 /** `point` lies inside `box`, more than 0.5 px from its border. */
-const inside = (point: Point, box: Rect) => point[0] > box.x + 0.5 && point[0] < box.x + box.width - 0.5 && point[1] > box.y + 0.5 && point[1] < box.y + box.height - 0.5;
+const inside = (point: Point, box: Rect) => point.x > box.x + 0.5 && point.x < box.x + box.width - 0.5 && point.y > box.y + 0.5 && point.y < box.y + box.height - 0.5;
 
 /**
  * The shortest path from `from` to `to` over the corners of every obstacle grown by `DETOUR_GAP`, where each step goes
@@ -218,7 +161,7 @@ function shortestDetour(from: Point, to: Point, obstacles: readonly Rect[]): Poi
   return path;
 }
 
-/** Replaces each straight segment that goes through an obstacle with its shortest detour; a segment with no detour stays, and the check reports it. */
+/** Replaces each straight segment that goes through an obstacle with its shortest detour; a segment with no detour stays. */
 function detour(points: readonly Point[], obstacles: readonly Rect[]): Point[] {
   return points.flatMap((point, index) => {
     const next = points[index + 1];
@@ -231,7 +174,7 @@ function detour(points: readonly Point[], obstacles: readonly Rect[]): Point[] {
 function withoutRepeats(points: readonly Point[]): Point[] {
   const route: Point[] = [];
   for (const point of points) {
-    const seen = route.findIndex(item => item[0] === point[0] && item[1] === point[1]);
+    const seen = route.findIndex(item => item.x === point.x && item.y === point.y);
     if (seen >= 0) route.length = seen;
     route.push(point);
   }
@@ -241,7 +184,7 @@ function withoutRepeats(points: readonly Point[]): Point[] {
 /** The point `length` px from `from` toward `to`, at most a quarter of the way. */
 function toward(from: Point, to: Point, length: number): Point {
   const share = Math.min(length / Math.max(distance(from, to), 0.01), 0.25);
-  return [round1(from[0] + (to[0] - from[0]) * share), round1(from[1] + (to[1] - from[1]) * share)];
+  return { x: round1(from.x + (to.x - from.x) * share), y: round1(from.y + (to.y - from.y) * share) };
 }
 
 /**
@@ -252,8 +195,8 @@ function toward(from: Point, to: Point, length: number): Point {
 function tighten(points: readonly Point[], obstacles: readonly Rect[]): Point[] {
   let route = [...points];
   for (let round = 0, length = 8; round < 6; round++, length /= 2) {
-    const cuts = (index: number) => index > 0 && index < route.length - 1 && pairs([middle(route[index - 1]!, route[index]!),
-      ...quadratic(middle(route[index - 1]!, route[index]!), route[index]!, middle(route[index]!, route[index + 1]!))]).some(([a, b]) => obstacles.some(box => enters(a, b, box)));
+    const cuts = (index: number) => index > 0 && index < route.length - 1
+      && pairs(routeGeometry(route.slice(index - 1, index + 2)).slice(1, -1)).some(([a, b]) => obstacles.some(box => enters(a, b, box)));
     if (!route.some((_, index) => cuts(index))) break;
     route = route.flatMap((point, index) => cuts(index) ? [toward(point, route[index - 1]!, length), point, toward(point, route[index + 1]!, length)] : [point]);
   }
@@ -262,16 +205,15 @@ function tighten(points: readonly Point[], obstacles: readonly Rect[]): Point[] 
 
 /**
  * Repairs a route so that the line `routePath` draws goes through none of `obstacles`: the shortest corner detour for
- * each straight segment that goes through one, then tighter curves, with no repeated point. The ends stay. A route
- * that still goes through a box stays so, and `sceneFindings` reports it.
+ * each straight segment that goes through one, then tighter curves, with no repeated point. The ends stay.
  */
 export function repairRoute(points: readonly Point[], obstacles: readonly Rect[]): Point[] {
   return withoutRepeats(tighten(detour(points, obstacles), obstacles));
 }
 
-/** The bounding box of everything that a scene draws: its boxes, its route points and its label boxes. The canvas, its Fit and `sceneExtent` read it. */
-export function sceneBounds(scene: Pick<PlacedScene, 'boxes' | 'routes' | 'labels'>): Rect {
-  const rects: Rect[] = [...scene.boxes, ...scene.labels, ...scene.routes.flatMap(route => route.points.map(([x, y]) => ({ x, y, width: 0, height: 0 })))];
+/** The bounding box of everything that a scene draws: its boxes, its route points and its label boxes. */
+function sceneBounds(scene: Pick<PlacedScene, 'boxes' | 'routes' | 'labels'>): Rect {
+  const rects: Rect[] = [...scene.boxes, ...scene.labels, ...scene.routes.flatMap(route => route.points.map(point => ({ ...point, width: 0, height: 0 })))];
   if (rects.length === 0) return { x: 0, y: 0, width: 0, height: 0 };
   const left = Math.min(...rects.map(rect => rect.x)), top = Math.min(...rects.map(rect => rect.y));
   return { x: left, y: top, width: Math.max(...rects.map(rect => rect.x + rect.width)) - left, height: Math.max(...rects.map(rect => rect.y + rect.height)) - top };
@@ -307,86 +249,12 @@ export function placeLayered(input: LayeredGraph, repair = true): PlacedScene {
     return { id: node.id, parent: null, x: round1(x - node.width / 2), y: round1(y - node.height / 2), width: node.width, height: node.height, kind: node.kind };
   });
   const routes = input.edges.map(({ weight: _weight, ...edge }): SceneRoute => {
-    const placed = (graph.edge(edge.source, edge.target, edge.id) as { points: readonly { x: number; y: number }[] }).points.map(({ x, y }): Point => [round1(x), round1(y)]);
+    const placed = (graph.edge(edge.source, edge.target, edge.id) as { points: readonly { x: number; y: number }[] }).points.map(({ x, y }): Point => ({ x: round1(x), y: round1(y) }));
     const obstacles = boxes.filter(box => box.id !== edge.source && box.id !== edge.target);
     return { ...edge, points: repair ? repairRoute(placed, obstacles) : placed };
   });
   return { boxes, routes, labels: [], extent: sceneExtent(boxes, routes, input.margin) };
 }
-
-export type SceneFinding =
-  | { readonly kind: 'overlap'; readonly ids: readonly [string, string] }
-  | { readonly kind: 'route-through-box'; readonly ids: readonly [string, string] }
-  | { readonly kind: 'route-end'; readonly ids: readonly [string, string] }
-  | { readonly kind: 'label'; readonly ids: readonly [string, string] }
-  | { readonly kind: 'first-rank'; readonly ids: readonly string[] };
-
-/** The first view of the scene: the canvas size and the viewport that the shell sets on it. */
-export interface SceneView {
-  readonly canvas: { readonly width: number; readonly height: number };
-  readonly viewport: { readonly x: number; readonly y: number; readonly zoom: number };
-}
-
-/** How far `point` is from the border of `box`, inside or outside. */
-function borderDistance(point: Point, box: Rect): number {
-  const [x, y] = point;
-  const dx = Math.max(box.x - x, 0, x - box.x - box.width);
-  const dy = Math.max(box.y - y, 0, y - box.y - box.height);
-  if (dx > 0 || dy > 0) return Math.hypot(dx, dy);
-  return Math.min(x - box.x, box.x + box.width - x, y - box.y, box.y + box.height - y);
-}
-
-/**
- * The top-level boxes of the first rank: the boxes whose top is above the bottom of the topmost box. In a dagre
- * rank the boxes share one centre, so the tallest box of the first rank is the topmost box and no later box starts above its bottom.
- */
-function firstRank(boxes: readonly SceneBox[]): SceneBox[] {
-  const top = boxes.filter(box => box.parent === null);
-  if (top.length === 0) return [];
-  const topmost = top.reduce((best, box) => box.y < best.y ? box : best);
-  return top.filter(box => box.y < topmost.y + topmost.height);
-}
-
-/**
- * The geometry check of a scene, on the line that `routePath` draws. It reports sibling boxes that overlap, a route
- * that goes through a box that is not an end or the ancestor of an end, a route end more than 1 px from its box border, a label box that touches a box or
- * another route, and, with `view`, a first view that cuts the first rank at the top or the bottom or shows none of its boxes whole.
- */
-export function sceneFindings(scene: PlacedScene, view: SceneView | null = null): SceneFinding[] {
-  const findings: SceneFinding[] = [];
-  const byId = new Map(scene.boxes.map(box => [box.id, box]));
-  for (const [index, a] of scene.boxes.entries()) {
-    for (const b of scene.boxes.slice(index + 1)) if (a.parent === b.parent && overlaps(a, b)) findings.push({ kind: 'overlap', ids: [a.id, b.id] });
-  }
-  const lineage = (id: string) => { const ids = new Set<string>(); for (let cursor: string | null = id; cursor !== null; cursor = byId.get(cursor)?.parent ?? null) ids.add(cursor); return ids; };
-  const drawn = new Map(scene.routes.map(route => [route.id, pairs(routeGeometry(route.points))]));
-  const segments = (route: SceneRoute) => drawn.get(route.id)!;
-  for (const route of scene.routes) {
-    const allowed = new Set([...lineage(route.source), ...lineage(route.target)]);
-    for (const box of scene.boxes) {
-      if (!allowed.has(box.id) && segments(route).some(([a, b]) => enters(a, b, box))) findings.push({ kind: 'route-through-box', ids: [route.id, box.id] });
-    }
-    if (borderDistance(route.points[0]!, byId.get(route.source)!) > 1) findings.push({ kind: 'route-end', ids: [route.id, route.source] });
-    if (borderDistance(route.points[route.points.length - 1]!, byId.get(route.target)!) > 1) findings.push({ kind: 'route-end', ids: [route.id, route.target] });
-  }
-  for (const label of scene.labels) {
-    for (const box of scene.boxes) if (touchesBox(label, box)) findings.push({ kind: 'label', ids: [label.text, box.id] });
-    for (const route of scene.routes) {
-      if (route.id !== label.route && segments(route).some(([a, b]) => touchesRect(a, b, label))) findings.push({ kind: 'label', ids: [label.text, route.id] });
-    }
-  }
-  if (view !== null) {
-    const { canvas, viewport } = view;
-    const shown = { x: -viewport.x / viewport.zoom, y: -viewport.y / viewport.zoom, width: canvas.width / viewport.zoom, height: canvas.height / viewport.zoom };
-    const rank = firstRank(scene.boxes);
-    const inside = (box: Rect) => box.x >= shown.x && box.y >= shown.y && box.x + box.width <= shown.x + shown.width && box.y + box.height <= shown.y + shown.height;
-    const top = Math.min(...rank.map(box => box.y)), bottom = Math.max(...rank.map(box => box.y + box.height));
-    if (rank.length > 0 && (top < shown.y || bottom > shown.y + shown.height || !rank.some(inside))) findings.push({ kind: 'first-rank', ids: rank.map(box => box.id) });
-  }
-  return findings;
-}
-
-/** SVG styling constants imported from theme palette to keep app/features zero-hex. */
 
 const escape = (value: string) => value.replace(/[&<>"]/gu, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char]!);
 

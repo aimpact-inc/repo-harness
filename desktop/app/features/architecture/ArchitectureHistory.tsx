@@ -1,4 +1,4 @@
-import { effect, Scroll, signal, Text, View } from "nsh";
+import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import type {
   ArchitectureHistory as HistoryPage,
   HistoryEdge,
@@ -23,10 +23,11 @@ import {
 import type { ArchitectureSelect, ArchitectureSelections } from "./ArchitectureMap";
 import { InspectorSectionHeading } from "./ArchitectureMapParts";
 import {
-  ArchitectureSceneCanvas,
+  ArchitectureDiagram,
   type SceneBoxVisual,
   type SceneLegendEntry,
-} from "./ArchitectureSceneCanvas";
+  type SceneMark,
+} from "./ArchitectureDiagram";
 import {
   fetchArchitecture,
   isAnsweredArchitectureRead,
@@ -240,11 +241,11 @@ function historyLegend(): SceneLegendEntry[] {
   ];
 }
 
-const MARK_SYMBOL: Readonly<Record<HistoryDiff, "+" | "−" | "~" | "•">> = {
-  added: "+",
-  removed: "−",
-  renamed: "~",
-  inside: "•",
+const DIFF_VIEW: Readonly<Record<HistoryDiff, { readonly tone: SceneBoxVisual["tone"]; readonly mark: SceneMark }>> = {
+  added: { tone: "success", mark: { tone: "success", label: "+" } },
+  removed: { tone: "error", mark: { tone: "danger", label: "−" } },
+  renamed: { tone: "change", mark: { tone: "change", label: "~" } },
+  inside: { tone: "info", mark: { tone: "info", label: "•" } },
 };
 
 const RELATION_BADGE: Readonly<Record<HistoryEdgeDiff, BadgeVariant>> = {
@@ -279,64 +280,39 @@ function MilestoneMap(props: {
   const focus = signal(false);
   const highlight = () => props.milestone.delta.baseRev !== null;
   const quiet = () => highlight() && focus();
-  const layout = () => layoutArchitectureMap(historyLayoutInput(props.shape, props.marks.edges));
-  const nodes = () => new Map(props.shape.input.nodes.map((node) => [node.id, node]));
-  const members = () => {
+  const layout = computed(() => layoutArchitectureMap(historyLayoutInput(props.shape, props.marks.edges)));
+  const nodes = computed(() => new Map(props.shape.input.nodes.map((node) => [node.id, node])));
+  const members = computed(() => {
     const count = new Map<string, number>();
     for (const node of props.shape.input.nodes) {
       if (node.parent !== null) count.set(node.parent, (count.get(node.parent) ?? 0) + 1);
     }
     return count;
-  };
+  });
 
   const boxView = (box: SceneBox): SceneBoxVisual => {
     const node = nodes().get(box.id)!;
     if (box.kind === "frame") {
       return {
-        role: "history-group",
-        selection: null,
+        role: "group",
         title: `${node.name} · ${members().get(node.id) ?? 0}`,
       };
     }
-    const diff = props.marks.nodes.get(node.id) ?? null;
+    const diff = props.marks.nodes.get(node.id);
     return {
-      role: "history-node",
-      selection: node.id,
+      role: "card",
+      selectable: true,
       title: node.name,
-      diffMark: diff ? MARK_SYMBOL[diff] : null,
-      renamedFrom: diff === "renamed" ? props.shape.renamed.get(node.id)!.from : null,
-      tone:
-        diff === "added"
-          ? "success"
-          : diff === "removed"
-            ? "error"
-            : diff === "renamed"
-              ? "change"
-              : diff === "inside"
-                ? "info"
-                : null,
+      detail: diff === "renamed" ? `← ${props.shape.renamed.get(node.id)!.from}` : null,
+      ...(diff === undefined ? {} : DIFF_VIEW[diff]),
       dimmed: quiet() && !props.marks.touched.has(node.id),
     };
   };
 
   return (
     <View testID="arch-history-stage" class="flex-1 flex-col gap-2 min-h-0">
-      <Card variant="muted" size="xs" class="flex-row items-center justify-between py-1.5">
-        <Text class="text-xs text-muted-foreground">
-          {captionOf(props.milestone, props.skipped)}
-        </Text>
-        <Toggle
-          testID="arch-history-focus"
-          size="sm"
-          variant="outline"
-          pressed={quiet()}
-          disabled={!highlight()}
-          onPressedChange={() => focus.update((v) => !v)}
-        >
-          {t("architecture.history.focus")}
-        </Toggle>
-      </Card>
-      <ArchitectureSceneCanvas
+      <Text class="px-1 text-xs text-muted-foreground">{captionOf(props.milestone, props.skipped)}</Text>
+      <ArchitectureDiagram
         sceneKey={`history:${props.milestone.rev}`}
         label={t("architecture.history.map")}
         scene={layout().scene}
@@ -344,6 +320,18 @@ function MilestoneMap(props: {
         selected={props.selected}
         onSelect={props.onSelect}
         legend={historyLegend()}
+        actions={
+          <Toggle
+            testID="arch-history-focus"
+            size="sm"
+            variant="outline"
+            pressed={quiet()}
+            disabled={!highlight()}
+            onPressedChange={() => focus.update((v) => !v)}
+          >
+            {t("architecture.history.focus")}
+          </Toggle>
+        }
       />
     </View>
   );

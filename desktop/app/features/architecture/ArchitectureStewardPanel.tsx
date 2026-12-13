@@ -1,13 +1,12 @@
 import { cleanup, effect, signal, Text, View } from "nsh";
 import { OperatorHost } from "repo-harness-native";
-import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import type {
   ArchitectureRepairViewV1,
   PublicArchitectureDriftFindingV1,
 } from "@rh/core/operator/architecture-steward";
 import { t } from "../../i18n";
-import { Badge, Button, Card, type BadgeVariant } from "../../ui";
-import { modulesLayerView, type MapLayerId } from "./architecture-map-layers";
+import { Badge, Button, Card, Separator, type BadgeVariant } from "../../ui";
+import type { MapLayerId } from "./architecture-map-layers";
 import {
   ARCHITECTURE_REPAIR_POLL_MS,
   dispatchArchitectureOarRepair,
@@ -24,42 +23,6 @@ export interface ArchitectureStewardFocus {
   readonly blastRadiusNodeIds: readonly string[];
 }
 
-interface DomainSummaryPill {
-  readonly domain: string;
-  readonly moduleCount: number;
-  readonly violationCount: number;
-  readonly firstModuleId: string;
-}
-
-function summarizeDomains(map: ArchitectureMapV1): readonly DomainSummaryPill[] {
-  const marks = modulesLayerView(map, "violations").marks;
-  const grouped = new Map<string, { count: number; violations: number; firstId: string }>();
-  for (const node of map.nodes) {
-    if (node.kind !== "capability") continue;
-    // The map decoder gives every capability a domain.
-    const dom = node.domain!;
-    const vCount = marks.get(node.id)?.count ?? 0;
-    const cur = grouped.get(dom);
-    if (!cur) {
-      grouped.set(dom, { count: 1, violations: vCount, firstId: node.id });
-    } else {
-      grouped.set(dom, {
-        count: cur.count + 1,
-        violations: cur.violations + vCount,
-        firstId: cur.firstId,
-      });
-    }
-  }
-  return [...grouped.entries()]
-    .sort(([a, av], [b, bv]) => bv.violations - av.violations || a.localeCompare(b))
-    .map(([domain, stats]) => ({
-      domain,
-      moduleCount: stats.count,
-      violationCount: stats.violations,
-      firstModuleId: stats.firstId,
-    }));
-}
-
 /** Failed repair reads back off 2.4s, 4.8s, 9.6s, 19.2s; the fifth failure marks the row failed. */
 const REPAIR_POLL_MAX_FAILED_READS = 5;
 
@@ -72,7 +35,6 @@ const LIGHT_VARIANT: Readonly<Record<"green" | "yellow" | "red", BadgeVariant>> 
 export function ArchitectureStewardPanel(props: {
   readonly repositoryId: string;
   readonly origin: string | null;
-  readonly map: ArchitectureMapV1;
   readonly refreshGeneration: number;
   readonly onFocusFinding: (focus: ArchitectureStewardFocus | null) => void;
   readonly onSwitchLayer: (layer: MapLayerId) => void;
@@ -223,77 +185,34 @@ export function ArchitectureStewardPanel(props: {
     void poll();
   };
 
-  const domains = () => summarizeDomains(props.map);
-
   return (
-    <Card testID="arch-steward-panel" size="xs" class="flex-col gap-2.5">
-      <View class="flex-row flex-wrap items-center justify-between gap-2">
-        <View class="flex-row flex-wrap items-center gap-2">
-          <If when={drift()}>
-            {(cur) => (
-              <View class="flex-row flex-wrap items-center gap-2">
-                <Badge variant={LIGHT_VARIANT[cur().light]}>
-                  {t(`architecture.steward.light.${cur().light}`)}
-                </Badge>
-                <Text class="text-sm font-semibold text-foreground">
-                  {t(`architecture.steward.headline.${cur().light}`)}
-                </Text>
-                <Text class="font-mono text-xs text-muted-foreground">
-                  {t("architecture.steward.scope", {
-                    files: cur().provenance.files_evaluated,
-                    blockers: cur().blockers.length,
-                    advisories: cur().advisories.length,
-                  })}
-                </Text>
-              </View>
-            )}
-          </If>
-          <If when={driftRead()?.state === "unavailable"}>
-            <Badge testID="arch-steward-unavailable" variant="outline">
-              {t("architecture.steward.light.unavailable")}
-            </Badge>
-          </If>
-        </View>
-
-        <If when={drift() && drift()!.active_intents.length > 0}>
-          <View class="flex-row flex-wrap items-center gap-1.5">
-            <Each of={drift()!.active_intents} key={(intent) => intent.id}>
-              {(intent) => (
-                <Badge variant="outline">
-                  {intent().title}
-                </Badge>
-              )}
-            </Each>
-          </View>
-        </If>
-      </View>
-
-      <View class="flex-row flex-wrap items-center gap-1.5">
-        <Each of={domains()} key={(d) => d.domain}>
-          {(d) => (
-            <Button
-              testID={`arch-steward-domain-${d().domain}`}
-              size="xs"
-              variant={d().violationCount > 0 ? "secondary" : "ghost"}
-              onPress={() => {
-                props.onSwitchBase("modules");
-                if (d().violationCount > 0) props.onSwitchLayer("violations");
-                props.onFocusFinding({
-                  findingId: `domain:${d().domain}`,
-                  visualLens: "topology",
-                  primaryNodeId: d().firstModuleId,
-                  focusNodeIds: [d().firstModuleId],
-                  blastRadiusNodeIds: [],
-                });
-              }}
-            >
-              {d().violationCount > 0
-                ? `${d().domain} (${d().moduleCount}) · ${d().violationCount}!`
-                : `${d().domain} (${d().moduleCount})`}
-            </Button>
+    <View testID="arch-steward-panel" class="gap-2.5">
+      <View class="flex-row flex-wrap items-center gap-2">
+        <If when={drift()}>
+          {(cur) => (
+            <Badge variant={LIGHT_VARIANT[cur().light]}>{t(`architecture.steward.light.${cur().light}`)}</Badge>
           )}
+        </If>
+        <If when={driftRead()?.state === "unavailable"}>
+          <Badge testID="arch-steward-unavailable" variant="outline">
+            {t("architecture.steward.light.unavailable")}
+          </Badge>
+        </If>
+        <Each of={drift()?.active_intents ?? []} key={(intent) => intent.id}>
+          {(intent) => <Badge variant="outline">{intent().title}</Badge>}
         </Each>
       </View>
+      <If when={drift()}>
+        {(cur) => (
+          <Text class="text-xs text-muted-foreground">
+            {t("architecture.steward.scope", {
+              files: cur().provenance.files_evaluated,
+              blockers: cur().blockers.length,
+              advisories: cur().advisories.length,
+            })}
+          </Text>
+        )}
+      </If>
 
       <If when={allFindings().length > 0}>
         <View class="flex-col gap-1.5">
@@ -308,44 +227,33 @@ export function ArchitectureStewardPanel(props: {
                   size="xs"
                   class="flex-col gap-2"
                 >
-                  <View class="flex-row flex-wrap items-center justify-between gap-2">
-                    <View class="flex-row flex-wrap items-center gap-1.5">
-                      <Badge variant={finding().severity === "error" || finding().severity === "critical" ? "destructive" : "warning"}>
-                        {finding().kind}
-                      </Badge>
-                      <Text class="text-xs font-medium text-foreground">
-                        {finding().human_summary}
-                      </Text>
-                      <If when={finding().diff_attribution.file}>
-                        {(file) => (
-                          <Text class="font-mono text-xs text-muted-foreground">
-                            {file()}
-                          </Text>
-                        )}
-                      </If>
-                    </View>
-
-                    <View class="flex-row items-center gap-1.5">
-                      <Button
-                        testID={`arch-drift-focus-${finding().id}`}
-                        size="xs"
-                        variant={isSelected() ? "secondary" : "outline"}
-                        onPress={() => selectFinding(finding())}
-                      >
-                        {isSelected() ? t("architecture.steward.unfocus") : t("architecture.steward.focus")}
-                      </Button>
-                      <Button
-                        testID={`arch-drift-repair-${finding().id}`}
-                        size="xs"
-                        variant="default"
-                        disabled={repair()?.state === "running"}
-                        onPress={() => void handleDispatchRepair(finding())}
-                      >
-                        {repair()?.state === "running"
-                          ? t("architecture.steward.repairRunning")
-                          : t("architecture.steward.askAgent")}
-                      </Button>
-                    </View>
+                  <Badge variant={finding().severity === "error" || finding().severity === "critical" ? "destructive" : "warning"}>
+                    {finding().kind}
+                  </Badge>
+                  <Text class="text-xs font-medium text-foreground">{finding().human_summary}</Text>
+                  <If when={finding().diff_attribution.file}>
+                    {(file) => <Text class="font-mono text-xs text-muted-foreground">{file()}</Text>}
+                  </If>
+                  <View class="flex-row flex-wrap items-center gap-1.5">
+                    <Button
+                      testID={`arch-drift-focus-${finding().id}`}
+                      size="xs"
+                      variant={isSelected() ? "secondary" : "outline"}
+                      onPress={() => selectFinding(finding())}
+                    >
+                      {isSelected() ? t("architecture.steward.unfocus") : t("architecture.steward.focus")}
+                    </Button>
+                    <Button
+                      testID={`arch-drift-repair-${finding().id}`}
+                      size="xs"
+                      variant="default"
+                      disabled={repair()?.state === "running"}
+                      onPress={() => void handleDispatchRepair(finding())}
+                    >
+                      {repair()?.state === "running"
+                        ? t("architecture.steward.repairRunning")
+                        : t("architecture.steward.askAgent")}
+                    </Button>
                   </View>
 
                   <If when={repair()}>
@@ -391,10 +299,9 @@ export function ArchitectureStewardPanel(props: {
       </If>
 
       <If when={dispatchError()}>
-        {(err) => (
-          <Text class="text-xs text-destructive">{err()}</Text>
-        )}
+        {(err) => <Text class="text-xs text-destructive">{err()}</Text>}
       </If>
-    </Card>
+      <Separator />
+    </View>
   );
 }

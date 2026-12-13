@@ -775,21 +775,23 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
     return c?.repositoryId === repoId() ? c.value : {};
   };
 
+  const provenance = () => (
+    <If when={provenanceText()}>
+      {(text) => (
+        <Text testID="arch-source-strip" class="flex-1 text-right font-mono text-xs text-muted-foreground line-clamp-1">
+          {text()}
+        </Text>
+      )}
+    </If>
+  );
+
   return (
     <View testID="architecture-workspace" class="flex-1 flex-col gap-3 p-4 min-h-0">
-      <If when={provenanceText()}>
-        {(text) => (
-          <View testID="arch-source-strip" class="flex-row items-center justify-between px-1">
-            <Text class="font-mono text-xs text-muted-foreground">{text()}</Text>
-          </View>
-        )}
-      </If>
-
       <If
         when={!drawerOpen()}
         else={
           <View class="flex-1 flex-col gap-3 min-h-0">
-            <View class="flex-row items-center">
+            <View class="flex-row items-center gap-3">
               <Button
                 testID="arch-back-modules"
                 size="sm"
@@ -798,6 +800,7 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
               >
                 {t("architecture.back")}
               </Button>
+              {provenance()}
             </View>
             <View testID="arch-module-drawer" class="flex-1 flex-row gap-3 min-h-0">
               <View class="w-80 shrink-0 flex-col gap-3 min-h-0">
@@ -844,21 +847,24 @@ export function ArchitectureWorkspace(props: ArchitectureWorkspaceProps) {
         }
       >
         <View class="flex-1 flex-col gap-3 min-h-0">
-          <Tabs value={view()} onValueChange={(next) => view.set(next as ArchitectureView)}>
-            <TabsList testID="arch-view-tabs" variant="line" accessibilityLabel={t("architecture.views")} class="w-full">
-              <Each of={ARCHITECTURE_VIEWS} key={(item) => item}>
-                {(item) => {
-                  const cnt = () => activeCounts()[item()];
-                  const label = () => t(`architecture.view.${item()}` as OperatorMessageKey);
-                  return (
-                    <TabsTrigger testID={`arch-tab-${item()}`} value={item()}>
-                      {cnt() !== undefined ? `${label()} (${cnt()})` : label()}
-                    </TabsTrigger>
-                  );
-                }}
-              </Each>
-            </TabsList>
-          </Tabs>
+          <View class="flex-row items-center gap-3">
+            <Tabs value={view()} onValueChange={(next) => view.set(next as ArchitectureView)}>
+              <TabsList testID="arch-view-tabs" variant="line" accessibilityLabel={t("architecture.views")}>
+                <Each of={ARCHITECTURE_VIEWS} key={(item) => item}>
+                  {(item) => {
+                    const cnt = () => activeCounts()[item()];
+                    const label = () => t(`architecture.view.${item()}` as OperatorMessageKey);
+                    return (
+                      <TabsTrigger testID={`arch-tab-${item()}`} value={item()}>
+                        {cnt() !== undefined ? `${label()} (${cnt()})` : label()}
+                      </TabsTrigger>
+                    );
+                  }}
+                </Each>
+              </TabsList>
+            </Tabs>
+            {provenance()}
+          </View>
 
           <If when={view() === "history"}>
             <ArchitectureHistory

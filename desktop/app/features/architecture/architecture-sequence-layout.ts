@@ -10,8 +10,9 @@
 // computes positions only and adds no fact to the map.
 
 import type { ArchitectureMapFlowOutcomeV1, ArchitectureMapFlowStepV1, ArchitectureMapFlowV1 } from '@rh/core/operator/architecture-map';
+import type { Point } from 'nsh';
 import type { RuntimePlacement } from './architecture-runtime';
-import { labelAt, sceneExtent, textWidth, type PlacedScene, type Point, type SceneBox, type SceneLabel, type SceneRoute } from './architecture-scene';
+import { labelAt, sceneExtent, textWidth, type PlacedScene, type SceneBox, type SceneLabel, type SceneRoute } from './architecture-scene';
 
 const MARGIN = 16;
 const PROCESS_TITLE = 24;
@@ -198,11 +199,11 @@ export function layoutSequence(flow: Required, placement: (nodeId: string) => Ru
     const self = from === to;
     const side = to > from ? 0.5 : -0.5;
     const points: Point[] = self
-      ? [[from + 0.5, at - 8], [from + SELF_LOOP, at - 8], [from + SELF_LOOP, at + 8], [from + 0.5, at + 8]]
-      : [[from + side, at], [to - side, at]];
+      ? [{ x: from + 0.5, y: at - 8 }, { x: from + SELF_LOOP, y: at - 8 }, { x: from + SELF_LOOP, y: at + 8 }, { x: from + 0.5, y: at + 8 }]
+      : [{ x: from + side, y: at }, { x: to - side, y: at }];
     // A label sits in the gap next to the sender, so it crosses no other lifeline.
-    const centre: Point = self ? [from + SELF_LOOP + TEXT_PAD + textWidth(label, 'label') / 2, at]
-      : [(from + (to > from ? from + gaps[column.get(step.from)!]! : from - gaps[column.get(step.from)! - 1]!)) / 2, at - LABEL_LIFT - LABEL_HEIGHT / 2];
+    const centre: Point = self ? { x: from + SELF_LOOP + TEXT_PAD + textWidth(label, 'label') / 2, y: at }
+      : { x: (from + (to > from ? from + gaps[column.get(step.from)!]! : from - gaps[column.get(step.from)! - 1]!)) / 2, y: at - LABEL_LIFT - LABEL_HEIGHT / 2 };
     routes.push({ id, source: `lifeline:${step.from}`, target: `lifeline:${step.to}`, points, arrows: { start: false, end: true },
       kind: tone === null ? 'message' : `message-${tone}`, dashed: false, width: 1.5 });
     labels.push(labelAt(label, centre, id));

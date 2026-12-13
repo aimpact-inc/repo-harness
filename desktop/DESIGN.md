@@ -128,18 +128,19 @@ The environment chat (G40) is a right-side `Sheet` (`w-96`), not a page. An `Age
 | Chat turn running, abort and recheck | The view polls every second while a turn or its recheck runs; turns, tool lines and badges re-render at once; Abort shows only while a turn runs | Identical |
 | Chat refusal | `Alert` `destructive` above the input, instant appearance; the message stays in the input | Identical |
 
-### Architecture map motion inventory (`app/features/architecture/`: `ArchitectureMap`, `ArchitectureMapParts`, `ArchitectureSceneCanvas`, `ModuleGraph`; #4110 b1a)
+### Architecture map motion inventory (`app/features/architecture/`: `ArchitectureMap`, `ArchitectureMapParts`, `ArchitectureDiagram`, `ModuleGraph`; #4110 b1a)
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
 | Base map switch (modules, layers) | `TabsList` `default`: the `nsh/base` indicator slides to the chosen base map; `TabsTrigger` `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
-| Layer bar, export buttons, zoom buttons, module graph links and groups | `Button` `motion.press` and `motion.color`; the chosen one swaps `ghost` for `secondary` | Scale clamps to `1`, no transition |
+| Layer bar, export buttons, legend button, module graph links and groups | `Button` `motion.press` and `motion.color`; the chosen one swaps `ghost` for `secondary` | Scale clamps to `1`, no transition |
 | Pull request picker | `Select` `motion.popup` fade and scale | `motion-reduce:transition-none` |
 | Pull request links | `Button` `link`: no hover change; the underline and the `link` color mark it | Identical |
 | Fix command copy | `Button` label swaps `Copy` → `Copied` (or `Copy failed`) for 1.8 s, the icon `copy` → `check` | Identical |
 | Map loading | `Spinner` turning beside its label | The spinner stops turning |
-| Map pan, wheel zoom, zoom buttons and fit | The canvas viewport redraws at once; no tween | Identical |
-| Node selection on a canvas | The canvas redraws the selection at once; the inspector swaps its content | Identical |
+| Map pan, zoom buttons and fit | `Diagram` of Dev UI moves the viewport at once; no tween. A resize keeps a view that the user moved | Identical |
+| Node selection on a canvas | `Diagram` lights the routes of the selection and dims the others at once; the inspector swaps its content | Identical |
+| Legend open and closed | The legend appears above its button at once; it starts closed | Identical |
 | Map refresh, layer and lens change | Instant re-render of the canvas marks and the inspector; the side summary keeps the layer it opened with (`LayerSummary`, as on main) | Identical |
 
 ### Docs motion inventory (`app/features/docs/`: `DocsPage`, `DocsMarkdown`)
@@ -197,7 +198,7 @@ Home is one `Scroll`: the greeting, one summary card with three rows (environmen
 
 Covers `ArchitectureWorkspace`, `ArchitectureHistory`, `ArchitectureLayers`, `ArchitectureModules` and `ArchitectureSequence`, and the app components `CommandLine`, `CopyButton` and `ExternalLink`. The scene canvases, the map and its parts belong to batch b1a.
 
-The page has two views: the map and the history. The map switches between the module and the layer base maps; the layer bar on the module base map holds the five layers (today's changes, violations and drift, PR impact, test coverage, decisions). The decision layer adds the refactor decisions under its summary in the inspector. The module drawer (`#architecture/<capability>`) holds the module list, the module facts and one-hop graph, and the sequence base map of the module's flows.
+The page has two views: the map and the history. The map switches between the module and the layer base maps; the layer bar on the module base map holds the five layers (today's changes, violations and drift, PR impact, test coverage, decisions). One header row holds the view tabs and the source of the data; one toolbar row holds the base map and the layers. The inspector keeps one width and holds, from the top, the contract check (`ArchitectureStewardPanel`), the selection and the summary of the layer. A card shows its name, its lines and the value of the active layer only; without a selection, the cards that the layer does not mark are dimmed. The decision layer adds the refactor decisions under its summary in the inspector. The module drawer (`#architecture/<capability>`) holds the module list, the module facts and one-hop graph, and the sequence base map of the module's flows.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|

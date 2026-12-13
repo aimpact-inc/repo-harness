@@ -24,14 +24,10 @@ import { decodeAttention, selectNew } from "./desktop/attention";
 import { formatDiagnosticsText } from "./desktop/StartupErrorView";
 import type { ArchitectureSelect } from "./features/architecture/ArchitectureMap";
 import { historyShape } from "./features/architecture/ArchitectureHistory";
-import {
-  hitTestScene,
-  type SceneBoxVisual,
-} from "./features/architecture/ArchitectureSceneCanvas";
 import { layoutLayers } from "./features/architecture/architecture-layers-layout";
 import { layoutArchitectureMap } from "./features/architecture/architecture-map-layout";
 import { layoutModules } from "./features/architecture/architecture-modules-layout";
-import { routePath, sceneSvg } from "./features/architecture/architecture-scene";
+import { sceneSvg } from "./features/architecture/architecture-scene";
 import { itemStage } from "./features/board/board-api";
 import { officeCard, officeCardRank, officeLit, officeRoom } from "./features/board/office-model";
 import {
@@ -1340,7 +1336,7 @@ describe("Batch 3C pure helpers", () => {
     expect(mini.length).toBeGreaterThan(0);
   });
 
-  test("architecture layout, sceneSvg, hitTestScene, and historyShape work end-to-end", () => {
+  test("architecture layout, sceneSvg and historyShape work end-to-end", () => {
     const modLayout = layoutModules(MIN_MAP);
     expect(modLayout.capabilities.length).toBe(2);
     expect(modLayout.scene.boxes.length).toBeGreaterThanOrEqual(2);
@@ -1355,33 +1351,6 @@ describe("Batch 3C pure helpers", () => {
     const svg = sceneSvg(mapLayout.scene, (box) => [box.id]);
     expect(svg).toContain("<svg");
     expect(svg).toContain("capability.core.a");
-
-    const d = routePath([
-      [0, 0],
-      [20, 0],
-      [20, 20],
-    ]);
-    expect(d).toContain("M0 0");
-
-    const visuals = new Map<string, SceneBoxVisual>(
-      modLayout.scene.boxes.map((b) => [
-        b.id,
-        {
-          role: "module",
-          selection: b.id.startsWith("capability.") ? b.id : null,
-          title: b.id,
-        },
-      ]),
-    );
-    const firstBox = modLayout.scene.boxes.find((b) => b.id === "capability.core.a")!;
-    const hit = hitTestScene(
-      modLayout.scene,
-      visuals,
-      () => null,
-      firstBox.x + 10,
-      firstBox.y + 10,
-    );
-    expect(hit).toBe("capability.core.a");
 
     const shape = historyShape([], {
       rev: COMMIT_B,
@@ -1514,8 +1483,17 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:arch-tab-map")).toBe(true);
     expect(app.shows("id:arch-tab-history")).toBe(true);
 
+    await app.press("id:arch-canvas-node-capability.core.operator");
+    expect(app.shows("id:arch-module-details")).toBe(true);
+    await app.press("id:arch-canvas-surface", { position: { x: 5, y: 5 } });
+    expect(app.shows("id:arch-module-details")).toBe(false);
+    expect(app.shows("id:arch-canvas-legend")).toBe(false);
+    await app.press("id:arch-legend-toggle");
+    expect(app.shows("id:arch-canvas-legend")).toBe(true);
+
     await app.press("id:arch-base-layers");
     expect(app.shows("id:arch-view-layers")).toBe(true);
+    expect(app.shows("id:arch-steward-panel")).toBe(true);
     await app.press("id:arch-base-modules");
     expect(app.shows("id:arch-view-modules")).toBe(true);
 

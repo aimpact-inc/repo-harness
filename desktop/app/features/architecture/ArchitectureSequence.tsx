@@ -1,4 +1,4 @@
-import { Scroll, Text, View, type JSX } from "nsh";
+import { computed, Scroll, Text, View, type JSX } from "nsh";
 import {
   flowSelectorKey,
   flowSteps,
@@ -20,14 +20,14 @@ import {
   nodeSize,
 } from "./ArchitectureMapParts";
 import {
-  ArchitectureSceneCanvas,
+  ArchitectureDiagram,
   type SceneBoxVisual,
   type SceneLegendEntry,
-} from "./ArchitectureSceneCanvas";
+} from "./ArchitectureDiagram";
 import { saveSceneSvg } from "./architecture-api";
 import { archctxCode, mapLayerView, type MapLayerId } from "./architecture-map-layers";
 import { runtimePlacement, type RuntimePlacement } from "./architecture-runtime";
-import type { SceneBox, SceneRoute } from "./architecture-scene";
+import type { SceneBox } from "./architecture-scene";
 import {
   fragmentTag,
   layoutSequence,
@@ -449,29 +449,26 @@ export function ArchitectureSequence(props: {
   const proven = () => proofsMap(props.map);
   const lit = () => litFlows(props.map, props.layer, reached(), proven());
   const flow = () => shownFlow(props.map, props.layer, reached(), proven(), props.flowId);
-  const layout = () => {
+  const layout = computed(() => {
     const f = flow();
     return f.applicability === "required"
       ? flowLayout(props.map, f, props.layer, props.pullRequest)
       : null;
-  };
+  });
+  const names = computed(() => new Map(props.map.nodes.map((node) => [node.id, node.name])));
   const selected = () => {
     const f = flow();
     return props.selection?.scope === f.id ? props.selection.id : null;
   };
-  const layerView = () => mapLayerView(props.map, props.layer, props.pullRequest);
+  const layerView = computed(() => mapLayerView(props.map, props.layer, props.pullRequest));
 
   const boxView = (box: SceneBox): SceneBoxVisual => {
-    const curLayout = layout()!;
-    const names = new Map(props.map.nodes.map((node) => [node.id, node.name]));
-    const part = curLayout.parts.get(box.id)!;
+    const part = layout()!.parts.get(box.id)!;
     if (part.kind === "participant") {
-      const node = props.map.nodes.find((entry) => entry.id === part.participant.node);
-      const name = node?.name ?? part.participant.node;
       return {
-        role: "header",
-        selection: box.id,
-        title: name,
+        role: "card",
+        selectable: true,
+        title: names().get(part.participant.node) ?? part.participant.node,
         mark: layerView().marks.get(part.participant.node) ?? null,
         dimmed: layerView().available && !layerView().lit.has(part.participant.node),
       };
@@ -479,14 +476,12 @@ export function ArchitectureSequence(props: {
     if (part.kind === "process") {
       return {
         role: "process",
-        selection: null,
-        title: boxTitle(part.placement, names),
+        title: boxTitle(part.placement, names()),
       };
     }
     if (part.kind === "fragment") {
       return {
         role: "fragment",
-        selection: null,
         title: `${fragmentTag(part.index)} ${part.outcome.label}`,
         tone: part.outcome.kind,
         dashed: true,
@@ -495,12 +490,11 @@ export function ArchitectureSequence(props: {
     if (part.kind === "terminal") {
       return {
         role: "terminal",
-        selection: null,
         title: part.outcome.terminal.label,
         tone: part.outcome.kind,
       };
     }
-    return { role: "lifeline", selection: null, title: "" };
+    return { role: "lifeline", title: "" };
   };
 
   const emphasis = () => {
@@ -528,8 +522,6 @@ export function ArchitectureSequence(props: {
     return part?.kind === "participant" ? part.participant.node : null;
   };
 
-  const namesMap = () => new Map(props.map.nodes.map((entry) => [entry.id, entry.name]));
-
   return (
     <View testID="arch-view-sequence" class="flex-1 flex-row gap-3 min-h-0">
       <If
@@ -544,14 +536,14 @@ export function ArchitectureSequence(props: {
           </View>
         }
       >
-        <ArchitectureSceneCanvas
+        <ArchitectureDiagram
           sceneKey={`seq:${props.map.commit}:${flow().id}`}
           label={t("architecture.sequence.label")}
           scene={layout()!.scene}
           view={boxView}
           selected={selected()}
           emphasis={emphasis()}
-          routeSelection={(route: SceneRoute) => route.id}
+          selectableRoutes
           onSelect={(id) => props.onSelect(flow().id, id)}
           legend={sequenceLegend()}
         />
@@ -606,7 +598,7 @@ export function ArchitectureSequence(props: {
                     >
                       <Text class="text-sm text-foreground">
                         {t("architecture.sequence.runsIn", {
-                          place: placementText(runtimePlacement(props.map)(nodeId()), namesMap()),
+                          place: placementText(runtimePlacement(props.map)(nodeId()), names()),
                         })}
                       </Text>
                     </NodeDetails>

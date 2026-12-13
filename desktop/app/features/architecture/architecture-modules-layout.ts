@@ -7,12 +7,13 @@
 // capability's components, processes and namespaces are not on this map. This
 // module adds no fact to the map.
 
+import type { Point } from 'nsh';
 import type { ArchitectureMapNodeV1, ArchitectureMapV1 } from '@rh/core/operator/architecture-map';
 import { capabilityOwners } from './architecture-map-layers';
-import { borderPoint, placeLayered, repairRoute, sceneExtent, type PlacedScene, type Point, type SceneBox, type SceneRoute } from './architecture-scene';
+import { borderPoint, placeLayered, repairRoute, sceneExtent, type PlacedScene, type SceneBox, type SceneRoute } from './architecture-scene';
 
 const MODULE_BOX_WIDTH = 200;
-const MODULE_BOX_HEIGHT = 64;
+const MODULE_BOX_HEIGHT = 48;
 const MODULE_GAP = 8;
 const DOMAIN_PADDING = 12;
 const DOMAIN_HEADER = 30;
@@ -112,7 +113,7 @@ export function layoutModules(map: ArchitectureMapV1): ModulesLayout {
   }
   const top = [...placed.boxes, ...outside];
   const byId = new Map(top.map(box => [box.id, box]));
-  const centre = (box: SceneBox): Point => [box.x + box.width / 2, box.y + box.height / 2];
+  const centre = (box: SceneBox): Point => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
   // An external route runs straight between the facing borders and takes the shortest detour round each box in its way.
   const externalRoutes = [...externalPairs].map((key): SceneRoute => {
     const [source, target] = key.split('\n') as [string, string];

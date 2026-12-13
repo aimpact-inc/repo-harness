@@ -116,7 +116,7 @@ export function layoutLayers(map: Pick<ArchitectureMapV1, 'nodes' | 'relations' 
         const [from, to] = side === 'right' ? [mine, theirs] : [theirs, mine];
         const route: SceneRoute = {
           id: `lane:${group.source}->${group.target}:${group.dashed ? 'runtime' : 'code'}`, source: group.source, target: group.target,
-          points: [[edge, from], [x, from], [x, to], [edge, to]], arrows: { start: false, end: true }, kind: 'lane', dashed: group.dashed, width: 1.5,
+          points: [{ x: edge, y: from }, { x, y: from }, { x, y: to }, { x: edge, y: to }], arrows: { start: false, end: true }, kind: 'lane', dashed: group.dashed, width: 1.5,
         };
         return { ...group, side, route };
       });
