@@ -14,65 +14,6 @@ import { t, type OperatorMessageKey } from "../../i18n";
 import { Alert, AlertDescription, Badge, Button, Card } from "../../ui";
 import { impactLines, impactTargets, type MapLayerId } from "./architecture-map-layers";
 
-/** Zoom of the first view: a 13 px title shows at 11 px. */
-const MAP_READABLE_ZOOM = 0.85;
-/** 24 px on each side of the content; 120 px at the bottom keeps the legend and zoom controls off it. */
-const VIEW_MARGIN = 24;
-const VIEW_BOTTOM = 120;
-
-export interface Rect {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-export interface SceneViewport {
-  readonly x: number;
-  readonly y: number;
-  readonly zoom: number;
-}
-
-/** Bounding box of every box in a layout. */
-export function contentBox(boxes: readonly Rect[]): Rect {
-  if (boxes.length === 0) return { x: 0, y: 0, width: 1, height: 1 };
-  const left = Math.min(...boxes.map((box) => box.x));
-  const top = Math.min(...boxes.map((box) => box.y));
-  return {
-    x: left,
-    y: top,
-    width: Math.max(1, Math.max(...boxes.map((box) => box.x + box.width)) - left),
-    height: Math.max(1, Math.max(...boxes.map((box) => box.y + box.height)) - top),
-  };
-}
-
-/**
- * First viewport of a base map: content that fits at a readable zoom is centred (at most 100%),
- * otherwise opens at `MAP_READABLE_ZOOM` aligned to top-left with `VIEW_MARGIN`.
- */
-export function firstViewport(
-  content: Rect,
-  canvas: { readonly width: number; readonly height: number },
-): SceneViewport {
-  const fit = Math.min(
-    (canvas.width - 2 * VIEW_MARGIN) / Math.max(1, content.width),
-    (canvas.height - VIEW_MARGIN - VIEW_BOTTOM) / Math.max(1, content.height),
-  );
-  if (!(canvas.width > 0) || !(canvas.height > 0) || fit < MAP_READABLE_ZOOM) {
-    return {
-      x: VIEW_MARGIN - content.x * MAP_READABLE_ZOOM,
-      y: VIEW_MARGIN - content.y * MAP_READABLE_ZOOM,
-      zoom: MAP_READABLE_ZOOM,
-    };
-  }
-  const zoom = Math.min(fit, 1);
-  return {
-    x: (canvas.width - content.width * zoom) / 2 - content.x * zoom,
-    y: VIEW_MARGIN + (canvas.height - VIEW_MARGIN - VIEW_BOTTOM - content.height * zoom) / 2 - content.y * zoom,
-    zoom,
-  };
-}
-
 export type CountUnit = "file" | "commit" | "node" | "relation" | "decision" | "module";
 
 export function counted(count: number, unit: CountUnit, atLeast = false): string {

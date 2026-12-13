@@ -15,7 +15,6 @@ import {
   Button,
   Card,
   Select,
-  Separator,
   Spinner,
   Tabs,
   TabsList,
@@ -704,7 +703,7 @@ export function ArchitectureMap(props: {
             props.capability === undefined
               ? m()
               : { ...m(), flows: m().flows.filter((entry) => entry.capability === props.capability) };
-          const sidePanel = (
+          const side = (
             <View class="gap-2">
               <MapGaps map={m()} />
               <LayerSummary
@@ -717,111 +716,96 @@ export function ArchitectureMap(props: {
               <If when={layer() === "decisions" ? props.decisions : undefined}>
                 {(decisions) => decisions()()}
               </If>
-              <Separator />
             </View>
+          );
+          // One element for both base maps: a running repair and the chosen finding survive a switch.
+          const steward = (
+            <ArchitectureStewardPanel
+              repositoryId={props.repositoryId}
+              origin={props.origin}
+              refreshGeneration={props.refreshGeneration}
+              onFocusFinding={(focus) => {
+                if (focus?.primaryNodeId) {
+                  const targetView = focus.visualLens === "layers" ? "layers" : "modules";
+                  props.select({ view: targetView, scope: "", id: focus.primaryNodeId });
+                }
+              }}
+              onSwitchLayer={(nextLayer) => layer.set(nextLayer)}
+              onSwitchBase={(nextBase) => base.set(nextBase)}
+              onOpenModuleSequence={(moduleId) => props.onModule(moduleId)}
+            />
           );
 
           return (
             <View class="flex-1 flex-col gap-3 min-h-0">
-              <If when={props.capability === undefined}>
-                <ArchitectureStewardPanel
-                  repositoryId={props.repositoryId}
-                  origin={props.origin}
+              <View testID="arch-toolbar" class="flex-row flex-wrap items-center gap-3">
+                <If when={props.capability === undefined}>
+                  <Tabs value={base()} onValueChange={(next) => base.set(next as MapBase)}>
+                    <TabsList testID="arch-base-tabs" accessibilityLabel={t("architecture.base")}>
+                      <Each of={MAP_BASES} key={(item) => item}>
+                        {(item) => (
+                          <TabsTrigger testID={`arch-base-${item()}`} value={item()}>
+                            {t(`architecture.base.${item()}` as OperatorMessageKey)}
+                          </TabsTrigger>
+                        )}
+                      </Each>
+                    </TabsList>
+                  </Tabs>
+                </If>
+                <If when={activeView() !== "layers"}>
+                  <LayerBar
+                    map={m()}
+                    layer={layer()}
+                    pullRequest={pullRequest()}
+                    onLayer={(nextLayer) => layer.set(nextLayer)}
+                  />
+                </If>
+                <If when={activeView() === "sequence"}>
+                  <SequenceLensTools
+                    map={flowsMap()}
+                    layer={layer()}
+                    pullRequest={pullRequest()}
+                    flowId={flow()}
+                  />
+                </If>
+              </View>
+
+              <If when={activeView() === "modules"}>
+                <ArchitectureModules
                   map={m()}
-                  refreshGeneration={props.refreshGeneration}
-                  onFocusFinding={(focus) => {
-                    if (focus?.primaryNodeId) {
-                      const targetView = focus.visualLens === "layers" ? "layers" : "modules";
-                      props.select({ view: targetView, scope: "", id: focus.primaryNodeId });
-                    }
-                  }}
-                  onSwitchLayer={(nextLayer) => layer.set(nextLayer)}
-                  onSwitchBase={(nextBase) => base.set(nextBase)}
-                  onOpenModuleSequence={(moduleId) => props.onModule(moduleId)}
+                  layer={layer()}
+                  pullRequest={pullRequest()}
+                  selectedId={props.selections.modules?.id ?? null}
+                  onSelect={(id) => props.select({ view: "modules", scope: "", id })}
+                  lead={steward}
+                  side={side}
+                  onModule={props.onModule}
                 />
-                <Tabs value={base()} onValueChange={(next) => base.set(next as MapBase)}>
-                  <TabsList testID="arch-base-tabs" accessibilityLabel={t("architecture.base")}>
-                    <Each of={MAP_BASES} key={(item) => item}>
-                      {(item) => (
-                        <TabsTrigger testID={`arch-base-${item()}`} value={item()}>
-                          {t(`architecture.base.${item()}` as OperatorMessageKey)}
-                        </TabsTrigger>
-                      )}
-                    </Each>
-                  </TabsList>
-                </Tabs>
               </If>
 
-              <If
-                when={activeView() === "layers"}
-                else={
-                  <View class="flex-1 flex-col gap-3 min-h-0">
-                    <Card size="xs" class="flex-row flex-wrap items-center justify-between">
-                      <View class="flex-row flex-wrap items-center gap-2">
-                        <Text class="text-xs font-semibold text-muted-foreground">
-                          {t("architecture.layers")}
-                        </Text>
-                        <LayerBar
-                          map={m()}
-                          layer={layer()}
-                          pullRequest={pullRequest()}
-                          onLayer={(nextLayer) => layer.set(nextLayer)}
-                        />
-                      </View>
-                      <If
-                        when={activeView() === "sequence"}
-                        else={
-                          <Text class="text-xs text-muted-foreground">
-                            {t("architecture.lens.hint")}
-                          </Text>
-                        }
-                      >
-                        <SequenceLensTools
-                          map={flowsMap()}
-                          layer={layer()}
-                          pullRequest={pullRequest()}
-                          flowId={flow()}
-                        />
-                      </If>
-                    </Card>
-
-                    <If when={activeView() === "modules"}>
-                      <ArchitectureModules
-                        map={m()}
-                        layer={layer()}
-                        pullRequest={pullRequest()}
-                        selectedId={props.selections.modules?.id ?? null}
-                        onSelect={(id) => props.select({ view: "modules", scope: "", id })}
-                        side={sidePanel}
-                        onModule={props.onModule}
-                      />
-                    </If>
-
-                    <If when={activeView() === "sequence"}>
-                      <ArchitectureSequence
-                        map={flowsMap()}
-                        layer={layer()}
-                        pullRequest={pullRequest()}
-                        flowId={flow()}
-                        onFlow={(id) => {
-                          flow.set(id);
-                          props.select({ view: "sequence", scope: "", id: null });
-                        }}
-                        selection={props.selections.sequence ?? null}
-                        onSelect={(flowId, id) =>
-                          props.select({ view: "sequence", scope: flowId, id })
-                        }
-                        side={sidePanel}
-                        onModule={props.onModule}
-                      />
-                    </If>
-                  </View>
-                }
-              >
+              <If when={activeView() === "layers"}>
                 <ArchitectureLayers
                   map={m()}
                   selectedId={props.selections.layers?.id ?? null}
                   onSelect={(id) => props.select({ view: "layers", scope: "", id })}
+                  lead={steward}
+                />
+              </If>
+
+              <If when={activeView() === "sequence"}>
+                <ArchitectureSequence
+                  map={flowsMap()}
+                  layer={layer()}
+                  pullRequest={pullRequest()}
+                  flowId={flow()}
+                  onFlow={(id) => {
+                    flow.set(id);
+                    props.select({ view: "sequence", scope: "", id: null });
+                  }}
+                  selection={props.selections.sequence ?? null}
+                  onSelect={(flowId, id) => props.select({ view: "sequence", scope: flowId, id })}
+                  side={side}
+                  onModule={props.onModule}
                 />
               </If>
             </View>

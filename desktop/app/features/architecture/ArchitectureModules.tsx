@@ -1,7 +1,7 @@
-import { Scroll, Text, View, type JSX } from "nsh";
+import { computed, Scroll, Text, View, type JSX } from "nsh";
 import { flowSteps, type ArchitectureMapNodeV1, type ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
-import { Badge, Button, Card } from "../../ui";
+import { Badge, Button, Card, Separator } from "../../ui";
 import {
   FixCommand,
   FactList,
@@ -12,11 +12,11 @@ import {
   counted,
 } from "./ArchitectureMapParts";
 import {
-  ArchitectureSceneCanvas,
-  type SceneBoxSlot,
+  ArchitectureDiagram,
   type SceneBoxVisual,
   type SceneLegendEntry,
-} from "./ArchitectureSceneCanvas";
+  type SceneMark,
+} from "./ArchitectureDiagram";
 import { compactLines } from "./architecture-layers-layout";
 import {
   archctxCode,
@@ -25,14 +25,13 @@ import {
   impactTargets,
   modulesLayerView,
   type MapLayerId,
-  type ModuleMark,
+  type ModulesLayerView,
 } from "./architecture-map-layers";
 import {
   domainId,
   layoutModules,
   markUndeclared,
   type ModulesLayout,
-  type UndeclaredEnd,
 } from "./architecture-modules-layout";
 import type { SceneBox } from "./architecture-scene";
 
@@ -40,91 +39,40 @@ type Direction = "in" | "out";
 type Neighbour = Direction | "both";
 
 const GLYPH: Readonly<Record<Neighbour, string>> = { in: "←", out: "→", both: "⇄" };
-const SLOT_LAYERS: readonly MapLayerId[] = ["changes", "violations", "pull_requests", "tests", "decisions"];
-type TestsEntry = Extract<ArchitectureMapV1["layers"]["tests"], { state: "ok" }>["capabilities"][number];
+/** Marks a module that archctx says depends on a changed module. */
+const DEPENDENT = "↳";
 
-interface Slot extends SceneBoxSlot {
-  readonly layer: MapLayerId;
-}
-
-interface ModuleSignals {
-  readonly changes: ModuleMark | undefined;
-  readonly violations: number;
-  readonly pullRequests: readonly number[];
-  readonly tests: TestsEntry | undefined;
-  readonly decisions: number;
-}
-
-function moduleSignals(map: ArchitectureMapV1): ReadonlyMap<string, ModuleSignals> {
-  const changes = modulesLayerView(map, "changes").marks;
-  const violations = modulesLayerView(map, "violations").marks;
-  const decisions = modulesLayerView(map, "decisions").marks;
-  const { pull_requests: pullRequests, tests } = map.layers;
-  const touching = (pullRequests.state === "ok" ? pullRequests.pull_requests : []).map((item) => ({
-    number: item.number,
-    marks: modulesLayerView(map, "pull_requests", item.number).marks,
-  }));
-  const results = new Map((tests.state === "ok" ? tests.capabilities : []).map((entry) => [entry.id, entry]));
+/** The value of the active layer on each card that it marks. */
+function cardMarks(map: ArchitectureMapV1, layer: MapLayerId, view: ModulesLayerView): ReadonlyMap<string, SceneMark> {
+  const { tests } = map.layers;
+  const results = new Map(tests.state === "ok" ? tests.capabilities.map((entry) => [entry.id, entry]) : []);
   return new Map(
-    map.nodes
-      .filter((node) => node.kind === "capability")
-      .map((node): [string, ModuleSignals] => [
-        node.id,
-        {
-          changes: changes.get(node.id),
-          violations: violations.get(node.id)?.count ?? 0,
-          pullRequests: touching
-            .filter((item) => item.marks.get(node.id)?.tone === "change")
-            .map((item) => item.number),
-          tests: results.get(node.id),
-          decisions: decisions.get(node.id)?.count ?? 0,
-        },
-      ]),
+    [...view.marks].map(([id, mark]): [string, SceneMark] => {
+      const result = layer === "tests" ? results.get(id) : undefined;
+      const label =
+        result !== undefined
+          ? result.failed > 0
+            ? `✕ ${result.failed}`
+            : mark.tone === "success"
+              ? `✓ ${result.passed}`
+              : `? ${result.no_result}`
+          : mark.count === null
+            ? DEPENDENT
+            : `${mark.count}${mark.atLeast ? "+" : ""}`;
+      return [id, { tone: mark.tone, label }];
+    }),
   );
 }
 
-function slotsOf(signals: ModuleSignals, activeLayer: MapLayerId): Slot[] {
-  const { changes, violations, pullRequests, tests, decisions } = signals;
-  const commits = changes?.count ?? 0;
-  const mark = changes?.atLeast ? "+" : "";
-  return [
-    {
-      layer: "changes",
-      active: activeLayer === "changes",
-      tone: null,
-      value: changes === undefined ? null : changes.count === null ? "↳" : commits > 0 ? `${commits}${mark}` : null,
-    },
-    {
-      layer: "violations",
-      active: activeLayer === "violations",
-      tone: "danger",
-      value: violations > 0 ? String(violations) : null,
-    },
-    {
-      layer: "pull_requests",
-      active: activeLayer === "pull_requests",
-      tone: "info",
-      value: pullRequests.length > 0 ? String(pullRequests.length) : null,
-    },
-    {
-      layer: "tests",
-      active: activeLayer === "tests",
-      tone: tests !== undefined && tests.failed > 0 ? "danger" : null,
-      value: tests === undefined ? null : tests.failed > 0 ? `${tests.failed}✕` : tests.no_result > 0 ? "?" : null,
-    },
-    {
-      layer: "decisions",
-      active: activeLayer === "decisions",
-      tone: null,
-      value: decisions > 0 ? String(decisions) : null,
-    },
-  ];
-}
-
 function modulesLegend(
-  map: ArchitectureMapV1,
   layout: ModulesLayout,
-  marks: { readonly routes: boolean; readonly cards: boolean; readonly selection: boolean },
+  marks: {
+    readonly routes: boolean;
+    readonly cards: boolean;
+    readonly selection: boolean;
+    readonly layer: boolean;
+    readonly dependents: boolean;
+  },
   layer: MapLayerId,
 ): SceneLegendEntry[] {
   const stateRows = (kind: "neighbour" | "undeclared") =>
@@ -138,6 +86,19 @@ function modulesLegend(
     );
 
   return [
+    ...(marks.layer
+      ? [
+          {
+            key: "mark",
+            swatch: "text" as const,
+            sampleText: layer === "tests" ? "✓ ✕ ?" : "3",
+            text: t(`architecture.modules.legend.mark.${layer}` as OperatorMessageKey),
+          },
+        ]
+      : []),
+    ...(marks.dependents
+      ? [{ key: "dependent", swatch: "text" as const, sampleText: "↳", text: t("architecture.modules.legend.dependent") }]
+      : []),
     ...(layout.edges.length > 0
       ? [{ key: "width", swatch: "text" as const, sampleText: "→", text: t("architecture.modules.legend.width") }]
       : []),
@@ -149,18 +110,6 @@ function modulesLegend(
     ...(layout.externals.length > 0
       ? [{ key: "external", swatch: "external" as const, text: t("architecture.map.legend.external") }]
       : []),
-    ...(map.sizes.state === "ok"
-      ? [{ key: "lines", swatch: "text" as const, sampleText: "1.2k · 4", text: t("architecture.modules.legend.lines") }]
-      : []),
-    {
-      key: "slots",
-      swatch: "text",
-      sampleText: SLOT_LAYERS.map((item) => {
-        const label = t(`architecture.modules.slot.${item}` as OperatorMessageKey);
-        return item === layer ? `[${label}]` : label;
-      }).join(" "),
-      text: "",
-    },
   ];
 }
 
@@ -529,63 +478,69 @@ export function ArchitectureModules(props: {
   readonly pullRequest: number | null;
   readonly selectedId: string | null;
   readonly onSelect: (id: string | null) => void;
+  /** The top of the inspector, above the selection. */
+  readonly lead?: JSX.Element;
+  /** The summary of the active layer, under the selection. */
   readonly side?: JSX.Element;
   readonly onModule: (id: string) => void;
 }) {
-  const layout = () => layoutModules(props.map);
-  const view = () => modulesLayerView(props.map, props.layer, props.pullRequest);
-  const marked = () => markUndeclared(layout(), view().edges);
-  const nodes = () => new Map(props.map.nodes.map((node) => [node.id, node]));
-  const sizes = () =>
-    new Map(
-      props.map.sizes.state === "ok"
-        ? props.map.sizes.nodes.map((entry) => [entry.id, { lines: entry.lines, files: entry.files }])
-        : [],
-    );
-  const signals = () => moduleSignals(props.map);
+  const layout = computed(() => layoutModules(props.map));
+  const view = computed(() => modulesLayerView(props.map, props.layer, props.pullRequest));
+  const layerMarks = computed(() => cardMarks(props.map, props.layer, view()));
+  const marked = computed(() => markUndeclared(layout(), view().edges));
+  const members = computed(() => {
+    const count = new Map<string, number>();
+    for (const node of layout().capabilities) count.set(node.domain!, (count.get(node.domain!) ?? 0) + 1);
+    return count;
+  });
+  const nodes = computed(() => new Map(props.map.nodes.map((node) => [node.id, node])));
+  const lines = computed(
+    () => new Map(props.map.sizes.state === "ok" ? props.map.sizes.nodes.map((entry) => [entry.id, entry.lines]) : []),
+  );
   const selected = () => (props.selectedId === null ? null : nodes().get(props.selectedId) ?? null);
   const relations = () => {
     const sel = selected();
     return sel === null ? [] : cardRelations(props.map, sel.id);
   };
-  const neighbours = () => {
+  const neighbours = computed(() => {
     const sel = selected();
     return sel === null ? new Map<string, Neighbour>() : neighboursOf(props.map, layout(), sel.id);
-  };
+  });
 
   const boxView = (box: SceneBox): SceneBoxVisual => {
     if (box.parent === null && box.kind === "frame") {
       const domain = box.id.slice(domainId("").length);
-      return { role: "domain", selection: null, title: domain };
+      return { role: "group", title: `${domain} · ${members().get(domain) ?? 0}` };
     }
     const node = nodes().get(box.id)!;
     const neighbour = neighbours().get(node.id) ?? null;
-    const dimmed = props.selectedId !== null && node.id !== props.selectedId && neighbour === null;
-    const mark = marked().cards.get(node.id) ?? null;
-    const size = sizes().get(node.id) ?? null;
+    const mark = layerMarks().get(node.id) ?? null;
+    // A selection lights its neighbours. Without one, the active layer lights the cards that it marks.
+    const dimmed =
+      props.selectedId !== null
+        ? node.id !== props.selectedId && neighbour === null
+        : view().available && mark === null && node.kind === "capability";
     if (node.kind === "external-system") {
       return {
-        role: "external",
-        selection: node.id,
+        role: "card",
+        selectable: true,
         title: node.name,
         dashed: true,
         dimmed,
-        directionBadge: neighbour ? GLYPH[neighbour] : null,
+        glyph: neighbour ? GLYPH[neighbour] : null,
       };
     }
-    const cardSlots = slotsOf(signals().get(node.id)!, props.layer);
-    const activeAlert = cardSlots.find((s) => s.layer === props.layer && s.value !== null)?.tone ?? null;
+    const undeclared = marked().cards.get(node.id) ?? null;
+    const size = lines().get(node.id);
     return {
-      role: "module",
-      selection: node.id,
+      role: "card",
+      selectable: true,
       title: node.name,
-      subtitle: size === null ? null : `${compactLines(size.lines)} · ${compactLines(size.files)}`,
-      tone: activeAlert,
-      slots: cardSlots,
-      directionBadge: neighbour ? GLYPH[neighbour] : null,
-      undeclaredBadge: mark ? GLYPH[mark] : null,
+      detail: size === undefined ? null : t("architecture.map.lines", { lines: compactLines(size) }),
+      tone: undeclared !== null || mark?.tone === "danger" ? "error" : mark?.tone === "change" ? "change" : null,
+      mark,
+      glyph: neighbour ? GLYPH[neighbour] : undeclared ? GLYPH[undeclared] : null,
       dimmed,
-      deprecated: node.status === "deprecated",
     };
   };
 
@@ -593,6 +548,8 @@ export function ArchitectureModules(props: {
     routes: marked().scene !== layout().scene,
     cards: marked().cards.size > 0,
     selection: neighbours().size > 0,
+    layer: view().available,
+    dependents: [...layerMarks().values()].some((mark) => mark.label === DEPENDENT),
   });
 
   const emphasis = () => {
@@ -603,7 +560,7 @@ export function ArchitectureModules(props: {
 
   return (
     <View testID="arch-view-modules" class="flex-1 flex-row gap-3 min-h-0">
-      <ArchitectureSceneCanvas
+      <ArchitectureDiagram
         sceneKey={`modules:${props.map.commit}`}
         label={t("architecture.map.label")}
         scene={marked().scene}
@@ -611,25 +568,12 @@ export function ArchitectureModules(props: {
         selected={props.selectedId}
         emphasis={emphasis()}
         onSelect={props.onSelect}
-        legend={modulesLegend(props.map, layout(), marks(), props.layer)}
+        legend={modulesLegend(layout(), marks(), props.layer)}
       />
       <Card size="xs" class="w-80 shrink-0">
         <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
-          {props.side}
-          <If
-            when={selected()}
-            else={
-              <View class="gap-1">
-                <Text class="text-xs text-muted-foreground">{t("architecture.map.pick")}</Text>
-                <Text class="text-xs text-muted-foreground">
-                  {t("architecture.map.counts", {
-                    nodes: counted(props.map.nodes.length, "node"),
-                    relations: counted(props.map.relations.length, "relation"),
-                  })}
-                </Text>
-              </View>
-            }
-          >
+          {props.lead}
+          <If when={selected()}>
             {(sel) => (
               <If
                 when={sel().kind === "capability"}
@@ -652,6 +596,21 @@ export function ArchitectureModules(props: {
                 />
               </If>
             )}
+          </If>
+          <If when={selected()}>
+            <Separator />
+          </If>
+          {props.side}
+          <If when={selected() === null}>
+            <View class="gap-1">
+              <Text class="text-xs text-muted-foreground">{t("architecture.map.pick")}</Text>
+              <Text class="text-xs text-muted-foreground">
+                {t("architecture.map.counts", {
+                  nodes: counted(props.map.nodes.length, "node"),
+                  relations: counted(props.map.relations.length, "relation"),
+                })}
+              </Text>
+            </View>
           </If>
         </Scroll>
       </Card>

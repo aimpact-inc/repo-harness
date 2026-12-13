@@ -1,4 +1,4 @@
-import { Scroll, Text, View } from "nsh";
+import { computed, Scroll, Text, View, type JSX } from "nsh";
 import type { ArchitectureMapV1 } from "@rh/core/operator/architecture-map";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { Badge, Button, Card, Progress } from "../../ui";
@@ -8,10 +8,10 @@ import {
   Note,
 } from "./ArchitectureMapParts";
 import {
-  ArchitectureSceneCanvas,
+  ArchitectureDiagram,
   type SceneBoxVisual,
   type SceneLegendEntry,
-} from "./ArchitectureSceneCanvas";
+} from "./ArchitectureDiagram";
 import { saveSceneSvg } from "./architecture-api";
 import {
   bandLabelId,
@@ -27,13 +27,10 @@ const SIZE_BARS = 7;
 const bandLabel = (band: LayerBand) => `L${band.index} ${band.layer}`;
 const memberNames = (band: LayerBand) => band.members.map((member) => member.node.name).join(" · ");
 
-function layersLegend(map: ArchitectureMapV1): SceneLegendEntry[] {
+function layersLegend(): SceneLegendEntry[] {
   return [
     { key: "code", swatch: "line", text: t("architecture.map.legend.code") },
     { key: "runtime", swatch: "dashed", text: t("architecture.layers.legend.runtime") },
-    ...(map.sizes.state === "ok"
-      ? [{ key: "lines", swatch: "text" as const, sampleText: "1.2k", text: t("architecture.layers.legend.lines") }]
-      : []),
   ];
 }
 
@@ -244,6 +241,8 @@ export function ArchitectureLayers(props: {
   readonly map: ArchitectureMapV1;
   readonly selectedId: string | null;
   readonly onSelect: (layer: string | null) => void;
+  /** The top of the inspector, above the selection. */
+  readonly lead?: JSX.Element;
 }) {
   const order = () => props.map.layer_order;
   if (order().state === "unavailable") {
@@ -258,96 +257,99 @@ export function ArchitectureLayers(props: {
   }
 
   const layers = () => (order() as { readonly state: "ok"; readonly layers: readonly string[] }).layers;
-  const layout = () => layoutLayers(props.map, layers());
+  const layout = computed(() => layoutLayers(props.map, layers()));
   const selectedBand = () => layout().bands.find((item) => item.layer === props.selectedId) ?? null;
   const selectedLayer = () => selectedBand()?.layer ?? null;
   const scene = () => layout().scene(selectedLayer());
   const lanes = () => layout().lanes(selectedLayer());
   const unlayered = () => props.map.nodes.filter((node) => node.layer === null).length;
-  const boxBands = () =>
-    new Map(
-      layout().bands.flatMap((item) => [
-        [bandLabelId(item.layer), item] as const,
-        [item.layer, item] as const,
-      ]),
-    );
+  const boxBands = computed(
+    () =>
+      new Map(
+        layout().bands.flatMap((item) => [
+          [bandLabelId(item.layer), item] as const,
+          [item.layer, item] as const,
+        ]),
+      ),
+  );
 
   const boxView = (box: SceneBox): SceneBoxVisual => {
     const item = boxBands().get(box.id)!;
     if (box.id === item.layer) {
       return {
-        role: "layer",
-        selection: item.layer,
+        role: "card",
+        selectable: true,
         title: item.layer,
-        subtitle:
+        detail:
           item.members.length === 0
             ? t("architecture.layers.empty")
-            : [item.lines !== null ? compactLines(item.lines) : "", memberNames(item)]
+            : [item.lines !== null ? t("architecture.map.lines", { lines: compactLines(item.lines) }) : "", memberNames(item)]
                 .filter(Boolean)
                 .join(" · "),
       };
     }
     return {
       role: "label",
-      selection: null,
       title: bandLabel(item),
     };
   };
 
   return (
-    <View testID="arch-view-layers" class="flex-1 flex-col gap-3 min-h-0">
-      <Card variant="muted" size="xs" class="flex-row items-center justify-between py-2">
-        <Text class="text-xs text-muted-foreground">
-          {t("architecture.layers.provenance", { version: props.map.archctx_version })}
-        </Text>
-        <Button
-          testID="arch-layers-export"
-          size="sm"
-          variant="outline"
-          onPress={() =>
-            saveSceneSvg(`layers-${props.map.commit.slice(0, 7)}.svg`, scene(), sceneLines(boxBands()))
-          }
-        >
-          {t("architecture.layers.export")}
-        </Button>
-      </Card>
-
-      <View class="flex-1 flex-row gap-3 min-h-0">
-        <ArchitectureSceneCanvas
-          sceneKey={`layers:${props.map.commit}:${selectedLayer() ?? ""}`}
-          label={t("architecture.layers.label")}
-          scene={scene()}
-          view={boxView}
-          selected={selectedLayer()}
-          onSelect={props.onSelect}
-          legend={layersLegend(props.map)}
-        />
-        <Card size="xs" class="w-80 shrink-0">
-          <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
-            <If when={props.map.sizes.state === "unavailable"}>
-              <Gap
-                part="sizes"
-                reason={(props.map.sizes as { readonly reason: string }).reason}
-              >
-                {t(
-                  `architecture.map.sizes.${(props.map.sizes as { readonly reason: string }).reason}` as OperatorMessageKey,
-                )}
-              </Gap>
-            </If>
-            <If when={unlayered() > 0}>
-              <Note part="layers.unlayered" reason="node_layer_undeclared">
-                {t("architecture.layers.unlayered", { count: unlayered() })}
-              </Note>
-            </If>
-            <If
-              when={selectedBand()}
-              else={<Text class="text-xs text-muted-foreground">{t("architecture.layers.pick")}</Text>}
+    <View testID="arch-view-layers" class="flex-1 flex-row gap-3 min-h-0">
+      <ArchitectureDiagram
+        sceneKey={`layers:${props.map.commit}`}
+        label={t("architecture.layers.label")}
+        scene={scene()}
+        view={boxView}
+        selected={selectedLayer()}
+        onSelect={props.onSelect}
+        legend={layersLegend()}
+        actions={
+          <Button
+            testID="arch-layers-export"
+            size="sm"
+            variant="outline"
+            onPress={() =>
+              saveSceneSvg(`layers-${props.map.commit.slice(0, 7)}.svg`, scene(), sceneLines(boxBands()))
+            }
+          >
+            {t("architecture.layers.export")}
+          </Button>
+        }
+      />
+      <Card size="xs" class="w-80 shrink-0">
+        <Scroll testID="arch-inspector" class="flex-1" contentClass="gap-2.5">
+          {props.lead}
+          <If when={props.map.sizes.state === "unavailable"}>
+            <Gap
+              part="sizes"
+              reason={(props.map.sizes as { readonly reason: string }).reason}
             >
-              {(band) => <LayerDetails map={props.map} band={band()} lanes={lanes()} />}
-            </If>
-          </Scroll>
-        </Card>
-      </View>
+              {t(
+                `architecture.map.sizes.${(props.map.sizes as { readonly reason: string }).reason}` as OperatorMessageKey,
+              )}
+            </Gap>
+          </If>
+          <If when={unlayered() > 0}>
+            <Note part="layers.unlayered" reason="node_layer_undeclared">
+              {t("architecture.layers.unlayered", { count: unlayered() })}
+            </Note>
+          </If>
+          <If
+            when={selectedBand()}
+            else={
+              <View class="gap-1">
+                <Text class="text-xs text-muted-foreground">{t("architecture.layers.pick")}</Text>
+                <Text class="text-xs text-muted-foreground">
+                  {t("architecture.layers.provenance", { version: props.map.archctx_version })}
+                </Text>
+              </View>
+            }
+          >
+            {(band) => <LayerDetails map={props.map} band={band()} lanes={lanes()} />}
+          </If>
+        </Scroll>
+      </Card>
     </View>
   );
 }
