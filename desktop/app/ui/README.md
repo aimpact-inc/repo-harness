@@ -28,8 +28,8 @@ imports is not checked for legacy taint.
 
 ## Tokens
 
-`docs/design/operator-console/design-system/tokens.json` owns the colors. `nsh.json` `theme.cssVars` carries its
-Paper & Ink values, light and dark, under shadcn/ui's v4 token names: `background`, `foreground`, `card`, `popover`,
+`docs/design/operator-console/design-system/tokens.json` owns the palette. `nsh.json` `theme.cssVars` assigns its
+colors to roles, light and dark, under shadcn/ui's v4 token names: `background`, `foreground`, `card`, `popover`,
 `primary`, `secondary`, `muted`, `accent`, `destructive`, `border`, `input`, `ring`, `sidebar*`, each with its
 `-foreground` where shadcn/ui has one. The radii are Paper & Ink's: `rounded-sm` `5`, `rounded-md` `8`, `rounded-lg` `12`,
 `rounded-xl` `18` pt.
@@ -117,6 +117,16 @@ NSH has no DOM, no `asChild` and no CSS cascade, so a few shapes differ. Each ke
 
 ### Paper & Ink deviations
 
+- **Dark surfaces are neutral charcoal, not ink blue.** The page is `#191919`, the rail `#202122`, a card `#2A2B2C` and a
+  selected row `#414243`, with neutral borders and text. `tokens.json` gives these roles ink steps, where a card is
+  `1.05:1` against its page. Blue stays for links, `info` and the Codex identity color.
+- **Light outlines and selection take wider steps.** Borders are ink-300, field outlines ink-400, and quiet and selected
+  fills the cool diagram greys; the beige steps in `tokens.json` leave a border at `1.3:1` against its card. Text takes a
+  darker ink step.
+- **The dark primary is carrot-400 with charcoal text.** Carrot-700 is `3.0:1` against a dark page. Light keeps carrot-700
+  with white text.
+- **`warning-text` is `#834D02` in light and `#EBC274` in dark** (the design system has `#8F5503` and `#E0B25C`), which keeps
+  a warning badge at `4.5:1` on a hovered or selected row.
 - **Status words take the text step.** shadcn/ui writes `text-success`, `text-warning` and `text-destructive`. Paper & Ink
   keeps a fill step and a darker text step per status, and the fill step fails `4.5:1` as text, so the kit writes
   `text-success-text`, `text-warning-text` and `text-danger-text`.

@@ -1,28 +1,31 @@
 # Repo Harness Desktop — Paper & Ink Design Specification
 
-This specification governs the native NSH (`longbridge/nsh` v0.9.0) Operator Desktop shell in `desktop/` of this repository. Two authorities split the work. The repo-harness design system (`docs/design/operator-console/design-system/` at the repository root: `tokens.json` and the component notes) owns the colors, type roles and radii; where this file and it disagree, the design system wins. The app's shadcn/ui kit in `app/ui/` owns the components: its spec is `app/ui/README.md`. Every semantic color token is anchored in `nsh.json` (`"theme.cssVars"`) under shadcn/ui's token names; presentation code (`app/shell/`, `app/features/`, `app/desktop/`, `app/components/`) never uses raw hex/rgb literals or Unicode characters as icons, and `bun run check:ui` holds the screen rules.
+This specification governs the native NSH (`longbridge/nsh` v0.9.0) Operator Desktop shell in `desktop/` of this repository. Two authorities split the work. The repo-harness design system (`docs/design/operator-console/design-system/` at the repository root: `tokens.json` and the component notes) owns the palette, type roles and radii; the desktop takes its colors from that palette, except the neutral dark surfaces, and chooses the step for each role (§ 1). The app's shadcn/ui kit in `app/ui/` owns the components: its spec is `app/ui/README.md`. Every semantic color token is anchored in `nsh.json` (`"theme.cssVars"`) under shadcn/ui's token names; presentation code (`app/shell/`, `app/features/`, `app/desktop/`, `app/components/`) never uses raw hex/rgb literals or Unicode characters as icons, and `bun run check:ui` holds the screen rules.
 
 ## 1. Color Roles (`Paper & Ink`)
 
-| Role | Light (`paper`) | Dark (`ink`) | Usage |
+| Role | Light (`paper`) | Dark (`charcoal`) | Usage |
 |---|---|---|---|
-| `background` | `#FBF7EF` | `#121822` | App window canvas, main workspace field |
-| `sidebar` | `#F4EEE1` | `#0E131B` | Left navigation rail and recessed panels |
-| `card` / `control` | `#FFFFFF` | `#18212E` | Raised workspace cards, inputs, selectors |
-| `recessed` | `#F4EEE1` | `#161E2B` | Code blocks, table headers, subtle pills |
-| `fill` / `fill-hover` | `#EAE1CF` / `#F7F1E6` | `#222E40` / `#1D2736` | Interactive quiet fills and hover surfaces |
-| `foreground` / `strong` | `#294056` / `#14202E` | `#D7DFEA` / `#F3F6FA` | Primary body copy and headings |
-| `muted-foreground` | `#51647B` | `#91A1B5` | Secondary metadata, timestamps, captions |
-| `placeholder` / `inactive` | `#74879B` / `#9DACBC` | `#637489` / `#4E5E73` | Input placeholders, disabled states |
-| `primary` / `primary-hover` | `#A54B15` / `#86390F` | `#A54B15` / `#86390F` | Primary button only (`color-kumo-brand`, carrot-700 in both themes: white text 6.1:1) |
-| `rh-accent` / `rh-accent-tint` | `#E8742C` / `#FDF0E4` | `#E8742C` / `#332014` | Brand carrot highlight and warm badges |
-| `border` / `hairline` / `input` | `#EAE1CF` / `#F4EEE1` / `#DBCFB6` | `#243042` / `#1C2533` / `#2E3C52` | Structural 1px rules and control outlines |
-| `success` / `success-tint` | `#1F8A5B` / `#E4F2EA` | `#34B37A` / `#152E24` | Healthy checks, passing runs, ready states |
-| `info` / `info-tint` | `#2D5BB8` / `#E8EFFB` | `#6694EE` / `#17243D` | Agent activity (`Codex`), informational notices |
-| `warning` / `warning-tint` | `#D9870A` / `#FBF0DC` | `#E5A93B` / `#332613` | Attention alerts, user-gated holds |
-| `destructive` / `danger-tint` | `#DC2626` / `#FBE7E7` | `#F87171` / `#38191B` | Errors, failed gates, red confirmations |
-| `agent-codex` / `agent-claude` | `#2D5BB8` / `#C2592C` | `#6694EE` / `#E88254` | Multi-seat family badges (`Codex` vs `Claude`) |
-| `terminal` / `terminal-foreground` | `#111B27` / `#D8E0EA` | `#0B1018` / `#D8E0EA` | Command snippets and log viewports |
+| `background` | `#FBF7EF` | `#191919` | App window canvas, main workspace field |
+| `sidebar` | `#F4EEE1` | `#202122` | Left navigation rail |
+| `card` / `control` | `#FFFFFF` / `#FFFFFF` | `#2A2B2C` / `#202122` | Raised workspace cards; inputs and selectors |
+| `recessed` | `#F4EEE1` | `#202122` | Code blocks, table headers, subtle pills |
+| `secondary` / `accent` | `#E3E8EE` / `#D3D9E0` | `#3A3B3C` / `#414243` | Quiet buttons; hover washes and selected rows |
+| `fill` / `fill-hover` | `#D3D9E0` / `#E3E8EE` | `#3A3B3C` / `#414243` | Interactive quiet fills and hover surfaces |
+| `foreground` / `strong` | `#1B2D40` / `#14202E` | `#EFEFEF` / `#FFFFFF` | Primary body copy and headings |
+| `muted-foreground` | `#3B5470` | `#B4B4B4` | Secondary metadata, timestamps, captions |
+| `placeholder` / `inactive` | `#51647B` / `#9DACBC` | `#9C9C9C` / `#6A6B6C` | Input placeholders, disabled states |
+| `primary` / `primary-hover` | `#A54B15` / `#86390F` | `#F08A3C` / `#E8742C` | Primary button: carrot-700 with white text in light (5.8:1), carrot-400 with charcoal text in dark (7.0:1) |
+| `rh-accent` / `rh-accent-tint` | `#E8742C` / `#FDF0E4` | `#F08A3C` / `#F08A3C26` | Brand carrot highlight and warm badges |
+| `border` / `hairline` / `input` | `#9DACBC` / `#D3D9E0` / `#74879B` | `#505152` / `#3D3E3F` / `#6A6B6C` | Structural 1px rules and control outlines |
+| `success` / `success-tint` | `#1F8A5B` / `#E4F2EA` | `#4CC38A` / `#1F8A5B33` | Healthy checks, passing runs, ready states |
+| `info` / `info-tint` | `#2D5BB8` / `#E8EFFB` | `#6FA8E6` / `#2D5BB833` | Agent activity (`Codex`), informational notices |
+| `warning` / `warning-tint` | `#D9870A` / `#FBF0DC` | `#E0B25C` / `#D9870A33` | Attention alerts, user-gated holds |
+| `destructive` / `danger-tint` | `#DC2626` / `#FBE7E7` | `#F87171` / `#DC262633` | Errors, failed gates, red confirmations |
+| `agent-codex` / `agent-claude` | `#2D5BB8` / `#C2592C` | `#6FA8E6` / `#E08A5F` | Multi-seat family badges (`Codex` vs `Claude`) |
+| `terminal` / `terminal-foreground` | `#111B27` / `#D8E0EA` | `#111111` / `#EFEFEF` | Command snippets and log viewports |
+
+The desktop pairs the design system's steps for separation: a card, its border, a selected row and the page stay distinct in both appearances. `app/ui/README.md` § Paper & Ink deviations lists where a role takes another step than `tokens.json` gives it.
 
 ## 2. Typography Scale (`app/theme/fonts.ts`)
 
