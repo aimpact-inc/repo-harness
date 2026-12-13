@@ -1,4 +1,5 @@
 import { describe, expect, open, test } from "nsh/test";
+import { taskEdges } from "./features/board/TaskMap";
 import {
   DEFAULT_LOCATION,
   parseWorkspaceLocation,
@@ -996,6 +997,53 @@ describe("Batch 3B workspaces headless UI", () => {
 
     await app.press("id:drawer-close");
     expect(app.shows("id:drawer-close")).toBe(false);
+  });
+
+  test("BoardPage maps only visible blockers from the same repository", () => {
+    const first = { number: 1, blocked_by: [] };
+    const second = { number: 2, blocked_by: [{ number: 1, state: "open" as const }] };
+    const third = { number: 3, blocked_by: [
+      { number: 1, state: "open" as const, repository: "other/repo" },
+      { number: 2, state: "open" as const, repository: "org/repo" },
+      { number: 3, state: "open" as const },
+    ] };
+    expect(taskEdges([first, second, third], "org/repo")).toEqual([{ from: "1", to: "2" }, { from: "2", to: "3" }]);
+    expect(taskEdges([second], "org/repo")).toEqual([]);
+  });
+
+  test("BoardPage task maps use the active filter and open the existing drawer", async () => {
+    const app = await open("./test-entries/Batch3BEntry.tsx", { width: 1380, height: 1100 });
+    await app.press("id:switch-board");
+    await app.press("id:board-parent-row-500");
+    expect(app.shows("id:task-flow")).toBe(false);
+    await app.press("id:map-workflow");
+    const first = app.layout("id:task-flow-node-501")!;
+    const next = app.layout("id:task-flow-node-502")!;
+    expect(next.x > first.x + first.width).toBe(true);
+    expect(app.shows("id:task-flow-node-502 >> text:Validate 中英文排版")).toBe(true);
+    const title = " >> text:Port Batch 3B native pages";
+    expect(app.spanStyle("id:task-flow-node-501" + title)?.fontFamily).toContain("Inter");
+    expect(app.spanStyle("id:task-flow-node-501" + title)?.fontFamily).toContain("PingFang");
+    await app.press("id:task-flow-node-501");
+    expect(app.shows("id:task-drawer-body")).toBe(true);
+    await app.press("id:drawer-close");
+    await app.press("id:map-whiteboard");
+    const note = "id:task-notes-node-501";
+    expect(app.spanStyle(note + title)?.fontFamily).toContain("Inter");
+    const before = app.layout(note)!.x;
+    await app.drag(note, { x: 40, y: 15 });
+    expect(Math.round(app.layout(note)!.x - before)).toBe(40);
+    await app.press(note);
+    expect(app.shows("id:task-drawer-body")).toBe(true);
+    await app.press("id:drawer-close");
+    await app.type("id:board-search-input", "Validate");
+    expect(app.shows(note)).toBe(false);
+    expect(app.shows("id:task-notes-node-502")).toBe(true);
+    await app.type("id:board-search-input", "does not match");
+    expect(app.shows(note)).toBe(false);
+    expect(app.shows("id:task-notes")).toBe(false);
+    await app.press("id:map-list");
+    expect(app.shows("id:task-notes")).toBe(false);
   });
 
   test("BoardPage shows parents read-only with one banner when seats are unavailable", async () => {

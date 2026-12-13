@@ -93,6 +93,7 @@ import {
   officeToolingFails,
   SKILL_UPDATE_COMMAND,
 } from "./OfficeSetupChecklist";
+import { TaskMap, TaskMapTabs, type TaskMapMode } from "./TaskMap";
 import { TaskDrawer } from "./TaskDrawer";
 
 const INFLIGHT_PREVIEW = 4;
@@ -174,6 +175,7 @@ export interface BoardPageProps {
 
 export function BoardPage(props: BoardPageProps) {
   const parentQuery = signal("");
+  const mapMode = signal<TaskMapMode>("list");
   const boardTab = signal<BoardTab>("all");
   const boardQuery = signal("");
   const inflightExpanded = signal(false);
@@ -784,6 +786,7 @@ export function BoardPage(props: BoardPageProps) {
                     <ExternalLink href={b().parent.url} label={b().parent.title} />
                     <Text class="text-xs text-muted-foreground">{b().repository}</Text>
                   </View>
+                  <TaskMapTabs mode={mapMode()} onChange={mode => mapMode.set(mode)} />
                   <Button size="sm" variant="ghost" onPress={() => props.onOpen(boardHomeLocation("list"))}>
                     {t("board.subject.title")}
                   </Button>
@@ -819,6 +822,16 @@ export function BoardPage(props: BoardPageProps) {
                     onChange={(e) => boardQuery.set(e.value)}
                   />
                 </View>
+
+                <If when={mapMode() !== "list" && drawerOrder().length > 0}>
+                  <TaskMap
+                    mode={mapMode() === "workflow" ? "workflow" : "whiteboard"}
+                    board={b()}
+                    items={drawerOrder()}
+                    selected={p().issue}
+                    onOpen={issue => props.onOpen(boardLocation({ ...p(), issue }))}
+                  />
+                </If>
 
                 <If when={findings().length > 0}>
                   <Card size="xs" class="gap-0 overflow-hidden p-0">

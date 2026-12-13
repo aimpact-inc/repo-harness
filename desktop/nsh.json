@@ -57,6 +57,10 @@
   "dependencies": {
     "repo-harness-native": {
       "path": "ext/repo-harness-native"
+    },
+    "dev-ui": {
+      "github": "aimpact-inc/nsh-dev-ui",
+      "rev": "748c8ab9677d9b64663dd7ec96942c1d5e80bf1a"
     }
   },
   "tailwind": {

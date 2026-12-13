@@ -393,6 +393,22 @@ const SAMPLE_BOARD: BoardV1 = {
       pull_requests: [601],
       merge_hold: { status: "none" },
     },
+    {
+      number: 502,
+      title: "Validate 中英文排版",
+      url: "https://github.com/aimpact-inc/repo-harness/issues/502",
+      state: "open",
+      labels: [],
+      tier: null,
+      milestone: null,
+      blocked_by: [{ number: 501, state: "open" }],
+      claim: { status: "none" },
+      claim_status: { status_kind: "none" },
+      writer_completion: null,
+      open_questions: { status: "observed", questions: [] },
+      pull_requests: [],
+      merge_hold: { status: "none" },
+    },
   ],
   pull_requests: [
     {
