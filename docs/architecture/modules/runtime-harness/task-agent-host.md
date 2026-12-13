@@ -1,6 +1,6 @@
 # runtime-harness/task-agent-host 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-task-agent-host" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:a3e284ab05f8a5b6842fb4cf87e081087f0f22434d93f064d1c5f65c689d0acb" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-task-agent-host" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:ec0bff7a71a4d6fbacd4e61888bffe410c696fed09b3bfec78956b3697356cbe" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.task-agent-host`(kind `capability`)
 > **Matched Prefixes**:`src/effects/terminal/task-session.ts`、`src/effects/terminal/task-runtime-observation.ts`、`assets/herdr/**`、`src/effects/terminal/native-task-session.ts`、`src/effects/review-runner/**`
@@ -56,6 +56,7 @@ flowchart LR
 
 - 規模量級:`10–20` 個文件 / `1000–2000` 行
 - 匹配前綴:`src/effects/terminal/task-session.ts`、`src/effects/terminal/task-runtime-observation.ts`、`assets/herdr/**`、`src/effects/terminal/native-task-session.ts`、`src/effects/review-runner/**`
+- 排除前綴:`assets/herdr/github-events/bot-event.mjs`、`assets/herdr/github-events/bot-event.d.mts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
 ### 1.4 依賴邊界
@@ -68,6 +69,7 @@ flowchart LR
 - `calls` → `capability.runtime-harness.evidence-ledger` — Hash request context and result bytes with the evidence canonical JSON
 - `depends-on` → `external.herdr-app` — Own the one herdr-app do argv for tab.new, pane.split, pane.close and terminal.keep. The console prints the terminal.keep command for the person to run.
 - `calls` → `external.herdr-core` — Run labeled task-agent, review-host and notify relay terminals with hc run, and get and list them. Kill and remove notify relay terminals. Follow hc events in the notify relay.
+- `depends-on` → `capability.organization.board` — Read board blocked-turn classification, notification channel rules, autopilot park categories and recommended model overrides.
 - `depends-on` → `capability.runtime-harness.hook-adapters` — Resolve the Pi executable for task review sessions.
 - `depends-on` → `capability.workflow-engine.workflow-state` — Read admitted sessions and task session lists through the shared core selector and session types
 - `calls` → `component.task-agent-host.primary` — Start send and collect persistent Herdr task agents
@@ -103,7 +105,7 @@ flowchart LR
 | --- | --- | --- | --- |
 | `component.task-agent-host.events-cli` | Bot Events Command (cli) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.task-agent-host.primary` | Herdr Task Session Host | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
-| `component.task-agent-host.primary-assets` | Herdr Task Session Host (assets) | `5–10` 個文件 / `200–500` 行 | 未宣告 |
+| `component.task-agent-host.primary-assets` | Herdr Task Session Host (assets) | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.task-agent-host.primary-cli` | Herdr Task Session Host (cli) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.task-agent-host.review-runner` | Reviewer Runner | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
 

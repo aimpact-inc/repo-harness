@@ -1,6 +1,6 @@
 # workflow-engine/execution-primitives 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:43cf8d73177ff70fcf05f38a93d0c71e935cb9963f9642c973d651250297fc89" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:67a542fd2c7368b2348270063ad8b22d3876fc7bda8f519ed9155da22e38f071" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.execution-primitives`(kind `capability`)
 > **Matched Prefixes**:`src/effects/process-runner.ts`、`src/effects/process-supervisor.ts`、`src/effects/process-group-launcher.ts`、`src/effects/process-group-termination.ts`、`src/effects/process-group-registry.ts`、`src/effects/expensive-run-lock.ts`、`src/effects/readonly-observation.ts`、`src/effects/atomic-append.ts`、`src/effects/locking/**`、`src/effects/git/**`
@@ -17,14 +17,17 @@ Runs bounded child processes and provides the canonical directory lock and Git c
 flowchart LR
   p1_capability_workflow_engine_execution_primitives_b3033934["Execution Primitives"]:::component
   p1_component_execution_primitives_antigravity_session_449a2ee1["Antigravity Session Access"]:::component
+  p1_component_execution_primitives_bot_event_contract_dce505d3["Bot Event Envelope Contract"]:::component
   p1_component_execution_primitives_bot_registry_5584811f["Bot Registry"]:::component
   p1_component_execution_primitives_checkout_filesystem_8123fc5d["Checkout Filesystem Primitives"]:::component
   p1_component_execution_primitives_cli_layer_61a69b63["Execution Primitives (cli)"]:::component
+  p1_component_execution_primitives_command_environment_ac58477f["Command Runtime Environment Registry"]:::component
   p1_component_execution_primitives_github_command_13136dbc["GitHub CLI Transport"]:::component
   p1_component_execution_primitives_hc_client_0c8c8ef8["hc Client"]:::component
   p1_component_execution_primitives_host_roots_5aec22e3["Host Root Resolution"]:::component
   p1_component_execution_primitives_notify_read_829d6cce["Notify Read Contract"]:::component
   p1_component_execution_primitives_notify_read_core_614397cc["Notify Read Contract (core)"]:::component
+  p1_component_execution_primitives_package_vocabulary_32ee76ba["Package Plugin and CLI Vocabulary"]:::component
   p1_component_execution_primitives_primary_800678c8["Bounded Process And Lock Primitives"]:::component
   p1_component_execution_primitives_public_projections_1287b1f9["Public Text and Worktree Views"]:::component
   p1_component_execution_primitives_repository_registry_49e2fbe9["Repository Registry and Account Home"]:::component
@@ -46,8 +49,8 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:21bb07c3b352f5d67847a3a3e563f743da2c697d3e83e2ad5bd5f752e46b05dc`).
-- Semantic nodes: `20`; declared relations: `5`.
+- Proof: `proven` (`sha256:5c70586650882aea09a8e69f11d6cba4caf4431f7bfba4f6ae375e14f6595767`).
+- Semantic nodes: `23`; declared relations: `5`.
 
 ### 1.2 模組職責表
 
@@ -101,6 +104,7 @@ flowchart LR
 - `depends-on` ← `capability.runtime-harness.operator` — Read Git topology for task diffs and development activity. Read the task session records, the native session record and the process proof for task execution state. Use the hc client for hc server status, hc ls, hc events, the terminal labels, the herdr-app command and its error type. Read the notify install record, the notify config and the relay delivery record through the notify read contract, and use its relay channel names and record types in the notify status and the MCP and notifications block of the environment page.
 - `depends-on` ← `capability.organization.publication` — Run Git through the shared runner for new remote refs, and use the bounded GitHub CLI runner for draft pull requests
 - `calls` ← `component.publication.primary` — Read the worktree topology and the Git common directory
+- `depends-on` ← `capability.public-surface.root-router` — Declare CLI command runtime environments through the shared command-environment primitive.
 - `depends-on` ← `capability.public-surface.strategy-reflection` — Read strategy context through shared Git and runtime observations.
 - `calls` ← `component.task-agent-host.primary` — Resolve the task repository and record task worktrees through the Git primitives. Hold task session locks, read and write immutable session artifacts, run hc through the hc client, read the notify secret key names, read the notify config, the delivery record and the notify file paths through the notify read contract, and build the next delivery record with its channel names, record types and empty record
 - `calls` ← `component.task-agent-host.review-runner` — Read and write immutable session artifacts, including the accepted-input proof, and read the host process identity
@@ -112,12 +116,16 @@ flowchart LR
 
 - `component.execution-primitives.antigravity-session`:
   - 無。
+- `component.execution-primitives.bot-event-contract`:
+  - 無。
 - `component.execution-primitives.bot-registry`:
   - `reads` → `component.execution-primitives.primary` — Resolve the account home of the Bot records
 - `component.execution-primitives.checkout-filesystem`:
   - 無。
 - `component.execution-primitives.cli-layer`:
   - `calls` → `component.execution-primitives.bot-registry` — Register a Bot record for bots register
+- `component.execution-primitives.command-environment`:
+  - 無。
 - `component.execution-primitives.github-command`:
   - 無。
 - `component.execution-primitives.hc-client`:
@@ -129,6 +137,8 @@ flowchart LR
   - `reads` → `component.execution-primitives.notify-read-core` — Decode the relay delivery record with its one decoder, and give the empty record when no file exists
   - `reads` → `component.execution-primitives.primary` — Root the notify install record, notify.env and the relay delivery record in the account-level repo-harness home.
 - `component.execution-primitives.notify-read-core`:
+  - 無。
+- `component.execution-primitives.package-vocabulary`:
   - 無。
 - `component.execution-primitives.primary`:
   - 無。
@@ -157,14 +167,17 @@ flowchart LR
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
 | `component.execution-primitives.antigravity-session` | Antigravity Session Access | `2–5` 個文件 / `100–200` 行 | 未宣告 |
+| `component.execution-primitives.bot-event-contract` | Bot Event Envelope Contract | `2–5` 個文件 / `20–50` 行 | 未宣告 |
 | `component.execution-primitives.bot-registry` | Bot Registry | `1–2` 個文件 / `200–500` 行 | 未宣告 |
 | `component.execution-primitives.checkout-filesystem` | Checkout Filesystem Primitives | `5–10` 個文件 / `200–500` 行 | 未宣告 |
 | `component.execution-primitives.cli-layer` | Execution Primitives (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
+| `component.execution-primitives.command-environment` | Command Runtime Environment Registry | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.github-command` | GitHub CLI Transport | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.execution-primitives.hc-client` | hc Client | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.execution-primitives.host-roots` | Host Root Resolution | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.notify-read` | Notify Read Contract | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.notify-read-core` | Notify Read Contract (core) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
+| `component.execution-primitives.package-vocabulary` | Package Plugin and CLI Vocabulary | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.execution-primitives.primary` | Bounded Process And Lock Primitives | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.execution-primitives.public-projections` | Public Text and Worktree Views | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.repository-registry` | Repository Registry and Account Home | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
@@ -178,7 +191,7 @@ flowchart LR
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:21bb07c3b352f5d67847a3a3e563f743da2c697d3e83e2ad5bd5f752e46b05dc`); selectors `5/5`.
+> **Proof**: `proven` (`sha256:5c70586650882aea09a8e69f11d6cba4caf4431f7bfba4f6ae375e14f6595767`); selectors `5/5`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%

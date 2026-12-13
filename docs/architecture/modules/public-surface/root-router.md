@@ -1,5 +1,5 @@
 # public-surface/root-router 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-root-router" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:0f45690bb23c8a51d1e22c12b7d1dc53191c81d7c43430a683ea19971096454e" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-root-router" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:4832a2ea8ac2d96fc2fa6f64fb7b1f5ae5de3ca7c68a6f48b08b9a742c0afd8a" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.public-surface.root-router`(kind `capability`)
 > **Matched Prefixes**:`agents/openai.yaml`、`docs/CHANGELOG.md`、`docs/changelog.d/**`、`docs/images/**`、`references/bot-control.md`、`references/handoff.md`、`references/workflow-packaging-rubric.md`、`SKILL.md`、`references/pm-boundary.md`、`README.md`、`AGENTS.md`、`CLAUDE.md`、`docs/spec.md`、`docs/usage.md`、`docs/control-bot-boundary.md`、`docs/bot-onboarding.md`、`docs/prds/**`、`README.es.md`、`README.fr.md`、`README.ja.md`、`README.zh-CN.md`、`src/cli/commands/docs.ts`
@@ -47,6 +47,7 @@ flowchart LR
 
 出向關係:
 
+- `depends-on` → `capability.workflow-engine.execution-primitives` — Declare CLI command runtime environments through the shared command-environment primitive.
 - `calls` → `component.root-router.primary` — Route root initialization
 
 入向關係:
