@@ -1,5 +1,5 @@
 # runtime-harness/hook-adapters 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:03b791f135002d7aedaf3725a1eb3e55a71d3113eb0e8527608d78a882194188" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:4d186ee20ef901192c5ff1936b5eb50202ca58c28296a85c5da5fa9466a45a13" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.hook-adapters`(kind `capability`)
 > **Matched Prefixes**:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/cli/hook-entry.ts`、`src/effects/loop/**`、`src/effects/segmented-log.ts`、`src/effects/run-summary-retention.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
@@ -98,7 +98,7 @@ flowchart LR
 
 - 規模量級:`50–100` 個文件 / `10k–20k` 行
 - 匹配前綴:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/cli/hook-entry.ts`、`src/effects/loop/**`、`src/effects/segmented-log.ts`、`src/effects/run-summary-retention.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
-- 排除前綴:`src/cli/hook/agent-notice.ts`
+- 排除前綴:`src/cli/hook/agent-notice.ts`、`src/cli/installer/command-environment.ts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
 ### 1.4 依賴邊界
@@ -128,6 +128,8 @@ flowchart LR
 - `calls` ← `component.mcp-sidecar.repo-policy-registry` — Append the MCP audit log through the shared segmented log writer
 - `reads` ← `component.operator.activity-feeds` — Read the hook route registry for the runtime and the skills and hooks blocks of the environment page
 - `calls` ← `external.pi` — Pi loads the native extension, which sends mapped session, prompt and tool events to the same-package Bun hook process.
+- `depends-on` ← `capability.organization.publication` — Read the recorded host install profile before publication readiness and merge execution.
+- `depends-on` ← `capability.public-surface.strategy-reflection` — Project and uninstall the explicit strategy skill through the host-config gate and recorded host targets.
 - `depends-on` ← `capability.runtime-harness.task-agent-host` — Resolve the Pi executable for task review sessions.
 
 組件出向關係:

@@ -1,5 +1,5 @@
 # public-surface/action-commands 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-action-commands" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:870ecb1af3fe24b28488c62a81bc899f6eb722e6d657ed4de7e5c686d9b9e350" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-action-commands" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:bc07ab74f85bdd3bf5f0d620403fcebe83b50b0aee81de8d1287a323fec854fe" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.public-surface.action-commands`(kind `capability`)
 > **Matched Prefixes**:`assets/skill-commands/**`、`assets/skills/**`、`assets/skill-version.json`、`.claude/.skill-version`、`src/core/skill-surface/**`、`scripts/skill-surface-select.ts`、`scripts/run-skill-routing-eval.ts`、`scripts/check-skill-version.ts`
@@ -49,7 +49,7 @@ flowchart LR
 
 - 規模量級:`50–100` 個文件 / `5000–10000` 行
 - 匹配前綴:`assets/skill-commands/**`、`assets/skills/**`、`assets/skill-version.json`、`.claude/.skill-version`、`src/core/skill-surface/**`、`scripts/skill-surface-select.ts`、`scripts/run-skill-routing-eval.ts`、`scripts/check-skill-version.ts`
-- 排除前綴:`assets/skills/repo-harness-archimap/**`、`assets/skill-commands/repo-harness-architecture/**`
+- 排除前綴:`assets/skills/repo-harness-archimap/**`、`assets/skill-commands/repo-harness-architecture/**`、`src/core/skill-surface/plugin-manifest.ts`、`src/core/skill-surface/cli-name.ts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
 ### 1.4 依賴邊界
@@ -87,7 +87,7 @@ flowchart LR
 | `component.action-commands.bundled-skills` | Bundled Skill Packages | `50–100` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.action-commands.primary` | Command Facades and Manifest | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.action-commands.skill-surface-catalog` | Skill Surface Catalog | `5–10` 個文件 / `2000–5000` 行 | `entrypoint.action-commands.selection-projection` |
-| `component.action-commands.skill-surface-catalog-core` | Skill Surface Catalog (core) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.action-commands.skill-surface-catalog-core` | Skill Surface Catalog (core) | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 

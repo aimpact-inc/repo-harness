@@ -1,6 +1,6 @@
 # organization/publication 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:15257c84b8a84fa4816dde69e6712136fcbf8ea623dca5e869aa3d742b765149" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:021f688c1a86f42e053369b81c64e1f084fe9ff9b909b49afcc08316434f14df" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.publication`(kind `capability`)
 > **Matched Prefixes**:`src/core/publication/**`、`src/effects/publication/**`、`src/cli/commands/publication.ts`、`scripts/release-owner-steps.sh`
@@ -56,6 +56,7 @@ flowchart LR
 - `depends-on` → `capability.verification.evals-checks` — Read the TestBudget configuration, exception digest and stored result document through the rule's own parser at merge readiness.
 - `depends-on` → `capability.runtime-harness.evidence-ledger` — Decode and hash publication readiness evidence.
 - `depends-on` → `capability.workflow-engine.execution-primitives` — Run Git through the shared runner for new remote refs, and use the bounded GitHub CLI runner for draft pull requests
+- `depends-on` → `capability.runtime-harness.hook-adapters` — Read the recorded host install profile before publication readiness and merge execution.
 - `calls` → `component.publication.primary` — Derive fenced PR readiness, collect provider integration evidence and share the digest helpers without task ownership mutation
 
 入向關係:

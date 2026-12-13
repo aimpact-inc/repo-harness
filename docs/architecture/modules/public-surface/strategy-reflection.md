@@ -1,6 +1,6 @@
 # public-surface/strategy-reflection 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-strategy-reflection" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:2dfb67ea7a6b58a840d0f6a49756864317c9219324d301317036e104b1e4f33e" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-public-surface-strategy-reflection" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:123548625dd783425e1b1d56958985a816cbbdc7f71c9a5b41eb96f8056fe75e" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.public-surface.strategy-reflection`(kind `capability`)
 > **Matched Prefixes**:`src/core/strategy/**`、`src/effects/strategy/**`、`src/cli/commands/strategy.ts`、`src/cli/commands/strategy-actions.ts`、`docs/strategy/**`
@@ -53,6 +53,7 @@ flowchart LR
 - `depends-on` → `capability.runtime-harness.evidence-ledger` — Hash strategy context evidence.
 - `depends-on` → `capability.workflow-engine.execution-primitives` — Read strategy context through shared Git and runtime observations.
 - `depends-on` → `capability.runtime-harness.global-runtime-reconciliation` — Resolve host skill roots for strategy skills.
+- `depends-on` → `capability.runtime-harness.hook-adapters` — Project and uninstall the explicit strategy skill through the host-config gate and recorded host targets.
 - `calls` → `component.strategy-reflection.primary` — Collect strategy context and validate a proposal
 
 入向關係:
