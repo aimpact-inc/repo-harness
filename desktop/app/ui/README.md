@@ -1,17 +1,18 @@
 # `app/ui` — the app's shadcn/ui kit for NSH, in Paper & Ink
 
-`app/ui` is the one UI standard of the desktop app: the components of [shadcn/ui](https://ui.shadcn.com) (new-york v4)
-rebuilt on NSH's unstyled `nsh/base` primitives, with shadcn/ui's names, props, variants and class recipes, and
-**Lucide** icons. It is the kit of `byok-sdk`'s desktop app, lifted whole; repo-harness gives it the **Paper & Ink**
-token values instead of zinc. A person who knows shadcn/ui reads a screen here without a glossary; a screen that needs a
-control asks the kit for it and styles nothing of its own.
+[NSH Design](https://github.com/aimpact-inc/nsh-design) supplies shared TSX controls, Lucide icons and
+motion on `nsh/base`. The controls use [shadcn/ui](https://ui.shadcn.com) names and variants.
+Screens import the app's `app/ui/index.ts` so they receive the app configuration with every control.
+Repo Harness keeps its Paper & Ink palette and Markdown view here. The entry configures the Windows
+field font, status text colors, radio indicator and dark selection fill. The desktop manifest and lockfile
+resolve the same NSH Design commit as Dev UI.
 
 ## Layers
 
 | Layer | Where | What it may import | Rule |
 | --- | --- | --- | --- |
 | Behavior | `nsh/base` (NSH) | — | Focus, keyboard, accessibility, overlays, anchoring. Unstyled. |
-| Kit | `app/ui/` | `nsh`, `nsh/base`, its own files, `assets/icons` | Every color, radius, size and motion class. No app import, no i18n, no store. |
+| Kit | `app/ui/` | `nsh-design`, `nsh`, `nsh/base`, its own files | Every color, radius, size and motion class. No app import, no i18n, no store. |
 | App components | `app/components/` | the kit, `nsh`, the app | App-only pieces composed from the kit: `BrandMark`, `Mascot`. |
 | Screens | `app/shell/`, `app/features/`, `app/desktop/` | the kit, app components, `nsh` layout (`View`, `Text`, `Scroll`, `List`) | Layout classes only (`flex-*`, `gap-*`, `p-*`, `w-*`) and the semantic text colors. No `nsh/base` control (window chrome `TitleBar` excepted), no hex, no arbitrary `-[…]` class. |
 
@@ -52,7 +53,7 @@ every surface, status words `4.5:1` on `background`, `card` and their badge tint
 
 ## Components
 
-Names follow shadcn/ui. Files are kebab-case as in a shadcn/ui project (`button.tsx`), and `index.ts` exports them all.
+The app re-exports shared controls from `index.ts` alongside its own components.
 
 | shadcn/ui | Kit | Built on | Notes |
 | --- | --- | --- | --- |
@@ -89,7 +90,7 @@ NSH has no DOM, no `asChild` and no CSS cascade, so a few shapes differ. Each ke
 - **Triggers are a prop** (`DropdownMenu`, `ContextMenu`, `Popover`, `HoverCard`, `Select`): `nsh/base` anchors the
   popup to the element it renders, so there is no `…Trigger` child and no `…Content` wrapper.
 - **`Dialog` is root and content in one**: the root is the panel. Open it from state; there is no `DialogTrigger`.
-- **One modal layer under `Dialog` and `Sheet`** (`modal.tsx` `ModalLayer`): `nsh/base`'s `Dialog` for the focus trap,
+- **One modal layer under `Dialog` and `Sheet`** (NSH Design’s internal `ModalLayer`): `nsh/base`'s `Dialog` for the focus trap,
   Escape and the dialog's name, with the kit's own `bg-black/50` backdrop, hidden from screen readers and no Tab stop.
   `nsh/base`'s own backdrop (`backdropClass`, and `Sheet`'s) is an unnamed pressable view, which Windows UI Automation
   exposes as a focusable Button over the window (byok-sdk#2516, Windows 150 % run). The layer fades in and out as one.
@@ -123,9 +124,8 @@ NSH has no DOM, no `asChild` and no CSS cascade, so a few shapes differ. Each ke
   button there would look unselected. A selected `link` keeps `accent`: its `link` text on `input` is below `4.5:1`.
   `theme.test.tsx` holds the fills and their text contrast.
 - **`Card` is `rounded-lg`** (`12` pt), Paper & Ink's card radius; shadcn/ui's `rounded-xl` would be `18` pt here.
-- **Text children follow their signals.** byok-sdk's kit reads a component's children once, so `<Badge>{ready() ? "Ready" : "Loading"}</Badge>`
-  kept its first words. Every component here renders its children in a binding (`() => renderContent(...)`), as
-  `TabsTrigger` already did; `theme.test.tsx` holds it for `Badge` and `Button`.
+- **Text children follow their signals.** NSH Design renders text in a reactive binding.
+  `theme.test.tsx` covers live text changes in `Badge` and `Button`.
 
 ## The kit's own words
 
@@ -133,12 +133,11 @@ The kit says a few words itself (a close button's label, a spinner's "Loading", 
 "Dismiss"). They are English until the app calls `setUiStrings(() => ({ … }))` once with its translations ,
 so the kit stays free of the app's i18n.
 
-## Adding to the kit
+## Extending the kit
 
-1. Start from the shadcn/ui component's source (new-york v4): keep its name, props, variants and classes; replace
-   Radix / Base UI with the matching `nsh/base` primitive.
-2. Use only theme tokens (`bg-primary`, `text-muted-foreground`, `border-input`, `ring-ring/50`), Tailwind steps and
-   `focusRing` / `motion` from `utils.tsx`; no hex, palette class or arbitrary size.
-3. Export it from `index.ts`, show each variant in `theme.fixture.tsx`, and cover new tokens in `theme.test.tsx`.
-4. Icons: copy the SVG from `lucide-static/icons` (the pinned devDependency) into `assets/icons` and list it in
-   `icon.tsx`. `bun run check:ui` keeps the copies byte-equal; `bun run icons:sync` refreshes them.
+1. Add reusable control variants and icon names upstream in [NSH Design](https://github.com/aimpact-inc/nsh-design).
+   Include a gallery example and a test with the shared change.
+2. Pin the reviewed commit in `nsh.json` and resolve `nsh.lock` with `nsh check`. Keep app-specific components,
+   local fonts and palette choices in the app.
+3. Exercise the integration in `theme.fixture.tsx` and cover new tokens in `theme.test.tsx`.
+   Run `bun run check:ui` and `bun run test`. Screens importing `nsh-design` directly fail the UI check.

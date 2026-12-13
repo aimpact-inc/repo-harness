@@ -1,41 +1,13 @@
-// The kit's one entry: shadcn/ui's components and names on `nsh/base` (README.md).
-export * from "./alert";
-export * from "./avatar";
-export * from "./badge";
-export * from "./button";
-export * from "./card";
-export * from "./checkbox";
-export * from "./collapsible";
-export * from "./context-menu";
-export * from "./dialog";
-export * from "./dropdown-menu";
-export * from "./empty";
-export * from "./field";
-export * from "./hover-card";
-export * from "./icon";
-export * from "./input-group";
-export * from "./input";
-export * from "./item";
-export * from "./kbd";
-export * from "./label";
+// The desktop entry owns Paper & Ink defaults and application-specific Markdown.
+import { platform } from "nsh";
+import { setControlDefaults } from "nsh-design";
+
+setControlDefaults({
+  fieldFont: platform.os === "windows" ? "font-cjk" : "",
+  statusColors: "separate-text",
+  darkSelection: "input",
+  radioIndicator: "ring",
+});
+
+export * from "nsh-design";
 export * from "./markdown";
-export * from "./overlay";
-export * from "./popover";
-export * from "./popup";
-export * from "./progress";
-export * from "./radio-group";
-export * from "./resizable";
-export * from "./scroll-area";
-export * from "./select";
-export * from "./separator";
-export * from "./sheet";
-export * from "./sidebar";
-export * from "./skeleton";
-export * from "./sonner";
-export * from "./spinner";
-export * from "./switch";
-export * from "./tabs";
-export * from "./textarea";
-export * from "./toggle";
-export * from "./tooltip";
-export * from "./utils";

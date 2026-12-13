@@ -1,5 +1,5 @@
 // Checks the app's one UI standard, the shadcn/ui kit in app/ui (app/ui/README.md):
-// - the Lucide icons in assets/icons stay byte-equal to the pinned lucide-static devDependency;
+// - screens reach nsh-design through app/ui, where the app sets its own defaults.
 // - screens (app/shell, app/features, app/desktop, app/components) compose the kit only: no `nsh/base` control
 //   (window chrome `TitleBar` excepted), no import of app/legacy-ui, no raw hex or rgb() color literal, and no value
 //   import that reaches app/legacy-ui (see `legacyTaint`);
@@ -10,10 +10,8 @@
 // expressions and non-literal types (such as tuple types) are never read as literals; string literal types are scanned
 // as string literals. A literal that legitimately contains arbitrary-class-shaped text (for example a display label)
 // must carry a standalone `// check-ui-allow-arbitrary: <reason>` comment on the immediately preceding line; it applies
-// to a single matching literal on that next line only, never to a block or whole file. `--sync-icons` refreshes the
-// icon copies instead of checking them.
+// to a single matching literal on that next line only, never to a block or whole file.
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,7 +19,6 @@ import { API } from "typescript/unstable/async";
 import { SyntaxKind, computeLineStarts, getLeadingCommentRanges, skipTrivia } from "typescript/unstable/ast";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
-const ICONS_DIR = join(ROOT, "assets/icons");
 const SCREEN_DIRS = ["app/shell", "app/features", "app/desktop", "app/components"];
 
 // The kit is a clean boundary: it composes `nsh/base` by design, and no legacy taint passes through it.
@@ -221,6 +218,8 @@ const ARBITRARY_RULE = {
 };
 
 const RULES = [
+  { name: "imports nsh-design outside app/ui", test: ({ imports }) =>
+    imports.some(({ specifier }) => specifier === "nsh-design" || specifier.startsWith("nsh-design/")) },
   { name: "imports a control from nsh/base", test: importsDisallowedNshBase },
   { name: "imports app/legacy-ui", test: ({ imports }) => imports.some((entry) => LEGACY_UI.test(entry.specifier)) },
   ARBITRARY_RULE,
@@ -326,30 +325,8 @@ export async function layeringFailures(sources = readModules()) {
   return failures;
 }
 
-export function iconCopies() {
-  const lucide = dirname(createRequire(import.meta.url).resolve("lucide-static/package.json"));
-  const names = readdirSync(ICONS_DIR).filter((name) => name.endsWith(".svg"));
-  return [
-    { file: "LICENSE", source: join(lucide, "LICENSE") },
-    ...names.map((name) => ({ file: name, source: join(lucide, "icons", name) })),
-  ].map(({ file, source }) => ({
-    file,
-    vendored: readFileSync(join(ICONS_DIR, file), "utf8"),
-    upstream: readFileSync(source, "utf8"),
-  }));
-}
-
 if (import.meta.main) {
-  const stale = iconCopies().filter((copy) => copy.vendored !== copy.upstream);
-  if (process.argv.includes("--sync-icons")) {
-    for (const copy of stale) writeFileSync(join(ICONS_DIR, copy.file), copy.upstream);
-    console.log(`${stale.length} icon file(s) refreshed`);
-    process.exit(0);
-  }
-  const failures = [
-    ...stale.map((copy) => `assets/icons/${copy.file}: differs from lucide-static; run bun run icons:sync`),
-    ...(await layeringFailures()),
-  ];
+  const failures = await layeringFailures();
   if (failures.length > 0) {
     console.error(failures.join("\n"));
     process.exit(1);
