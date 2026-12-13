@@ -11,3 +11,6 @@ responsibilities:
 source:
   include:
     - assets/herdr/**
+  exclude:
+    - assets/herdr/github-events/bot-event.mjs
+    - assets/herdr/github-events/bot-event.d.mts

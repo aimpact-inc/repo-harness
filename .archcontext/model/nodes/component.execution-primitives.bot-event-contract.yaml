@@ -1,0 +1,15 @@
+schemaVersion: archcontext.node/v2
+id: component.execution-primitives.bot-event-contract
+kind: component
+name: Bot Event Envelope Contract
+status: active
+parent: capability.workflow-engine.execution-primitives
+layer: assets
+summary: Defines the dependency-free ESM bot event envelope protocol (repo-harness.bot-event/v1) and its fail-closed validator per ADR-0002.
+responsibilities:
+  - Define the versioned bot event protocol constant, allowed sources, name and kind patterns and TypeScript declarations.
+  - Validate and construct bot event envelopes through assertBotEvent and botEvent, rejecting the first invalid field.
+source:
+  include:
+    - assets/herdr/github-events/bot-event.mjs
+    - assets/herdr/github-events/bot-event.d.mts

@@ -25,6 +25,7 @@ source:
     - src/cli/commands/security.ts
   exclude:
     - src/pi/compat.ts
+    - src/cli/installer/command-environment.ts
   entrypoints:
     - id: entrypoint.hook-adapters.managed-entries
       path: "src/cli/installer/managed-entries.ts"
