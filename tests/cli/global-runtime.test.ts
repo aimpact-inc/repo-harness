@@ -420,6 +420,10 @@ describe('runtime ignore rules step', () => {
   test('update writes the block into each adopted repository through the ledger of its clone and then retires the user-level block; uninstall reverts each repository ledger', () => withIgnoreFixture((f, update, repo, userExcludes) => {
     const adopted = repo('adopted'), other = repo('not-adopted', false), away = repo('away'), gone = repo('gone'), moved = repo('moved'), fresh = repo('fresh');
     writeRegistry(f, [adopted, other, away, gone, moved, fresh]);
+    const triage = '.ai/harness/triage';
+    mkdirSync(join(adopted, triage));
+    writeFileSync(join(adopted, triage, '.gitkeep'), '');
+    writeFileSync(join(adopted, triage, 'inbox.md'), 'Local notes\n');
     rmSync(exclude(fresh));
     const template = readFileSync(exclude(adopted), 'utf8');
     // An escaped trailing space and a trailing blank line: bytes that a trim would change. The block goes before the final line endings.
@@ -442,6 +446,8 @@ describe('runtime ignore rules step', () => {
     expect(step(run, RETIRE)).toMatchObject({ status: 'ok' });
     expect(readFileSync(userExcludes, 'utf8')).toBe('*.log\n');
     for (const path of [adopted, away]) expect(git(f, path, 'check-ignore', '.ai/harness/events.jsonl')).toBe('.ai/harness/events.jsonl');
+    expect(readFileSync(join(adopted, triage, 'inbox.md'), 'utf8')).toBe('Local notes\n');
+    expect(git(f, adopted, 'ls-files', '--others', '--exclude-standard', '--', triage)).toBe(`${triage}/.gitkeep`);
     expect(readFileSync(exclude(adopted), 'utf8')).toBe(`${template}name\\ \n\n${OLD_BLOCK}\n\n`);
     // A repository that is not adopted gets no rule.
     expect(readFileSync(exclude(other), 'utf8')).toBe(template);
