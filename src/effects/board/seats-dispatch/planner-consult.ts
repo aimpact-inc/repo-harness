@@ -1,22 +1,29 @@
-import { accessSync, constants, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { accessSync, constants, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import {
   COUNCIL_CONSULT_KIND,
   COUNCIL_CONSULT_PROTOCOL,
   CouncilConsultError,
-  defaultCouncilPlanPath,
+  councilProposalName,
+  defaultCouncilDirectory,
   isCouncilMember,
   renderCouncilTask,
   validateCouncilOutPath,
   type CouncilMember,
+  type CouncilPeerProposal,
 } from '../../../core/board/seats-dispatch/planner-consult';
+import { isPaneQualifier } from '../../../core/board/seats-dispatch/seat-pane-name';
+import { parseJsonText } from '../../../core/evidence/file-syntax';
+import { isRecord } from '../../../core/evidence/is-record';
+import { sha256Hex } from '../../../core/evidence/sha256';
 import type { SeatLaunchV1 } from '../../../core/board/seats-dispatch/seat-launch';
 import type { SeatLaunchOverrideV1 } from '../../../core/board/seats-dispatch/seat-overrides';
 import { githubRemoteRepository } from '../../../core/board/source';
 import { resolveGitCommonDirectory } from '../../git/common-directory';
 import { gitExecFileSync, gitSpawnSync, withoutRepositorySelectingGitEnv } from '../../git/runner';
 import { parseWorktreeTopology } from '../../git/worktree-topology';
+import { readGhJsonAsync, type GhAsyncRunner } from '../collect-gh';
 import { readLocalRepositoryIdAsync } from '../github-reads';
 
 export interface CouncilConsultInput {
@@ -33,6 +40,7 @@ export interface CouncilConsultInput {
 }
 
 export interface CouncilConsultPorts {
+  readonly gh_runner?: GhAsyncRunner;
   readonly launch: (
     member: CouncilMember,
     labels: { repositoryId: string; issue: string; parent?: string; qualifier?: string },
@@ -93,12 +101,61 @@ async function resolveCouncilRepositoryId(repoRoot: string, env: NodeJS.ProcessE
   return String(id);
 }
 
+async function issueDigest(repoRoot: string, issue: number, env: NodeJS.ProcessEnv, runner?: GhAsyncRunner): Promise<string> {
+  const { GH_REPO: _repo, ...local } = env;
+  let result: unknown;
+  try {
+    result = await readGhJsonAsync({ repo_root: repoRoot, env: local, gh_runner: runner }, ['issue', 'view', String(issue), '--json', 'title,body']);
+  } catch {
+    throw new CouncilConsultError('council_round_invalid', `Could not read the title and body of issue #${issue} for this consultation.`);
+  }
+  if (!isRecord(result) || typeof result.title !== 'string' || typeof result.body !== 'string') {
+    throw new CouncilConsultError('council_round_invalid', `Missing title or body for issue #${issue}.`);
+  }
+  return sha256Hex(JSON.stringify([result.title, result.body]));
+}
+
+function roundFile(path: string): string {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat?.isFile()) throw new CouncilConsultError('council_round_invalid', `Expected a regular Round-1 file at ${path}.`);
+  const text = readFileSync(path, 'utf8');
+  if (!text.trim()) throw new CouncilConsultError('council_round_invalid', `Empty Round-1 file at ${path}.`);
+  return text;
+}
+
+/** Only the host derives filenames. The marker stores no prompt text or arbitrary input paths. */
+function roundOneInputs(dir: string, subject: string, issue: number, members: readonly CouncilMember[]): CouncilPeerProposal[] {
+  const path = join(dir, 'round-1.json');
+  const text = roundFile(path);
+  let marker: unknown;
+  try { marker = parseJsonText(text, path); }
+  catch { throw new CouncilConsultError('council_round_invalid', `Invalid Round-1 marker at ${path}.`); }
+  if (!isRecord(marker) || marker.subject !== subject ||
+      (marker.qualifier !== null && (typeof marker.qualifier !== 'string' || !isPaneQualifier(marker.qualifier) || marker.qualifier === 'critique'))) {
+    throw new CouncilConsultError('council_round_invalid', 'Round 1 does not match this repository, HEAD, issue text, parent, question or member set. Start a fresh consultation.');
+  }
+  const qualifier = marker.qualifier ?? undefined;
+  return members.map(member => {
+    const proposal = join(dir, councilProposalName(issue, member, qualifier));
+    roundFile(proposal);
+    return { member, path: proposal };
+  });
+}
+
 export async function runCouncilConsult(input: CouncilConsultInput, ports: CouncilConsultPorts) {
   if (input.members.length === 0 || input.members.length > 3 || new Set(input.members).size !== input.members.length || input.members.some(member => !isCouncilMember(member))) {
     throw new CouncilConsultError('council_member_invalid', 'Select 1 to 3 distinct council members from: fable, carbon, astra.');
   }
   if (input.out !== undefined && input.members.length > 1) {
     throw new CouncilConsultError('council_launch_invalid', 'Use --out-dir instead of --out when launching multiple council members.');
+  }
+
+  const critique = input.qualifier === 'critique';
+  if (critique && input.members.length < 2) {
+    throw new CouncilConsultError('council_member_invalid', 'Critique requires at least two Round-1 members.');
+  }
+  if (input.qualifier !== undefined && !isPaneQualifier(input.qualifier)) {
+    throw new CouncilConsultError('council_launch_invalid', 'A council qualifier must be a lowercase word with optional digits.');
   }
 
   const env = { ...withoutRepositorySelectingGitEnv(), LC_ALL: 'C', GIT_CEILING_DIRECTORIES: undefined, GIT_DISCOVERY_ACROSS_FILESYSTEM: '1' };
@@ -110,13 +167,16 @@ export async function runCouncilConsult(input: CouncilConsultInput, ports: Counc
   const gitRoots = [repoRoot, gitCommonDir, ...worktrees.map(worktree => worktree.path)];
   const canonicalGitRoots = gitRoots.map(root => resolveCouncilPath(root).path);
 
+  const repositoryId = input.repositoryId ?? await resolveCouncilRepositoryId(repoRoot, env);
+  const head = gitExecFileSync(['rev-parse', '--verify', 'HEAD'], { ...gitOptions, cwd: repoRoot }).trim();
+  const scope = sha256Hex(JSON.stringify({
+    repositoryId, head, issue: input.issue, parent: input.parent, question: input.question, members: [...input.members].sort(),
+  }));
+  const directory = input.outDir ?? defaultCouncilDirectory(tmpdir(), repoSlug, scope, critique ? undefined : input.qualifier);
   const plannedPaths = input.members.map(member => {
-    const fileName = `issue-${input.issue}-${member}${input.qualifier === undefined ? '' : `-${input.qualifier}`}.md`;
     const requested = input.out !== undefined
       ? resolve(input.cwd, input.out)
-      : input.outDir !== undefined
-        ? resolve(input.cwd, input.outDir, fileName)
-        : resolve(input.cwd, defaultCouncilPlanPath(tmpdir(), repoSlug, input.issue, member, input.qualifier));
+      : resolve(input.cwd, directory, councilProposalName(input.issue, member, input.qualifier));
     validateNativeCouncilPath(requested, gitRoots);
     const { path: outPath, ancestor, exists } = resolveCouncilPath(requested);
     validateNativeCouncilPath(outPath, canonicalGitRoots);
@@ -127,7 +187,20 @@ export async function runCouncilConsult(input: CouncilConsultInput, ports: Counc
     return { member, outPath };
   });
 
-  const repositoryId = input.repositoryId ?? await resolveCouncilRepositoryId(repoRoot, env);
+  const dir = dirname(plannedPaths[0]!.outPath);
+  const recordRoundOne = !critique && input.members.length > 1;
+  if (recordRoundOne && lstatSync(dir, { throwIfNoEntry: false }) && readdirSync(dir).length) {
+    throw new CouncilConsultError('council_path_exists', 'Round 1 needs an empty proposal directory. Choose a new --out-dir.');
+  }
+  let peerProposals: readonly CouncilPeerProposal[] = [];
+  let marker: string | undefined;
+  if (critique || (recordRoundOne && !input.dry_run)) {
+    const issueHash = await issueDigest(repoRoot, input.issue, env, ports.gh_runner);
+    const subject = sha256Hex(scope + issueHash);
+    if (critique) peerProposals = roundOneInputs(dir, subject, input.issue, input.members);
+    else marker = JSON.stringify({ subject, qualifier: input.qualifier ?? null });
+  }
+
   const prepared: Array<{
     member: CouncilMember;
     outPath: string;
@@ -157,11 +230,9 @@ export async function runCouncilConsult(input: CouncilConsultInput, ports: Counc
   }
 
   if (!input.dry_run) {
-    for (const item of prepared) {
-      const parent = dirname(item.outPath);
-      mkdirSync(parent, { recursive: true, mode: 0o700 });
-      accessSync(parent, constants.W_OK);
-    }
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    accessSync(dir, constants.W_OK);
+    if (marker !== undefined) writeFileSync(join(dir, 'round-1.json'), marker, { flag: 'wx', mode: 0o600 });
     for (const item of prepared) {
       const task = renderCouncilTask({
         issue: input.issue,
@@ -170,6 +241,8 @@ export async function runCouncilConsult(input: CouncilConsultInput, ports: Counc
         outPath: item.outPath,
         question: input.question,
         runtime: item.launch.runtime,
+        head,
+        peerProposals,
       });
       if (item.launch.runtime === 'codex') {
         ports.openTab({ name: item.launch.tab!, folder: repoRoot, argv: [...item.launch.argv, 'exec', '-o', item.outPath, task] });
@@ -185,6 +258,10 @@ export async function runCouncilConsult(input: CouncilConsultInput, ports: Counc
     protocol: COUNCIL_CONSULT_PROTOCOL,
     kind: COUNCIL_CONSULT_KIND,
     dry_run: input.dry_run,
+    head_sha: head,
+    round: critique ? 2 : 1,
+    out_dir: dir,
+    round_one_inputs: peerProposals,
     seat: 'council' as const,
     issue: input.issue,
     parent: input.parent ?? null,

@@ -15,7 +15,13 @@ When active (started via `rh seats argv advisor`), you relay owner directives on
 
 - **L1 (default):** `orchestrator` writes single-module / bounded issues directly (`N = 0`).
 - **L2 (optional, large batches):** you draft a batch plan or 15–30 line skeleton; orchestrator validates and posts it (`N = 0`).
-- **L3 (rare, contested architecture forks):** `rh seats council --issue <n> --members <csv> [--parent <n>] [--question <focus>]` (`{fable, carbon, astra}`, writing blind proposals to `/tmp/rh-council/<repo>/issue-<n>-<member>.md`). Under auto-pilot, keep `N = 0` by default (use `N = 1` only when probes cannot settle a technical trade-off; never use council for I1/I2/deployment decisions). Read the council files directly and synthesize one proposal; workers never read `/tmp/rh-council/`. For cross-capability splits, attach `rh arch refactor recommendations --json` and `rh arch module review-prompt <capability-id> --json`.
+- **L3 (rare, contested architecture forks):** Use `rh seats council --issue <n> --members <csv> [--parent <n>] [--question <focus>]` with one to three of `fable`, `carbon` and `astra`. Under auto-pilot, keep `N = 0` by default. Use `N = 1` only when probes cannot settle a technical trade-off. Never use council for I1/I2/deployment decisions.
+
+Give every member the same question. Prefer distinct available model families within the time and quota budget. Assign no personas or fixed pairs.
+
+1. **Blind proposals.** Use a fresh directory per consultation. The CLI prints the output paths and returns `out_dir` in JSON. Each member checks the issue premises against live code, Spec and relevant ADRs. Distinguish contrary evidence from missing evidence.
+2. **Optional critique.** Only when disputed premises or trade-offs could change the decision, wait for all proposals to finish. Keep the issue title and body, parent, focus question, repository, HEAD and member set unchanged. Use `--qualifier critique --out-dir <out_dir> --dry-run` in place of any first-round suffix. Check `round_one_inputs`, then remove `--dry-run` for one cross-examination. Start a fresh consultation if the issue or evidence changed.
+3. **Synthesis.** Read the proposals yourself. Keep independently supported minority findings. Cite the decisive evidence, unresolved trade-offs and what could change the recommendation. Workers never read `/tmp/rh-council/`. For cross-capability splits, attach `rh arch refactor recommendations --json` and `rh arch module review-prompt <capability-id> --json`.
 
 ### 1.2 Optional multi-issue bundling (`triage-manifest`)
 
