@@ -1,13 +1,13 @@
 # workflow-engine/workflow-state 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:aa8370aaa895229796de1c7604a275b9f7618456cca08cb21e5a88a943dda58c" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:a94bad6f602ab2c292a273d9f3db6eee7022d203f97b7fa3024ca4598ecd66bb" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.workflow-state`(kind `capability`)
 > **Matched Prefixes**:`src/core/state/**`、`src/effects/state/**`、`src/core/workflow/**`、`interfaces/**`、`src/core/worktree-location.mjs`、`src/core/worktree-location.d.mts`、`src/cli/commands/state.ts`
 > **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
-Resolves deterministic Effective State, worktree safety and the continuation ledger.
+Resolves deterministic Effective State and enforces worktree safety.
 
 ## 1. P1:能力架構地圖
 
@@ -17,18 +17,13 @@ Resolves deterministic Effective State, worktree safety and the continuation led
 flowchart LR
   p1_capability_workflow_engine_execution_primitives_b3033934["Execution Primitives"]:::component
   p1_capability_workflow_engine_workflow_state_c0df5f05["Workflow State"]:::component
-  p1_component_workflow_state_continuation_ledger_379dbd7c["Continuation Ledger"]:::component
-  p1_component_workflow_state_continuation_ledger_effects_763fc01a["Continuation Ledger (effects)"]:::component
   p1_component_workflow_state_coordination_plane_01b22a1b["Task Session Admission and Historical Worktree Safety"]:::component
   p1_component_workflow_state_coordination_plane_core_3d2e2fd5["Task Session Admission and Historical Worktree Safety (core)"]:::component
   p1_component_workflow_state_primary_d0fb4045["Effective State Resolver"]:::component
   p1_component_workflow_state_primary_cli_1f36a09d["Effective State Resolver (cli)"]:::component
   p1_component_workflow_state_primary_effects_8c542428["Effective State Resolver (effects)"]:::component
   p1_component_workflow_state_primary_scripts_401176d3["Effective State Resolver (scripts)"]:::component
-  p1_component_workflow_state_continuation_ledger_379dbd7c -->|"Serialize attempt ledger appends under a directory lock and write them durably"| p1_capability_workflow_engine_execution_primitives_b3033934
-  p1_component_workflow_state_continuation_ledger_379dbd7c -->|"Project the continuation envelope from read-only Effective State"| p1_component_workflow_state_primary_d0fb4045
   p1_capability_workflow_engine_workflow_state_c0df5f05 -->|"Observe task session admission and retain explicit historical task parsing and exact worktree safety"| p1_component_workflow_state_coordination_plane_01b22a1b
-  p1_component_workflow_state_coordination_plane_01b22a1b -->|"Append claim attempt receipts and read owner ledgers as progress evidence"| p1_component_workflow_state_continuation_ledger_379dbd7c
   p1_component_workflow_state_coordination_plane_01b22a1b -->|"Take task and backlog locks#44; read the worktree topology#44; and write coordination records durably"| p1_capability_workflow_engine_execution_primitives_b3033934
   p1_component_workflow_state_coordination_plane_01b22a1b -->|"Read artifacts and owner Effective State through the shared resolver"| p1_component_workflow_state_primary_d0fb4045
   p1_capability_workflow_engine_workflow_state_c0df5f05 -->|"Resolve Effective State under the state lock"| p1_component_workflow_state_primary_d0fb4045
@@ -39,8 +34,8 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:b94d780940f56d13f0ad717fb382850ea802dfcc3a9b52962e2da8504f83a54e`).
-- Semantic nodes: `10`; declared relations: `8`.
+- Proof: `proven` (`sha256:7ce4f4238dc71b169897f73ca8d52c35f00e58172b9bb0df6e4867441665e105`).
+- Semantic nodes: `8`; declared relations: `5`.
 
 ### 1.2 模組職責表
 
@@ -59,7 +54,7 @@ flowchart LR
 
 ### 1.3 規模信號
 
-- 規模量級:`20–50` 個文件 / `5000–10000` 行
+- 規模量級:`20–50` 個文件 / `2000–5000` 行
 - 匹配前綴:`src/core/state/**`、`src/effects/state/**`、`src/core/workflow/**`、`interfaces/**`、`src/core/worktree-location.mjs`、`src/core/worktree-location.d.mts`、`src/cli/commands/state.ts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
@@ -90,20 +85,13 @@ flowchart LR
 - `reads` ← `component.mcp-sidecar.primary` — Resolve effective state read-only for the state MCP tools
 - `depends-on` ← `component.operator.console-collectors` — Reuse inspectWorktree and the sweep merge predicates for the read-only worktree inventory.
 - `depends-on` ← `capability.runtime-harness.operator` — Read state types and artifacts for Operator projections.
-- `depends-on` ← `capability.organization.publication` — Read workflow policy and no-progress state for publication readiness.
 - `reads` ← `component.strategy-reflection.primary` — Resolve effective state read-only for strategy context
 - `depends-on` ← `capability.runtime-harness.task-agent-host` — Read admitted sessions and task session lists through the shared core selector and session types
 - `reads` ← `component.task-fleet.primary` — Read provider issue and admitted session board observations without Sprint or lease authority
 
 組件出向關係:
 
-- `component.workflow-state.continuation-ledger`:
-  - `calls` → `capability.workflow-engine.execution-primitives` — Serialize attempt ledger appends under a directory lock and write them durably
-  - `calls` → `component.workflow-state.primary` — Project the continuation envelope from read-only Effective State
-- `component.workflow-state.continuation-ledger-effects`:
-  - 無。
 - `component.workflow-state.coordination-plane`:
-  - `calls` → `component.workflow-state.continuation-ledger` — Append claim attempt receipts and read owner ledgers as progress evidence
   - `calls` → `capability.workflow-engine.execution-primitives` — Take task and backlog locks, read the worktree topology, and write coordination records durably
   - `calls` → `component.workflow-state.primary` — Read artifacts and owner Effective State through the shared resolver
 - `component.workflow-state.coordination-plane-core`:
@@ -122,18 +110,16 @@ flowchart LR
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
-| `component.workflow-state.continuation-ledger` | Continuation Ledger | `2–5` 個文件 / `200–500` 行 | 未宣告 |
-| `component.workflow-state.continuation-ledger-effects` | Continuation Ledger (effects) | `2–5` 個文件 / `100–200` 行 | 未宣告 |
 | `component.workflow-state.coordination-plane` | Task Session Admission and Historical Worktree Safety | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.workflow-state.coordination-plane-core` | Task Session Admission and Historical Worktree Safety (core) | `2–5` 個文件 / `20–50` 行 | 未宣告 |
 | `component.workflow-state.primary` | Effective State Resolver | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.workflow-state.primary-cli` | Effective State Resolver (cli) | `1–2` 個文件 / `200–500` 行 | 未宣告 |
+| `component.workflow-state.primary-cli` | Effective State Resolver (cli) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.workflow-state.primary-effects` | Effective State Resolver (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.workflow-state.primary-scripts` | Effective State Resolver (scripts) | 未宣告 `source.include` | 未宣告 |
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:b94d780940f56d13f0ad717fb382850ea802dfcc3a9b52962e2da8504f83a54e`); selectors `5/5`.
+> **Proof**: `proven` (`sha256:7ce4f4238dc71b169897f73ca8d52c35f00e58172b9bb0df6e4867441665e105`); selectors `5/5`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%

@@ -1,6 +1,6 @@
 # runtime-harness/operator 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:6d1bf00177b8b1b28608a92ba143b48338ba06a56d1bb21b84417105f3e4bbdc" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-operator" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:40b6854031074f3b0c4283f6e8b04afd199a85d5cd09e234c03b9a0fc05fa422" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.operator`(kind `capability`)
 > **Matched Prefixes**:`docs/kanban-runtime-status.md`、`docs/design/operator-console/design-system/**`、`src/effects/operator/**`、`src/effects/setup/**`、`src/effects/dev-activity/**`
@@ -49,7 +49,7 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:ca769a4c2b0d72a37230cf73a42fc242edd2bf8c561b0aee41e13d7b8c65f616`).
+- Proof: `proven` (`sha256:58577ddd3db2d14912142f43ffe2acd9d6386c2a45c42d04aac9996974b8c107`).
 - Semantic nodes: `16`; declared relations: `12`.
 
 ### 1.2 模組職責表
@@ -63,7 +63,8 @@ flowchart LR
 | 組件 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- | --- |
 | `component.operator.primary` | `entrypoint.operator.http-server` | `src/effects/operator/server.ts#startOperatorServer` | `sink.operator.dev-activity-collector` → `src/effects/dev-activity/collector.ts#startDevActivityCollector`、`sink.operator.notify-collector` → `src/effects/operator/notify-collector.ts#startNotifyCollector`、`sink.operator.bot-access-collector` → `src/effects/operator/bot-access.ts#startBotAccessCollector`、`sink.operator.docs-collector` → `src/effects/operator/docs-collector.ts#startDocsCollector`、`sink.operator.tests-collector` → `src/effects/operator/tests-collector.ts#startTestsCollector`、`sink.operator.execution-collector` → `src/effects/operator/execution-collector.ts#startExecutionCollector`、`sink.operator.architecture-map-collector` → `src/effects/operator/architecture-map-collector.ts#startArchitectureMapCollector` |
-| `component.operator.primary` | `entrypoint.operator.http-server` | `src/effects/operator/server.ts#handleRequest` | `sink.operator.dev-activity-decode` → `src/core/dev-activity/decode.ts#decodeDevActivitySnapshot`、`sink.operator.dev-activity-unavailable` → `src/core/dev-activity/decode.ts#unavailableDevActivitySnapshot`、`sink.operator.architecture-request` → `src/core/operator/architecture.ts#parseArchitectureRequest` |
+| `component.operator.primary` | `entrypoint.operator.home-reads` | `src/effects/operator/home-reads.ts#handleHomeRead` | `sink.operator.dev-activity-decode` → `src/core/dev-activity/decode.ts#decodeDevActivitySnapshot`、`sink.operator.dev-activity-unavailable` → `src/core/dev-activity/decode.ts#unavailableDevActivitySnapshot` |
+| `component.operator.primary` | `entrypoint.operator.architecture-reads` | `src/effects/operator/architecture-reads.ts#handleArchitectureRead` | `sink.operator.architecture-request` → `src/core/operator/architecture.ts#parseArchitectureRequest` |
 | `component.operator.primary` | `entrypoint.operator.architecture-read` | `src/effects/operator/architecture.ts#readArchitecture` | `sink.operator.architecture-read-decode` → `src/core/operator/architecture.ts#decodeArchitectureModuleIndex` |
 | `component.operator.primary` | `entrypoint.operator.diagram-readback` | `src/effects/operator/diagram-readback.ts#readbackDiagram` | `sink.operator.diagram-readback-probe` → `src/effects/operator/diagram-render.ts#probeRenderCapability` |
 | `component.operator.primary` | `entrypoint.operator.worktree-cleanup` | `src/effects/operator/worktree-cleanup.ts#runWorktreeCleanup` | `sink.operator.worktree-cleanup-remove` → `src/effects/state/coordination-worktree-topology.ts#removeGreenWorktrees` |
@@ -173,13 +174,13 @@ flowchart LR
 | `component.operator.console-collectors` | Console Collectors | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.operator.core-layer` | Operator Board (core) | `0` 個文件 / `0` 行 | 未宣告 |
 | `component.operator.herdr-runtime-transport` | Herdr Runtime Transport | `1–2` 個文件 / `20–50` 行 | 未宣告 |
-| `component.operator.primary` | Operator HTTP Reader | `20–50` 個文件 / `5000–10000` 行 | `entrypoint.operator.http-server`、`entrypoint.operator.architecture-read`、`entrypoint.operator.diagram-readback`、`entrypoint.operator.worktree-cleanup`、`entrypoint.operator.write-run` |
+| `component.operator.primary` | Operator HTTP Reader | `20–50` 個文件 / `5000–10000` 行 | `entrypoint.operator.http-server`、`entrypoint.operator.home-reads`、`entrypoint.operator.architecture-reads`、`entrypoint.operator.architecture-read`、`entrypoint.operator.diagram-readback`、`entrypoint.operator.worktree-cleanup`、`entrypoint.operator.write-run` |
 | `component.operator.primary-cli` | Operator HTTP Reader (cli) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.operator.view-projections` | Operator View Projections | `20–50` 個文件 / `2000–5000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:ca769a4c2b0d72a37230cf73a42fc242edd2bf8c561b0aee41e13d7b8c65f616`); selectors `6/6`.
+> **Proof**: `proven` (`sha256:58577ddd3db2d14912142f43ffe2acd9d6386c2a45c42d04aac9996974b8c107`); selectors `6/6`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%

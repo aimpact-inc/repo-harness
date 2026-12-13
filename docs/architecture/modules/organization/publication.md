@@ -1,13 +1,13 @@
 # organization/publication 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:27a03f7fa58dd35cda966cbe8e5e70bcc00cb5b4e26e2d2eb096be9a50a30902" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-publication" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:15257c84b8a84fa4816dde69e6712136fcbf8ea623dca5e869aa3d742b765149" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.publication`(kind `capability`)
 > **Matched Prefixes**:`src/core/publication/**`、`src/effects/publication/**`、`src/cli/commands/publication.ts`、`scripts/release-owner-steps.sh`
 > **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
-Observes explicit canonical provider PR readiness and integration evidence, shares canonical publication digest helpers and stores provider feedback facts and delivery receipts.
+Observes explicit canonical provider PR readiness and integration evidence and provides canonical publication digest helpers.
 
 ## 1. P1:能力架構地圖
 
@@ -19,8 +19,6 @@ flowchart LR
   p1_component_publication_primary_d7ca6a90["PR Readiness and Integration Evidence"]:::component
   p1_component_publication_primary_cli_a7b5a61d["PR Readiness and Integration Evidence (cli)"]:::component
   p1_component_publication_primary_effects_bd69bb4d["PR Readiness and Integration Evidence (effects)"]:::component
-  p1_component_publication_provider_feedback_core_c57734cf["Feedback Records (core)"]:::component
-  p1_component_publication_pstack_watch_pr_experiment_194e9efb["Private pstack watcher experiment"]:::component
   p1_capability_organization_publication_44355620 -->|"Derive fenced PR readiness#44; collect provider integration evidence and share the digest helpers without task ownership mutation"| p1_component_publication_primary_d7ca6a90
   classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
   classDef component fill:#075985,color:#ffffff,stroke:#bae6fd,stroke-width:2px
@@ -28,16 +26,14 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:55812de7bb978c7417336a8c4ecee43f7cec7e20262760b0b31d160d0eb9b257`).
-- Semantic nodes: `6`; declared relations: `1`.
+- Proof: `proven` (`sha256:37a3961fa3de828edb04decd245fb8d9ed6c65a7b5b9f585a07105155bea48ff`).
+- Semantic nodes: `4`; declared relations: `1`.
 
 ### 1.2 模組職責表
 
 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- |
 | `entrypoint.publication.command` | `src/cli/commands/publication.ts#buildPublicationCommand` | `sink.publication.readiness` → `src/effects/publication/merge-readiness.ts#collectPullRequestMergeReadiness` |
-| `entrypoint.publication.feedback-store` | `src/effects/publication/feedback-store.ts#writeFeedbackEvent` | `sink.publication.feedback-event-validation` → `src/core/publication/feedback.ts#validateFeedbackEvent` |
-| `entrypoint.publication.feedback-store` | `src/effects/publication/feedback-store.ts#readFeedbackEvent` | `sink.publication.feedback-event-read` → `src/effects/publication/feedback-store.ts#readFeedbackEventIn` |
 | `entrypoint.publication.app-hook-config` | `src/effects/publication/app-hook-config.ts#publishAppHookConfig` | `sink.publication.app-hook-config-validation` → `src/core/publication/publication-writes.ts#checkAppHookConfig` |
 | `entrypoint.publication.merge-executor` | `src/effects/publication/merge-executor.ts#executePublicationMerge` | `sink.publication.merge-preparation` → `src/effects/publication/merge-executor.ts#prepareMerge` |
 
@@ -56,11 +52,10 @@ flowchart LR
 出向關係:
 
 - `calls` → `capability.workflow-engine.contract-assets` — Read integration proof through the packaged worktree merge helper
-- `calls` → `external.github` — Read pull request readiness, post provider feedback and find or create Draft PRs through gh. Set the GitHub App hook config over the REST API with an App JWT.
+- `calls` → `external.github` — Read pull request readiness and find or create Draft PRs through gh. Set the GitHub App hook config over the REST API with an App JWT.
 - `depends-on` → `capability.verification.evals-checks` — Read the TestBudget configuration, exception digest and stored result document through the rule's own parser at merge readiness.
-- `depends-on` → `capability.runtime-harness.evidence-ledger` — Decode and hash publication feedback and readiness evidence.
-- `depends-on` → `capability.workflow-engine.execution-primitives` — Resolve the Git common directory for the feedback store, validate the shared task message claim in feedback records, run Git through the shared runner for new remote refs, and use the bounded GitHub CLI runner for draft pull requests
-- `depends-on` → `capability.workflow-engine.workflow-state` — Read workflow policy and no-progress state for publication readiness.
+- `depends-on` → `capability.runtime-harness.evidence-ledger` — Decode and hash publication readiness evidence.
+- `depends-on` → `capability.workflow-engine.execution-primitives` — Run Git through the shared runner for new remote refs, and use the bounded GitHub CLI runner for draft pull requests
 - `calls` → `component.publication.primary` — Derive fenced PR readiness, collect provider integration evidence and share the digest helpers without task ownership mutation
 
 入向關係:
@@ -72,7 +67,6 @@ flowchart LR
 - `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the publication command
 - `calls` ← `component.mcp-sidecar.primary` — Read pull request merge readiness
 - `calls` ← `component.task-agent-host.events-cli` — Publish the GitHub App hook config through core publication after explicit deployment approval.
-- `calls` ← `capability.organization.task-fleet` — Plugin → core: read explicit PR readiness and the publication digest helpers, and store provider feedback facts and delivery receipts through the Publication feedback store, for fleet commands, board cards and provider feedback
 
 組件出向關係:
 
@@ -82,10 +76,6 @@ flowchart LR
   - 無。
 - `component.publication.primary-effects`:
   - 無。
-- `component.publication.provider-feedback-core`:
-  - 無。
-- `component.publication.pstack-watch-pr-experiment`:
-  - 無。
 
 ### 1.5 組件結構
 
@@ -94,12 +84,10 @@ flowchart LR
 | `component.publication.primary` | PR Readiness and Integration Evidence | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.publication.primary-cli` | PR Readiness and Integration Evidence (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.publication.primary-effects` | PR Readiness and Integration Evidence (effects) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.publication.provider-feedback-core` | Feedback Records (core) | `1–2` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.publication.pstack-watch-pr-experiment` | Private pstack watcher experiment | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:55812de7bb978c7417336a8c4ecee43f7cec7e20262760b0b31d160d0eb9b257`); selectors `1/1`.
+> **Proof**: `proven` (`sha256:37a3961fa3de828edb04decd245fb8d9ed6c65a7b5b9f585a07105155bea48ff`); selectors `1/1`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
