@@ -3282,6 +3282,13 @@ if (cmd === 'tab.new') {
         const opsLog = join(home, "ops.log");
         const scratch = realpathSync(mkdirSync(join(home, "scratch"), { recursive: true })!);
         mkdirSync(bin);
+        const gh = join(bin, "gh");
+        writeFileSync(gh, `#!/bin/sh
+case "$*" in
+  'issue view 42 --json title,body'|'issue view 44 --json title,body') printf '{"title":"Council","body":"Review this change"}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
         mkdirSync(join(home, ".pi", "agent", "extensions"), { recursive: true });
         writeFileSync(join(home, ".pi", "agent", "extensions", "magpie.ts"), "");
         writeFileSync(join(bin, "pi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
@@ -3383,6 +3390,7 @@ if (cmd === 'tab.new') {
         const { CLAUDE_CONFIG_DIR: _c, PI_CODING_AGENT_DIR: _p, HC_TERMINAL_ID: _t, HERDR_ENV: _h, ...base } = process.env;
         const env = {
           ...base, ...registryEnv(home), BUN_INSTALL: join(home, ".bun"), TMPDIR: scratch,
+          REPO_HARNESS_GH_BIN: gh,
           PATH: [bin, join(home, ".quota-bin"), dirname(process.execPath), "/bin", "/usr/bin"].join(delimiter),
         };
         const runSeats = (args: string[], extraEnv: Record<string, string> = {}) => {
