@@ -33,5 +33,3 @@
 .ai/harness/chatgpt/
 .ai/harness/handoff/gptpro/
 .ai/harness/mcp/
-.ai/harness/triage/*
-!.ai/harness/triage/.gitkeep

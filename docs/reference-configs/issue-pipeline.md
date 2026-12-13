@@ -5,8 +5,7 @@ issue into a draft PR. The stages are triage, reproduce and fix. The host owns
 scheduling. repo-harness ships no scheduler and no automation code for this
 pipeline.
 
-The local inbox stays with [heartbeat triage](heartbeat-triage.md). This
-contract adds the stop rules, the evidence handoff and the write rules.
+This contract sets the stop rules, the evidence handoff and the write rules.
 
 ## Stages
 

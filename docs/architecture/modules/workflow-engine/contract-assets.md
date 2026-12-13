@@ -280,7 +280,7 @@ regressions verify these separate boundaries.
 | `component.contract-assets.capability-registry` | 148 / 6,981 | `.archcontext/**` 模型文件、纯注册表、resolver 与 config CLI、capability context 命令 | 无组件外调用；workflow-state 的 resolver 调用它 |
 | `component.contract-assets.template-projection`（可扩展） | 180 / 35,687 | standalone resolver 与 reference config 投影、`rh init` | primary、planning-helpers、workflow-state、execution-primitives、adoption、hook-adapters、global-runtime-reconciliation |
 | `component.contract-assets.contract-worktree-lifecycle` | 8 / 6,505 | worktree 生命周期、publication、merge gate、contract brief runner、归档 | workflow-state（worktree 拓扑锁）、execution-primitives（Git binary） |
-| `component.contract-assets.planning-helpers` | 21 / 4,034 | 计划、spec、sprint、triage 与 factor-lab helper，`run` 命令，受保护 helper runner | execution-primitives（有界子进程） |
+| `component.contract-assets.planning-helpers` | 21 / 4,034 | spec、失败摘要与 SQL 检查 helper，`run` 命令，受保护 helper runner | execution-primitives（有界子进程） |
 
 template-projection 标记为可扩展。`assets/templates/helpers/` 现在只有 `capability-resolver.ts`，它是投影副本。`src/cli/commands/init.ts` 是一个组合根。按本次提案的归属，它导入 8 个其他 capability 的代码。现在不拆。
 
@@ -639,7 +639,7 @@ template-projection 标记为可扩展。`assets/templates/helpers/` 现在只�
 - **contract-worktree-lifecycle 的外部依赖。** `scripts/contract-worktree-runtime.ts` 通过 dynamic import 调用 execution-primitives 的 `src/effects/terminal/runtime-closeout.ts`；`scripts/merge-gate.ts` 导入 `scripts/acceptance-receipt.ts` 与 `src/effects/publication/merge-readiness.ts`。模型声明了 worktree-runtime-root → runtime-closeout 和 contract-worktree-lifecycle → acceptance-review。到 publication 的关系没有声明：`relation.publication.contract-assets` 已经声明反向。本方向有 3 条边，反向有 2 条。是否翻转方向是开放问题。
 - **planning-helpers 的平台依赖。** `src/effects/runtime/helper-runner.ts` 导入 `node-candidates.ts` 与 `protected-helper-platform.ts`。它们现在归 global-runtime-reconciliation。集成步骤没有声明 planning-helpers → global-runtime-reconciliation：global-runtime-reconciliation 的 cli-root 与 primary 已经声明到本 capability 的关系，新增一条会加深双向依赖。
 - **reference configs 由专门的 capability 持有。** `external-tooling.md` 的镜像对与 `install-profiles.md` 归 global-runtime-reconciliation，`chatgpt-coding-mcp.md` 归 mcp-sidecar。本 capability 与 template-projection 用 `source.exclude` 排除这 4 个文件，所以它们只有一个 owner。
-- **组件 footprint 用文件名 glob。** `planning-helpers` 用 `scripts/new-*.sh` 与 `scripts/factor-*.sh`，`template-projection` 用 `assets/initializer-*`。新增同名模式的文件自动进入组件。capability 的 include 不用文件名 glob：它的字面 anchor 会扩大到整个目录，例如 `scripts`。
+- **组件 footprint 用文件名 glob。** `planning-helpers` 用 `scripts/new-*.sh`，`template-projection` 用 `assets/initializer-*`。新增同名模式的文件自动进入组件。capability 的 include 不用文件名 glob：它的字面 anchor 会扩大到整个目录，例如 `scripts`。
 - **到 skill-surface-catalog 的回边。** template-projection → skill-surface-catalog 已声明（`init.ts` 读 host skill placements）。`scripts/check-skill-version.ts:15` 反向导入 `scripts/workflow-contract.ts`。按边数（5 对 3）只声明前者。
 
 - Run `bun scripts/capability-resolver.ts validate --format text` when capability data changes. The workflow helper remains a read-only diagnostic.

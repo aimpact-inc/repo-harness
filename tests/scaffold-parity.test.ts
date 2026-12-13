@@ -73,7 +73,6 @@ describe("create-project-dirs scaffold parity", () => {
         "./.ai/harness/planning/.gitkeep",
         "./.ai/harness/runs/.gitkeep",
         "./.ai/harness/security/.gitkeep",
-        "./.ai/harness/triage/.gitkeep",
         "./.ai/harness/worktrees/.gitkeep",
         "./.ai/hooks/README.md",
         "./.claude/templates/design-brief.template.md",
@@ -204,7 +203,7 @@ describe("create-project-dirs scaffold parity", () => {
       expect(existsSync(join(scaffolded, "docs/reference-configs/agentic-development-flow.md"))).toBe(true);
       expect(existsSync(join(scaffolded, "docs/reference-configs/external-tooling.md"))).toBe(true);
       expect(existsSync(join(scaffolded, "docs/reference-configs/sprint-contracts.md"))).toBe(false);
-      expect(existsSync(join(scaffolded, "docs/reference-configs/heartbeat-triage.md"))).toBe(true);
+      expect(existsSync(join(scaffolded, "docs/reference-configs/heartbeat-triage.md"))).toBe(false);
       expect(existsSync(join(scaffolded, "docs/reference-configs/document-generation.md"))).toBe(true);
       expect(existsSync(join(scaffolded, "docs/reference-configs/global-working-rules.md"))).toBe(true);
       expect(existsSync(join(scaffolded, "docs/reference-configs/change-assessment.md"))).toBe(true);

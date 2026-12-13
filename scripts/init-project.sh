@@ -23,7 +23,6 @@ if [[ -f "$PI_LIB_DIR/project-init-lib.sh" ]]; then
     . "$PI_LIB_DIR/project-init-lib.sh"
 fi
 ASSETS_TEMPLATES_DIR="$SCRIPT_DIR/../assets/templates"
-ASSETS_FACTOR_FACTORY_DIR="$ASSETS_TEMPLATES_DIR/factor-factory"
 ASSETS_WORKFLOW_CONTRACT="$SCRIPT_DIR/../assets/workflow-contract.v1.json"
 ASSETS_PLAN_MAP="$SCRIPT_DIR/../assets/plan-map.json"
 
@@ -293,9 +292,6 @@ EOF
     local helper_names
     helper_names="$(pi_workflow_contract_query_lines "$ASSETS_WORKFLOW_CONTRACT" "helpers.scripts" | xargs)"
     pi_install_helpers "$PWD" "$ASSETS_TEMPLATES_DIR/helpers" "apply" "$helper_names"
-    if pi_should_enable_factor_factory "$(pi_plan_type "$STACK")"; then
-        pi_install_factor_factory "$PWD" "$ASSETS_FACTOR_FACTORY_DIR" "$SCRIPT_DIR" "apply"
-    fi
     # Canonical harness state surface:
     # - .ai/harness/events.jsonl
     # - .ai/harness/failures/latest.jsonl

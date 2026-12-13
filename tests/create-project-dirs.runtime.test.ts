@@ -94,7 +94,8 @@ describe("create-project-dirs runtime smoke", () => {
       expect(existsSync(join(cwd, "scripts/check-task-workflow.sh"))).toBe(false);
       expect(existsSync(join(cwd, "scripts/capability-resolver.ts"))).toBe(false);
       expect(existsSync(join(cwd, ".ai/harness/worktrees/.gitkeep"))).toBe(true);
-      expect(existsSync(join(cwd, ".ai/harness/triage/.gitkeep"))).toBe(true);
+      expect(existsSync(join(cwd, ".ai/harness/triage"))).toBe(false);
+      expect(existsSync(join(cwd, ".ai/harness/triage/.gitkeep"))).toBe(false);
       for (const helper of [
         "new-spec.sh",
         "new-sprint.sh",
@@ -119,6 +120,10 @@ describe("create-project-dirs runtime smoke", () => {
         "check-task-workflow.sh",
         "maintenance-triage.sh",
         "heartbeat-triage.sh",
+        "factor-lab-new.sh",
+        "factor-lab-promote.sh",
+        "factor-lab-reject.sh",
+        "factor-lab-check.sh",
         "sprint-backlog.sh",
       ]) {
         expect(existsSync(join(cwd, ".ai/harness/scripts", helper))).toBe(false);
@@ -220,7 +225,8 @@ describe("create-project-dirs runtime smoke", () => {
       expect(workflowContract.artifacts.runtimeFiles).not.toContain(".ai/harness/architecture/events.jsonl");
       expect(workflowContract.artifacts.runtimeFiles).not.toContain(".ai/harness/active-plan");
       expect(workflowContract.artifacts.runtimeFiles).toContain(".ai/harness/active-worktree");
-      expect(workflowContract.artifacts.runtimeFiles).toContain(".ai/harness/triage/inbox.md");
+      expect(workflowContract.artifacts.runtimeFiles).not.toContain(".ai/harness/triage/.gitkeep");
+      expect(workflowContract.artifacts.runtimeFiles).not.toContain(".ai/harness/triage/inbox.md");
       expect(workflowContract.artifacts.runtimeFiles).not.toContain(".ai/harness/workstreams/events.jsonl");
       expect(workflowContract.artifacts.requiredFiles).not.toContain("docs/architecture/index.md");
       expect(workflowContract.artifacts.requiredFiles).not.toContain("tasks/current.md");
@@ -236,7 +242,7 @@ describe("create-project-dirs runtime smoke", () => {
       expect(workflowContract.artifacts.requiredFiles).toContain("docs/reference-configs/external-tooling.md");
       expect(workflowContract.artifacts.requiredFiles).toContain("docs/reference-configs/document-generation.md");
       expect(workflowContract.artifacts.requiredFiles).toContain("docs/reference-configs/global-working-rules.md");
-      expect(workflowContract.artifacts.requiredFiles).toContain("docs/reference-configs/heartbeat-triage.md");
+      expect(workflowContract.artifacts.requiredFiles).not.toContain("docs/reference-configs/heartbeat-triage.md");
       expect(workflowContract.artifacts.requiredFiles).toContain("docs/reference-configs/change-assessment.md");
       expect(workflowContract.artifacts.requiredFiles).toContain("deploy/README.md");
       expect(workflowContract.artifacts.requiredDirectories).toContain("deploy/scripts");
@@ -245,7 +251,7 @@ describe("create-project-dirs runtime smoke", () => {
       expect(workflowContract.artifacts.requiredDirectories).not.toContain("tasks/notes");
       expect(workflowContract.artifacts.requiredDirectories).not.toContain("tasks/workstreams");
       expect(workflowContract.artifacts.requiredDirectories).toContain(".ai/harness/worktrees");
-      expect(workflowContract.artifacts.requiredDirectories).toContain(".ai/harness/triage");
+      expect(workflowContract.artifacts.requiredDirectories).not.toContain(".ai/harness/triage");
       expect(workflowContract.artifacts.requiredDirectories).toContain(".ai/harness/planning");
       expect(workflowContract.artifacts.requiredDirectories).not.toContain(".ai/harness/scripts");
       expect(workflowContract.artifacts.requiredDirectories).not.toContain("scripts");

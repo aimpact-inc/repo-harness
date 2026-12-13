@@ -16,7 +16,7 @@ A new test file does not by itself require a full run.
 
 Find the existing tests for the boundary before adding another file. PR #420
 split the former helper-script suite into script-owned files, so each helper
-already has an owner (`tests/heartbeat-triage.test.ts`,
+already has an owner (`tests/maintenance-triage.test.ts`,
 `tests/contract-worktree.test.ts`, `tests/ship-worktrees.test.ts`).
 Distinct unit and composition tests can still cover the same subject when
 they protect different failures, as the canonical policy describes. Name files
