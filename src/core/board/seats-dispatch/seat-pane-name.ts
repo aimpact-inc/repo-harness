@@ -8,6 +8,7 @@ const paneRole = (seat: LaunchSeatId): string | undefined => (isWorkerSeat(seat)
 const PANE_NAME_MAX = 32;
 const POSITIVE = /^[1-9][0-9]*$/u;
 const WORD = /^[a-z][a-z0-9]*$/u;
+export const isPaneQualifier = (value: string): boolean => WORD.test(value);
 
 export class SeatPaneNameError extends Error {
   readonly code = 'pane_name_invalid';
@@ -52,7 +53,7 @@ export function seatPaneName(input: SeatPaneNameInput): string {
   } else if (issue !== undefined || pr !== undefined || release !== undefined || qualifier !== undefined) {
     fail(`the ${seat} pane takes no item and no qualifier`);
   }
-  if (qualifier !== undefined && !WORD.test(qualifier)) fail(`qualifier ${JSON.stringify(qualifier)} must match ${WORD.source}`);
+  if (qualifier !== undefined && !isPaneQualifier(qualifier)) fail(`qualifier ${JSON.stringify(qualifier)} must match ${WORD.source}`);
   const name = [prefix, role, item, qualifier].filter(part => part !== undefined).join('-');
   if (name.length > PANE_NAME_MAX) fail(`${name} is longer than ${PANE_NAME_MAX} characters`);
   return name;

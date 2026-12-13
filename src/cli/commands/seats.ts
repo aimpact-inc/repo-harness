@@ -662,12 +662,12 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .requiredOption('--issue <number>', 'Issue number to consult on')
     .requiredOption('--members <csv>', `Comma-separated council members from: ${COUNCIL_MEMBERS.join(', ')}`)
     .option('--parent <number>', 'Parent issue number')
-    .option('--qualifier <word>', 'Optional pane and file suffix for a separate consultation')
-    .option('--out-dir <path>', 'Proposal directory, defaults to rh-council/<repo>/ under the system temp directory')
+    .option('--qualifier <word>', 'Round-1 pane and file suffix. Use critique to cross-examine the same members and question at the same HEAD')
+    .option('--out-dir <path>', 'Dedicated proposal directory. For critique, reuse the Round-1 out_dir (required for a custom directory or suffix)')
     .option('--out <path>', 'Single-member proposal file path')
     .option('--question <text>', 'Question for the council to focus on')
     .option('--repository-id <id>', 'GitHub numeric repository ID, defaults to the current checkout’s repository')
-    .option('--dry-run', 'Print the resolved JSON without creating directories or opening tabs')
+    .option('--dry-run', 'Preview outputs and validated critique inputs as JSON without creating directories or opening tabs')
     .option('--json', 'Print the consultation as JSON')
     .action(async (options: { issue: string; members: string; parent?: string; qualifier?: string; outDir?: string; out?: string; question?: string; repositoryId?: string; dryRun?: boolean; json?: boolean }) => {
       const env = process.env;

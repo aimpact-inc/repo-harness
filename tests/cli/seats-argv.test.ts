@@ -2994,7 +2994,11 @@ if (sub === 'run') {
 console.log(JSON.stringify({ address: 't5', state: 'live', turn: 0, labels: { 'herdr.space': 'sp-auto' } }));
 `, { mode: 0o755 });
       writeFileSync(gh, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${ghLog}"\n`
-        + `test "$*" = 'api --hostname github.com repos/{owner}/{repo}' && test -z "$GH_REPO" && printf '{"id":19}'\n`, { mode: 0o755 });
+        + `test -z "$GH_REPO" || exit 1\n`
+        + `case "$*" in\n`
+        + `  'api --hostname github.com repos/{owner}/{repo}') printf '{"id":19}' ;;\n`
+        + `  'issue view 42 --json title,body') printf '{"title":"Issue","body":"Premise"}' ;;\n`
+        + `  *) exit 1 ;;\nesac\n`, { mode: 0o755 });
       writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
 const fs = require('node:fs');
 const state = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8'));
@@ -3024,9 +3028,13 @@ if (cmd === 'tab.new') {
       git(repo, "remote", "add", "origin", "https://github.com/example/council-test.git");
       const dry = council("--dry-run", "--json");
       expect(dry.status, dry.stderr).toBe(0);
-      const councilDir = join(scratch, "rh-council", basename(repo));
-      expect(JSON.parse(dry.stdout)).toEqual({
-        protocol: 1, kind: "repo-harness.seats.council", dry_run: true, seat: "council", issue: 42, parent: null,
+      const preview = JSON.parse(dry.stdout);
+      const councilDir = preview.out_dir;
+      expect(dirname(councilDir)).toBe(join(scratch, "rh-council", basename(repo)));
+      const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: worktree, encoding: "utf8" }).stdout.trim();
+      expect(preview).toEqual({
+        protocol: 2, kind: "repo-harness.seats.council", dry_run: true, seat: "council", issue: 42, parent: null,
+        head_sha: head, round: 1, out_dir: councilDir, round_one_inputs: [],
         members: [
           { member: "fable", runtime: "claude", model: "fable", pane_name: "rh-cn-42-fable", tab: "council", out_path: join(councilDir, "issue-42-fable.md") },
           { member: "carbon", runtime: "pi", model: "google-ai-ultra/gemini-4-carbon", pane_name: "rh-cn-42-carbon", tab: "council", out_path: join(councilDir, "issue-42-carbon.md") },
@@ -3053,7 +3061,17 @@ if (cmd === 'tab.new') {
       expect(tab0.task).toContain(join(outDir, "issue-42-fable-api.md"));
       expect((split1.argv as string[]).at(-2)).toBe("--");
       expect((split1.argv as string[]).at(-1)).toContain(join(outDir, "issue-42-carbon-api.md"));
-      expect(readFileSync(ghLog, "utf8").trim().split("\n")).toEqual(["api --hostname github.com repos/{owner}/{repo}"]);
+      const roundOne = ["fable", "carbon"].map(member => ({ member, path: join(outDir, `issue-42-${member}-api.md`) }));
+      for (const peer of roundOne) writeFileSync(peer.path, peer.member);
+      const critique = council("--repository-id", "20", "--parent", "7", "--qualifier", "critique", "--out-dir", outDir, "--dry-run");
+      expect(critique.status, critique.stderr).toBe(0);
+      expect(JSON.parse(critique.stdout)).toMatchObject({ head_sha: head, round: 2, round_one_inputs: roundOne });
+      expect(readFileSync(tabLog, "utf8").trimEnd().split("\n")).toHaveLength(2);
+      expect(readFileSync(ghLog, "utf8").trim().split("\n")).toEqual([
+        "api --hostname github.com repos/{owner}/{repo}",
+        "issue view 42 --json title,body",
+        "issue view 42 --json title,body",
+      ]);
       for (const checkout of [repo, worktree]) {
         const status = spawnSync("git", ["status", "--porcelain"], { cwd: checkout, env, encoding: "utf8" });
         expect([status.status, status.stdout]).toEqual([0, ""]);
