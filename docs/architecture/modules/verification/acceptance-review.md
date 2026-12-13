@@ -1,6 +1,6 @@
 # verification/acceptance-review 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:24b95a314d0495dc276749501438cdcbf9c3814ea54f0bade9d58292fda0691c" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:e08003e0188ac3cc3b038342e1e4126ba85acd5ac4104d94de49d8e64bba5d72" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.verification.acceptance-review`(kind `capability`)
 > **Matched Prefixes**:`src/core/review/**`、`src/effects/review/**`、`src/cli/commands/review.ts`、`scripts/acceptance-receipt.ts`、`scripts/change-assessment.ts`、`src/effects/admission/admission-store.ts`、`src/effects/admission/admission-source.ts`、`src/effects/admission/issue-goal.ts`、`src/effects/admission/control-admission.ts`、`src/effects/github/issues.ts`、`src/effects/github/policy.ts`
@@ -40,14 +40,15 @@ flowchart LR
   p1_component_task_agent_host_review_runner_c2379e1e -->|"Read and write immutable session artifacts#44; including the accepted-input proof#44; and read the host process identity"| p1_capability_workflow_engine_execution_primitives_b3033934
   p1_component_task_agent_host_review_runner_c2379e1e -->|"Start#44; send to#44; collect from and close the reviewer task session#44; and read its binding and OAR observations"| p1_component_task_agent_host_primary_d8453f09
   p1_component_task_agent_host_review_runner_c2379e1e -->|"Reserve admitted inbox context through read-only listing and commit exact delivery receipts only after positive accepted OAR input proof#59; unknown acceptance leaves delivery pending"| p1_capability_organization_task_fleet_134b5125
+  p1_capability_organization_task_fleet_134b5125 -->|"Read the active review admission and verify the session and claim before sending or acknowledging task messages."| p1_capability_verification_acceptance_review_f80a24d6
   classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
   classDef component fill:#075985,color:#ffffff,stroke:#bae6fd,stroke-width:2px
   classDef datastore fill:#3f6212,color:#ffffff,stroke:#d9f99d,stroke-width:2px
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:39521f0bef8a6b147b4e15820cef2f56815683d7cb5f1928fb8fd03661449db2`).
-- Semantic nodes: `11`; declared relations: `14`.
+- Proof: `proven` (`sha256:1a64d34acf60a74e0e322505ca9d7823c7110bc2e914a2925f34636148c65ee0`).
+- Semantic nodes: `11`; declared relations: `15`.
 
 ### 1.2 模組職責表
 
@@ -99,7 +100,7 @@ flowchart LR
 - `depends-on` ← `capability.runtime-harness.operator` — Read and reobserve protected current review admission for exact session discovery and current goal context
 - `reads` ← `component.operator.agents-configuration` — Plugin → core: validate review runtime ids against the declared review runtimes
 - `calls` ← `capability.runtime-harness.task-agent-host` — Plugin → core: bind task sessions to the active review admission and its source, resolve the policy review base of the diff fingerprint, implement the reviewer runner port, and apply the review isolation policy in the OAR review host
-- `calls` ← `component.task-fleet.provider-feedback` — Plugin → core: observe the active review admission before admitted feedback intake
+- `calls` ← `capability.organization.task-fleet` — Read the active review admission and verify the session and claim before sending or acknowledging task messages.
 - `depends-on` ← `capability.workflow-engine.workflow-state` — Read the diff fingerprint for Effective State.
 
 組件出向關係:
@@ -127,7 +128,7 @@ flowchart LR
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:39521f0bef8a6b147b4e15820cef2f56815683d7cb5f1928fb8fd03661449db2`); selectors `16/16`.
+> **Proof**: `proven` (`sha256:1a64d34acf60a74e0e322505ca9d7823c7110bc2e914a2925f34636148c65ee0`); selectors `16/16`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%

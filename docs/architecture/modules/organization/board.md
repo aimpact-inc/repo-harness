@@ -1,9 +1,9 @@
 # organization/board 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:4d51ba78e6dd3d7abfc4b840e69f5fec6746feff1b21e2f86b07ee126630e70e" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:c4746688c18371d127cee3666e998d104fae2b38599b48f51356f7a170636607" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.board`(kind `capability`)
-> **Matched Prefixes**:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
+> **Matched Prefixes**:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/board/**`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
 > **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
@@ -16,22 +16,34 @@ Projects the board of one parent issue from GitHub plan data, linked pull reques
 ```mermaid
 flowchart LR
   p1_capability_organization_board_a5242ad5["Board"]:::component
+  p1_component_board_acceptance_gate_core_c238ce4f["Review and Merge (core)"]:::component
+  p1_component_board_acceptance_gate_effects_52245c0b["Review and Merge (effects)"]:::component
   p1_component_board_assets_layer_2608d92b["Board (assets)"]:::component
+  p1_component_board_attention_inbox_core_5eeef870["Attention and Inbox (core)"]:::component
+  p1_component_board_attention_inbox_effects_0d10b3ca["Attention and Inbox (effects)"]:::component
+  p1_component_board_board_snapshot_core_e7681297["Board Snapshot (core)"]:::component
+  p1_component_board_board_snapshot_effects_6f982f90["Board Snapshot (effects)"]:::component
   p1_component_board_cli_d6117ee8["Board (cli)"]:::component
-  p1_component_board_core_94e5aae2["Board (core)"]:::component
-  p1_component_board_effects_c9450ac3["Board (effects)"]:::component
+  p1_component_board_core_94e5aae2["Shared Board Contracts"]:::component
+  p1_component_board_effects_c9450ac3["Shared Board Operations"]:::component
+  p1_component_board_seats_dispatch_core_39b067ef["Seat Dispatch (core)"]:::component
+  p1_component_board_seats_dispatch_effects_51afa0ad["Seat Dispatch (effects)"]:::component
+  p1_component_board_acceptance_gate_effects_52245c0b -->|"Decide review eligibility#44; acceptance and merge order from head-bound evidence."| p1_component_board_acceptance_gate_core_c238ce4f
+  p1_component_board_attention_inbox_effects_0d10b3ca -->|"Plan attention notices#44; owner decisions and watcher actions from observed state."| p1_component_board_attention_inbox_core_5eeef870
+  p1_component_board_board_snapshot_effects_6f982f90 -->|"Project and validate the parent issue#44; pull requests#44; dependency state and seat observations."| p1_component_board_board_snapshot_core_e7681297
   p1_capability_organization_board_a5242ad5 -->|"Expose board#44; attention#44; seats and quota commands#44; and validate and post typed protocol comments through board post"| p1_component_board_cli_d6117ee8
-  p1_component_board_cli_d6117ee8 -->|"Run the attention rules on the collected board#44; build the seat launch and format the quota report"| p1_component_board_core_94e5aae2
-  p1_component_board_cli_d6117ee8 -->|"Collect the board of one parent issue#44; read the quota and Claude agent types#44; and post parser-checked protocol comments through the GitHub ports"| p1_component_board_effects_c9450ac3
-  p1_component_board_effects_c9450ac3 -->|"Decode the provider reads#44; the quota sources and the seats section#44; and project the board"| p1_component_board_core_94e5aae2
+  p1_component_board_cli_d6117ee8 -->|"Read shared board protocols#44; policies and attention findings"| p1_component_board_core_94e5aae2
+  p1_component_board_cli_d6117ee8 -->|"Collect the board and use shared quota and provider operations"| p1_component_board_effects_c9450ac3
+  p1_component_board_effects_c9450ac3 -->|"Decode provider reads and share board contracts across operations"| p1_component_board_core_94e5aae2
+  p1_component_board_seats_dispatch_effects_51afa0ad -->|"Select eligible seats and construct launch instructions#44; capacity decisions and dispatch inputs."| p1_component_board_seats_dispatch_core_39b067ef
   classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
   classDef component fill:#075985,color:#ffffff,stroke:#bae6fd,stroke-width:2px
   classDef datastore fill:#3f6212,color:#ffffff,stroke:#d9f99d,stroke-width:2px
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:12d6419b7124b1afc87d9b61a3a1832a0c39f9e3f1b3358a73573028364ea7ec`).
-- Semantic nodes: `5`; declared relations: `4`.
+- Proof: `proven` (`sha256:b3aaede53bd61ff1e59faecc78966cef3d5d86fedf7e7a70f37169303eec01dd`).
+- Semantic nodes: `13`; declared relations: `8`.
 
 ### 1.2 模組職責表
 
@@ -46,7 +58,7 @@ flowchart LR
 ### 1.3 規模信號
 
 - 規模量級:`100–200` 個文件 / `20k–50k` 行
-- 匹配前綴:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
+- 匹配前綴:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/board/**`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
 - 排除前綴:`src/effects/board/agy-review-session.ts`、`src/effects/board/antigravity-transcript.ts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
@@ -78,28 +90,52 @@ flowchart LR
 
 組件出向關係:
 
+- `component.board.acceptance-gate-core`:
+  - 無。
+- `component.board.acceptance-gate-effects`:
+  - `calls` → `component.board.acceptance-gate-core` — Decide review eligibility, acceptance and merge order from head-bound evidence.
 - `component.board.assets-layer`:
   - 無。
+- `component.board.attention-inbox-core`:
+  - 無。
+- `component.board.attention-inbox-effects`:
+  - `calls` → `component.board.attention-inbox-core` — Plan attention notices, owner decisions and watcher actions from observed state.
+- `component.board.board-snapshot-core`:
+  - 無。
+- `component.board.board-snapshot-effects`:
+  - `calls` → `component.board.board-snapshot-core` — Project and validate the parent issue, pull requests, dependency state and seat observations.
 - `component.board.cli`:
-  - `calls` → `component.board.core` — Run the attention rules on the collected board, build the seat launch and format the quota report
-  - `calls` → `component.board.effects` — Collect the board of one parent issue, read the quota and Claude agent types, and post parser-checked protocol comments through the GitHub ports
+  - `calls` → `component.board.core` — Read shared board protocols, policies and attention findings
+  - `calls` → `component.board.effects` — Collect the board and use shared quota and provider operations
 - `component.board.core`:
   - 無。
 - `component.board.effects`:
-  - `calls` → `component.board.core` — Decode the provider reads, the quota sources and the seats section, and project the board
+  - `calls` → `component.board.core` — Decode provider reads and share board contracts across operations
+- `component.board.seats-dispatch-core`:
+  - 無。
+- `component.board.seats-dispatch-effects`:
+  - `calls` → `component.board.seats-dispatch-core` — Select eligible seats and construct launch instructions, capacity decisions and dispatch inputs.
 
 ### 1.5 組件結構
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
+| `component.board.acceptance-gate-core` | Review and Merge (core) | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.board.acceptance-gate-effects` | Review and Merge (effects) | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.board.assets-layer` | Board (assets) | `2–5` 個文件 / `50–100` 行 | 未宣告 |
-| `component.board.cli` | Board (cli) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.board.core` | Board (core) | `50–100` 個文件 / `20k–50k` 行 | 未宣告 |
-| `component.board.effects` | Board (effects) | `50–100` 個文件 / `10k–20k` 行 | 未宣告 |
+| `component.board.attention-inbox-core` | Attention and Inbox (core) | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.board.attention-inbox-effects` | Attention and Inbox (effects) | `10–20` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.board.board-snapshot-core` | Board Snapshot (core) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.board.board-snapshot-effects` | Board Snapshot (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.board.cli` | Board (cli) | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.board.core` | Shared Board Contracts | `10–20` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.board.effects` | Shared Board Operations | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.board.seats-dispatch-core` | Seat Dispatch (core) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.board.seats-dispatch-effects` | Seat Dispatch (effects) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:12d6419b7124b1afc87d9b61a3a1832a0c39f9e3f1b3358a73573028364ea7ec`); selectors `2/2`.
+> **Proof**: `proven` (`sha256:b3aaede53bd61ff1e59faecc78966cef3d5d86fedf7e7a70f37169303eec01dd`); selectors `2/2`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%

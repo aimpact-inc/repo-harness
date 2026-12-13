@@ -1,13 +1,13 @@
 # organization/task-fleet 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-task-fleet" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:c85f78f93ff8d206a1d8410e74ad8eb9ad332e060a976b7220182b5bc235381a" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-task-fleet" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:c7b8cd0289577b71b0921996143d5cf0301f9d4d5063effe9c164f21af7ce9b7" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.task-fleet`(kind `capability`)
 > **Matched Prefixes**:`src/core/fleet/**`、`src/effects/fleet/**`、`src/cli/commands/fleet.ts`
 > **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
-Owns admitted task message storage, records admitted manual provider feedback and registers repositories.
+Owns admitted task message storage and registers repositories.
 
 ## 1. P1:能力架構地圖
 
@@ -17,10 +17,9 @@ Owns admitted task message storage, records admitted manual provider feedback an
 flowchart LR
   p1_capability_organization_task_fleet_134b5125["Task Fleet"]:::component
   p1_component_task_fleet_primary_77e10674["Fleet Commands"]:::component
-  p1_component_task_fleet_provider_feedback_76c5dd59["Provider Feedback"]:::component
   p1_component_task_fleet_task_inbox_b42db72f["Task Inbox"]:::component
   p1_component_task_fleet_task_inbox_effects_52f45cf0["Task Inbox (effects)"]:::component
-  p1_capability_organization_task_fleet_134b5125 -->|"Run the fleet command group for task messages#44; inbox#44; provider feedback and repository registration"| p1_component_task_fleet_primary_77e10674
+  p1_capability_organization_task_fleet_134b5125 -->|"Run the fleet command group for task messages#44; inbox and repository registration"| p1_component_task_fleet_primary_77e10674
   p1_component_task_fleet_primary_77e10674 -->|"Send deliver and summarize task-addressed messages without lease mutation"| p1_component_task_fleet_task_inbox_b42db72f
   classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
   classDef component fill:#075985,color:#ffffff,stroke:#bae6fd,stroke-width:2px
@@ -28,8 +27,8 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:0f557b29faba31e13c6f4e3483ea45c4bf2b8e1a8ef2c592197d4728ee1df933`).
-- Semantic nodes: `5`; declared relations: `2`.
+- Proof: `proven` (`sha256:5af3aca8312a668536ec5f495e748f5ccbec1514f20813887d147381bad3d573`).
+- Semantic nodes: `4`; declared relations: `2`.
 
 ### 1.2 模組職責表
 
@@ -51,10 +50,10 @@ flowchart LR
 
 出向關係:
 
+- `calls` → `capability.verification.acceptance-review` — Read the active review admission and verify the session and claim before sending or acknowledging task messages.
 - `reads` → `component.execution-primitives.bot-registry` — Read the Bot registry to name the sender of a fleet task message
 - `calls` → `capability.runtime-harness.evidence-ledger` — Reuse canonical JSON and durable atomic append for task message records
-- `calls` → `component.task-fleet.primary` — Run the fleet command group for task messages, inbox, provider feedback and repository registration
-- `calls` → `capability.organization.publication` — Plugin → core: read explicit PR readiness and the publication digest helpers, and store provider feedback facts and delivery receipts through the Publication feedback store, for fleet commands, board cards and provider feedback
+- `calls` → `component.task-fleet.primary` — Run the fleet command group for task messages, inbox and repository registration
 - `reads` → `component.execution-primitives.repository-registry` — Read the strict repository registry snapshot for offer and board authorization
 
 入向關係:
@@ -69,9 +68,6 @@ flowchart LR
 - `component.task-fleet.primary`:
   - `calls` → `component.task-fleet.task-inbox` — Send deliver and summarize task-addressed messages without lease mutation
   - `reads` → `capability.workflow-engine.workflow-state` — Read provider issue and admitted session board observations without Sprint or lease authority
-- `component.task-fleet.provider-feedback`:
-  - `calls` → `capability.verification.acceptance-review` — Plugin → core: observe the active review admission before admitted feedback intake
-  - `calls` → `capability.workflow-engine.execution-primitives` — Hold the shared task lock while feedback events and delivery receipts are recorded
 - `component.task-fleet.task-inbox`:
   - `calls` → `capability.workflow-engine.execution-primitives` — Hold exclusive directory locks under the Git common directory for the task inbox, and validate the shared task message claim and message fields
 - `component.task-fleet.task-inbox-effects`:
@@ -82,13 +78,12 @@ flowchart LR
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
 | `component.task-fleet.primary` | Fleet Commands | `1–2` 個文件 / `200–500` 行 | 未宣告 |
-| `component.task-fleet.provider-feedback` | Provider Feedback | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.task-fleet.task-inbox` | Task Inbox | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.task-fleet.task-inbox-effects` | Task Inbox (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:0f557b29faba31e13c6f4e3483ea45c4bf2b8e1a8ef2c592197d4728ee1df933`); selectors `2/2`.
+> **Proof**: `proven` (`sha256:5af3aca8312a668536ec5f495e748f5ccbec1514f20813887d147381bad3d573`); selectors `2/2`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%

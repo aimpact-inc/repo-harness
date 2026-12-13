@@ -1,5 +1,5 @@
 # verification/evals-checks 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-evals-checks" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:c077a209ebb757329461035a359c57da5da7feae95d04766420d4cf09d32f24c" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-evals-checks" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:121bd5d413dd4f6afcab031ec627d5fc66f3e49e851233ccec4589fe0804c96d" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.verification.evals-checks`(kind `capability`)
 > **Matched Prefixes**:`tests/**`、`evals/**`、`scripts/run-skill-evals.ts`、`scripts/run-harness-profile-benchmark.ts`、`scripts/validate-harness-profile-benchmark.ts`、`scripts/verify-sprint.sh`、`scripts/check-agent-tooling.sh`、`bunfig.toml`、`.github/**`、`scripts/verification-plan.ts`、`scripts/check-ci.sh`、`scripts/host-test-queue.ts`、`scripts/check-protected-paths.ts`、`scripts/select-ci-coverage.ts`、`scripts/replay-ci-coverage.ts`、`scripts/report-ci.ts`、`scripts/check-archimap-links.ts`、`scripts/check-ledger-enforcement.ts`、`scripts/select-test-suite.ts`、`scripts/ci-documentation-consumers.ts`、`scripts/harness-trace-grade.sh`、`src/cli/commands/rules.ts`、`src/cli/commands/verify.ts`
@@ -21,7 +21,7 @@ flowchart LR
   p1_component_evals_checks_evals_and_benchmarks_tests_35f650fc["Evals And Benchmarks (tests)"]:::component
   p1_component_evals_checks_primary_dcf800ce["Verification Check Execution"]:::component
   p1_component_evals_checks_rules_cli_e4084886["Rule Check (cli)"]:::component
-  p1_component_evals_checks_rules_effects_9065f488["Rules Promotion Effects"]:::component
+  p1_component_evals_checks_rules_effects_9065f488["Rule Checks and Proposals"]:::component
   p1_component_evals_checks_test_suite_c0118bc1["Test Suite"]:::component
   p1_component_evals_checks_verify_cli_2a39543d["Verification Commands (cli)"]:::component
   p1_component_evals_checks_workflow_gates_ac14cbe4["Workflow Gates"]:::component
@@ -34,7 +34,7 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:7eeaf33d925a55359307d380211fd018bbe6398759e00362c40bb79ede6dbfb5`).
+- Proof: `proven` (`sha256:236a1147d7dcd91d2a6108b1291e524621f442b6f8c8213f46bfa2d8cc98a8c8`).
 - Semantic nodes: `11`; declared relations: `3`.
 
 ### 1.2 模組職責表
@@ -122,14 +122,14 @@ flowchart LR
 | `component.evals-checks.evals-and-benchmarks-tests` | Evals And Benchmarks (tests) | `50–100` 個文件 / `10k–20k` 行 | 未宣告 |
 | `component.evals-checks.primary` | Verification Check Execution | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 | `component.evals-checks.rules-cli` | Rule Check (cli) | `1–2` 個文件 / `500–1000` 行 | 未宣告 |
-| `component.evals-checks.rules-effects` | Rules Promotion Effects | `5–10` 個文件 / `5000–10000` 行 | 未宣告 |
-| `component.evals-checks.test-suite` | Test Suite | `500–1000` 個文件 / `200k–500k` 行 | 未宣告 |
+| `component.evals-checks.rules-effects` | Rule Checks and Proposals | `2–5` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.evals-checks.test-suite` | Test Suite | `200–500` 個文件 / `200k–500k` 行 | 未宣告 |
 | `component.evals-checks.verify-cli` | Verification Commands (cli) | `1–2` 個文件 / `20–50` 行 | 未宣告 |
 | `component.evals-checks.workflow-gates` | Workflow Gates | `1–2` 個文件 / `1000–2000` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:7eeaf33d925a55359307d380211fd018bbe6398759e00362c40bb79ede6dbfb5`); selectors `2/2`.
+> **Proof**: `proven` (`sha256:236a1147d7dcd91d2a6108b1291e524621f442b6f8c8213f46bfa2d8cc98a8c8`); selectors `2/2`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%

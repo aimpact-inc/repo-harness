@@ -1,6 +1,6 @@
 # runtime-harness/evidence-ledger 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:e6a6d34cac029d008de91f783fdfd7d7d3340faea876c5091a77c4235a413016" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-evidence-ledger" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:579e72ab89b2b9266658630198b598b4dedbf53a7718285bd2964697eb2e3486" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.evidence-ledger`(kind `capability`)
 > **Matched Prefixes**:`src/core/evidence/**`、`src/effects/evidence/**`
@@ -74,7 +74,7 @@ flowchart LR
 - `calls` ← `component.hook-adapters.session-lifecycle` — Publish the evidence checkpoint and render handoff and resume from it
 - `depends-on` ← `capability.runtime-harness.mcp-sidecar` — Hash MCP audit and guarded write evidence.
 - `depends-on` ← `capability.runtime-harness.operator` — Plugin → core: canonicalize digests and use the JSON value types for worktree cleanup and the operator write audit
-- `depends-on` ← `capability.organization.publication` — Decode and hash publication feedback and readiness evidence.
+- `depends-on` ← `capability.organization.publication` — Decode and hash publication readiness evidence.
 - `calls` ← `component.refactor-program.archctx-provider` — Canonicalize refactor provider records
 - `depends-on` ← `capability.public-surface.strategy-reflection` — Hash strategy context evidence.
 - `calls` ← `capability.runtime-harness.task-agent-host` — Hash request context and result bytes with the evidence canonical JSON
