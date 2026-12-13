@@ -58,14 +58,8 @@
     "repo-harness-native": {
       "path": "ext/repo-harness-native"
     },
-    "dev-ui": {
-      "github": "aimpact-inc/nsh-dev-ui",
-      "rev": "7a75a6f284bdcaafdd7872c2fcfef8ff2b520988"
-    },
-    "nsh-design": {
-      "github": "aimpact-inc/nsh-design",
-      "rev": "de6bebb1815184be06c5febb33477ad26c086d2c"
-    }
+    "dev-ui": "^0.4.5",
+    "nsh-design": "^0.2.5"
   },
   "tailwind": {
     "fontFamily": {

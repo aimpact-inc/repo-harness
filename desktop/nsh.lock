@@ -3,10 +3,10 @@
   "packages": [
     {
       "name": "dev-ui",
-      "version": "0.4.3",
-      "source": "git+https://github.com/aimpact-inc/nsh-dev-ui?rev=7a75a6f284bdcaafdd7872c2fcfef8ff2b520988",
-      "commit": "7a75a6f284bdcaafdd7872c2fcfef8ff2b520988",
-      "dir": "github.com/aimpact-inc/nsh-dev-ui/0.4.3",
+      "version": "0.4.5",
+      "source": "crates.io",
+      "checksum": "sha256-b13543f01629c7d3ca57a4091eaef863c1ce3ec4276dbdea85a6417178352fe8",
+      "dir": "dev-ui/0.4.5",
       "exports": {
         "dev-ui": "./src/index.ts",
         "dev-ui/catalog": "./src/catalog.tsx",
@@ -20,10 +20,10 @@
     },
     {
       "name": "nsh-design",
-      "version": "0.2.2",
-      "source": "git+https://github.com/aimpact-inc/nsh-design?rev=de6bebb1815184be06c5febb33477ad26c086d2c",
-      "commit": "de6bebb1815184be06c5febb33477ad26c086d2c",
-      "dir": "github.com/aimpact-inc/nsh-design/0.2.2",
+      "version": "0.2.5",
+      "source": "crates.io",
+      "checksum": "sha256-4fcf7ff5c5759ff7184412f472b04f619985217f036bce2989a24ada52e24dcf",
+      "dir": "nsh-design/0.2.5",
       "exports": {
         "nsh-design": "./src/index.ts",
         "nsh-design/icons": "./src/icon.tsx",
