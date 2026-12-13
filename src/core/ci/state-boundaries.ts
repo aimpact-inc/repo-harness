@@ -84,17 +84,15 @@ export const FORBIDDEN_CORE_MODULES = [
   '@modelcontextprotocol/sdk',
 ] as const;
 
-
-export type HostCliName = 'agy' | 'codex' | 'claude' | 'pi' | 'hc' | 'herdr-app';
-export const HOST_CLI_NAMES: ReadonlySet<HostCliName> = new Set(['agy', 'codex', 'claude', 'pi', 'hc', 'herdr-app']);
-export const HOST_CLI_OWNERS: Readonly<Record<HostCliName, string>> = {
+export const HOST_CLI_OWNERS = {
   hc: 'src/effects/terminal/herdr-core.ts',
   'herdr-app': 'src/effects/terminal/herdr-core.ts',
   pi: 'src/effects/pi-host-probe.ts',
   agy: 'src/effects/board/seats-catalog.ts',
   codex: 'src/effects/board/seats-catalog.ts',
   claude: 'src/effects/board/seats-catalog.ts',
-};
+} as const;
+export type HostCliName = keyof typeof HOST_CLI_OWNERS;
 export const HOST_CLI_LAUNCHER_OWNERS: ReadonlySet<string> = new Set([
   'src/effects/terminal/herdr-core.ts',
   'src/effects/terminal/herdr-connect.ts',
@@ -115,7 +113,7 @@ export const CHILD_PROCESS_SPAWN_FUNCS: ReadonlySet<string> = new Set([
 export const LAUNCH_TARGET_PROPS: ReadonlySet<string> = new Set(['command', 'path', 'entryPath']);
 export const isHostCliSourceFile = (name: string): boolean => /\.(?:[cm]?[jt]s|[jt]sx)$/.test(name) && !/\.d\.[cm]?ts$/.test(name);
 
-export const CLI_AUTHORITY_NAME = /^(?:(?:calculate|compute|derive|parse|validate|match|resolve).*WorkflowProfile|(?:parse|validate|match|resolve).*Capability(?:Registry|Path|Paths)|(?:extract|parse).*(?:AllowedPaths|ArtifactAuthority|WorkflowArtifact)|(?:get|parse|resolve).*PlanStatus|artifactStemFromPlan(?:Path)?|evidenceContractComplete|markdown(?:Header|Bullet|Section|SectionHeader)|firstOpenTask|parseIsoOrLocalTimestamp)$/i;
+export const CLI_AUTHORITY_NAME = /^(?:(?:calculate|compute|derive|parse|validate|match|resolve).*WorkflowProfile|(?:parse|validate|match|resolve).*Capability(?:Registry|Path|Paths)|(?:extract|parse).*(?:AllowedPaths|ArtifactAuthority|WorkflowArtifact)|markdownHeader)$/i;
 // Whole-file prefilter for CLI_AUTHORITY_NAME: same alternatives, unanchored,
 // with wildcards limited to identifier characters.
 export const CLI_AUTHORITY_PRECHECK_RE = new RegExp(CLI_AUTHORITY_NAME.source.slice(1, -1).replaceAll('.*', '[\\w$]*'), 'i');
@@ -188,7 +186,7 @@ export const shellDialectFromPath = (raw: string): ShellDialect => {
 export function hostCliFromExecutableText(raw: string, stripQuotes: 'both' | 'none' = 'both'): HostCliName | null {
   const trimmed = stripQuotes === 'both' ? raw.trim().replace(/^["']|["']$/g, '') : raw.trim();
   const stem = trimmed === '' ? '' : exeStem(trimmed);
-  return HOST_CLI_NAMES.has(stem as HostCliName) ? (stem as HostCliName) : null;
+  return Object.hasOwn(HOST_CLI_OWNERS, stem) ? (stem as HostCliName) : null;
 }
 
 const isPosixBoundary = (ch: string): boolean => ch === ' ' || ch === '\t' || ch === '<' || ch === '>' || ch === '(' || ch === ')';

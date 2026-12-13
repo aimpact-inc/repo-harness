@@ -72,8 +72,7 @@ export function reviewFail(read: BoardPullRequestReadV1, parsedComments: ReturnT
   return newest === null ? null : Object.freeze({ url: newest.url, recorded_at: newest.created_at });
 }
 
-/** Live `repo-harness review start` seats on `page` for `subjectSha` whose marker has no `released` status. */
-function releasedStartMarkerUrls(page: BoardCommentPageV1): ReadonlySet<string | null> {
+export function releasedStartMarkerUrls(page: BoardCommentPageV1): ReadonlySet<string | null> {
   return new Set(protocolComments(page, REVIEW_START_STATUS_HEADER)
     .filter(comment => parseClaimStatus(comment)?.status.startsWith('released') === true)
     .map(claimStatusTarget));

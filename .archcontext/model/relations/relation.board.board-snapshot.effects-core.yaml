@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.board.board-snapshot.effects-core
+kind: calls
+source: component.board.board-snapshot-effects
+target: component.board.board-snapshot-core
+intent: Project and validate the parent issue, pull requests, dependency state and seat observations.

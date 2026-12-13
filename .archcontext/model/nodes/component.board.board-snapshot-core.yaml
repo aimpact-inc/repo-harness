@@ -1,0 +1,13 @@
+schemaVersion: archcontext.node/v2
+id: component.board.board-snapshot-core
+kind: component
+name: Board Snapshot (core)
+status: active
+parent: capability.organization.board
+layer: core
+summary: Stable board views and provider evidence checks.
+responsibilities:
+  - Project and validate the parent issue, pull requests, dependency state and seat observations.
+source:
+  include:
+    - src/core/board/board-snapshot/**

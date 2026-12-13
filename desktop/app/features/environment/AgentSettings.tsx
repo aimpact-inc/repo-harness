@@ -28,7 +28,7 @@ import {
   type AgentsSettingsForm,
   type Row,
   type SettingsSaveState,
-} from "./settings-api";
+} from "../settings/settings-api";
 
 function refusalText(error: OperatorApiErrorV1): {
   readonly message: string;
@@ -327,7 +327,6 @@ export function AgentSettings(props: {
 }) {
   const view = props.form.view;
   const draft = props.form.draft;
-  const base = props.form.base;
   const now = () => Date.now();
 
   const readySettings = computed<AgentsSettingsV2 | null>(() => {
@@ -359,18 +358,6 @@ export function AgentSettings(props: {
         .filter((id) => !listed.has(id))
         .map((id) => ({ id, entry: null })),
     };
-  });
-
-  const changedElsewhere = computed(() => {
-    const s = readySettings();
-    const b = base();
-    return (
-      s !== null &&
-      b !== null &&
-      props.form.request() !== null &&
-      props.form.save().kind !== "saving" &&
-      s.config.revision !== b.revision
-    );
   });
 
   return (
@@ -458,7 +445,7 @@ export function AgentSettings(props: {
                 <SaveResult
                   save={props.form.save()}
                   reload={props.form.reload}
-                  changedElsewhere={changedElsewhere()}
+                  changedElsewhere={props.form.changedElsewhere()}
                 />
 
                 <View class="gap-4">

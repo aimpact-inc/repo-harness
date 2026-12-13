@@ -74,7 +74,7 @@ import {
   Switch,
   type BadgeVariant,
 } from "../../ui";
-import { EnableSwitch, SaveResult } from "../settings/SettingsPage";
+import { EnableSwitch, SaveResult } from "../environment/AgentSettings";
 import {
   formLocked,
   runtimeRowOf,
@@ -1153,17 +1153,6 @@ export function SeatsSection(props: SeatsSectionProps) {
       ? ov.response.config_revision
       : (readySettings()?.config.revision ?? "absent");
   });
-  const changedElsewhere = computed(() => {
-    const s = readySettings();
-    const b = base();
-    return (
-      s !== null &&
-      b !== null &&
-      props.form.request() !== null &&
-      props.form.save().kind !== "saving" &&
-      s.config.revision !== b.revision
-    );
-  });
   const changes = computed(() => {
     const b = base();
     const d = draft();
@@ -1385,7 +1374,7 @@ export function SeatsSection(props: SeatsSectionProps) {
             <SaveResult
               save={props.form.save()}
               reload={props.form.reload}
-              changedElsewhere={changedElsewhere()}
+              changedElsewhere={props.form.changedElsewhere()}
             />
 
             <Card size="sm" class="flex-row flex-wrap items-center justify-between gap-3 py-3">

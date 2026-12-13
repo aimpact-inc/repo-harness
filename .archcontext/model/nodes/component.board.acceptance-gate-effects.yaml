@@ -1,0 +1,13 @@
+schemaVersion: archcontext.node/v2
+id: component.board.acceptance-gate-effects
+kind: component
+name: Review and Merge (effects)
+status: active
+parent: capability.organization.board
+layer: effects
+summary: Review and merge execution through the registered provider.
+responsibilities:
+  - Collect review evidence and execute approved review and merge actions.
+source:
+  include:
+    - src/effects/board/acceptance-gate/**

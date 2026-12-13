@@ -113,32 +113,19 @@ export function findCorruptTail(parsedLines: readonly ParsedLogLine[]): CorruptT
   return { validLineCount: parsedLines.length, corruptStartIndex: null };
 }
 
-export interface FoldResult {
-  readonly accepted: readonly EvidenceEventRecord[];
-  readonly acceptedIdempotencyKeys: readonly string[];
-}
-
 /**
- * D5/D7-adjacent accepted-set fold: total order = append position (the
- * array's given order, never re-sorted); dedup by idempotency key (a later
- * duplicate is a no-op, the first occurrence wins); exclude every event_id
- * appearing in the union of all supersedes lists. Pure: identical input
- * always yields an identical, byte-serializable result.
+ * Keep append order. Only the first event for each idempotency key can
+ * supersede another event, even when a later event supersedes it in turn.
  */
-export function foldAcceptedEvents(events: readonly EvidenceEventRecord[]): FoldResult {
+export function foldAcceptedEvents(events: readonly EvidenceEventRecord[]): readonly EvidenceEventRecord[] {
   const seenIdempotencyKeys = new Set<string>();
+  const supersededIds = new Set<string>();
   const deduped: EvidenceEventRecord[] = [];
   for (const event of events) {
     if (seenIdempotencyKeys.has(event.idempotency_key)) continue;
     seenIdempotencyKeys.add(event.idempotency_key);
     deduped.push(event);
+    if (event.supersedes) for (const id of event.supersedes) supersededIds.add(id);
   }
-
-  const supersededIds = new Set<string>();
-  for (const event of deduped) {
-    for (const id of event.supersedes ?? []) supersededIds.add(id);
-  }
-
-  const accepted = deduped.filter((event) => !supersededIds.has(event.event_id));
-  return { accepted, acceptedIdempotencyKeys: accepted.map((event) => event.idempotency_key) };
+  return supersededIds.size === 0 ? deduped : deduped.filter((event) => !supersededIds.has(event.event_id));
 }

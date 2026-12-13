@@ -6,7 +6,7 @@ import { currentReadonlyObservation, rejectObservation, observationReadFileSync 
  */
 import { closeSync, constants, existsSync, fsyncSync, ftruncateSync, openSync, realpathSync } from "fs";
 import { dirname, join } from "path";
-import type { EvidenceEventRecord, EvidenceLogRecord, GenesisRecord } from "../../core/evidence/types";
+import type { EvidenceEventRecord, GenesisRecord } from "../../core/evidence/types";
 import { findCorruptTail, foldAcceptedEvents, parseLogLine } from "../../core/evidence/fold";
 import { withExclusiveDirectoryLock } from "../locking/exclusive-directory-lock";
 import { buildEvidenceEvent, type EvidenceEventConstructionInput } from "./event-writer";
@@ -58,8 +58,12 @@ interface RawLog {
   readonly terminated: boolean;
 }
 
+function readLogBytes(logPath: string): Buffer {
+  return existsSync(logPath) ? readFileSync(logPath) : Buffer.alloc(0);
+}
+
 function readRawLog(logPath: string): RawLog {
-  const bytes = existsSync(logPath) ? readFileSync(logPath) : Buffer.alloc(0);
+  const bytes = readLogBytes(logPath);
   const lines: Buffer[] = [];
   const ends: number[] = [];
   let start = 0;
@@ -78,10 +82,10 @@ function readRawLog(logPath: string): RawLog {
 
 /** Read and validate exactly the first record as a genesis record; null if the store is empty or malformed. */
 export function readGenesisRecord(repoRoot: string): GenesisRecord | null {
-  const { lines, terminated } = readRawLog(resolveLogPath(repoRoot));
-  if (lines.length === 1 && !terminated) return null;
-  if (lines.length === 0) return null;
-  const parsed = parseLogLine(lines[0]!.toString("utf-8"));
+  const bytes = readLogBytes(resolveLogPath(repoRoot));
+  const newline = bytes.indexOf(0x0a);
+  if (newline === -1) return null;
+  const parsed = parseLogLine(bytes.toString("utf-8", 0, newline));
   if (!parsed.ok || parsed.record.kind !== "evidence_genesis") return null;
   return parsed.record;
 }
@@ -230,15 +234,13 @@ export function readAcceptedEvents(repoRoot: string): ReadAcceptedEventsResult {
     ? { ...unlocked, quarantinedPath: null }
     : repairCorruptTail(repoRoot, logPath);
 
-  const validRecords: EvidenceLogRecord[] = [];
+  let genesis: GenesisRecord | null = null;
+  const events: EvidenceEventRecord[] = [];
   for (let i = 0; i < corruptTail.validLineCount; i++) {
     const parsed = parsedLines[i]!;
-    if (parsed.ok) validRecords.push(parsed.record);
+    if (!parsed.ok) break;
+    if (parsed.record.kind === "evidence_genesis") genesis ??= parsed.record;
+    else events.push(parsed.record);
   }
-
-  const genesis = validRecords.find((record): record is GenesisRecord => record.kind === "evidence_genesis") ?? null;
-  const events = validRecords.filter((record): record is EvidenceEventRecord => record.kind === "evidence_event");
-  const fold = foldAcceptedEvents(events);
-
-  return { genesis, accepted: fold.accepted, quarantinedPath };
+  return { genesis, accepted: foldAcceptedEvents(events), quarantinedPath };
 }

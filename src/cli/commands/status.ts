@@ -82,8 +82,14 @@ export interface StatusReport {
   architectureProjection?: ArchitectureProjectionReadinessV1 | ArchitectureProjectionNotSelected | { error: string };
 }
 
-function resolveRepoRoot(cwd: string): string | null {
-  return gitToplevel(cwd);
+export function readRepoStatus(cwd: string): StatusReport['repo'] {
+  const repoRoot = gitToplevel(cwd);
+  return {
+    inGitRepo: repoRoot !== null,
+    optInMarker: WORKFLOW_CONTRACT_MARKER_PATH,
+    optIn: repoRoot !== null && isOptIn(repoRoot),
+    ...(repoRoot === null ? {} : { repoRoot }),
+  };
 }
 
 function countManagedEntries(filePath: string): number {
@@ -248,21 +254,11 @@ export function runStatus(cwd: string = process.cwd()): StatusReport {
 
   targets.push(antigravityStatus());
 
-  const repoRoot = resolveRepoRoot(cwd);
-  const repo: StatusReport['repo'] = {
-    inGitRepo: repoRoot !== null,
-    optInMarker: WORKFLOW_CONTRACT_MARKER_PATH,
-    optIn: false,
-  };
-  if (repoRoot) {
-    repo.repoRoot = repoRoot;
-    repo.optIn = isOptIn(repoRoot);
-  }
-
+  const repo = readRepoStatus(cwd);
   let architectureProjection: StatusReport['architectureProjection'];
-  if (repoRoot && repo.optIn) {
+  if (repo.repoRoot && repo.optIn) {
     try {
-      architectureProjection = architectureProjectionStatus(repoRoot);
+      architectureProjection = architectureProjectionStatus(repo.repoRoot);
     } catch (error) {
       architectureProjection = { error: error instanceof Error ? error.message : String(error) };
     }

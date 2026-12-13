@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.board.acceptance-gate.effects-core
+kind: calls
+source: component.board.acceptance-gate-effects
+target: component.board.acceptance-gate-core
+intent: Decide review eligibility, acceptance and merge order from head-bound evidence.

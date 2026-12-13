@@ -1,126 +1,63 @@
 import { version as PACKAGE_VERSION } from '../../../package.json';
 import { startDefaultRuntimeService, startRuntimeService } from './runtime-service';
 import { startDevActivityCollector } from '../dev-activity/collector';
-import { decodeDevActivitySnapshot, unavailableDevActivitySnapshot } from '../../core/dev-activity/decode';
+import { unavailableDevActivitySnapshot } from '../../core/dev-activity/decode';
 import { architecturePullRequestsSource } from '../../core/dev-activity/architecture';
 import type { DevActivitySnapshotV2 } from '../../core/dev-activity/types';
 import { collectSetupSnapshot, runSetupProcess, startSetupCollector } from '../setup/collector';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../core/setup/decode';
 import type { SetupSnapshotV2 } from '../../core/setup/types';
 import { startBotAccessCollector, type BotAccessCacheV1 } from './bot-access';
-import { decodeBotAccessSnapshot } from '../../core/operator/bot-access';
 import { startDocsCollector, type DocsRepositoryCache } from './docs-collector';
 import { startTestsCollector, type TestsRepositoryCache } from './tests-collector';
 import { startExecutionCollector, type ExecutionRepositoryCache } from './execution-collector';
 import { startArchitectureMapCollector, type ArchitectureMapRepositoryCache } from './architecture-map-collector';
-import { decodeArchitectureMap, OPERATOR_ARCHITECTURE_MAP_ROUTE, type ArchitectureMapRefusalV1 } from '../../core/operator/architecture-map';
-import { decodeTaskExecutionView, type TaskExecutionViewV1 } from '../../core/operator/execution-state';
-import { decodeTaskMessagesView, TASK_MESSAGES_FAILURES, type TaskMessagesRefusal } from '../../core/operator/task-messages';
-import { decodeTestsSnapshot } from '../../core/operator/tests';
-import { DocsReadError } from './docs-reader';
-import { isSingleLineNonEmptyString, readAdrFrontmatter } from '../../core/evidence/adr-frontmatter';
-import { decodeDocsFile, decodeDocsTree, OPERATOR_DOCS_FILE_KIND, type DocsRemoteMismatchV1 } from '../../core/operator/docs';
-import { decodeRuntimeOverlay, unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/operator/runtime-status';
-import { ARCHITECTURE_FAILURES, type ArchitectureRequest, parseArchitectureRequest, decodeArchitectureModuleIndex, decodeArchitectureModuleDetail, decodeArchitectureRefactorDecisions, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
-import { ARCHITECTURE_HISTORY_TIMEOUT_MS, ARCHITECTURE_VIEW_TIMEOUT_MS, decodeArchitectureHistoryPage } from '../architecture/architecture-read';
+import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../core/operator/architecture-map';
+import type { DocsRemoteMismatchV1 } from '../../core/operator/docs';
+import { unavailableRuntimeOverlay, type RuntimeOverlay } from '../../core/operator/runtime-status';
+import { ARCHITECTURE_FAILURES, type ArchitectureRequest, OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
+import { ARCHITECTURE_VIEW_TIMEOUT_MS } from '../architecture/architecture-read';
 import { decodeContractDriftPacket, type ContractDriftPacketV1 } from 'archctx-contracts';
-import { projectPublicContractDrift } from '../../core/operator/architecture-steward';
-import {
-  claudeArchitectureStewardRuntime,
-  createArchitectureStewardHost,
-  type ArchitectureDriftReadTarget,
-  type ArchitectureStewardHost,
-  type ArchitectureStewardRuntimePort,
-} from './architecture-steward-host';
-import {
-  ARCHITECTURE_STEWARD_REFUSALS,
-  architectureRepairsWriteRoute,
-  OPERATOR_ARCHITECTURE_DRIFT_ROUTE,
-  OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE,
-  OPERATOR_ARCHITECTURE_REPAIRS_ROUTE,
-} from './architecture-steward-route';
-export { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
-import { decodeQuotaReport, OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
-import { readQuotaReport } from '../board/quota';
-import { startBoardObserver, type BoardFactsCache, type BoardObserverOptions, type BoardObserverReads } from './board-observer';
-import { BoardReadError, readRepositoryAdvisorTranscript, type BoardReadInput } from './board-read';
-import { ADVISOR_SEAT_REFUSALS, OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE, OPERATOR_ADVISOR_MESSAGES_ROUTE, OPERATOR_ADVISOR_TRANSCRIPT_PATH, advisorBossCommandWriteRoute, advisorSeatWriteRoute } from './advisor-seat-route';
-import { decodeAdvisorSeatRequest, decodeAdvisorSeatTranscript } from '../../core/board/seats-dispatch/advisor-seat';
+import { claudeArchitectureStewardRuntime, createArchitectureStewardHost, type ArchitectureDriftReadTarget, type ArchitectureStewardHost, type ArchitectureStewardRuntimePort } from './architecture-steward-host';
+import { architectureRepairsWriteRoute, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from './architecture-steward-route';
+import { OPERATOR_QUOTA_PATH } from '../../core/board/seats-dispatch/quota';
+import { startBoardObserver, type BoardObserverOptions, type BoardObserverReads } from './board-observer';
+import { readRepositoryAdvisorTranscript, type BoardReadInput } from './board-read';
+import { OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE, OPERATOR_ADVISOR_MESSAGES_ROUTE, OPERATOR_ADVISOR_TRANSCRIPT_PATH, advisorBossCommandWriteRoute, advisorSeatWriteRoute } from './advisor-seat-route';
 import { startNotifyCollector, type NotifyCacheV1 } from './notify-collector';
-import { readOperatorRepositories } from './repositories';
-import type { OperatorRepositoriesV1 } from '../../core/operator/repositories';
-import { sha256Hex } from '../../core/evidence/sha256';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { reapOrphanedProcessGroups } from '../process-group-registry';
 import { createBoundedTaskReadHandler, OPERATOR_READ_ONLY_GIT_ENVIRONMENT, readOperatorTaskProcess, repositoryWorkerEnvironment } from './supervised-read-process';
-import { architectureStatus, assertCollectionOption, assertLoopbackHost, assertPort, errorBody, expectedRequestAuthority, jsonHeaders, OperatorServerError, OPERATOR_SERVICE_NAME, sendJson, sendRefusal } from './http-helpers';
-export { architectureStatus, OperatorServerError, OPERATOR_SERVICE_NAME } from './http-helpers';
+import { assertCollectionOption, assertLoopbackHost, assertPort, errorBody, expectedRequestAuthority, OperatorServerError, OPERATOR_SERVICE_NAME, sendJson, sendRefusal } from './http-helpers';
 import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute } from './write-channel';
-import { AGENTS_CONFIGURATION_FAILURES, OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSettingsWriteRoute, readAgentsSettings } from './agents-settings-route';
-import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, requireLanguageSettings, readDocumentationLanguage, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
-export type { OperatorLanguageSettingsAdapter } from './language-settings-route';
-import { OperatorWriteRefusal } from './write-run';
+import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSettingsWriteRoute } from './agents-settings-route';
+import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
-import {
-  ENVIRONMENT_CHAT_REFUSALS, OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE,
-  environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute,
-} from './environment-chat-route';
+import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
 import type { EnvironmentChatToolPorts } from './environment-chat-tools';
 import { readAgentsConfiguration } from '../configuration/agents-configuration';
 import { readRepoHarnessRegistrySnapshot } from '../repo-registry';
-import {
-  OPERATOR_SETTINGS_SEATS_PATH,
-  OPERATOR_SETTINGS_SEATS_ROUTE,
-  OPERATOR_SETTINGS_SEAT_OVERRIDES_PATH,
-  OPERATOR_SETTINGS_SEAT_OVERRIDES_REVOKE_ROUTE,
-  OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE,
-  SEATS_CONFIGURATION_FAILURES,
-  readSeatOverridesSettings,
-  readSeatsSettings,
-  seatOverridesRevokeWriteRoute,
-  seatOverridesWriteRoute,
-  seatsSettingsWriteRoute,
-} from './seats-settings-route';
-import { SeatsConfigurationError, readSeatsConfigurationAsync } from '../board/seats-dispatch/seats-configuration';
-import { AgentsConfigurationError } from '../configuration/agents-configuration';
+import { OPERATOR_SETTINGS_SEATS_PATH, OPERATOR_SETTINGS_SEATS_ROUTE, OPERATOR_SETTINGS_SEAT_OVERRIDES_PATH, OPERATOR_SETTINGS_SEAT_OVERRIDES_REVOKE_ROUTE, OPERATOR_SETTINGS_SEAT_OVERRIDES_ROUTE, seatOverridesRevokeWriteRoute, seatOverridesWriteRoute, seatsSettingsWriteRoute } from './seats-settings-route';
 import type { AgentRuntimesCacheV1 } from '../../core/board/seats-dispatch/agents-settings';
-import {
-  ARCHITECTURE_MAP_UNAVAILABLE, BOARD_PARENTS_UNAVAILABLE, BOARD_UNAVAILABLE, DOCS_READ_REFUSALS, DOCS_UNAVAILABLE, EXECUTION_UNAVAILABLE,
-  OPERATOR_ADOPT_ACTION, OPERATOR_REGISTRY_ACTION, TASK_MESSAGES_REFUSALS, TESTS_UNAVAILABLE,
-} from './unavailable-responses';
+import { handleHomeRead, OPERATOR_RUNTIME_STATUS_PATH, OPERATOR_DEV_ACTIVITY_PATH, OPERATOR_REPOSITORIES_PATH } from './home-reads';
+export { OPERATOR_RUNTIME_STATUS_PATH, OPERATOR_DEV_ACTIVITY_PATH, OPERATOR_REPOSITORIES_PATH };
+import { handleArchitectureRead, OPERATOR_TESTS_ROUTE } from './architecture-reads';
+export { OPERATOR_TESTS_ROUTE };
+import { createEnvironmentRead, OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH } from './environment-reads';
+export { OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH };
+import { createProgressRead, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE, OPERATOR_EXECUTION_STATE_ROUTE, OPERATOR_TASK_MESSAGES_ROUTE } from './progress-reads';
+export { OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE, OPERATOR_EXECUTION_STATE_ROUTE, OPERATOR_TASK_MESSAGES_ROUTE };
+import { createDocsRead, OPERATOR_DOCS_TREE_ROUTE, OPERATOR_DOCS_FILE_ROUTE } from './docs-reads';
+export { OPERATOR_DOCS_TREE_ROUTE, OPERATOR_DOCS_FILE_ROUTE };
+export { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
+export { architectureStatus, OperatorServerError, OPERATOR_SERVICE_NAME } from './http-helpers';
+export type { OperatorLanguageSettingsAdapter } from './language-settings-route';
 
 export const OPERATOR_SERVER_PROTOCOL = 4 as const;
 
-/**
- * The dispatcher's own matchers, exported so the inventory below and the test
- * that gates it compare the values `handleRequest` matches on rather than a
- * second copy of the same strings.
- */
 export const OPERATOR_HEALTH_PATH = '/healthz' as const;
 export const OPERATOR_API_PATH_PREFIX = '/api' as const;
-/**
- * The repository id is matched loosely and resolved strictly: the registry is
- * the authority on which ids exist, and duplicating its shape here would be a
- * second opinion about it.
- */
-export const OPERATOR_TESTS_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/tests$/u;
-/** The board of one parent issue in one registered repository; `?parent=<issue number>` is required. */
-export const OPERATOR_BOARD_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/board$/u;
-/** The open parent issues of one registered repository: the entry of the Board page. */
-export const OPERATOR_BOARD_PARENTS_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/board\/parents$/u;
-export const OPERATOR_BOARD_SEATS_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/board\/seats$/u;
-export const OPERATOR_EXECUTION_STATE_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/execution$/u;
-/** The stored task inbox of one task that the execution view of the same repository lists as verified. */
-export const OPERATOR_TASK_MESSAGES_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/tasks\/([0-9a-f]{64})\/messages$/u;
-export const OPERATOR_DOCS_TREE_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/docs\/tree$/u;
-export const OPERATOR_DOCS_FILE_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/docs\/file$/u;
-export const OPERATOR_RUNTIME_STATUS_PATH = '/api/v1/runtime/status' as const;
-export const OPERATOR_DEV_ACTIVITY_PATH = '/api/v1/dev-activity' as const;
-/** The registered repositories: the one repository list of the console. */
-export const OPERATOR_REPOSITORIES_PATH = '/api/v1/repositories' as const;
-export const OPERATOR_SETUP_PATH = '/api/v1/setup' as const;
-export const OPERATOR_BOT_ACCESS_PATH = '/api/v1/bot-access' as const;
 
 export interface OperatorRouteV1 {
   readonly id: string;
@@ -131,9 +68,7 @@ export interface OperatorRouteV1 {
   readonly write: boolean;
 }
 
-/**
- * The complete read-only route surface, as a value.
- */
+/** The inventory and each handler share the same path constants. */
 export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'health', method: 'GET', pattern: OPERATOR_HEALTH_PATH, write: false }),
   Object.freeze({ id: 'runtime_status', method: 'GET', pattern: OPERATOR_RUNTIME_STATUS_PATH, write: false }),
@@ -321,26 +256,11 @@ export async function startOperatorServer(
   const activeTaskReadCompletions = new Set<Promise<void>>();
   const activeBoardReads = new Set<AbortController>();
   const boardCompletions = new Set<Promise<void>>();
-  let quotaBusy = false;
   const boardEnvironment: NodeJS.ProcessEnv = { ...process.env, ...repositoryWorkerEnvironment(options.env), ...OPERATOR_READ_ONLY_GIT_ENVIRONMENT, GH_PROMPT_DISABLED: '1' };
 
   const handleBoundedTaskRead = createBoundedTaskReadHandler(
     options, maxConcurrency, timeoutMs, activeTaskReadCancellers, activeTaskReadCompletions, () => closed,
   );
-
-  /** A facts document from memory with the ETag of its version; a missing document answers its pending code. */
-  const sendFactsCache = <F extends string, P extends string>(
-    request: IncomingMessage, response: ServerResponse, headOnly: boolean, cache: BoardFactsCache<unknown, F>,
-    refusals: Readonly<Record<F | P, { readonly status: number; readonly message: string; readonly next_action: string }>>, pending: P,
-  ): void => {
-    if (cache.state !== 'ready') {
-      const code: F | P = cache.state === 'pending' ? pending : cache.reason;
-      const refusal = refusals[code];
-      sendRefusal(request, response, refusal.status, errorBody(code, refusal.message, refusal.next_action), headOnly);
-    } else if (request.headers['if-none-match'] === cache.etag) {
-      response.writeHead(304, { ...jsonHeaders(), ETag: cache.etag }); response.end();
-    } else sendJson(response, 200, cache.value, headOnly, { ETag: cache.etag });
-  };
 
   /**
    * One board CLI run under the cap that the advisor seat routes share. The
@@ -357,82 +277,6 @@ export async function startOperatorServer(
     });
     boardCompletions.add(completion);
     return { result, abort: () => controller.abort() };
-  };
-
-  /**
-   * One board CLI read per request. The CLI's JSON is decoded once here; a
-   * client that leaves aborts the run.
-   */
-  const handleBoardCliRead = <F extends string, T>(
-    request: IncomingMessage, response: ServerResponse, headOnly: boolean,
-    refusals: Readonly<Record<F, { readonly status: number; readonly message: string; readonly next_action: string }>>,
-    codes: { readonly busy: F; readonly invalid: F; readonly unavailable: F },
-    read: (signal: AbortSignal) => Promise<unknown>, decode: (value: unknown) => T,
-  ): void => {
-    const refuse = (code: F) => {
-      const refusal = refusals[code];
-      sendRefusal(request, response, refusal.status, errorBody(code, refusal.message, refusal.next_action), headOnly);
-    };
-    const run = admitBoardCli(read);
-    if (run === null) { refuse(codes.busy); return; }
-    const onClose = () => run.abort();
-    response.once('close', onClose);
-    void run.result
-      .then((value) => {
-        let decoded;
-        try { decoded = decode(value); } catch { if (!response.destroyed) refuse(codes.invalid); return; }
-        if (response.destroyed) return;
-        sendJson(response, 200, decoded, headOnly);
-      }, (error: unknown) => {
-        if (response.destroyed) return;
-        refuse(error instanceof BoardReadError && Object.hasOwn(refusals, error.code) ? error.code as F : codes.unavailable);
-      })
-      .finally(() => response.removeListener('close', onClose));
-  };
-
-  /**
-   * One object request to the collector's resident process, under its own
-   * concurrency cap and deadline. A client that leaves gets no late reply.
-   */
-  let activeDocsReads = 0;
-  const handleDocsFile = (request: IncomingMessage, response: ServerResponse, headOnly: boolean,
-    cache: DocsRepositoryCache & { readonly state: 'ready' }, path: string): void => {
-    if (closed) { sendRefusal(request, response, 503, errorBody('docs_reader_unavailable', DOCS_UNAVAILABLE.docs_reader_unavailable.message), headOnly); return; }
-    if (activeDocsReads >= maxConcurrency) { sendRefusal(request, response, 503, errorBody('docs_busy', 'Too many docs reads are in progress.', 'Retry in a few seconds.'), headOnly); return; }
-    activeDocsReads += 1;
-    let settled = false;
-    const finish = (send: () => void) => {
-      if (settled) return;
-      settled = true;
-      activeDocsReads -= 1;
-      clearTimeout(timer);
-      response.removeListener('close', abandon);
-      if (!response.destroyed && !response.writableEnded) send();
-    };
-    const abandon = () => finish(() => {});
-    const timer = setTimeout(() => finish(() => sendRefusal(request, response, 504, errorBody('docs_timeout', 'The docs read did not finish in time.', 'Retry the read.'), headOnly)), timeoutMs);
-    response.once('close', abandon);
-    cache.reader.file(path).then(file => {
-      let body;
-      try {
-        const meta = file.path.startsWith('docs/adr/') && file.path.endsWith('.md') ? readAdrFrontmatter(file.text) : null;
-        const adr = meta && isSingleLineNonEmptyString(meta.title) && isSingleLineNonEmptyString(meta.decidedAt)
-          && Array.isArray(meta.appliesTo) && meta.appliesTo.every(isSingleLineNonEmptyString)
-          ? { title: meta.title, decidedAt: meta.decidedAt, appliesTo: meta.appliesTo } : null;
-        body = decodeDocsFile({ protocol: 2, kind: OPERATOR_DOCS_FILE_KIND, repository_id: cache.tree.repository_id, ref: cache.tree.ref, ...file, adr });
-      } catch {
-        finish(() => sendRefusal(request, response, 503, errorBody('docs_reader_unavailable', DOCS_UNAVAILABLE.docs_reader_unavailable.message), headOnly));
-        return;
-      }
-      finish(() => sendJson(response, 200, body, headOnly));
-    }, (error: unknown) => {
-      const code = error instanceof DocsReadError ? error.code : 'git_read_failed';
-      const refusal = DOCS_READ_REFUSALS[code];
-      finish(() => sendRefusal(request, response, refusal?.status ?? 503, refusal
-        ? errorBody(code, refusal.message, 'Choose a file from the docs tree.')
-        : code === 'pending' ? errorBody('docs_pending', DOCS_UNAVAILABLE.docs_pending.message, DOCS_UNAVAILABLE.docs_pending.next_action)
-          : errorBody('docs_reader_unavailable', DOCS_UNAVAILABLE.docs_reader_unavailable.message, DOCS_UNAVAILABLE.docs_reader_unavailable.next_action), headOnly));
-    });
   };
 
   const writeToken = createOperatorWriteToken();
@@ -594,43 +438,6 @@ export async function startOperatorServer(
     if (pathname.startsWith('/api/') && fetchSite !== undefined && fetchSite !== 'same-origin' && fetchSite !== 'none') {
       sendJson(response, 403, { code: 'fetch_site_not_allowed' }, headOnly); return;
     }
-    if (OPERATOR_ARCHITECTURE_REFACTOR_ROUTE.test(pathname)) {
-      let input;
-      try { input = parseArchitectureRequest(url)!; }
-      catch { sendJson(response, 400, { code: 'invalid_request' }, headOnly); return; }
-      handleBoundedTaskRead(response, headOnly, input, (value, req) => {
-        if (req.kind !== 'architecture_refactor') throw new Error('identity');
-        return decodeArchitectureRefactorDecisions(value);
-      }, ARCHITECTURE_FAILURES, 'architecture', undefined, architectureStatus, request);
-      return;
-    }
-    if (OPERATOR_ARCHITECTURE_HISTORY_ROUTE.test(pathname)) {
-      let input;
-      try { input = parseArchitectureRequest(url)!; }
-      catch { sendJson(response, 400, { code: 'invalid_request' }, headOnly); return; }
-      handleBoundedTaskRead(response, headOnly, input, (value, request) => {
-        if (request.kind !== 'architecture_history') throw new Error('identity');
-        return decodeArchitectureHistoryPage(value, request);
-      }, ARCHITECTURE_FAILURES, 'architecture', undefined, architectureStatus, request, ARCHITECTURE_HISTORY_TIMEOUT_MS);
-      return;
-    }
-    if (pathname.startsWith('/api/v1/repositories/') && pathname.includes('/architecture/modules')) {
-      let input;
-      try { input = parseArchitectureRequest(url); }
-      catch { sendJson(response, 400, { code: 'invalid_request' }, headOnly); return; }
-      // Any other path under the module routes is a missing API route.
-      if (input) {
-        handleBoundedTaskRead(response, headOnly, input, (value, request) => {
-          if (request.kind === 'architecture_modules') return decodeArchitectureModuleIndex(value);
-          if (request.kind !== 'architecture_module') throw new Error('identity');
-          const result = decodeArchitectureModuleDetail(value);
-          if (result.module.id !== request.capability_id) throw new Error('identity');
-          return result;
-        }, ARCHITECTURE_FAILURES, 'architecture', undefined, architectureStatus, request);
-        return;
-      }
-    }
-
     if (pathname === OPERATOR_HEALTH_PATH) {
       const health: OperatorHealthResponseV2 = {
         ok: true,
@@ -642,444 +449,12 @@ export async function startOperatorServer(
       return;
     }
 
-    if (pathname === OPERATOR_RUNTIME_STATUS_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Runtime status takes no query parameters.', 'Remove query parameters.'), headOnly);
-        return;
-      }
-      try {
-        sendJson(response, 200, decodeRuntimeOverlay((options.read_runtime_status ?? runtimeService?.read ?? unavailableRuntimeOverlay)()), headOnly);
-      } catch {
-        sendJson(response, 200, unavailableRuntimeOverlay(), headOnly);
-      }
-      return;
-    }
-
-    if (pathname === OPERATOR_DEV_ACTIVITY_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Dev activity accepts no query selectors.'), headOnly);
-        return;
-      }
-      let snapshot: DevActivitySnapshotV2;
-      try {
-        snapshot = decodeDevActivitySnapshot((options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot)());
-      } catch {
-        snapshot = unavailableDevActivitySnapshot();
-      }
-      sendJson(response, 200, snapshot, headOnly);
-      return;
-    }
-
-    if (pathname === OPERATOR_REPOSITORIES_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'The repository list accepts no query selectors.'), headOnly);
-        return;
-      }
-      let repositories: OperatorRepositoriesV1;
-      try { repositories = readOperatorRepositories(options.env ?? process.env); }
-      catch {
-        sendRefusal(request, response, 503, errorBody('registry_unavailable', 'The repository registry is unreadable.',
-          OPERATOR_REGISTRY_ACTION), headOnly);
-        return;
-      }
-      sendJson(response, 200, repositories, headOnly);
-      return;
-    }
-
-    if (pathname === OPERATOR_SETUP_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Setup accepts no query selectors.'), headOnly);
-        return;
-      }
-      let setupSnapshot: SetupSnapshotV2;
-      try {
-        setupSnapshot = decodeSetupSnapshot((options.read_setup ?? setup?.read ?? unavailableSetupSnapshot)());
-      } catch {
-        setupSnapshot = unavailableSetupSnapshot('setup_check_invalid');
-      }
-      sendJson(response, 200, setupSnapshot, headOnly);
-      return;
-    }
-
-    const architectureDriftMatch = OPERATOR_ARCHITECTURE_DRIFT_ROUTE.exec(pathname);
-    if (architectureDriftMatch !== null) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Architecture drift accepts no query selectors.', 'Remove query parameters.'), headOnly);
-        return;
-      }
-      const input: Extract<ArchitectureRequest, { kind: 'architecture_drift' }> = { kind: 'architecture_drift', repository_id: architectureDriftMatch[1]!, verify_green: false };
-      handleBoundedTaskRead(response, headOnly, input,
-        (value, read) => projectPublicContractDrift(read.repository_id, decodeContractDriftPacket(value)),
-        ARCHITECTURE_FAILURES, 'architecture',
-        injectedDriftRead === undefined ? undefined : async read => {
-          const repoPath = resolveRegisteredRepoPath(read.repository_id);
-          if (repoPath === null) throw new Error('repository_not_found');
-          return injectedDriftRead(repoPath, read.verify_green);
-        },
-        architectureStatus, request, ARCHITECTURE_VIEW_TIMEOUT_MS);
-      return;
-    }
-
-    const architectureRepairMatch = OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE.exec(pathname);
-    if (architectureRepairMatch !== null) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Architecture repair view accepts no query selectors.', 'Remove query parameters.'), headOnly);
-        return;
-      }
-      if (closed) {
-        const refusal = ARCHITECTURE_STEWARD_REFUSALS.runtime_unavailable;
-        sendRefusal(request, response, refusal.status, errorBody('runtime_unavailable', refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      const view = architectureStewardHost().view(architectureRepairMatch[1]!);
-      if (view === null) {
-        const refusal = ARCHITECTURE_STEWARD_REFUSALS.repair_not_found;
-        sendRefusal(request, response, refusal.status, errorBody('repair_not_found', refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      sendJson(response, 200, view, headOnly);
-      return;
-    }
-
-    const environmentChatSession = OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.exec(pathname);
-    if (environmentChatSession !== null) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'The environment chat view accepts no query selectors.'), headOnly);
-        return;
-      }
-      if (closed) {
-        const refusal = ENVIRONMENT_CHAT_REFUSALS.runtime_unavailable;
-        sendRefusal(request, response, refusal.status, errorBody('runtime_unavailable', refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      const view = environmentChatHost().view(environmentChatSession[1]!);
-      if (view === null) {
-        const refusal = ENVIRONMENT_CHAT_REFUSALS.session_not_found;
-        sendRefusal(request, response, refusal.status, errorBody('session_not_found', refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      sendJson(response, 200, view, headOnly);
-      return;
-    }
-
-
-    const documentationLanguage = OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.exec(pathname);
-    if (pathname === OPERATOR_REPORT_LANGUAGE_PATH || documentationLanguage !== null) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Language settings accept no query selectors.'), headOnly);
-        return;
-      }
-      try {
-        sendJson(response, 200, documentationLanguage === null ? requireLanguageSettings(options.language_settings).readReportingLanguage()
-          : readDocumentationLanguage(documentationLanguage[1]!, options.env, options.language_settings), headOnly);
-      } catch (error) {
-        if (!(error instanceof OperatorWriteRefusal)) throw error;
-        sendRefusal(request, response, error.status, errorBody(error.code, error.message, error.next_action), headOnly);
-      }
-      return;
-    }
-
-    if (pathname === OPERATOR_SETTINGS_AGENTS_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Agent settings accept no query selectors.'), headOnly);
-        return;
-      }
-      try {
-        sendJson(response, 200, readAgentsSettings(readAgentRuntimes, options.env), headOnly);
-      } catch (error) {
-        if (!(error instanceof AgentsConfigurationError)) throw error;
-        sendRefusal(request, response, AGENTS_CONFIGURATION_FAILURES[error.code].status,
-          errorBody(error.code, error.message, AGENTS_CONFIGURATION_FAILURES[error.code].next_action), headOnly);
-      }
-      return;
-    }
-
-    if (pathname === OPERATOR_QUOTA_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Quota accepts no query selectors.'), headOnly);
-        return;
-      }
-      if (quotaBusy) {
-        sendRefusal(request, response, 503, errorBody('quota_busy', 'A quota read is in progress.'), headOnly);
-        return;
-      }
-      quotaBusy = true;
-      try {
-        // The stored seats section is the one authority for the exhaustion line (#2909), so the account states that this
-        // route serves agree with the routes that the same section derives.
-        const env = options.env ?? process.env;
-        const seatsConfiguration = await readSeatsConfigurationAsync(env);
-        const exhaustion = seatsConfiguration.seats.routing.exhausted_at_or_above_used;
-        const value = await (options.read_quota ?? (() => readQuotaReport(env, exhaustion, { seatsConfiguration })))();
-        let report;
-        try { report = decodeQuotaReport(value); } catch {
-          sendRefusal(request, response, 502, errorBody('quota_invalid', 'The quota report failed validation.'), headOnly);
-          return;
-        }
-        sendJson(response, 200, report, headOnly);
-      } catch (error) {
-        if (!(error instanceof SeatsConfigurationError)) throw error;
-        sendRefusal(request, response, SEATS_CONFIGURATION_FAILURES[error.code].status,
-          errorBody(error.code, error.message, SEATS_CONFIGURATION_FAILURES[error.code].next_action), headOnly);
-      } finally { quotaBusy = false; }
-      return;
-    }
-
-    if (pathname === OPERATOR_SETTINGS_SEATS_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Seat settings accept no query selectors.'), headOnly);
-        return;
-      }
-      try {
-        sendJson(response, 200, await readSeatsSettings(options.env), headOnly);
-      } catch (error) {
-        if (!(error instanceof SeatsConfigurationError)) throw error;
-        sendRefusal(request, response, SEATS_CONFIGURATION_FAILURES[error.code].status,
-          errorBody(error.code, error.message, SEATS_CONFIGURATION_FAILURES[error.code].next_action), headOnly);
-      }
-      return;
-    }
-
-    if (pathname === OPERATOR_SETTINGS_SEAT_OVERRIDES_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Seat overrides accept no query selectors.'), headOnly);
-        return;
-      }
-      try {
-        sendJson(response, 200, readSeatOverridesSettings(options.env), headOnly);
-      } catch (error) {
-        if (!(error instanceof SeatsConfigurationError)) throw error;
-        sendRefusal(request, response, SEATS_CONFIGURATION_FAILURES[error.code].status,
-          errorBody(error.code, error.message, SEATS_CONFIGURATION_FAILURES[error.code].next_action), headOnly);
-      }
-      return;
-    }
-
-    if (pathname === OPERATOR_BOT_ACCESS_PATH) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Bot access accepts no query selectors.'), headOnly);
-        return;
-      }
-      const cache = (options.read_bot_access ?? botAccess?.read ?? (() => ({ state: 'pending' }) as const))();
-      if (cache.state === 'pending') {
-        sendRefusal(request, response, 503, errorBody('bot_access_pending', 'The first Bot access collection has not finished.', 'Retry in a few seconds.'), headOnly);
-        return;
-      }
-      if (cache.state === 'failed') {
-        sendRefusal(request, response, 503, errorBody('bot_access_unavailable', 'Bot access is unavailable.', 'Restart `rh operator serve`.'), headOnly);
-        return;
-      }
-      let snapshot;
-      try { snapshot = decodeBotAccessSnapshot(cache.snapshot); }
-      catch {
-        sendRefusal(request, response, 503, errorBody('bot_access_invalid', 'The Bot access snapshot failed validation.'), headOnly);
-        return;
-      }
-      sendJson(response, 200, snapshot, headOnly);
-      return;
-    }
-
-    const boardRoute = OPERATOR_BOARD_ROUTE.exec(pathname);
-    if (boardRoute !== null) {
-      // The board answers from the observer's memory. HEAD would renew the lease, so only GET is served.
-      if (headOnly) {
-        sendRefusal(request, response, 405, errorBody('method_not_allowed', 'The board route supports only GET.'), true, { Allow: 'GET' });
-        return;
-      }
-      const keys = [...url.searchParams.keys()];
-      const parent = url.searchParams.get('parent');
-      if (keys.length !== 1 || parent === null || !/^[1-9][0-9]{0,9}$/u.test(parent)) {
-        const refusal = BOARD_UNAVAILABLE.board_parent_invalid;
-        sendRefusal(request, response, refusal.status, errorBody('board_parent_invalid', refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      sendFactsCache(request, response, headOnly, boardReads.board(boardRoute[1]!, Number(parent)), BOARD_UNAVAILABLE, 'board_pending');
-      return;
-    }
-
-    if (pathname === OPERATOR_ADVISOR_TRANSCRIPT_PATH) {
-      // A read-back runs the board CLI, one GitHub read and the hc reads; HEAD gets no read.
-      if (headOnly) {
-        sendRefusal(request, response, 405, errorBody('method_not_allowed', 'The advisor transcript route supports only GET.'), true, { Allow: 'GET' });
-        return;
-      }
-      let subject;
-      try {
-        // A repeated key would leave its first value unread, so it is refused.
-        if (new Set(url.searchParams.keys()).size !== [...url.searchParams.keys()].length) throw new TypeError('repeated query key');
-        subject = decodeAdvisorSeatRequest(Object.fromEntries(url.searchParams));
-      } catch {
-        const refusal = ADVISOR_SEAT_REFUSALS.invalid_request;
-        sendRefusal(request, response, refusal.status, errorBody('invalid_request', refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      const read = options.read_advisor_transcript ?? readRepositoryAdvisorTranscript;
-      handleBoardCliRead(request, response, headOnly, ADVISOR_SEAT_REFUSALS, { busy: 'advisor_busy', invalid: 'advisor_invalid', unavailable: 'advisor_unavailable' },
-        signal => read({ ...subject, env: boardEnvironment, signal }), decodeAdvisorSeatTranscript);
-      return;
-    }
-
-    const seatsRoute = OPERATOR_BOARD_SEATS_ROUTE.exec(pathname);
-    if (seatsRoute !== null) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'The board seats route accepts no query parameters.'), headOnly);
-        return;
-      }
-      const cache = boardReads.seats(seatsRoute[1]!);
-      if (cache.state === 'pending') { sendJson(response, 202, { state: 'pending' }, headOnly); return; }
-      if (cache.state === 'unavailable') {
-        const code = cache.reason;
-        const refusal = BOARD_PARENTS_UNAVAILABLE[code];
-        sendRefusal(request, response, refusal.status, errorBody(code, cache.cause === 'github_remote_missing' ? 'The repository has no GitHub remote.' : refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      const seats = cache.value;
-      const etag = `"${sha256Hex(JSON.stringify(seats))}"`;
-      if (request.headers['if-none-match'] === etag) { response.writeHead(304, { ...jsonHeaders(), ETag: etag }); response.end(); }
-      else sendJson(response, 200, seats, headOnly, { ETag: etag });
-      return;
-    }
-
-    const parentsRoute = OPERATOR_BOARD_PARENTS_ROUTE.exec(pathname);
-    if (parentsRoute !== null) {
-      if (headOnly) {
-        sendRefusal(request, response, 405, errorBody('method_not_allowed', 'The board parents route supports only GET.'), true, { Allow: 'GET' });
-        return;
-      }
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'The board parents route accepts no query parameters.'), headOnly);
-        return;
-      }
-      sendFactsCache(request, response, headOnly, boardReads.parents(parentsRoute[1]!), BOARD_PARENTS_UNAVAILABLE, 'parents_pending');
-      return;
-    }
-
-    const testsRoute = OPERATOR_TESTS_ROUTE.exec(pathname);
-    if (testsRoute !== null) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Tests accept no query parameters.'), headOnly);
-        return;
-      }
-      const cache = (options.read_tests ?? tests?.read ?? (() => ({ state: 'unavailable', reason: 'tests_pending' }) as const))(testsRoute[1]!);
-      if (cache.state !== 'ready') {
-        const refusal = TESTS_UNAVAILABLE[cache.reason];
-        sendRefusal(request, response, refusal.status, errorBody(cache.reason, refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      let snapshot;
-      try { snapshot = decodeTestsSnapshot(cache.snapshot); }
-      catch {
-        sendRefusal(request, response, 503, errorBody('tests_invalid', 'The test results failed validation.'), headOnly);
-        return;
-      }
-      sendJson(response, 200, snapshot, headOnly);
-      return;
-    }
-
-    const architectureMapRoute = OPERATOR_ARCHITECTURE_MAP_ROUTE.exec(pathname);
-    if (architectureMapRoute !== null) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'The architecture map accepts no query parameters.'), headOnly);
-        return;
-      }
-      const cache = (options.read_architecture_map ?? architectureMap?.read ?? (() => ({ state: 'unavailable', reason: 'architecture_map_pending' }) as const))(architectureMapRoute[1]!);
-      if (cache.state !== 'ready') {
-        const refusal = ARCHITECTURE_MAP_UNAVAILABLE[cache.reason];
-        const body: ArchitectureMapRefusalV1 = cache.reason === 'archctx_error'
-          ? { ...errorBody(cache.reason, refusal.message, refusal.next_action), archctx: { code: cache.code, reason_code: cache.reason_code } }
-          : errorBody(cache.reason, refusal.message, refusal.next_action);
-        sendRefusal(request, response, refusal.status, body, headOnly);
-        return;
-      }
-      let map;
-      try { map = decodeArchitectureMap(cache.map); }
-      catch {
-        sendRefusal(request, response, 503, errorBody('architecture_map_invalid', ARCHITECTURE_MAP_UNAVAILABLE.architecture_map_invalid.message), headOnly);
-        return;
-      }
-      sendJson(response, 200, map, headOnly);
-      return;
-    }
-
-    /** The decoded execution view of one repository; null after it sends the refusal. */
-    const executionView = (repositoryId: string): TaskExecutionViewV1 | null => {
-      const cache = (options.read_execution_state ?? execution?.read ?? (() => ({ state: 'unavailable', reason: 'execution_state_pending' }) as const))(repositoryId);
-      if (cache.state !== 'ready') {
-        const refusal = EXECUTION_UNAVAILABLE[cache.reason];
-        sendRefusal(request, response, refusal.status, errorBody(cache.reason, refusal.message, refusal.next_action), headOnly);
-        return null;
-      }
-      try { return decodeTaskExecutionView(cache.view); }
-      catch {
-        sendRefusal(request, response, 503, errorBody('execution_state_invalid', 'The task execution state failed validation.'), headOnly);
-        return null;
-      }
-    };
-
-    const executionRoute = OPERATOR_EXECUTION_STATE_ROUTE.exec(pathname);
-    if (executionRoute !== null) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Execution state accepts no query parameters.'), headOnly);
-        return;
-      }
-      const view = executionView(executionRoute[1]!);
-      if (view !== null) sendJson(response, 200, view, headOnly);
-      return;
-    }
-
-    const messagesRoute = OPERATOR_TASK_MESSAGES_ROUTE.exec(pathname);
-    if (messagesRoute !== null) {
-      if (url.search !== '') {
-        sendRefusal(request, response, 400, errorBody('invalid_request', 'Task messages accept no query parameters.'), headOnly);
-        return;
-      }
-      const input = { repository_id: messagesRoute[1]!, task_id: messagesRoute[2]! };
-      const view = executionView(input.repository_id);
-      if (view === null) return;
-      const task = view.tasks.find(entry => entry.task === input.task_id);
-      if (task === undefined || task.state !== 'verified') {
-        const code: TaskMessagesRefusal = task === undefined ? 'task_not_found' : 'task_unverified';
-        const refusal = TASK_MESSAGES_REFUSALS[code];
-        sendRefusal(request, response, refusal.status, errorBody(code, refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      handleBoundedTaskRead(response, headOnly, input, decodeTaskMessagesView, TASK_MESSAGES_FAILURES, 'task_messages', undefined,
-        code => code === 'repository_not_found' ? 404 : code === 'timeout' ? 504 : 503);
-      return;
-    }
-
-    const docsTreeRoute = OPERATOR_DOCS_TREE_ROUTE.exec(pathname);
-    const docsFileRoute = docsTreeRoute === null ? OPERATOR_DOCS_FILE_ROUTE.exec(pathname) : null;
-    if (docsTreeRoute !== null || docsFileRoute !== null) {
-      const repositoryId = (docsTreeRoute ?? docsFileRoute)![1]!;
-      const filePath = docsFileRoute === null ? null : url.searchParams.getAll('path');
-      if (docsTreeRoute !== null ? url.search !== '' : filePath!.length !== 1 || [...url.searchParams.keys()].length !== 1) {
-        sendRefusal(request, response, 400, errorBody('invalid_request', docsTreeRoute !== null ? 'The docs tree accepts no query parameters.' : 'A docs file read takes exactly one path parameter.'), headOnly);
-        return;
-      }
-      const cache = (options.read_docs ?? docs?.read ?? (() => ({ state: 'unavailable', reason: 'docs_pending' }) as const))(repositoryId);
-      if (cache.state !== 'ready') {
-        const refusal = DOCS_UNAVAILABLE[cache.reason];
-        if (cache.reason === 'github_remote_missing' && cache.detail) {
-          // The message names what the collector compared; `detail` carries the same data for the console.
-          const { github, remote_repositories: found } = cache.detail;
-          const body = errorBody(cache.reason, `No git remote points to the GitHub repository ${github}. GitHub repositories of the remotes: ${found.length === 0 ? 'none' : found.join(', ')}.`, refusal.next_action);
-          sendRefusal(request, response, refusal.status, { error: { ...body.error, detail: cache.detail } }, headOnly);
-          return;
-        }
-        sendRefusal(request, response, refusal.status, errorBody(cache.reason, refusal.message, refusal.next_action), headOnly);
-        return;
-      }
-      if (docsFileRoute === null) {
-        let tree;
-        try { tree = decodeDocsTree(cache.tree); }
-        catch { sendRefusal(request, response, 503, errorBody('docs_reader_unavailable', DOCS_UNAVAILABLE.docs_reader_unavailable.message), headOnly); return; }
-        sendJson(response, 200, tree, headOnly);
-        return;
-      }
-      handleDocsFile(request, response, headOnly, cache, filePath![0]!);
-      return;
-    }
+    const read = { request, response, url, headOnly };
+    if (handleHomeRead(read, home)
+      || handleArchitectureRead(read, architecture)
+      || readProgress(read)
+      || readDocs(read)
+      || await readEnvironment(read)) return;
 
     /**
      * The API prefix is claimed case-insensitively while the routes above stay
@@ -1134,6 +509,30 @@ export async function startOperatorServer(
     : null;
   const boardObserver = options.board_cache ? null : startBoardObserver({ env: options.env, ...options.board_observer });
   const boardReads: BoardObserverReads = options.board_cache ?? boardObserver!;
+  const isClosed = () => closed;
+  const home = {
+    env: options.env,
+    runtime: options.read_runtime_status ?? runtimeService?.read ?? unavailableRuntimeOverlay,
+    activity: options.read_dev_activity ?? devActivity?.read ?? unavailableDevActivitySnapshot,
+  };
+  const architecture = {
+    handleBoundedTaskRead, injectedDriftRead, resolveRegisteredRepoPath, architectureStewardHost, isClosed,
+    readTests: options.read_tests ?? tests?.read ?? (() => ({ state: 'unavailable', reason: 'tests_pending' }) as const),
+    readMap: options.read_architecture_map ?? architectureMap?.read ?? (() => ({ state: 'unavailable', reason: 'architecture_map_pending' }) as const),
+  };
+  const readProgress = createProgressRead(
+    boardReads, boardEnvironment, options.read_advisor_transcript ?? readRepositoryAdvisorTranscript,
+    options.read_execution_state ?? execution?.read ?? (() => ({ state: 'unavailable', reason: 'execution_state_pending' }) as const),
+    handleBoundedTaskRead, admitBoardCli,
+  );
+  const readDocs = createDocsRead(
+    options.read_docs ?? docs?.read ?? (() => ({ state: 'unavailable', reason: 'docs_pending' }) as const),
+    maxConcurrency, timeoutMs, isClosed,
+  );
+  const readEnvironment = createEnvironmentRead(
+    options, readSetupCache, readAgentRuntimes, options.read_bot_access ?? botAccess?.read ?? (() => ({ state: 'pending' }) as const),
+    environmentChatHost, isClosed,
+  );
   const server: Server = createServer((request, response) => {
     void handleRequest(request, response).catch((_error) => {
       if (response.headersSent) {
