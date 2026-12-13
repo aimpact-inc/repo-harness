@@ -416,7 +416,7 @@ describe("workflow contract manifest", () => {
     expect(gitignore).toContain(".repo-harness/");
     expect(gitignore).not.toContain(".repo-harness/chatgpt-browser.local.json");
     expect(gitignore).toContain(".archcontext/");
-    // The .ai/harness runtime rules live in the user-level Git excludes block.
+    // Updates put the runtime rules in each adopted repository's Git exclude file.
     const runtimeState = readFileSync(join(ROOT, "assets/templates/runtime-state.gitignore"), "utf-8");
     expect(runtimeState).not.toContain(".ai/harness/checks/latest.json");
     expect(runtimeState).toContain(".ai/harness/evidence/");
@@ -430,8 +430,8 @@ describe("workflow contract manifest", () => {
     expect(runtimeState).toContain("!.ai/harness/planning/.gitkeep");
     expect(runtimeState).toContain(".ai/harness/worktrees/");
     expect(runtimeState).not.toContain(".ai/harness/chatgpt/bridge-extension/");
-    expect(runtimeState).not.toContain(".ai/harness/triage/*");
-    expect(runtimeState).not.toContain("!.ai/harness/triage/.gitkeep");
+    expect(runtimeState).toContain(".ai/harness/triage/*");
+    expect(runtimeState).toContain("!.ai/harness/triage/.gitkeep");
   }, 30_000);
 });
 
