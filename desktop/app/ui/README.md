@@ -117,14 +117,16 @@ NSH has no DOM, no `asChild` and no CSS cascade, so a few shapes differ. Each ke
 
 ### Paper & Ink deviations
 
-- **Surfaces, outlines and selection take wider steps.** With the roles in `tokens.json` a dark card is `1.05:1` against
-  its page and a light border `1.3:1` against its card. The desktop draws the dark page in ink-950 under ink-800 cards
-  with ink-600 borders, and the light theme with ink-300 borders, ink-400 field outlines and the cool diagram greys for
-  quiet and selected fills. Text takes a darker ink step in light. The one role outside the palette is
-  `warning-text` (`#834D02` light, `#EBC274` dark; the design system has `#8F5503` and `#E0B25C`), which keeps a warning
-  badge at `4.5:1` on a hovered or selected row.
-- **The dark primary is carrot-400 with ink-950 text.** Carrot-700 is `3.0:1` against the dark page; carrot-400 is `7.2:1`,
-  and its label is `7.2:1` on the fill. Light keeps carrot-700 with white text.
+- **Dark surfaces are neutral charcoal, not ink blue.** The page is `#191919`, the rail `#202122`, a card `#2A2B2C` and a
+  selected row `#414243`, with neutral borders and text. `tokens.json` gives these roles ink steps, where a card is
+  `1.05:1` against its page. Blue stays for links, `info` and the Codex identity color.
+- **Light outlines and selection take wider steps.** Borders are ink-300, field outlines ink-400, and quiet and selected
+  fills the cool diagram greys; the beige steps in `tokens.json` leave a border at `1.3:1` against its card. Text takes a
+  darker ink step.
+- **The dark primary is carrot-400 with charcoal text.** Carrot-700 is `3.0:1` against a dark page. Light keeps carrot-700
+  with white text.
+- **`warning-text` is `#834D02` in light and `#EBC274` in dark** (the design system has `#8F5503` and `#E0B25C`), which keeps
+  a warning badge at `4.5:1` on a hovered or selected row.
 - **Status words take the text step.** shadcn/ui writes `text-success`, `text-warning` and `text-destructive`. Paper & Ink
   keeps a fill step and a darker text step per status, and the fill step fails `4.5:1` as text, so the kit writes
   `text-success-text`, `text-warning-text` and `text-danger-text`.
