@@ -1017,7 +1017,12 @@ print(json.dumps({
     expect(content).not.toContain(".ai/harness/policy.json");
     expect(content).not.toContain(".ai/context/context-map.json");
     expect(contract.helpers.scripts).not.toContain("maintenance-triage.sh");
-    expect(contract.helpers.scripts).toContain("heartbeat-triage.sh");
+    expect(contract.helpers.scripts).not.toContain("heartbeat-triage.sh");
+    for (const retired of ["factor-lab-new.sh", "factor-lab-promote.sh", "factor-lab-reject.sh", "factor-lab-check.sh"]) {
+      expect(contract.helpers.scripts).not.toContain(retired);
+    }
+    expect(sharedLib).not.toContain("pi_should_enable_factor_factory");
+    expect(sharedLib).not.toContain("pi_install_factor_factory");
     expect(contract.helpers.scripts).toContain("verification-plan.ts");
     expect(contract.helpers.scripts).toContain("acceptance-receipt.ts");
     expect(contract.helpers.scripts).not.toContain("context-budget.ts");
@@ -1058,7 +1063,7 @@ print(json.dumps({
     expect(content).not.toContain("pi_install_reference_configs");
     expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/document-generation.md");
     expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/global-working-rules.md");
-    expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/heartbeat-triage.md");
+    expect(contract.artifacts.requiredFiles).not.toContain("docs/reference-configs/heartbeat-triage.md");
     expect(contract.artifacts.requiredFiles).not.toContain(".claude/templates/implementation-notes.template.md");
     expect(contract.artifacts.requiredFiles).not.toContain(".claude/templates/plan.template.md");
     expect(content).not.toContain("install_workflow_contract");
@@ -1096,7 +1101,8 @@ print(json.dumps({
     expect(contract.artifacts.runtimeFiles).toContain(".ai/harness/planning/");
     expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/active-plan");
     expect(contract.artifacts.runtimeFiles).toContain(".ai/harness/active-worktree");
-    expect(contract.artifacts.runtimeFiles).toContain(".ai/harness/triage/inbox.md");
+    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/triage/.gitkeep");
+    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/triage/inbox.md");
     expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/agentic-development-flow.md");
     expect(contract.artifacts.requiredFiles).not.toContain("docs/architecture/index.md");
     expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/architecture/events.jsonl");
@@ -1121,7 +1127,7 @@ print(json.dumps({
     expect(contract.artifacts.requiredDirectories).not.toContain("tasks/notes");
     expect(contract.artifacts.requiredDirectories).not.toContain("tasks/workstreams");
     expect(contract.artifacts.requiredDirectories).toContain("docs/prds");
-    expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/triage");
+    expect(contract.artifacts.requiredDirectories).not.toContain(".ai/harness/triage");
     expect(sharedLib).not.toContain(".skill-factory-state.json");
     expect(sharedLib).not.toContain(".memory-context.json");
     expect(sharedLib).not.toContain(".memory-snapshot.json");
@@ -1164,7 +1170,12 @@ print(json.dumps({
     expect(content).not.toContain(".ai/harness/policy.json");
     expect(content).not.toContain(".ai/context/context-map.json");
     expect(contract.helpers.scripts).not.toContain("maintenance-triage.sh");
-    expect(contract.helpers.scripts).toContain("heartbeat-triage.sh");
+    expect(contract.helpers.scripts).not.toContain("heartbeat-triage.sh");
+    for (const retired of ["factor-lab-new.sh", "factor-lab-promote.sh", "factor-lab-reject.sh", "factor-lab-check.sh"]) {
+      expect(contract.helpers.scripts).not.toContain(retired);
+    }
+    expect(sharedLib).not.toContain("pi_should_enable_factor_factory");
+    expect(sharedLib).not.toContain("pi_install_factor_factory");
     expect(contract.helpers.scripts).toContain("verification-plan.ts");
     expect(contract.helpers.scripts).toContain("acceptance-receipt.ts");
     expect(contract.helpers.scripts).not.toContain("context-budget.ts");
@@ -1178,7 +1189,7 @@ print(json.dumps({
     expect(contract.helpers.scripts).not.toContain("architecture-event.ts");
     expect(contract.helpers.scripts).toContain("capability-config.ts");
     expect(contract.helpers.scripts).toContain("contract-worktree.sh");
-    expect(contract.helpers.scripts).toContain("heartbeat-triage.sh");
+    expect(contract.helpers.scripts).not.toContain("factor-lab-new.sh");
     expect(contract.helpers.scripts).toContain("harness-trace-grade.sh");
     expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/agentic-development-flow.md");
     expect(contract.artifacts.requiredFiles).not.toContain("scripts/capture-plan.sh");
@@ -1188,7 +1199,7 @@ print(json.dumps({
     expect(contract.artifacts.requiredDirectories).not.toContain("tasks/notes");
     expect(contract.artifacts.requiredDirectories).not.toContain("tasks/workstreams");
     expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/worktrees");
-    expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/triage");
+    expect(contract.artifacts.requiredDirectories).not.toContain(".ai/harness/triage");
     expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/planning");
     expect(contract.externalTooling.diagramDesign.skillName).toBe("mermaid");
     expect(content).not.toContain("pi_install_skill_factory");
@@ -1200,7 +1211,7 @@ print(json.dumps({
     expect(content).not.toContain("pi_install_reference_configs");
     expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/document-generation.md");
     expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/global-working-rules.md");
-    expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/heartbeat-triage.md");
+    expect(contract.artifacts.requiredFiles).not.toContain("docs/reference-configs/heartbeat-triage.md");
     expect(content).not.toContain("pi_install_hook_adapters");
     expect(content).toContain("pi_print_codex_hook_trust_notice");
     expect(content).toContain("pi_install_hook_assets");

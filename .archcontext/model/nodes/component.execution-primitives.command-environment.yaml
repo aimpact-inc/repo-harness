@@ -1,0 +1,15 @@
+schemaVersion: archcontext.node/v2
+id: component.execution-primitives.command-environment
+kind: component
+name: Command Runtime Environment Registry
+status: active
+parent: capability.workflow-engine.execution-primitives
+layer: cli
+summary: Records and enforces the per-command runtime environment declaration (local, cloud, or both) in one WeakMap registry.
+responsibilities:
+  - Attach, inherit and resolve per-command runtime environment declarations for Commander commands.
+  - Fail closed when an executable command declares no environment or runs on an incompatible install profile.
+  - Project sorted undeclared and visible local-only command paths from the root command tree.
+source:
+  include:
+    - src/cli/installer/command-environment.ts

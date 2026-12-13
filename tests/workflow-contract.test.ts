@@ -61,7 +61,10 @@ describe("workflow contract manifest", () => {
     expect(Object.hasOwn(contract.helpers, "compatibilityDirectory")).toBe(false);
     expect(contract.helpers.scripts).toContain("contract-worktree.sh");
     expect(contract.helpers.scripts).toContain("ship-worktrees.sh");
-    expect(contract.helpers.scripts).toContain("heartbeat-triage.sh");
+    expect(contract.helpers.scripts).not.toContain("heartbeat-triage.sh");
+    for (const retired of ["factor-lab-new.sh", "factor-lab-promote.sh", "factor-lab-reject.sh", "factor-lab-check.sh"]) {
+      expect(contract.helpers.scripts).not.toContain(retired);
+    }
     expect(contract.helpers.scripts).not.toContain("prepare-handoff.sh");
     expect(contract.helpers.scripts).toContain("verify-sprint.sh");
     expect(contract.helpers.scripts).toContain("init-project.sh");
@@ -141,7 +144,7 @@ describe("workflow contract manifest", () => {
     expect(contract.artifacts.requiredDirectories).not.toContain("docs/architecture/snapshots");
     expect(contract.artifacts.requiredDirectories).toContain("docs/architecture/modules");
     expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/worktrees");
-    expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/triage");
+    expect(contract.artifacts.requiredDirectories).not.toContain(".ai/harness/triage");
     expect(contract.artifacts.requiredDirectories).toContain(".ai/harness/planning");
     expect(contract.artifacts.requiredDirectories).not.toContain(".ai/harness/scripts");
     expect(contract.artifacts.requiredDirectories).not.toContain("scripts");
@@ -151,7 +154,7 @@ describe("workflow contract manifest", () => {
     expect(contract.artifacts.requiredFiles).toContain("deploy/README.md");
     expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/agentic-development-flow.md");
     expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/global-working-rules.md");
-    expect(contract.artifacts.requiredFiles).toContain("docs/reference-configs/heartbeat-triage.md");
+    expect(contract.artifacts.requiredFiles).not.toContain("docs/reference-configs/heartbeat-triage.md");
     expect(contract.artifacts.requiredFiles).not.toContain(".ai/harness/handoff/resume.md");
     expect(contract.artifacts.requiredFiles).not.toContain(".ai/harness/context-budget/latest.json");
     expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/handoff/resume.md");
@@ -163,7 +166,8 @@ describe("workflow contract manifest", () => {
     expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/active-plan");
     expect(contract.artifacts.runtimeFiles).toContain(".ai/harness/active-worktree");
     expect(contract.artifacts.runtimeFiles).toContain(".ai/harness/worktrees/");
-    expect(contract.artifacts.runtimeFiles).toContain(".ai/harness/triage/inbox.md");
+    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/triage/.gitkeep");
+    expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/triage/inbox.md");
     expect(contract.artifacts.runtimeFiles).not.toContain(".ai/harness/workstreams/events.jsonl");
     expect(contract.migrations.upgrade?.strategyVersion).toBe(1);
     expect(contract.migrations.upgrade?.actionClasses).toContain("reconfigure");
@@ -387,7 +391,6 @@ describe("workflow contract manifest", () => {
     const placeholderBackedRuntime = new Set([
       ".ai/harness/runs/.gitkeep",
       ".ai/harness/security/.gitkeep",
-      ".ai/harness/triage/.gitkeep",
       ".ai/harness/worktrees/",
       ".ai/harness/planning/",
     ]);
@@ -413,7 +416,7 @@ describe("workflow contract manifest", () => {
     expect(gitignore).toContain(".repo-harness/");
     expect(gitignore).not.toContain(".repo-harness/chatgpt-browser.local.json");
     expect(gitignore).toContain(".archcontext/");
-    // The .ai/harness runtime rules live in the user-level Git excludes block.
+    // Updates put the runtime rules in each adopted repository's Git exclude file.
     const runtimeState = readFileSync(join(ROOT, "assets/templates/runtime-state.gitignore"), "utf-8");
     expect(runtimeState).not.toContain(".ai/harness/checks/latest.json");
     expect(runtimeState).toContain(".ai/harness/evidence/");

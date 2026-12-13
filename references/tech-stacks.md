@@ -215,9 +215,8 @@ Default stack:
 - Artifact storage and reproducible run outputs
 - Hono backend owns app-facing auth, run IDs, tools, approvals, and telemetry
 
-Plan G still enables the factor-lab scaffold for research workflows. For pure
-product finance domains, prefer treating finance as a domain overlay rather
-than assuming Plan G is required.
+For pure product finance domains, prefer treating finance as a domain overlay
+rather than assuming Plan G is required.
 
 ## Plan H: Go container or long-running service
 

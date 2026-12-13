@@ -133,6 +133,12 @@ const retired = [
   "src/core/adoption/workflow-contract-plan.ts",
   "assets/hooks/run-hook.sh",
   "assets/hooks/lib/workflow-state.sh",
+  "scripts/factor-lab-new.sh",
+  "scripts/factor-lab-promote.sh",
+  "scripts/factor-lab-reject.sh",
+  "scripts/factor-lab-check.sh",
+  "scripts/heartbeat-triage.sh",
+  "assets/reference-configs/heartbeat-triage.md",
 ];
 const missing = required.filter((file) => !files.has(file));
 const leaked = [...files].filter(file => file.startsWith("scripts/") ? !scripts.has(file) : retired.includes(file));

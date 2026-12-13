@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.strategy-reflection.imports.hook-adapters
+kind: depends-on
+source: capability.public-surface.strategy-reflection
+target: capability.runtime-harness.hook-adapters
+intent: "Project and uninstall the explicit strategy skill through the host-config gate and recorded host targets."

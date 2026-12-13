@@ -241,8 +241,8 @@
     {
       "id": 6,
       "slug": "initialize-plan-g-project",
-      "prompt": "Initialize a new AI quantitative trading project (Plan G) with factor research scaffolding, factor-lab scripts, and Plan G workflow guidance in the generated automation docs.",
-      "expected_output": "A Plan G initialization path that exposes factor research scaffolding, includes tasks/factors/registry.json plus factor-lab commands, and keeps the rest of the tasks-first workflow intact.",
+      "prompt": "Initialize a new Python research/data/agent sidecar project (Plan G) using the repo-harness structure scaffold and Plan G workflow guidance.",
+      "expected_output": "A Plan G initialization path that uses the Python research/data/agent sidecar preset (uv, FastAPI or Pydantic AI, DuckDB/Polars, pyright-lsp), runs the structure-only scaffold plus rh init, and keeps the standard tasks-first workflow intact.",
       "files": [
         "evals/fixtures/new-project-empty"
       ],
@@ -253,23 +253,23 @@
         "files_contain": [
           {
             "path": "final-response.md",
-            "pattern": "tasks/factors"
+            "pattern": "Plan G"
           },
           {
             "path": "final-response.md",
-            "pattern": "registry\\.json"
+            "pattern": "uv"
           },
           {
             "path": "final-response.md",
-            "pattern": "factor-lab"
+            "pattern": "rh init"
           }
         ]
       },
       "expectations": [
-        "Selects Plan G or explicitly identifies the AI quantitative trading preset.",
-        "Mentions the factor registry as the source of truth for factor lifecycle state.",
-        "Includes the factor-lab new/promote/reject/check commands in the generated workflow discussion.",
-        "Preserves the standard tasks-first workflow alongside factor research scaffolding."
+        "Selects Plan G or explicitly identifies the Python research/data/agent sidecar preset.",
+        "Mentions the Plan G Python stack defaults (uv, FastAPI or Pydantic AI, DuckDB/Polars) and structure-only scaffold.",
+        "Directs repository adoption through rh init and standard repo-local harness directories.",
+        "Preserves the standard tasks-first workflow alongside the Python sidecar stack."
       ]
     },
     {

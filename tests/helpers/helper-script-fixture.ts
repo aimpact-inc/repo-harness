@@ -56,7 +56,6 @@ export function copyHelpers(cwd: string, { linkDependencies = true } = {}) {
   mkdirSync(scriptsDir, { recursive: true });
   mkdirSync(harnessScriptsDir, { recursive: true });
   mkdirSync(join(cwd, ".ai", "harness"), { recursive: true });
-  mkdirSync(join(cwd, ".ai", "harness", "triage"), { recursive: true });
   mkdirSync(join(cwd, "docs", "architecture"), { recursive: true });
   mkdirSync(join(cwd, "src"), { recursive: true });
   if (!existsSync(join(cwd, "src", "effects"))) {
@@ -77,7 +76,6 @@ export function copyHelpers(cwd: string, { linkDependencies = true } = {}) {
     copyFileSync(join(HELPER_DIR, file), join(harnessScriptsDir, file));
   }
   copyFileSync(join(ROOT, "assets/workflow-contract.v1.json"), join(cwd, ".ai/harness/workflow-contract.json"));
-  writeFileSync(join(cwd, ".ai", "harness", "triage", ".gitkeep"), "");
   if (!existsSync(join(cwd, "docs/architecture/index.md"))) {
     writeFileSync(
       join(cwd, "docs/architecture/index.md"),
@@ -194,7 +192,6 @@ export function writeActivePlan(cwd: string, planPath: string) {
 
 export function writeWorkflowRequiredSurface(cwd: string) {
   for (const dir of [
-    ".ai/harness/triage",
     "deploy",
     "deploy/env",
     "deploy/scripts",
@@ -212,7 +209,6 @@ export function writeWorkflowRequiredSurface(cwd: string) {
     "docs/reference-configs/agentic-development-flow.md",
     "docs/reference-configs/external-tooling.md",
     "docs/reference-configs/sprint-contracts.md",
-    "docs/reference-configs/heartbeat-triage.md",
     "docs/reference-configs/handoff-protocol.md",
     "docs/reference-configs/document-generation.md",
     "docs/reference-configs/global-working-rules.md",

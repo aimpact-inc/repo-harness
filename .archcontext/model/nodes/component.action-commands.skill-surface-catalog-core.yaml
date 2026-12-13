@@ -11,3 +11,6 @@ responsibilities:
 source:
   include:
     - src/core/skill-surface/**
+  exclude:
+    - src/core/skill-surface/plugin-manifest.ts
+    - src/core/skill-surface/cli-name.ts

@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.publication.imports.hook-adapters
+kind: depends-on
+source: capability.organization.publication
+target: capability.runtime-harness.hook-adapters
+intent: "Read the recorded host install profile before publication readiness and merge execution."

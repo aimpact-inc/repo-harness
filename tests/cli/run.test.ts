@@ -65,6 +65,8 @@ describe("run command", () => {
       });
       expect(res.status).toBe(0);
       expect(existsSync(join(parent, "demo", "docs"))).toBe(true);
+      expect(existsSync(join(parent, "demo", "tasks", "factors"))).toBe(false);
+      expect(existsSync(join(parent, "demo", ".claude", "factor-factory"))).toBe(false);
       expect(existsSync(join(tmp, "demo"))).toBe(false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
@@ -166,6 +168,9 @@ describe("run command", () => {
       expect(res.stderr).toContain("known helpers:");
       expect(resolveHelper("new-plan")).toBeNull();
       expect(resolveHelper("verify-contract")).toBeNull();
+      for (const retired of ["heartbeat-triage", "factor-lab-new", "factor-lab-promote", "factor-lab-reject", "factor-lab-check"]) {
+        expect(resolveHelper(retired)).toBeNull();
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -419,7 +424,8 @@ describe("run command", () => {
     expect(res.stdout).toContain("Planning & execution:");
     expect(res.stdout.match(/cutover-closure/g)).toHaveLength(1);
     expect(res.stdout).toContain("Verification & maintenance:");
-    expect(res.stdout).not.toMatch(/contract-worktree|ship-worktrees|worktree-merge-lib|verify-sprint|verification-plan/);
+    expect(res.stdout).not.toContain("Factor lab:");
+    expect(res.stdout).not.toMatch(/contract-worktree|ship-worktrees|worktree-merge-lib|verify-sprint|verification-plan|heartbeat-triage|factor-lab-/);
   }, 30_000);
 
   test("run --help groups every real helper exactly once and stays within explicit budgets", () => {

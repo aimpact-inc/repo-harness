@@ -42,17 +42,12 @@ export const RUN_HELP_GROUPS = [
       'check-context-files',
       'check-protected-paths',
       'check-skill-version',
-      'heartbeat-triage',
       'evidence-gc',
     ],
   },
   {
     label: 'Host',
     helpers: ['install-agent-fleet'],
-  },
-  {
-    label: 'Factor lab',
-    helpers: ['factor-lab-new', 'factor-lab-promote', 'factor-lab-reject', 'factor-lab-check'],
   },
 ] as const;
 

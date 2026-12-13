@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.root-router.imports.execution-primitives
+kind: depends-on
+source: capability.public-surface.root-router
+target: capability.workflow-engine.execution-primitives
+intent: "Declare CLI command runtime environments through the shared command-environment primitive."

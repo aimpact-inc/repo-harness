@@ -19,7 +19,6 @@ if [[ -f "$PI_LIB_DIR/project-init-lib.sh" ]]; then
   . "$PI_LIB_DIR/project-init-lib.sh"
 fi
 ASSETS_TEMPLATES_DIR="$SCRIPT_DIR/../assets/templates"
-ASSETS_FACTOR_FACTORY_DIR="$ASSETS_TEMPLATES_DIR/factor-factory"
 ASSETS_WORKFLOW_CONTRACT="$SCRIPT_DIR/../assets/workflow-contract.v1.json"
 
 write_templates() {
@@ -95,9 +94,6 @@ pi_workflow_contract_query_lines "$ASSETS_WORKFLOW_CONTRACT" "adoptionTemplates.
 write_templates
 install_workflow_helpers
 install_hook_assets
-if pi_should_enable_factor_factory "$(pi_plan_type)"; then
-  pi_install_factor_factory "$PWD" "$ASSETS_FACTOR_FACTORY_DIR" "$SCRIPT_DIR" "apply"
-fi
 
 pi_print_codex_hook_trust_notice
 

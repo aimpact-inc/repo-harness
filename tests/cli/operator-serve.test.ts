@@ -30,8 +30,6 @@ import { startNotifyCollector } from '../../src/effects/operator/notify-collecto
 import { DocsReader } from '../../src/effects/operator/docs-reader';
 import type { DocsRepositoryCache } from '../../src/effects/operator/docs-collector';
 import type { DocsTreeV1 } from '../../src/core/operator/docs';
-import type { TestsSnapshotV1 } from '../../src/core/operator/tests';
-import type { TestsRepositoryCache } from '../../src/effects/operator/tests-collector';
 import { decodeBoard } from '../../src/core/board/board-snapshot/board';
 import { BoardReadError, readRepositoryAdvisorTranscript, sendRepositoryAdvisor, type BoardReadInput } from '../../src/effects/operator/board-read';
 import { spawnBoardWorker, type BoardDocumentCache, type BoardObserverReads, type BoardParentsCache } from '../../src/effects/operator/board-observer';
@@ -274,8 +272,9 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('serves 40 routes with 11 writes, including the environment chat send, abort and view', async () => {
-    expect(OPERATOR_ROUTES).toHaveLength(40);
+  test('serves 39 routes with 11 writes, including the environment chat send, abort and view', async () => {
+    expect(OPERATOR_ROUTES).toHaveLength(39);
+    expect(OPERATOR_ROUTES.some(route => route.id === 'tests')).toBe(false);
     expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(11);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([
       ['environment_chat_messages', 'POST', true],
@@ -506,58 +505,24 @@ describe('operator serve command and HTTP boundary', () => {
     } finally { await notify.close(); rmSync(home, { recursive: true, force: true }); }
   });
 
-  test('serves tests only from the collector cache, with typed unavailable states', async () => {
-    const tests: TestsSnapshotV1 = {
-      protocol: 1, kind: 'operator_tests', repository_id: 'repo-a', collected_at: '2026-10-27T00:00:00.000Z',
-      run: { id: 100, attempt: 1, head_sha: 'b'.repeat(40), created_at: '2026-10-25T21:35:21Z', conclusion: 'success', channel: 'daily_full' },
-      projection: { state: 'unavailable', reason: 'projection_missing' },
-      results: { state: 'ok', files: [{ file: 'tests/a.test.ts', duration_ms: 5, cases: [{ suite: null, name: 'works', result: 'passed', duration_ms: 1 }] }] },
-      repairs: { state: 'ok', issues: [] },
-    };
-    let cache: TestsRepositoryCache = { state: 'unavailable', reason: 'tests_pending' };
+  test('returns 404 not_found for the retired standalone repository tests route without reading the tests cache', async () => {
     let reads = 0;
-    const spawnSpy = spyOn(childProcess, 'spawn');
-    const execFileSpy = spyOn(childProcess, 'execFile');
-    const server = await startOperatorServer({ port: 0, read_tests: id => { reads++; return id === 'repo-a' ? cache : { state: 'unavailable', reason: 'repository_not_found' }; } });
+    const server = await startOperatorServer({
+      port: 0,
+      read_tests: () => { reads++; return { state: 'unavailable', reason: 'tests_pending' }; },
+    });
     const get = (path: string, init: RequestInit = {}) => fetch(`${server.url}${path}`, init);
     try {
-      for (const [state, status] of [
-        [{ state: 'unavailable', reason: 'tests_pending' }, 503],
-        [{ state: 'unavailable', reason: 'no_daily_run' }, 503],
-        [{ state: 'unavailable', reason: 'artifacts_missing' }, 503],
-        [{ state: 'unavailable', reason: 'default_branch_unknown' }, 503],
-      ] as const) {
-        cache = state;
-        const response = await get('/api/v1/repositories/repo-a/tests');
-        expect(response.status).toBe(status);
-        expect(await response.json()).toEqual({ error: { code: state.reason, message: expect.any(String), next_action: expect.any(String) } });
-      }
-      expect((await get('/api/v1/repositories/repo-b/tests')).status).toBe(404);
-      cache = { state: 'ready', snapshot: tests };
-      const ready = await get('/api/v1/repositories/repo-a/tests');
-      expect(ready.status).toBe(200);
-      expect(await ready.json()).toEqual(tests);
-      cache = { state: 'ready', snapshot: { ...tests, results: { state: 'ok', files: [{ file: 'tests/a.test.ts', duration_ms: 5, cases: [{ suite: null, name: 'at /Users/someone/repo', result: 'passed', duration_ms: 1 }] }] } } };
-      const invalid = await get('/api/v1/repositories/repo-a/tests');
-      expect(invalid.status).toBe(503);
-      const invalidText = await invalid.text();
-      expect(JSON.parse(invalidText)).toMatchObject({ error: { code: 'tests_invalid' } });
-      expect(invalidText).not.toContain('/Users/');
-
       const path = '/api/v1/repositories/repo-a/tests';
-      expect((await get(path, { method: 'HEAD' })).status).toBe(503);
-      expect((await get(`${path}?run=1`)).status).toBe(400);
-      expect((await get(path, { headers: { Host: 'foreign.invalid' } })).status).toBe(421);
-      expect((await get(path, { headers: { Origin: 'http://foreign.invalid' } })).status).toBe(403);
-      for (const site of ['cross-site', 'same-site']) expect((await get(path, { headers: { 'Sec-Fetch-Site': site } })).status).toBe(403);
+      const response = await get(path);
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({ error: { code: 'not_found' } });
+      const head = await get(path, { method: 'HEAD' });
+      expect(head.status).toBe(404);
+      expect(await head.text()).toBe('');
       expect((await get(path, { method: 'POST', headers: { Origin: server.url, 'Sec-Fetch-Site': 'same-origin' } })).status).toBe(405);
-      expect(spawnSpy).not.toHaveBeenCalled();
-      expect(execFileSpy).not.toHaveBeenCalled();
-      // One cache read per admitted GET or HEAD above.
-      expect(reads).toBe(8);
+      expect(reads).toBe(0);
     } finally {
-      spawnSpy.mockRestore();
-      execFileSpy.mockRestore();
       await server.close();
     }
   });

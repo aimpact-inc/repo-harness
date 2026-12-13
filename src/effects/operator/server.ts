@@ -42,8 +42,7 @@ import { OPERATOR_SETTINGS_SEATS_PATH, OPERATOR_SETTINGS_SEATS_ROUTE, OPERATOR_S
 import type { AgentRuntimesCacheV1 } from '../../core/board/seats-dispatch/agents-settings';
 import { handleHomeRead, OPERATOR_RUNTIME_STATUS_PATH, OPERATOR_DEV_ACTIVITY_PATH, OPERATOR_REPOSITORIES_PATH } from './home-reads';
 export { OPERATOR_RUNTIME_STATUS_PATH, OPERATOR_DEV_ACTIVITY_PATH, OPERATOR_REPOSITORIES_PATH };
-import { handleArchitectureRead, OPERATOR_TESTS_ROUTE } from './architecture-reads';
-export { OPERATOR_TESTS_ROUTE };
+import { handleArchitectureRead } from './architecture-reads';
 import { createEnvironmentRead, OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH } from './environment-reads';
 export { OPERATOR_SETUP_PATH, OPERATOR_BOT_ACCESS_PATH };
 import { createProgressRead, OPERATOR_BOARD_ROUTE, OPERATOR_BOARD_PARENTS_ROUTE, OPERATOR_BOARD_SEATS_ROUTE, OPERATOR_EXECUTION_STATE_ROUTE, OPERATOR_TASK_MESSAGES_ROUTE } from './progress-reads';
@@ -80,7 +79,6 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'environment_chat_abort', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE.source, write: true }),
   Object.freeze({ id: 'environment_chat', method: 'GET', pattern: OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.source, write: false }),
   Object.freeze({ id: 'bot_access', method: 'GET', pattern: OPERATOR_BOT_ACCESS_PATH, write: false }),
-  Object.freeze({ id: 'tests', method: 'GET', pattern: OPERATOR_TESTS_ROUTE.source, write: false }),
   Object.freeze({ id: 'board', method: 'GET', pattern: OPERATOR_BOARD_ROUTE.source, write: false }),
   Object.freeze({ id: 'board_seats', method: 'GET', pattern: OPERATOR_BOARD_SEATS_ROUTE.source, write: false }),
   Object.freeze({ id: 'board_parents', method: 'GET', pattern: OPERATOR_BOARD_PARENTS_ROUTE.source, write: false }),
@@ -148,7 +146,7 @@ export interface OperatorServerOptions {
   readonly read_docs?: (repositoryId: string) => DocsRepositoryCache;
   /** Start the in-process docs collector (operator serve). Ignored when a cache reader is injected. */
   readonly docs_collector?: boolean;
-  /** Tests cache reader by repository id. GET serves only this cache; it never calls GitHub. */
+  /** Tests cache reader by repository id for the architecture map tests layer; never calls GitHub on GET. */
   readonly read_tests?: (repositoryId: string) => TestsRepositoryCache;
   /** Start the in-process tests collector (operator serve). Ignored when a cache reader is injected. */
   readonly tests_collector?: boolean;
@@ -517,7 +515,6 @@ export async function startOperatorServer(
   };
   const architecture = {
     handleBoundedTaskRead, injectedDriftRead, resolveRegisteredRepoPath, architectureStewardHost, isClosed,
-    readTests: options.read_tests ?? tests?.read ?? (() => ({ state: 'unavailable', reason: 'tests_pending' }) as const),
     readMap: options.read_architecture_map ?? architectureMap?.read ?? (() => ({ state: 'unavailable', reason: 'architecture_map_pending' }) as const),
   };
   const readProgress = createProgressRead(
