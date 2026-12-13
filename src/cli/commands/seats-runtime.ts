@@ -27,7 +27,7 @@ import {
   type SeatsConfigV1,
 } from '../../core/board/seats-settings';
 import { SeatsConfigMigrationRequiredError } from '../../core/board/seats-dispatch/seats-settings-migration';
-import { resolveCatalogRoute } from '../../core/board/model-catalog';
+import { COUNCIL_ASTRA_PRESETS, resolveCatalogRoute } from '../../core/board/model-catalog';
 import { AGY_MINIMUM_VERSION, EMPTY_UNAVAILABLE_DEFAULTS, MAGPIE_EXTENSION_PATH, resolveCatalogRouteFromProbes, resolveDefaultSeats, type SeatPoolProbe, type UnavailableDefaultSeats } from '../../core/board/seats-dispatch/seat-pool';
 import { claudeReserved, effectiveGatekeeper, effectiveSeatConfig, seatAccount, seatAccountQuotas, seatState, type SeatAccountQuotas, type SeatRouteV1 } from '../../core/board/seats-dispatch/seat-routing';
 import { type QuotaAccount } from '../../core/board/seats-dispatch/quota';
@@ -165,25 +165,35 @@ export function installedPiProviderExtension(model: string | null, env: NodeJS.P
   return undefined;
 }
 
-/**
- * Carbon uses native `agy` unless the stored council runtime is `pi`. Fable uses Claude.
- * Astra uses Codex unless the stored council runtime is `pi`.
- * When `seats.council` is unset and probes are supplied, resolve from the detected hosts and fail closed (#4031).
- */
+interface CouncilRouteOptions {
+  readonly probes?: readonly SeatPoolProbe[];
+  readonly enabledRuntimes?: readonly string[];
+  readonly astraRuntime?: 'pi' | 'codex';
+}
+
 function councilMemberRoute(
   member: CouncilMember,
   seats: SeatsConfigV1,
-  options?: { readonly probes?: readonly SeatPoolProbe[]; readonly enabledRuntimes?: readonly string[] },
+  env: NodeJS.ProcessEnv,
+  options: CouncilRouteOptions,
 ) {
   const runtime = seats.council?.runtime;
   const nativeRoute = resolveCatalogRoute(member, 'native');
   const piRoute = resolveCatalogRoute(member, 'google-ai-ultra') ?? resolveCatalogRoute(member, 'magpie');
-  if (runtime === 'pi' && piRoute?.runtime === 'pi') return piRoute;
-  if (seats.council === null && options?.probes !== undefined) {
-    const candidates = [nativeRoute, piRoute].flatMap(route => route === null ? [] : [{
+  const requested = member === 'astra' ? options.astraRuntime : undefined;
+  if (runtime !== undefined && requested === undefined) {
+    return runtime === 'pi' && piRoute?.runtime === 'pi' ? piRoute : nativeRoute ?? piRoute!;
+  }
+  // A saved seats section can leave council unset. In that case configuredSeats has no probes.
+  const probes = options.probes ?? (member === 'astra' ? collectSeatPoolSnapshot(env).probes : undefined);
+  if (probes !== undefined) {
+    const routes = member === 'astra'
+      ? COUNCIL_ASTRA_PRESETS.map(preset => resolveCatalogRoute(member, preset))
+      : [nativeRoute, piRoute];
+    const candidates = routes.flatMap(route => route === null || (requested !== undefined && route.runtime !== requested) ? [] : [{
       ...route, fleet: route.runtime === 'agy' ? [] : ALLOWED_SEAT_FLEET_ROLES.council,
     }]);
-    const resolved = resolveCatalogRouteFromProbes(`council member ${member}`, candidates, options.probes, {
+    const resolved = resolveCatalogRouteFromProbes(`council member ${member}`, candidates, probes, {
       enabledRuntimes: options.enabledRuntimes,
       routing: seats.routing,
       piSubAgentModels: seats.pi_sub_agent_models,
@@ -197,10 +207,10 @@ function councilMemberRoute(
 export function resolveCouncilMemberSeat(
   member: CouncilMember,
   seats: SeatsConfigV1,
-  _env: NodeJS.ProcessEnv,
-  options?: { readonly probes?: readonly SeatPoolProbe[]; readonly enabledRuntimes?: readonly string[] },
+  env: NodeJS.ProcessEnv,
+  options: CouncilRouteOptions = {},
 ): SeatConfigV1 {
-  const selected = councilMemberRoute(member, seats, options);
+  const selected = councilMemberRoute(member, seats, env, options);
   const stored = seats.council;
   const matchesStored = stored !== null && stored.runtime === selected.runtime && stored.model === selected.model;
   return {
