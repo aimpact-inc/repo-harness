@@ -57,18 +57,18 @@ Sizes are the design system's `type.groups` (`app/theme/tokens.ts` `TYPE`):
 
 ## 4. Components (`app/ui/`)
 
-Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): shadcn/ui's names, props, variants and class recipes (new-york v4) on `nsh/base`, with Lucide icons vendored in `assets/icons` from the pinned `lucide-static`. The kit draws Paper & Ink through the tokens above; its two Paper & Ink deviations are status words in the `-text` step and `Card` at `rounded-lg`.
+Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): shadcn/ui's names, props, variants and class recipes (new-york v4) on `nsh/base`, with shared components and Lucide icons from [NSH Design](https://github.com/aimpact-inc/nsh-design). The `app/ui` entry configures Paper & Ink status colors, selection fills and the Windows field font. The shared card uses `rounded-lg`.
 
 - `Icon` draws a Lucide SVG as a template image tinted like the text beside it. The carrot mark is a brand image (`app/components/BrandMark`), not an icon.
 - Status never rests on color alone: an icon or dot sits beside its words.
 - Lists inside a card are rows separated by `hairline` rules, not nested bordered sub-cards.
-- Every screen composes the kit only. A look the kit lacks becomes a kit variant first. `scripts/check-ui.mjs` strict-scans every string and template literal (including string literal types) in every `.ts`/`.tsx` source file under `app/` except the kit (`app/ui/`) and `*.d.ts` (screens, `app/App.tsx`, `app/theme/`, shared modules, fixtures, `app/test-entries/` and `*.test.*` included) for arbitrary `-[…]` / `[prop:value]` class tokens (a non-class literal that matches one requires a standalone `// check-ui-allow-arbitrary: <reason>` comment on the line immediately above it, covering that one literal only), scans screens for hex literals and `rgb()` colors, and fails a screen that imports `app/legacy-ui` or reaches it through the app modules it imports (the walk stops at the kit).
+- Every screen reaches NSH Design through `app/ui`. A look the kit lacks becomes a kit variant first. `scripts/check-ui.mjs` strict-scans every string and template literal (including string literal types) in every `.ts`/`.tsx` source file under `app/` except the kit (`app/ui/`) and `*.d.ts` (screens, `app/App.tsx`, `app/theme/`, shared modules, fixtures, `app/test-entries/` and `*.test.*` included) for arbitrary `-[…]` / `[prop:value]` class tokens (a non-class literal that matches one requires a standalone `// check-ui-allow-arbitrary: <reason>` comment on the line immediately above it, covering that one literal only), scans screens for hex literals and `rgb()` colors, and fails a screen that imports `app/legacy-ui` or reaches it through the app modules it imports (the walk stops at the kit).
 
 ## 5. Motion & Reduced Motion Policy
 
 - Transitions (rail collapse, hover tint, badge updates) use subtle opacity/transform curves (`<= 180ms`).
 - All runtime animations read NSH's `reduceMotion()` signal: when enabled, motion durations collapse to `0ms` and transitions snap cleanly with no sliding/spring overshoot.
-- The kit's `motion` tokens (`app/ui/utils.tsx`) carry every control's motion: `color` (`duration-100 ease-out` washes), `press` (`duration-150`, `active:scale-[0.98]`), `thumb` (`duration-200`), `popup` (`duration-150` fade and scale from `scale-95`). Each has its `motion-reduce:` form.
+- The kit's `motion` tokens (`nsh-design/motion` via `app/ui`) carry every control's motion: `color` (`duration-100 ease-out` washes), `press` (`duration-150`, `active:scale-[0.98]`), `thumb` (`duration-200`), `popup` (`duration-150` fade and scale from `scale-95`). Each has its `motion-reduce:` form.
 
 ### Shell motion inventory (`app/shell/`)
 

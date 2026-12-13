@@ -39,9 +39,8 @@ function luminance(color: Rgba): number {
   return 0.2126 * linear(color[0]) + 0.7152 * linear(color[1]) + 0.0722 * linear(color[2]);
 }
 
-/** A color: a token name, `white`, or a token at an opacity (`success/15`, as the kit's classes write it). */
+/** A token name, optionally at an opacity such as `success/15`. */
 function resolve(tokens: TokenMap, name: string): Rgba {
-  if (name === "white") return [255, 255, 255, 1];
   const [token, percent] = name.split("/");
   const color = parseColor(tokens[token!], token!);
   return percent === undefined ? color : [color[0], color[1], color[2], color[3] * (Number(percent) / 100)];
@@ -89,7 +88,7 @@ const BODY_PAIRS: readonly Pair[] = [
  * Status text, 4.5:1. Paper & Ink keeps a fill step (`success`, `warning`, `destructive`, `info`) and a text step
  * (`success-text`, `warning-text`, `danger-text`, `info-text`) per status; the kit writes status words and `StatusIcon`
  * marks in the text step: on the page, on a card and on the badges' own `/15` tint. `StatusIcon` `accent` draws in
- * `brand-text`. White sits on the filled destructive button and badge.
+ * `brand-text`. Filled destructive controls use the host's foreground on the actual fill opacity.
  */
 function statusPairs(scheme: "light" | "dark"): readonly Pair[] {
   return [
@@ -107,7 +106,7 @@ function statusPairs(scheme: "light" | "dark"): readonly Pair[] {
     ["info-text", "info/15", "card"],
     ["brand-text", "background"],
     ["brand-text", "card"],
-    ["white", scheme === "light" ? "destructive" : "destructive/60", "card"],
+    ["destructive-foreground", scheme === "light" ? "destructive" : "destructive/60", "card"],
   ];
 }
 
@@ -241,6 +240,11 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
 
       const pageBg = app.viewStyle("id:theme-root")?.backgroundColor;
       const renderedPairs: readonly { pair: string; ratio: number }[] = [
+        ...["btn-destructive", "badge-destructive"].map(id => {
+          const text = app.spanStyle(`id:${id} >> text:Destructive`).color;
+          expect(text).toBe(tokens["destructive-foreground"]);
+          return { pair: id, ratio: contrastColors(text, app.viewStyle(`id:${id}`)?.backgroundColor, pageBg, id) };
+        }),
         {
           pair: "SidebarGroupLabel on Sidebar",
           ratio: contrastColors(
@@ -357,7 +361,7 @@ describe("the kit's Paper & Ink theme (app/ui/README.md § Tokens)", () => {
     expect(fill("btn-outline")).toBe(LIGHT_TOKENS.background);
     expect(fill("btn-ghost")).toBeNull();
     expect(fill("btn-destructive")).toBe(LIGHT_TOKENS.destructive);
-    expect(text("btn-destructive", "Destructive")).toBe("#ffffffff");
+    expect(text("btn-destructive", "Destructive")).toBe(LIGHT_TOKENS["destructive-foreground"]);
     expect(fill("btn-default-selected")).toBe(LIGHT_TOKENS.accent);
     expect(text("btn-default-selected", "Selected Default")).toBe(LIGHT_TOKENS["accent-foreground"]);
     expect(fill("btn-destructive-selected")).toBe(LIGHT_TOKENS.accent);

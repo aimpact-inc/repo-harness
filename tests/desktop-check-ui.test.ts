@@ -9,6 +9,17 @@ const checkUi = (await import(join(ROOT, "desktop/scripts/check-ui.mjs"))) as {
 };
 
 describe("desktop check-ui layering gate", () => {
+  test("routes shared controls and icons through the app UI entry", async () => {
+    for (const source of [
+      'import { Button } from "nsh-design";',
+      'export { Icon } from "nsh-design/icons";',
+      'const kit = import("nsh-design");',
+    ]) {
+      expect(await checkUi.ruleViolations(source)).toContain("imports nsh-design outside app/ui");
+    }
+    expect(await checkUi.ruleViolations('import { Button } from "../../ui";')).toEqual([]);
+  });
+
   test("allows TitleBar-only imports from nsh/base with either quote style", async () => {
     expect(await checkUi.ruleViolations(`import { TitleBar } from "nsh/base";`)).toEqual([]);
     expect(await checkUi.ruleViolations(`import { TitleBar } from 'nsh/base';`)).toEqual([]);

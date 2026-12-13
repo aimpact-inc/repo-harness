@@ -1,5 +1,6 @@
 import { describe, expect, open, test } from "nsh/test";
 import { taskEdges } from "./features/board/TaskMap";
+import { DESIGN_TOKENS } from "./theme/tokens";
 import {
   DEFAULT_LOCATION,
   parseWorkspaceLocation,
@@ -1022,14 +1023,17 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(next.x > first.x + first.width).toBe(true);
     expect(app.shows("id:task-flow-node-502 >> text:Validate 中英文排版")).toBe(true);
     const title = " >> text:Port Batch 3B native pages";
-    expect(app.spanStyle("id:task-flow-node-501" + title)?.fontFamily).toContain("Inter");
-    expect(app.spanStyle("id:task-flow-node-501" + title)?.fontFamily).toContain("PingFang");
+    const family = DESIGN_TOKENS.type.families.sans;
+    expect(family).toContain("PingFang");
+    expect(app.spanStyle("id:task-flow-node-501" + title)?.fontFamily).toBe(family);
+    expect(app.spanStyle("id:task-flow-node-502 >> text:Validate 中英文排版").fontFamily).toBe(family);
     await app.press("id:task-flow-node-501");
     expect(app.shows("id:task-drawer-body")).toBe(true);
     await app.press("id:drawer-close");
     await app.press("id:map-whiteboard");
     const note = "id:task-notes-node-501";
-    expect(app.spanStyle(note + title)?.fontFamily).toContain("Inter");
+    expect(app.spanStyle(note + title)?.fontFamily).toBe(family);
+    expect(app.spanStyle("id:task-notes-node-502 >> text:Validate 中英文排版").fontFamily).toBe(family);
     const before = app.layout(note)!.x;
     await app.drag(note, { x: 40, y: 15 });
     expect(Math.round(app.layout(note)!.x - before)).toBe(40);

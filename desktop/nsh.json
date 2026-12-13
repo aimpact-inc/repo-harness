@@ -60,7 +60,11 @@
     },
     "dev-ui": {
       "github": "aimpact-inc/nsh-dev-ui",
-      "rev": "748c8ab9677d9b64663dd7ec96942c1d5e80bf1a"
+      "rev": "7a75a6f284bdcaafdd7872c2fcfef8ff2b520988"
+    },
+    "nsh-design": {
+      "github": "aimpact-inc/nsh-design",
+      "rev": "de6bebb1815184be06c5febb33477ad26c086d2c"
     }
   },
   "tailwind": {
@@ -166,7 +170,7 @@
         "accent": "#1B2D40",
         "accent-foreground": "#FBF7EF",
         "destructive": "#F87171",
-        "destructive-foreground": "#14202E",
+        "destructive-foreground": "#FFFFFF",
         "danger-text": "#FCA5A5",
         "danger-tint": "#DC262633",
         "info": "#6FA8E6",
