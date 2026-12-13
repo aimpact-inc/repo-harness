@@ -16,8 +16,8 @@ steps:
     to: view-projections
     label: Parse the closed architecture route request before any process starts
     evidence:
-      entrypointId: entrypoint.operator.http-server
-      sourceSymbol: handleRequest
+      entrypointId: entrypoint.operator.architecture-reads
+      sourceSymbol: handleArchitectureRead
       sinkId: sink.operator.architecture-request
   - id: read-model
     from: http-reader

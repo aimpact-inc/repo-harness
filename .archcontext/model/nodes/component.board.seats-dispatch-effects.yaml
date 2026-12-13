@@ -1,0 +1,13 @@
+schemaVersion: archcontext.node/v2
+id: component.board.seats-dispatch-effects
+kind: component
+name: Seat Dispatch (effects)
+status: active
+parent: capability.organization.board
+layer: effects
+summary: Seat configuration, launch and lifecycle operations.
+responsibilities:
+  - Read seat configuration and coordinate worker launches, resets and quota observations.
+source:
+  include:
+    - src/effects/board/seats-dispatch/**

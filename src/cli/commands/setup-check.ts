@@ -931,7 +931,9 @@ export function buildSetupCheck(ports: DoctorPorts, opts: InitHookOptions = {}):
 
   const statusReport = opts.statusReport ?? withProcessEnv(opts.env, () => runStatus(cwd));
   const doctorEnv = { ...(opts.env ?? {}), [UPDATE_CHECK_ENV]: checkUpdates ? '1' : undefined };
-  const doctorReport = opts.doctorReport ?? withProcessEnv(doctorEnv, () => runDoctor(ports, cwd, target as DoctorTarget));
+  // An injected status report can describe a different host. Share only this run's observations.
+  const doctorReport = opts.doctorReport ?? withProcessEnv(doctorEnv, () =>
+    runDoctor(ports, cwd, target as DoctorTarget, opts.statusReport ? undefined : statusReport));
   const toolingProbe = opts.toolingReport
     ? { report: opts.toolingReport, error: undefined }
     : collectToolingReport(sourceRoot, cwd, target, checkUpdates, opts.env, opts.toolingRuntime);

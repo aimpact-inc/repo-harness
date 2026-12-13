@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.board.seats-dispatch.effects-core
+kind: calls
+source: component.board.seats-dispatch-effects
+target: component.board.seats-dispatch-core
+intent: Select eligible seats and construct launch instructions, capacity decisions and dispatch inputs.

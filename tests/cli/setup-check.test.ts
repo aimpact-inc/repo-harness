@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { seedGlobalPackageFixture } from '../helpers/install-ownership';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, type Stats } from 'fs';
 import { tmpdir } from 'os';
@@ -12,6 +12,7 @@ import {
 } from '../../src/cli/commands/setup-check';
 import { runDoctor, type DoctorReport } from '../../src/cli/commands/doctor';
 import type { StatusReport } from '../../src/cli/commands/status';
+import { codexTarget } from '../../src/cli/installer/targets/codex';
 import { planAdoption } from '../../src/effects/adoption/plan';
 import { applyAdoptionPlan } from '../../src/effects/fs-transaction';
 import { readUpgradeFixture } from '../helpers/upgrade-fixtures';
@@ -145,6 +146,24 @@ function baseToolingReport(tools: ToolingReport['tools'] = {}): ToolingReport {
 }
 
 describe('setup check command', () => {
+  test('doctor shares live adapter detection within a setup check and ignores injected status', () => {
+    withTempHome((home, repo) => {
+      const options = { cwd: repo, target: 'codex' as const, env: { HOME: home, USERPROFILE: home }, toolingReport: baseToolingReport() };
+      const detect = spyOn(codexTarget, 'detect');
+      try {
+        const live = buildSetupCheck(CLI_PORTS.doctor, options);
+        expect(detect).toHaveBeenCalledTimes(1);
+        expect(live.status.targets.find(row => row.id === 'codex')?.installed).toBe(false);
+        const injected = buildSetupCheck(CLI_PORTS.doctor, { ...options, statusReport: baseStatusReport() });
+        expect(detect).toHaveBeenCalledTimes(2);
+        expect(injected.doctor.checks.find(row => row.id === 'codex-adapter'))
+          .toEqual(live.doctor.checks.find(row => row.id === 'codex-adapter'));
+      } finally {
+        detect.mockRestore();
+      }
+    });
+  });
+
   test.each(['win32', 'linux'] as const)('collects tooling readiness for a fresh %s home', platform => {
     withTempHome((home, repo) => {
       const git = 'C:\\Program Files\\Git';

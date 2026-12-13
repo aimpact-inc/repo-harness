@@ -1,16 +1,16 @@
 schemaVersion: "archcontext.node/v2"
 id: "component.board.effects"
 kind: "component"
-name: "Board (effects)"
+name: "Shared Board Operations"
 status: "active"
 parent: "capability.organization.board"
 layer: "effects"
-summary: "The effects-layer files of Board. Responsibilities stay with the parent node."
+summary: Coordinates shared Board reads and host operations.
 responsibilities:
-  - "Hold the effects-layer source files of Board so layer direction is checked per directory."
+  - Assemble board observations and provide the common GitHub and terminal operations.
 source:
   include:
-    - "src/effects/board/**"
+    - "src/effects/board/*.ts"
   exclude:
     - "src/effects/board/agy-review-session.ts"
     - "src/effects/board/antigravity-transcript.ts"

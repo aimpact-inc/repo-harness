@@ -105,7 +105,7 @@ describe("pure fold and corrupt-tail policy", () => {
     const first = foldAcceptedEvents(events);
     const second = foldAcceptedEvents(events);
     expect(JSON.stringify(first)).toBe(JSON.stringify(second));
-    expect(first.accepted.map((e) => e.event_id)).toEqual(["evt-00000000000000000000000002"]);
+    expect(first.map((e) => e.event_id)).toEqual(["evt-00000000000000000000000002"]);
   });
 
   test("parseLogLine rejects malformed JSON without throwing", () => {

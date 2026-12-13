@@ -19,10 +19,10 @@ import {
 const AGENTS_SETTINGS_PATH = "/api/v1/settings/agents";
 
 export type SettingsReason = "config_invalid" | "settings_invalid" | "unreachable";
-export type SettingsRead<S> =
+type SettingsRead<S> =
   | { readonly state: "ok"; readonly settings: S }
   | { readonly state: "unavailable"; readonly reason: SettingsReason };
-export type SettingsReader<S> = (signal?: AbortSignal) => Promise<SettingsRead<S>>;
+type SettingsReader<S> = (signal?: AbortSignal) => Promise<SettingsRead<S>>;
 
 export async function fetchSettings<S>(
   origin: string | null,
@@ -45,26 +45,17 @@ export async function fetchSettings<S>(
   }
 }
 
-export function fetchAgentsSettings(
-  origin: string | null,
-  signalAbort?: AbortSignal,
-): Promise<SettingsRead<AgentsSettingsV2>> {
-  return fetchSettings(origin, AGENTS_SETTINGS_PATH, decodeAgentsSettings, signalAbort);
-}
-
-export interface SettingsResult {
+interface SettingsResult {
   readonly config_revision: string;
   readonly changed_keys: readonly string[];
 }
 
-export type SettingsWrite =
+type SettingsWrite =
   | { readonly state: "saved"; readonly result: SettingsResult }
   | OperatorWriteFailure;
 export type SettingsWriter<R> = (
   body: R & { readonly request_id: string },
 ) => Promise<SettingsWrite>;
-export type AgentsSettingsPost = AgentsSettingsRequestV1 & { readonly request_id: string };
-export type AgentsSettingsWriter = SettingsWriter<AgentsSettingsRequestV1>;
 
 export async function postSettings<R>(
   path: string,
@@ -80,15 +71,12 @@ export async function postSettings<R>(
   return answer.state === "ok" ? { state: "saved", result: answer.value } : answer;
 }
 
-export const postAgentsSettings: AgentsSettingsWriter = (body) =>
-  postSettings(AGENTS_SETTINGS_PATH, decodeAgentsSettingsResult, body);
-
 export interface AgentsDraft {
   readonly enabled: readonly string[];
   readonly review: readonly string[];
 }
 
-export function draftOf(config: AgentsConfigV1): AgentsDraft {
+function draftOf(config: AgentsConfigV1): AgentsDraft {
   return {
     enabled: config.enabled,
     review: config.uses.review,
@@ -118,7 +106,7 @@ function runtimeState(draft: AgentsDraft, runtime: string): AgentsSettingsChange
   };
 }
 
-export function draftRequest(
+function draftRequest(
   base: AgentsSettingsV2["config"],
   draft: AgentsDraft,
 ): AgentsSettingsRequestV1 | null {
@@ -154,16 +142,17 @@ export function saveNeedsReload(save: SettingsSaveState): boolean {
   );
 }
 
-export type SettingsView<S> =
+type SettingsView<S> =
   | { readonly kind: "loading" }
   | { readonly kind: "unavailable"; readonly reason: SettingsReason }
-  | { readonly kind: "ready"; readonly settings: S; readonly refreshFailed: boolean };
+  | { readonly kind: "ready"; readonly settings: S };
 
 export interface SettingsForm<S, C, D, R> {
   readonly view: Accessor<SettingsView<S>>;
   readonly base: Accessor<C | null>;
   readonly draft: Accessor<D | null>;
   readonly request: Accessor<R | null>;
+  readonly changedElsewhere: Accessor<boolean>;
   readonly save: Accessor<SettingsSaveState>;
   readonly saves: Accessor<number>;
   readonly edit: (change: (draft: D) => D) => void;
@@ -180,7 +169,6 @@ export type AgentsSettingsForm = SettingsForm<
 >;
 
 export interface SettingsSection<S, C extends { readonly revision: string }, D, R> {
-  readonly id: string;
   readonly config: (settings: S) => C;
   readonly draftOf: (config: C) => D;
   readonly request: (base: C, draft: D) => R | null;
@@ -223,7 +211,7 @@ export function createSettingsForm<S, C extends { readonly revision: string }, D
   const initialBase = deps.initialSettings ? section.config(deps.initialSettings) : null;
   const view = signal<SettingsView<S>>(
     deps.initialSettings
-      ? { kind: "ready", settings: deps.initialSettings, refreshFailed: false }
+      ? { kind: "ready", settings: deps.initialSettings }
       : { kind: "loading" },
   );
   const base = signal<C | null>(initialBase);
@@ -244,27 +232,17 @@ export function createSettingsForm<S, C extends { readonly revision: string }, D
     if (sig.aborted) return;
     if (started <= staleReadsThrough) return;
     if (result.state !== "ok") {
-      const current = view();
-      view.set(
-        current.kind === "ready"
-          ? { ...current, refreshFailed: true }
-          : { kind: "unavailable", reason: result.reason },
-      );
+      if (view().kind !== "ready") view.set({ kind: "unavailable", reason: result.reason });
       return;
     }
     const forced = adoptNextRead;
     adoptNextRead = false;
-    const nextView: SettingsView<S> = {
-      kind: "ready",
-      settings: result.settings,
-      refreshFailed: false,
-    };
     const latest = section.config(result.settings);
     const curBase = base();
     const curDraft = draft();
     const curSave = save();
     batch(() => {
-      view.set(nextView);
+      view.set({ kind: "ready", settings: result.settings });
       if (forced || curBase === null || curDraft === null) {
         base.set(latest);
         draft.set(section.draftOf(latest));
@@ -300,6 +278,13 @@ export function createSettingsForm<S, C extends { readonly revision: string }, D
     const b = base();
     const d = draft();
     return b && d ? section.request(b, d) : null;
+  });
+
+  const changedElsewhere = computed(() => {
+    const current = view();
+    const original = base();
+    return current.kind === "ready" && original !== null && request() !== null &&
+      save().kind !== "saving" && section.config(current.settings).revision !== original.revision;
   });
 
   const edit = (change: (draft: D) => D) => {
@@ -361,7 +346,7 @@ export function createSettingsForm<S, C extends { readonly revision: string }, D
     });
   };
 
-  return { view, base, draft, request, save, saves, edit, discard, submit, reload };
+  return { view, base, draft, request, changedElsewhere, save, saves, edit, discard, submit, reload };
 }
 
 const sameAgentsDraft = (left: AgentsDraft, right: AgentsDraft): boolean =>
@@ -374,7 +359,6 @@ const AGENTS_SECTION: SettingsSection<
   AgentsDraft,
   AgentsSettingsRequestV1
 > = {
-  id: "agents",
   config: (settings) => settings.config,
   draftOf,
   request: draftRequest,
@@ -395,8 +379,8 @@ export function createAgentsSettingsForm(
 ): AgentsSettingsForm {
   return createSettingsForm(
     AGENTS_SECTION,
-    (sig) => fetchAgentsSettings(origin(), sig),
-    postAgentsSettings,
+    (sig) => fetchSettings(origin(), AGENTS_SETTINGS_PATH, decodeAgentsSettings, sig),
+    (body) => postSettings(AGENTS_SETTINGS_PATH, decodeAgentsSettingsResult, body),
     { origin, refreshTick, sharedSaves: seatsSaves, enabled, initialSettings },
   );
 }

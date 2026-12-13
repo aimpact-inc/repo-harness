@@ -2,6 +2,20 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { OPERATOR_DEFAULT_HOST, OPERATOR_DEFAULT_MAX_CONCURRENCY, OPERATOR_DEFAULT_PORT, OPERATOR_DEFAULT_TIMEOUT_MS } from '../../core/review/operator-console-port';
 import type { OperatorErrorResponseV1, OperatorServerHost } from './server';
 
+/** Only requests that passed the server's method, host and origin checks reach read handlers. */
+export interface OperatorRead {
+  readonly request: IncomingMessage;
+  readonly response: ServerResponse;
+  readonly url: URL;
+  readonly headOnly: boolean;
+}
+
+export function rejectQuery({ request, response, url, headOnly }: OperatorRead, message: string, nextAction?: string): boolean {
+  if (!url.search) return false;
+  sendRefusal(request, response, 400, errorBody('invalid_request', message, nextAction), headOnly);
+  return true;
+}
+
 export const OPERATOR_SERVICE_NAME = 'repo-harness-operator' as const;
 
 export class OperatorServerError extends Error {

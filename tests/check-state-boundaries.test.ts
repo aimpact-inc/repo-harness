@@ -451,7 +451,7 @@ describe('state architecture boundary checker', () => {
     ]);
   });
 
-  test('rejects migrated artifact-authority names when they reappear in CLI adapters', async () => {
+  test('allows retired plan helpers in CLI adapters while preserving active artifact authority', async () => {
     const { result } = await checkWith((root) => {
       write(
         root,
@@ -460,15 +460,19 @@ describe('state architecture boundary checker', () => {
           'export function getPlanStatus(): string { return "Executing"; }',
           'export function artifactStemFromPlanPath(): string { return "task"; }',
           'export function evidenceContractComplete(): boolean { return true; }',
+          'export function firstOpenTask() {}',
+          'export function parseIsoOrLocalTimestamp() {}',
+          'export function markdownBullet() {}',
+          'export function markdownSection() {}',
+          'export function markdownSectionHeader() {}',
+          'export function markdownHeader() {}',
+          'export function extractWorkflowArtifact() {}',
           '',
         ].join('\n'),
       );
     });
-    expect(messages(result, 'CLI_AUTHORITY_REDECLARATION')).toEqual([
-      expect.stringContaining('getPlanStatus'),
-      expect.stringContaining('artifactStemFromPlanPath'),
-      expect.stringContaining('evidenceContractComplete'),
-    ]);
+    expect(messages(result, 'CANONICAL_SYMBOL_OWNER')).toEqual([expect.stringContaining('markdownHeader')]);
+    expect(messages(result, 'CLI_AUTHORITY_REDECLARATION')).toEqual([expect.stringContaining('extractWorkflowArtifact')]);
   });
 
   test('requires the standalone capability script to import canonical registry operations', async () => {

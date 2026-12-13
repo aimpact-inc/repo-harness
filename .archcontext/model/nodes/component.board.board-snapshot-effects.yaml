@@ -1,0 +1,13 @@
+schemaVersion: archcontext.node/v2
+id: component.board.board-snapshot-effects
+kind: component
+name: Board Snapshot (effects)
+status: active
+parent: capability.organization.board
+layer: effects
+summary: Board data collection and repository observations.
+responsibilities:
+  - Collect provider pages, ownership data and terminal facts for a consistent board read.
+source:
+  include:
+    - src/effects/board/board-snapshot/**

@@ -165,6 +165,7 @@ function sameAuthority(left: AuthorityBinding, right: AuthorityBinding): boolean
 }
 
 function payloadOf(repoRoot: string, event: EvidenceEventRecord): ExecutionPayload | null {
+  if (event.event_type !== EVENT_TYPE || event.producer !== PRODUCER) return null;
   let value: unknown = event.payload;
   if (value === undefined && event.blob_sha256) {
     try {
@@ -190,7 +191,7 @@ function payloadOf(repoRoot: string, event: EvidenceEventRecord): ExecutionPaylo
 
 function executionEvents(context: EvidenceContext): readonly { event: EvidenceEventRecord; payload: ExecutionPayload }[] {
   return readAcceptedEvents(context.repoRoot).accepted.flatMap((event) => {
-    if (event.event_type !== EVENT_TYPE || event.producer !== PRODUCER || event.trust_class !== "authoritative_machine") return [];
+    if (event.trust_class !== "authoritative_machine") return [];
     const payload = payloadOf(context.repoRoot, event);
     if (!payload || payload.authority_kind !== context.binding.authority_kind) return [];
     // Review history is campaign-scoped only for explicit baseline references.
@@ -252,12 +253,19 @@ function readValidRunResult(context: EvidenceContext, payload: ExecutionPayload)
   }
 }
 
+function latestPayload(events: LedgerView["events"], key: string): ExecutionPayload | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const { payload } = events[i]!;
+    if (payload.cache_key === key) return payload;
+  }
+  return null;
+}
+
 export function currentResult(context: PreparedContext, check: VerificationCheck, ledger: LedgerView): VerificationExecutionResult | null {
   const key = cacheKey(context, check);
-  const matches = ledger.events.filter(({ payload }) => payload.cache_key === key);
-  const winner = matches[matches.length - 1];
+  const winner = latestPayload(ledger.events, key);
   if (!winner) return null;
-  const result = readValidRunResult(context, winner.payload);
+  const result = readValidRunResult(context, winner);
   if (!result || result.id !== check.id) return null;
   if (!result.passed && result.exit_code === 0 && !result.timed_out && result.signal === null) return null;
   const projected = { ...result, execution: result.passed ? "reused" as const : "executed" as const };
@@ -271,8 +279,10 @@ export function reusableResult(context: PreparedContext, check: VerificationChec
 }
 
 export function priorExecutionExists(context: PreparedContext, check: VerificationCheck, ledger: LedgerView): boolean {
-  return ledger.events.some(({ payload }) =>
-    payload.execution_spec_hash === fingerprintVerificationCheckExecution(check));
+  const events = ledger.events;
+  if (events.length === 0) return false;
+  const fingerprint = fingerprintVerificationCheckExecution(check);
+  return events.some(({ payload }) => payload.execution_spec_hash === fingerprint);
 }
 
 export function baselineResult(
@@ -281,11 +291,12 @@ export function baselineResult(
   current: ReadonlyMap<string, VerificationExecutionResult>,
   ledger: LedgerView,
 ): VerificationExecutionResult {
+  const fingerprint = fingerprintVerificationCheckExecution(check);
   const key = sha256Prefixed(canonicalize({
     policy: "baseline_with_delta",
     plan_hash: context.planHash,
     snapshot_hash: context.snapshot.snapshot_hash,
-    execution_spec_hash: fingerprintVerificationCheckExecution(check),
+    execution_spec_hash: fingerprint,
     baseline: check.baseline ?? null,
     delta: (check.delta_checks ?? []).map((id) => ({ id, cache_key: current.get(id)?.cache_key ?? null })),
   } as unknown as JsonValue));
@@ -310,13 +321,12 @@ export function baselineResult(
   const eventMatch = events.find(({ payload }) =>
     payload.execution_id === check.baseline!.execution_id
       && payload.run_file === check.baseline!.run_file
-      && payload.execution_spec_hash === fingerprintVerificationCheckExecution(check)
+      && payload.execution_spec_hash === fingerprint
       && payload.passed
       && readValidRunResult(context, payload)?.passed === true);
   if (!eventMatch) return { ...base, passed: false, message: "baseline execution is missing, failed, forged, or stale" };
-  const sameInput = events.filter(({ payload }) => payload.cache_key === eventMatch.payload.cache_key);
-  const latest = sameInput[sameInput.length - 1];
-  if (!latest?.payload.passed || readValidRunResult(context, latest.payload)?.passed !== true) {
+  const latest = latestPayload(events, eventMatch.payload.cache_key);
+  if (!latest?.passed || readValidRunResult(context, latest)?.passed !== true) {
     return { ...base, passed: false, message: "baseline is superseded because a newer execution failed or is invalid" };
   }
   const unmet = check.delta_checks.filter((id) => current.get(id)?.passed !== true);
@@ -609,24 +619,20 @@ export function verificationOutcomeProvenance(input: MaterializedVerificationInp
   const result = report.results.find(item => item.id === materializedVerificationCheckId(checkId));
   if (!result) throw new Error("verification check is absent");
   const events = readAcceptedEvents(input.repoRoot).accepted;
-  const offset = events.slice().reverse().findIndex(event => {
-    const payload = payloadOf(input.repoRoot, event);
-    return event.event_type === EVENT_TYPE && event.producer === PRODUCER
-      && payload?.authority_kind === "review-admission"
-      && payload.campaign_sha256 === report.target.campaign_sha256
-      && payload?.execution_id === result.execution_id
-      && payload.check_id === checkId
-      && payload.cache_key === result.cache_key;
-  });
-  if (offset < 0) throw new Error("verification sequence is unavailable");
-  const index = events.length - 1 - offset;
-  const payload = payloadOf(input.repoRoot, events[index]!)!;
-  if (payload.authority_kind !== "review-admission") throw new Error("review authority required");
-  return { report, result, execution_order: index + 1,
-    environment: `verification-execution/${payload.toolchain_hash}`,
-    admission_identity: payload.admission_sha256,
-    grant_identity: payload.grant_sha256,
-    campaign_identity: payload.campaign_sha256,
-    check_set_identity: sha256Prefixed(canonicalize(plan.checks.map(check => check.id))),
-  };
+  for (let index = events.length - 1; index >= 0; index--) {
+    const payload = payloadOf(input.repoRoot, events[index]!);
+    if (payload?.authority_kind !== "review-admission"
+      || payload.campaign_sha256 !== report.target.campaign_sha256
+      || payload.execution_id !== result.execution_id
+      || payload.check_id !== checkId
+      || payload.cache_key !== result.cache_key) continue;
+    return { report, result, execution_order: index + 1,
+      environment: `verification-execution/${payload.toolchain_hash}`,
+      admission_identity: payload.admission_sha256,
+      grant_identity: payload.grant_sha256,
+      campaign_identity: payload.campaign_sha256,
+      check_set_identity: sha256Prefixed(canonicalize(plan.checks.map(check => check.id))),
+    };
+  }
+  throw new Error("verification sequence is unavailable");
 }

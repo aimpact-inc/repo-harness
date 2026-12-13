@@ -120,6 +120,10 @@ sequenceDiagram
 
 ## 3. P3:設計決策與不變量
 
+`board-snapshot` 负责采集与投影，`seats-dispatch` 负责席位和派发，`acceptance-gate` 负责评审与合并，`attention-inbox` 负责通知与调度。每个子域在 `core` 中执行纯判定，在 `effects` 中访问外部系统。CLI 入口保留命令注册顺序和公共导出。
+
+同一次 PR 评审使用同一页评论解析出的验收记录、处理意见和席位启动标记。读取新一页评论后重新解析。缺失、截断和无法解析的证据仍然分别判定。
+
 ## 4. 歷史決策記錄(append-only)
 
 ## Optimization Backlog

@@ -1,0 +1,13 @@
+schemaVersion: archcontext.node/v2
+id: component.board.acceptance-gate-core
+kind: component
+name: Review and Merge (core)
+status: active
+parent: capability.organization.board
+layer: core
+summary: Head-bound review and merge rules.
+responsibilities:
+  - Decide review eligibility, acceptance and merge order from head-bound evidence.
+source:
+  include:
+    - src/core/board/acceptance-gate/**

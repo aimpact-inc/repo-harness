@@ -1,0 +1,13 @@
+schemaVersion: archcontext.node/v2
+id: component.board.attention-inbox-effects
+kind: component
+name: Attention and Inbox (effects)
+status: active
+parent: capability.organization.board
+layer: effects
+summary: Watcher scheduling and inbox delivery.
+responsibilities:
+  - Deliver notices, run the advisor timer and apply eligible watcher actions.
+source:
+  include:
+    - src/effects/board/attention-inbox/**

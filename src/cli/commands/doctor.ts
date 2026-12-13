@@ -39,10 +39,9 @@ import * as path from 'path';
 import { spawnSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { ALL_TARGETS } from '../installer/targets/registry';
-import { CLI_VERSION, formatManagedHookProjectionMismatch, inspectManagedProjection } from './status';
+import { CLI_VERSION, formatManagedHookProjectionMismatch, inspectManagedProjection, readRepoStatus, type StatusReport } from './status';
 import { compareVersions, readLatestPackageVersion } from './package-version';
 import { runSecurityScan, type SecurityScanReport } from './security';
-import { isOptIn, resolveRepoRoot } from '../hook/runtime';
 import { ROUTES } from '../hook/route-registry';
 import { inspectWorkflowMarker } from '../../effects/adoption/workflow-marker';
 import { architecturePort, isArchitectureUnavailable } from '../../core/architecture/contracts';
@@ -388,11 +387,14 @@ function checkCloudClaudeHooks(file: string | undefined, inactive: DoctorCheckRe
   }
 }
 
-function checkTargetInstall(target: (typeof ALL_TARGETS)[number], cloud: boolean, securityReport: SecurityScanReport): DoctorCheckResult {
+function checkTargetInstall(
+  target: (typeof ALL_TARGETS)[number], cloud: boolean, securityReport: SecurityScanReport,
+  observed?: StatusReport['targets'][number],
+): DoctorCheckResult {
   const id = `${target.id}-adapter`;
   const describe = `${target.displayName} global adapter`;
   const inactive = { id, describe, status: 'na' as const, detail: 'The cloud profile installs no hook adapters.' };
-  const det = target.detect('global');
+  const det = observed ?? target.detect('global');
   if (cloud && target.id === 'claude') return checkCloudClaudeHooks(det.configPath, inactive);
   if (cloud && !det.alreadyConfigured) {
     const diagnostic = securityReport.findings.find(finding => finding.filePath === det.configPath && finding.ruleId === 'invalid-json');
@@ -424,7 +426,7 @@ function checkTargetInstall(target: (typeof ALL_TARGETS)[number], cloud: boolean
       detail: `host detected but repo-harness not installed (run: rh install --target ${target.id} --location global)`,
     };
   }
-  const projection = inspectManagedProjection(det.configPath, target.id);
+  const projection = observed?.projection ?? inspectManagedProjection(det.configPath, target.id);
   if (projection.error) return { id, describe, status: 'fail', detail: projection.error };
   if (projection.status === 'drift') {
     const reinstall = `rh install --target ${target.id} ${cloud ? '--profile local' : '--location global'}`;
@@ -493,14 +495,13 @@ function checkSecurityConfig(report: SecurityScanReport): DoctorCheckResult {
   };
 }
 
-function checkTypedHookRoutes(cwd: string): DoctorCheckResult {
+function checkTypedHookRoutes({ repoRoot, optIn }: StatusReport['repo']): DoctorCheckResult {
   const id = 'typed-hook-routes';
   const describe = 'Every public hook route has exactly one typed handler';
-  const repoRoot = resolveRepoRoot(cwd);
   if (!repoRoot) {
     return { id, describe, status: 'na', detail: 'not in a git repository' };
   }
-  if (!isOptIn(repoRoot)) {
+  if (!optIn) {
     return {
       id,
       describe,
@@ -638,12 +639,11 @@ export function checkSkillProjection(target: DoctorTarget = 'both', env: NodeJS.
  * parse fails here and not only in every hook. Node files that exist are not
  * proof that they load.
  */
-function checkCapabilityRegistry(cwd: string): DoctorCheckResult {
+function checkCapabilityRegistry({ repoRoot, optIn }: StatusReport['repo']): DoctorCheckResult {
   const id = 'capability-registry';
   const describe = 'This repo-harness runtime loads the repository capability model';
-  const repoRoot = resolveRepoRoot(cwd);
   if (!repoRoot) return { id, describe, status: 'na', detail: 'not in a git repository' };
-  if (!isOptIn(repoRoot)) {
+  if (!optIn) {
     return { id, describe, status: 'na', detail: 'repo is not opted in (.ai/harness/workflow-contract.json missing)' };
   }
   // A declared newer minimum explains a parse error before the parser reports it.
@@ -861,7 +861,10 @@ function remoteOnlyCheck(id: string, describe: string): DoctorCheckResult {
   return { id, describe, status: 'na', detail: `remote-only on the cloud profile; ${REMOTE_ONLY_GUIDANCE}` };
 }
 
-export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), target: DoctorTarget = 'both'): DoctorReport {
+export function runDoctor(
+  ports: DoctorPorts, cwd: string = process.cwd(), target: DoctorTarget = 'both',
+  observed?: Pick<StatusReport, 'targets' | 'repo'>,
+): DoctorReport {
   const checks: DoctorCheckResult[] = [];
   const securityReport = runSecurityScan({ cwd });
   const { profile, ...installProfile } = checkInstallProfile(process.env, ports.localOnlyCommands);
@@ -877,18 +880,19 @@ export function runDoctor(ports: DoctorPorts, cwd: string = process.cwd(), targe
   checks.push(checkCliUpdate(target));
   for (const target of ALL_TARGETS) {
     if (target.supportsLocation('global')) {
-      checks.push(checkTargetInstall(target, cloud, securityReport));
+      checks.push(checkTargetInstall(target, cloud, securityReport, observed?.targets.find(entry => entry.id === target.id)));
     }
   }
-  checks.push(checkCodexTrustState(), ...checkAntigravityHooks(process.env, cloud), checkAntigravityGlobalRules(), checkAntigravitySkills());
+  const skills = observed?.targets.find(entry => entry.id === 'antigravity')?.skillProjection;
+  checks.push(checkCodexTrustState(), ...checkAntigravityHooks(process.env, cloud), checkAntigravityGlobalRules(), skills ?? checkAntigravitySkills());
   if (!cloud) {
     const codegraphRetirement = checkCodegraphRetirement(process.env, target);
     if (codegraphRetirement) checks.push(codegraphRetirement);
   }
   checks.push(...checkArchitectureProjectionSelection(process.env));
   checks.push(checkSecurityConfig(securityReport));
-  checks.push(checkTypedHookRoutes(cwd));
-  checks.push(checkCapabilityRegistry(cwd));
+  const repo = observed?.repo ?? readRepoStatus(cwd);
+  checks.push(checkTypedHookRoutes(repo), checkCapabilityRegistry(repo));
   if (cloud) {
     checks.push(remoteOnlyCheck('herdr-notify-relay', 'Herdr notify relay'));
     checks.push(remoteOnlyCheck('board-attention-watcher', 'board attention watcher'));

@@ -325,7 +325,6 @@ const SEATS_SECTION: SettingsSection<
   SeatsConfigV1,
   SeatsSettingsRequestV1
 > = {
-  id: "seats",
   config: (settings) => settings.config,
   draftOf: seatsDraftOf,
   request: (base, draft) =>

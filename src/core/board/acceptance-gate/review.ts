@@ -1,4 +1,4 @@
-import { ACCEPTANCE_RECORD_HEADER, type BoardV1 } from '../board-contract';
+import type { BoardV1 } from '../board-contract';
 import type { SeatRouteV1 } from '../seats-dispatch/seat-routing';
 import { DEFAULT_SEATS_CONFIG, isReviewSeat, SEAT_IDS, type SeatConfigV1, type SeatId } from '../seats-settings';
 import { REVIEW_SEVERITY_BAR } from '../../review/finding-severity';
@@ -6,6 +6,7 @@ import { modelFamily } from '../../review/model-family';
 import { receiptSkeleton, type SeatReviewHarness } from '../../review/review-publish';
 import type { InstallProfile } from '../../skill-surface/plugin-manifest';
 import {
+  ACCEPTANCE_CLAIM_HEADER,
   claimedRows,
   resolvedFail,
 } from './review-acceptance-predicates';
@@ -16,17 +17,15 @@ import {
   boardPullRequestReviewRule,
   carriedPassContext,
   gatekeeperReviewEvidence,
+  parseReviewComments,
+  releasedStartMarkerUrls,
   round3DualFixCheckContext,
   round3FixCheckContext,
   REVIEW_START_HEADER,
   REVIEW_START_STATUS_HEADER,
 } from './review-rules';
 import {
-  ACCEPTANCE_DISPOSITION_HEADER,
-  claimStatusTarget,
-  parseAcceptanceDisposition,
-  parseAcceptanceRecord,
-  parseClaimStatus,
+  field,
   protocolComments,
   type AcceptanceRowV1,
   type BoardCommentPageV1,
@@ -140,35 +139,14 @@ function resolveSingleFailSeat(
   return null;
 }
 
-const field = (comment: BoardCommentV1, name: string): string | null => {
-  const line = comment.body.replace(/\r\n/gu, '\n').split('\n').find(entry => entry.startsWith(`${name}: `));
-  return line === undefined ? null : line.slice(name.length + 2).trim();
-};
-
-function releasedMarkerUrls(page: BoardCommentPageV1): ReadonlySet<string | null> {
-  return new Set(protocolComments(page, REVIEW_START_STATUS_HEADER)
-    .filter(comment => parseClaimStatus(comment)?.status.startsWith('released') === true)
-    .map(claimStatusTarget));
-}
-
-/** The live markers of one seat: those that no `released` status names. */
-function liveMarkers(page: BoardCommentPageV1, seat: ReviewSeat): BoardCommentV1[] {
-  const released = releasedMarkerUrls(page);
-  return protocolComments(page, REVIEW_START_HEADER).filter(comment => field(comment, 'Seat') === seat && !released.has(comment.url));
-}
-
-function releasedMarkersForHead(page: BoardCommentPageV1, head: string, seat: ReviewSeat): number {
-  const released = releasedMarkerUrls(page);
-  return protocolComments(page, REVIEW_START_HEADER).filter(comment =>
-    released.has(comment.url) && field(comment, 'Subject') === head && field(comment, 'Seat') === seat).length;
-}
+type ReviewComments = ReturnType<typeof parseReviewComments>;
 
 /**
  * The newest earlier head that has an acceptance row belonging to this seat (`acceptanceRowSeat` first, else legacy
  * seatless row matched against distinct configured `reviewer` and `gkFamily`). Works with or without a live start
  * marker when `acceptanceRowSeat` establishes the seat; otherwise returns null so that seat reviews the whole diff.
  */
-function deltaBase(page: BoardCommentPageV1, head: string, seat: ReviewSeat, reviewer: string | null, gkFamily: string | null): string | null {
+function deltaBase(page: BoardCommentPageV1, { records }: ReviewComments, head: string, seat: ReviewSeat, reviewer: string | null, gkFamily: string | null): string | null {
   const own = (row: AcceptanceRowV1): boolean => {
     const resolved = acceptanceRowSeat(row, page);
     if (resolved !== null) return resolved === seat;
@@ -177,8 +155,7 @@ function deltaBase(page: BoardCommentPageV1, head: string, seat: ReviewSeat, rev
     return family !== null && (seat === 'reviewer' ? family === reviewer : family === gkFamily);
   };
   let best: { readonly subject_sha: string; readonly created_at: string } | null = null;
-  for (const record of protocolComments(page, ACCEPTANCE_RECORD_HEADER)) {
-    const rows = parseAcceptanceRecord(record);
+  for (const { record, rows } of records) {
     if (rows === null) continue;
     for (const row of rows) {
       if (row.subject_sha === head || !own(row)) continue;
@@ -194,14 +171,12 @@ function deltaBase(page: BoardCommentPageV1, head: string, seat: ReviewSeat, rev
  * The round of a head: the round of an acceptance row, claim, or live Round-3+ start marker that already names it,
  * else one past the newest round of any of them. Live Round-3+ start markers bind Round 3 to its first started SHA while released markers allow same-head retries.
  */
-function roundOf(page: BoardCommentPageV1, head: string): number {
-  const released = releasedMarkerUrls(page);
+function roundOf(page: BoardCommentPageV1, { records }: ReviewComments, liveStarts: readonly BoardCommentV1[], head: string): number {
   const rows = [
-    ...protocolComments(page, ACCEPTANCE_RECORD_HEADER).flatMap(record => parseAcceptanceRecord(record) ?? []).map(row => ({ round: row.round, subject: row.subject_sha })),
-    ...protocolComments(page, 'repo-harness acceptance claim').map(claim => ({ round: Number(field(claim, 'Round')), subject: field(claim, 'Subject') })).filter(row => Number.isSafeInteger(row.round) && row.round > 0),
-    ...protocolComments(page, REVIEW_START_HEADER)
-      .filter(comment => !released.has(comment.url))
-      .map(comment => ({ round: Number(field(comment, 'Round')), subject: field(comment, 'Subject') }))
+    ...records.flatMap(({ rows }) => rows ?? []).map(row => ({ round: row.round, subject: row.subject_sha })),
+    ...protocolComments(page, ACCEPTANCE_CLAIM_HEADER).map(claim => ({ round: Number(field(claim.body, 'Round')), subject: field(claim.body, 'Subject') })).filter(row => Number.isSafeInteger(row.round) && row.round > 0),
+    ...liveStarts
+      .map(comment => ({ round: Number(field(comment.body, 'Round')), subject: field(comment.body, 'Subject') }))
       .filter(row => Number.isSafeInteger(row.round) && row.round >= 3 && row.subject !== null && row.subject !== ''),
   ];
   return rows.find(row => row.subject === head)?.round ?? Math.max(0, ...rows.map(row => row.round)) + 1;
@@ -313,12 +288,9 @@ export function reviewPacket(
   ].join('\n');
 }
 
-function hasBlockingRound3Fail(page: BoardCommentPageV1, headSha: string): boolean {
-  const dispositions = protocolComments(page, ACCEPTANCE_DISPOSITION_HEADER)
-    .flatMap(comment => parseAcceptanceDisposition(comment) ?? []);
+function hasBlockingRound3Fail(page: BoardCommentPageV1, { records, dispositions }: ReviewComments, headSha: string): boolean {
   const round3HeadItems: Array<{ readonly record: BoardCommentV1; readonly row: AcceptanceRowV1 }> = [];
-  for (const record of protocolComments(page, ACCEPTANCE_RECORD_HEADER)) {
-    const rows = parseAcceptanceRecord(record);
+  for (const { record, rows } of records) {
     if (rows === null) continue;
     for (const row of rows) {
       if (row.subject_sha === headSha && row.round === 3) {
@@ -347,11 +319,16 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     const page = input.comments.get(pr.number);
     if (page === undefined) return skip('started', 'the comments of the pull request were not read');
     if (page.truncated) return skip('started', 'older comments were not read, so a start marker cannot be ruled out');
-    const round = roundOf(page, pr.head_sha);
+    const read = { head_sha: pr.head_sha, comments: page };
+    const parsed = parseReviewComments(page);
+    const starts = protocolComments(page, REVIEW_START_HEADER);
+    const released = releasedStartMarkerUrls(page);
+    const liveStarts = starts.filter(marker => !released.has(marker.url));
+    const round = roundOf(page, parsed, liveStarts, pr.head_sha);
     if (round > 3) {
       return skip('review_round_cap', `pull request reached round ${round}; at most 3 review rounds are allowed on one PR`);
     }
-    if (round === 3 && (pr.review_fail !== null || hasBlockingRound3Fail(page, pr.head_sha))) {
+    if (round === 3 && (pr.review_fail !== null || hasBlockingRound3Fail(page, parsed, pr.head_sha))) {
       return skip('review_round_cap', `${pr.head_sha} already has a blocking round-3 FAIL; close/narrow and redispatch`);
     }
     const scopeSkip = checkScopeGrowth(board, pr, page);
@@ -363,14 +340,14 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
     if (pr.review_fail !== null && pr.second_review === 'recorded' && relayOpen) {
       return skip('started', `${pr.head_sha} already has a recorded FAIL; fix or close before another round`);
     }
-    const carryCtx = carriedPassContext({ head_sha: pr.head_sha, comments: page });
+    const carryCtx = carriedPassContext(read, parsed);
     const rawCarried = pr.carried_fix_confined !== true
       ? []
       : rule === 'medium'
         ? carryCtx.rows.filter(row => row.different_family)
         : carryCtx.rows;
-    const r3Ctx = round === 3 ? round3FixCheckContext({ head_sha: pr.head_sha, comments: page }) : null;
-    const r3DualCtx = round === 3 && tier === 'high' ? round3DualFixCheckContext({ head_sha: pr.head_sha, comments: page }) : null;
+    const r3DualCtx = round === 3 ? round3DualFixCheckContext(read, parsed) : null;
+    const r3Ctx = round3FixCheckContext(read, r3DualCtx);
     const r3Seat = r3Ctx === null ? null : r3Ctx.fail_seat ?? resolveSingleFailSeat(r3Ctx.fail_rows, rawCarried, page, reviewer, gkFamily);
     const r3SingleConfined = round === 3
       && r3Ctx !== null
@@ -405,7 +382,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       : carriedReviewerOnly ? ['gatekeeper']
       : pr.gatekeeper_review === 'none' ? ['gatekeeper', 'reviewer']
       : ['gatekeeper'];
-    const pending = required.filter(seat => !liveMarkers(page, seat).some(marker => field(marker, 'Subject') === pr.head_sha));
+    const pending = required.filter(seat => !liveStarts.some(marker => field(marker.body, 'Seat') === seat && field(marker.body, 'Subject') === pr.head_sha));
     if (pending.length === 0) {
       // A High head whose gatekeeper failed, or whose verdict is unknown, waits for the gatekeeper; the reviewer starts after a PASS.
       if (tier === 'high' && pr.second_review === 'pending' && !relayOpen && !carriedReviewerOnly && pr.gatekeeper_review !== 'none') {
@@ -413,11 +390,14 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
       }
       return skip('started', `a start marker of every required seat covers ${pr.head_sha}`);
     }
-    const attempts = pending.map(seat => ({ seat, released: releasedMarkersForHead(page, pr.head_sha, seat) }));
+    const attempts = pending.map(seat => ({
+      seat,
+      released: starts.filter(marker => released.has(marker.url) && field(marker.body, 'Subject') === pr.head_sha && field(marker.body, 'Seat') === seat).length,
+    }));
     const seats = attempts.filter(({ released }) => released < REVIEW_LAUNCH_BREAKER_LIMIT)
       .map(({ seat }): ReviewSeatStartV1 => ({
         seat, reviewer_family: seat === 'gatekeeper' ? gkFamily : reviewer,
-        delta_from: round === 3 && r3SingleConfined && r3Ctx !== null ? r3Ctx.source_sha : deltaBase(page, pr.head_sha, seat, reviewer, gkFamily),
+        delta_from: round === 3 && r3SingleConfined && r3Ctx !== null ? r3Ctx.source_sha : deltaBase(page, parsed, pr.head_sha, seat, reviewer, gkFamily),
       }));
     if (seats.length === 0) {
       const counts = attempts.map(({ seat, released }) => `${seat} (${released})`).join(', ');
@@ -440,7 +420,7 @@ export function planReview(input: ReviewInputV1): readonly ReviewDecisionV1[] {
         .map(row => (row.model === null ? null : modelFamily(row.model)))
         .filter((family): family is string => family !== null);
       const families = tier === 'high' && relayOpen
-        ? gatekeeperReviewEvidence({ comments: page, head_sha: pr.head_sha }, carried).passFamilies
+        ? gatekeeperReviewEvidence(read, carried, parsed).passFamilies
         : carriedGkFamilies.length > 0 || (tier === 'medium' && mediumFailSeat !== null && hasCarriedDifferentFamily)
           ? (carriedGkFamilies.length > 0 ? carriedGkFamilies : carriedFamilies)
           : [gkFamily];

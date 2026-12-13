@@ -27,8 +27,8 @@ outcomes:
         to: activity-feeds
         label: GET /api/v1/dev-activity re-decodes the cached snapshot and starts no work
         evidence:
-          entrypointId: entrypoint.operator.http-server
-          sourceSymbol: handleRequest
+          entrypointId: entrypoint.operator.home-reads
+          sourceSymbol: handleHomeRead
           sinkId: sink.operator.dev-activity-decode
     terminal:
       participant: http-reader
@@ -42,8 +42,8 @@ outcomes:
         to: activity-feeds
         label: Replace a missing or invalid cache with the unavailable snapshot
         evidence:
-          entrypointId: entrypoint.operator.http-server
-          sourceSymbol: handleRequest
+          entrypointId: entrypoint.operator.home-reads
+          sourceSymbol: handleHomeRead
           sinkId: sink.operator.dev-activity-unavailable
     terminal:
       participant: http-reader

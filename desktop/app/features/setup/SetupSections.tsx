@@ -65,7 +65,7 @@ import {
   QuotaWindow,
   QUOTA_TONE,
 } from "../board/SeatsPage";
-import { AgentSettings, HostRuntimeControls } from "../settings/SettingsPage";
+import { AgentSettings, HostRuntimeControls } from "../environment/AgentSettings";
 import type { AgentsSettingsForm } from "../settings/settings-api";
 import {
   hostCommand,
