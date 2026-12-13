@@ -40,7 +40,9 @@ import { advisorTimerDoctorCheck } from '../effects/board/attention-inbox/adviso
 import { ADVISOR_TIMER_START_TIMEOUT_MS } from '../effects/board/attention-inbox/advisor-timer-shared';
 import { attentionWatchDoctorCheck } from '../effects/board/attention-inbox/attention-watch';
 import { readLocalRepositoryId } from '../effects/board/github-reads';
+import { recordLifecycleEvents } from '../effects/board/board-snapshot/lifecycle-index';
 import { isOwnerNotifyConfigured } from '../effects/board/attention-inbox/owner-inbox';
+import { buildMergeOutcomeUnknownNotifyEvent } from '../core/board/attention-inbox/owner-inbox';
 import { githubRemoteRepository } from '../core/board/source';
 import { advisorTimerHostPorts, attentionHostPorts, boardHostPorts } from '../effects/terminal/herdr-board-ports';
 import { buildFleetCommand } from './commands/fleet';
@@ -548,7 +550,17 @@ export function buildProgram(): Command {
         },
       ) => (await import('../effects/terminal/notify-relay')).postNotifyEventDetailed(env, event)
     : undefined;
-  program.addCommand(buildPublicationCommand(peerRuntimeNotify));
+  program.addCommand(buildPublicationCommand({
+    onMergeRefused: ({ repositoryId, pr, errorCode, blockerCodes }) =>
+      recordLifecycleEvents(
+        repositoryId,
+        [{ kind: 'cli.friction', command: 'publication_merge', issue: null, pr, error_code: errorCode, blocker_codes: blockerCodes }],
+        process.env,
+      ),
+    onMergeOutcomeUnknown: peerRuntimeNotify === undefined
+      ? undefined
+      : (input) => peerRuntimeNotify(process.env, buildMergeOutcomeUnknownNotifyEvent(input)),
+  }));
   program.addCommand(buildAutopilotCommand());
   program.addCommand(buildOwnerCommand({
     host: boardHostPorts(),

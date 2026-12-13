@@ -22,6 +22,7 @@ import {
   OWNER_INBOX_PROTOCOL,
   OwnerInboxError,
   RELEASE_SET_GO_HEADER,
+  buildMergeOutcomeUnknownNotifyEvent,
   classifyBoardBlockedContext,
   dueDigestSlot,
   findingTouchesI1OrI2,
@@ -1716,7 +1717,9 @@ describe('human-channel immediate push gating and urgent producers', () => {
       expect(process.exitCode).toBe(5);
 
       const pubProgram = new Command().name('rh');
-      pubProgram.addCommand(buildPublicationCommand(notify));
+      pubProgram.addCommand(buildPublicationCommand({
+        onMergeOutcomeUnknown: (input) => notify(process.env, buildMergeOutcomeUnknownNotifyEvent(input)),
+      }));
       process.exitCode = 0;
       await pubProgram.parseAsync([
         'publication', 'merge',
