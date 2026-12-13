@@ -170,7 +170,7 @@
         "accent": "#1B2D40",
         "accent-foreground": "#FBF7EF",
         "destructive": "#F87171",
-        "destructive-foreground": "#14202E",
+        "destructive-foreground": "#FFFFFF",
         "danger-text": "#FCA5A5",
         "danger-tint": "#DC262633",
         "info": "#6FA8E6",

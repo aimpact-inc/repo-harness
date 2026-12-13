@@ -63,7 +63,7 @@ export const DARK_TOKENS: TokenMap = {
   accent: "#1b2d40ff",
   "accent-foreground": "#fbf7efff",
   destructive: "#f87171ff",
-  "destructive-foreground": "#14202eff",
+  "destructive-foreground": "#ffffffff",
   border: "#294056ff",
   input: "#3b5470ff",
   ring: "#f08a3cff",

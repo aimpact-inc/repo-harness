@@ -46,7 +46,8 @@ Screens may also read the remaining Paper & Ink roles (`strong`, `recessed`, `fi
 `agent-*`, `terminal*`, `info*`); `DESIGN.md` § 1 lists them.
 
 `app/ui/theme.test.tsx` holds the resolved values (`resolved-tokens.fixture.ts`) and the WCAG gates: body text `4.5:1` on
-every surface, status words `4.5:1` on `background`, `card` and their badge tint, white on the destructive fill, and
+every surface, status words `4.5:1` on `background`, `card` and their badge tint, `destructive-foreground` on the
+button and badge fills (60% opacity in dark mode), and
 `3:1` for the status fills and the focus ring as marks. One trade-off is held at a floor instead: the design system's
 `warning` amber is `2.65:1` on the light page, under `3:1` for a mark. The kit uses `warning` as a `/15` tint and as a
 `ProgressSegments` run, which always has its words beside it.
