@@ -7,7 +7,6 @@ import {
   OPERATOR_ARCHITECTURE_MODULE_ROUTE,
   OPERATOR_ARCHITECTURE_HISTORY_ROUTE,
   OPERATOR_ARCHITECTURE_REFACTOR_ROUTE,
-  OPERATOR_TESTS_ROUTE,
   OPERATOR_BOARD_SEATS_ROUTE,
   OPERATOR_BOARD_PARENTS_ROUTE,
   OPERATOR_BOARD_ROUTE,
@@ -89,7 +88,6 @@ describe('operator structural write boundary', () => {
       'environment_chat_abort',
       'environment_chat',
       'bot_access',
-      'tests',
       'board',
       'board_seats',
       'board_parents',
@@ -134,7 +132,6 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat')).toEqual({ id: 'environment_chat', method: 'GET', pattern: OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE.source, write: false });
     expect(patterns.get('bot_access')).toBe(OPERATOR_BOT_ACCESS_PATH);
     expect(OPERATOR_ROUTES.find(route => route.id === 'bot_access')).toEqual({ id: 'bot_access', method: 'GET', pattern: '/api/v1/bot-access', write: false });
-    expect(OPERATOR_ROUTES.find(route => route.id === 'tests')).toEqual({ id: 'tests', method: 'GET', pattern: OPERATOR_TESTS_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'board')).toEqual({ id: 'board', method: 'GET', pattern: OPERATOR_BOARD_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'board_seats')).toEqual({ id: 'board_seats', method: 'GET', pattern: OPERATOR_BOARD_SEATS_ROUTE.source, write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'board_parents')).toEqual({ id: 'board_parents', method: 'GET', pattern: OPERATOR_BOARD_PARENTS_ROUTE.source, write: false });

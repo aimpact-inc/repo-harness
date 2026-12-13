@@ -1,7 +1,5 @@
-import type { TestsRepositoryCache } from './tests-collector';
 import type { ArchitectureMapRepositoryCache } from './architecture-map-collector';
 import { decodeArchitectureMap, OPERATOR_ARCHITECTURE_MAP_ROUTE, type ArchitectureMapRefusalV1 } from '../../core/operator/architecture-map';
-import { decodeTestsSnapshot } from '../../core/operator/tests';
 import { ARCHITECTURE_FAILURES, type ArchitectureRequest, parseArchitectureRequest, decodeArchitectureModuleIndex, decodeArchitectureModuleDetail, decodeArchitectureRefactorDecisions } from '../../core/operator/architecture';
 import { ARCHITECTURE_HISTORY_TIMEOUT_MS, ARCHITECTURE_VIEW_TIMEOUT_MS, decodeArchitectureHistoryPage } from '../architecture/architecture-read';
 import { decodeContractDriftPacket } from 'archctx-contracts';
@@ -10,15 +8,8 @@ import type { ArchitectureStewardHost } from './architecture-steward-host';
 import { ARCHITECTURE_STEWARD_REFUSALS, OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE } from './architecture-steward-route';
 import type { createBoundedTaskReadHandler } from './supervised-read-process';
 import { type OperatorRead, rejectQuery, architectureStatus, errorBody, sendJson, sendRefusal } from './http-helpers';
-import { ARCHITECTURE_MAP_UNAVAILABLE, TESTS_UNAVAILABLE } from './unavailable-responses';
+import { ARCHITECTURE_MAP_UNAVAILABLE } from './unavailable-responses';
 import type { OperatorServerOptions } from './server';
-
-/**
- * The repository id is matched loosely and resolved strictly: the registry is
- * the authority on which ids exist, and duplicating its shape here would be a
- * second opinion about it.
- */
-export const OPERATOR_TESTS_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/tests$/u;
 
 export function handleArchitectureRead(read: OperatorRead, sources: {
   readonly handleBoundedTaskRead: ReturnType<typeof createBoundedTaskReadHandler>;
@@ -26,7 +17,6 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
   readonly resolveRegisteredRepoPath: (repositoryId: string) => string | null;
   readonly architectureStewardHost: () => ArchitectureStewardHost;
   readonly isClosed: () => boolean;
-  readonly readTests: (repositoryId: string) => TestsRepositoryCache;
   readonly readMap: (repositoryId: string) => ArchitectureMapRepositoryCache;
 }): boolean {
   const { request, response, headOnly, url } = read;
@@ -80,25 +70,6 @@ export function handleArchitectureRead(read: OperatorRead, sources: {
       return true;
     }
     sendJson(response, 200, view, headOnly);
-    return true;
-  }
-
-  const testsRoute = OPERATOR_TESTS_ROUTE.exec(pathname);
-  if (testsRoute !== null) {
-    if (rejectQuery(read, 'Tests accept no query parameters.')) return true;
-    const cache = sources.readTests(testsRoute[1]!);
-    if (cache.state !== 'ready') {
-      const refusal = TESTS_UNAVAILABLE[cache.reason];
-      sendRefusal(request, response, refusal.status, errorBody(cache.reason, refusal.message, refusal.next_action), headOnly);
-      return true;
-    }
-    let snapshot;
-    try { snapshot = decodeTestsSnapshot(cache.snapshot); }
-    catch {
-      sendRefusal(request, response, 503, errorBody('tests_invalid', 'The test results failed validation.'), headOnly);
-      return true;
-    }
-    sendJson(response, 200, snapshot, headOnly);
     return true;
   }
 
