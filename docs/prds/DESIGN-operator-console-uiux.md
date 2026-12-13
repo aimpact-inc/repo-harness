@@ -145,7 +145,7 @@ D1–D10 是用户 2026-10-27 批准的 10 项（原文见 #997 评论）。D11 
 | HTTP 路由与写入门 | `src/effects/operator/server.ts:106-125`（17 条 GET 路由，全部 `write:false`）、`:1440-1444`（非 GET 回 405）、`:320-326`（`errorBody`） | extend | 第三期起按 PRD「写入 API」加 POST 白名单；第一期只加 GET |
 | 错误体 | `server.ts:320-326` 已是 `{error:{code,message,next_action}}`；`server.ts:1460` 仍回裸 `{code}` | reuse | 新路由只用 `errorBody` |
 | 锁与 worktree 删除 | `src/effects/locking/exclusive-directory-lock.ts`；`src/effects/state/coordination-worktree-topology.ts:234`（`cleanupExactWorktree`） | reuse / extend | 清理会话要一个带授权的删除模式（G25） |
-| Worktree 绿色判定 | `contract-worktree sweep` 的谓词（`coordination-worktree-topology.ts`）；`scripts/worktree-merge-lib.sh` | reuse | 不另写判定；看板的 `cleanup_pending`（`projection.ts:162`）退役 |
+| Worktree 绿色判定 | `contract-worktree sweep` 的谓词（`coordination-worktree-topology.ts`） | reuse | 不另写判定；看板的 `cleanup_pending`（`projection.ts:162`）退役 |
 | 文档阅读 | 无（#609 删文档页，#925 删 docs graph） | new | G7：realpath 后再判允许与拒绝列表；MCP 的 `paths.ts` 只查逻辑路径，不能直接复用 |
 | 文档会话与清理会话 | 无（coding host 在 #932 删除） | new | G5：docs host 加 OS 边界；评审宿主的隔离只禁写 |
 | CLI 清单 | 无 | new | G18：只读 collector |
