@@ -31,6 +31,8 @@ source:
   exclude:
     - assets/skills/repo-harness-archimap/**
     - assets/skill-commands/repo-harness-architecture/**
+    - src/core/skill-surface/plugin-manifest.ts
+    - src/core/skill-surface/cli-name.ts
 extensions:
   harnessTier: core
   contractFiles:

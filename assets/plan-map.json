@@ -180,7 +180,6 @@
       "tier": "preset",
       "scaffold": "structure",
       "cloudflareNative": false,
-      "factorFactory": true,
       "webappRenderingDefaults": {
         "defaultModel": "none",
         "recommendedModels": ["none", "start-workers"]

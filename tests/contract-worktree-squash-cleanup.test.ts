@@ -56,7 +56,6 @@ function copyHelpers(cwd: string) {
   mkdirSync(scriptsDir, { recursive: true });
   mkdirSync(harnessScriptsDir, { recursive: true });
   mkdirSync(join(cwd, ".ai", "harness"), { recursive: true });
-  mkdirSync(join(cwd, ".ai", "harness", "triage"), { recursive: true });
   mkdirSync(join(cwd, "docs", "architecture"), { recursive: true });
   mkdirSync(join(cwd, "src"), { recursive: true });
   symlinkSync(join(ROOT, "src/effects"), join(cwd, "src/effects"), "dir");
@@ -71,7 +70,6 @@ function copyHelpers(cwd: string) {
     copyFileSync(join(HELPER_DIR, file), join(harnessScriptsDir, file));
   }
   copyFileSync(join(ROOT, "assets/workflow-contract.v1.json"), join(cwd, ".ai/harness/workflow-contract.json"));
-  writeFileSync(join(cwd, ".ai", "harness", "triage", ".gitkeep"), "");
   if (!existsSync(join(cwd, "docs/architecture/index.md"))) {
     writeFileSync(
       join(cwd, "docs/architecture/index.md"),

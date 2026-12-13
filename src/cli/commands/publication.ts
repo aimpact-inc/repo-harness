@@ -1,13 +1,24 @@
 import { Command } from 'commander';
 import { declareCommandEnvironment } from '../installer/command-environment';
-import { buildMergeOutcomeUnknownNotifyEvent } from '../../core/board/attention-inbox/owner-inbox';
 import {
   MergeReadinessError,
   collectPullRequestMergeReadiness,
 } from '../../effects/publication/merge-readiness';
 import { executePublicationMerge } from '../../effects/publication/merge-executor';
-import { recordLifecycleEvents } from '../../effects/board/board-snapshot/lifecycle-index';
-import type { OwnerDigestNotify } from '../../effects/board/attention-inbox/owner-inbox';
+
+export interface PublicationCommandHooks {
+  readonly onMergeRefused?: (input: {
+    readonly repositoryId: () => number;
+    readonly pr: number;
+    readonly errorCode: string;
+    readonly blockerCodes: readonly string[];
+  }) => void;
+  readonly onMergeOutcomeUnknown?: (input: {
+    readonly repository: string;
+    readonly pr: number;
+    readonly message: string;
+  }) => Promise<unknown>;
+}
 
 interface PullRequestSelectionOptions {
   readonly repository: string;
@@ -34,7 +45,7 @@ function selection(options: PullRequestSelectionOptions) {
 }
 
 /** Provider PR readiness is a read-only operator view; merge is the single policy-gated executor. */
-export function buildPublicationCommand(notify?: OwnerDigestNotify): Command {
+export function buildPublicationCommand(hooks: PublicationCommandHooks = {}): Command {
   const publication = declareCommandEnvironment(new Command('publication'), 'both').description('Inspect publication readiness and run the policy-gated merge executor');
   withSelection(publication.command('readiness')
     .description('Derive one read-only fenced merge-readiness verdict'), 'Output the PullRequestReadinessV2 document')
@@ -57,16 +68,20 @@ export function buildPublicationCommand(notify?: OwnerDigestNotify): Command {
       const result = executePublicationMerge(selection(options));
       process.stdout.write(`${JSON.stringify(result.document)}\n`);
       if (result.exit_code !== 0) {
-        recordLifecycleEvents(() => Number(options.repositoryId), [{ kind: 'cli.friction', command: 'publication_merge', issue: null, pr: Number(options.pr),
-          error_code: result.document.error, blocker_codes: (result.document.blockers ?? []).map(blocker => blocker.code) }], process.env);
+        hooks.onMergeRefused?.({
+          repositoryId: () => Number(options.repositoryId),
+          pr: Number(options.pr),
+          errorCode: result.document.error,
+          blockerCodes: (result.document.blockers ?? []).map(blocker => blocker.code),
+        });
       }
-      if (result.exit_code === 5 && notify !== undefined) {
+      if (result.exit_code === 5 && hooks.onMergeOutcomeUnknown !== undefined) {
         try {
-          await notify(process.env, buildMergeOutcomeUnknownNotifyEvent({
+          await hooks.onMergeOutcomeUnknown({
             repository: options.repository,
             pr: Number(options.pr),
             message: result.document.message,
-          }));
+          });
         } catch {
           // Immediate notify is best-effort and never alters exit code 5 or stdout.
         }

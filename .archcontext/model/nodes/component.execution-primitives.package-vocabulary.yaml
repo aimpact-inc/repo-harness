@@ -1,0 +1,15 @@
+schemaVersion: archcontext.node/v2
+id: component.execution-primitives.package-vocabulary
+kind: component
+name: Package Plugin and CLI Vocabulary
+status: active
+parent: capability.workflow-engine.execution-primitives
+layer: core
+summary: Holds the closed plugin identifier vocabulary, install profile types and CLI name rules as pure core data with no local imports.
+responsibilities:
+  - Define the closed sets of plugin identifiers, skill tiers, surface owners and install profiles, and parse requested plugin lists with fail-closed validation.
+  - Own the canonical CLI command name, the retired command name, persisted protocol header exclusions and the detector for retired CLI calls.
+source:
+  include:
+    - src/core/skill-surface/plugin-manifest.ts
+    - src/core/skill-surface/cli-name.ts

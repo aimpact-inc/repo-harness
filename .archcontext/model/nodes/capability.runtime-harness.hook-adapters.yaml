@@ -35,6 +35,7 @@ source:
               symbol: getHandlerForRoute
   exclude:
     - src/cli/hook/agent-notice.ts
+    - src/cli/installer/command-environment.ts
 extensions:
   harnessTier: core
   contractFiles:

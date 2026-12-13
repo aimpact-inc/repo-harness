@@ -664,6 +664,49 @@ This is the root routing contract for Claude Code and Codex. Load this before ta
     expect(tree(opts.cwd)).toEqual(before);
   }));
 
+  test('retired heartbeat-triage stub and empty triage placeholder remove cleanly while user edits and populated triage stay', () => sandbox((opts) => {
+    const stub = [
+      '<!-- repo-harness: reference-config-stub v1 -->',
+      '# repo-harness Reference: heartbeat-triage',
+      '',
+      '> **Runtime Docs**: user-level repo-harness reference',
+      '> **Doc ID**: heartbeat-triage',
+      '> **Source Command**: `rh docs path heartbeat-triage`',
+      '',
+      'This repo keeps workflow facts and runtime artifacts locally under `.ai/`.',
+      'Use `rh docs show heartbeat-triage` for the full generic runtime guide.',
+      '',
+    ].join('\n');
+    const docPath = join(opts.cwd, 'docs/reference-configs/heartbeat-triage.md');
+    const keepPath = join(opts.cwd, '.ai/harness/triage/.gitkeep');
+    const inboxPath = join(opts.cwd, '.ai/harness/triage/inbox.md');
+    put(docPath, stub);
+    put(keepPath, '');
+    put(inboxPath, '# Local triage notes\n');
+
+    const populatedCheck = runUpgrade({ ...opts, scope: 'project' });
+    expect(populatedCheck.items.find((item) => item.path === docPath)).toEqual(expect.objectContaining({
+      action: 'remove', ownership: 'owned-clean', proof: 'historical-fingerprint',
+    }));
+    expect(populatedCheck.items.find((item) => item.path === keepPath)).toEqual(expect.objectContaining({
+      action: 'report', ownership: 'owned-clean', proof: 'historical-fingerprint',
+    }));
+
+    const firstApply = runUpgrade({ ...opts, scope: 'project', apply: true });
+    expect(firstApply.exitCode, firstApply.error).toBe(0);
+    expect(existsSync(docPath)).toBe(false);
+    expect(existsSync(keepPath)).toBe(true);
+    expect(readFileSync(inboxPath, 'utf8')).toBe('# Local triage notes\n');
+
+    // Removing the user inbox leaves .gitkeep as the sole entry so upgrade removes it.
+    rmSync(inboxPath);
+    put(docPath, `${stub}user edit\n`);
+    const secondApply = runUpgrade({ ...opts, scope: 'project', apply: true });
+    expect(secondApply.exitCode, secondApply.error).toBe(0);
+    expect(existsSync(keepPath)).toBe(false);
+    expect(readFileSync(docPath, 'utf8')).toContain('user edit');
+  }, false));
+
   test('an injected migration failure restores every original byte and leaves a usable rollback manifest', () => sandbox((opts) => {
     cpSync(RETIRED_RC_FIXTURE, opts.cwd, { recursive: true });
     const before = tree(opts.cwd);

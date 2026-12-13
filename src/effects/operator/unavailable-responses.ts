@@ -1,4 +1,3 @@
-import type { TestsUnavailableReason } from '../../core/operator/tests';
 import type { ArchitectureMapUnavailableV1 } from '../../core/operator/architecture-map';
 import type { ExecutionStateUnavailableReason } from '../../core/operator/execution-state';
 import type { TaskMessagesRefusal } from '../../core/operator/task-messages';
@@ -8,20 +7,6 @@ import { OPERATOR_DIAGNOSTIC_ACTION } from './http-helpers';
 
 export const OPERATOR_REGISTRY_ACTION = 'Run `rh fleet prune` to show the registry error.';
 export const OPERATOR_ADOPT_ACTION = 'Adopt the repository with `rh init`, then refresh the board.';
-
-export const TESTS_UNAVAILABLE: Readonly<Record<TestsUnavailableReason, { readonly status: number; readonly message: string; readonly next_action: string }>> = {
-  tests_pending: { status: 503, message: 'The test results are not collected yet.', next_action: 'Retry in a minute.' },
-  registry_unavailable: { status: 503, message: 'The repository registry is unreadable.', next_action: OPERATOR_REGISTRY_ACTION },
-  repository_not_found: { status: 404, message: 'No registered repository has this id.', next_action: OPERATOR_ADOPT_ACTION },
-  default_branch_unknown: { status: 503, message: 'GitHub has not named the default branch of this repository.', next_action: 'Check `gh auth status` and the GitHub remote, then wait for the next collection.' },
-  github_unavailable: { status: 503, message: 'GitHub did not answer the CI run or artifact query.', next_action: 'Check `gh auth status`, then wait for the next collection.' },
-  no_daily_run: { status: 503, message: 'The default branch has no completed daily CI run.', next_action: 'Wait for the scheduled CI run of the default branch.' },
-  artifacts_missing: { status: 503, message: 'The newest daily CI run has no JUnit and no test projection artifact.', next_action: 'Check that the daily CI job uploads junit-daily and test-projection.' },
-  artifacts_expired: { status: 503, message: 'The artifacts of the newest daily CI run have expired.', next_action: 'Wait for the next scheduled CI run.' },
-  artifact_too_large: { status: 503, message: 'A test artifact is larger than the collector reads.', next_action: 'Check the size of the junit-daily and test-projection artifacts.' },
-  artifact_download_failed: { status: 503, message: 'A test artifact could not be downloaded.', next_action: 'Check `gh auth status`, then wait for the next collection.' },
-  tests_invalid: { status: 503, message: 'The test results failed validation.', next_action: OPERATOR_DIAGNOSTIC_ACTION },
-};
 
 const ARCHITECTURE_MAP_RETRY = 'Wait for the next collection in 5 minutes.';
 export const ARCHITECTURE_MAP_UNAVAILABLE: Readonly<Record<ArchitectureMapUnavailableV1['reason'], { readonly status: number; readonly message: string; readonly next_action: string }>> = {

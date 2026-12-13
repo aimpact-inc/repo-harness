@@ -23,7 +23,7 @@ if [[ -z "${REPO_HARNESS_SYNC_DECLARED_PATHS_FILE+x}" ]]; then
       ;;
     *) export REPO_HARNESS_SYNC_SHELL="$BASH" ;;
   esac
-  exec bun "$RUNTIME_ROOT/scripts/skill-surface-select.ts" sync-installed-copies "$@"
+  exec bun "$RUNTIME_ROOT/src/cli/installer/installed-copy-cli.ts" sync-installed-copies "$@"
 fi
 [[ -f "$REPO_HARNESS_SYNC_DECLARED_PATHS_FILE" && -f "${REPO_HARNESS_SYNC_RETIRED_PATHS_FILE:-}" ]] || { echo "[sync-installed] gate path plan files are required" >&2; exit 1; }
 
@@ -178,7 +178,7 @@ create_symlink_or_explain() {
 managed_tree_hash() {
   local root="$1"
   local digest
-  if ! digest="$(bun "$SOURCE_ROOT/scripts/skill-surface-select.ts" managed-tree-hash "$root")" || [[ -z "$digest" ]]; then
+  if ! digest="$(bun "$SOURCE_ROOT/src/cli/installer/installed-copy-cli.ts" managed-tree-hash "$root")" || [[ -z "$digest" ]]; then
     echo "[sync-installed] managed-tree-hash failed for $root" >&2
     return 1
   fi
@@ -240,7 +240,7 @@ sync_copy() (
   copy_list="$(mktemp /tmp/repo-harness-copy-files.XXXXXX)"
   trap 'rm -f "$copy_list"' EXIT
   # Resolve and validate the file list before replacing an owned destination.
-  bun "$RUNTIME_ROOT/scripts/skill-surface-select.ts" installed-copy-files "$source" "$surface" \
+  bun "$RUNTIME_ROOT/src/cli/installer/installed-copy-cli.ts" installed-copy-files "$source" "$surface" \
     "$RUNTIME_ROOT/assets/workflow-contract.v1.json" > "$copy_list"
   remove_managed_dest "$dest"
   mkdir -p "$dest"

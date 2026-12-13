@@ -417,7 +417,7 @@ pi_ensure_harness_state_surface() {
   local mode="${2:-apply}"
 
   if [[ "$mode" != "apply" ]]; then
-    echo "[dry-run] ensure harness context/events/runs/worktrees/triage/planning in $target_dir"
+    echo "[dry-run] ensure harness context/events/runs/worktrees/planning in $target_dir"
     return 0
   fi
 
@@ -429,7 +429,6 @@ pi_ensure_harness_state_surface() {
     "$target_dir/.ai/harness/planning" \
     "$target_dir/.ai/harness/delegation" \
     "$target_dir/.ai/harness/worktrees" \
-    "$target_dir/.ai/harness/triage" \
     "$target_dir/docs/researches" \
     "$target_dir/docs/architecture/modules" \
     "$target_dir/docs/architecture/diagrams" \
@@ -442,62 +441,6 @@ pi_ensure_harness_state_surface() {
   [[ -f "$target_dir/.ai/harness/planning/.gitkeep" ]] || : > "$target_dir/.ai/harness/planning/.gitkeep"
   [[ -f "$target_dir/.ai/harness/worktrees/.gitkeep" ]] || : > "$target_dir/.ai/harness/worktrees/.gitkeep"
   [[ -f "$target_dir/.ai/harness/runs/.gitkeep" ]] || : > "$target_dir/.ai/harness/runs/.gitkeep"
-  [[ -f "$target_dir/.ai/harness/triage/.gitkeep" ]] || : > "$target_dir/.ai/harness/triage/.gitkeep"
   [[ -f "$target_dir/docs/architecture/modules/.gitkeep" ]] || : > "$target_dir/docs/architecture/modules/.gitkeep"
   [[ -f "$target_dir/docs/architecture/diagrams/.gitkeep" ]] || : > "$target_dir/docs/architecture/diagrams/.gitkeep"
-}
-
-pi_should_enable_factor_factory() {
-  local plan_type="${1:-$(pi_plan_type)}"
-  local explicit
-  explicit="$(pi_env_value "REPO_HARNESS_FACTOR_FACTORY" "0")"
-
-  case "$explicit" in
-    1|true|TRUE|yes|YES) return 0 ;;
-  esac
-
-  [[ "$plan_type" == "G" ]]
-}
-
-pi_install_factor_factory() {
-  local target_dir="$1"
-  local factor_assets_dir="$2"
-  local _scripts_source_dir="$3"
-  local mode="${4:-apply}"
-  local factors_dir="$target_dir/tasks/factors"
-  local cache_dir="$target_dir/.claude/.factor-cache/candidates"
-  local registry_template="$factor_assets_dir/factor-registry.template.json"
-  local hypothesis_template="$factor_assets_dir/factor-hypothesis.template.md"
-  local report_template="$factor_assets_dir/factor-backtest-report.template.md"
-
-  if [[ "$mode" != "apply" ]]; then
-    echo "[dry-run] install factor factory assets into $target_dir"
-    return 0
-  fi
-
-  mkdir -p "$factors_dir/promoted" "$cache_dir"
-  # The factor cache is a scaffold-only path, so it stays outside the init-managed block.
-  local gitignore="$target_dir/.gitignore"
-  touch "$gitignore"
-  if ! grep -Fxq ".claude/.factor-cache/" "$gitignore"; then
-    # A last line without a newline would join the rule.
-    [[ -s "$gitignore" && -n "$(tail -c 1 "$gitignore")" ]] && printf '\n' >> "$gitignore"
-    printf '%s\n' ".claude/.factor-cache/" >> "$gitignore"
-  fi
-
-  if [[ -f "$registry_template" ]]; then
-    cp "$registry_template" "$factors_dir/registry.json"
-  fi
-
-  if [[ -f "$hypothesis_template" ]]; then
-    mkdir -p "$target_dir/.claude/factor-factory"
-    cp "$hypothesis_template" "$target_dir/.claude/factor-factory/hypothesis.template.md"
-  fi
-
-  if [[ -f "$report_template" ]]; then
-    mkdir -p "$target_dir/.claude/factor-factory"
-    cp "$report_template" "$target_dir/.claude/factor-factory/backtest-report.template.md"
-  fi
-
-  return 0
 }

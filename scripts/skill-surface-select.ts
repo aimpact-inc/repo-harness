@@ -77,39 +77,8 @@ function loadCatalog(): SkillSurfaceCatalog {
   return resolution.catalog;
 }
 
-async function main(argv: readonly string[]): Promise<void> {
+function main(argv: readonly string[]): void {
   const [subcommand, ...rest] = argv;
-  if (subcommand === 'sync-installed-copies') {
-    if (rest.length) { console.error('skill-surface-select: retired sync arguments'); process.exit(2); }
-    const { syncInstalledSkillCopies } = await import('../src/cli/installer/skill-sync');
-    try {
-      const result = syncInstalledSkillCopies(process.env.REPO_HARNESS_SOURCE_ROOT ?? join(SCRIPT_DIR, '..'), process.env, process.env.REPO_HARNESS_RUNTIME_TRANSACTION, join(SCRIPT_DIR, 'sync-codex-installed-copies.sh'));
-      if (result.stdout) process.stdout.write(result.stdout);
-      if (result.stderr) process.stderr.write(result.stderr);
-    } catch (error) { fail((error as Error).message); }
-    return;
-  }
-  if (subcommand === "managed-tree-hash") {
-    // Single authority for installed-copy ownership hashes: the shell sync
-    // script's owner markers and the TS installer must hash identically.
-    const [root] = rest;
-    if (!root || rest.length !== 1) fail("managed-tree-hash requires exactly one <root> argument");
-    const { hashManagedTree } = await import("../src/effects/managed-tree");
-    console.log(hashManagedTree(root));
-    return;
-  }
-  if (subcommand === "installed-copy-files") {
-    const [root, surface, contractPath] = rest;
-    if (!root || !contractPath || rest.length !== 3 || (surface !== 'canonical-skill' && surface !== 'command-facade')) {
-      fail("installed-copy-files requires <root> <canonical-skill|command-facade> <contract>");
-    }
-    const { installedCopyTreeOptions, managedTreeEntries } = await import("../src/effects/managed-tree");
-    const contract = JSON.parse(readFileSync(contractPath, 'utf8'));
-    for (const entry of managedTreeEntries(root, installedCopyTreeOptions(surface, contract))) {
-      process.stdout.write(`${entry.path}\0`);
-    }
-    return;
-  }
   const selection = parseSelection(rest);
   const profile = parseProfile(rest);
   const catalog = loadCatalog();
@@ -180,7 +149,7 @@ async function main(argv: readonly string[]): Promise<void> {
     for (const name of placements.codex) console.log(`codex ${name}`);
     return;
   }
-  fail(`unknown or missing subcommand "${subcommand ?? ""}"; expected audience-sources|facades|selection-projection|facade-sources|external-skills|host-placements|managed-tree-hash|sync-installed-copies`);
+  fail(`unknown or missing subcommand "${subcommand ?? ""}"; expected audience-sources|facades|selection-projection|facade-sources|external-skills|host-placements`);
 }
 
-await main(process.argv.slice(2));
+main(process.argv.slice(2));

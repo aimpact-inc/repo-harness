@@ -26,18 +26,14 @@ const BUN_BIN_DIR = dirname(process.execPath);
 const ALL_PLUGINS = PLUGIN_IDS.join(",");
 
 /**
- * The facade selection now resolves `$SOURCE_ROOT/scripts/skill-surface-select.ts`
- * eagerly (see scripts/sync-codex-installed-copies.sh), which imports
- * src/core/skill-surface/catalog.ts and reads
- * assets/skill-commands/manifest.json, all resolved relative to SOURCE_ROOT;
- * its managed-tree-hash subcommand also loads src/effects/managed-tree.ts, so the
- * whole src/ tree is seeded.
- * Every fixture `source` tree in this file is a synthetic, sparse package
- * layout (by design, to exercise sync mechanics in isolation), so each one
- * needs a real copy of these three so the adapter can actually run. The real
- * manifest.json is used as-is: it is a static declarative file decoupled
- * from which facade directories a given fixture happens to physically ship,
- * so copying it does not change what any test asserts.
+ * Facade selection resolves `$SOURCE_ROOT/scripts/skill-surface-select.ts`
+ * eagerly (importing `src/core/skill-surface/catalog.ts` and reading
+ * `assets/skill-commands/manifest.json`), and `managed-tree-hash` runs
+ * `$SOURCE_ROOT/src/cli/installer/installed-copy-cli.ts` (importing
+ * `src/effects/managed-tree.ts`), so the whole `src/` tree is seeded.
+ * Synthetic fixture `source` trees copy these alongside the static
+ * `manifest.json` so the adapters run without altering which facade
+ * directories a fixture physically ships.
  */
 function seedSkillSurfaceRuntime(source: string): void {
   mkdirSync(join(source, "scripts"), { recursive: true });
@@ -1107,7 +1103,7 @@ root="$1"
 `;
       const old = spawnSync("bash", ["-c", legacy, "legacy", tree], { encoding: "utf-8" });
       expect(old.status).toBe(0);
-      const current = spawnSync("bun", [join(ROOT, "scripts", "skill-surface-select.ts"), "managed-tree-hash", tree], {
+      const current = spawnSync("bun", [join(ROOT, "src", "cli", "installer", "installed-copy-cli.ts"), "managed-tree-hash", tree], {
         encoding: "utf-8",
       });
       expect(current.status).toBe(0);
