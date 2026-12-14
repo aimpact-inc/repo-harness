@@ -118,7 +118,7 @@
     "typescript": "^7.0.2"
   },
   "dependencies": {
-    "@botiverse/oar": "0.147.0",
+    "@botiverse/oar": "0.153.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "archctx": "0.21.3",
     "archctx-contracts": "0.21.3",

@@ -178,9 +178,7 @@ function EnvironmentChatTestRoot() {
     () => true,
     AGENTS,
   );
-  const chat = createEnvironmentChat(ports, () =>
-    environmentChatRuntimes(agentsForm.base()?.enabled ?? null),
-  );
+  const chat = createEnvironmentChat(ports, () => environmentChatRuntimes(agentsForm));
 
   const last = () => {
     const list = posts();

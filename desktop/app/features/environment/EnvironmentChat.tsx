@@ -1,7 +1,6 @@
 import { Scroll, Text, View } from "nsh";
 import {
   ENVIRONMENT_CHAT_TEXT_MAX_CHARS,
-  type EnvironmentChatRuntimeId,
   type EnvironmentChatToolV1,
   type EnvironmentChatTurnState,
   type EnvironmentChatTurnV1,
@@ -15,6 +14,8 @@ import {
   Badge,
   Button,
   Card,
+  DropdownMenu,
+  DropdownMenuItem,
   Icon,
   InputGroup,
   InputGroupAddon,
@@ -25,20 +26,15 @@ import {
   SheetHeader,
   SheetTitle,
   Spinner,
-  Toggle,
-  ToggleGroup,
   type BadgeVariant,
 } from "../../ui";
 import {
   environmentChatTextTooLongForSend,
   RECHECK_BADGE,
+  runtimeName,
   type EnvironmentChatController,
   type EnvironmentChatViewRead,
 } from "./environment-chat-api";
-
-const RUNTIME_LABEL: Readonly<Record<EnvironmentChatRuntimeId, OperatorMessageKey>> = {
-  claude: "setup.host.claude",
-};
 
 const TURN_BADGE: Readonly<Record<EnvironmentChatTurnState, BadgeVariant>> = {
   running: "info",
@@ -146,6 +142,12 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
     const read = chat.view();
     return read?.state === "ok" ? read.view : null;
   };
+  /** The runtime of the open session, else the one that the next Send opens. */
+  const current = () => view()?.runtime ?? chat.runtime();
+  const currentName = () => {
+    const id = current();
+    return id === null ? t("environment.chat.runtime") : runtimeName(id);
+  };
   const running = () => view()?.active_turn != null;
   const tooLong = () => environmentChatTextTooLongForSend(chat.draft());
   const canSend = () =>
@@ -177,44 +179,52 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
       </SheetHeader>
 
       <SheetContent>
-        <If
-          when={chat.runtimes().length > 0}
-          else={
-            <Alert variant="warning">
-              <AlertTitle>{t("environment.chat.noRuntime")}</AlertTitle>
-            </Alert>
-          }
-        >
-          <View class="flex-row items-center justify-between gap-2">
-            <ToggleGroup testID="environment-chat-runtimes">
-              <Each of={chat.runtimes()} key={(id) => id}>
-                {(id) => (
-                  <Toggle
-                    testID={`environment-chat-runtime-${id()}`}
-                    size="sm"
-                    variant="outline"
-                    pressed={chat.runtime() === id()}
-                    disabled={chat.sessionId() !== null}
-                    accessibilityLabel={`${t("environment.chat.runtime")} ${t(RUNTIME_LABEL[id()])}`}
-                    onPressedChange={() => chat.setRuntime(id())}
-                  >
-                    {t(RUNTIME_LABEL[id()])}
-                  </Toggle>
-                )}
-              </Each>
-            </ToggleGroup>
-            <If when={chat.sessionId() !== null}>
+        <View class="flex-row items-center justify-between gap-2">
+          <DropdownMenu
+            align="start"
+            trigger={
               <Button
-                testID="environment-chat-restart"
+                testID="environment-chat-runtime"
                 size="sm"
-                variant="ghost"
-                disabled={chat.sending() || running()}
-                onPress={() => chat.restart()}
+                variant="outline"
+                disabled={chat.sessionId() !== null}
+                accessibilityLabel={`${t("environment.chat.runtime")} ${currentName()}`}
               >
-                {t("environment.chat.restart")}
+                {currentName()}
+                <Icon name="chevron-down" class="text-muted-foreground" />
               </Button>
-            </If>
-          </View>
+            }
+          >
+            <Each of={chat.runtimes()} key={(choice) => choice.id}>
+              {(choice) => (
+                <DropdownMenuItem
+                  testID={`environment-chat-runtime-${choice().id}`}
+                  disabled={choice().blocked !== null}
+                  description={choice().blocked === null ? undefined : t(`environment.chat.blocked.${choice().blocked!}`)}
+                  trailingIcon={choice().id === current() ? "check" : undefined}
+                  onSelect={() => chat.setRuntime(choice().id)}
+                >
+                  {runtimeName(choice().id)}
+                </DropdownMenuItem>
+              )}
+            </Each>
+          </DropdownMenu>
+          <If when={chat.sessionId() !== null}>
+            <Button
+              testID="environment-chat-restart"
+              size="sm"
+              variant="ghost"
+              disabled={chat.sending() || running()}
+              onPress={() => chat.restart()}
+            >
+              {t("environment.chat.restart")}
+            </Button>
+          </If>
+        </View>
+        <If when={current() === null}>
+          <Alert variant="warning">
+            <AlertTitle>{t("environment.chat.noRuntime")}</AlertTitle>
+          </Alert>
         </If>
 
         <Scroll class="flex-1" contentClass="gap-4 py-2">
