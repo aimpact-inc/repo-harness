@@ -19,6 +19,7 @@ source:
     - src/core/worktree-location.mjs
     - src/core/worktree-location.d.mts
     - src/cli/commands/state.ts
+    - src/cli/commands/project-profile.ts
   entrypoints:
     - id: entrypoint.workflow-state.primary
       path: src/effects/state/resolve-effective-state.ts
@@ -62,6 +63,14 @@ source:
             - id: sink.workflow-state.policy-decode
               path: src/core/workflow/policy-schema.ts
               symbol: decodeWorkflowPolicy
+    - id: entrypoint.workflow-state.policy-update
+      path: src/effects/state/policy-update.ts
+      symbols:
+        - name: updatePolicy
+          sinks:
+            - id: sink.workflow-state.policy-ledger-write
+              path: src/effects/fs-transaction.ts
+              symbol: applyAdoptionPlan
 extensions:
   harnessTier: core
   contractFiles:

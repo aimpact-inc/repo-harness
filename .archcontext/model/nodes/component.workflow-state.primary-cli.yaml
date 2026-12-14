@@ -11,3 +11,4 @@ responsibilities:
 source:
   include:
     - src/cli/commands/state.ts
+    - src/cli/commands/project-profile.ts

@@ -126,6 +126,20 @@ required Herdr skill or the architecture projection preference is missing, init
 reports a skipped step that names `rh update`. repo-harness supplies tools and evidence; the Bot
 decides what to schedule.
 
+Init does not ask who uses the product. Before the first change that affects
+existing users, the agent asks the user. `rh project-profile set --users <value>`
+saves the answer in `.ai/harness/policy.json#project_profile`, and
+`rh project-profile show` prints its rule:
+
+| Value | Who uses the product | How a change treats them |
+|---|---|---|
+| `none` | Nobody yet | Replace directly; discard only development and test data |
+| `seed` | A few early users that you can contact one by one | Replace directly; give the manual recovery step in the PR |
+| `production` | Paying users, more users than you can contact, or other systems | Replace directly with a one-time data migration and release notes |
+
+After 90 days the agent asks again whether `none` or `seed` still applies.
+Set the same value again to confirm it.
+
 Apply ends with `=== Migration Report ===`, naming where generated hook behavior
 comes from, the user-level `~/.claude/settings.json` and `~/.codex/hooks.json`
 adapter target, the repo-local surfaces created or refreshed, and an

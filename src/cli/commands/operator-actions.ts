@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderPassResult } from '../../effects/operator/diagram-readback';
 import { fileURLToPath } from 'node:url';
-import { hostConfigurationRoot, assertConfigurationPath } from '../installer/configuration-ownership';
+import { hostConfigurationRoot } from '../installer/configuration-ownership';
 import { globalRuntimeContextHosts, inspectGlobalContext, parseReportLanguageFlag, preflightGlobalContextRefresh, setReportingLanguage, type GlobalContextHost } from '../installer/global-context';
 import { readRecordedInstallState } from '../../effects/host-config/install-state';
 import { recordedAntigravityRules } from '../installer/targets/antigravity';
@@ -119,7 +119,6 @@ export function createOperatorLanguageSettings(
       return withOperatorRuntimeLock(env, 'Wait for rh update or install to finish, then save again.',
         () => setReportingLanguage(home, sourceRoot, reportingHosts(), preset));
     },
-    assertPolicyPath: assertConfigurationPath,
   };
 }
 

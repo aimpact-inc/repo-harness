@@ -1896,12 +1896,13 @@
             "GEMINI.md": "assets/templates/root-context.md"
           },
           "fingerprints": {
-            "CLAUDE.md": "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def",
-            "AGENTS.md": "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def",
-            "GEMINI.md": "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def"
+            "CLAUDE.md": "sha256:70bdd4aca1ed69e9cf2c58b63dffe4ccdff33060e17f82ba7d68bb63750360f5",
+            "AGENTS.md": "sha256:70bdd4aca1ed69e9cf2c58b63dffe4ccdff33060e17f82ba7d68bb63750360f5",
+            "GEMINI.md": "sha256:70bdd4aca1ed69e9cf2c58b63dffe4ccdff33060e17f82ba7d68bb63750360f5"
           },
           "historicalFingerprints": {
             "CLAUDE.md": [
+              "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def",
               "sha256:956b22a5a55e517e0253b636d3a4c542b03ccbe2a3ce40c3beea573ef03204db",
               "sha256:d0a9dbfe744eeb5907a729a5bffc20e7605144e62804641febf3c7d9c82fbf04",
               "sha256:0885ee7d538eab0e71defb0f49e02c3f15ef40c81135ea5208b8d08f8c482440",
@@ -1917,6 +1918,7 @@
               "sha256:4407fea0a22796e60014fa0b84db90f9e9945a118f685d7b8a8163ada8847a27"
             ],
             "AGENTS.md": [
+              "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def",
               "sha256:956b22a5a55e517e0253b636d3a4c542b03ccbe2a3ce40c3beea573ef03204db",
               "sha256:d0a9dbfe744eeb5907a729a5bffc20e7605144e62804641febf3c7d9c82fbf04",
               "sha256:0885ee7d538eab0e71defb0f49e02c3f15ef40c81135ea5208b8d08f8c482440",
@@ -1932,6 +1934,7 @@
               "sha256:4407fea0a22796e60014fa0b84db90f9e9945a118f685d7b8a8163ada8847a27"
             ],
             "GEMINI.md": [
+              "sha256:95b15276f64f705978727026fc5e2a08833a58026994d7ed33bdc28e6ff58def",
               "sha256:6652a50dd91c13e657e34808413cbd9ef58da76fe62191a83fdadb22f220f9db",
               "sha256:4407fea0a22796e60014fa0b84db90f9e9945a118f685d7b8a8163ada8847a27"
             ]

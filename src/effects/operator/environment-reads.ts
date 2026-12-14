@@ -72,7 +72,7 @@ export function createEnvironmentRead(
       if (rejectQuery(read, 'Language settings accept no query selectors.')) return true;
       try {
         sendJson(response, 200, documentationLanguage === null ? requireLanguageSettings(options.language_settings).readReportingLanguage()
-          : readDocumentationLanguage(documentationLanguage[1]!, options.env, options.language_settings), headOnly);
+          : readDocumentationLanguage(documentationLanguage[1]!, options.env), headOnly);
       } catch (error) {
         if (!(error instanceof OperatorWriteRefusal)) throw error;
         sendRefusal(request, response, error.status, errorBody(error.code, error.message, error.next_action), headOnly);
