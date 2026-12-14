@@ -1106,8 +1106,13 @@ describe("Environment chat headless UI", () => {
     expect(app.texts()).toContain(`draft:${prefill}`);
     expect(app.shows("id:environment-chat-repair")).toBe(true);
     expect(app.texts()).toContain("posts:0");
-    expect(app.shows("id:environment-chat-runtime-claude")).toBe(true);
     expect(app.shows("id:environment-chat-runtime-codex")).toBe(false);
+    await app.press("id:environment-chat-runtime");
+    await app.waitFor("id:environment-chat-runtime-codex");
+    expect(app.accessibility("id:environment-chat-runtime-claude")?.disabled ?? false).toBe(false);
+    expect(app.accessibility("id:environment-chat-runtime-codex")?.disabled).toBe(true);
+    expect(app.texts()).toContain(translate("en", "environment.chat.blocked.not_restrictable"));
+    await app.press("id:environment-chat-runtime-claude");
     expect(app.shows("id:environment-chat-abort")).toBe(false);
 
     await app.press("id:environment-chat-send");

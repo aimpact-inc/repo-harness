@@ -186,7 +186,7 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
     props.chat ??
     createEnvironmentChat(
       environmentChatPorts(() => props.origin),
-      () => environmentChatRuntimes(agentsForm.base()?.enabled ?? null),
+      () => environmentChatRuntimes(agentsForm),
       props.chatOpen,
     );
   if (!props.chat) cleanup(() => chat.dispose());
