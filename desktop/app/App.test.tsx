@@ -383,6 +383,10 @@ describe("NSH desktop shell rendering", () => {
     }
     await app.press("id:nav-item-environment");
     expect(app.shows("id:environment-page")).toBe(true);
+    await app.press("id:environment-chat-open");
+    expect(app.shows("id:environment-chat-input")).toBe(true);
+    await app.press("id:environment-chat-open");
+    expect(app.shows("id:environment-chat-input")).toBe(false);
     // The title bar keeps the breadcrumb in order: the repository switch, then the page name, left of the runtime
     // status. The frames go into the message, so that a failure shows where each part of the title bar went.
     const frames = {
@@ -910,27 +914,33 @@ describe("Batch 3B pure helpers", () => {
 });
 
 describe("Batch 3B workspaces headless UI", () => {
-  test("EnvironmentPage shows the setup wait only in its setup blocks, then every block's content", async () => {
-    const app = await open("./test-entries/Batch3BEntry.tsx");
+  test("EnvironmentPage shows one tab at a time and the setup wait only in the tabs that read the setup", async () => {
+    const app = await open("./test-entries/Batch3BEntry.tsx", { width: 920, height: 620 });
+    const tabs = ["runtime", "seats", "skills-hooks", "mcp-notify", "repository"];
+    const wait = "Reading configuration (about 20 s)";
     expect(app.shows("id:environment-page")).toBe(true);
     expect(app.texts()).toContain(translate("en", "nav.environment"));
-    for (const block of ["runtime", "seats", "skills-hooks", "mcp-notify", "repository", "reclaimable-space"]) {
-      expect(app.shows(`id:environment-block-${block}`)).toBe(true);
+    expect(app.shows("id:environment-block-runtime")).toBe(true);
+    for (const tab of tabs) {
+      await app.press(`id:environment-tab-${tab}`);
+      expect(tabs.filter((id) => app.shows(`id:environment-block-${id}`))).toEqual([tab]);
+      expect(app.texts().includes(wait)).toBe(tab === "runtime" || tab === "skills-hooks");
     }
+    expect(app.texts()).toContain(translate("en", "language.report.title"));
     expect(app.texts()).toContain(translate("en", "environment.reclaimableSpace"));
     expect(app.texts()).toContain("rh worktrees list");
-    expect(app.texts()).toContain("Reading configuration (about 20 s)");
-    expect(app.shows("id:seats-section")).toBe(true);
-    expect(app.shows("id:bot-access-section")).toBe(true);
-    expect(app.texts()).toContain(translate("en", "language.report.title"));
 
     await app.press("id:toggle-setup-state");
-    expect(app.texts()).not.toContain("Reading configuration (about 20 s)");
+    await app.press("id:environment-tab-runtime");
+    expect(app.texts()).not.toContain(wait);
     expect(app.texts()).toContain("Skill projection link drift");
-    expect(app.texts()).toContain(translate("en", "language.report.title"));
+
+    await app.press("id:environment-tab-seats");
     expect(app.shows("id:seats-section")).toBe(true);
     expect(app.shows("id:quota-refresh-btn")).toBe(true);
 
+    await app.press("id:environment-tab-skills-hooks");
+    expect(app.texts()).not.toContain(wait);
     expect(app.texts()).toContain("think");
     for (const skill of TOOL_CATALOG.tools.filter((entry) => entry.kind === "skill")) {
       expect(app.shows(`id:tool-row-${skill.id}`)).toBe(true);
@@ -938,13 +948,15 @@ describe("Batch 3B workspaces headless UI", () => {
     }
     expect(app.texts()).toContain("session-start-context");
 
+    await app.press("id:environment-tab-mcp-notify");
+    expect(app.shows("id:bot-access-section")).toBe(true);
     expect(app.texts().join(" ")).toContain("Dot");
     expect(app.texts()).toContain("architecture.map");
   });
 
   test("EnvironmentPage holds the documentation language of the current repository and the stale registrations", async () => {
-    const app = await open("./test-entries/Batch3BEntry.tsx");
-    expect(app.shows("id:environment-block-repository")).toBe(true);
+    const app = await open("./test-entries/Batch3BEntry.tsx", { width: 920, height: 620 });
+    await app.press("id:environment-tab-repository");
     expect(app.shows("id:documentation-language-card")).toBe(true);
     expect(app.shows("id:documentation-language")).toBe(true);
     expect(app.texts()).toContain(translate("en", "language.docs.title"));
@@ -961,14 +973,16 @@ describe("Batch 3B workspaces headless UI", () => {
   });
 
   test("EnvironmentPage keeps every write control: agents, seats, seat overrides and report language", async () => {
-    const app = await open("./test-entries/Batch3BEntry.tsx");
+    const app = await open("./test-entries/Batch3BEntry.tsx", { width: 920, height: 620 });
     await app.press("id:toggle-setup-state");
     expect(app.shows("id:environment-page")).toBe(true);
 
     expect(app.shows("id:save-agents-settings")).toBe(true);
+    await app.press("id:environment-tab-seats");
     expect(app.shows("id:save-seats-settings")).toBe(true);
     expect(app.texts()).toContain(translate("en", "seats.override.change"));
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
+    await app.press("id:environment-tab-repository");
     for (const preset of ["language.option.follow", "language.option.zh-CN", "language.option.en"] as const) {
       expect(app.texts()).toContain(translate("en", preset));
     }
@@ -1080,7 +1094,7 @@ describe("Environment chat headless UI", () => {
   ].join(" | ");
 
   test("Ask agent to fix fills the input and sends nothing until Send; Send posts repair_prefill with the action_id", async () => {
-    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
     expect(app.shows("id:environment-chat-open")).toBe(true);
     expect(app.shows("id:check-repair-status.adapter.claude")).toBe(true);
     expect(app.shows("id:check-repair-doctor.skill-projection")).toBe(false);
@@ -1107,7 +1121,7 @@ describe("Environment chat headless UI", () => {
   });
 
   test("Abort ends the turn, the check shows Still not fixed, and a refused Send keeps the message without sending it again", async () => {
-    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
     await app.press("id:check-repair-status.adapter.claude");
     await app.press("id:environment-chat-send");
     await app.waitFor("id:environment-chat-abort");
@@ -1133,7 +1147,7 @@ describe("Environment chat headless UI", () => {
 
 describe("Environment chat polling", () => {
   test("a read that cannot reach the server keeps the running transcript and its Abort button, and polling resumes", async () => {
-    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
     await app.press("id:check-repair-status.adapter.claude");
     await app.press("id:environment-chat-send");
     await app.waitFor("id:environment-chat-abort");

@@ -54,7 +54,7 @@ export const en = {
   'environment.runtime': 'Runtime',
   'environment.skillsHooks': 'Skills and hooks',
   'environment.mcpNotify': 'MCP and notifications',
-  'environment.repository': 'Repository settings',
+  'environment.repository': 'Repository',
   'environment.reclaimableSpace': 'Reclaimable space',
 
   'nav.architecture': 'Architecture',

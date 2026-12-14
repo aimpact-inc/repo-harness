@@ -15,14 +15,16 @@ import {
   Badge,
   Button,
   Card,
-  Sheet,
+  Icon,
+  InputGroup,
+  InputGroupAddon,
+  InputGroupTextarea,
   SheetContent,
   SheetDescription,
   SheetFooter,
   SheetHeader,
   SheetTitle,
   Spinner,
-  Textarea,
   Toggle,
   ToggleGroup,
   type BadgeVariant,
@@ -132,8 +134,9 @@ export interface EnvironmentChatProps {
 }
 
 /**
- * The environment chat drawer (G40) on the right of the Environment page. A
- * prefill only fills the input; Send is the one write, and Abort ends the
+ * The environment chat panel (G40) on the right of the Environment page. It
+ * takes its own column in a wide window and covers the page's right side in a
+ * narrow one; the page stays in use. A prefill only fills the input; Send is the one write, and Abort ends the
  * running turn. The transcript shows each turn's prompt, reply, rh tool
  * categories, the `~` files that it wrote and the recheck.
  */
@@ -153,14 +156,21 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
     (chat.sessionId() !== null || chat.runtime() !== null);
 
   return (
-    <Sheet
+    <View
       testID="environment-chat"
-      open={chat.open()}
-      onOpenChange={(next) => chat.setOpen(next)}
-      side="right"
-      accessibilityLabel={t("environment.chat.title")}
-      class="w-96"
+      class="absolute inset-y-0 right-0 w-96 border-l border-border bg-background shadow-lg xl:relative xl:shrink-0 xl:shadow-none"
     >
+      <View class="absolute right-3 top-3 z-10">
+        <Button
+          testID="environment-chat-close"
+          variant="ghost"
+          size="icon-sm"
+          accessibilityLabel={t("ui.close")}
+          onPress={() => chat.setOpen(false)}
+        >
+          <Icon name="x" class="text-muted-foreground" />
+        </Button>
+      </View>
       <SheetHeader>
         <SheetTitle>{t("environment.chat.title")}</SheetTitle>
         <SheetDescription>{t("environment.chat.description")}</SheetDescription>
@@ -260,38 +270,41 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
             </Badge>
           )}
         </If>
-        <Textarea
-          testID="environment-chat-input"
-          value={chat.draft()}
-          placeholder={t("environment.chat.field")}
-          accessibilityLabel={t("environment.chat.field")}
-          disabled={chat.sending()}
-          invalid={tooLong()}
-          class="min-h-32"
-          onChange={(e) => chat.setDraft(e.value)}
-        />
+        <InputGroup invalid={tooLong()} disabled={chat.sending()}>
+          <InputGroupTextarea
+            testID="environment-chat-input"
+            value={chat.draft()}
+            autoFocus
+            placeholder={t("environment.chat.field")}
+            accessibilityLabel={t("environment.chat.field")}
+            disabled={chat.sending()}
+            invalid={tooLong()}
+            class="min-h-24"
+            onChange={(e) => chat.setDraft(e.value)}
+          />
+          <InputGroupAddon align="block-end" class="justify-end">
+            <If when={running()}>
+              <Button
+                testID="environment-chat-abort"
+                size="sm"
+                variant="outline"
+                disabled={chat.aborting()}
+                onPress={() => chat.abort()}
+              >
+                {t(chat.aborting() ? "environment.chat.aborting" : "environment.chat.abort")}
+              </Button>
+            </If>
+            <Button testID="environment-chat-send" size="sm" disabled={!canSend()} onPress={() => chat.send()}>
+              {t(chat.sending() ? "environment.chat.sending" : "environment.chat.send")}
+            </Button>
+          </InputGroupAddon>
+        </InputGroup>
         <If when={tooLong()}>
           <Text class="text-xs text-danger-text">
             {t("environment.chat.tooLong", { max: ENVIRONMENT_CHAT_TEXT_MAX_CHARS })}
           </Text>
         </If>
-        <View class="flex-row justify-end gap-2">
-          <If when={running()}>
-            <Button
-              testID="environment-chat-abort"
-              size="sm"
-              variant="outline"
-              disabled={chat.aborting()}
-              onPress={() => chat.abort()}
-            >
-              {t(chat.aborting() ? "environment.chat.aborting" : "environment.chat.abort")}
-            </Button>
-          </If>
-          <Button testID="environment-chat-send" size="sm" disabled={!canSend()} onPress={() => chat.send()}>
-            {t(chat.sending() ? "environment.chat.sending" : "environment.chat.send")}
-          </Button>
-        </View>
       </SheetFooter>
-    </Sheet>
+    </View>
   );
 }

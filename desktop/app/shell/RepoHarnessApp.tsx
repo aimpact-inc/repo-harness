@@ -30,6 +30,7 @@ export interface AppControllerProps {
 export function RepoHarnessApp(props: AppControllerProps = {}) {
   const store = createOperatorStore();
   const rail = createRailCollapseController();
+  const chatOpen = signal(false);
   const hostStatus = signal<HostStatus>(
     props.statusOverride ?? OperatorHost.status(),
   );
@@ -180,7 +181,13 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
             }
           >
             <View testID="console-shell" class="flex-1 flex-col bg-background">
-              <OperatorHeader store={store} rail={rail} origin={origin()} onRefresh={refreshData} />
+              <OperatorHeader
+                store={store}
+                rail={rail}
+                origin={origin()}
+                onRefresh={refreshData}
+                chatOpen={chatOpen}
+              />
               <View class="flex-1 flex-row min-h-0">
                 <NavRail store={store} rail={rail} version={version()} />
                 <WorkspaceHost
@@ -188,6 +195,7 @@ export function RepoHarnessApp(props: AppControllerProps = {}) {
                   origin={origin()}
                   onChooseEditor={handleChooseEditor}
                   onRefresh={refreshData}
+                  chatOpen={chatOpen}
                 />
               </View>
             </View>

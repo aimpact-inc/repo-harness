@@ -139,7 +139,7 @@ saves the answer in `.ai/harness/policy.json#project_profile`, and
 
 After 90 days the agent asks again whether `none` or `seed` still applies.
 Set the same value again to confirm it. The desktop app has the same setting on
-the Environment page, under the repository settings.
+the Repository tab of the Environment page.
 
 Apply ends with `=== Migration Report ===`, naming where generated hook behavior
 comes from, the user-level `~/.claude/settings.json` and `~/.codex/hooks.json`
