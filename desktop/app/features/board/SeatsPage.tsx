@@ -112,10 +112,6 @@ export const ARGV: Readonly<Record<FormSeatId, string>> = {
   worker: "rh seats argv worker --repository-id <repository-id> --parent <n> --issue <n>",
 };
 
-const LAYOUT: readonly (readonly FormSeatId[])[] = [
-  ["orchestrator", "advisor", "worker"],
-  ["worker", "worker", "worker"],
-];
 const CLAUDE_FAMILIES = Object.keys(MODEL_FAMILY_LABELS);
 
 const LIMIT_BADGE: Readonly<Record<SeatLimitLevel, BadgeVariant>> = {
@@ -1178,36 +1174,6 @@ export function SeatsSection(props: SeatsSectionProps) {
         {(settings) => (
           <View class="gap-5">
             <Text class="text-sm text-muted-foreground">{t("seats.lead")}</Text>
-
-            <View class="gap-2.5">
-              <View class="flex-row flex-wrap items-center gap-2">
-                <Text class="text-base font-semibold text-strong">
-                  {t("seats.layout.title")}
-                </Text>
-                <Text class="text-xs text-muted-foreground">{t("seats.layout.hint")}</Text>
-              </View>
-              <View class="flex-row flex-wrap gap-3">
-                {LAYOUT.map((panes, tabIdx) => (
-                  <Card size="xs" class="flex-1 min-w-72">
-                    <Text class="font-mono text-xs text-muted-foreground">
-                      {t("seats.layout.tab", { n: tabIdx + 1 })}
-                    </Text>
-                    <View class="flex-row gap-1.5">
-                      {panes.map((id) => (
-                        <Button
-                          variant="outline"
-                          selected={id === selectedSeat()}
-                          class="flex-1"
-                          onPress={() => selectedSeat.set(id)}
-                        >
-                          {t(`seats.${id}.short`)}
-                        </Button>
-                      ))}
-                    </View>
-                  </Card>
-                ))}
-              </View>
-            </View>
 
             <Card class="gap-0 p-0 overflow-hidden">
               <CardHeader class="px-4 py-3">
