@@ -207,12 +207,12 @@ export function repositoryRestorePlan(env: NodeJS.ProcessEnv, repository: HostCo
   const refused: { path: string; reason: string }[] = [];
   for (const key of keys) {
     const entry = planPathRevertEntry(paths, key, records[key]!);
-    const reason = repositoryTargetRefusal(repository.worktree, key) ?? (entry.action === 'restored' ? stagingRefusal(repository.worktree, key) : null);
+    const reason = repositoryTargetRefusal(repository.worktree, key) ?? (entry.action === 'restored' || entry.action === 'text_removed' ? stagingRefusal(repository.worktree, key) : null);
     if (reason !== null) refused.push({ path: key, reason });
     else entries.push(entry);
   }
   // The revert's own rule: a created directory goes only with an entry inside it.
-  const dropped = entries.filter((entry) => entry.action !== 'kept_edited').map((entry) => pathRecordEntry(entry.path, records[entry.path]!));
+  const dropped = entries.filter((entry) => entry.action !== 'kept_edited' && entry.action !== 'text_removed').map((entry) => pathRecordEntry(entry.path, records[entry.path]!));
   const directories = ledger.directories.filter((directory) => dropped.some((entry) => isPathInside(directory, entry)));
   return { entries, refused, directories };
 }

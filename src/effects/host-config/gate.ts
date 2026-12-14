@@ -10,6 +10,7 @@ import { ensureSelfIgnoringDirectory } from '../self-ignoring-directory';
 import { planFile, type FilePlan, type PlannedFragment } from '../../core/host-config/plan';
 import { fileFormatOf, fragmentFormat, type FragmentFormat } from '../../core/host-config/registry';
 import { isMarkedBlockSelector } from '../../core/host-config/marked-block';
+import { isSharedTextFile, withoutWrittenText } from '../../core/host-config/shared-text';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
 import {
   HOST_CONFIG_LEDGER_PROTOCOL,
@@ -1388,6 +1389,24 @@ export function recoverRetiredPathWrites(paths: HostConfigPaths, keys: ReadonlyM
   }
 }
 
+/**
+ * A repository file that rh and the user both write, with user text added to
+ * every line that rh wrote: the observed bytes and the text without rh's
+ * lines. Null in any other case, also when the vault has no copy of what rh
+ * wrote (a record of an earlier release); the file then stays whole.
+ */
+function sharedTextRemainder(paths: HostConfigPaths, key: string, record: PathRecord): { readonly current: Sha256; readonly text: string } | null {
+  if (record.host !== 'repository' || !isSharedTextFile(basename(key)) || record.committed.type !== 'file') return null;
+  if (!lstatSync(vaultPath(paths, record.committed.sha256), { throwIfNoEntry: false })) return null;
+  const entry = observePathEntry(key);
+  if (entry?.type !== 'file') return null;
+  const bytes = readFileSync(key);
+  if (sha256Prefixed(bytes) !== entry.sha256) return null;
+  const before = record.backup ? readVault(paths, record.backup).toString('utf8') : '';
+  const text = withoutWrittenText(before, readVault(paths, record.committed.sha256).toString('utf8'), bytes.toString('utf8'));
+  return text === null ? null : { current: entry.sha256, text };
+}
+
 /** Describe a whole-path revert, including the proof and recovery copy when the file stays. */
 export function planPathRevertEntry(paths: HostConfigPaths, key: string, record: PathRecord, retire = false): HostConfigRevertEntry {
   const vault = record.backup ? vaultPath(paths, record.backup) : undefined;
@@ -1401,6 +1420,7 @@ export function planPathRevertEntry(paths: HostConfigPaths, key: string, record:
     return { path: key, action: 'kept_edited', code: 'host_config_entry_absent', vault };
   }
   if (action !== 'kept_edited') return { path: key, action };
+  if (sharedTextRemainder(paths, key, record) !== null) return { path: key, action: 'text_removed' };
   const proof = pathRecordProof(key, record);
   const entry: HostConfigRevertEntry = { path: key, action, ...(vault && { vault }) };
   if (proof === 'replaced') return { ...entry, code: 'host_config_entry_replaced' };
@@ -1559,7 +1579,7 @@ function revertWholePaths(paths: HostConfigPaths, only: readonly string[], optio
     const releaseEdited = options.retire && action === 'kept_edited' && record.kind === 'created';
     if (action === 'kept_edited' && !releaseEdited) continue;
     const entry = pathRecordEntry(key, record);
-    if (!releaseEdited) dropped.push(entry);
+    if (!releaseEdited && action !== 'text_removed') dropped.push(entry);
     const commit = (state: HostConfigLedger): HostConfigLedger => {
       const { [key]: _gone, ...records } = state.paths;
       return { ...state, paths: records, retired: retire(state.retired, record.backup ? [record.backup] : []) };
@@ -1578,6 +1598,12 @@ function revertWholePaths(paths: HostConfigPaths, only: readonly string[], optio
       continue;
     }
     if (action === 'released') { steps.push({ kind: 'release', commit }); continue; }
+    if (action === 'text_removed') {
+      const remainder = sharedTextRemainder(paths, key, record);
+      if (remainder === null) throw new HostConfigError('host_config_target_changed', `the file changed since rh planned its revert: ${key}`);
+      steps.push({ kind: 'restore', commit, write: () => replaceTarget(entry as HostPath, Buffer.from(remainder.text), { existed: true, sha256: remainder.current }, options.stage?.(entry)) });
+      continue;
+    }
     steps.push({ kind: action === 'removed' ? 'delete' : 'restore', commit, write: () => {
       if (record.host === 'antigravity' && antigravity) checkAntigravityGuardedRecord(key, antigravity);
       if (options.transaction) keepPreimage(options.transaction, entry);
@@ -2398,7 +2424,10 @@ export function openRepositoryHostConfigGate(env: NodeJS.ProcessEnv, paths: Host
   return {
     writePaths: (writes) => {
       ensurePrivateDirectory(paths.root);
-      return writeWholePaths((_ledger, path) => admitRepositoryPath(env, paths, scope, path), paths, writes, { stage: scope.stage, transaction: scope.transaction });
+      const written = writeWholePaths((_ledger, path) => admitRepositoryPath(env, paths, scope, path), paths, writes, { stage: scope.stage, transaction: scope.transaction });
+      // The revert needs the exact text that rh wrote to take out only that text from a file with user additions.
+      for (const { path, entry } of writes) if (entry.type === 'file' && isSharedTextFile(basename(path))) putVault(paths, entry.bytes);
+      return written;
     },
     createDirectories: (directories) => {
       ensurePrivateDirectory(paths.root);
