@@ -96,10 +96,10 @@ export function ProjectProfileControl(props: ProjectProfileControlProps) {
           }}
         />
         <If when={state()?.status === "unset"}>
-          <Badge variant="secondary">{t("language.option.unset")}</Badge>
+          <Badge variant="secondary" class="self-center">{t("language.option.unset")}</Badge>
         </If>
         <If when={saved()?.due}>
-          <Badge variant="warning">{t("projectProfile.due")}</Badge>
+          <Badge variant="warning" class="self-center">{t("projectProfile.due")}</Badge>
         </If>
       </View>
       <If when={saved()}>
