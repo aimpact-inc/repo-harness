@@ -527,7 +527,7 @@ export function applyAdoptionPlan(plan: AdoptionPlan, options: ApplyAdoptionOpti
   // The repository ledger has other writers (the hook strip, `rh config restore --repo`, `rh update`): they share the runtime lock.
   let lock: RuntimeTransactionLock;
   try { lock = acquireRuntimeTransactionLock(globalRuntimeScope(options.env)); }
-  catch (error) { return refusedResult(dryRun, planned, "runtime-lock", `another rh run holds the runtime lock, so rh init writes nothing: ${errorMessage(error)}`); }
+  catch (error) { return refusedResult(dryRun, planned, "runtime-lock", `another rh run holds the runtime lock, so rh writes nothing here: ${errorMessage(error)}`); }
   try { return applyRecorded(plan, planned, target.repository, options.env); }
   finally { lock.release(); }
 }

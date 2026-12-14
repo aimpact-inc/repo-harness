@@ -33,6 +33,7 @@ import { buildMcpCommand } from './commands/mcp';
 import { buildRunCommand } from './commands/run';
 import { buildVerifyCommand } from './commands/verify';
 import { buildStateCommand } from './commands/state';
+import { buildProjectProfileCommand } from './commands/project-profile';
 import { buildPublicationCommand } from './commands/publication';
 import { buildAutopilotCommand, buildOwnerCommand } from './commands/autopilot';
 import { buildBoardCommand } from './commands/board';
@@ -535,6 +536,7 @@ export function buildProgram(): Command {
   program.addCommand(buildRunCommand());
   program.addCommand(buildVerifyCommand());
   program.addCommand(buildStateCommand());
+  program.addCommand(buildProjectProfileCommand());
   const peerRuntimeNotify = pluginSelected(recordedSelection, 'peer-runtime')
     ? async (
         env: NodeJS.ProcessEnv,

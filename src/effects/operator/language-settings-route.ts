@@ -1,9 +1,5 @@
-import { parseJsonText } from '../../core/evidence/file-syntax';
-import { renderJsonObjectUpdate } from '../../core/evidence/json-object-update';
-import { randomUUID } from 'node:crypto';
-import { retryWindowsSharingRace } from '../atomic-append';
-import { closeSync, constants, fchmodSync, fstatSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { isPolicyObject, POLICY_PATH } from '../../core/workflow/policy-schema';
+import { PolicyFileError, readEditablePolicy, updatePolicy } from '../state/policy-update';
 import type { JsonValue } from '../../core/evidence/types';
 import { requireDocumentationLanguage } from '../adoption/standard-plan';
 import { readRepoHarnessRegistryStrictSnapshot, RepoHarnessRegistryStrictError } from '../repo-registry';
@@ -23,7 +19,6 @@ export interface OperatorLanguageSettingsAdapter {
     readonly status: 'ok' | 'skipped' | 'failed'; readonly detail: string; readonly changed_hosts: readonly string[];
     readonly edited?: true;
   };
-  assertPolicyPath(path: string, root: string): void;
 }
 
 export function requireLanguageSettings(adapter?: OperatorLanguageSettingsAdapter): OperatorLanguageSettingsAdapter {
@@ -56,7 +51,7 @@ export function reportingLanguageWriteRoute(adapter?: OperatorLanguageSettingsAd
   };
 }
 
-function readDocumentationPolicy(repositoryId: string, env: NodeJS.ProcessEnv | undefined, adapter: OperatorLanguageSettingsAdapter | undefined) {
+function registeredRepositoryPath(repositoryId: string, env: NodeJS.ProcessEnv | undefined): string {
   let repos;
   try { repos = readRepoHarnessRegistryStrictSnapshot({ env }).repos; }
   catch (error) {
@@ -65,45 +60,29 @@ function readDocumentationPolicy(repositoryId: string, env: NodeJS.ProcessEnv | 
   }
   const repo = repos.find(entry => entry.id === repositoryId);
   if (!repo) throw new OperatorWriteRefusal(404, 'repository_not_found', 'The repository is not registered.', 'Register the repository, then reload.');
-  const path = join(repo.path, '.ai', 'harness', 'policy.json');
-  const settings = requireLanguageSettings(adapter);
-  try { settings.assertPolicyPath(path, repo.path); }
-  catch (error) {
-    throw new OperatorWriteRefusal(409, 'policy_path_refused', (error as Error).message, 'Replace the linked or non-file policy path with a regular file.');
-  }
-  let raw: string;
-  let mode: number;
-  try {
-    const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | (constants.O_NOFOLLOW ?? 0));
-    try {
-      const stat = fstatSync(fd);
-      if (!stat.isFile()) throw new Error('Policy must be a regular file.');
-      mode = stat.mode & 0o7777;
-      raw = readFileSync(fd, 'utf8');
-    } finally { closeSync(fd); }
-  }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new OperatorWriteRefusal(409, 'policy_missing', 'The repository policy file is missing.', 'rh init');
-    }
-    throw new OperatorWriteRefusal(409, 'policy_unreadable', 'The repository policy file cannot be read.', 'Make .ai/harness/policy.json a readable regular file, then retry.');
-  }
-  let policy: Record<string, unknown>;
-  try {
-    const parsed = parseJsonText(raw, '.ai/harness/policy.json');
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Policy must be an object.');
-    policy = parsed as Record<string, unknown>;
-    if (policy.documentation !== undefined && (policy.documentation === null || typeof policy.documentation !== 'object' || Array.isArray(policy.documentation))) {
-      throw new Error('documentation must be an object.');
-    }
-  } catch (error) {
-    throw new OperatorWriteRefusal(409, 'policy_invalid', (error as Error).message, 'Fix .ai/harness/policy.json, then reload.');
-  }
-  return { path, raw, mode, policy, documentation: (policy.documentation ?? {}) as Record<string, unknown> };
+  return repo.path;
 }
 
-export function readDocumentationLanguage(repositoryId: string, env?: NodeJS.ProcessEnv, adapter?: OperatorLanguageSettingsAdapter) {
-  const { documentation } = readDocumentationPolicy(repositoryId, env, adapter);
+/** A policy refusal of the shared reader and writer as an Operator refusal. */
+function withPolicyRefusals<T>(action: () => T): T {
+  try { return action(); }
+  catch (error) {
+    if (!(error instanceof PolicyFileError)) throw error;
+    throw new OperatorWriteRefusal(409, error.code, error.message, error.nextAction);
+  }
+}
+
+function documentationSection(policy: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const documentation = policy.documentation ?? {};
+  if (policy.documentation === null || !isPolicyObject(documentation)) {
+    throw new PolicyFileError('policy_invalid', 'documentation must be an object.', `Fix ${POLICY_PATH}, then retry.`);
+  }
+  return documentation;
+}
+
+export function readDocumentationLanguage(repositoryId: string, env?: NodeJS.ProcessEnv) {
+  const repoPath = registeredRepositoryPath(repositoryId, env);
+  const documentation = withPolicyRefusals(() => documentationSection(readEditablePolicy(repoPath).policy));
   if (!Object.hasOwn(documentation, 'language')) return { language: null };
   try { return { language: requireDocumentationLanguage(documentation.language) }; }
   catch (error) {
@@ -111,7 +90,7 @@ export function readDocumentationLanguage(repositoryId: string, env?: NodeJS.Pro
   }
 }
 
-export function documentationLanguageWriteRoute(env?: NodeJS.ProcessEnv, adapter?: OperatorLanguageSettingsAdapter): OperatorWriteRoute {
+export function documentationLanguageWriteRoute(env?: NodeJS.ProcessEnv): OperatorWriteRoute {
   return {
     id: 'repository_documentation_language_write', path: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE,
     decode(fields, params) {
@@ -121,22 +100,8 @@ export function documentationLanguageWriteRoute(env?: NodeJS.ProcessEnv, adapter
       return {
         operation: 'repository_documentation_language', target: `documentation_language:${repositoryId}`, input: { language },
         execute: async () => {
-          const { path, raw, mode, policy, documentation } = readDocumentationPolicy(repositoryId, env, adapter);
-          const next = renderJsonObjectUpdate(raw, { ...policy, documentation: { ...documentation, language } });
-          if (next !== raw) {
-            const temporary = join(dirname(path), `.policy-${randomUUID()}.tmp`);
-            const fd = openSync(temporary, 'wx', mode);
-            try {
-              try {
-                writeFileSync(fd, next, 'utf8');
-                fchmodSync(fd, mode);
-              } finally { closeSync(fd); }
-              retryWindowsSharingRace(() => renameSync(temporary, path));
-            } catch (error) {
-              rmSync(temporary, { force: true });
-              throw error;
-            }
-          }
+          const repoPath = registeredRepositoryPath(repositoryId, env);
+          withPolicyRefusals(() => updatePolicy(repoPath, (policy) => ({ ...policy, documentation: { ...documentationSection(policy), language } }), env));
           return { status: 200, body: { language } };
         },
       };

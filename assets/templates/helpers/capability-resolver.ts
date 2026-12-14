@@ -1723,6 +1723,7 @@ export const WORKFLOW_POLICY_KEYS = {
     retention: {},
   },
   documentation: { language: true },
+  project_profile: { users: true, confirmed_on: true },
   planning: { pending_orchestration_file: true },
   worktree_strategy: {
     base_branch: true,

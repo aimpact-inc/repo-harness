@@ -329,7 +329,7 @@ export async function startOperatorServer(
     }),
     environmentChatAbortWriteRoute({ host: environmentChatHost }),
     reportingLanguageWriteRoute(options.language_settings),
-    documentationLanguageWriteRoute(options.env, options.language_settings),
+    documentationLanguageWriteRoute(options.env),
     seatsSettingsWriteRoute(options.env),
     seatOverridesWriteRoute(options.env),
     seatOverridesRevokeWriteRoute(options.env),
