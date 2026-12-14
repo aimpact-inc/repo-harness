@@ -1,4 +1,4 @@
-import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, writeSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 
@@ -64,16 +64,4 @@ export function ensureSelfIgnoringDirectory(directory: string): void {
       if (!isSelfIgnoreGuard(guard)) throw new Error(selfIgnoringRefusal(directory) ?? `${guard} appeared while rh wrote its guard`);
     }
   } finally { rmSync(temporary, { force: true }); }
-}
-
-/** Remove a directory that holds only the rh guard and empty `subdirectories` of rh; true when it is gone. A copy or any other entry keeps it. */
-export function removeGuardedDirectoryWhenEmpty(directory: string, subdirectories: readonly string[]): boolean {
-  if (!lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) return false;
-  const guard = join(directory, SELF_IGNORE_NAME);
-  const entries = readdirSync(directory, { withFileTypes: true }).filter((entry) => entry.name !== SELF_IGNORE_NAME);
-  if (!isSelfIgnoreGuard(guard) || entries.some((entry) => !entry.isDirectory() || !subdirectories.includes(entry.name) || readdirSync(join(directory, entry.name)).length > 0)) return false;
-  for (const entry of entries) rmdirSync(join(directory, entry.name));
-  rmSync(guard);
-  rmdirSync(directory);
-  return true;
 }

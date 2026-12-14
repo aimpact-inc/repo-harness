@@ -1,12 +1,12 @@
-import { existsSync, lstatSync, readdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { HostConfigError } from '../../core/host-config/types';
 import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-directory';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
-import { ensureCheckoutBackupDirectory, FS_BACKUP_ROOT, FS_TRANSACTION_BACKUP_ROOT } from '../checkout-filesystem';
+import { ensureCheckoutBackupDirectory, FS_BACKUP_ROOT } from '../checkout-filesystem';
 import { isPathInside } from '../path-containment';
-import { removeGuardedDirectoryWhenEmpty, SELF_IGNORE_NAME, selfIgnoringRefusal } from '../self-ignoring-directory';
+import { selfIgnoringRefusal } from '../self-ignoring-directory';
 import { openRepositoryHostConfigGate, planPathRevertEntry, rollbackHostConfigTransaction, type HostConfigRepositoryGate, type HostConfigRevertEntry, type HostConfigRollbackResult } from './gate';
 import { pathRecordEntry } from './whole-path';
 import { hostConfigPaths, migrateLedgerSchema, observeFile, readProjectedLedger, repositoryLedgerLayout, repositoryLedgers, type HostConfigPaths } from './store';
@@ -155,7 +155,7 @@ export function openRepositoryGate(env: NodeJS.ProcessEnv, repository: HostConfi
   return {
     writePaths: (writes) => call((gate) => gate.writePaths(writes)),
     createDirectories: (directories) => call((gate) => gate.createDirectories(directories)),
-    revertPaths: (paths, revertOptions) => call((gate) => gate.revertPaths(paths, revertOptions)),
+    revertPaths: (paths) => call((gate) => gate.revertPaths(paths)),
   };
 }
 
@@ -185,7 +185,7 @@ export interface RepositoryRestorePlan {
   readonly entries: readonly HostConfigRevertEntry[];
   /** Records that rh does not touch, with the reason. */
   readonly refused: readonly { readonly path: string; readonly reason: string }[];
-  /** The directories that rh created and removes when they are empty after the revert. */
+  /** The directories that rh created and removes when they are empty after the revert: each holds an entry that goes. */
   readonly directories: readonly string[];
 }
 
@@ -212,29 +212,19 @@ export function repositoryRestorePlan(env: NodeJS.ProcessEnv, repository: HostCo
   const refused: { path: string; reason: string }[] = [];
   for (const key of keys) {
     const entry = planPathRevertEntry(paths, key, records[key]!);
-    const reason = repositoryTargetRefusal(repository.worktree, key) ?? (entry.action === 'restored' || entry.action === 'text_removed' ? stagingRefusal(repository.worktree, key) : null);
+    // rh writes its shared text at a worktree root only, so deeper down the record is of a worktree that is gone, and the text can be the user's.
+    const reason = (entry.action === 'text_removed' && dirname(key) !== repository.worktree ? 'the file changed, and it is not at the root of this worktree' : null)
+      ?? repositoryTargetRefusal(repository.worktree, key) ?? (entry.action === 'restored' || entry.action === 'text_removed' ? stagingRefusal(repository.worktree, key) : null);
     if (reason !== null) refused.push({ path: key, reason });
     else entries.push(entry);
   }
-  // A whole restore also takes the recorded directories that never held a file; a partial one takes only those of its entries.
-  const whole = options.only === undefined && options.owner === undefined;
+  // The revert's own rule: a created directory goes only with an entry inside it.
   const dropped = entries.filter((entry) => entry.action !== 'kept_edited' && entry.action !== 'text_removed').map((entry) => pathRecordEntry(entry.path, records[entry.path]!));
-  const directories = ledger.directories.filter((directory) => dropped.some((entry) => isPathInside(directory, entry))
-    || (whole && isPathInside(repository.worktree, directory) && repositoryTargetRefusal(repository.worktree, join(directory, SELF_IGNORE_NAME)) === null));
+  const directories = ledger.directories.filter((directory) => dropped.some((entry) => isPathInside(directory, entry)));
   return { entries, refused, directories };
 }
 
-/**
- * Revert the planned entries; the gate checks each target again before its
- * write. The staging of the revert makes the backup root again, so the root
- * goes last, with the directories that rh created above it.
- */
+/** Revert the planned entries; the gate checks each target again before its write. */
 export function revertRepositoryPaths(env: NodeJS.ProcessEnv, repository: HostConfigRepository, plan: RepositoryRestorePlan): readonly HostConfigRevertEntry[] {
-  if (!plan.entries.length) return [];
-  const reverted = openRepositoryGate(env, repository).revertPaths(plan.entries.map((entry) => entry.path), { directories: plan.directories });
-  const backups = join(repository.worktree, FS_BACKUP_ROOT);
-  if (repositoryTargetRefusal(repository.worktree, join(backups, SELF_IGNORE_NAME)) === null && removeGuardedDirectoryWhenEmpty(backups, [STAGING, basename(FS_TRANSACTION_BACKUP_ROOT)])) {
-    for (let parent = dirname(backups); plan.directories.includes(parent) && readdirSync(parent).length === 0; parent = dirname(parent)) rmdirSync(parent);
-  }
-  return reverted;
+  return plan.entries.length ? openRepositoryGate(env, repository).revertPaths(plan.entries.map((entry) => entry.path)) : [];
 }

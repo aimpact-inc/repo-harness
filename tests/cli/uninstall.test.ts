@@ -251,28 +251,26 @@ test('uninstall names the repositories that still hold rh files, and --with-repo
  expect(Object.fromEntries(['CLAUDE.md',...Object.keys(mixed)].map((path)=>[path,readFileSync(join(worktree,path),'utf8')])))
   .toEqual({...mixed,'CLAUDE.md':'my own guide\n','.gitignore':'out/\ndist/\nlogs/\n','AGENTS.md':'- The API uses port 8080.\n\n## Facts\n'});
  expect([result.items.find((item)=>item.path===broken)?.action,readFileSync(join(changed,'docs'),'utf8')]).toEqual(['unresolved','mine']);
- expect(readdirSync(worktree,{recursive:true}).map(String).filter((path)=>!/^\.git(\/|$)/.test(path)).sort()).toEqual(['.ai','.ai/harness','.ai/harness/policy.json','.gitignore','AGENTS.md','CLAUDE.md','GEMINI.md','tasks','tasks/lessons.md']);
+ expect(readdirSync(worktree,{recursive:true}).map(String).filter((path)=>!/^\.git(\/|$)/.test(path)).sort()).toEqual(['.ai','.ai/harness','.ai/harness/backups','.ai/harness/backups/.gitignore','.ai/harness/backups/staging','.ai/harness/policy.json','.gitignore','AGENTS.md','CLAUDE.md','GEMINI.md','tasks','tasks/lessons.md']);
  expect(readFileSync(join(worktree,'.ai/harness/policy.json'),'utf8')).toBe('{ "mine": 1 }\n');
 }));
-test('a repository restore keeps the bytes, the order and the directories of the user',()=>fixture((home,env)=>{
+test('a repository restore keeps the bytes and the order of user text, and leaves a reused worktree path alone',()=>fixture((home,env)=>{
  const root=join(realpathSync(home),'repo'),parent=join(realpathSync(home),'parent');
  for(const path of [root,join(parent,'wt')])mkdirSync(path,{recursive:true});
  for(const cwd of [root,parent])spawnSync('git',['init','-q'],{cwd,env});
  const rules='# Rules\n\n- a\n\n- b\n',gate=openRepositoryGate(env,{repositoryId:join(root,'.git'),worktree:root});
  const write=(path: string)=>({path:join(root,path),owner:'core',entry:{type:'file' as const,bytes:Buffer.from(rules)}});
- // The user had the backup directory of rh, with a directory of their own in it.
- put(root,'.ai/harness/backups/.gitignore','*\n');mkdirSync(join(root,'.ai/harness/backups/customer'));
- gate.createDirectories([join(root,'docs/prds')]);gate.writePaths(['AGENTS.md','CLAUDE.md','GEMINI.md'].map(write));
- // A removed worktree of the clone `parent`, which holds no rh file itself.
- openRepositoryGate(env,{repositoryId:join(parent,'.git'),worktree:parent}).writePaths([{...write('x'),path:join(parent,'wt/AGENTS.md')}]);rmSync(join(parent,'wt'),{recursive:true});
+ gate.writePaths(['AGENTS.md','CLAUDE.md','GEMINI.md'].map(write));
+ // A worktree of the clone `parent` is gone, and the user made a directory with their own file at its path.
+ const reused=join(parent,'wt/AGENTS.md');openRepositoryGate(env,{repositoryId:join(parent,'.git'),worktree:parent}).writePaths([{...write('x'),path:reused}]);writeFileSync(reused,`${rules}my notes\n`);
  const latin1=Buffer.concat([Buffer.from(rules),Buffer.from([0x43,0x61,0x66,0xe9,0x0a])]);writeFileSync(join(root,'AGENTS.md'),latin1);
  // Two equal lines: rh cannot know which empty line is the user's.
  const twoFits='# Rules\n\n- a\n\n- mine\n\n- b\n';writeFileSync(join(root,'CLAUDE.md'),twoFits);
  const result=runUserUninstall({target:'both',withRepositories:true,env});
  expect(result.items.filter((item)=>!item.path.includes('.repo-harness')).map((item)=>[relative(home,item.path).replace(/^.*\/(?=repo|parent)/,''),item.action]).sort())
-  .toEqual([['repo/AGENTS.md','reverted'],['repo/CLAUDE.md','unresolved'],['repo/GEMINI.md','reverted']]);
+  .toEqual([['parent/wt/AGENTS.md','kept'],['repo/AGENTS.md','reverted'],['repo/CLAUDE.md','unresolved'],['repo/GEMINI.md','reverted']]);
  expect(readFileSync(join(root,'AGENTS.md'))).toEqual(latin1.subarray(Buffer.byteLength(rules)));expect(readFileSync(join(root,'CLAUDE.md'),'utf8')).toBe(twoFits);
- expect([existsSync(join(root,'.ai/harness/backups/customer')),existsSync(join(root,'docs'))]).toEqual([true,false]);
+ expect(readFileSync(reused,'utf8')).toBe(`${rules}my notes\n`);
 }));
 test('modified profile-owned rule remains retryable with ownership retained',()=>fixture((home,env)=>{
  const path=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','user-edited');profile(home,[ownedFile(path,'owned')]);
@@ -394,7 +392,11 @@ test.skipIf(process.platform==='win32'||process.getuid?.()===0)('a failed provid
  put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.agents/skills'),{recursive:true});const path=join(home,'.agents/skills/think');symlinkSync(join(home,'source'),path);
  profile(home,[ownedLink(path,join(home,'source'))]);
  put(home,'.local/state/skills/.skill-lock.json',JSON.stringify({skills:{'user-skill':{}}}));recordLockEntry(lockPath,xdg);chmodSync(lockDir,0o500);
- expect(runUserUninstall({target:'both',env:xdg}).status).not.toBe('complete');
+ const repo=join(realpathSync(home),'repo'),file=join(repo,'AGENTS.md');mkdirSync(repo);spawnSync('git',['init','-q'],{cwd:repo,env});
+ openRepositoryGate(env,{repositoryId:join(repo,'.git'),worktree:repo}).writePaths([{path:file,owner:'core',entry:{type:'file',bytes:Buffer.from('rh')}}]);
+ const failed=runUserUninstall({target:'both',withRepositories:true,env:xdg});
+ // rh stopped before the repository, so its planned line must not say that the file went.
+ expect([failed.status,existsSync(file),failed.items.filter((item)=>item.path===file).map((item)=>item.action)]).toEqual(['partial',true,['unresolved']]);
  const recorded=openHostConfigGate({env:xdg}).recorded(lockPath).map((record)=>record.selector);
  chmodSync(lockDir,0o700);
  // The claim went before the failed write (#3227): the entry stays with no claim, and a retry keeps it.

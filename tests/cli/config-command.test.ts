@@ -285,7 +285,7 @@ test('restore --repo keeps a record that the target rule refuses, in the dry run
   expect([preview.exitCode, preview.lines[0], apply.exitCode, apply.lines[0], readFileSync(file, 'utf8')]).toEqual([preview.exitCode, kept, preview.exitCode, kept, 'stripped\n']);
   rmSync(join(repo, '.claude', '.git'));
   const restore = runConfigRestore(f.env, undefined, { repo });
-  expect([restore.exitCode, readFileSync(file, 'utf8'), readdirSync(join(repo, '.claude')), existsSync(join(repo, '.ai/harness/backups'))]).toEqual([0, 'user\n', ['settings.json'], false]);
+  expect([restore.exitCode, readFileSync(file, 'utf8'), readdirSync(join(repo, '.claude')), readdirSync(join(repo, '.ai/harness/backups/staging'))]).toEqual([0, 'user\n', ['settings.json'], []]);
   const paths = repositoryConfigPaths(f.env, repository);
   openRepositoryGate(f.env, repository).writePaths([{ path: file, owner: 'core', replace: true, entry: { type: 'file', bytes: Buffer.from('rh\n') } }]);
   const ledger = JSON.parse(readFileSync(paths.ledger, 'utf8'));

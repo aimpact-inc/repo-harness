@@ -565,6 +565,14 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   items.push(...tools.items);
   const repositories = planRepositories(env, opts);
   items.push(...repositories.items);
+  const unfinished = [...repositories.restores];
+  /** After a failure the plan of a repository proves nothing: only a file that is gone is certain. */
+  const withdrawPlanned = (plan: RepositoryRestorePlan): void => {
+    for (const { path, action } of plan.entries) {
+      const index = items.findIndex((item) => item.path === path && (item.action === 'reverted' || item.action === 'restored'));
+      if (index !== -1 && (action !== 'removed' || existsSync(path))) items[index] = { path, action: 'unresolved', reason: 'rh stopped before it finished this repository; check this file' };
+    }
+  };
   items.push({ path: join(home, '.repo-harness'), action: 'kept', reason: 'archives, runtime history and the MCP config retained; third-party packages/plugins retained' });
   // The records of another tool's installer cover only what its measurement proved (#2852).
   if (piPackages.size || hostPaths.includes(lock.path)) {
@@ -610,17 +618,12 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
           if (index === -1) items.push(item); else items[index] = item;
         }
       }
-      for (const { repository, plan } of repositories.restores) {
+      while (unfinished.length) {
+        const { repository, plan } = unfinished[0]!;
         // One repository that changed keeps its own records; it stops no other one.
         try { if (!sameRevert(revertRepositoryPaths(env, repository, plan), plan.entries)) throw new Error('the repository changed after the preview'); }
-        catch (error) {
-          // The plan is no longer proof of what happened: only a file that is gone is certain.
-          for (const { path, action } of plan.entries) {
-            const index = items.findIndex((item) => item.path === path && (item.action === 'reverted' || item.action === 'restored'));
-            if (index !== -1 && (action !== 'removed' || existsSync(path))) items[index] = { path, action: 'unresolved', reason: 'rh stopped before it finished this repository; check this file' };
-          }
-          unresolved(repository.worktree, (error as Error).message);
-        }
+        catch (error) { withdrawPlanned(plan); unresolved(repository.worktree, (error as Error).message); }
+        unfinished.shift();
       }
       let antigravityRoots: { readonly skills: string; readonly agents: string } | null = null;
       const isAntigravityManagedParent = (parent: string): boolean => {
@@ -661,7 +664,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
         finishUninstall();
         committed = true;
       }
-    } catch (error) { unresolved(home, `uninstall incomplete: ${String((error as Error).message)}`); }
+    } catch (error) { for (const { plan } of unfinished) withdrawPlanned(plan); unresolved(home, `uninstall incomplete: ${String((error as Error).message)}`); }
   }
   if (seatAgents) items.push(...seatAgentUninstallItems(seatAgents, committed, directoriesSettled));
   if (committed && retireRecords) items.push({ path: statePath, action: 'reverted', reason: 'install state retired' });

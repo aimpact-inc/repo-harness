@@ -1621,7 +1621,7 @@ function revertWholePaths(paths: HostConfigPaths, only: readonly string[], optio
     (!antigravity || (!isAntigravityContainerDir(directory, antigravity)
       // Rollback needs the original parent for the restored agent file.
       && !(options.transaction && isAntigravityAgentContainerDir(directory))))
-    && (options.directories?.includes(directory) || dropped.some((key) => isPathInside(directory, key))));
+    && dropped.some((key) => isPathInside(directory, key)));
   cleanupCreatedDirectories(paths, state, attempted, antigravity, options.transaction);
   return report;
 }
@@ -2433,7 +2433,7 @@ export function openRepositoryHostConfigGate(env: NodeJS.ProcessEnv, paths: Host
       ensurePrivateDirectory(paths.root);
       return createRepositoryDirectories(paths, directories.map((directory) => admitRepositoryPath(env, paths, scope, directory).key));
     },
-    revertPaths: (only, revertOptions) => revertWholePaths(paths, only, { ...revertOptions, stage: scope.stage }),
+    revertPaths: (only) => revertWholePaths(paths, only, { stage: scope.stage }),
   };
 }
 
