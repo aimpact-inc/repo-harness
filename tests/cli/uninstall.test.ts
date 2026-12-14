@@ -209,7 +209,7 @@ test('removes profile-owned rules, restores a file that rh replaced, and retires
  const deleted=join(home,'.claude/agents/deleted.md');put(home,'.claude/agents/deleted.md','theirs');
  openHostConfigGate({env}).writePaths([agent,deleted].map((file)=>({path:file,owner:'core',entry:{type:'file' as const,bytes:Buffer.from('rh')},replace:true})));
  rmSync(deleted);
- // A repository record (#2854) is not the uninstall's: only rh config restore --repo reverts it (D8).
+ // A repository record (#2854) is not the uninstall's: it stays without --with-repositories (D8).
  const worktree=join(home,'repo'),repoFile=join(worktree,'.claude/settings.json');put(home,'repo/.claude/settings.json','user\n');
  const repository={repositoryId:join(worktree,'.git'),worktree};
  openRepositoryGate(env,repository).writePaths([{path:repoFile,owner:'core',replace:true,entry:{type:'file',bytes:Buffer.from('stripped\n')}}]);
@@ -221,6 +221,27 @@ test('removes profile-owned rules, restores a file that rh replaced, and retires
  // The vault copy of the replaced file is retired for a later rh config gc.
  expect(ledger(home).retired.map((entry: {sha256: string})=>entry.sha256)).toContain(`sha256:${createHash('sha256').update('mine').digest('hex')}`);
  expect(readFileSync(join(home,'.codex/rules/user.md'),'utf8')).toBe('user');expect(existsSync(join(home,'.repo-harness/install-state.json'))).toBe(false);
+}));
+test('uninstall names the repositories that still hold rh files, and --with-repositories takes them back but keeps a user edit',()=>fixture((home,env)=>{
+ const worktree=join(realpathSync(home),'repo');mkdirSync(worktree);
+ const git=(...args: string[])=>spawnSync('git',args,{cwd:worktree,env,encoding:'utf8'}).stdout;
+ git('init','-q');put(worktree,'.ai/harness/policy.json','{ "mine": 1 }\n');
+ // A removed worktree of another clone, below this repository: its record must not select this repository.
+ const other={repositoryId:join(worktree,'gone/.git'),worktree:join(worktree,'gone')};mkdirSync(other.worktree);
+ openRepositoryGate(env,other).writePaths([{path:join(other.worktree,'x.md'),owner:'core',entry:{type:'file',bytes:Buffer.from('rh')}}]);rmSync(other.worktree,{recursive:true});
+ const file=(path: string,replace=false)=>({path:join(worktree,path),owner:'core',replace,entry:{type:'file' as const,bytes:Buffer.from('rh\n')}});
+ openRepositoryGate(env,{repositoryId:join(worktree,'.git'),worktree}).writePaths([file('.ai/harness/policy.json',true),file('docs/a/spec.md'),file('CLAUDE.md')]);
+ appendFileSync(join(worktree,'CLAUDE.md'),'user line\n');
+ const named=runUserUninstall({target:'both',env});
+ expect({status:named.status,items:named.items.filter((item)=>item.path===worktree).map((item)=>[item.action,item.reason.includes('--with-repositories')]),codex:runUserUninstall({target:'codex',env}).items.some((item)=>item.path===worktree)})
+  .toEqual({status:'complete',items:[['kept',true]],codex:false});
+ const before=tree(worktree);
+ expect(runUserUninstall({target:'both',withRepositories:true,dryRun:true,env}).status).toBe('partial');expect(tree(worktree)).toBe(before);
+ const result=runUserUninstall({target:'both',withRepositories:true,env});
+ expect(Object.fromEntries(result.items.filter((item)=>item.path.startsWith(worktree)).map((item)=>[relative(worktree,item.path),item.action])))
+  .toEqual({'.ai/harness/policy.json':'reverted','docs/a/spec.md':'reverted','CLAUDE.md':'unresolved'});
+ expect(readdirSync(worktree,{recursive:true}).map(String).filter((path)=>!path.startsWith('.git')).sort()).toEqual(['.ai','.ai/harness','.ai/harness/policy.json','CLAUDE.md']);
+ expect(readFileSync(join(worktree,'.ai/harness/policy.json'),'utf8')).toBe('{ "mine": 1 }\n');
 }));
 test('modified profile-owned rule remains retryable with ownership retained',()=>fixture((home,env)=>{
  const path=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','user-edited');profile(home,[ownedFile(path,'owned')]);

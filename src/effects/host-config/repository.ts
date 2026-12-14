@@ -1,15 +1,15 @@
-import { lstatSync, realpathSync, rmSync } from 'node:fs';
+import { lstatSync, readdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { HostConfigError } from '../../core/host-config/types';
 import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-directory';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
 import { ensureCheckoutBackupDirectory, FS_BACKUP_ROOT } from '../checkout-filesystem';
 import { isPathInside } from '../path-containment';
-import { selfIgnoringRefusal } from '../self-ignoring-directory';
+import { removeGuardedDirectoryWhenEmpty, SELF_IGNORE_NAME, selfIgnoringRefusal } from '../self-ignoring-directory';
 import { openRepositoryHostConfigGate, planPathRevertEntry, rollbackHostConfigTransaction, type HostConfigRepositoryGate, type HostConfigRevertEntry, type HostConfigRollbackResult } from './gate';
 import { pathRecordEntry } from './whole-path';
-import { hostConfigPaths, migrateLedgerSchema, observeFile, readProjectedLedger, repositoryLedgerLayout, type HostConfigPaths } from './store';
+import { hostConfigPaths, migrateLedgerSchema, observeFile, readProjectedLedger, repositoryLedgerLayout, repositoryLedgers, type HostConfigPaths } from './store';
 
 /**
  * The repository scope of the host-config gate (#2854): files that rh writes
@@ -41,6 +41,24 @@ export function resolveHostConfigRepository(directory: string): HostConfigReposi
 
 export function repositoryConfigPaths(env: NodeJS.ProcessEnv, repository: HostConfigRepository): HostConfigPaths {
   return repositoryLedgerLayout(hostConfigPaths(env).harness, hostConfigRepositoryKey(repository.repositoryId));
+}
+
+/**
+ * Every worktree that still holds a file that rh recorded. A ledger keys the
+ * clone and records absolute paths, so the worktree is the nearest directory
+ * with `.git` above a record, and only when Git says that it is this clone: a
+ * removed worktree below another repository must not select that repository.
+ */
+export function recordedRepositories(env: NodeJS.ProcessEnv): HostConfigRepository[] {
+  return repositoryLedgers(env).flatMap((paths) => {
+    const roots = new Set<string>();
+    for (const key of Object.keys(readProjectedLedger(paths).paths)) {
+      let root = dirname(key);
+      while (!lstatSync(join(root, '.git'), { throwIfNoEntry: false }) && dirname(root) !== root) root = dirname(root);
+      if (lstatSync(join(root, '.git'), { throwIfNoEntry: false })) roots.add(root);
+    }
+    return [...roots].sort().map(resolveHostConfigRepository).filter((repository) => hostConfigRepositoryKey(repository.repositoryId) === basename(paths.root));
+  });
 }
 
 /** The `info/exclude` of the clone: one file for all its worktrees (#3080). */
@@ -187,7 +205,17 @@ export function repositoryRestorePlan(env: NodeJS.ProcessEnv, repository: HostCo
   return { entries, refused, directories };
 }
 
-/** Revert the planned entries; the gate checks each target again before its write. */
+/**
+ * Revert the planned entries; the gate checks each target again before its
+ * write. The staging of the revert makes the backup root again, so the root
+ * goes last, with the directories that rh created above it.
+ */
 export function revertRepositoryPaths(env: NodeJS.ProcessEnv, repository: HostConfigRepository, plan: RepositoryRestorePlan): readonly HostConfigRevertEntry[] {
-  return plan.entries.length ? openRepositoryGate(env, repository).revertPaths(plan.entries.map((entry) => entry.path)) : [];
+  if (!plan.entries.length) return [];
+  const reverted = openRepositoryGate(env, repository).revertPaths(plan.entries.map((entry) => entry.path));
+  const backups = join(repository.worktree, FS_BACKUP_ROOT);
+  if (repositoryTargetRefusal(repository.worktree, join(backups, SELF_IGNORE_NAME)) === null && removeGuardedDirectoryWhenEmpty(backups)) {
+    for (let parent = dirname(backups); plan.directories.includes(parent) && readdirSync(parent).length === 0; parent = dirname(parent)) rmdirSync(parent);
+  }
+  return reverted;
 }

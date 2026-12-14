@@ -120,7 +120,9 @@ repository ledger `~/.repo-harness/config/repos/<key>/`. The ledger records
 each file and directory that init writes in the worktree, and keeps a copy of
 each file that init replaces. `rh config restore --repo <worktree>` is the
 undo: it puts back each replaced file and deletes each created file that still
-holds what init wrote. Run init at the worktree root. In a directory outside
+holds what init wrote. `rh uninstall` names each repository that still holds
+rh files and leaves them; `rh uninstall --with-repositories` also takes them
+back. Run init at the worktree root. In a directory outside
 Git, init writes only new files. It writes no install-managed host files. When the
 required Herdr skill or the architecture projection preference is missing, init
 reports a skipped step that names `rh update`. repo-harness supplies tools and evidence; the Bot
@@ -162,6 +164,7 @@ rh upgrade --registered # preview project refresh for every registered repo; no 
 rh upgrade --registered --apply --pr --expected-revision <digest> # one refresh PR per registered repo; never merges
 rh uninstall --dry-run # preview owned user configuration cleanup
 rh uninstall           # remove owned configuration; preserve user changes/history
+rh uninstall --with-repositories # also take back the files that rh wrote in each repository
 ```
 
 `update` and `setup check` print one leftover count. `update` does not apply
