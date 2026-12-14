@@ -383,6 +383,10 @@ describe("NSH desktop shell rendering", () => {
     }
     await app.press("id:nav-item-environment");
     expect(app.shows("id:environment-page")).toBe(true);
+    await app.press("id:environment-chat-open");
+    expect(app.shows("id:environment-chat-input")).toBe(true);
+    await app.press("id:environment-chat-open");
+    expect(app.shows("id:environment-chat-input")).toBe(false);
     // The title bar keeps the breadcrumb in order: the repository switch, then the page name, left of the runtime
     // status. The frames go into the message, so that a failure shows where each part of the title bar went.
     const frames = {
@@ -1090,7 +1094,7 @@ describe("Environment chat headless UI", () => {
   ].join(" | ");
 
   test("Ask agent to fix fills the input and sends nothing until Send; Send posts repair_prefill with the action_id", async () => {
-    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
     expect(app.shows("id:environment-chat-open")).toBe(true);
     expect(app.shows("id:check-repair-status.adapter.claude")).toBe(true);
     expect(app.shows("id:check-repair-doctor.skill-projection")).toBe(false);
@@ -1117,7 +1121,7 @@ describe("Environment chat headless UI", () => {
   });
 
   test("Abort ends the turn, the check shows Still not fixed, and a refused Send keeps the message without sending it again", async () => {
-    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
     await app.press("id:check-repair-status.adapter.claude");
     await app.press("id:environment-chat-send");
     await app.waitFor("id:environment-chat-abort");
@@ -1143,7 +1147,7 @@ describe("Environment chat headless UI", () => {
 
 describe("Environment chat polling", () => {
   test("a read that cannot reach the server keeps the running transcript and its Abort button, and polling resumes", async () => {
-    const app = await open("./test-entries/EnvironmentChatEntry.tsx");
+    const app = await open("./test-entries/EnvironmentChatEntry.tsx", { width: 1280, height: 860 });
     await app.press("id:check-repair-status.adapter.claude");
     await app.press("id:environment-chat-send");
     await app.waitFor("id:environment-chat-abort");

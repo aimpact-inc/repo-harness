@@ -15,7 +15,7 @@ import {
   Badge,
   Button,
   Card,
-  Sheet,
+  Icon,
   SheetContent,
   SheetDescription,
   SheetFooter,
@@ -132,8 +132,9 @@ export interface EnvironmentChatProps {
 }
 
 /**
- * The environment chat drawer (G40) on the right of the Environment page. A
- * prefill only fills the input; Send is the one write, and Abort ends the
+ * The environment chat panel (G40) on the right of the Environment page. It
+ * takes its own column in a wide window and covers the page's right side in a
+ * narrow one; the page stays in use. A prefill only fills the input; Send is the one write, and Abort ends the
  * running turn. The transcript shows each turn's prompt, reply, rh tool
  * categories, the `~` files that it wrote and the recheck.
  */
@@ -153,14 +154,21 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
     (chat.sessionId() !== null || chat.runtime() !== null);
 
   return (
-    <Sheet
+    <View
       testID="environment-chat"
-      open={chat.open()}
-      onOpenChange={(next) => chat.setOpen(next)}
-      side="right"
-      accessibilityLabel={t("environment.chat.title")}
-      class="w-96"
+      class="absolute inset-y-0 right-0 w-96 border-l border-border bg-background shadow-lg xl:relative xl:shrink-0 xl:shadow-none"
     >
+      <View class="absolute right-3 top-3 z-10">
+        <Button
+          testID="environment-chat-close"
+          variant="ghost"
+          size="icon-sm"
+          accessibilityLabel={t("ui.close")}
+          onPress={() => chat.setOpen(false)}
+        >
+          <Icon name="x" class="text-muted-foreground" />
+        </Button>
+      </View>
       <SheetHeader>
         <SheetTitle>{t("environment.chat.title")}</SheetTitle>
         <SheetDescription>{t("environment.chat.description")}</SheetDescription>
@@ -263,6 +271,7 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
         <Textarea
           testID="environment-chat-input"
           value={chat.draft()}
+          autoFocus
           placeholder={t("environment.chat.field")}
           accessibilityLabel={t("environment.chat.field")}
           disabled={chat.sending()}
@@ -292,6 +301,6 @@ export function EnvironmentChat(props: EnvironmentChatProps) {
           </Button>
         </View>
       </SheetFooter>
-    </Sheet>
+    </View>
   );
 }

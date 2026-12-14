@@ -1,4 +1,4 @@
-import { computed, effect, View } from "nsh";
+import { computed, effect, View, type Signal } from "nsh";
 import type { OperatorStore } from "../api/client";
 import { createSnapshotLoader } from "../api/observation";
 import { registeredLabel } from "../api/reads";
@@ -14,6 +14,7 @@ export interface WorkspaceHostProps {
   readonly origin: string | null;
   readonly onChooseEditor: () => void;
   readonly onRefresh: () => void;
+  readonly chatOpen: Signal<boolean>;
 }
 
 /**
@@ -104,6 +105,7 @@ export function WorkspaceHost(props: WorkspaceHostProps) {
           refreshFailed={setupLoader.data() !== null && setupLoader.error() !== null}
           repository={selectedRepository()}
           staleRegistrations={props.store.staleRegistrations()}
+          chatOpen={props.chatOpen}
           origin={props.origin}
           refreshTick={props.store.refreshTick()}
         />

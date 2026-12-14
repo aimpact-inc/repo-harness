@@ -1,4 +1,4 @@
-import { cleanup, computed, Scroll, signal, Text, View, type JSX } from "nsh";
+import { cleanup, computed, Scroll, signal, Text, View, type JSX, type Signal } from "nsh";
 import type { DocumentationLanguage, ReportingHost } from "../../api/reads";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import { environmentRepairPrefill } from "@rh/core/operator/environment-chat";
@@ -8,7 +8,6 @@ import { CommandLine } from "../../components/CommandLine";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { FONT_DISPLAY } from "../../theme/fonts";
 import {
-  Button,
   Collapsible,
   Icon,
   Item,
@@ -71,6 +70,8 @@ export interface EnvironmentPageProps {
   readonly initialBotAccess?: BotAccessSnapshotV1;
   readonly initialDocumentationLanguage?: DocumentationLanguage | null;
   readonly initialProjectProfile?: ProjectProfileState;
+  /** Whether the chat panel shows; the title bar's Agent chat button sets it. */
+  readonly chatOpen?: Signal<boolean>;
   /** The environment chat; tests inject one with fixed ports. */
   readonly chat?: EnvironmentChatController;
 }
@@ -138,7 +139,7 @@ function StaleRegistrations(props: { readonly count: number }) {
 
 /**
  * The machine and repository environment, one tab per area, with the
- * environment chat drawer (G40) on its right. Each `needs_agent` check has an
+ * environment chat panel (G40) on its right. Each `needs_agent` check has an
  * Ask agent to fix button that fills the chat input; only Send posts it. The
  * settings forms belong to the page, so an unsaved edit survives a tab change.
  * Only the tabs that read the setup snapshot show its wait and failure.
@@ -183,8 +184,10 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
 
   const chat =
     props.chat ??
-    createEnvironmentChat(environmentChatPorts(() => props.origin), () =>
-      environmentChatRuntimes(agentsForm.base()?.enabled ?? null),
+    createEnvironmentChat(
+      environmentChatPorts(() => props.origin),
+      () => environmentChatRuntimes(agentsForm.base()?.enabled ?? null),
+      props.chatOpen,
     );
   if (!props.chat) cleanup(() => chat.dispose());
   const repair = {
@@ -202,122 +205,120 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
   };
 
   return (
-    <View testID="environment-page" class="flex-1 min-h-0">
-      <View class="px-8 pt-6 gap-4 max-w-6xl">
-        <View class="flex-row items-center justify-between gap-3">
+    <View testID="environment-page" class="flex-1 min-h-0 flex-row">
+      <View class="flex-1 min-w-0">
+        <View class="px-8 pt-6 gap-4 max-w-6xl">
           <Text role="header" class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
             {t("nav.environment")}
           </Text>
-          <Button testID="environment-chat-open" size="sm" variant="outline" onPress={() => chat.setOpen(true)}>
-            <Icon name="bot" />
-            {t("environment.chat.open")}
-          </Button>
+          <Tabs value={tab()} onValueChange={(next) => tab.set(next as EnvironmentTab)}>
+            <TabsList accessibilityLabel={t("nav.environment")}>
+              <Each of={TABS} key={(entry) => entry.id}>
+                {(entry) => (
+                  <TabsTrigger testID={`environment-tab-${entry().id}`} value={entry().id}>
+                    {t(entry().title)}
+                  </TabsTrigger>
+                )}
+              </Each>
+            </TabsList>
+          </Tabs>
+          <SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} />
         </View>
-        <Tabs value={tab()} onValueChange={(next) => tab.set(next as EnvironmentTab)}>
-          <TabsList accessibilityLabel={t("nav.environment")}>
-            <Each of={TABS} key={(entry) => entry.id}>
-              {(entry) => (
-                <TabsTrigger testID={`environment-tab-${entry().id}`} value={entry().id}>
-                  {t(entry().title)}
-                </TabsTrigger>
+
+        <If when={tab() === "runtime"}>
+          <EnvironmentPanel id="runtime">
+            <SetupNotice
+              snapshot={props.snapshot}
+              loading={props.loading}
+              failedReason={props.failedReason}
+              icon="bot"
+            />
+            <RuntimeSection setup={setup()} agentsForm={agentsForm} repair={repair} />
+          </EnvironmentPanel>
+        </If>
+
+        <If when={tab() === "seats"}>
+          <EnvironmentPanel id="seats">
+            <SeatsSection
+              form={seatsForm}
+              overrides={seatOverrides}
+              agents={agentsForm}
+              setup={setup()}
+              quota={quota}
+            />
+            <FleetCard setup={setup()} />
+            <QuotaSectionCard quota={quota} />
+          </EnvironmentPanel>
+        </If>
+
+        <If when={tab() === "skills-hooks"}>
+          <EnvironmentPanel id="skills-hooks">
+            <SetupNotice
+              snapshot={props.snapshot}
+              loading={props.loading}
+              failedReason={props.failedReason}
+              icon="sparkles"
+            />
+            <SkillsSection setup={setup()} repair={repair} />
+            <HooksSection setup={setup()} />
+          </EnvironmentPanel>
+        </If>
+
+        <If when={tab() === "mcp-notify"}>
+          <EnvironmentPanel id="mcp-notify">
+            <BotAccessSection
+              origin={props.origin}
+              refreshTick={props.refreshTick}
+              initialAccess={props.initialBotAccess}
+            />
+          </EnvironmentPanel>
+        </If>
+
+        <If when={tab() === "repository"}>
+          <EnvironmentPanel id="repository">
+            <If when={props.repository}>
+              {(repo) => (
+                <ProjectProfileControl
+                  origin={props.origin}
+                  repositoryId={repo().id}
+                  repositoryLabel={repo().label}
+                  refreshTick={props.refreshTick}
+                  initialProfile={props.initialProjectProfile}
+                />
               )}
-            </Each>
-          </TabsList>
-        </Tabs>
-        <SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} />
+            </If>
+            <ReportingLanguageCard
+              origin={props.origin}
+              refreshTick={props.refreshTick}
+              initialHosts={props.initialReportingHosts}
+            />
+            <If when={props.repository}>
+              {(repo) => (
+                <DocumentationLanguageControl
+                  origin={props.origin}
+                  repositoryId={repo().id}
+                  repositoryLabel={repo().label}
+                  refreshTick={props.refreshTick}
+                  initialLanguage={props.initialDocumentationLanguage}
+                />
+              )}
+            </If>
+            <If when={props.staleRegistrations > 0}>
+              <StaleRegistrations count={props.staleRegistrations} />
+            </If>
+            <View testID="reclaimable-space" class="gap-2 pt-4">
+              <Text role="header" accessibilityLevel={2} class="text-base font-semibold text-strong">
+                {t("environment.reclaimableSpace")}
+              </Text>
+              <CommandLine command="rh worktrees list" />
+            </View>
+          </EnvironmentPanel>
+        </If>
       </View>
 
-      <If when={tab() === "runtime"}>
-        <EnvironmentPanel id="runtime">
-          <SetupNotice
-            snapshot={props.snapshot}
-            loading={props.loading}
-            failedReason={props.failedReason}
-            icon="bot"
-          />
-          <RuntimeSection setup={setup()} agentsForm={agentsForm} repair={repair} />
-        </EnvironmentPanel>
+      <If when={chat.open()}>
+        <EnvironmentChat chat={chat} />
       </If>
-
-      <If when={tab() === "seats"}>
-        <EnvironmentPanel id="seats">
-          <SeatsSection
-            form={seatsForm}
-            overrides={seatOverrides}
-            agents={agentsForm}
-            setup={setup()}
-            quota={quota}
-          />
-          <FleetCard setup={setup()} />
-          <QuotaSectionCard quota={quota} />
-        </EnvironmentPanel>
-      </If>
-
-      <If when={tab() === "skills-hooks"}>
-        <EnvironmentPanel id="skills-hooks">
-          <SetupNotice
-            snapshot={props.snapshot}
-            loading={props.loading}
-            failedReason={props.failedReason}
-            icon="sparkles"
-          />
-          <SkillsSection setup={setup()} repair={repair} />
-          <HooksSection setup={setup()} />
-        </EnvironmentPanel>
-      </If>
-
-      <If when={tab() === "mcp-notify"}>
-        <EnvironmentPanel id="mcp-notify">
-          <BotAccessSection
-            origin={props.origin}
-            refreshTick={props.refreshTick}
-            initialAccess={props.initialBotAccess}
-          />
-        </EnvironmentPanel>
-      </If>
-
-      <If when={tab() === "repository"}>
-        <EnvironmentPanel id="repository">
-          <If when={props.repository}>
-            {(repo) => (
-              <ProjectProfileControl
-                origin={props.origin}
-                repositoryId={repo().id}
-                repositoryLabel={repo().label}
-                refreshTick={props.refreshTick}
-                initialProfile={props.initialProjectProfile}
-              />
-            )}
-          </If>
-          <ReportingLanguageCard
-            origin={props.origin}
-            refreshTick={props.refreshTick}
-            initialHosts={props.initialReportingHosts}
-          />
-          <If when={props.repository}>
-            {(repo) => (
-              <DocumentationLanguageControl
-                origin={props.origin}
-                repositoryId={repo().id}
-                repositoryLabel={repo().label}
-                refreshTick={props.refreshTick}
-                initialLanguage={props.initialDocumentationLanguage}
-              />
-            )}
-          </If>
-          <If when={props.staleRegistrations > 0}>
-            <StaleRegistrations count={props.staleRegistrations} />
-          </If>
-          <View testID="reclaimable-space" class="gap-2 pt-4">
-            <Text role="header" accessibilityLevel={2} class="text-base font-semibold text-strong">
-              {t("environment.reclaimableSpace")}
-            </Text>
-            <CommandLine command="rh worktrees list" />
-          </View>
-        </EnvironmentPanel>
-      </If>
-
-      <EnvironmentChat chat={chat} />
     </View>
   );
 }

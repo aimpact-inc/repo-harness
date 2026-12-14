@@ -201,6 +201,9 @@ function EnvironmentChatTestRoot() {
           <Button testID="probe-drop-read" size="sm" variant="ghost" onPress={() => { dropNext = true; }}>
             drop-read
           </Button>
+          <Button testID="environment-chat-open" size="sm" variant="ghost" onPress={() => chat.setOpen(true)}>
+            open-chat
+          </Button>
           <If when={dropped() > 0}>
             <Text testID="probe-dropped">{`dropped:${dropped()}`}</Text>
           </If>

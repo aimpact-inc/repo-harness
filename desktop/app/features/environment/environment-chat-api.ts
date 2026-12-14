@@ -1,4 +1,4 @@
-import { batch, signal, type Accessor } from "nsh";
+import { batch, signal, type Accessor, type Signal } from "nsh";
 import { OperatorHost } from "repo-harness-native";
 import { getJson } from "../../api/client";
 import type { BadgeVariant } from "../../ui";
@@ -166,8 +166,8 @@ export interface EnvironmentChatController {
 export function createEnvironmentChat(
   ports: EnvironmentChatPorts,
   runtimes: Accessor<readonly EnvironmentChatRuntimeId[]>,
+  open: Signal<boolean> = signal(false),
 ): EnvironmentChatController {
-  const open = signal(false);
   const draft = signal("");
   const repair = signal<EnvironmentChatRepair | null>(null);
   const picked = signal<EnvironmentChatRuntimeId | null>(null);
