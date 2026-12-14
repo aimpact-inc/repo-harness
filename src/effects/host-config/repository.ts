@@ -1,6 +1,6 @@
-import { lstatSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, realpathSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { HostConfigError } from '../../core/host-config/types';
 import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-directory';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
@@ -9,7 +9,7 @@ import { isPathInside } from '../path-containment';
 import { selfIgnoringRefusal } from '../self-ignoring-directory';
 import { openRepositoryHostConfigGate, planPathRevertEntry, rollbackHostConfigTransaction, type HostConfigRepositoryGate, type HostConfigRevertEntry, type HostConfigRollbackResult } from './gate';
 import { pathRecordEntry } from './whole-path';
-import { hostConfigPaths, migrateLedgerSchema, observeFile, readProjectedLedger, repositoryLedgerLayout, type HostConfigPaths } from './store';
+import { hostConfigPaths, migrateLedgerSchema, observeFile, readProjectedLedger, repositoryLedgerLayout, repositoryLedgers, type HostConfigPaths } from './store';
 
 /**
  * The repository scope of the host-config gate (#2854): files that rh writes
@@ -43,6 +43,37 @@ export function repositoryConfigPaths(env: NodeJS.ProcessEnv, repository: HostCo
   return repositoryLedgerLayout(hostConfigPaths(env).harness, hostConfigRepositoryKey(repository.repositoryId));
 }
 
+/**
+ * Every worktree that still holds a file that rh recorded. A ledger keys the
+ * clone and records absolute paths, so the worktree is the nearest directory
+ * with `.git` above a file that still exists, and only when Git says that it
+ * is this clone: a removed worktree must not select a repository above it.
+ * `refused` gets a ledger or a worktree that rh cannot read; the others stay
+ * in the result.
+ */
+export function recordedRepositories(env: NodeJS.ProcessEnv, refused: (path: string, error: unknown) => void): HostConfigRepository[] {
+  const found: HostConfigRepository[] = [];
+  for (const paths of repositoryLedgers(env)) {
+    const roots = new Set<string>();
+    try {
+      for (const key of Object.keys(readProjectedLedger(paths).paths)) {
+        // Also false below a file that replaced a recorded directory, where `lstat` throws ENOTDIR.
+        if (!existsSync(key)) continue;
+        let root = dirname(key);
+        while (!existsSync(join(root, '.git')) && dirname(root) !== root) root = dirname(root);
+        if (existsSync(join(root, '.git'))) roots.add(root);
+      }
+    } catch (error) { refused(paths.ledger, error); }
+    for (const root of [...roots].sort()) {
+      try {
+        const repository = resolveHostConfigRepository(root);
+        if (hostConfigRepositoryKey(repository.repositoryId) === basename(paths.root)) found.push(repository);
+      } catch (error) { refused(root, error); }
+    }
+  }
+  return found;
+}
+
 /** The `info/exclude` of the clone: one file for all its worktrees (#3080). */
 export function repositoryExcludePath(repository: HostConfigRepository): string {
   return join(repository.repositoryId, 'info', 'exclude');
@@ -73,11 +104,15 @@ export function repositoryTargetRefusal(worktree: string, target: string): strin
   return null;
 }
 
+const STAGING = 'staging';
+
 /** Why the worktree cannot stage the bytes for `target`, or null; it reads only. */
 function stagingRefusal(worktree: string, target: string): string | null {
   const backups = join(worktree, FS_BACKUP_ROOT);
   const guard = selfIgnoringRefusal(backups);
   if (guard !== null) return guard;
+  const staging = join(backups, STAGING);
+  if (lstatSync(backups, { throwIfNoEntry: false }) && lstatSync(staging, { throwIfNoEntry: false })?.isDirectory() === false) return `${staging} is not a directory of rh`;
   // The staging directory sits below the backup root, or below the worktree before the root exists.
   let near = backups;
   while (!lstatSync(near, { throwIfNoEntry: false })) near = dirname(near);
@@ -93,7 +128,7 @@ function stagingRefusal(worktree: string, target: string): string | null {
  * runs the target rule again right before each write.
  */
 export function withRepositoryStaging<T>(worktree: string, run: (stage: (target: string) => string) => T): T {
-  const staging = `${FS_BACKUP_ROOT}/staging/${randomUUID()}`;
+  const staging = `${FS_BACKUP_ROOT}/${STAGING}/${randomUUID()}`;
   let made = false;
   const stage = (target: string): string => {
     const refused = repositoryTargetRefusal(worktree, target) ?? stagingRefusal(worktree, target);
@@ -177,12 +212,14 @@ export function repositoryRestorePlan(env: NodeJS.ProcessEnv, repository: HostCo
   const refused: { path: string; reason: string }[] = [];
   for (const key of keys) {
     const entry = planPathRevertEntry(paths, key, records[key]!);
-    const reason = repositoryTargetRefusal(repository.worktree, key) ?? (entry.action === 'restored' ? stagingRefusal(repository.worktree, key) : null);
+    // rh writes its shared text at a worktree root only, so deeper down the record is of a worktree that is gone, and the text can be the user's.
+    const reason = (entry.action === 'text_removed' && dirname(key) !== repository.worktree ? 'the file changed, and it is not at the root of this worktree' : null)
+      ?? repositoryTargetRefusal(repository.worktree, key) ?? (entry.action === 'restored' || entry.action === 'text_removed' ? stagingRefusal(repository.worktree, key) : null);
     if (reason !== null) refused.push({ path: key, reason });
     else entries.push(entry);
   }
   // The revert's own rule: a created directory goes only with an entry inside it.
-  const dropped = entries.filter((entry) => entry.action !== 'kept_edited').map((entry) => pathRecordEntry(entry.path, records[entry.path]!));
+  const dropped = entries.filter((entry) => entry.action !== 'kept_edited' && entry.action !== 'text_removed').map((entry) => pathRecordEntry(entry.path, records[entry.path]!));
   const directories = ledger.directories.filter((directory) => dropped.some((entry) => isPathInside(directory, entry)));
   return { entries, refused, directories };
 }

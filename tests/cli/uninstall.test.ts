@@ -209,7 +209,7 @@ test('removes profile-owned rules, restores a file that rh replaced, and retires
  const deleted=join(home,'.claude/agents/deleted.md');put(home,'.claude/agents/deleted.md','theirs');
  openHostConfigGate({env}).writePaths([agent,deleted].map((file)=>({path:file,owner:'core',entry:{type:'file' as const,bytes:Buffer.from('rh')},replace:true})));
  rmSync(deleted);
- // A repository record (#2854) is not the uninstall's: only rh config restore --repo reverts it (D8).
+ // A repository record (#2854) is not the uninstall's: it stays without --with-repositories (D8).
  const worktree=join(home,'repo'),repoFile=join(worktree,'.claude/settings.json');put(home,'repo/.claude/settings.json','user\n');
  const repository={repositoryId:join(worktree,'.git'),worktree};
  openRepositoryGate(env,repository).writePaths([{path:repoFile,owner:'core',replace:true,entry:{type:'file',bytes:Buffer.from('stripped\n')}}]);
@@ -221,6 +221,56 @@ test('removes profile-owned rules, restores a file that rh replaced, and retires
  // The vault copy of the replaced file is retired for a later rh config gc.
  expect(ledger(home).retired.map((entry: {sha256: string})=>entry.sha256)).toContain(`sha256:${createHash('sha256').update('mine').digest('hex')}`);
  expect(readFileSync(join(home,'.codex/rules/user.md'),'utf8')).toBe('user');expect(existsSync(join(home,'.repo-harness/install-state.json'))).toBe(false);
+}));
+test('uninstall names the repositories that still hold rh files, and --with-repositories takes out only what rh wrote',()=>fixture((home,env)=>{
+ const worktree=join(realpathSync(home),'repo');mkdirSync(worktree);
+ const git=(...args: string[])=>spawnSync('git',args,{cwd:worktree,env,encoding:'utf8'}).stdout;
+ git('init','-q');put(worktree,'.ai/harness/policy.json','{ "mine": 1 }\n');put(worktree,'.gitignore','dist/\n');put(worktree,'CLAUDE.md','my own guide\n');
+ // A removed worktree of another clone, below this repository: its record must not select this repository.
+ const other={repositoryId:join(worktree,'gone/.git'),worktree:join(worktree,'gone')};mkdirSync(other.worktree);
+ openRepositoryGate(env,other).writePaths([{path:join(other.worktree,'x.md'),owner:'core',entry:{type:'file',bytes:Buffer.from('rh')}}]);rmSync(other.worktree,{recursive:true});
+ // A repository where a file replaced the recorded directory, and one that Git cannot read: each is its own line.
+ const changed=join(realpathSync(home),'a-changed'),broken=join(realpathSync(home),'a-broken');
+ for(const root of [changed,broken]){mkdirSync(root);spawnSync('git',['init','-q'],{cwd:root,env});openRepositoryGate(env,{repositoryId:join(root,'.git'),worktree:root}).writePaths(['docs/a.md','b.md'].map((path)=>({path:join(root,path),owner:'core',entry:{type:'file' as const,bytes:Buffer.from('rh')}})));}
+ rmSync(join(changed,'docs'),{recursive:true});writeFileSync(join(changed,'docs'),'mine');rmSync(join(broken,'.git'),{recursive:true});writeFileSync(join(broken,'.git'),'not a git file');
+ const file=(path: string,replace=false)=>({path:join(worktree,path),owner:'core',replace,entry:{type:'file' as const,bytes:Buffer.from('rh\n')}});
+ openRepositoryGate(env,{repositoryId:join(worktree,'.git'),worktree}).writePaths([file('.ai/harness/policy.json',true),file('docs/a/spec.md'),
+  {...file('.gitignore',true),entry:{type:'file',bytes:Buffer.from('dist/\n# BEGIN rh\n.repo-harness/\n# END rh\n')}},
+  ...['AGENTS.md','GEMINI.md','tasks/lessons.md'].map((path)=>({...file(path),entry:{type:'file' as const,bytes:Buffer.from('# Rules\n\n- rh rule\n- rh rule 2\n')}}))]);
+ // The user adds facts around the text of rh, changes a line of rh, and writes a lesson. CLAUDE.md was there before rh.
+ const mixed={'.gitignore':'out/\ndist/\n# BEGIN rh\n.repo-harness/\n# END rh\nlogs/\n','AGENTS.md':'# Rules\n\n- rh rule\n- The API uses port 8080.\n- rh rule 2\n\n## Facts\n','GEMINI.md':'# Rules\n\n- rh rule, changed\n- rh rule 2\n','tasks/lessons.md':'# Rules\n\n- rh rule\n- rh rule 2\n- a lesson\n'};
+ for(const [path,text] of Object.entries(mixed))writeFileSync(join(worktree,path),text);
+ const named=runUserUninstall({target:'both',env});
+ expect({status:named.status,items:named.items.filter((item)=>[worktree,changed,broken].includes(item.path)).map((item)=>[item.path,item.action,item.reason.includes('--with-repositories')]).sort(),codex:runUserUninstall({target:'codex',env}).items.some((item)=>item.path===worktree)})
+  .toEqual({status:'complete',items:[[broken,'kept',false],[changed,'kept',false],[worktree,'kept',true]],codex:false});
+ const before=tree(worktree);
+ expect(runUserUninstall({target:'both',withRepositories:true,dryRun:true,env}).status).toBe('partial');expect(tree(worktree)).toBe(before);
+ const result=runUserUninstall({target:'both',withRepositories:true,env});
+ expect(Object.fromEntries(result.items.filter((item)=>item.path.startsWith(worktree)).map((item)=>[relative(worktree,item.path),item.action])))
+  .toEqual({'.ai/harness/policy.json':'reverted','docs/a/spec.md':'reverted','.gitignore':'reverted','AGENTS.md':'reverted','GEMINI.md':'unresolved','tasks/lessons.md':'unresolved'});
+ expect(Object.fromEntries(['CLAUDE.md',...Object.keys(mixed)].map((path)=>[path,readFileSync(join(worktree,path),'utf8')])))
+  .toEqual({...mixed,'CLAUDE.md':'my own guide\n','.gitignore':'out/\ndist/\nlogs/\n','AGENTS.md':'- The API uses port 8080.\n\n## Facts\n'});
+ expect([result.items.find((item)=>item.path===broken)?.action,readFileSync(join(changed,'docs'),'utf8')]).toEqual(['unresolved','mine']);
+ expect(readdirSync(worktree,{recursive:true}).map(String).filter((path)=>!/^\.git(\/|$)/.test(path)).sort()).toEqual(['.ai','.ai/harness','.ai/harness/backups','.ai/harness/backups/.gitignore','.ai/harness/backups/staging','.ai/harness/policy.json','.gitignore','AGENTS.md','CLAUDE.md','GEMINI.md','tasks','tasks/lessons.md']);
+ expect(readFileSync(join(worktree,'.ai/harness/policy.json'),'utf8')).toBe('{ "mine": 1 }\n');
+}));
+test('a repository restore keeps the bytes and the order of user text, and leaves a reused worktree path alone',()=>fixture((home,env)=>{
+ const root=join(realpathSync(home),'repo'),parent=join(realpathSync(home),'parent');
+ for(const path of [root,join(parent,'wt')])mkdirSync(path,{recursive:true});
+ for(const cwd of [root,parent])spawnSync('git',['init','-q'],{cwd,env});
+ const rules='# Rules\n\n- a\n\n- b\n',gate=openRepositoryGate(env,{repositoryId:join(root,'.git'),worktree:root});
+ const write=(path: string)=>({path:join(root,path),owner:'core',entry:{type:'file' as const,bytes:Buffer.from(rules)}});
+ gate.writePaths(['AGENTS.md','CLAUDE.md','GEMINI.md'].map(write));
+ // A worktree of the clone `parent` is gone, and the user made a directory with their own file at its path.
+ const reused=join(parent,'wt/AGENTS.md');openRepositoryGate(env,{repositoryId:join(parent,'.git'),worktree:parent}).writePaths([{...write('x'),path:reused}]);writeFileSync(reused,`${rules}my notes\n`);
+ const latin1=Buffer.concat([Buffer.from(rules),Buffer.from([0x43,0x61,0x66,0xe9,0x0a])]);writeFileSync(join(root,'AGENTS.md'),latin1);
+ // Two equal lines: rh cannot know which empty line is the user's.
+ const twoFits='# Rules\n\n- a\n\n- mine\n\n- b\n';writeFileSync(join(root,'CLAUDE.md'),twoFits);
+ const result=runUserUninstall({target:'both',withRepositories:true,env});
+ expect(result.items.filter((item)=>!item.path.includes('.repo-harness')).map((item)=>[relative(home,item.path).replace(/^.*\/(?=repo|parent)/,''),item.action]).sort())
+  .toEqual([['parent/wt/AGENTS.md','kept'],['repo/AGENTS.md','reverted'],['repo/CLAUDE.md','unresolved'],['repo/GEMINI.md','reverted']]);
+ expect(readFileSync(join(root,'AGENTS.md'))).toEqual(latin1.subarray(Buffer.byteLength(rules)));expect(readFileSync(join(root,'CLAUDE.md'),'utf8')).toBe(twoFits);
+ expect(readFileSync(reused,'utf8')).toBe(`${rules}my notes\n`);
 }));
 test('modified profile-owned rule remains retryable with ownership retained',()=>fixture((home,env)=>{
  const path=join(home,'.codex/rules/anti-patterns.md');put(home,'.codex/rules/anti-patterns.md','user-edited');profile(home,[ownedFile(path,'owned')]);
@@ -342,7 +392,11 @@ test.skipIf(process.platform==='win32'||process.getuid?.()===0)('a failed provid
  put(home,'source/SKILL.md','keep');mkdirSync(join(home,'.agents/skills'),{recursive:true});const path=join(home,'.agents/skills/think');symlinkSync(join(home,'source'),path);
  profile(home,[ownedLink(path,join(home,'source'))]);
  put(home,'.local/state/skills/.skill-lock.json',JSON.stringify({skills:{'user-skill':{}}}));recordLockEntry(lockPath,xdg);chmodSync(lockDir,0o500);
- expect(runUserUninstall({target:'both',env:xdg}).status).not.toBe('complete');
+ const repo=join(realpathSync(home),'repo'),file=join(repo,'AGENTS.md');mkdirSync(repo);spawnSync('git',['init','-q'],{cwd:repo,env});
+ openRepositoryGate(env,{repositoryId:join(repo,'.git'),worktree:repo}).writePaths([{path:file,owner:'core',entry:{type:'file',bytes:Buffer.from('rh')}}]);
+ const failed=runUserUninstall({target:'both',withRepositories:true,env:xdg});
+ // rh stopped before the repository, so its planned line must not say that the file went.
+ expect([failed.status,existsSync(file),failed.items.filter((item)=>item.path===file).map((item)=>item.action)]).toEqual(['partial',true,['unresolved']]);
  const recorded=openHostConfigGate({env:xdg}).recorded(lockPath).map((record)=>record.selector);
  chmodSync(lockDir,0o700);
  // The claim went before the failed write (#3227): the entry stays with no claim, and a retry keeps it.

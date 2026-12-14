@@ -48,6 +48,7 @@ export interface UninstallCommandOptions {
   dryRun?: boolean;
   removeEditedBlocks?: readonly string[];
   withTools?: boolean;
+  withRepositories?: boolean;
 }
 
 export interface InstallCommandResult {

@@ -3,6 +3,7 @@ import { globalRuntimeScope, withRuntimeTransactionContext, type RuntimeTransact
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, rmdirSync, unlinkSync } from 'fs';
 import { basename, dirname, join } from 'path';
 import { fileURLToPath } from 'url';
+import { shellQuote } from '../../core/shell-quote';
 import { createHash } from 'crypto';
 import { hostSkillRoot, providerSkillLock, type ProviderSkillLock } from '../../effects/host-skill-roots';
 import { piPackageEntry, piPackageRemoval, recordedPiPackages, removePiPackage } from './pi-package';
@@ -41,6 +42,8 @@ import {
   type HostConfigToolRevertEntry,
 } from '../../effects/host-config/gate';
 import { hostConfigPaths, projectedLedgerPaths, readLedger, readProjectedLedger, repositoryLedgers } from '../../effects/host-config/store';
+import { isPathInside } from '../../effects/path-containment';
+import { recordedRepositories, repositoryRestorePlan, revertRepositoryPaths, type HostConfigRepository, type RepositoryRestorePlan } from '../../effects/host-config/repository';
 import { planToolRemoval, removeTools, windowsPowershellPath, windowsUserPathPort, type ToolRemovalEntry } from '../../effects/host-config/tools';
 import { HostConfigError, type ToolId, type ToolRecord } from '../../core/host-config/types';
 import { FileSyntaxError, parseJsonText, parseTomlText } from '../../core/evidence/file-syntax';
@@ -55,6 +58,8 @@ export interface UninstallOptions {
   removeEditedBlocks?: readonly string[];
   /** `--with-tools`: also remove the removable shared tools that still hold what rh wrote. */
   withTools?: boolean;
+  /** `--with-repositories`: also take back the files that rh wrote in each repository; without it they are only named. */
+  withRepositories?: boolean;
 }
 /**
  * `restored`: the result was checked equal to the state before rh.
@@ -247,6 +252,31 @@ function planTools(env: NodeJS.ProcessEnv, gate: HostConfigGate, opts: Uninstall
   const items: UninstallItem[] = released.map((entry) => ({ path: entry.path, action: 'note', reason: `${entry.tool}: already absent; the tool record goes` }));
   if (left.length) items.push({ path: paths.ledger, action: 'kept', reason: `shared tools that rh installed stay: ${left.map(([tool, record]) => toolSummary(tool, record)).join('; ')}` });
   return { items, released, removal: [] };
+}
+
+interface RepositoryPlan {
+  readonly items: UninstallItem[];
+  readonly restores: readonly { readonly repository: HostConfigRepository; readonly plan: RepositoryRestorePlan }[];
+}
+
+/** The files that `rh init` and repository settings wrote in each worktree: the restore of `rh config restore --repo`. */
+function planRepositories(env: NodeJS.ProcessEnv, opts: UninstallOptions): RepositoryPlan {
+  if (opts.target !== 'both') return { items: [], restores: [] };
+  const items: UninstallItem[] = [];
+  const restores: { repository: HostConfigRepository; plan: RepositoryRestorePlan }[] = [];
+  const refused = (path: string, error: unknown) => { items.push({ path, action: opts.withRepositories ? 'unresolved' : 'kept', reason: `${(error as Error).message}; the files that rh wrote there stay` }); };
+  const repositories = recordedRepositories(env, refused);
+  for (const repository of repositories) {
+    let plan: RepositoryRestorePlan;
+    try { plan = repositoryRestorePlan(env, repository); } catch (error) { refused(repository.worktree, error); continue; }
+    restores.push({ repository, plan });
+    // A worktree below this one gives its own lines.
+    const refusedHere = plan.refused.filter(({ path }) => !repositories.some(({ worktree }) => worktree !== repository.worktree && isPathInside(repository.worktree, worktree) && isPathInside(worktree, path)));
+    const present = plan.entries.filter((entry) => entry.action !== 'released' && entry.action !== 'already_absent').length + refusedHere.length;
+    if (opts.withRepositories) items.push(...plan.entries.map(revertItem), ...refusedHere.map((entry): UninstallItem => ({ path: entry.path, action: 'kept', reason: entry.reason })));
+    else items.push({ path: repository.worktree, action: 'kept', reason: `rh wrote ${present} files in this repository; to take them back, run rh uninstall --with-repositories or rh config restore --repo ${shellQuote(repository.worktree)}` });
+  }
+  return { items, restores: opts.withRepositories ? restores : [] };
 }
 
 function userPathPort(env: NodeJS.ProcessEnv, cwd: string) {
@@ -533,6 +563,16 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
   let tools: ToolPlan = { items: [], released: [], removal: [] };
   try { tools = planTools(env, gate, opts); } catch (error) { unresolved(hostConfigPaths(env).ledger, String((error as Error).message)); }
   items.push(...tools.items);
+  const repositories = planRepositories(env, opts);
+  items.push(...repositories.items);
+  const unfinished = [...repositories.restores];
+  /** After a failure the plan of a repository proves nothing: only a file that is gone is certain. */
+  const withdrawPlanned = (plan: RepositoryRestorePlan): void => {
+    for (const { path, action } of plan.entries) {
+      const index = items.findIndex((item) => item.path === path && (item.action === 'reverted' || item.action === 'restored'));
+      if (index !== -1 && (action !== 'removed' || existsSync(path))) items[index] = { path, action: 'unresolved', reason: 'rh stopped before it finished this repository; check this file' };
+    }
+  };
   items.push({ path: join(home, '.repo-harness'), action: 'kept', reason: 'archives, runtime history and the MCP config retained; third-party packages/plugins retained' });
   // The records of another tool's installer cover only what its measurement proved (#2852).
   if (piPackages.size || hostPaths.includes(lock.path)) {
@@ -578,6 +618,13 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
           if (index === -1) items.push(item); else items[index] = item;
         }
       }
+      while (unfinished.length) {
+        const { repository, plan } = unfinished[0]!;
+        // One repository that changed keeps its own records; it stops no other one.
+        try { if (!sameRevert(revertRepositoryPaths(env, repository, plan), plan.entries)) throw new Error('the repository changed after the preview'); }
+        catch (error) { withdrawPlanned(plan); unresolved(repository.worktree, (error as Error).message); }
+        unfinished.shift();
+      }
       let antigravityRoots: { readonly skills: string; readonly agents: string } | null = null;
       const isAntigravityManagedParent = (parent: string): boolean => {
         if (opts.target !== 'antigravity' && opts.target !== 'both') return false;
@@ -617,7 +664,7 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
         finishUninstall();
         committed = true;
       }
-    } catch (error) { unresolved(home, `uninstall incomplete: ${String((error as Error).message)}`); }
+    } catch (error) { for (const { plan } of unfinished) withdrawPlanned(plan); unresolved(home, `uninstall incomplete: ${String((error as Error).message)}`); }
   }
   if (seatAgents) items.push(...seatAgentUninstallItems(seatAgents, committed, directoriesSettled));
   if (committed && retireRecords) items.push({ path: statePath, action: 'reverted', reason: 'install state retired' });

@@ -463,15 +463,20 @@ export function buildProgram(): Command {
     .option('--dry-run', 'Preview cleanup without filesystem writes')
     .option('--remove-edited-block <path>', 'Also remove the rules block in this file when you edited it; the whole file goes to the vault first (repeatable)', (value: string, previous: string[]) => [...previous, resolve(value)], [] as string[])
     .option('--with-tools', 'Also remove herdr-core, its hc link and the user PATH entry that rh installed, where they still hold what rh wrote')
+    .option('--with-repositories', 'Also take back the files that rh wrote in each repository; a file that you edited stays')
     .option('--json', 'Output the cleanup result as JSON')
-    .action((rawOpts: { target: string; location: string; dryRun?: boolean; json?: boolean; removeEditedBlock: string[]; withTools?: boolean }) => {
+    .action((rawOpts: { target: string; location: string; dryRun?: boolean; json?: boolean; removeEditedBlock: string[]; withTools?: boolean; withRepositories?: boolean }) => {
       const target = assertAdapterTarget(rawOpts.target, 'uninstall');
       const location = assertLocation(rawOpts.location, 'uninstall');
       if (rawOpts.withTools && target !== 'both') {
         console.error('rh uninstall: --with-tools needs --target both; the shared tools serve both hosts');
         process.exit(2);
       }
-      const uninstallAdapters = () => runUninstall({ target, location, dryRun: rawOpts.dryRun, removeEditedBlocks: rawOpts.removeEditedBlock, withTools: rawOpts.withTools });
+      if (rawOpts.withRepositories && target !== 'both') {
+        console.error('rh uninstall: --with-repositories needs --target both; the repository files serve both hosts');
+        process.exit(2);
+      }
+      const uninstallAdapters = () => runUninstall({ target, location, dryRun: rawOpts.dryRun, removeEditedBlocks: rawOpts.removeEditedBlock, withTools: rawOpts.withTools, withRepositories: rawOpts.withRepositories });
       const result = uninstallAdapters();
       if (rawOpts.json) console.log(JSON.stringify(result, null, 2));
       else for (const line of result.lines) console.log(line);
