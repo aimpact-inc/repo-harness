@@ -550,6 +550,7 @@ function Batch3BTestRoot() {
               initialReportingHosts={[{ host: "claude", state: "configured", preset: "follow" }]}
               initialBotAccess={SAMPLE_BOT_ACCESS}
               initialDocumentationLanguage="zh-CN"
+              initialProjectProfile={{ status: "set", profile: { users: "seed", confirmed_on: "2026-12-04" }, due: false }}
             />
           </If>
 

@@ -2,6 +2,7 @@ import { cleanup, computed, Scroll, signal, Text, View, type JSX } from "nsh";
 import type { DocumentationLanguage, ReportingHost } from "../../api/reads";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import { environmentRepairPrefill } from "@rh/core/operator/environment-chat";
+import type { ProjectProfileState } from "@rh/core/workflow/project-profile";
 import type { SetupCheck, SetupSnapshotV2 } from "@rh/core/setup/types";
 import { CommandLine } from "../../components/CommandLine";
 import { t, type OperatorMessageKey } from "../../i18n";
@@ -29,6 +30,7 @@ import { SeatsSection } from "../board/SeatsPage";
 import { BotAccessSection } from "../bots/BotAccessSection";
 import { createAgentsSettingsForm, type AgentsSettingsForm } from "../settings/settings-api";
 import { DocumentationLanguageControl } from "./DocumentationLanguageControl";
+import { ProjectProfileControl } from "./ProjectProfileControl";
 import { EnvironmentChat } from "./EnvironmentChat";
 import {
   createEnvironmentChat,
@@ -53,7 +55,7 @@ export interface EnvironmentPageProps {
   readonly loading: boolean;
   readonly failedReason: string | null;
   readonly refreshFailed: boolean;
-  /** The repository of the title bar's switch; its documentation language shows in the repository settings. */
+  /** The repository of the title bar's switch; its project profile and documentation language show in the repository settings. */
   readonly repository: { readonly id: string; readonly label: string } | null;
   /** Registry rows whose paths no longer exist. */
   readonly staleRegistrations: number;
@@ -66,6 +68,7 @@ export interface EnvironmentPageProps {
   readonly initialReportingHosts?: readonly ReportingHost[];
   readonly initialBotAccess?: BotAccessSnapshotV1;
   readonly initialDocumentationLanguage?: DocumentationLanguage | null;
+  readonly initialProjectProfile?: ProjectProfileState;
   /** The environment chat; tests inject one with fixed ports. */
   readonly chat?: EnvironmentChatController;
 }
@@ -133,8 +136,8 @@ function StaleRegistrations(props: { readonly count: number }) {
  * chat drawer (G40) on its right. Each `needs_agent` check has an Ask agent to
  * fix button that fills the chat input; only Send posts it. Six blocks:
  * runtime, seats, skills and hooks, MCP and notifications, repository settings
- * (report language, the current repository's documentation language, stale
- * registrations) and reclaimable space. Only the blocks that read the setup snapshot show its
+ * (the current repository's project profile and documentation language, report
+ * language, stale registrations) and reclaimable space. Only the blocks that read the setup snapshot show its
  * wait and failure. Worktree cleanup runs in the terminal: `rh worktrees list`
  * prints each worktree's size and the `rh worktrees clean` command of its
  * green worktrees.
@@ -253,6 +256,17 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
       </EnvironmentBlock>
 
       <EnvironmentBlock id="repository" title="environment.repository">
+        <If when={props.repository}>
+          {(repo) => (
+            <ProjectProfileControl
+              origin={props.origin}
+              repositoryId={repo().id}
+              repositoryLabel={repo().label}
+              refreshTick={props.refreshTick}
+              initialProfile={props.initialProjectProfile}
+            />
+          )}
+        </If>
         <ReportingLanguageCard
           origin={props.origin}
           refreshTick={props.refreshTick}
