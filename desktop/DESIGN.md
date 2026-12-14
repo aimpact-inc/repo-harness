@@ -121,7 +121,7 @@ The environment chat (G40) is a right-side panel (`w-96`) of the page, not a mod
 | Stale snapshot and failed refresh notes, refused language write | `Alert` `warning` / `destructive`, instant appearance | Identical |
 | Check details open and close | `Collapsible` height reveal; `CollapsibleTrigger` chevron turns (`duration-200`) | No reveal, no turn |
 | More and fewer checks | `Button` `ghost` `motion.press` and `motion.color`; instant swap of the list | Scale clamps to `1`, no transition |
-| Reporting language choice | `TabsList` `default`: the `nsh/base` `Tabs` indicator slides to the chosen tab; `TabsTrigger` `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
+| Reporting language choice, one row per host | `Select` `sm`: the trigger `motion.color`, the popup `motion.popupHidden`; the row's status text swaps at once | `motion-reduce:transition-none`; instant swap |
 | Quota refresh | `Button` `loading`: a `Spinner` replaces the icon while the read runs | The spinner stops turning |
 | Command copy, diagnostics copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s on a command, 2 s on diagnostics) | Identical |
 | Startup retry | `Button` `loading`: a `Spinner` before the label. The host enters `starting` at once, so the app swaps the error screen for the loading screen in the same pass | The spinner stops turning; the swap is identical |

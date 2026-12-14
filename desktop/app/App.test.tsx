@@ -983,9 +983,7 @@ describe("Batch 3B workspaces headless UI", () => {
     expect(app.texts()).toContain(translate("en", "seats.override.change"));
     expect(app.texts()).toContain(translate("en", "seats.override.revoke"));
     await app.press("id:environment-tab-repository");
-    for (const preset of ["language.option.follow", "language.option.zh-CN", "language.option.en"] as const) {
-      expect(app.texts()).toContain(translate("en", preset));
-    }
+    expect(app.shows("id:reporting-language-claude")).toBe(true);
   });
 
   test("BoardPage navigates parent list -> items -> TaskDrawer open/close", async () => {
@@ -1582,6 +1580,42 @@ describe("Batch 3C headless native views", () => {
 
     await app.press("id:arch-base-layers");
     expect(app.shows("id:arch-view-layers")).toBe(true);
+  });
+});
+
+describe("Reporting language card", () => {
+  test("each supported host has its own choice, and a choice writes only that host", async () => {
+    const path = "/api/v1/settings/report-language";
+    const hosts = [
+      { host: "claude", state: "managed-current", preset: "zh-TW" },
+      { host: "codex", state: "managed-stale", preset: "custom" },
+      { host: "pi", state: "missing-file", preset: null },
+      { host: "antigravity", state: "not-set-up", preset: null },
+    ];
+    const writes: unknown[] = [];
+    const app = await open("./test-entries/ReportingLanguageEntry.tsx", {
+      width: 760,
+      network: { [`http://127.0.0.1:1${path}`]: { body: JSON.stringify({ hosts }) } },
+      modules: {
+        "repo-harness-native": {
+          "OperatorHost.randomUuid": "request",
+          "OperatorHost.postWrite": (to: string, body: string) => {
+            writes.push([to, JSON.parse(body)]);
+            return { status: 200, body: JSON.stringify({ changed_hosts: ["codex"] }) };
+          },
+        },
+      },
+    });
+    await app.waitFor("id:reporting-language-antigravity");
+    expect(app.texts()).toContain("繁體中文");
+    expect(app.texts()).toContain(translate("en", "language.option.custom"));
+    expect(app.texts()).toContain(translate("en", "language.hostState.not-set-up"));
+    expect(app.accessibility("id:reporting-language-antigravity")?.disabled).toBe(true);
+    await app.press("id:reporting-language-codex");
+    await app.waitFor("text:日本語");
+    await app.press("text:日本語");
+    await app.waitFor(`text:${translate("en", "language.saved")}`);
+    expect(writes).toEqual([[path, { request_id: "request", host: "codex", preset: "ja" }]]);
   });
 });
 

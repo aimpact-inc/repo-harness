@@ -3,10 +3,8 @@ import { OperatorHost } from "repo-harness-native";
 import {
   ageWords,
   fetchReportingLanguage,
-  REPORTING_PRESETS,
   writeReportingLanguage,
   type ReportingHost,
-  type ReportingPreset,
 } from "../../api/reads";
 import skillManifest from "@rh/assets/skill-commands/manifest.json";
 import type { QuotaReport, QuotaAccountReport } from "@rh/core/board/seats-dispatch/quota";
@@ -28,6 +26,7 @@ import {
   type SetupSkill,
   type SetupSnapshotV2,
 } from "@rh/core/setup/types";
+import { REPORTING_LANGUAGES, REPORTING_PRESETS } from "@rh/core/host-config/reporting-languages";
 import type { EnvironmentChatRecheckState } from "@rh/core/operator/environment-chat";
 import { ToolGroup } from "../../components/ToolGroup";
 import { RECHECK_BADGE } from "../environment/environment-chat-api";
@@ -52,11 +51,14 @@ import {
   EmptyMedia,
   EmptyTitle,
   Icon,
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemGroup,
+  ItemTitle,
+  Select,
   Separator,
   Spinner,
-  Tabs,
-  TabsList,
-  TabsTrigger,
   type IconName,
 } from "../../ui";
 import type { QuotaController } from "../board/quota-api";
@@ -394,13 +396,19 @@ export function SetupFreshness(props: {
   );
 }
 
+const reportingOptions = () => [
+  { value: "follow", title: t("language.option.follow") },
+  ...REPORTING_LANGUAGES.map(({ id, name }) => ({ value: id, title: name })),
+];
+
+/** The reporting language of each supported host: one row and one choice per host, because each host has its own rules file. */
 export function ReportingLanguageCard(props: {
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly initialHosts?: readonly ReportingHost[];
 }) {
-  const hosts = signal<readonly ReportingHost[] | null>(props.initialHosts ?? null);
-  const saveState = signal<"idle" | "saving" | "saved" | "error">("idle");
+  const hosts = signal<readonly ReportingHost[]>(props.initialHosts ?? []);
+  const save = signal<{ readonly host: SetupHost; readonly state: "saving" | "saved" } | null>(null);
   const errorText = signal<string | null>(null);
 
   effect(() => {
@@ -423,80 +431,66 @@ export function ReportingLanguageCard(props: {
     return () => ctrl.abort();
   });
 
-  const sharedPreset = computed<ReportingPreset | "custom" | null | undefined>(() => {
-    const list = hosts();
-    if (!list || list.length === 0) return undefined;
-    const first = list[0]!.preset;
-    return list.every((h) => h.preset === first) ? first : "custom";
-  });
-
-  const savePreset = async (preset: ReportingPreset) => {
-    if (!props.origin || saveState() === "saving") return;
-    saveState.set("saving");
+  const choose = async (host: SetupHost, value: string | null) => {
+    const preset = REPORTING_PRESETS.find((id) => id === value);
+    if (!props.origin || preset === undefined || save()?.state === "saving") return;
+    save.set({ host, state: "saving" });
     errorText.set(null);
-    const res = await writeReportingLanguage(preset, OperatorHost.randomUuid());
+    const res = await writeReportingLanguage(host, preset, OperatorHost.randomUuid());
     if (!res.ok) {
-      saveState.set("error");
-      errorText.set(`${res.code}: ${res.message}`);
+      save.set(null);
+      errorText.set(`${hostName(host)}: ${res.message}${res.nextAction ? ` ${res.nextAction}` : ""}`);
       return;
     }
-    saveState.set("saved");
-    if (!props.initialHosts) {
-      try {
-        hosts.set(await fetchReportingLanguage(props.origin));
-      } catch {
-        // Keep saved status.
-      }
+    save.set({ host, state: "saved" });
+    try {
+      hosts.set(await fetchReportingLanguage(props.origin));
+    } catch {
+      // The write is done; the next refresh reads the new value.
     }
   };
 
+  const stateText = (entry: ReportingHost) => {
+    const current = save();
+    return current?.host === entry.host
+      ? t(current.state === "saving" ? "language.saving" : "language.saved")
+      : t(`language.hostState.${entry.state}`);
+  };
+
   return (
-    <Card size="sm">
-      <SectionHeading
-        title={t("language.report.title")}
-        right={<Badge variant="secondary">{sharedPreset() ?? t("language.option.unknown")}</Badge>}
-      />
-      <Tabs
-        value={
-          sharedPreset() === "follow" || sharedPreset() === "zh-CN" || sharedPreset() === "en"
-            ? (sharedPreset() as ReportingPreset)
-            : "follow"
-        }
-        onValueChange={(value) => {
-          const preset = REPORTING_PRESETS.find((p) => p === value);
-          if (preset) void savePreset(preset);
-        }}
-      >
-        <TabsList accessibilityLabel={t("language.report.title")}>
-          <Each of={REPORTING_PRESETS} key={(p) => p}>
-            {(p) => <TabsTrigger value={p()}>{t(`language.option.${p()}`)}</TabsTrigger>}
-          </Each>
-        </TabsList>
-      </Tabs>
-      <If when={saveState() === "saved"}>
-        <Text class="text-sm font-medium text-success-text">{t("language.saved")}</Text>
-      </If>
+    <Card testID="reporting-language-card" size="sm">
+      <SectionHeading title={t("language.report.title")} />
+      <ItemGroup>
+        <Each of={hosts()} key={(entry) => entry.host}>
+          {(entry) => (
+            <Item size="sm" class="px-0 py-2">
+              <ItemContent class="gap-0.5">
+                <ItemTitle>{hostName(entry().host)}</ItemTitle>
+                <Text class="text-xs text-muted-foreground">{stateText(entry())}</Text>
+              </ItemContent>
+              <ItemActions>
+                <Select
+                  testID={`reporting-language-${entry().host}`}
+                  size="sm"
+                  class="w-48"
+                  items={reportingOptions()}
+                  value={entry().preset}
+                  placeholder={t(entry().preset === "custom" ? "language.option.custom" : "language.option.unset")}
+                  disabled={entry().state === "not-set-up" || save()?.state === "saving"}
+                  accessibilityLabel={`${t("language.report.title")} ${hostName(entry().host)}`}
+                  onValueChange={(value) => void choose(entry().host, value)}
+                />
+              </ItemActions>
+            </Item>
+          )}
+        </Each>
+      </ItemGroup>
       <If when={errorText()}>
         {(err) => (
-          <Alert variant="destructive">
+          <Alert testID="reporting-language-error" variant="destructive" live>
             <AlertTitle>{t("settings.refused.title")}</AlertTitle>
             <AlertDescription>{err()}</AlertDescription>
           </Alert>
-        )}
-      </If>
-      <If when={hosts()}>
-        {(list) => (
-          <View class="gap-1">
-            <Each of={list()} key={(h) => h.host}>
-              {(h) => (
-                <Text class="font-mono text-xs text-muted-foreground">
-                  {`${h().host} · ${t(
-                    h().preset === null ? "language.option.unknown" : `language.option.${h().preset!}`,
-                  )} · ${h().state}`}
-                </Text>
-              )}
-            </Each>
-          </View>
         )}
       </If>
     </Card>

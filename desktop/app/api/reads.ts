@@ -6,6 +6,7 @@ import {
   type DevActivitySnapshotV2,
   type DevActivitySourceHealth,
 } from "@rh/core/dev-activity/types";
+import { REPORTING_PRESETS, type ReportingPreset } from "@rh/core/host-config/reporting-languages";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
 import {
   decodeRuntimeOverlay,
@@ -17,18 +18,30 @@ import {
   type TaskExecutionViewEntry,
   type TaskExecutionViewV1,
 } from "@rh/core/operator/execution-state";
+import { SETUP_HOSTS, type SetupHost } from "@rh/core/setup/types";
 import { PROJECT_USERS, type ProjectProfileState, type ProjectUsers } from "@rh/core/workflow/project-profile";
 import { getJson, postWrite, type ApiReadResult, type ApiWriteResult } from "./client";
 import { relativeAge, t } from "../i18n";
 
-export const REPORTING_PRESETS = ["follow", "zh-CN", "en"] as const;
-export type ReportingPreset = (typeof REPORTING_PRESETS)[number];
 export const DOCUMENTATION_LANGUAGES = ["en", "zh-CN", "follow-user"] as const;
 export type DocumentationLanguage = (typeof DOCUMENTATION_LANGUAGES)[number];
 
+const REPORTING_HOST_STATES = [
+  "missing-file",
+  "no-rules",
+  "legacy-unmanaged",
+  "unbalanced",
+  "managed-unrecorded",
+  "managed-stale",
+  "managed-current",
+  "unreadable",
+  "conflict",
+  "not-set-up",
+] as const;
+
 export interface ReportingHost {
-  readonly host: string;
-  readonly state: string;
+  readonly host: SetupHost;
+  readonly state: (typeof REPORTING_HOST_STATES)[number];
   readonly preset: ReportingPreset | "custom" | null;
 }
 
@@ -190,7 +203,7 @@ export async function fetchReportingLanguage(
       if (!Array.isArray(hosts)) throw new Error("hosts must be a list");
       return hosts.map(
         (item: { readonly host?: unknown; readonly state?: unknown; readonly preset?: unknown }) => {
-          if (typeof item.host !== "string" || typeof item.state !== "string") {
+          if (!isOneOf(SETUP_HOSTS, item.host) || !isOneOf(REPORTING_HOST_STATES, item.state)) {
             throw new Error("host entry is malformed");
           }
           if (item.preset !== null && item.preset !== "custom" && !isOneOf(REPORTING_PRESETS, item.preset)) {
@@ -207,10 +220,11 @@ export async function fetchReportingLanguage(
 }
 
 export async function writeReportingLanguage(
+  host: SetupHost,
   preset: ReportingPreset,
   requestId?: string,
 ): Promise<ApiWriteResult<unknown>> {
-  return postWrite("/api/v1/settings/report-language", { preset }, requestId);
+  return postWrite("/api/v1/settings/report-language", { host, preset }, requestId);
 }
 
 export async function fetchDocumentationLanguage(

@@ -59,7 +59,7 @@ export interface ReleasedManagedValues {
   };
   readonly userExcludesBlock: { readonly blocks: readonly string[] };
   readonly globalRulesBlock: {
-    /** Blocks rendered for the presets follow, zh-CN and en. */
+    /** Blocks rendered for every preset of the release. */
     readonly blocks: readonly string[];
     /** Blocks that record a custom instruction, rendered with `customInstructionSentinel` as that instruction. */
     readonly customInstructionSentinel: string;
@@ -695,7 +695,7 @@ function tsGitignore(tree: TagTree): TsGitignore | null {
 // Global rules block
 // ---------------------------------------------------------------------------
 
-type RulesRecipe = 'plain' | 'self-note' | 'self-note-label' | 'encoded';
+type RulesRecipe = 'plain' | 'self-note' | 'self-note-label' | 'encoded' | 'languages';
 const GLOBAL_RULES_PATHS = ['src/cli/installer/global-context.ts', 'src/cli/commands/init.ts'];
 const GLOBAL_RULES_TEMPLATE = 'assets/reference-configs/global-working-rules.md';
 /** sha256 of the joined renderer functions -> recipe. */
@@ -704,9 +704,11 @@ const GLOBAL_RULES_PINS = new Map<string, RulesRecipe>([
   ['2e1909c2d21b7e27e71bfde5deb96938113851a99e7aa295690a8b6b1e2b2158', 'self-note'], // v0.8.5 to v0.18.0
   ['cad35faf2f0c0a6225751574c67f3e1bf47af82b1c9f50147851ef37ace0890c', 'self-note-label'], // v0.19.0 to v0.23.1
   ['786ef373e9441dea24e8201e98fa5cc4b1bbc9eacdd743df07773fda1b2696d8', 'encoded'], // v0.24.0 to v0.39.0
-  ['d0fcce01ab2faf1f1b040c5609a894bb3d12a09b864b8a24d006fcd7c496889e', 'encoded'], // CRLF-normalized template read onward
+  ['d0fcce01ab2faf1f1b040c5609a894bb3d12a09b864b8a24d006fcd7c496889e', 'encoded'], // CRLF-normalized template read
+  ['b910cc2a0d51848eb5c2199265c1bf1980f859d1f6ccdb0028513cb3e34f1f8b', 'languages'], // languages from src/core/host-config/reporting-languages.ts onward
 ]);
 const RULES_FUNCTIONS = ['languageInstruction', 'readGlobalRulesTemplate', 'renderCompletionSummaryLabel', 'encodeReportingLanguage', 'renderGlobalRules', 'renderGlobalRulesBlock'];
+const REPORTING_LANGUAGES_SOURCE = 'src/core/host-config/reporting-languages.ts';
 const RULES_MARKER_SOURCE = 'src/core/host-config/marked-block.ts';
 const RULES_MARKER_PINS = new Set([
   'bd099b302b6c605def77aee754fd0d6f25fdc35e6f1027588014225ae58e2adb', // v0.35.0 to v0.35.1
@@ -730,6 +732,14 @@ function readTemplate(raw: string): string {
   return normalized.match(/```md\n([\s\S]*?)\n```/)?.[1] ?? normalized;
 }
 
+/** The presets of a release and their instructions; since the `languages` recipe the release's own table lists them. */
+function presetInstructions(tree: TagTree, recipe: RulesRecipe): Readonly<Record<string, string>> {
+  if (recipe !== 'languages') return PRESET_INSTRUCTIONS;
+  const rows = [...tree.read(REPORTING_LANGUAGES_SOURCE).matchAll(/^ {2}\{ id: '([\w-]+)', name: '[^']+', english: '([\w ]+)' \},$/gm)];
+  if (rows.length === 0) throw new Error(`${tree.tag}: ${REPORTING_LANGUAGES_SOURCE} has no language rows`);
+  return { follow: FOLLOW_INSTRUCTION, ...Object.fromEntries(rows.map(([, id, english]) => [id!, `Use ${english} to report to user.`])) };
+}
+
 interface RulesRenders {
   readonly blocks: readonly string[];
   readonly customInstructionBlock: string | null;
@@ -745,23 +755,24 @@ function globalRulesRenders(tree: TagTree): RulesRenders | null {
   const [begin, end] = globalRulesMarkers(tree, source);
   const selfNote = recipe === 'plain' ? null
     : requireValue(source.match(/^const GLOBAL_RULES_SELF_NOTE =\s*(['"])(.*?)\1;$/m)?.[2], tree.tag, 'GLOBAL_RULES_SELF_NOTE');
-  const labels = recipe === 'self-note-label' || recipe === 'encoded'
+  const recorded = recipe === 'encoded' || recipe === 'languages';
+  const labels = recipe === 'self-note-label' || recorded
     ? [requireValue(stringConstant(source, 'COMPLETION_SUMMARY_LABEL_EN'), tree.tag, 'COMPLETION_SUMMARY_LABEL_EN'),
       requireValue(stringConstant(source, 'COMPLETION_SUMMARY_LABEL_ZH'), tree.tag, 'COMPLETION_SUMMARY_LABEL_ZH')] as const
     : null;
-  const encoding = recipe === 'encoded'
+  const encoding = recorded
     ? [requireValue(stringConstant(source, 'REPORTING_LANGUAGE_PREFIX'), tree.tag, 'REPORTING_LANGUAGE_PREFIX'),
       requireValue(stringConstant(source, 'REPORTING_LANGUAGE_SUFFIX'), tree.tag, 'REPORTING_LANGUAGE_SUFFIX')] as const
     : null;
   const template = readTemplate(tree.read(GLOBAL_RULES_TEMPLATE));
   const render = (preset: string, instruction: string): string => {
-    const labelled = labels && preset === 'zh-CN' ? template.replaceAll(labels[0], labels[1]) : template;
+    const labelled = labels && (preset === 'zh-CN' || preset === 'zh-TW') ? template.replaceAll(labels[0], labels[1]) : template;
     const rendered = labelled.replace(LANGUAGE_LINE, () => `- ${instruction}`).trim();
     const header = encoding ? `${encoding[0]}${JSON.stringify({ preset, instruction }).replaceAll('>', '\\u003e')}${encoding[1]}` : null;
     return [begin, selfNote, header, rendered, end].filter((line): line is string => line !== null).join('\n');
   };
   return {
-    blocks: Object.entries(PRESET_INSTRUCTIONS).map(([preset, instruction]) => render(preset, instruction)),
+    blocks: Object.entries(presetInstructions(tree, recipe)).map(([preset, instruction]) => render(preset, instruction)),
     customInstructionBlock: encoding ? render('custom', CUSTOM_INSTRUCTION_SENTINEL) : null,
   };
 }

@@ -547,7 +547,7 @@ function Batch3BTestRoot() {
               seatsForm={seatsForm}
               seatOverrides={seatOverrides}
               quota={quota}
-              initialReportingHosts={[{ host: "claude", state: "configured", preset: "follow" }]}
+              initialReportingHosts={[{ host: "claude", state: "managed-current", preset: "follow" }]}
               initialBotAccess={SAMPLE_BOT_ACCESS}
               initialDocumentationLanguage="zh-CN"
               initialProjectProfile={{ status: "set", profile: { users: "seed", confirmed_on: "2026-12-04" }, due: false }}

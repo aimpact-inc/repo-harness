@@ -3,7 +3,8 @@ import { isAbsolute } from 'node:path';
 import { readbackDiagram, readbackExitCode, type RenderPassOptions, type RenderPassResult } from '../../effects/operator/diagram-readback';
 import { fileURLToPath } from 'node:url';
 import { hostConfigurationRoot } from '../installer/configuration-ownership';
-import { globalRuntimeContextHosts, inspectGlobalContext, parseReportLanguageFlag, preflightGlobalContextRefresh, setReportingLanguage, type GlobalContextHost } from '../installer/global-context';
+import { SETUP_HOSTS } from '../../core/setup/types';
+import { globalRuntimeContextHosts, inspectGlobalContext, preflightGlobalContextRefresh, setReportingLanguage, type GlobalContextHost } from '../installer/global-context';
 import { readRecordedInstallState } from '../../effects/host-config/install-state';
 import { recordedAntigravityRules } from '../installer/targets/antigravity';
 import { antigravityGlobalRulesPath, resolveUserConfigFile } from '../../effects/host-config/gate';
@@ -108,16 +109,17 @@ export function createOperatorLanguageSettings(
     readReportingLanguage() {
       const hosts = reportingHosts();
       const plan = preflightGlobalContextRefresh(sourceRoot, home, hosts, undefined);
-      return { hosts: plan.files.map((file, index) => ({
-        host: hosts[index]!, state: file.state,
-        preset: file.state === 'unreadable' || file.current === null
-          ? null : inspectGlobalContext(file.current, sourceRoot).language?.preset ?? null,
-      })) };
+      return { hosts: SETUP_HOSTS.map((host) => {
+        const file = plan.files[hosts.indexOf(host)];
+        if (file === undefined) return { host, state: 'not-set-up', preset: null };
+        return { host, state: file.state, preset: file.state === 'unreadable' || file.current === null
+          ? null : inspectGlobalContext(file.current, sourceRoot).language?.preset ?? null };
+      }) };
     },
-    parseReportingPreset: parseReportLanguageFlag,
-    setReportingLanguage(preset) {
+    setReportingLanguage(host, preset) {
+      if (!reportingHosts().includes(host)) return null;
       return withOperatorRuntimeLock(env, 'Wait for rh update or install to finish, then save again.',
-        () => setReportingLanguage(home, sourceRoot, reportingHosts(), preset));
+        () => setReportingLanguage(home, sourceRoot, [host], preset));
     },
   };
 }

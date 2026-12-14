@@ -1,6 +1,8 @@
 import { isPolicyObject, POLICY_PATH } from '../../core/workflow/policy-schema';
 import { PolicyFileError, readEditablePolicy, updatePolicy } from '../state/policy-update';
 import type { JsonValue } from '../../core/evidence/types';
+import { REPORTING_PRESETS, type ReportingPreset } from '../../core/host-config/reporting-languages';
+import { SETUP_HOSTS, type SetupHost } from '../../core/setup/types';
 import { requireDocumentationLanguage } from '../adoption/standard-plan';
 import { registeredRepositoryPath, withPolicyRefusals } from './repository-policy';
 import type { OperatorWriteRoute } from './write-channel';
@@ -9,16 +11,16 @@ import { OperatorWriteRefusal } from './write-run';
 export const OPERATOR_REPORT_LANGUAGE_PATH = '/api/v1/settings/report-language';
 export const OPERATOR_REPORT_LANGUAGE_ROUTE = /^\/api\/v1\/settings\/report-language$/u;
 export const OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE = /^\/api\/v1\/repositories\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\/documentation-language$/u;
-export type OperatorReportingPreset = 'follow' | 'zh-CN' | 'en';
 
 /** CLI composition owns installer dependencies; the HTTP effect owns transport. */
 export interface OperatorLanguageSettingsAdapter {
+  /** One entry per supported host, in SETUP_HOSTS order; `not-set-up` is a host that repo-harness does not manage here. */
   readReportingLanguage(): JsonValue;
-  parseReportingPreset(value: string): OperatorReportingPreset;
-  setReportingLanguage(preset: OperatorReportingPreset): {
+  /** Writes the rules file of one host; null when repo-harness does not manage this host here. */
+  setReportingLanguage(host: SetupHost, preset: ReportingPreset): {
     readonly status: 'ok' | 'skipped' | 'failed'; readonly detail: string; readonly changed_hosts: readonly string[];
     readonly edited?: true;
-  };
+  } | null;
 }
 
 export function requireLanguageSettings(adapter?: OperatorLanguageSettingsAdapter): OperatorLanguageSettingsAdapter {
@@ -30,13 +32,15 @@ export function reportingLanguageWriteRoute(adapter?: OperatorLanguageSettingsAd
   return {
     id: 'settings_report_language_write', path: OPERATOR_REPORT_LANGUAGE_ROUTE,
     decode(fields) {
-      if (Object.keys(fields).length !== 1 || typeof fields.preset !== 'string') throw new Error('Expected only preset.');
-      // Adapter availability is checked in execute, so it cannot become invalid_body.
-      const preset = adapter?.parseReportingPreset(fields.preset);
+      const host = SETUP_HOSTS.find((id) => id === fields.host);
+      const preset = REPORTING_PRESETS.find((id) => id === fields.preset);
+      if (Object.keys(fields).length !== 2 || host === undefined || preset === undefined) throw new Error('Expected a supported host and preset.');
       return {
-        operation: 'settings_report_language', target: 'report_language', input: { preset: fields.preset },
+        operation: 'settings_report_language', target: 'report_language', input: { host, preset },
         execute: async () => {
-          const result = requireLanguageSettings(adapter).setReportingLanguage(preset!);
+          const result = requireLanguageSettings(adapter).setReportingLanguage(host, preset);
+          if (result === null) throw new OperatorWriteRefusal(409, 'report_language_host_not_set_up', `repo-harness does not manage the rules file of ${host}. Nothing was written.`,
+            'Set up this host with rh install, then save the reporting language again.');
           if (result.status === 'skipped' && result.edited) throw new OperatorWriteRefusal(409, 'report_language_edited', result.detail,
             'First move your own rules outside the markers in the named rules file. Then delete the block with both marker lines. Then save the reporting language again, and the console writes a fresh block.');
           if (result.status === 'skipped') throw new OperatorWriteRefusal(409, 'report_language_refused', result.detail,
