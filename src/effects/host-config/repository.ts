@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { HostConfigError } from '../../core/host-config/types';
 import { configuredGitBinary, resolveGitCommonDirectory } from '../git/common-directory';
 import { hostConfigRepositoryKey } from '../git/repository-identity';
-import { ensureCheckoutBackupDirectory, FS_BACKUP_ROOT } from '../checkout-filesystem';
+import { ensureCheckoutBackupDirectory, FS_BACKUP_ROOT, FS_TRANSACTION_BACKUP_ROOT } from '../checkout-filesystem';
 import { isPathInside } from '../path-containment';
 import { removeGuardedDirectoryWhenEmpty, SELF_IGNORE_NAME, selfIgnoringRefusal } from '../self-ignoring-directory';
 import { openRepositoryHostConfigGate, planPathRevertEntry, rollbackHostConfigTransaction, type HostConfigRepositoryGate, type HostConfigRevertEntry, type HostConfigRollbackResult } from './gate';
@@ -233,7 +233,7 @@ export function revertRepositoryPaths(env: NodeJS.ProcessEnv, repository: HostCo
   if (!plan.entries.length) return [];
   const reverted = openRepositoryGate(env, repository).revertPaths(plan.entries.map((entry) => entry.path), { directories: plan.directories });
   const backups = join(repository.worktree, FS_BACKUP_ROOT);
-  if (repositoryTargetRefusal(repository.worktree, join(backups, SELF_IGNORE_NAME)) === null && removeGuardedDirectoryWhenEmpty(backups, [STAGING])) {
+  if (repositoryTargetRefusal(repository.worktree, join(backups, SELF_IGNORE_NAME)) === null && removeGuardedDirectoryWhenEmpty(backups, [STAGING, basename(FS_TRANSACTION_BACKUP_ROOT)])) {
     for (let parent = dirname(backups); plan.directories.includes(parent) && readdirSync(parent).length === 0; parent = dirname(parent)) rmdirSync(parent);
   }
   return reverted;
