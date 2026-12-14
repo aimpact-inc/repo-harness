@@ -7,6 +7,7 @@ import {
   formatGlobalContextWrite,
   globalContextPath,
   inspectGlobalContext,
+  languageInstruction,
   mergeManagedBlock,
   planGlobalRulesAdoption,
   preflightGlobalContextRefresh,
@@ -15,6 +16,7 @@ import {
   SHIPPED_GLOBAL_RULES_SECTIONS,
   type ReportingLanguagePreset,
 } from "../src/cli/installer/global-context";
+import { REPORTING_PRESETS } from "../src/core/host-config/reporting-languages";
 import { AntigravityHooksPathError } from "../src/effects/host-config/gate";
 import { legacySections } from "../scripts/check-released-managed-values";
 import { insertMarkedBlock, removeMarkedBlock } from "../src/core/host-config/marked-block";
@@ -126,6 +128,13 @@ describe("global working rules distribution", () => {
     expect(inspection.state).toBe("managed-current");
     expect(inspection.language).toEqual({ preset: "custom", instruction });
     expect(mergeManagedBlock(rendered, renderGlobalRulesBlock(ROOT, inspection.language!), ROOT).content).toBe(rendered);
+  });
+
+  test("every reporting preset renders a block that decodes to the same preset", () => {
+    for (const preset of REPORTING_PRESETS) {
+      const block = renderGlobalRulesBlock(ROOT, { preset, instruction: languageInstruction(preset) });
+      expect(inspectGlobalContext(block, ROOT)).toMatchObject({ state: "managed-current", language: { preset } });
+    }
   });
 
   test("the rendered block records its reporting-language inputs", () => {

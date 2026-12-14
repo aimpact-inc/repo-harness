@@ -13,6 +13,7 @@
 import { accessSync, constants, lstatSync, readFileSync, statSync, type Stats } from 'fs';
 import { join } from 'path';
 import { HostConfigError, type FragmentEdit, type HostConfigStrategy } from '../../core/host-config/types';
+import { REPORTING_LANGUAGES, REPORTING_PRESETS, type ReportingPreset } from '../../core/host-config/reporting-languages';
 import { insertMarkedBlock, markedBlock, markedBlockLayout, markedBlockMarkers, removeMarkedBlock, MARKED_BLOCK_FRAGMENTS } from '../../core/host-config/marked-block';
 import {
   AntigravityHooksPathError,
@@ -44,12 +45,12 @@ const COMPLETION_SUMMARY_LABEL_EN = 'Next cut';
 const COMPLETION_SUMMARY_LABEL_ZH = '下一刀';
 const DEFAULT_REPORTING_INSTRUCTION = "Use the user's language for reports; keep technical terms in English.";
 
-export type ReportingLanguagePreset = 'follow' | 'zh-CN' | 'en' | 'custom';
-const REPORTING_LANGUAGE_PRESETS: readonly ReportingLanguagePreset[] = ['follow', 'zh-CN', 'en', 'custom'];
+export type ReportingLanguagePreset = ReportingPreset | 'custom';
+const REPORTING_LANGUAGE_PRESETS: readonly ReportingLanguagePreset[] = [...REPORTING_PRESETS, 'custom'];
 
 /** The `--report-language` values. A custom sentence comes only from interactive init. */
-export type ReportLanguageFlag = Exclude<ReportingLanguagePreset, 'custom'>;
-export const REPORT_LANGUAGE_FLAG_VALUES: readonly ReportLanguageFlag[] = ['follow', 'zh-CN', 'en'];
+export type ReportLanguageFlag = ReportingPreset;
+export const REPORT_LANGUAGE_FLAG_VALUES: readonly ReportLanguageFlag[] = REPORTING_PRESETS;
 
 export interface ReportingLanguage {
   readonly preset: ReportingLanguagePreset;
@@ -102,10 +103,9 @@ export const SHIPPED_GLOBAL_RULES_SECTIONS: readonly string[] = [
 ];
 
 export function languageInstruction(preset: ReportingLanguagePreset, custom?: string): string {
-  if (preset === 'zh-CN') return 'Use Chinese to report to user.';
-  if (preset === 'en') return 'Use English to report to user.';
   if (preset === 'custom') return custom?.trim() || DEFAULT_REPORTING_INSTRUCTION;
-  return DEFAULT_REPORTING_INSTRUCTION;
+  const language = REPORTING_LANGUAGES.find(({ id }) => id === preset);
+  return language === undefined ? DEFAULT_REPORTING_INSTRUCTION : `Use ${language.english} to report to user.`;
 }
 
 export function reportLanguageFromFlag(flag: ReportLanguageFlag): ReportingLanguage {
@@ -139,7 +139,7 @@ function readGlobalRulesTemplate(sourceRoot: string): string {
  * the reporting language while the rest of the template stays English.
  */
 function renderCompletionSummaryLabel(template: string, preset: ReportingLanguagePreset): string {
-  if (preset !== 'zh-CN') return template;
+  if (preset !== 'zh-CN' && preset !== 'zh-TW') return template;
   return template.replaceAll(COMPLETION_SUMMARY_LABEL_EN, COMPLETION_SUMMARY_LABEL_ZH);
 }
 

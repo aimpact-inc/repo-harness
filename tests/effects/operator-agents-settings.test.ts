@@ -110,6 +110,8 @@ describe('language settings routes', () => {
     headers: { 'Content-Type': 'application/json', 'X-Repo-Harness-Write-Token': h.writeToken },
     body: JSON.stringify({ request_id: requestId, ...body as object }),
   });
+  const notSetUp = (['pi', 'antigravity'] as const).map((host) => ({ host, state: 'not-set-up', preset: null }));
+  const refusal = async (response: Response) => [response.status, (await response.json()).error.code];
   function repository(h: Harness) {
     const root = join(canonicalRepoPath(h.home), 'repo');
     mkdirSync(join(root, '.ai', 'harness'), { recursive: true });
@@ -119,7 +121,7 @@ describe('language settings routes', () => {
     return { path: `/api/v1/repositories/${id}/documentation-language`, policy: join(root, '.ai', 'harness', 'policy.json') };
   }
 
-  test('GET decodes recorded custom and unknown headers; POST changes both hosts and replays the result', async () => {
+  test('GET lists every supported host; POST changes only the named host and replays the result', async () => {
     const h = await startHarness();
     mkdirSync(join(h.home, '.claude'), { recursive: true });
     mkdirSync(join(h.home, '.codex'), { recursive: true });
@@ -127,18 +129,23 @@ describe('language settings routes', () => {
     writeFileSync(join(h.home, '.codex', 'AGENTS.md'), readFileSync(resolve(import.meta.dir, '../fixtures/global-rules/released-v0.23.1-en.md')));
     expect(await (await fetch(`${h.server.url}${reportPath}`)).json()).toEqual({ hosts: [
       { host: 'claude', state: 'managed-current', preset: 'custom' }, { host: 'codex', state: 'managed-unrecorded', preset: null },
+      ...notSetUp,
     ] });
+    const claude = readFileSync(join(h.home, '.claude', 'CLAUDE.md'));
     const id = randomUUID();
     for (let i = 0; i < 2; i++) {
-      const response = await send(h, reportPath, { preset: 'en' }, id);
-      expect([response.status, await response.json()]).toEqual([200, { changed_hosts: ['claude', 'codex'] }]);
+      const response = await send(h, reportPath, { host: 'codex', preset: 'ja' }, id);
+      expect([response.status, await response.json()]).toEqual([200, { changed_hosts: ['codex'] }]);
     }
+    expect(readFileSync(join(h.home, '.claude', 'CLAUDE.md'))).toEqual(claude);
+    expect(readFileSync(join(h.home, '.codex', 'AGENTS.md'), 'utf8')).toContain('- Use Japanese to report to user.');
     expect(await (await fetch(`${h.server.url}${reportPath}`)).json()).toEqual({ hosts: [
-      { host: 'claude', state: 'managed-current', preset: 'en' }, { host: 'codex', state: 'managed-current', preset: 'en' },
+      { host: 'claude', state: 'managed-current', preset: 'custom' }, { host: 'codex', state: 'managed-current', preset: 'ja' },
+      ...notSetUp,
     ] });
     expect(existsSync(join(h.home, '.repo-harness', 'global-context-backups'))).toBe(false);
     writeFileSync(join(h.home, '.codex', 'AGENTS.md'), '<!-- BEGIN: repo-harness global-working-rules -->');
-    const refused = await send(h, reportPath, { preset: 'zh-CN' });
+    const refused = await send(h, reportPath, { host: 'codex', preset: 'zh-CN' });
     expect([refused.status, (await refused.json()).error.code]).toEqual([409, 'report_language_refused']);
   });
 
@@ -148,33 +155,33 @@ describe('language settings routes', () => {
     const config = join(h.home, '.gemini', 'config');
     const file = join(config, 'AGENTS.md');
     const save = async (preset: 'en' | 'zh-CN') => {
-      const response = await send(h, reportPath, { preset });
-      expect(response.status).toBe(200);
-      return (await response.json()).changed_hosts;
+      const response = await send(h, reportPath, { host: 'antigravity', preset });
+      const body = await response.json();
+      return response.ok ? body.changed_hosts : body.error.code;
     };
-    expect(await save('en')).not.toContain('antigravity');
+    expect(await save('en')).toBe('report_language_host_not_set_up');
     expect(existsSync(config)).toBe(false);
     mkdirSync(config, { recursive: true });
     writeFileSync(file, 'Personal rules.\n');
-    expect(await save('zh-CN')).not.toContain('antigravity');
+    expect(await save('zh-CN')).toBe('report_language_host_not_set_up');
     expect(readFileSync(file, 'utf8')).toBe('Personal rules.\n');
 
     expect(setReportingLanguage(h.home, sourceRoot, ['antigravity'], 'en').changed_hosts).toEqual(['antigravity']);
-    expect(await save('zh-CN')).toContain('antigravity');
+    expect(await save('zh-CN')).toEqual(['antigravity']);
     expect(readFileSync(file, 'utf8')).toStartWith('Personal rules.\n');
     expect((await (await fetch(`${h.server.url}${reportPath}`)).json()).hosts).toContainEqual({ host: 'antigravity', state: 'managed-current', preset: 'zh-CN' });
     rmSync(file);
-    expect(await save('en')).not.toContain('antigravity');
+    expect(await save('en')).toBe('report_language_host_not_set_up');
     expect(existsSync(file)).toBe(false);
   });
 
   test('reporting language includes Pi when its plugin is selected', async () => {
     const h = await startHarness();
     const path = join(h.home, '.pi', 'agent', 'AGENTS.md');
-    expect((await send(h, reportPath, { preset: 'en' })).status).toBe(200);
+    expect(await refusal(await send(h, reportPath, { host: 'pi', preset: 'en' }))).toEqual([409, 'report_language_host_not_set_up']);
     expect(existsSync(path)).toBe(false);
     recordPluginSelection({ HOME: h.home }, ['pi']);
-    const saved = await send(h, reportPath, { preset: 'en' });
+    const saved = await send(h, reportPath, { host: 'pi', preset: 'en' });
     expect([saved.status, await saved.json()]).toEqual([200, { changed_hosts: ['pi'] }]);
     expect((await (await fetch(`${h.server.url}${reportPath}`)).json()).hosts).toContainEqual({ host: 'pi', state: 'managed-current', preset: 'en' });
   });
@@ -187,13 +194,13 @@ describe('language settings routes', () => {
     writeFileSync(paths[0]!, renderGlobalRulesBlock(resolve(import.meta.dir, '../..'), { preset: 'custom', instruction: 'Report in French.' }));
     writeFileSync(paths[1]!, 'Personal rule.\n\n<!-- BEGIN: repo-harness global-working-rules -->\nunknown\n<!-- END: repo-harness global-working-rules -->\n');
     const before = paths.map(path => readFileSync(path, 'utf8'));
-    const refused = await send(h, reportPath, { preset: 'en' });
+    const refused = await send(h, reportPath, { host: 'codex', preset: 'en' });
     expect([refused.status, (await refused.json()).error.code]).toEqual([409, 'report_language_edited']);
     expect(paths.map(path => readFileSync(path, 'utf8'))).toEqual(before);
     // The repair that the refusal names: delete the block with both markers, then save again.
     writeFileSync(paths[1]!, 'Personal rule.\n');
-    const saved = await send(h, reportPath, { preset: 'en' });
-    expect([saved.status, await saved.json()]).toEqual([200, { changed_hosts: ['claude', 'codex'] }]);
+    const saved = await send(h, reportPath, { host: 'codex', preset: 'en' });
+    expect([saved.status, await saved.json()]).toEqual([200, { changed_hosts: ['codex'] }]);
     expect(readFileSync(paths[1]!, 'utf8')).toStartWith('Personal rule.\n');
   });
 
@@ -248,22 +255,23 @@ describe('language settings routes', () => {
     const response = await fetch(`${h.server.url}${reportPath}`);
     expect([response.status, await response.json()]).toEqual([200, { hosts: [
       { host: 'claude', state: 'unreadable', preset: null }, { host: 'codex', state: 'unreadable', preset: null },
+      ...notSetUp,
     ] }]);
   });
 
   test('a missing reporting adapter refuses execution without rejecting a valid body', async () => {
-    const operation = reportingLanguageWriteRoute().decode({ preset: 'follow' }, []);
+    const operation = reportingLanguageWriteRoute().decode({ host: 'claude', preset: 'follow' }, []);
     await expect(operation.execute()).rejects.toMatchObject({ status: 503, code: 'language_settings_unavailable' });
   });
 
   test('a held runtime transaction refuses reporting changes until install or update finishes', async () => {
     const h = await startHarness();
-    expect((await send(h, reportPath, { preset: 'en' })).status).toBe(200);
+    for (const host of ['claude', 'codex']) expect((await send(h, reportPath, { host, preset: 'en' })).status).toBe(200);
     const paths = [join(h.home, '.claude', 'CLAUDE.md'), join(h.home, '.codex', 'AGENTS.md')];
     const before = paths.map(path => readFileSync(path, 'utf8'));
     const lock = acquireRuntimeTransactionLock(globalRuntimeScope({ HOME: h.home }));
     try {
-      const response = await send(h, reportPath, { preset: 'zh-CN' });
+      const response = await send(h, reportPath, { host: 'claude', preset: 'zh-CN' });
       const { error } = await response.json();
       expect([response.status, error.code, error.next_action]).toEqual([
         409, 'runtime_busy', 'Wait for rh update or install to finish, then save again.',
@@ -271,7 +279,7 @@ describe('language settings routes', () => {
       expect(paths.map(path => readFileSync(path, 'utf8'))).toEqual(before);
       lock.assertOwned();
     } finally { lock.release(); }
-    expect((await send(h, reportPath, { preset: 'zh-CN' })).status).toBe(200);
+    expect((await send(h, reportPath, { host: 'claude', preset: 'zh-CN' })).status).toBe(200);
   });
 
   test.skipIf(process.platform === 'win32')('GET and POST refuse a FIFO policy without opening it', async () => {
@@ -310,7 +318,7 @@ describe('language settings routes', () => {
     const h = await startHarness();
     mkdirSync(join(h.home, '.claude'));
     const repo = repository(h);
-    for (const [path, valid, invalid] of [[reportPath, { preset: 'follow' }, { preset: 'custom' }], [repo.path, { language: 'en' }, { language: 'follow' }]] as const) {
+    for (const [path, valid, invalid] of [[reportPath, { host: 'claude', preset: 'follow' }, { host: 'claude', preset: 'custom' }], [repo.path, { language: 'en' }, { language: 'follow' }]] as const) {
       expect((await send(h, path, invalid)).status).toBe(400);
       expect((await send(h, path, { ...valid, extra: true })).status).toBe(400);
       const guardHeaders: Record<string, string>[] = [

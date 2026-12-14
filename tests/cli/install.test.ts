@@ -166,7 +166,7 @@ test.skipIf(process.platform === 'win32')('Antigravity install --report-language
     // Unrelated flags and invalid --report-language are rejected.
     expect(antigravityCli(home, ['install', ...target, '--plugins', 'core']).status).not.toBe(0);
     expect(antigravityCli(home, ['install', ...target, '--with-obsidian-skills']).status).not.toBe(0);
-    expect(antigravityCli(home, ['install', ...target, '--report-language', 'fr']).status).not.toBe(0);
+    expect(antigravityCli(home, ['install', ...target, '--report-language', 'klingon']).status).not.toBe(0);
     expect(antigravityCli(home, ['update', ...target, '--version', '1.0.0']).status).not.toBe(0);
 
     // Re-running install/update dry-run reports no pending changes when already current.
