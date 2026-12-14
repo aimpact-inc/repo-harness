@@ -1391,20 +1391,20 @@ export function recoverRetiredPathWrites(paths: HostConfigPaths, keys: ReadonlyM
 
 /**
  * A repository file that rh and the user both write, with user text added to
- * every line that rh wrote: the observed bytes and the text without rh's
+ * every line that rh wrote: the observed bytes and the file without rh's
  * lines. Null in any other case, also when the vault has no copy of what rh
  * wrote (a record of an earlier release); the file then stays whole.
  */
-function sharedTextRemainder(paths: HostConfigPaths, key: string, record: PathRecord): { readonly current: Sha256; readonly text: string } | null {
+function sharedTextRemainder(paths: HostConfigPaths, key: string, record: PathRecord): { readonly current: Sha256; readonly rest: Buffer } | null {
   if (record.host !== 'repository' || !isSharedTextFile(basename(key)) || record.committed.type !== 'file') return null;
   if (!lstatSync(vaultPath(paths, record.committed.sha256), { throwIfNoEntry: false })) return null;
   const entry = observePathEntry(key);
   if (entry?.type !== 'file') return null;
   const bytes = readFileSync(key);
   if (sha256Prefixed(bytes) !== entry.sha256) return null;
-  const before = record.backup ? readVault(paths, record.backup).toString('utf8') : '';
-  const text = withoutWrittenText(before, readVault(paths, record.committed.sha256).toString('utf8'), bytes.toString('utf8'));
-  return text === null ? null : { current: entry.sha256, text };
+  const before = record.backup ? readVault(paths, record.backup).toString('latin1') : '';
+  const text = withoutWrittenText(before, readVault(paths, record.committed.sha256).toString('latin1'), bytes.toString('latin1'));
+  return text === null ? null : { current: entry.sha256, rest: Buffer.from(text, 'latin1') };
 }
 
 /** Describe a whole-path revert, including the proof and recovery copy when the file stays. */
@@ -1601,7 +1601,7 @@ function revertWholePaths(paths: HostConfigPaths, only: readonly string[], optio
     if (action === 'text_removed') {
       const remainder = sharedTextRemainder(paths, key, record);
       if (remainder === null) throw new HostConfigError('host_config_target_changed', `the file changed since rh planned its revert: ${key}`);
-      steps.push({ kind: 'restore', commit, write: () => replaceTarget(entry as HostPath, Buffer.from(remainder.text), { existed: true, sha256: remainder.current }, options.stage?.(entry)) });
+      steps.push({ kind: 'delete', commit, write: () => replaceTarget(entry as HostPath, remainder.rest, { existed: true, sha256: remainder.current }, options.stage?.(entry)) });
       continue;
     }
     steps.push({ kind: action === 'removed' ? 'delete' : 'restore', commit, write: () => {
@@ -1621,7 +1621,7 @@ function revertWholePaths(paths: HostConfigPaths, only: readonly string[], optio
     (!antigravity || (!isAntigravityContainerDir(directory, antigravity)
       // Rollback needs the original parent for the restored agent file.
       && !(options.transaction && isAntigravityAgentContainerDir(directory))))
-    && dropped.some((key) => isPathInside(directory, key)));
+    && (options.directories?.includes(directory) || dropped.some((key) => isPathInside(directory, key))));
   cleanupCreatedDirectories(paths, state, attempted, antigravity, options.transaction);
   return report;
 }
@@ -2433,7 +2433,7 @@ export function openRepositoryHostConfigGate(env: NodeJS.ProcessEnv, paths: Host
       ensurePrivateDirectory(paths.root);
       return createRepositoryDirectories(paths, directories.map((directory) => admitRepositoryPath(env, paths, scope, directory).key));
     },
-    revertPaths: (only) => revertWholePaths(paths, only, { stage: scope.stage }),
+    revertPaths: (only, revertOptions) => revertWholePaths(paths, only, { ...revertOptions, stage: scope.stage }),
   };
 }
 

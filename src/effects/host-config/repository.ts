@@ -46,8 +46,8 @@ export function repositoryConfigPaths(env: NodeJS.ProcessEnv, repository: HostCo
 /**
  * Every worktree that still holds a file that rh recorded. A ledger keys the
  * clone and records absolute paths, so the worktree is the nearest directory
- * with `.git` above a record, and only when Git says that it is this clone: a
- * removed worktree below another repository must not select that repository.
+ * with `.git` above a file that still exists, and only when Git says that it
+ * is this clone: a removed worktree must not select a repository above it.
  * `refused` gets a ledger or a worktree that rh cannot read; the others stay
  * in the result.
  */
@@ -57,7 +57,8 @@ export function recordedRepositories(env: NodeJS.ProcessEnv, refused: (path: str
     const roots = new Set<string>();
     try {
       for (const key of Object.keys(readProjectedLedger(paths).paths)) {
-        // `existsSync` is also false below a file that replaced a recorded directory, where `lstat` throws ENOTDIR.
+        // Also false below a file that replaced a recorded directory, where `lstat` throws ENOTDIR.
+        if (!existsSync(key)) continue;
         let root = dirname(key);
         while (!existsSync(join(root, '.git')) && dirname(root) !== root) root = dirname(root);
         if (existsSync(join(root, '.git'))) roots.add(root);
@@ -103,11 +104,15 @@ export function repositoryTargetRefusal(worktree: string, target: string): strin
   return null;
 }
 
+const STAGING = 'staging';
+
 /** Why the worktree cannot stage the bytes for `target`, or null; it reads only. */
 function stagingRefusal(worktree: string, target: string): string | null {
   const backups = join(worktree, FS_BACKUP_ROOT);
   const guard = selfIgnoringRefusal(backups);
   if (guard !== null) return guard;
+  const staging = join(backups, STAGING);
+  if (lstatSync(backups, { throwIfNoEntry: false }) && lstatSync(staging, { throwIfNoEntry: false })?.isDirectory() === false) return `${staging} is not a directory of rh`;
   // The staging directory sits below the backup root, or below the worktree before the root exists.
   let near = backups;
   while (!lstatSync(near, { throwIfNoEntry: false })) near = dirname(near);
@@ -123,7 +128,7 @@ function stagingRefusal(worktree: string, target: string): string | null {
  * runs the target rule again right before each write.
  */
 export function withRepositoryStaging<T>(worktree: string, run: (stage: (target: string) => string) => T): T {
-  const staging = `${FS_BACKUP_ROOT}/staging/${randomUUID()}`;
+  const staging = `${FS_BACKUP_ROOT}/${STAGING}/${randomUUID()}`;
   let made = false;
   const stage = (target: string): string => {
     const refused = repositoryTargetRefusal(worktree, target) ?? stagingRefusal(worktree, target);
@@ -150,7 +155,7 @@ export function openRepositoryGate(env: NodeJS.ProcessEnv, repository: HostConfi
   return {
     writePaths: (writes) => call((gate) => gate.writePaths(writes)),
     createDirectories: (directories) => call((gate) => gate.createDirectories(directories)),
-    revertPaths: (paths) => call((gate) => gate.revertPaths(paths)),
+    revertPaths: (paths, revertOptions) => call((gate) => gate.revertPaths(paths, revertOptions)),
   };
 }
 
@@ -180,7 +185,7 @@ export interface RepositoryRestorePlan {
   readonly entries: readonly HostConfigRevertEntry[];
   /** Records that rh does not touch, with the reason. */
   readonly refused: readonly { readonly path: string; readonly reason: string }[];
-  /** The directories that rh created and removes when they are empty after the revert: each holds an entry that goes. */
+  /** The directories that rh created and removes when they are empty after the revert. */
   readonly directories: readonly string[];
 }
 
@@ -211,9 +216,11 @@ export function repositoryRestorePlan(env: NodeJS.ProcessEnv, repository: HostCo
     if (reason !== null) refused.push({ path: key, reason });
     else entries.push(entry);
   }
-  // The revert's own rule: a created directory goes only with an entry inside it.
+  // A whole restore also takes the recorded directories that never held a file; a partial one takes only those of its entries.
+  const whole = options.only === undefined && options.owner === undefined;
   const dropped = entries.filter((entry) => entry.action !== 'kept_edited' && entry.action !== 'text_removed').map((entry) => pathRecordEntry(entry.path, records[entry.path]!));
-  const directories = ledger.directories.filter((directory) => dropped.some((entry) => isPathInside(directory, entry)));
+  const directories = ledger.directories.filter((directory) => dropped.some((entry) => isPathInside(directory, entry))
+    || (whole && isPathInside(repository.worktree, directory) && repositoryTargetRefusal(repository.worktree, join(directory, SELF_IGNORE_NAME)) === null));
   return { entries, refused, directories };
 }
 
@@ -224,9 +231,9 @@ export function repositoryRestorePlan(env: NodeJS.ProcessEnv, repository: HostCo
  */
 export function revertRepositoryPaths(env: NodeJS.ProcessEnv, repository: HostConfigRepository, plan: RepositoryRestorePlan): readonly HostConfigRevertEntry[] {
   if (!plan.entries.length) return [];
-  const reverted = openRepositoryGate(env, repository).revertPaths(plan.entries.map((entry) => entry.path));
+  const reverted = openRepositoryGate(env, repository).revertPaths(plan.entries.map((entry) => entry.path), { directories: plan.directories });
   const backups = join(repository.worktree, FS_BACKUP_ROOT);
-  if (repositoryTargetRefusal(repository.worktree, join(backups, SELF_IGNORE_NAME)) === null && removeGuardedDirectoryWhenEmpty(backups)) {
+  if (repositoryTargetRefusal(repository.worktree, join(backups, SELF_IGNORE_NAME)) === null && removeGuardedDirectoryWhenEmpty(backups, [STAGING])) {
     for (let parent = dirname(backups); plan.directories.includes(parent) && readdirSync(parent).length === 0; parent = dirname(parent)) rmdirSync(parent);
   }
   return reverted;

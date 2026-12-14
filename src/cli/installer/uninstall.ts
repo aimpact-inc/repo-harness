@@ -42,6 +42,7 @@ import {
   type HostConfigToolRevertEntry,
 } from '../../effects/host-config/gate';
 import { hostConfigPaths, projectedLedgerPaths, readLedger, readProjectedLedger, repositoryLedgers } from '../../effects/host-config/store';
+import { isPathInside } from '../../effects/path-containment';
 import { recordedRepositories, repositoryRestorePlan, revertRepositoryPaths, type HostConfigRepository, type RepositoryRestorePlan } from '../../effects/host-config/repository';
 import { planToolRemoval, removeTools, windowsPowershellPath, windowsUserPathPort, type ToolRemovalEntry } from '../../effects/host-config/tools';
 import { HostConfigError, type ToolId, type ToolRecord } from '../../core/host-config/types';
@@ -264,12 +265,16 @@ function planRepositories(env: NodeJS.ProcessEnv, opts: UninstallOptions): Repos
   const items: UninstallItem[] = [];
   const restores: { repository: HostConfigRepository; plan: RepositoryRestorePlan }[] = [];
   const refused = (path: string, error: unknown) => { items.push({ path, action: opts.withRepositories ? 'unresolved' : 'kept', reason: `${(error as Error).message}; the files that rh wrote there stay` }); };
-  for (const repository of recordedRepositories(env, refused)) {
+  const repositories = recordedRepositories(env, refused);
+  for (const repository of repositories) {
     let plan: RepositoryRestorePlan;
     try { plan = repositoryRestorePlan(env, repository); } catch (error) { refused(repository.worktree, error); continue; }
     restores.push({ repository, plan });
-    if (opts.withRepositories) items.push(...plan.entries.map(revertItem), ...plan.refused.map((entry): UninstallItem => ({ path: entry.path, action: 'kept', reason: entry.reason })));
-    else items.push({ path: repository.worktree, action: 'kept', reason: `rh wrote ${plan.entries.length + plan.refused.length} files in this repository; to take them back, run rh uninstall --with-repositories or rh config restore --repo ${shellQuote(repository.worktree)}` });
+    // A worktree below this one gives its own lines.
+    const refusedHere = plan.refused.filter(({ path }) => !repositories.some(({ worktree }) => worktree !== repository.worktree && isPathInside(repository.worktree, worktree) && isPathInside(worktree, path)));
+    const present = plan.entries.filter((entry) => entry.action !== 'released' && entry.action !== 'already_absent').length + refusedHere.length;
+    if (opts.withRepositories) items.push(...plan.entries.map(revertItem), ...refusedHere.map((entry): UninstallItem => ({ path: entry.path, action: 'kept', reason: entry.reason })));
+    else items.push({ path: repository.worktree, action: 'kept', reason: `rh wrote ${present} files in this repository; to take them back, run rh uninstall --with-repositories or rh config restore --repo ${shellQuote(repository.worktree)}` });
   }
   return { items, restores: opts.withRepositories ? restores : [] };
 }
@@ -608,7 +613,14 @@ function runUserUninstallLocked(opts: UninstallOptions): UninstallResult {
       for (const { repository, plan } of repositories.restores) {
         // One repository that changed keeps its own records; it stops no other one.
         try { if (!sameRevert(revertRepositoryPaths(env, repository, plan), plan.entries)) throw new Error('the repository changed after the preview'); }
-        catch (error) { unresolved(repository.worktree, `${(error as Error).message}; run rh config restore --repo ${shellQuote(repository.worktree)}`); }
+        catch (error) {
+          // The plan is no longer proof of what happened: only a file that is gone is certain.
+          for (const { path, action } of plan.entries) {
+            const index = items.findIndex((item) => item.path === path && (item.action === 'reverted' || item.action === 'restored'));
+            if (index !== -1 && (action !== 'removed' || existsSync(path))) items[index] = { path, action: 'unresolved', reason: 'rh stopped before it finished this repository; check this file' };
+          }
+          unresolved(repository.worktree, (error as Error).message);
+        }
       }
       let antigravityRoots: { readonly skills: string; readonly agents: string } | null = null;
       const isAntigravityManagedParent = (parent: string): boolean => {

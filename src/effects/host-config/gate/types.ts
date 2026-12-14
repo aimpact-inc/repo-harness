@@ -322,7 +322,10 @@ export interface RevertStep {
   readonly commit: (ledger: HostConfigLedger) => HostConfigLedger;
 }
 
-export type WholePathRevertOptions = HostConfigPathOptions & (
+export type WholePathRevertOptions = HostConfigPathOptions & {
+  /** Recorded directories that also go when they are empty; one that holds a dropped entry needs no mention. */
+  readonly directories?: readonly string[];
+} & (
   { readonly retire?: false; readonly expected?: readonly HostConfigRevertEntry[] }
   | { readonly retire: true; readonly expected?: never }
 );
@@ -384,7 +387,7 @@ export interface HostConfigRepositoryGate {
    */
   createDirectories(directories: readonly string[]): readonly string[];
   /** As `HostConfigGate.revertPaths`, over the records of this repository ledger. */
-  revertPaths(paths: readonly string[]): readonly HostConfigRevertEntry[];
+  revertPaths(paths: readonly string[], options?: Pick<WholePathRevertOptions, 'directories'>): readonly HostConfigRevertEntry[];
 }
 
 /** What the repository scope adds to a whole-path write: the worktree, its target rule and its staging. */
