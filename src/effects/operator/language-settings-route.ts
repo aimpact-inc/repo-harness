@@ -2,7 +2,7 @@ import { isPolicyObject, POLICY_PATH } from '../../core/workflow/policy-schema';
 import { PolicyFileError, readEditablePolicy, updatePolicy } from '../state/policy-update';
 import type { JsonValue } from '../../core/evidence/types';
 import { requireDocumentationLanguage } from '../adoption/standard-plan';
-import { readRepoHarnessRegistryStrictSnapshot, RepoHarnessRegistryStrictError } from '../repo-registry';
+import { registeredRepositoryPath, withPolicyRefusals } from './repository-policy';
 import type { OperatorWriteRoute } from './write-channel';
 import { OperatorWriteRefusal } from './write-run';
 
@@ -49,27 +49,6 @@ export function reportingLanguageWriteRoute(adapter?: OperatorLanguageSettingsAd
       };
     },
   };
-}
-
-function registeredRepositoryPath(repositoryId: string, env: NodeJS.ProcessEnv | undefined): string {
-  let repos;
-  try { repos = readRepoHarnessRegistryStrictSnapshot({ env }).repos; }
-  catch (error) {
-    if (!(error instanceof RepoHarnessRegistryStrictError)) throw error;
-    throw new OperatorWriteRefusal(503, 'registry_unavailable', error.message, 'Repair the repository registry, then reload.');
-  }
-  const repo = repos.find(entry => entry.id === repositoryId);
-  if (!repo) throw new OperatorWriteRefusal(404, 'repository_not_found', 'The repository is not registered.', 'Register the repository, then reload.');
-  return repo.path;
-}
-
-/** A policy refusal of the shared reader and writer as an Operator refusal. */
-function withPolicyRefusals<T>(action: () => T): T {
-  try { return action(); }
-  catch (error) {
-    if (!(error instanceof PolicyFileError)) throw error;
-    throw new OperatorWriteRefusal(409, error.code, error.message, error.nextAction);
-  }
 }
 
 function documentationSection(policy: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {

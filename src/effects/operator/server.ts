@@ -33,6 +33,7 @@ import { assertCollectionOption, assertLoopbackHost, assertPort, errorBody, expe
 import { createOperatorWriteToken, handleOperatorWrite, type OperatorWriteRoute } from './write-channel';
 import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE, agentsSettingsWriteRoute } from './agents-settings-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_REPORT_LANGUAGE_ROUTE, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, reportingLanguageWriteRoute, documentationLanguageWriteRoute, type OperatorLanguageSettingsAdapter } from './language-settings-route';
+import { OPERATOR_PROJECT_PROFILE_ROUTE, projectProfileWriteRoute } from './project-profile-route';
 import { claudeEnvironmentChatRuntime, createEnvironmentChatHost, type EnvironmentChatHost, type EnvironmentChatRuntimePort } from './environment-chat-host';
 import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE, environmentChatAbortWriteRoute, environmentChatMessagesWriteRoute } from './environment-chat-route';
 import type { EnvironmentChatToolPorts } from './environment-chat-tools';
@@ -96,6 +97,8 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'settings_report_language_write', method: 'POST', pattern: OPERATOR_REPORT_LANGUAGE_ROUTE.source, write: true }),
   Object.freeze({ id: 'repository_documentation_language', method: 'GET', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: false }),
   Object.freeze({ id: 'repository_documentation_language_write', method: 'POST', pattern: OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.source, write: true }),
+  Object.freeze({ id: 'repository_project_profile', method: 'GET', pattern: OPERATOR_PROJECT_PROFILE_ROUTE.source, write: false }),
+  Object.freeze({ id: 'repository_project_profile_write', method: 'POST', pattern: OPERATOR_PROJECT_PROFILE_ROUTE.source, write: true }),
   // The first write route: it changes only the host config's `agents` section.
   Object.freeze({ id: 'settings_agents_write', method: 'POST', pattern: OPERATOR_SETTINGS_AGENTS_ROUTE.source, write: true }),
   Object.freeze({ id: 'settings_seats', method: 'GET', pattern: OPERATOR_SETTINGS_SEATS_PATH, write: false }),
@@ -330,6 +333,7 @@ export async function startOperatorServer(
     environmentChatAbortWriteRoute({ host: environmentChatHost }),
     reportingLanguageWriteRoute(options.language_settings),
     documentationLanguageWriteRoute(options.env),
+    projectProfileWriteRoute(options.env),
     seatsSettingsWriteRoute(options.env),
     seatOverridesWriteRoute(options.env),
     seatOverridesRevokeWriteRoute(options.env),

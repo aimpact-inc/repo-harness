@@ -7,6 +7,7 @@ import { readQuotaReport } from '../board/quota';
 import { type OperatorRead, rejectQuery, errorBody, sendJson, sendRefusal } from './http-helpers';
 import { AGENTS_CONFIGURATION_FAILURES, OPERATOR_SETTINGS_AGENTS_PATH, readAgentsSettings } from './agents-settings-route';
 import { OPERATOR_REPORT_LANGUAGE_PATH, OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE, requireLanguageSettings, readDocumentationLanguage } from './language-settings-route';
+import { OPERATOR_PROJECT_PROFILE_ROUTE, readRepositoryProjectProfile } from './project-profile-route';
 import { OperatorWriteRefusal } from './write-run';
 import type { EnvironmentChatHost } from './environment-chat-host';
 import { ENVIRONMENT_CHAT_REFUSALS, OPERATOR_ENVIRONMENT_CHAT_SESSION_ROUTE } from './environment-chat-route';
@@ -68,11 +69,13 @@ export function createEnvironmentRead(
     }
 
     const documentationLanguage = OPERATOR_DOCUMENTATION_LANGUAGE_ROUTE.exec(pathname);
-    if (pathname === OPERATOR_REPORT_LANGUAGE_PATH || documentationLanguage !== null) {
-      if (rejectQuery(read, 'Language settings accept no query selectors.')) return true;
+    const projectProfile = OPERATOR_PROJECT_PROFILE_ROUTE.exec(pathname);
+    if (pathname === OPERATOR_REPORT_LANGUAGE_PATH || documentationLanguage !== null || projectProfile !== null) {
+      if (rejectQuery(read, 'Language and repository settings accept no query selectors.')) return true;
       try {
-        sendJson(response, 200, documentationLanguage === null ? requireLanguageSettings(options.language_settings).readReportingLanguage()
-          : readDocumentationLanguage(documentationLanguage[1]!, options.env), headOnly);
+        sendJson(response, 200, projectProfile !== null ? readRepositoryProjectProfile(projectProfile[1]!, options.env)
+          : documentationLanguage !== null ? readDocumentationLanguage(documentationLanguage[1]!, options.env)
+          : requireLanguageSettings(options.language_settings).readReportingLanguage(), headOnly);
       } catch (error) {
         if (!(error instanceof OperatorWriteRefusal)) throw error;
         sendRefusal(request, response, error.status, errorBody(error.code, error.message, error.next_action), headOnly);

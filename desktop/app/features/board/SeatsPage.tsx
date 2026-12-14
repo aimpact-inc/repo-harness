@@ -48,6 +48,7 @@ import {
 import type { SetupSnapshotV2 } from "@rh/core/setup/types";
 import { t, type OperatorMessageKey } from "../../i18n";
 import type { SemanticTone } from "../../theme/tokens";
+import { SegmentedButtons } from "../../components/SegmentedButtons";
 import {
   Alert,
   AlertDescription,
@@ -236,35 +237,6 @@ function launchOf(seat: BuiltinSeatId, runtime: SeatRuntime): string {
     ? `rh seats argv ${seat === "gatekeeper-fallback" ? "gatekeeper" : seat} --repository-id <repository-id> --pr <n>`
     : ARGV.worker.replace("argv worker", `argv ${seat}`);
   return `herdr-app do tab.new --name "$(${argv} --json | jq -r .tab)" --space "$(rh seats space --cwd <worktree> | jq -r .id)" --folder <worktree> --argv "$(${argv})" --task <packet>`;
-}
-
-function SegmentedButtons<T extends string | null>(props: {
-  readonly options: readonly {
-    readonly value: T;
-    readonly label: string;
-    readonly off?: boolean;
-  }[];
-  readonly value: T;
-  readonly disabled: boolean;
-  readonly onPick: (value: T) => void;
-}) {
-  return (
-    <View class="flex-row flex-wrap items-center gap-1">
-      <Each of={props.options} key={(opt) => opt.value ?? "__null__"}>
-        {(opt) => (
-          <Button
-            size="sm"
-            variant="outline"
-            selected={props.value === opt().value}
-            disabled={props.disabled || opt().off}
-            onPress={() => props.onPick(opt().value)}
-          >
-            {opt().label}
-          </Button>
-        )}
-      </Each>
-    </View>
-  );
 }
 
 /** A card row under a hairline rule. */

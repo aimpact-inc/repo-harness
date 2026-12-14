@@ -217,6 +217,27 @@ describe('language settings routes', () => {
     expect(JSON.parse(readFileSync(repo.policy, 'utf8'))).toEqual({ other: 1, documentation: { language: 'follow-user' } });
   });
 
+  test('the project profile of a repository has no answer until a save, and a wrong stored value can be replaced', async () => {
+    const h = await startHarness();
+    const { path: languagePath, policy } = repository(h);
+    const path = languagePath.replace('documentation-language', 'project-profile');
+    const read = async () => await (await fetch(`${h.server.url}${path}`)).json();
+    writeFileSync(policy, '{ "mine": 1 }\n');
+    expect(await read()).toEqual({ status: 'unset' });
+    expect((await send(h, path, { users: 'many' })).status).toBe(400);
+    expect(readFileSync(policy, 'utf8')).toBe('{ "mine": 1 }\n');
+    const saved = { status: 'set', profile: { users: 'seed', confirmed_on: new Date().toISOString().slice(0, 10) }, due: false };
+    expect(await (await send(h, path, { users: 'seed' })).json()).toEqual(saved);
+    expect(await read()).toEqual(saved);
+    expect(JSON.parse(readFileSync(policy, 'utf8'))).toEqual({ mine: 1, project_profile: saved.profile });
+    writeFileSync(policy, '{ "project_profile": { "users": "seed", "confirmed_on": "2026-01-01" } }\n');
+    expect((await read()).due).toBe(true);
+    writeFileSync(policy, '{ "project_profile": "seed" }\n');
+    expect((await read()).status).toBe('invalid');
+    expect((await send(h, path, { users: 'none' })).status).toBe(200);
+    expect((await read()).profile.users).toBe('none');
+  });
+
   test('GET follows a linked rules file and returns null presets for an unreadable rules template', async () => {
     const h = await startHarness(undefined, undefined, join(tmpdir(), randomUUID()));
     mkdirSync(join(h.home, '.codex'), { recursive: true });

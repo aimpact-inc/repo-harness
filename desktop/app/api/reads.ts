@@ -17,7 +17,8 @@ import {
   type TaskExecutionViewEntry,
   type TaskExecutionViewV1,
 } from "@rh/core/operator/execution-state";
-import { getJson, postWrite, type ApiWriteResult } from "./client";
+import { PROJECT_USERS, type ProjectProfileState, type ProjectUsers } from "@rh/core/workflow/project-profile";
+import { getJson, postWrite, type ApiReadResult, type ApiWriteResult } from "./client";
 import { relativeAge, t } from "../i18n";
 
 export const REPORTING_PRESETS = ["follow", "zh-CN", "en"] as const;
@@ -242,4 +243,29 @@ export async function writeDocumentationLanguage(
     { language },
     requestId,
   );
+}
+
+function decodeProjectProfile(raw: unknown): ProjectProfileState {
+  const state = raw as {
+    readonly status?: unknown;
+    readonly reason?: unknown;
+    readonly profile?: { readonly users?: unknown; readonly confirmed_on?: unknown };
+    readonly due?: unknown;
+  } | null;
+  if (state?.status === "unset") return { status: "unset" };
+  if (state?.status === "invalid" && typeof state.reason === "string") return { status: "invalid", reason: state.reason };
+  const users = state?.profile?.users;
+  const confirmedOn = state?.profile?.confirmed_on;
+  if (state?.status !== "set" || !isOneOf(PROJECT_USERS, users) || typeof confirmedOn !== "string" || typeof state.due !== "boolean") {
+    throw new Error("project profile is malformed");
+  }
+  return { status: "set", profile: { users, confirmed_on: confirmedOn }, due: state.due };
+}
+
+export async function fetchProjectProfile(origin: string, repositoryId: string): Promise<ApiReadResult<ProjectProfileState>> {
+  return getJson(origin, `/api/v1/repositories/${encodeURIComponent(repositoryId)}/project-profile`, decodeProjectProfile);
+}
+
+export async function writeProjectProfile(repositoryId: string, users: ProjectUsers): Promise<ApiWriteResult<ProjectProfileState>> {
+  return postWrite(`/api/v1/repositories/${encodeURIComponent(repositoryId)}/project-profile`, { users });
 }
