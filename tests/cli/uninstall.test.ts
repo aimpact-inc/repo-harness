@@ -229,17 +229,22 @@ test('uninstall names the repositories that still hold rh files, and --with-repo
  // A removed worktree of another clone, below this repository: its record must not select this repository.
  const other={repositoryId:join(worktree,'gone/.git'),worktree:join(worktree,'gone')};mkdirSync(other.worktree);
  openRepositoryGate(env,other).writePaths([{path:join(other.worktree,'x.md'),owner:'core',entry:{type:'file',bytes:Buffer.from('rh')}}]);rmSync(other.worktree,{recursive:true});
+ // A repository where a file replaced the recorded directory, and one that Git cannot read: each is its own line.
+ const changed=join(realpathSync(home),'a-changed'),broken=join(realpathSync(home),'a-broken');
+ for(const root of [changed,broken]){mkdirSync(root);spawnSync('git',['init','-q'],{cwd:root,env});openRepositoryGate(env,{repositoryId:join(root,'.git'),worktree:root}).writePaths([{path:join(root,'docs/a.md'),owner:'core',entry:{type:'file',bytes:Buffer.from('rh')}}]);}
+ rmSync(join(changed,'docs'),{recursive:true});writeFileSync(join(changed,'docs'),'mine');rmSync(join(broken,'.git'),{recursive:true});writeFileSync(join(broken,'.git'),'not a git file');
  const file=(path: string,replace=false)=>({path:join(worktree,path),owner:'core',replace,entry:{type:'file' as const,bytes:Buffer.from('rh\n')}});
  openRepositoryGate(env,{repositoryId:join(worktree,'.git'),worktree}).writePaths([file('.ai/harness/policy.json',true),file('docs/a/spec.md'),file('CLAUDE.md')]);
  appendFileSync(join(worktree,'CLAUDE.md'),'user line\n');
  const named=runUserUninstall({target:'both',env});
- expect({status:named.status,items:named.items.filter((item)=>item.path===worktree).map((item)=>[item.action,item.reason.includes('--with-repositories')]),codex:runUserUninstall({target:'codex',env}).items.some((item)=>item.path===worktree)})
-  .toEqual({status:'complete',items:[['kept',true]],codex:false});
+ expect({status:named.status,items:named.items.filter((item)=>[worktree,changed,broken].includes(item.path)).map((item)=>[item.path,item.action,item.reason.includes('--with-repositories')]).sort(),codex:runUserUninstall({target:'codex',env}).items.some((item)=>item.path===worktree)})
+  .toEqual({status:'complete',items:[[broken,'kept',false],[changed,'kept',false],[worktree,'kept',true]],codex:false});
  const before=tree(worktree);
  expect(runUserUninstall({target:'both',withRepositories:true,dryRun:true,env}).status).toBe('partial');expect(tree(worktree)).toBe(before);
  const result=runUserUninstall({target:'both',withRepositories:true,env});
  expect(Object.fromEntries(result.items.filter((item)=>item.path.startsWith(worktree)).map((item)=>[relative(worktree,item.path),item.action])))
   .toEqual({'.ai/harness/policy.json':'reverted','docs/a/spec.md':'reverted','CLAUDE.md':'unresolved'});
+ expect([result.items.find((item)=>item.path===broken)?.action,readFileSync(join(changed,'docs'),'utf8')]).toEqual(['unresolved','mine']);
  expect(readdirSync(worktree,{recursive:true}).map(String).filter((path)=>!path.startsWith('.git')).sort()).toEqual(['.ai','.ai/harness','.ai/harness/policy.json','CLAUDE.md']);
  expect(readFileSync(join(worktree,'.ai/harness/policy.json'),'utf8')).toBe('{ "mine": 1 }\n');
 }));

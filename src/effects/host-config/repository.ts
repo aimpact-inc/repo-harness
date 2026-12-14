@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync, rmdirSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { HostConfigError } from '../../core/host-config/types';
@@ -48,17 +48,29 @@ export function repositoryConfigPaths(env: NodeJS.ProcessEnv, repository: HostCo
  * clone and records absolute paths, so the worktree is the nearest directory
  * with `.git` above a record, and only when Git says that it is this clone: a
  * removed worktree below another repository must not select that repository.
+ * `refused` gets a ledger or a worktree that rh cannot read; the others stay
+ * in the result.
  */
-export function recordedRepositories(env: NodeJS.ProcessEnv): HostConfigRepository[] {
-  return repositoryLedgers(env).flatMap((paths) => {
+export function recordedRepositories(env: NodeJS.ProcessEnv, refused: (path: string, error: unknown) => void): HostConfigRepository[] {
+  const found: HostConfigRepository[] = [];
+  for (const paths of repositoryLedgers(env)) {
     const roots = new Set<string>();
-    for (const key of Object.keys(readProjectedLedger(paths).paths)) {
-      let root = dirname(key);
-      while (!lstatSync(join(root, '.git'), { throwIfNoEntry: false }) && dirname(root) !== root) root = dirname(root);
-      if (lstatSync(join(root, '.git'), { throwIfNoEntry: false })) roots.add(root);
+    try {
+      for (const key of Object.keys(readProjectedLedger(paths).paths)) {
+        // `existsSync` is also false below a file that replaced a recorded directory, where `lstat` throws ENOTDIR.
+        let root = dirname(key);
+        while (!existsSync(join(root, '.git')) && dirname(root) !== root) root = dirname(root);
+        if (existsSync(join(root, '.git'))) roots.add(root);
+      }
+    } catch (error) { refused(paths.ledger, error); }
+    for (const root of [...roots].sort()) {
+      try {
+        const repository = resolveHostConfigRepository(root);
+        if (hostConfigRepositoryKey(repository.repositoryId) === basename(paths.root)) found.push(repository);
+      } catch (error) { refused(root, error); }
     }
-    return [...roots].sort().map(resolveHostConfigRepository).filter((repository) => hostConfigRepositoryKey(repository.repositoryId) === basename(paths.root));
-  });
+  }
+  return found;
 }
 
 /** The `info/exclude` of the clone: one file for all its worktrees (#3080). */
