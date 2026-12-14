@@ -17,7 +17,9 @@ import {
   ItemDescription,
   ItemMedia,
   ItemTitle,
-  Separator,
+  Tabs,
+  TabsList,
+  TabsTrigger,
 } from "../../ui";
 import { createQuotaController, type QuotaController } from "../board/quota-api";
 import {
@@ -73,23 +75,26 @@ export interface EnvironmentPageProps {
   readonly chat?: EnvironmentChatController;
 }
 
-function EnvironmentBlock(props: {
-  readonly id: string;
-  readonly title: OperatorMessageKey;
-  readonly children?: JSX.Element;
-}) {
+const TABS = [
+  { id: "runtime", title: "environment.runtime" },
+  { id: "seats", title: "seats.title" },
+  { id: "skills-hooks", title: "environment.skillsHooks" },
+  { id: "mcp-notify", title: "environment.mcpNotify" },
+  { id: "repository", title: "environment.repository" },
+] as const satisfies readonly { readonly id: string; readonly title: OperatorMessageKey }[];
+
+type EnvironmentTab = (typeof TABS)[number]["id"];
+
+/** The content of one tab. Each has its own `Scroll`, so a tab opens at its top. */
+function EnvironmentPanel(props: { readonly id: EnvironmentTab; readonly children?: JSX.Element }) {
   return (
-    <View testID={`environment-block-${props.id}`} class="gap-4">
-      <Text
-        role="header"
-        accessibilityLevel={2}
-        class="text-base font-semibold text-strong"
-        style={{ fontFamily: FONT_DISPLAY }}
-      >
-        {t(props.title)}
-      </Text>
+    <Scroll
+      testID={`environment-block-${props.id}`}
+      class="flex-1 min-h-0"
+      contentClass="px-8 pt-6 pb-12 gap-4 max-w-6xl"
+    >
       {props.children}
-    </View>
+    </Scroll>
   );
 }
 
@@ -132,17 +137,16 @@ function StaleRegistrations(props: { readonly count: number }) {
 }
 
 /**
- * The machine and repository environment on one page, with the environment
- * chat drawer (G40) on its right. Each `needs_agent` check has an Ask agent to
- * fix button that fills the chat input; only Send posts it. Six blocks:
- * runtime, seats, skills and hooks, MCP and notifications, repository settings
- * (the current repository's project profile and documentation language, report
- * language, stale registrations) and reclaimable space. Only the blocks that read the setup snapshot show its
- * wait and failure. Worktree cleanup runs in the terminal: `rh worktrees list`
- * prints each worktree's size and the `rh worktrees clean` command of its
- * green worktrees.
+ * The machine and repository environment, one tab per area, with the
+ * environment chat drawer (G40) on its right. Each `needs_agent` check has an
+ * Ask agent to fix button that fills the chat input; only Send posts it. The
+ * settings forms belong to the page, so an unsaved edit survives a tab change.
+ * Only the tabs that read the setup snapshot show its wait and failure.
+ * Worktree cleanup runs in the terminal: `rh worktrees list` prints each
+ * worktree's size and the `rh worktrees clean` command of its green worktrees.
  */
 export function EnvironmentPage(props: EnvironmentPageProps) {
+  const tab = signal<EnvironmentTab>("runtime");
   const sharedSaves = signal(0);
   const agentsForm =
     props.agentsForm ??
@@ -198,8 +202,8 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
   };
 
   return (
-    <Scroll testID="environment-page" class="flex-1" contentClass="px-8 pt-6 pb-12 gap-8 max-w-6xl">
-      <View class="gap-4">
+    <View testID="environment-page" class="flex-1 min-h-0">
+      <View class="px-8 pt-6 gap-4 max-w-6xl">
         <View class="flex-row items-center justify-between gap-3">
           <Text role="header" class="text-xl font-semibold text-strong" style={{ fontFamily: FONT_DISPLAY }}>
             {t("nav.environment")}
@@ -209,90 +213,111 @@ export function EnvironmentPage(props: EnvironmentPageProps) {
             {t("environment.chat.open")}
           </Button>
         </View>
-        <Separator />
+        <Tabs value={tab()} onValueChange={(next) => tab.set(next as EnvironmentTab)}>
+          <TabsList accessibilityLabel={t("nav.environment")}>
+            <Each of={TABS} key={(entry) => entry.id}>
+              {(entry) => (
+                <TabsTrigger testID={`environment-tab-${entry().id}`} value={entry().id}>
+                  {t(entry().title)}
+                </TabsTrigger>
+              )}
+            </Each>
+          </TabsList>
+        </Tabs>
+        <SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} />
       </View>
 
-      <SetupFreshness snapshot={props.snapshot} refreshFailed={props.refreshFailed} />
+      <If when={tab() === "runtime"}>
+        <EnvironmentPanel id="runtime">
+          <SetupNotice
+            snapshot={props.snapshot}
+            loading={props.loading}
+            failedReason={props.failedReason}
+            icon="bot"
+          />
+          <RuntimeSection setup={setup()} agentsForm={agentsForm} repair={repair} />
+        </EnvironmentPanel>
+      </If>
 
-      <EnvironmentBlock id="runtime" title="environment.runtime">
-        <SetupNotice
-          snapshot={props.snapshot}
-          loading={props.loading}
-          failedReason={props.failedReason}
-          icon="bot"
-        />
-        <RuntimeSection setup={setup()} agentsForm={agentsForm} repair={repair} />
-      </EnvironmentBlock>
+      <If when={tab() === "seats"}>
+        <EnvironmentPanel id="seats">
+          <SeatsSection
+            form={seatsForm}
+            overrides={seatOverrides}
+            agents={agentsForm}
+            setup={setup()}
+            quota={quota}
+          />
+          <FleetCard setup={setup()} />
+          <QuotaSectionCard quota={quota} />
+        </EnvironmentPanel>
+      </If>
 
-      <EnvironmentBlock id="seats" title="seats.title">
-        <SeatsSection
-          form={seatsForm}
-          overrides={seatOverrides}
-          agents={agentsForm}
-          setup={setup()}
-          quota={quota}
-        />
-        <FleetCard setup={setup()} />
-        <QuotaSectionCard quota={quota} />
-      </EnvironmentBlock>
+      <If when={tab() === "skills-hooks"}>
+        <EnvironmentPanel id="skills-hooks">
+          <SetupNotice
+            snapshot={props.snapshot}
+            loading={props.loading}
+            failedReason={props.failedReason}
+            icon="sparkles"
+          />
+          <SkillsSection setup={setup()} repair={repair} />
+          <HooksSection setup={setup()} />
+        </EnvironmentPanel>
+      </If>
 
-      <EnvironmentBlock id="skills-hooks" title="environment.skillsHooks">
-        <SetupNotice
-          snapshot={props.snapshot}
-          loading={props.loading}
-          failedReason={props.failedReason}
-          icon="sparkles"
-        />
-        <SkillsSection setup={setup()} repair={repair} />
-        <HooksSection setup={setup()} />
-      </EnvironmentBlock>
+      <If when={tab() === "mcp-notify"}>
+        <EnvironmentPanel id="mcp-notify">
+          <BotAccessSection
+            origin={props.origin}
+            refreshTick={props.refreshTick}
+            initialAccess={props.initialBotAccess}
+          />
+        </EnvironmentPanel>
+      </If>
 
-      <EnvironmentBlock id="mcp-notify" title="environment.mcpNotify">
-        <BotAccessSection
-          origin={props.origin}
-          refreshTick={props.refreshTick}
-          initialAccess={props.initialBotAccess}
-        />
-      </EnvironmentBlock>
-
-      <EnvironmentBlock id="repository" title="environment.repository">
-        <If when={props.repository}>
-          {(repo) => (
-            <ProjectProfileControl
-              origin={props.origin}
-              repositoryId={repo().id}
-              repositoryLabel={repo().label}
-              refreshTick={props.refreshTick}
-              initialProfile={props.initialProjectProfile}
-            />
-          )}
-        </If>
-        <ReportingLanguageCard
-          origin={props.origin}
-          refreshTick={props.refreshTick}
-          initialHosts={props.initialReportingHosts}
-        />
-        <If when={props.repository}>
-          {(repo) => (
-            <DocumentationLanguageControl
-              origin={props.origin}
-              repositoryId={repo().id}
-              repositoryLabel={repo().label}
-              refreshTick={props.refreshTick}
-              initialLanguage={props.initialDocumentationLanguage}
-            />
-          )}
-        </If>
-        <If when={props.staleRegistrations > 0}>
-          <StaleRegistrations count={props.staleRegistrations} />
-        </If>
-      </EnvironmentBlock>
-
-      <EnvironmentBlock id="reclaimable-space" title="environment.reclaimableSpace">
-        <CommandLine command="rh worktrees list" />
-      </EnvironmentBlock>
+      <If when={tab() === "repository"}>
+        <EnvironmentPanel id="repository">
+          <If when={props.repository}>
+            {(repo) => (
+              <ProjectProfileControl
+                origin={props.origin}
+                repositoryId={repo().id}
+                repositoryLabel={repo().label}
+                refreshTick={props.refreshTick}
+                initialProfile={props.initialProjectProfile}
+              />
+            )}
+          </If>
+          <ReportingLanguageCard
+            origin={props.origin}
+            refreshTick={props.refreshTick}
+            initialHosts={props.initialReportingHosts}
+          />
+          <If when={props.repository}>
+            {(repo) => (
+              <DocumentationLanguageControl
+                origin={props.origin}
+                repositoryId={repo().id}
+                repositoryLabel={repo().label}
+                refreshTick={props.refreshTick}
+                initialLanguage={props.initialDocumentationLanguage}
+              />
+            )}
+          </If>
+          <If when={props.staleRegistrations > 0}>
+            <StaleRegistrations count={props.staleRegistrations} />
+          </If>
+          <View testID="reclaimable-space" class="gap-2 pt-4">
+            <Text role="header" accessibilityLevel={2} class="text-base font-semibold text-strong">
+              {t("environment.reclaimableSpace")}
+            </Text>
+            <CommandLine command="rh worktrees list" />
+          </View>
+        </EnvironmentPanel>
+      </If>
 
       <EnvironmentChat chat={chat} />
-    </Scroll>
+    </View>
   );
 }

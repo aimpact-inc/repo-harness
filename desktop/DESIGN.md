@@ -110,13 +110,14 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 
 ### Environment and startup motion inventory (`app/features/environment/EnvironmentPage.tsx`, `app/features/environment/EnvironmentChat.tsx`, `app/features/setup/SetupSections.tsx`, `app/desktop/StartupErrorView.tsx`, #4110 batch b4, G40)
 
-The Environment page is one `Scroll` with six blocks in this order: runtime (setup checks, hosts, agent settings, Antigravity ACP), seats (seats, subagents, quota), skills and hooks, MCP and notifications, repository settings (the project profile of the repository that the title bar's switch selects, report language, the documentation language of the same repository, stale registrations with the two `rh fleet prune` commands), reclaimable space (one `rh worktrees list` command line; worktree cleanup runs in the terminal). Only the runtime and the skills and hooks blocks show the setup read's wait and failure.
+The Environment page has a fixed header (title, `Agent chat`, a `TabsList`, the stale and failed refresh notes) over one `Scroll` per tab. The page opens on the first tab. The tabs are in this order: runtime (setup checks, hosts, agent settings, Antigravity ACP), seats (seats, subagents, quota), skills and hooks, MCP and notifications, repository settings (the project profile of the repository that the title bar's switch selects, report language, the documentation language of the same repository, stale registrations with the two `rh fleet prune` commands, reclaimable space with one `rh worktrees list` command line; worktree cleanup runs in the terminal). An unsaved agent or seat edit stays when the tab changes. Only the runtime and the skills and hooks tabs show the setup read's wait and failure.
 
 The environment chat (G40) is a right-side `Sheet` (`w-96`), not a page. An `Agent chat` button beside the page title opens it. Each `needs_agent` check row has an `Ask agent to fix` button that opens the drawer and fills the input with the issue, the expected state and the suggested command; the check title shows as a `secondary` badge above the input. Nothing is sent until Send. The runtime picker is a `ToggleGroup` of the enabled runtimes that the chat can restrict to rh tools (Claude Code only); it locks while a session is open, and `New chat` starts a new session. The transcript lists each turn: the prompt in a `muted` card, the reply, one line per tool (category, tool name, written `~` file, refusal code), the turn badge and the recheck badge. A recheck that did not pass shows `Still not fixed` in `danger` on the check row too; `Recheck passed` is the only `success` recheck badge.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
-| Setup read in the runtime and skills and hooks blocks | `Spinner` with its label | The spinner stops turning |
+| Environment tab change | `TabsList` `default`: the `nsh/base` indicator slides to the chosen tab; the content swaps at once and starts at its top | The indicator snaps; `motion-reduce:transition-none` |
+| Setup read in the runtime and skills and hooks tabs | `Spinner` with its label | The spinner stops turning |
 | Stale snapshot and failed refresh notes, refused language write | `Alert` `warning` / `destructive`, instant appearance | Identical |
 | Check details open and close | `Collapsible` height reveal; `CollapsibleTrigger` chevron turns (`duration-200`) | No reveal, no turn |
 | More and fewer checks | `Button` `ghost` `motion.press` and `motion.color`; instant swap of the list | Scale clamps to `1`, no transition |
@@ -160,7 +161,7 @@ The environment chat (G40) is a right-side `Sheet` (`w-96`), not a page. An `Age
 | Mermaid and diagram images | Instant swap from the status text to the image; while an image is pending or stale, the diagram check re-polls every 5 s with no motion | Identical |
 | Theme switch in the docs preview | Mermaid redraws in the new appearance; instant swap | Identical |
 
-### Seats motion inventory (`app/features/board/SeatsPage.tsx` in the seats block of the Environment page, #4110 batch b2b)
+### Seats motion inventory (`app/features/board/SeatsPage.tsx` in the seats tab of the Environment page, #4110 batch b2b)
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
