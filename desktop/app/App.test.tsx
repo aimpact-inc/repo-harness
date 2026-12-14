@@ -1570,3 +1570,41 @@ describe("Batch 3C headless native views", () => {
     expect(app.shows("id:arch-view-layers")).toBe(true);
   });
 });
+
+describe("Project profile card", () => {
+  const path = "/api/v1/repositories/repo_a/project-profile";
+  const users = (value: "none" | "seed" | "production") =>
+    `role:button[${translate("en", `projectProfile.users.${value}`)}]`;
+  const openCard = (stored: unknown, write: (path: string, body: string) => unknown) =>
+    open("./test-entries/ProjectProfileEntry.tsx", {
+      width: 760,
+      network: { [`http://127.0.0.1:1${path}`]: { body: JSON.stringify(stored) } },
+      modules: { "repo-harness-native": { "OperatorHost.randomUuid": "request", "OperatorHost.postWrite": write } },
+    });
+
+  test("no answer chooses no button; a press saves the answer and shows its rule", async () => {
+    const writes: unknown[] = [];
+    const app = await openCard({ status: "unset" }, (to, body) => {
+      writes.push([to, JSON.parse(body)]);
+      return { status: 200, body: JSON.stringify({ status: "set", profile: { users: "seed", confirmed_on: "2026-12-14" }, due: false }) };
+    });
+    await app.waitFor(`text:${translate("en", "language.option.unset")}`);
+    for (const value of ["none", "seed", "production"] as const) expect(app.accessibility(users(value))?.selected).toBe(false);
+    await app.press(users("seed"));
+    await app.waitUntil(() => app.accessibility(users("seed"))?.selected === true);
+    expect(writes).toEqual([[path, { request_id: "request", users: "seed" }]]);
+    expect(app.texts().join(" ")).toContain("Confirmed on 2026-12-14.");
+  });
+
+  test("an old answer asks again, and a refused save keeps it", async () => {
+    const app = await openCard({ status: "set", profile: { users: "none", confirmed_on: "2026-01-01" }, due: true }, () => ({
+      status: 409,
+      body: JSON.stringify({ error: { code: "policy_write_refused", message: "locked", next_action: "Retry." } }),
+    }));
+    await app.waitFor(`text:${translate("en", "projectProfile.due")}`);
+    await app.press(users("none"));
+    await app.waitFor(`text:${translate("en", "settings.refused.title")}`);
+    expect(app.accessibility(users("none"))?.selected).toBe(true);
+    expect(app.texts().join(" ")).toContain("policy_write_refused: locked — Retry.");
+  });
+});

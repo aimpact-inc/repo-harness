@@ -463,7 +463,6 @@ type Tab = "environment" | "board";
 function Batch3BTestRoot() {
   const tab = signal<Tab>("environment");
   const setupReady = signal(false);
-  const profileSaved = signal(false);
   const boardItem = signal<string | null>(null);
   const seatsUnavailable = signal(false);
 
@@ -551,11 +550,7 @@ function Batch3BTestRoot() {
               initialReportingHosts={[{ host: "claude", state: "configured", preset: "follow" }]}
               initialBotAccess={SAMPLE_BOT_ACCESS}
               initialDocumentationLanguage="zh-CN"
-              initialProjectProfile={
-                profileSaved()
-                  ? { status: "set", profile: { users: "seed", confirmed_on: "2026-12-04" }, due: false }
-                  : { status: "unset" }
-              }
+              initialProjectProfile={{ status: "set", profile: { users: "seed", confirmed_on: "2026-12-04" }, due: false }}
             />
           </If>
 

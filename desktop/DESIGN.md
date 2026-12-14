@@ -110,7 +110,7 @@ Every control is a component of the app's shadcn/ui kit (`app/ui/README.md`): sh
 
 ### Environment and startup motion inventory (`app/features/environment/EnvironmentPage.tsx`, `app/features/environment/EnvironmentChat.tsx`, `app/features/setup/SetupSections.tsx`, `app/desktop/StartupErrorView.tsx`, #4110 batch b4, G40)
 
-The Environment page is one `Scroll` with six blocks in this order: runtime (setup checks, hosts, agent settings, Antigravity ACP), seats (seats, subagents, quota), skills and hooks, MCP and notifications, repository settings (report language, the documentation language of the repository that the title bar's switch selects, stale registrations with the two `rh fleet prune` commands), reclaimable space (one `rh worktrees list` command line; worktree cleanup runs in the terminal). Only the runtime and the skills and hooks blocks show the setup read's wait and failure.
+The Environment page is one `Scroll` with six blocks in this order: runtime (setup checks, hosts, agent settings, Antigravity ACP), seats (seats, subagents, quota), skills and hooks, MCP and notifications, repository settings (the project profile of the repository that the title bar's switch selects, report language, the documentation language of the same repository, stale registrations with the two `rh fleet prune` commands), reclaimable space (one `rh worktrees list` command line; worktree cleanup runs in the terminal). Only the runtime and the skills and hooks blocks show the setup read's wait and failure.
 
 The environment chat (G40) is a right-side `Sheet` (`w-96`), not a page. An `Agent chat` button beside the page title opens it. Each `needs_agent` check row has an `Ask agent to fix` button that opens the drawer and fills the input with the issue, the expected state and the suggested command; the check title shows as a `secondary` badge above the input. Nothing is sent until Send. The runtime picker is a `ToggleGroup` of the enabled runtimes that the chat can restrict to rh tools (Claude Code only); it locks while a session is open, and `New chat` starts a new session. The transcript lists each turn: the prompt in a `muted` card, the reply, one line per tool (category, tool name, written `~` file, refusal code), the turn badge and the recheck badge. A recheck that did not pass shows `Still not fixed` in `danger` on the check row too; `Recheck passed` is the only `success` recheck badge.
 
@@ -176,9 +176,9 @@ The environment chat (G40) is a right-side `Sheet` (`w-96`), not a page. An `Age
 | Launch command copy | Instant swap of the copy button's icon and words (`copy` to `check`, back after 1.8 s) | Identical |
 | Override, limit, fleet and quota badges; unavailable, refused and reload alerts | Instant appearance | Identical |
 
-### Home, documentation language, Bot access and Antigravity ACP motion inventory (#4110 b7)
+### Home, project profile, documentation language, Bot access and Antigravity ACP motion inventory (#4110 b7)
 
-Screens: `app/features/home/HomePage.tsx`, and on the Environment page `app/features/environment/DocumentationLanguageControl.tsx` and `app/features/bots/BotAccessSection.tsx`.
+Screens: `app/features/home/HomePage.tsx`, and on the Environment page `app/features/environment/ProjectProfileControl.tsx`, `app/features/environment/DocumentationLanguageControl.tsx` and `app/features/bots/BotAccessSection.tsx`.
 
 Home is one `Scroll`: the greeting, one summary card with three rows (environment: the setup checks that need repair; architecture: today's commits and changed modules of the current repository; progress: the item that has stayed longest in its stage), each row with a ghost button that opens its page, then Needs you and Continue. Needs you lists the oldest wait first, so its first three rows are the three longest waits. At the bottom are the stage counts (one `xs` card per stage: Planned, Building, Verifying, Ready to merge, Shipped) and the Today card with two rows: the PRs merged since local midnight and the open PRs with failed checks. Both rows read `Unavailable` when every GitHub source failed. Home has no CI repair row and no reclaimable space row. The page reads Dev Activity, the setup snapshot (the read the Environment page shares), the architecture map and the execution state, and nothing else: no worktree, test or CI repair read.
 
@@ -190,6 +190,7 @@ Home is one `Scroll`: the greeting, one summary card with three rows (environmen
 | Stale registrations row hover and press (Environment) | `Item` with `onPress`: `motion.color` wash (`hover:bg-accent/30`, `active:bg-accent/50`; dark `accent/50`, `accent`) | `motion-reduce:transition-none` |
 | Stale registrations disclosure | `Collapsible` height reveal; the row's chevron swaps (`chevron-right` / `chevron-down`) | No reveal; the chevron swaps |
 | Show more / Show less (waiting, continue) | The list grows or shrinks in the same layout pass | Identical |
+| Project profile | `SegmentedButtons` (`Button` `outline` `sm` with `selected`): no choice without an answer, a press on the chosen one confirms it again; `motion.press` and `motion.color`. The date in the rule line is the save feedback | Scale clamps to `1`, no transition |
 | Documentation language | `TabsList` (`default`): the `nsh/base` indicator slides to the chosen tab; labels `motion.color` | The indicator snaps; `motion-reduce:transition-none` |
 | Permission mode and tool activity choice (ACP) | `Select` `motion.popup` fade and scale from `scale-95` | `motion-reduce:transition-none` |
 | External links (PR, issue, package) | `Button` `link`: no hover change; the underline and the `link` color mark it | Identical |
