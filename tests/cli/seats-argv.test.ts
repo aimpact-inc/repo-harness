@@ -1826,9 +1826,16 @@ describe("rh seats argv", () => {
     for (const dir of [join(native, "npm", "node_modules", "demo"), join(native, "bin")]) mkdirSync(dir, { recursive: true });
     writeFileSync(join(native, "AGENTS.md"), "global context\n");
     writeFileSync(join(native, "mcp-auth.json"), "{}\n");
+    const packages = ["../../local-pkg", "npm:demo", { source: "../../filtered-pkg", extensions: [] }];
+    writeFileSync(join(native, "settings.json"), JSON.stringify({ theme: "dark", packages }));
     const pi = join(root, "pi");
     writeFileSync(pi, `#!/bin/sh
 [ "$PI_CODING_AGENT_DIR" = "$TEST_NATIVE_PI" ] || exit 2
+if [ "$*" = list ]; then
+  [ "$PI_OFFLINE" = 1 ] || exit 5
+  printf '%s\\n' 'User packages:' '  ../../local-pkg' '    ${join(home, "local-pkg")}' '  npm:demo' '    ${join(native, "npm", "node_modules", "demo")}' '  ../../filtered-pkg (filtered)' '    ${join(home, "filtered-pkg")}'
+  exit 0
+fi
 [ "$*" = 'auth print-bearer-token --provider google-ai-ultra --min-expiry 15m' ] || exit 3
 if [ -f "$TEST_REFRESHED" ]; then
   if [ -n "$TEST_FAIL_ALWAYS" ]; then
@@ -1883,6 +1890,11 @@ fi
           bearer = join(stagedRoot, "bearer", "token.json");
           for (const name of ["npm", "bin", "AGENTS.md"]) expect(readlinkSync(join(agent, name))).toBe(join(native, name));
           expect(existsSync(join(agent, "mcp-auth.json"))).toBe(false);
+          const stagedSettings = join(agent, "settings.json");
+          expect(lstatSync(stagedSettings).isFile()).toBe(true);
+          expect(statSync(stagedSettings).mode & 0o777).toBe(0o400);
+          expect(JSON.parse(readFileSync(stagedSettings, "utf8"))).toEqual({ theme: "dark",
+            packages: [join(home, "local-pkg"), "npm:demo", { source: join(home, "filtered-pkg"), extensions: [] }] });
           const emptyAuth = join(agent, "auth.json");
           expect(statSync(emptyAuth).size).toBe(3);
           expect(statSync(emptyAuth).mode & 0o777).toBe(0o400);

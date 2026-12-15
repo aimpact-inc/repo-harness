@@ -1,15 +1,17 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { parseJsonText } from '../../../core/evidence/file-syntax';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../core/board/google-ai-ultra-models';
 import { SEAT_POOL_REASONS } from '../../../core/board/seats-dispatch/seat-pool';
 import { PI_SEAT_BEARER_FILE } from '../../../core/security/seat-sandbox';
 import { shellQuote } from '../../../core/shell-quote';
 import { NATIVE_PI_AGENT_DIR_ENV } from '../../pi-agent-dir';
+import { realPathOrResolved } from '../../path-identity';
 import { resolvePiLaunchTarget, resolvePiPathTarget } from '../../pi-executable';
-import { hasInheritedZaiKey, runPiAsync } from '../../pi-host-probe';
+import { hasInheritedZaiKey, piUserPackages, runPiAsync } from '../../pi-host-probe';
 import { repoHarnessHome } from '../../repo-harness-home';
 import { prepareSeatSandboxWrapper, resolveCanonicalSandboxPath, type PrepareSeatSandboxWrapperInput } from '../../runtime/seat-sandbox';
 
@@ -109,7 +111,7 @@ function prepareSeatDirectory(sandbox: PiUltraLaunchPlan['sandbox'], env: NodeJS
 // packages and downloaded tools stay shared, so a seat start does not install them again. Credential
 // stores and files that Pi writes (auth, MCP auth, models, trust) are never linked.
 const SHARED_AGENT_RESOURCES: ReadonlySet<string> = new Set([
-  'settings.json', 'extensions', 'skills', 'prompts', 'themes', 'tools', 'npm', 'git', 'bin',
+  'extensions', 'skills', 'prompts', 'themes', 'tools', 'npm', 'git', 'bin',
   'AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD', 'SYSTEM.md', 'APPEND_SYSTEM.md',
 ]);
 
@@ -127,6 +129,40 @@ function scopedAgentFiles(agent: string, native: string): { readonly resources: 
   const sessions = existsSync(nativeSessions) ? realpathSync(nativeSessions) : nativeSessions;
   symlinkSync(sessions, join(agent, 'sessions'));
   return { resources, sessions };
+}
+
+/**
+ * Pi stores a local package source relative to the agent directory, so the staged directory gets its
+ * own settings. Pi resolves each source against the native directory, and a package outside the
+ * linked npm and git roots keeps the path that Pi resolved. Other settings stay as they are.
+ */
+async function stageSettings(agent: string, native: string, listPackages: () => Promise<string>): Promise<void> {
+  const nativeSettings = join(native, 'settings.json');
+  if (!existsSync(nativeSettings)) return;
+  const text = readFileSync(nativeSettings, 'utf8');
+  const settings = parseJsonText(text, nativeSettings) as Record<string, unknown> | null;
+  const packages = settings?.packages;
+  let staged = text;
+  if (Array.isArray(packages) && packages.length > 0) {
+    let listed;
+    try {
+      listed = piUserPackages(await listPackages());
+    } catch {
+      throw new Error('pi_ultra_package_list_failed: Pi could not list the user packages of this host.');
+    }
+    const managed = ['npm', 'git'].map(name => realPathOrResolved(join(native, name)));
+    const pinned = new Map(listed.flatMap(({ source, path }) =>
+      path === null || managed.some(root => containsPath(root, realPathOrResolved(path))) ? [] : [[source, path] as const]));
+    const pin = (entry: unknown): unknown => {
+      if (typeof entry === 'string') return pinned.get(entry) ?? entry;
+      if (entry === null || typeof entry !== 'object') return entry;
+      const source = (entry as { source?: unknown }).source;
+      const path = typeof source === 'string' ? pinned.get(source) : undefined;
+      return path === undefined ? entry : { ...entry, source: path };
+    };
+    staged = `${JSON.stringify({ ...settings, packages: packages.map(pin) }, null, 2)}\n`;
+  }
+  writeFileSync(join(agent, 'settings.json'), staged, { flag: 'wx', mode: 0o400 });
 }
 
 /** The host process owns token renewal and never runs inside the seat's OS wrapper. */
@@ -173,6 +209,8 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
     const pending = join(bearerDirectory, 'pending');
     mkdirSync(pending, { mode: 0o700 });
     const { resources, sessions } = scopedAgentFiles(agent, native);
+    await stageSettings(agent, native, () => runPiAsync(['list'], { ...env, PI_CODING_AGENT_DIR: native, PI_OFFLINE: '1' },
+      { target: pi, cwd: native, timeoutMs: 30_000, maxBuffer: 256 * 1024, signal: lifecycle.signal }));
     writeFileSync(join(agent, 'auth.json'), '{}\n', { flag: 'wx', mode: 0o400 });
     // Pi resolves a configured provider's !command key for each request, including after rotation.
     const provider = { apiKey: `!/bin/cat ${shellQuote(bearerPath)}`, authHeader: true };
