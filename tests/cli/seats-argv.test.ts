@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { spawn, spawnSync, type SpawnSyncReturns } from "child_process";
 import { createHash } from "crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, rmdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from "fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "os";
 import { basename, delimiter, dirname, join } from "path";
@@ -1823,6 +1823,9 @@ describe("rh seats argv", () => {
     const nativeRecord = JSON.stringify({ "google-ai-ultra": { refresh: "synthetic-refresh-secret" } });
     writeFileSync(nativeStore, nativeRecord);
     symlinkSync(nativeStore, join(native, "auth.json"));
+    for (const dir of [join(native, "npm", "node_modules", "demo"), join(native, "bin")]) mkdirSync(dir, { recursive: true });
+    writeFileSync(join(native, "AGENTS.md"), "global context\n");
+    writeFileSync(join(native, "mcp-auth.json"), "{}\n");
     const pi = join(root, "pi");
     writeFileSync(pi, `#!/bin/sh
 [ "$PI_CODING_AGENT_DIR" = "$TEST_NATIVE_PI" ] || exit 2
@@ -1878,6 +1881,8 @@ fi
           expect(existsSync(live)).toBe(true);
           expect(lstatSync(link).isSymbolicLink()).toBe(true);
           bearer = join(stagedRoot, "bearer", "token.json");
+          for (const name of ["npm", "bin", "AGENTS.md"]) expect(readlinkSync(join(agent, name))).toBe(join(native, name));
+          expect(existsSync(join(agent, "mcp-auth.json"))).toBe(false);
           const emptyAuth = join(agent, "auth.json");
           expect(statSync(emptyAuth).size).toBe(3);
           expect(statSync(emptyAuth).mode & 0o777).toBe(0o400);
@@ -1895,7 +1900,7 @@ fi
             expect(deniedWrites).toContain(`(subpath "${dirname(bearer)}")`);
             const [deniedReads, allowedReads] = reads!.split("(allow file-read-data");
             expect(deniedReads).toContain(`(literal "${nativeStore}")`);
-            expect(allowedReads).not.toContain(native);
+            expect(allowedReads).not.toContain(`(subpath "${native}")`);
             expect(allowedReads).toContain(`(literal "${bearer}")`);
           } else {
             expect(command).toBe("bwrap");

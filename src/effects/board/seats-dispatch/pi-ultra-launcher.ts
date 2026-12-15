@@ -105,8 +105,18 @@ function prepareSeatDirectory(sandbox: PiUltraLaunchPlan['sandbox'], env: NodeJS
   return mkdtempSync(join(parent, `${SEAT_DIRECTORY_PREFIX}${process.pid}-`));
 }
 
+// Pi reads these from its agent directory and does not write them in a session. Installed npm and git
+// packages and downloaded tools stay shared, so a seat start does not install them again. Credential
+// stores and files that Pi writes (auth, MCP auth, models, trust) are never linked.
+const SHARED_AGENT_RESOURCES: ReadonlySet<string> = new Set([
+  'settings.json', 'extensions', 'skills', 'prompts', 'themes', 'tools', 'npm', 'git', 'bin',
+  'AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD', 'SYSTEM.md', 'APPEND_SYSTEM.md',
+]);
+
 function scopedAgentFiles(agent: string, native: string): { readonly resources: string[]; readonly sessions: string } {
-  const resources = ['settings.json', 'extensions', 'skills', 'prompts', 'themes', 'tools'].flatMap(name => {
+  // Directory entries give the exact names, so a case-insensitive file system links each file once.
+  const names = existsSync(native) ? readdirSync(native).filter(name => SHARED_AGENT_RESOURCES.has(name)) : [];
+  const resources = names.flatMap(name => {
     const source = join(native, name);
     if (!existsSync(source)) return [];
     const path = realpathSync(source);
