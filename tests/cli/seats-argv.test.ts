@@ -1823,11 +1823,12 @@ describe("rh seats argv", () => {
     const nativeRecord = JSON.stringify({ "google-ai-ultra": { refresh: "synthetic-refresh-secret" } });
     writeFileSync(nativeStore, nativeRecord);
     symlinkSync(nativeStore, join(native, "auth.json"));
-    for (const dir of [join(native, "npm", "node_modules", "demo"), join(native, "bin")]) mkdirSync(dir, { recursive: true });
+    for (const dir of [join(native, "npm", "node_modules", "demo"), join(native, "bin"), join(native, "skills", "in-root"), join(home, "local-pkg"), join(home, "outside-skill")]) mkdirSync(dir, { recursive: true });
     writeFileSync(join(native, "AGENTS.md"), "global context\n");
     writeFileSync(join(native, "mcp-auth.json"), "{}\n");
     const packages = ["../../local-pkg", "npm:demo", { source: "../../filtered-pkg", extensions: [] }];
-    writeFileSync(join(native, "settings.json"), JSON.stringify({ theme: "dark", packages }));
+    const skills = ["../../outside-skill", "skills/in-root", "~/home-skill", "!skills/in-root/old"];
+    writeFileSync(join(native, "settings.json"), JSON.stringify({ theme: "dark", packages, skills }));
     const pi = join(root, "pi");
     writeFileSync(pi, `#!/bin/sh
 [ "$PI_CODING_AGENT_DIR" = "$TEST_NATIVE_PI" ] || exit 2
@@ -1894,7 +1895,8 @@ fi
           expect(lstatSync(stagedSettings).isFile()).toBe(true);
           expect(statSync(stagedSettings).mode & 0o777).toBe(0o400);
           expect(JSON.parse(readFileSync(stagedSettings, "utf8"))).toEqual({ theme: "dark",
-            packages: [join(home, "local-pkg"), "npm:demo", { source: join(home, "filtered-pkg"), extensions: [] }] });
+            packages: [join(home, "local-pkg"), "npm:demo", { source: join(home, "filtered-pkg"), extensions: [] }],
+            skills: [join(home, "outside-skill"), ...skills.slice(1)] });
           const emptyAuth = join(agent, "auth.json");
           expect(statSync(emptyAuth).size).toBe(3);
           expect(statSync(emptyAuth).mode & 0o777).toBe(0o400);
@@ -1920,6 +1922,7 @@ fi
             expect(mounts).toContain(`--ro-bind\n/dev/null\n${nativeStore}`);
             expect(mounts).toContain(`--ro-bind\n${dirname(bearer)}\n${dirname(bearer)}`);
             expect(mounts).toContain(`--ro-bind-try\n${emptyAuth}\n${emptyAuth}`);
+            for (const grant of ["local-pkg", "outside-skill"]) expect(mounts).toContain(`${join(home, grant)}\n${join(home, grant)}`);
           }
           return spawn("/bin/sh", ["-c", 'while [ ! -s "$1" ] && [ ! -f "$2" ]; do sleep .01; done', "sh", blockedRefresh ?? finished, finished]);
         },
@@ -1955,6 +1958,30 @@ fi
       rmSync(root, { recursive: true, force: true });
     }
   }, 10_000);
+
+  test.each([
+    ["a resource path that names the native directory", { skills: [".."] }],
+    ["a pattern that leaves the agent directory", { prompts: ["!../shared/*.md"] }],
+  ])("Google AI Ultra launcher refuses %s in the Pi settings", async (_case, settings) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-settings-")));
+    const home = join(root, "home");
+    const native = join(home, ".pi", "agent");
+    for (const path of [native, join(root, "scratch"), join(root, "repo"), join(home, ".repo-harness", "pi-seats")]) mkdirSync(path, { recursive: true, mode: 0o700 });
+    writeFileSync(join(native, "settings.json"), JSON.stringify(settings));
+    const pi = join(root, "pi");
+    writeFileSync(pi, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    try {
+      await expect(runPiUltraSeat({
+        sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: join(root, "scratch"), repoRoot: join(root, "repo"), platform: "darwin" },
+        agentDirectory: native, piIndex: 1, requiresZaiEnvAuth: false,
+      }, ["env", pi, "--provider", "google-ai-ultra", "--model", "gemini-4-hydrogen"], {
+        HOME: home, PATH: ["/usr/bin", "/bin"].join(delimiter),
+      })).rejects.toThrow(/pi_ultra_unsafe_settings_path/u);
+      expect(readdirSync(join(home, ".repo-harness", "pi-seats"))).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   test("Google AI Ultra launcher reports pi_ultra_refresh_failed when native auth.json is absent", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-missing-auth-")));
