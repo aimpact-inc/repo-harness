@@ -22,7 +22,7 @@ const HOOK_ENTRY = join(import.meta.dir, "../src/cli/hook-entry.ts");
 const HOOK_BUNDLE = join(import.meta.dir, "../dist/hook-entry.js");
 const RESUME = ".ai/harness/handoff/resume.md";
 const SPRINT = "plans/sprints/fixture.sprint.md";
-const EDIT_GUARD_SCOPE = "[EditGuardScope] The safety hook checks Edit, Write and apply_patch, and Claude and Pi Bash commands. It refuses a credential read and a removal or overwrite of an existing file outside the worktree, the temp directories and the agent's own memory and plans. Codex Bash and files written by scripts skip it. Use the edit tools to change repository files. Use Bash to run commands.";
+const EDIT_GUARD_SCOPE = "[EditGuardScope] The safety hook checks Edit, Write and apply_patch, and Claude and Pi Bash commands. It refuses a credential read and a removal or overwrite of an existing file outside the worktree, the temp directories and the agent's own memory and plans. Create task worktrees at `/tmp/<repo>-wt-<slug>` (Windows: the temp directory), so that their files stay editable. Codex Bash and files written by scripts skip it. Use the edit tools to change repository files. Use Bash to run commands.";
 
 interface Fixture {
   readonly root: string;

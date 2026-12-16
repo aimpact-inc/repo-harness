@@ -264,7 +264,7 @@ class TargetJudge {
     let dir: string;
     try { dir = writeThroughPath(target.prefix); } catch { return null; }
     if (this.roots.some(root => underRoot(root, dir, true)) || !existsSync(dir) || ledgerCreated(dir, this.scope.env)) return null;
-    return outsideDenial(target, dir, this.roots, this.userStep);
+    return outsideDenial(target, dir, this.roots, this.userStep, this.scope.env);
   }
 
   /**
@@ -351,7 +351,7 @@ class TargetJudge {
     if (this.roots.some(root => underRoot(root, path))) return null;
     const exists = target.kind === 'destroy' ? lstatSync(path, { throwIfNoEntry: false }) !== undefined : existsSync(path);
     if (!exists || ledgerCreated(path, this.scope.env)) return null;
-    return outsideDenial(target, path, this.roots, this.userStep);
+    return outsideDenial(target, path, this.roots, this.userStep, this.scope.env);
   }
 }
 
@@ -365,14 +365,31 @@ function existingDirectory(path: string): string | null {
 
 const rootList = (roots: readonly Root[]) => roots.map(root => root.join(sep)).join(', ');
 
-function outsideDenial(target: WriteTarget, path: string, roots: readonly Root[], userStep: string): Denial {
+function outsideDenial(target: WriteTarget, path: string, roots: readonly Root[], userStep: string, env: NodeJS.ProcessEnv): Denial {
   return {
     guard: 'UserFileGuard',
     reason: `I2: ${target.via} would ${target.kind === 'overwrite' ? 'overwrite' : 'remove or change'} ${path}, an existing file outside `
       + `the allowed roots (${rootList(roots)}), and rh's install ledger does not record it as rh-created.`,
-    fix: `Work on a copy inside an allowed root, or ${userStep}.`,
+    fix: `${worktreeStep(path, env) ?? 'Work on a copy inside an allowed root'}, or ${userStep}.`,
     askable: true,
   };
+}
+
+/**
+ * Agents copy the location of a linked worktree outside the roots and then cannot change its files, so the fix names the
+ * managed worktree root. A linked worktree has a `.git` file; a main checkout has a `.git` directory and gets no step.
+ */
+function worktreeStep(path: string, env: NodeJS.ProcessEnv): string | null {
+  for (let dir = dirname(path); dirname(dir) !== dir; dir = dirname(dir)) {
+    let git: ReturnType<typeof lstatSync>;
+    try { git = lstatSync(join(dir, '.git'), { throwIfNoEntry: false }); } catch { return null; }
+    if (git === undefined) continue;
+    if (!git.isFile()) return null;
+    try {
+      return `${dir} is a linked Git worktree outside the allowed roots: create the task worktree at ${join(managedWorktreeRoot(env), '<repo>-wt-<slug>')}`;
+    } catch { return null; }
+  }
+  return null;
 }
 
 function unknownTargetDenial(target: WriteTarget, roots: readonly Root[], userStep: string): Denial {

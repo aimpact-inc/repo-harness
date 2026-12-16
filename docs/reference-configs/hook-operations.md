@@ -253,7 +253,10 @@ Safety hook guards:
   included), a payload without a mode, Codex and the Pi bridge get the deny;
   the bridge renders an ask as a block. The deny names every allowed root and
   the step the user can take: the exact `! <command>` line for a one-line Bash
-  command, or the target path that the user can edit themselves. The prompt,
+  command, or the target path that the user can edit themselves. When the
+  target is in a linked Git worktree (a `.git` file) outside the roots, the
+  fix tells the agent to create the task worktree at
+  `<managed root>/<repo>-wt-<slug>`. The prompt,
   stderr and the failure record get the reason and fix after secret
   redaction; a command that holds a secret shows its redacted form, or no
   command when the redaction leaves a secret.

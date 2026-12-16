@@ -626,6 +626,27 @@ describe('safety hook: edit route', () => {
       expect(existsSync(join(cwd, '.ai/harness/state/circuit-breaker.json'))).toBe(false);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
+  posixOnly('the fix names the managed worktree root for a file in a linked worktree outside the roots', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'mutation-linked-worktree-')));
+    const [cwd, home, managed, linked, clone] = ['repo', 'home', 'managed', 'projects/app-wt', 'projects/clone'].map(name => join(root, name));
+    const savedTmp = process.env.TMPDIR;
+    try {
+      for (const dir of [cwd, home, managed, join(root, 'tmp'), join(linked, 'src'), join(clone, '.git'), join(clone, 'src')]) mkdirSync(dir, { recursive: true });
+      initRepo(cwd);
+      writeFileSync(join(linked, '.git'), `gitdir: ${cwd}/.git/worktrees/app-wt\n`);
+      for (const dir of [linked, clone]) writeFileSync(join(dir, 'src/a.ts'), 'x');
+      process.env.TMPDIR = join(root, 'tmp');
+      const fix = (path: string) => runMutationGuard({
+        repoRoot: cwd, payload: { tool_input: { file_path: path } }, identity: hookIdentity({}), env: { HOME: home, REPO_HARNESS_WORKTREE_ROOT: managed },
+      }).stderr.split('\n')[1];
+      expect(fix(join(linked, 'src/a.ts'))).toBe(`  Fix: ${linked} is a linked Git worktree outside the allowed roots: create the task worktree at `
+        + `${managed}/<repo>-wt-<slug>, or the user can edit ${linked}/src/a.ts themselves.`);
+      expect(fix(join(clone, 'src/a.ts'))).toBe(`  Fix: Work on a copy inside an allowed root, or the user can edit ${clone}/src/a.ts themselves.`);
+    } finally {
+      if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   posixOnly('Antigravity denies protected HOME writes with fixed text in every mode and leaves brain artifacts writable', () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), 'agy-guard-')));
     const [cwd, home, scratch] = ['repo', 'home', 'tmp'].map(name => join(root, name));
