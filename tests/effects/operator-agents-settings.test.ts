@@ -3,8 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { defaultRuntimes } from '@botiverse/oar';
+import { dirname, join, resolve } from 'node:path';
 
 import {
   decodeAgentsConfig,
@@ -42,9 +41,8 @@ const PROBE: AgentRuntimeProbeV1 = {
   entries: [
     { id: 'claude', group: 'default', installation: { kind: 'available', via: 'executable', version: '2.1.0' } },
     { id: 'codex', group: 'default', installation: { kind: 'available', via: 'executable', version: 'codex-cli 0.164.0' } },
-    { id: 'grok', group: 'default', installation: { kind: 'not_found' } },
-    { id: 'morph', group: 'community', installation: { kind: 'not_found' } },
-    { id: 'cursor', group: 'host_dependency', installation: { kind: 'dependency_missing', package: '@cursor/sdk' } },
+    { id: 'pi', group: 'default', installation: { kind: 'available', via: 'executable', version: '1.10.0' } },
+    { id: 'antigravity', group: 'default', installation: { kind: 'not_found' } },
   ],
 };
 
@@ -378,8 +376,6 @@ describe('agent settings routes', () => {
 
   test('Pi review fixture is admitted through the settings route and named in unsupported-runtime guidance', async () => {
     const harness = await startHarness();
-    harness.cache = { status: 'ready', probe: { ...PROBE, entries: [...PROBE.entries,
-      { id: 'pi', group: 'default', installation: { kind: 'available', via: 'bundled', version: null } }] } };
     const before = await settings(harness);
     expect(before.runtimes.entries.find(entry => entry.id === 'pi')?.review_supported).toBe(true);
     const response = await post(harness, { expected_revision: before.config.revision,
@@ -389,7 +385,7 @@ describe('agent settings routes', () => {
     expect((await settings(harness)).config.uses.review).toEqual(['pi']);
     expect(JSON.parse(readFileSync(harness.configPath, 'utf8')).agents.uses.review).toEqual(['pi']);
     const invalid = await post(harness, { expected_revision: saved.config_revision,
-      changes: [{ runtime: 'grok', enabled: true, uses: ['review'] }] });
+      changes: [{ runtime: 'antigravity', enabled: true, uses: ['review'] }] });
     expect(invalid.status).toBe(422);
     const error = (await invalid.json()).error;
     expect(error.message).toContain('pi'); expect(error.next_action).toContain('pi');
@@ -401,11 +397,11 @@ describe('agent settings routes', () => {
     expect(value.config).toEqual({ revision: 'absent', enabled: [], uses: { review: [] } });
     expect(value.runtimes).toMatchObject({ status: 'ready', reason: null, collected_at: PROBE.collected_at });
     expect(value.runtimes.entries.map(entry => [entry.id, entry.review_supported])).toEqual([
-      ['claude', true], ['codex', true], ['grok', false], ['morph', false], ['cursor', false],
+      ['claude', true], ['codex', true], ['pi', true], ['antigravity', false],
     ]);
     expect(value.protocol).toBe(2);
     expect(value.runtimes.entries.every(entry => !Object.hasOwn(entry, 'docs_supported'))).toBe(true);
-    expect(value.runtimes.entries[0]!.capabilities).toEqual({ stop: 'available', steer: 'session', withdraw: 'session' });
+    expect(value.runtimes.entries.every(entry => !Object.hasOwn(entry, 'capabilities'))).toBe(true);
     expect((await fetch(`${harness.server.url}/api/v1/settings/agents?x=1`)).status).toBe(400);
     expect((await fetch(`${harness.server.url}/api/v1/settings/agents`, { method: 'PUT' })).status).toBe(405);
 
@@ -418,7 +414,7 @@ describe('agent settings routes', () => {
     const before = await settings(harness);
     const response = await post(harness, {
       expected_revision: before.config.revision,
-      changes: [{ runtime: 'codex', enabled: true, uses: ['review'] }, { runtime: 'grok', enabled: true, uses: [] }],
+      changes: [{ runtime: 'codex', enabled: true, uses: ['review'] }, { runtime: 'antigravity', enabled: true, uses: [] }],
     });
     expect(response.status).toBe(200);
     const result = await response.json();
@@ -429,7 +425,7 @@ describe('agent settings routes', () => {
     const stored = JSON.parse(readFileSync(harness.configPath, 'utf8'));
     expect(stored).toEqual({
       security: { mode: 'strict' }, seats: { untouched: true },
-      agents: { enabled: ['codex', 'grok'], uses: { review: ['codex'] } },
+      agents: { enabled: ['antigravity', 'codex'], uses: { review: ['codex'] } },
     });
     expect((await settings(harness)).config.revision).toBe(result.config_revision);
     expect(existsSync(join(harness.home, '.repo-harness', 'operator'))).toBe(false);
@@ -461,7 +457,7 @@ describe('agent settings routes', () => {
     const read = (await settings(harness)).config.revision;
     writeFileSync(harness.configPath, `${JSON.stringify({ agents: { enabled: ['claude', 'codex'], uses: { review: [] } } })}\n`);
     const changed = readFileSync(harness.configPath, 'utf8');
-    const response = await post(harness, { expected_revision: read, changes: [{ runtime: 'grok', enabled: true, uses: [] }] });
+    const response = await post(harness, { expected_revision: read, changes: [{ runtime: 'antigravity', enabled: true, uses: [] }] });
     expect(response.status).toBe(409);
     expect((await response.json()).error).toMatchObject({ code: 'revision_conflict' });
     expect(readFileSync(harness.configPath, 'utf8')).toBe(changed);
@@ -470,7 +466,7 @@ describe('agent settings routes', () => {
   test('refuses an invalid change with a typed 422 and writes nothing', async () => {
     const harness = await startHarness();
     for (const [body, code] of [
-      [{ changes: [{ runtime: 'grok', enabled: true, uses: ['review'] }] }, 'use_not_supported'],
+      [{ changes: [{ runtime: 'antigravity', enabled: true, uses: ['review'] }] }, 'use_not_supported'],
       [{ changes: [{ runtime: 'nope', enabled: true, uses: [] }] }, 'runtime_unknown'],
       [{ changes: [{ runtime: 'codex', enabled: false, uses: ['review'] }] }, 'runtime_not_enabled'],
     ] as const) {
@@ -563,7 +559,7 @@ describe('agent settings routes', () => {
     expect((await seats(harness)).config.gatekeeper.runtime).toBe('claude');
   });
 
-  test('disables a runtime that left the registry, and still refuses to enable it', async () => {
+  test('disables a runtime that left the list, and still refuses to enable it', async () => {
     const harness = await startHarness({ agents: { enabled: ['codex', 'gone'], uses: { review: ['gone'] } } });
     const revision = (await settings(harness)).config.revision;
     const enable = await post(harness, { expected_revision: revision, changes: [{ runtime: 'gone', enabled: true, uses: ['review'] }] });
@@ -2264,53 +2260,97 @@ describe('agents config decoder', () => {
 });
 
 describe('agent runtime probe', () => {
-  test('keeps the default probe ids in OAR registry order', () => {
-    expect(registryRuntimes().filter(runtime => runtime.group === 'default').map(runtime => runtime.id))
-      .toEqual(defaultRuntimes.list().map(runtime => runtime.id));
+  const probeEnv = (root: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => {
+    const home = join(root, 'home');
+    const pathDir = join(root, 'path');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(pathDir, { recursive: true });
+    return {
+      HOME: home, USERPROFILE: home, PATH: pathDir, PATHEXT: '.EXE;.CMD;.BAT;.COM',
+      OAR_ANTIGRAVITY_BIN: '', ...extra,
+    };
+  };
+  const writeRuntimeScript = (file: string, body: string): string => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
+    return file;
+  };
+  const probeRuntime = async (id: string, env: NodeJS.ProcessEnv) => {
+    const runtime = registryRuntimes().find(entry => entry.id === id);
+    expect(runtime?.installation).toBeDefined();
+    return probeAgentRuntimes({
+      runtimes: [{ id: runtime!.id, group: runtime!.group, installation: options => runtime!.installation!({ ...options, env }) }],
+      timeout_ms: 5_000,
+      now: () => Date.parse('2026-10-27T00:00:00.000Z'),
+    });
+  };
+
+  test('derives the runtime list from SEAT_RUNTIMES', () => {
+    expect(registryRuntimes().map(runtime => [runtime.id, runtime.group])).toEqual([
+      ['claude', 'default'], ['codex', 'default'], ['pi', 'default'], ['antigravity', 'default'],
+    ]);
   });
 
-  test('missing Cursor SDK skips its lazy installation probe', async () => {
-    let called = false;
-    const probe = await probeAgentRuntimes({
-      runtimes: [],
-      host_dependencies: [{ id: 'cursor', package: '@cursor/sdk', installation: async () => {
-        called = true;
-        throw new Error('optional SDK must stay unloaded');
-      } }],
-      package_resolves: () => false,
-    });
-    expect(called).toBe(false);
-    expect(probe.entries).toEqual([{ id: 'cursor', group: 'host_dependency',
-      installation: { kind: 'dependency_missing', package: '@cursor/sdk' } }]);
+  test('resolves a seat runtime executable from PATH and reads only its version', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'runtime-probe-path-'));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const env = probeEnv(root);
+    const log = join(root, 'args.log');
+    writeRuntimeScript(join(String(env.PATH), 'claude'), `
+      require('node:fs').appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(' ') + String.fromCharCode(10));
+      if (process.argv.slice(2).join(' ') === '--version') { console.log('2.1.0 (Claude Code)'); process.exit(0); }
+      process.exit(2);
+    `);
+    const probe = await probeRuntime('claude', env);
+    expect(probe.entries).toEqual([{ id: 'claude', group: 'default',
+      installation: { kind: 'available', via: 'executable', version: '2.1.0 (Claude Code)' } }]);
+    expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['--version']);
+  });
+
+  test('reports a missing executable as not_found and a failed version read as null', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'runtime-probe-version-'));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const env = probeEnv(root);
+    expect((await probeRuntime('codex', env)).entries).toEqual([
+      { id: 'codex', group: 'default', installation: { kind: 'not_found' } },
+    ]);
+    writeRuntimeScript(join(String(env.PATH), 'codex'), 'process.exit(3);');
+    expect((await probeRuntime('codex', env)).entries).toEqual([
+      { id: 'codex', group: 'default', installation: { kind: 'available', via: 'executable', version: null } },
+    ]);
+  });
+
+  test('resolves Pi through piExecutable and reports its version', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'runtime-probe-pi-'));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const env = probeEnv(root);
+    writeRuntimeScript(join(String(env.PATH), 'pi'), `
+      if (process.argv.slice(2).join(' ') === '--version') { console.log('1.10.0'); process.exit(0); }
+      process.exit(2);
+    `);
+    const probe = await probeRuntime('pi', env);
+    expect(probe.entries).toEqual([{ id: 'pi', group: 'default',
+      installation: { kind: 'available', via: 'executable', version: '1.10.0' } }]);
   });
 
   test('publishes no command path, redacts reasons and bounds every probe', async () => {
     const probe = await probeAgentRuntimes({
       runtimes: [
         { id: 'claude', group: 'default', installation: async () => ({ kind: 'available', via: 'executable', command: '/Users/someone/.local/bin/claude', version: '2.1.0', shadowed: ['/usr/local/bin/claude'] }) },
-        { id: 'kimi', group: 'default', installation: async () => ({ kind: 'unsupported', code: 'unsupported_host', reason: 'needs /Users/someone/.kimi/config' }) },
-        { id: 'grok', group: 'default', installation: async () => { throw new Error('/Users/someone/secret'); } },
-        { id: 'opencode', group: 'default', installation: () => new Promise(() => {}) },
-        { id: 'morph', group: 'community' },
+        { id: 'codex', group: 'default', installation: async () => ({ kind: 'unsupported', reason: 'needs /Users/someone/.codex/config' }) },
+        { id: 'pi', group: 'default', installation: async () => { throw new Error('/Users/someone/secret'); } },
+        { id: 'antigravity', group: 'default', installation: () => new Promise(() => {}) },
+        { id: 'gone', group: 'default' },
       ],
-      host_dependencies: [
-        { id: 'cursor', package: '@cursor/sdk', installation: async () => ({ kind: 'available', via: 'bundled' }) },
-        { id: 'pi-durable', package: '@earendil-works/pi-durable', installation: null },
-        { id: 'missing', package: '@example/absent', installation: null },
-      ],
-      package_resolves: name => name !== '@example/absent',
       timeout_ms: 20,
       now: () => Date.parse('2026-10-27T00:00:00.000Z'),
     });
     expect(probe.entries).toEqual([
       { id: 'claude', group: 'default', installation: { kind: 'available', via: 'executable', version: '2.1.0' } },
-      { id: 'kimi', group: 'default', installation: { kind: 'unsupported', reason: 'needs [private path]' } },
-      { id: 'grok', group: 'default', installation: { kind: 'probe_failed' } },
-      { id: 'opencode', group: 'default', installation: { kind: 'probe_failed' } },
-      { id: 'morph', group: 'community', installation: { kind: 'probe_failed' } },
-      { id: 'cursor', group: 'host_dependency', installation: { kind: 'available', via: 'bundled', version: null } },
-      { id: 'pi-durable', group: 'host_dependency', installation: { kind: 'host_setup_required' } },
-      { id: 'missing', group: 'host_dependency', installation: { kind: 'dependency_missing', package: '@example/absent' } },
+      { id: 'codex', group: 'default', installation: { kind: 'unsupported', reason: 'needs [private path]' } },
+      { id: 'pi', group: 'default', installation: { kind: 'probe_failed' } },
+      { id: 'antigravity', group: 'default', installation: { kind: 'probe_failed' } },
+      { id: 'gone', group: 'default', installation: { kind: 'probe_failed' } },
     ]);
     expect(JSON.stringify(probe)).not.toContain('/Users/');
   });

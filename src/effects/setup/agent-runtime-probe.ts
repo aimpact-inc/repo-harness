@@ -1,36 +1,29 @@
 // Agent runtime installation probe (G9). It runs in the setup collector's
-// probe child, never in the `operator serve` event loop: OAR's installation
-// probes start each runtime's executable.
-//
-// Per-runtime entries supply OAR's default probes without loading its root.
-// Mister Morph still needs the community entry. Cursor construction leaves
-// its SDK loader unused; probing it and Pi Durable requires host packages.
+// probe child, never in the `operator serve` event loop: a runtime probe starts
+// the executable that a seat would launch.
 
-import type { InstallationProbe, InstallationSnapshot } from '@botiverse/oar/browser';
-import { createMorphRuntime } from '@botiverse/oar/community';
-import { antigravityRuntime } from '@botiverse/oar/runtimes/antigravity';
-import { bottegaRuntime } from '@botiverse/oar/runtimes/bottega';
-import { claudeRuntime } from '@botiverse/oar/runtimes/claude';
-import { codebuddyRuntime } from '@botiverse/oar/runtimes/codebuddy';
-import { codexRuntime } from '@botiverse/oar/runtimes/codex';
-import { createCursorRuntime } from '@botiverse/oar/runtimes/cursor';
-import { devinRuntime } from '@botiverse/oar/runtimes/devin';
-import { dshRuntime } from '@botiverse/oar/runtimes/dsh';
-import { factoryRuntime } from '@botiverse/oar/runtimes/factory';
-import { grokRuntime } from '@botiverse/oar/runtimes/grok';
-import { kimiRuntime } from '@botiverse/oar/runtimes/kimi';
-import { museRuntime } from '@botiverse/oar/runtimes/muse';
-import { opencodeRuntime } from '@botiverse/oar/runtimes/opencode';
-import { piRuntime } from '@botiverse/oar/runtimes/pi';
-import { qoderRuntime } from '@botiverse/oar/runtimes/qoder';
-import { qwenRuntime } from '@botiverse/oar/runtimes/qwen';
-
-import { publicAgentConfigText } from '../../core/operator/agent-config';
 import type { AgentRuntimeGroup, AgentRuntimeInstallationV1, AgentRuntimeProbeEntryV1, AgentRuntimeProbeV1 } from '../../core/board/seats-dispatch/agents-settings';
+import { SEAT_RUNTIMES, seatHostId, type SeatRuntime } from '../../core/board/seats-settings';
+import { publicAgentConfigText } from '../../core/operator/agent-config';
 import { agyProbeEnvOverlay } from '../board/seats-catalog';
+import { readAgyInstallation, runHostProbe } from '../board/host-catalog-reader';
+import { piExecutable } from '../pi-executable';
+import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 
 const PROBE_TIMEOUT_MS = 15_000;
-const CURSOR_SDK_PACKAGE = '@cursor/sdk';
+
+export interface RuntimeProbeOptions {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly timeoutMs?: number;
+}
+
+export type RuntimeInstallationSnapshot =
+  | { readonly kind: 'available'; readonly via: 'executable'; readonly command?: string; readonly version?: string; readonly shadowed?: readonly string[] }
+  | { readonly kind: 'unsupported'; readonly reason: string }
+  | { readonly kind: 'not_found' }
+  | { readonly kind: 'probe_failed' };
+
+export type InstallationProbe = (options?: RuntimeProbeOptions) => Promise<RuntimeInstallationSnapshot> | RuntimeInstallationSnapshot;
 
 export interface ProbedRuntime {
   readonly id: string;
@@ -38,56 +31,77 @@ export interface ProbedRuntime {
   readonly installation?: InstallationProbe;
 }
 
-/** A runtime OAR builds only from an optional package that the host installs. */
-export interface HostDependencyRuntime {
-  readonly id: string;
-  readonly package: string;
-  /** The probe to run once the package resolves; null when the runtime also needs host-owned storage. */
-  readonly installation: InstallationProbe | null;
+function sessionEnvironment(overlay?: Readonly<Record<string, string | null | undefined>>): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = { ...process.env };
+  for (const [key, value] of Object.entries(overlay ?? {})) {
+    if (process.platform === 'win32') {
+      for (const name of Object.keys(environment)) {
+        if (name.toUpperCase() === key.toUpperCase()) delete environment[name];
+      }
+    }
+    if (value === null || value === undefined) delete environment[key];
+    else environment[key] = value;
+  }
+  return environment;
 }
 
-export const HOST_DEPENDENCY_RUNTIMES: readonly HostDependencyRuntime[] = Object.freeze([
-  { id: 'cursor', package: CURSOR_SDK_PACKAGE, installation: createCursorRuntime({ sdk: () => import(CURSOR_SDK_PACKAGE) }).installation },
-  { id: 'pi-durable', package: '@earendil-works/pi-durable', installation: null },
-]);
+/** The seat runtime resolver: native PATH lookup, the shared Windows launcher, or Pi's package-aware resolver. */
+function resolveRuntimeCommand(runtime: SeatRuntime, env: NodeJS.ProcessEnv): string | null {
+  if (runtime === 'pi') return piExecutable(env);
+  if (process.platform !== 'win32') return Bun.which(runtime, { PATH: env.PATH ?? '' });
+  const target = resolveWindowsPathCommand(runtime, { env, platform: process.platform });
+  if (target === null) return null;
+  return target.launchError === null && target.args.length === 0 ? target.command : target.path;
+}
 
-/** The Antigravity entry: OAR's installation probe under the shared pinned setup environment. */
-function antigravityProbe(): ProbedRuntime {
-  const installation = antigravityRuntime.installation;
-  return {
-    id: antigravityRuntime.id,
-    group: 'default',
-    installation: (options) =>
-      installation({ ...options, env: { ...options?.env, ...agyProbeEnvOverlay(options?.env) } }),
-  };
+function remainingMs(deadline: number): number {
+  const remaining = Math.ceil(deadline - Date.now());
+  if (remaining <= 0) throw new Error('Runtime probe timed out');
+  return remaining;
+}
+
+async function readRuntimeVersion(command: string, env: NodeJS.ProcessEnv, deadline: number): Promise<string | null> {
+  const result = await runHostProbe(command, ['--version'], { env }, remainingMs(deadline));
+  if (result.status === null) throw new Error('Runtime version probe failed');
+  if (result.status !== 0) return null;
+  const version = result.stdout.trim().split(/\r?\n/u)[0]?.trim();
+  return version === undefined || version === '' ? null : version;
+}
+
+async function probeAntigravity(options: RuntimeProbeOptions): Promise<RuntimeInstallationSnapshot> {
+  const env = sessionEnvironment({ ...(options.env ?? {}), ...agyProbeEnvOverlay(options.env) });
+  const result = await readAgyInstallation({ env });
+  if (result.kind === 'available') return result;
+  if (result.kind === 'not_found') return { kind: 'not_found' };
+  if (result.kind === 'unsupported') return { kind: 'unsupported', reason: 'Antigravity CLI is not a supported installation' };
+  throw new Error('Antigravity probe failed');
+}
+
+async function probeSeatRuntime(runtime: SeatRuntime, options: RuntimeProbeOptions = {}): Promise<RuntimeInstallationSnapshot> {
+  const deadline = Date.now() + (options.timeoutMs ?? PROBE_TIMEOUT_MS);
+  if (runtime === 'agy') return probeAntigravity(options);
+  const env = sessionEnvironment(options.env);
+  const command = resolveRuntimeCommand(runtime, env);
+  if (command === null) return { kind: 'not_found' };
+  const version = await readRuntimeVersion(command, env, deadline);
+  return { kind: 'available', via: 'executable', command, ...(version === null ? {} : { version }) };
 }
 
 export function registryRuntimes(): readonly ProbedRuntime[] {
-  return [
-    antigravityProbe(),
-    ...[bottegaRuntime, claudeRuntime, codexRuntime, codebuddyRuntime, devinRuntime, dshRuntime, factoryRuntime,
-      grokRuntime, kimiRuntime, museRuntime, opencodeRuntime, piRuntime, qwenRuntime, qoderRuntime]
-      .map(runtime => ({ id: runtime.id, group: 'default' as const, installation: runtime.installation })),
-    ...[createMorphRuntime()].map(runtime => ({ id: runtime.id, group: 'community' as const, installation: runtime.installation })),
-  ];
-}
-
-function packageResolves(name: string): boolean {
-  try {
-    import.meta.resolve(name);
-    return true;
-  } catch {
-    return false;
-  }
+  return SEAT_RUNTIMES.map(runtime => ({
+    id: seatHostId(runtime),
+    group: 'default' as const,
+    installation: (options?: RuntimeProbeOptions) => probeSeatRuntime(runtime, options),
+  }));
 }
 
 /** The command path and shadowed copies stay private; free text passes the public filter. */
-export function publicInstallation(snapshot: InstallationSnapshot): AgentRuntimeInstallationV1 {
+export function publicInstallation(snapshot: RuntimeInstallationSnapshot): AgentRuntimeInstallationV1 {
   if (snapshot.kind === 'available') {
-    const version = snapshot.via === 'executable' && snapshot.version !== undefined ? publicAgentConfigText(snapshot.version) : null;
-    return { kind: 'available', via: snapshot.via, version };
+    return { kind: 'available', via: 'executable', version: snapshot.version === undefined ? null : publicAgentConfigText(snapshot.version) };
   }
   if (snapshot.kind === 'unsupported') return { kind: 'unsupported', reason: publicAgentConfigText(snapshot.reason) };
+  if (snapshot.kind === 'probe_failed') return { kind: 'probe_failed' };
   return { kind: 'not_found' };
 }
 
@@ -97,7 +111,10 @@ async function runProbe(probe: InstallationProbe, timeoutMs: number): Promise<Ag
     timer = setTimeout(() => resolveTimeout({ kind: 'probe_failed' }), timeoutMs);
   });
   try {
-    return await Promise.race([probe().then(publicInstallation, (): AgentRuntimeInstallationV1 => ({ kind: 'probe_failed' })), timeout]);
+    return await Promise.race([
+      Promise.resolve().then(() => probe({ timeoutMs })).then(publicInstallation, (): AgentRuntimeInstallationV1 => ({ kind: 'probe_failed' })),
+      timeout,
+    ]);
   } finally {
     clearTimeout(timer);
   }
@@ -105,31 +122,21 @@ async function runProbe(probe: InstallationProbe, timeoutMs: number): Promise<Ag
 
 export interface AgentRuntimeProbeOptions {
   readonly runtimes?: readonly ProbedRuntime[];
-  readonly host_dependencies?: readonly HostDependencyRuntime[];
-  readonly package_resolves?: (name: string) => boolean;
   readonly timeout_ms?: number;
   readonly now?: () => number;
 }
 
 export async function probeAgentRuntimes(options: AgentRuntimeProbeOptions = {}): Promise<AgentRuntimeProbeV1> {
   const timeoutMs = options.timeout_ms ?? PROBE_TIMEOUT_MS;
-  const resolves = options.package_resolves ?? packageResolves;
-  const registered = await Promise.all((options.runtimes ?? registryRuntimes()).map(async (runtime): Promise<AgentRuntimeProbeEntryV1> => ({
+  const entries = await Promise.all((options.runtimes ?? registryRuntimes()).map(async (runtime): Promise<AgentRuntimeProbeEntryV1> => ({
     id: runtime.id,
     group: runtime.group,
     installation: runtime.installation === undefined ? { kind: 'probe_failed' } : await runProbe(runtime.installation, timeoutMs),
-  })));
-  const dependent = await Promise.all((options.host_dependencies ?? HOST_DEPENDENCY_RUNTIMES).map(async (runtime): Promise<AgentRuntimeProbeEntryV1> => ({
-    id: runtime.id,
-    group: 'host_dependency',
-    installation: !resolves(runtime.package) ? { kind: 'dependency_missing', package: runtime.package }
-      : runtime.installation === null ? { kind: 'host_setup_required' }
-        : await runProbe(runtime.installation, timeoutMs),
   })));
   return {
     protocol: 1,
     kind: 'agent_runtime_probe',
     collected_at: new Date((options.now ?? Date.now)()).toISOString(),
-    entries: [...registered, ...dependent],
+    entries,
   };
 }

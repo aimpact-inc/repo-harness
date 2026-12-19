@@ -1,6 +1,5 @@
 import type { JsonValue } from '../../core/evidence/types';
 import {
-  AGENT_RUNTIME_CAPABILITIES,
   decodeAgentsSettings,
   decodeAgentsSettingsRequest,
   decodeAgentsSettingsResult,
@@ -52,7 +51,6 @@ export function readAgentsSettings(readRuntimes: () => AgentRuntimesCacheV1, env
       entries: (probe?.entries ?? []).map(entry => ({
         ...entry,
         review_supported: isReviewRuntimeId(entry.id),
-        capabilities: AGENT_RUNTIME_CAPABILITIES,
       })),
     },
   });
