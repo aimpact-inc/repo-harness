@@ -1,7 +1,6 @@
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
-import { seatCliArgv } from './seat-cli';
 import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_SANDBOX_SCRUB_ENV_KEYS } from '../../security/seat-sandbox';
 import type { SeatLaunchV1, SeatLimitLevel, SeatLimitV1 } from './seat-launch';
 
@@ -131,11 +130,11 @@ const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
 export const MAILBOX_MCP_SERVER_NAME = 'repo-harness-mailbox';
 
 /** The seat's pinned runtime and CLI entry start the mailbox MCP server. */
-export function mailboxMcpConfig(): string {
-  const [command, entry] = seatCliArgv();
+function mailboxMcpConfig(cliArgv: readonly string[]): string {
+  const [command, ...args] = cliArgv;
   return JSON.stringify({
     mcpServers: {
-      [MAILBOX_MCP_SERVER_NAME]: { command, args: [entry, 'mail', 'mcp'] },
+      [MAILBOX_MCP_SERVER_NAME]: { command, args: [...args, 'mail', 'mcp'] },
     },
   });
 }
@@ -172,6 +171,7 @@ export function claudeLaunch(
   sandboxEnv?: readonly string[],
   startedAtMs?: number,
   unsetMailboxKey = true,
+  mailboxCliArgv?: readonly string[],
 ): RuntimeLaunch {
   const on = (group: SeatTool) => config.tools.includes(group);
   // `--tools` cannot name agent types (`Agent(<type>)` there removes the Agent tool), so a fleet keeps the Agent
@@ -224,7 +224,7 @@ export function claudeLaunch(
       ...(config.effort === null ? [] : ['--effort', config.effort]),
       '--tools', ...tools,
       ...(on('mcp') ? [] : ['--strict-mcp-config']),
-      '--mcp-config', mailboxMcpConfig(),
+      ...(mailboxCliArgv === undefined ? [] : ['--mcp-config', mailboxMcpConfig(mailboxCliArgv)]),
       ...(denied.length === 0 ? [] : ['--disallowedTools', ...denied]),
       '--append-system-prompt', text,
     ],
