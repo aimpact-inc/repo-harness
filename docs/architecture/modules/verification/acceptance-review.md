@@ -1,13 +1,13 @@
 # verification/acceptance-review 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:e08003e0188ac3cc3b038342e1e4126ba85acd5ac4104d94de49d8e64bba5d72" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:80f56f6d1da7fd7c6325b868026f11f2a4bee07f1e953d80259a1f33f043fecf" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.verification.acceptance-review`(kind `capability`)
 > **Matched Prefixes**:`src/core/review/**`、`src/effects/review/**`、`src/cli/commands/review.ts`、`scripts/acceptance-receipt.ts`、`scripts/change-assessment.ts`、`src/effects/admission/admission-store.ts`、`src/effects/admission/admission-source.ts`、`src/effects/admission/issue-goal.ts`、`src/effects/admission/control-admission.ts`、`src/effects/github/issues.ts`、`src/effects/github/policy.ts`
 > **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
-Runs the generic acceptance review through a persistent reviewer task agent and records one structured acceptance receipt.
+Verifies and publishes structured acceptance receipts under policy-scoped review admissions and collects receipts from review seats.
 
 ## 1. P1:能力架構地圖
 
@@ -15,48 +15,26 @@ Runs the generic acceptance review through a persistent reviewer task agent and 
 
 ```mermaid
 flowchart LR
-  p1_capability_organization_task_fleet_134b5125["Task Fleet"]:::component
-  p1_capability_runtime_harness_hook_adapters_75a11743["Hook Adapters"]:::component
-  p1_capability_runtime_harness_task_agent_host_d81dadb6["Task Agent Host"]:::component
   p1_capability_verification_acceptance_review_f80a24d6["Acceptance Review"]:::component
-  p1_capability_workflow_engine_execution_primitives_b3033934["Execution Primitives"]:::component
-  p1_component_acceptance_review_primary_b86fb286["Generic Review Round"]:::component
-  p1_component_acceptance_review_primary_cli_16f323d1["Generic Review Round (cli)"]:::component
-  p1_component_acceptance_review_primary_core_dad45fa1["Generic Review Round (core)"]:::component
-  p1_component_acceptance_review_primary_scripts_fb66eb00["Generic Review Round (scripts)"]:::component
-  p1_component_task_agent_host_primary_d8453f09["Herdr Task Session Host"]:::component
-  p1_component_task_agent_host_review_runner_c2379e1e["Reviewer Runner"]:::component
-  p1_capability_verification_acceptance_review_f80a24d6 -->|"Admit at most one persistent semantic review session per work package through the circuit breaker"| p1_capability_runtime_harness_hook_adapters_75a11743
-  p1_capability_verification_acceptance_review_f80a24d6 -->|"Run one generic acceptance review round for an admitted review campaign"| p1_component_acceptance_review_primary_b86fb286
-  p1_component_acceptance_review_primary_cli_16f323d1 -->|"Supply native Antigravity session access to the review collector at the CLI boundary."| p1_capability_workflow_engine_execution_primitives_b3033934
-  p1_component_acceptance_review_primary_b86fb286 -->|"Hold an exclusive directory lock around one generic review run#44; and read and write immutable session artifacts and the reviewer process identity"| p1_capability_workflow_engine_execution_primitives_b3033934
-  p1_component_acceptance_review_primary_b86fb286 -->|"Drive the persistent reviewer session through the runner port that task-agent-host implements#59; the CLI root injects a loader and guards the four runtime operations with peer-runtime#44; so core review admission and publication load no task-agent-host module"| p1_capability_runtime_harness_task_agent_host_d81dadb6
-  p1_capability_runtime_harness_hook_adapters_75a11743 -->|"Read the diff fingerprint for mutation guards."| p1_capability_verification_acceptance_review_f80a24d6
-  p1_capability_runtime_harness_task_agent_host_d81dadb6 -->|"Plugin → core: bind task sessions to the active review admission and its source#44; resolve the policy review base of the diff fingerprint#44; implement the reviewer runner port#44; and apply the review isolation policy in the OAR review host"| p1_capability_verification_acceptance_review_f80a24d6
-  p1_capability_runtime_harness_task_agent_host_d81dadb6 -->|"Resolve the Pi executable for task review sessions."| p1_capability_runtime_harness_hook_adapters_75a11743
-  p1_capability_runtime_harness_task_agent_host_d81dadb6 -->|"Start send and collect persistent Herdr task agents"| p1_component_task_agent_host_primary_d8453f09
-  p1_component_task_agent_host_primary_d8453f09 -->|"Resolve the task repository and record task worktrees through the Git primitives. Hold task session locks#44; read and write immutable session artifacts#44; run hc through the hc client#44; read the notify secret key names#44; read the notify config#44; the delivery record and the notify file paths through the notify read contract#44; and build the next delivery record with its channel names#44; record types and empty record"| p1_capability_workflow_engine_execution_primitives_b3033934
-  p1_capability_runtime_harness_task_agent_host_d81dadb6 -->|"Run the reviewer session#44; its OAR review host and its pre-prompt inbox companion for acceptance review"| p1_component_task_agent_host_review_runner_c2379e1e
-  p1_component_task_agent_host_review_runner_c2379e1e -->|"Read and write immutable session artifacts#44; including the accepted-input proof#44; and read the host process identity"| p1_capability_workflow_engine_execution_primitives_b3033934
-  p1_component_task_agent_host_review_runner_c2379e1e -->|"Start#44; send to#44; collect from and close the reviewer task session#44; and read its binding and OAR observations"| p1_component_task_agent_host_primary_d8453f09
-  p1_component_task_agent_host_review_runner_c2379e1e -->|"Reserve admitted inbox context through read-only listing and commit exact delivery receipts only after positive accepted OAR input proof#59; unknown acceptance leaves delivery pending"| p1_capability_organization_task_fleet_134b5125
-  p1_capability_organization_task_fleet_134b5125 -->|"Read the active review admission and verify the session and claim before sending or acknowledging task messages."| p1_capability_verification_acceptance_review_f80a24d6
+  p1_component_acceptance_review_primary_b86fb286["Acceptance Review"]:::component
+  p1_component_acceptance_review_primary_cli_16f323d1["Acceptance Review (cli)"]:::component
+  p1_component_acceptance_review_primary_core_dad45fa1["Acceptance Review (core)"]:::component
+  p1_component_acceptance_review_primary_scripts_fb66eb00["Acceptance Review (scripts)"]:::component
+  p1_capability_verification_acceptance_review_f80a24d6 -->|"Publish#44; collect#44; admit and revoke acceptance review receipts"| p1_component_acceptance_review_primary_b86fb286
   classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
   classDef component fill:#075985,color:#ffffff,stroke:#bae6fd,stroke-width:2px
   classDef datastore fill:#3f6212,color:#ffffff,stroke:#d9f99d,stroke-width:2px
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:1a64d34acf60a74e0e322505ca9d7823c7110bc2e914a2925f34636148c65ee0`).
-- Semantic nodes: `11`; declared relations: `15`.
+- Proof: `proven` (`sha256:fef866d45b0da0768dff1efae27e415e287ae729c4d388a5d3616fc2aca5c580`).
+- Semantic nodes: `5`; declared relations: `1`.
 
 ### 1.2 模組職責表
 
 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- |
-| `entrypoint.acceptance-review.primary` | `src/cli/commands/review.ts#buildReviewCommand` | `sink.acceptance-review.primary` → `src/effects/review/generic-review.ts#runReviewRound`、`sink.acceptance-review.circuit-admission` → `src/cli/hook/circuit-breaker.ts#recordCircuitAttempt` |
-| `entrypoint.acceptance-review.round` | `src/effects/review/generic-review.ts#runReviewRound` | `sink.acceptance-review.observe-admission` → `src/effects/review/acceptance-receipt.ts#acceptanceContext`、`sink.acceptance-review.packet` → `src/core/review/review-packet.ts#composeReviewPacket`、`sink.acceptance-review.validate-output` → `src/core/review/generic-review.ts#validateReviewOutput`、`sink.acceptance-review.record-receipt` → `src/effects/review/acceptance-receipt.ts#recordAcceptance`、`sink.acceptance-review.recover-companions` → `src/core/review/runner-port.ts#recoverCompanions` |
-| `entrypoint.acceptance-review.round` | `src/effects/review/generic-review.ts#commitInbox` | `sink.acceptance-review.settle-companion` → `src/core/review/runner-port.ts#settleCompanion` |
+| `entrypoint.acceptance-review.primary` | `src/cli/commands/review.ts#buildReviewCommand` | `sink.acceptance-review.admit` → `src/effects/admission/control-admission.ts#approveDelegatedReviewAdmission`、`sink.acceptance-review.revoke` → `src/effects/admission/admission-store.ts#revokeActiveReviewAdmission`、`sink.acceptance-review.publish` → `src/effects/review/review-publish.ts#publishReview`、`sink.acceptance-review.collect` → `src/effects/review/review-collect.ts#collectReview` |
 
 組件入口:
 
@@ -73,15 +51,11 @@ flowchart LR
 
 出向關係:
 
-- `calls` → `external.claude-code` — Run Claude Code as a sandboxed reviewer in the OAR review host.
-- `calls` → `external.codex` — Run Codex as a sandboxed reviewer in the OAR review host.
-- `deployed-on` → `process.oar-review-host` — Acceptance review runs review sessions in the OAR review host.
 - `reads` → `external.github` — Read the GitHub repository identity and the admitted issue goal through gh under the manual external_sources policy
-- `calls` → `capability.runtime-harness.hook-adapters` — Admit at most one persistent semantic review session per work package through the circuit breaker
+- `calls` → `capability.runtime-harness.hook-adapters` — Declare the review command environment and its local or both-host execution scope
 - `depends-on` → `capability.organization.board` — Read seat settings and board review sources for review collection and publication.
-- `depends-on` → `capability.workflow-engine.contract-assets` — Read task role profiles for review endpoints.
 - `depends-on` → `capability.organization.publication` — Read merge policy and required check coverage for acceptance receipts.
-- `calls` → `component.acceptance-review.primary` — Run one generic acceptance review round for an admitted review campaign
+- `calls` → `component.acceptance-review.primary` — Publish, collect, admit and revoke acceptance review receipts
 
 入向關係:
 
@@ -99,7 +73,6 @@ flowchart LR
 - `reads` ← `component.mcp-sidecar.primary` — Read the check records and the change assessment record
 - `depends-on` ← `capability.runtime-harness.operator` — Read and reobserve protected current review admission for exact session discovery and current goal context
 - `reads` ← `component.operator.agents-configuration` — Plugin → core: validate review runtime ids against the declared review runtimes
-- `calls` ← `capability.runtime-harness.task-agent-host` — Plugin → core: bind task sessions to the active review admission and its source, resolve the policy review base of the diff fingerprint, implement the reviewer runner port, and apply the review isolation policy in the OAR review host
 - `calls` ← `capability.organization.task-fleet` — Read the active review admission and verify the session and claim before sending or acknowledging task messages.
 - `depends-on` ← `capability.workflow-engine.workflow-state` — Read the diff fingerprint for Effective State.
 
@@ -107,9 +80,8 @@ flowchart LR
 
 - `component.acceptance-review.primary`:
   - `calls` → `capability.runtime-harness.evidence-ledger` — Canonicalize review records and load verification execution results
-  - `calls` → `capability.workflow-engine.execution-primitives` — Hold an exclusive directory lock around one generic review run, and read and write immutable session artifacts and the reviewer process identity
-  - `calls` → `capability.runtime-harness.task-agent-host` — Drive the persistent reviewer session through the runner port that task-agent-host implements; the CLI root injects a loader and guards the four runtime operations with peer-runtime, so core review admission and publication load no task-agent-host module
-  - `reads` → `capability.workflow-engine.workflow-state` — Observe Git and files read-only and resolve the workflow profile for the review subject
+  - `calls` → `capability.workflow-engine.execution-primitives` — Read hc board ports for review collection and hold publication directory locks
+  - `reads` → `capability.workflow-engine.workflow-state` — Resolve the workflow profile and policy for change assessment and review publication
 - `component.acceptance-review.primary-cli`:
   - `depends-on` → `capability.workflow-engine.execution-primitives` — Supply native Antigravity session access to the review collector at the CLI boundary.
 - `component.acceptance-review.primary-core`:
@@ -121,61 +93,31 @@ flowchart LR
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
-| `component.acceptance-review.primary` | Generic Review Round | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.acceptance-review.primary-cli` | Generic Review Round (cli) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
-| `component.acceptance-review.primary-core` | Generic Review Round (core) | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.acceptance-review.primary-scripts` | Generic Review Round (scripts) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
+| `component.acceptance-review.primary` | Acceptance Review | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.acceptance-review.primary-cli` | Acceptance Review (cli) | `1–2` 個文件 / `50–100` 行 | 未宣告 |
+| `component.acceptance-review.primary-core` | Acceptance Review (core) | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
+| `component.acceptance-review.primary-scripts` | Acceptance Review (scripts) | `2–5` 個文件 / `200–500` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:1a64d34acf60a74e0e322505ca9d7823c7110bc2e914a2925f34636148c65ee0`); selectors `16/16`.
-
-```mermaid
-%%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
-sequenceDiagram
-  autonumber
-  participant p2_round_ef1b7069 as Generic Review Round
-  participant p2_host_e62c1c09 as Task Agent Host
-  participant p2_runner_4c5ce8b1 as Reviewer Runner
-  participant p2_session_d4cd9053 as Herdr Task Session Host
-  participant p2_artifacts_6f1976ed as Execution Primitives
-  participant p2_inbox_44cb8de0 as Task Fleet
-  p2_host_e62c1c09->>p2_runner_4c5ce8b1: When review sends a request through the runner port#44; reserve exact bounded request and native-session context without writing a delivery receipt
-  p2_host_e62c1c09->>p2_runner_4c5ce8b1: Read and validate the reserved companion before prompting#59; consumption does not deliver messages
-  p2_host_e62c1c09->>p2_runner_4c5ce8b1: Pass input-scoped OAR snapshots to the accepted-proof recorder#59; ACK alone is not proof
-  alt The exact native host accepted this request and companion under current admission
-  p2_runner_4c5ce8b1->>p2_artifacts_6f1976ed: Persist the immutable accepted-input proof only after exact request#44; native identity and OAR control checks
-  p2_round_ef1b7069->>p2_host_e62c1c09: The owner asks the runner to settle the request's companion during and after the round
-  p2_round_ef1b7069->>p2_host_e62c1c09: A later round recovers accepted companions of earlier rounds without resending the prompt
-  p2_host_e62c1c09->>p2_runner_4c5ce8b1: The runner resumes the bounded commit for the settled request
-  p2_runner_4c5ce8b1->>p2_session_d4cd9053: Read the exact OAR observation and compare accepted input#44; native provider#44; request and proof sequence before delivery
-  p2_runner_4c5ce8b1->>p2_inbox_44cb8de0: Commit the existing inbox delivery receipt with the exact controlled-request reference and reobserve its result
-    Note over p2_inbox_44cb8de0: Return committed delivery receipts#59; provider claim and issue authority remain unchanged
-  else Positive acceptance proof is absent or the send outcome remains unknown
-  p2_runner_4c5ce8b1->>p2_session_d4cd9053: Resolve the exact bound session#59; without an accepted proof return pending before any delivery write
-    Note over p2_round_ef1b7069: Leave messages pending#59; do not replay the prompt or infer delivery from ACK#44; timeout or a missing result
-  end
-```
+> **Proof**: `proven` (`sha256:fef866d45b0da0768dff1efae27e415e287ae729c4d388a5d3616fc2aca5c580`); selectors `4/4`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
 sequenceDiagram
   autonumber
   participant p2_capability_4262990f as Acceptance Review
-  participant p2_round_ef1b7069 as Generic Review Round
-  participant p2_circuit_breaker_205713e7 as Hook Adapters
-  p2_capability_4262990f->>p2_round_ef1b7069: The review command starts one round for the admitted review campaign and verification evidence
-  p2_capability_4262990f->>p2_circuit_breaker_205713e7: Admit at most one persistent semantic review session per work package
-  p2_capability_4262990f->>p2_round_ef1b7069: Compose and save the complete review packet before the reviewer starts
-  alt Reviewer output is valid
-  p2_capability_4262990f->>p2_round_ef1b7069: Record the AcceptanceReceipt with the PASS or FAIL disposition
-    Note over p2_capability_4262990f: Return accepted or rejected with the receipt
-  else Review admission or issue goal is not current
-  p2_capability_4262990f->>p2_round_ef1b7069: Read the protected admission and reobserve the provider issue goal before the packet and again before the request is sent
-    Note over p2_capability_4262990f: Refuse the round without a review request or a receipt when the admission is missing#44; expired#44; revoked or replaced#44; or the goal changed
-  else Reviewer output is malformed or inconsistent
-  p2_capability_4262990f->>p2_round_ef1b7069: Reject output that breaks the closed schema or leaves a prior finding unaddressed
-    Note over p2_capability_4262990f: Fail the round without a receipt
+  participant p2_review_fe82cb22 as Acceptance Review
+  p2_capability_4262990f->>p2_review_fe82cb22: Apply the trusted delegated review admission under the upstream authorization
+  p2_capability_4262990f->>p2_review_fe82cb22: Revoke the exact active review grant requested by the upstream Bot
+  p2_capability_4262990f->>p2_review_fe82cb22: Publish one receipt as an acceptance claim#44; COMMENT review and acceptance record
+  p2_capability_4262990f->>p2_review_fe82cb22: Collect the last receipt block of a review seat session and publish it through the same path
+  alt The admission#44; revocation or receipt publication succeeds
+  p2_capability_4262990f->>p2_review_fe82cb22: Publish the receipt or apply the admission change
+    Note over p2_capability_4262990f: Return the admission#44; revocation or published receipt result
+  else The admission#44; revocation or receipt operation is refused
+  p2_capability_4262990f->>p2_review_fe82cb22: Refuse the operation without applying an admission change or publishing a receipt
+    Note over p2_capability_4262990f: Return the typed refusal
   end
 ```
 <!-- END ARCHCONTEXT:generated target="projection_target.entity.capability-verification-acceptance-review" -->
