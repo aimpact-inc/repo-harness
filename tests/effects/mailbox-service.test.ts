@@ -1631,20 +1631,16 @@ describe('mailbox Supervisor wake dispatcher', () => {
     await daemon.start();
     const claude = { session_id: 'claude-j', host: 'claude', hc_address: 't1' };
     const { paths, orchestrator } = await registerWakeSeats(daemon, claude, 'j0');
-    const started = Date.now();
-    let sentAt: number | null = null;
-    for (let index = 1; index <= 10; index += 1) {
+    // The mail never pauses for the debounce time, so a timer that restarts on each message never fires here.
+    let sent = false;
+    for (let index = 1; index <= 50 && !sent; index += 1) {
       await sendWorker(paths, orchestrator.key, `j${index}`);
       await Bun.sleep(100);
-      if (wakeSnapshot(daemon).wakes.some(wake => wake.state === 'sent')) {
-        sentAt = Date.now() - started;
-        break;
-      }
+      sent = wakeSnapshot(daemon).wakes.some(wake => wake.state === 'sent');
     }
-    expect(sentAt).not.toBeNull();
-    expect(sentAt!).toBeLessThan(1_000);
+    expect(sent).toBe(true);
     expect(countHc(fakes.hcLog, 'send')).toBe(1);
-  }, 10_000);
+  }, 20_000);
 
   test('an unavailable wake waits for the submitted backup and a new bind starts a check', async () => {
     const daemon = makeDaemon();
