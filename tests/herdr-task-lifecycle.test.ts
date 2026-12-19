@@ -4,7 +4,10 @@ import { randomUUID } from 'crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { copyHelpers } from './helpers/helper-script-fixture';
+import { writeOfflineTaskAgent } from './helpers/engineer-runtime-fixture';
 import { taskRepository } from '../src/effects/git/task-repository';
+import { taskSessionKey } from '../src/effects/git/repository-identity';
+import { RH_LABEL, RH_NOTIFY_LABELS, RH_ROLE } from '../src/effects/terminal/herdr-labels';
 import { processProofAlive } from '../src/effects/terminal/task-session-record';
 import { processIdentity } from '../src/effects/terminal/task-session-io';
 
@@ -19,7 +22,21 @@ function run(command: string, args: string[], cwd: string, env: NodeJS.ProcessEn
   if (result.error || result.status !== 0) throw new Error(`${command} ${args[0]}: ${result.error ?? result.stderr}`);
   return result.stdout.trim();
 }
-interface FixtureCore { fixture: string; env: NodeJS.ProcessEnv; endpoint: { socket: string } }
+async function until(observe: () => boolean) {
+  const deadline = Date.now() + 8_000;
+  while (Date.now() < deadline) {
+    if (observe()) return;
+    await Bun.sleep(50);
+  }
+  throw new Error('fixture_observation_deadline');
+}
+function live(pid: number) {
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+interface FixtureCore {
+  fixture: string; env: NodeJS.ProcessEnv; endpoint: { socket: string };
+  hc: (args: string[]) => string; gone: (address: string) => boolean; parent: (cwd: string) => Promise<string>;
+}
 /** Runs body against a private hc core. Any hc call starts a core when none runs, so the stop is the last hc call. */
 async function withCore(prefix: string, body: (core: FixtureCore) => Promise<void>, extraEnv: NodeJS.ProcessEnv = {}) {
   const fixture = realpathSync(mkdtempSync(`/tmp/${prefix}-`));
@@ -31,12 +48,18 @@ async function withCore(prefix: string, body: (core: FixtureCore) => Promise<voi
     env[key!] = join(fixture, name!); mkdirSync(env[key!]!);
   }
   const hc = (args: string[]) => { requireFixtureSession(session); return run('hc', args, fixture, env); };
+  const gone = (address: string) => { requireFixtureSession(session); return spawnSync('hc', ['get', '--json', address], { env }).status === 3; };
+  const parent = async (cwd: string) => {
+    const address = JSON.parse(hc(['run', '--json', '--bg', '--cwd', cwd, '--', '/bin/sleep', '600'])).address as string;
+    await until(() => !!JSON.parse(hc(['get', '--json', address])).foreground);
+    return address;
+  };
   let started = false;
   try {
     hc(['server', 'start', '--json']); started = true;
     const endpoint = { socket: join(env.XDG_RUNTIME_DIR!, 'herdr-core', `${session}.sock`) };
     if (!existsSync(endpoint.socket)) throw new Error('fixture_core_socket_missing');
-    await body({ fixture, env, endpoint });
+    await body({ fixture, env, endpoint, hc, gone, parent });
   } finally {
     try { if (started) hc(['server', 'stop', '--json']); } // Ends the programs of this core.
     finally { rmSync(fixture, { recursive: true, force: true }); }
@@ -102,6 +125,196 @@ test('workspace registration records the hc endpoint through the Bash consumer a
     task: classicSpec.task, role: classicSpec.role, harness_kind: 'codex', endpoint: { session: 'task-proof-0000000000000000' }, workspace_id: 'w1', pane_id: 'w1:p2', agent_name: 'advisor', max_requests: 1 }));
   expect(() => api.readTaskAgent(fixture, classicSpec.task, classicSpec.role)).toThrow(retired);
   await expect(api.closeTaskAgent(fixture, classicSpec.task, classicSpec.role)).rejects.toThrow(retired);
+}), 60_000);
+
+
+test('closing task sessions keeps identity, pending-request and process-group closeout coverage', () => withCore('tc', async ({ fixture, env, endpoint, hc, gone, parent: parentTerminal }) => {
+  const api = { ...await import('../src/effects/terminal/runtime-closeout'), ...await import('../src/effects/terminal/task-session-record'), ...await import('../src/effects/terminal/task-session-io') };
+  run('git', ['init', '-q', '-b', 'main'], fixture, env);
+  run('git', ['-c', 'user.name=fixture', '-c', 'user.email=fixture@localhost', 'commit', '--allow-empty', '-qm', 'base'], fixture, env);
+  writeFileSync(join(fixture, '.git/info/exclude'), '.ai/harness/runs/\n');
+  const stubbornFile = join(fixture, 'stubborn.mjs');
+  writeFileSync(stubbornFile, "process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});process.send?.('ready');setInterval(()=>{},1000);");
+  const execCommand = `trap '' HUP; trap 'exec ${process.execPath} "${stubbornFile}"' TERM; while :; do sleep 0.2; done`;
+  const providerPath = join(fixture, 'provider.mjs');
+  writeFileSync(providerPath, `
+import { writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+const [role, fixture] = process.argv.slice(2);
+const ready = fixture + '/' + role + '.ready';
+const stubbornCode = "process.on('SIGTERM',()=>{});process.on('SIGHUP',()=>{});process.send?.('ready');setInterval(()=>{},1000)";
+const stubborn = ['-e', stubbornCode];
+if (role === 'grouped') writeFileSync(ready + '.child', String(spawn(process.execPath, stubborn, { stdio: 'ignore' }).pid));
+if (role === 'exec-member') writeFileSync(ready + '.child', String(spawn('/bin/sh', ['-c', ${JSON.stringify(execCommand)}], { stdio: 'ignore' }).pid));
+if (role === 'late-child') process.on('SIGHUP', () => {
+  const child = spawn(process.execPath, stubborn, { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+  writeFileSync(ready + '.child', String(child.pid));
+  child.once('message', () => process.exit(0));
+});
+writeFileSync(ready, JSON.stringify({ pid: process.pid }));
+setInterval(() => {}, 1000);
+`);
+  const spec = { task: 'owned-task', role: 'advisor', harness_kind: 'codex', endpoint, args: [], max_requests: 1 };
+  const startAgent = async (role: string, root = fixture) => {
+    const intentId = randomUUID();
+    const terminalName = `task-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
+    const labels: Record<string, string> = {
+      [RH_LABEL.role]: RH_ROLE.taskSession,
+      [RH_LABEL.task]: taskSessionKey(taskRepository(root).repository_id, spec.task, role),
+      [RH_LABEL.request]: intentId,
+      [RH_LABEL.harness]: spec.harness_kind,
+      ...RH_NOTIFY_LABELS,
+    };
+    const args = ['run', '--json', '--bg', '--no-parent', '--name', terminalName, '--cwd', root];
+    for (const [key, value] of Object.entries(labels)) args.push('--label', `${key}=${value}`);
+    args.push('--', process.execPath, providerPath, role, fixture);
+    const terminalId = JSON.parse(hc(args)).address as string;
+    await until(() => existsSync(join(fixture, `${role}.ready`)));
+    await until(() => {
+      try { return JSON.parse(hc(['get', '--json', terminalId])).pid !== null; } catch { return false; }
+    });
+    const pid = JSON.parse(hc(['get', '--json', terminalId])).pid as number;
+    const binding = await writeOfflineTaskAgent(root, { ...spec, role }, undefined, { intentId, terminalId, terminalName, providerPid: pid });
+    return { role, root, dir: api.taskSessionDirectory(root, spec.task, role), binding, terminalId, terminalName, pid, intentId };
+  };
+  try {
+    const parent = await parentTerminal(fixture);
+    const parentPid = JSON.parse(hc(['get', '--json', parent])).pid as number;
+    const base = await startAgent('advisor');
+    const bindingPath = join(base.dir, 'binding.json');
+    const records = ['binding.json', 'provider-created.json', 'terminal-created.json'].map(name => [join(base.dir, name), readFileSync(join(base.dir, name), 'utf8')] as const);
+    const restore = () => { for (const [path, text] of records) writeFileSync(path, text); };
+
+    // An attached binding or provider is refused before any close side effect; the process stays alive.
+    for (const attached of [
+      { ...base.binding, ownership: { disposition: 'attached' as const } },
+      { ...base.binding, provider: { ...base.binding.provider, ownership: { disposition: 'attached' as const } } },
+    ]) {
+      api.writeSessionArtifact(bindingPath, attached, false);
+      await expect(api.closeTaskAgent(fixture, spec.task, base.role)).rejects.toThrow('attached_object_not_closeable');
+      expect([live(base.pid), existsSync(join(base.dir, 'close-intent.json'))]).toEqual([true, false]);
+    }
+    restore();
+
+    // A record that disagrees with hc on identity, terminal or request label closes nothing.
+    const otherProvider = { ...base.binding.provider, pid: parentPid, identity: processIdentity(parentPid) };
+    const otherName = `task-${'0'.repeat(20)}`;
+    const tampers: readonly [() => void, string][] = [
+      [() => api.writeSessionArtifact(bindingPath, { ...base.binding, provider: { ...base.binding.provider, identity: base.binding.provider.identity + ' replaced' } }, false), 'process_identity_lost'],
+      [() => api.writeSessionArtifact(bindingPath, { ...base.binding, terminal_id: parent }, false), 'terminal_identity_lost'],
+      [() => { for (const name of ['binding.json', 'provider-created.json']) api.writeSessionArtifact(join(base.dir, name), { ...base.binding, provider: otherProvider }, false); }, 'terminal_identity_lost'],
+      [() => {
+        api.writeSessionArtifact(bindingPath, { ...base.binding, terminal_name: otherName }, false);
+        api.writeSessionArtifact(join(base.dir, 'terminal-created.json'), { intent_id: base.intentId, terminal_id: base.terminalId, terminal_name: otherName }, false);
+      }, 'terminal_identity_lost'],
+      [() => { hc(['label', '--json', '--', base.terminalId, `${RH_LABEL.request}=replaced`]); }, 'terminal_identity_lost'],
+    ];
+    for (const [tamper, refusal] of tampers) {
+      tamper();
+      await expect(api.closeTaskAgent(fixture, spec.task, base.role)).rejects.toThrow(refusal);
+      expect([live(base.pid), live(parentPid), existsSync(join(base.dir, 'close-intent.json'))]).toEqual([true, true, false]);
+      restore();
+    }
+    hc(['label', '--json', '--', base.terminalId, `${RH_LABEL.request}=${base.intentId}`]);
+    // Herdr.app labels a terminal that it shows; identity reads only the repo-harness keys, so the close below succeeds.
+    hc(['label', '--json', '--', base.terminalId, 'herdr.space=s1']);
+    expect(await api.closeTaskAgent(fixture, spec.task, base.role)).toEqual({ status: 'closed', pids: [] });
+    expect([live(base.pid), gone(base.terminalId), live(parentPid)]).toEqual([false, true, true]);
+    expect(JSON.parse(hc(['get', '--json', parent])).state).toBe('live');
+
+    // A pending request refuses close; cancel is the explicit path.
+    const pending = await startAgent('pending-role');
+    const outbox = api.requestOutbox(pending.binding, pending.dir);
+    mkdirSync(outbox, { recursive: true });
+    const request = {
+      protocol: 2 as const, task: spec.task, role: 'pending-role', round: 1, request_id: randomUUID(),
+      context_ref: join(outbox, 'context-1.txt'), source_ref: 'fixture-source', context_sha256: `sha256:${'1'.repeat(64)}`,
+      result_ref: join(outbox, 'result-1.json'), result_contract: { required_fields: ['value'], atomic_write: 'temp_rename' as const },
+    };
+    api.writeSessionArtifact(join(pending.dir, 'request-1.json'), request);
+    expect(api.readTaskRequestResult(fixture, pending.dir, request)).toBeNull();
+    await expect(api.closeTaskAgent(fixture, spec.task, 'pending-role')).rejects.toThrow('pending_request');
+    expect(existsSync(join(pending.dir, 'close-intent.json'))).toBe(false);
+    expect(await api.cancelTaskAgent(fixture, spec.task, 'pending-role')).toEqual({ status: 'closed', pids: [] });
+    expect([live(pending.pid), gone(pending.terminalId)]).toEqual([false, true]);
+
+    // No binding but terminal-created.json: mismatched start labels refuse removal; restored labels close it.
+    const unbound = await startAgent('ambiguous-role');
+    rmSync(join(unbound.dir, 'binding.json'));
+    rmSync(join(unbound.dir, 'provider-created.json'));
+    hc(['label', '--json', '--', unbound.terminalId, `${RH_LABEL.request}=another-start`]);
+    await expect(api.closeTaskAgent(fixture, spec.task, 'ambiguous-role')).rejects.toThrow('terminal_identity_lost');
+    expect([gone(unbound.terminalId), live(unbound.pid)]).toEqual([false, true]);
+    const unboundIntent = api.readSessionArtifact<{ intent_id: string }>(join(unbound.dir, 'intent.json'));
+    hc(['label', '--json', '--', unbound.terminalId, `${RH_LABEL.request}=${unboundIntent.intent_id}`]);
+    expect(await api.closeTaskAgent(fixture, spec.task, 'ambiguous-role')).toEqual({ status: 'closed', pids: [] });
+    expect([live(unbound.pid), gone(unbound.terminalId)]).toEqual([false, true]);
+
+    // A lost receipt with an exited program: cancel removes the finished terminal found by its labels.
+    const lost = await startAgent('lost-receipt');
+    for (const name of ['binding.json', 'provider-created.json', 'terminal-created.json']) rmSync(join(lost.dir, name));
+    process.kill(lost.pid, 'SIGKILL');
+    await until(() => JSON.parse(hc(['get', '--json', lost.terminalId])).state === 'finished');
+    expect(await api.cancelTaskAgent(fixture, spec.task, 'lost-receipt')).toEqual({ status: 'closed', pids: [] });
+    const lostIntent = api.readSessionArtifact<{ intent_id: string }>(join(lost.dir, 'intent.json'));
+    expect(JSON.parse(hc(['ls', '--json', '--all', '--label', `${RH_LABEL.request}=${lostIntent.intent_id}`])).terminals).toEqual([]);
+
+    // Process groups: the leader's TERM-resisting child and the exec'd member are ended with the group.
+    const grouped = await startAgent('grouped');
+    const groupedChild = Number(readFileSync(join(fixture, 'grouped.ready.child'), 'utf8'));
+    expect(run('ps', ['-p', String(groupedChild), '-o', 'pgid='], fixture, env)).toBe(String(grouped.pid));
+    expect(await api.cancelTaskAgent(fixture, spec.task, 'grouped')).toEqual({ status: 'closed', pids: [] });
+    expect([live(grouped.pid), live(groupedChild), gone(grouped.terminalId)]).toEqual([false, false, true]);
+    const execMember = await startAgent('exec-member');
+    const execChild = Number(readFileSync(join(fixture, 'exec-member.ready.child'), 'utf8'));
+    expect(await api.cancelTaskAgent(fixture, spec.task, 'exec-member')).toEqual({ status: 'closed', pids: [] });
+    expect(live(execChild)).toBe(false);
+    // A child born on hangup outlives the leader; cleanup reports it and sends no signal.
+    const late = await startAgent('late-child');
+    const lateResult = await api.cancelTaskAgent(fixture, spec.task, 'late-child');
+    const latePid = Number(readFileSync(join(fixture, 'late-child.ready.child'), 'utf8'));
+    expect(latePid).toBeGreaterThan(0);
+    expect(live(latePid)).toBe(true);
+    expect(lateResult).toEqual({ status: 'cleanup_pending', pids: [latePid], reason: 'provider_group_alive' });
+    process.kill(latePid, 'SIGKILL');
+    await until(() => {
+      const state = spawnSync('ps', ['-o', 'stat=', '-p', String(latePid)], { encoding: 'utf8' }).stdout.trim();
+      return state === '' || state.startsWith('Z');
+    });
+    expect(await api.cancelTaskAgent(fixture, spec.task, 'late-child')).toEqual({ status: 'closed', pids: [] });
+    // A reused provider pid is reported in its group, without a signal, on both attempts.
+    const reused = await startAgent('reused');
+    hc(['kill', '--json', '--', reused.terminalId]); hc(['rm', '--json', '--', reused.terminalId]);
+    const reusedPid = spawn(process.execPath, [stubbornFile], { detached: true, stdio: 'ignore' }).pid!;
+    writeFileSync(join(fixture, 'reused.ready.child'), String(reusedPid));
+    const fields = processIdentity(reusedPid).split(/\s+/); fields[6] = String(Number(fields[6]) - 1);
+    for (const name of ['binding.json', 'provider-created.json']) {
+      const path = join(reused.dir, name);
+      const record = JSON.parse(readFileSync(path, 'utf8'));
+      api.writeSessionArtifact(path, { ...record, provider: { ...record.provider, pid: reusedPid, identity: fields.join(' ') } }, false);
+    }
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await api.cancelTaskAgent(fixture, spec.task, 'reused')).toEqual({ status: 'cleanup_pending', pids: [reusedPid], reason: 'provider_group_alive' });
+    }
+    expect(live(reusedPid)).toBe(true);
+
+    // cleanupTaskWorktree on a linked checkout: dry run reports the open role, the real run closes it.
+    const checkout = join(fixture, 'linked-closeout');
+    run('git', ['worktree', 'add', '-qb', 'codex/linked-closeout', checkout], fixture, env);
+    const linked = await startAgent('linked-role', checkout);
+    expect(await api.cleanupTaskWorktree(fixture, checkout, true)).toEqual({ status: 'cleanup_pending', reason: 'active_roles', pids: [linked.pid] });
+    expect(live(linked.pid)).toBe(true);
+    expect(await api.cleanupTaskWorktree(fixture, checkout)).toEqual({ status: 'closed', pids: [] });
+    expect([live(linked.pid), gone(linked.terminalId)]).toEqual([false, true]);
+  } finally {
+    // A failed group cleanup must not leave the TERM/HUP-resistant child on the host.
+    for (const role of ['grouped', 'exec-member', 'late-child', 'reused']) {
+      const childFile = join(fixture, `${role}.ready.child`);
+      // A half-written file reads as pid 0, and kill(0) would signal this whole process group.
+      const childPid = existsSync(childFile) ? Number(readFileSync(childFile, 'utf8')) : 0;
+      if (childPid > 0) { try { process.kill(childPid, 'SIGKILL'); } catch { /* Already absent. */ } }
+    }
+  }
 }), 60_000);
 
 

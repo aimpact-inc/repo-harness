@@ -56,9 +56,10 @@ export function mockOfflineHerdr(root: string, spec: HerdrTaskAgentSpec, pid = p
 }
 
 /** Persist a real public task-session binding. The provider is the test process unless `providerPid`
- * names another; this does not start a model or service. */
+ * names another; this does not start a model or service. A real terminal fixture supplies its
+ * observable terminal id, name, intent id and, when needed, process identity. */
 export async function writeOfflineTaskAgent(root: string, spec: HerdrTaskAgentSpec, taskAuthority?: TaskSessionAuthority,
-  options: { providerPid?: number } = {}): Promise<HerdrTaskBinding> {
+  options: { providerPid?: number; providerIdentity?: string; terminalId?: string; terminalName?: string; intentId?: string } = {}): Promise<HerdrTaskBinding> {
   spec = structuredClone(spec);
   const repository = taskRepository(root);
   const dir = taskSessionDirectory(repository.primary_root, spec.task, spec.role);
@@ -69,9 +70,9 @@ export async function writeOfflineTaskAgent(root: string, spec: HerdrTaskAgentSp
     if (!sameSessionData(existing.task_admission ?? null, taskAdmission ?? null)) throw new Error('task_agent_admission_changed');
     return existing;
   }
-  const intentId = randomUUID();
-  const terminalId = offlineTerminalAddress(spec.role);
-  const terminalName = `task-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
+  const intentId = options.intentId ?? randomUUID();
+  const terminalId = options.terminalId ?? offlineTerminalAddress(spec.role);
+  const terminalName = options.terminalName ?? `task-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
   const intent: StartIntent = { protocol: 2, runtime: 'herdr-core', repository, intent_id: intentId, terminal_name: terminalName, spec,
     ...(taskAdmission ? { task_admission: taskAdmission } : {}) };
   const pid = options.providerPid ?? process.pid;
@@ -80,7 +81,7 @@ export async function writeOfflineTaskAgent(root: string, spec: HerdrTaskAgentSp
     protocol: 2, repository_id: repository.repository_id, execution_root: repository.execution_root,
     runtime: 'herdr-core', task: spec.task, role: spec.role, harness_kind: spec.harness_kind, endpoint: spec.endpoint,
     max_requests: spec.max_requests, terminal_id: terminalId, terminal_name: terminalName, ownership,
-    provider: { pid, identity: processIdentity(pid), ownership },
+    provider: { pid, identity: options.providerIdentity ?? processIdentity(pid), ownership },
     ...(taskAdmission ? { task_admission: taskAdmission } : {}),
   };
   if (repository.execution_root !== repository.primary_root) {
