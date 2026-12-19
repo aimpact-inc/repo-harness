@@ -1,5 +1,5 @@
 # runtime-harness/hook-adapters 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:5510ac0b72e55ae51f02b5c0f3e0b0953ee419ed5c40f7837c506814a5b8af50" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:38431deae69706a1be7cb2ffbe57e06fc256671bc3b76ce131c513aa9ce106b3" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.hook-adapters`(kind `capability`)
 > **Matched Prefixes**:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/cli/hook-entry.ts`、`src/effects/loop/**`、`src/effects/segmented-log.ts`、`src/effects/run-summary-retention.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
@@ -112,7 +112,7 @@ flowchart LR
 
 入向關係:
 
-- `calls` ← `capability.verification.acceptance-review` — Admit at most one persistent semantic review session per work package through the circuit breaker
+- `calls` ← `capability.verification.acceptance-review` — Declare the review command environment and its local or both-host execution scope
 - `depends-on` ← `capability.public-surface.adoption` — Use installer setup during repository migration.
 - `depends-on` ← `capability.organization.board` — Project the selected skill surface for seat launch.
 - `calls` ← `external.claude-code` — Claude Code runs the installed repo-harness hook command for each hook event.
@@ -130,7 +130,6 @@ flowchart LR
 - `calls` ← `external.pi` — Pi loads the native extension, which sends mapped session, prompt and tool events to the same-package Bun hook process.
 - `depends-on` ← `capability.organization.publication` — Read the recorded host install profile before publication readiness and merge execution.
 - `depends-on` ← `capability.public-surface.strategy-reflection` — Project and uninstall the explicit strategy skill through the host-config gate and recorded host targets.
-- `depends-on` ← `capability.runtime-harness.task-agent-host` — Resolve the Pi executable for task review sessions.
 
 組件出向關係:
 
@@ -138,7 +137,6 @@ flowchart LR
   - 無。
 - `component.hook-adapters.edit-guards`:
   - `depends-on` → `component.hook-adapters.contracts` — Read hook input and use the typed permission and denial results
-  - `calls` → `capability.workflow-engine.execution-primitives` — Lock the circuit breaker records
   - `calls` → `capability.workflow-engine.workflow-state` — Canonicalize edit paths and resolve the owners of edited paths
 - `component.hook-adapters.hook-root`:
   - `calls` → `component.contract-assets.architecture-contracts` — Register the architecture providers after the contract version check

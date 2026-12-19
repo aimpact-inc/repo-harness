@@ -1,6 +1,6 @@
 # organization/task-fleet 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-task-fleet" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:c7b8cd0289577b71b0921996143d5cf0301f9d4d5063effe9c164f21af7ce9b7" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-task-fleet" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:b92d56999f63330624b43002577df4e388b67cbd07e04c3f083bf1b1e1eb5e45" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.task-fleet`(kind `capability`)
 > **Matched Prefixes**:`src/core/fleet/**`、`src/effects/fleet/**`、`src/cli/commands/fleet.ts`
@@ -61,7 +61,6 @@ flowchart LR
 - `depends-on` ← `capability.verification.evals-checks` — Test Task Fleet behavior through its source modules.
 - `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the fleet command and pass the task inbox root to retention
 - `calls` ← `component.hook-adapters.session-lifecycle` — Render task inbox messages as untrusted session context
-- `calls` ← `component.task-agent-host.review-runner` — Reserve admitted inbox context through read-only listing and commit exact delivery receipts only after positive accepted OAR input proof; unknown acceptance leaves delivery pending
 
 組件出向關係:
 

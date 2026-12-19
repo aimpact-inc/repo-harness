@@ -1,13 +1,13 @@
 # runtime-harness/task-agent-host 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-task-agent-host" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:ec0bff7a71a4d6fbacd4e61888bffe410c696fed09b3bfec78956b3697356cbe" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-task-agent-host" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:0db6311c1e6bb452b3152237a48302ca31a7b58ab6b1ad92b33d1faf75e7017a" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.task-agent-host`(kind `capability`)
-> **Matched Prefixes**:`src/effects/terminal/task-session.ts`、`src/effects/terminal/task-runtime-observation.ts`、`assets/herdr/**`、`src/effects/terminal/native-task-session.ts`、`src/effects/review-runner/**`
+> **Matched Prefixes**:`assets/herdr/**`、`src/effects/terminal/herdr-notify-install.ts`、`src/effects/terminal/notify-relay.ts`、`src/cli/commands/herdr-actions.ts`、`src/cli/commands/events-actions.ts`
 > **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
-Hosts persistent task-agent participants in hc terminals with role profiles, request send, request-bound result collection and OAR runtime observation, and installs the notify relay.
+Installs and runs the notify relay in hc terminals and owns the peer-runtime guarded herdr and events command bodies and assets/herdr event bridge.
 
 ## 1. P1:能力架構地圖
 
@@ -15,38 +15,31 @@ Hosts persistent task-agent participants in hc terminals with role profiles, req
 
 ```mermaid
 flowchart LR
-  p1_capability_runtime_harness_task_agent_host_d81dadb6["Task Agent Host"]:::component
+  p1_capability_runtime_harness_task_agent_host_d81dadb6["Herdr Notify Relay and Events"]:::component
   p1_component_task_agent_host_events_cli_05ad084f["Bot Events Command (cli)"]:::component
-  p1_component_task_agent_host_primary_d8453f09["Herdr Task Session Host"]:::component
-  p1_component_task_agent_host_primary_assets_5212098e["Herdr Task Session Host (assets)"]:::component
-  p1_component_task_agent_host_primary_cli_1076e150["Herdr Task Session Host (cli)"]:::component
-  p1_component_task_agent_host_review_runner_c2379e1e["Reviewer Runner"]:::component
-  p1_capability_runtime_harness_task_agent_host_d81dadb6 -->|"Start send and collect persistent Herdr task agents"| p1_component_task_agent_host_primary_d8453f09
-  p1_capability_runtime_harness_task_agent_host_d81dadb6 -->|"Run the reviewer session#44; its OAR review host and its pre-prompt inbox companion for acceptance review"| p1_component_task_agent_host_review_runner_c2379e1e
-  p1_component_task_agent_host_review_runner_c2379e1e -->|"Start#44; send to#44; collect from and close the reviewer task session#44; and read its binding and OAR observations"| p1_component_task_agent_host_primary_d8453f09
+  p1_component_task_agent_host_primary_d8453f09["Herdr Notify Relay"]:::component
+  p1_component_task_agent_host_primary_assets_5212098e["Herdr Notify Relay and Events (assets)"]:::component
+  p1_component_task_agent_host_primary_cli_1076e150["Herdr Notify Relay (cli)"]:::component
+  p1_external_herdr_core_ae42db47["herdr-core (hc)"]:::external
+  p1_capability_runtime_harness_task_agent_host_d81dadb6 -->|"Run the notify relay with hc run#44; read and list its terminal#44; kill and remove it#44; and follow hc events in the relay"| p1_external_herdr_core_ae42db47
+  p1_capability_runtime_harness_task_agent_host_d81dadb6 -->|"Install and run the notify relay and its install record"| p1_component_task_agent_host_primary_d8453f09
   classDef actor fill:#111827,color:#ffffff,stroke:#f9fafb,stroke-width:2px
   classDef component fill:#075985,color:#ffffff,stroke:#bae6fd,stroke-width:2px
   classDef datastore fill:#3f6212,color:#ffffff,stroke:#d9f99d,stroke-width:2px
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:727af34c75978aaef8cb8f03eb4ef69c1bb7dfc738c9452587568f4198446db5`).
-- Semantic nodes: `6`; declared relations: `3`.
+- Proof: `proven` (`sha256:99a4ce5cc6fa5b2c64914700561ed19d9308931a6b1836dbb3f3b132bd87ca90`).
+- Semantic nodes: `6`; declared relations: `2`.
 
 ### 1.2 模組職責表
 
 | 宣告入口 | 錨點 | 職責 |
 | --- | --- | --- |
-| `entrypoint.task-agent-host.session` | `src/effects/terminal/task-session.ts#startTaskApplicationHost` | `sink.task-agent-host.start` → `src/effects/terminal/task-session.ts#startTaskAgent` |
-| `entrypoint.task-agent-host.session` | `src/effects/terminal/task-session.ts#sendTaskRequest` | `sink.task-agent-host.send` → `src/effects/terminal/task-session-io.ts#nextSessionRound` |
-| `entrypoint.task-agent-host.session` | `src/effects/terminal/task-session.ts#collectTaskResult` | `sink.task-agent-host.collect` → `src/effects/terminal/runtime-closeout.ts#readTaskRequestResult` |
-| `entrypoint.task-agent-host.native-session` | `src/effects/terminal/native-task-session.ts#bindNativeTaskSession` | `sink.task-agent-host.native-session-record` → `src/effects/terminal/task-session-io.ts#writeSessionArtifact` |
-| `entrypoint.task-agent-host.review-runner` | `src/effects/review-runner/task-review-runner.ts#send` | `sink.task-agent-host.reserve-inbox` → `src/effects/review-runner/task-pre-prompt-inbox.ts#preparePrePromptInbox` |
-| `entrypoint.task-agent-host.review-runner` | `src/effects/review-runner/task-review-runner.ts#settleCompanion` | `sink.task-agent-host.commit-inbox` → `src/effects/review-runner/task-pre-prompt-inbox.ts#commitPrePromptInbox` |
-| `entrypoint.task-agent-host.review-runner` | `src/effects/review-runner/task-review-runner.ts#recoverCompanions` | `sink.task-agent-host.recover-inbox` → `src/effects/review-runner/task-pre-prompt-inbox.ts#commitPrePromptInbox` |
-| `entrypoint.task-agent-host.inbox-host` | `src/effects/review-runner/task-oar-host.ts#runHostFileRequest` | `sink.task-agent-host.consume-inbox` → `src/effects/review-runner/task-pre-prompt-inbox-consumer.ts#consumePrePromptInbox`、`sink.task-agent-host.accepted-inbox` → `src/effects/review-runner/task-pre-prompt-inbox-consumer.ts#recordPrePromptInboxAccepted` |
-| `entrypoint.task-agent-host.inbox-proof` | `src/effects/review-runner/task-pre-prompt-inbox-consumer.ts#recordPrePromptInboxAccepted` | `sink.task-agent-host.persist-inbox-proof` → `src/effects/terminal/task-session-io.ts#writeSessionArtifact` |
-| `entrypoint.task-agent-host.inbox-commit` | `src/effects/review-runner/task-pre-prompt-inbox.ts#commitPrePromptInbox` | `sink.task-agent-host.inbox-session` → `src/effects/terminal/task-session-record.ts#readTaskAgent`、`sink.task-agent-host.inbox-oar-proof` → `src/effects/terminal/task-runtime-observation.ts#readOarObservation`、`sink.task-agent-host.deliver-inbox` → `src/effects/fleet/task-inbox.ts#deliverTaskInbox` |
+| `entrypoint.task-agent-host.notify-install` | `src/cli/commands/herdr-actions.ts#startRelay` | `sink.task-agent-host.relay-start` → `src/effects/terminal/herdr-core.ts#hcRun`、`sink.task-agent-host.install-record` → `src/effects/terminal/herdr-notify-install.ts#writeNotifyInstallRecord` |
+| `entrypoint.task-agent-host.notify-relay` | `src/effects/terminal/notify-relay.ts#runNotifyRelay` | `sink.task-agent-host.create-relay` → `src/effects/terminal/notify-relay.ts#createNotifyRelay` |
+| `entrypoint.task-agent-host.notify-relay` | `src/effects/terminal/notify-relay.ts#createNotifyRelay` | `sink.task-agent-host.deliver-event` → `src/effects/terminal/notify-relay.ts#sendTargetBodies` |
+| `entrypoint.task-agent-host.notify-relay-cli` | `src/cli/commands/herdr-actions.ts#relayNotify` | `sink.task-agent-host.run-relay` → `src/effects/terminal/notify-relay.ts#runNotifyRelay` |
 
 組件入口:
 
@@ -54,8 +47,8 @@ flowchart LR
 
 ### 1.3 規模信號
 
-- 規模量級:`10–20` 個文件 / `1000–2000` 行
-- 匹配前綴:`src/effects/terminal/task-session.ts`、`src/effects/terminal/task-runtime-observation.ts`、`assets/herdr/**`、`src/effects/terminal/native-task-session.ts`、`src/effects/review-runner/**`
+- 規模量級:`5–10` 個文件 / `1000–2000` 行
+- 匹配前綴:`assets/herdr/**`、`src/effects/terminal/herdr-notify-install.ts`、`src/effects/terminal/notify-relay.ts`、`src/cli/commands/herdr-actions.ts`、`src/cli/commands/events-actions.ts`
 - 排除前綴:`assets/herdr/github-events/bot-event.mjs`、`assets/herdr/github-events/bot-event.d.mts`
 - 推導:掃描 `source.include` 減 `source.exclude`,跳過 `.git/` 與 `node_modules/`,再按 1–2–5 階梯分桶。精確計數不入本文檔:量級足以回答「這個能力有多大」,而逐行計數會讓覆蓋範圍內任何一次源碼改動都改寫本文檔。
 
@@ -63,70 +56,59 @@ flowchart LR
 
 出向關係:
 
-- `calls` → `capability.verification.acceptance-review` — Plugin → core: bind task sessions to the active review admission and its source, resolve the policy review base of the diff fingerprint, implement the reviewer runner port, and apply the review isolation policy in the OAR review host
-- `deployed-on` → `process.notify-relay` — The notify relay process runs the task-agent-host relay code.
-- `deployed-on` → `process.oar-review-host` — The reviewer runner builds and runs the OAR review host bundle.
-- `calls` → `capability.runtime-harness.evidence-ledger` — Hash request context and result bytes with the evidence canonical JSON
-- `depends-on` → `external.herdr-app` — Own the one herdr-app do argv for tab.new, pane.split, pane.close and terminal.keep. The console prints the terminal.keep command for the person to run.
-- `calls` → `external.herdr-core` — Run labeled task-agent, review-host and notify relay terminals with hc run, and get and list them. Kill and remove notify relay terminals. Follow hc events in the notify relay.
-- `depends-on` → `capability.organization.board` — Read board blocked-turn classification, notification channel rules, autopilot park categories and recommended model overrides.
-- `depends-on` → `capability.runtime-harness.hook-adapters` — Resolve the Pi executable for task review sessions.
-- `depends-on` → `capability.workflow-engine.workflow-state` — Read admitted sessions and task session lists through the shared core selector and session types
-- `calls` → `component.task-agent-host.primary` — Start send and collect persistent Herdr task agents
-- `calls` → `component.task-agent-host.review-runner` — Run the reviewer session, its OAR review host and its pre-prompt inbox companion for acceptance review
+- `deployed-on` → `process.notify-relay` — The notify relay process runs the live relay code
+- `calls` → `capability.runtime-harness.evidence-ledger` — Hash secret and redaction values with the shared evidence sha256 helper
+- `calls` → `external.herdr-core` — Run the notify relay with hc run, read and list its terminal, kill and remove it, and follow hc events in the relay
+- `depends-on` → `capability.organization.board` — Read board blocked-turn classification and autopilot park categories for notification delivery
+- `calls` → `component.task-agent-host.primary` — Install and run the notify relay and its install record
 
 入向關係:
 
-- `calls` ← `component.acceptance-review.primary` — Drive the persistent reviewer session through the runner port that task-agent-host implements; the CLI root injects a loader and guards the four runtime operations with peer-runtime, so core review admission and publication load no task-agent-host module
 - `depends-on` ← `capability.verification.evals-checks` — Test Task Agent Host behavior through its source modules.
-- `calls` ← `component.global-runtime-reconciliation.cli-root` — Load the herdr and events action bodies and the review runner after the peer-runtime selection guards
+- `calls` ← `component.global-runtime-reconciliation.cli-root` — Load the herdr and events action bodies after the peer-runtime selection gates
 
 組件出向關係:
 
 - `component.task-agent-host.events-cli`:
   - `calls` → `capability.organization.publication` — Publish the GitHub App hook config through core publication after explicit deployment approval.
 - `component.task-agent-host.primary`:
-  - `calls` → `capability.workflow-engine.execution-primitives` — Resolve the task repository and record task worktrees through the Git primitives. Hold task session locks, read and write immutable session artifacts, run hc through the hc client, read the notify secret key names, read the notify config, the delivery record and the notify file paths through the notify read contract, and build the next delivery record with its channel names, record types and empty record
-  - `calls` → `component.execution-primitives.runtime-closeout` — Read core session identity and request results, and register worktree runtime bindings.
+  - `calls` → `capability.workflow-engine.execution-primitives` — Read the notify config and secret key names, build delivery records, and run hc through the hc client
 - `component.task-agent-host.primary-assets`:
   - 無。
 - `component.task-agent-host.primary-cli`:
   - 無。
-- `component.task-agent-host.review-runner`:
-  - `reads` → `capability.workflow-engine.contract-assets` — Plugin → core: read the fleet role profile frontmatter rules and target overrides for the review host
-  - `calls` → `capability.workflow-engine.execution-primitives` — Read and write immutable session artifacts, including the accepted-input proof, and read the host process identity
-  - `calls` → `component.task-agent-host.primary` — Start, send to, collect from and close the reviewer task session, and read its binding and OAR observations
-  - `calls` → `component.execution-primitives.runtime-closeout` — Check runtime identity and close or cancel the recorded review task session.
-  - `calls` → `capability.organization.task-fleet` — Reserve admitted inbox context through read-only listing and commit exact delivery receipts only after positive accepted OAR input proof; unknown acceptance leaves delivery pending
 
 ### 1.5 組件結構
 
 | 組件 | 名稱 | 規模量級 | 宣告入口 |
 | --- | --- | --- | --- |
 | `component.task-agent-host.events-cli` | Bot Events Command (cli) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
-| `component.task-agent-host.primary` | Herdr Task Session Host | `2–5` 個文件 / `1000–2000` 行 | 未宣告 |
-| `component.task-agent-host.primary-assets` | Herdr Task Session Host (assets) | `2–5` 個文件 / `100–200` 行 | 未宣告 |
-| `component.task-agent-host.primary-cli` | Herdr Task Session Host (cli) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
-| `component.task-agent-host.review-runner` | Reviewer Runner | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
+| `component.task-agent-host.primary` | Herdr Notify Relay | `2–5` 個文件 / `500–1000` 行 | 未宣告 |
+| `component.task-agent-host.primary-assets` | Herdr Notify Relay and Events (assets) | `2–5` 個文件 / `100–200` 行 | 未宣告 |
+| `component.task-agent-host.primary-cli` | Herdr Notify Relay (cli) | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:727af34c75978aaef8cb8f03eb4ef69c1bb7dfc738c9452587568f4198446db5`); selectors `3/3`.
+> **Proof**: `proven` (`sha256:99a4ce5cc6fa5b2c64914700561ed19d9308931a6b1836dbb3f3b132bd87ca90`); selectors `5/5`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%
 sequenceDiagram
   autonumber
-  participant p2_host_e62c1c09 as Task Agent Host
-  participant p2_session_d4cd9053 as Herdr Task Session Host
-  p2_host_e62c1c09->>p2_session_d4cd9053: Start the task agent hc terminal for one task and role and record its binding
-  p2_host_e62c1c09->>p2_session_d4cd9053: Save the numbered request and its round marker before the prompt is delivered
-  alt The provider writes the exact request result
-  p2_host_e62c1c09->>p2_session_d4cd9053: Validate and ingest only the request-bound TaskResult
-    Note over p2_host_e62c1c09: Return the collected result without acceptance authority
-  else The send response is lost or delivery is unknown
-  p2_host_e62c1c09->>p2_session_d4cd9053: Record the delivery as unknown and refuse a new round until the same request is inspected
-    Note over p2_host_e62c1c09: Keep delivery unknown and never resend launch or accept
+  participant p2_capability_4262990f as Herdr Notify Relay and Events
+  participant p2_relay_7541331c as Herdr Notify Relay
+  participant p2_hc_56be19f0 as herdr-core (hc)
+  p2_capability_4262990f->>p2_hc_56be19f0: Start the labeled notify relay in an hc terminal with hc run
+  p2_capability_4262990f->>p2_relay_7541331c: Write the notify install record for the running relay
+  p2_capability_4262990f->>p2_relay_7541331c: Run the relay command in the notify terminal
+  p2_capability_4262990f->>p2_relay_7541331c: Create the relay state machine that receives hc terminal events
+  p2_capability_4262990f->>p2_relay_7541331c: Send one blocked or done terminal event to each configured channel
+  alt The relay delivers one terminal event to the configured channels
+  p2_capability_4262990f->>p2_relay_7541331c: Post the event bodies to the selected channel targets
+    Note over p2_capability_4262990f: Record the delivery attempt and keep following hc events
+  else The relay command reports an invalid home or an ended hc event stream
+  p2_capability_4262990f->>p2_relay_7541331c: Exit with status 1 when the home is not absolute or the hc event stream ends
+    Note over p2_capability_4262990f: Report the error and stop the relay without restarting it
   end
 ```
 <!-- END ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-task-agent-host" -->

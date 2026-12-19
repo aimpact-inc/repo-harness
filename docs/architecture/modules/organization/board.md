@@ -1,6 +1,6 @@
 # organization/board 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:3b71f97584b08f78b29ebb0fe7400ee53dac42f75fe5ffbb6943ee4b8c92bc8d" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:62b419acddcefda56d79cf55c6a011e0cdbd21ae5e82bfd48e2c8478c6a41dd8" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.board`(kind `capability`)
 > **Matched Prefixes**:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/board/**`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
@@ -87,7 +87,7 @@ flowchart LR
 - `calls` ← `component.global-runtime-reconciliation.cli-root` — Register the board, seats and quota commands
 - `depends-on` ← `capability.runtime-harness.hook-adapters` — Read seat reset state in lifecycle hook handlers.
 - `depends-on` ← `capability.runtime-harness.operator` — Serve and show the board of one parent issue: decode the board and parent documents that the board observer worker reads, and evaluate the attention rules in the browser. Read the seat, quota and agent settings contracts, read quota through the core readers, and save seats through the core writer.
-- `depends-on` ← `capability.runtime-harness.task-agent-host` — Read board blocked-turn classification, notification channel rules, autopilot park categories and recommended model overrides.
+- `depends-on` ← `capability.runtime-harness.task-agent-host` — Read board blocked-turn classification and autopilot park categories for notification delivery
 
 組件出向關係:
 
