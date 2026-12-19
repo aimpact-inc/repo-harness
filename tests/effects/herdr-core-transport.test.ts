@@ -1112,11 +1112,6 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
       terminals: [liveTerm('t11', { cwd: nonGit, foregroundCwd: repoX })],
     },
     {
-      label: 'foreign-checkout-admitted-by-terminal-evidence: Y-folder space with X-launched unlabeled shell',
-      spaces: [mkSpace('sp-y-folder-x', 'repo-y', repoY, ['t11'])],
-      terminals: [liveTerm('t11', { cwd: repoX, foregroundCwd: repoX })],
-    },
-    {
       label: 'foreign-checkout-admitted-by-terminal-evidence: generic space with Y-launched unlabeled shell visiting X',
       spaces: [mkSpace('sp-home-yl', 'home', nonGit, ['t11'])],
       terminals: [liveTerm('t11', { cwd: repoY, foregroundCwd: repoX })],
@@ -1150,6 +1145,20 @@ posixTest('resolveRepositorySpace cross-checks live seats and terminal cwds and 
     expect(err, tc.label).toBeInstanceOf(HerdrSpaceMissingError);
     expect(err, tc.label).not.toBeInstanceOf(HerdrSpaceConflictError);
   }
+
+  // A Y-folder space whose live panes are all unlabeled X-launched terminals has a stale folder (#4342): it is selected
+  // alone, ranks below an X-folder space, and stays missing once any pane launched outside X joins it.
+  const staleFolderSpace = mkSpace('sp-y-stale', basename(repoX), repoY, ['t11', 't12']);
+  const staleFolderTerms = [liveTerm('t11', { cwd: repoX, foregroundCwd: repoX }), liveTerm('t12', { cwd: worktreeX })];
+  expect(resolveLive([staleFolderSpace], staleFolderTerms, repoX).id).toBe('sp-y-stale');
+  expect(resolveLive([staleFolderSpace, mkSpace('sp-x-empty', 'x', repoX)], staleFolderTerms, repoX).id).toBe('sp-x-empty');
+  const staleWithHomePane = failLive(
+    [mkSpace('sp-y-stale', basename(repoX), repoY, ['t11', 't12', 't13'])],
+    [...staleFolderTerms, liveTerm('t13', { cwd: nonGit, foregroundCwd: nonGit })],
+    repoX,
+  );
+  expect(staleWithHomePane).toBeInstanceOf(HerdrSpaceMissingError);
+  expect(staleWithHomePane).not.toBeInstanceOf(HerdrSpaceConflictError);
 
   // Fallback: space.folder === target with no conflicting live labeled seats (e.g. finished foreign pane or unlabeled $HOME shell) is selected.
   const spaceFallback = mkSpace('sp-fb', 'fb', repoX, ['t8', 't9']);

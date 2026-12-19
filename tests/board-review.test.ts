@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { parseReviewPacket, planReview, reviewPacket, type ReviewDecisionV1, type ReviewSeat } from '../src/core/board/acceptance-gate/review';
+import { parseReviewPacket, parseReviewWriterFamily, planReview, reviewPacket, type ReviewDecisionV1, type ReviewSeat } from '../src/core/board/acceptance-gate/review';
 import { reviewGateSkip } from '../src/core/board/acceptance-gate/review-gate';
 import { extractOpenReviewPublishThreads, renderReviewInputDocument, reviewInputRelativePath, type ReviewOpenThreadsStateV1 } from '../src/core/board/acceptance-gate/review-input';
 import { redactReviewInputText } from '../src/core/board/redaction';
@@ -356,7 +356,7 @@ function nativeGatekeeperRoute(seat: 'gatekeeper' | 'gatekeeper-fallback' = 'gat
   const agy = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'agy', effort: null } as const;
   const seats = seat === 'gatekeeper'
     ? { ...DEFAULT_SEATS_CONFIG, gatekeeper: { ...agy, model: 'gemini-4-neon-xhigh' } }
-    : { ...DEFAULT_SEATS_CONFIG, 'gatekeeper-fallback': { ...agy, model: 'gemini-4-hydrogen-high' } };
+    : { ...DEFAULT_SEATS_CONFIG, 'gatekeeper-fallback': { ...agy, model: 'gemini-helium-xhigh' } };
   const quotas = seatAccountQuotas([], seats.routing);
   return effectiveGatekeeper(seats, { ...quotas,
     chatgpt: seat === 'gatekeeper' ? quotas.chatgpt : { ...quotas.chatgpt, state: 'exhausted', remaining: 0 },
@@ -390,7 +390,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
     expect(route).toBe(gatekeeper);
     return { argv: labeledSeatArgv(seat, labels, [agy, '--agent', 'rh-gatekeeper-fallback'], env, 'new'), tab: 'review', runtime: 'agy' };
   } });
-  const decisions = plan([pr(1)], page(), [], gatekeeper);
+  const decisions = plan([pr(1, { writer_family: 'openai' })], page(), [], gatekeeper);
   const run = executeReview(decisions, { ...context, gatekeeper, observe: ({ kind }) => events.push(kind) }, p);
   try {
     const placement = await Promise.race([tab.promise, run.then(() => { throw new Error('the review finished without placing a tab'); })]);
@@ -416,6 +416,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
     const binding = call.at(-1)!;
     expect(binding).toStartWith(`${RH_LABEL.agyReview}=${launchId} `);
     expect(parseReviewPacket(binding)).toEqual(expected);
+    expect([packet, binding].map(parseReviewWriterFamily)).toEqual(['openai', 'openai']);
     expect(result.stdout.trim()).toBe(bindExit === 0 ? launchId : '');
     if (bindExit === 0) {
       expect(await run).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }], refused: [] });
@@ -609,7 +610,7 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   const FIX = 'c'.repeat(40);
   const LATER = 'd'.repeat(40);
   // `custom` is a Pi seat on a user-set model id with no known family (#3250).
-  const models = { pi: 'magpie/codex/gpt-6.1-sol', claude: 'claude-opus-5-5', agy: 'gemini-4-hydrogen-high', custom: 'acme/mystery-1' } as const;
+  const models = { pi: 'magpie/codex/gpt-6.1-sol', claude: 'claude-opus-5-5', agy: 'gemini-helium-xhigh', custom: 'acme/mystery-1' } as const;
   type Row = readonly [harness: keyof typeof models, subject: string, round: number, verdict: 'PASS' | 'FAIL', claimed?: boolean, relation?: ReviewPublishReceipt['model_relation']];
   const defaultFailFinding: ReviewPublishReceipt['findings'] = [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run it.', evidence: 'Broken.', fix: 'Fix it.' }];
   const read = (head: string, rows: readonly Row[]) => {

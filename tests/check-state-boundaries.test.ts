@@ -250,7 +250,7 @@ describe('state architecture boundary checker', () => {
   });
 
   test('accepts the real host SDK probe loads without source hashes', async () => {
-    const paths = ['src/effects/setup/agent-runtime-probe.ts', 'src/effects/pi-capability-child.ts'];
+    const paths = ['src/effects/pi-capability-child.ts'];
     const { root, result } = await checkWith((root) => {
       for (const path of paths) write(root, path, readFileSync(join(ROOT, path), 'utf8'));
     });
@@ -262,11 +262,10 @@ describe('state architecture boundary checker', () => {
     expect((await checkStateBoundaries(root)).violations).toEqual([]);
   });
 
-  test('resolves the Cursor const through the normal reverse CLI rule', async () => {
-    const path = 'src/effects/setup/agent-runtime-probe.ts';
+  test('resolves a module const through the normal reverse CLI rule', async () => {
+    const path = 'src/effects/setup/const-import.ts';
     const { result } = await checkWith((root) => {
-      write(root, path, readFileSync(join(ROOT, path), 'utf8')
-        .replace("const CURSOR_SDK_PACKAGE = '@cursor/sdk'", "const CURSOR_SDK_PACKAGE = '../../cli/hook/state-snapshot'"));
+      write(root, path, "const target = '../../cli/hook/state-snapshot';\nexport const load = () => import(target);\n");
     });
     expect(result.ok).toBe(false);
     expect(result.violations.map(item => [item.code, item.file])).toEqual([

@@ -243,7 +243,6 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       expect(agyRuntime?.installation).toBeDefined();
       const probe = await probeAgentRuntimes({
         runtimes: [agyRuntime!],
-        host_dependencies: [],
       });
       expect(probe.entries).toEqual([{ id: 'antigravity', group: 'default', installation: { kind: 'available', via: 'executable', version: '1.5.12' } }]);
       expect(JSON.parse(readFileSync(observed, 'utf8'))).toEqual({ update: 'true', keys: [] });
@@ -269,6 +268,10 @@ ${agyCatalogScript([], '1.5.12')}`, { mode: 0o755 });
       });
       expect(direct).toMatchObject({ kind: 'available', via: 'executable', version: '1.5.12' });
       expect(JSON.parse(readFileSync(observed, 'utf8'))).toEqual({ update: 'true', keys: [] });
+
+      process.env.OAR_ANTIGRAVITY_BIN = join(root, 'missing-agy');
+      const missing = await probeAgentRuntimes({ runtimes: [agyRuntime!] });
+      expect(missing.entries).toEqual([{ id: 'antigravity', group: 'default', installation: { kind: 'not_found' } }]);
     } finally {
       for (const [name, value] of saved) { if (value === undefined) delete process.env[name]; else process.env[name] = value; }
       rmSync(root, { recursive: true, force: true });

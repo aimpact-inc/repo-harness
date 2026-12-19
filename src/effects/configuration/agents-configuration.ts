@@ -73,10 +73,10 @@ function nextSection(current: AgentsConfigV1, request: AgentsSettingsRequestV1, 
   const enabled = new Set(current.enabled);
   const review = new Set(current.uses.review);
   for (const change of request.changes) {
-    // A runtime that left the registry, for example after an OAR upgrade, can still be turned off.
+    // A runtime that left the list can still be turned off.
     const disables = !change.enabled && change.uses.length === 0;
     if (!disables && !knownRuntimes.has(change.runtime)) {
-      throw new AgentsConfigurationError('runtime_unknown', `Runtime ${change.runtime} is not in the runtime registry.`);
+      throw new AgentsConfigurationError('runtime_unknown', `Runtime ${change.runtime} is not in the runtime list.`);
     }
     if (!change.enabled && change.uses.length > 0) {
       throw new AgentsConfigurationError('runtime_not_enabled', `Runtime ${change.runtime} must be enabled to have a use.`);

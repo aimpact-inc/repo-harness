@@ -143,7 +143,7 @@ export const isPiCodexSeat = (seat: { readonly runtime: SeatRuntime; readonly mo
 export const AGY_OPUS_HIGH_MODEL = 'claude-opus-5-5-high';
 const AGY_NEON_MODEL = 'gemini-4-neon';
 export const AGY_NEON_XHIGH_MODEL = `${AGY_NEON_MODEL}-xhigh`;
-export const AGY_HYDROGEN_HIGH_MODEL = 'gemini-4-hydrogen-high';
+export const AGY_HELIUM_XHIGH_MODEL = 'gemini-helium-xhigh';
 export const PI_NEON_MODEL = PI_GOOGLE_AI_ULTRA_MODELS.neon;
 
 export const isNeonSeat = (seat: Pick<SeatConfigV1, 'runtime' | 'model'>): boolean =>
@@ -417,10 +417,10 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
     NEON_DEEP_STARTERS.pi,
   ]),
   'worker-light': Object.freeze([
-    Object.freeze({ runtime: 'agy', model: AGY_HYDROGEN_HIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
-    Object.freeze({ runtime: 'pi', model: PI_GOOGLE_AI_ULTRA_MODELS.hydrogen, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'agy', model: AGY_HELIUM_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_WORKER_SEAT_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: PI_GOOGLE_AI_ULTRA_MODELS.helium, advisor_model: null, effort: 'xhigh', tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
     Object.freeze({ runtime: 'pi', model: WORKER_LIGHT_MODEL, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
-    Object.freeze({ runtime: 'pi', model: MAGPIE_DEEPSEEK_FLASH_MODEL, advisor_model: null, effort: null, tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: MAGPIE_DEEPSEEK_FLASH_MODEL, advisor_model: null, effort: 'high', tools: WORKER_TOOLS, fleet: EMPTY_FLEET }),
   ]),
   gatekeeper: Object.freeze([
     Object.freeze({ runtime: 'codex', model: ASTRA_MODEL, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
@@ -429,8 +429,8 @@ export const DEFAULT_SEAT_CANDIDATES: Readonly<Record<BuiltinSeatId, readonly Se
   'gatekeeper-fallback': Object.freeze([]),
   'gatekeeper-light': Object.freeze([
     GATEKEEPER_LIGHT_DEFAULT,
-    Object.freeze({ runtime: 'agy', model: AGY_HYDROGEN_HIGH_MODEL, advisor_model: null, effort: null, tools: AGY_READONLY_SEAT_TOOLS, fleet: EMPTY_FLEET }),
-    Object.freeze({ runtime: 'pi', model: PI_GOOGLE_AI_ULTRA_MODELS.hydrogen, advisor_model: null, effort: 'high', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'agy', model: AGY_HELIUM_XHIGH_MODEL, advisor_model: null, effort: null, tools: AGY_READONLY_SEAT_TOOLS, fleet: EMPTY_FLEET }),
+    Object.freeze({ runtime: 'pi', model: PI_GOOGLE_AI_ULTRA_MODELS.helium, advisor_model: null, effort: 'xhigh', tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
     Object.freeze({ runtime: 'pi', model: WORKER_LIGHT_MODEL, advisor_model: null, effort: null, tools: REVIEW_TOOLS, fleet: EMPTY_FLEET }),
   ]),
   reviewer: Object.freeze([

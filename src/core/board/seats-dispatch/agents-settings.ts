@@ -21,25 +21,19 @@ export const EMPTY_AGENTS_CONFIG: AgentsConfigV1 = Object.freeze({
 });
 
 /**
- * Where a runtime comes from. `default`: OAR's default registry. `community`:
- * a runtime the host adds to its own registry. `host_dependency`: a runtime
- * that needs an optional package repo-harness does not install.
+ * Where a runtime comes from. `default`: a runtime that repo-harness can start.
  */
-export const AGENT_RUNTIME_GROUPS = ['default', 'community', 'host_dependency'] as const;
+export const AGENT_RUNTIME_GROUPS = ['default'] as const;
 export type AgentRuntimeGroup = typeof AGENT_RUNTIME_GROUPS[number];
 
 /**
- * The public reading of OAR's `InstallationSnapshot`. The probed command path
- * and shadowed copies are never published. `dependency_missing` names the
- * optional package that is not installed; `host_setup_required` means the
- * runtime needs host-owned storage that repo-harness does not configure.
+ * The public installation reading. The probed command path and shadowed copies
+ * are never published.
  */
 export type AgentRuntimeInstallationV1 =
-  | { readonly kind: 'available'; readonly via: 'executable' | 'bundled'; readonly version: string | null }
+  | { readonly kind: 'available'; readonly via: 'executable'; readonly version: string | null }
   | { readonly kind: 'not_found' }
   | { readonly kind: 'unsupported'; readonly reason: string }
-  | { readonly kind: 'dependency_missing'; readonly package: string }
-  | { readonly kind: 'host_setup_required' }
   | { readonly kind: 'probe_failed' };
 
 export interface AgentRuntimeProbeEntryV1 {
@@ -56,22 +50,8 @@ export interface AgentRuntimeProbeV1 {
   readonly entries: readonly AgentRuntimeProbeEntryV1[];
 }
 
-/**
- * OAR decides steer and withdraw by the members of an open session, never by
- * runtime name, so before a session opens they are `session`. Every session
- * has `abort`, so stopping the turn is always `available`.
- */
-export interface AgentRuntimeCapabilitiesV1 {
-  readonly stop: 'available';
-  readonly steer: 'session';
-  readonly withdraw: 'session';
-}
-
-export const AGENT_RUNTIME_CAPABILITIES: AgentRuntimeCapabilitiesV1 = Object.freeze({ stop: 'available', steer: 'session', withdraw: 'session' });
-
 export interface AgentRuntimeSettingsEntryV1 extends AgentRuntimeProbeEntryV1 {
   readonly review_supported: boolean;
-  readonly capabilities: AgentRuntimeCapabilitiesV1;
 }
 
 export const AGENT_RUNTIMES_STATUSES = ['ready', 'stale', 'unavailable'] as const;
@@ -177,19 +157,16 @@ export function migrateDocsHostSettings(value: unknown): AgentsConfigV1 | null {
 
 function decodeInstallation(value: unknown): AgentRuntimeInstallationV1 {
   const code = 'agent_runtime_probe_invalid';
-  const kind = object(value, ['kind'], ['via', 'version', 'reason', 'package'], code).kind;
+  const kind = object(value, ['kind'], ['via', 'version', 'reason'], code).kind;
   switch (kind) {
     case 'available': {
       const record = object(value, ['kind', 'via', 'version'], [], code);
-      if (record.via !== 'executable' && record.via !== 'bundled') invalid(code);
+      if (record.via !== 'executable') invalid(code);
       return { kind, via: record.via, version: record.version === null ? null : text(record.version, code) };
     }
     case 'unsupported':
       return { kind, reason: text(object(value, ['kind', 'reason'], [], code).reason, code) };
-    case 'dependency_missing':
-      return { kind, package: text(object(value, ['kind', 'package'], [], code).package, code) };
     case 'not_found':
-    case 'host_setup_required':
     case 'probe_failed':
       object(value, ['kind'], [], code);
       return { kind };
@@ -236,12 +213,9 @@ export function decodeAgentsSettings(value: unknown): AgentsSettingsV2 {
   if (runtimes.collected_at !== null && typeof runtimes.collected_at !== 'string') invalid(code);
   if (!Array.isArray(runtimes.entries)) invalid(code);
   const entries = runtimes.entries.map((entry) => {
-    const decoded = decodeProbeEntry(entry, ['review_supported', 'capabilities']);
+    const decoded = decodeProbeEntry(entry, ['review_supported']);
     if (typeof decoded.review_supported !== 'boolean') invalid(code);
-    const capabilities = object(decoded.capabilities, ['stop', 'steer', 'withdraw'], [], code);
-    if (capabilities.stop !== 'available' || capabilities.steer !== 'session' || capabilities.withdraw !== 'session') invalid(code);
-    return { id: decoded.id, group: decoded.group, installation: decoded.installation, review_supported: decoded.review_supported,
-      capabilities: AGENT_RUNTIME_CAPABILITIES };
+    return { id: decoded.id, group: decoded.group, installation: decoded.installation, review_supported: decoded.review_supported };
   });
   distinctIds(entries, code);
   return {
