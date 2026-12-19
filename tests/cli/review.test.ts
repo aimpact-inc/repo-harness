@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { taskReviewRunner } from '../../src/effects/review-runner/task-review-runner';
 import { buildReviewCommand, pullRequestSelectionFromOptions } from '../../src/cli/commands/review';
 import { renderAcceptanceClaim, renderAcceptanceRecord, validateReviewPublishReceipt } from '../../src/core/review/review-publish';
-import { claimedRows } from '../../src/core/board/acceptance-gate/review-acceptance-predicates';
+import { claimedRows, mediumRuleMet } from '../../src/core/board/acceptance-gate/review-acceptance-predicates';
 import { acceptance, reviewForRule, reviewRecords, secondReview } from '../../src/core/board/acceptance-gate/review-rules';
 import { parseAcceptanceRecord, type BoardCommentV1, type BoardPullRequestReadV1 } from '../../src/core/board/source';
 import { parseReceipt, publishReview } from '../../src/effects/review/review-publish';
@@ -787,6 +787,7 @@ test('the optional PR selection is all-or-none and admission identity alone is n
 const seatPacket = (seat = 'gatekeeper', head = PUBLISH_HEAD, round = 1) => `Task: review PR #${PUBLISH_PR} at head ${head} (tier high, round ${round}), as the ${seat} of repo-harness-issue-flow. Review.`;
 const seatLaunchPrompt = (seat?: string, head?: string) => `${seatPacket(seat, head)}\nReview launch: 92f69bad-a7d6-4f41-9e02-7d8825f7dbb0`;
 const piLaunchArgv = (head = PUBLISH_HEAD, seat = 'gatekeeper') => ['/bin/zsh', '-lic', 'exec "$@"', '--', 'pi', '--model', 'm', seatLaunchPrompt(seat, head)];
+const packetWriterLine = (family: string) => `\nWriter models from the head branch claims: ["neutral-writer"]. Writer model family: ${family}.`;
 const PI_FOREGROUND_ARGV = ['pi', '', ''];
 
 function seatFixture(texts: readonly string[] | null, options: { agentDir?: string; symlinkCwd?: boolean; seat?: string; head?: string } = {}) {
@@ -802,7 +803,7 @@ function seatFixture(texts: readonly string[] | null, options: { agentDir?: stri
   if (texts !== null) {
     mkdirSync(directory, { recursive: true });
     const lines = [JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: seatLaunchPrompt(options.seat, options.head) }] } }),
-      ...texts.map((text) => JSON.stringify({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text }] } }))];
+      ...texts.map((text) => JSON.stringify({ type: 'message', message: { role: 'assistant', model: 'gpt-5.1-codex', content: [{ type: 'text', text }] } }))];
     writeFileSync(join(directory, 'a.jsonl'), lines.join('\n') + '\n');
   }
   return { ...fixture, home, cwd, directory, head: options.head };
@@ -834,7 +835,8 @@ async function runCollect(fixture: ReturnType<typeof seatFixture>, agentDir?: st
 
 const receiptBlock = (receipt: unknown) => 'Done.\nRECEIPT-JSON\n```json\n' + JSON.stringify(receipt, null, 2) + '\n```\n';
 const AGY_REVIEWER = { harness: 'agy', actual_model: 'gemini-helium-xhigh' };
-const agyLine = (type: string, content: string) => JSON.stringify({ type, content }) + '\n';
+const agyLine = (type: string, content: string, fields: Record<string, unknown> = {}) =>
+  JSON.stringify({ type, ...(type === 'PLANNER_RESPONSE' ? { model: AGY_REVIEWER.actual_model } : {}), ...fields, content }) + '\n';
 
 function agySeatFixture(decoyPi: string | null = null) {
   const fixture = seatFixture(decoyPi === null ? null : [decoyPi]);
@@ -1174,6 +1176,227 @@ test('collect reads a review packet delivered after the selected terminal starts
   expect(JSON.parse(result.stdout).seat_close).toEqual({ outcome: 'kept', reason: 'launch_unbound' });
 });
 
+test('collect reads the actual model from the reviewed turn of a Pi session log and replaces a different self-report', async () => {
+  const fixture = seatFixture(null);
+  mkdirSync(fixture.directory, { recursive: true });
+  const observed = 'neutral-pi-log-model';
+  const reported = 'neutral-pi-self-model';
+  const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  const entry = (id: string, role: string, model: string | null, content: unknown) => JSON.stringify({
+    type: 'message', id, parentId: null, timestamp: '2026-12-19T00:00:00.000Z',
+    message: {
+      role, timestamp: 1, content,
+      ...(role === 'assistant' && model !== null ? { api: 'neutral-api', provider: 'neutral-provider', model, usage, stopReason: 'stop' } : {}),
+      ...(role === 'toolResult' ? { toolCallId: 'call-neutral', toolName: 'read', isError: false } : {}),
+    },
+  });
+  const user = (id: string, text: string) => entry(id, 'user', null, [{ type: 'text', text }]);
+  const assistant = (id: string, text: string, model: string) => entry(id, 'assistant', model, [{ type: 'text', text }]);
+  writeFileSync(join(fixture.directory, 'pi.jsonl'), [
+    JSON.stringify({ type: 'session', version: 3, id: 'neutral-pi-session', timestamp: '2026-12-19T00:00:00.000Z', cwd: realpathSync(fixture.cwd) }),
+    JSON.stringify({ type: 'model_change', id: 'mc0', parentId: null, timestamp: '2026-12-19T00:00:00.000Z', provider: 'neutral-provider', modelId: observed }),
+    user('u0', 'Earlier question'), assistant('a0', 'Earlier answer', 'neutral-pi-other-turn'),
+    user('u1', seatLaunchPrompt()), assistant('a1', 'Working', observed),
+    entry('t1', 'toolResult', null, [{ type: 'text', text: 'neutral tool output' }]),
+    assistant('a2', receiptBlock(publishReceipt({ reviewer: { harness: 'pi', actual_model: reported } })), observed),
+  ].join('\n') + '\n');
+  const result = await runCollect(fixture);
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const output = JSON.parse(result.stdout);
+  expect(output.reviewer_model).toEqual({
+    source: 'session_log', actual_model: observed, reported_model: reported, differs: true,
+    notice: expect.stringContaining(observed), model_relation: 'unknown', reported_relation: 'different-family',
+  });
+  expect(output.reviewer_model.notice).toContain(reported);
+  expect(output.reviewer_model.notice).toContain('log wins');
+  const posted = fixture.gh.inputs().map(({ input }) => input).join('\n');
+  expect(posted).toContain(`pi (${observed})`);
+  expect(posted).not.toContain(reported);
+});
+
+test('collect reads the actual model from the reviewed turn of a Claude Code session log, ignores sidechains, and replaces a different self-report', async () => {
+  const fixture = seatFixture(null);
+  const configDir = join(fixture.root, 'claude-home');
+  const projectDir = join(configDir, 'projects', realpathSync(fixture.cwd).replace(/[^A-Za-z0-9]/g, '-'));
+  mkdirSync(projectDir, { recursive: true });
+  const observed = 'neutral-claude-log-model';
+  const reported = 'neutral-claude-self-model';
+  const user = (content: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({
+    type: 'user', sessionId: 'neutral-claude-session', uuid: randomUUID(), ...extra, message: { role: 'user', content },
+  }) + '\n';
+  const assistant = (text: string, model: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+    type: 'assistant', sessionId: 'neutral-claude-session', uuid: randomUUID(), requestId: 'req-neutral', ...extra,
+    message: {
+      id: 'msg-neutral', type: 'message', role: 'assistant', model, content: [{ type: 'text', text }],
+      stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 },
+    },
+  }) + '\n';
+  writeFileSync(join(projectDir, 's.jsonl'), [
+    user('Earlier question'),
+    assistant('Earlier answer', 'neutral-claude-other-turn'),
+    user([{ type: 'text', text: seatLaunchPrompt() }]),
+    assistant('Working', observed),
+    user([{ type: 'tool_result', tool_use_id: 'toolu_neutral', content: 'neutral tool output' }], { toolUseResult: { stdout: 'neutral' } }),
+    assistant('Subagent work', 'neutral-claude-sidechain-model', { isSidechain: true }),
+    assistant('API Error: neutral retry', '<synthetic>', { isApiErrorMessage: true }),
+    assistant(receiptBlock(publishReceipt({ reviewer: { harness: 'claude', actual_model: reported } })), observed),
+  ].join(''));
+  const previous = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = configDir;
+  let result;
+  try { result = await runCollect(fixture); } finally {
+    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previous;
+  }
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const output = JSON.parse(result.stdout);
+  expect(output.reviewer_model).toMatchObject({
+    source: 'session_log', actual_model: observed, reported_model: reported, differs: true,
+  });
+  const posted = fixture.gh.inputs().map(({ input }) => input).join('\n');
+  expect(posted).toContain(`claude (${observed})`);
+  expect(posted).not.toContain(reported);
+});
+
+test('collect reads the actual model from the reviewed turn of a Codex rollout and replaces a different self-report', async () => {
+  const fixture = seatFixture(null);
+  const codexHome = join(fixture.root, 'codex-home');
+  const day = join(codexHome, 'sessions', '2026', '12', '19');
+  mkdirSync(day, { recursive: true });
+  const observed = 'neutral-codex-log-model';
+  const reported = 'neutral-codex-self-model';
+  const cwd = realpathSync(fixture.cwd);
+  const line = (type: string, payload: Record<string, unknown>) => JSON.stringify({ timestamp: '2026-12-19T00:00:00.000Z', type, payload }) + '\n';
+  const message = (role: string, kind: string, text: string) => line('response_item', { type: 'message', role, content: [{ type: kind, text }] });
+  writeFileSync(join(day, 'rollout-neutral.jsonl'), [
+    line('session_meta', { id: 'neutral-codex-session', timestamp: '2026-12-19T00:00:00.000Z', cwd, originator: 'codex_cli_rs', cli_version: '0.0.0-neutral', model_provider: 'neutral-provider' }),
+    line('event_msg', { type: 'task_started', turn_id: 'turn-earlier' }),
+    line('turn_context', { cwd, turn_id: 'turn-earlier', model: 'neutral-codex-other-turn', effort: 'high', summary: 'auto' }),
+    message('user', 'input_text', 'Earlier question'),
+    message('assistant', 'output_text', 'Earlier answer'),
+    line('event_msg', { type: 'task_started', turn_id: 'turn-review' }),
+    line('turn_context', { cwd, turn_id: 'turn-review', model: observed, effort: 'high', summary: 'auto' }),
+    message('user', 'input_text', seatLaunchPrompt()),
+    message('assistant', 'output_text', receiptBlock(publishReceipt({ reviewer: { harness: 'codex', actual_model: reported } }))),
+    line('token_usage_record', { turn_id: 'turn-review', model: observed, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } }),
+  ].join(''));
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = codexHome;
+  let result;
+  try { result = await runCollect(fixture); } finally {
+    if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous;
+  }
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const output = JSON.parse(result.stdout);
+  expect(output.reviewer_model).toMatchObject({
+    source: 'session_log', actual_model: observed, reported_model: reported, differs: true,
+  });
+  const posted = fixture.gh.inputs().map(({ input }) => input).join('\n');
+  expect(posted).toContain(`codex (${observed})`);
+  expect(posted).not.toContain(reported);
+});
+
+test('collect reads the actual model from the reviewed turn of an agy transcript and replaces a different self-report', async () => {
+  const fixture = agySeatFixture();
+  const observed = 'neutral-agy-log-model';
+  const reported = 'neutral-agy-self-model';
+  const line = (type: string, fields: Record<string, unknown>) => JSON.stringify({
+    type, created_at: '2026-12-19T00:00:00Z', source: 'MODEL', status: 'DONE', step_index: 1, ...fields,
+  }) + '\n';
+  writeFileSync(fixture.ownTranscript, [
+    line('USER_INPUT', { source: 'USER', step_index: 0, content: 'Earlier question' }),
+    line('PLANNER_RESPONSE', { model: 'neutral-agy-other-turn', content: 'Earlier answer', input_tokens: 1, cache_read_tokens: 0, output_tokens: 1 }),
+    line('USER_INPUT', { source: 'USER', step_index: 2, content: fixture.packet() }),
+    line('PLANNER_RESPONSE', { model: observed, content: '', tool_calls: [{ name: 'view_file' }], input_tokens: 1, cache_read_tokens: 0, output_tokens: 1 }),
+    line('PLANNER_RESPONSE', { model: observed, content: receiptBlock(publishReceipt({ reviewer: { harness: 'agy', actual_model: reported } })), input_tokens: 1, cache_read_tokens: 0, output_tokens: 1 }),
+  ].join(''));
+  fixture.record();
+  const result = await fixture.collect();
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  const output = JSON.parse(result.stdout);
+  expect(output.reviewer_model).toMatchObject({
+    source: 'session_log', actual_model: observed, reported_model: reported, differs: true,
+  });
+  const posted = fixture.gh.inputs().map(({ input }) => input).join('\n');
+  expect(posted).toContain(`agy (${observed})`);
+  expect(posted).not.toContain(reported);
+});
+
+test('collect records null actual_model when the reviewed turn names no model or more than one', async () => {
+  const reported = 'neutral-self-model';
+  const piResult = async (models: readonly string[]) => {
+    const fixture = seatFixture(null);
+    mkdirSync(fixture.directory, { recursive: true });
+    const entry = (role: string, model: string | null, content: unknown) => JSON.stringify({
+      type: 'message', id: randomUUID(), parentId: null, timestamp: '2026-12-19T00:00:00.000Z',
+      message: {
+        role, timestamp: 1, content,
+        ...(role === 'assistant' ? {
+          api: 'neutral-api', provider: 'neutral-provider', stopReason: 'stop',
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        } : {}),
+        ...(model === null ? {} : { model }),
+      },
+    });
+    const lines = [
+      JSON.stringify({ type: 'session', version: 3, id: 'neutral-pi-session', timestamp: '2026-12-19T00:00:00.000Z', cwd: realpathSync(fixture.cwd) }),
+      entry('user', null, [{ type: 'text', text: seatLaunchPrompt() }]),
+      ...models.map((model) => entry('assistant', model, [{ type: 'text', text: 'Working' }])),
+      entry('assistant', models.at(-1) ?? null, [{ type: 'text', text: receiptBlock(publishReceipt({ reviewer: { harness: 'pi', actual_model: reported } })) }]),
+    ];
+    writeFileSync(join(fixture.directory, 'pi.jsonl'), lines.join('\n') + '\n');
+    const result = await runCollect(fixture);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output.reviewer_model).toMatchObject({ actual_model: null, reported_model: reported, differs: true });
+    expect(output.reviewer_model.notice).toContain('no single model');
+    const posted = fixture.gh.inputs().map(({ input }) => input).join('\n');
+    expect(posted).toContain('pi (unobserved)');
+    expect(posted).not.toContain(reported);
+  };
+  await piResult([]);
+  await piResult(['neutral-pi-model-a', 'neutral-pi-model-b']);
+
+  // Codex: two turn_context models in one turn are ambiguous.
+  {
+    const fixture = seatFixture(null);
+    const codexHome = join(fixture.root, 'codex-home');
+    const day = join(codexHome, 'sessions', '2026', '12', '19');
+    mkdirSync(day, { recursive: true });
+    const cwd = realpathSync(fixture.cwd);
+    const line = (type: string, payload: Record<string, unknown>) => JSON.stringify({ timestamp: '2026-12-19T00:00:00.000Z', type, payload }) + '\n';
+    writeFileSync(join(day, 'rollout-neutral.jsonl'), [
+      line('session_meta', { id: 'neutral-codex-session', timestamp: '2026-12-19T00:00:00.000Z', cwd, originator: 'codex_cli_rs' }),
+      line('turn_context', { cwd, turn_id: 'turn-review', model: 'neutral-codex-model-a', effort: 'high', summary: 'auto' }),
+      line('turn_context', { cwd, turn_id: 'turn-review', model: 'neutral-codex-model-b', effort: 'high', summary: 'auto' }),
+      line('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: seatLaunchPrompt() }] }),
+      line('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: receiptBlock(publishReceipt({ reviewer: { harness: 'codex', actual_model: reported } })) }] }),
+    ].join(''));
+    const previous = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = codexHome;
+    let result;
+    try { result = await runCollect(fixture); } finally {
+      if (previous === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = previous;
+    }
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).reviewer_model).toMatchObject({ actual_model: null, reported_model: reported, differs: true });
+  }
+
+  // agy: two planner-response models in one turn are ambiguous.
+  {
+    const fixture = agySeatFixture();
+    const line = (type: string, fields: Record<string, unknown>) => JSON.stringify({ type, created_at: '2026-12-19T00:00:00Z', source: 'MODEL', status: 'DONE', step_index: 1, ...fields }) + '\n';
+    writeFileSync(fixture.ownTranscript, [
+      line('USER_INPUT', { source: 'USER', step_index: 0, content: fixture.packet() }),
+      line('PLANNER_RESPONSE', { model: 'neutral-agy-model-a', content: '', tool_calls: [{ name: 'view_file' }], input_tokens: 1, cache_read_tokens: 0, output_tokens: 1 }),
+      line('PLANNER_RESPONSE', { model: 'neutral-agy-model-b', content: receiptBlock(publishReceipt({ reviewer: { harness: 'agy', actual_model: reported } })), input_tokens: 1, cache_read_tokens: 0, output_tokens: 1 }),
+    ].join(''));
+    fixture.record();
+    const result = await fixture.collect();
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).reviewer_model).toMatchObject({ actual_model: null, reported_model: reported, differs: true });
+  }
+});
+
 test('collect finds the session directory from the realpath of the seat cwd and the Pi agent dir', async () => {
   const viaLink = seatFixture([receiptBlock(publishReceipt())], { symlinkCwd: true });
   const linked = await runCollect(viaLink);
@@ -1287,12 +1510,44 @@ test('publish is idempotent for the same receipt, rejects conflicting verdicts, 
   expect(postCounts(fixture)).toEqual({ claims: 3, reviews: 3, records: 3 });
 });
 
+test.each([
+  ['the same family', 'openai', ['codex/gpt-6.2-sol'], 'same-family', false],
+  ['a different family', 'anthropic', ['codex/gpt-6.2-sol'], 'different-family', true],
+  ['no single log model', 'anthropic', ['codex/gpt-6.2-sol', 'group/deepseek-v4.1-flash'], 'unknown', false],
+  ['an unknown writer family', 'unknown', ['codex/gpt-6.2-sol'], 'unknown', false],
+] as const)('collect derives the model relation from the packet writer and the log model: %s', async (_label, writer, models, relation, meetsMedium) => {
+  const fixture = seatFixture(null);
+  fixture.gh.setScenario(publishScenario({ stateful: true }));
+  mkdirSync(fixture.directory, { recursive: true });
+  const launch = `${seatPacket()}${packetWriterLine(writer)}\nReview launch: 11111111-a7d6-4f41-9e02-7d8825f7dbb0`;
+  const receipt = publishReceipt({
+    reviewer: { harness: 'pi', actual_model: 'gemini-helium-xhigh' }, verdict: 'PASS', model_relation: 'different-family', findings: [],
+  });
+  writeFileSync(join(fixture.directory, 'gk.jsonl'), [
+    JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: launch }] } }),
+    ...models.map((model, index) => JSON.stringify({ type: 'message', message: {
+      role: 'assistant', model, content: [{ type: 'text', text: index === models.length - 1 ? receiptBlock(receipt) : 'Working' }],
+    } })),
+  ].join('\n') + '\n');
+  const result = await runCollect(fixture, undefined, 'gatekeeper', { pr: String(PUBLISH_PR), status: 'done', argv: [...piLaunchArgv().slice(0, -1), launch] });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).reviewer_model).toMatchObject({ model_relation: relation, reported_relation: 'different-family' });
+  const comments: BoardCommentV1[] = readFileSync(join(fixture.root, 'fake-gh-state.jsonl'), 'utf8').split('\n').filter(Boolean)
+    .map(line => JSON.parse(line) as { kind: string; value: { html_url: string; body: string; author_association: string } })
+    .filter(entry => entry.kind === 'comment')
+    .map(({ value }) => ({ url: value.html_url, created_at: '2026-12-20T00:00:00Z', author_association: value.author_association, body: value.body }));
+  const record = comments.find(comment => comment.body.startsWith('repo-harness acceptance record\n'))!;
+  expect(record.body).toContain(`Model relation: ${relation}`);
+  const read = { state: 'open', head_sha: PUBLISH_HEAD, comments: { truncated: false, comments } } as unknown as BoardPullRequestReadV1;
+  expect(mediumRuleMet(read, parseAcceptanceRecord(record) ?? [])).toBe(meetsMedium);
+});
+
 test('collect posts distinct rows for gatekeeper and gatekeeper-light on the same round and head, stays idempotent per receipt, and meets the dual board merge bar (#4038)', async () => {
   const fixture = seatFixture(null);
   fixture.gh.setScenario(publishScenario({ stateful: true }));
   mkdirSync(fixture.directory, { recursive: true });
-  const gkLaunch = `${seatPacket('gatekeeper', PUBLISH_HEAD, 2)}\nReview launch: 11111111-a7d6-4f41-9e02-7d8825f7dbb0`;
-  const lightLaunch = `${seatPacket('gatekeeper-light', PUBLISH_HEAD, 2)}\nReview launch: 22222222-a7d6-4f41-9e02-7d8825f7dbb0`;
+  const gkLaunch = `${seatPacket('gatekeeper', PUBLISH_HEAD, 2)}${packetWriterLine('anthropic')}\nReview launch: 11111111-a7d6-4f41-9e02-7d8825f7dbb0`;
+  const lightLaunch = `${seatPacket('gatekeeper-light', PUBLISH_HEAD, 2)}${packetWriterLine('anthropic')}\nReview launch: 22222222-a7d6-4f41-9e02-7d8825f7dbb0`;
   const gkPass = publishReceipt({
     round: 2,
     reviewer: { harness: 'pi', actual_model: 'codex/gpt-6.2-sol' },
@@ -1309,9 +1564,9 @@ test('collect posts distinct rows for gatekeeper and gatekeeper-light on the sam
     summary: 'Light gatekeeper passed.',
     findings: [],
   });
-  const session = (prompt: string, receipt: unknown) => [
+  const session = (prompt: string, receipt: { reviewer: { actual_model: string } }) => [
     JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: prompt }] } }),
-    JSON.stringify({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: receiptBlock(receipt) }] } }),
+    JSON.stringify({ type: 'message', message: { role: 'assistant', model: receipt.reviewer.actual_model, content: [{ type: 'text', text: receiptBlock(receipt) }] } }),
   ].join('\n') + '\n';
   writeFileSync(join(fixture.directory, 'gk.jsonl'), session(gkLaunch, gkPass));
   writeFileSync(join(fixture.directory, 'light.jsonl'), session(lightLaunch, lightPass));
@@ -1397,9 +1652,9 @@ test('collect posts distinct rows without conflict when gatekeeper and gatekeepe
     summary: 'Light gatekeeper passed.',
     findings: [],
   });
-  const session = (prompt: string, receipt: unknown) => [
+  const session = (prompt: string, receipt: { reviewer: { actual_model: string } }) => [
     JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: prompt }] } }),
-    JSON.stringify({ type: 'message', message: { role: 'assistant', content: [{ type: 'text', text: receiptBlock(receipt) }] } }),
+    JSON.stringify({ type: 'message', message: { role: 'assistant', model: receipt.reviewer.actual_model, content: [{ type: 'text', text: receiptBlock(receipt) }] } }),
   ].join('\n') + '\n';
   writeFileSync(join(fixture.directory, 'gk.jsonl'), session(gkLaunch, gkFail));
   writeFileSync(join(fixture.directory, 'light.jsonl'), session(lightLaunch, lightPass));

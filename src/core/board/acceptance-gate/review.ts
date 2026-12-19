@@ -214,6 +214,20 @@ export function reviewPacketHeader(decision: Extract<ReviewDecisionV1, { action:
   return `Task: review PR #${decision.pr} at head ${decision.head_sha} (tier ${decision.tier}, round ${decision.round}), as the ${start.seat} of repo-harness-issue-flow.`;
 }
 
+/** The writer family that rh took from the head branch claims. It ends the packet line and the native agy binding. */
+export function reviewWriterFamilyText(decision: Extract<ReviewDecisionV1, { action: 'start' }>): string {
+  return `Writer model family: ${decision.writer_family ?? 'unknown'}.`;
+}
+
+/** Match at the line end only: the claim models earlier on the line are free text. */
+const PACKET_WRITER_FAMILY = /Writer model family: (?<family>[a-z]+)\.$/mu;
+
+/** The writer family of a packet or agy binding; null when it names none or `unknown`. */
+export function parseReviewWriterFamily(text: string): string | null {
+  const family = PACKET_WRITER_FAMILY.exec(text)?.groups?.family;
+  return family === undefined || family === 'unknown' ? null : family;
+}
+
 function reviewScope(tier: 'medium' | 'high', seat: ReviewSeat, deltaFrom: string | null): string {
   if (deltaFrom !== null) {
     return `This is a fix check. Confirm the fix of each earlier blocking finding at this head. An earlier finding stays open only when its own case still fails. Review the hunks that changed since ${deltaFrom}. A new finding blocks only when it is in those hunks and the fix introduced the defect: the trigger reaches the defect at this head and does not reach it at ${deltaFrom}. Every other new finding is at most a P2, also when the fix moved or rewrote the lines of a defect that ${deltaFrom} already had. The exceptions are a P0, and an I1 or I2 finding with a trigger.`;
@@ -276,7 +290,7 @@ export function reviewPacket(
     ...(decision.tier === 'high' ? [
       'For security or credential-redaction diffs, use clearly synthetic non-secret placeholders (such as "example_value" or "TEST_PLACEHOLDER") in probes and findings rather than realistic token prefixes or exploit payloads.',
     ] : []),
-    `Writer models from the head branch claims: ${JSON.stringify(decision.writer_models)}. Writer model family: ${decision.writer_family ?? 'unknown'}.`,
+    `Writer models from the head branch claims: ${JSON.stringify(decision.writer_models)}. ${reviewWriterFamilyText(decision)}`,
     `Planned reviewer model family: ${start.reviewer_family ?? 'unknown'}. Set model_relation using the writer family above and the family of the model you actually used. When you ran as planned, use the planned reviewer family. Use same-family when both families are known and equal, different-family when both are known and differ, and unknown when either family is unknown.`,
     `Grade only the lines that the PR changes; a defect that ${decision.base_ref ?? 'main'} already has is a P3.`,
     REVIEW_SEVERITY_BAR,

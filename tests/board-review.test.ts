@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { parseReviewPacket, planReview, reviewPacket, type ReviewDecisionV1, type ReviewSeat } from '../src/core/board/acceptance-gate/review';
+import { parseReviewPacket, parseReviewWriterFamily, planReview, reviewPacket, type ReviewDecisionV1, type ReviewSeat } from '../src/core/board/acceptance-gate/review';
 import { reviewGateSkip } from '../src/core/board/acceptance-gate/review-gate';
 import { extractOpenReviewPublishThreads, renderReviewInputDocument, reviewInputRelativePath, type ReviewOpenThreadsStateV1 } from '../src/core/board/acceptance-gate/review-input';
 import { redactReviewInputText } from '../src/core/board/redaction';
@@ -390,7 +390,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
     expect(route).toBe(gatekeeper);
     return { argv: labeledSeatArgv(seat, labels, [agy, '--agent', 'rh-gatekeeper-fallback'], env, 'new'), tab: 'review', runtime: 'agy' };
   } });
-  const decisions = plan([pr(1)], page(), [], gatekeeper);
+  const decisions = plan([pr(1, { writer_family: 'openai' })], page(), [], gatekeeper);
   const run = executeReview(decisions, { ...context, gatekeeper, observe: ({ kind }) => events.push(kind) }, p);
   try {
     const placement = await Promise.race([tab.promise, run.then(() => { throw new Error('the review finished without placing a tab'); })]);
@@ -416,6 +416,7 @@ console.log(JSON.stringify({ address, state: 'live', turn: 0, labels }));
     const binding = call.at(-1)!;
     expect(binding).toStartWith(`${RH_LABEL.agyReview}=${launchId} `);
     expect(parseReviewPacket(binding)).toEqual(expected);
+    expect([packet, binding].map(parseReviewWriterFamily)).toEqual(['openai', 'openai']);
     expect(result.stdout.trim()).toBe(bindExit === 0 ? launchId : '');
     if (bindExit === 0) {
       expect(await run).toMatchObject({ started: [{ pr: 1, seat: 'gatekeeper' }], refused: [] });
