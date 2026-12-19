@@ -1,0 +1,711 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
+import { isRecord } from '../../../core/evidence/is-record';
+import {
+  ASK_QUESTION_KIND,
+  ASK_QUESTION_PROTOCOL,
+  ASK_QUESTION_STORE_KIND,
+  ASK_QUESTION_STORE_PROTOCOL,
+  AskQuestionError,
+  answerQuestionFromCard,
+  answerQuestionInPane,
+  createAskQuestion,
+  isQuestionBoundary,
+  planAskQuestionRecovery,
+  renderAskQuestionMailBody,
+  type AskQuestionActionEvidenceV1,
+  type AskQuestionActionKindV1,
+  type AskQuestionActionV1,
+  type AskQuestionAnswerSource,
+  type AskQuestionAnswerResultV1,
+  type AskQuestionLayersV1,
+  type AskQuestionMessageObservationV1,
+  type AskQuestionRecoveryEffectV1,
+  type AskQuestionStoreV1,
+  type AskQuestionV1,
+  type AskQuestionWakeObservationV1,
+  type QuestionBoundaryV1,
+  type QuestionChoiceV1,
+} from '../../../core/board/attention-inbox/ask-question';
+import {
+  nextMailboxActionState,
+  type MailboxActionState,
+  type MailboxMessageState,
+  type MailboxWakeState,
+} from '../../../core/board/mailbox';
+import { SEAT_MAILBOX_KEY_ENV } from '../../../core/board/seats-dispatch/seat-reset';
+import { publishFileByRename } from '../../atomic-append';
+import { mailboxClientRequest } from '../mailbox-client';
+import { acquireExclusiveDirectoryLock } from '../../locking/exclusive-directory-lock';
+import { repoHarnessHome } from '../../repo-harness-home';
+
+const STORE_FILENAME = 'ask-questions.json';
+const LOCK_FILENAME = 'ask-questions.json.lock';
+
+export type AskMailboxCallResultV1 =
+  | { readonly status: 'ok'; readonly message_state?: MailboxMessageState }
+  | { readonly status: 'explicit_failure'; readonly error: string }
+  | { readonly status: 'unknown'; readonly error: string };
+
+export interface AskQuestionMailboxPortV1 {
+  send(input: { readonly question: AskQuestionV1; readonly message_id: string; readonly body: string }): AskMailboxCallResultV1;
+  voidRequest(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskMailboxCallResultV1;
+  inspect(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskQuestionMessageObservationV1;
+}
+
+export interface AskQuestionWakePortV1 {
+  inspect(input: { readonly question: AskQuestionV1; readonly wake_id: string }): AskQuestionWakeObservationV1;
+  recheck(input: { readonly question: AskQuestionV1; readonly wake_id: string; readonly message_id: string }): AskQuestionWakeObservationV1;
+}
+
+/** Durable question state lives under `<repo-harness-home>/board/`, outside the mailbox directory. */
+export function askQuestionStorePath(env: NodeJS.ProcessEnv = process.env): string {
+  return join(repoHarnessHome(env), 'board', STORE_FILENAME);
+}
+
+function emptyStore(): AskQuestionStoreV1 {
+  return Object.freeze({
+    protocol: ASK_QUESTION_STORE_PROTOCOL,
+    kind: ASK_QUESTION_STORE_KIND,
+    questions: Object.freeze([]),
+  });
+}
+
+function assertSafeStorePath(path: string): void {
+  const dir = dirname(path);
+  const dirStat = lstatSync(dir, { throwIfNoEntry: false });
+  if (dirStat !== undefined && (!dirStat.isDirectory() || dirStat.isSymbolicLink())) {
+    throw new AskQuestionError('ask_store_failed', `question store directory is not a regular directory: ${dir}`);
+  }
+  const fileStat = lstatSync(path, { throwIfNoEntry: false });
+  if (fileStat !== undefined && (!fileStat.isFile() || fileStat.isSymbolicLink())) {
+    throw new AskQuestionError('ask_store_failed', `question store path is not a regular file: ${path}`);
+  }
+}
+
+const MESSAGE_STATES: readonly MailboxMessageState[] = ['queued', 'acknowledged', 'processed', 'superseded'];
+const WAKE_STATES: readonly MailboxWakeState[] = ['pending', 'sent', 'held', 'unavailable'];
+const ACTION_STATES: readonly MailboxActionState[] = ['pending', 'running', 'completed', 'outcome_unknown'];
+const ACTION_KINDS: readonly AskQuestionActionKindV1[] = ['send_question', 'void_request'];
+const ANSWER_SOURCES: readonly AskQuestionAnswerSource[] = ['pane', 'card'];
+
+function decodeChoice(value: unknown): QuestionChoiceV1 {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.label !== 'string') {
+    throw new AskQuestionError('ask_store_invalid', 'question store holds an invalid choice');
+  }
+  return Object.freeze({ id: value.id, label: value.label });
+}
+
+function decodeAction(value: unknown): AskQuestionActionV1 {
+  if (!isRecord(value)
+    || typeof value.action_id !== 'string'
+    || !ACTION_KINDS.includes(value.kind as AskQuestionActionKindV1)
+    || !ACTION_STATES.includes(value.state as MailboxActionState)) {
+    throw new AskQuestionError('ask_store_invalid', 'question store holds an invalid action');
+  }
+  return Object.freeze({
+    action_id: value.action_id,
+    kind: value.kind as AskQuestionActionKindV1,
+    state: value.state as MailboxActionState,
+  });
+}
+
+function decodeLayers(value: unknown): AskQuestionLayersV1 {
+  if (!isRecord(value) || !isRecord(value.message) || !isRecord(value.wake) || !Array.isArray(value.actions)) {
+    throw new AskQuestionError('ask_store_invalid', 'question store holds invalid state layers');
+  }
+  const { message, wake, actions } = value;
+  if (typeof message.message_id !== 'string'
+    || !MESSAGE_STATES.includes(message.state as MailboxMessageState)
+    || typeof wake.wake_id !== 'string'
+    || !WAKE_STATES.includes(wake.state as MailboxWakeState)) {
+    throw new AskQuestionError('ask_store_invalid', 'question store holds invalid message or wake state');
+  }
+  return Object.freeze({
+    message: Object.freeze({ message_id: message.message_id, state: message.state as MailboxMessageState }),
+    wake: Object.freeze({ wake_id: wake.wake_id, state: wake.state as MailboxWakeState }),
+    actions: Object.freeze(actions.map(decodeAction)),
+  });
+}
+
+function decodeQuestion(value: unknown): AskQuestionV1 {
+  if (!isRecord(value)
+    || value.protocol !== ASK_QUESTION_PROTOCOL
+    || value.kind !== ASK_QUESTION_KIND
+    || typeof value.question_id !== 'string'
+    || typeof value.repository_id !== 'string'
+    || typeof value.thread_id !== 'string'
+    || (value.issue !== null && !Number.isSafeInteger(value.issue))
+    || typeof value.question !== 'string'
+    || !isQuestionBoundary(value.boundary)
+    || !Array.isArray(value.choices)
+    || (value.state !== 'open' && value.state !== 'answered')
+    || typeof value.created_at !== 'string') {
+    throw new AskQuestionError('ask_store_invalid', 'question store holds an invalid question');
+  }
+  let answer: AskQuestionV1['answer'] = null;
+  if (value.answer !== null) {
+    if (!isRecord(value.answer)
+      || !ANSWER_SOURCES.includes(value.answer.source as AskQuestionAnswerSource)
+      || typeof value.answer.value !== 'string'
+      || typeof value.answer.answered_at !== 'string') {
+      throw new AskQuestionError('ask_store_invalid', 'question store holds an invalid answer');
+    }
+    answer = Object.freeze({
+      source: value.answer.source as AskQuestionAnswerSource,
+      value: value.answer.value,
+      answered_at: value.answer.answered_at,
+    });
+  }
+  if ((value.state === 'answered') !== (answer !== null)) {
+    throw new AskQuestionError('ask_store_invalid', 'question store holds a question with mismatched answer state');
+  }
+  return Object.freeze({
+    protocol: ASK_QUESTION_PROTOCOL,
+    kind: ASK_QUESTION_KIND,
+    question_id: value.question_id,
+    repository_id: value.repository_id,
+    thread_id: value.thread_id,
+    issue: value.issue as number | null,
+    question: value.question,
+    boundary: value.boundary as QuestionBoundaryV1,
+    choices: Object.freeze(value.choices.map(decodeChoice)),
+    state: value.state,
+    created_at: value.created_at,
+    answer,
+    layers: decodeLayers(value.layers),
+  });
+}
+
+export interface AskQuestionStoreReadV1 {
+  readonly path: string;
+  readonly exists: boolean;
+  readonly store: AskQuestionStoreV1;
+}
+
+export function readAskQuestionStoreAtPath(path: string): AskQuestionStoreReadV1 {
+  assertSafeStorePath(path);
+  let raw: string;
+  try {
+    raw = readFileSync(path, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { path, exists: false, store: emptyStore() };
+    }
+    throw new AskQuestionError('ask_store_failed', `failed to read question store at ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new AskQuestionError('ask_store_invalid', `question store at ${path} is not valid JSON`);
+  }
+  if (!isRecord(parsed)
+    || parsed.protocol !== ASK_QUESTION_STORE_PROTOCOL
+    || parsed.kind !== ASK_QUESTION_STORE_KIND
+    || !Array.isArray(parsed.questions)) {
+    throw new AskQuestionError('ask_store_invalid', `question store at ${path} has an invalid shape`);
+  }
+  const questions = parsed.questions.map(decodeQuestion);
+  if (new Set(questions.map(question => question.question_id)).size !== questions.length) {
+    throw new AskQuestionError('ask_store_invalid', `question store at ${path} repeats a question id`);
+  }
+  return Object.freeze({
+    path,
+    exists: true,
+    store: Object.freeze({
+      protocol: ASK_QUESTION_STORE_PROTOCOL,
+      kind: ASK_QUESTION_STORE_KIND,
+      questions: Object.freeze(questions),
+    }),
+  });
+}
+
+export function readAskQuestionStore(env: NodeJS.ProcessEnv = process.env): AskQuestionStoreReadV1 {
+  return readAskQuestionStoreAtPath(askQuestionStorePath(env));
+}
+
+function writeAskQuestionStoreAtPath(path: string, store: AskQuestionStoreV1): void {
+  assertSafeStorePath(path);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.tmp-${process.pid}-${randomBytes(6).toString('hex')}`;
+  publishFileByRename(path, Buffer.from(`${JSON.stringify(store, null, 2)}\n`, 'utf8'), temporary);
+}
+
+function withQuestionStore<T>(
+  env: NodeJS.ProcessEnv,
+  mutate: (store: AskQuestionStoreV1, path: string) => { readonly store: AskQuestionStoreV1; readonly value: T },
+): T {
+  const path = askQuestionStorePath(env);
+  assertSafeStorePath(path);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  let lock;
+  try {
+    lock = acquireExclusiveDirectoryLock(realpathSync(dirname(path)), LOCK_FILENAME);
+  } catch (error) {
+    throw new AskQuestionError('ask_store_failed', `cannot lock question store at ${path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  try {
+    lock.assertOwned();
+    const current = readAskQuestionStoreAtPath(path);
+    const next = mutate(current.store, path);
+    writeAskQuestionStoreAtPath(path, next.store);
+    return next.value;
+  } finally {
+    lock.release();
+  }
+}
+
+function replaceQuestion(store: AskQuestionStoreV1, question: AskQuestionV1): AskQuestionStoreV1 {
+  return Object.freeze({
+    ...store,
+    questions: Object.freeze(store.questions.map(candidate => candidate.question_id === question.question_id ? question : candidate)),
+  });
+}
+
+function findQuestion(store: AskQuestionStoreV1, questionId: string): AskQuestionV1 {
+  const question = store.questions.find(candidate => candidate.question_id === questionId);
+  if (question === undefined) {
+    throw new AskQuestionError('ask_question_not_found', `open question ${questionId} does not exist`);
+  }
+  return question;
+}
+
+function setActionState(
+  question: AskQuestionV1,
+  actionId: string,
+  state: MailboxActionState,
+): AskQuestionV1 {
+  return Object.freeze({
+    ...question,
+    layers: Object.freeze({
+      ...question.layers,
+      actions: Object.freeze(question.layers.actions.map(action => (
+        action.action_id === actionId ? Object.freeze({ ...action, state }) : action
+      ))),
+    }),
+  });
+}
+
+function setMessageState(question: AskQuestionV1, state: MailboxMessageState): AskQuestionV1 {
+  return Object.freeze({
+    ...question,
+    layers: Object.freeze({
+      ...question.layers,
+      message: Object.freeze({ ...question.layers.message, state }),
+    }),
+  });
+}
+
+function setWakeState(question: AskQuestionV1, state: MailboxWakeState): AskQuestionV1 {
+  return Object.freeze({
+    ...question,
+    layers: Object.freeze({
+      ...question.layers,
+      wake: Object.freeze({ ...question.layers.wake, state }),
+    }),
+  });
+}
+
+function updateQuestionById(
+  env: NodeJS.ProcessEnv,
+  questionId: string,
+  update: (question: AskQuestionV1) => AskQuestionV1,
+): AskQuestionV1 {
+  return withQuestionStore(env, (store) => {
+    const current = findQuestion(store, questionId);
+    const next = update(current);
+    return { store: replaceQuestion(store, next), value: next };
+  });
+}
+
+function safeMailboxCall(call: () => AskMailboxCallResultV1): AskMailboxCallResultV1 {
+  try {
+    return call();
+  } catch (error) {
+    return { status: 'unknown', error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function safeMailboxInspect(
+  mailbox: AskQuestionMailboxPortV1,
+  question: AskQuestionV1,
+): AskQuestionMessageObservationV1 {
+  try {
+    return mailbox.inspect({ question, message_id: question.layers.message.message_id });
+  } catch {
+    return { status: 'unknown' };
+  }
+}
+
+function safeWakeInspect(wake: AskQuestionWakePortV1, question: AskQuestionV1): AskQuestionWakeObservationV1 {
+  try {
+    return wake.inspect({ question, wake_id: question.layers.wake.wake_id });
+  } catch {
+    return { status: 'unknown' };
+  }
+}
+
+function safeWakeRecheck(
+  wake: AskQuestionWakePortV1,
+  question: AskQuestionV1,
+): AskQuestionWakeObservationV1 {
+  try {
+    return wake.recheck({
+      question,
+      wake_id: question.layers.wake.wake_id,
+      message_id: question.layers.message.message_id,
+    });
+  } catch {
+    return { status: 'unknown' };
+  }
+}
+
+function settleActionAfterCall(
+  question: AskQuestionV1,
+  actionId: string,
+  result: AskMailboxCallResultV1,
+  fallbackMessageState: MailboxMessageState,
+): AskQuestionV1 {
+  if (result.status === 'ok') {
+    const next = setActionState(question, actionId, 'completed');
+    return setMessageState(next, result.message_state ?? fallbackMessageState);
+  }
+  if (result.status === 'explicit_failure') {
+    const unknown = nextMailboxActionState('running', 'unconfirmed') ?? 'outcome_unknown';
+    const target = unknown === 'outcome_unknown' ? nextMailboxActionState(unknown, 'verified_not_run') : null;
+    return setActionState(question, actionId, target ?? 'pending');
+  }
+  return setActionState(question, actionId, nextMailboxActionState('running', 'unconfirmed') ?? 'outcome_unknown');
+}
+
+function executeSendEffect(
+  env: NodeJS.ProcessEnv,
+  questionId: string,
+  actionId: string,
+  mailbox: AskQuestionMailboxPortV1,
+): AskQuestionV1 {
+  const running = updateQuestionById(env, questionId, question => (
+    question.state === 'answered' ? question : setActionState(question, actionId, 'running')
+  ));
+  if (running.state === 'answered') return running;
+  const result = safeMailboxCall(() => mailbox.send({
+    question: running,
+    message_id: running.layers.message.message_id,
+    body: renderAskQuestionMailBody(running),
+  }));
+  return updateQuestionById(env, questionId, question => settleActionAfterCall(question, actionId, result, 'queued'));
+}
+
+function executeVoidEffect(
+  env: NodeJS.ProcessEnv,
+  questionId: string,
+  actionId: string,
+  mailbox: AskQuestionMailboxPortV1,
+): AskQuestionV1 {
+  const running = updateQuestionById(env, questionId, question => (
+    question.state === 'answered' ? setActionState(question, actionId, 'running') : question
+  ));
+  if (running.state !== 'answered') return running;
+  const result = safeMailboxCall(() => mailbox.voidRequest({
+    question: running,
+    message_id: running.layers.message.message_id,
+  }));
+  return updateQuestionById(env, questionId, question => settleActionAfterCall(question, actionId, result, 'superseded'));
+}
+
+function voidAnsweredQuestion(
+  env: NodeJS.ProcessEnv,
+  question: AskQuestionV1,
+  mailbox: AskQuestionMailboxPortV1,
+): AskQuestionV1 {
+  if (question.state !== 'answered') return question;
+  const action = question.layers.actions.find(candidate => candidate.kind === 'void_request');
+  if (action === undefined || action.state === 'completed') return question;
+  return executeVoidEffect(env, question.question_id, action.action_id, mailbox);
+}
+
+export interface AskQuestionAnswerOutcomeV1 {
+  readonly outcome: 'answered' | 'already_answered';
+  readonly question: AskQuestionV1;
+  readonly voided: boolean;
+}
+
+export interface OpenAskQuestionInputV1 {
+  readonly question: string;
+  readonly boundary?: QuestionBoundaryV1;
+  readonly choices?: readonly QuestionChoiceV1[];
+  readonly issue?: number | null;
+  readonly repository_id: string;
+  readonly thread_id: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly mailbox: AskQuestionMailboxPortV1;
+  readonly now?: () => string;
+  readonly question_id?: string;
+}
+
+/**
+ * Record an open question durably, then mail the orchestrator once.
+ * A crash before or during the send leaves the open question for recovery; the message id is deterministic.
+ */
+export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
+  const env = input.env ?? process.env;
+  const now = input.now ?? (() => new Date().toISOString());
+  const question = createAskQuestion({
+    question_id: input.question_id ?? `q-${randomUUID()}`,
+    repository_id: input.repository_id,
+    thread_id: input.thread_id,
+    issue: input.issue ?? null,
+    question: input.question,
+    boundary: input.boundary ?? 'ordinary',
+    choices: input.choices ?? [],
+    created_at: now(),
+  });
+  withQuestionStore(env, (store) => {
+    if (store.questions.some(candidate => candidate.question_id === question.question_id)) {
+      throw new AskQuestionError('ask_question_invalid', `question ${question.question_id} already exists`);
+    }
+    return {
+      store: Object.freeze({ ...store, questions: Object.freeze([...store.questions, question]) }),
+      value: question,
+    };
+  });
+  const sendAction = question.layers.actions.find(action => action.kind === 'send_question');
+  if (sendAction === undefined) throw new AskQuestionError('ask_question_invalid', 'question has no send action');
+  const sent = executeSendEffect(env, question.question_id, sendAction.action_id, input.mailbox);
+  const finalSend = sent.layers.actions.find(action => action.action_id === sendAction.action_id);
+  if (finalSend?.state !== 'completed') {
+    throw new AskQuestionError(
+      'ask_mailbox_failed',
+      `question ${question.question_id} is recorded, but mailing the orchestrator failed (${finalSend?.state ?? 'unknown'})`,
+    );
+  }
+  return sent;
+}
+
+export interface AnswerAskQuestionInPaneInputV1 {
+  readonly question_id: string;
+  readonly answer: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly mailbox: AskQuestionMailboxPortV1;
+  readonly now?: () => string;
+}
+
+/**
+ * Worker-pane hook entry: mark the open question answered by id and void the mailbox request.
+ * The first answer wins through the store lock; later answers keep the recorded answer.
+ */
+export function answerAskQuestionInPane(input: AnswerAskQuestionInPaneInputV1): AskQuestionAnswerOutcomeV1 {
+  const env = input.env ?? process.env;
+  const now = input.now ?? (() => new Date().toISOString());
+  const transition = withQuestionStore(env, (store) => {
+    const current = findQuestion(store, input.question_id);
+    const answered: AskQuestionAnswerResultV1 = answerQuestionInPane(current, {
+      answer: input.answer,
+      answered_at: now(),
+    });
+    if (answered.outcome === 'already_answered') {
+      return { store, value: answered };
+    }
+    return { store: replaceQuestion(store, answered.question), value: answered };
+  });
+  const afterVoid = voidAnsweredQuestion(env, transition.question, input.mailbox);
+  const voidAction = afterVoid.layers.actions.find(candidate => candidate.kind === 'void_request');
+  return Object.freeze({
+    outcome: transition.outcome,
+    question: afterVoid,
+    voided: voidAction?.state === 'completed',
+  });
+}
+
+export interface AnswerAskQuestionFromCardInputV1 {
+  readonly question_id: string;
+  readonly choice_id: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly mailbox: AskQuestionMailboxPortV1;
+  readonly now?: () => string;
+}
+
+/** Card answer service: ordinary choices inside the boundary answer; restricted questions refuse and stay open. */
+export function answerAskQuestionFromCard(input: AnswerAskQuestionFromCardInputV1): AskQuestionAnswerOutcomeV1 {
+  const env = input.env ?? process.env;
+  const now = input.now ?? (() => new Date().toISOString());
+  const transition = withQuestionStore(env, (store) => {
+    const current = findQuestion(store, input.question_id);
+    const answered: AskQuestionAnswerResultV1 = answerQuestionFromCard(current, {
+      choice_id: input.choice_id,
+      answered_at: now(),
+    });
+    if (answered.outcome === 'already_answered') {
+      return { store, value: answered };
+    }
+    return { store: replaceQuestion(store, answered.question), value: answered };
+  });
+  const afterVoid = voidAnsweredQuestion(env, transition.question, input.mailbox);
+  const voidAction = afterVoid.layers.actions.find(candidate => candidate.kind === 'void_request');
+  return Object.freeze({
+    outcome: transition.outcome,
+    question: afterVoid,
+    voided: voidAction?.state === 'completed',
+  });
+}
+
+export interface RecoverAskQuestionsInputV1 {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly mailbox: AskQuestionMailboxPortV1;
+  readonly wake: AskQuestionWakePortV1;
+  /** Check the canonical result in GitHub, the worktree or run state before a retry. */
+  readonly checkAction?: (input: {
+    readonly question: AskQuestionV1;
+    readonly action: AskQuestionActionV1;
+  }) => AskQuestionActionEvidenceV1 | null;
+}
+
+export interface AskQuestionRecoveryOutcomeV1 {
+  readonly question_id: string;
+  readonly applied: readonly AskQuestionRecoveryEffectV1['kind'][];
+  readonly question: AskQuestionV1;
+}
+
+function sameQuestionRevision(left: AskQuestionV1, right: AskQuestionV1): boolean {
+  return left.state === right.state
+    && left.layers.message.state === right.layers.message.state
+    && left.layers.wake.state === right.layers.wake.state
+    && left.answer?.source === right.answer?.source
+    && left.answer?.value === right.answer?.value
+    && left.answer?.answered_at === right.answer?.answered_at
+    && left.layers.actions.length === right.layers.actions.length
+    && left.layers.actions.every((action, index) => {
+      const other = right.layers.actions[index];
+      return action.action_id === other?.action_id && action.state === other?.state;
+    });
+}
+
+function readQuestion(env: NodeJS.ProcessEnv, questionId: string): AskQuestionV1 {
+  return findQuestion(readAskQuestionStore(env).store, questionId);
+}
+
+function defaultActionEvidence(
+  question: AskQuestionV1,
+  action: AskQuestionActionV1,
+  message: AskQuestionMessageObservationV1,
+): AskQuestionActionEvidenceV1 {
+  if (message.status === 'unknown') return Object.freeze({ source: 'run_state', result: 'unknown' });
+  if (action.kind === 'send_question') {
+    return Object.freeze({
+      source: 'run_state',
+      result: message.status === 'observed' ? 'completed' : 'not_run',
+    });
+  }
+  if (message.status === 'absent') return Object.freeze({ source: 'run_state', result: 'completed' });
+  const result = message.state === 'superseded' || message.state === 'processed' ? 'completed' : 'not_run';
+  return Object.freeze({ source: 'run_state', result });
+}
+
+/**
+ * Recover every stored question across the message, wake and business-action layers.
+ * Each effect checks canonical state first; an unconfirmed action retries only with negative evidence.
+ */
+export function recoverAskQuestions(input: RecoverAskQuestionsInputV1): readonly AskQuestionRecoveryOutcomeV1[] {
+  const env = input.env ?? process.env;
+  const initial = readAskQuestionStore(env);
+  const outcomes: AskQuestionRecoveryOutcomeV1[] = [];
+  for (const stored of initial.store.questions) {
+    let current = stored;
+    let effects: readonly AskQuestionRecoveryEffectV1[] = [];
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const latest = readQuestion(env, stored.question_id);
+      const message = safeMailboxInspect(input.mailbox, latest);
+      const wake = safeWakeInspect(input.wake, latest);
+      const evidence: Record<string, AskQuestionActionEvidenceV1 | undefined> = {};
+      for (const action of latest.layers.actions) {
+        const checked = input.checkAction?.({ question: latest, action }) ?? null;
+        evidence[action.action_id] = checked ?? defaultActionEvidence(latest, action, message);
+      }
+      const plan = planAskQuestionRecovery(latest, { message, wake, action_evidence: evidence });
+      const committed = withQuestionStore(env, (store) => {
+        const now = findQuestion(store, latest.question_id);
+        if (!sameQuestionRevision(now, latest)) return { store, value: false };
+        return { store: replaceQuestion(store, plan.question), value: true };
+      });
+      current = plan.question;
+      effects = plan.effects;
+      if (committed) break;
+    }
+    const applied: AskQuestionRecoveryEffectV1['kind'][] = [];
+    for (const effect of effects) {
+      if (effect.kind === 'send_question') {
+        current = executeSendEffect(env, stored.question_id, effect.action_id, input.mailbox);
+      } else if (effect.kind === 'void_request') {
+        current = executeVoidEffect(env, stored.question_id, effect.action_id, input.mailbox);
+      } else {
+        const rechecked = safeWakeRecheck(input.wake, current);
+        if (rechecked.status === 'observed') {
+          current = updateQuestionById(env, stored.question_id, question => setWakeState(question, rechecked.state));
+        }
+      }
+      applied.push(effect.kind);
+    }
+    outcomes.push(Object.freeze({
+      question_id: stored.question_id,
+      applied: Object.freeze(applied),
+      question: current,
+    }));
+  }
+  return Object.freeze(outcomes);
+}
+
+function isMessageState(value: unknown): value is MailboxMessageState {
+  return typeof value === 'string' && MESSAGE_STATES.includes(value as MailboxMessageState);
+}
+
+/**
+ * Production mailbox port for the A1 client.
+ * It uses the worker seat mailbox key from the environment and addresses the orchestrator seat.
+ */
+export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.env): AskQuestionMailboxPortV1 {
+  const key = env[SEAT_MAILBOX_KEY_ENV] ?? '';
+  const call = (request: Readonly<Record<string, unknown>>): AskMailboxCallResultV1 => {
+    if (key === '') return { status: 'explicit_failure', error: 'mail_caller_unbound' };
+    const response = mailboxClientRequest(env, key, request);
+    if (response.ok) {
+      const result = isRecord(response.result) ? response.result : {};
+      const state = isMessageState(result.state) ? result.state : undefined;
+      return state === undefined ? { status: 'ok' } : { status: 'ok', message_state: state };
+    }
+    if (response.error === 'mailbox_daemon_unavailable'
+      || response.error === 'mailbox_client_timeout'
+      || response.error === 'mailbox_client_failed') {
+      return { status: 'unknown', error: response.error };
+    }
+    return { status: 'explicit_failure', error: response.error };
+  };
+  return {
+    send({ question, message_id, body }) {
+      return call({
+        op: 'send',
+        message_id,
+        recipient: {
+          repository_id: question.repository_id,
+          thread_id: question.thread_id,
+          role: 'orchestrator',
+        },
+        purpose: 'report',
+        body,
+      });
+    },
+    voidRequest({ message_id }) {
+      return call({ op: 'supersede_message', message_id });
+    },
+    inspect({ message_id }) {
+      if (key === '') return { status: 'unknown' };
+      const response = mailboxClientRequest(env, key, { op: 'inspect_message', message_id });
+      if (!response.ok) return { status: 'unknown' };
+      const result = isRecord(response.result) ? response.result : {};
+      if (result.present === false) return { status: 'absent' };
+      return isMessageState(result.state) ? { status: 'observed', state: result.state } : { status: 'unknown' };
+    },
+  };
+}
+

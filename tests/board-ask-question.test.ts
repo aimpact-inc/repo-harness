@@ -1,0 +1,502 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  AskQuestionError,
+  QUESTION_BOUNDARIES,
+  answerQuestionFromCard,
+  answerQuestionInPane,
+  createAskQuestion,
+  planAskQuestionRecovery,
+  questionCard,
+  type AskQuestionRecoveryObservationV1,
+  type AskQuestionV1,
+  type QuestionBoundaryV1,
+  type QuestionChoiceV1,
+} from '../src/core/board/attention-inbox/ask-question';
+import type { MailboxMessageState } from '../src/core/board/mailbox';
+import { buildAskCommand } from '../src/cli/commands/board/ask';
+import { buildProgram } from '../src/cli/index';
+import {
+  answerAskQuestionFromCard,
+  answerAskQuestionInPane,
+  askQuestionStorePath,
+  mailboxClientAskQuestionPort,
+  openAskQuestion,
+  readAskQuestionStore,
+  recoverAskQuestions,
+  type AskQuestionMailboxPortV1,
+  type AskQuestionWakePortV1,
+} from '../src/effects/board/attention-inbox/ask-question';
+
+const cleanupPaths: string[] = [];
+
+afterEach(() => {
+  for (const path of cleanupPaths.splice(0)) rmSync(path, { recursive: true, force: true });
+});
+
+function tempEnv(): NodeJS.ProcessEnv {
+  const root = mkdtempSync(join(tmpdir(), 'rh-ask-question-'));
+  cleanupPaths.push(root);
+  return {
+    ...process.env,
+    HOME: root,
+    REPO_HARNESS_HOME: join(root, '.repo-harness'),
+    REPO_HARNESS_SEAT_REPOSITORY: '42',
+  };
+}
+
+const CHOICES: readonly QuestionChoiceV1[] = [
+  { id: 'yes', label: 'Yes' },
+  { id: 'no', label: 'No' },
+];
+
+function baseQuestion(boundary: QuestionBoundaryV1 = 'ordinary'): AskQuestionV1 {
+  return createAskQuestion({
+    question_id: 'q-base',
+    repository_id: '42',
+    thread_id: 'issue:9',
+    issue: 9,
+    question: 'Ship this?',
+    boundary,
+    choices: CHOICES,
+    created_at: '2026-12-19T00:00:00.000Z',
+  });
+}
+
+interface FakeMailbox extends AskQuestionMailboxPortV1 {
+  readonly sends: Array<{ readonly message_id: string; readonly body: string }>;
+  readonly voids: Array<{ readonly message_id: string }>;
+  sendResult: ReturnType<AskQuestionMailboxPortV1['send']>;
+  voidResult: ReturnType<AskQuestionMailboxPortV1['voidRequest']>;
+  message: { readonly status: 'observed'; readonly state: MailboxMessageState } | { readonly status: 'absent' } | { readonly status: 'unknown' };
+}
+
+function fakeMailbox(): FakeMailbox {
+  const state: FakeMailbox = {
+    sends: [],
+    voids: [],
+    sendResult: { status: 'ok', message_state: 'queued' },
+    voidResult: { status: 'ok', message_state: 'superseded' },
+    message: { status: 'observed', state: 'queued' },
+    send(input) {
+      state.sends.push({ message_id: input.message_id, body: input.body });
+      return state.sendResult;
+    },
+    voidRequest(input) {
+      state.voids.push({ message_id: input.message_id });
+      return state.voidResult;
+    },
+    inspect() {
+      return state.message;
+    },
+  };
+  return state;
+}
+
+function fakeWake(): AskQuestionWakePortV1 & { readonly rechecks: string[]; wake: ReturnType<AskQuestionWakePortV1['inspect']> } {
+  const state = {
+    rechecks: [] as string[],
+    wake: { status: 'observed', state: 'pending' } as ReturnType<AskQuestionWakePortV1['inspect']>,
+    inspect() {
+      return state.wake;
+    },
+    recheck(input: { readonly wake_id: string }) {
+      state.rechecks.push(input.wake_id);
+      return state.wake;
+    },
+  };
+  return state;
+}
+
+describe('ask question card contract', () => {
+  test('card answers refuse I1, I2, wider scope, release and deployment and keep the question open', () => {
+    for (const boundary of QUESTION_BOUNDARIES.filter(value => value !== 'ordinary')) {
+      const question = baseQuestion(boundary);
+      expect(questionCard(question).answerable_by_card).toBe(false);
+      let code: string | null = null;
+      try {
+        answerQuestionFromCard(question, { choice_id: 'yes', answered_at: '2026-12-19T00:01:00.000Z' });
+      } catch (error) {
+        code = error instanceof AskQuestionError ? error.code : null;
+      }
+      expect(code).toBe('ask_card_out_of_scope');
+      expect(question.state).toBe('open');
+    }
+  });
+
+  test('ordinary card choices answer once and the first answer wins across card and pane', () => {
+    const card = baseQuestion();
+    expect(questionCard(card).answerable_by_card).toBe(true);
+    const answered = answerQuestionFromCard(card, { choice_id: 'yes', answered_at: '2026-12-19T00:01:00.000Z' });
+    expect(answered.outcome).toBe('answered');
+    expect(answered.question.answer).toEqual({ source: 'card', value: 'yes', answered_at: '2026-12-19T00:01:00.000Z' });
+    expect(questionCard(answered.question).selected_choice_id).toBe('yes');
+
+    const fromPane = answerQuestionInPane(answered.question, { answer: 'do not ship', answered_at: '2026-12-19T00:02:00.000Z' });
+    expect(fromPane.outcome).toBe('already_answered');
+    expect(fromPane.question.answer?.value).toBe('yes');
+
+    const paneFirst = answerQuestionInPane(card, { answer: 'ship with guard', answered_at: '2026-12-19T00:01:00.000Z' });
+    expect(paneFirst.outcome).toBe('answered');
+    const lateCard = answerQuestionFromCard(paneFirst.question, { choice_id: 'no', answered_at: '2026-12-19T00:02:00.000Z' });
+    expect(lateCard.outcome).toBe('already_answered');
+    expect(lateCard.question.answer).toEqual({ source: 'pane', value: 'ship with guard', answered_at: '2026-12-19T00:01:00.000Z' });
+
+    expect(() => answerQuestionFromCard(card, { choice_id: 'maybe', answered_at: '2026-12-19T00:01:00.000Z' }))
+      .toThrow(AskQuestionError);
+  });
+});
+
+describe('durable ask question store', () => {
+  test('rh ask records the question outside the mailbox, mails the orchestrator once, and survives mailbox cleanup', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    const question = openAskQuestion({
+      question_id: 'q-open',
+      question: 'Ship this?',
+      boundary: 'ordinary',
+      choices: CHOICES,
+      issue: 9,
+      repository_id: '42',
+      thread_id: 'issue:9',
+      env,
+      mailbox,
+      now: () => '2026-12-19T00:00:00.000Z',
+    });
+    expect(question.state).toBe('open');
+    expect(mailbox.sends).toHaveLength(1);
+    expect(mailbox.sends[0]?.message_id).toBe('ask:q-open');
+    expect(mailbox.sends[0]?.body).toContain('q-open');
+
+    const path = askQuestionStorePath(env);
+    expect(path.startsWith(join(String(env.REPO_HARNESS_HOME), 'board'))).toBe(true);
+    expect(path).not.toContain('mailbox');
+    rmSync(join(String(env.REPO_HARNESS_HOME), 'mailbox'), { recursive: true, force: true });
+    const read = readAskQuestionStore(env);
+    expect(read.store.questions).toHaveLength(1);
+    expect(read.store.questions[0]?.question_id).toBe('q-open');
+    expect(read.store.questions[0]?.state).toBe('open');
+  });
+
+  test('rh ask CLI records options and prints the card data', async () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    let output = '';
+    const command = buildAskCommand({
+      env,
+      mailbox,
+      stdout: line => { output = line; },
+      stderr: () => {},
+    });
+    await command.parseAsync([
+      'Which path?',
+      '--choice', 'left=Left path',
+      '--choice', 'right=Right path',
+      '--boundary', 'ordinary',
+      '--issue', '9',
+      '--thread', 'issue:9',
+      '--json',
+    ], { from: 'user' });
+    const parsed = JSON.parse(output) as { question: AskQuestionV1; card: { question_id: string; choices: QuestionChoiceV1[] } };
+    expect(parsed.question.question).toBe('Which path?');
+    expect(parsed.question.issue).toBe(9);
+    expect(parsed.question.choices).toEqual([
+      { id: 'left', label: 'Left path' },
+      { id: 'right', label: 'Right path' },
+    ]);
+    expect(parsed.card.question_id).toBe(parsed.question.question_id);
+    expect(mailbox.sends).toHaveLength(1);
+    expect(buildProgram().commands.some(child => child.name() === 'ask')).toBe(true);
+  });
+
+  test('worker-pane answer marks by id, voids the mailbox request, and first answer wins', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    openAskQuestion({
+      question_id: 'q-pane',
+      question: 'Ship this?',
+      choices: CHOICES,
+      repository_id: '42',
+      thread_id: 'issue:9',
+      env,
+      mailbox,
+      now: () => '2026-12-19T00:00:00.000Z',
+    });
+    const first = answerAskQuestionInPane({
+      question_id: 'q-pane',
+      answer: 'ship it with the guard',
+      env,
+      mailbox,
+      now: () => '2026-12-19T00:01:00.000Z',
+    });
+    expect(first.outcome).toBe('answered');
+    expect(first.voided).toBe(true);
+    expect(mailbox.voids).toEqual([{ message_id: 'ask:q-pane' }]);
+
+    const second = answerAskQuestionInPane({
+      question_id: 'q-pane',
+      answer: 'wait, do not ship',
+      env,
+      mailbox,
+      now: () => '2026-12-19T00:02:00.000Z',
+    });
+    expect(second.outcome).toBe('already_answered');
+    expect(second.question.answer?.value).toBe('ship it with the guard');
+    expect(mailbox.voids).toHaveLength(1);
+
+    const stored = readAskQuestionStore(env).store.questions[0];
+    expect(stored?.state).toBe('answered');
+    expect(stored?.layers.message.state).toBe('superseded');
+  });
+
+  test('card answer service refuses a restricted question on disk and keeps it open', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    openAskQuestion({
+      question_id: 'q-release',
+      question: 'Deploy the release now?',
+      boundary: 'release',
+      choices: CHOICES,
+      repository_id: '42',
+      thread_id: 'issue:9',
+      env,
+      mailbox,
+    });
+    let code: string | null = null;
+    try {
+      answerAskQuestionFromCard({ question_id: 'q-release', choice_id: 'yes', env, mailbox });
+    } catch (error) {
+      code = error instanceof AskQuestionError ? error.code : null;
+    }
+    expect(code).toBe('ask_card_out_of_scope');
+    const stored = readAskQuestionStore(env).store.questions[0];
+    expect(stored?.state).toBe('open');
+    expect(stored?.answer).toBeNull();
+    expect(mailbox.voids).toHaveLength(0);
+  });
+
+  test('card answer service accepts an ordinary choice and voids the mailbox request', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    openAskQuestion({
+      question_id: 'q-card',
+      question: 'Ship this?',
+      choices: CHOICES,
+      repository_id: '42',
+      thread_id: 'issue:9',
+      env,
+      mailbox,
+    });
+    const result = answerAskQuestionFromCard({ question_id: 'q-card', choice_id: 'yes', env, mailbox });
+    expect(result.outcome).toBe('answered');
+    expect(result.question.answer?.source).toBe('card');
+    expect(result.question.answer?.value).toBe('yes');
+    expect(result.voided).toBe(true);
+    expect(mailbox.voids).toEqual([{ message_id: 'ask:q-card' }]);
+  });
+});
+
+describe('ask question crash recovery', () => {
+  test('unconfirmed send retries only after run-state evidence shows the message is absent', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    mailbox.sendResult = { status: 'unknown', error: 'mailbox_client_timeout' };
+    expect(() => openAskQuestion({
+      question_id: 'q-crash-send',
+      question: 'Which path?',
+      choices: CHOICES,
+      repository_id: '42',
+      thread_id: 'issue:9',
+      env,
+      mailbox,
+    })).toThrow(AskQuestionError);
+    const crashed = readAskQuestionStore(env).store.questions[0];
+    expect(crashed?.layers.actions[0]?.state).toBe('outcome_unknown');
+    expect(mailbox.sends).toHaveLength(1);
+
+    mailbox.sendResult = { status: 'ok', message_state: 'queued' };
+    mailbox.message = { status: 'absent' };
+    const wake = fakeWake();
+    const outcomes = recoverAskQuestions({ env, mailbox, wake });
+    expect(outcomes[0]?.applied).toContain('send_question');
+    expect(mailbox.sends).toHaveLength(2);
+    expect(mailbox.sends[1]?.message_id).toBe('ask:q-crash-send');
+    const stored = readAskQuestionStore(env).store.questions[0];
+    expect(stored?.layers.actions[0]?.state).toBe('completed');
+    expect(stored?.layers.message.state).toBe('queued');
+  });
+
+  test('a message observed in the mailbox settles an unconfirmed send without another send', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    mailbox.sendResult = { status: 'unknown', error: 'mailbox_client_timeout' };
+    expect(() => openAskQuestion({
+      question_id: 'q-crash-present',
+      question: 'Which path?',
+      choices: CHOICES,
+      repository_id: '42',
+      thread_id: 'issue:9',
+      env,
+      mailbox,
+    })).toThrow(AskQuestionError);
+    mailbox.message = { status: 'observed', state: 'queued' };
+    const wake = fakeWake();
+    wake.wake = { status: 'observed', state: 'sent' };
+    const outcomes = recoverAskQuestions({ env, mailbox, wake });
+    expect(outcomes[0]?.applied).not.toContain('send_question');
+    expect(mailbox.sends).toHaveLength(1);
+    const stored = readAskQuestionStore(env).store.questions[0];
+    expect(stored?.layers.actions[0]?.state).toBe('completed');
+  });
+
+  test('outcome_unknown checks GitHub, worktree and run state before any retry', () => {
+    const question = createAskQuestion({
+      question_id: 'q-evidence',
+      repository_id: '42',
+      thread_id: 'issue:9',
+      issue: 9,
+      question: 'Ship this?',
+      boundary: 'ordinary',
+      choices: CHOICES,
+      created_at: '2026-12-19T00:00:00.000Z',
+    });
+    const uncertain: AskQuestionV1 = {
+      ...question,
+      layers: {
+        ...question.layers,
+        actions: [{ ...question.layers.actions[0]!, state: 'outcome_unknown' }],
+      },
+    };
+    const observation = (
+      evidence: AskQuestionRecoveryObservationV1['action_evidence'],
+    ): AskQuestionRecoveryObservationV1 => ({
+      message: { status: 'unknown' },
+      wake: { status: 'absent' },
+      action_evidence: evidence,
+    });
+    const actionId = uncertain.layers.actions[0]!.action_id;
+
+    const withoutEvidence = planAskQuestionRecovery(uncertain, observation({}));
+    expect(withoutEvidence.effects).toHaveLength(0);
+    expect(withoutEvidence.question.layers.actions[0]?.state).toBe('outcome_unknown');
+
+    const githubCompleted = planAskQuestionRecovery(uncertain, observation({
+      [actionId]: { source: 'github', result: 'completed' },
+    }));
+    expect(githubCompleted.effects).toHaveLength(0);
+    expect(githubCompleted.question.layers.actions[0]?.state).toBe('completed');
+
+    const worktreeNotRun = planAskQuestionRecovery(uncertain, observation({
+      [actionId]: { source: 'worktree', result: 'not_run' },
+    }));
+    expect(worktreeNotRun.effects.map(effect => effect.kind)).toContain('send_question');
+    expect(worktreeNotRun.question.layers.actions[0]?.state).toBe('pending');
+
+    const runStateUnknown = planAskQuestionRecovery(uncertain, observation({
+      [actionId]: { source: 'run_state', result: 'unknown' },
+    }));
+    expect(runStateUnknown.effects).toHaveLength(0);
+    expect(runStateUnknown.question.layers.actions[0]?.state).toBe('outcome_unknown');
+  });
+
+  test('an open question re-mails after a mailbox cleanup with the same message id', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    openAskQuestion({
+      question_id: 'q-cleanup',
+      question: 'Ship this?',
+      choices: CHOICES,
+      repository_id: '42',
+      thread_id: 'issue:9',
+      env,
+      mailbox,
+    });
+    mailbox.message = { status: 'absent' };
+    const wake = fakeWake();
+    wake.wake = { status: 'observed', state: 'sent' };
+    const outcomes = recoverAskQuestions({ env, mailbox, wake });
+    expect(outcomes[0]?.applied).toContain('send_question');
+    expect(mailbox.sends).toHaveLength(2);
+    expect(mailbox.sends.every(send => send.message_id === 'ask:q-cleanup')).toBe(true);
+    expect(readAskQuestionStore(env).store.questions[0]?.state).toBe('open');
+  });
+
+  test('an answered question retries only the void request and settles once', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    openAskQuestion({
+      question_id: 'q-void',
+      question: 'Ship this?',
+      choices: CHOICES,
+      repository_id: '42',
+      thread_id: 'issue:9',
+      env,
+      mailbox,
+    });
+    mailbox.voidResult = { status: 'unknown', error: 'mailbox_client_timeout' };
+    const answered = answerAskQuestionInPane({
+      question_id: 'q-void',
+      answer: 'ship it',
+      env,
+      mailbox,
+    });
+    expect(answered.outcome).toBe('answered');
+    expect(answered.voided).toBe(false);
+    expect(mailbox.voids).toHaveLength(1);
+
+    mailbox.voidResult = { status: 'ok', message_state: 'superseded' };
+    mailbox.message = { status: 'observed', state: 'queued' };
+    const wake = fakeWake();
+    wake.wake = { status: 'observed', state: 'sent' };
+    const first = recoverAskQuestions({ env, mailbox, wake });
+    expect(first[0]?.applied).toContain('void_request');
+    expect(mailbox.voids).toHaveLength(2);
+    let stored = readAskQuestionStore(env).store.questions[0];
+    expect(stored?.layers.message.state).toBe('superseded');
+    expect(stored?.layers.actions.find(action => action.kind === 'void_request')?.state).toBe('completed');
+
+    mailbox.message = { status: 'observed', state: 'superseded' };
+    const second = recoverAskQuestions({ env, mailbox, wake });
+    expect(second[0]?.applied).toHaveLength(0);
+    expect(mailbox.voids).toHaveLength(2);
+    stored = readAskQuestionStore(env).store.questions[0];
+    expect(stored?.layers.message.state).toBe('superseded');
+  });
+
+  test('the wake layer rechecks an unsent wake and never repeats a sent wake', () => {
+    const env = tempEnv();
+    const mailbox = fakeMailbox();
+    openAskQuestion({
+      question_id: 'q-wake',
+      question: 'Ship this?',
+      choices: CHOICES,
+      repository_id: '42',
+      thread_id: 'issue:9',
+      env,
+      mailbox,
+    });
+    const wake = fakeWake();
+    wake.wake = { status: 'observed', state: 'pending' };
+    const first = recoverAskQuestions({ env, mailbox, wake });
+    expect(first[0]?.applied).toEqual(['recheck_wake']);
+    expect(wake.rechecks).toEqual(['ask-wake:q-wake']);
+
+    wake.wake = { status: 'observed', state: 'sent' };
+    const second = recoverAskQuestions({ env, mailbox, wake });
+    expect(second[0]?.applied).toHaveLength(0);
+    expect(wake.rechecks).toHaveLength(1);
+    expect(readAskQuestionStore(env).store.questions[0]?.layers.wake.state).toBe('sent');
+  });
+});
+
+describe('production mailbox port', () => {
+  test('uses the worker mailbox key and refuses to call without one', () => {
+    const port = mailboxClientAskQuestionPort({ ...process.env, REPO_HARNESS_SEAT_MAILBOX_KEY: '' });
+    const question = baseQuestion();
+    const response = port.send({ question, message_id: 'ask:q-base', body: 'body' });
+    expect(response.status).toBe('explicit_failure');
+    expect(response.status === 'explicit_failure' ? response.error : '').toBe('mail_caller_unbound');
+  });
+});

@@ -1,0 +1,469 @@
+import {
+  nextMailboxActionState,
+  type MailboxActionState,
+  type MailboxMessageState,
+  type MailboxWakeState,
+} from '../mailbox';
+
+export const ASK_QUESTION_PROTOCOL = 1 as const;
+export const ASK_QUESTION_KIND = 'repo-harness.ask-question' as const;
+export const ASK_QUESTION_STORE_PROTOCOL = 1 as const;
+export const ASK_QUESTION_STORE_KIND = 'repo-harness.ask-questions' as const;
+export const QUESTION_CARD_PROTOCOL = 1 as const;
+export const QUESTION_CARD_KIND = 'repo-harness.question-card' as const;
+export const QUESTION_CARD_COMPONENT = 'DecisionPrompt' as const;
+
+export const QUESTION_BOUNDARIES = ['ordinary', 'i1', 'i2', 'wider_scope', 'release', 'deployment'] as const;
+export type QuestionBoundaryV1 = typeof QUESTION_BOUNDARIES[number];
+
+export type AskQuestionErrorCode =
+  | 'ask_question_not_found'
+  | 'ask_question_invalid'
+  | 'ask_card_out_of_scope'
+  | 'ask_card_choice_invalid'
+  | 'ask_store_invalid'
+  | 'ask_store_failed'
+  | 'ask_mailbox_failed';
+
+export class AskQuestionError extends Error {
+  constructor(readonly code: AskQuestionErrorCode, message: string) {
+    super(message);
+    this.name = 'AskQuestionError';
+  }
+}
+
+export interface QuestionChoiceV1 {
+  readonly id: string;
+  readonly label: string;
+}
+
+export type AskQuestionState = 'open' | 'answered';
+export type AskQuestionAnswerSource = 'pane' | 'card';
+
+export interface AskQuestionAnswerV1 {
+  readonly source: AskQuestionAnswerSource;
+  readonly value: string;
+  readonly answered_at: string;
+}
+
+export type AskQuestionActionKindV1 = 'send_question' | 'void_request';
+
+export interface AskQuestionActionV1 {
+  readonly action_id: string;
+  readonly kind: AskQuestionActionKindV1;
+  readonly state: MailboxActionState;
+}
+
+/** The three mailbox state layers that a question owns: message, wake and business action. */
+export interface AskQuestionLayersV1 {
+  readonly message: { readonly message_id: string; readonly state: MailboxMessageState };
+  readonly wake: { readonly wake_id: string; readonly state: MailboxWakeState };
+  readonly actions: readonly AskQuestionActionV1[];
+}
+
+export interface AskQuestionV1 {
+  readonly protocol: typeof ASK_QUESTION_PROTOCOL;
+  readonly kind: typeof ASK_QUESTION_KIND;
+  readonly question_id: string;
+  readonly repository_id: string;
+  readonly thread_id: string;
+  readonly issue: number | null;
+  readonly question: string;
+  readonly boundary: QuestionBoundaryV1;
+  readonly choices: readonly QuestionChoiceV1[];
+  readonly state: AskQuestionState;
+  readonly created_at: string;
+  readonly answer: AskQuestionAnswerV1 | null;
+  readonly layers: AskQuestionLayersV1;
+}
+
+export interface AskQuestionStoreV1 {
+  readonly protocol: typeof ASK_QUESTION_STORE_PROTOCOL;
+  readonly kind: typeof ASK_QUESTION_STORE_KIND;
+  readonly questions: readonly AskQuestionV1[];
+}
+
+export interface QuestionCardV1 {
+  readonly protocol: typeof QUESTION_CARD_PROTOCOL;
+  readonly kind: typeof QUESTION_CARD_KIND;
+  readonly component: typeof QUESTION_CARD_COMPONENT;
+  readonly question_id: string;
+  readonly repository_id: string;
+  readonly thread_id: string;
+  readonly issue: number | null;
+  readonly question: string;
+  readonly boundary: QuestionBoundaryV1;
+  readonly choices: readonly QuestionChoiceV1[];
+  readonly answerable_by_card: boolean;
+  readonly status: AskQuestionState;
+  readonly selected_choice_id: string | null;
+}
+
+export interface CreateAskQuestionInputV1 {
+  readonly question_id: string;
+  readonly repository_id: string;
+  readonly thread_id: string;
+  readonly issue: number | null;
+  readonly question: string;
+  readonly boundary: QuestionBoundaryV1;
+  readonly choices: readonly QuestionChoiceV1[];
+  readonly created_at: string;
+}
+
+export function isQuestionBoundary(value: unknown): value is QuestionBoundaryV1 {
+  return typeof value === 'string' && (QUESTION_BOUNDARIES as readonly string[]).includes(value);
+}
+
+export const askQuestionMessageId = (questionId: string): string => `ask:${questionId}`;
+export const askQuestionWakeId = (questionId: string): string => `ask-wake:${questionId}`;
+export const askQuestionSendActionId = (questionId: string): string => `ask-send:${questionId}`;
+export const askQuestionVoidActionId = (questionId: string): string => `ask-void:${questionId}`;
+
+const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+
+function requireIdentifier(value: string, field: string): string {
+  const trimmed = value.trim();
+  if (!IDENTIFIER.test(trimmed)) throw new AskQuestionError('ask_question_invalid', `${field} is not a valid identifier`);
+  return trimmed;
+}
+
+function requireText(value: string, field: string): string {
+  const trimmed = value.trim();
+  if (trimmed === '') throw new AskQuestionError('ask_question_invalid', `${field} is required`);
+  return trimmed;
+}
+
+function freezeChoices(choices: readonly QuestionChoiceV1[]): readonly QuestionChoiceV1[] {
+  const seen = new Set<string>();
+  capThirdParty(choices);
+  return Object.freeze(choices.map((choice) => {
+    const id = requireIdentifier(choice.id, 'choice id');
+    const label = requireText(choice.label, 'choice label');
+    if (seen.has(id)) throw new AskQuestionError('ask_question_invalid', `duplicate choice id ${id}`);
+    seen.add(id);
+    return Object.freeze({ id, label });
+  }));
+}
+
+function capThirdParty(choices: readonly QuestionChoiceV1[]): void {
+  if (choices.length > 20) throw new AskQuestionError('ask_question_invalid', 'a card has at most 20 choices');
+}
+
+export function createAskQuestion(input: CreateAskQuestionInputV1): AskQuestionV1 {
+  const questionId = requireIdentifier(input.question_id, 'question_id');
+  const repositoryId = requireText(input.repository_id, 'repository_id');
+  const threadId = requireText(input.thread_id, 'thread_id');
+  const question = requireText(input.question, 'question');
+  if (!isQuestionBoundary(input.boundary)) throw new AskQuestionError('ask_question_invalid', 'boundary is not recognized');
+  if (input.issue !== null && (!Number.isSafeInteger(input.issue) || input.issue < 1)) {
+    throw new AskQuestionError('ask_question_invalid', 'issue must be a positive integer');
+  }
+  const choices = freezeChoices(input.choices);
+  return Object.freeze({
+    protocol: ASK_QUESTION_PROTOCOL,
+    kind: ASK_QUESTION_KIND,
+    question_id: questionId,
+    repository_id: repositoryId,
+    thread_id: threadId,
+    issue: input.issue,
+    question,
+    boundary: input.boundary,
+    choices,
+    state: 'open',
+    created_at: requireText(input.created_at, 'created_at'),
+    answer: null,
+    layers: Object.freeze({
+      message: Object.freeze({ message_id: askQuestionMessageId(questionId), state: 'queued' }),
+      wake: Object.freeze({ wake_id: askQuestionWakeId(questionId), state: 'pending' }),
+      actions: Object.freeze([
+        Object.freeze({
+          action_id: askQuestionSendActionId(questionId),
+          kind: 'send_question',
+          state: 'pending',
+        }),
+      ]),
+    }),
+  });
+}
+
+export function questionCard(question: AskQuestionV1): QuestionCardV1 {
+  const selected = question.answer?.source === 'card' ? question.answer.value : null;
+  return Object.freeze({
+    protocol: QUESTION_CARD_PROTOCOL,
+    kind: QUESTION_CARD_KIND,
+    component: QUESTION_CARD_COMPONENT,
+    question_id: question.question_id,
+    repository_id: question.repository_id,
+    thread_id: question.thread_id,
+    issue: question.issue,
+    question: question.question,
+    boundary: question.boundary,
+    choices: question.choices,
+    answerable_by_card: question.boundary === 'ordinary' && question.choices.length > 0,
+    status: question.state,
+    selected_choice_id: selected !== null && question.choices.some(choice => choice.id === selected) ? selected : null,
+  });
+}
+
+export interface AskQuestionAnswerResultV1 {
+  readonly outcome: 'answered' | 'already_answered';
+  readonly question: AskQuestionV1;
+}
+
+function answeredQuestion(
+  question: AskQuestionV1,
+  answer: AskQuestionAnswerV1,
+): AskQuestionV1 {
+  const voidActionId = askQuestionVoidActionId(question.question_id);
+  const actions = question.layers.actions.some(action => action.action_id === voidActionId)
+    ? question.layers.actions
+    : Object.freeze([
+        ...question.layers.actions,
+        Object.freeze({ action_id: voidActionId, kind: 'void_request' as const, state: 'pending' as const }),
+      ]);
+  return Object.freeze({
+    ...question,
+    state: 'answered',
+    answer: Object.freeze(answer),
+    layers: Object.freeze({ ...question.layers, actions }),
+  });
+}
+
+/** The owner's line in the worker pane answers any open question. */
+export function answerQuestionInPane(
+  question: AskQuestionV1,
+  input: { readonly answer: string; readonly answered_at: string },
+): AskQuestionAnswerResultV1 {
+  const answer = requireText(input.answer, 'answer');
+  if (question.state === 'answered') return Object.freeze({ outcome: 'already_answered', question });
+  return Object.freeze({
+    outcome: 'answered',
+    question: answeredQuestion(question, {
+      source: 'pane',
+      value: answer,
+      answered_at: requireText(input.answered_at, 'answered_at'),
+    }),
+  });
+}
+
+/**
+ * A card answer is an ordinary choice inside the question's settled boundary.
+ * Questions about I1, I2, wider scope, release or deployment stay open and refuse the card answer.
+ */
+export function answerQuestionFromCard(
+  question: AskQuestionV1,
+  input: { readonly choice_id: string; readonly answered_at: string },
+): AskQuestionAnswerResultV1 {
+  if (question.boundary !== 'ordinary') {
+    throw new AskQuestionError(
+      'ask_card_out_of_scope',
+      `question ${question.question_id} requires the owner answer in the worker pane (${question.boundary})`,
+    );
+  }
+  if (question.state === 'answered') return Object.freeze({ outcome: 'already_answered', question });
+  const choice = question.choices.find(candidate => candidate.id === input.choice_id);
+  if (choice === undefined) {
+    throw new AskQuestionError('ask_card_choice_invalid', `choice ${input.choice_id} is not offered by question ${question.question_id}`);
+  }
+  return Object.freeze({
+    outcome: 'answered',
+    question: answeredQuestion(question, {
+      source: 'card',
+      value: choice.id,
+      answered_at: requireText(input.answered_at, 'answered_at'),
+    }),
+  });
+}
+
+export type AskQuestionEvidenceSourceV1 = 'github' | 'worktree' | 'run_state';
+export type AskQuestionEvidenceResultV1 = 'completed' | 'not_run' | 'unknown';
+
+export interface AskQuestionActionEvidenceV1 {
+  readonly source: AskQuestionEvidenceSourceV1;
+  readonly result: AskQuestionEvidenceResultV1;
+}
+
+export type AskQuestionMessageObservationV1 =
+  | { readonly status: 'observed'; readonly state: MailboxMessageState }
+  | { readonly status: 'absent' }
+  | { readonly status: 'unknown' };
+
+export type AskQuestionWakeObservationV1 =
+  | { readonly status: 'observed'; readonly state: MailboxWakeState }
+  | { readonly status: 'absent' }
+  | { readonly status: 'unknown' };
+
+export interface AskQuestionRecoveryObservationV1 {
+  readonly message: AskQuestionMessageObservationV1;
+  readonly wake: AskQuestionWakeObservationV1;
+  readonly action_evidence: Readonly<Record<string, AskQuestionActionEvidenceV1 | undefined>>;
+}
+
+export type AskQuestionRecoveryEffectV1 =
+  | { readonly kind: 'send_question'; readonly question_id: string; readonly action_id: string; readonly message_id: string }
+  | { readonly kind: 'void_request'; readonly question_id: string; readonly action_id: string; readonly message_id: string }
+  | { readonly kind: 'recheck_wake'; readonly question_id: string; readonly wake_id: string };
+
+export interface AskQuestionRecoveryPlanV1 {
+  readonly question: AskQuestionV1;
+  readonly effects: readonly AskQuestionRecoveryEffectV1[];
+}
+
+function observedMessageState(observation: AskQuestionMessageObservationV1): MailboxMessageState | null {
+  return observation.status === 'observed' ? observation.state : null;
+}
+
+function evidenceCompleted(evidence: AskQuestionActionEvidenceV1 | undefined): MailboxActionState | null {
+  if (evidence === undefined || evidence.result === 'unknown') return null;
+  return evidence.result === 'completed' ? 'completed' : 'pending';
+}
+
+/**
+ * Recover a question's message, wake and business-action layers after a crash.
+ * An unconfirmed action retries only after canonical evidence shows it did not run.
+ * A sent wake is never repeated here; the wake adapter checks the session and turn.
+ */
+export function planAskQuestionRecovery(
+  question: AskQuestionV1,
+  observation: AskQuestionRecoveryObservationV1,
+): AskQuestionRecoveryPlanV1 {
+  interface MutableAction {
+    action_id: string;
+    kind: AskQuestionActionKindV1;
+    state: MailboxActionState;
+  }
+  const actions: MutableAction[] = question.layers.actions.map(action => ({
+    action_id: action.action_id,
+    kind: action.kind,
+    state: action.state,
+  }));
+  if (question.state === 'answered' && !actions.some(action => action.kind === 'void_request')) {
+    actions.push({ action_id: askQuestionVoidActionId(question.question_id), kind: 'void_request', state: 'pending' });
+  }
+
+  for (const action of actions) {
+    if (action.state === 'running') {
+      action.state = nextMailboxActionState(action.state, 'unconfirmed') ?? 'outcome_unknown';
+    }
+    if (action.state === 'outcome_unknown') {
+      const next = evidenceCompleted(observation.action_evidence[action.action_id]);
+      if (next !== null) action.state = next;
+    }
+  }
+
+  const findAction = (kind: AskQuestionActionKindV1): MutableAction | undefined => actions.find(action => action.kind === kind);
+  const setAction = (action: MutableAction, state: MailboxActionState): void => {
+    action.state = state;
+  };
+  const effects: AskQuestionRecoveryEffectV1[] = [];
+  const messageStatus = observation.message.status;
+  const messageState = observedMessageState(observation.message);
+  const knownAbsent = messageStatus === 'absent';
+  const knownObserved = messageStatus === 'observed';
+  const answered = question.state === 'answered';
+
+  const send = findAction('send_question');
+  if (send !== undefined) {
+    if (answered) {
+      setAction(send, 'completed');
+    } else if (knownAbsent || (knownObserved && messageState === 'superseded')) {
+      if (send.state === 'completed') setAction(send, 'pending');
+      if (send.state === 'pending') {
+        effects.push(Object.freeze({
+          kind: 'send_question',
+          question_id: question.question_id,
+          action_id: send.action_id,
+          message_id: question.layers.message.message_id,
+        }));
+      }
+    } else if (knownObserved && messageState !== null && send.state !== 'completed' && send.state !== 'outcome_unknown') {
+      setAction(send, 'completed');
+    } else if (knownObserved && messageState !== null && send.state === 'outcome_unknown') {
+      const evidence = observation.action_evidence[send.action_id];
+      if (evidence?.result === 'completed') setAction(send, 'completed');
+    } else if (messageStatus === 'unknown' && send.state === 'pending'
+      && observation.action_evidence[send.action_id]?.result === 'not_run') {
+      effects.push(Object.freeze({
+        kind: 'send_question',
+        question_id: question.question_id,
+        action_id: send.action_id,
+        message_id: question.layers.message.message_id,
+      }));
+    }
+  }
+
+  const voidAction = findAction('void_request');
+  if (voidAction !== undefined && answered) {
+    if (knownAbsent || (knownObserved && (messageState === 'superseded' || messageState === 'processed'))) {
+      setAction(voidAction, 'completed');
+    } else if (knownObserved || (messageStatus === 'unknown' && observation.action_evidence[voidAction.action_id]?.result === 'not_run')) {
+      if (voidAction.state === 'completed') setAction(voidAction, 'pending');
+      if (voidAction.state === 'pending') {
+        effects.push(Object.freeze({
+          kind: 'void_request',
+          question_id: question.question_id,
+          action_id: voidAction.action_id,
+          message_id: question.layers.message.message_id,
+        }));
+      }
+    }
+  }
+
+  if (
+    !answered
+    && observation.message.status === 'observed'
+    && observation.message.state === 'queued'
+    && observation.wake.status === 'observed'
+    && observation.wake.state !== 'sent'
+  ) {
+    effects.push(Object.freeze({
+      kind: 'recheck_wake',
+      question_id: question.question_id,
+      wake_id: question.layers.wake.wake_id,
+    }));
+  }
+
+  let message = question.layers.message;
+  if (observation.message.status === 'observed') {
+    message = Object.freeze({ ...message, state: observation.message.state });
+    if (observation.message.state === 'superseded') {
+      for (const action of actions) {
+        if (action.kind === 'void_request') setAction(action, 'completed');
+      }
+    }
+  }
+  const wake = observation.wake.status === 'observed'
+    ? Object.freeze({ ...question.layers.wake, state: observation.wake.state })
+    : question.layers.wake;
+  return Object.freeze({
+    question: Object.freeze({
+      ...question,
+      layers: Object.freeze({
+        message,
+        wake,
+        actions: Object.freeze(actions.map(action => Object.freeze({
+          action_id: action.action_id,
+          kind: action.kind,
+          state: action.state,
+        }))),
+      }),
+    }),
+    effects: Object.freeze(effects),
+  });
+}
+
+/** Plain-text mailbox body that points at the durable question and carries its card data. */
+export function renderAskQuestionMailBody(question: AskQuestionV1, card: QuestionCardV1 = questionCard(question)): string {
+  const choices = card.choices.length === 0
+    ? '(no card choices; answer in the worker pane)'
+    : card.choices.map(choice => `- ${choice.id}: ${choice.label}`).join('\n');
+  const issueLine = question.issue === null ? '' : `\nIssue: #${question.issue}`;
+  return [
+    `Open question: ${question.question}`,
+    `Question ID: ${question.question_id}`,
+    `Boundary: ${question.boundary}${issueLine}`,
+    'Choices:',
+    choices,
+    `Card: ${JSON.stringify(card)}`,
+  ].join('\n');
+}
