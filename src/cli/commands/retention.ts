@@ -51,6 +51,7 @@ export function retentionRoots(config: RetentionConfig, ports: RetentionPorts): 
     { path: '~/.repo-harness/upgrade-cleanup.log.jsonl', rule: 'rotate', detail: `upgrade keeps the newest ${UPGRADE_AUDIT_MAX_RECORDS} records` },
     { path: TASK_SESSIONS_PATH, rule: 'keep', detail: 'kept: a closed.json tombstone blocks a session restart' },
     { path: '.ai/harness/runs/task-workspaces', rule: 'keep', detail: 'kept: a closed.json tombstone blocks a workspace restart' },
+    { path: '{common}/repo-harness/task-inbox/v2', rule: 'keep', detail: 'Historical task inbox; no active authority reader.' },
     { path: '{common}/repo-harness/feedback/v1', rule: 'keep', detail: noRule },
     { path: '{common}/repo-harness/integration/v1', rule: 'keep', detail: 'Historical integration evidence; no active authority reader.' },
     { path: '{common}/repo-harness/integration/v2', rule: 'keep', detail: 'Historical integration evidence; no active authority reader.' },

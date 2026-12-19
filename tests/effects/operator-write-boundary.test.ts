@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../src/core/operator/architecture-map';
-import { executionChildEnvironment } from '../../src/effects/operator/supervised-read-process';
+import { executionChildEnvironment } from '../../src/effects/git/execution-child-environment';
 import {
   OPERATOR_API_PATH_PREFIX,
   OPERATOR_ARCHITECTURE_MODULES_ROUTE,

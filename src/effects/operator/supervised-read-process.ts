@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { fileURLToPath } from 'node:url';
 import { sha256Hex } from '../../core/evidence/sha256';
-import { withoutRepositorySelectingGitEnv } from '../git/runner';
+import { OPERATOR_READ_ONLY_GIT_ENVIRONMENT } from '../git/execution-child-environment';
 import { spawnRegisteredProcessGroup } from '../process-group-registry';
 import { terminateProcessGroup, type ProcessGroupTermination } from '../process-group-termination';
 import { jsonHeaders, sendJson } from './http-helpers';
@@ -10,15 +10,6 @@ import type { OperatorServerOptions } from './server';
 
 const OPERATOR_WORKER_CLEANUP_GRACE_MS = 500;
 const OPERATOR_JOB_CONTROLLER_ACK_TIMEOUT_MS = 5_000;
-
-// Observation children are read-only. Git must not fetch promised objects,
-// take optional locks or prompt. Apply these last so caller values cannot reopen them.
-export const OPERATOR_READ_ONLY_GIT_ENVIRONMENT = { GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' } as const;
-
-/** Each registered repository must resolve from its own path, whatever git variables the server has. */
-export function executionChildEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return withoutRepositorySelectingGitEnv({ ...env, ...OPERATOR_READ_ONLY_GIT_ENVIRONMENT });
-}
 
 export function repositoryWorkerEnvironment(env: NodeJS.ProcessEnv | undefined): Record<string, string> | undefined {
   if (env === undefined) return undefined;

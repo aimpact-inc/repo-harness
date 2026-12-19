@@ -12,7 +12,7 @@ import { gitExecFile, withoutRepositorySelectingGitEnv } from '../git/runner';
 import { spawnRegisteredProcessGroup } from '../process-group-registry';
 import { terminateProcessGroup } from '../process-group-termination';
 import type { BoardWorkerAnswer, BoardWorkerQuery, GitHubRateLimit } from './board-observer-worker';
-import { executionChildEnvironment } from './supervised-read-process';
+import { executionChildEnvironment } from '../git/execution-child-environment';
 import { readRepoHarnessRegistryStrictSnapshot } from '../repo-registry';
 import { boardSeatTerminals } from '../terminal/herdr-board-ports';
 import { hcEvents, hcListAsync, HerdrCoreError, type HcEventStream, type HcListTerminal, type HcStreamItem } from '../terminal/herdr-core';

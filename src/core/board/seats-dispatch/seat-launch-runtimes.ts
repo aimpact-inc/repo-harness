@@ -11,8 +11,8 @@ type RuntimeLaunch = Pick<SeatLaunchV1, 'argv' | 'brief' | 'limits'>;
 const CLAUDE_DISABLE_ADVISOR_ENV = 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL';
 
 /**
- * Pinned `@botiverse/oar@0.140.0` exports no auto-update constant. An inherited `false` re-enables agy's detached
- * `--bg-updater` child, which then races the seat launch, so every native agy launch and probe sets it itself (#3705).
+ * An inherited `false` re-enables agy's detached `--bg-updater` child, which then races the seat launch, so every
+ * native agy launch and probe sets it itself (#3705).
  */
 export const AGY_DISABLE_AUTO_UPDATE_ENV = 'AGY_CLI_DISABLE_AUTO_UPDATE';
 
