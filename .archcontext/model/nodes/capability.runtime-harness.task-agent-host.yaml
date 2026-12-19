@@ -18,6 +18,39 @@ source:
   exclude:
     - "assets/herdr/github-events/bot-event.mjs"
     - "assets/herdr/github-events/bot-event.d.mts"
+  entrypoints:
+    - id: "entrypoint.task-agent-host.notify-install"
+      path: "src/cli/commands/herdr-actions.ts"
+      symbols:
+        - name: "startRelay"
+          sinks:
+            - id: "sink.task-agent-host.relay-start"
+              path: "src/effects/terminal/herdr-core.ts"
+              symbol: "hcRun"
+            - id: "sink.task-agent-host.install-record"
+              path: "src/effects/terminal/herdr-notify-install.ts"
+              symbol: "writeNotifyInstallRecord"
+    - id: "entrypoint.task-agent-host.notify-relay"
+      path: "src/effects/terminal/notify-relay.ts"
+      symbols:
+        - name: "runNotifyRelay"
+          sinks:
+            - id: "sink.task-agent-host.create-relay"
+              path: "src/effects/terminal/notify-relay.ts"
+              symbol: "createNotifyRelay"
+        - name: "createNotifyRelay"
+          sinks:
+            - id: "sink.task-agent-host.deliver-event"
+              path: "src/effects/terminal/notify-relay.ts"
+              symbol: "sendTargetBodies"
+    - id: "entrypoint.task-agent-host.notify-relay-cli"
+      path: "src/cli/commands/herdr-actions.ts"
+      symbols:
+        - name: "relayNotify"
+          sinks:
+            - id: "sink.task-agent-host.run-relay"
+              path: "src/effects/terminal/notify-relay.ts"
+              symbol: "runNotifyRelay"
 extensions:
   harnessTier: "plugin"
   harnessContract: "Review"
