@@ -40,7 +40,7 @@ This table is the one route inventory. It lists the 9 entries of `ROUTES` in `sr
 | `PreToolUse.bash` | `Bash` (Antigravity: `run_command`) | Claude, Pi, Antigravity | `bash-mutation-guard` | Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root). |
 | `PreToolUse.question` | `AskUserQuestion` (Pi: `ask_user_question`, Antigravity: `ask_question`) | Claude, Pi, Antigravity | `question-guard` | Deny blocking question modals (`AskUserQuestion`, `ask_user_question`, `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices. |
 | `PreToolUse.seat-tools` | `^(?:invoke_subagent\|define_subagent\|manage_subagents\|send_message\|run_workflow\|swarm\|schedule)$` | Antigravity | `antigravity-seat-tools` | Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on advisor, orchestrator, and non-light worker seats, and deny all other matched delegation and `schedule` tools. |
-| `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `noop` | No work. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
+| `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Prepend the new mailbox message delta for this seat with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane and recover the asking seat unfinished questions, and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
 | `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Publish the evidence checkpoint, request a seat handoff reset when a reset seat reaches the transcript size bound, and report protected path changes. |
 <!-- hook-routes:table:end -->
@@ -123,7 +123,7 @@ sweep. It writes no run identity and never spawns a process (no detached
 The hook identity is the payload `session_id`, `run_id` and `turn_id`. A missing
 value stays null. No hook mints or stores an id.
 
-`UserPromptSubmit.inbox` runs `noop` and emits no output. `PreToolUse.edit`
+`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it also settles an id-addressed owner answer in the worker or orchestrator pane and recovers the asking seat's unfinished questions (see [Worker question answers](#worker-question-answers)), and keeps the Antigravity soft-watermark Stop advisory in the same output. `PreToolUse.edit`
 blocks invalid edit targets and enforces seat edit scope. `PreToolUse.bash`
 blocks credential reads and known protected write targets. `PreToolUse.question`
 denies blocking question modals (`AskUserQuestion`, `ask_user_question`,
@@ -132,20 +132,27 @@ denies blocking question modals (`AskUserQuestion`, `ask_user_question`,
 tools in seat sessions. No policy mode changes them. Stop never spawns an LLM
 or a long-running worker.
 
-## Host and Adoption Operations
+### Worker question answers
 
-`rh init` writes the workflow contract. It does not install user-level adapters;
-`rh install` and `rh update` own them.
-It does not copy the operator library into consumer repositories.
-It removes retired generated hook entry scripts by exact manifest ownership and
-does not create a repo-local dispatcher. Project-level `.claude/settings.json`
-and `.codex/hooks.json` are user-owned legacy inputs and should be reviewed
-manually during migration rather than treated as runtime authority.
-
-If an adapter is missing, inspect `rh install --state`, refresh the
-recorded host profile, and trust the Codex settings entry. Do not edit generated
-adapter commands by hand. The route registry and the adapter manifest must agree
-on the route tuple; a mismatch is a fail-closed installation error.
+`UserPromptSubmit.inbox` answers an open question in the worker or orchestrator
+pane before it runs question recovery. Every answer starts with the short
+question id that `rh ask` prints, on every host, for example `q-ab12c ship it`.
+Any other prompt settles nothing; with an open question the hook adds one
+context line that lists the open ids. An `<hc ...>` envelope, an `<fb-inbox ...>`
+block, `[rh-wake]` text, notices and slash commands do not start with an id and
+never answer a question. A question belongs to the asking seat's repository and
+mailbox thread; a restarted seat on that thread still owns it, and another
+worker pane does not touch it. A worker pane settles only an `ordinary`
+question; `i1`, `i2`, `wider_scope`, `release` and `deployment` questions stay
+open there and point to the orchestrator pane. In the orchestrator pane the
+same id form settles any open question of that repository, and the context line
+gives the answer and the worker thread to mail it to. A card answers only an
+`ordinary` question. After the answer step, the route recovers the asking
+seat's unfinished questions only, so a prompt without unfinished questions makes
+no extra mailbox request or store write. A failure adds one line with its error
+code to the context and never blocks the prompt. An Antigravity pane cannot
+answer because its `PreInvocation` payload has no prompt text; the owner answers
+in the orchestrator pane on Claude, Codex or Pi, or on an ordinary card.
 
 ### Claude status line and quota capture
 
@@ -374,7 +381,7 @@ ids that the caller declared.
 `SessionStart.default` calls `collectArchitectureNotice(..., 'session-start')`,
 on every host (`Claude`, `Codex`, `Pi`, `Antigravity`). It reuses Effective State
 `capability_ownership` when state resolution succeeds. `Stop.default` and
-`UserPromptSubmit.inbox` (`noop`) make no ownership lookup, checkpoint call, or
+`UserPromptSubmit.inbox` (`inbox`) make no ownership lookup, checkpoint call, or
 architecture notice.
 
 Notice queries use the hook environment. Automatic `checkpoint` and `prepare`
@@ -459,7 +466,7 @@ the repository's `.git/info/exclude`.
 | --- | --- | --- |
 | `SessionStart.default` | Claude, Codex, Pi, Antigravity | Runs `collectArchitectureNotice(..., 'session-start')` once per session using Effective State ownership; emits `[ArchitectureDebt]`, `[Archimap]`, or status notices under the 800-byte notice cap and 1,500-token session budget, including worker sessions |
 | `PreToolUse.edit` | Claude, Codex | Emits `[CapabilityOwner]` on allowed edits; makes no debt or checkpoint call |
-| `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `noop`; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
+| `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `inbox`; injects mailbox message lines, settles an id-addressed owner answer in the worker or orchestrator pane, recovers the asking seat's unfinished questions, and carries the Antigravity soft-watermark advisory; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
 | `Stop.default` | Claude, Codex, Pi, Antigravity | Makes no ownership lookup, checkpoint, or architecture notice call |
 
 Claude receives one human `systemMessage` from the same `SessionStart` notice:

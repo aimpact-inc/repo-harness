@@ -131,6 +131,7 @@ export function renderCardText(card: CardV1): string {
         `Question: ${card.question}`,
         `Boundary: ${card.boundary}`,
         `Choices: ${choices}`,
+        ...(card.status === 'open' ? [`Answer line: ${card.question_id} <answer>`] : []),
         `Status: ${card.status}`,
         `Answerable by card: ${card.answerable_by_card ? 'yes' : 'no'}`,
         `Selected choice: ${card.selected_choice_id ?? '(none)'}`,

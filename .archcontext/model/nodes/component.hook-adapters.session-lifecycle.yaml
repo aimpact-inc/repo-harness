@@ -9,7 +9,7 @@ summary: "Typed handlers for session context, the architecture notice point, Sto
 responsibilities:
   - Build SessionStart sections from Effective State and the session providers.
   - Publish the evidence checkpoint and render handoff and resume at Stop, including the _ops and _ref manifest notice.
-  - Keep host rendering separate and preserve the installed UserPromptSubmit inbox tuple.
+  - Inject the new mailbox message delta with a cursor, settle an id-addressed owner answer in the worker or orchestrator pane and recover the asking seat's unfinished questions, and keep the Antigravity soft-watermark advisory in the UserPromptSubmit inbox output while preserving the installed tuple.
   - Record native subagent starts and stamp the return-channel contract and standing orders onto subagent prompts.
   - "Collect the architecture notice through the notice port at SessionStart, Claude Stop and Codex or Pi UserPromptSubmit."
 source:
@@ -18,6 +18,8 @@ source:
     - src/cli/hook/return-channel.ts
     - src/cli/hook/session-context.ts
     - src/cli/hook/standing-orders-context.ts
+    - src/cli/hook/mailbox-format.ts
+    - src/cli/hook/mailbox-inbox.ts
     - src/cli/hook/state-snapshot.ts
     - src/cli/hook/stop-handler.ts
     - src/cli/hook/subagent-context.ts

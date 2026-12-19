@@ -121,6 +121,8 @@ export interface SeatSandboxProfileV1 {
   readonly piCredentials?: PiSeatCredentialPaths;
   /** Repo-harness notify secret env files denied for `file-read-data` / masked on Linux. */
   readonly deniedNotifyEnvFiles: readonly string[];
+  /** Supervisor mailbox directory: only the bound socket is reachable, never its key or database. */
+  readonly mailboxDirectory: string;
   /** Keychain directories/files denied on macOS (empty for user Keychains per A1; System.keychain stays denied). */
   readonly deniedKeychainDirs: readonly string[];
   readonly deniedKeychainFiles: readonly string[];
@@ -517,6 +519,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   );
 
   const deniedNotifyEnvFiles = Object.freeze([`${repoHarnessHomeDir}/herdr/notify.env`]);
+  const mailboxDirectory = `${repoHarnessHomeDir}/mailbox`;
   const maskedReadFiles = dedupe(discoveredMaskedFiles.filter(path => !allowedAuthSet.has(path)));
   const sshDir = joinHome(homeDir, '.ssh');
   const sshPublicKeys = dedupe(discoveredSshPublicKeys.filter(path => isUnderOrEqual(path, sshDir)));
@@ -545,6 +548,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     deniedAuthFiles,
     ...(bearerDirectory === undefined ? {} : { piCredentials: { bearerDirectory, nativeAuthFiles } }),
     deniedNotifyEnvFiles,
+    mailboxDirectory,
     deniedKeychainDirs: Object.freeze([]),
     deniedKeychainFiles: Object.freeze(['/Library/Keychains/System.keychain']),
     maskedReadFiles,
@@ -637,6 +641,7 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     ...allHostAuthLiterals.map(file => `(literal ${sbplString(file)})`),
     ...(profile.piCredentials?.nativeAuthFiles ?? []).map(file => `(literal ${sbplString(file)})`),
     ...profile.deniedNotifyEnvFiles.map(file => `(literal ${sbplString(file)})`),
+    `(subpath ${sbplString(profile.mailboxDirectory)})`,
     ...profile.deniedKeychainDirs.map(dir => `(subpath ${sbplString(dir)})`),
     ...profile.deniedKeychainFiles.map(file => `(literal ${sbplString(file)})`),
   ];
@@ -647,6 +652,7 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     '(regex #"/\\.[Ee][Nn][Vv]\\.[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee]$")',
     '(regex #"/\\.[Ss][Ss][Hh]/[Ii][Dd]_[^/]+\\.[Pp][Uu][Bb]$")',
     ...profile.allowedAuthFiles.map(file => `(literal ${sbplString(file)})`),
+    ...profile.runtimeSocketPaths.map(sock => `(literal ${sbplString(sock)})`),
     ...(profile.piCredentials === undefined ? [] : [`(literal ${sbplString(`${profile.piCredentials.bearerDirectory}/${PI_SEAT_BEARER_FILE}`)})`]),
   ];
 
@@ -830,6 +836,7 @@ export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandloc
       ...profile.deniedAuthFiles,
       ...(profile.piCredentials?.nativeAuthFiles ?? []),
       ...profile.deniedNotifyEnvFiles,
+      profile.mailboxDirectory,
       ...profile.maskedReadFiles,
     ]),
     allowedAuthPaths: profile.allowedAuthFiles,

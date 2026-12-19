@@ -21,6 +21,7 @@ export type AskQuestionErrorCode =
   | 'ask_question_invalid'
   | 'ask_card_out_of_scope'
   | 'ask_card_choice_invalid'
+  | 'ask_orchestrator_pane_required'
   | 'ask_store_invalid'
   | 'ask_store_failed'
   | 'ask_mailbox_failed';
@@ -66,6 +67,7 @@ export interface AskQuestionV1 {
   readonly kind: typeof ASK_QUESTION_KIND;
   readonly question_id: string;
   readonly repository_id: string;
+  readonly thread_id: string;
   readonly issue: number | null;
   readonly question: string;
   readonly boundary: QuestionBoundaryV1;
@@ -101,6 +103,7 @@ export interface QuestionCardV1 {
 export interface CreateAskQuestionInputV1 {
   readonly question_id: string;
   readonly repository_id: string;
+  readonly thread_id: string;
   readonly issue: number | null;
   readonly question: string;
   readonly boundary: QuestionBoundaryV1;
@@ -150,6 +153,7 @@ function assertChoiceLimit(choices: readonly QuestionChoiceV1[]): void {
 export function createAskQuestion(input: CreateAskQuestionInputV1): AskQuestionV1 {
   const questionId = requireIdentifier(input.question_id, 'question_id');
   const repositoryId = requireText(input.repository_id, 'repository_id');
+  const threadId = requireText(input.thread_id, 'thread_id');
   const question = requireText(input.question, 'question');
   if (!isQuestionBoundary(input.boundary)) throw new AskQuestionError('ask_question_invalid', 'boundary is not recognized');
   if (input.issue !== null && (!Number.isSafeInteger(input.issue) || input.issue < 1)) {
@@ -161,6 +165,7 @@ export function createAskQuestion(input: CreateAskQuestionInputV1): AskQuestionV
     kind: ASK_QUESTION_KIND,
     question_id: questionId,
     repository_id: repositoryId,
+    thread_id: threadId,
     issue: input.issue,
     question,
     boundary: input.boundary,
@@ -225,7 +230,12 @@ function answeredQuestion(
   });
 }
 
-/** The owner's line in the worker pane answers any open question. */
+/** Only an ordinary question settles in a worker pane; owner-only boundaries use the orchestrator pane. */
+export function workerPaneMayAnswer(question: AskQuestionV1): boolean {
+  return question.boundary === 'ordinary';
+}
+
+/** The owner's line in the answering pane records the first answer. */
 export function answerQuestionInPane(
   question: AskQuestionV1,
   input: { readonly answer: string; readonly answered_at: string },

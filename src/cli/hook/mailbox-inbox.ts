@@ -1,0 +1,186 @@
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { AskQuestionError, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
+import { isWorkerSeat } from '../../core/board/seats-settings';
+import { mailboxClientRequest } from '../../effects/board/mailbox-client';
+import { answerAskQuestionInPane, mailboxClientAskQuestionPort, readAskQuestionStore, recoverAskQuestions } from '../../effects/board/attention-inbox/ask-question';
+import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
+import { formatMailboxInboxDelta, type MailboxMessageView } from './mailbox-format';
+import { consumeAntigravitySoftWarnAdvisory } from './stop-handler';
+
+interface InboxCursorFile { readonly cursor?: unknown }
+
+function cursorDirectory(env: NodeJS.ProcessEnv): string {
+  return join(env.TMPDIR && env.TMPDIR.length > 0 ? env.TMPDIR : tmpdir(), 'repo-harness-mailbox-inbox');
+}
+
+function cursorPath(context: HookHandlerContext): string {
+  const seat = context.env.REPO_HARNESS_SEAT ?? '';
+  const repository = context.env.REPO_HARNESS_SEAT_REPOSITORY ?? '';
+  const scope = createHash('sha256')
+    .update(`${context.identity.host}\0${context.identity.sessionId ?? ''}\0${context.repoRoot}\0${seat}\0${repository}`)
+    .digest('hex')
+    .slice(0, 40);
+  return join(cursorDirectory(context.env), `${scope}.json`);
+}
+
+function readCursor(path: string): number {
+  try {
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink() || !stat.isFile()) return 0;
+    const parsed = JSON.parse(readFileSync(path, 'utf8')) as InboxCursorFile;
+    return typeof parsed.cursor === 'number' && Number.isSafeInteger(parsed.cursor) && parsed.cursor >= 0 ? parsed.cursor : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writeCursor(path: string, cursor: number): void {
+  const temporary = `${path}.${process.pid}.tmp`;
+  try {
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(temporary, `${JSON.stringify({ cursor })}\n`, { mode: 0o600 });
+    renameSync(temporary, path);
+  } catch {
+    try { unlinkSync(temporary); } catch {}
+  }
+}
+
+function listResult(value: unknown): { messages: readonly MailboxMessageView[]; cursor: number } | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.messages)) return null;
+  const messages = record.messages.filter((entry): entry is MailboxMessageView =>
+    entry !== null && typeof entry === 'object' && !Array.isArray(entry)
+    && typeof (entry as MailboxMessageView).message_id === 'string'
+    && typeof (entry as MailboxMessageView).body === 'string'
+    && typeof (entry as MailboxMessageView).purpose === 'string'
+    && typeof (entry as MailboxMessageView).state === 'string');
+  const cursor = typeof record.cursor === 'number' && Number.isSafeInteger(record.cursor) && record.cursor >= 0
+    ? record.cursor
+    : 0;
+  return { messages, cursor };
+}
+
+/** Read the queued delta after the persisted cursor and advance it once delivered. */
+export function mailboxInboxAdditionalContext(context: HookHandlerContext): string | null {
+  const key = context.env[SEAT_MAILBOX_KEY_ENV];
+  if (typeof key !== 'string' || key.length === 0) return null;
+  const path = cursorPath(context);
+  const cursor = readCursor(path);
+  const response = mailboxClientRequest(context.env, key, { op: 'list_messages', state: 'queued', cursor });
+  if (!response.ok) return null;
+  const parsed = listResult(response.result);
+  if (parsed === null) return null;
+  if (parsed.messages.length > 0) {
+    const next = parsed.cursor >= cursor ? parsed.cursor : cursor;
+    writeCursor(path, next);
+    return formatMailboxInboxDelta(parsed.messages);
+  }
+  if (parsed.cursor > cursor) writeCursor(path, parsed.cursor);
+  return null;
+}
+
+function questionErrorCode(error: unknown): string {
+  if (error instanceof AskQuestionError) return error.code;
+  if (error !== null && typeof error === 'object' && 'code' in error) {
+    const code = (error as { readonly code?: unknown }).code;
+    if (typeof code === 'string' && code.length > 0) return code;
+  }
+  return 'ask_question_hook_failed';
+}
+
+function unfinishedQuestion(question: AskQuestionV1): boolean {
+  return question.state === 'open' || question.layers.actions.some(action => action.state !== 'completed');
+}
+
+function openQuestionIdsLine(open: readonly AskQuestionV1[]): string {
+  const ids = open.map(question => question.question_id).join(', ');
+  return `Open questions for this seat: ${ids}. Answer with the question id first, for example "${open[0]?.question_id ?? 'q-...'} <answer>".`;
+}
+
+function seatQuestionContext(context: HookHandlerContext): string | null {
+  const env = context.env;
+  const seat = env[SEAT_ENV];
+  const role: 'worker' | 'orchestrator' | null = typeof seat === 'string' && isWorkerSeat(seat)
+    ? 'worker'
+    : seat === 'orchestrator' ? 'orchestrator' : null;
+  if (role === null) return null;
+  const repository = env[SEAT_REPOSITORY_ENV];
+  if (typeof repository !== 'string' || repository.length === 0) return null;
+  const questions = (): AskQuestionV1[] => readAskQuestionStore(env).store.questions
+    .filter(question => question.repository_id === repository);
+  try {
+    if (!questions().some(unfinishedQuestion)) return null;
+    const mailbox = mailboxClientAskQuestionPort(env);
+    const caller = mailbox.callerThread();
+    if (caller.status !== 'ok') throw new AskQuestionError('ask_mailbox_failed', `question thread unavailable: ${caller.error}`);
+    const scope = role === 'orchestrator'
+      ? questions()
+      : questions().filter(question => question.thread_id === caller.thread_id);
+    if (scope.length === 0) return null;
+    const open = scope.filter(question => question.state === 'open');
+    let line: string | null = null;
+    if (open.length > 0) {
+      const text = typeof context.payload.prompt === 'string' ? context.payload.prompt.trim() : '';
+      const match = /^(\S+)\s+([\s\S]+)$/u.exec(text);
+      const addressed = match === null ? undefined : open.find(question => question.question_id === match[1]);
+      if (addressed === undefined) {
+        line = openQuestionIdsLine(open);
+      } else {
+        try {
+          const outcome = answerAskQuestionInPane({
+            question_id: addressed.question_id,
+            answer: match![2]!.trim(),
+            seat_role: role,
+            thread_id: caller.thread_id,
+            env,
+            mailbox,
+            now: () => context.now.toISOString(),
+          });
+          if (role === 'orchestrator') {
+            line = `repo-harness: question ${addressed.question_id} answered: ${outcome.question.answer?.value ?? ''}. Mail the answer to thread ${addressed.thread_id}.`;
+          } else if (!outcome.voided && outcome.question.void_refusal !== null) {
+            line = `repo-harness: question ${addressed.question_id} answered; mailbox request void refused: ${outcome.question.void_refusal}`;
+          }
+        } catch (error) {
+          if (error instanceof AskQuestionError && error.code === 'ask_orchestrator_pane_required') {
+            line = `repo-harness: question ${addressed.question_id} needs the owner answer in the orchestrator pane.`;
+          } else {
+            throw error;
+          }
+        }
+      }
+    }
+    if (role === 'worker') {
+      const unfinished = questions()
+        .filter(question => question.thread_id === caller.thread_id && unfinishedQuestion(question))
+        .map(question => question.question_id);
+      if (unfinished.length > 0) recoverAskQuestions({ env, mailbox, question_ids: unfinished });
+    }
+    return line;
+  } catch (error) {
+    return `repo-harness: question step failed: ${questionErrorCode(error)}`;
+  }
+}
+
+/**
+ * UserPromptSubmit.inbox route: prepend the new-message delta, settle an owner
+ * answer for a worker seat's open question, recover unfinished questions, and
+ * keep the Antigravity soft-watermark Stop advisory in the same output.
+ */
+export function runMailboxInbox(context: HookHandlerContext): HookHandlerResult {
+  const sections: string[] = [];
+  const mailbox = mailboxInboxAdditionalContext(context);
+  if (mailbox !== null) sections.push(mailbox);
+  const advisory = consumeAntigravitySoftWarnAdvisory(context);
+  if (advisory.additionalContext !== undefined && advisory.additionalContext.length > 0) {
+    sections.push(advisory.additionalContext);
+  }
+  const question = seatQuestionContext(context);
+  if (question !== null) sections.push(question);
+  return sections.length === 0 ? { exitCode: 0 } : { exitCode: 0, additionalContext: sections.join('\n\n') };
+}

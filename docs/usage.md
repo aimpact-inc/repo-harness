@@ -15,6 +15,7 @@ review, hooks, the operator console, MCP, skills and maintainer notes.
 - [Hooks](#hooks)
 - [Local operator console](#local-operator-console)
 - [MCP connector](#mcp-connector)
+- [Seat mailbox](#seat-mailbox)
 - [Reviewing work](#reviewing-work)
 - [Skills](#skills)
 - [Maintainer reference](#maintainer-reference)
@@ -240,10 +241,28 @@ rh ask "Ship with the guard?" --boundary ordinary --choice yes=Yes --choice no=N
 `rh ask` records an open question, mails the orchestrator on the fixed
 orchestrator thread, and tells the worker to end its turn. `--boundary` is
 required: use `ordinary` for choices inside the issue boundary, or `i1`, `i2`,
-`wider_scope`, `release` or `deployment` for owner-only questions. The owner
-answers in the worker pane; a card answer accepts only an `ordinary` choice and
-refuses other questions with `ask_card_out_of_scope`. Open questions live under
-`~/.repo-harness/board/` and survive mailbox cleanup and restart.
+`wider_scope`, `release` or `deployment` for owner-only questions. Open
+questions live under `~/.repo-harness/board/` and survive mailbox cleanup and
+restart.
+
+The owner answers in the answering pane through the `UserPromptSubmit.inbox`
+hook. Every answer starts with the short question id that `rh ask` prints, on
+every host, for example `q-ab12c ship it`. Any other prompt settles nothing;
+with an open question the hook adds one context line that lists the open ids.
+Envelopes, wake text, notices and commands do not start with the id, so they
+never answer a question. A question belongs to the asking seat's repository and
+mailbox thread; a restarted seat on that thread still owns it, and another
+worker pane does not touch it. A worker pane settles only an `ordinary`
+question; `i1`, `i2`, `wider_scope`, `release` and `deployment` questions stay
+open there and point to the orchestrator pane. In the orchestrator pane the
+same id form settles any open question of that repository, and the context line
+gives the answer and the worker thread to mail it to. A card answer accepts only
+an `ordinary` choice and refuses other questions with `ask_card_out_of_scope`.
+The same route recovers the asking seat's unfinished questions after a restart
+without adding work for a prompt with no unfinished question. An Antigravity pane
+cannot answer because its `PreInvocation` hook payload has no prompt text; the
+owner answers in the orchestrator pane on Claude, Codex or Pi, or on an ordinary
+card.
 
 ### Pages
 
@@ -459,6 +478,22 @@ Without the plugin, each command exits 1 and prints this repair.
 
 General repo reader/writer tools, snapshot and index consistency, and server profiles:
 [`general-repo-mcp.md`](reference-configs/general-repo-mcp.md).
+
+## Seat mailbox
+
+Seat processes read, send and acknowledge Supervisor mailbox messages through
+`rh mail`. The binding key arrives in the process environment.
+
+```bash
+rh mail read --state queued --json
+rh mail send --repository-id <id> --thread-id <thread> --role worker --purpose coordinate --body "Update" --message-id <id>
+rh mail ack <message-id>
+rh mail mcp
+```
+
+`rh mail send` and the `mail_send` MCP tool use the single orchestrator thread
+when the recipient role is `orchestrator`; they refuse a supplied thread for
+that role. The MCP server exposes `mail_read`, `mail_send` and `mail_ack`.
 
 ## Reviewing work
 

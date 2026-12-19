@@ -82,6 +82,7 @@ function sampleCards(): readonly CardV1[] {
   const question = createAskQuestion({
     question_id: 'q-card-format',
     repository_id: '42',
+    thread_id: 'issue:4360',
     issue: 4360,
     question: 'Proceed with the page?',
     boundary: 'ordinary',
@@ -155,6 +156,7 @@ describe('card data format', () => {
     const question = createAskQuestion({
       question_id: 'q-member',
       repository_id: '42',
+      thread_id: 'issue:4360',
       issue: 4360,
       question: 'Ship this?',
       boundary: 'ordinary',

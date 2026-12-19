@@ -1,7 +1,8 @@
 import { buildSessionStartSections, EDIT_GUARD_SCOPE_SECTION } from './session-context';
 import { runMutationGuard } from './mutation-guard';
 import { runBashMutationGuard } from './mutation-bash';
-import { consumeAntigravitySoftWarnAdvisory, runStopHandler } from './stop-handler';
+import { runMailboxInbox } from './mailbox-inbox';
+import { runStopHandler } from './stop-handler';
 import { HOST_ADAPTERS } from './host-adapter';
 import { runReturnChannel } from './return-channel';
 import { runQuestionGuard } from './question-guard';
@@ -188,8 +189,8 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
     }),
   },
   // The inbox route stays installed: removing it changes the Codex adapter entry order, which asks for trust again.
-  // Claude/Codex/Pi do no work here; Antigravity PreInvocation delivers any pending soft-watermark Stop advisory once.
-  noop: { id: 'noop', run: (context: HookHandlerContext) => consumeAntigravitySoftWarnAdvisory(context) },
+  // It injects the new mailbox message delta with a cursor and delivers any pending Antigravity soft-watermark Stop advisory once.
+  inbox: { id: 'inbox', run: runMailboxInbox },
   stop: {
     id: 'stop',
     run: (context: HookHandlerContext) => textResult(runStopHandler({
