@@ -16,9 +16,10 @@ import { decodeSeatOverridesResponse } from '../../src/core/board/seats-dispatch
 import { decodeSeatsConfig, decodeSeatsSettings, DEFAULT_SEATS_CONFIG, MODEL_FAMILY_LABELS, NATIVE_SEATS_PRESET, ROUTING_CLASSES, SEAT_IDS, WORKER_SEAT_IDS, neonDeepSeatStarter, type SeatRoutingV1 } from '../../src/core/board/seats-settings';
 import { SEAT_POOL_STALE_MS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { readSeatOverridesSettings, readSeatsSettings, seatsSettingsWriteRoute, SEATS_CONFIGURATION_FAILURES } from '../../src/effects/operator/seats-settings-route';
-import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, resolveAgyInstallation, revokeSeatOverride } from '../../src/effects/board/seats-dispatch/seats-configuration';
+import { applySeatsSettings, probeAgySeat, readSeatsConfiguration, revokeSeatOverride } from '../../src/effects/board/seats-dispatch/seats-configuration';
+import { readAgyInstallation } from '../../src/effects/board/host-catalog-reader';
 import { setSeat } from '../../src/cli/commands/seats';
-import { agyProbeEnv, readAgyCatalogOffThread } from '../../src/effects/board/seats-catalog';
+import { agyEnvironment, agyProbeEnv, readAgyCatalogOffThread } from '../../src/effects/board/seats-catalog';
 import { buildSeatLaunch } from '../../src/core/board/seats-dispatch/seat-launch';
 import { seatAccountQuotas, selectSeatRoute } from '../../src/core/board/seats-dispatch/seat-routing';
 import { migrateSeatsConfiguration } from '../../src/effects/board/seats-dispatch/seats-migration';
@@ -1406,9 +1407,9 @@ require('node:fs').appendFileSync(${JSON.stringify(record)}, JSON.stringify({
 }) + '\\n');
 ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 0o755 });
       const env = { HOME: dir, PATH: process.env.PATH ?? '', OAR_ANTIGRAVITY_BIN: agy, AGY_CLI_DISABLE_AUTO_UPDATE: 'false', ...shell };
-      // The worker thread, the catalog child, and OAR's own installation read each reach the same stub.
+      // The worker thread, the catalog child, and the standalone installation reader reach the same stub.
       expect((await readAgyCatalogOffThread(env)).kind).toBe('available');
-      expect((await resolveAgyInstallation(env)).kind).toBe('available');
+      expect((await readAgyInstallation({ env: agyEnvironment(env) })).kind).toBe('available');
       expect(probeAgySeat(env).kind).toBe('available');
       return readFileSync(record, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     };
@@ -1455,6 +1456,37 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
         });
       }
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test.skipIf(process.platform === 'win32').each([
+    ['1.5.19', true], ['1.5.18', false],
+  ] as const)('agy %s cleans only the conversation created by the catalog probe when supported', async (version, cleans) => {
+    const home = mkdtempSync(join(tmpdir(), 'rh-agy-probe-clean-'));
+    const log = join(home, 'calls.jsonl');
+    const agy = join(home, 'agy');
+    const probeId = '8d34d850-014a-42e3-8dbb-8390eb02e814';
+    const catalog = agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }], version)
+      .replace("'catalog-test'", JSON.stringify(probeId));
+    writeFileSync(agy, `#!${process.execPath}
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+const log = ${JSON.stringify(log)};
+const record = args => fs.appendFileSync(log, JSON.stringify(args) + '\\n');
+record(args);
+if (args[0] === 'acp') process.on('exit', () => record(['acp exited']));
+if (args[0] === 'conversations') process.exit(3);
+${catalog}`, { mode: 0o755 });
+    try {
+      const probe = await readAgyCatalogOffThread({ HOME: home, PATH: '', OAR_ANTIGRAVITY_BIN: agy });
+      expect(probe).toMatchObject({ kind: 'available', models: expect.arrayContaining([{ id: 'gemini-4-hydrogen', efforts: ['high'] }]) });
+      const calls = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
+      const closed = calls.findIndex(args => args[0] === 'acp exited');
+      expect(closed).toBeGreaterThan(0);
+      expect(calls.slice(closed + 1)).toEqual(cleans ? [['conversations', 'clean', '--yes', probeId]] : []);
+      expect(calls.slice(0, closed).map(args => args[0])).toEqual(['--help', '--version', 'acp']);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 
   test.each([

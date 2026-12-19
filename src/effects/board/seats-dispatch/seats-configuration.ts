@@ -43,10 +43,11 @@ import { HerdrCoreError, hcList } from '../../terminal/herdr-core';
 import { RH_LABEL } from '../../terminal/herdr-labels';
 import { EFFORT_LEVELS } from '../../terminal/task-role-profiles';
 import {
-  AGY_CATALOG_CHILD_ARG, AGY_CATALOG_CHILD_MS, CATALOG_RUNTIMES, SEAT_POOL_CHILD_MS, SEAT_POOL_MEMBER_MS,
-  agyEnvironment, agyProbeEnv, collectSeatPoolSnapshotOffThread, isAgyCatalogModel, probeSeatCatalog, projectAgyCatalog, readAgyCatalogOffThread,
+  AGY_CATALOG_CHILD_ARG, AGY_CATALOG_CHILD_MS, CATALOG_RUNTIMES, SEAT_POOL_CHILD_MS,
+  agyEnvironment, agyProbeEnv, collectSeatPoolSnapshotOffThread, isAgyCatalogModel, probeSeatCatalog, readAgyCatalogOffThread,
   type AgyProbe, type SeatPoolSnapshot,
 } from '../seats-catalog';
+import { readAgyInstallation, readNativeAgyCatalog } from '../host-catalog-reader';
 import { checkPoolDirectories, readPoolFile, seatPoolPath, storeSeatPool } from './seats-pool-store';
 import { RUNTIME_RANGES, SEAT_RANGES, changedKeys, seatRangeFor } from './seats-settings-ranges';
 
@@ -345,12 +346,6 @@ function checkSeat(id: SeatId, seat: SeatConfigV1, enabledRuntimes: readonly str
   if (role !== undefined) throw new SeatsConfigurationError('seat_fleet_not_allowed', `The ${id} seat on ${seat.runtime} cannot call the ${role} sub-agent.`);
 }
 
-/** Resolve the installation through OAR for both standalone quota reads and the seat catalog. */
-export async function resolveAgyInstallation(env: NodeJS.ProcessEnv) {
-  const { antigravityRuntime } = await import('@botiverse/oar/runtimes/antigravity');
-  return antigravityRuntime.installation({ env: agyEnvironment(env) });
-}
-
 function encodeAgyProbeRow(probe: AgyProbe) {
   return probe.kind === 'available'
     ? { kind: probe.kind, executable: probe.installation.command, version: probe.installation.version, models: probe.models }
@@ -416,26 +411,15 @@ function checkAgyEffort(id: SeatId, seat: { readonly model: string | null; reado
 }
 
 async function readAgyCatalog(): Promise<AgyProbe> {
-  const env = agyEnvironment(process.env);
-  let stage: 'unknown' | 'catalog_unknown' = 'unknown';
-  try {
-    const installed = await resolveAgyInstallation(process.env);
-    if (installed.kind === 'not_found') return { kind: 'not_installed' };
-    if (installed.kind === 'unsupported' || installed.via !== 'executable') return { kind: 'unsupported' };
-    if (installed.version === undefined || !/^\d+\.\d+\.\d+$/u.test(installed.version)
-      || Bun.semver.order(installed.version, AGY_MINIMUM_VERSION) < 0) return { kind: 'unsupported' };
-    if (!isAbsolute(installed.command)) return { kind: 'unknown' };
-    stage = 'catalog_unknown';
-    // The catalog reports sign-in directly. The auth endpoint also reads account identity.
-    const { antigravityRuntime } = await import('@botiverse/oar/runtimes/antigravity');
-    const catalog = await antigravityRuntime.listModels(installed, { env, timeoutMs: SEAT_POOL_MEMBER_MS });
-    if (catalog.kind === 'unauthenticated') return { kind: 'signed_out' };
-    if (catalog.kind !== 'ok') return { kind: 'catalog_unknown' };
-    const models = projectAgyCatalog(catalog);
-    return models.size === 0 ? { kind: 'catalog_unknown' } : { kind: 'available', installation: installed, models: [...models.values()] };
-  } catch {
-    return { kind: stage };
-  }
+  const context = { env: agyEnvironment(process.env), cwd: process.cwd() };
+  const installed = await readAgyInstallation(context);
+  if (installed.kind !== 'available') return { kind: installed.kind === 'not_found' ? 'not_installed' : installed.kind };
+  if (Bun.semver.order(installed.version, AGY_MINIMUM_VERSION) < 0) return { kind: 'unsupported' };
+  const catalog = await readNativeAgyCatalog(installed, context);
+  if (catalog.kind === 'signed_out') return { kind: 'signed_out' };
+  return catalog.kind === 'ok' && catalog.models.length > 0
+    ? { kind: 'available', installation: installed, models: catalog.models }
+    : { kind: 'catalog_unknown' };
 }
 
 function agyProbeToSeatPoolProbe(probe: AgyProbe): SeatPoolProbe {
@@ -487,7 +471,7 @@ export function collectSeatPoolSnapshot(env: NodeJS.ProcessEnv = process.env, in
   try {
     const answer = runProcess(process.execPath, [fileURLToPath(import.meta.url), ...commands, ...(includeAgy ? ['agy'] : [])], {
       cwd, timeoutMs: SEAT_POOL_CHILD_MS, processGroup: true,
-      inheritEnv: false, env: { ...env, OAR_CHILD_STDERR: 'ignore' },
+      inheritEnv: false, env,
     });
     if (answer.ok) {
       const parsed: unknown = JSON.parse(answer.stdout);

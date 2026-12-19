@@ -31,8 +31,9 @@ import {
 } from '../../core/board/seats-dispatch/quota';
 import { seatAccount, unavailableDefaultSeatReason } from '../../core/board/seats-dispatch/seat-routing';
 import { allSeatIds, getSeatConfig, seatHostId } from '../../core/board/seats-settings';
-import { SEAT_POOL_MEMBER_MS, agyEnvironment, agyProbeEnv, type AgyProbe } from './seats-catalog';
-import { readSeatsConfiguration, resolveAgyInstallation, type SeatsConfiguration } from './seats-dispatch/seats-configuration';
+import { agyEnvironment, agyProbeEnv, type AgyProbe } from './seats-catalog';
+import { readAgyInstallation, readNativeAgyCatalog } from './host-catalog-reader';
+import { readSeatsConfiguration, type SeatsConfiguration } from './seats-dispatch/seats-configuration';
 import { quotaProviderKey, readQuotaCache, reusableCachedEntry, writeQuotaCache, type CachedAccountHit } from './seats-dispatch/quota-cache';
 import { resolveWindowsLaunchTarget, resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 
@@ -163,13 +164,13 @@ async function readAgyQuota(
             break;
         }
       } else {
-        const installation = await resolveAgyInstallation(env);
+        const context = { cwd, env: agyEnvironment(env) };
+        const installation = await readAgyInstallation(context);
         if (installation.kind === 'not_found') return unknown('agy is not installed');
-        if (installation.kind !== 'available' || installation.via !== 'executable') return unknown('agy installation is unsupported');
-        // The seat catalog uses this ACP query to check sign-in without starting OAuth or reading account identity.
-        const { antigravityRuntime } = await import('@botiverse/oar/runtimes/antigravity');
-        const catalog = await antigravityRuntime.listModels(installation, { cwd, env: agyEnvironment(env), timeoutMs: SEAT_POOL_MEMBER_MS });
-        if (catalog.kind === 'unauthenticated') return unknown('agy is signed out');
+        if (installation.kind === 'unknown') return unknown('agy quota probe failed');
+        if (installation.kind !== 'available') return unknown('agy installation is unsupported');
+        const catalog = await readNativeAgyCatalog(installation, context);
+        if (catalog.kind === 'signed_out') return unknown('agy is signed out');
         if (catalog.kind !== 'ok') return unknown('agy sign-in could not be verified');
         command = installation.command;
       }
