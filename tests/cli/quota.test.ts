@@ -36,7 +36,7 @@ import {
 import { applySeatOverrides, type SeatOverridesV1 } from '../../src/core/board/seats-dispatch/seat-overrides';
 import { effectiveSeatConfig, formatSeatModes, formatSeatRoutes, rankWorkerPoolFallback, seatAccount, seatAccountQuotas, seatState, selectSeatRoute, workerQuotaEligible, type SeatAccountQuotas } from '../../src/core/board/seats-dispatch/seat-routing';
 import { modelFamily } from '../../src/core/review/model-family';
-import { AGY_HYDROGEN_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogEntry, catalogModelIds, isCatalogModelPermittedOnSeat, resolveCatalogRoute } from '../../src/core/board/model-catalog';
+import { AGY_HELIUM_VARIANTS, LOGICAL_MODEL_IDS, MODEL_CATALOG, catalogEntry, catalogModelIds, isCatalogModelPermittedOnSeat, resolveCatalogRoute } from '../../src/core/board/model-catalog';
 import { SHIPPED_MODEL_IDS } from '../../src/core/board/recommended-models';
 import { SEAT_POOL_REASONS, buildSeatPool, decodeSeatPool, emptySeatPoolProbe, seatRuntimeBlock, type SeatPoolProbe } from '../../src/core/board/seats-dispatch/seat-pool';
 import { isSeatSandboxSupportedPlatform } from '../../src/core/security/seat-sandbox';
@@ -270,15 +270,15 @@ describe('seat quota routing', () => {
   });
 
   test('model-catalog maps logical lines to Native/google-ai-ultra/Magpie routes, quota accounts, and permitted planes', () => {
-    expect(LOGICAL_MODEL_IDS).toContain('hydrogen');
-    expect(resolveCatalogRoute('hydrogen', 'native')).toEqual({ runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null });
-    expect(NATIVE_SEATS_PRESET['worker-light']?.model).toBe('gemini-4-hydrogen-high');
-    expect(AGY_HYDROGEN_VARIANTS.map(entry => entry.model)).toEqual(['low', 'medium', 'high', 'xhigh'].map(effort => `gemini-4-hydrogen-${effort}`));
-    expect(resolveCatalogRoute('hydrogen', 'google-ai-ultra')).toEqual({ runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen', effort: 'high' });
-    expect(resolveCatalogRoute('hydrogen', 'magpie')).toBeNull();
+    expect(LOGICAL_MODEL_IDS).toContain('helium');
+    expect(resolveCatalogRoute('helium', 'native')).toEqual({ runtime: 'agy', model: 'gemini-helium-xhigh', effort: null });
+    expect(NATIVE_SEATS_PRESET['worker-light']?.model).toBe('gemini-helium-xhigh');
+    expect(AGY_HELIUM_VARIANTS.map(entry => entry.model)).toEqual(['low', 'medium', 'high', 'xhigh'].map(effort => `gemini-helium-${effort}`));
+    expect(resolveCatalogRoute('helium', 'google-ai-ultra')).toEqual({ runtime: 'pi', model: 'google-ai-ultra/gemini-helium', effort: 'xhigh' });
+    expect(resolveCatalogRoute('helium', 'magpie')).toBeNull();
     expect(resolveCatalogRoute('carbon', 'google-ai-ultra')).toEqual({ runtime: 'pi', model: 'google-ai-ultra/gemini-4-carbon', effort: 'high' });
     expect(resolveCatalogRoute('neon', 'google-ai-ultra')).toEqual({ runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'xhigh' });
-    for (const noMagpie of ['opus', 'agy-opus', 'fable', 'haiku', 'carbon', 'neon', 'hydrogen'] as const) {
+    for (const noMagpie of ['opus', 'agy-opus', 'fable', 'haiku', 'carbon', 'neon', 'helium'] as const) {
       expect(resolveCatalogRoute(noMagpie, 'magpie')).toBeNull();
     }
     expect(catalogEntry('sol', 'magpie')).toEqual({ runtime: 'pi', model: 'magpie/codex/gpt-6.2-sol' });
@@ -291,13 +291,13 @@ describe('seat quota routing', () => {
       expect(catalogModelIds().has(retired)).toBe(false);
       expect(SHIPPED_MODEL_IDS.has(retired)).toBe(true);
     }
-    expect(seatAccount({ runtime: 'agy', model: 'gemini-4-hydrogen-high' })).toBe('agy_gemini');
+    expect(seatAccount({ runtime: 'agy', model: 'gemini-helium-xhigh' })).toBe('agy_gemini');
     expect(seatAccount({ runtime: 'agy', model: 'claude-opus-5-5-high' })).toBe('agy_other');
     expect(seatAccount({ runtime: 'agy', model: 'gpt-oss-120b-medium' })).toBe('agy_other');
     expect(seatAccount({ runtime: 'agy', model: null })).toBeNull();
-    expect(seatAccount({ runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen' })).toBe('google_ai_ultra');
-    expect(SHIPPED_MODEL_IDS.has('gemini-4-hydrogen-high')).toBe(true);
-    expect(SHIPPED_MODEL_IDS.has('google-ai-ultra/gemini-4-hydrogen')).toBe(true);
+    expect(seatAccount({ runtime: 'pi', model: 'google-ai-ultra/gemini-helium' })).toBe('google_ai_ultra');
+    expect(SHIPPED_MODEL_IDS.has('gemini-helium-xhigh')).toBe(true);
+    expect(SHIPPED_MODEL_IDS.has('google-ai-ultra/gemini-helium')).toBe(true);
     expect(isCatalogModelPermittedOnSeat('worker', catalogEntry('astra', 'native'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('worker-deep', catalogEntry('astra', 'native'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('worker', catalogEntry('astra', 'magpie'))).toBe(true);
@@ -311,7 +311,8 @@ describe('seat quota routing', () => {
     expect(isCatalogModelPermittedOnSeat('council', catalogEntry('carbon', 'google-ai-ultra'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('council', catalogEntry('neon', 'google-ai-ultra'))).toBe(false);
     expect(isCatalogModelPermittedOnSeat('council', catalogEntry('opus', 'native'))).toBe(false);
-    expect(isCatalogModelPermittedOnSeat('worker-light', catalogEntry('hydrogen', 'native'))).toBe(true);
+    expect(isCatalogModelPermittedOnSeat('worker-light', catalogEntry('helium', 'native'))).toBe(true);
+    expect(resolveCatalogRoute('deepseek-v4.1-flash', 'magpie')?.effort).toBe('high');
     expect(isCatalogModelPermittedOnSeat('worker-neon-deep', catalogEntry('neon', 'google-ai-ultra'))).toBe(true);
     expect(isCatalogModelPermittedOnSeat('reviewer', catalogEntry('glm-5.4', 'magpie'))).toBe(true);
     expect(MODEL_CATALOG.astra.planes).toEqual(['council']);
@@ -1175,7 +1176,7 @@ process.exit(1);
           hint: 'Run pi auth login google-ai-ultra (or /login google-ai-ultra in pi); sign-in expires every 7 days and is per machine.' })
         : expect.objectContaining({ model: 'google-ai-ultra/gemini-4-neon', status: 'pi_ultra_sandbox_required',
           reason: SEAT_POOL_REASONS.pi_ultra_sandbox_required, hint: null }),
-      expect.objectContaining({ model: 'google-ai-ultra/gemini-4-hydrogen', status: ultraSupported ? 'signed_out' : 'pi_ultra_sandbox_required' }),
+      expect.objectContaining({ model: 'google-ai-ultra/gemini-helium', status: ultraSupported ? 'signed_out' : 'pi_ultra_sandbox_required' }),
       expect.objectContaining({ model: 'magpie/group/deepseek-v4.1-flash', status: 'provider_unavailable' }),
     ]));
     expect(pool.seats.find(row => row.seat === 'advisor')?.pool).toEqual([]);
@@ -1255,8 +1256,8 @@ process.exit(1);
       ['gemini-4-neon-high', 'not_installed'], ['gemini-4-neon-xhigh', 'not_installed'],
       ['google-ai-ultra/gemini-4-neon', 'not_installed'],
       ['zai/glm-5.3-flash', 'not_installed'], ['magpie/group/deepseek-v4.1-flash', 'not_installed'],
-      ...['low', 'medium', 'high', 'xhigh'].map(effort => [`gemini-4-hydrogen-${effort}`, 'not_installed']),
-      ['google-ai-ultra/gemini-4-hydrogen', 'not_installed'],
+      ...['low', 'medium', 'high', 'xhigh'].map(effort => [`gemini-helium-${effort}`, 'not_installed']),
+      ['google-ai-ultra/gemini-helium', 'not_installed'],
       ['gpt-6.3-astra', 'not_listed'],
       ['magpie/codex/gpt-6.3-astra', 'not_installed'],
     ]);
@@ -2416,7 +2417,7 @@ process.exit(0);
     expect(text.status, text.stderr).toBe(0);
     expect(text.stdout).toContain('route simple_deep: none (No detected host can serve the default worker-opus seat');
     expect(text.stdout).toContain('route important_fast: worker (pi magpie/codex/gpt-6.3-astra medium');
-    expect(text.stdout).toContain('route simple_fast: worker-light (pi magpie/group/deepseek-v4.1-flash;');
+    expect(text.stdout).toContain('route simple_fast: worker-light (pi magpie/group/deepseek-v4.1-flash high;');
     expect(text.stdout).toContain('gatekeeper: gatekeeper (pi magpie/codex/gpt-6.3-astra high');
     expect(text.stdout).toContain('reviewer: none (No detected host can serve the default reviewer seat');
     expect(text.stdout).toContain('advisor: none (No detected host can serve the default advisor seat');
