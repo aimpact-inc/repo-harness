@@ -1,6 +1,6 @@
 # organization/board 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:e7b6aa7a3186e9379d6ddd133f256c88a1c84b9cc4251cc936047c6cdb93fc80" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-organization-board" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:3b71f97584b08f78b29ebb0fe7400ee53dac42f75fe5ffbb6943ee4b8c92bc8d" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.organization.board`(kind `capability`)
 > **Matched Prefixes**:`src/core/board/**`、`src/effects/board/**`、`src/cli/commands/autopilot.ts`、`src/cli/commands/board.ts`、`src/cli/commands/board/**`、`src/cli/commands/capacity.ts`、`src/cli/commands/quota.ts`、`src/cli/commands/seats-labels.ts`、`src/cli/commands/seats-launch.ts`、`src/cli/commands/seats-runtime.ts`、`src/cli/commands/seats.ts`
@@ -129,7 +129,7 @@ flowchart LR
 | `component.board.board-snapshot-core` | Board Snapshot (core) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.board.board-snapshot-effects` | Board Snapshot (effects) | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.board.cli` | Board (cli) | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
-| `component.board.core` | Shared Board Contracts | `10–20` 個文件 / `5000–10000` 行 | 未宣告 |
+| `component.board.core` | Shared Board Contracts | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.board.effects` | Shared Board Operations | `10–20` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.board.seats-dispatch-core` | Seat Dispatch (core) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.board.seats-dispatch-effects` | Seat Dispatch (effects) | `20–50` 個文件 / `5000–10000` 行 | 未宣告 |
@@ -160,6 +160,13 @@ sequenceDiagram
 `board-snapshot` 负责采集与投影，`seats-dispatch` 负责席位和派发，`acceptance-gate` 负责评审与合并，`attention-inbox` 负责通知与调度。每个子域在 `core` 中执行纯判定，在 `effects` 中访问外部系统。CLI 入口保留命令注册顺序和公共导出。
 
 同一次 PR 评审使用同一页评论解析出的验收记录、处理意见和席位启动标记。读取新一页评论后重新解析。缺失、截断和无法解析的证据仍然分别判定。
+
+`rh mail read`, `rh mail send` and `rh mail ack` are thin clients of the local
+Supervisor mailbox service. The send command and the `mail_send` MCP tool use
+the A1 `ORCHESTRATOR_THREAD_ID` for the orchestrator role and refuse a caller
+supplied thread for that role. `rh mail mcp` runs the mailbox MCP server. The
+seat sandbox binds only the mailbox socket; the mailbox directory key and
+SQLite files stay denied to the seat.
 
 ## 4. 歷史決策記錄(append-only)
 

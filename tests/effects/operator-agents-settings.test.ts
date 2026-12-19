@@ -3,8 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { defaultRuntimes } from '@botiverse/oar';
+import { dirname, join, resolve } from 'node:path';
 
 import {
   decodeAgentsConfig,
@@ -42,9 +41,8 @@ const PROBE: AgentRuntimeProbeV1 = {
   entries: [
     { id: 'claude', group: 'default', installation: { kind: 'available', via: 'executable', version: '2.1.0' } },
     { id: 'codex', group: 'default', installation: { kind: 'available', via: 'executable', version: 'codex-cli 0.164.0' } },
-    { id: 'grok', group: 'default', installation: { kind: 'not_found' } },
-    { id: 'morph', group: 'community', installation: { kind: 'not_found' } },
-    { id: 'cursor', group: 'host_dependency', installation: { kind: 'dependency_missing', package: '@cursor/sdk' } },
+    { id: 'pi', group: 'default', installation: { kind: 'available', via: 'executable', version: '1.10.0' } },
+    { id: 'antigravity', group: 'default', installation: { kind: 'not_found' } },
   ],
 };
 
@@ -378,8 +376,6 @@ describe('agent settings routes', () => {
 
   test('Pi review fixture is admitted through the settings route and named in unsupported-runtime guidance', async () => {
     const harness = await startHarness();
-    harness.cache = { status: 'ready', probe: { ...PROBE, entries: [...PROBE.entries,
-      { id: 'pi', group: 'default', installation: { kind: 'available', via: 'bundled', version: null } }] } };
     const before = await settings(harness);
     expect(before.runtimes.entries.find(entry => entry.id === 'pi')?.review_supported).toBe(true);
     const response = await post(harness, { expected_revision: before.config.revision,
@@ -389,7 +385,7 @@ describe('agent settings routes', () => {
     expect((await settings(harness)).config.uses.review).toEqual(['pi']);
     expect(JSON.parse(readFileSync(harness.configPath, 'utf8')).agents.uses.review).toEqual(['pi']);
     const invalid = await post(harness, { expected_revision: saved.config_revision,
-      changes: [{ runtime: 'grok', enabled: true, uses: ['review'] }] });
+      changes: [{ runtime: 'antigravity', enabled: true, uses: ['review'] }] });
     expect(invalid.status).toBe(422);
     const error = (await invalid.json()).error;
     expect(error.message).toContain('pi'); expect(error.next_action).toContain('pi');
@@ -401,11 +397,11 @@ describe('agent settings routes', () => {
     expect(value.config).toEqual({ revision: 'absent', enabled: [], uses: { review: [] } });
     expect(value.runtimes).toMatchObject({ status: 'ready', reason: null, collected_at: PROBE.collected_at });
     expect(value.runtimes.entries.map(entry => [entry.id, entry.review_supported])).toEqual([
-      ['claude', true], ['codex', true], ['grok', false], ['morph', false], ['cursor', false],
+      ['claude', true], ['codex', true], ['pi', true], ['antigravity', false],
     ]);
     expect(value.protocol).toBe(2);
     expect(value.runtimes.entries.every(entry => !Object.hasOwn(entry, 'docs_supported'))).toBe(true);
-    expect(value.runtimes.entries[0]!.capabilities).toEqual({ stop: 'available', steer: 'session', withdraw: 'session' });
+    expect(value.runtimes.entries.every(entry => !Object.hasOwn(entry, 'capabilities'))).toBe(true);
     expect((await fetch(`${harness.server.url}/api/v1/settings/agents?x=1`)).status).toBe(400);
     expect((await fetch(`${harness.server.url}/api/v1/settings/agents`, { method: 'PUT' })).status).toBe(405);
 
@@ -418,7 +414,7 @@ describe('agent settings routes', () => {
     const before = await settings(harness);
     const response = await post(harness, {
       expected_revision: before.config.revision,
-      changes: [{ runtime: 'codex', enabled: true, uses: ['review'] }, { runtime: 'grok', enabled: true, uses: [] }],
+      changes: [{ runtime: 'codex', enabled: true, uses: ['review'] }, { runtime: 'antigravity', enabled: true, uses: [] }],
     });
     expect(response.status).toBe(200);
     const result = await response.json();
@@ -429,7 +425,7 @@ describe('agent settings routes', () => {
     const stored = JSON.parse(readFileSync(harness.configPath, 'utf8'));
     expect(stored).toEqual({
       security: { mode: 'strict' }, seats: { untouched: true },
-      agents: { enabled: ['codex', 'grok'], uses: { review: ['codex'] } },
+      agents: { enabled: ['antigravity', 'codex'], uses: { review: ['codex'] } },
     });
     expect((await settings(harness)).config.revision).toBe(result.config_revision);
     expect(existsSync(join(harness.home, '.repo-harness', 'operator'))).toBe(false);
@@ -461,7 +457,7 @@ describe('agent settings routes', () => {
     const read = (await settings(harness)).config.revision;
     writeFileSync(harness.configPath, `${JSON.stringify({ agents: { enabled: ['claude', 'codex'], uses: { review: [] } } })}\n`);
     const changed = readFileSync(harness.configPath, 'utf8');
-    const response = await post(harness, { expected_revision: read, changes: [{ runtime: 'grok', enabled: true, uses: [] }] });
+    const response = await post(harness, { expected_revision: read, changes: [{ runtime: 'antigravity', enabled: true, uses: [] }] });
     expect(response.status).toBe(409);
     expect((await response.json()).error).toMatchObject({ code: 'revision_conflict' });
     expect(readFileSync(harness.configPath, 'utf8')).toBe(changed);
@@ -470,7 +466,7 @@ describe('agent settings routes', () => {
   test('refuses an invalid change with a typed 422 and writes nothing', async () => {
     const harness = await startHarness();
     for (const [body, code] of [
-      [{ changes: [{ runtime: 'grok', enabled: true, uses: ['review'] }] }, 'use_not_supported'],
+      [{ changes: [{ runtime: 'antigravity', enabled: true, uses: ['review'] }] }, 'use_not_supported'],
       [{ changes: [{ runtime: 'nope', enabled: true, uses: [] }] }, 'runtime_unknown'],
       [{ changes: [{ runtime: 'codex', enabled: false, uses: ['review'] }] }, 'runtime_not_enabled'],
     ] as const) {
@@ -563,7 +559,7 @@ describe('agent settings routes', () => {
     expect((await seats(harness)).config.gatekeeper.runtime).toBe('claude');
   });
 
-  test('disables a runtime that left the registry, and still refuses to enable it', async () => {
+  test('disables a runtime that left the list, and still refuses to enable it', async () => {
     const harness = await startHarness({ agents: { enabled: ['codex', 'gone'], uses: { review: ['gone'] } } });
     const revision = (await settings(harness)).config.revision;
     const enable = await post(harness, { expected_revision: revision, changes: [{ runtime: 'gone', enabled: true, uses: ['review'] }] });
@@ -673,8 +669,8 @@ describe('seat settings contract without transport', () => {
             ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-neon-${effort}` })),
             neon,
             { runtime: 'pi', model: 'zai/glm-5.3-flash' }, { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
-            ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
-            { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen' },
+            ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-helium-${effort}` })),
+            { runtime: 'pi', model: 'google-ai-ultra/gemini-helium' },
             ...(id === 'worker' ? [
               { runtime: 'codex' as const, model: 'gpt-6.3-astra', effort: 'medium' },
               { runtime: 'pi' as const, model: 'magpie/codex/gpt-6.3-astra', effort: 'medium' },
@@ -847,8 +843,8 @@ describe('seat settings contract without transport', () => {
           : [{ runtime: 'codex' as const, model: 'gpt-6.2-sol' }, { runtime: 'pi' as const, model: 'magpie/codex/gpt-6.2-sol' }]),
         { runtime: 'claude', model: 'opus' }, { runtime: 'pi', model: 'zai/glm-5.3-flash' },
         { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
-        ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
-        { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen' },
+        ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-helium-${effort}` })),
+        { runtime: 'pi', model: 'google-ai-ultra/gemini-helium' },
         ...(id === 'gatekeeper' ? [{ runtime: 'agy' as const, model: 'gemini-4-carbon-high' }] : []),
         ...(id === 'reviewer' ? [{ runtime: 'pi' as const, model: 'magpie/zcode/GLM-5.4' }] : []),
       ] });
@@ -1158,7 +1154,7 @@ describe('seat settings routes', () => {
 
   test('saves agy on orchestrator, advisor, council, all workers (with gh on/off), gatekeeper, and gatekeeper-fallback, and refuses to disable its host while in use', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
-    installAgy(harness.home, [{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-hydrogen', efforts: ['high'] }]);
+    installAgy(harness.home, [{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-helium', efforts: ['high', 'xhigh'] }]);
     const advisor = { runtime: 'agy', model: 'gemini-4-neon-high', effort: 'high', advisor_model: null, fleet: [], tools: ['edit', 'gh', 'mcp', 'net', 'read', 'shell'] } as const;
     expect((await seats(harness)).ranges.runtimes.find(range => range.id === 'agy')).toMatchObject({ enabled: true, effort: true, fleet: false });
     expect((await seats(harness)).ranges.seats.advisor.tools).toEqual(['read', 'edit', 'shell', 'net', 'mcp', 'gh']);
@@ -1178,8 +1174,8 @@ describe('seat settings routes', () => {
     const orchestrator = { runtime: 'agy', model: 'gemini-4-neon-high', effort: null, advisor_model: null, fleet: [], tools: ['gh', 'mcp', 'net', 'read', 'shell', 'tasks'] } as const;
     const council = { runtime: 'agy', model: 'gemini-4-carbon-high', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
     const workerGhOn = { runtime: 'agy', model: 'gemini-4-neon-high', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'gh', 'net', 'read', 'shell'] } as const;
-    const workerGhOff = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: 'high', advisor_model: null, fleet: [], tools: ['edit', 'net', 'read', 'shell'] } as const;
-    const fallback = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
+    const workerGhOff = { runtime: 'agy', model: 'gemini-helium-xhigh', effort: 'xhigh', advisor_model: null, fleet: [], tools: ['edit', 'net', 'read', 'shell'] } as const;
+    const fallback = { runtime: 'agy', model: 'gemini-helium-xhigh', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
     const gatekeeper = { ...fallback, model: 'gemini-4-neon-xhigh' } as const;
     {
       const { revision, ...section } = (await seats(harness)).config;
@@ -1285,12 +1281,12 @@ describe('seat settings routes', () => {
 
   test('an agy seat effort must be on the catalog menu of its model, and the ranges carry that menu', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
-    installAgy(harness.home, [{ id: 'gemini-4-hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gemini-4-carbon', efforts: 'unavailable' }]);
+    installAgy(harness.home, [{ id: 'gemini-helium', efforts: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gemini-4-carbon', efforts: 'unavailable' }]);
     const read = await seats(harness);
-    expect(read.ranges.agy_models).toContainEqual({ id: 'gemini-4-hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] });
+    expect(read.ranges.agy_models).toContainEqual({ id: 'gemini-helium', efforts: ['low', 'medium', 'high', 'xhigh'] });
     expect(read.ranges.agy_models).toContainEqual({ id: 'gemini-4-carbon', efforts: null });
     const { revision, ...section } = read.config;
-    const advisor = { runtime: 'agy', model: 'gemini-4-hydrogen', effort: 'max', advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
+    const advisor = { runtime: 'agy', model: 'gemini-helium', effort: 'max', advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
     const refused = await post(harness, { expected_revision: revision, seats: { ...section, advisor } }, 'seats');
     expect([refused.status, (await refused.json()).error.code]).toEqual([422, 'seat_effort_invalid']);
     expect(sha256(harness.configPath)).toBe(revision);
@@ -1303,7 +1299,7 @@ describe('seat settings routes', () => {
 
   test('an agy catalog refusal names the seat field and keeps the submitted model out of the body and the audit', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
-    installAgy(harness.home, [{ id: 'gemini-4-hydrogen', efforts: ['high'] }]);
+    installAgy(harness.home, [{ id: 'gemini-helium', efforts: ['high'] }]);
     const token = '0123456789abcdef0123456789abcdef01234567';
     const { revision, ...section } = (await seats(harness)).config;
     const advisor = { runtime: 'agy', model: token, effort: 'high', advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
@@ -1378,7 +1374,7 @@ describe('seat settings routes', () => {
   test('a held agy catalog read leaves the other operator routes answering', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
     const release = join(harness.home, 'release-catalog');
-    installAgy(harness.home, [{ id: 'gemini-4-hydrogen', efforts: ['high'] }], release);
+    installAgy(harness.home, [{ id: 'gemini-helium', efforts: ['high'] }], release);
     const pending = fetch(`${harness.server.url}/api/v1/settings/seats`);
     for (const deadline = Date.now() + 30_000; !existsSync(`${release}.held`);) {
       if (Date.now() > deadline) throw new Error('the catalog read did not start');
@@ -1388,7 +1384,7 @@ describe('seat settings routes', () => {
     writeFileSync(release, '');
     const read = await pending;
     expect(read.status).toBe(200);
-    expect(decodeSeatsSettings(await read.json()).ranges.agy_models).toContainEqual({ id: 'gemini-4-hydrogen', efforts: ['high'] });
+    expect(decodeSeatsSettings(await read.json()).ranges.agy_models).toContainEqual({ id: 'gemini-helium', efforts: ['high'] });
   });
 
   test('a catalog probe forces the auto-updater off and forwards only credential-free session values', async () => {
@@ -1405,7 +1401,7 @@ require('node:fs').appendFileSync(${JSON.stringify(record)}, JSON.stringify({
   routed: ${JSON.stringify(PROBE_ROUTED)}.flatMap(entry => process.env[entry] === undefined ? [] : [[entry, process.env[entry]]]),
   credentials: ${JSON.stringify(PROBE_CREDENTIALS)}.filter(entry => process.env[entry] !== undefined),
 }) + '\\n');
-${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 0o755 });
+${agyCatalogScript([{ id: 'gemini-helium', efforts: ['high'] }])}`, { mode: 0o755 });
       const env = { HOME: dir, PATH: process.env.PATH ?? '', OAR_ANTIGRAVITY_BIN: agy, AGY_CLI_DISABLE_AUTO_UPDATE: 'false', ...shell };
       // The worker thread, the catalog child, and the standalone installation reader reach the same stub.
       expect((await readAgyCatalogOffThread(env)).kind).toBe('available');
@@ -1514,7 +1510,7 @@ ${catalog}`, { mode: 0o755 });
   });
 
   test('an unreadable agy catalog keeps a stored agy effort, refuses a changed one and accepts the Default', async () => {
-    const advisor = { runtime: 'agy', model: 'gemini-4-hydrogen', effort: 'high', advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
+    const advisor = { runtime: 'agy', model: 'gemini-helium', effort: 'high', advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] }, seats: { ...DEFAULT_SEATS_CONFIG, advisor } });
     installAgy(harness.home, 'signed_out');
     const read = await seats(harness);
@@ -1544,11 +1540,11 @@ ${catalog}`, { mode: 0o755 });
 
   test('saves agy on worker-light and on review seats with their role tools', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
-    const workerHydrogen = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'gh', 'net', 'read', 'shell'] } as const;
-    const fallbackHydrogen = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
+    const workerHelium = { runtime: 'agy', model: 'gemini-helium-xhigh', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'gh', 'net', 'read', 'shell'] } as const;
+    const fallbackHelium = { runtime: 'agy', model: 'gemini-helium-xhigh', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
     for (const [id, entry] of [
-      ['worker-light', workerHydrogen], ['gatekeeper-fallback', fallbackHydrogen],
-      ['gatekeeper', { ...fallbackHydrogen, model: 'gemini-4-carbon-high' }], ['reviewer', fallbackHydrogen],
+      ['worker-light', workerHelium], ['gatekeeper-fallback', fallbackHelium],
+      ['gatekeeper', { ...fallbackHelium, model: 'gemini-4-carbon-high' }], ['reviewer', fallbackHelium],
     ] as const) {
       const { revision, ...section } = (await seats(harness)).config;
       const response = await post(harness, { expected_revision: revision, seats: { ...section, [id]: entry } }, 'seats');
@@ -1691,10 +1687,10 @@ ${catalog}`, { mode: 0o755 });
     expect(stored.routing.frontend).toEqual(['worker-opus', 'worker-neon']);
   });
 
-  test('GLM 5.4 can be saved on worker-light and the default stays on native agy hydrogen', async () => {
+  test('GLM 5.4 can be saved on worker-light and the default stays on native agy helium', async () => {
     const harness = await startHarness({ agents: ALL_PANE_AGENTS });
     const { config: { revision, ...section }, defaults, ranges } = await seats(harness);
-    expect(defaults['worker-light']?.model).toBe('gemini-4-hydrogen-high');
+    expect(defaults['worker-light']?.model).toBe('gemini-helium-xhigh');
     const glm = { runtime: 'pi', model: 'magpie/zcode/GLM-5.4' } as const;
     expect(ranges.seats['worker-light'].models).toContainEqual(glm);
     const workerLight = { ...section['worker-light']!, ...glm };
@@ -2264,53 +2260,97 @@ describe('agents config decoder', () => {
 });
 
 describe('agent runtime probe', () => {
-  test('keeps the default probe ids in OAR registry order', () => {
-    expect(registryRuntimes().filter(runtime => runtime.group === 'default').map(runtime => runtime.id))
-      .toEqual(defaultRuntimes.list().map(runtime => runtime.id));
+  const probeEnv = (root: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv => {
+    const home = join(root, 'home');
+    const pathDir = join(root, 'path');
+    mkdirSync(home, { recursive: true });
+    mkdirSync(pathDir, { recursive: true });
+    return {
+      HOME: home, USERPROFILE: home, PATH: pathDir, PATHEXT: '.EXE;.CMD;.BAT;.COM',
+      OAR_ANTIGRAVITY_BIN: '', ...extra,
+    };
+  };
+  const writeRuntimeScript = (file: string, body: string): string => {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, `#!${process.execPath}\n${body}\n`, { mode: 0o755 });
+    return file;
+  };
+  const probeRuntime = async (id: string, env: NodeJS.ProcessEnv) => {
+    const runtime = registryRuntimes().find(entry => entry.id === id);
+    expect(runtime?.installation).toBeDefined();
+    return probeAgentRuntimes({
+      runtimes: [{ id: runtime!.id, group: runtime!.group, installation: options => runtime!.installation!({ ...options, env }) }],
+      timeout_ms: 5_000,
+      now: () => Date.parse('2026-10-27T00:00:00.000Z'),
+    });
+  };
+
+  test('derives the runtime list from SEAT_RUNTIMES', () => {
+    expect(registryRuntimes().map(runtime => [runtime.id, runtime.group])).toEqual([
+      ['claude', 'default'], ['codex', 'default'], ['pi', 'default'], ['antigravity', 'default'],
+    ]);
   });
 
-  test('missing Cursor SDK skips its lazy installation probe', async () => {
-    let called = false;
-    const probe = await probeAgentRuntimes({
-      runtimes: [],
-      host_dependencies: [{ id: 'cursor', package: '@cursor/sdk', installation: async () => {
-        called = true;
-        throw new Error('optional SDK must stay unloaded');
-      } }],
-      package_resolves: () => false,
-    });
-    expect(called).toBe(false);
-    expect(probe.entries).toEqual([{ id: 'cursor', group: 'host_dependency',
-      installation: { kind: 'dependency_missing', package: '@cursor/sdk' } }]);
+  test('resolves a seat runtime executable from PATH and reads only its version', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'runtime-probe-path-'));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const env = probeEnv(root);
+    const log = join(root, 'args.log');
+    writeRuntimeScript(join(String(env.PATH), 'claude'), `
+      require('node:fs').appendFileSync(${JSON.stringify(log)}, process.argv.slice(2).join(' ') + String.fromCharCode(10));
+      if (process.argv.slice(2).join(' ') === '--version') { console.log('2.1.0 (Claude Code)'); process.exit(0); }
+      process.exit(2);
+    `);
+    const probe = await probeRuntime('claude', env);
+    expect(probe.entries).toEqual([{ id: 'claude', group: 'default',
+      installation: { kind: 'available', via: 'executable', version: '2.1.0 (Claude Code)' } }]);
+    expect(readFileSync(log, 'utf8').trim().split('\n')).toEqual(['--version']);
+  });
+
+  test('reports a missing executable as not_found and a failed version read as null', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'runtime-probe-version-'));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const env = probeEnv(root);
+    expect((await probeRuntime('codex', env)).entries).toEqual([
+      { id: 'codex', group: 'default', installation: { kind: 'not_found' } },
+    ]);
+    writeRuntimeScript(join(String(env.PATH), 'codex'), 'process.exit(3);');
+    expect((await probeRuntime('codex', env)).entries).toEqual([
+      { id: 'codex', group: 'default', installation: { kind: 'available', via: 'executable', version: null } },
+    ]);
+  });
+
+  test('resolves Pi through piExecutable and reports its version', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'runtime-probe-pi-'));
+    cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+    const env = probeEnv(root);
+    writeRuntimeScript(join(String(env.PATH), 'pi'), `
+      if (process.argv.slice(2).join(' ') === '--version') { console.log('1.10.0'); process.exit(0); }
+      process.exit(2);
+    `);
+    const probe = await probeRuntime('pi', env);
+    expect(probe.entries).toEqual([{ id: 'pi', group: 'default',
+      installation: { kind: 'available', via: 'executable', version: '1.10.0' } }]);
   });
 
   test('publishes no command path, redacts reasons and bounds every probe', async () => {
     const probe = await probeAgentRuntimes({
       runtimes: [
         { id: 'claude', group: 'default', installation: async () => ({ kind: 'available', via: 'executable', command: '/Users/someone/.local/bin/claude', version: '2.1.0', shadowed: ['/usr/local/bin/claude'] }) },
-        { id: 'kimi', group: 'default', installation: async () => ({ kind: 'unsupported', code: 'unsupported_host', reason: 'needs /Users/someone/.kimi/config' }) },
-        { id: 'grok', group: 'default', installation: async () => { throw new Error('/Users/someone/secret'); } },
-        { id: 'opencode', group: 'default', installation: () => new Promise(() => {}) },
-        { id: 'morph', group: 'community' },
+        { id: 'codex', group: 'default', installation: async () => ({ kind: 'unsupported', reason: 'needs /Users/someone/.codex/config' }) },
+        { id: 'pi', group: 'default', installation: async () => { throw new Error('/Users/someone/secret'); } },
+        { id: 'antigravity', group: 'default', installation: () => new Promise(() => {}) },
+        { id: 'gone', group: 'default' },
       ],
-      host_dependencies: [
-        { id: 'cursor', package: '@cursor/sdk', installation: async () => ({ kind: 'available', via: 'bundled' }) },
-        { id: 'pi-durable', package: '@earendil-works/pi-durable', installation: null },
-        { id: 'missing', package: '@example/absent', installation: null },
-      ],
-      package_resolves: name => name !== '@example/absent',
       timeout_ms: 20,
       now: () => Date.parse('2026-10-27T00:00:00.000Z'),
     });
     expect(probe.entries).toEqual([
       { id: 'claude', group: 'default', installation: { kind: 'available', via: 'executable', version: '2.1.0' } },
-      { id: 'kimi', group: 'default', installation: { kind: 'unsupported', reason: 'needs [private path]' } },
-      { id: 'grok', group: 'default', installation: { kind: 'probe_failed' } },
-      { id: 'opencode', group: 'default', installation: { kind: 'probe_failed' } },
-      { id: 'morph', group: 'community', installation: { kind: 'probe_failed' } },
-      { id: 'cursor', group: 'host_dependency', installation: { kind: 'available', via: 'bundled', version: null } },
-      { id: 'pi-durable', group: 'host_dependency', installation: { kind: 'host_setup_required' } },
-      { id: 'missing', group: 'host_dependency', installation: { kind: 'dependency_missing', package: '@example/absent' } },
+      { id: 'codex', group: 'default', installation: { kind: 'unsupported', reason: 'needs [private path]' } },
+      { id: 'pi', group: 'default', installation: { kind: 'probe_failed' } },
+      { id: 'antigravity', group: 'default', installation: { kind: 'probe_failed' } },
+      { id: 'gone', group: 'default', installation: { kind: 'probe_failed' } },
     ]);
     expect(JSON.stringify(probe)).not.toContain('/Users/');
   });

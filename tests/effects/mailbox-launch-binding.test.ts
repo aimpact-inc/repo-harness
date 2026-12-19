@@ -4,6 +4,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
@@ -249,6 +250,7 @@ describe('seat launch mailbox binding', () => {
     expect(wrapper.join(' ')).toContain('--mailbox-binding');
     expect(wrapper.join(' ')).toContain('shift 2 && exec "$@"');
     expect(wrapper.join(' ')).not.toContain('_rh_exec');
+    expect(wrapper.join(' ')).toContain(`export ${SEAT_MAILBOX_KEY_ENV}="$_RH_KEY"`);
 
     const prepared = prepareRepoLaunchEnv(home, bin);
     const cli = spawnSync(process.execPath, [CLI, 'seats', 'argv', 'worker', '--repository-id', '123', '--issue', '45', '--json'], {
@@ -262,6 +264,16 @@ describe('seat launch mailbox binding', () => {
     expect(parsed.labels.join(' ')).not.toContain(key);
     expect(parsed.argv.join(' ')).toContain(SEAT_MAILBOX_KEY_ENV);
     expect(parsed.argv.join(' ')).not.toContain(`-u ${SEAT_MAILBOX_KEY_ENV}`);
+    const mcpConfig = JSON.parse(parsed.argv[parsed.argv.indexOf('--mcp-config') + 1]!) as {
+      mcpServers: Record<string, { command: string; args: string[]; env?: Record<string, string> }>;
+    };
+    const mailboxServer = mcpConfig.mcpServers['repo-harness-mailbox']!;
+    const wrapperForConfig = selfLabelingArgv('worker', { repositoryId: '123', issue: '45' }, [], prepared.env);
+    expect(mailboxServer.command).toBe(wrapperForConfig[3]);
+    expect(mailboxServer.args).toEqual([wrapperForConfig[4], 'mail', 'mcp']);
+    expect(mailboxServer.env).toBeUndefined();
+    expect(JSON.stringify(mailboxServer)).not.toContain(key);
+    expect(mailboxServer.args[0]).toBe(fileURLToPath(new URL('../../src/cli/index.ts', import.meta.url)));
     const unlabeledCli = spawnSync(process.execPath, [CLI, 'seats', 'argv', 'worker', '--json'], {
       env: prepared.env, cwd: prepared.repo, encoding: 'utf8',
     });

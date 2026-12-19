@@ -25,11 +25,11 @@ describe("Hook contracts", () => {
     expect(existsSync(join(ROOT, "assets/hooks/run-hook.sh"))).toBe(false);
   });
 
-  test("the installed inbox tuple stays and resolves to the no-op handler", () => {
+  test("the installed inbox tuple stays and resolves to the inbox handler", () => {
     const route = ROUTES.find(route => route.event === 'UserPromptSubmit' && route.routeId === 'inbox');
-    expect(route).toMatchObject({ hosts: ['claude', 'codex', 'pi', 'antigravity'], handler: 'noop' });
+    expect(route).toMatchObject({ hosts: ['claude', 'codex', 'pi', 'antigravity'], handler: 'inbox' });
     if (!route) throw new Error('inbox adapter tuple is missing');
-    expect(getHandlerForRoute(route).id).toBe('noop');
+    expect(getHandlerForRoute(route).id).toBe('inbox');
   });
 
 

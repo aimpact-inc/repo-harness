@@ -10,6 +10,7 @@ import {
   planReview,
   reviewPacket,
   reviewPacketHeader,
+  reviewWriterFamilyText,
   REVIEW_LAUNCH_LINE,
   REVIEW_START_HEADER,
   REVIEW_START_STATUS_HEADER,
@@ -573,7 +574,7 @@ export async function executeReview(decisions: readonly ReviewDecisionV1[], cont
     const prepare = async (start: ReviewSeatStartV1, routes: ReviewRoutes) => {
       const route = routes[start.seat];
       const configured = route.id === null ? null : route.seat;
-      const native = configured?.runtime === 'agy' ? agyBinding(reviewPacketHeader(decisionWithBase, start), ports) : undefined;
+      const native = configured?.runtime === 'agy' ? agyBinding(`${reviewPacketHeader(decisionWithBase, start)} ${reviewWriterFamilyText(decisionWithBase)}`, ports) : undefined;
       const launchLabels = native === undefined ? labels : { ...labels, agyReview: native };
       const { runtime, argv, tab } = await ports.launch(start.seat, launchLabels, worktree.path,
         context.routes === undefined ? context.gatekeeper : route, context.probes);

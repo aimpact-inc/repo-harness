@@ -54,7 +54,7 @@ export type HookHandlerId =
   | 'question-guard'
   | 'antigravity-seat-tools'
   | 'subagent-context'
-  | 'noop'
+  | 'inbox'
   | 'stop';
 
 export interface Route {
@@ -152,11 +152,11 @@ export const ROUTES: readonly Route[] = Object.freeze([
     event: 'UserPromptSubmit' as const,
     routeId: 'inbox' as const,
     // Preserve the installed tuple and adapter order.
-    handler: 'noop',
+    handler: 'inbox',
     hosts: ['claude', 'codex', 'pi', 'antigravity'] as const,
     docMatcher: 'all prompts (Antigravity: `PreInvocation`)',
     responsibility:
-      'No work. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again.',
+      'Prepend the new mailbox message delta for this seat with a cursor and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again.',
   }),
   Object.freeze({
     event: 'SubagentStart' as const,

@@ -7,10 +7,11 @@ parent: capability.runtime-harness.mcp-sidecar
 layer: "cli"
 summary: "Serves MCP over stdio for the startup profile."
 responsibilities:
-  - Start the stdio transport and connect one MCP server for the startup profile.
+  - Start the stdio transport for the workflow server and the seat mailbox server.
 source:
   include:
     - src/cli/mcp/transports/**
+    - src/cli/mcp/mailbox-stdio.ts
   entrypoints:
     - id: entrypoint.mcp-sidecar.stdio-transport
       path: src/cli/mcp/transports/stdio.ts

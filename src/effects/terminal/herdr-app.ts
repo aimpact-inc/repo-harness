@@ -327,10 +327,10 @@ function formatSpaceConflictDetail(conflict: ConflictingSpace): string {
  * `space.folder` points to `folder`. Clean local spaces (zero live foreign-checkout panes and zero unverified
  * repository labels) always outrank suspect spaces and rank by live verified target `orchestrator`, then `advisor`,
  * then other live verified target seats (a stale `space.folder` alone with only verified target seats stays clean),
- * then clean live target terminals, then clean `space.folder` matching the target git common directory; ties break by
- * primary checkout root folder, matching folder, anchored target terminal, active space, then lowest id. Remote spaces
- * never match. Conflicting matches with no clean space fail closed with `HerdrSpaceConflictError`; no match fails
- * closed with `HerdrSpaceMissingError`.
+ * then clean live target terminals, then clean `space.folder` matching the target git common directory or a stale
+ * foreign `space.folder` whose live panes are all unlabeled target-launched terminals; ties break by primary checkout
+ * root folder, matching folder, anchored target terminal, active space, then lowest id. Remote spaces never match.
+ * No eligible space fails closed with `HerdrSpaceConflictError` on conflicts, else with `HerdrSpaceMissingError`.
  */
 export function resolveRepositorySpace(folder: string, options: ResolveRepositorySpaceOptions = {}): HerdrAppSpace {
   if (options.repositoryId !== undefined && options.repositoryId.trim() === '') {
@@ -445,7 +445,14 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
       term.repoId === null && term.fgCommonDir === target);
     const hasActiveForeignTerminal = spaceTerminals.some(isForeignEffective);
     const hasLiveForeignCheckout = hasActiveForeignTerminal || spaceTerminals.some(isForeignLaunch);
-    const hasForeignCheckoutEvidence = folderIsForeignRepo || hasLiveForeignCheckout;
+    // Herdr freezes space.folder at creation, so a foreign folder is stale when every live pane is an unlabeled
+    // terminal launched in the target checkout and none is active in another checkout.
+    const staleForeignFolder = folderIsForeignRepo
+      && spaceTerminals.length > 0
+      && labeledTerminals.length === 0
+      && !hasLiveForeignCheckout
+      && spaceTerminals.every(term => term.launchCommonDir === target);
+    const hasForeignCheckoutEvidence = (folderIsForeignRepo && !staleForeignFolder) || hasLiveForeignCheckout;
     const hasCleanTargetTerminal = !hasForeignCheckoutEvidence
       && (hasAnchoredTargetTerminal || hasTargetVisit);
 
@@ -490,7 +497,7 @@ export function resolveRepositorySpace(folder: string, options: ResolveRepositor
       ? (targetSeats.some(term => term.seat === 'orchestrator') ? 5
         : targetSeats.some(term => term.seat === 'advisor') ? 4
         : targetSeats.length > 0 ? 3
-        : hasCleanTargetTerminal ? 2
+        : hasCleanTargetTerminal && !staleForeignFolder ? 2
         : 1)
       : labeledTerminals.length === 0 ? -2
       : targetSeats.length === 0 && hasForeignEffectiveLabeledSeat ? -3

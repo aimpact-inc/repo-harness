@@ -17,8 +17,11 @@ import {
   canReleaseMailboxExecutionSlot,
   canTransitionMailboxMessage,
   canTransitionMailboxWake,
+  MESSAGE_STATES,
   nextMailboxActionState,
   ORCHESTRATOR_THREAD_ID,
+  PURPOSES,
+  ROLES,
   type MailboxActionEvent,
   type MailboxActionState,
   type MailboxAssignment,
@@ -91,9 +94,6 @@ export interface StartedMailboxService {
 
 const DAEMON_LOCK_WAIT_MS = 250;
 const UNBOUND_CODE: MailboxServiceErrorCode = 'mail_caller_unbound';
-const ROLES: readonly MailboxSeatRole[] = ['worker', 'orchestrator', 'gatekeeper'];
-const PURPOSES: readonly MailboxPurpose[] = ['report', 'coordinate', 'review_result', 'feedback'];
-const MESSAGE_STATES: readonly MailboxMessageState[] = ['queued', 'acknowledged', 'processed', 'superseded'];
 const WAKE_STATES: readonly MailboxWakeState[] = ['pending', 'sent', 'held', 'unavailable'];
 const ACTION_EVENTS: readonly MailboxActionEvent[] = ['start', 'completed', 'unconfirmed', 'verified_completed', 'verified_not_run'];
 const HOSTS: readonly MailboxHost[] = ['claude', 'codex', 'pi', 'antigravity'];
