@@ -314,6 +314,37 @@ function listMessages(store: MailboxStore, binding: MailboxCallerBinding, reques
   return { messages, cursor: last === undefined ? cursor : last.seq };
 }
 
+function messageSenderRef(store: MailboxStore, message: MailboxMessageRecord) {
+  const sender = store.findSeatByAssignmentId(message.sender_assignment_id);
+  if (sender === null) throw new MailboxServiceError('mail_service_error');
+  return {
+    repository_id: sender.repository_id,
+    thread_id: sender.thread_id,
+    role: sender.role,
+    assignment_id: sender.assignment_id,
+  };
+}
+
+function supersedeMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
+  const messageId = stringField(request, 'message_id');
+  const message = store.findMessage(messageId);
+  if (message === null) throw new MailboxServiceError('mail_message_not_found');
+  authorize(store, binding, { kind: 'supersede_message', sender: messageSenderRef(store, message) });
+  if (message.state === 'superseded') return message;
+  if (!canTransitionMailboxMessage(message.state, 'superseded')) {
+    throw new MailboxServiceError('mail_state_transition_refused');
+  }
+  return store.setMessageState(messageId, 'superseded');
+}
+
+function inspectMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  const messageId = stringField(request, 'message_id');
+  const message = store.findMessage(messageId);
+  if (message === null) return { exists: false, state: null };
+  authorize(store, binding, { kind: 'inspect_message', sender: messageSenderRef(store, message) });
+  return { exists: true, state: message.state };
+}
+
 function processMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
   authorize(store, binding, { kind: 'manage_delivery' });
   const messageId = stringField(request, 'message_id');
@@ -421,6 +452,10 @@ function executeRequest(store: MailboxStore, binding: MailboxCallerBinding, requ
       return listMessages(store, binding, request);
     case 'acknowledge':
       return acknowledgeMessage(store, binding, request);
+    case 'supersede_message':
+      return supersedeMessage(store, binding, request);
+    case 'inspect_message':
+      return inspectMessage(store, binding, request);
     case 'process_message':
       return processMessage(store, binding, request);
     case 'record_wake':

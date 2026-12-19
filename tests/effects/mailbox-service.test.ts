@@ -638,4 +638,107 @@ describe('mailbox Supervisor daemon', () => {
     expect(reacquired.assignment_id).toBe(orchestrator.assignment.assignment_id);
   });
 
+  test('supersede_message voids queued and acknowledged mail, keeps processed final, and is idempotent', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const paths = mailboxServicePaths(daemon.env);
+    const supervisor = daemon.supervisorKey();
+    const orchestrator = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator', session_id: 'orchestrator-session',
+    });
+    const worker = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
+    });
+    const send = (messageId: string) => rpcOk<MessageRecord>(paths.socketPath, worker.key, {
+      op: 'send', message_id: messageId, recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator' },
+      purpose: 'report', body: `body ${messageId}`,
+    });
+    await send('message-queued');
+    const supersededQueued = await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
+      op: 'supersede_message', message_id: 'message-queued',
+    });
+    expect(supersededQueued.state).toBe('superseded');
+    const repeated = await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
+      op: 'supersede_message', message_id: 'message-queued',
+    });
+    expect(repeated).toEqual(supersededQueued);
+
+    await send('message-acked');
+    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, { op: 'acknowledge', message_id: 'message-acked' });
+    const supersededAcked = await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
+      op: 'supersede_message', message_id: 'message-acked',
+    });
+    expect(supersededAcked.state).toBe('superseded');
+
+    await send('message-processed');
+    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, { op: 'acknowledge', message_id: 'message-processed' });
+    await rpcOk<MessageRecord>(paths.socketPath, supervisor, { op: 'process_message', message_id: 'message-processed' });
+    const refused = await rpc(paths.socketPath, worker.key, { op: 'supersede_message', message_id: 'message-processed' });
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toBe('mail_state_transition_refused');
+
+    await send('message-supervisor');
+    const supervisorVoid = await rpcOk<MessageRecord>(paths.socketPath, supervisor, {
+      op: 'supersede_message', message_id: 'message-supervisor',
+    });
+    expect(supervisorVoid.state).toBe('superseded');
+  });
+
+  test('inspect_message reports only existence and state, and returns absent for an unknown id', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const paths = mailboxServicePaths(daemon.env);
+    const supervisor = daemon.supervisorKey();
+    const orchestrator = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator', session_id: 'orchestrator-session',
+    });
+    const worker = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
+    });
+    const missing = await rpcOk<{ exists: boolean; state: string | null }>(paths.socketPath, worker.key, {
+      op: 'inspect_message', message_id: 'message-missing',
+    });
+    expect(missing).toEqual({ exists: false, state: null });
+    await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
+      op: 'send', message_id: 'message-inspect', recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator' },
+      purpose: 'report', body: 'secret body',
+    });
+    const inspected = await rpcOk<Record<string, unknown>>(paths.socketPath, worker.key, {
+      op: 'inspect_message', message_id: 'message-inspect',
+    });
+    expect(inspected).toEqual({ exists: true, state: 'queued' });
+    expect(Object.keys(inspected).sort()).toEqual(['exists', 'state']);
+    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, { op: 'acknowledge', message_id: 'message-inspect' });
+    const inspectedAcked = await rpcOk<{ exists: boolean; state: string | null }>(paths.socketPath, supervisor, {
+      op: 'inspect_message', message_id: 'message-inspect',
+    });
+    expect(inspectedAcked).toEqual({ exists: true, state: 'acknowledged' });
+  });
+
+  test('another caller cannot supersede or inspect a message sent by a different seat', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const paths = mailboxServicePaths(daemon.env);
+    const supervisor = daemon.supervisorKey();
+    const orchestrator = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator', session_id: 'orchestrator-session',
+    });
+    const worker = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
+    });
+    await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
+      op: 'send', message_id: 'message-private', recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator' },
+      purpose: 'report', body: 'worker body',
+    });
+    const inspect = await rpc(paths.socketPath, orchestrator.key, { op: 'inspect_message', message_id: 'message-private' });
+    expect(inspect.ok).toBe(false);
+    expect(inspect.error).toBe('mail_scope_denied');
+    const supersede = await rpc(paths.socketPath, orchestrator.key, { op: 'supersede_message', message_id: 'message-private' });
+    expect(supersede.ok).toBe(false);
+    expect(supersede.error).toBe('mail_scope_denied');
+    const stillQueued = await rpcOk<{ exists: boolean; state: string | null }>(paths.socketPath, worker.key, {
+      op: 'inspect_message', message_id: 'message-private',
+    });
+    expect(stillQueued).toEqual({ exists: true, state: 'queued' });
+  });
 });
