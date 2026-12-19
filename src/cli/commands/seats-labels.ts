@@ -4,7 +4,7 @@ import { delimiter, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { SeatPaneNameError } from '../../core/board/seats-dispatch/seat-pane-name';
 import { LAUNCH_SEAT_IDS, isCouncilSeat, isLaunchSeatId, isReviewSeat, isWorkerSeat, type LaunchSeatId } from '../../core/board/seats-settings';
-import type { MailboxSeatRole } from '../../core/board/mailbox';
+import { ORCHESTRATOR_THREAD_ID, type MailboxSeatRole } from '../../core/board/mailbox';
 import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { githubRemoteRepository } from '../../core/board/source';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
@@ -170,6 +170,7 @@ function launchMailboxThread(seat: LaunchSeatId, input: SeatLabelInput): string 
   if (isReviewSeat(seat)) {
     return input.pr === undefined ? null : `pr:${input.pr}:${seat}`;
   }
+  if (seat === 'orchestrator') return ORCHESTRATOR_THREAD_ID;
   if (input.issue !== undefined) return `issue:${input.issue}`;
   if (input.pr !== undefined) return `pr:${input.pr}`;
   return null;
