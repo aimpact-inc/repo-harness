@@ -1,13 +1,15 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
-import { randomUUID } from 'node:crypto';
-
-import type { HostTool } from '@botiverse/oar';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
+import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
 
 import {
   checkEnvironmentDocContent,
   ENVIRONMENT_DOC_CONTENT_MAX_BYTES,
   environmentRepairPlan,
+  ENVIRONMENT_CHAT_MCP_SERVER,
   mergeEnvironmentDocKeys,
   placeEnvironmentDoc,
   publicEnvironmentChatText,
@@ -17,6 +19,7 @@ import {
 } from '../../core/operator/environment-chat';
 import type { SetupSnapshotV2 } from '../../core/setup/types';
 import { publishFileByRename } from '../atomic-append';
+import type { ClaudeMcpServer } from './restricted-claude-session';
 
 /**
  * The served rh tools of one environment chat session (G40). They are the only
@@ -55,7 +58,12 @@ export interface EnvironmentChatToolContext {
   readonly turn: () => EnvironmentChatTurnLedger | null;
 }
 
-const OBJECT = (properties: Readonly<Record<string, unknown>>, required: readonly string[]) =>
+interface HostTool extends Tool {
+  readonly handler: (input: Readonly<Record<string, unknown>>, context: { readonly signal: AbortSignal }) =>
+    string | CallToolResult | Promise<string | CallToolResult>;
+}
+
+const OBJECT = (properties: Record<string, object>, required: string[]): Tool['inputSchema'] =>
   Object.freeze({ type: 'object', properties, required, additionalProperties: false });
 
 function reply(value: unknown): string {
@@ -233,4 +241,60 @@ export function environmentChatTools(context: EnvironmentChatToolContext): reado
   };
 
   return Object.freeze([setupCheck, runRepair, readConfig, writeConfig, updateConfigKeys]);
+}
+
+/** This endpoint exists only while the chat session owns the five tools. */
+export async function serveEnvironmentChatTools(
+  context: EnvironmentChatToolContext,
+  instructions: string,
+): Promise<{ readonly server: ClaudeMcpServer; readonly close: () => Promise<void> }> {
+  const name = ENVIRONMENT_CHAT_MCP_SERVER;
+  const tools = environmentChatTools(context);
+  const mcp = new Server({ name, version: '1' }, { capabilities: { tools: {} }, instructions });
+  const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: randomUUID, enableJsonResponse: true });
+  const closing = new AbortController();
+  const authorization = `Bearer ${randomBytes(32).toString('base64url')}`;
+  const expected = Buffer.from(authorization);
+  mcp.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: tools.map(({ handler: _handler, ...definition }) => definition),
+  }));
+  mcp.setRequestHandler(CallToolRequestSchema, async ({ params }, { signal }) => {
+    const tool = tools.find(candidate => candidate.name === params.name);
+    if (tool === undefined) return { content: [{ type: 'text', text: 'Unknown environment chat tool' }], isError: true };
+    const answer = await tool.handler(params.arguments ?? {}, { signal: AbortSignal.any([signal, closing.signal]) });
+    return typeof answer === 'string' ? { content: [{ type: 'text', text: answer }] } : answer;
+  });
+  await mcp.connect(transport);
+  try {
+    const http = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      idleTimeout: 0,
+      maxRequestBodySize: 1024 * 1024,
+      async fetch(request, listener) {
+        if (new URL(request.url).pathname !== '/mcp') return new Response(null, { status: 404 });
+        const origin = request.headers.get('origin');
+        if (request.headers.get('host') !== listener.url.host || (origin !== null && origin !== listener.url.origin)) {
+          return new Response(null, { status: 403 });
+        }
+        const received = Buffer.from(request.headers.get('authorization') ?? '');
+        if (received.length !== expected.length || !timingSafeEqual(received, expected)) return new Response(null, { status: 401 });
+        return transport.handleRequest(request);
+      },
+    });
+    return {
+      server: { name, type: 'http', url: new URL('/mcp', http.url).href, headers: { Authorization: authorization } },
+      async close() {
+        closing.abort();
+        try {
+          await mcp.close();
+        } finally {
+          await http.stop(true);
+        }
+      },
+    };
+  } catch (error) {
+    await mcp.close();
+    throw error;
+  }
 }
