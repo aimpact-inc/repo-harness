@@ -447,6 +447,13 @@ function readDelivery(store: MailboxStore, binding: MailboxCallerBinding): Mailb
   return store.deliverySnapshot();
 }
 
+function callerAssignment(store: MailboxStore, binding: MailboxCallerBinding) {
+  if (binding.kind !== 'seat') throw new MailboxServiceError('mail_scope_denied');
+  const current = store.findActiveSeatByAssignmentId(binding.seat.assignment_id);
+  if (current === null) throw new MailboxServiceError(UNBOUND_CODE);
+  return { repository_id: current.repository_id, thread_id: current.thread_id, role: current.role };
+}
+
 function executeRequest(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): unknown {
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
@@ -455,6 +462,8 @@ function executeRequest(store: MailboxStore, binding: MailboxCallerBinding, requ
       return registerAssignment(store, binding, request);
     case 'bind_session':
       return bindSession(store, binding, request);
+    case 'caller_assignment':
+      return callerAssignment(store, binding);
     case 'send':
       return sendMessage(store, binding, request);
     case 'read':

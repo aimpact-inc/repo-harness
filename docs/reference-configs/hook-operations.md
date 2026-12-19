@@ -150,7 +150,9 @@ gives the answer and the worker thread to mail it to. A card answers only an
 `ordinary` question. After the answer step, the route recovers the asking
 seat's unfinished questions only, so a prompt without unfinished questions makes
 no extra mailbox request or store write. A failure adds one line with its error
-code to the context and never blocks the prompt.
+code to the context and never blocks the prompt. An Antigravity pane cannot
+answer because its `PreInvocation` payload has no prompt text; the owner answers
+in the orchestrator pane on Claude, Codex or Pi, or on an ordinary card.
 
 ### Claude status line and quota capture
 

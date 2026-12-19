@@ -116,7 +116,7 @@ function seatQuestionContext(context: HookHandlerContext): string | null {
   try {
     if (!questions().some(unfinishedQuestion)) return null;
     const mailbox = mailboxClientAskQuestionPort(env);
-    const caller = mailbox.callerThread(context.identity.sessionId ?? undefined);
+    const caller = mailbox.callerThread();
     if (caller.status !== 'ok') throw new AskQuestionError('ask_mailbox_failed', `question thread unavailable: ${caller.error}`);
     const scope = role === 'orchestrator'
       ? questions()
@@ -163,7 +163,7 @@ function seatQuestionContext(context: HookHandlerContext): string | null {
     }
     return line;
   } catch (error) {
-    return `repo-harness: worker question step failed: ${questionErrorCode(error)}`;
+    return `repo-harness: question step failed: ${questionErrorCode(error)}`;
   }
 }
 

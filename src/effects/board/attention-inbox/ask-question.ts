@@ -60,7 +60,7 @@ export interface AskQuestionMailboxPortV1 {
   voidRequest(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskMailboxCallResultV1;
   acknowledgeRequest(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskMailboxCallResultV1;
   inspect(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskQuestionMessageObservationV1;
-  callerThread(session_id?: string): AskCallerThreadResultV1;
+  callerThread(): AskCallerThreadResultV1;
 }
 
 export interface AskQuestionWakePortV1 {
@@ -491,10 +491,6 @@ export interface OpenAskQuestionInputV1 {
   readonly question_id?: string;
 }
 
-/**
- * Record an open question durably, then mail the orchestrator once.
- * A crash before or during the send leaves the open question for recovery; the message id is deterministic.
- */
 const SHORT_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 
 function shortQuestionId(): string {
@@ -504,6 +500,10 @@ function shortQuestionId(): string {
   return id;
 }
 
+/**
+ * Record an open question durably, then mail the orchestrator once.
+ * A crash before or during the send leaves the open question for recovery; the message id is deterministic.
+ */
 export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
   const env = input.env ?? process.env;
   const now = input.now ?? (() => new Date().toISOString());
@@ -797,19 +797,19 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
       }
       return { status: 'ok', message_state: 'acknowledged' };
     },
-    callerThread(session_id) {
+    callerThread() {
       if (key === '') return { status: 'explicit_failure', error: 'mail_caller_unbound' };
-      const response = mailboxClientRequest(env, key, { op: 'bind_session', session_id: session_id !== undefined && session_id.length > 0 ? session_id : 'ask-cli' });
+      const response = mailboxClientRequest(env, key, { op: 'caller_assignment' });
       if (!response.ok) {
         return response.error === 'mailbox_daemon_unavailable' || response.error === 'mailbox_client_timeout' || response.error === 'mailbox_client_failed'
           ? { status: 'unknown', error: response.error }
           : { status: 'explicit_failure', error: response.error };
       }
-      const assignment = isRecord(response.result) && isRecord(response.result.assignment) ? response.result.assignment : null;
-      if (assignment === null || typeof assignment.repository_id !== 'string' || typeof assignment.thread_id !== 'string') {
+      const result = isRecord(response.result) ? response.result : null;
+      if (result === null || typeof result.repository_id !== 'string' || typeof result.thread_id !== 'string') {
         return { status: 'unknown', error: 'mail_response_invalid' };
       }
-      return { status: 'ok', repository_id: assignment.repository_id, thread_id: assignment.thread_id };
+      return { status: 'ok', repository_id: result.repository_id, thread_id: result.thread_id };
     },
     inspect({ message_id }) {
       if (key === '') return { status: 'unknown' };

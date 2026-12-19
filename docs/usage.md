@@ -259,7 +259,10 @@ same id form settles any open question of that repository, and the context line
 gives the answer and the worker thread to mail it to. A card answer accepts only
 an `ordinary` choice and refuses other questions with `ask_card_out_of_scope`.
 The same route recovers the asking seat's unfinished questions after a restart
-without adding work for a prompt with no unfinished question.
+without adding work for a prompt with no unfinished question. An Antigravity pane
+cannot answer because its `PreInvocation` hook payload has no prompt text; the
+owner answers in the orchestrator pane on Claude, Codex or Pi, or on an ordinary
+card.
 
 Use [repo-harness](../SKILL.md) for scope and worker ownership,
 [repo-harness-product](../assets/skills/repo-harness-product/SKILL.md) for requested

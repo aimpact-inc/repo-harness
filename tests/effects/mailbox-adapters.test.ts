@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
@@ -460,6 +461,39 @@ describe('worker pane questions through the inbox route', () => {
     }
   });
 
+  test('rh ask does not change the bound session and the real session still binds after it', async () => {
+    const { daemon, env, workerEnv } = await setup();
+    try {
+      const worker = register(env, 'worker', 'launch:abc', 'repo-1', 'issue:1');
+      const own = workerEnv(worker.key);
+      const session = (): string => {
+        const db = new Database(mailboxServicePaths(env).databasePath, { readonly: true });
+        try {
+          return (db.query("SELECT session_id FROM assignments WHERE role = 'worker' AND status = 'active'").get() as { session_id: string }).session_id;
+        } finally {
+          db.close();
+        }
+      };
+      expect(session()).toBe('launch:abc');
+      openAskQuestion({
+        question_id: 'q-bind',
+        boundary: 'ordinary',
+        question: 'Ship this?',
+        choices: ASK_CHOICES,
+        issue: 1,
+        repository_id: 'repo-1',
+        env: own,
+        mailbox: mailboxClientAskQuestionPort(own),
+      });
+      expect(session()).toBe('launch:abc');
+      const bound = mailboxClientRequest(own, worker.key, { op: 'bind_session', session_id: 'real-session', source: 'startup' });
+      expect(bound.ok).toBe(true);
+      expect(session()).toBe('real-session');
+    } finally {
+      await daemon.stop();
+    }
+  });
+
   test('the route recovers an answered question whose mailbox void was unconfirmed after a restart', async () => {
     const { daemon, env, workerEnv } = await setup();
     try {
@@ -518,7 +552,7 @@ describe('worker pane questions through the inbox route', () => {
     writeFileSync(storePath, 'not-json');
     const failed = runMailboxInbox(questionHookContext(corruptEnv, { prompt: 'continue' }));
     expect(failed.exitCode).toBe(0);
-    expect(failed.additionalContext).toBe('repo-harness: worker question step failed: ask_store_invalid');
+    expect(failed.additionalContext).toBe('repo-harness: question step failed: ask_store_invalid');
   });
 });
 
