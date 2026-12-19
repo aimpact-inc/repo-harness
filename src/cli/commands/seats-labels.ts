@@ -1,13 +1,18 @@
 import { Command } from 'commander';
+import { readFileSync } from 'fs';
 import { delimiter, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 import { SeatPaneNameError } from '../../core/board/seats-dispatch/seat-pane-name';
-import { LAUNCH_SEAT_IDS, isCouncilSeat, isLaunchSeatId, isReviewSeat, type LaunchSeatId } from '../../core/board/seats-settings';
+import { LAUNCH_SEAT_IDS, isCouncilSeat, isLaunchSeatId, isReviewSeat, isWorkerSeat, type LaunchSeatId } from '../../core/board/seats-settings';
+import { ORCHESTRATOR_THREAD_ID, type MailboxSeatRole } from '../../core/board/mailbox';
+import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { githubRemoteRepository } from '../../core/board/source';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
 import { gitExecFileSync } from '../../effects/git/runner';
 import { AGY_REVIEW_BINDING_ENV, AGY_REVIEW_LAUNCH_ENV, type AgyReviewBinding } from '../../effects/board/agy-review-session';
 import { canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot, repoCheckoutProbeEnv } from '../../effects/repo-registry';
+import { mailboxClientRequest } from '../../effects/board/mailbox-client';
+import { mailboxServicePaths } from '../../effects/board/mailbox-paths';
 import { hcLabel } from '../../effects/terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../../effects/terminal/herdr-labels';
 
@@ -133,21 +138,82 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
     (pathOrder.get(resolve(left)) ?? Number.MAX_SAFE_INTEGER) - (pathOrder.get(resolve(right)) ?? Number.MAX_SAFE_INTEGER),
   );
   const pathSetup = 'export PATH="${PATH:+$PATH:}${2:+$2:}${0%/*}"';
-  const label = `"$0" "$1" seats label ${[seat, ...flags].join(' ')}`;
+  const label = (extra: string) => `"$0" "$1" seats label ${[seat, ...flags, ...(extra === '' ? [] : [extra]), '--mailbox-binding'].join(' ')}`;
   const args = [process.execPath, CLI_ENTRY, toolDirs.join(delimiter)];
+  const unsetKey = `unset ${SEAT_MAILBOX_KEY_ENV} _RH_KEY`;
+  const exportKey = `if [ -n "$_RH_KEY" ]; then export ${SEAT_MAILBOX_KEY_ENV}="$_RH_KEY"; fi`;
   if (input.agyReview !== undefined) {
     const { label: binding, startup } = input.agyReview;
-    const bind = `if ! ${AGY_REVIEW_BINDING_ENV}="$3" ${label}; then /bin/mkdir "$4/failed"; exit 1; fi`;
-    return ['/bin/sh', '-c', `${pathSetup}; ${bind}; /bin/mkdir "$4/bound" && shift 4 && exec "$@"`, ...args, binding, startup, ...agent];
+    const bind = `if ! _RH_KEY=$(${AGY_REVIEW_BINDING_ENV}="$3" ${label('')}); then /bin/mkdir "$4/failed"; exit 1; fi; ${exportKey}`;
+    return ['/bin/sh', '-c', `${pathSetup}; ${unsetKey}; ${bind}; /bin/mkdir "$4/bound" && shift 4 && exec "$@"`, ...args, binding, startup, ...agent];
   }
   // The owner exception URL is positional, so only checked seat and dispatch values enter the script.
-  return input.ownerException === undefined
-    ? ['/bin/sh', '-c', `${pathSetup}; ${label} && shift 2 && exec "$@"`, ...args, ...agent]
-    : ['/bin/sh', '-c', `${pathSetup}; ${label} --owner-exception "$3" && shift 3 && exec "$@"`, ...args, input.ownerException, ...agent];
+  const command = input.ownerException === undefined
+    ? `${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('')}) || exit $?; ${exportKey}; shift 2 && exec "$@"`
+    : `${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('--owner-exception "$3"')}) || exit $?; ${exportKey}; shift 3 && exec "$@"`;
+  return ['/bin/sh', '-c', command, ...args, ...(input.ownerException === undefined ? [] : [input.ownerException]), ...agent];
+}
+
+export interface SeatLabelResult {
+  readonly mailboxKey: string | null;
+  readonly notices: readonly string[];
+}
+
+function launchMailboxRole(seat: LaunchSeatId): MailboxSeatRole | null {
+  if (isWorkerSeat(seat)) return 'worker';
+  if (seat === 'orchestrator') return 'orchestrator';
+  if (isReviewSeat(seat)) return 'gatekeeper';
+  return null;
+}
+
+function launchMailboxThread(seat: LaunchSeatId, input: SeatLabelInput): string | null {
+  if (isReviewSeat(seat)) {
+    return input.pr === undefined ? null : `pr:${input.pr}:${seat}`;
+  }
+  if (seat === 'orchestrator') return ORCHESTRATOR_THREAD_ID;
+  if (input.issue !== undefined) return `issue:${input.issue}`;
+  if (input.pr !== undefined) return `pr:${input.pr}`;
+  return null;
+}
+
+function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabelInput, env: NodeJS.ProcessEnv): SeatLabelResult {
+  const role = launchMailboxRole(seat);
+  const threadId = launchMailboxThread(seat, input);
+  if (input.repositoryId === undefined || threadId === null || role === null) return { mailboxKey: null, notices: [] };
+  let supervisorKey: string;
+  try {
+    supervisorKey = readFileSync(mailboxServicePaths(env).supervisorKeyPath, 'utf8').trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { mailboxKey: null, notices: [] };
+    return { mailboxKey: null, notices: ['repo-harness: mailbox registration failed: supervisor_key_unreadable; the seat starts without a mailbox binding.\n'] };
+  }
+  if (supervisorKey === '') {
+    return { mailboxKey: null, notices: ['repo-harness: mailbox registration failed: supervisor_key_empty; the seat starts without a mailbox binding.\n'] };
+  }
+  const response = mailboxClientRequest(env, supervisorKey, {
+    op: 'register_assignment',
+    repository_id: input.repositoryId,
+    thread_id: threadId,
+    role,
+  });
+  if (!response.ok) {
+    return response.error === 'mailbox_daemon_unavailable'
+      ? { mailboxKey: null, notices: ['repo-harness: mailbox service is not running; the seat starts without a mailbox binding.\n'] }
+      : { mailboxKey: null, notices: [`repo-harness: mailbox registration failed: ${response.error}; the seat starts without a mailbox binding.\n`] };
+  }
+  const result = response.result;
+  if (result === null || typeof result !== 'object' || Array.isArray(result)) {
+    return { mailboxKey: null, notices: ['repo-harness: mailbox registration failed: mailbox_client_failed; the seat starts without a mailbox binding.\n'] };
+  }
+  const key = (result as Record<string, unknown>).key;
+  if (typeof key !== 'string' || key.length === 0) {
+    return { mailboxKey: null, notices: ['repo-harness: mailbox registration failed: mailbox_client_failed; the seat starts without a mailbox binding.\n'] };
+  }
+  return { mailboxKey: key, notices: [] };
 }
 
 /** `seats label`: set the seat labels on the calling hc terminal. The seat argv runs it before the agent starts. */
-export function labelOwnTerminal(seat: string, input: SeatLabelInput, env: NodeJS.ProcessEnv = process.env): void {
+export function labelOwnTerminal(seat: string, input: SeatLabelInput, env: NodeJS.ProcessEnv = process.env, mailboxBinding = false): SeatLabelResult {
   const id = seatId(seat);
   const labels = seatLabels(id, input);
   if (labels === undefined) throw new SeatsCommandError('repository_id_required', 'seats label needs --repository-id.');
@@ -156,6 +222,7 @@ export function labelOwnTerminal(seat: string, input: SeatLabelInput, env: NodeJ
   const { [AGY_REVIEW_BINDING_ENV]: binding, [AGY_REVIEW_LAUNCH_ENV]: _launchId, ...hcEnv } = env;
   const boundLabels = isReviewSeat(id) && binding !== undefined ? { ...labels, [RH_LABEL.agyReview]: binding } : labels;
   hcLabel(terminal, boundLabels, { env: hcEnv });
+  return mailboxBinding ? registerLaunchMailboxBinding(id, input, env) : { mailboxKey: null, notices: [] };
 }
 
 /** The registry entry of the primary checkout of `cwd` holds the pane prefix; a linked worktree resolves to its primary root. */

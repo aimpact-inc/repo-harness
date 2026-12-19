@@ -1,5 +1,8 @@
 export type MailboxSeatRole = 'worker' | 'orchestrator' | 'gatekeeper';
 
+/** The only mailbox thread id of the orchestrator role. */
+export const ORCHESTRATOR_THREAD_ID = 'orchestrator';
+
 export interface MailboxAddress {
   readonly repository_id: string;
   readonly thread_id: string;
@@ -28,6 +31,7 @@ export type MailboxPurpose = 'report' | 'coordinate' | 'review_result' | 'feedba
 export type MailboxOperation =
   | { readonly kind: 'read' | 'acknowledge'; readonly recipient: MailboxAssignmentRef }
   | { readonly kind: 'send'; readonly recipient: MailboxAssignmentRef; readonly purpose: MailboxPurpose }
+  | { readonly kind: 'supersede_message' | 'inspect_message'; readonly sender: MailboxAssignmentRef }
   | { readonly kind: 'read_projection'; readonly repository_id: string }
   | { readonly kind: 'manage_assignments' | 'manage_delivery' };
 
@@ -65,6 +69,11 @@ export function authorizeMailboxOperation(authority: MailboxAuthority, operation
     case 'acknowledge':
       return binding.kind === 'seat' && sameAssignment(binding.seat, operation.recipient)
         ? null : 'mail_scope_denied';
+    case 'supersede_message':
+    case 'inspect_message':
+      return binding.kind === 'supervisor'
+        || (binding.kind === 'seat' && sameAssignment(binding.seat, operation.sender))
+        ? null : 'mail_scope_denied';
     case 'read_projection':
       return binding.kind === 'desktop' && binding.repository_ids.includes(operation.repository_id)
         ? null : 'mail_scope_denied';
@@ -101,7 +110,7 @@ export type MailboxActionState = 'pending' | 'running' | 'completed' | 'outcome_
 
 const messageTransitions: Record<MailboxMessageState, readonly MailboxMessageState[]> = {
   queued: ['acknowledged', 'superseded'],
-  acknowledged: ['processed'],
+  acknowledged: ['processed', 'superseded'],
   processed: [],
   superseded: [],
 };

@@ -18,6 +18,7 @@ import {
   canTransitionMailboxMessage,
   canTransitionMailboxWake,
   nextMailboxActionState,
+  ORCHESTRATOR_THREAD_ID,
   type MailboxActionEvent,
   type MailboxActionState,
   type MailboxAssignment,
@@ -111,13 +112,22 @@ function enumField<T extends string>(record: Record<string, unknown>, field: str
   return value as T;
 }
 
+function assertRoleThread(threadId: string, role: MailboxSeatRole): void {
+  if ((role === 'orchestrator') !== (threadId === ORCHESTRATOR_THREAD_ID)) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
+}
+
 function recipientField(record: Record<string, unknown>): { repository_id: string; thread_id: string; role: MailboxSeatRole } {
   const value = record.recipient;
   if (!isRecord(value)) throw new MailboxServiceError('mail_request_invalid');
+  const threadId = stringField(value, 'thread_id');
+  const role = enumField(value, 'role', ROLES);
+  assertRoleThread(threadId, role);
   return {
     repository_id: stringField(value, 'repository_id'),
-    thread_id: stringField(value, 'thread_id'),
-    role: enumField(value, 'role', ROLES),
+    thread_id: threadId,
+    role,
   };
 }
 
@@ -199,7 +209,8 @@ function registerAssignment(store: MailboxStore, binding: MailboxCallerBinding, 
   const repositoryId = stringField(request, 'repository_id');
   const threadId = stringField(request, 'thread_id');
   const role = enumField(request, 'role', ROLES);
-  const sessionId = stringField(request, 'session_id');
+  assertRoleThread(threadId, role);
+  const sessionId = request.session_id === undefined ? `launch:${randomUUID()}` : stringField(request, 'session_id');
   const assignmentId = randomUUID();
   const bindingKey = createBindingKey();
   const assignment = store.registerAssignment({
@@ -211,6 +222,24 @@ function registerAssignment(store: MailboxStore, binding: MailboxCallerBinding, 
     created_at: new Date().toISOString(),
   }, bindingKey.digest);
   return { assignment, key: bindingKey.key };
+}
+
+function bindSession(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  const sessionId = stringField(request, 'session_id');
+  const source = typeof request.source === 'string' ? request.source : '';
+  if (binding.kind !== 'seat') {
+    authorize(store, binding, {
+      kind: 'read',
+      recipient: { repository_id: '', thread_id: '', role: 'worker', assignment_id: '' },
+    });
+    throw new MailboxServiceError('mail_scope_denied');
+  }
+  authorize(store, binding, { kind: 'read', recipient: binding.seat });
+  const current = store.findActiveSeatByAssignmentId(binding.seat.assignment_id);
+  if (current === null) throw new MailboxServiceError('mail_caller_unbound');
+  if (current.session_id === sessionId) return { assignment: current };
+  if (!current.session_id.startsWith('launch:') && source !== 'clear') return { assignment: current };
+  return { assignment: store.bindSession(current.assignment_id, sessionId) };
 }
 
 function sameMessageContent(
@@ -296,6 +325,37 @@ function listMessages(store: MailboxStore, binding: MailboxCallerBinding, reques
   return { messages, cursor: last === undefined ? cursor : last.seq };
 }
 
+function messageSenderRef(store: MailboxStore, message: MailboxMessageRecord) {
+  const sender = store.findSeatByAssignmentId(message.sender_assignment_id);
+  if (sender === null) throw new MailboxServiceError('mail_service_error');
+  return {
+    repository_id: sender.repository_id,
+    thread_id: sender.thread_id,
+    role: sender.role,
+    assignment_id: sender.assignment_id,
+  };
+}
+
+function supersedeMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
+  const messageId = stringField(request, 'message_id');
+  const message = store.findMessage(messageId);
+  if (message === null) throw new MailboxServiceError('mail_message_not_found');
+  authorize(store, binding, { kind: 'supersede_message', sender: messageSenderRef(store, message) });
+  if (message.state === 'superseded') return message;
+  if (!canTransitionMailboxMessage(message.state, 'superseded')) {
+    throw new MailboxServiceError('mail_state_transition_refused');
+  }
+  return store.setMessageState(messageId, 'superseded');
+}
+
+function inspectMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  const messageId = stringField(request, 'message_id');
+  const message = store.findMessage(messageId);
+  if (message === null) return { exists: false, state: null };
+  authorize(store, binding, { kind: 'inspect_message', sender: messageSenderRef(store, message) });
+  return { exists: true, state: message.state };
+}
+
 function processMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
   authorize(store, binding, { kind: 'manage_delivery' });
   const messageId = stringField(request, 'message_id');
@@ -322,7 +382,8 @@ function recordWake(store: MailboxStore, binding: MailboxCallerBinding, request:
       thread_id: message.recipient.thread_id,
       role: message.recipient.role,
       assignment_id: message.recipient.assignment_id,
-      session_id: message.recipient_session_id,
+      // Queued mail outlives an in-place session change, so a new wake goes to the session that is bound now.
+      session_id: store.findActiveSeatByAssignmentId(message.recipient.assignment_id)?.session_id ?? message.recipient_session_id,
     },
     state: 'pending',
     created_at: new Date().toISOString(),
@@ -393,6 +454,8 @@ function executeRequest(store: MailboxStore, binding: MailboxCallerBinding, requ
   switch (op) {
     case 'register_assignment':
       return registerAssignment(store, binding, request);
+    case 'bind_session':
+      return bindSession(store, binding, request);
     case 'send':
       return sendMessage(store, binding, request);
     case 'read':
@@ -401,6 +464,10 @@ function executeRequest(store: MailboxStore, binding: MailboxCallerBinding, requ
       return listMessages(store, binding, request);
     case 'acknowledge':
       return acknowledgeMessage(store, binding, request);
+    case 'supersede_message':
+      return supersedeMessage(store, binding, request);
+    case 'inspect_message':
+      return inspectMessage(store, binding, request);
     case 'process_message':
       return processMessage(store, binding, request);
     case 'record_wake':
@@ -577,4 +644,3 @@ export async function startMailboxService(env: NodeJS.ProcessEnv = process.env):
     },
   };
 }
-

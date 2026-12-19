@@ -293,6 +293,16 @@ export class MailboxStore {
     return row ? seatFromAssignment(row) : null;
   }
 
+  findSeatByAssignmentId(assignmentId: string): MailboxSeatBinding | null {
+    const row = this.db.query<AssignmentRow, [string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status
+       FROM assignments
+       WHERE assignment_id = ?
+       LIMIT 1`,
+    ).get(assignmentId);
+    return row ? seatFromAssignment(row) : null;
+  }
+
   findActiveSeatByBindingDigest(digest: string): MailboxSeatBinding | null {
     const row = this.db.query<AssignmentRow, [string]>(
       `SELECT assignment_id, repository_id, thread_id, role, session_id, status
@@ -301,6 +311,25 @@ export class MailboxStore {
        LIMIT 1`,
     ).get(digest);
     return row ? seatFromAssignment(row) : null;
+  }
+
+  findActiveSeatByAssignmentId(assignmentId: string): MailboxSeatBinding | null {
+    const row = this.db.query<AssignmentRow, [string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status
+       FROM assignments
+       WHERE assignment_id = ? AND status = 'active'
+       LIMIT 1`,
+    ).get(assignmentId);
+    return row ? seatFromAssignment(row) : null;
+  }
+
+  bindSession(assignmentId: string, sessionId: string): MailboxSeatBinding {
+    this.db.query<null, [string, string]>(
+      `UPDATE assignments
+       SET session_id = ?
+       WHERE assignment_id = ? AND status = 'active'`,
+    ).run(sessionId, assignmentId);
+    return this.findActiveSeatByAssignmentId(assignmentId)!;
   }
 
   insertMessage(input: InsertMessageInput): MailboxMessageRecord {
