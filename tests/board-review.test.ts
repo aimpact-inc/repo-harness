@@ -356,7 +356,7 @@ function nativeGatekeeperRoute(seat: 'gatekeeper' | 'gatekeeper-fallback' = 'gat
   const agy = { ...DEFAULT_SEATS_CONFIG.gatekeeper, runtime: 'agy', effort: null } as const;
   const seats = seat === 'gatekeeper'
     ? { ...DEFAULT_SEATS_CONFIG, gatekeeper: { ...agy, model: 'gemini-4-neon-xhigh' } }
-    : { ...DEFAULT_SEATS_CONFIG, 'gatekeeper-fallback': { ...agy, model: 'gemini-4-hydrogen-high' } };
+    : { ...DEFAULT_SEATS_CONFIG, 'gatekeeper-fallback': { ...agy, model: 'gemini-helium-xhigh' } };
   const quotas = seatAccountQuotas([], seats.routing);
   return effectiveGatekeeper(seats, { ...quotas,
     chatgpt: seat === 'gatekeeper' ? quotas.chatgpt : { ...quotas.chatgpt, state: 'exhausted', remaining: 0 },
@@ -609,7 +609,7 @@ test('a round-1 PASS carries only to the fix head of the claimed FAIL, in either
   const FIX = 'c'.repeat(40);
   const LATER = 'd'.repeat(40);
   // `custom` is a Pi seat on a user-set model id with no known family (#3250).
-  const models = { pi: 'magpie/codex/gpt-6.1-sol', claude: 'claude-opus-5-5', agy: 'gemini-4-hydrogen-high', custom: 'acme/mystery-1' } as const;
+  const models = { pi: 'magpie/codex/gpt-6.1-sol', claude: 'claude-opus-5-5', agy: 'gemini-helium-xhigh', custom: 'acme/mystery-1' } as const;
   type Row = readonly [harness: keyof typeof models, subject: string, round: number, verdict: 'PASS' | 'FAIL', claimed?: boolean, relation?: ReviewPublishReceipt['model_relation']];
   const defaultFailFinding: ReviewPublishReceipt['findings'] = [{ id: 'R1-1', severity: 'P1', path: 'src/a.ts', line: 1, trigger: 'Run it.', evidence: 'Broken.', fix: 'Fix it.' }];
   const read = (head: string, rows: readonly Row[]) => {

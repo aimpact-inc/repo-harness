@@ -182,7 +182,7 @@ function publishReceipt(overrides: Record<string, unknown> = {}) {
 }
 
 test('parseReceipt accepts the native agy seat harness and refuses an unknown harness', () => {
-  const reviewer = { harness: 'agy', actual_model: 'gemini-4-hydrogen-thinking' };
+  const reviewer = { harness: 'agy', actual_model: 'gemini-helium-thinking' };
   expect(parseReceipt(publishReceipt({ reviewer }), 'local')).toMatchObject({ reviewer });
   expect(() => parseReceipt(publishReceipt({ reviewer: { ...reviewer, harness: 'other' } }), 'local')).toThrow('reviewer.harness is invalid');
 });
@@ -833,7 +833,7 @@ async function runCollect(fixture: ReturnType<typeof seatFixture>, agentDir?: st
 }
 
 const receiptBlock = (receipt: unknown) => 'Done.\nRECEIPT-JSON\n```json\n' + JSON.stringify(receipt, null, 2) + '\n```\n';
-const AGY_REVIEWER = { harness: 'agy', actual_model: 'gemini-4-hydrogen-high' };
+const AGY_REVIEWER = { harness: 'agy', actual_model: 'gemini-helium-xhigh' };
 const agyLine = (type: string, content: string) => JSON.stringify({ type, content }) + '\n';
 
 function agySeatFixture(decoyPi: string | null = null) {
@@ -893,7 +893,7 @@ test('collect publishes only the native agy fallback receipt from its recorded c
   expect(opened).not.toContain(decoy);
   const posted = f.gh.inputs().map(({ input }) => input).join('\n');
   expect(posted).toContain('Seat: gatekeeper');
-  expect(posted).toContain('agy (gemini-4-hydrogen-high)');
+  expect(posted).toContain('agy (gemini-helium-xhigh)');
   expect(posted).toContain('Receipt of the selected launch.');
   expect(posted).not.toContain('Receipt of a different launch.');
 });
@@ -928,7 +928,7 @@ test('collect routes a shell foreground by its agy review binding before any Pi 
   expect(bound.result.status, bound.result.stdout + bound.result.stderr).toBe(0);
   expect(bound.opened).toContain(f.ownTranscript);
   expect(bound.opened).not.toContain(join(f.directory, 'a.jsonl'));
-  expect(f.gh.inputs().map(({ input }) => input).join('\n')).toContain('agy (gemini-4-hydrogen-high)');
+  expect(f.gh.inputs().map(({ input }) => input).join('\n')).toContain('agy (gemini-helium-xhigh)');
 });
 
 test('collect refuses an agy receipt superseded by a model error', async () => {

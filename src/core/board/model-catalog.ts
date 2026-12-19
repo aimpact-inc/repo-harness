@@ -1,4 +1,4 @@
-import { AGY_HYDROGEN_HIGH_MODEL, AGY_NEON_XHIGH_MODEL, AGY_OPUS_HIGH_MODEL, ASTRA_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, MODEL_FAMILY_LABELS, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, WORKER_SEAT_IDS, isAstraModelPermittedOnSeat, isBuiltinWorkerSeatId, isCustomWorkerSeatId, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
+import { AGY_HELIUM_XHIGH_MODEL, AGY_NEON_XHIGH_MODEL, AGY_OPUS_HIGH_MODEL, ASTRA_MODEL, MAGPIE_DEEPSEEK_FLASH_MODEL, MODEL_FAMILY_LABELS, PI_ASTRA_MODEL, PI_CODEX_MODEL_PREFIX, WORKER_SEAT_IDS, isAstraModelPermittedOnSeat, isBuiltinWorkerSeatId, isCustomWorkerSeatId, type SeatId, type SeatModelEntryV1, type SeatRuntime } from './seats-settings';
 import type { QuotaAccount } from './seats-dispatch/quota';
 import { PI_GOOGLE_AI_ULTRA_MODELS, PI_GOOGLE_AI_ULTRA_PREFIX } from './google-ai-ultra-models';
 
@@ -9,7 +9,7 @@ export const LOGICAL_MODEL_IDS = [
   'haiku',
   'carbon',
   'neon',
-  'hydrogen',
+  'helium',
   'astra',
   'sol',
   'luna',
@@ -119,12 +119,12 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     magpie: null,
     planes: ['advisor', 'worker-neon', 'worker-neon-deep'],
   }),
-  hydrogen: defineModel({
-    id: 'hydrogen',
+  helium: defineModel({
+    id: 'helium',
     family: 'google',
     account: 'agy_gemini',
-    native: route('agy', AGY_HYDROGEN_HIGH_MODEL, null),
-    'google-ai-ultra': route('pi', PI_GOOGLE_AI_ULTRA_MODELS.hydrogen, 'high'),
+    native: route('agy', AGY_HELIUM_XHIGH_MODEL, null),
+    'google-ai-ultra': route('pi', PI_GOOGLE_AI_ULTRA_MODELS.helium, 'xhigh'),
     magpie: null,
     planes: ['worker-light', 'gatekeeper-fallback', 'explorer'],
   }),
@@ -180,7 +180,7 @@ export const MODEL_CATALOG: Readonly<Record<LogicalModelId, LogicalModelEntry>> 
     account: 'flash_api',
     native: null,
     'google-ai-ultra': null,
-    magpie: route('pi', MAGPIE_DEEPSEEK_FLASH_MODEL, null),
+    magpie: route('pi', MAGPIE_DEEPSEEK_FLASH_MODEL, 'high'),
     planes: ['worker-light', 'gatekeeper-fallback', 'gatekeeper-light'],
   }),
 });
@@ -209,12 +209,12 @@ export const AGY_NEON_VARIANTS: readonly SeatModelEntryV1[] = Object.freeze([
   AGY_NEON_XHIGH_ENTRY,
 ]);
 
-export const AGY_HYDROGEN_ENTRY: SeatModelEntryV1 = catalogEntry('hydrogen', 'native');
-export const AGY_HYDROGEN_VARIANTS: readonly SeatModelEntryV1[] = Object.freeze([
-  Object.freeze({ runtime: 'agy', model: 'gemini-4-hydrogen-low' }),
-  Object.freeze({ runtime: 'agy', model: 'gemini-4-hydrogen-medium' }),
-  AGY_HYDROGEN_ENTRY,
-  Object.freeze({ runtime: 'agy', model: 'gemini-4-hydrogen-xhigh' }),
+export const AGY_HELIUM_ENTRY: SeatModelEntryV1 = catalogEntry('helium', 'native');
+export const AGY_HELIUM_VARIANTS: readonly SeatModelEntryV1[] = Object.freeze([
+  Object.freeze({ runtime: 'agy', model: 'gemini-helium-low' }),
+  Object.freeze({ runtime: 'agy', model: 'gemini-helium-medium' }),
+  Object.freeze({ runtime: 'agy', model: 'gemini-helium-high' }),
+  AGY_HELIUM_ENTRY,
 ]);
 
 const OPENAI_CODEX_TARGET_LABELS: Readonly<Record<'sol' | 'luna' | 'astra', string>> = Object.freeze({
@@ -256,7 +256,7 @@ export function catalogModelIds(): ReadonlySet<string> {
     if (entry['google-ai-ultra'] !== null) ids.add(entry['google-ai-ultra'].model);
     if (entry.magpie !== null) ids.add(entry.magpie.model);
   }
-  for (const entry of [...AGY_NEON_VARIANTS, ...AGY_HYDROGEN_VARIANTS]) ids.add(entry.model);
+  for (const entry of [...AGY_NEON_VARIANTS, ...AGY_HELIUM_VARIANTS]) ids.add(entry.model);
   return ids;
 }
 

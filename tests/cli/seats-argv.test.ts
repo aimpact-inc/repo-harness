@@ -206,8 +206,8 @@ function bare(args: string[]): unknown[] {
 const AGY_ADVISOR = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: AGY_ADVISOR_SEAT_TOOLS, fleet: [] } as const;
 const AGY_ORCHESTRATOR = { ...AGY_ADVISOR, tools: ["gh", "mcp", "net", "read", "shell", "tasks"] } as const;
 const AGY_WORKER = { runtime: "agy", model: "gemini-4-neon-high", advisor_model: null, effort: null, tools: ["edit", "gh", "net", "read", "shell"], fleet: [] } as const;
-const AGY_WORKER_NO_GH = { ...NATIVE_SEATS_PRESET["worker-light"]!, effort: "high", tools: ["edit", "net", "read", "shell"] } as const;
-const AGY_FALLBACK = { runtime: "agy", model: "gemini-4-hydrogen-high", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
+const AGY_WORKER_NO_GH = { ...NATIVE_SEATS_PRESET["worker-light"]!, effort: "xhigh", tools: ["edit", "net", "read", "shell"] } as const;
+const AGY_FALLBACK = { runtime: "agy", model: "gemini-helium-xhigh", advisor_model: null, effort: null, tools: ["net", "read", "shell"], fleet: [] } as const;
 const PI_ULTRA_ADVISOR = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: ["mcp", "net", "read", "shell"], fleet: ["deep-reasoner", "explorer"] } as const;
 const PI_ULTRA_WORKER_NEON = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "high", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ["explorer"] } as const;
 const PI_ULTRA_WORKER_NEON_DEEP = { runtime: "pi", model: "google-ai-ultra/gemini-4-neon", advisor_model: null, effort: "xhigh", tools: DEFAULT_SEATS_CONFIG.worker.tools, fleet: ["explorer"] } as const;
@@ -275,7 +275,7 @@ function withAgySeat(callback: (fixture: AgyFixture) => void) {
     catalog([
       { id: "gemini-4-neon", efforts: ["high"] },
       { id: "gemini-4-carbon", efforts: ["high"] },
-      { id: "gemini-4-hydrogen", efforts: ["low", "medium", "high", "xhigh"] },
+      { id: "gemini-helium", efforts: ["low", "medium", "high", "xhigh"] },
     ]);
     const tab = join(home, "tab.json");
     writeFileSync(join(bin, "herdr-app"), `#!${process.execPath}
@@ -700,7 +700,7 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
   }));
 
   test("agy refuses an explicit effort outside the listed model's menu before writing a profile or opening a pane", withAgySeat(f => {
-    const model = "gemini-4-hydrogen";
+    const model = "gemini-helium";
     f.configure({ ...AGY_ADVISOR, model, effort: "max" });
     f.catalog([{ id: model, efforts: ["low", "medium", "high", "xhigh"] }]);
     const refused = f.run(agyTabArgs(f.cwd));
@@ -782,8 +782,8 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     const noGhRaw = f.run(["argv", "worker-light", "--repository-id", "1186405141", "--issue", "3377", "--json"]);
     expect(noGhRaw.status, noGhRaw.stderr).toBe(0);
     const noGh = JSON.parse(noGhRaw.stdout);
-    expect(noGh.argv[noGh.argv.indexOf("--model") + 1]).toBe("gemini-4-hydrogen-high");
-    expect(noGh.argv[noGh.argv.indexOf("--effort") + 1]).toBe("high");
+    expect(noGh.argv[noGh.argv.indexOf("--model") + 1]).toBe("gemini-helium-xhigh");
+    expect(noGh.argv[noGh.argv.indexOf("--effort") + 1]).toBe("xhigh");
     const noGhSettings = JSON.parse(noGh.argv[noGh.argv.indexOf("--settings") + 1]);
     expect(noGhSettings.permissions.allow).not.toContain("command(git push)");
     expect(noGhSettings.permissions.allow).not.toContain("command(gh pr create)");
@@ -815,8 +815,8 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
   test.each([
     ["gatekeeper", "gemini-4-neon-xhigh"],
     ["gatekeeper", "gemini-4-carbon-high"],
-    ["gatekeeper-fallback", "gemini-4-hydrogen-high"],
-    ["reviewer", "gemini-4-hydrogen-high"],
+    ["gatekeeper-fallback", "gemini-helium-xhigh"],
+    ["reviewer", "gemini-helium-xhigh"],
   ] as const)("%s on agy with %s carries its review identity and denies edits", (configured, model) => withAgySeat(f => {
     const reviewSeat = configured === 'reviewer' ? 'reviewer' : 'gatekeeper';
     const labels = { repositoryId: "1186405141", pr: "42" };
@@ -1791,7 +1791,7 @@ describe("rh seats argv", () => {
       expect([exhausted.status, JSON.parse(exhausted.stderr).error]).toEqual([1, "seat_quota_exhausted"]);
     });
     const seats = { ...DEFAULT_SEATS_CONFIG, worker };
-    expect(formatSeatRoutes(seats, seatAccountQuotas([], seats.routing))).toContain("route simple_fast: worker-light (agy gemini-4-hydrogen-high; agy_gemini unknown)");
+    expect(formatSeatRoutes(seats, seatAccountQuotas([], seats.routing))).toContain("route simple_fast: worker-light (agy gemini-helium-xhigh; agy_gemini unknown)");
     // The rh quota routes show only a shipped recommended id; any other id, such as a pasted secret, shows as its seat field (#3250).
     const pasted = { ...seats, worker: { ...worker, model: "magpie/o3sk-live-0123456789" }, gatekeeper: { ...seats.gatekeeper, runtime: "codex" as const, model: "o3sk-live-0123456789" },
       routing: { ...seats.routing, simple_fast: ["worker"] as const } };
@@ -1844,7 +1844,7 @@ else
   touch "$TEST_REFRESHED" && printf '%s\\n' synthetic-first
 fi
 `, { mode: 0o700 });
-    const argv = ["env", platform === "darwin" ? pi : "pi", "--provider", "google-ai-ultra", "--model", "gemini-4-hydrogen"];
+    const argv = ["env", platform === "darwin" ? pi : "pi", "--provider", "google-ai-ultra", "--model", "gemini-helium"];
     const path = [...(platform === "darwin" ? [] : [root]), "/usr/bin", "/bin"].join(delimiter);
     const transient = scenario === "transient refresh failure";
     const sleepPastDeadline = scenario === "sleep past deadline recovers";
@@ -1952,7 +1952,7 @@ fi
       await expect(runPiUltraSeat({
         sandbox: { host: "pi", editScope: "tmp_only", homeDir: home, tmpDir: scratch, repoRoot: repo, platform: "darwin" },
         agentDirectory: native, piIndex: 1, requiresZaiEnvAuth: false,
-      }, ["env", pi, "--provider", "google-ai-ultra", "--model", "gemini-4-hydrogen"], {
+      }, ["env", pi, "--provider", "google-ai-ultra", "--model", "gemini-helium"], {
         HOME: home, PATH: ["/usr/bin", "/bin"].join(delimiter),
       })).rejects.toThrow(/pi_ultra_refresh_failed/u);
       expect(readdirSync(join(home, ".repo-harness", "pi-seats"))).toEqual([]);
@@ -2048,7 +2048,7 @@ fi
       expect(pi).toMatchObject({ zaiEnvAuth: true, piProviders: { "google-ai-ultra": "available", zai: "available" } });
       const defaults = resolveDefaultSeats(probes, { enabledRuntimes: ["pi"] });
       for (const seat of ["worker-light", "gatekeeper-light"] as const) {
-        expect(defaults.resolved[seat]).toMatchObject({ status: "resolved", seat: { model: "google-ai-ultra/gemini-4-hydrogen" } });
+        expect(defaults.resolved[seat]).toMatchObject({ status: "resolved", seat: { model: "google-ai-ultra/gemini-helium" } });
       }
       utimesSync(bearer, 0, 0);
       const stale = collectSeatPoolSnapshot({ ...env, ZAI_API_KEY: "" }).probes.find(probe => probe.id === "pi");
@@ -5417,7 +5417,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
       listed: [
         { id: "gemini-4-neon-high", disabled: false },
         { id: "gemini-4-neon-xhigh", disabled: false },
-        { id: "gemini-4-hydrogen-high", disabled: false },
+        { id: "gemini-helium-xhigh", disabled: false },
         { id: "claude-opus-5-5-high", disabled: false },
       ],
     };
@@ -5449,7 +5449,7 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     expect(allHosts.seats.orchestrator).toMatchObject({ runtime: "claude", model: "opus" });
     expect(allHosts.seats.advisor).toMatchObject({ runtime: "agy", model: "gemini-4-neon-xhigh" });
     expect(allHosts.seats.worker).toMatchObject({ runtime: "codex", model: "gpt-6.3-astra" });
-    expect(allHosts.seats["worker-light"]).toMatchObject({ runtime: "agy", model: "gemini-4-hydrogen-high" });
+    expect(allHosts.seats["worker-light"]).toMatchObject({ runtime: "agy", model: "gemini-helium-xhigh" });
     expect(allHosts.seats["gatekeeper-light"]).toMatchObject({ runtime: "pi", model: "magpie/group/deepseek-v4.1-flash" });
     expect(allHosts.seats.reviewer).toMatchObject({ runtime: "claude", model: "opus" });
 
@@ -5651,7 +5651,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
       rmSync(overrideHome, { recursive: true, force: true });
     }
 
-    // Only the fleet-free Hydrogen defaults can use Google AI Ultra.
+    // Only the fleet-free Helium defaults can use Google AI Ultra.
     const ultraOnly = resolveDefaultSeats([
       emptySeatPoolProbe("claude", "not_installed"),
       emptySeatPoolProbe("codex", "not_installed"),
@@ -5661,7 +5661,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
     for (const id of ["orchestrator", "advisor", "worker-neon"] as const) {
       expect(ultraOnly.unavailable[id]).toContain(SEAT_POOL_REASONS.pi_ultra_fleet_unsupported);
     }
-    expect(ultraOnly.seats["worker-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-hydrogen" });
+    expect(ultraOnly.seats["worker-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-helium", effort: "xhigh" });
     expect(ultraOnly.unavailable.worker).toContain("No detected host can serve");
     expect(ultraOnly.unavailable.reviewer).toContain("No detected host can serve");
 
@@ -5992,7 +5992,7 @@ process.exit(0);
         expect(added.status, added.stderr).toBe(0);
         const afterAdd = JSON.parse(readFileSync(configPath, "utf8")).seats;
         expect(afterAdd.advisor).toMatchObject({ runtime: "claude", model: "opus" });
-        expect(afterAdd["worker-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-hydrogen" });
+        expect(afterAdd["worker-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-helium" });
         expect(afterAdd.custom["worker-extra"]).toMatchObject({ runtime: "claude", model: "opus" });
 
         const advisorArgv = runIsolated(["argv", "advisor", "--json"]);
@@ -6006,7 +6006,7 @@ process.exit(0);
         const afterSet = JSON.parse(readFileSync(configPath, "utf8")).seats;
         expect(afterSet.worker).toMatchObject({ runtime: "claude", model: "opus" });
         expect(afterSet.advisor).toMatchObject({ runtime: "claude", model: "opus" });
-        expect(afterSet["worker-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-4-hydrogen" });
+        expect(afterSet["worker-light"]).toMatchObject({ runtime: "pi", model: "google-ai-ultra/gemini-helium" });
       });
     } finally {
       rmSync(home, { recursive: true, force: true });
