@@ -60,7 +60,7 @@ import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/b
 import { type AgyProbe } from '../../effects/board/seats-catalog';
 import { collectSeatPoolSnapshot, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
-import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
+import { SeatsCommandError, checkOwnerException, panePrefix, seatCliArgv, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
 import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, installedPiProviderExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
 import { confirmCodexRestrictedFolderStartup, type CodexSeatStartupOptions } from '../../effects/board/seats-dispatch/codex-seat-startup';
 
@@ -340,7 +340,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   const effectiveStartedAtMs = startedAtMs ?? (checkAvailability ? Date.now() : undefined);
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
     paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
-    outerSeatbelt, sandboxEnv, codexReviewCwd, startedAtMs: effectiveStartedAtMs, unsetMailboxKey: labelSet === undefined,
+    outerSeatbelt, sandboxEnv, codexReviewCwd, startedAtMs: effectiveStartedAtMs, unsetMailboxKey: labelSet === undefined, mailboxCliArgv: seatCliArgv(),
   });
   const argv = [...launch.argv];
   if (nativeEnv !== env) argv.splice(1, 0, '-u', NATIVE_PI_AGENT_DIR_ENV);

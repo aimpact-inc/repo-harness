@@ -292,11 +292,13 @@ export interface SeatLaunchOptions {
   readonly sandboxEnv?: readonly string[];
   readonly startedAtMs?: number;
   readonly unsetMailboxKey?: boolean;
+  /** The rh runtime and CLI entry of a real launch. A caller that reads only the limits gives none. */
+  readonly mailboxCliArgv?: readonly string[];
 }
 
 function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, config: SeatConfigV1, claudeAgentTypes: readonly string[], options: SeatLaunchOptions): RuntimeLaunch {
   switch (runtime) {
-    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false);
+    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.mailboxCliArgv);
     case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV, {
       outerSeatbelt: options.outerSeatbelt, sandboxEnv: options.sandboxEnv, reviewCwd: options.codexReviewCwd, unsetMailboxKey: options.unsetMailboxKey,
     });
