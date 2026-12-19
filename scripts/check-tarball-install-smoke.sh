@@ -122,7 +122,6 @@ const required = [
   "src/core/evidence/verification-plan.ts",
   "src/effects/evidence/verification-execution.ts",
   "assets/operator/windows-job-controller.ps1",
-  "src/effects/review-runner/task-oar-host.ts",
 ];
 const retired = [
   "assets/initializer-question-pack.v1.json",
@@ -903,9 +902,9 @@ if (exit !== 0 || !(selected > 0)) fail(`operator serve with all returned ${exit
 console.log(`[tarball-smoke] OK: operator serve loads ${selected} Operator modules with all and serves; with selection [] it refuses, and status, seats, quota and hook routes load 0; the hook bundle of ${bundleModules.length} modules holds 0.`);
 JS_EOF
 
-# peer-runtime owns the action bodies, review-runner and the terminal paths
-# in task-agent-host's model. Core command shells and runtime closeout stay out.
-PEER_OWNED='[\\/]src[\\/](?:effects[\\/](?:review-runner[\\/]|terminal[\\/](?:task-session|task-runtime-observation|native-task-session|herdr-notify-install|notify-relay)\.ts)|cli[\\/]commands[\\/](?:herdr|events)-actions\.ts)|[\\/]@botiverse[\\/]oar[\\/]|[\\/]assets[\\/]herdr[\\/]'
+# peer-runtime owns the action bodies and the terminal bridge paths.
+# Core command shells and runtime closeout stay out.
+PEER_OWNED='[\\/]src[\\/](?:effects[\\/]terminal[\\/](?:herdr-notify-install|notify-relay)\.ts|cli[\\/]commands[\\/](?:herdr|events)-actions\.ts)|[\\/]@botiverse[\\/]oar[\\/]|[\\/]assets[\\/]herdr[\\/]'
 PEER_LOAD_PROBE="$TMP_DIR/peer-load-probe.ts"
 cat >"$PEER_LOAD_PROBE" <<JS_EOF
 process.on("exit", () => process.stderr.write(\`peer-modules:\${Object.keys(require.cache).filter((path) => /$PEER_OWNED/.test(path)).length}\n\`));
@@ -930,8 +929,7 @@ if (!(selected.loaded > 0) || selected.stderr.includes('install_plugin_unavailab
 const statePath = join(home, '.repo-harness', 'install-state.json');
 const state = JSON.parse(readFileSync(statePath, 'utf8'));
 writeFileSync(statePath, JSON.stringify({ ...state, plugins: [], selection: [] }));
-const selectors = ['--repository-id', 'R', '--issue-id', 'I', '--campaign-id', 'C', '--grant-sha256', `sha256:${'1'.repeat(64)}`, '--policy-sha256', `sha256:${'2'.repeat(64)}`, '--actor', 'U'];
-for (const args of [['review', 'status', ...selectors], ['herdr', 'notify', 'start'], ['events', 'install']]) {
+for (const args of [['herdr', 'notify', 'start'], ['events', 'install']]) {
   const result = cli(...args);
   if (result.status !== 1 || result.stdout !== '' || result.loaded !== 0
     || !result.stderr.includes('install_plugin_unavailable: ') || !result.stderr.includes('run: rh install --plugins peer-runtime\n')) {

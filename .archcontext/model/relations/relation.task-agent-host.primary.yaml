@@ -3,4 +3,4 @@ id: relation.task-agent-host.primary
 kind: calls
 source: capability.runtime-harness.task-agent-host
 target: component.task-agent-host.primary
-intent: "Start send and collect persistent Herdr task agents"
+intent: "Install and run the notify relay and its install record"

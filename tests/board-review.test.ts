@@ -2577,12 +2577,12 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
 
   // Ordinary cross-module edits, large diffs, missing file_additions, unavailable path_owners, and invalid scope_line_limit all pass without scope_growth.
   expect(runPlan({
-    files: ['src/core/board/review.ts', 'src/effects/terminal/task-session.ts'],
-    file_additions: { 'src/core/board/review.ts': 2500, 'src/effects/terminal/task-session.ts': 500 },
+    files: ['src/core/board/review.ts', 'src/effects/terminal/runtime-closeout.ts'],
+    file_additions: { 'src/core/board/review.ts': 2500, 'src/effects/terminal/runtime-closeout.ts': 500 },
   }, {
     owners: [
       owner('src/core/board/review.ts', 'capability.organization.board'),
-      owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host'),
+      owner('src/effects/terminal/runtime-closeout.ts', 'capability.runtime-harness.task-agent-host'),
     ],
     review_scope_line_limit: null,
   })).toMatchObject({ action: 'start' });
@@ -2624,10 +2624,10 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
   // Multi-issue bundle unions named high-risk paths across closed issues.
   expect(runPlan({
     closes: [10, 11],
-    files: ['src/core/board/review.ts', 'src/effects/terminal/task-session.ts', 'src/core/security/credentials.ts'],
+    files: ['src/core/board/review.ts', 'src/effects/terminal/runtime-closeout.ts', 'src/core/security/credentials.ts'],
     file_additions: {
       'src/core/board/review.ts': 1200,
-      'src/effects/terminal/task-session.ts': 1200,
+      'src/effects/terminal/runtime-closeout.ts': 1200,
       'src/core/security/credentials.ts': 200,
     },
   }, {
@@ -2637,7 +2637,7 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
     ],
     owners: [
       owner('src/core/board/review.ts', 'capability.organization.board'),
-      owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host'),
+      owner('src/effects/terminal/runtime-closeout.ts', 'capability.runtime-harness.task-agent-host'),
       owner('src/core/security/credentials.ts', 'capability.organization.board'),
     ],
     issue_bodies: {
@@ -2648,12 +2648,12 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
 
   // Joint decision (orchestrator + advisor) from write-access user naming the high-risk path clears scope_growth; cloud, non-write, partial, negated, or suffix-mismatched comments do not.
   const scopeFailPr: Partial<BoardPullRequestV1> = {
-    files: ['src/effects/terminal/task-session.ts', 'src/core/security/secret-patterns.ts'],
-    file_additions: { 'src/effects/terminal/task-session.ts': 1000, 'src/core/security/secret-patterns.ts': 700 },
+    files: ['src/effects/terminal/runtime-closeout.ts', 'src/core/security/secret-patterns.ts'],
+    file_additions: { 'src/effects/terminal/runtime-closeout.ts': 1000, 'src/core/security/secret-patterns.ts': 700 },
   };
   const scopeFailBoard = {
     owners: [
-      owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host'),
+      owner('src/effects/terminal/runtime-closeout.ts', 'capability.runtime-harness.task-agent-host'),
       owner('src/core/security/secret-patterns.ts', 'capability.organization.board'),
     ],
   };
@@ -2717,14 +2717,14 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
 
   // Negation clause rejects high-risk path approval; renamed high-risk source still triggers scope_growth.
   expect(runPlan({
-    files: ['src/effects/terminal/task-session.ts', 'deploy/sql/.gitkeep'],
-    file_additions: { 'src/effects/terminal/task-session.ts': 10, 'deploy/sql/.gitkeep': 1 },
+    files: ['src/effects/terminal/runtime-closeout.ts', 'deploy/sql/.gitkeep'],
+    file_additions: { 'src/effects/terminal/runtime-closeout.ts': 10, 'deploy/sql/.gitkeep': 1 },
   }, {
     owners: [
-      owner('src/effects/terminal/task-session.ts', 'capability.runtime-harness.task-agent-host'),
+      owner('src/effects/terminal/runtime-closeout.ts', 'capability.runtime-harness.task-agent-host'),
       owner('deploy/sql/.gitkeep', 'capability.organization.board'),
     ],
-  }, page(comment('Joint decision (orchestrator + advisor): approve src/effects/terminal/task-session.ts; do not add `deploy/sql/.gitkeep`.')))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+  }, page(comment('Joint decision (orchestrator + advisor): approve src/effects/terminal/runtime-closeout.ts; do not add `deploy/sql/.gitkeep`.')))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
   expect(runPlan({
     files: ['docs/retired-migrations/.gitkeep'],

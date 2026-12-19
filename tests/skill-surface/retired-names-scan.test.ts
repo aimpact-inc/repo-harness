@@ -109,9 +109,7 @@ function allFiles(root: string): string[] {
   return out;
 }
 
-const RETIREMENT_DIAGNOSTICS: Record<string, string[]> = {
-  "claude-review": ["src/cli/index.ts", "src/effects/review/generic-review.ts"],
-};
+const RETIREMENT_DIAGNOSTICS: Record<string, string[]> = {};
 
 // #1227 removed the six duplicated flow documents. Their names must not
 // return as live references in the reference-config mirrors or in the Skills

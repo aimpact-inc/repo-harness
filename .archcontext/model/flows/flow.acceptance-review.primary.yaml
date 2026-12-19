@@ -1,83 +1,74 @@
 schemaVersion: archcontext.flow/v1
 id: flow.acceptance-review.primary
 capabilityId: capability.verification.acceptance-review
-name: Run one generic acceptance review round
+name: Admit, publish, collect and revoke acceptance review receipts
 applicability: required
 participants:
   - id: capability
     nodeId: capability.verification.acceptance-review
-  - id: round
+  - id: review
     nodeId: component.acceptance-review.primary
-  - id: circuit-breaker
-    nodeId: capability.runtime-harness.hook-adapters
 steps:
-  - id: start-round
+  - id: admit
     from: capability
-    to: round
-    label: The review command starts one round for the admitted review campaign and verification evidence
+    to: review
+    label: Apply the trusted delegated review admission under the upstream authorization
     evidence:
       entrypointId: entrypoint.acceptance-review.primary
       sourceSymbol: buildReviewCommand
-      sinkId: sink.acceptance-review.primary
-  - id: admit-session
+      sinkId: sink.acceptance-review.admit
+  - id: revoke
     from: capability
-    to: circuit-breaker
-    label: Admit at most one persistent semantic review session per work package
+    to: review
+    label: Revoke the exact active review grant requested by the upstream Bot
     evidence:
       entrypointId: entrypoint.acceptance-review.primary
       sourceSymbol: buildReviewCommand
-      sinkId: sink.acceptance-review.circuit-admission
-  - id: compose-packet
+      sinkId: sink.acceptance-review.revoke
+  - id: publish
     from: capability
-    to: round
-    label: Compose and save the complete review packet before the reviewer starts
+    to: review
+    label: Publish one receipt as an acceptance claim, COMMENT review and acceptance record
     evidence:
-      entrypointId: entrypoint.acceptance-review.round
-      sourceSymbol: runReviewRound
-      sinkId: sink.acceptance-review.packet
+      entrypointId: entrypoint.acceptance-review.primary
+      sourceSymbol: buildReviewCommand
+      sinkId: sink.acceptance-review.publish
+  - id: collect
+    from: capability
+    to: review
+    label: Collect the last receipt block of a review seat session and publish it through the same path
+    evidence:
+      entrypointId: entrypoint.acceptance-review.primary
+      sourceSymbol: buildReviewCommand
+      sinkId: sink.acceptance-review.collect
 outcomes:
   - id: success
     kind: success
-    label: Reviewer output is valid
+    label: The admission, revocation or receipt publication succeeds
     steps:
-      - id: record-receipt
+      - id: publish-success
         from: capability
-        to: round
-        label: Record the AcceptanceReceipt with the PASS or FAIL disposition
+        to: review
+        label: Publish the receipt or apply the admission change
         evidence:
-          entrypointId: entrypoint.acceptance-review.round
-          sourceSymbol: runReviewRound
-          sinkId: sink.acceptance-review.record-receipt
+          entrypointId: entrypoint.acceptance-review.primary
+          sourceSymbol: buildReviewCommand
+          sinkId: sink.acceptance-review.publish
     terminal:
       participant: capability
-      label: Return accepted or rejected with the receipt
-  - id: refused
-    kind: error
-    label: Review admission or issue goal is not current
-    steps:
-      - id: observe-admission
-        from: capability
-        to: round
-        label: Read the protected admission and reobserve the provider issue goal before the packet and again before the request is sent
-        evidence:
-          entrypointId: entrypoint.acceptance-review.round
-          sourceSymbol: runReviewRound
-          sinkId: sink.acceptance-review.observe-admission
-    terminal:
-      participant: capability
-      label: Refuse the round without a review request or a receipt when the admission is missing, expired, revoked or replaced, or the goal changed
+      label: Return the admission, revocation or published receipt result
   - id: error
     kind: error
-    label: Reviewer output is malformed or inconsistent
+    label: The admission, revocation or receipt operation is refused
     steps:
-      - id: reject-output
+      - id: refuse
         from: capability
-        to: round
-        label: Reject output that breaks the closed schema or leaves a prior finding unaddressed
+        to: review
+        label: Refuse the operation without applying an admission change or publishing a receipt
         evidence:
-          entrypointId: entrypoint.acceptance-review.round
-          sourceSymbol: runReviewRound
-          sinkId: sink.acceptance-review.validate-output
+          entrypointId: entrypoint.acceptance-review.primary
+          sourceSymbol: buildReviewCommand
+          sinkId: sink.acceptance-review.revoke
     terminal:
       participant: capability
-      label: Fail the round without a receipt
+      label: Return the typed refusal

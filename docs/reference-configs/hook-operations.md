@@ -485,7 +485,7 @@ base or a failed comparison exits 1 and reports the reason on stderr.
 
 Agents author semantic snapshots and diagrams. Hooks do not spawn LLM agents or
 long-running commands. Deterministic execution belongs in explicit CLI commands
-such as `rh review round`.
+such as `rh board review`.
 
 Validate the typed route registry with `bun test` and
 `rh init --repo . --dry-run`.

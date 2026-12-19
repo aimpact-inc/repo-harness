@@ -4,10 +4,13 @@ import { join } from 'node:path';
 import * as herdrCore from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_ROLE } from '../../src/effects/terminal/herdr-labels';
 import { taskSessionKey } from '../../src/effects/git/repository-identity';
+import { randomUUID } from 'node:crypto';
 import { seedReviewAdmissionFixture } from './review-admission-fixture';
-import { startTaskAgent } from '../../src/effects/terminal/task-session';
-import { readSessionArtifact } from '../../src/effects/terminal/task-session-io';
-import { taskSessionDirectory, type HerdrTaskAgentSpec, type StartIntent } from '../../src/effects/terminal/task-session-record';
+import { readTaskAgent, sameSessionData, taskSessionDirectory, type HerdrTaskAgentSpec, type HerdrTaskBinding, type StartIntent } from '../../src/effects/terminal/task-session-record';
+import { ensureSessionDirectory, processIdentity, readSessionArtifact, writeSessionArtifact } from '../../src/effects/terminal/task-session-io';
+import { observeTaskSessionAdmission } from '../../src/effects/terminal/task-session-admission';
+import { registerTaskWorktree } from '../../src/effects/terminal/runtime-closeout';
+import { recordWorktree } from '../../src/effects/git/worktree-record';
 import type { TaskClaimReference } from '../../src/core/review/runner-port';
 import type { TaskSessionAuthority } from '../../src/effects/admission/admission-source';
 import { taskRepository } from '../../src/effects/git/task-repository';
@@ -52,13 +55,45 @@ export function mockOfflineHerdr(root: string, spec: HerdrTaskAgentSpec, pid = p
     transport: { mockRestore: () => { for (const spy of Object.values(spies)) spy.mockRestore(); } } };
 }
 
-/** Real public session admission and binding, with an explicit in-process transport double.
- * The test process is the observed provider; this does not start a model or service. */
-export async function startOfflineTaskAgent(root: string, spec: HerdrTaskAgentSpec, taskAuthority: TaskSessionAuthority) {
-  const offline = mockOfflineHerdr(root, spec);
-  try {
-    return await startTaskAgent(root, spec, { taskAuthority, argv: [process.execPath], ready: async () => {} });
-  } finally { offline.transport.mockRestore(); }
+/** Persist a real public task-session binding. The provider is the test process unless `providerPid`
+ * names another; this does not start a model or service. */
+export async function writeOfflineTaskAgent(root: string, spec: HerdrTaskAgentSpec, taskAuthority?: TaskSessionAuthority,
+  options: { providerPid?: number } = {}): Promise<HerdrTaskBinding> {
+  spec = structuredClone(spec);
+  const repository = taskRepository(root);
+  const dir = taskSessionDirectory(repository.primary_root, spec.task, spec.role);
+  const taskAdmission = taskAuthority ? observeTaskSessionAdmission(root, spec, 'herdr-core', taskAuthority) : undefined;
+  if (existsSync(join(dir, 'binding.json'))) {
+    const existing = readTaskAgent(root, spec.task, spec.role).binding;
+    if (existing.runtime !== 'herdr-core') throw new Error('task_agent_spec_changed');
+    if (!sameSessionData(existing.task_admission ?? null, taskAdmission ?? null)) throw new Error('task_agent_admission_changed');
+    return existing;
+  }
+  const intentId = randomUUID();
+  const terminalId = offlineTerminalAddress(spec.role);
+  const terminalName = `task-${randomUUID().replaceAll('-', '').slice(0, 20)}`;
+  const intent: StartIntent = { protocol: 2, runtime: 'herdr-core', repository, intent_id: intentId, terminal_name: terminalName, spec,
+    ...(taskAdmission ? { task_admission: taskAdmission } : {}) };
+  const pid = options.providerPid ?? process.pid;
+  const ownership = { disposition: 'created' as const, intent_id: intentId };
+  const binding: HerdrTaskBinding = {
+    protocol: 2, repository_id: repository.repository_id, execution_root: repository.execution_root,
+    runtime: 'herdr-core', task: spec.task, role: spec.role, harness_kind: spec.harness_kind, endpoint: spec.endpoint,
+    max_requests: spec.max_requests, terminal_id: terminalId, terminal_name: terminalName, ownership,
+    provider: { pid, identity: processIdentity(pid), ownership },
+    ...(taskAdmission ? { task_admission: taskAdmission } : {}),
+  };
+  if (repository.execution_root !== repository.primary_root) {
+    recordWorktree(repository.primary_root, repository.execution_root, { creator: 'task', purpose: 'task agent', task_id: spec.task });
+  }
+  await registerTaskWorktree(repository.execution_root, spec.endpoint);
+  ensureSessionDirectory(repository.primary_root, dir);
+  writeSessionArtifact(join(dir, 'intent.json'), intent);
+  writeSessionArtifact(join(dir, 'launch-intent.json'), { intent_id: intentId });
+  writeSessionArtifact(join(dir, 'terminal-created.json'), { intent_id: intentId, terminal_id: terminalId, terminal_name: terminalName });
+  writeSessionArtifact(join(dir, 'provider-created.json'), binding);
+  writeSessionArtifact(join(dir, 'binding.json'), binding);
+  return binding;
 }
 
 export interface TaskRuntimeFixtureOptions {
@@ -73,7 +108,7 @@ export async function bindTaskRuntimeFixture(root: string, options: TaskRuntimeF
   const approved = seedReviewAdmissionFixture(root, options.authorityHome, { repositoryId: options.repositoryId, issueId: options.issueId });
   const claim = options.claim ?? { reference: 'https://github.com/acme/widgets/issues/903#issuecomment-runtime', revision: `sha256:${'c'.repeat(64)}` };
   async function bind(role = spec.role) {
-    return startOfflineTaskAgent(root, { ...spec, role, endpoint: { socket: '/tmp/fixture-hc/hc.sock', home: '/tmp' },
+    return writeOfflineTaskAgent(root, { ...spec, role, endpoint: { socket: '/tmp/fixture-hc/hc.sock', home: '/tmp' },
       args: [], max_requests: 3 },
     { source: approved.source, claim });
   }

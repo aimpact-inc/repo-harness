@@ -77,16 +77,12 @@ neither.** `readTaskAgent(repoRoot, task, role)` needs all three arguments
 (`src/effects/terminal/task-session-record.ts:103-105`). Nothing indexes an
 issue number to a `(task, role)` pair.
 
-A rules task has no admitted session at all. Only the generic review launcher
-writes a binding with `task_admission`, and its task id is the campaign key
-`campaign.slice(7)` (`src/effects/review/generic-review.ts:86`, `:179`,
-`:251`). The only callers of `startTaskAgent` and
-`bindTerminalApplicationHost` are that review path
-(`src/effects/review-runner/task-review-runner.ts:155-156`); a Herdr worker
-seat gets its argv from `rh seats argv`
-(`src/cli/commands/seats.ts:304-335`), which writes no task-agent record. A
-dispatched rules issue is a worktree plus a seat plus a prompt string
-(`src/effects/board/dispatch.ts:44`, `:78-79`, `:94`).
+A rules task has no admitted session at all. The former generic review launcher
+was the only writer of a binding with `task_admission`, and it is retired
+(#4359); no live code writes that binding. A Herdr worker seat gets its argv
+from `rh seats argv` (`src/cli/commands/seats.ts:304-335`), which writes no
+task-agent record. A dispatched rules issue is a worktree plus a seat plus a
+prompt string (`src/effects/board/dispatch.ts:44`, `:78-79`, `:94`).
 
 So for a rules task seat: no admission, no claim reference, no task id, and no
 function that would produce them.
@@ -116,14 +112,11 @@ Two further inputs are required to reach that seat:
 the dedicated linked checkout. For a Herdr worker seat there is no admission to
 compare against.
 
-**Nothing renders an inbox event into a worker seat.** The only path that marks
-a claim-recipient event delivered and puts its body into a session is
-`commitPrePromptInbox` with channel `controlled_request`
-(`src/effects/review-runner/task-pre-prompt-inbox.ts:104`), consumed by the OAR
-host at `src/effects/review-runner/task-oar-host.ts:176`. That host is the
-reviewer. The `UserPromptSubmit` inbox route is bound to `agent-notice`, and
-the architecture record states that this adapter prints no message context
-(`src/cli/hook/route-registry.ts:105-111`,
+**Nothing renders an inbox event into a worker seat.** The former
+`controlled_request` path belonged to the retired review host and its
+pre-prompt inbox companion (#4359). The `UserPromptSubmit` inbox route is bound
+to `agent-notice`, and the architecture record states that this adapter prints
+no message context (`src/cli/hook/route-registry.ts:105-111`,
 `docs/architecture/modules/organization/task-fleet.md:114`). No writer in
 `src/` uses channel `hook_session`.
 
@@ -177,13 +170,10 @@ delivered receipt means the inbox marked the event. It does not mean an agent
 read it: `deliverTaskInbox` writes the receipt before it returns the body
 (`src/effects/fleet/task-inbox.ts:721-726`).
 
-**The only strong read proof is the controlled request.** For channel
-`controlled_request` the receipt carries `delivery_ref`
-`controlled-request:<request_id>:<session_binding_sha256>`
-(`src/effects/review-runner/task-pre-prompt-inbox.ts:101`), and it is written
-only from an OAR input-scoped accepted observation
-(`src/effects/review-runner/task-pre-prompt-inbox-consumer.ts:69-72`). No
-worker seat has that host.
+**The only strong read proof was the controlled request.** Its receipt carried
+`delivery_ref` `controlled-request:<request_id>:<session_binding_sha256>`, and
+it was written only from an input-scoped accepted observation. That review host
+is retired (#4359), and no worker seat has it.
 
 So a console write with channel `manual` could prove created and delivered, and
 never read.
@@ -199,10 +189,11 @@ Reason: the four answers above block a correct write route.
    function from `repository_id` and issue number to an admission, a claim or a
    session (Answer 1).
 2. A rules task seat has no admitted task session, no claim reference and no
-   task id, because only the generic review launcher creates one (Answer 1).
+   task id, because no live code creates one after the generic review launcher
+   was retired (Answer 1).
 3. Nothing in `src/` renders an inbox event into a worker seat. The
-   `UserPromptSubmit` adapter prints no message context, and the only body
-   consumer is the reviewer's OAR host (Answer 2).
+   `UserPromptSubmit` adapter prints no message context, and the former review
+   host consumer is retired (Answer 2).
 4. A replaced claim leaves a sent message with no recipient and no error to the
    sender (Answer 3). A console page would report success for a message that no
    agent can receive.

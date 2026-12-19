@@ -3,4 +3,4 @@ id: relation.acceptance-review.hook-adapters
 kind: calls
 source: capability.verification.acceptance-review
 target: capability.runtime-harness.hook-adapters
-intent: "Admit at most one persistent semantic review session per work package through the circuit breaker"
+intent: "Declare the review command environment and its local or both-host execution scope"

@@ -185,33 +185,26 @@ sequenceDiagram
 ### 3.1 必须保持的不变量
 
 1. **一个验收来源。** `acceptancePolicySource()` 只返回 `'generic-review'`（`src/core/review/acceptance-receipt.ts#acceptancePolicySource`）。旧的 direct cross-review 运行路径已删除，没有 alias（PR #484）。
-2. **每个工作包最多一个持久 reviewer。** review 命令在启动 session 前调用 `recordCircuitAttempt`，guard 是 `one-semantic-review-per-work-package`（`src/cli/commands/review.ts:27`）。预算用完时命令失败，不启动新的 reviewer。
-3. **reviewer 不能复用 owner pane。** Round 绑定 reviewer session 后调用 runner 的 `assertNotOwnerPane`。绑定的 pane 等于 owner pane 时，round 失败（`src/effects/review-runner/task-review-runner.ts#taskReviewRunner`）。
-4. **packet 先保存，reviewer 后启动。** `composeReviewPacket` 在任何 reviewer pane 启动前生成完整 packet（`src/core/review/review-packet.ts:16`）。packet 上限是 10 MiB UTF-8（`review-packet.ts:25`）。启动失败后 packet 保留。内容不变的重试复用原字节；内容改变的重试在再次启动前失败（PR #578）。
-5. **reviewer 输出使用封闭 schema。** `validateReviewOutput` 要求字段集合完全一致，并检查 identity 字段。它拒绝冲突的 PASS，也拒绝没有处理的旧 finding（`src/core/review/generic-review.ts:29`）。
-6. **receipt 只在稳定状态下记录。** 在 `recordAcceptance` 前，round 再次检查 `close.request`，并比较两个 worktree 的指纹。worktree 改变时 round 失败（`src/effects/review/generic-review.ts#runReviewRound`）。cancel 与 accept 的线性化点写在同一函数中 `recordAcceptance` 前的注释里。
-7. **隔离失败不能降级。** reviewer 在 macOS Seatbelt launcher 里运行（`src/effects/review/review-isolation.ts#prepareReviewLauncher`）。本能力生成策略，并把它作为 `ReviewHostSpec` 数据交给 runner。Host 不能应用策略时拒绝打开 session（`src/effects/review-runner/task-oar-host.ts#openReviewHost`）。隔离不可用时结果是 `unsupported`，不能退回到无隔离运行（PR #476 回滚说明）。
-8. **未观测的模型记为 null，不授予跨模型声明。** OAR host 用同一条规则（`src/effects/terminal/task-runtime-observation.ts#oarActualModel`）记录 reviewer 和 task agent 每轮结束时的模型；Claude 一律为 null。null reviewer 模型仍可生成 receipt。Receipt protocol 4 记录绑定作者 session 的摘要、作者模型集合和 `model_relation`；家族对照表只在 `src/core/review/model-family.ts#modelFamily`。只有 `different-family` 算跨模型 review；作者未绑定、某轮未结束或模型为 null 时为 `unknown`。validator 不重算家族。
-9. **receipt 库代码在 `src`。** 纯规则在 `src/core/review/acceptance-receipt.ts`。存储、上下文观察和 CLI 逻辑在 `src/effects/review/acceptance-receipt.ts`。`scripts/acceptance-receipt.ts` 是薄 CLI 外壳：它重新导出 effects 模块，并调用 `runAcceptanceReceiptCli`。`src` 不导入 `scripts/`（`rh rules check StateBoundaries` 检查这条规则）。`assets/templates/helpers/` 只投影 `capability-resolver.ts`。
-10. **round 只在当前 review admission 下运行。** `review admit --request <file>` 写入上游 Bot 已授权的 approval。`review revoke --request <file>` 撤销它。revoke 请求指定 repository、issue 和 campaign，以及预期的 `grant_sha256` 和 revision。两个命令都按 `expectedRevision` 做 CAS，revoke 还要求当前 grant 等于预期的 grant（`src/effects/admission/admission-store.ts#revokeActiveReviewAdmission`）。round 用 `acceptanceContext` 读 protected admission，并重新观察 GitHub issue goal（`src/effects/review/acceptance-receipt.ts`）。发送请求前，round 再读一次。admission 缺失、过期、被撤销或被替换时，round 失败。goal 改变时，round 也失败。失败的 round 不发送请求，也不写 receipt。
-11. **每个 receipt 有一条不可变记录。** 每次后来的 review 都替换 `acceptance.latest.json`。写 verification observation 时，`persistAcceptanceReceiptRecord` 用该 receipt 自己的字节写一条记录，路径是 `~/.repo-harness/gates/<hash>/acceptance-receipts/<digest>.json`（`src/effects/review/acceptance-receipt-store.ts#acceptanceReceiptRecordPath`）。写入只创建新文件。同一摘要已有不同字节时，写入失败。`readAcceptanceReceiptRecord` 拒绝非普通文件、symlink 和超过 1 MiB 的记录，并检查字节摘要。
-12. **review 只经过 runner port 驱动 reviewer session。** `runReviewRound`、`reviewStatus` 和 `closeReview` 接收 `ReviewerRunner`（`src/core/review/runner-port.ts`，只有类型）。实现归 task-agent-host，CLI 根注入它。本能力不导入 task session、Herdr、OAR host 或 inbox 模块。Review 只调用 `settleCompanion`，结果是 `pending` 或 `settled`；`recoverCompanions` 提交以前轮次已接受的 companion，不重发请求。
+2. **Receipt 只在当前 review admission 与 issue goal 下记录。** `review admit` 写入上游 Bot 已授权的 approval，`review revoke` 按 `expectedRevision` 与预期 `grant_sha256` 撤销它（`src/effects/admission/admission-store.ts#revokeActiveReviewAdmission`）。`recordAcceptance` 与 `verifyAcceptance` 重新观察 protected admission 与 GitHub issue goal（`src/effects/review/acceptance-receipt.ts`）；缺失、过期、撤销、替换或 goal 改变时失败。
+3. **Receipt 验证是关闭的。** `validateAcceptanceReceiptAgainstPolicy` 校验协议字段、仓库、策略、base、required-check coverage 与验证证据，任何身份缺失都失败。
+4. **每个 receipt 有一条不可变记录。** 每次后来的 review 替换 `acceptance.latest.json`；`persistAcceptanceReceiptRecord` 用该 receipt 自己的字节写一条记录，路径是 `~/.repo-harness/gates/<hash>/acceptance-receipts/<digest>.json`（`src/effects/review/acceptance-receipt-store.ts#acceptanceReceiptRecordPath`）。写入只创建新文件；`readAcceptanceReceiptRecord` 拒绝非普通文件、symlink 和超过 1 MiB 的记录，并检查字节摘要。
+5. **模型关系来自唯一家族表。** `modelRelation` 与 Receipt 的 `model_relation` 使用 `src/core/review/model-family.ts#modelFamily`；只有 `different-family` 算跨模型 review，未观测模型或家族表外的模型为 `unknown`。`rh review collect` 从 seat session log 取该 review turn 的模型并写入 receipt，无法唯一观察时记录 null，日志值覆盖 reviewer 自报值。
+6. **Publish 与 collect 共用同一路径。** `rh review publish` 与 `rh review collect` 写出 acceptance claim、一条 COMMENT PR review 和 acceptance record；两者在每步前确认 live PR head，未知或部分发布以出口码 5 失败（`src/effects/review/review-publish.ts`、`src/effects/review/review-publish-gh.ts`、`src/effects/review/review-collect.ts`）。
+7. **receipt 库代码在 `src`。** 纯规则在 `src/core/review/acceptance-receipt.ts`。存储、上下文观察和 CLI 逻辑在 `src/effects/review/acceptance-receipt.ts`。`scripts/acceptance-receipt.ts` 是薄 CLI 外壳：它重新导出 effects 模块，并调用 `runAcceptanceReceiptCli`。`src` 不导入 `scripts/`（`rh rules check StateBoundaries` 检查这条规则）。`assets/templates/helpers/` 只投影 `capability-resolver.ts`。
+8. **没有 reviewer 进程由本 capability 启动。** 旧的 review round、runner port、packet、隔离与 OAR host 已删除（#4359）；board review 启动 seat，receipt 经 publish 或 collect 进入同一校验路径。
 
 ### 3.2 关键权衡
 
 | 决策 | 权衡 |
 | --- | --- |
-| reviewer 通过 runner port 运行，task-agent-host 用 Herdr task agent 和 OAR host 实现 port | 产品代码不构造 vendor argv，也不解析 native 输出（PR #476）。Port 只有一个实现，所以没有选择注册表（#1352）。代价是 review 在运行时仍依赖 Herdr 和 OAR 版本，CI 需要先构建 OAR host bundle（`.github/workflows/ci.yml`）。 |
-| `flow.acceptance-review.pre-prompt-inbox` 从 runner 的 `send` 开始 | CodeGraph 不能把 `client.send` 解析到 port 方法，因为仓库中有多个 `send` 符号。Review 一侧的证据是 `settleCompanion` 和 `recoverCompanions` 两个 port 调用。代价是 flow 不证明 round 到 runner 的发送这一步。 |
-| review 的 codex 和 pi 配置只由产品常量生成，子进程不持有原生凭据 | pi 的 agent 目录只有生成的 `models.json`、`settings.json` 和空对象 `auth.json`；pi 在读取凭据库前创建 `auth.json`，而沙箱拒绝这个写入，所以所有者写入 `{}`。codex 的 `CODEX_HOME` 只有生成的 `config.toml`，没有 `auth.json`（#2836）。base URL、占位 key 和模型只在 `src/effects/review/magpie-endpoint.ts` 定义，没有环境变量或设置能覆盖它们；隔离策略只对 codex 和 pi 放行 magpie 的 loopback 端口（`MAGPIE_PORT`）。代价是 codex 和 pi 的 review 需要本机 3425 端口上的 magpie：`assertMagpieReachable` 在启动前探测，magpie 不回答时 round 以 `review_magpie_unreachable` 结束。旧版本复制和链接的凭据由 close 路径的 `removeLegacyCredentials` 删除，删除失败报告 `cleanup_pending: review_legacy_credential_cleanup_failed`；旧版本留下的 codex `auth.json` 让新的 round 以 `review_codex_auth_present` 失败（`src/effects/review/review-isolation.ts`）。 |
-| 每个 review campaign 最多 3 轮，每轮最多 30 分钟 | `REVIEW_MAX_ROUNDS = 3`，`REVIEW_TIMEOUT_MS = 1_800_000`（`src/core/review/generic-review.ts:6`）。轮数和成本有上限。代价是第 3 轮后必须由人决定下一步。 |
+| Acceptance review starts no reviewer process | The round commands, runner, packet, isolation and OAR host are removed (#4359); `rh board review` starts the seat and `rh review publish` or `rh review collect` publishes its receipt. Cost is that collection needs a seat session record. |
+| 每个 receipt 一条不可变记录，latest 指针替换 | 保留每次核查证据与摘要；代价是目录有界扫描与清理需要策略。 |
 | change assessment 只用最终 subject 和 policy base | 选择结果可以复算，hook 历史和模型输出不能改变路由（`evals-checks.md` 的 Change Assessment v1 小节）。代价是缺少 policy 或 base 时验证直接失败。 |
-| module review prompt builder 归 operator（#1365） | 本 capability 与 `component.acceptance-review.primary-core` 用 `source.exclude` 去掉 `src/core/review/module-review-prompt.ts`，文件归 `component.operator.architecture-view-core`。operator 对本 capability 只剩 plugin → core 依赖：review finding 规则与 review runtime id。代价是 `src/core/review/**` 不再只有一个 owner。 |
+| module review prompt builder 归 operator（#1365） | 本 capability 与 `component.acceptance-review.primary-core` 用 `source.exclude` 去掉 `src/core/review/module-review-prompt.ts`，文件归 `component.operator.architecture-view-core`。operator 对本 capability 只剩 plugin → core 依赖：finding 规则与 severity bar。 |
 
 ### 3.3 开放问题
 
-- `src/effects/review/acceptance-receipt.ts` 约 1,200 行。它包含 receipt、waiver、archive projection 和 verification observation 四类权威，还包含 CLI 逻辑。这些职责为什么在一个文件里，没有记录。
-- PR #476 记录 reviewer 隔离只保护写入，不限制读取真实 `~/.codex` 和网络。这个残余风险是否被接受，以及由谁复核，没有记录。
+- `src/effects/review/acceptance-receipt.ts` 约 1,200 行。它包含 receipt、waiver、archive projection 和 verification evidence 四类权威，还包含 CLI 逻辑。这些职责为什么在一个文件里，没有记录。
 
 ## 4. 歷史決策記錄(append-only)
 
@@ -239,13 +232,19 @@ sequenceDiagram
 ### reviewer runner port（2026-11-02，#1352 slice B，PR #1375）
 
 - 新增 `src/core/review/runner-port.ts`，只有类型。Task 线上类型、`ReviewHostSpec` 和隔离类型在这里只有一个定义。
-- `oar-review-host.ts`、`pre-prompt-inbox.ts` 和 `pre-prompt-inbox-consumer.ts` 移到 task-agent-host 的 `src/effects/review-runner/`。Pre-prompt inbox 职责随文件移出本能力。`review-isolation.ts` 和 Seatbelt 策略留在本能力。
+- 曾经的 reviewer host、pre-prompt inbox 与 runner 文件归 task-agent-host 的 review-runner 目录（已在 #4359 删除）。
 - 删除 entrypoint `inbox-host`、`inbox-proof`、`inbox-commit` 和 round 的两个 inbox sink。Round 新增 sink `recover-companions` 和 `settle-companion`，两者指向 port。
 - 删除 `relation.acceptance-review.primary.task-fleet`：本能力不再调用 task fleet。`relation.acceptance-review.primary.task-agent-host` 保留，intent 改为经过 port 的运行时调用。
 - 决策要求删除 `runtime.status`。它保留为 port 操作 `status`，因为 `review status` 用它输出 `lifecycle`，测试断言这个字段（#1352 评论）。
+
+### Retire the review round and OAR host (2026-12-20, #4359)
+
+- Removed the review round, status, close and cancel commands, the runner port implementation, the review packet, the isolation policy, the task-session writer and the OAR review host.
+- Removed `component.task-agent-host.review-runner`, `process.oar-review-host`, the pre-prompt inbox flow and the task-agent-host request flow. Added live entrypoint sinks for admit, revoke, publish and collect; `rh review publish` and `rh review collect` remain the receipt publication path.
+- `REVIEW_MAX_ROUNDS`, `REVIEW_TIMEOUT_MS`, `validateReviewOutput` and `composeReviewPacket` are retired with their callers.
 
 ## Optimization Backlog
 
 - `src/effects/review/diff-fingerprint.ts` 可以归 workflow-state（归属提议 §4）。`src/core/review/module-review-prompt.ts` 已归 operator（#1365）。
 - `src/effects/review/acceptance-receipt.ts` 可以按 receipt、waiver、archive projection 和 verification observation 拆分。拆分前需要先确认 §3.3 的原因。
-- 本 capability 现在只有一个组件。源码有三个可分的职责：review round（`src/effects/review/generic-review.ts`）、change assessment（`src/*/review/change-assessment.ts`）和 receipt（`src/core/review/acceptance-receipt.ts`、`src/effects/review/acceptance-receipt.ts`）。需要独立 owner 时再拆。
+- 本 capability 现在只有一个组件。源码有三个可分的职责：change assessment（`src/*/review/change-assessment.ts`）、receipt（`src/core/review/acceptance-receipt.ts`、`src/effects/review/acceptance-receipt.ts`）与 receipt publication（`src/effects/review/review-publish.ts`、`review-publish-gh.ts`、`review-collect.ts`）。需要独立 owner 时再拆。

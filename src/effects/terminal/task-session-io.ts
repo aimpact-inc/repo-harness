@@ -16,7 +16,7 @@ export interface SessionProcessPorts {
 }
 
 function windowsStartTime(pid: number): string | null {
-  // Only Bun reaches the Windows probe. Keep Bun's FFI out of the Node OAR bundle.
+  // Only Bun reaches the Windows probe; Node callers inject windowsStartTime.
   const load = createRequire(import.meta.url);
   const { readProcessStartTime } = load(IS_SINGLE_FILE_HOOK_BUNDLE
     ? '../src/effects/locking/process-start-time.ts'
@@ -81,19 +81,4 @@ export function ensureSessionDirectory(root: string, path: string, platform = pr
     try { mkdirSync(current, { mode: 0o700 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     if (!lstatSync(current).isDirectory() || lstatSync(current).isSymbolicLink()) throw new Error('task_agent_unsafe_directory');
   }
-}
-/** File artifacts, never a new process/session, own the monotonic round budget. */
-export function nextSessionRound<T>(dir: string, maximum: number, subject: string,
-  subjectOf: (request: T, round: number) => string, completionPrefix = 'accepted',
-  isCompleted?: (round: number, request: T) => boolean): number {
-  let round = 1;
-  for (; round <= maximum && existsSync(join(dir, `request-${round}.json`)); round++) {
-    const previous = readSessionArtifact<T>(join(dir, `request-${round}.json`));
-    const completed = existsSync(join(dir, `${completionPrefix}-${round}.json`))
-      || (isCompleted?.(round, previous) ?? false);
-    if (!completed) throw new Error('task_agent_ambiguous_round');
-    if (subjectOf(previous, round) === subject) throw new Error('task_agent_duplicate_subject');
-  }
-  if (round > maximum) throw new Error('task_agent_round_budget_exhausted');
-  return round;
 }

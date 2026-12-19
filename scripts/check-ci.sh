@@ -208,7 +208,6 @@ if [[ "$lane" == affected ]]; then
     BUN_TEST_MAX_CONCURRENCY=1
     BUN_TEST_JOBS="${BUN_TEST_JOBS:-4}"
     bun run build:hook-bundle
-    bun run build:oar-review-host
     run_bun_tests
     # Each file of the run list proves with its own report that it ran in this shard.
     # shellcheck disable=SC2086 # The run list holds validated test paths, one per line.
@@ -317,7 +316,6 @@ fi
 # --ignore-scripts, so build the dist files here as the functional lane does.
 if [[ "$lane" == release ]]; then
   bun run build:hook-bundle
-  bun run build:oar-review-host
   echo "[ci] expensive release tests"
   run_bun_test_file tests/harness-benchmark-matrix.test.ts
   echo "[ci] package/install smoke (one shared tarball)"
@@ -399,7 +397,6 @@ fi
 if [[ "$lane" == all || "$lane" == functional ]]; then
   echo "[ci] tests"
   bun run build:hook-bundle
-  bun run build:oar-review-host
   run_bun_tests
 
   echo "[ci] package/install smoke (one shared tarball)"

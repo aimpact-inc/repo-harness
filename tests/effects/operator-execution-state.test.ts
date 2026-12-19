@@ -10,7 +10,8 @@ import { executionChildEnvironment, herdrAppOpenCommand, startExecutionCollector
 import { startOperatorServer } from '../../src/effects/operator/server';
 import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { runSetupProcess, type SetupProcessRunner } from '../../src/effects/setup/collector';
-import { bindNativeTaskSession } from '../../src/effects/terminal/native-task-session';
+import { writeSessionArtifact } from '../../src/effects/terminal/task-session-io';
+import { taskSessionDirectory, type HerdrTaskBinding } from '../../src/effects/terminal/task-session-record';
 import { bindTaskRuntimeFixture } from '../helpers/engineer-runtime-fixture';
 import { fakeHc } from '../helpers/fake-hc';
 import { commitAll, initGitRepo, run, tmpWorkspace } from '../helpers/repo-fixture';
@@ -24,17 +25,22 @@ const sameCore = async () => 'core-1';
 const collect = (root: string) => collectTaskExecutionStates(root, sameCore);
 const open = (address: string) => `herdr-app do terminal.keep '{"terminal":"${address}"}'`;
 
+function writeNativeSession(root: string, binding: HerdrTaskBinding, sessionId: string) {
+  const dir = taskSessionDirectory(root, binding.task, binding.role);
+  writeSessionArtifact(join(dir, 'native-session.json'), {
+    protocol: 1, kind: 'repo-harness-native-task-session', host: binding.harness_kind as 'claude' | 'codex' | 'pi',
+    native_session_id: sessionId, task: binding.task, role: binding.role,
+    session_binding_sha256: digest(binding), provider: { pid: binding.provider.pid, identity: binding.provider.identity },
+  });
+}
+
 async function fixture(options: { native?: boolean } = {}) {
   const root = tmpWorkspace('operator-execution-state'); roots.push(root); initGitRepo(root);
   run('git', ['remote', 'add', 'origin', 'https://github.com/acme/widgets.git'], root);
   writeFileSync(join(root, 'README.md'), 'fixture'); commitAll(root, 'initial');
   const home = tmpWorkspace('operator-execution-state-authority'); roots.push(home);
   const bound = await bindTaskRuntimeFixture(root, { authorityHome: home, repositoryId: '123456', issueId: '987654' });
-  if (options.native !== false) {
-    const ready = join(root, 'controlled-ready.json');
-    writeFileSync(ready, JSON.stringify({ pid: bound.binding.provider.pid, session_id: '0199a2b4-7c3e-7d10-9f00-3a5b6c7d8e9f', fixture: false }));
-    bindNativeTaskSession({ repo_root: root, binding: bound.binding, ready_path: ready });
-  }
+  if (options.native !== false) writeNativeSession(root, bound.binding, '0199a2b4-7c3e-7d10-9f00-3a5b6c7d8e9f');
   return { root, home, bound };
 }
 
@@ -141,9 +147,7 @@ test('a session without a native session record, or with one for another binding
     { state: 'unverified', task: f.bound.binding.task, role: f.bound.binding.role, reason },
   ]);
   await expectReason('native_session_missing');
-  const ready = join(f.root, 'controlled-ready.json');
-  writeFileSync(ready, JSON.stringify({ pid: f.bound.binding.provider.pid, session_id: 'thread-1', fixture: false }));
-  bindNativeTaskSession({ repo_root: f.root, binding: f.bound.binding, ready_path: ready });
+  writeNativeSession(f.root, f.bound.binding, 'thread-1');
   const path = join(f.bound.dir, 'native-session.json');
   writeFileSync(path, JSON.stringify({ ...readJson(path), role: 'another-role' }));
   await expectReason('native_session_mismatch');

@@ -89,7 +89,7 @@ GraphQL-blocked step:
    container.
 3. Build one bounded hand-off packet containing:
    - Goal and the exact local-host command to run (for example
-     `rh seats council`, `rh board dispatch`, `rh review round`,
+     `rh seats council`, `rh board dispatch`, `rh review collect`,
      `rh board merge`, or `rh quota`).
    - Repository (`owner/repo`) and issue or PR number and URL.
    - Branch name and exact head commit SHA.
@@ -114,7 +114,7 @@ GraphQL-blocked step:
   cross-vendor seats remain intact (owner decision, #3875). Do not emulate a
   council with Claude-only subagents in the cloud.
 - **No local Herdr or cross-review substitute:** never replace Herdr seats,
-  `repo-harness-cross-review`, or `rh review round` with tmux or local
+  `repo-harness-cross-review`, or `rh board review` with tmux or local
   subprocesses in the cloud container.
 - **No fabricated evidence:** never manufacture acceptance receipts, review
   records, or local check passes for steps that require the Mac host.

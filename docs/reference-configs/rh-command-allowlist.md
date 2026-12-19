@@ -2,7 +2,7 @@
 
 Status: **Draft for owner approval** (issue #3978, parent #3968). No host configuration file is changed until the owner approves the exact diff (`CLAUDE.md`, Claude Code tool-grant rule).
 
-On 2026-12-05, session stalls came from host permission prompts and the Claude Code auto-mode classifier, not from `repo-harness` hooks. This proposal allows the 35 `rh` subcommands already permitted by `CLAUDE.md` life-cycle rule 2 (`rh board`, `rh review`, `rh publication readiness`, and `rh worktrees`) and explicitly denies `gh api` writes (`POST`, `PUT`, `PATCH`, `DELETE`, and implicit-`POST` payloads) to `repos/*/actions/runs/*/pending_deployments` and `repos/*/environments/*` (PR #3982, `a86b94913`: no seat approves deployments or edits environment protection). Batch merges run only through `rh board merge`. Every I1, I2, release, deployment, grant-mutation, remote-push, and direct-merge command stays excluded.
+On 2026-12-05, session stalls came from host permission prompts and the Claude Code auto-mode classifier, not from `repo-harness` hooks. This proposal allows the 31 `rh` subcommands already permitted by `CLAUDE.md` life-cycle rule 2 (`rh board`, `rh review`, `rh publication readiness`, and `rh worktrees`) and explicitly denies `gh api` writes (`POST`, `PUT`, `PATCH`, `DELETE`, and implicit-`POST` payloads) to `repos/*/actions/runs/*/pending_deployments` and `repos/*/environments/*` (PR #3982, `a86b94913`: no seat approves deployments or edits environment protection). Batch merges run only through `rh board merge`. Every I1, I2, release, deployment, grant-mutation, remote-push, and direct-merge command stays excluded.
 
 ## Current Host Permission Ownership
 
@@ -16,12 +16,12 @@ No `repo-harness` installer owns `rh` shell allowlist entries or `gh api` deploy
 
 ## Proposed Diff: Claude Code (`~/.claude/settings.json`)
 
-Add these 35 `Bash(rh ... *)` entries under `permissions.allow` and the two deployment/environment `gh api` denies under `permissions.deny`. Keep existing sibling user rules unchanged (merge into any existing `permissions.allow` and `permissions.deny` arrays). Remove any broader pre-existing `Bash(rh *)`, `Bash(rh board *)`, `Bash(rh board post *)`, `Bash(rh review *)`, `Bash(rh publication *)`, or `Bash(rh worktrees *)` rule before applying.
+Add these 31 `Bash(rh ... *)` entries under `permissions.allow` and the two deployment/environment `gh api` denies under `permissions.deny`. Keep existing sibling user rules unchanged (merge into any existing `permissions.allow` and `permissions.deny` arrays). Remove any broader pre-existing `Bash(rh *)`, `Bash(rh board *)`, `Bash(rh board post *)`, `Bash(rh review *)`, `Bash(rh publication *)`, or `Bash(rh worktrees *)` rule before applying.
 
 ```diff
 --- a/~/.claude/settings.json
 +++ b/~/.claude/settings.json
-@@ -1,7 +1,46 @@
+@@ -1,7 +1,42 @@
  {
    "permissions": {
      "allow": [
@@ -48,10 +48,6 @@ Add these 35 `Bash(rh ... *)` entries under `permissions.allow` and the two depl
 +      "Bash(rh board post question *)",
 +      "Bash(rh review collect *)",
 +      "Bash(rh review publish *)",
-+      "Bash(rh review round *)",
-+      "Bash(rh review status *)",
-+      "Bash(rh review close *)",
-+      "Bash(rh review cancel *)",
 +      "Bash(rh publication readiness *)",
 +      "Bash(rh worktrees start *)",
 +      "Bash(rh worktrees status *)",
@@ -86,7 +82,7 @@ Codex scans every `*.rules` file under `~/.codex/rules/` at startup and writes i
 ```diff
 --- /dev/null
 +++ b/~/.codex/rules/repo-harness.rules
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,246 @@
 +# Approved rh command allowlist for CLAUDE.md life-cycle rule 2 (issue #3978, parent #3968)
 +# and PR #3982 (a86b94913) deployment/environment gh api write denials.
 +# Excludes I1/I2, release, deployment, direct `rh publication merge`,
@@ -179,10 +175,6 @@ Codex scans every `*.rules` file under `~/.codex/rules/` at startup and writes i
 +        [
 +            "collect",
 +            "publish",
-+            "round",
-+            "status",
-+            "close",
-+            "cancel",
 +        ],
 +    ],
 +    decision = "allow",
@@ -190,10 +182,6 @@ Codex scans every `*.rules` file under `~/.codex/rules/` at startup and writes i
 +    match = [
 +        "rh review collect --seat t10 --pr 3978 --json",
 +        "rh review publish --pr 3978 --receipt /tmp/receipt.json --seat gatekeeper --json",
-+        "rh review round --repository-id 1 --issue-id 3978 --campaign-id c1 --grant-sha256 aa --policy-sha256 bb --actor a --reviewer-repo /tmp/r --claim-ref ref --claim-revision cc --verification .ai/harness/runs/v.json",
-+        "rh review status --repository-id 1 --issue-id 3978 --campaign-id c1 --grant-sha256 aa --policy-sha256 bb --actor a",
-+        "rh review close --repository-id 1 --issue-id 3978 --campaign-id c1 --grant-sha256 aa --policy-sha256 bb --actor a",
-+        "rh review cancel --repository-id 1 --issue-id 3978 --campaign-id c1 --grant-sha256 aa --policy-sha256 bb --actor a",
 +    ],
 +    not_match = [
 +        "rh review admit --request /tmp/admit.json",
@@ -371,16 +359,16 @@ codex execpolicy check --pretty --rules ~/.codex/rules/repo-harness.rules -- gh 
 
 Expected results: `rh board merge` returns `"decision": "allow"`; `rh publication merge` and `rh board post release` return `"matchedRules": []`; the four prefix-position `gh api` write checks return `"decision": "forbidden"`; the two endpoint-first `gh api` write checks return `"decision": "prompt"` (never `"allow"`). Codex also executes every inline `match` and `not_match` assertion when loading the file.
 
-## Allowed Commands Matrix (35 Subcommands)
+## Allowed Commands Matrix (31 Subcommands)
 
-Claude Code and Codex allow the exact same 35 subcommands.
+Claude Code and Codex allow the exact same 31 subcommands.
 
 | Family | Allowed subcommands | Rule 2 role and in-process guard |
 |---|---|---|
 | `rh board` (read & watch) | `read`, `parents`, `seats`, `retro`, `cluster`, `triage-check`, `attention` | Read-only board inspection, offline triage validation, and starting the resident attention watcher (`attention start` spawns no merge, delete, release, or deploy; `advisor` denies `attention start`). |
 | `rh board` (execute & merge) | `triage-apply`, `dispatch`, `review`, `merge`, `closeout`, `reap` | Rule 2 / rule 5 batch lifecycle. `rh board merge` calls `executePublicationMerge` in-process (`src/effects/board/acceptance-gate/merge.ts`) only after checking `publication.acceptance_merge`, PASS records, `Required / CI`, readiness, plan order, and holds/parks. `closeout` verifies merged-to-`main`, exact-head merge proof, clean/pushed checkout, zero active processes, and ignored-local-data inventory before closing panes or removing a worktree. `reap` closes only finished seats whose worktree root is already absent. |
 | `rh board post` | `plan`, `advisor-plan`, `decision`, `hold`, `disposition`, `question` | Protocol comments checked by their own parser before posting. `hold` only restricts merge/dispatch; it never clears a gate. |
-| `rh review` | `collect`, `publish`, `round`, `status`, `close`, `cancel` | Publishes review receipts and manages generic review rounds under an already-admitted grant. |
+| `rh review` | `collect`, `publish` | Publishes a review receipt under an already-admitted grant. |
 | `rh publication` | `readiness` | Read-only fenced merge-readiness verdict. |
 | `rh worktrees` | `start`, `status`, `list`, `path`, `runtime`, `notify-merged`, `cleanup`, `sweep`, `clean` | Local isolated worktree lifecycle under `/tmp/<repo>-wt-<slug>`. `cleanup`, `sweep`, and `clean` require exact-head merge proof or a matching green selection digest, clean/unlocked state, and ignored-local-data inventory (`docs/reference-configs/host-invariants.md`, level **E**). |
 
@@ -420,5 +408,5 @@ The first two rows are explicitly denied (`permissions.deny` on Claude Code; `de
 - **Bypass boundary:** Static shell allow/deny rules protect against direct `gh api` accidents, matching the repository security bar (`CLAUDE.md`). They do not intercept `curl`, raw HTTP scripts, or browser clicks; the GitHub Environment `production` protection settings (`Required reviewers: Ancienttwo`, `Allow administrators to bypass: Off`) remain the server-side enforcement authority.
 - **Native-route boundary:** This diff permits only local `rh` board, review, readiness, and worktree commands and adds no third-party model or quota gateway route.
 - **Rollback:**
-  - Claude Code: remove the 35 added `Bash(rh ... *)` strings from `~/.claude/settings.json` `permissions.allow` and the two `Bash(gh api ...)` entries from `permissions.deny`.
+  - Claude Code: remove the 31 added `Bash(rh ... *)` strings from `~/.claude/settings.json` `permissions.allow` and the two `Bash(gh api ...)` entries from `permissions.deny`.
   - Codex CLI: delete `~/.codex/rules/repo-harness.rules` (or remove the eight `prefix_rule(...)` blocks from `~/.codex/rules/default.rules`) and restart Codex.

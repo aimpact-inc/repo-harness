@@ -53,7 +53,7 @@ describe("rh commands", () => {
   test("plugin is the recorded id, else the nearest ancestor's, else core", async () => {
     const plugins = new Map((await manifest()).commands.map(entry => [entry.path.join(" "), entry.plugin]));
     expect(plugins.get("arch module list")).toBe("architecture");
-    expect(plugins.get("review round")).toBe("peer-runtime");
+    expect(plugins.get("herdr notify start")).toBe("peer-runtime");
     expect(plugins.get("review publish")).toBe("core");
     expect(plugins.get("mcp serve")).toBe("mcp");
     expect(plugins.get("mcp access set")).toBe("core");
@@ -78,7 +78,7 @@ describe("rh commands", () => {
     expect(checkSpan(root, "rh arch module help")).toEqual([]);
     expect(checkSpan(root, "rh arch codegraph")).toContainEqual('arch_command_unknown: codegraph in "rh arch codegraph"');
     expect(checkSpan(root, "rh help")).toEqual([]);
-    expect(checkSpan(root, "rh review help round")).toEqual([]);
+    expect(checkSpan(root, "rh review help publish")).toEqual([]);
     expect(checkSpan(root, "rh help review")).toEqual([]);
     // `rh board` owns an action, so Commander adds no help command there and the CLI rejects the word.
     expect(checkSpan(root, "rh board help")).toContainEqual('unknown command "rh board help"');
@@ -151,11 +151,7 @@ describe("rh commands", () => {
       "herdr",
       "operator serve",
       "quota",
-      "review cancel",
-      "review close",
       "review collect",
-      "review round",
-      "review status",
       "seats",
       "worktrees notify-merged",
       "worktrees runtime",

@@ -1,7 +1,6 @@
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { dirname, join, posix } from 'node:path';
-import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { discoverPathReferences, loadPathReferences, savePathReferences, sourceKey } from './ci-path-consumers';
 import { isDocumentationPath, PROJECTION_DIRECTORY, PROJECTION_MANIFEST, projectionOutputs } from '../src/core/ci/documentation-path';
@@ -185,27 +184,15 @@ export function discoverDailyInputs(sources: ReadonlyMap<string, string>): Set<s
   }
   return new Set();
 }
-export type PlatformInputs = { native: ReadonlySet<string>; home: ReadonlySet<string> };
+export type PlatformInputs = { home: ReadonlySet<string> };
 /** CI machinery that every platform job runs. */
 function ciMachineryPath(path: string): boolean {
   return ['package.json', 'bun.lock', 'bunfig.toml', 'tsconfig.json', 'scripts/check-ci.sh',
     'scripts/ci-path-consumers.ts', 'scripts/ci-documentation-consumers.ts'].includes(path)
     || path.startsWith('scripts/lib/') || /^scripts\/select-[^/]+\.ts$/.test(path) || path === 'src/core/ci/documentation-path.ts';
 }
-export type NativeTrigger = { cause: 'shared' | 'herdr-pin' | 'native-closure'; path: string };
-/**
- * Each changed path that selects the native job, with its cause. Of `.github/`, only
- * the CI workflow is shared; the local actions that the job uses are native inputs.
- */
-export function nativeTriggers(paths: readonly string[], inputs: PlatformInputs): NativeTrigger[] {
-  return paths.flatMap((path): NativeTrigger[] => ciMachineryPath(path) || path === '.github/workflows/ci.yml' ? [{ cause: 'shared', path }]
-    // The native job installs the hc version pinned in this package file (install-pinned-herdr-core action).
-    : path === 'src/core/terminal/herdr-core-pin.json' ? [{ cause: 'herdr-pin', path }]
-      : inputs.native.has(path) ? [{ cause: 'native-closure', path }] : []);
-}
-export function selectPlatformCoverage(paths: readonly string[], inputs: PlatformInputs): { native_oar: boolean; home_isolation: boolean } {
+export function selectPlatformCoverage(paths: readonly string[], inputs: PlatformInputs): { home_isolation: boolean } {
   return {
-    native_oar: nativeTriggers(paths, inputs).length > 0,
     home_isolation: paths.some(path => path.startsWith('.github/') || ciMachineryPath(path) || inputs.home.has(path)),
   };
 }
@@ -233,16 +220,8 @@ export function platformImportClosure(roots: readonly string[], sources: Readonl
   return seen;
 }
 
-export function bundleInputPaths(metafile: unknown): string[] {
-  const inputs = (metafile as any)?.inputs;
-  if (!inputs || typeof inputs !== 'object' || Array.isArray(inputs) || !Object.keys(inputs).length) throw new Error('OAR bundle inputs are missing');
-  const paths = Object.keys(inputs).map(path => path.replace(/^\.\//, ''));
-  if (paths.some(path => !validPath(path) || path.startsWith('/') || /^[A-Za-z]:/.test(path))) throw new Error('Invalid OAR bundle input path');
-  return paths;
-}
-
-/** Workflow test commands and package build scripts own the native inventory. No second file list. */
-export async function discoverPlatformInputs(sources: ReadonlyMap<string, string>, root = process.cwd()): Promise<PlatformInputs> {
+/** Workflow test commands own the home-isolation inventory. No second file list. */
+export async function discoverPlatformInputs(sources: ReadonlyMap<string, string>, _root = process.cwd()): Promise<PlatformInputs> {
   const workflow = Bun.YAML.parse(sources.get('.github/workflows/ci.yml') ?? '') as any;
   const testsFor = (job: string, name: string): string[] => {
     const steps = workflow?.jobs?.[job]?.steps?.filter((step: any) => step.name === name);
@@ -256,26 +235,8 @@ export async function discoverPlatformInputs(sources: ReadonlyMap<string, string
   };
   const preloads = configuredTestPreloads(sources);
   if (!preloads.length) throw new Error('Platform coverage requires test preloads');
-  const native = platformImportClosure([...testsFor('native-oar', 'Run native OAR acceptance tests'), ...preloads], sources);
   const home = platformImportClosure([...testsFor('home-isolation', 'Run the isolation tests'), ...preloads], sources);
-  for (const step of workflow.jobs['native-oar'].steps) if (typeof step.uses === 'string' && step.uses.startsWith('./')) {
-    const action = `${step.uses.slice(2).replace(/\/$/, '')}/`;
-    for (const path of sources.keys()) if (path.startsWith(action)) native.add(path);
-  }
-  // A native leg runs the shell scripts that its sources launch, so they are native inputs.
-  const launchers = [...native].filter(path => /\.[cm]?[jt]sx?$/.test(path)).map(path => [path, sources.get(path)!] as const);
-  const references = await discoverPathReferences(launchers);
-  for (const [file, source] of launchers) for (const entry of references.get(sourceKey(file, source)) ?? []) {
-    if (entry.operation === 'execute' && entry.path.endsWith('.sh') && sources.has(entry.path)) native.add(entry.path);
-  }
-  const directory = mkdtempSync(join(tmpdir(), 'rh-ci-platform-'));
-  try {
-    const name = 'build:oar-review-host', metafile = join(directory, 'build-oar-review-host.json');
-    const build = spawnSync(process.execPath, ['run', name, `--metafile=${metafile}`, `--outfile=${join(directory, 'host.js')}`], { cwd: root, encoding: 'utf8' });
-    if (build.status !== 0) throw new Error(`Platform bundle failed: ${name}\n${build.stdout}\n${build.stderr}`);
-    for (const path of bundleInputPaths(JSON.parse(readFileSync(metafile, 'utf8')))) native.add(path);
-  } finally { rmSync(directory, { recursive: true, force: true }); }
-  return { native, home };
+  return { home };
 }
 
 /** Every input of the path parse: the analyzer's local import closure and the lockfile that pins the TypeScript parser. */
@@ -310,8 +271,7 @@ if (import.meta.main) {
   const selection = selectCoverage(input);
   if (selection.mode === 'invalid') throw new Error(selection.reason);
   if (selection.mode === 'daily' && process.env.GITHUB_REF !== 'refs/heads/main') throw new Error('Daily validation requires the fixed main snapshot');
-  let platforms = { native_oar: selection.mode === 'daily', home_isolation: selection.mode === 'daily' };
-  let nativeReason = selection.mode === 'daily' ? 'daily' : 'none';
+  let platforms = { home_isolation: selection.mode === 'daily' };
   if (selection.mode === 'affected' && local) {
     const untracked = git(['ls-files', '--others', '--exclude-standard', '--exclude=.ci-affected-tests.json', '-z']).split('\0').filter(Boolean);
     if (untracked.some(path => !validPath(path))) throw new Error('invalid-diff');
@@ -352,8 +312,6 @@ if (import.meta.main) {
       }
       const platformInputs = await discoverPlatformInputs(sources);
       platforms = selectPlatformCoverage(selection.paths, platformInputs);
-      const triggers = nativeTriggers(selection.paths, platformInputs);
-      if (triggers.length) nativeReason = triggers.map(({ cause, path }) => `${cause}:${path}`).join(',');
       const coverage = await analyzeAffectedTests(selection.paths, sources, documentationConsumers, previousSources, outputs);
       if (coverage.uncovered.length) throw new Error(`Affected coverage is unknown for: ${coverage.uncovered.join(', ')}`);
       for (const path of coverage.dailyOnly) console.log(`daily-only=${path}; not verified by this PR`);
@@ -369,6 +327,6 @@ if (import.meta.main) {
     }
     if (referenceCache) savePathReferences(referenceCache, analyzer, [...sources, ...previousSources]);
   }
-  console.log(`mode=${selection.mode}\nreason=${selection.reason}\nhead=${headSha}\nbase=${base ?? headSha}\nnative_oar=${platforms.native_oar}\nnative_oar_reason=${nativeReason}\nhome_isolation=${platforms.home_isolation}`);
-  if (!local) appendFileSync(process.env.GITHUB_OUTPUT!, `mode=${selection.mode}\nsha=${headSha}\nnative_oar=${platforms.native_oar}\nhome_isolation=${platforms.home_isolation}\n`);
+  console.log(`mode=${selection.mode}\nreason=${selection.reason}\nhead=${headSha}\nbase=${base ?? headSha}\nhome_isolation=${platforms.home_isolation}`);
+  if (!local) appendFileSync(process.env.GITHUB_OUTPUT!, `mode=${selection.mode}\nsha=${headSha}\nhome_isolation=${platforms.home_isolation}\n`);
 }
