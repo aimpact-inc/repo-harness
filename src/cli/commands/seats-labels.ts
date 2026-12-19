@@ -190,11 +190,13 @@ function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabelInput,
   if (supervisorKey === '') {
     return { mailboxKey: null, notices: ['repo-harness: mailbox registration failed: supervisor_key_empty; the seat starts without a mailbox binding.\n'] };
   }
+  const hcAddress = env.HC_TERMINAL_ID;
   const response = mailboxClientRequest(env, supervisorKey, {
     op: 'register_assignment',
     repository_id: input.repositoryId,
     thread_id: threadId,
     role,
+    ...(hcAddress === undefined || hcAddress.length === 0 ? {} : { hc_address: hcAddress }),
   });
   if (!response.ok) {
     return response.error === 'mailbox_daemon_unavailable'

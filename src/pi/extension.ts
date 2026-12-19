@@ -9,12 +9,15 @@ import { probePiCapability, type PiCapability } from './compat';
 import { PiHookBridge, type PiHookRequest } from './hook-bridge';
 import type { BridgeHookOutput } from '../cli/hook/hook-protocol';
 import { writeThroughPath } from '../cli/hook/shell-words';
-import { SEAT_ENV } from '../core/board/seats-dispatch/seat-reset';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../core/board/seats-dispatch/seat-reset';
+import { MAILBOX_WAKE_MESSAGE } from '../core/board/mailbox-wake';
+import { mailboxClientRequestAsync } from '../effects/board/mailbox-client';
 import { isReviewSeat } from '../core/board/seats-settings';
 import { gitExecFileSync, withoutRepositorySelectingGitEnv } from '../effects/git/runner';
 import { isPathInside } from '../effects/path-containment';
 
 const REPO_PROBE_FAILED = 'PI_HOST_REPO_PROBE_FAILED' as const;
+const PI_MAILBOX_POLL_MS = 250;
 
 /** Keep the newest 12 messages verbatim to preserve active reasoning and recent tool pairs. */
 export const PI_PRUNE_PROTECTED_TAIL_MESSAGES = 12;
@@ -49,6 +52,12 @@ type Session = {
   prunedCount: number;
   pruneBatches: number;
   readonly prunedPlaceholders: Map<string, string>;
+  agentRunning: boolean;
+  mailbox: {
+    timer: ReturnType<typeof setTimeout> | null;
+    stopped: boolean;
+    activeWakeId: string | null;
+  } | null;
 };
 
 const READ_ONLY_TOOLS = new Set(['read', 'grep', 'find', 'ls']);
@@ -683,6 +692,7 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
   readonly probe?: () => Promise<PiCapability>;
   readonly bridge?: () => PiHookBridge;
   readonly onPruneStats?: (read: () => PiContextPruneStats) => void;
+  readonly mailboxPollMs?: number;
 } = {}): void {
   let current: Session | undefined;
   const active = (state: Session, ctx: ExtensionContext) => current === state && state.id === ctx.sessionManager.getSessionId();
@@ -694,16 +704,72 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
     ? { prunedBytes: current.prunedBytes, prunedCount: current.prunedCount, batchCount: current.pruneBatches }
     : { prunedBytes: 0, prunedCount: 0, batchCount: 0 }));
 
+  const stopMailboxWake = (state: Session | undefined) => {
+    if (!state?.mailbox) return;
+    state.mailbox.stopped = true;
+    if (state.mailbox.timer !== null) clearTimeout(state.mailbox.timer);
+    state.mailbox = null;
+  };
+  const startMailboxWake = (state: Session, ctx: ExtensionContext, isActive: (state: Session, ctx: ExtensionContext) => boolean) => {
+    const key = process.env[SEAT_MAILBOX_KEY_ENV];
+    if (typeof key !== 'string' || key.length === 0) return;
+    const mailbox: NonNullable<Session['mailbox']> = { timer: null, stopped: false, activeWakeId: null };
+    state.mailbox = mailbox;
+    const pollMs = options.mailboxPollMs ?? PI_MAILBOX_POLL_MS;
+    const schedule = (delay: number) => {
+      if (mailbox.stopped || state.mailbox !== mailbox) return;
+      mailbox.timer = setTimeout(() => { void poll(); }, delay);
+      mailbox.timer.unref?.();
+    };
+    const poll = async () => {
+      if (mailbox.stopped || state.mailbox !== mailbox || !isActive(state, ctx)) return;
+      if (state.agentRunning) {
+        schedule(pollMs);
+        return;
+      }
+      const response = await mailboxClientRequestAsync(process.env, key, { op: 'claim_wake' });
+      if (mailbox.stopped || state.mailbox !== mailbox || !isActive(state, ctx)) return;
+      if (response.ok && response.result !== null && typeof response.result === 'object' && !Array.isArray(response.result)) {
+        const record = response.result as Record<string, unknown>;
+        const wakeId = typeof record.wake_id === 'string' && record.wake_id.length > 0 ? record.wake_id : null;
+        if (wakeId !== null && !state.agentRunning) {
+          let outcome: 'submitted' | 'failed' = 'submitted';
+          try {
+            if (typeof pi.sendMessage !== 'function') throw new Error('send_message_unavailable');
+            state.agentRunning = true;
+            mailbox.activeWakeId = wakeId;
+            pi.sendMessage(
+              { customType: 'repo-harness', content: MAILBOX_WAKE_MESSAGE, display: false },
+              { triggerTurn: true, deliverAs: 'followUp' },
+            );
+          } catch {
+            outcome = 'failed';
+            state.agentRunning = false;
+            mailbox.activeWakeId = null;
+          }
+          await mailboxClientRequestAsync(process.env, key, {
+            op: 'report_wake_submission', wake_id: wakeId, outcome,
+          });
+        }
+      }
+      schedule(pollMs);
+    };
+    schedule(0);
+  };
+
   pi.on('session_start', async (event, ctx) => {
     current?.bridge.close();
+    stopMailboxWake(current);
     const state: Session = {
       id: ctx.sessionManager.getSessionId(), bridge: options.bridge?.() ?? new PiHookBridge(),
       repoRoot: null,
       capability: { state: 'inactive' }, start: Promise.resolve(null), contextDelivered: false,
       stopBlocked: false, stopSettled: false, runId: null, calls: new Map(),
       prunedBytes: 0, prunedCount: 0, pruneBatches: 0, prunedPlaceholders: new Map(),
+      agentRunning: false, mailbox: null,
     };
     current = state;
+    startMailboxWake(state, ctx, active);
     const repoProbe = probeRepoOptIn(ctx.cwd);
     if (repoProbe.status !== 'opted-in') {
       state.capability = repoProbe.status === 'unknown' ? { state: 'unknown', code: REPO_PROBE_FAILED } : { state: 'inactive' };
@@ -729,6 +795,7 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
     const state = current;
     if (!state || !active(state, ctx) || state.capability.state === 'inactive') return;
     state.runId = randomUUID();
+    state.agentRunning = true;
     state.stopBlocked = false;
     state.stopSettled = false;
     const runId = state.runId;
@@ -824,7 +891,17 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
 
   pi.on('agent_settled', async (event, ctx) => {
     const state = current;
-    if (!state || !active(state, ctx) || state.capability.state !== 'ready') return;
+    if (!state || !active(state, ctx)) return;
+    state.agentRunning = false;
+    const wakeId = state.mailbox?.activeWakeId ?? null;
+    if (wakeId !== null && state.mailbox !== null) {
+      state.mailbox.activeWakeId = null;
+      const key = process.env[SEAT_MAILBOX_KEY_ENV];
+      if (typeof key === 'string' && key.length > 0) {
+        void mailboxClientRequestAsync(process.env, key, { op: 'report_wake_turn_end', wake_id: wakeId }).catch(() => {});
+      }
+    }
+    if (state.capability.state !== 'ready') return;
     if (state.stopSettled && !event.aborted) {
       state.stopSettled = false;
       return;
@@ -845,7 +922,11 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
     catch { /* Stop is advisory. Never retry an uncertain effect. */ }
   });
   pi.on('session_shutdown', (_event, ctx) => {
-    if (current && active(current, ctx)) { current.bridge.close(); current = undefined; }
+    if (current && active(current, ctx)) {
+      stopMailboxWake(current);
+      current.bridge.close();
+      current = undefined;
+    }
   });
 
   if (typeof pi.on === 'function') {
