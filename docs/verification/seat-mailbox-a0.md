@@ -6,18 +6,18 @@ Measured on 2026-12-19 on macOS 26.5 arm64 with `rh` 0.43.0 and `hc` 0.1.23. The
 
 | Check | Claude 2.1.353 | Codex 0.177.3 | Pi 1.10.0 | agy 1.6.1 |
 |---|---|---|---|---|
-| Wake in a plain interactive CLI | **Open** in A0. Owner spike used Channel in Bypass mode. | **Open** in A0. Owner spike used `codex queue`. | **Open** in A0. Owner spike used `triggerTurn`. | **Open** in A0. Owner spike used shared mode. |
-| Real `rh` seat launch | **Open.** The `worker-opus` preflight refused exhausted weekly quota. Reset `2026-12-19 22:00 UTC`. | **Native.** `hc get` observed the live issue worker with a Codex foreground. | **Open.** `worker-light` returned launch argv. Interactive Pi startup was outside this reach run. | **Open.** The `worker-neon` preflight refused exhausted weekly quota. Reset `2026-12-21 04:14:58 UTC`. |
+| Native wake in a real seat | **Open.** Owner spike used Channel in Bypass mode. | **Native.** `codex queue` woke an initialized thread and returned both test acknowledgments. | **Native.** `sendMessage` with `triggerTurn: true` woke the idle seat through the probe extension. Pi recorded a custom-message start. | **Open.** Owner spike used shared mode. |
+| Real `rh` seat launch | **Open.** The `worker-opus` preflight refused exhausted weekly quota. Reset `2026-12-19 22:00 UTC`. | **Native.** The generated `worker` Seatbelt launch ran in owned Herdr terminals. | **Native.** The generated `worker-light` Seatbelt launch ran in owned Herdr terminals with an extra probe extension. | **Open.** The `worker-neon` preflight refused exhausted weekly quota. Reset `2026-12-21 04:14:58 UTC`. |
 | Reach a Supervisor fixture under macOS Seatbelt | **Profile measurement.** The client initialized and read a letter once over Unix and TCP under the Claude `worker-opus` workspace policy. | **Native.** The client initialized and read a letter once over Unix and TCP under the `worker` wrapper. | **Native.** The client initialized and read a letter once over Unix and TCP under the `worker-light` wrapper. | **Profile measurement.** The client initialized and read a letter once over Unix and TCP under the agy `worker-neon` workspace policy. |
 | Reach under Linux `bwrap` | **Open.** No Linux test host. | **Open.** No Linux test host. | **Open.** No Linux test host. | **Open.** No Linux test host. |
 | Reach under Codex `workspace-write` | **Unavailable.** Codex-only mode. | **Unavailable** with `network_access=false`. Both socket operations returned `EPERM` under the standalone Codex sandbox. | **Unavailable.** Codex-only mode. | **Unavailable.** Codex-only mode. |
-| MCP tool isolation | **Open.** No Claude seat startup to observe loaded tools. | **Open.** No inventory of inherited tools in the live seat. | **Open.** Generated argv enabled `builtin:mcp` and omitted `--no-mcp` for this configured seat. Loaded tools were unobserved. | **Open.** No agy seat startup to observe tools. |
-| Process and sandbox ownership of tools and hooks | **Open.** No tool or hook ran. | **Open.** The reach client ran under Seatbelt. Native tool and hook processes were unobserved. | **Open.** The reach client ran under Seatbelt. Generated argv declared explicit extensions. Native tool and hook processes were unobserved. | **Open.** Shared-server tool and hook PIDs were unobserved. This leaves the condition for the private-server check unresolved. |
-| Native wake triggers the inbox hook | **Open.** Channel in normal permission mode was unmeasured. | **Open.** The reach client did not exercise `codex queue` or an inbox hook. | **Open.** The reach client did not exercise `triggerTurn` or an inbox hook. | **Open.** The reach client did not exercise interactive shared mode or an inbox hook. |
-| Busy state during a native wake | **Open.** No Channel turn sampled. | **Open.** A working seat snapshot is available. There was no `idle → working → idle` trace around `codex queue`. | **Open.** No Pi wake turn sampled. | **Open.** No `idle → working → idle` trace around `agy --server -i`. |
-| Back-to-back messages start no second turn | **Open.** Channel delivery was unmeasured. | **Open.** `codex queue` delivery was unmeasured. | **Open.** Pi extension delivery was unmeasured. | **Open.** Shared-server delivery was unmeasured. |
-| Unattended cold start | **Open.** Normal-mode Channel confirmation was unmeasured. Development Channel confirmation was left to a person. | **Open.** Cold wake was unmeasured. | **Open.** Cold wake was unmeasured. | **Open.** Cold wake and private-server startup were unmeasured. |
-| Mail after session replacement | **Open.** Session replacement was unmeasured. | **Open.** Session replacement was unmeasured. | **Open.** Session replacement was unmeasured. | **Open.** Session replacement was unmeasured. |
+| MCP tool isolation | **Open.** No Claude seat startup to observe loaded tools. | **Unavailable** on the observed `worker` route. The live `/mcp` view showed servers with tools. The config listed 13 servers, 11 enabled. | **Open.** The launch enabled `builtin:mcp`. Pi reported five registered MCP tools and zero active in the first run, then zero registered and active in the cold sample. The `--no-mcp` route was unmeasured. | **Open.** No agy seat startup to observe tools. |
+| Process and sandbox ownership of tools and hooks | **Open.** No tool or hook ran. | **Open** for hook process ownership. The shell payload ran as a direct child of the Codex foreground with the Seatbelt marker. The inbox hook log has no PID. | **Native.** The Bash pre-tool hook and the shell payload were direct children of the Pi foreground. The payload inherited the Seatbelt marker. | **Open.** Shared-server tool and hook PIDs were unobserved. This leaves the condition for the private-server check unresolved. |
+| Native wake triggers the inbox hook | **Open.** Channel in normal permission mode was unmeasured. | **Native.** Both native queue submissions ran `UserPromptSubmit.inbox` and returned exit `0`. | **Native.** The custom-message wakes ran `UserPromptSubmit.inbox` and returned exit `0`. | **Open.** The reach client did not exercise interactive shared mode or an inbox hook. |
+| Busy state during a native wake | **Open.** No Channel turn sampled. | **Native.** `hc get` reported `idle → working → done → working → done`, then `idle` later in the observation window. | **Native.** `hc get` reported `idle → working → done`. `done` releases the Board busy slot. A final literal `idle` was unobserved during the 35-second sample. | **Open.** No `idle → working → idle` trace around `agy --server -i`. |
+| Back-to-back messages start no second run | **Open.** Channel delivery was unmeasured. | **Unavailable** with two independent `codex queue` submissions. Both were accepted in one second and ran as two Herdr turns with separate inbox and Stop hooks. | **Native** at the agent-run level. Two `followUp` messages made one `agent_start`, one settle and one Herdr turn. Pi emitted three model-turn events including tool continuation and the follow-up. | **Open.** Shared-server delivery was unmeasured. |
+| Unattended cold start | **Open.** Normal-mode Channel confirmation was unmeasured. Development Channel confirmation was left to a person. | **Unavailable** for a zero-turn thread. The fresh TUI reached `idle` with a session ID, but `codex queue` returned “no rollout found” before its first turn. | **Native** with the probe extension. It delivered a pending test letter and obtained a reply on the first run of a new seat without keyboard input. | **Open.** Cold wake and private-server startup were unmeasured. |
+| Mail after session replacement | **Open.** Session replacement was unmeasured. | **Native** after initialization. After the previous terminal closed, a queue to the replacement thread failed cold and succeeded after one seed turn. | **Native** with the probe extension. A letter posted after the original terminal closed was read by a new process and session. | **Open.** Session replacement was unmeasured. |
 
 The fixture adapts the owner probe's MCP initialization and read-once test letter to a Unix socket in a private directory under `/private/tmp` and a TCP listener on `127.0.0.1`. Each client verifies the same reply sequence. The fixture runs in the Herdr core's process tree. The client runs in a child under the generated seat policy. The probe uses cached quota readings and the config reader and sandbox builder from the same installed `rh`. This measures two candidate transports for A1. A1 owns the production address, protocol and caller rights.
 
@@ -64,3 +64,44 @@ The `hc get t79c --json` projection records the live issue worker. Its `working`
 ```json
 {"address":"t79c","state":"live","status":{"app":"codex","state":"working"},"seat":"worker","issue":"4350","foreground":"codex"}
 ```
+
+## Codex and Pi wake run
+
+On 2026-12-19 the probe launched four disposable Herdr terminals from the installed `rh` seat argv in this worktree. Codex used GPT-5.6-Luna at low reasoning. Pi used `magpie/group/deepseek-v4.1-flash`. Pi clamped the requested `off` setting to `low`. The launches kept the Seatbelt wrappers and installed hooks. Pi used a scratch session directory, an explicit probe extension and `--no-approve` for project-local resources. The second Codex launch disabled the update notice for that invocation.
+
+The Pi extension watched a scratch letter file and called `pi.sendMessage` with `{ triggerTurn: true, deliverAs: "followUp" }` for each letter. It logged the session ID, native events and MCP registry counts. For Codex, `codex queue --thread <id> --message '[rh-wake] …'` targeted only the two probe threads. A short Python payload recorded its PID, parent PID and Seatbelt marker when each host ran one shell tool. The installed [inbox hook route](../../src/cli/hook/route-registry.ts) is a no-op in this revision. The hook evidence measures invocation. The replacement tests use explicitly selected fixture sessions. Assignment and mailbox recovery belong to A1.
+
+### Codex evidence
+
+The first session ID is `01a28ee8-aff2-7b20-8c6b-45d3516c729e`. A Herdr-tagged setup message created the first rollout and counted as turn 1. It was excluded from native wake evidence. The two native queue calls ran at `15:27:20 UTC` and returned message IDs `01a28eea-2a52-7ff0-a12d-bdaddf1a6be0` and `01a28eea-2ae4-77b2-bfc8-edc0b49900be`. The pane printed the assistant replies `A0-CODEX-ACK` and `A0-CODEX-SECOND`.
+
+| UTC | Observation |
+|---|---|
+| 15:27:20.575 | `hc get t79n` reported `idle`, turn 1. |
+| 15:27:21.941 | `working`, turn 1. |
+| 15:27:22.227 | Inbox telemetry for the first queued message, exit `0`. |
+| 15:27:26.899–26.949 | Stop telemetry returned `0`. Herdr reported `done`, turn 2. |
+| 15:27:27.254–27.321 | Inbox telemetry returned `0`. Herdr reported `working`, turn 2. |
+| 15:27:28.919–28.953 | Stop telemetry returned `0`. Herdr reported `done`, turn 3. |
+| 15:27:44.711 | Herdr reported `idle`, turn 3, during the later MCP observation. |
+
+The tool payload PID was `62506`, parent `47707`, the Codex foreground. Its Seatbelt marker was `true`. The live `/mcp` panel contained entries with nonzero tool counts. `codex mcp list --json` returned 13 configured servers, with 11 enabled.
+
+The replacement `t79r` printed session ID `01a28eea-f2ba-7162-913c-0c41640e6cc4` in `/status`. `hc get` showed `idle`, turn 0. The first terminal was already closed when the cold queue at `15:28:58 UTC` returned `-32603`, “no rollout found for thread id”. One setup turn created the rollout. At `15:29:34 UTC`, the same native queue accepted message `01a28eec-3752-73e0-8bd5-7e21a8d258b7`. The inbox hook returned `0` at `15:29:38.088 UTC`. The pane printed `A0-CODEX-REPLACED` and ended on `done`, turn 2.
+
+### Pi evidence
+
+| UTC | Observation |
+|---|---|
+| 15:25:08.427 | `rh-a0-pi-qa1` started, Pi PID `47692`, Seatbelt marker `true`. |
+| 15:25:41.858 | `hc get t79m` reported `idle`, turn 0. |
+| 15:25:41.974–41.975 | `triggerTurn` sent `pi-1` while idle and `pi-2` while Pi was starting the run. |
+| 15:25:42.037–42.055 | Inbox telemetry returned `0`. `before_agent_start` recorded `custom`, five registered MCP tools and zero active. `agent_start` fired once. Herdr reported `working`. |
+| 15:25:47.707–47.827 | Pre-tool hook PID `51449` and tool payload PID `51454` had parent `47692`. The tool inherited the Seatbelt marker and printed `A0-TOOL-OK`. |
+| 15:25:51.016–51.121 | One `agent_settled`. The pane printed `A0-PI-ACK` for both messages. Herdr reported `done`, turn 1. |
+| 15:26:32.946 | The owned first session shut down. The controller then wrote `pi-3` before launching its replacement. |
+| 15:26:36.809 | Replacement `rh-a0-pi-qa2` started with PID `56531` and the Seatbelt marker. |
+| 15:26:37.013–37.127 | The extension sent `pi-3` while idle. Inbox telemetry returned `0`. `before_agent_start` recorded `custom`, with zero registered and active MCP tools. |
+| 15:26:38.840 | The replacement settled and printed `A0-PI-REPLACED`. Herdr reported `done`, turn 1. |
+
+At cleanup, `hc get` reported all four probe terminals as `finished`. The final Herdr turn counts were Pi 1 and 1, and Codex 3 and 2 including one setup turn in each Codex terminal.
