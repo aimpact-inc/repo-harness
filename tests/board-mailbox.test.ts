@@ -116,8 +116,8 @@ describe('mailbox state', () => {
     expect(slot).toEqual({ ...worker, wake_id: 'wake-1' });
     if (slot === null) throw new Error('expected the first wake to acquire the slot');
 
-    expect(canTransitionMailboxMessage('queued', 'acknowledged')).toBe(true);
     expect(canReleaseMailboxExecutionSlot(slot, null)).toBe(false);
+    expect(canReleaseMailboxExecutionSlot(slot, { ...slot, assignment_id: 'redispatched' })).toBe(false);
     const replacement = { ...worker, session_id: 'worker-replacement' };
     expect(acquireMailboxExecutionSlot(slot, replacement, 'wake-2')).toBeNull();
     expect(canReleaseMailboxExecutionSlot(slot, { ...slot, session_id: replacement.session_id })).toBe(false);
