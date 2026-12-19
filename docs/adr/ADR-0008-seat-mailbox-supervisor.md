@@ -115,8 +115,9 @@ service delivery for its assignment. The receiver's explicit ACK proves receipt.
 inbox hook invocation provide wake or host evidence only.
 
 Acquire and persist an execution-slot lease before sending a wake. Tie it to
-the wake, assignment and session. ACK stops redelivery of the message. The
-slot stays busy until the Supervisor confirms the matching turn ended. A
+the wake, assignment and session. Each seat session holds at most one slot, and
+two seat sessions hold their slots independently. ACK stops redelivery of the
+message. The slot stays busy until the Supervisor confirms the matching turn ended. A
 redispatch, a session replacement or a restart leaves that lease in place until
 it is resolved. On restart, recover open messages and recheck every unreleased
 slot from SQLite. Use a timer only to trigger inspection. After confirmed

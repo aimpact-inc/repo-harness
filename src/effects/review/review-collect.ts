@@ -9,9 +9,9 @@ import { piAgentDir } from '../pi-agent-dir';
 import { osAccountHome } from '../runtime/os-account-home';
 import { isJsonlReviewLaunch, parseReviewPacket, parseReviewWriterFamily, type ReviewPacketBinding } from '../../core/board/acceptance-gate/review';
 import { errorMessage } from '../../core/evidence/error-message';
-import { isRecord } from '../../core/evidence/is-record';
 import type { ModelRelation } from '../../core/review/acceptance-receipt';
 import { modelFamily } from '../../core/review/model-family';
+import { parseSessionLog, type SessionLog, type SessionLogHost, type SessionLogTurn } from '../../core/review/session-log';
 import type { ReviewPublishReceipt, ReviewRecordSeat } from '../../core/review/review-publish';
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { readRecordedInstallProfile } from '../host-config/install-state';
@@ -161,108 +161,35 @@ function codexSessionFiles(codexHome: string, cwd: string): string[] {
   return found;
 }
 
-function textOf(content: unknown): string[] {
-  if (typeof content === 'string') return [content];
-  if (!Array.isArray(content)) return [];
-  return content.flatMap((part) => (typeof part?.text === 'string' && ['text', 'input_text', 'output_text'].includes(part.type) ? [part.text] : []));
-}
-
-/** Pi and Claude Code write `{ message: { role, content } }`; Codex writes `{ type: 'response_item', payload: { type: 'message', role, content } }`. */
-function messageOf(entry: any): { role?: unknown; content?: unknown; model?: unknown } | undefined {
-  return entry?.type === 'response_item' && entry.payload?.type === 'message' ? entry.payload : entry?.message;
-}
-
-interface SessionTurn {
-  readonly models: Set<string>;
-}
-
 interface AssistantSegment {
   readonly text: string;
-  readonly turn: SessionTurn;
-}
-
-/** Claude Code writes this name on messages that it makes itself, such as an API error. It names no model. */
-const CLAUDE_SYNTHETIC_MODEL = '<synthetic>';
-
-/** A model name the log can carry in a receipt: non-empty, bounded, no NUL. */
-function loggedModel(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const model = value.trim();
-  return model === '' || model === CLAUDE_SYNTHETIC_MODEL || model.includes('\0') || model.length > 512 ? null : model;
+  readonly turn: SessionLogTurn;
 }
 
 function oneModel(models: ReadonlySet<string>): string | null {
   return models.size === 1 ? [...models][0]! : null;
 }
 
-/** Claude Code records tool results as user-role entries; they stay inside the same review turn. */
-function startsUserTurn(message: { role?: unknown; content?: unknown }): boolean {
-  if (message.role !== 'user') return false;
-  const content = message.content;
-  return !(Array.isArray(content) && content.length > 0
-    && content.every((part) => typeof part?.type === 'string' && part.type === 'tool_result'));
-}
-
-function readSession(path: string, launch: string, pr: number, seat: string): {
+function readSession(host: SessionLogHost, path: string, launch: string, pr: number, seat: string): {
   readonly packet: CollectPacket | null;
   readonly assistant: readonly AssistantSegment[];
 } | null {
+  const log = parseSessionLog(host, readFileSync(path, 'utf8'));
+  const turnById = new Map(log.turns.map(turn => [turn.id, turn]));
   let bound = false;
   let packet: CollectPacket | null = null;
   const assistant: AssistantSegment[] = [];
-  let genericTurn: SessionTurn = { models: new Set() };
-  const codexTurns = new Map<string, SessionTurn>();
-  let codexTurnId: string | null = null;
-  let anonymousCodexTurn: SessionTurn | null = null;
-  const codexTurn = (): SessionTurn => {
-    if (codexTurnId !== null) {
-      let turn = codexTurns.get(codexTurnId);
-      if (turn === undefined) { turn = { models: new Set() }; codexTurns.set(codexTurnId, turn); }
-      return turn;
-    }
-    return anonymousCodexTurn ??= { models: new Set() };
-  };
-  const addCodexModel = (turnId: unknown, value: unknown): void => {
-    const model = loggedModel(value);
-    if (model === null) return;
-    const id = typeof turnId === 'string' && turnId !== '' ? turnId : codexTurnId;
-    let turn: SessionTurn | undefined = id === null ? undefined : codexTurns.get(id);
-    if (id !== null && turn === undefined) { turn = { models: new Set() }; codexTurns.set(id, turn); }
-    (turn ?? codexTurn()).models.add(model);
-  };
-  for (const line of readFileSync(path, 'utf8').split('\n')) {
-    if (line.trim() === '') continue;
-    let entry: any;
-    try { entry = JSON.parse(line); } catch { continue; }
-    if (entry?.isSidechain === true) continue;
-    const codex = ['response_item', 'turn_context', 'event_msg', 'token_usage_record', 'session_meta'].includes(entry?.type);
-    if (entry?.type === 'event_msg' && entry.payload?.type === 'task_started'
-      && typeof entry.payload.turn_id === 'string' && entry.payload.turn_id !== '') {
-      codexTurnId = entry.payload.turn_id;
-    } else if (entry?.type === 'turn_context') {
-      const turnId: string | null = typeof entry.payload?.turn_id === 'string' && entry.payload.turn_id !== ''
-        ? entry.payload.turn_id : codexTurnId;
-      if (turnId !== null) codexTurnId = turnId;
-      addCodexModel(turnId, entry.payload?.model);
-    } else if (entry?.type === 'token_usage_record') {
-      addCodexModel(entry.payload?.turn_id, entry.payload?.model);
-    }
-    const message = messageOf(entry);
-    if (!codex && message !== undefined) {
-      if (startsUserTurn(message)) genericTurn = { models: new Set() };
-      else if (message.role === 'assistant') {
-        const model = loggedModel(message.model);
-        if (model !== null) genericTurn.models.add(model);
-      }
-    }
-    if (message?.role === 'user' && packet === null) {
+  for (const entry of log.entries) {
+    if (entry.kind !== 'message') continue;
+    if (entry.role === 'user' && packet === null) {
       // Manual seats can receive the review packet in a later turn of the bound session.
-      const text = textOf(message.content).join('\n');
+      const text = entry.parts.flatMap(part => part.kind === 'text' ? [part.text] : []).join('\n');
       bound ||= text.includes(launch);
       if (bound) packet = packetFor(text, pr, seat);
-    } else if (packet !== null && message?.role === 'assistant') {
-      const turn = codex ? codexTurn() : genericTurn;
-      for (const text of textOf(message.content)) assistant.push({ text, turn });
+    } else if (packet !== null && entry.role === 'assistant') {
+      const turn = turnById.get(entry.turn);
+      if (turn === undefined) continue;
+      for (const part of entry.parts) if (part.kind === 'text') assistant.push({ text: part.text, turn });
     }
   }
   return bound ? { packet, assistant } : null;
@@ -288,7 +215,7 @@ function lastReceiptValue(segments: readonly AssistantSegment[]): { readonly val
       marked = true;
       const value = decodeAfterMarker(segment.text, at + MARKER.length);
       if (value !== null && typeof value === 'object' && !Array.isArray(value) && (value as { kind?: unknown }).kind === RECEIPT_KIND) {
-        found = { value, models: segment.turn.models };
+        found = { value, models: new Set(segment.turn.models) };
       }
     }
   }
@@ -333,26 +260,21 @@ function withObservedModel(receipt: ReviewPublishReceipt, observed: string | nul
 }
 
 /** A user turn, model error or planner tool call supersedes visible planner text. */
-function agyReply(transcript: string): { readonly reply: string; readonly models: ReadonlySet<string> } {
+function agyReply(log: SessionLog): { readonly reply: string; readonly models: ReadonlySet<string> } {
   let reply = '';
-  let models = new Set<string>();
-  for (const line of transcript.split('\n')) {
-    if (line.trim() === '') continue;
-    let entry: unknown;
-    try { entry = JSON.parse(line); } catch { reply = ''; continue; }
-    if (!isRecord(entry)) continue;
-    if (entry.type === 'USER_INPUT' || entry.type === 'ERROR_MESSAGE') {
-      reply = '';
-      models = new Set();
+  for (const entry of log.entries) {
+    if (entry.kind === 'unknown') {
+      if (entry.hostKind === 'invalid_json') reply = '';
+      continue;
     }
-    if (entry.type === 'PLANNER_RESPONSE') {
-      const model = loggedModel(entry.model);
-      if (model !== null) models.add(model);
-      const callsTools = Array.isArray(entry.tool_calls) && entry.tool_calls.length > 0;
-      reply = typeof entry.content === 'string' && !callsTools ? entry.content : '';
+    if (entry.role === 'user' || entry.role === 'system') {
+      reply = '';
+    } else if (entry.role === 'assistant') {
+      const callsTools = entry.parts.some(part => part.kind === 'tool_call' || part.kind === 'code_change');
+      reply = callsTools ? '' : entry.parts.flatMap(part => part.kind === 'text' ? [part.text] : []).join('');
     }
   }
-  return { reply, models };
+  return { reply, models: new Set(log.turns.at(-1)?.models ?? []) };
 }
 
 /** The native reply ends with one explicit receipt block. A later block supersedes any earlier one. */
@@ -413,7 +335,7 @@ function agyReceipt(input: ReviewCollectInput, terminal: HcTerminal, home: strin
   if (name !== 'transcript.jsonl' && name !== 'transcript_full.jsonl') throw invalid('the recorded agy path must name a native transcript');
   let parsed: { readonly reply: string; readonly models: ReadonlySet<string> } | null;
   try {
-    parsed = source.withTranscript(sessionId, transcriptPath, env, fd => agyReply(readFileSync(fd, 'utf8')));
+    parsed = source.withTranscript(sessionId, transcriptPath, env, fd => agyReply(parseSessionLog('agy', readFileSync(fd, 'utf8'))));
   } catch { throw invalid('the recorded agy transcript is unreadable'); }
   if (parsed === null) throw invalid('the recorded agy transcript is outside the conversation logs or is not a regular transcript');
   const receipt = parseAgyReceipt(parsed.reply, profile);
@@ -475,9 +397,13 @@ function jsonlReceipt(terminal: HcTerminal, pr: number, seat: string, realCwd: s
   if (launchPacket !== null) requirePacketHead(launchPacket, liveHead);
   const piDirectory = piSessionDirectory(piAgentDir(home), realCwd);
   const claudeDirectory = claudeSessionDirectory(envDirectory('CLAUDE_CONFIG_DIR', join(home, '.claude')), realCwd);
-  const files = [...jsonlIn(piDirectory), ...jsonlIn(claudeDirectory), ...codexSessionFiles(envDirectory('CODEX_HOME', join(home, '.codex')), realCwd)];
-  const bound = files.flatMap(path => {
-    const session = readSession(path, launch, pr, seat);
+  const files: readonly { readonly host: SessionLogHost; readonly path: string }[] = [
+    ...jsonlIn(piDirectory).map(path => ({ host: 'pi' as const, path })),
+    ...jsonlIn(claudeDirectory).map(path => ({ host: 'claude' as const, path })),
+    ...codexSessionFiles(envDirectory('CODEX_HOME', join(home, '.codex')), realCwd).map(path => ({ host: 'codex' as const, path })),
+  ];
+  const bound = files.flatMap(({ host, path }) => {
+    const session = readSession(host, path, launch, pr, seat);
     return session === null ? [] : [session];
   });
   const [session] = bound;
