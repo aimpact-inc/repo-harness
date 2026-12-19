@@ -643,4 +643,3 @@ export async function startMailboxService(env: NodeJS.ProcessEnv = process.env):
     },
   };
 }
-
