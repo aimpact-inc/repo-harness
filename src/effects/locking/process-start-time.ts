@@ -1,9 +1,6 @@
-import { dlopen, type Pointer } from 'bun:ffi';
-import { spawnSync } from 'child_process';
+import { dlopen, type Library, type Pointer } from 'bun:ffi';
 import { readdirSync, readFileSync } from 'fs';
 import { processExists } from '../process-group-termination';
-
-const PROCESS_TABLE_TIMEOUT_MS = 10_000;
 
 let linuxBootId: string | undefined;
 let ownStartTime: string | undefined;
@@ -102,18 +99,44 @@ function linuxStartTime(pid: number): string | null {
   return `linux:${readLinuxBootId()}:${parsed.startTicks}`;
 }
 
+const SZOMB = 5;
+// struct kinfo_proc has this layout on both macOS architectures.
+const KINFO_PROC_SIZE = 648;
+const KINFO_PROC_STATUS_OFFSET = 36;
+const KINFO_PROC_START_SECONDS_OFFSET = 0;
+const LIBSYSTEM_SYMBOLS = {
+  sysctl: { args: ['ptr', 'u32', 'ptr', 'ptr', 'ptr', 'usize'], returns: 'i32' },
+} as const;
+
+let libSystem: Library<typeof LIBSYSTEM_SYMBOLS> | undefined;
+
 function darwinStartTime(pid: number): string | null {
-  // A fixed binary and environment keep PATH and locale out of the value.
-  const result = spawnSync('/bin/ps', ['-o', 'lstart=', '-p', String(pid)], {
-    encoding: 'utf-8',
-    env: { LC_ALL: 'C', TZ: 'UTC' },
-    timeout: PROCESS_TABLE_TIMEOUT_MS,
-  });
-  if (result.error) throw result.error;
-  const text = result.stdout.trim().replace(/\s+/g, ' ');
-  if (result.status === 1 && text === '') return null;
-  if (result.status !== 0 || text === '') throw unreadable(pid, `ps exited with status ${result.status}`);
-  return `darwin:${text}`;
+  // A PID outside the signed int range could wrap to an unrelated process.
+  if (pid > 0x7fffffff) return null;
+  if (libSystem === undefined) {
+    try {
+      libSystem = dlopen('/usr/lib/libSystem.B.dylib', LIBSYSTEM_SYMBOLS);
+    } catch (error) {
+      throw unreadable(pid, `cannot load libSystem.B.dylib: ${(error as Error).message}`);
+    }
+  }
+
+  // CTL_KERN, KERN_PROC, KERN_PROC_PID also lets us identify another user's PID.
+  const mib = new Int32Array([1, 14, 1, pid]);
+  const info = Buffer.alloc(KINFO_PROC_SIZE);
+  const length = new BigUint64Array([BigInt(info.length)]);
+  if (libSystem.symbols.sysctl(mib, mib.length, info, length, null, 0n) !== 0) {
+    throw unreadable(pid, 'sysctl kern.proc.pid failed');
+  }
+  const bytes = Number(length[0]);
+  if (bytes === 0) return null;
+  if (bytes !== info.length) throw unreadable(pid, `sysctl kern.proc.pid returned ${bytes} bytes`);
+  if (info.readUInt8(KINFO_PROC_STATUS_OFFSET) === SZOMB) return null;
+
+  const start = new Date(Number(info.readBigInt64LE(KINFO_PROC_START_SECONDS_OFFSET)) * 1000);
+  // Preserve the C-locale ps lstart format used in existing lock records.
+  const [weekday, day, month, year, time] = start.toUTCString().replace(',', '').split(' ');
+  return `darwin:${weekday} ${month} ${Number(day)} ${time} ${year}`;
 }
 
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -183,14 +206,14 @@ function windowsStartTime(pid: number): string | null {
  * different start time:
  * - linux: field 22 of /proc/<pid>/stat (clock ticks after boot), with the boot
  *   ID, because the tick count starts again at each boot.
- * - darwin: `ps -o lstart`, from the kernel's p_starttime. The resolution is one
- *   second. Darwin gives PIDs in sequence, so a reuse in the same second needs
- *   the full PID range to wrap in that second.
+ * - darwin: `sysctl kern.proc.pid` reads `p_starttime` in seconds. Format the
+ *   result in UTC to match the recorded `ps -o lstart` value. Darwin gives PIDs
+ *   in sequence, so a reuse in one second needs the PID range to wrap in that second.
  * - win32: the creation time from kernel32 GetProcessTimes, as a UTC FILETIME
  *   in 100 ns units. The value equals the earlier
  *   Process.StartTime.ToFileTimeUtc() value, so recorded owners stay valid.
  *
- * Returns null when no process has this PID. Throws when the table cannot be read.
+ * Returns null for an absent or exited process. Throws when the table cannot be read.
  */
 export function readProcessStartTime(pid: number): string | null {
   if (!Number.isSafeInteger(pid) || pid < 1) throw new Error(`invalid process id: ${pid}`);

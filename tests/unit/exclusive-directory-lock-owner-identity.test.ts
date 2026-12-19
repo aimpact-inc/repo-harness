@@ -174,6 +174,46 @@ describe('exclusive directory lock owner identity', () => {
     expect(readProcessStartTime(exited.pid)).toBeNull();
   });
 
+  test.skipIf(process.platform !== 'darwin')('Darwin treats a lock with a different start time for PID 1 as stale', () => {
+    const startTime = readProcessStartTime(1);
+    expect(startTime).toMatch(/^darwin:/);
+
+    const root = temporaryRoot();
+    forgeOwner(root, { pid: 1, start_time: `${startTime}-earlier-process` });
+    const owner = readExclusiveDirectoryLockOwner(root, LOCK);
+    expect(owner).not.toBeNull();
+    expect(exclusiveDirectoryLockOwnerLiveness(owner!)).toBe('dead');
+  });
+
+  test.skipIf(process.platform !== 'darwin')('a PID outside the Darwin pid_t range cannot alias a live PID', () => {
+    expect(readProcessStartTime(2 ** 32 + process.pid)).toBeNull();
+  });
+
+  test.skipIf(process.platform !== 'darwin')('an unreaped Darwin child has no start time', async () => {
+    // Wait for SIGCHLD without reaping, then hold the zombie until stdin closes.
+    const parent = Bun.spawn(['/usr/bin/perl', '-e', `
+      my $exited = 0;
+      $SIG{CHLD} = sub { $exited = 1 };
+      my $pid = fork();
+      die "fork: $!" unless defined $pid;
+      exit 0 if $pid == 0;
+      select undef, undef, undef, 0.01 until $exited;
+      print "$pid\\n";
+      close STDOUT;
+      <STDIN>;
+      waitpid($pid, 0);
+    `], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' });
+    try {
+      const pid = Number(await new Response(parent.stdout).text());
+      expect(pid).toBeGreaterThan(1);
+      expect(process.kill(pid, 0)).toBe(true);
+      expect(readProcessStartTime(pid)).toBeNull();
+    } finally {
+      parent.stdin.end();
+      await parent.exited;
+    }
+  });
+
   test('a killed child that the parent still holds has no start time', async () => {
     const child = spawn(process.execPath, ['-e', 'await Bun.stdin.text()'], { stdio: ['pipe', 'ignore', 'ignore'] });
     const exited = new Promise<void>(resolve => child.once('exit', () => resolve()));
