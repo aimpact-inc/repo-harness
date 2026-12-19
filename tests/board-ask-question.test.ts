@@ -163,6 +163,7 @@ function baseQuestion(boundary: QuestionBoundaryV1 = 'ordinary'): AskQuestionV1 
   return createAskQuestion({
     question_id: 'q-base',
     repository_id: '42',
+    thread_id: 'issue:9',
     issue: 9,
     question: 'Ship this?',
     boundary,
@@ -174,6 +175,7 @@ function baseQuestion(boundary: QuestionBoundaryV1 = 'ordinary'): AskQuestionV1 
 interface FakeMailbox extends AskQuestionMailboxPortV1 {
   readonly sends: Array<{ readonly message_id: string; readonly body: string }>;
   readonly voids: Array<{ readonly message_id: string }>;
+  readonly acks: Array<{ readonly message_id: string }>;
   sendResult: ReturnType<AskQuestionMailboxPortV1['send']>;
   voidResult: ReturnType<AskQuestionMailboxPortV1['voidRequest']>;
   message: { readonly status: 'observed'; readonly state: MailboxMessageState } | { readonly status: 'absent' } | { readonly status: 'unknown' };
@@ -183,6 +185,7 @@ function fakeMailbox(): FakeMailbox {
   const state: FakeMailbox = {
     sends: [],
     voids: [],
+    acks: [],
     sendResult: { status: 'ok', message_state: 'queued' },
     voidResult: { status: 'ok', message_state: 'superseded' },
     message: { status: 'observed', state: 'queued' },
@@ -193,6 +196,13 @@ function fakeMailbox(): FakeMailbox {
     voidRequest(input) {
       state.voids.push({ message_id: input.message_id });
       return state.voidResult;
+    },
+    acknowledgeRequest(input) {
+      state.acks.push({ message_id: input.message_id });
+      return { status: 'ok', message_state: 'acknowledged' };
+    },
+    callerThread() {
+      return { status: 'ok', repository_id: '42', thread_id: 'issue:9' };
     },
     inspect() {
       return state.message;
@@ -305,6 +315,7 @@ describe('durable ask question store', () => {
     ], { from: 'user' });
     const parsed = JSON.parse(output) as { question: AskQuestionV1; card: { question_id: string; choices: QuestionChoiceV1[] } };
     expect(parsed.question.question).toBe('Which path?');
+    expect(parsed.question.question_id).toMatch(/^q-[a-z0-9]{5}$/);
     expect(parsed.question.issue).toBe(9);
     expect(parsed.question.choices).toEqual([
       { id: 'left', label: 'Left path' },
@@ -331,6 +342,11 @@ describe('durable ask question store', () => {
     expect(readAskQuestionStore(env).store.questions).toHaveLength(1);
     expect(mailbox.sends).toHaveLength(1);
     process.exitCode = 0;
+
+    let text = '';
+    const plain = buildAskCommand({ env, mailbox, stdout: line => { text = line; }, stderr: () => {} });
+    await plain.parseAsync(['Which path?', '--boundary', 'ordinary', '--issue', '9'], { from: 'user' });
+    expect(text).toMatch(/q-[a-z0-9]{5} <answer>/u);
   });
 
   test('worker-pane answer marks by id, voids the mailbox request, and first answer wins', () => {
@@ -349,6 +365,8 @@ describe('durable ask question store', () => {
     const first = answerAskQuestionInPane({
       question_id: 'q-pane',
       answer: 'ship it with the guard',
+      seat_role: 'worker',
+      thread_id: 'issue:9',
       env,
       mailbox,
       now: () => '2026-12-19T00:01:00.000Z',
@@ -360,6 +378,8 @@ describe('durable ask question store', () => {
     const second = answerAskQuestionInPane({
       question_id: 'q-pane',
       answer: 'wait, do not ship',
+      seat_role: 'worker',
+      thread_id: 'issue:9',
       env,
       mailbox,
       now: () => '2026-12-19T00:02:00.000Z',
@@ -476,6 +496,7 @@ describe('ask question crash recovery', () => {
     const question = createAskQuestion({
       question_id: 'q-evidence',
       repository_id: '42',
+      thread_id: 'issue:9',
       issue: 9,
       question: 'Ship this?',
       boundary: 'ordinary',
@@ -559,6 +580,8 @@ describe('ask question crash recovery', () => {
     const answered = answerAskQuestionInPane({
       question_id: 'q-void',
       answer: 'ship it',
+      seat_role: 'worker',
+      thread_id: 'issue:9',
       env,
       mailbox,
     });
@@ -665,6 +688,8 @@ describe('production mailbox port', () => {
     const answered = answerAskQuestionInPane({
       question_id: 'q-real',
       answer: 'ship it',
+      seat_role: 'worker',
+      thread_id: 'thread',
       env: workerEnv,
       mailbox: port,
     });
@@ -715,6 +740,8 @@ describe('production mailbox port', () => {
     const answered = answerAskQuestionInPane({
       question_id: 'q-restart',
       answer: 'ship it',
+      seat_role: 'worker',
+      thread_id: 'thread',
       env: newEnv,
       mailbox: port,
     });

@@ -14,6 +14,7 @@ import {
   isQuestionBoundary,
   planAskQuestionRecovery,
   renderAskQuestionMailBody,
+  workerPaneMayAnswer,
   type AskQuestionActionEvidenceV1,
   type AskQuestionActionKindV1,
   type AskQuestionActionV1,
@@ -49,10 +50,17 @@ export type AskMailboxCallResultV1 =
   | { readonly status: 'explicit_failure'; readonly error: string }
   | { readonly status: 'unknown'; readonly error: string };
 
+export type AskCallerThreadResultV1 =
+  | { readonly status: 'ok'; readonly repository_id: string; readonly thread_id: string }
+  | { readonly status: 'explicit_failure'; readonly error: string }
+  | { readonly status: 'unknown'; readonly error: string };
+
 export interface AskQuestionMailboxPortV1 {
   send(input: { readonly question: AskQuestionV1; readonly message_id: string; readonly body: string }): AskMailboxCallResultV1;
   voidRequest(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskMailboxCallResultV1;
+  acknowledgeRequest(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskMailboxCallResultV1;
   inspect(input: { readonly question: AskQuestionV1; readonly message_id: string }): AskQuestionMessageObservationV1;
+  callerThread(session_id?: string): AskCallerThreadResultV1;
 }
 
 export interface AskQuestionWakePortV1 {
@@ -136,6 +144,7 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
     || value.kind !== ASK_QUESTION_KIND
     || typeof value.question_id !== 'string'
     || typeof value.repository_id !== 'string'
+    || typeof value.thread_id !== 'string'
     || (value.issue !== null && !Number.isSafeInteger(value.issue))
     || typeof value.question !== 'string'
     || !isQuestionBoundary(value.boundary)
@@ -167,6 +176,7 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
     kind: ASK_QUESTION_KIND,
     question_id: value.question_id,
     repository_id: value.repository_id,
+    thread_id: value.thread_id,
     issue: value.issue as number | null,
     question: value.question,
     boundary: value.boundary as QuestionBoundaryV1,
@@ -411,26 +421,31 @@ function refuseVoid(question: AskQuestionV1, error: string): AskQuestionV1 {
   });
 }
 
-function executeVoidEffect(
+function executeCloseEffect(
   env: NodeJS.ProcessEnv,
   questionId: string,
   actionId: string,
-  mailbox: AskQuestionMailboxPortV1,
+  close: (question: AskQuestionV1) => AskMailboxCallResultV1,
+  settledState: MailboxMessageState,
 ): AskQuestionV1 {
   const running = updateQuestionById(env, questionId, question => (
     question.state === 'answered' ? setActionState(question, actionId, 'running') : question
   ));
   if (running.state !== 'answered') return running;
-  const result = safeMailboxCall(() => mailbox.voidRequest({
-    question: running,
-    message_id: running.layers.message.message_id,
-  }));
+  const result = safeMailboxCall(() => close(running));
   return updateQuestionById(env, questionId, question => {
     if (result.status === 'explicit_failure' && result.error === 'mail_scope_denied') {
       return refuseVoid(question, result.error);
     }
-    return settleActionAfterCall(question, actionId, result, 'superseded');
+    return settleActionAfterCall(question, actionId, result, settledState);
   });
+}
+
+function executeVoidEffect(env: NodeJS.ProcessEnv, questionId: string, actionId: string, mailbox: AskQuestionMailboxPortV1): AskQuestionV1 {
+  return executeCloseEffect(env, questionId, actionId, question => mailbox.voidRequest({
+    question,
+    message_id: question.layers.message.message_id,
+  }), 'superseded');
 }
 
 function voidAnsweredQuestion(
@@ -442,6 +457,20 @@ function voidAnsweredQuestion(
   const action = question.layers.actions.find(candidate => candidate.kind === 'void_request');
   if (action === undefined || action.state === 'completed') return question;
   return executeVoidEffect(env, question.question_id, action.action_id, mailbox);
+}
+
+function closeAnsweredQuestion(
+  env: NodeJS.ProcessEnv,
+  question: AskQuestionV1,
+  mailbox: AskQuestionMailboxPortV1,
+): AskQuestionV1 {
+  if (question.state !== 'answered') return question;
+  const action = question.layers.actions.find(candidate => candidate.kind === 'void_request');
+  if (action === undefined || action.state === 'completed') return question;
+  return executeCloseEffect(env, question.question_id, action.action_id, running => mailbox.acknowledgeRequest({
+    question: running,
+    message_id: running.layers.message.message_id,
+  }), 'acknowledged');
 }
 
 export interface AskQuestionAnswerOutcomeV1 {
@@ -466,25 +495,42 @@ export interface OpenAskQuestionInputV1 {
  * Record an open question durably, then mail the orchestrator once.
  * A crash before or during the send leaves the open question for recovery; the message id is deterministic.
  */
+const SHORT_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+
+function shortQuestionId(): string {
+  const bytes = randomBytes(5);
+  let id = 'q-';
+  for (const byte of bytes) id += SHORT_ID_ALPHABET[byte % SHORT_ID_ALPHABET.length]!;
+  return id;
+}
+
 export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
   const env = input.env ?? process.env;
   const now = input.now ?? (() => new Date().toISOString());
-  const question = createAskQuestion({
-    question_id: input.question_id ?? `q-${randomUUID()}`,
-    repository_id: input.repository_id,
-    issue: input.issue ?? null,
-    question: input.question,
-    boundary: input.boundary,
-    choices: input.choices ?? [],
-    created_at: now(),
-  });
-  withQuestionStore(env, (store) => {
-    if (store.questions.some(candidate => candidate.question_id === question.question_id)) {
-      throw new AskQuestionError('ask_question_invalid', `question ${question.question_id} already exists`);
+  const caller = input.mailbox.callerThread();
+  if (caller.status !== 'ok') {
+    throw new AskQuestionError('ask_mailbox_failed', `question thread unavailable: ${caller.error}`);
+  }
+  const question = withQuestionStore(env, (store) => {
+    let questionId = input.question_id;
+    if (questionId === undefined) {
+      do { questionId = shortQuestionId(); } while (store.questions.some(candidate => candidate.question_id === questionId));
+    } else if (store.questions.some(candidate => candidate.question_id === questionId)) {
+      throw new AskQuestionError('ask_question_invalid', `question ${questionId} already exists`);
     }
+    const created = createAskQuestion({
+      question_id: questionId,
+      repository_id: caller.repository_id,
+      thread_id: caller.thread_id,
+      issue: input.issue ?? null,
+      question: input.question,
+      boundary: input.boundary,
+      choices: input.choices ?? [],
+      created_at: now(),
+    });
     return {
-      store: Object.freeze({ ...store, questions: Object.freeze([...store.questions, question]) }),
-      value: question,
+      store: Object.freeze({ ...store, questions: Object.freeze([...store.questions, created]) }),
+      value: created,
     };
   });
   const sendAction = question.layers.actions.find(action => action.kind === 'send_question');
@@ -503,13 +549,17 @@ export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
 export interface AnswerAskQuestionInPaneInputV1 {
   readonly question_id: string;
   readonly answer: string;
+  readonly seat_role: 'worker' | 'orchestrator';
+  readonly thread_id: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly mailbox: AskQuestionMailboxPortV1;
   readonly now?: () => string;
 }
 
 /**
- * Worker-pane hook entry: mark the open question answered by id and void the mailbox request.
+ * Answer an open question from the worker pane or the orchestrator pane.
+ * A worker pane settles only an ordinary question on its own thread and voids the sender request.
+ * The orchestrator pane settles any open question of its repository and acknowledges the recipient request.
  * The first answer wins through the store lock; later answers keep the recorded answer.
  */
 export function answerAskQuestionInPane(input: AnswerAskQuestionInPaneInputV1): AskQuestionAnswerOutcomeV1 {
@@ -517,6 +567,12 @@ export function answerAskQuestionInPane(input: AnswerAskQuestionInPaneInputV1): 
   const now = input.now ?? (() => new Date().toISOString());
   const transition = withQuestionStore(env, (store) => {
     const current = findQuestion(store, input.question_id);
+    if (input.seat_role === 'worker' && current.thread_id !== input.thread_id) {
+      throw new AskQuestionError('ask_question_not_found', `question ${input.question_id} belongs to another seat`);
+    }
+    if (input.seat_role === 'worker' && !workerPaneMayAnswer(current)) {
+      throw new AskQuestionError('ask_orchestrator_pane_required', `question ${input.question_id} requires the owner answer in the orchestrator pane (${current.boundary})`);
+    }
     const answered: AskQuestionAnswerResultV1 = answerQuestionInPane(current, {
       answer: input.answer,
       answered_at: now(),
@@ -526,11 +582,13 @@ export function answerAskQuestionInPane(input: AnswerAskQuestionInPaneInputV1): 
     }
     return { store: replaceQuestion(store, answered.question), value: answered };
   });
-  const afterVoid = voidAnsweredQuestion(env, transition.question, input.mailbox);
-  const voidAction = afterVoid.layers.actions.find(candidate => candidate.kind === 'void_request');
+  const afterClose = input.seat_role === 'orchestrator'
+    ? closeAnsweredQuestion(env, transition.question, input.mailbox)
+    : voidAnsweredQuestion(env, transition.question, input.mailbox);
+  const voidAction = afterClose.layers.actions.find(candidate => candidate.kind === 'void_request');
   return Object.freeze({
     outcome: transition.outcome,
-    question: afterVoid,
+    question: afterClose,
     voided: voidAction?.state === 'completed',
   });
 }
@@ -570,7 +628,8 @@ export function answerAskQuestionFromCard(input: AnswerAskQuestionFromCardInputV
 export interface RecoverAskQuestionsInputV1 {
   readonly env?: NodeJS.ProcessEnv;
   readonly mailbox: AskQuestionMailboxPortV1;
-  readonly wake: AskQuestionWakePortV1;
+  readonly question_ids?: readonly string[];
+  readonly wake?: AskQuestionWakePortV1;
   /** Check the canonical result in GitHub, the worktree or run state before a retry. */
   readonly checkAction?: (input: {
     readonly question: AskQuestionV1;
@@ -627,13 +686,18 @@ export function recoverAskQuestions(input: RecoverAskQuestionsInputV1): readonly
   const env = input.env ?? process.env;
   const initial = readAskQuestionStore(env);
   const outcomes: AskQuestionRecoveryOutcomeV1[] = [];
-  for (const stored of initial.store.questions) {
+  const selected = input.question_ids === undefined
+    ? initial.store.questions
+    : initial.store.questions.filter(question => input.question_ids!.includes(question.question_id));
+  for (const stored of selected) {
     let current = stored;
     let effects: readonly AskQuestionRecoveryEffectV1[] = [];
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const latest = readQuestion(env, stored.question_id);
       const message = safeMailboxInspect(input.mailbox, latest);
-      const wake = safeWakeInspect(input.wake, latest);
+      const wake: AskQuestionWakeObservationV1 = input.wake === undefined
+        ? { status: 'unknown' }
+        : safeWakeInspect(input.wake, latest);
       const evidence: Record<string, AskQuestionActionEvidenceV1 | undefined> = {};
       for (const action of latest.layers.actions) {
         const checked = input.checkAction?.({ question: latest, action }) ?? null;
@@ -655,7 +719,7 @@ export function recoverAskQuestions(input: RecoverAskQuestionsInputV1): readonly
         current = executeSendEffect(env, stored.question_id, effect.action_id, input.mailbox);
       } else if (effect.kind === 'void_request') {
         current = executeVoidEffect(env, stored.question_id, effect.action_id, input.mailbox);
-      } else {
+      } else if (input.wake !== undefined) {
         const rechecked = safeWakeRecheck(input.wake, current);
         if (rechecked.status === 'observed') {
           current = updateQuestionById(env, stored.question_id, question => setWakeState(question, rechecked.state));
@@ -713,6 +777,39 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
     },
     voidRequest({ message_id }) {
       return call({ op: 'supersede_message', message_id });
+    },
+    acknowledgeRequest({ message_id }) {
+      if (key === '') return { status: 'explicit_failure', error: 'mail_caller_unbound' };
+      const read = mailboxClientRequest(env, key, { op: 'read', message_id });
+      if (!read.ok) {
+        return read.error === 'mailbox_daemon_unavailable' || read.error === 'mailbox_client_timeout' || read.error === 'mailbox_client_failed'
+          ? { status: 'unknown', error: read.error }
+          : { status: 'explicit_failure', error: read.error };
+      }
+      const current = isRecord(read.result) && isMessageState(read.result.state) ? read.result.state : null;
+      if (current === null) return { status: 'unknown', error: 'mail_response_invalid' };
+      if (current !== 'queued') return { status: 'ok', message_state: current };
+      const response = mailboxClientRequest(env, key, { op: 'acknowledge', message_id });
+      if (!response.ok) {
+        return response.error === 'mailbox_daemon_unavailable' || response.error === 'mailbox_client_timeout' || response.error === 'mailbox_client_failed'
+          ? { status: 'unknown', error: response.error }
+          : { status: 'explicit_failure', error: response.error };
+      }
+      return { status: 'ok', message_state: 'acknowledged' };
+    },
+    callerThread(session_id) {
+      if (key === '') return { status: 'explicit_failure', error: 'mail_caller_unbound' };
+      const response = mailboxClientRequest(env, key, { op: 'bind_session', session_id: session_id !== undefined && session_id.length > 0 ? session_id : 'ask-cli' });
+      if (!response.ok) {
+        return response.error === 'mailbox_daemon_unavailable' || response.error === 'mailbox_client_timeout' || response.error === 'mailbox_client_failed'
+          ? { status: 'unknown', error: response.error }
+          : { status: 'explicit_failure', error: response.error };
+      }
+      const assignment = isRecord(response.result) && isRecord(response.result.assignment) ? response.result.assignment : null;
+      if (assignment === null || typeof assignment.repository_id !== 'string' || typeof assignment.thread_id !== 'string') {
+        return { status: 'unknown', error: 'mail_response_invalid' };
+      }
+      return { status: 'ok', repository_id: assignment.repository_id, thread_id: assignment.thread_id };
     },
     inspect({ message_id }) {
       if (key === '') return { status: 'unknown' };

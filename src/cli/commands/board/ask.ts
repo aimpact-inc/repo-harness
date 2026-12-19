@@ -66,6 +66,7 @@ function renderQuestionText(question: ReturnType<typeof openAskQuestion>): strin
     `Question: ${question.question}`,
     `Boundary: ${question.boundary}`,
     `Choices: ${choices}`,
+    `Answer line: ${question.question_id} <answer>`,
     'The orchestrator has the question. End this turn and wait for the owner answer.',
   ].join('\n');
 }

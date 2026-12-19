@@ -725,7 +725,7 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
     await state.start;
   });
 
-  pi.on('before_agent_start', async (_event, ctx) => {
+  pi.on('before_agent_start', async (event, ctx) => {
     const state = current;
     if (!state || !active(state, ctx) || state.capability.state === 'inactive') return;
     state.runId = randomUUID();
@@ -747,7 +747,7 @@ export function registerPiHooks(pi: ExtensionAPI, options: {
       if (start?.additional_context) texts.push(start.additional_context);
     }
     try {
-      const notice = await call(state, ctx, 'UserPromptSubmit', 'inbox');
+      const notice = await call(state, ctx, 'UserPromptSubmit', 'inbox', event.messageType === 'user' ? { prompt: event.prompt } : {});
       if (notice.additional_context) texts.push(notice.additional_context);
     } catch { /* Advisory delivery cannot admit a tool. Tool guards run separately. */ }
     if (!active(state, ctx) || state.runId !== runId) return;
