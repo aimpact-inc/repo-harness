@@ -1,10 +1,10 @@
 import { Command } from 'commander';
 import { readFileSync } from 'fs';
 import { delimiter, dirname, resolve } from 'path';
+import { fileURLToPath } from 'url';
 import { SeatPaneNameError, isPaneQualifier } from '../../core/board/seats-dispatch/seat-pane-name';
 import { LAUNCH_SEAT_IDS, isCouncilSeat, isLaunchSeatId, isReviewSeat, isWorkerSeat, type LaunchSeatId } from '../../core/board/seats-settings';
 import { ORCHESTRATOR_THREAD_ID, type MailboxSeatRole } from '../../core/board/mailbox';
-import { seatCliArgv } from '../../core/board/seats-dispatch/seat-cli';
 import { shellQuote } from '../../core/shell-quote';
 import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { githubRemoteRepository } from '../../core/board/source';
@@ -16,6 +16,13 @@ import { mailboxClientRequest } from '../../effects/board/mailbox-client';
 import { mailboxServicePaths } from '../../effects/board/mailbox-paths';
 import { hcLabel } from '../../effects/terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../../effects/terminal/herdr-labels';
+
+const CLI_ENTRY = fileURLToPath(new URL('../index.ts', import.meta.url));
+
+/** The pinned runtime and CLI entry that the launch wrapper and the mailbox MCP server of a seat run. */
+export function seatCliArgv(): readonly string[] {
+  return [process.execPath, CLI_ENTRY];
+}
 
 export class SeatsCommandError extends Error {
   constructor(readonly code: 'seat_unknown' | 'seat_not_configured' | 'seat_quota_exhausted' | 'seat_quota_reserved' | 'seat_provider_unavailable' | 'owner_exception_invalid' | 'config_invalid' | 'label_value_invalid' | 'repository_id_required' | 'terminal_unknown' | 'seat_identity_missing' | 'seat_session_unknown' | 'seat_context_unknown' | 'pi_extension_missing' | 'seat_space_missing' | 'seat_tab_failed' | 'seat_tab_unknown' | 'seat_startup_failed'
