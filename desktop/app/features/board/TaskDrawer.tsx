@@ -2,8 +2,6 @@ import { computed, Scroll, Text, View, type JSX } from "nsh";
 import { boardLocation, type BoardPlace, type WorkspaceLocation } from "../../api/location";
 import {
   ageWords,
-  type ItemOwner,
-  type VerifiedTask,
 } from "../../api/reads";
 import type { BoardAttentionV1 } from "@rh/core/board/attention";
 import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from "@rh/core/board/board-contract";
@@ -11,8 +9,6 @@ import {
   itemPullRequests,
   primaryPullRequest,
 } from "@rh/core/board/pull-requests";
-import { newestTaskMessageFirst } from "@rh/core/fleet/task-message-order";
-import type { TaskMessageReceiptView, TaskMessageView } from "@rh/core/operator/task-messages";
 import { t, type OperatorMessageKey } from "../../i18n";
 import { CommandLine, CopyButton } from "../../components/CommandLine";
 import { ExternalLink } from "../../components/ExternalLink";
@@ -31,14 +27,12 @@ import {
   SheetHeader,
   SheetTitle,
   StatusIcon,
-  type BadgeVariant,
 } from "../../ui";
 import {
   itemFindings,
   itemStage,
   itemTerminals,
   type BoardStage,
-  type TaskMessagesResult,
 } from "./board-api";
 
 const STEPS = ["plan", "build", "verify", "ready", "shipped"] as const;
@@ -48,14 +42,6 @@ const STEP_OF_STAGE: Readonly<Record<Exclude<BoardStage, "closed">, number>> = {
   ready: 3,
 };
 const TEST_PATH = /(^|\/)tests?\//u;
-
-const RECEIPT_BADGE: Readonly<Record<string, BadgeVariant>> = {
-  none: "outline",
-  pending: "info",
-  delivered: "success",
-  acknowledged: "secondary",
-  superseded: "secondary",
-};
 
 /** A label and its value on one row (`mono` for branches, SHAs and addresses), an optional action at the end. */
 function KeyValueRow(props: {
@@ -78,79 +64,6 @@ function KeyValueRow(props: {
 /** A section's small heading in the drawer. */
 function SectionLabel(props: { readonly children: string }) {
   return <Text class="text-xs font-medium text-muted-foreground">{props.children}</Text>;
-}
-
-function VerifiedSessionView(props: { readonly task: VerifiedTask }) {
-  const terminal = () => props.task.follow_up.hc_terminal;
-  const resume = () => props.task.follow_up.resume;
-  const taskId = () => props.task.follow_up.task_id;
-  return (
-    <Card size="xs">
-      <View class="flex-row flex-wrap items-center gap-2">
-        <StatusIcon tone="info" />
-        <Text class="text-sm font-medium text-foreground">
-          {t(`setup.host.${props.task.agent}`)}
-        </Text>
-        <Text class="text-xs text-muted-foreground">
-          {`${t("drawer.followUp.verified")} · ${props.task.role}`}
-        </Text>
-        <Badge variant="secondary">{t("drawer.followUp.readOnly")}</Badge>
-      </View>
-      <If when={terminal()}>
-        {(term) => (
-          <View class="gap-1.5">
-            <KeyValueRow
-              label={t("drawer.followUp.terminal")}
-              mono
-              value={term().address}
-              action={<CopyButton label={t("drawer.followUp.terminal")} value={term().address} />}
-            />
-            <CommandLine command={term().open_command} />
-          </View>
-        )}
-      </If>
-      <If when={resume()}>
-        {(r) => <CommandLine command={r().command} />}
-      </If>
-      <KeyValueRow
-        label={t("drawer.followUp.handoff")}
-        mono
-        value={taskId()}
-        action={<CopyButton label={t("drawer.followUp.taskId")} value={taskId()} />}
-      />
-    </Card>
-  );
-}
-
-function InboxRowView(props: { readonly message: TaskMessageView }) {
-  const now = () => Date.now();
-  const sender = () =>
-    props.message.sender_id ?? t(`drawer.inbox.sender.${props.message.sender_kind}`);
-  const receipts = (): readonly (TaskMessageReceiptView | null)[] =>
-    props.message.receipts.length === 0 ? [null] : props.message.receipts;
-
-  return (
-    <View class="gap-1.5 px-3 py-2.5">
-      <Text class="text-sm text-foreground">{props.message.body}</Text>
-      <View class="flex-row flex-wrap items-center justify-between gap-2">
-        <Text class="text-xs text-muted-foreground">
-          {`${sender()} -> ${t(`drawer.inbox.audience.${props.message.audience}`)} · ${ageWords(
-            props.message.created_at,
-            now(),
-          )}`}
-        </Text>
-        <View class="flex-row flex-wrap gap-1">
-          <Each of={receipts()} key={(_, idx) => idx}>
-            {(r) => (
-              <Badge variant={RECEIPT_BADGE[r()?.delivery_state ?? "none"] ?? "secondary"}>
-                {t(`drawer.inbox.receipt.${r()?.delivery_state ?? "none"}`)}
-              </Badge>
-            )}
-          </Each>
-        </View>
-      </View>
-    </View>
-  );
 }
 
 function requiredCheckDetail(check: BoardPullRequestV1["required_check"]): string {
@@ -178,9 +91,6 @@ export interface TaskDrawerProps {
   readonly attention: BoardAttentionV1;
   readonly item: BoardItemV1 | null;
   readonly issue: number | null;
-  readonly owner: ItemOwner;
-  readonly inboxReads: readonly TaskMessagesResult[] | null;
-  readonly showInbox: boolean;
   readonly order: readonly BoardItemV1[];
   readonly place: BoardPlace;
   readonly onOpen: (next: WorkspaceLocation) => void;
@@ -221,18 +131,6 @@ export function TaskDrawer(props: TaskDrawerProps) {
     return st === "closed" ? null : STEP_OF_STAGE[st];
   });
 
-  const failedInbox = computed(
-    () => props.inboxReads?.flatMap((r) => (r.state === "unavailable" ? [r] : [])) ?? [],
-  );
-  const okViews = computed(
-    () => props.inboxReads?.flatMap((r) => (r.state === "ok" ? [r.view] : [])) ?? [],
-  );
-  const sortedMessages = computed(() =>
-    okViews()
-      .flatMap((v) => v.messages)
-      .sort(newestTaskMessageFirst),
-  );
-  const inboxComplete = computed(() => okViews().every((v) => v.complete));
   const title = () =>
     props.item
       ? props.item.title
@@ -446,81 +344,6 @@ export function TaskDrawer(props: TaskDrawerProps) {
                 </If>
                 <Text class="text-xs text-muted-foreground">{t("board.drawer.readOnly")}</Text>
               </View>
-
-              <View class="gap-2">
-                <SectionLabel>{t("drawer.followUp")}</SectionLabel>
-                <If when={props.owner.state === "verified"}>
-                  <Each
-                    of={props.owner.state === "verified" ? props.owner.tasks : []}
-                    key={(tsk) => `${tsk.task}:${tsk.role}`}
-                  >
-                    {(tsk) => <VerifiedSessionView task={tsk()} />}
-                  </Each>
-                </If>
-                <If when={props.owner.state === "none"}>
-                  <Text class="text-xs text-muted-foreground">{t("drawer.followUp.none")}</Text>
-                </If>
-                <If when={props.owner.state === "reading"}>
-                  <Text class="text-xs text-muted-foreground">{t("drawer.followUp.reading")}</Text>
-                </If>
-                <If when={props.owner.state === "unavailable"}>
-                  <Text class="text-sm text-danger-text">
-                    {props.owner.state === "unavailable" &&
-                    props.owner.reason === "execution_state_pending"
-                      ? t("execution.reason.execution_state_pending")
-                      : props.owner.state === "unavailable"
-                        ? t("drawer.followUp.unavailable", {
-                            reason: t(`execution.reason.${props.owner.reason}`),
-                          })
-                        : ""}
-                  </Text>
-                </If>
-              </View>
-
-              <If when={props.showInbox}>
-                <View class="gap-2">
-                  <SectionLabel>{`${t("drawer.inbox")} · ${t("drawer.inbox.readOnly")}`}</SectionLabel>
-                  <If
-                    when={props.inboxReads !== null}
-                    else={<Text class="text-xs text-muted-foreground">{t("drawer.followUp.reading")}</Text>}
-                  >
-                    <Each of={failedInbox()} key={(r) => r.task_id}>
-                      {(r) => (
-                        <Text class="text-sm text-danger-text">
-                          {t("drawer.inbox.unavailable", {
-                            reason: t(
-                              `drawer.inbox.reason.${
-                                (r() as Extract<TaskMessagesResult, { state: "unavailable" }>).reason
-                              }` as OperatorMessageKey,
-                            ),
-                          })}
-                        </Text>
-                      )}
-                    </Each>
-                    <If
-                      when={sortedMessages().length > 0}
-                      else={
-                        <If when={failedInbox().length === 0 && inboxComplete()}>
-                          <Text class="text-xs text-muted-foreground">{t("drawer.inbox.empty")}</Text>
-                        </If>
-                      }
-                    >
-                      <Card size="xs" class="gap-0 p-0">
-                        <Each of={sortedMessages()} key={(m) => m.message_id}>
-                          {(msg, idx) => (
-                            <View>
-                              <If when={idx() > 0}>
-                                <Separator />
-                              </If>
-                              <InboxRowView message={msg()} />
-                            </View>
-                          )}
-                        </Each>
-                      </Card>
-                    </If>
-                  </If>
-                </View>
-              </If>
 
               <Separator />
               <View class="gap-1.5">

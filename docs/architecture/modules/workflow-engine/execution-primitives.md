@@ -248,15 +248,17 @@ sequenceDiagram
 
 `repo-registry.ts` 只导入 Node 内置模块、`./locking/exclusive-directory-lock`、`./git/runner` 与 `./repo-harness-home`。`repo-harness-home.ts` 只导入 `node:path`。`secret-patterns.ts` 没有 import。所以 #1343 没有新增出向边。
 
-#1352 slice A 再增加两个组件：
+#1352 slice A added the task message claim and session artifact components. The
+Task Inbox codecs and `component.execution-primitives.task-message-claim` were
+removed with the Task Inbox (#4359). The remaining session artifact components
+are:
 
 | 组件 | 层 | footprint | 职责 |
 | --- | --- | --- | --- |
-| `component.execution-primitives.task-message-claim`（Task Message Claim Primitives） | core | `src/core/messages/{task-message-claim,task-message-error,mechanics}.ts`（3 个文件，106 行） | task inbox 使用的 claim 校验、消息错误类型与封闭字段检查 |
-| `component.execution-primitives.session-artifact-io`（Immutable Session Artifact I/O） | effects | `src/effects/terminal/task-session-io.ts`（29 行） | 持久写入与读取 session JSON 产物，读取进程身份 |
-| `component.execution-primitives.task-session-record`（Task Session Record） | effects | `src/effects/terminal/task-session-record.ts`（133 行） | task session 与 task workspace 的记录类型、`HerdrEndpoint` 记录字段、不连接 Herdr 的 binding reader，以及 `taskWorktreeRuntimeClosed` |
+| `component.execution-primitives.session-artifact-io`（Immutable Session Artifact I/O） | effects | `src/effects/terminal/task-session-io.ts` | 持久写入与读取 session JSON 产物，读取进程身份 |
+| `component.execution-primitives.task-session-record`（Task Session Record） | effects | `src/effects/terminal/task-session-record.ts` | task session 与 task workspace 的记录类型、`HerdrEndpoint` 记录字段、不连接 Herdr 的 binding reader，以及 `taskWorktreeRuntimeClosed` |
 
-`mechanics.ts` 导入 evidence-ledger 的 `core/evidence/canonical-json` 与 `core/evidence/types`。这是本 capability 唯一的新出向边（`relation.execution-primitives.task-message-claim.evidence-ledger`）。evidence-ledger 也调用本 capability 的锁，所以两个 capability 之间有双向关系；文件级没有环。`task-session-io.ts` 只导入 Node 内置模块。`task-session-record.ts` 导入 acceptance-review 的 runner port 类型（`relation.execution-primitives.task-session-record.acceptance-review`），只有类型导入。
+`task-session-io.ts` 只导入 Node 内置模块。`task-session-record.ts` 导入 acceptance-review 的 runner port 类型（`relation.execution-primitives.task-session-record.acceptance-review`），只有类型导入。
 
 ### 3.4 10x 规模下先垮的点
 
@@ -304,6 +306,7 @@ sequenceDiagram
 
 - Removed the task-session writer, native-session writer, OAR observation and review runner that wrote session records. Persisted task-session, native-session and workspace records keep their types and readers in this capability.
 - The session artifact I/O module no longer exposes the monotonic session round counter (`nextSessionRound`); only the record and artifact readers remain.
+- The operator task execution state and Task Inbox readers are removed. Their task message claim primitives and task session directory scan are deleted; the session artifact I/O and task-session/workspace record types remain for worktree closeout.
 
 ## Optimization Backlog
 

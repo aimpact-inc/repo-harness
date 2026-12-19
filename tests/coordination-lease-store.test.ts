@@ -1,5 +1,5 @@
 /**
- * Shared task locks and worktree cleanup over a real Git repository.
+ * Shared directory locks and worktree cleanup over a real Git repository.
  *
  * Real filesystem, real `git rev-parse --git-common-dir`, real linked
  * worktree. Every hazard here is a filesystem-ordering hazard, so a mocked fs
@@ -26,8 +26,6 @@ import {
 } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { fixtureTaskId } from './helpers/sprint-fixture';
-import { taskLockRelativePath, withTaskLock } from '../src/effects/locking/task-lock';
 import { resolveGitCommonDirectory } from '../src/effects/git/common-directory';
 import { withExclusiveDirectoryLock } from '../src/effects/locking/exclusive-directory-lock';
 
@@ -53,139 +51,11 @@ function createRepo(): string {
 }
 
 
-function taskIdFor(taskCell: string): string {
-  return fixtureTaskId(taskCell);
-}
-
 afterAll(() => {
   for (const root of FIXTURES) rmSync(root, { recursive: true, force: true });
 });
 
-describe('per-task lock', () => {
-  test('lock paths refuse anything that is not a bare digest', () => {
-    for (const bad of ['', '../escape', 'A'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), 'a/b']) {
-      expect(() => taskLockRelativePath(bad)).toThrow('unsafe coordination task id');
-    }
-  });
-
-  test('an empty task lock refuses entry without blocking a different task', () => {
-    const repo = createRepo();
-    const commonDir = resolveGitCommonDirectory(repo);
-    const task = taskIdFor('wedged task');
-    const other = taskIdFor('independent task');
-    const lockPath = join(commonDir, taskLockRelativePath(task));
-    mkdirSync(lockPath, { recursive: true });
-    expect(() => withExclusiveDirectoryLock(commonDir, taskLockRelativePath(task),
-      () => 'never runs', { waitTimeoutMs: 200 })).toThrow(/timed out waiting/);
-    expect(withExclusiveDirectoryLock(commonDir, taskLockRelativePath(other),
-      () => 'still works', { waitTimeoutMs: 200 })).toBe('still works');
-    expect(existsSync(lockPath)).toBe(true);
-  }, 120_000);
-
-  test('the lock directory lives on the shared plane and is released after use', () => {
-    const repo = createRepo();
-    const taskId = taskIdFor('lock path');
-    expect(taskLockRelativePath(taskId)).toBe(`repo-harness/coordination/v1/locks/tasks/${taskId}.lock`);
-    const lockPath = join(resolveGitCommonDirectory(repo), taskLockRelativePath(taskId));
-    const observed = withTaskLock(repo, taskId, () => {
-      expect(existsSync(lockPath)).toBe(true);
-      return 'held';
-    });
-    expect(observed).toBe('held');
-    expect(existsSync(lockPath)).toBe(false);
-  });
-
-  test('immediately reclaims a task lock whose independent owner process was terminated', async () => {
-    if (process.platform === 'win32') return;
-    const repo = createRepo();
-    const taskId = taskIdFor('terminated lock owner');
-    const lockPath = join(resolveGitCommonDirectory(repo), taskLockRelativePath(taskId));
-    const readyPath = join(repo, '.task-lock-owner-ready');
-    const taskLockModule = new URL('../src/effects/locking/task-lock.ts', import.meta.url).href;
-    const child = Bun.spawn([
-      process.execPath,
-      '-e',
-      [
-        "const { writeFileSync, renameSync } = await import('node:fs');",
-        'const { withTaskLock } = await import(process.env.TASK_LOCK_MODULE);',
-        'withTaskLock(process.env.REPO_ROOT, process.env.TASK_ID, () => {',
-        "  writeFileSync(process.env.READY_PATH + '.tmp', 'ready\\n'); renameSync(process.env.READY_PATH + '.tmp', process.env.READY_PATH);",
-        '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);',
-        '});',
-      ].join('\n'),
-    ], {
-      cwd: repo,
-      env: {
-        ...process.env,
-        TASK_LOCK_MODULE: taskLockModule,
-        REPO_ROOT: repo,
-        TASK_ID: taskId,
-        READY_PATH: readyPath,
-      },
-      stdout: 'ignore',
-      stderr: 'pipe',
-    });
-    for (let attempt = 0; attempt < 500 && !existsSync(readyPath); attempt += 1) await Bun.sleep(10);
-    expect(existsSync(readyPath)).toBe(true);
-    expect(existsSync(lockPath)).toBe(true);
-    child.kill('SIGKILL');
-    await child.exited;
-
-    const startedAt = Date.now();
-    expect(withTaskLock(repo, taskId, () => 'recovered')).toBe('recovered');
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
-    expect(existsSync(lockPath)).toBe(false);
-  }, 10_000);
-
-  test('two tasks do not contend, and a linked worktree shares one lock', () => {
-    const repo = createRepo();
-    const linked = realpathSync(
-      (() => {
-        const path = join(repo, '..', `${repo.split('/').pop()}-lock-linked`);
-        run(repo, ['worktree', 'add', '--quiet', '-b', 'lock-linked', path]);
-        FIXTURES.add(realpathSync(path));
-        return path;
-      })(),
-    );
-    const outer = taskIdFor('outer task');
-    const inner = taskIdFor('inner task');
-    const result = withTaskLock(repo, outer, () =>
-      withTaskLock(linked, inner, () => 'both held'));
-    expect(result).toBe('both held');
-
-    expect(join(resolveGitCommonDirectory(linked), taskLockRelativePath(outer)))
-      .toBe(join(resolveGitCommonDirectory(repo), taskLockRelativePath(outer)));
-  });
-
-  test('a second holder of the same task lock times out rather than proceeding', () => {
-    const repo = createRepo();
-    const taskId = taskIdFor('contended task');
-    let inner: unknown = null;
-    withTaskLock(repo, taskId, () => {
-      const attempt = spawnSync(
-        'bun',
-        [
-          '-e',
-          [
-            "const { withTaskLock } = await import(process.argv[1]);",
-            'try {',
-            '  withTaskLock(process.argv[2], process.argv[3], () => {});',
-            "  console.log('acquired');",
-            '} catch (error) {',
-            '  console.log(error.name);',
-            '}',
-          ].join('\n'),
-          join(import.meta.dir, '../src/effects/locking/task-lock.ts'),
-          repo,
-          taskId,
-        ],
-        { encoding: 'utf-8' },
-      );
-      inner = attempt.stdout.trim();
-    });
-    expect(inner).toBe('ExclusiveLockContentionError');
-  }, 60_000);
-
+describe('directory lock reclaim', () => {
   test('a reclaim that outlasts the wait budget still elects the freed lock', () => {
     // CI measured an 83 ms reclaim against the 50 ms sweep budget. The reclaim
     // removed the dead owner, but the deadline check then reported a timeout.

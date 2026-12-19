@@ -1,0 +1,58 @@
+schemaVersion: archcontext.flow/v1
+id: flow.task-agent-host.primary
+capabilityId: capability.runtime-harness.task-agent-host
+name: Install and run the Herdr notify relay
+applicability: required
+participants:
+  - id: command
+    nodeId: component.task-agent-host.primary-cli
+  - id: relay
+    nodeId: component.task-agent-host.primary
+steps:
+  - id: install-relay
+    from: command
+    to: relay
+    label: Write the private notify config, start one labeled relay terminal and write its install record
+    evidence:
+      entrypointId: entrypoint.task-agent-host.notify
+      sourceSymbol: installNotify
+      sinkId: sink.task-agent-host.notify-install
+  - id: run-relay
+    from: command
+    to: relay
+    label: Follow labeled hc events and deliver each blocked or done turn to configured channels
+    evidence:
+      entrypointId: entrypoint.task-agent-host.notify
+      sourceSymbol: relayNotify
+      sinkId: sink.task-agent-host.notify-relay
+outcomes:
+  - id: success
+    kind: success
+    label: The labeled relay terminal is live and each configured channel receives the event
+    steps:
+      - id: record-install
+        from: command
+        to: relay
+        label: Record the relay identity only after the config and terminal exist
+        evidence:
+          entrypointId: entrypoint.task-agent-host.notify
+          sourceSymbol: installNotify
+          sinkId: sink.task-agent-host.notify-install
+    terminal:
+      participant: relay
+      label: Keep the relay terminal and config until an explicit uninstall
+  - id: refused
+    kind: error
+    label: The hc core does not answer or the relay cannot start
+    steps:
+      - id: refuse-install
+        from: command
+        to: relay
+        label: Keep the written config and return the typed install failure
+        evidence:
+          entrypointId: entrypoint.task-agent-host.notify
+          sourceSymbol: installNotify
+          sinkId: sink.task-agent-host.notify-install
+    terminal:
+      participant: command
+      label: Report the failed start without claiming a live relay

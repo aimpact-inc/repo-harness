@@ -11,16 +11,11 @@ import {
 } from "../../api/location";
 import {
   ageWords,
-  fetchExecution,
-  itemOwner,
-  type ExecutionRead,
-  type ItemOwner,
 } from "../../api/reads";
 import type { BoardFindingV1 } from "@rh/core/board/attention";
 import type { BoardItemV1, BoardPullRequestV1, BoardV1 } from "@rh/core/board/board-contract";
 import { joinBoardParents, type BoardParentV1 } from "@rh/core/board/board-snapshot/parents";
 import { primaryPullRequest } from "@rh/core/board/pull-requests";
-import { isTaskMessagesTaskId } from "@rh/core/operator/task-messages";
 import type { BotAccessSnapshotV1 } from "@rh/core/operator/bot-access";
 import type { DevActivitySnapshotV2 } from "@rh/core/dev-activity/types";
 import type { OperatorRepositoryV1 } from "@rh/core/operator/repositories";
@@ -66,7 +61,6 @@ import {
   fetchBoard,
   fetchBoardParents,
   fetchBoardSeats,
-  fetchTaskMessages,
   findingItem,
   itemStage,
   itemTerminals,
@@ -77,7 +71,6 @@ import {
   type BoardRepositoryOption,
   type BoardSeatsRead,
   type BoardStage,
-  type TaskMessagesResult,
 } from "./board-api";
 import { BoardOfficeOverview, BoardOfficeRoom } from "./BoardOffice";
 import { activeParent, officeLit, officeRoom, type OfficeRepositoryView } from "./office-model";
@@ -190,11 +183,6 @@ export function BoardPage(props: BoardPageProps) {
   const boardRead = signal<{ readonly key: string; readonly read: BoardRead } | null>(
     null,
   );
-  const executions = signal<readonly ExecutionRead[] | null>(null);
-  const inboxReads = signal<{
-    readonly key: string;
-    readonly rows: readonly TaskMessagesResult[];
-  } | null>(null);
   const botAccess = signal<BotAccessSnapshotV1 | null>(props.initialBotAccess ?? null);
   const botAccessReason = signal<string | null>(null);
 
@@ -311,7 +299,7 @@ export function BoardPage(props: BoardPageProps) {
     return () => ctrl.abort();
   });
 
-  // Effect for TaskDrawer execution + inbox
+  // TaskDrawer reads the active board and attention.
   const activeBoard = computed<BoardV1 | null>(() => {
     if (props.initialBoard?.state === "ok") return props.initialBoard.board;
     const sub = activeBoardTarget();
@@ -322,64 +310,6 @@ export function BoardPage(props: BoardPageProps) {
   const activeAttention = computed(() =>
     activeBoard() ? evaluateBoardAttention(activeBoard()!) : null,
   );
-  const drawerItem = computed<BoardItemV1 | null>(() => {
-    const b = activeBoard();
-    const p = place();
-    if (!b || !p || p.issue === null) return null;
-    return b.items.find((item) => item.number === p.issue) ?? null;
-  });
-  const drawerOwner = computed<ItemOwner>(() => {
-    const b = activeBoard();
-    const p = place();
-    const item = drawerItem();
-    if (!b || !p || !item) return { state: "none" };
-    const branch = primaryPullRequest(b, item)?.head_ref ?? null;
-    return branch === null
-      ? { state: "none" }
-      : itemOwner(executions(), { repository_id: p.repository_id, branch });
-  });
-  const drawerTaskIds = computed(() => {
-    const own = drawerOwner();
-    return own.state === "verified"
-      ? [...new Set(own.tasks.map((t) => t.task).filter(isTaskMessagesTaskId))]
-      : [];
-  });
-
-  effect(() => {
-    const o = props.origin;
-    const p = place();
-    const _tick = props.refreshTick;
-    if (!o || !p || p.issue === null) return;
-    const ctrl = new AbortController();
-    void fetchExecution(o, p.repository_id, ctrl.signal).then((ex) => {
-      if (!ctrl.signal.aborted) executions.set([ex]);
-    });
-    return () => ctrl.abort();
-  });
-
-  effect(() => {
-    const o = props.origin;
-    const p = place();
-    const ids = drawerTaskIds();
-    const _tick = props.refreshTick;
-    if (!o || !p || p.issue === null || ids.length === 0) return;
-    const ctrl = new AbortController();
-    const key = `${p.repository_id}:${ids.join(",")}`;
-    void Promise.all(
-      ids.map(async (tid) => ({
-        task_id: tid,
-        ...(await fetchTaskMessages(
-          o,
-          { repository_id: p.repository_id, task_id: tid },
-          ctrl.signal,
-        )),
-      })),
-    ).then((rows) => {
-      if (!ctrl.signal.aborted) inboxReads.set({ key, rows });
-    });
-    return () => ctrl.abort();
-  });
-
   const seatsUnavailable = computed<BoardParentsReason | null>(() => {
     const s = curSeats();
     return s?.state === "unavailable" ? s.reason : null;
@@ -482,13 +412,6 @@ export function BoardPage(props: BoardPageProps) {
                   : null,
               ),
             );
-            const curInboxReads = () => {
-              const sub = activeBoardTarget();
-              if (!sub) return null;
-              const inboxKey = `${sub.repository_id}:${drawerTaskIds().join(",")}`;
-              const cur = inboxReads();
-              return cur && cur.key === inboxKey ? cur.rows : null;
-            };
             const reading = () =>
               officeRoomParent() !== null &&
               activeBoard() === null &&
@@ -559,11 +482,7 @@ export function BoardPage(props: BoardPageProps) {
                   <TaskDrawer
                     board={activeBoard()!}
                     attention={activeAttention()!}
-                    item={drawerItem()}
                     issue={place()!.issue}
-                    owner={drawerOwner()}
-                    inboxReads={curInboxReads()}
-                    showInbox={drawerTaskIds().length > 0}
                     order={[]}
                     place={place()!}
                     onOpen={props.onOpen}
@@ -770,11 +689,6 @@ export function BoardPage(props: BoardPageProps) {
                 ...inflight(),
               ]),
             ];
-            const inboxKey = () => `${p().repository_id}:${drawerTaskIds().join(",")}`;
-            const curInboxReads = () => {
-              const cur = inboxReads();
-              return cur && cur.key === inboxKey() ? cur.rows : null;
-            };
 
             return (
               <View class="gap-4">
@@ -999,11 +913,7 @@ export function BoardPage(props: BoardPageProps) {
                 <TaskDrawer
                   board={b()}
                   attention={att()}
-                  item={drawerItem()}
                   issue={p().issue}
-                  owner={drawerOwner()}
-                  inboxReads={curInboxReads()}
-                  showInbox={drawerTaskIds().length > 0}
                   order={drawerOrder()}
                   place={p()}
                   onOpen={props.onOpen}

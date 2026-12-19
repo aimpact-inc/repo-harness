@@ -21,8 +21,9 @@ This ADR answers four questions about the write path at
 `main@5dedf0e3d`, and records the decision
 ([#2883](https://github.com/aimpact-inc/repo-harness/issues/2883)).
 
-The findings below describe task-inbox v2. The 2026-12-19 revision at the end
-of this ADR records how the seat mailbox answers Questions 3 and 4.
+The findings below describe the former task-inbox v2. The task inbox, its CLI
+subroutes, operator route and Desktop sections were removed (#4359); the
+2026-12-19 revision below records the separate seat mailbox contract.
 
 State at this base:
 
@@ -222,7 +223,7 @@ from a receipt that carries a bounded control reference, not from
 
 ## Revision, 2026-12-19
 
-The task-inbox v2 decision remains in force for admitted review delivery.
+The task inbox was retired (#4359).
 [ADR-0008](ADR-0008-seat-mailbox-supervisor.md) owns the separate Board seat
 mailbox contract.
 
@@ -236,3 +237,12 @@ mailbox contract.
   confirmed handling. Turn-end evidence releases the execution slot separately.
 
 Rollback uses `git revert` of the revision and its paired mailbox ADR.
+
+## Retired Options
+
+- **Task Inbox v2 and operator task messages (#4359)**: `rh fleet message` and
+  `rh fleet inbox`, the Task Inbox store, its `fleet` core codecs, the
+  `task_messages` GET route, the task message claim primitives and the Desktop
+  task inbox and follow-up sections were removed. Review admission, acceptance
+  receipts and worktree closeout keep their own readers. The seat mailbox under
+  ADR-0008 is a separate contract.

@@ -23,7 +23,7 @@ sidebar labels.
 | --- | --- | --- | --- |
 | — | Home (首页) | `Home` | none (includes the today summary) |
 | Work | Board (看板) | `Main` | none |
-| Work | Task drawer | `Task` | none (follow-up is copyable commands; inbox is read-only) |
+| Work | Task drawer | `Task` | none |
 | Work | Repositories (仓库) | `Repositories` | none |
 | Work | Worktrees (Worktree) | `Worktrees` | cleans green (reclaimable) worktrees after a server-side recheck |
 | Work | Worktree cleanup session | `WorktreeCleanup` | none by the agent; the user ticks items and the server deletes them |

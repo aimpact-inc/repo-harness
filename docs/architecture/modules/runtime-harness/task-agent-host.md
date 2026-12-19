@@ -138,7 +138,7 @@ sequenceDiagram
 1. **Notify relay owns its terminal and install record.** `rh herdr notify install|start|uninstall` writes and reads the owner-only install record and `notify.env`; the relay runs as `rh-notify-relay` in an hc terminal with repo-harness labels (`src/effects/terminal/herdr-notify-install.ts`, `src/effects/terminal/notify-relay.ts`).
 2. **Delivery follows labeled terminal events.** The relay reads the hc event stream, classifies blocked and done turns, and sends configured channel notifications without starting a model or exposing secret values (`src/effects/terminal/notify-relay.ts`).
 3. **Peer-runtime guards action bodies.** The CLI root guards `herdr` and `events` with the `peer-runtime` selection before loading their action bodies (`src/cli/commands/herdr-actions.ts`, `src/cli/commands/events-actions.ts`). `events install` deploys the GitHub events Worker and publishes the App hook config through core publication.
-4. **The review writer is retired.** The former review runner, OAR host, task-session writer and pre-prompt inbox are removed (#4359). Persisted task-session, native-session and workspace records keep their readers under execution-primitives and workflow-state.
+4. **The review writer is retired.** The former review runner, OAR host, task-session writer and pre-prompt inbox are removed (#4359). Persisted task-session and workspace records keep their closeout readers under execution-primitives and workflow-state; the operator task execution view is removed.
 5. **Shared event envelope.** The bot-event contract under `assets/herdr/github-events/` is owned by `component.execution-primitives.bot-event-contract`; this capability consumes it and defines no second envelope.
 
 ### 3.2 关键权衡

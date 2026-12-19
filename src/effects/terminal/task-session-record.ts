@@ -1,5 +1,5 @@
 /** Persisted task session records and their Node-safe reads. Terminal control and admission observation stay with their owners. */
-import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { canonicalize } from '../../core/evidence/canonical-json';
@@ -42,17 +42,6 @@ export interface TerminalTaskBinding extends TaskBindingCommon {
   command: string[];
 }
 export type TaskPaneBinding = HerdrTaskBinding | TerminalTaskBinding;
-/** Native host attribution only. This record never grants current task authority. */
-export interface NativeTaskSessionBinding {
-  readonly protocol: 1;
-  readonly kind: 'repo-harness-native-task-session';
-  readonly host: 'claude' | 'codex' | 'pi';
-  readonly native_session_id: string;
-  readonly task: string;
-  readonly role: string;
-  readonly session_binding_sha256: string;
-  readonly provider: { readonly pid: number; readonly identity: string };
-}
 export type HerdrTaskAgentSpec = TaskAgentSpec<HerdrCoreEndpoint>;
 export interface StartIntent { task_admission?: TaskSessionAdmission; protocol: 2; runtime: 'herdr-core'; repository: TaskRepository; intent_id: string; terminal_name: string; spec: HerdrTaskAgentSpec }
 export interface TerminalStartIntent { task_admission?: TaskSessionAdmission; protocol: 2; runtime: 'terminal'; repository: TaskRepository; intent_id: string; spec: TerminalHostSpec; command: string[] }
@@ -96,25 +85,10 @@ export function assertCreated(ownership: ObjectOwnership): asserts ownership is 
 
 /** Repo-relative root of the task session records in a primary checkout. */
 export const TASK_SESSIONS_PATH = '.ai/harness/runs/task-agents';
-const TASK_SESSIONS_MAX_ENTRIES = 200;
 
 export function taskSessionDirectory(root: string, task: string, role: string): string {
   const repository = taskRepository(root);
   return join(repository.primary_root, TASK_SESSIONS_PATH, taskSessionKey(repository.repository_id, task, role));
-}
-/** Every task session directory of a primary checkout, sorted. A missing parent directory means no session. */
-export function taskSessionDirectories(primaryRoot: string): string[] {
-  let base = primaryRoot;
-  for (const component of TASK_SESSIONS_PATH.split('/')) {
-    base = join(base, component);
-    if (!existsSync(base)) return [];
-    const stat = lstatSync(base);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('execution_state_unsafe_directory');
-  }
-  const names = readdirSync(base, { withFileTypes: true })
-    .filter(entry => entry.isDirectory() && /^[0-9a-f]{64}$/u.test(entry.name)).map(entry => entry.name).sort();
-  if (names.length > TASK_SESSIONS_MAX_ENTRIES) throw new Error('execution_state_too_large');
-  return names.map(name => join(base, name));
 }
 
 export function assertProcessProof(proof: ProcessProof, ports: SessionProcessPorts = {}): void {
