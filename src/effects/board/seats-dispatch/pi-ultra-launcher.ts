@@ -1,15 +1,17 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { parseJsonText } from '../../../core/evidence/file-syntax';
 import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../core/board/google-ai-ultra-models';
 import { SEAT_POOL_REASONS } from '../../../core/board/seats-dispatch/seat-pool';
 import { PI_SEAT_BEARER_FILE } from '../../../core/security/seat-sandbox';
 import { shellQuote } from '../../../core/shell-quote';
 import { NATIVE_PI_AGENT_DIR_ENV } from '../../pi-agent-dir';
+import { realPathOrResolved } from '../../path-identity';
 import { resolvePiLaunchTarget, resolvePiPathTarget } from '../../pi-executable';
-import { hasInheritedZaiKey, runPiAsync } from '../../pi-host-probe';
+import { hasInheritedZaiKey, piUserPackages, runPiAsync } from '../../pi-host-probe';
 import { repoHarnessHome } from '../../repo-harness-home';
 import { prepareSeatSandboxWrapper, resolveCanonicalSandboxPath, type PrepareSeatSandboxWrapperInput } from '../../runtime/seat-sandbox';
 
@@ -105,8 +107,18 @@ function prepareSeatDirectory(sandbox: PiUltraLaunchPlan['sandbox'], env: NodeJS
   return mkdtempSync(join(parent, `${SEAT_DIRECTORY_PREFIX}${process.pid}-`));
 }
 
+// Pi reads these from its agent directory and does not write them in a session. Installed npm and git
+// packages and downloaded tools stay shared, so a seat start does not install them again. Credential
+// stores and files that Pi writes (auth, MCP auth, models, trust) are never linked.
+const SHARED_AGENT_RESOURCES: ReadonlySet<string> = new Set([
+  'extensions', 'skills', 'prompts', 'themes', 'tools', 'npm', 'git', 'bin',
+  'AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD', 'SYSTEM.md', 'APPEND_SYSTEM.md',
+]);
+
 function scopedAgentFiles(agent: string, native: string): { readonly resources: string[]; readonly sessions: string } {
-  const resources = ['settings.json', 'extensions', 'skills', 'prompts', 'themes', 'tools'].flatMap(name => {
+  // Directory entries give the exact names, so a case-insensitive file system links each file once.
+  const names = existsSync(native) ? readdirSync(native).filter(name => SHARED_AGENT_RESOURCES.has(name)) : [];
+  const resources = names.flatMap(name => {
     const source = join(native, name);
     if (!existsSync(source)) return [];
     const path = realpathSync(source);
@@ -117,6 +129,87 @@ function scopedAgentFiles(agent: string, native: string): { readonly resources: 
   const sessions = existsSync(nativeSessions) ? realpathSync(nativeSessions) : nativeSessions;
   symlinkSync(sessions, join(agent, 'sessions'));
   return { resources, sessions };
+}
+
+const SETTINGS_RESOURCE_KEYS = ['extensions', 'skills', 'prompts', 'themes'] as const;
+
+/** A pinned path becomes a seat read grant, so it must not expose the native directory or an auth store. */
+function seatReadablePath(path: string, native: string, nativeAuthFiles: readonly string[]): string {
+  const real = realPathOrResolved(path);
+  if (containsPath(native, real) || containsPath(real, native) || nativeAuthFiles.some(file => containsPath(real, file))) {
+    throw new Error(`pi_ultra_unsafe_settings_path: The Pi settings name ${path}, which would expose the native Pi directory or its credentials to the seat.`);
+  }
+  return real;
+}
+
+/**
+ * Pi resolves a relative path in its settings against the agent directory: a local package source
+ * (`resolvePathFromBase`) and a plain entry of the top-level resource arrays (`resolveLocalEntries`).
+ * The staged directory therefore gets its own settings. Pi lists each package against the native
+ * directory, and a package outside the linked npm and git roots keeps the path that Pi resolved. A
+ * plain array entry that stays relative after Pi's normalization (trim, `~`, `file://`) resolves
+ * against the native directory; outside the linked entries it becomes absolute. Patterns match
+ * paths relative to the agent directory, so a relative pattern that leaves it cannot keep its meaning.
+ */
+async function stageSettings(agent: string, native: string, nativeAuthFiles: readonly string[],
+  listPackages: () => Promise<string>): Promise<readonly string[]> {
+  const nativeSettings = join(native, 'settings.json');
+  if (!existsSync(nativeSettings)) return [];
+  const text = readFileSync(nativeSettings, 'utf8');
+  const settings = parseJsonText(text, nativeSettings) as Record<string, unknown> | null;
+  if (settings === null || typeof settings !== 'object' || Array.isArray(settings)) {
+    writeFileSync(join(agent, 'settings.json'), text, { flag: 'wx', mode: 0o400 });
+    return [];
+  }
+  const grants: string[] = [];
+  const staged: Record<string, unknown> = { ...settings };
+  let changed = false;
+  const packages = settings.packages;
+  if (Array.isArray(packages) && packages.length > 0) {
+    let listed;
+    try {
+      listed = piUserPackages(await listPackages());
+    } catch {
+      throw new Error('pi_ultra_package_list_failed: Pi could not list the user packages of this host.');
+    }
+    const managed = ['npm', 'git'].map(name => realPathOrResolved(join(native, name)));
+    const pinned = new Map(listed.flatMap(({ source, path }) =>
+      path === null || managed.some(root => containsPath(root, realPathOrResolved(path))) ? [] : [[source, path] as const]));
+    const pin = (entry: unknown): unknown => {
+      const source = typeof entry === 'string' ? entry
+        : entry !== null && typeof entry === 'object' ? (entry as { source?: unknown }).source : undefined;
+      const path = typeof source === 'string' ? pinned.get(source) : undefined;
+      if (path === undefined) return entry;
+      grants.push(seatReadablePath(path, native, nativeAuthFiles));
+      return typeof entry === 'string' ? path : { ...(entry as object), source: path };
+    };
+    staged.packages = packages.map(pin);
+    changed = true;
+  }
+  for (const key of SETTINGS_RESOURCE_KEYS) {
+    const entries = settings[key];
+    if (!Array.isArray(entries)) continue;
+    staged[key] = entries.map(entry => {
+      if (typeof entry !== 'string') return entry;
+      const pattern = /^[!+-]/u.test(entry);
+      const path = (pattern ? entry.slice(1) : entry).trim();
+      if (path === '~' || path.startsWith('~/') || path.startsWith('file://') || isAbsolute(path)) return entry;
+      if (pattern || /[*?]/u.test(path)) {
+        if (path.split(/[\\/]/u).includes('..')) {
+          throw new Error(`pi_ultra_unsafe_settings_path: The Pi settings ${key} pattern ${entry} leaves the agent directory, so it cannot match in the staged one.`);
+        }
+        return entry;
+      }
+      const resolved = resolve(native, path);
+      const [first] = relative(native, resolved).split(sep);
+      if (first !== undefined && first !== '..' && SHARED_AGENT_RESOURCES.has(first) && existsSync(join(agent, first))) return entry;
+      grants.push(seatReadablePath(resolved, native, nativeAuthFiles));
+      changed = true;
+      return resolved;
+    });
+  }
+  writeFileSync(join(agent, 'settings.json'), changed ? `${JSON.stringify(staged, null, 2)}\n` : text, { flag: 'wx', mode: 0o400 });
+  return grants;
 }
 
 /** The host process owns token renewal and never runs inside the seat's OS wrapper. */
@@ -163,6 +256,9 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
     const pending = join(bearerDirectory, 'pending');
     mkdirSync(pending, { mode: 0o700 });
     const { resources, sessions } = scopedAgentFiles(agent, native);
+    const settingsGrants = await stageSettings(agent, native, preAuthFiles,
+      () => runPiAsync(['list'], { ...env, PI_CODING_AGENT_DIR: native, PI_OFFLINE: '1' },
+        { target: pi, cwd: native, timeoutMs: 30_000, maxBuffer: 256 * 1024, signal: lifecycle.signal }));
     writeFileSync(join(agent, 'auth.json'), '{}\n', { flag: 'wx', mode: 0o400 });
     // Pi resolves a configured provider's !command key for each request, including after rotation.
     const provider = { apiKey: `!/bin/cat ${shellQuote(bearerPath)}`, authHeader: true };
@@ -196,7 +292,7 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
     const wrapper = prepareSeatSandboxWrapper({ ...sandbox, env, host: 'pi', hostConfigDir: agent, dryRun: false,
       policyDir: join(root, 'policy'), policyFileName: undefined, sandboxExecBin: undefined, bwrapBin: undefined,
       extraWritableDirs: [...(sandbox.extraWritableDirs ?? []), sessions],
-      extraReadOnlyPaths: [...(sandbox.extraReadOnlyPaths ?? []), ...resources],
+      extraReadOnlyPaths: [...(sandbox.extraReadOnlyPaths ?? []), ...resources, ...settingsGrants],
       piCredentials: { bearerDirectory, nativeAuthFiles },
     });
     const inner = [...argv.slice(0, piIndex), ...wrapper.sandboxEnv, `PI_CODING_AGENT_DIR=${agent}`,
