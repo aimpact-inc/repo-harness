@@ -1236,7 +1236,7 @@ test.skipIf(process.platform === 'win32')('runDispatch includes agy probes and d
     mkdirSync(join(home, '.repo-harness'), { recursive: true });
     const agy = join(bin, 'agy');
     writeFileSync(agy, `#!${process.execPath}
-${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-hydrogen', efforts: ['high'] }],
+${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-helium', efforts: ['high', 'xhigh'] }],
   undefined, "process.exit(command === 'models' ? 0 : 93);")}
 `, { mode: 0o755 });
     const env: NodeJS.ProcessEnv = {
@@ -1308,15 +1308,15 @@ ${agyCatalogScript([{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-
       seats: { ...nativeOnly, routing: { ...nativeOnly.routing, frontend: ['worker-neon'] } },
       seat_overrides: {
         'worker-neon': {
-          runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null,
-          authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Owner authorized Hydrogen for frontend',
+          runtime: 'agy', model: 'gemini-helium-xhigh', effort: null,
+          authorized_at: '2026-11-27T15:30:00.000Z', instruction: 'Owner authorized Helium for frontend',
         },
       },
     }));
     const overridden = await runDispatch({ ...baseInput, gh_runner: ghRunnerFor('route:frontend') });
     expect(overridden.plan.decisions[0]).toMatchObject({
       action: 'dispatch', issue: 1, seat: 'worker-neon', route_class: 'frontend',
-      route_line: expect.stringContaining('agy gemini-4-hydrogen-high; owner override'),
+      route_line: expect.stringContaining('agy gemini-helium-xhigh; owner override'),
     });
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -2120,8 +2120,8 @@ test('Tier-S deep vs Fast-A/B routing excludes gpt-6.2-sol from deep routes and 
     { runtime: 'agy', model: 'gemini-4-neon-high', effort: null },
     { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: null },
     { runtime: 'pi', model: 'google-ai-ultra/gemini-4-neon', effort: 'high' },
-    { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null },
-    { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen', effort: 'high' },
+    { runtime: 'agy', model: 'gemini-helium-xhigh', effort: null },
+    { runtime: 'pi', model: 'google-ai-ultra/gemini-helium', effort: 'xhigh' },
     { runtime: 'claude', model: 'opus', effort: 'medium' },
     { runtime: 'claude', model: 'fable', effort: 'high' },
     { runtime: 'codex', model: 'gpt-6.3-astra', effort: 'low' },
@@ -2188,7 +2188,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
       expect.objectContaining({ issue: 3, action: 'dispatch', seat: 'worker', route_class: 'important_fast' }),
     ]);
 
-    // Pi unknown-provider startup retry rejects non-Tier-S pool candidates (Sol, Flash, lower-effort Neon, Hydrogen)
+    // Pi unknown-provider startup retry rejects non-Tier-S pool candidates (Sol, Flash, lower-effort Neon, Helium)
     // and only retries onto a qualifying Tier-S candidate (e.g. agy gemini-4-neon-xhigh).
     const piAgentDir = join(home, '.pi', 'agent');
     mkdirSync(join(piAgentDir, 'extensions'), { recursive: true });
@@ -2199,7 +2199,7 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     const writeAgy = (models: readonly string[]) => {
       writeFileSync(agyBin, `#!${process.execPath}\n${agyCatalogScript(models, undefined, "process.exit(command === 'models' ? 0 : 93);")}`, { mode: 0o755 });
     };
-    writeAgy(['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-hydrogen-high']);
+    writeAgy(['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-helium-xhigh']);
     writeFileSync(join(bin, 'hc'), `#!${process.execPath}
 const cmd = process.argv[2];
 if (cmd === '--version') { console.log(${JSON.stringify(`hc ${HC_MIN_VERSION}`)}); process.exit(0); }
@@ -2259,7 +2259,7 @@ process.exit(1);
     }
 
     // Adding a Tier-S route (gemini-4-neon-xhigh) lets startup retry substitute only that Tier-S route.
-    writeAgy(['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-4-hydrogen-high']);
+    writeAgy(['gemini-4-neon-low', 'gemini-4-neon-medium', 'gemini-4-neon-high', 'gemini-4-neon-xhigh', 'gemini-helium-xhigh']);
     const retriedRoutes: Array<{ runtime: string; model: string | null }> = [];
     const recovered = await runDispatch({
       repo_root: repo,

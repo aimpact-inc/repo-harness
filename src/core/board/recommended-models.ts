@@ -1,6 +1,6 @@
 import {
-  AGY_HYDROGEN_ENTRY,
-  AGY_HYDROGEN_VARIANTS,
+  AGY_HELIUM_ENTRY,
+  AGY_HELIUM_VARIANTS,
   AGY_NEON_VARIANTS,
   AGY_NEON_XHIGH_ENTRY,
   CATALOG_AGENT_TARGET_OVERRIDES,
@@ -20,7 +20,7 @@ const OPUS = catalogEntry('opus', 'native');
 const FABLE = catalogEntry('fable', 'native');
 const NEON = catalogEntry('neon', 'google-ai-ultra');
 const CARBON = catalogEntry('carbon', 'google-ai-ultra');
-const PI_HYDROGEN = catalogEntry('hydrogen', 'google-ai-ultra');
+const PI_HELIUM = catalogEntry('helium', 'google-ai-ultra');
 const PI_SOL = catalogEntry('sol', 'magpie');
 const SOL = catalogEntry('sol', 'native');
 const ASTRA = catalogEntry('astra', 'native');
@@ -36,7 +36,7 @@ export function agySeatStarter(seat: SeatId): SeatModelEntryV1 {
   if (seat === 'council') return AGY_COUNCIL_STARTER;
   if (seat === 'advisor') return AGY_ADVISOR_STARTER;
   if (seat === 'worker-neon-deep' || seat === 'worker-deep') return AGY_NEON_XHIGH_ENTRY;
-  if (seat === 'worker-light' || (isReviewSeat(seat) && seat !== 'gatekeeper')) return AGY_HYDROGEN_ENTRY;
+  if (seat === 'worker-light' || (isReviewSeat(seat) && seat !== 'gatekeeper')) return AGY_HELIUM_ENTRY;
   return AGY_NEON_HIGH_ENTRY;
 }
 
@@ -47,8 +47,8 @@ const WORKER = Object.freeze([
   NEON,
   GLM_FLASH,
   DEEPSEEK_FLASH,
-  ...AGY_HYDROGEN_VARIANTS,
-  PI_HYDROGEN,
+  ...AGY_HELIUM_VARIANTS,
+  PI_HELIUM,
 ]);
 const NATIVE_ASTRA_WORKER = Object.freeze({ ...ASTRA, effort: 'medium' });
 const BACKEND_WORKER = Object.freeze([...WORKER, NATIVE_ASTRA_WORKER, Object.freeze({ ...PI_ASTRA, effort: 'medium' })]);
@@ -58,8 +58,8 @@ const GATEKEEPER_REVIEW = Object.freeze([
   OPUS,
   GLM_FLASH,
   DEEPSEEK_FLASH,
-  ...AGY_HYDROGEN_VARIANTS,
-  PI_HYDROGEN,
+  ...AGY_HELIUM_VARIANTS,
+  PI_HELIUM,
 ]);
 const REVIEW = Object.freeze([SOL, PI_SOL, ...GATEKEEPER_REVIEW]);
 
