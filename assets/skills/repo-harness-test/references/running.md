@@ -59,8 +59,8 @@ documents are stale. Only the constraint result can fail the lane.
 
 Only the `all`, `functional` (daily CI) and `release` lanes export
 `REPO_HARNESS_TEST_EXPENSIVE=1`, which is what unskips the real `npm pack`/install
-cases in `tests/harness-benchmark-matrix.test.ts`. Generic review domain fixtures are
-zero-model, with existing task-agent lifecycle coverage. A PR run (`affected`)
+cases in `tests/harness-benchmark-matrix.test.ts`. Acceptance and task-session
+fixtures are zero-model, with existing task-agent lifecycle coverage. A PR run (`affected`)
 does not exercise the expensive cases. The daily CI run does. Before a release, run
 `bun run check:release`. It runs the `release` lane: these expensive cases and the
 package/install smoke, not a second full suite. Read the `[gate] ... unset` lines
@@ -94,17 +94,13 @@ An unknown path without a consumer fails selection. In a mixed diff, a path that
 passes `isDocumentationPath` selects every test that
 `scripts/ci-documentation-consumers.ts` finds. A documentation-only diff selects
 only the tests that name a changed document; with none, selection outputs mode
-`documentation` and no build or test job runs. Platform jobs have separate outputs: `home_isolation` and `native_oar`.
+`documentation` and no build or test job runs. The HOME platform job has its own
+output: `home_isolation`.
 The HOME matrix uses its workflow test imports and the configured test preloads.
-The macOS native OAR job uses the full local import closure of its workflow
-tests (tests, src and scripts), configured preloads, shell scripts, and the OAR host bundle inputs. Selection builds the
-hosts with the package scripts and reads their metafiles. CI implementation
-changes trigger both jobs. A job skips only when its output is `false`.
-Required / CI accepts a skip only with that exact output. Daily runs both jobs.
-On a PR, the native job runs only the cases that `darwinTest`
-(`tests/helpers/darwin-test.ts`) names with the `darwin: ` prefix. The daily run
-runs all its cases.
-Documentation paths select scanned consumers and usually skip both platform jobs.
+CI implementation changes trigger the job. It skips only when its output is
+`false`. Required / CI accepts a skip only with that exact output. Daily runs
+the job.
+Documentation paths select scanned consumers and usually skip the platform job.
 
 Replay the selector over recent history before claiming a lane split works:
 

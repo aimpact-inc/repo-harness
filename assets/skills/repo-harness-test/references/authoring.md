@@ -79,8 +79,9 @@ and real install cases. `scripts/check-ci.sh` is its single
 naming authority -- the `all`, `functional` (daily CI) and `release` lanes export it,
 `affected` and `governance` deliberately do not, and `tests/expensive-test-gate.test.ts` reads the exported
 name back out of that script so a rename cannot strand a gated file. Declared
-in `tests/harness-benchmark-matrix.test.ts`; generic review domain/lifecycle fixtures
-in `tests/generic-review.test.ts` and `tests/acceptance-receipt.test.ts` are zero-model. Release contract in
+in `tests/harness-benchmark-matrix.test.ts`; acceptance and lifecycle fixtures in
+`tests/acceptance-receipt.test.ts`, `tests/effects/task-worktree-closeout-notify.test.ts`
+and `tests/herdr-task-lifecycle.test.ts` are zero-model. Release contract in
 `docs/reference-configs/release-deploy.md#REPO_HARNESS_TEST_EXPENSIVE`.
 
 `REPO_HARNESS_WINDOWS_PROTECTED_HELPER_SMOKE` gates the Windows helper smoke.

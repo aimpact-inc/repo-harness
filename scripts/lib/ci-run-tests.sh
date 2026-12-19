@@ -476,7 +476,6 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
     [[ "$BUN_TEST_SUITE" != full ]] || queue_kind=full
     exec bun scripts/host-test-queue.ts run --kind "$queue_kind" -- "$BASH" scripts/lib/ci-run-tests.sh ${suite_args[@]+"${suite_args[@]}"}
   fi
-  bun run build:oar-review-host
   unset BUN_TEST_FILES
   BUN_TEST_ISOLATE_FILES=1
   BUN_TEST_SCHEDULE_FILES=1

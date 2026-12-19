@@ -2,9 +2,8 @@ import { afterEach, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { spawn, type ChildProcess } from 'child_process';
-import { mockOfflineHerdr } from '../helpers/engineer-runtime-fixture';
+import { mockOfflineHerdr, writeOfflineTaskAgent } from '../helpers/engineer-runtime-fixture';
 import { commitAll, initGitRepo, run, tmpWorkspaceIn } from '../helpers/repo-fixture';
-import { startTaskAgent } from '../../src/effects/terminal/task-session';
 import { cleanupTaskWorktree, notifyTaskWorktreeMerged } from '../../src/effects/terminal/runtime-closeout';
 import { releaseClosedWorktreeMarker, removeExactWorktree } from '../../src/effects/state/coordination-worktree-topology';
 import { writeControlledWorktreeProcessesConfig } from '../helpers/controlled-worktree-processes';
@@ -73,7 +72,7 @@ async function fixture(branch = 'codex/owner') {
   // hc kill ends the program group; the terminal stays listed as finished until hc rm.
   offline.spies.hcKill.mockImplementation(() => { provider.kill('SIGTERM'); return { ...offline.terminal()!, state: 'finished', foreground: null, reason: 'killed' }; });
   offline.spies.hcRm.mockImplementation(address => { mode = 'gone'; return address; });
-  const binding = await startTaskAgent(checkout, spec, { argv: [process.execPath], ready: async () => {} });
+  const binding = await writeOfflineTaskAgent(checkout, spec, undefined, { providerPid: provider.pid! });
   mkdirSync(join(checkout, '.ai/harness'), { recursive: true });
   writeFileSync(join(checkout, '.ai/harness/active-worktree'), checkout + '\n');
   const notice = { pr: 993, merge_sha: merge, worktree: checkout, branch };

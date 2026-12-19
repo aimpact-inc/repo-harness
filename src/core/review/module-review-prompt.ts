@@ -3,8 +3,13 @@ import type { JsonValue } from '../evidence/types';
 import { canonicalize } from '../evidence/canonical-json';
 import type { DocsAnchorsReportV2 } from 'archctx-contracts';
 import { ModuleReadError, type ModuleDetailV1 } from '../architecture/module-view';
-import { REVIEW_FINDING_RULES } from './generic-review';
+import { REVIEW_SEVERITY_BAR } from './finding-severity';
 import { containsSecret } from '../security/secret-patterns';
+
+export const REVIEW_FINDING_RULES = {
+  prompt_version: '3',
+  text: `PASS requires no unresolved P0 or P1; an unresolved P2 or P3 does not block. FAIL requires at least one unresolved P0 or P1 finding. ${REVIEW_SEVERITY_BAR} Each finding has EXACTLY id, severity:P0|P1|P2|P3, status:new|open|resolved, message. Keep stable IDs: every prior finding must remain resolved/open with current evidence. A previous verdict is not evidence for current code.`,
+} as const;
 
 export const MODULE_PROMPT_VERSION = `2.findings-${REVIEW_FINDING_RULES.prompt_version}`;
 export interface PromptSource {

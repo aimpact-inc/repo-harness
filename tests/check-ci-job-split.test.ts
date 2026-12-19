@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { analyzeAffectedTests, bundleInputPaths, discoverDailyInputs, discoverPlatformInputs, nativeTriggers, platformImportClosure, selectAffectedTests, selectCoverage, selectPlatformCoverage } from '../scripts/select-ci-coverage';
+import { analyzeAffectedTests, discoverDailyInputs, discoverPlatformInputs, platformImportClosure, selectAffectedTests, selectCoverage, selectPlatformCoverage } from '../scripts/select-ci-coverage';
 import { auditDroppedTests } from '../scripts/ci-edge-audit';
 import { replayNeedsSource } from '../scripts/replay-ci-coverage';
 import { changelogPreamble, checkReleasedSections, fragmentMessage, releasedSections, sectionDrift, unreleasedHeading, withoutUnreleasedSection } from '../scripts/check-changelog-released-sections';
@@ -25,22 +25,11 @@ function writePlatformFixture(write: (path: string, content: string) => void) {
     steps:
       - name: Run the isolation tests
         run: run_bun_test_file tests/home.test.ts
-  native-oar:
-    strategy:
-      matrix:
-        test: [tests/native.test.ts]
-    steps:
-      - name: Run native OAR acceptance tests
-        run: bun run test:files "$TEST_FILE"
 `);
   write('bunfig.toml', '[test]\npreload = ["./tests/preload.ts"]\n');
   write('tests/preload.ts', 'export {};');
   write('tests/home.test.ts', 'export {};');
-  write('tests/native.test.ts', 'export {};');
-  write('src/host.ts', 'export {};');
-  write('package.json', JSON.stringify({ scripts: {
-    'build:oar-review-host': 'bun build src/host.ts --target=node --format=esm --packages=external',
-  } }));
+  write('package.json', JSON.stringify({ scripts: {} }));
 }
 
 const record = `:100644 100644 ${sha} ${sha} M\0src/feature.ts\0`;
@@ -586,7 +575,7 @@ describe('single affected verification and daily fallback', () => {
     const { jobs } = workflow;
     expect(workflow.on.schedule).toEqual([{ cron: '17 19 * * *' }]);
     expect(jobs.required.name).toBe('Required / CI');
-    expect(jobs.required.needs).toEqual(['selection', 'state-boundaries', 'typecheck', 'verify', 'home-isolation', 'native-oar', 'architecture-advisory', 'ledger-enforcement']);
+    expect(jobs.required.needs).toEqual(['selection', 'state-boundaries', 'typecheck', 'verify', 'home-isolation', 'architecture-advisory', 'ledger-enforcement']);
     // LedgerEnforcement runs on each PR, a documentation-only PR included.
     expect(jobs['ledger-enforcement'].if).toBe("github.event_name == 'pull_request'");
     expect(jobs['ledger-enforcement'].steps.at(-1).run).toBe('bash scripts/check-ci.sh ledger --base "$BASE_SHA"');
@@ -742,9 +731,7 @@ describe('single affected verification and daily fallback', () => {
       verification: string,
       mode: string,
       home: string,
-      native: string,
       homeFlag: string,
-      nativeFlag: string,
       boundaries = 'success',
       architecture = 'success',
       ledger = 'success',
@@ -754,50 +741,44 @@ describe('single affected verification and daily fallback', () => {
       spawnSync('/bin/bash', ['-c', command], { encoding: 'utf8', env: { ...process.env,
         PR_DRAFT: draft,
         SELECTION_RESULT: selection, STATE_BOUNDARIES_RESULT: boundaries, TYPECHECK_RESULT: typecheck, COVERAGE_MODE: mode, VERIFY_RESULT: verification,
-        HOME_ISOLATION_RESULT: home, NATIVE_OAR_RESULT: native, HOME_ISOLATION: homeFlag, NATIVE_OAR: nativeFlag, ARCHITECTURE_RESULT: architecture,
-        LEDGER_RESULT: ledger,
+        HOME_ISOLATION_RESULT: home, HOME_ISOLATION: homeFlag, ARCHITECTURE_RESULT: architecture, LEDGER_RESULT: ledger,
       } }).status;
     // Negative assertion: Required / CI never passes while the PR is draft (code or docs-only).
-    expect(run('success', 'success', 'affected', 'success', 'success', 'true', 'true', 'success', 'success', 'success', 'success', 'true')).not.toBe(0);
-    expect(run('success', 'skipped', 'affected', 'skipped', 'skipped', 'true', 'true', 'success', 'skipped', 'success', 'success', 'true')).not.toBe(0);
-    expect(run('success', 'skipped', 'documentation', 'skipped', 'skipped', 'false', 'false', 'skipped', 'skipped', 'success', 'skipped', 'true')).not.toBe(0);
+    expect(run('success', 'success', 'affected', 'success', 'true', 'success', 'success', 'success', 'success', 'true')).not.toBe(0);
+    expect(run('success', 'skipped', 'affected', 'skipped', 'true', 'success', 'skipped', 'success', 'success', 'true')).not.toBe(0);
+    expect(run('success', 'skipped', 'documentation', 'skipped', 'false', 'skipped', 'skipped', 'success', 'skipped', 'true')).not.toBe(0);
     for (const selection of ['success', 'failure', 'cancelled', 'skipped']) {
       for (const verification of ['success', 'failure', 'cancelled', 'skipped']) {
         for (const mode of ['affected', 'documentation', 'daily', 'invalid', '']) {
           // A documentation-only diff passes with its verify job skipped.
           const pass = selection === 'success' && ((verification === 'success' && mode === 'affected') || (verification === 'skipped' && mode === 'documentation'));
-          expect(run(selection, verification, mode, 'success', 'success', 'true', 'true') === 0).toBe(pass);
-          expect(run(selection, verification, mode, 'skipped', 'skipped', 'false', 'false') === 0).toBe(pass);
+          expect(run(selection, verification, mode, 'success', 'true') === 0).toBe(pass);
+          expect(run(selection, verification, mode, 'skipped', 'false') === 0).toBe(pass);
         }
       }
     }
     for (const boundaries of ['success', 'failure', 'cancelled', 'skipped', '']) {
-      expect(run('success', 'success', 'affected', 'success', 'success', 'true', 'true', boundaries) === 0).toBe(boundaries === 'success');
-      expect(run('success', 'skipped', 'documentation', 'skipped', 'skipped', 'false', 'false', boundaries) === 0).toBe(boundaries === 'success' || boundaries === 'skipped');
+      expect(run('success', 'success', 'affected', 'success', 'true', boundaries) === 0).toBe(boundaries === 'success');
+      expect(run('success', 'skipped', 'documentation', 'skipped', 'false', boundaries) === 0).toBe(boundaries === 'success' || boundaries === 'skipped');
     }
     for (const typecheck of ['success', 'failure', 'cancelled', 'skipped', '']) {
-      expect(run('success', 'success', 'affected', 'success', 'success', 'true', 'true', 'success', 'success', 'success', typecheck) === 0).toBe(typecheck === 'success');
-      expect(run('success', 'skipped', 'documentation', 'skipped', 'skipped', 'false', 'false', 'skipped', 'skipped', 'success', typecheck) === 0).toBe(typecheck === 'success' || typecheck === 'skipped');
+      expect(run('success', 'success', 'affected', 'success', 'true', 'success', 'success', 'success', typecheck) === 0).toBe(typecheck === 'success');
+      expect(run('success', 'skipped', 'documentation', 'skipped', 'false', 'skipped', 'skipped', 'success', typecheck) === 0).toBe(typecheck === 'success' || typecheck === 'skipped');
     }
     // Mode affected needs both check jobs to succeed; mode documentation also passes with them skipped.
     for (const architecture of ['success', 'failure', 'cancelled', 'skipped', '']) {
-      expect(run('success', 'success', 'affected', 'success', 'success', 'true', 'true', 'success', architecture) === 0).toBe(architecture === 'success');
-      expect(run('success', 'skipped', 'documentation', 'skipped', 'skipped', 'false', 'false', 'success', architecture) === 0).toBe(architecture === 'success' || architecture === 'skipped');
+      expect(run('success', 'success', 'affected', 'success', 'true', 'success', architecture) === 0).toBe(architecture === 'success');
+      expect(run('success', 'skipped', 'documentation', 'skipped', 'false', 'success', architecture) === 0).toBe(architecture === 'success' || architecture === 'skipped');
     }
     // LedgerEnforcement must succeed in each mode, a documentation-only diff included.
     for (const ledger of ['success', 'failure', 'cancelled', 'skipped', '']) {
-      expect(run('success', 'success', 'affected', 'success', 'success', 'true', 'true', 'success', 'success', ledger) === 0).toBe(ledger === 'success');
-      expect(run('success', 'skipped', 'documentation', 'skipped', 'skipped', 'false', 'false', 'skipped', 'skipped', ledger) === 0).toBe(ledger === 'success');
+      expect(run('success', 'success', 'affected', 'success', 'true', 'success', 'success', ledger) === 0).toBe(ledger === 'success');
+      expect(run('success', 'skipped', 'documentation', 'skipped', 'false', 'skipped', 'skipped', ledger) === 0).toBe(ledger === 'success');
     }
     for (const home of ['success', 'failure', 'cancelled', 'skipped', '']) {
-      for (const native of ['success', 'failure', 'cancelled', 'skipped', '']) {
-        for (const homeFlag of ['true', 'false', '']) {
-          for (const nativeFlag of ['true', 'false', '']) {
-            expect(run('success', 'success', 'affected', home, native, homeFlag, nativeFlag) === 0).toBe(
-              (home === 'success' || (homeFlag === 'false' && home === 'skipped'))
-              && (native === 'success' || (nativeFlag === 'false' && native === 'skipped')));
-          }
-        }
+      for (const homeFlag of ['true', 'false', '']) {
+        expect(run('success', 'success', 'affected', home, homeFlag) === 0).toBe(
+          home === 'success' || (homeFlag === 'false' && home === 'skipped'));
       }
     }
   });
@@ -836,126 +817,38 @@ describe('single affected verification and daily fallback', () => {
     expect(orchestratorDoc).toContain('Stacked consumer draft PRs stay skipped as `draft` until their producer merges');
   });
 
-  test('platform triggers use bundle inputs, full test import closures and configured preloads', async () => {
+  test('platform triggers use full test import closures and configured preloads', async () => {
     const sources = new Map([
-      ['tests/native.test.ts', "import './helpers/native'; import '../src/other';"],
-      ['tests/helpers/native.ts', "import './nested';"], ['tests/helpers/nested.ts', 'export {};'],
-      ['tests/home.test.ts', "import '../src/home';"], ['src/home.ts', "import './nested';"],
-      ['src/nested.ts', 'export {};'], ['src/other.ts', "import './deep'; import schema from '../assets/schema.json';"], ['src/deep.ts', 'export {};'],
-      ['assets/schema.json', '{ "type": "object", "properties": {} }'],
-      ['src/unrelated.ts', 'export {};'], ['tests/preload.ts', 'export {};'],
+      ['tests/home.test.ts', "import '../src/home'; import './preload';"], ['src/home.ts', "import './nested';"],
+      ['src/nested.ts', 'export {};'], ['src/unrelated.ts', 'export {};'], ['tests/preload.ts', 'export {};'],
     ]);
-    const native = platformImportClosure(['tests/native.test.ts', 'tests/preload.ts'], sources);
-    for (const path of bundleInputPaths({ inputs: { 'src/host.ts': {}, './src/host-dependency.ts': {} } })) native.add(path);
     const home = platformImportClosure(['tests/home.test.ts', 'tests/preload.ts'], sources);
-    const inputs = { native, home };
+    const inputs = { home };
     for (const path of ['.github/workflows/ci.yml', 'package.json', 'bun.lock', 'bunfig.toml', 'tsconfig.json', 'scripts/check-ci.sh', 'scripts/lib/test-home-isolation.mjs', 'scripts/select-ci-coverage.ts', 'src/core/ci/documentation-path.ts',
       'scripts/ci-path-consumers.ts', 'scripts/ci-documentation-consumers.ts']) {
-      expect(selectPlatformCoverage([path], inputs)).toEqual({ native_oar: true, home_isolation: true });
+      expect(selectPlatformCoverage([path], inputs)).toEqual({ home_isolation: true });
     }
-    for (const path of ['src/host.ts', 'src/host-dependency.ts', 'tests/native.test.ts', 'tests/helpers/nested.ts']) {
-      expect(selectPlatformCoverage([path], inputs)).toEqual({ native_oar: true, home_isolation: false });
-    }
-    expect(selectPlatformCoverage(['src/core/terminal/herdr-core-pin.json'], inputs)).toEqual({ native_oar: true, home_isolation: false });
-    // Other workflows and actions that the native job does not use leave the native lane off.
-    for (const path of ['.github/workflows/other.yml', '.github/actions/install/action.yml']) {
-      expect(selectPlatformCoverage([path], inputs)).toEqual({ native_oar: false, home_isolation: true });
-    }
-    expect(nativeTriggers(['docs/guide.md', 'package.json', 'src/core/terminal/herdr-core-pin.json', 'src/deep.ts', '.github/workflows/other.yml'], inputs)).toEqual([
-      { cause: 'shared', path: 'package.json' }, { cause: 'herdr-pin', path: 'src/core/terminal/herdr-core-pin.json' }, { cause: 'native-closure', path: 'src/deep.ts' },
-    ]);
-    // A src module imported only by a native test root, directly or transitively, triggers the native lane.
-    for (const path of ['src/other.ts', 'src/deep.ts', 'assets/schema.json']) {
-      expect(selectPlatformCoverage([path], inputs)).toEqual({ native_oar: true, home_isolation: false });
-    }
-    expect(selectPlatformCoverage(['src/nested.ts'], inputs)).toEqual({ native_oar: false, home_isolation: true });
-    expect(selectPlatformCoverage(['tests/preload.ts'], inputs)).toEqual({ native_oar: true, home_isolation: true });
-    expect(selectPlatformCoverage(['docs/guide.md', 'plans/plan.md', 'src/unrelated.ts', 'scripts/unrelated.sh'], inputs)).toEqual({ native_oar: false, home_isolation: false });
-    expect(() => bundleInputPaths({ inputs: {} })).toThrow('missing');
-    expect(() => bundleInputPaths({ inputs: { '../outside.ts': {} } })).toThrow('Invalid');
+    expect(selectPlatformCoverage(['src/home.ts', 'src/nested.ts', 'tests/home.test.ts'], inputs)).toEqual({ home_isolation: true });
+    expect(selectPlatformCoverage(['tests/preload.ts'], inputs)).toEqual({ home_isolation: true });
+    expect(selectPlatformCoverage(['docs/guide.md', 'plans/plan.md', 'src/unrelated.ts', 'scripts/unrelated.sh'], inputs)).toEqual({ home_isolation: false });
     expect(() => platformImportClosure(['tests/missing.ts'], sources)).toThrow('requires source');
     expect(() => platformImportClosure(['tests/broken.ts'], new Map([['tests/broken.ts', "import './missing';"]]))).toThrow('Unresolved');
     await expect(discoverPlatformInputs(new Map())).rejects.toThrow('Platform coverage requires');
     await expect(discoverPlatformInputs(new Map([
       ['bunfig.toml', '[test]\npreload = ["./tests/preload.ts"]\n'],
-      ['.github/workflows/ci.yml', 'jobs:\n  native-oar:\n    strategy:\n      matrix:\n        test: [tests/native.test.ts, scripts/native.ts]\n    steps:\n      - name: Run native OAR acceptance tests\n        run: bun run test:files "$TEST_FILE"\n'],
-    ]))).rejects.toThrow('Platform tests are missing');
+      ['.github/workflows/ci.yml', 'jobs:\n  home-isolation:\n    steps: []\n'],
+    ]))).rejects.toThrow('Platform coverage requires home-isolation: Run the isolation tests');
   });
-
-  test('every repository shell script that a native leg names is a native input', async () => {
-    const files = spawnSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\0').filter(Boolean);
-    const sources = new Map(files.filter(file => existsSync(join(ROOT, file))).map(file => [file, readFileSync(join(ROOT, file), 'utf8')]));
-    const inputs = await discoverPlatformInputs(sources, ROOT);
-    const job = workflow.jobs['native-oar'];
-    const named = [job.steps.find((step: any) => step.name === 'Run native OAR acceptance tests').run, ...job.strategy.matrix.test.flatMap((leg: string) => leg.split(' ').map(file => sources.get(file)!))]
-      .flatMap(text => text.match(/[\w./-]+\.sh\b/g) ?? []).filter(path => sources.has(path));
-    expect(named).toContain('scripts/contract-worktree.sh');
-    for (const path of named) expect([path, inputs.native.has(path)]).toEqual([path, true]);
-    expect(selectPlatformCoverage(['scripts/contract-worktree.sh'], inputs).native_oar).toBe(true);
-    expect(selectPlatformCoverage(['.github/actions/install-pinned-herdr-core/action.yml'], inputs).native_oar).toBe(true);
-  }, 120000);
 
   test('separate platform jobs run on their trigger flags and keep exact candidate checks', () => {
     const home = workflow.jobs['home-isolation'];
     expect(home.if).toBe("needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true && needs.selection.outputs.home_isolation != 'false')");
     expect(home['runs-on']).toBe('${{ matrix.os }}');
     expect(home.strategy.matrix.os).toEqual(['ubuntu-latest', 'macos-15-intel', 'windows-latest']);
-    expect(home.steps.some((step: any) => step.name === 'Run native OAR acceptance tests')).toBe(false);
     expect(home.steps.some((step: any) => step.name === 'Run the isolation tests')).toBe(true);
-    const job = workflow.jobs['native-oar'];
-    expect(job.needs).toBe('selection');
-    expect(job.if).toBe("needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true && needs.selection.outputs.native_oar != 'false')");
-    expect(workflow.jobs.selection.outputs.native_oar).toBe('${{ steps.select.outputs.native_oar }}');
     expect(workflow.jobs.selection.outputs.home_isolation).toBe('${{ steps.select.outputs.home_isolation }}');
     expect(workflow.jobs.selection.outputs.documentation).toBeUndefined();
-    expect(workflow.jobs.required.steps[0].env.NATIVE_OAR).toBe('${{ needs.selection.outputs.native_oar }}');
     expect(workflow.jobs.required.steps[0].env.HOME_ISOLATION).toBe('${{ needs.selection.outputs.home_isolation }}');
-    expect(job['runs-on']).toBe('macos-15-intel');
-    expect(job['timeout-minutes']).toBe(20);
-    expect(job.strategy).toEqual({ 'fail-fast': false, matrix: { test: [
-      'tests/generic-review.test.ts tests/generic-review-oar-seam.test.ts',
-      'tests/acceptance-receipt.test.ts tests/herdr-task-lifecycle.test.ts',
-    ] } });
-    expect(job['continue-on-error']).toBeUndefined();
-    expect(job.steps.every((step: any) => step['continue-on-error'] === undefined)).toBe(true);
-    expect(job.steps.find((step: any) => step.uses === 'actions/checkout@v4').with).toEqual({
-      ref: '${{ needs.selection.outputs.sha }}', 'persist-credentials': false,
-    });
-    expect(job.steps.find((step: any) => step.uses === 'actions/setup-node@v4').with['node-version']).toBe('24');
-    expect(job.steps.some((step: any) => step.uses === 'actions/download-artifact@v4')).toBe(false);
-    const install = job.steps.filter((step: any) => step.name === 'Install pinned herdr-core runtime');
-    expect(install).toHaveLength(1);
-    expect(install[0].if).toBeUndefined();
-    expect(install[0].uses).toBe('./.github/actions/install-pinned-herdr-core');
-    expect(job.steps.indexOf(install[0])).toBeLessThan(job.steps.findIndex((step: any) => step.name === 'Run native OAR acceptance tests'));
-    const native = job.steps.filter((step: any) => step.name === 'Run native OAR acceptance tests');
-    expect(native).toHaveLength(1);
-    expect(native[0].if).toBeUndefined();
-    expect(native[0].shell).toBe('bash');
-    expect(native[0].env).toEqual({ EXPECTED_SHA: '${{ needs.selection.outputs.sha }}', MODE: '${{ needs.selection.outputs.mode }}', TEST_FILES: '${{ matrix.test }}' });
-    expect(native[0].run.trim().split('\n')).toEqual([
-      'set -euo pipefail',
-      'test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"',
-      `bun -e 'if (process.platform !== "darwin") process.exit(1)'`,
-      `node -e 'if (process.platform !== "darwin" || process.versions.bun || !process.versions.node.startsWith("24.")) process.exit(1)'`,
-      'test -x /usr/bin/sandbox-exec',
-      'bun install --frozen-lockfile',
-      'test ! -e dist/oar-review-host.js',
-      'bun run build:oar-review-host',
-      'test -s dist/oar-review-host.js',
-      'case "$MODE" in',
-      "  affected) set -- -t 'darwin: ' ;;",
-      '  daily) set -- ;;',
-      '  *) echo "Unknown coverage mode: $MODE" >&2; exit 1 ;;',
-      'esac',
-      'read -r -a files <<< "$TEST_FILES"',
-      'bun run test:files "${files[@]}" "$@" --timeout 60000 --max-concurrency 1',
-    ]);
-    // A PR runs only the darwin cases; the daily run keeps every native case. The filesystem probe step is gone.
-    expect(job.steps.map((step: any) => step.name ?? step.uses)).toEqual([
-      'actions/checkout@v4', 'actions/setup-node@v4', 'oven-sh/setup-bun@v2',
-      'Install pinned herdr-core runtime', 'Run native OAR acceptance tests',
-    ]);
   });
 
   test('selector uses actual complete Git PR diff and outputs selected files', () => {
@@ -974,7 +867,7 @@ describe('single affected verification and daily fallback', () => {
       const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
       expect(result.status).toBe(0);
       expect(JSON.parse(readFileSync(join(repo, '.ci-affected-tests.json'), 'utf8'))).toEqual([['tests/feature.test.ts']]);
-      expect(readFileSync(output, 'utf8')).toBe(`mode=affected\nsha=${head}\nnative_oar=false\nhome_isolation=false\n`);
+      expect(readFileSync(output, 'utf8')).toBe(`mode=affected\nsha=${head}\nhome_isolation=false\n`);
     } finally { rmSync(repo, { recursive: true, force: true }); }
   });
 
@@ -1043,7 +936,7 @@ describe('single affected verification and daily fallback', () => {
         const result = spawnSync(process.execPath, [join(ROOT, 'scripts/select-ci-coverage.ts')], { cwd: repo, encoding: 'utf8', env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event, GITHUB_OUTPUT: output, GITHUB_SHA: head } });
         if (mode === 'error') { expect({ name, failed: result.status !== 0, stderr: result.stderr.includes(message!) }).toEqual({ name, failed: true, stderr: true }); continue; }
         expect({ name, status: result.status }, result.stderr).toEqual({ name, status: 0 });
-        expect({ name, output: readFileSync(output, 'utf8') }).toEqual({ name, output: `mode=${mode}\nsha=${head}\nnative_oar=false\nhome_isolation=false\n` });
+        expect({ name, output: readFileSync(output, 'utf8') }).toEqual({ name, output: `mode=${mode}\nsha=${head}\nhome_isolation=false\n` });
         expect({ name, plan: existsSync(selected) ? JSON.parse(readFileSync(selected, 'utf8')) : null }).toEqual({ name, plan: tests && [tests] });
       }
       // The local affected lane stops after a documentation selection; an affected selection goes on to typecheck.
@@ -1348,7 +1241,7 @@ describe('architecture lanes', () => {
     const cap = 'capability.runtime-harness.';
     const publicPath = 'src/core/architecture/projection.ts';
     const deniedImports = [
-      ['src/effects/terminal/task-session.ts', '../terminal/task-session'],
+      ['src/effects/terminal/runtime-closeout.ts', '../terminal/runtime-closeout'],
       ['src/effects/refactor/recommendations.ts', '../refactor/recommendations'],
       ['src/effects/architecture/new-internal.ts', '../architecture/new-internal'],
     ] as const;

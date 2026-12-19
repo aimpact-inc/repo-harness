@@ -153,7 +153,7 @@ sequenceDiagram
 ## 3. P3：设计决策与不变量
 ### 3.1 必须保持的不变量
 
-1. **PR 只跑 typecheck 和受影响测试，main 每天跑全量。** `ci.yml` 的 `affected` 模式运行 `bash scripts/check-ci.sh affected`（`.github/workflows/ci.yml:154`）。`schedule` 每天触发一次（`ci.yml:8`）。来源：PR #483、PR #625。文档路径只选 `scripts/ci-documentation-consumers.ts` 扫出的测试。平台任务分别按 `home_isolation` 和 `native_oar` 触发。HOME 读取测试 import 与 bunfig preload；原生 OAR 读取 host bundle 输入、原生测试的完整本地 import 闭包、preload、闭包源码启动的 shell 脚本和 `.ai/harness/policy.json`。闭包外的 shell 脚本不触发原生 OAR（#1393）。被启动脚本 source 或运行的文件（例如 `scripts/contract-worktree.sh` 的 `scripts/contract-worktree-runtime.ts`）不在原生输入内，只由 daily 覆盖。CI 实现变更触发两项。只有标志为 `false` 时 Required / CI 才接受对应 job 的 skip。daily 仍然覆盖这两项。
+1. **PR 只跑 typecheck 和受影响测试，main 每天跑全量。** `ci.yml` 的 `affected` 模式运行 `bash scripts/check-ci.sh affected`（`.github/workflows/ci.yml:154`）。`schedule` 每天触发一次（`ci.yml:8`）。来源：PR #483、PR #625。文档路径只选 `scripts/ci-documentation-consumers.ts` 扫出的测试。HOME isolation 任务按 `home_isolation` 输出触发：它读取测试 import 与 bunfig preload，CI 实现变更也触发这个任务。只有标志为 `false` 时 Required / CI 才接受该 job 的 skip；daily 仍然覆盖。
 2. **覆盖选择不确定时失败。** `selectCoverage` 是纯函数（`scripts/select-ci-coverage.ts`）。缺少端点、diff 不可用和 checkout 不匹配时，selection 失败。没有消费者的未知路径也失败（`selectAffectedTests`）。selection 不用全量覆盖代替未知覆盖。
 3. **一个测试清单和一个分片计划。** `scripts/select-test-suite.ts` 拥有本地和 CI 的测试清单与分片计划（PR #504、#2242）。selection job 只计算一次计划：`scripts/select-ci-coverage.ts` 把 `.ci-affected-tests.json` 写成 `CI_SHARD_TOTAL` 个数组，各数组互不重叠，并集等于选中的测试，否则以 `Invalid shard plan` 失败。权重来自 daily `functional` job 存入 `actions/cache` 的实测时长（`test-durations-<run_id>-<run_attempt>`，只在 `refs/heads/main` 保存），selection 用 `TEST_DURATIONS_FILE` 读取；没有记录的文件取中位数，没有表时权重相等。时长只改变平衡和运行顺序，不改变运行的文件。PR 的 `verify` 是三个 matrix shard，每个 shard 只跑计划里自己的数组，shard 0 另跑 typecheck（`CI_SHARD`，`scripts/check-ci.sh`）；测试后每个 shard 用 JUnit 报告证明自己的文件都已运行，缺报告时以 `[ci] missing test report: <file>` 失败。
 4. **每个测试文件都在隔离的 HOME 和 TMPDIR 里运行。** `bunfig.toml` 预加载 `tests/preload-home-isolation.ts`。HOME 或 TMPDIR 不在临时目录时，预加载拒绝运行（`preload-home-isolation.ts:37`）。来源：PR #518。
@@ -360,11 +360,11 @@ an orphan module document. The check is lexical. It sees a `spawn`/`exec` call
 in the same test file whose whole argument resolves to the root. It does not
 see a helper in another file, a default parameter, an inherited working
 directory or a launcher with another name. The daily full suite covers those. Platform selection now uses separate dependency sets for HOME isolation and
-native OAR. See the next section.
+HOME isolation. See the next section.
 
 ## 2026-10-14 On-demand platform jobs
 
-The workflow separates `home-isolation` (three OSes) from `native-oar` (macOS).
+The workflow separates `home-isolation` (three OSes) from the retired macOS native OAR job (removed by #4359).
 `scripts/select-ci-coverage.ts` reads the test lists from those workflow steps.
 HOME selection follows test imports and the preloads configured in bunfig.toml.
 Native selection follows the full local import closure of the native tests, configured preloads, the shell
@@ -378,6 +378,10 @@ its affected-mode flag is `false`. Required / CI accepts `success`, or `skipped`
 with that job's flag set to `false`. Daily still runs both jobs. Platform bugs
 outside the trigger sets can be found only by the daily full run.
 
+
+## 2026-12-20 Retire the native OAR acceptance job (#4359)
+
+The macOS `native-oar` job and its `native_oar` selection output are removed with the OAR review host. `select-ci-coverage.ts` selects only the `home_isolation` platform job from workflow test imports and configured preloads. `tests/acceptance-receipt.test.ts` runs in the normal lanes; tests for the retired review round are removed. `scripts/select-ci-coverage.ts`, `scripts/check-ci.sh` and `.github/workflows/ci.yml` follow the reduced job set.
 
 ## 2026-10-11 之前的 §3 原文（移入历史）
 

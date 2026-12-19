@@ -290,7 +290,7 @@ sequenceDiagram
 
 ### 2026-11-03 Native session record, process proof and session directory scan moved in (#1594)
 
-- `NativeTaskSessionBinding`（原在 `src/effects/terminal/native-task-session.ts`）、`assertProcessProof` 与 `processProofAlive`（原在 `src/effects/terminal/task-session.ts`）原样移到 `src/effects/terminal/task-session-record.ts`。operator 的会话目录扫描移到同一文件，名为 `taskSessionDirectories`。它与 `taskSessionDirectory` 共用一个 `.ai/harness/runs/task-agents` 路径常量，上限仍是 200 个目录。[src/core/sessions/task-sessions.ts](https://github.com/Ancienttwo/repo-harness/blob/65e8c8c6cee08416c6ebd16c4c0ff8bf766b50dc/src/core/sessions/task-sessions.ts) 已删除。
+- `NativeTaskSessionBinding`（原在已删除的 [native-task-session.ts](https://github.com/Ancienttwo/repo-harness/blob/65e8c8c6cee08416c6ebd16c4c0ff8bf766b50dc/src/effects/terminal/native-task-session.ts)）、`assertProcessProof` 与 `processProofAlive`（原在已删除的 [task-session.ts](https://github.com/Ancienttwo/repo-harness/blob/65e8c8c6cee08416c6ebd16c4c0ff8bf766b50dc/src/effects/terminal/task-session.ts)）原样移到 `src/effects/terminal/task-session-record.ts`。operator 的会话目录扫描移到同一文件，名为 `taskSessionDirectories`。它与 `taskSessionDirectory` 共用一个 `.ai/harness/runs/task-agents` 路径常量，上限仍是 200 个目录。[src/core/sessions/task-sessions.ts](https://github.com/Ancienttwo/repo-harness/blob/65e8c8c6cee08416c6ebd16c4c0ff8bf766b50dc/src/core/sessions/task-sessions.ts) 已删除。
 - 原因：#1353 S4 决定（[decision](https://github.com/Ancienttwo/repo-harness/issues/1353#issuecomment-6602539432)）。operator 的 task execution state 只经过本 capability 读取会话记录，不再导入 task-agent-host 的内部文件（ADR-0002 规则 5）。写入方 `bindNativeTaskSession` 留在 task-agent-host。
 
 ### 2026-11-25 Account home resolver moved to primary (#3513)
@@ -299,6 +299,11 @@ sequenceDiagram
 - 两条 account home 依赖关系同时改到新 owner：`relation.execution-primitives.bot-registry.repository-registry` 与 `relation.execution-primitives.notify-read.repository-registry` 改成 `relation.execution-primitives.{bot-registry,notify-read}.primary`，文件名也随之改名。两者描述的都是 account home 解析，不是注册仓库记录。
 - 原因：目录锁与 process-group registry 导入这个零依赖文件，`repo-registry.ts` 又导入锁、`atomic-append` 与 `git/runner`，两个组件之间因此有 3 对 3 的文件级环。该文件只导入 `node:path`，属于原语层。
 - `rh arch refactor recommendations` 的 `recommendation.4a074a288f81d9ad` 不再出现。
+
+### 2026-12-20 Acceptance review round writer and OAR host retired (#4359)
+
+- Removed the task-session writer, native-session writer, OAR observation and review runner that wrote session records. Persisted task-session, native-session and workspace records keep their types and readers in this capability.
+- The session artifact I/O module no longer exposes the monotonic session round counter (`nextSessionRound`); only the record and artifact readers remain.
 
 ## Optimization Backlog
 

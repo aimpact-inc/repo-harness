@@ -1,14 +1,7 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
-import { canonicalize } from '../../src/core/evidence/canonical-json';
-import { collectTaskResult, startTaskAgent } from '../../src/effects/terminal/task-session';
 import { observeTaskSessionAdmission } from '../../src/effects/terminal/task-session-admission';
-import { taskSessionDirectory, type HerdrTaskBinding } from '../../src/effects/terminal/task-session-record';
-import { ensureSessionDirectory, writeSessionArtifact } from '../../src/effects/terminal/task-session-io';
-import type { TaskRequest } from '../../src/core/review/runner-port';
-import { taskRepository } from '../../src/effects/git/task-repository';
 import { seedReviewAdmissionFixture } from '../helpers/review-admission-fixture';
 import { tmpWorkspace, initGitRepo, commitAll, run } from '../helpers/repo-fixture';
 
@@ -25,31 +18,6 @@ function fixture() {
   expect(run('git', ['worktree', 'add', '-b', 'reviewer', execution], root).status).toBe(0);
   const approved = seedReviewAdmissionFixture(root, home);
   return { directory, root, execution, home, approved, authority: { source: approved.source, claim } };
-}
-
-function storedRuntime(f: ReturnType<typeof fixture>) {
-  // Synthetic transport record: these tests exercise admission/collection, not
-  // a live Herdr session or process ownership. No runtime is started or signaled.
-  const admission = observeTaskSessionAdmission(f.execution, spec, 'herdr-core', f.authority);
-  const binding: HerdrTaskBinding = { protocol: 2, ...spec, runtime: 'herdr-core',
-    repository_id: taskRepository(f.execution).repository_id, execution_root: f.execution,
-    ownership: { disposition: 'attached' }, provider: { pid: 123, identity: 'fixture-process', ownership: { disposition: 'attached' } },
-    max_requests: 3, endpoint: { socket: '/tmp/fixture-hc/hc.sock' }, terminal_id: 't1', terminal_name: 'task-fixture', task_admission: admission };
-  const dir = taskSessionDirectory(f.execution, spec.task, spec.role);
-  ensureSessionDirectory(f.root, dir);
-  writeSessionArtifact(join(dir, 'binding.json'), binding);
-  const outbox = join(f.execution, '.ai/harness/runs/task-agent-outbox', dir.split('/').pop()!);
-  ensureSessionDirectory(f.execution, outbox);
-  const request: TaskRequest = { protocol: 2, task: spec.task, role: spec.role, round: 1, request_id: 'fixture-request',
-    context_ref: join(outbox, 'context-1.txt'), source_ref: join(f.execution, 'source.txt'),
-    context_sha256: `sha256:${'d'.repeat(64)}`, result_ref: join(outbox, 'result-1.json'),
-    result_contract: { required_fields: ['request_id', 'context_sha256', 'value'], atomic_write: 'temp_rename' },
-    task_admission: admission,
-    session_binding_sha256: `sha256:${createHash('sha256').update(canonicalize(JSON.parse(JSON.stringify(binding)))).digest('hex')}` };
-  writeSessionArtifact(join(dir, 'request-1.json'), request);
-  const result = { request_id: request.request_id, context_sha256: request.context_sha256, value: { result: 'fixture' } };
-  writeSessionArtifact(request.result_ref, result);
-  return { binding, dir, request, result };
 }
 
 test('task admission binds upstream claim and actual linked runtime identity while HEAD stays provenance', () => {
@@ -69,67 +37,5 @@ test('task admission binds upstream claim and actual linked runtime identity whi
     expect(refreshed.identity).toEqual(first.identity);
     expect(refreshed.approval.admission_sha256).not.toBe(first.approval.admission_sha256);
     expect(refreshed.approval.scope_sha256).not.toBe(first.approval.scope_sha256);
-  } finally { rmSync(f.directory, { recursive: true, force: true }); }
-});
-
-test('collection requires current approval and exact claim/runtime binding and confines same-context reapproval to a new request', async () => {
-  const f = fixture();
-  try {
-    const saved = storedRuntime(f);
-    await expect(collectTaskResult(f.execution, spec.task, spec.role, 1)).rejects.toThrow('admission_required');
-    await expect(collectTaskResult(f.execution, spec.task, spec.role, 1, undefined,
-      { ...f.authority, claim: { ...claim, revision: `sha256:${'b'.repeat(64)}` } })).rejects.toThrow('admission_changed');
-    const next = seedReviewAdmissionFixture(f.root, f.home);
-    await expect(collectTaskResult(f.execution, spec.task, spec.role, 1, undefined, f.authority)).rejects.toThrow('revoked_or_replaced');
-    const authority = { source: next.source, claim };
-    await expect(collectTaskResult(f.execution, spec.task, spec.role, 1, undefined, authority)).rejects.toThrow('request_context_changed');
-    // A subsequent synthetic transport request uses the new approval, retaining
-    // the original runtime binding and monotonically increasing round number.
-    const admission = observeTaskSessionAdmission(f.execution, spec, 'herdr-core', authority);
-    expect(admission.identity).toEqual(saved.binding.task_admission!.identity);
-    expect(admission.approval.admission_sha256).toBe(saved.request.task_admission!.approval.admission_sha256);
-    expect(admission.approval.grant_sha256).not.toBe(saved.request.task_admission!.approval.grant_sha256);
-    const request = { ...saved.request, round: 2, request_id: 'fixture-request-2', task_admission: admission,
-      context_ref: saved.request.context_ref.replace('context-1.txt', 'context-2.txt'),
-      result_ref: saved.request.result_ref.replace('result-1.json', 'result-2.json') };
-    writeSessionArtifact(join(saved.dir, 'request-2.json'), request);
-    const result = { ...saved.result, request_id: request.request_id };
-    writeSessionArtifact(request.result_ref, result);
-    expect(await collectTaskResult(f.execution, spec.task, spec.role, 2, undefined, authority)).toEqual(result);
-    writeSessionArtifact(join(saved.dir, 'binding.json'), { ...saved.binding, terminal_id: 't2' }, false);
-    await expect(collectTaskResult(f.execution, spec.task, spec.role, 2, undefined, { source: next.source, claim })).rejects.toThrow('request_admission_mismatch');
-  } finally { rmSync(f.directory, { recursive: true, force: true }); }
-});
-
-test('task launch rejects an invalid claim before runtime effects and collection rejects changed branch or approved context', async () => {
-  const f = fixture();
-  try {
-    let launched = false;
-    await expect(startTaskAgent(f.execution, { ...spec, endpoint: { socket: '/tmp/fixture-hc/hc.sock' }, args: [], max_requests: 3 },
-      { taskAuthority: { ...f.authority, claim: { ...claim, revision: 'not-a-revision' } }, argv: [process.execPath], ready: async () => { launched = true; } })).rejects.toThrow('claim_invalid');
-    expect(launched).toBe(false);
-    storedRuntime(f);
-    expect(run('git', ['checkout', '-b', 'other-reviewer'], f.execution).status).toBe(0);
-    await expect(collectTaskResult(f.execution, spec.task, spec.role, 1, undefined, f.authority)).rejects.toThrow('admission_changed');
-    expect(run('git', ['checkout', 'reviewer'], f.execution).status).toBe(0);
-    const next = seedReviewAdmissionFixture(f.root, f.home, { allowedPaths: ['docs/'] });
-    await expect(collectTaskResult(f.execution, spec.task, spec.role, 1, undefined, { source: next.source, claim })).rejects.toThrow('request_context_changed');
-  } finally { rmSync(f.directory, { recursive: true, force: true }); }
-});
-
-
-test('collection rechecks the complete request approval at the final publication boundary', async () => {
-  const f = fixture();
-  try {
-    const saved = storedRuntime(f);
-    let checks = 0;
-    await expect(collectTaskResult(f.execution, spec.task, spec.role, 1, () => {
-      if (++checks === 3) {
-        const next = seedReviewAdmissionFixture(f.root, f.home);
-        Object.assign(f.authority.source, next.source);
-      }
-    }, f.authority)).rejects.toThrow('request_context_changed');
-    expect(checks).toBe(3);
-    expect(existsSync(join(saved.dir, 'collected-1.json'))).toBe(false);
   } finally { rmSync(f.directory, { recursive: true, force: true }); }
 });
