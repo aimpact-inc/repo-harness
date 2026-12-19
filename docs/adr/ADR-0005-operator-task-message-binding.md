@@ -21,6 +21,9 @@ This ADR answers four questions about the write path at
 `main@5dedf0e3d`, and records the decision
 ([#2883](https://github.com/aimpact-inc/repo-harness/issues/2883)).
 
+The findings below describe task-inbox v2. The 2026-12-19 revision at the end
+of this ADR records how the seat mailbox answers Questions 3 and 4.
+
 State at this base:
 
 - `rh fleet message send` requires `--task-id`, `--context <file>` with
@@ -225,4 +228,20 @@ from a receipt that carries a bounded control reference, not from
   with no marker (`src/effects/fleet/task-inbox.ts:823-826`,
   `src/effects/operator/task-messages.ts:28`). A later page that shows messages
   needs that marker. This ADR records it and changes nothing.
-- Rollback: delete this file. The ADR changes no behavior.
+
+## Revision, 2026-12-19
+
+The task-inbox v2 decision remains in force for admitted review delivery.
+[ADR-0008](ADR-0008-seat-mailbox-supervisor.md) owns the separate Board seat
+mailbox contract.
+
+- **Answer 3, replacement.** The mailbox pins a logical seat address to an
+  `assignment_id`. Redispatch revokes its old binding and supersedes its queued
+  mail. The old `session_id` can read no new messages. A new session in the same
+  assignment can read the assignment's queued mail.
+- **Answer 4, evidence.** The stored message ID proves creation. A body served
+  to an authorized session proves service delivery. The explicit ACK proves
+  receipt by the bound session for that assignment. `processed` records
+  confirmed handling. Turn-end evidence releases the execution slot separately.
+
+Rollback uses `git revert` of the revision and its paired mailbox ADR.

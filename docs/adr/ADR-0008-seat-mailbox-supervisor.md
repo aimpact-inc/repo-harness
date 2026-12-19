@@ -1,0 +1,137 @@
+---
+schemaVersion: archcontext.adr/v1
+title: One local Supervisor owns the seat mailbox and its delivery state
+decidedAt: 2026-12-19
+appliesTo:
+  - capability.organization.board
+---
+
+# ADR-0008: One local Supervisor owns the seat mailbox and its delivery state
+
+## Context
+
+GitHub records project facts. Board seats currently report through Herdr.
+The [seat mailbox PRD](https://github.com/aimpact-inc/repo-harness/blob/0455f34/docs/prds/20261219-2200-seat-mailbox-supervisor.prd.md)
+gives seats a local delivery path across hosts. It keeps GitHub as the
+collaboration authority defined in [ADR-0007](ADR-0007-cloud-local-authority-boundary.md).
+
+## Decision
+
+### Topology and data ownership
+
+Run one Supervisor daemon per machine. Its mailbox service is the sole SQLite
+writer. It owns routing, assignments, session bindings, delivery and recovery.
+Seats, the CLI, MCP tools and the Desktop App use the service. The Supervisor
+alone opens the database file.
+
+Run one scheduling loop per repository inside the daemon. Each parent keeps
+its own attention engine state and durable no-retry records. The daemon owns
+the cross-repository BBS cache and shared host resources. Stopping a repository
+loop leaves resources in use by other loops available.
+
+| Layer | Authority |
+| --- | --- |
+| GitHub | Requirements, plans, formal decisions and review results. Record project facts here before reporting them through the mailbox. |
+| Local mailbox | Message bodies, delivery receipts and open questions. The Supervisor also owns local run state. Host logs own execution history. |
+| BBS | Read-only projections of the sources above. |
+
+Use a Unix-domain socket in a private per-user runtime directory. Keep this
+directory outside the write scope of every seat sandbox, so that a seat can
+connect but cannot replace the socket. Resolve its address through one function
+shared by the service and clients. Socket access
+allows a connection. Caller rights still require the Supervisor's seat binding.
+[A0](../verification/seat-mailbox-a0.md) measured socket reach under macOS
+Seatbelt for all four hosts, with profile measurements for Claude and agy.
+Linux `bwrap` reach remains open. Standalone Codex `workspace-write` with
+network access off returned `EPERM`.
+
+### Identity and caller rights
+
+| ID | Meaning |
+| --- | --- |
+| `repository_id` | The stable repository identity used by Board, independent of the worktree. |
+| `thread_id` | The logical thread for an issue, PR or bundle. A bundle can contain several issues in one worker assignment. |
+| `assignment_id` | The Supervisor's dispatch generation. Each dispatch gets a fresh ID. |
+| `session_id` | One concrete session under an assignment. A session replacement gets a fresh binding. |
+
+A logical seat address is `repository_id`, `thread_id` and role. When the
+Supervisor accepts a message for that seat, it pins the recipient to the
+current `assignment_id`. The session is a lease. The Supervisor records it on
+delivery evidence and uses the bound host-native ID for wakes. The launch path
+binds Codex `thread_id` and agy `conversation_id` as native IDs, separate from
+the logical mailbox thread.
+
+Redispatch revokes the prior assignment's session and supersedes its queued
+messages. The new assignment receives messages addressed to its generation.
+A session replacement within the same assignment preserves queued mail. In
+both cases, the old session loses caller rights as soon as the binding changes.
+Acknowledgements and processed receipts remain part of the audit history.
+
+The service resolves the caller from the binding established at launch or from
+a Desktop grant. It uses request IDs only to locate the requested records. It
+checks the caller's binding and assignment generation against current state
+before reading or writing. An absent or revoked binding returns
+`mail_caller_unbound`. A bound caller asking for another assignment's messages
+returns `mail_scope_denied`. For a receipt on one message, check the stored
+recipient assignment.
+
+A connection proves its binding with a binding key. The Supervisor makes one
+random 256-bit key for each seat binding or Desktop grant, returns it one time
+to the launcher and stores only its SHA-256 digest. The launcher gives the key
+to the seat through the process environment. The key does not go into process
+arguments, logs, messages or GitHub. The client sends the key when it connects,
+and the service finds the binding by the digest. A missing, unknown or revoked
+key returns `mail_caller_unbound`. A change of the binding revokes its key.
+
+The launcher proves its right to manage assignments with a Supervisor key. The
+daemon makes this key at each start and keeps it in a file with mode 0600 in
+the private runtime directory. Both keys prevent a wrong or stale binding. They
+do not stop a hostile process of the same user, which can read that user's
+files.
+
+| Caller | Allowed |
+| --- | --- |
+| Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. |
+| Orchestrator | Read and acknowledge its assignment's messages. Coordinate current assignments in its repository. |
+| Gatekeeper | Read and acknowledge its review or cosign assignment's messages. Submit its result to the orchestrator in its repository. |
+| Desktop | Read projections within its grant. Submit ordinary feedback to an orchestrator within that grant. |
+| Supervisor | Register, replace and expire assignments. Maintain delivery state. |
+
+### Delivery state and recovery
+
+| State layer | States and rules |
+| --- | --- |
+| Message | `queued` after the insert. An explicit receiver ACK moves it to `acknowledged`. Confirmed handling moves it to `processed`. Invalidation moves queued mail to `superseded`. |
+| Wake | `pending` until admitted, `held` while blocked and `unavailable` when the wake route is unavailable. `sent` records confirmed submission. Recheck held or unavailable work before making it pending again. |
+| Business action | `pending`, `running`, `completed`, `outcome_unknown`. Unconfirmed execution goes to `outcome_unknown`. Check the canonical result in GitHub, the worktree or run state. Complete a proven action and retry only after evidence shows the action did not run. |
+
+Persist a message ID once. A retry of the same message refers to that record.
+Refuse reuse of the ID for a different message. A wake carries a reminder only.
+Store action state under the business action's identity so another delivery of
+the same request uses the existing action state.
+A message insert proves creation. A body served to an authorized session proves
+service delivery for its assignment. The receiver's explicit ACK proves receipt.
+`processed` records confirmed handling. Wake submission, an MCP ping and an
+inbox hook invocation provide wake or host evidence only.
+
+Acquire and persist an execution-slot lease before sending a wake. Tie it to
+the wake, assignment and session. ACK stops redelivery of the message. The
+slot stays busy until the Supervisor confirms the matching turn ended. A
+redispatch, a session replacement or a restart leaves that lease in place until
+it is resolved. On restart, recover open messages and recheck every unreleased
+slot from SQLite. Use a timer only to trigger inspection. After confirmed
+submission, wait for the host's turn evidence. Retry an explicitly failed
+submission and inspect session and turn state first when the submission
+outcome is unknown. A missing session starts recovery.
+
+## Consequences
+
+- Batch A keeps the Board production report path through `hc send`. The
+  cutover is a later batch.
+- Task-inbox v2 keeps its admitted review message and controlled-delivery
+  contract from [ADR-0005](ADR-0005-operator-task-message-binding.md).
+- The pure Board contract defines identity, caller rights, state transitions
+  and lease release. The service supplies trusted bindings, persists state and
+  reconciles host observations. Repository scheduling, wake adapters and
+  question cards are downstream work.
+- Rollback uses `git revert` of this decision and its pure contract together.
