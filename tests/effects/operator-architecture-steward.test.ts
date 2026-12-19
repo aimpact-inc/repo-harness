@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -9,9 +9,8 @@ import {
   type ContractDriftFindingV1,
   type ContractDriftPacketV1,
 } from 'archctx-contracts';
-import type { Runtime, Session, SessionOptions } from '@botiverse/oar';
-import { scriptedRuntime } from '@botiverse/oar/testing';
 import { createArchitectureStewardHost } from '../../src/effects/operator/architecture-steward-host';
+import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from '../../src/effects/operator/restricted-claude-session';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { registerRepoHarnessRepo, repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 
@@ -67,10 +66,52 @@ const BLOCKER: ContractDriftFindingV1 = {
 interface StewardHarness {
   readonly server: OperatorServerHandle;
   readonly repoId: string;
-  readonly opened: SessionOptions[];
+  readonly opened: ClaudeSessionOptions[];
+  readonly launchArgs: () => string[];
   readonly prompts: string[];
   readonly dispatch: (findingId: string) => Promise<Response>;
   readonly view: (repairId: string) => Promise<{ state: string; verification: string; summary: string }>;
+}
+
+function scriptedStewardClaude(root: string, turn: () => Promise<void> | void) {
+  const prompts: string[] = [];
+  const fixture = Bun.serve({
+    port: 0, hostname: '127.0.0.1', idleTimeout: 0,
+    async fetch(request) {
+      prompts.push(await request.text());
+      await turn();
+      return new Response('Extracted OrderStoragePort into src/effects and restored pure core.');
+    },
+  });
+  const script = join(root, 'claude.ts');
+  const argv = join(root, 'argv.json');
+  writeFileSync(script, `
+import { createInterface } from 'node:readline';
+import { writeFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+const session_id = args.find(arg => arg.startsWith('--session-id=')).split('=')[1];
+writeFileSync(${JSON.stringify(argv)}, JSON.stringify(args));
+const emit = value => console.log(JSON.stringify({ session_id, ...value }));
+for await (const line of createInterface({ input: process.stdin })) {
+  const message = JSON.parse(line);
+  if (message.type === 'control_request') {
+    emit({ type: 'control_response', response: {
+      request_id: message.request_id, subtype: 'success', response: {},
+    } });
+  } else {
+    const reply = await fetch(${JSON.stringify(fixture.url.href)}, {
+      method: 'POST', body: message.message.content[0].text,
+    });
+    emit({ type: 'assistant', message: { content: [{ type: 'text', text: await reply.text() }] } });
+    emit({ type: 'result', subtype: 'success', is_error: false });
+  }
+}
+`);
+  return {
+    command: process.execPath, args: [script], prompts,
+    launchArgs: (): string[] => JSON.parse(readFileSync(argv, 'utf8')),
+    close: () => fixture.stop(true),
+  };
 }
 
 async function withSteward(
@@ -88,7 +129,7 @@ async function withSteward(
       join(home, '.repo-harness', 'config.json'),
       JSON.stringify({ agents: { enabled: ['claude'], uses: { review: [] } } }, null, 2),
     );
-    const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness') };
+    const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), REPO_HARNESS_HOME: join(home, '.repo-harness') };
     mkdirSync(join(repoDir, '.ai', 'harness'), { recursive: true });
     writeFileSync(join(repoDir, '.ai', 'harness', 'policy.json'), '{}');
     const reg = registerRepoHarnessRepo(repoDir, 'manual', { env, requireAdopted: false });
@@ -96,58 +137,52 @@ async function withSteward(
     const repoId = repoHarnessRepoIdFor(reg.path);
 
     const state = { repaired: false };
-    const opened: SessionOptions[] = [];
-    const prompts: string[] = [];
-    const fakeOar: Runtime = scriptedRuntime({
-      id: 'claude',
-      model: 'scripted',
-      turn: async (scripted) => {
-        prompts.push(scripted.input);
-        await turn(state);
-        scripted.say('Extracted OrderStoragePort into src/effects and restored pure core.');
-      },
-    });
-
-    const server = await startOperatorServer({
-      host: '127.0.0.1',
-      port: 0,
-      env,
-      architecture_steward: {
-        runtime: {
-          open: async (_id, opts) => {
-            opened.push(opts);
-            return fakeOar.session({ kind: 'available', via: 'bundled' }, { cwd: opts.cwd });
-          },
-        },
-        read_drift: (_path, verifyGreen) => (verifyGreen && state.repaired ? repairedPacket : makePacket([BLOCKER])),
-      },
-    });
-    const headers = { Host: `127.0.0.1:${server.port}` };
+    const opened: ClaudeSessionOptions[] = [];
+    const fixture = scriptedStewardClaude(root, () => turn(state));
+    let server: OperatorServerHandle | undefined;
     try {
+      const handle = await startOperatorServer({
+        host: '127.0.0.1',
+        port: 0,
+        env,
+        architecture_steward: {
+          runtime: {
+            open: async (_id, opts) => {
+              opened.push(opts);
+              return openRestrictedClaudeSession({ ...opts, env }, fixture);
+            },
+          },
+          read_drift: (_path, verifyGreen) => (verifyGreen && state.repaired ? repairedPacket : makePacket([BLOCKER])),
+        },
+      });
+      server = handle;
+      const headers = { Host: `127.0.0.1:${handle.port}` };
       await run({
-        server,
+        server: handle,
         repoId,
         opened,
-        prompts,
-        dispatch: findingId => fetch(`${server.url}/api/v1/architecture/repairs`, {
+        launchArgs: fixture.launchArgs,
+        prompts: fixture.prompts,
+        dispatch: findingId => fetch(`${handle.url}/api/v1/architecture/repairs`, {
           method: 'POST',
           headers: {
             ...headers,
-            Origin: server.url,
+            Origin: handle.url,
             'Sec-Fetch-Site': 'same-origin',
             'Content-Type': 'application/json',
-            'X-Repo-Harness-Write-Token': server.write_token,
+            'X-Repo-Harness-Write-Token': handle.write_token,
           },
           body: JSON.stringify({ request_id: crypto.randomUUID(), repository_id: repoId, finding_id: findingId }),
         }),
         view: async repairId => {
-          const response = await fetch(`${server.url}/api/v1/architecture/repairs/${repairId}`, { headers });
+          const response = await fetch(`${handle.url}/api/v1/architecture/repairs/${repairId}`, { headers });
           expect(response.status).toBe(200);
           return (await response.json()) as { state: string; verification: string; summary: string };
         },
       });
     } finally {
-      await server.close();
+      await server?.close();
+      await fixture.close();
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -164,8 +199,8 @@ async function settled(harness: StewardHarness, repairId: string) {
   return view;
 }
 
-describe('Architecture Steward drift read and OAR repair bridge (Wave 3 R1+R2)', () => {
-  test('serves redacted incremental drift, dispatches a restricted OAR repair, and extinguishes red light on verify-green', async () => {
+describe('Architecture Steward drift read and Claude repair', () => {
+  test('serves redacted incremental drift, dispatches a restricted repair, and extinguishes red light on verify-green', async () => {
     await withSteward(state => { state.repaired = true; }, async harness => {
       // 1. Read live incremental drift: worktreePath must be stripped, blocker & activeIntents present
       const driftRes = await fetch(`${harness.server.url}/api/v1/repositories/${harness.repoId}/architecture/drift`, {
@@ -177,7 +212,7 @@ describe('Architecture Steward drift read and OAR repair bridge (Wave 3 R1+R2)',
       expect(JSON.stringify(driftJson)).not.toContain('/private/secret/host/path');
       expect((driftJson.blockers as Array<{ id: string }>)[0]?.id).toBe(FINDING_ID);
 
-      // 2. Dispatch OAR repair via audited write channel
+      // 2. Dispatch repair via the audited write channel
       const postRes = await harness.dispatch(FINDING_ID);
       expect(postRes.status).toBe(202);
       const accepted = (await postRes.json()) as { repair_id: string };
@@ -199,7 +234,14 @@ describe('Architecture Steward drift read and OAR repair bridge (Wave 3 R1+R2)',
         ].join(','),
       ]);
       expect(options!.launchArgs!.some(arg => /dangerously|bypass|skip-permissions|Bash/u.test(arg))).toBe(false);
-      expect(options!.userConfiguration).toEqual({ exclude: ['mcp', 'instructions'] });
+      expect(options!.excludeUserSettings).toBe(false);
+      const args = harness.launchArgs();
+      expect(args.slice(args.indexOf('--setting-sources'), args.indexOf('--setting-sources') + 2)).toEqual(['--setting-sources', '']);
+      expect(args.filter(arg => arg === '--setting-sources')).toHaveLength(1);
+      expect(args).toContain('--strict-mcp-config');
+      expect(args).not.toContain('--mcp-config');
+      expect(args).not.toContain('--bare');
+      expect(JSON.parse(args[args.indexOf('--settings') + 1]!)).toHaveProperty('claudeMdExcludes');
 
       // 4. Poll repair view until completed + verified_green extinguish
       const view = await settled(harness, accepted.repair_id);
@@ -227,12 +269,28 @@ describe('Architecture Steward drift read and OAR repair bridge (Wave 3 R1+R2)',
       }),
       diffAttribution: { file: 'src/core/invoice.ts', addedLines: [3], offendingSpecifier: 'node:fs' },
     };
-    await withSteward(state => { state.repaired = true; }, async harness => {
-      const accepted = (await (await harness.dispatch(FINDING_ID)).json()) as { repair_id: string };
-      const view = await settled(harness, accepted.repair_id);
+    const root = mkdtempSync(join(tmpdir(), 'rh-arch-steward-direct-'));
+    const fixture = scriptedStewardClaude(root, () => {});
+    const host = createArchitectureStewardHost({
+      runtime: { open: (_id, opts) => openRestrictedClaudeSession({
+        ...opts, env: { HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: join(root, '.claude') },
+      }, fixture) },
+      read_drift: async (_target, verifyGreen) => makePacket(verifyGreen ? [otherBlocker] : [BLOCKER]),
+    });
+    try {
+      const accepted = await host.dispatch({ repository_id: 'repo.demo1234', repository_path: root, finding_id: FINDING_ID, runtime: 'claude' });
+      let view = host.view(accepted.repair_id);
+      for (let attempt = 0; view?.verification === 'pending' && attempt < 100; attempt += 1) {
+        await Bun.sleep(25);
+        view = host.view(accepted.repair_id);
+      }
       expect(view?.state).toBe('completed');
       expect(view?.verification).toBe('still_drifting');
-    }, makePacket([otherBlocker]));
+    } finally {
+      await host.close();
+      await fixture.close();
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test('refuses a finding that archctx no longer reports, before any session opens', async () => {
@@ -264,15 +322,15 @@ describe('Architecture Steward drift read and OAR repair bridge (Wave 3 R1+R2)',
   test('refuses a concurrent second dispatch before the first one opens, and disposes a session that opens after close', async () => {
     let releaseDrift!: () => void;
     const driftGate = new Promise<void>(resolve => { releaseDrift = resolve; });
-    let resolveOpen!: (session: Session) => void;
+    let resolveOpen!: (session: ClaudeSession) => void;
     let disposed = 0;
-    const lateSession = { records: () => [], dispose: async () => { disposed += 1; } } as unknown as Session;
-    const opened: SessionOptions[] = [];
+    const lateSession = { dispose: async () => { disposed += 1; } } as ClaudeSession;
+    const opened: ClaudeSessionOptions[] = [];
     const host = createArchitectureStewardHost({
       runtime: {
         open: (_runtime, opts) => {
           opened.push(opts);
-          return new Promise<Session>(resolve => { resolveOpen = resolve; });
+          return new Promise<ClaudeSession>(resolve => { resolveOpen = resolve; });
         },
       },
       read_drift: async () => {
