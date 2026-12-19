@@ -11,17 +11,3 @@ responsibilities:
 source:
   include:
     - src/cli/commands/herdr-actions.ts
-  entrypoints:
-    - id: entrypoint.task-agent-host.notify
-      path: src/cli/commands/herdr-actions.ts
-      symbols:
-        - name: installNotify
-          sinks:
-            - id: sink.task-agent-host.notify-install
-              path: src/effects/terminal/herdr-notify-install.ts
-              symbol: writeNotifyInstallRecord
-        - name: relayNotify
-          sinks:
-            - id: sink.task-agent-host.notify-relay
-              path: src/effects/terminal/notify-relay.ts
-              symbol: runNotifyRelay

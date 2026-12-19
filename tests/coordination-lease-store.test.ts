@@ -81,6 +81,20 @@ describe('directory lock reclaim', () => {
     expect(existsSync(lockPath)).toBe(false);
   }, 60_000);
 
+  test('withExclusiveDirectoryLock validates bounded wait overrides', () => {
+    const root = createRepo();
+    const canonicalRoot = realpathSync(root);
+    const lockPath = '.ai/harness/state/test-options.lock';
+    expect(withExclusiveDirectoryLock(canonicalRoot, lockPath, () => 'ok', { waitTimeoutMs: 1 })).toBe('ok');
+    expect(() => withExclusiveDirectoryLock(canonicalRoot, lockPath, () => {
+      throw new Error('fixture callback failure');
+    }, { waitTimeoutMs: 1 })).toThrow('fixture callback failure');
+    expect(withExclusiveDirectoryLock(canonicalRoot, lockPath, () => 'released', { waitTimeoutMs: 1 })).toBe('released');
+    for (const waitTimeoutMs of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => withExclusiveDirectoryLock(canonicalRoot, lockPath, () => 'never', { waitTimeoutMs })).toThrow(/invalid exclusive lock waitTimeoutMs/);
+    }
+  });
+
 });
 
 import { dirname } from 'path';

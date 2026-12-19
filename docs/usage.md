@@ -50,7 +50,6 @@ npx -y -p repo-harness@latest rh install   # npx fallback; the CLI still runs on
 
 Install `hc` through Herdr.app or a herdr-core release. Verify that `hc --version`
 reports at least `min_version` of `src/core/terminal/herdr-core-pin.json` in the installed package.
-Persistent review hosting requires POSIX process groups; on Windows use WSL.
 Missing, unusable or older hc blocks host readiness. Before upgrading from tmux,
 drain existing reviewers using the previous version and explicitly rebind terminal
 endpoints. See [runtime cutover](https://github.com/aimpact-inc/repo-harness/blob/archive/docs-researches-20261004/docs/researches/20260909-herdr-runtime-cutover.md).

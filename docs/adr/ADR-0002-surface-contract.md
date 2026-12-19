@@ -48,7 +48,7 @@ datum has one authority, one reader, and one projection.
 | Acceptance receipts | the Review contract (#1287 step 1c) | through that contract |
 
 Task-session records are core runtime evidence. The task-agent-host plugin
-owns task launch, request delivery, and result collection. The architecture map and history, Dev Activity, and collected CI
+starts the notify relay and delivers events. The architecture map and history, Dev Activity, and collected CI
 test artifacts remain plugin state. A surface reads plugin state only through
 the contract of the plugin that owns it.
 

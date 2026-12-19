@@ -1,6 +1,0 @@
-schemaVersion: archcontext.relation/v1
-id: relation.task-agent-host.primary-cli.primary
-kind: calls
-source: component.task-agent-host.primary-cli
-target: component.task-agent-host.primary
-intent: "Install and start the notify relay in a labeled hc terminal and run its hc event loop"
