@@ -237,8 +237,9 @@ mailbox contract.
 
 - **Answer 3, replacement.** The mailbox pins a logical seat address to an
   `assignment_id`. Redispatch revokes its old binding and supersedes its queued
-  mail. The old `session_id` can read no new messages. A new session in the same
-  assignment can read the assignment's queued mail.
+  mail. The old `session_id` loses every caller right at once, so it reads no
+  mail. A new session in the same assignment can read the assignment's queued
+  mail.
 - **Answer 4, evidence.** The stored message ID proves creation. A body served
   to an authorized session proves service delivery. The explicit ACK proves
   receipt by the bound session for that assignment. `processed` records

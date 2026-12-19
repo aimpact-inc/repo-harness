@@ -11,11 +11,12 @@ import type { HookHandlerContext, HookHandlerResult, HookPermission, TypedHookHa
 import type { SessionContextSection } from './session-context-budget';
 import { collectArchitectureNotice } from './hook-protocol';
 import { payloadString, payloadValue } from './hook-input';
-import { isSeatSessionSource, SEAT_ENV, seatLaunchModel, seatResetIdentity } from '../../core/board/seats-dispatch/seat-reset';
+import { isSeatSessionSource, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, seatLaunchModel, seatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
 import { agySeatBrief } from '../../core/board/seats-dispatch/seat-launch';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
 import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seats-dispatch/seat-reset';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
+import { mailboxClientRequest } from '../../effects/board/mailbox-client';
 
 /**
  * A text handler's result. Successful stdout is the model-facing advisory, so
@@ -40,30 +41,44 @@ function textResult(value: { readonly exitCode: number; readonly stdout: string;
  * signal of its reset and closes its open reset request. A failed write gives one
  * diagnostic and leaves the context unchanged. Sessions without the seat env write nothing.
  */
+function seatMailboxDiagnostic(context: HookHandlerContext): string {
+  const key = context.env[SEAT_MAILBOX_KEY_ENV];
+  const sessionId = context.identity.sessionId;
+  if (key === undefined || key.length === 0 || sessionId === null) return '';
+  const result = mailboxClientRequest(context.env, key, {
+    op: 'bind_session', session_id: sessionId, source: payloadString(context.payload, 'source'),
+  });
+  return result.ok ? '' : `repo-harness: mailbox session not recorded: ${result.error}\n`;
+}
+
 function seatSessionDiagnostic(context: HookHandlerContext): string {
-  if (!HOST_ADAPTERS[context.identity.host].capabilities.sessionRecord) return '';
+  const mailboxDiagnostic = seatMailboxDiagnostic(context);
+  if (!HOST_ADAPTERS[context.identity.host].capabilities.sessionRecord) return mailboxDiagnostic;
   const transcriptPath = payloadString(context.payload, 'transcript_path');
   const reviewLaunch = context.env[AGY_REVIEW_LAUNCH_ENV];
   if (context.identity.host === 'antigravity' && reviewLaunch !== undefined) {
     try {
       recordAgyReviewSession(reviewLaunch, { sessionId: context.identity.sessionId ?? '', transcriptPath }, context.env);
-      return '';
+      return mailboxDiagnostic;
     } catch {
-      return 'repo-harness: agy review session not recorded\n';
+      return `repo-harness: agy review session not recorded\n${mailboxDiagnostic}`;
     }
   }
   const identity = seatResetIdentity(context.env);
   const source = payloadString(context.payload, 'source');
-  if (identity === null || !isSeatSessionSource(source)) return '';
+  if (identity === null || !isSeatSessionSource(source)) return mailboxDiagnostic;
   try {
-    const host = context.identity.host === 'antigravity' || context.identity.host === 'pi' ? context.identity.host : 'claude';
+    const host: SeatSessionHost = context.identity.host === 'antigravity' || context.identity.host === 'pi' || context.identity.host === 'codex'
+      ? context.identity.host : 'claude';
     if (transcriptPath !== '') {
       recordSeatSession(identity, { sessionId: context.identity.sessionId, transcriptPath, source, host, ...seatLaunchModel(context.env) }, context.now);
     }
-    recordSeatResetSessionStarted(identity, { sessionId: context.identity.sessionId, transcriptPath: transcriptPath === '' ? null : transcriptPath, source, host }, context.now);
-    return '';
+    if (host !== 'codex') {
+      recordSeatResetSessionStarted(identity, { sessionId: context.identity.sessionId, transcriptPath: transcriptPath === '' ? null : transcriptPath, source, host }, context.now);
+    }
+    return mailboxDiagnostic;
   } catch (error) {
-    return `repo-harness: seat session not recorded: ${(error as Error).message}\n`;
+    return `repo-harness: seat session not recorded: ${(error as Error).message}\n${mailboxDiagnostic}`;
   }
 }
 
