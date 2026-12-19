@@ -1,12 +1,13 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import type { MailboxSeatBinding } from '../../core/board/mailbox';
 import {
   MAILBOX_WAKE_MESSAGE,
   type MailboxWakeRoute,
 } from '../../core/board/mailbox-wake';
+import { isBusyWorkerStatus } from '../../core/board/seats-dispatch/desk';
 import {
-  hcGet,
-  hcSendOwned,
+  hcGetAsync,
+  hcSendToVerifiedAsync,
   HerdrCoreError,
   type HcTerminal,
 } from '../terminal/herdr-core';
@@ -14,37 +15,13 @@ import { RH_LABEL, type HcLabels } from '../terminal/herdr-labels';
 
 export interface WakeAdapterOptions {
   readonly env?: NodeJS.ProcessEnv;
-  readonly spawn?: WakeSpawn;
   readonly timeoutMs?: number;
 }
 
-export interface WakeSpawnResult {
-  readonly status: number | null;
-  readonly errorCode?: string;
-}
-
-export type WakeSpawn = (argv: readonly string[], env: NodeJS.ProcessEnv, timeoutMs: number) => WakeSpawnResult;
-
 const WAKE_TIMEOUT_MS = 10_000;
 
-function defaultSpawn(timeoutMs: number): WakeSpawn {
-  return (argv, env) => {
-    const [command, ...args] = argv;
-    if (command === undefined) return { status: null, errorCode: 'ENOENT' };
-    const result = spawnSync(command, args, {
-      env,
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      stdio: 'ignore',
-    });
-    if (result.error !== undefined) return { status: null, errorCode: (result.error as NodeJS.ErrnoException).code ?? 'spawn_failed' };
-    if (result.signal !== null) return { status: null, errorCode: 'timeout' };
-    return { status: result.status };
-  };
-}
-
 export type WakeTargetInspection =
-  | { readonly ok: true; readonly turn: number; readonly statusState: string }
+  | { readonly ok: true; readonly turn: number; readonly statusState: string | null }
   | { readonly ok: false; readonly kind: 'busy' | 'mismatch' | 'unavailable' };
 
 export type WakeSubmitOutcome =
@@ -82,18 +59,19 @@ function inspectTerminal(seat: MailboxSeatBinding, address: string, terminal: Hc
   if (terminal.address !== address) return { ok: false, kind: 'mismatch' };
   if (terminal.state !== 'live') return { ok: false, kind: 'unavailable' };
   if (!seatLabelsMatch(seat, terminal.labels)) return { ok: false, kind: 'mismatch' };
-  if (terminal.status?.state !== 'idle') return { ok: false, kind: 'busy' };
-  return { ok: true, turn: terminal.turn, statusState: terminal.status.state };
+  const statusState = terminal.status?.state ?? null;
+  if (isBusyWorkerStatus(statusState)) return { ok: false, kind: 'busy' };
+  return { ok: true, turn: terminal.turn, statusState };
 }
 
 /** Check the target seat labels and that its pane is live and idle before any text enters it. */
-export function inspectHerdrSeat(
+export async function inspectHerdrSeat(
   seat: MailboxSeatBinding,
   address: string,
   options: WakeAdapterOptions = {},
-): WakeTargetInspection {
+): Promise<WakeTargetInspection> {
   try {
-    return inspectTerminal(seat, address, hcGet(address, { env: options.env, timeoutMs: options.timeoutMs }));
+    return inspectTerminal(seat, address, await hcGetAsync(address, { env: options.env, timeoutMs: options.timeoutMs }));
   } catch (error) {
     return herdrFailure(error);
   }
@@ -106,57 +84,89 @@ export interface WakeSeatObservation {
   readonly live: boolean;
 }
 
-/** Read a seat pane without sending text. Absence or an unreadable pane is not an observation. */
-export function observeSeatTurn(
+export function observeTerminal(
+  seat: MailboxSeatBinding,
+  address: string,
+  terminal: HcTerminal,
+): WakeSeatObservation {
+  return {
+    turn: terminal.turn,
+    statusState: terminal.status?.state ?? null,
+    matched: terminal.address === address && seatLabelsMatch(seat, terminal.labels),
+    live: terminal.state === 'live',
+  };
+}
+
+/** Read a seat pane without sending text or blocking the event loop. */
+export async function observeSeatTurn(
   seat: MailboxSeatBinding,
   address: string | null,
   options: WakeAdapterOptions = {},
-): WakeSeatObservation | null {
+): Promise<WakeSeatObservation | null> {
   if (address === null) return null;
   try {
-    const terminal = hcGet(address, { env: options.env, timeoutMs: options.timeoutMs });
-    return {
-      turn: terminal.turn,
-      statusState: terminal.status?.state ?? null,
-      matched: terminal.address === address && seatLabelsMatch(seat, terminal.labels),
-      live: terminal.state === 'live',
-    };
+    const terminal = await hcGetAsync(address, { env: options.env, timeoutMs: options.timeoutMs });
+    return observeTerminal(seat, address, terminal);
   } catch {
     return null;
   }
 }
 
 /** Send only the wake marker into a checked pane; `hc send` itself waits out a typed draft. */
-export function sendHerdrWake(address: string, options: WakeAdapterOptions = {}): WakeSubmitOutcome {
-  const result = hcSendOwned(
-    address,
-    MAILBOX_WAKE_MESSAGE,
-    { env: options.env, timeoutMs: options.timeoutMs },
-    { env: options.env, timeoutMs: options.timeoutMs ?? WAKE_TIMEOUT_MS },
-  );
-  if (result.phase === 'sent') return { kind: 'submitted' };
-  if (result.phase === 'verify_failed') {
-    return result.error.reason === 'missing' ? { kind: 'unavailable' } : { kind: 'failed' };
-  }
-  switch (result.error.reason) {
-    case 'timeout': return { kind: 'unknown' };
-    case 'missing': return { kind: 'unavailable' };
-    case 'invalid_response': return { kind: 'unknown' };
-    case 'failed': return { kind: 'failed' };
-    default: return { kind: 'failed' };
+export async function sendHerdrWake(address: string, options: WakeAdapterOptions = {}): Promise<WakeSubmitOutcome> {
+  try {
+    await hcSendToVerifiedAsync(address, MAILBOX_WAKE_MESSAGE, { env: options.env, timeoutMs: options.timeoutMs ?? WAKE_TIMEOUT_MS });
+    return { kind: 'submitted' };
+  } catch (error) {
+    if (!(error instanceof HerdrCoreError)) return { kind: 'unknown' };
+    switch (error.reason) {
+      case 'timeout': return { kind: 'unknown' };
+      case 'missing': return { kind: 'unavailable' };
+      case 'invalid_response': return { kind: 'unknown' };
+      default: return { kind: 'failed' };
+    }
   }
 }
 
-export function runNativeWakeCommand(route: MailboxWakeRoute, options: WakeAdapterOptions = {}): WakeSubmitOutcome {
+export function runNativeWakeCommand(route: MailboxWakeRoute, options: WakeAdapterOptions = {}): Promise<WakeSubmitOutcome> {
   if (route.mode !== 'native' || route.transport !== 'command' || route.argv === undefined) {
-    return { kind: 'unavailable' };
+    return Promise.resolve({ kind: 'unavailable' });
   }
+  const argv = route.argv;
   const timeoutMs = options.timeoutMs ?? WAKE_TIMEOUT_MS;
-  const spawn = options.spawn ?? defaultSpawn(timeoutMs);
-  const result = spawn(route.argv, options.env ?? process.env, timeoutMs);
-  if (result.errorCode === 'ENOENT' || result.errorCode === 'EACCES') return { kind: 'unavailable' };
-  if (result.errorCode === 'timeout' || result.errorCode === 'ETIMEDOUT') return { kind: 'unknown' };
-  if (result.status === 0) return { kind: 'submitted' };
-  if (result.status === null) return { kind: 'unknown' };
-  return { kind: 'failed' };
+  const [command, ...args] = argv;
+  if (command === undefined) return Promise.resolve({ kind: 'unavailable' });
+  return new Promise<WakeSubmitOutcome>((resolve) => {
+    let settled = false;
+    const finish = (outcome: WakeSubmitOutcome): void => {
+      if (settled) return;
+      settled = true;
+      resolve(outcome);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(command, args, { env: options.env ?? process.env, stdio: 'ignore' });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      finish(code === 'ENOENT' || code === 'EACCES' ? { kind: 'unavailable' } : { kind: 'failed' });
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (settled) return;
+      child.kill('SIGKILL');
+      finish({ kind: 'unknown' });
+    }, timeoutMs);
+    timer.unref?.();
+    child.once('error', (error: NodeJS.ErrnoException) => {
+      clearTimeout(timer);
+      finish(error.code === 'ENOENT' || error.code === 'EACCES' ? { kind: 'unavailable' } : { kind: 'failed' });
+    });
+    child.once('close', (code, signal) => {
+      clearTimeout(timer);
+      if (signal !== null) finish({ kind: 'unknown' });
+      else if (code === 0) finish({ kind: 'submitted' });
+      else if (code === null) finish({ kind: 'unknown' });
+      else finish({ kind: 'failed' });
+    });
+  });
 }

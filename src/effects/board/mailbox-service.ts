@@ -51,6 +51,7 @@ import {
 } from './mailbox-store';
 import {
   MAILBOX_WAKE_MESSAGE,
+  wakeRetryDelayMs,
   type MailboxHost,
   type MailboxWakeMode,
   type MailboxWakeReason,
@@ -98,8 +99,12 @@ const WAKE_STATES: readonly MailboxWakeState[] = ['pending', 'sent', 'held', 'un
 const ACTION_EVENTS: readonly MailboxActionEvent[] = ['start', 'completed', 'unconfirmed', 'verified_completed', 'verified_not_run'];
 const HOSTS: readonly MailboxHost[] = ['claude', 'codex', 'pi', 'antigravity'];
 const WAKE_MODES: readonly MailboxWakeMode[] = ['native', 'herdr_fallback', 'unavailable'];
-const WAKE_REASONS: readonly MailboxWakeReason[] = ['native_wake_open', 'wake_mode_unavailable'];
+const WAKE_REASONS: readonly MailboxWakeReason[] = ['native_wake_open', 'wake_mode_unavailable', 'turn_end_unobservable'];
 const WAKE_SUBMISSION_OUTCOMES = ['submitted', 'failed', 'unknown'] as const;
+const WAKE_CHECK_OPS: ReadonlySet<string> = new Set([
+  'register_assignment', 'bind_session', 'send', 'acknowledge', 'supersede_message', 'process_message',
+  'record_wake', 'transition_wake', 'acquire_slot', 'release_slot', 'report_wake_submission', 'report_wake_turn_end',
+]);
 
 function digestKey(key: string): string {
   return createHash('sha256').update(key, 'utf8').digest('hex');
@@ -216,6 +221,18 @@ function authorize(
   if (error !== null) throw new MailboxServiceError(error);
 }
 
+function requireCallerSeat(store: MailboxStore, binding: MailboxCallerBinding, recipient?: MailboxSeatBinding): MailboxSeatBinding {
+  if (binding.kind !== 'seat') {
+    authorize(store, binding, {
+      kind: 'read',
+      recipient: { repository_id: '', thread_id: '', role: 'worker', assignment_id: '' },
+    });
+    throw new MailboxServiceError('mail_scope_denied');
+  }
+  authorize(store, binding, { kind: 'read', recipient: recipient ?? binding.seat });
+  return binding.seat;
+}
+
 function assignmentIsCurrent(store: MailboxStore, seat: MailboxSeatBinding): boolean {
   const current = store.findActiveAssignment(seat.repository_id, seat.thread_id, seat.role);
   return current !== null && current.assignment_id === seat.assignment_id && current.session_id === seat.session_id;
@@ -261,15 +278,8 @@ function registerAssignment(store: MailboxStore, binding: MailboxCallerBinding, 
 function bindSession(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
   const sessionId = stringField(request, 'session_id');
   const source = typeof request.source === 'string' ? request.source : '';
-  if (binding.kind !== 'seat') {
-    authorize(store, binding, {
-      kind: 'read',
-      recipient: { repository_id: '', thread_id: '', role: 'worker', assignment_id: '' },
-    });
-    throw new MailboxServiceError('mail_scope_denied');
-  }
-  authorize(store, binding, { kind: 'read', recipient: binding.seat });
-  const current = store.findActiveSeatByAssignmentId(binding.seat.assignment_id);
+  const bindingSeat = requireCallerSeat(store, binding);
+  const current = store.findActiveSeatByAssignmentId(bindingSeat.assignment_id);
   if (current === null) throw new MailboxServiceError('mail_caller_unbound');
   const host = optionalEnumField(request, 'host', HOSTS);
   const hcAddress = optionalStringField(request, 'hc_address');
@@ -355,15 +365,8 @@ function acknowledgeMessage(store: MailboxStore, binding: MailboxCallerBinding, 
 function listMessages(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
   const cursor = optionalCursor(request);
   const state = optionalMessageState(request);
-  if (binding.kind !== 'seat') {
-    authorize(store, binding, {
-      kind: 'read',
-      recipient: { repository_id: '', thread_id: '', role: 'worker', assignment_id: '' },
-    });
-    throw new MailboxServiceError('mail_scope_denied');
-  }
-  authorize(store, binding, { kind: 'read', recipient: binding.seat });
-  const messages = store.listMessages(binding.seat.assignment_id, cursor, state);
+  const seat = requireCallerSeat(store, binding);
+  const messages = store.listMessages(seat.assignment_id, cursor, state);
   const last = messages[messages.length - 1];
   return { messages, cursor: last === undefined ? cursor : last.seq };
 }
@@ -425,6 +428,7 @@ function recordWake(store: MailboxStore, binding: MailboxCallerBinding, request:
   return store.insertWake({
     wake_id: wakeId,
     message_id: messageId,
+    seq: message.seq,
     seat: {
       repository_id: message.recipient.repository_id,
       thread_id: message.recipient.thread_id,
@@ -436,6 +440,8 @@ function recordWake(store: MailboxStore, binding: MailboxCallerBinding, request:
     mode,
     reason,
     submission: 'not_attempted',
+    attempts: 0,
+    retry_at: null,
     turn_base: null,
     created_at: new Date().toISOString(),
   });
@@ -447,7 +453,9 @@ function transitionWake(store: MailboxStore, binding: MailboxCallerBinding, requ
   const state = enumField(request, 'state', WAKE_STATES);
   const wake = store.findWake(wakeId);
   if (wake === null) throw new MailboxServiceError('mail_wake_not_found');
-  if (!canTransitionMailboxWake(wake.state, state)) throw new MailboxServiceError('mail_state_transition_refused');
+  if (wake.state === 'closed' || !canTransitionMailboxWake(wake.state, state)) {
+    throw new MailboxServiceError('mail_state_transition_refused');
+  }
   if (state === 'sent') {
     if (!wakeHoldsSlot(store, wake)) throw new MailboxServiceError('mail_slot_not_held');
     if (!assignmentIsCurrent(store, wake.seat)) throw new MailboxServiceError('mail_assignment_not_current');
@@ -494,29 +502,15 @@ function releaseSlot(store: MailboxStore, binding: MailboxCallerBinding, request
   return { released: true };
 }
 
-function currentSeatTarget(store: MailboxStore, binding: MailboxCallerBinding, seat: MailboxSeatBinding) {
-  if (binding.kind !== 'seat') {
-    authorize(store, binding, {
-      kind: 'read',
-      recipient: { repository_id: '', thread_id: '', role: 'worker', assignment_id: '' },
-    });
-    throw new MailboxServiceError('mail_scope_denied');
-  }
-  authorize(store, binding, { kind: 'read', recipient: seat });
+function currentSeatTarget(store: MailboxStore, binding: MailboxCallerBinding) {
+  const seat = requireCallerSeat(store, binding);
   const target = store.findActiveTarget(seat.assignment_id, seat.session_id);
   if (target === null) throw new MailboxServiceError('mail_caller_unbound');
   return target;
 }
 
 function claimWake(store: MailboxStore, binding: MailboxCallerBinding) {
-  if (binding.kind !== 'seat') {
-    authorize(store, binding, {
-      kind: 'read',
-      recipient: { repository_id: '', thread_id: '', role: 'worker', assignment_id: '' },
-    });
-    throw new MailboxServiceError('mail_scope_denied');
-  }
-  const target = currentSeatTarget(store, binding, binding.seat);
+  const target = currentSeatTarget(store, binding);
   if (target.host !== 'pi') return null;
   for (const wake of store.listWakes()) {
     if (wake.seat.assignment_id !== target.seat.assignment_id
@@ -524,40 +518,38 @@ function claimWake(store: MailboxStore, binding: MailboxCallerBinding) {
       || wake.state !== 'pending'
       || wake.mode !== 'native') continue;
     if (wake.submission !== 'not_attempted' && wake.submission !== 'failed') continue;
-    const message = store.findMessage(wake.message_id);
-    if (message === null || message.state !== 'queued') continue;
-    const slot = store.findSlotByWake(wake.wake_id);
+    if (wake.retry_at !== null && wake.retry_at > Date.now()) continue;
+    const batch = store.queuedSeatBatch(wake.seat.assignment_id);
+    if (batch === null) continue;
+    const current = batch.max_seq > wake.seq || wake.message_id !== batch.message_id
+      ? store.setWakeBatch(wake.wake_id, batch.message_id, batch.max_seq)
+      : wake;
+    const slot = store.findSlotByWake(current.wake_id);
     if (slot === null || !canReleaseMailboxExecutionSlot(slot, {
-      wake_id: wake.wake_id, assignment_id: wake.seat.assignment_id, session_id: wake.seat.session_id,
+      wake_id: current.wake_id, assignment_id: current.seat.assignment_id, session_id: current.seat.session_id,
     })) continue;
-    store.setWakeSubmission(wake.wake_id, 'submitting');
+    store.setWakeRetry(current.wake_id, current.attempts + 1, null);
+    store.setWakeSubmission(current.wake_id, 'submitting');
     return {
-      wake_id: wake.wake_id,
-      message_id: wake.message_id,
+      wake_id: current.wake_id,
+      message_id: current.message_id,
       text: MAILBOX_WAKE_MESSAGE,
-      mode: wake.mode,
-      reason: wake.reason,
+      mode: current.mode,
+      reason: current.reason,
     };
   }
   return null;
 }
 
 function reportWakeSubmission(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxWakeRecord {
-  if (binding.kind !== 'seat') {
-    authorize(store, binding, {
-      kind: 'read',
-      recipient: { repository_id: '', thread_id: '', role: 'worker', assignment_id: '' },
-    });
-    throw new MailboxServiceError('mail_scope_denied');
-  }
   const wakeId = stringField(request, 'wake_id');
   const outcome = enumField(request, 'outcome', WAKE_SUBMISSION_OUTCOMES);
+  const target = currentSeatTarget(store, binding);
   const wake = store.findWake(wakeId);
   if (wake === null) throw new MailboxServiceError('mail_wake_not_found');
-  if (wake.seat.assignment_id !== binding.seat.assignment_id || wake.seat.session_id !== binding.seat.session_id) {
+  if (wake.seat.assignment_id !== target.seat.assignment_id || wake.seat.session_id !== target.seat.session_id) {
     throw new MailboxServiceError('mail_scope_denied');
   }
-  const target = currentSeatTarget(store, binding, binding.seat);
   if (target.host !== 'pi') throw new MailboxServiceError('mail_scope_denied');
   const slot = store.findSlotByWake(wake.wake_id);
   if (slot === null || !canReleaseMailboxExecutionSlot(slot, {
@@ -570,31 +562,28 @@ function reportWakeSubmission(store: MailboxStore, binding: MailboxCallerBinding
     } else if (wake.state !== 'sent') {
       throw new MailboxServiceError('mail_state_transition_refused');
     }
+    if (wake.retry_at !== null) store.setWakeRetry(wake.wake_id, wake.attempts, null);
     return store.setWakeSubmission(wake.wake_id, 'submitted');
   }
   if (outcome === 'failed') {
+    const attempts = Math.max(1, wake.attempts);
     if (wake.state === 'pending' && canTransitionMailboxWake(wake.state, 'held')) store.setWakeState(wake.wake_id, 'held');
     else if (wake.state !== 'held') throw new MailboxServiceError('mail_state_transition_refused');
+    store.setWakeRetry(wake.wake_id, attempts, Date.now() + wakeRetryDelayMs(attempts));
     return store.setWakeSubmission(wake.wake_id, 'failed');
   }
+  if (wake.retry_at !== null) store.setWakeRetry(wake.wake_id, wake.attempts, null);
   return store.setWakeSubmission(wake.wake_id, 'unknown');
 }
 
 function reportWakeTurnEnd(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
-  if (binding.kind !== 'seat') {
-    authorize(store, binding, {
-      kind: 'read',
-      recipient: { repository_id: '', thread_id: '', role: 'worker', assignment_id: '' },
-    });
-    throw new MailboxServiceError('mail_scope_denied');
-  }
   const wakeId = stringField(request, 'wake_id');
+  const target = currentSeatTarget(store, binding);
   const wake = store.findWake(wakeId);
   if (wake === null) throw new MailboxServiceError('mail_wake_not_found');
-  if (wake.seat.assignment_id !== binding.seat.assignment_id || wake.seat.session_id !== binding.seat.session_id) {
+  if (wake.seat.assignment_id !== target.seat.assignment_id || wake.seat.session_id !== target.seat.session_id) {
     throw new MailboxServiceError('mail_scope_denied');
   }
-  currentSeatTarget(store, binding, binding.seat);
   if (wake.submission === 'not_attempted' || wake.submission === 'failed') {
     throw new MailboxServiceError('mail_state_transition_refused');
   }
@@ -604,6 +593,7 @@ function reportWakeTurnEnd(store: MailboxStore, binding: MailboxCallerBinding, r
     wake_id: wake.wake_id, assignment_id: wake.seat.assignment_id, session_id: wake.seat.session_id,
   })) throw new MailboxServiceError('mail_slot_release_unconfirmed');
   if (wake.state === 'pending' && canTransitionMailboxWake(wake.state, 'sent')) store.setWakeState(wake.wake_id, 'sent');
+  if (wake.retry_at !== null) store.setWakeRetry(wake.wake_id, wake.attempts, null);
   store.deleteSlot(slot.assignment_id, slot.session_id);
   return { released: true };
 }
@@ -675,7 +665,7 @@ function attachConnection(
   store: MailboxStore,
   supervisorDigest: string,
   sockets: Set<Socket>,
-  notify: () => void,
+  notify: (op: string) => void,
 ): void {
   sockets.add(socket);
   socket.setEncoding('utf8');
@@ -729,7 +719,7 @@ function attachConnection(
       const id = parsed.id;
       try {
         const result = executeRequest(store, session.binding, parsed);
-        notify();
+        notify(typeof parsed.op === 'string' ? parsed.op : '');
         write({ id, ok: true, result });
       } catch (error) {
         const code = error instanceof MailboxServiceError ? error.code : 'mail_service_error';
@@ -776,7 +766,9 @@ export async function startMailboxService(env: NodeJS.ProcessEnv = process.env):
     const activeStore = store;
     const activeSockets = sockets;
     const activeServer = createServer((socket) => {
-      attachConnection(socket, activeStore, supervisorKey.digest, activeSockets, () => dispatcher?.notify());
+      attachConnection(socket, activeStore, supervisorKey.digest, activeSockets, op => {
+        if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
+      });
     });
     server = activeServer;
     await new Promise<void>((resolve, reject) => {
