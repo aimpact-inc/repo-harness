@@ -756,8 +756,6 @@ console.log(JSON.stringify({ terminals: [] }));
         PI_CODING_AGENT_DIR: _p,
         USERPROFILE: _u,
         ZAI_API_KEY: _z,
-        OAR_CLAUDE_BIN: _oc,
-        OAR_CODEX_BIN: _ox,
         OAR_ANTIGRAVITY_BIN: _oa,
         ...cleanBase
       } = baseEnv;

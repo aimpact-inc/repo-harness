@@ -342,20 +342,6 @@ invocation. The check prints the override on stderr. An agent must have human
 authorization before setting it. No override is set by installation or CI.
 Violations exit 1. Invalid arguments or Git inspection failures exit 2.
 
-Circuit-breaker updates lock the complete read-modify-write and wait at most
-two seconds. An update reclaims the lock only when the owner record is complete
-and its pid is dead. A live owner, an unreadable owner, extra or unexpected
-entries, or an empty lock directory still fails closed after two seconds. Only
-in those cases, after verifying that no hook process is active, an operator may
-remove `.ai/harness/state/circuit-breaker.json.lock` and retry.
-
-The circuit breaker keeps one kind: `semantic-review`. A state
-file from an older runtime fails closed when it has protocol 1 or a retired
-kind (`guard`, `review`, `subagent`, `cross-model-consult`, `minimal-change`
-or `repair`). The error names the one-shot cleanup. Run
-`rh run evidence-gc --repo <path>`, or
-`bun scripts/evidence-gc.ts --repo <path>` in this source checkout.
-
 ## Architecture Drift and Parity
 
 Hooks do not record architecture drift. They keep no queue and no drift cursor,
@@ -536,9 +522,8 @@ that no longer runs the harness, or when the space is needed before the next
 Stop. It exits non-zero and names every entry it could not reclaim.
 
 For one release, `evidence-gc` also runs two cleanups. It deletes the run
-summaries that Stop no longer writes. It removes retired circuit-breaker kinds
-and deletes a protocol-1 circuit-breaker state file. Both cleanups go away in
-the next release.
+summaries that Stop no longer writes. It deletes the circuit-breaker state file
+that nothing writes now. Both cleanups go away in the next release.
 
 ## Verification Checklist
 

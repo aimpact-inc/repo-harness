@@ -294,7 +294,7 @@ decision; waiver eligibility in an admission does not grant one.
 See [the control Bot boundary](control-bot-boundary.md) for the integration contract.
 
 ```bash
-rh board review --pr <number>
+rh board review --parent <number> --pr <number>
 rh review publish --pr <number> --receipt <file> --seat gatekeeper
 rh review collect --pr <number> --seat <terminal>
 rh review revoke --repo <execution-checkout> --request <revocation-request.json>

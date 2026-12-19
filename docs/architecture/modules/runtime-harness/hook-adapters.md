@@ -304,7 +304,7 @@ sequenceDiagram
 | --- | --- | --- |
 | `component.hook-adapters.primary`（Hook Route Runtime） | `hook/{runtime,handler-registry,event-telemetry}.ts` | 选择 route、绑定 handler、检查 opt-in、编排 host 输出和遥测 |
 | `component.hook-adapters.contracts`（Hook Contracts） | `hook/{route-registry,handler-contract,hook-input,hook-protocol,session-context-budget,guard-denial,mutation-protected-dirs}.ts` | 定义 route、payload、identity、handler、host 输出、上下文预算、拒绝结构和受保护目录 |
-| `component.hook-adapters.edit-guards`（Edit Guard Handlers） | `hook/{mutation-guard,mutation-bash,safety-hook,shell-words,circuit-breaker}.ts` | 检查 edit 和 Bash 路径及凭据访问，维护 semantic-review circuit breaker |
+| `component.hook-adapters.edit-guards`（Edit Guard Handlers） | `hook/{mutation-guard,mutation-bash,safety-hook,shell-words}.ts` | 检查 edit 和 Bash 路径及凭据访问 |
 | `component.hook-adapters.session-lifecycle`（Session Lifecycle Handlers） | `hook/{session-context,stop-handler,return-channel,subagent-context,state-snapshot}.ts` | SessionStart、Stop 恢复视图、subagent route、Task Inbox |
 | `component.hook-adapters.host-installer`（Host Adapter Installer） | `src/cli/installer/**`、`src/pi/**`、`commands/{install,status,security}.ts` | 构建 managed entries，选择插件，注册 Pi，检查安装与安全状态 |
 
@@ -662,7 +662,7 @@ The event route registry remains the host adapter authority. Ordinary edits and 
 ## Optimization Backlog
 
 - `install-profile.ts` 有 1,576 行，是本 capability 最大的文件。它同时承担插件选择计划、事务、ownership 记录和 install state 读写（`planInstallSelection`、`beginInstallHostTransaction`、`recordVerifiedAgentFleetOwnership`）。拆分顺序需要改动频率证据，目前没有。
-- host-installer 与 edit-guards → acceptance-review 没有声明。`relation.acceptance-review.hook-adapters` 已经声明反向（review 命令调用 circuit breaker）。本方向有 5 条边，反向有 2 条。集成不新增反向关系。是否翻转方向是开放问题。
+- host-installer 与 edit-guards → acceptance-review 没有声明。`relation.acceptance-review.hook-adapters` 已经声明反向（review 命令声明其执行环境与本地或双端作用域）。本方向有 5 条边，反向有 2 条。集成不新增反向关系。是否翻转方向是开放问题。
 
 ### Controlled native-session inbox delivery
 

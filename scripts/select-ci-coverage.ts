@@ -221,7 +221,7 @@ export function platformImportClosure(roots: readonly string[], sources: Readonl
 }
 
 /** Workflow test commands own the home-isolation inventory. No second file list. */
-export async function discoverPlatformInputs(sources: ReadonlyMap<string, string>, _root = process.cwd()): Promise<PlatformInputs> {
+export async function discoverPlatformInputs(sources: ReadonlyMap<string, string>): Promise<PlatformInputs> {
   const workflow = Bun.YAML.parse(sources.get('.github/workflows/ci.yml') ?? '') as any;
   const testsFor = (job: string, name: string): string[] => {
     const steps = workflow?.jobs?.[job]?.steps?.filter((step: any) => step.name === name);
