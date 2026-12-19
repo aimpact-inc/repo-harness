@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path';
 import { taskReviewRunner } from '../../src/effects/review-runner/task-review-runner';
 import { buildReviewCommand, pullRequestSelectionFromOptions } from '../../src/cli/commands/review';
 import { renderAcceptanceClaim, renderAcceptanceRecord, validateReviewPublishReceipt } from '../../src/core/review/review-publish';
-import { claimedRows } from '../../src/core/board/acceptance-gate/review-acceptance-predicates';
+import { claimedRows, mediumRuleMet } from '../../src/core/board/acceptance-gate/review-acceptance-predicates';
 import { acceptance, reviewForRule, reviewRecords, secondReview } from '../../src/core/board/acceptance-gate/review-rules';
 import { parseAcceptanceRecord, type BoardCommentV1, type BoardPullRequestReadV1 } from '../../src/core/board/source';
 import { parseReceipt, publishReview } from '../../src/effects/review/review-publish';
@@ -787,6 +787,7 @@ test('the optional PR selection is all-or-none and admission identity alone is n
 const seatPacket = (seat = 'gatekeeper', head = PUBLISH_HEAD, round = 1) => `Task: review PR #${PUBLISH_PR} at head ${head} (tier high, round ${round}), as the ${seat} of repo-harness-issue-flow. Review.`;
 const seatLaunchPrompt = (seat?: string, head?: string) => `${seatPacket(seat, head)}\nReview launch: 92f69bad-a7d6-4f41-9e02-7d8825f7dbb0`;
 const piLaunchArgv = (head = PUBLISH_HEAD, seat = 'gatekeeper') => ['/bin/zsh', '-lic', 'exec "$@"', '--', 'pi', '--model', 'm', seatLaunchPrompt(seat, head)];
+const packetWriterLine = (family: string) => `\nWriter models from the head branch claims: ["neutral-writer"]. Writer model family: ${family}.`;
 const PI_FOREGROUND_ARGV = ['pi', '', ''];
 
 function seatFixture(texts: readonly string[] | null, options: { agentDir?: string; symlinkCwd?: boolean; seat?: string; head?: string } = {}) {
@@ -1204,7 +1205,7 @@ test('collect reads the actual model from the reviewed turn of a Pi session log 
   const output = JSON.parse(result.stdout);
   expect(output.reviewer_model).toEqual({
     source: 'session_log', actual_model: observed, reported_model: reported, differs: true,
-    notice: expect.stringContaining(observed),
+    notice: expect.stringContaining(observed), model_relation: 'unknown', reported_relation: 'different-family',
   });
   expect(output.reviewer_model.notice).toContain(reported);
   expect(output.reviewer_model.notice).toContain('log wins');
@@ -1509,12 +1510,44 @@ test('publish is idempotent for the same receipt, rejects conflicting verdicts, 
   expect(postCounts(fixture)).toEqual({ claims: 3, reviews: 3, records: 3 });
 });
 
+test.each([
+  ['the same family', 'openai', ['codex/gpt-6.2-sol'], 'same-family', false],
+  ['a different family', 'anthropic', ['codex/gpt-6.2-sol'], 'different-family', true],
+  ['no single log model', 'anthropic', ['codex/gpt-6.2-sol', 'group/deepseek-v4.1-flash'], 'unknown', false],
+  ['an unknown writer family', 'unknown', ['codex/gpt-6.2-sol'], 'unknown', false],
+] as const)('collect derives the model relation from the packet writer and the log model: %s', async (_label, writer, models, relation, meetsMedium) => {
+  const fixture = seatFixture(null);
+  fixture.gh.setScenario(publishScenario({ stateful: true }));
+  mkdirSync(fixture.directory, { recursive: true });
+  const launch = `${seatPacket()}${packetWriterLine(writer)}\nReview launch: 11111111-a7d6-4f41-9e02-7d8825f7dbb0`;
+  const receipt = publishReceipt({
+    reviewer: { harness: 'pi', actual_model: 'gemini-helium-xhigh' }, verdict: 'PASS', model_relation: 'different-family', findings: [],
+  });
+  writeFileSync(join(fixture.directory, 'gk.jsonl'), [
+    JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: launch }] } }),
+    ...models.map((model, index) => JSON.stringify({ type: 'message', message: {
+      role: 'assistant', model, content: [{ type: 'text', text: index === models.length - 1 ? receiptBlock(receipt) : 'Working' }],
+    } })),
+  ].join('\n') + '\n');
+  const result = await runCollect(fixture, undefined, 'gatekeeper', { pr: String(PUBLISH_PR), status: 'done', argv: [...piLaunchArgv().slice(0, -1), launch] });
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expect(JSON.parse(result.stdout).reviewer_model).toMatchObject({ model_relation: relation, reported_relation: 'different-family' });
+  const comments: BoardCommentV1[] = readFileSync(join(fixture.root, 'fake-gh-state.jsonl'), 'utf8').split('\n').filter(Boolean)
+    .map(line => JSON.parse(line) as { kind: string; value: { html_url: string; body: string; author_association: string } })
+    .filter(entry => entry.kind === 'comment')
+    .map(({ value }) => ({ url: value.html_url, created_at: '2026-12-20T00:00:00Z', author_association: value.author_association, body: value.body }));
+  const record = comments.find(comment => comment.body.startsWith('repo-harness acceptance record\n'))!;
+  expect(record.body).toContain(`Model relation: ${relation}`);
+  const read = { state: 'open', head_sha: PUBLISH_HEAD, comments: { truncated: false, comments } } as unknown as BoardPullRequestReadV1;
+  expect(mediumRuleMet(read, parseAcceptanceRecord(record) ?? [])).toBe(meetsMedium);
+});
+
 test('collect posts distinct rows for gatekeeper and gatekeeper-light on the same round and head, stays idempotent per receipt, and meets the dual board merge bar (#4038)', async () => {
   const fixture = seatFixture(null);
   fixture.gh.setScenario(publishScenario({ stateful: true }));
   mkdirSync(fixture.directory, { recursive: true });
-  const gkLaunch = `${seatPacket('gatekeeper', PUBLISH_HEAD, 2)}\nReview launch: 11111111-a7d6-4f41-9e02-7d8825f7dbb0`;
-  const lightLaunch = `${seatPacket('gatekeeper-light', PUBLISH_HEAD, 2)}\nReview launch: 22222222-a7d6-4f41-9e02-7d8825f7dbb0`;
+  const gkLaunch = `${seatPacket('gatekeeper', PUBLISH_HEAD, 2)}${packetWriterLine('anthropic')}\nReview launch: 11111111-a7d6-4f41-9e02-7d8825f7dbb0`;
+  const lightLaunch = `${seatPacket('gatekeeper-light', PUBLISH_HEAD, 2)}${packetWriterLine('anthropic')}\nReview launch: 22222222-a7d6-4f41-9e02-7d8825f7dbb0`;
   const gkPass = publishReceipt({
     round: 2,
     reviewer: { harness: 'pi', actual_model: 'codex/gpt-6.2-sol' },

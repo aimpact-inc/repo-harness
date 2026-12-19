@@ -7,9 +7,11 @@ import { hcStatusClass } from '../../core/board/seats-dispatch/desk';
 import { isReviewSeat, type SeatId } from '../../core/board/seats-settings';
 import { piAgentDir } from '../pi-agent-dir';
 import { osAccountHome } from '../runtime/os-account-home';
-import { isJsonlReviewLaunch, parseReviewPacket, type ReviewPacketBinding } from '../../core/board/acceptance-gate/review';
+import { isJsonlReviewLaunch, parseReviewPacket, parseReviewWriterFamily, type ReviewPacketBinding } from '../../core/board/acceptance-gate/review';
 import { errorMessage } from '../../core/evidence/error-message';
 import { isRecord } from '../../core/evidence/is-record';
+import type { ModelRelation } from '../../core/review/acceptance-receipt';
+import { modelFamily } from '../../core/review/model-family';
 import type { ReviewPublishReceipt, ReviewRecordSeat } from '../../core/review/review-publish';
 import type { InstallProfile } from '../../core/skill-surface/plugin-manifest';
 import { readRecordedInstallProfile } from '../host-config/install-state';
@@ -56,6 +58,10 @@ export interface ReviewerModelEvidence {
   readonly differs: boolean;
   /** Present when differs is true, so the output names both values and says the log won. */
   readonly notice: string | null;
+  /** Relation of the writer family in the launch packet to the log model; the receipt uses it. */
+  readonly model_relation: ModelRelation;
+  /** Relation the reviewer named in its RECEIPT-JSON block. */
+  readonly reported_relation: ModelRelation;
 }
 
 export type ReviewCollectResult = ReviewPublishResult & {
@@ -73,9 +79,13 @@ export interface SeatReceipt {
   readonly reviewer_model: ReviewerModelEvidence;
 }
 
-function packetFor(text: string, pr: number, seat: string): ReviewPacketBinding | null {
+interface CollectPacket extends ReviewPacketBinding {
+  readonly writer_family: string | null;
+}
+
+function packetFor(text: string, pr: number, seat: string): CollectPacket | null {
   const packet = parseReviewPacket(text);
-  return packet?.pr === pr && packet.seat === seat ? packet : null;
+  return packet?.pr === pr && packet.seat === seat ? { ...packet, writer_family: parseReviewWriterFamily(text) } : null;
 }
 
 /**
@@ -194,11 +204,11 @@ function startsUserTurn(message: { role?: unknown; content?: unknown }): boolean
 }
 
 function readSession(path: string, launch: string, pr: number, seat: string): {
-  readonly packet: ReviewPacketBinding | null;
+  readonly packet: CollectPacket | null;
   readonly assistant: readonly AssistantSegment[];
 } | null {
   let bound = false;
-  let packet: ReviewPacketBinding | null = null;
+  let packet: CollectPacket | null = null;
   const assistant: AssistantSegment[] = [];
   let genericTurn: SessionTurn = { models: new Set() };
   const codexTurns = new Map<string, SessionTurn>();
@@ -293,24 +303,31 @@ function modelNotice(actual: string | null, reported: string | null): string {
   return `the reviewer reported ${reportedName}, but the session log names ${logName}; the log wins and the receipt records ${actual === null ? 'null' : JSON.stringify(actual)}`;
 }
 
-/** Put the session log's model into the receipt and record any difference from the reviewer's self-report. */
-function withObservedModel(receipt: ReviewPublishReceipt, observed: string | null): {
+/** Either side unknown gives `unknown`, which never counts as a different-family review. */
+function observedRelation(writerFamily: string | null, observed: string | null): ModelRelation {
+  const reviewerFamily = observed === null ? null : modelFamily(observed);
+  if (writerFamily === null || reviewerFamily === null) return 'unknown';
+  return writerFamily === reviewerFamily ? 'same-family' : 'different-family';
+}
+
+/** Put the session log's model, and its relation to the writer, into the receipt in place of the reviewer's self-report. */
+function withObservedModel(receipt: ReviewPublishReceipt, observed: string | null, writerFamily: string | null): {
   readonly receipt: ReviewPublishReceipt;
   readonly reviewer_model: ReviewerModelEvidence;
 } {
   const reported = receipt.reviewer.actual_model;
   const differs = reported !== observed;
-  const applied = differs
-    ? Object.freeze({ ...receipt, reviewer: Object.freeze({ ...receipt.reviewer, actual_model: observed }) })
-    : receipt;
+  const model_relation = observedRelation(writerFamily, observed);
   return {
-    receipt: applied,
+    receipt: Object.freeze({ ...receipt, model_relation, reviewer: Object.freeze({ ...receipt.reviewer, actual_model: observed }) }),
     reviewer_model: Object.freeze({
       source: 'session_log',
       actual_model: observed,
       reported_model: reported,
       differs,
       notice: differs ? modelNotice(observed, reported) : null,
+      model_relation,
+      reported_relation: receipt.model_relation,
     }),
   };
 }
@@ -353,13 +370,13 @@ function parseAgyReceipt(reply: string, profile: InstallProfile): ReviewPublishR
   return parseReceipt(value, profile);
 }
 
-function agyLaunchBinding(terminal: HcTerminal, pr: number, source: AgyReviewSource): ReviewPacketBinding & { launchId: string } {
+function agyLaunchBinding(terminal: HcTerminal, pr: number, source: AgyReviewSource): CollectPacket & { launchId: string } {
   const binding = terminal.labels[RH_LABEL.agyReview] ?? '';
   const separator = binding.indexOf(' ');
   const launchId = binding.slice(0, separator);
-  const packet = parseReviewPacket(binding.slice(separator + 1));
+  const packet = packetFor(binding.slice(separator + 1), pr, terminal.labels[RH_LABEL.seat] ?? '');
   if (separator < 0 || !source.isLaunchId(launchId) || packet === null
-    || terminal.labels[RH_LABEL.pr] !== String(pr) || packet.seat !== terminal.labels[RH_LABEL.seat] || packet.pr !== pr) {
+    || terminal.labels[RH_LABEL.pr] !== String(pr)) {
     throw invalid('the terminal has no complete agy review launch packet for this PR');
   }
   return { ...packet, launchId };
@@ -404,7 +421,7 @@ function agyReceipt(input: ReviewCollectInput, terminal: HcTerminal, home: strin
   if (receipt.subject_sha !== head) throw invalid(`the receipt names ${receipt.subject_sha}, not the packet head ${head}`);
   if (receipt.round !== launch.round) throw invalid(`receipt round ${receipt.round} differs from packet round ${launch.round}`);
   if (receipt.risk_tier !== launch.tier) throw invalid(`receipt tier ${receipt.risk_tier} differs from packet tier ${launch.tier}`);
-  return withObservedModel(receipt, oneModel(parsed.models));
+  return withObservedModel(receipt, oneModel(parsed.models), launch.writer_family);
 }
 
 function watcherSeatTerminal(address: string, pr: number, repositoryId: number): HcTerminal {
@@ -475,7 +492,7 @@ function jsonlReceipt(terminal: HcTerminal, pr: number, seat: string, realCwd: s
   const head = session.packet.head_sha;
   if (receipt.reviewer.harness === 'agy') throw invalid('an agy review receipt requires an agy review launch');
   if (receipt.subject_sha !== head) throw invalid('the receipt names ' + receipt.subject_sha + ', not the packet head ' + head);
-  return withObservedModel(receipt, oneModel(found.models));
+  return withObservedModel(receipt, oneModel(found.models), session.packet.writer_family);
 }
 
 function requirePacketHead(packet: ReviewPacketBinding, liveHead: string | undefined): void {
