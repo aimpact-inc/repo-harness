@@ -310,6 +310,12 @@ export function BoardPage(props: BoardPageProps) {
   const activeAttention = computed(() =>
     activeBoard() ? evaluateBoardAttention(activeBoard()!) : null,
   );
+  const drawerItem = computed<BoardItemV1 | null>(() => {
+    const b = activeBoard();
+    const p = place();
+    if (!b || !p || p.issue === null) return null;
+    return b.items.find((item) => item.number === p.issue) ?? null;
+  });
   const seatsUnavailable = computed<BoardParentsReason | null>(() => {
     const s = curSeats();
     return s?.state === "unavailable" ? s.reason : null;
@@ -482,6 +488,7 @@ export function BoardPage(props: BoardPageProps) {
                   <TaskDrawer
                     board={activeBoard()!}
                     attention={activeAttention()!}
+                    item={drawerItem()}
                     issue={place()!.issue}
                     order={[]}
                     place={place()!}
@@ -913,6 +920,7 @@ export function BoardPage(props: BoardPageProps) {
                 <TaskDrawer
                   board={b()}
                   attention={att()}
+                  item={drawerItem()}
                   issue={p().issue}
                   order={drawerOrder()}
                   place={p()}
