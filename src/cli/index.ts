@@ -38,6 +38,7 @@ import { buildPublicationCommand } from './commands/publication';
 import { buildAutopilotCommand, buildOwnerCommand } from './commands/autopilot';
 import { buildBoardCommand } from './commands/board';
 import { buildAskCommand } from './commands/board/ask';
+import { buildPageCommand } from './commands/page';
 import { advisorTimerDoctorCheck } from '../effects/board/attention-inbox/advisor-timer';
 import { ADVISOR_TIMER_START_TIMEOUT_MS } from '../effects/board/attention-inbox/advisor-timer-shared';
 import { attentionWatchDoctorCheck } from '../effects/board/attention-inbox/attention-watch';
@@ -585,6 +586,7 @@ export function buildProgram(): Command {
     peerRuntimeNotify,
   ));
   program.addCommand(buildAskCommand());
+  program.addCommand(buildPageCommand());
   program.addCommand(buildFleetCommand());
   program.addCommand(buildBotsCommand());
   program.addCommand(pluginCommand(buildOperatorCommand(), 'operator'));
