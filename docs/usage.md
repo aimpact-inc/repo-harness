@@ -231,6 +231,20 @@ The board reads the sub-issues, pull requests, plan block and hc seat terminals
 of one parent issue. It does not claim work or create an Engineer binding.
 Completion and cleanup helpers remain for existing records.
 
+### Worker questions
+
+```bash
+rh ask "Ship with the guard?" --boundary ordinary --choice yes=Yes --choice no=No --issue 4353
+```
+
+`rh ask` records an open question, mails the orchestrator on the fixed
+orchestrator thread, and tells the worker to end its turn. `--boundary` is
+required: use `ordinary` for choices inside the issue boundary, or `i1`, `i2`,
+`wider_scope`, `release` or `deployment` for owner-only questions. The owner
+answers in the worker pane; a card answer accepts only an `ordinary` choice and
+refuses other questions with `ask_card_out_of_scope`. Open questions live under
+`~/.repo-harness/board/` and survive mailbox cleanup and restart.
+
 Use [repo-harness](../SKILL.md) for scope and worker ownership,
 [repo-harness-product](../assets/skills/repo-harness-product/SKILL.md) for requested
 PRD or Goal work, [repo-harness-issue-flow](../assets/skills/repo-harness-issue-flow/SKILL.md)

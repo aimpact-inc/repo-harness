@@ -66,7 +66,6 @@ export interface AskQuestionV1 {
   readonly kind: typeof ASK_QUESTION_KIND;
   readonly question_id: string;
   readonly repository_id: string;
-  readonly thread_id: string;
   readonly issue: number | null;
   readonly question: string;
   readonly boundary: QuestionBoundaryV1;
@@ -74,6 +73,7 @@ export interface AskQuestionV1 {
   readonly state: AskQuestionState;
   readonly created_at: string;
   readonly answer: AskQuestionAnswerV1 | null;
+  readonly void_refusal: string | null;
   readonly layers: AskQuestionLayersV1;
 }
 
@@ -89,7 +89,6 @@ export interface QuestionCardV1 {
   readonly component: typeof QUESTION_CARD_COMPONENT;
   readonly question_id: string;
   readonly repository_id: string;
-  readonly thread_id: string;
   readonly issue: number | null;
   readonly question: string;
   readonly boundary: QuestionBoundaryV1;
@@ -102,7 +101,6 @@ export interface QuestionCardV1 {
 export interface CreateAskQuestionInputV1 {
   readonly question_id: string;
   readonly repository_id: string;
-  readonly thread_id: string;
   readonly issue: number | null;
   readonly question: string;
   readonly boundary: QuestionBoundaryV1;
@@ -152,7 +150,6 @@ function assertChoiceLimit(choices: readonly QuestionChoiceV1[]): void {
 export function createAskQuestion(input: CreateAskQuestionInputV1): AskQuestionV1 {
   const questionId = requireIdentifier(input.question_id, 'question_id');
   const repositoryId = requireText(input.repository_id, 'repository_id');
-  const threadId = requireText(input.thread_id, 'thread_id');
   const question = requireText(input.question, 'question');
   if (!isQuestionBoundary(input.boundary)) throw new AskQuestionError('ask_question_invalid', 'boundary is not recognized');
   if (input.issue !== null && (!Number.isSafeInteger(input.issue) || input.issue < 1)) {
@@ -164,7 +161,6 @@ export function createAskQuestion(input: CreateAskQuestionInputV1): AskQuestionV
     kind: ASK_QUESTION_KIND,
     question_id: questionId,
     repository_id: repositoryId,
-    thread_id: threadId,
     issue: input.issue,
     question,
     boundary: input.boundary,
@@ -172,6 +168,7 @@ export function createAskQuestion(input: CreateAskQuestionInputV1): AskQuestionV
     state: 'open',
     created_at: requireText(input.created_at, 'created_at'),
     answer: null,
+    void_refusal: null,
     layers: Object.freeze({
       message: Object.freeze({ message_id: askQuestionMessageId(questionId), state: 'queued' }),
       wake: Object.freeze({ wake_id: askQuestionWakeId(questionId), state: 'pending' }),
@@ -194,7 +191,6 @@ export function questionCard(question: AskQuestionV1): QuestionCardV1 {
     component: QUESTION_CARD_COMPONENT,
     question_id: question.question_id,
     repository_id: question.repository_id,
-    thread_id: question.thread_id,
     issue: question.issue,
     question: question.question,
     boundary: question.boundary,
@@ -337,7 +333,7 @@ export function planAskQuestionRecovery(
     kind: action.kind,
     state: action.state,
   }));
-  if (question.state === 'answered' && !actions.some(action => action.kind === 'void_request')) {
+  if (question.state === 'answered' && question.void_refusal === null && !actions.some(action => action.kind === 'void_request')) {
     actions.push({ action_id: askQuestionVoidActionId(question.question_id), kind: 'void_request', state: 'pending' });
   }
 
@@ -393,7 +389,7 @@ export function planAskQuestionRecovery(
   }
 
   const voidAction = findAction('void_request');
-  if (voidAction !== undefined && answered) {
+  if (voidAction !== undefined && answered && question.void_refusal === null) {
     if (knownAbsent || (knownObserved && (messageState === 'superseded' || messageState === 'processed'))) {
       setAction(voidAction, 'completed');
     } else if (knownObserved || (messageStatus === 'unknown' && observation.action_evidence[voidAction.action_id]?.result === 'not_run')) {

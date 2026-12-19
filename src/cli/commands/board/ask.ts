@@ -28,7 +28,6 @@ interface AskOptions {
   readonly choice?: readonly QuestionChoiceV1[];
   readonly boundary?: QuestionBoundaryV1;
   readonly issue?: string;
-  readonly thread?: string;
   readonly repository?: string;
   readonly json?: boolean;
 }
@@ -81,7 +80,6 @@ export function buildAskCommand(deps: AskCommandDeps = {}): Command {
     .option('--choice <id=label>', 'card choice; repeat for more choices', (value: string, previous: QuestionChoiceV1[]) => [...previous, parseChoice(value)], [])
     .option('--boundary <kind>', `required; one of: ${BOUNDARY_VALUES}`, parseBoundary)
     .option('--issue <number>', 'issue number for the question', parseIssue)
-    .option('--thread <thread_id>', 'orchestrator mailbox thread (default issue:<issue>)')
     .option('--repository <repository_id>', 'repository id (default REPO_HARNESS_SEAT_REPOSITORY)')
     .option('--json', 'Print the question and card as JSON')
     .action((questionText: string, options: AskOptions) => {
@@ -93,10 +91,6 @@ export function buildAskCommand(deps: AskCommandDeps = {}): Command {
         if (repositoryId === undefined || repositoryId.trim() === '') {
           throw new AskQuestionError('ask_question_invalid', 'repository id is missing; set REPO_HARNESS_SEAT_REPOSITORY or pass --repository');
         }
-        const threadId = options.thread ?? (options.issue === undefined ? undefined : `issue:${options.issue}`);
-        if (threadId === undefined || threadId.trim() === '') {
-          throw new AskQuestionError('ask_question_invalid', 'orchestrator thread is missing; pass --thread or --issue');
-        }
         const mailbox = deps.mailbox ?? mailboxClientAskQuestionPort(env);
         const open = deps.openQuestion ?? openAskQuestion;
         const question = open({
@@ -105,7 +99,6 @@ export function buildAskCommand(deps: AskCommandDeps = {}): Command {
           choices: options.choice ?? [],
           issue: options.issue === undefined ? null : Number(options.issue),
           repository_id: repositoryId,
-          thread_id: threadId,
           env,
           mailbox,
         });
