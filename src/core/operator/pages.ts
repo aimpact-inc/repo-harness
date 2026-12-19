@@ -27,11 +27,14 @@ export type PageErrorCode =
   | 'page_not_found'
   | 'page_store_invalid'
   | 'page_store_unsafe'
+  | 'page_store_not_primary'
+  | 'page_store_write_denied'
   | 'page_publish_invalid'
   | 'page_publish_foreign'
   | 'page_publish_branch_exists'
   | 'page_publish_owner_missing'
   | 'page_publish_failed'
+  | 'page_publish_base_missing'
   | 'page_repo_missing';
 
 export class PageError extends Error {
@@ -41,11 +44,11 @@ export class PageError extends Error {
   }
 }
 
-const PAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+const PAGE_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/u;
 
 export function parsePageName(value: string): string {
   if (!PAGE_NAME.test(value) || value.includes('..')) {
-    throw new PageError('page_name_invalid', 'page name must be one safe path segment: letters, digits, dot, dash or underscore');
+    throw new PageError('page_name_invalid', 'page name must be one safe lower-case path segment: letters, digits, dot, dash or underscore');
   }
   return value;
 }

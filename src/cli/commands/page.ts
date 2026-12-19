@@ -41,6 +41,7 @@ interface ListOptions {
 interface PublishOptions {
   readonly version?: number;
   readonly branch?: string;
+  readonly base?: string;
   readonly owner?: string;
   readonly json?: boolean;
 }
@@ -51,9 +52,7 @@ function parseVersion(value: string): number {
 }
 
 function resolveRepoRoot(cwd: string): string {
-  const top = gitToplevel(cwd);
-  if (top === null) throw new PageError('page_repo_missing', 'not inside a Git worktree');
-  return realpathSync(top);
+  return realpathSync(gitToplevel(cwd) ?? cwd);
 }
 
 function readHtmlFile(path: string, cwd: string, readFile: (path: string) => string): string {
@@ -121,7 +120,7 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
 
   page
     .command('save')
-    .description('Store one new page version in .repo-harness/artifacts/')
+    .description('Store one new page version in .repo-harness/artifacts/ in the primary checkout')
     .argument('<name>', 'page name (one safe path segment)')
     .option('--file <path>', 'HTML file to store, or - for stdin', '-')
     .option('--title <title>', 'page title (defaults to the page name)')
@@ -176,6 +175,7 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .argument('<name>', 'page name')
     .option('--version <number>', 'page version (defaults to the latest)', parseVersion)
     .option('--branch <branch>', 'new local branch name (defaults to artifacts/<name>-v<version>)')
+    .option('--base <ref>', 'base commit (defaults to refs/remotes/origin/HEAD)')
     .option('--owner <node-id>', 'architecture node that owns docs/artifacts/**')
     .option('--json', 'Print the published commit as JSON')
     .action((name: string, options: PublishOptions) => {
@@ -185,6 +185,7 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
           name,
           ...(options.version === undefined ? {} : { version: options.version }),
           ...(options.branch === undefined ? {} : { branch: options.branch }),
+          ...(options.base === undefined ? {} : { base: options.base }),
           ...(options.owner === undefined ? {} : { owner: options.owner }),
         });
         if (options.json === true) writeJson(stdout, result);

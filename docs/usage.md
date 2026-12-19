@@ -245,6 +245,24 @@ answers in the worker pane; a card answer accepts only an `ordinary` choice and
 refuses other questions with `ask_card_out_of_scope`. Open questions live under
 `~/.repo-harness/board/` and survive mailbox cleanup and restart.
 
+### Pages
+
+```bash
+rh page save <name> --file <path> [--title <title>] [--json]
+rh page list [--json]
+rh page show <name> [--version <number>] [--json]
+rh page publish <name> [--version <number>] [--branch <name>] [--base <ref>] [--json]
+```
+
+`rh page save` stores one version in `.repo-harness/artifacts/` in the primary
+checkout, not in a linked task worktree, so removing the worktree keeps the
+page. Each version is one HTML file in a CSP shell with `script-src 'none'`,
+so a page runs no script. A version is at most 512 KiB. A page keeps at most
+50 versions and then refuses the next version without deleting or overwriting
+any file. `rh page publish` prepares a local branch and commit for
+`docs/artifacts/` on `refs/remotes/origin/HEAD` or `--base <ref>`, registers
+`docs/artifacts/**` path ownership, and does not push or open a pull request.
+
 Use [repo-harness](../SKILL.md) for scope and worker ownership,
 [repo-harness-product](../assets/skills/repo-harness-product/SKILL.md) for requested
 PRD or Goal work, [repo-harness-issue-flow](../assets/skills/repo-harness-issue-flow/SKILL.md)

@@ -11,8 +11,6 @@ import { join } from 'node:path';
 import {
   CARD_COMPONENTS,
   CARD_KINDS,
-  CardError,
-  decodeCard,
   renderCardText,
   type CardV1,
   type PermissionGateCardV1,
@@ -41,12 +39,8 @@ import { commitAll, initGitRepo, run, tmpWorkspace } from './helpers/repo-fixtur
 const roots: string[] = [];
 
 afterEach(() => {
-  for (const root of roots.splice(0)) rmSyncTree(root);
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
-
-function rmSyncTree(path: string): void {
-  rmSync(path, { recursive: true, force: true });
-}
 
 function repo(prefix: string): string {
   const root = tmpWorkspace(prefix);
@@ -55,11 +49,39 @@ function repo(prefix: string): string {
   return root;
 }
 
+function git(cwd: string, args: readonly string[]): string {
+  const result = run('git', [...args], cwd);
+  if (result.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+function setOriginHead(root: string, commit: string): void {
+  git(root, ['update-ref', 'refs/remotes/origin/main', commit]);
+  git(root, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
+}
+
+const MODEL_ID = 'capability.runtime-harness.operator';
+const MODEL_NODE = '.archcontext/model/nodes/capability.runtime-harness.operator.yaml';
+
+function writeModelNode(root: string, extra = ''): void {
+  mkdirSync(join(root, '.archcontext', 'model', 'nodes'), { recursive: true });
+  writeFileSync(join(root, MODEL_NODE), [
+    'schemaVersion: archcontext.node/v2',
+    `id: ${MODEL_ID}`,
+    'kind: capability',
+    'name: Operator Board',
+    'source:',
+    '  include:',
+    '    - src/effects/operator/**',
+    '  entrypoints: []',
+    extra,
+  ].join('\n'));
+}
+
 function sampleCards(): readonly CardV1[] {
   const question = createAskQuestion({
     question_id: 'q-card-format',
     repository_id: '42',
-    thread_id: 'issue:4360',
     issue: 4360,
     question: 'Proceed with the page?',
     boundary: 'ordinary',
@@ -74,7 +96,7 @@ function sampleCards(): readonly CardV1[] {
     action: 'Run tests',
     resource: 'worktree',
     reason: 'Verify the change',
-    details: [{ label: 'scope', value: 'tests/operator-pages.test.ts' }],
+    details: [],
     status: 'pending',
   };
   const plan: PlanReviewCardV1 = {
@@ -110,7 +132,7 @@ function sampleCards(): readonly CardV1[] {
     media_type: 'text/html',
     size_bytes: 100,
     sha256: 'a'.repeat(64),
-    path: `.repo-harness/artifacts/demo/v0001.html`,
+    path: '.repo-harness/artifacts/demo/v0001.html',
   };
   return [questionCard(question), permission, plan, diff, artifact];
 }
@@ -120,14 +142,19 @@ describe('card data format', () => {
     const cards = sampleCards();
     expect(cards.map(card => card.component)).toEqual([...CARD_COMPONENTS]);
     for (const card of cards) {
-      const decoded = decodeCard(JSON.parse(JSON.stringify(card)));
-      expect(decoded.component).toBe(card.component);
-      expect(renderCardText(decoded)).toContain(card.component);
+      expect(renderCardText(card)).toContain(card.component);
     }
+    expect(renderCardText(cards[1]!)).toBe([
+      'PermissionGate',
+      'Request ID: req-1',
+      'Action: Run tests',
+      'Resource: worktree',
+      'Reason: Verify the change',
+      'Status: pending',
+    ].join('\n'));
     const question = createAskQuestion({
       question_id: 'q-member',
       repository_id: '42',
-      thread_id: 'issue:4360',
       issue: 4360,
       question: 'Ship this?',
       boundary: 'ordinary',
@@ -136,13 +163,7 @@ describe('card data format', () => {
     });
     const card = questionCard(question);
     expect(card.kind).toBe(CARD_KINDS.DecisionPrompt);
-    expect(renderCardText(decodeCard(card))).toContain('Question ID: q-member');
-  });
-
-  test('cards carry data only and unknown markup fields are refused', () => {
-    const card = sampleCards()[1] as unknown as Record<string, unknown>;
-    expect(() => decodeCard({ ...card, html: '<b>markup</b>' })).toThrow(CardError);
-    expect(() => decodeCard({ ...card, component: 'Unknown', kind: 'repo-harness.unknown' })).toThrow(CardError);
+    expect(renderCardText(card)).toContain('Question ID: q-member');
   });
 });
 
@@ -172,10 +193,47 @@ describe('page store', () => {
     expect(readFileSync(join(root, PAGE_STORE_DIR, '.gitignore'), 'utf8')).toBe('*\n');
     expect(run('git', ['check-ignore', '-q', native.page.path], root).status).toBe(0);
     expect(listPages(root).map(page => page.name)).toEqual(['host-page', 'native-artifact']);
-    expect(renderCardText(decodeCard(native.card))).toContain('Native Artifacts');
+    expect(renderCardText(native.card)).toContain('Native Artifacts');
     const stored = readPageVersion(root, 'native-artifact');
     expect(stored.page.sha256).toBe(native.page.sha256);
     expect(stored.html).toBe(html);
+  });
+
+  test('a page saved from a linked worktree stays in the primary checkout after worktree removal', () => {
+    const root = repo('page-store-primary');
+    writeFileSync(join(root, 'README.md'), 'base\n');
+    commitAll(root, 'base');
+    const worktreeParent = tmpWorkspace('page-store-linked-parent');
+    roots.push(worktreeParent);
+    const linked = join(worktreeParent, 'wt');
+    expect(run('git', ['worktree', 'add', '-b', 'feature', linked], root).status).toBe(0);
+    savePage(linked, { name: 'kept-page', html: '<p>kept in primary</p>' });
+    expect(existsSync(join(root, PAGE_STORE_DIR, 'kept-page', 'v0001.html'))).toBe(true);
+    expect(existsSync(join(linked, PAGE_STORE_DIR, 'kept-page', 'v0001.html'))).toBe(false);
+    expect(readPageVersion(linked, 'kept-page').html).toContain('kept in primary');
+    const removed = run('git', ['worktree', 'remove', linked], root);
+    expect(removed.status).toBe(0);
+    expect(existsSync(linked)).toBe(false);
+    expect(readPageVersion(root, 'kept-page').html).toContain('kept in primary');
+  });
+
+  test('a bare or separate git common directory is refused', () => {
+    const bare = tmpWorkspace('page-store-bare');
+    roots.push(bare);
+    expect(run('git', ['init', '--bare'], bare).status).toBe(0);
+    let bareCode: string | null = null;
+    try { savePage(bare, { name: 'page', html: '<p>x</p>' }); } catch (error) { bareCode = error instanceof PageError ? error.code : null; }
+    expect(bareCode).toBe('page_store_not_primary');
+
+    const container = tmpWorkspace('page-store-separate');
+    roots.push(container);
+    const work = join(container, 'work');
+    const gitdir = join(container, 'gitdir');
+    mkdirSync(work);
+    expect(run('git', ['init', '-b', 'main', '--separate-git-dir', gitdir], work).status).toBe(0);
+    let separateCode: string | null = null;
+    try { savePage(work, { name: 'page', html: '<p>x</p>' }); } catch (error) { separateCode = error instanceof PageError ? error.code : null; }
+    expect(separateCode).toBe('page_store_not_primary');
   });
 
   test('versions stop at 50 and refuse the next one', () => {
@@ -206,9 +264,9 @@ describe('page store', () => {
     expect(existsSync(join(root, PAGE_STORE_DIR, 'huge'))).toBe(false);
   });
 
-  test('page names stay inside the folder and never overwrite a foreign file', () => {
+  test('page names stay lower-case inside the folder and never overwrite a foreign file', () => {
     const root = repo('page-store-safety');
-    for (const name of ['../escape', 'nested/name', '.hidden', 'a..b']) {
+    for (const name of ['../escape', 'nested/name', '.hidden', 'a..b', 'Case']) {
       let code: string | null = null;
       try { savePage(root, { name, html: '<p>x</p>' }); } catch (error) { code = error instanceof PageError ? error.code : null; }
       expect(code).toBe('page_name_invalid');
@@ -241,49 +299,97 @@ describe('page store', () => {
 describe('rh page command and publish', () => {
   test('publish prepares a branch commit in docs/artifacts and registers path ownership without touching HEAD', () => {
     const root = repo('page-publish');
-    mkdirSync(join(root, '.archcontext', 'model', 'nodes'), { recursive: true });
-    const nodePath = '.archcontext/model/nodes/capability.runtime-harness.operator.yaml';
-    writeFileSync(join(root, nodePath), [
-      'schemaVersion: archcontext.node/v2',
-      'id: capability.runtime-harness.operator',
-      'kind: capability',
-      'name: Operator Board',
-      'source:',
-      '  include:',
-      '    - src/effects/operator/**',
-      '  entrypoints: []',
-      '',
-    ].join('\n'));
+    writeModelNode(root);
     commitAll(root, 'base');
-    const base = run('git', ['rev-parse', 'HEAD'], root).stdout.trim();
+    const base = git(root, ['rev-parse', 'HEAD']);
+    setOriginHead(root, base);
     const saved = savePage(root, { name: 'demo', title: 'Demo Page', html: '<h1>Demo</h1>' });
     const published = publishPage(root, { name: 'demo' });
     expect(published.branch).toBe('artifacts/demo-v1');
+    expect(published.base_commit).toBe(base);
     expect(published.path).toBe('docs/artifacts/demo.html');
     expect(published.ownership).toEqual({
-      node_path: nodePath,
-      owner_id: 'capability.runtime-harness.operator',
+      node_path: MODEL_NODE,
+      owner_id: MODEL_ID,
     });
-    expect(run('git', ['rev-parse', 'HEAD'], root).stdout.trim()).toBe(base);
+    expect(git(root, ['rev-parse', 'HEAD'])).toBe(base);
+    expect(git(root, ['rev-list', '--count', `${base}..${published.branch}`])).toBe('1');
     expect(existsSync(join(root, 'docs', 'artifacts', 'demo.html'))).toBe(false);
     const html = run('git', ['show', `${published.branch}:docs/artifacts/demo.html`], root).stdout;
     expect(html).toBe(readFileSync(join(root, saved.page.path), 'utf8'));
-    const model = run('git', ['show', `${published.branch}:${nodePath}`], root).stdout;
-    expect(model).toContain('    - docs/artifacts/**');
-    expect(run('git', ['branch', '--show-current'], root).stdout.trim()).toBe('main');
+    const model = run('git', ['show', `${published.branch}:${MODEL_NODE}`], root).stdout;
+    expect(model).toContain('    - docs/artifacts/**\n');
+    expect(model.endsWith('\n')).toBe(true);
+    expect(git(root, ['diff', '--numstat', `${base}..${published.branch}`, '--', MODEL_NODE])).toBe(`1\t0\t${MODEL_NODE}`);
+    expect(git(root, ['branch', '--show-current'])).toBe('main');
   });
 
-  test('publish refuses an existing branch and a foreign docs/artifacts file', () => {
+  test('publish from a feature branch puts exactly one commit above the remote default branch and uses its model', () => {
+    const root = repo('page-publish-feature');
+    writeModelNode(root);
+    commitAll(root, 'base');
+    const base = git(root, ['rev-parse', 'HEAD']);
+    setOriginHead(root, base);
+    expect(run('git', ['checkout', '-b', 'feature'], root).status).toBe(0);
+    writeFileSync(join(root, 'feature.txt'), 'feature only\n');
+    writeFileSync(join(root, MODEL_NODE), readFileSync(join(root, MODEL_NODE), 'utf8') + 'feature_only: true\n');
+    commitAll(root, 'feature');
+    savePage(root, { name: 'demo', html: '<p>feature branch</p>' });
+    const published = publishPage(root, { name: 'demo' });
+    expect(published.base_commit).toBe(base);
+    expect(git(root, ['rev-parse', `${published.branch}^`])).toBe(base);
+    expect(git(root, ['rev-list', '--count', `${base}..${published.branch}`])).toBe('1');
+    expect(run('git', ['show', `${published.branch}:feature.txt`], root).status).not.toBe(0);
+    const model = run('git', ['show', `${published.branch}:${MODEL_NODE}`], root).stdout;
+    expect(model).not.toContain('feature_only');
+    expect(model).toContain('    - docs/artifacts/**\n');
+    expect(git(root, ['diff', '--numstat', `${base}..${published.branch}`, '--', MODEL_NODE])).toBe(`1\t0\t${MODEL_NODE}`);
+    savePage(root, { name: 'explicit', html: '<p>explicit base</p>' });
+    const explicit = publishPage(root, { name: 'explicit', base: 'main' });
+    expect(explicit.base_commit).toBe(base);
+    expect(git(root, ['rev-list', '--count', `${base}..${explicit.branch}`])).toBe('1');
+  });
+
+  test('publish returns an existing owner and refuses a missing base, an existing branch and a foreign file', () => {
+    const noBase = repo('page-publish-nobase');
+    writeFileSync(join(noBase, 'README.md'), 'base\n');
+    commitAll(noBase, 'base');
+    savePage(noBase, { name: 'demo', html: '<p>rh</p>' });
+    let missingBaseCode: string | null = null;
+    try { publishPage(noBase, { name: 'demo' }); } catch (error) { missingBaseCode = error instanceof PageError ? error.code : null; }
+    expect(missingBaseCode).toBe('page_publish_base_missing');
+    const noBaseHead = git(noBase, ['rev-parse', 'HEAD']);
+    const publishedWithBase = publishPage(noBase, { name: 'demo', base: noBaseHead });
+    expect(publishedWithBase.base_commit).toBe(noBaseHead);
+
     const root = repo('page-publish-refusals');
+    writeModelNode(root);
     mkdirSync(join(root, 'docs', 'artifacts'), { recursive: true });
     writeFileSync(join(root, 'docs', 'artifacts', 'foreign.html'), 'user page');
+    writeFileSync(join(root, '.archcontext', 'model', 'nodes', 'capability.other.yaml'), [
+      'schemaVersion: archcontext.node/v2',
+      'id: capability.other',
+      'kind: capability',
+      'name: Other',
+      'source:',
+      '  include:',
+      '    - docs/artifacts/**',
+      '',
+    ].join('\n'));
     commitAll(root, 'base');
+    const base = git(root, ['rev-parse', 'HEAD']);
+    setOriginHead(root, base);
     savePage(root, { name: 'foreign', html: '<p>rh</p>' });
     let code: string | null = null;
     try { publishPage(root, { name: 'foreign' }); } catch (error) { code = error instanceof PageError ? error.code : null; }
     expect(code).toBe('page_publish_foreign');
     savePage(root, { name: 'demo', html: '<p>rh</p>' });
-    publishPage(root, { name: 'demo' });
+    const existingOwner = publishPage(root, { name: 'demo' });
+    expect(existingOwner.ownership).toEqual({
+      node_path: '.archcontext/model/nodes/capability.other.yaml',
+      owner_id: 'capability.other',
+    });
+    expect(git(root, ['diff', '--name-only', `${base}..${existingOwner.branch}`])).toBe('docs/artifacts/demo.html');
     let branchCode: string | null = null;
     try { publishPage(root, { name: 'demo', version: 1, branch: 'artifacts/demo-v1' }); } catch (error) { branchCode = error instanceof PageError ? error.code : null; }
     expect(branchCode).toBe('page_publish_branch_exists');

@@ -11,13 +11,14 @@ import {
   realpathSync,
   rmSync,
   unlinkSync,
-  writeSync,
+  writeFileSync,
   type Stats,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { isPathInside } from '../path-containment';
 import { ensureSelfIgnoringDirectory } from '../self-ignoring-directory';
+import { resolveGitCommonDirectory } from '../git/common-directory';
 import { gitExecFileSync } from '../git/runner';
 import type { ArtifactCardV1 } from '../../core/board/cards';
 import {
@@ -59,6 +60,7 @@ export interface PublishPageInputV1 {
   readonly version?: number;
   readonly branch?: string;
   readonly owner?: string;
+  readonly base?: string;
 }
 
 export interface PublishedPageV1 {
@@ -87,6 +89,41 @@ function lstatOrNull(path: string): Stats | null {
   }
 }
 
+function writeFailure(error: unknown, label: string): PageError {
+  if (error instanceof PageError) return error;
+  const code = (error as NodeJS.ErrnoException).code;
+  const detail = error instanceof Error ? error.message : String(error);
+  if (code === 'EACCES' || code === 'EPERM' || code === 'EROFS') {
+    return new PageError('page_store_write_denied', `${label}: the host refused the write (${detail})`);
+  }
+  return new PageError('page_store_invalid', `${label}: ${detail}`);
+}
+
+function primaryCheckout(repoRoot: string): string {
+  let commonDir: string;
+  try {
+    commonDir = resolveGitCommonDirectory(repoRoot);
+  } catch (error) {
+    throw new PageError('page_repo_missing', `page store requires a Git worktree: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (basename(commonDir) !== '.git') {
+    throw new PageError('page_store_not_primary', 'page store requires a primary checkout; bare repositories and separate git directories are refused');
+  }
+  const primary = realpathSync(dirname(commonDir));
+  let top: string;
+  let primaryCommon: string;
+  try {
+    top = realpathSync(gitText(primary, ['rev-parse', '--show-toplevel']));
+    primaryCommon = resolveGitCommonDirectory(primary);
+  } catch {
+    throw new PageError('page_store_not_primary', 'page store requires a primary checkout; the parent of the git common directory is not a worktree');
+  }
+  if (top !== primary || primaryCommon !== commonDir) {
+    throw new PageError('page_store_not_primary', 'page store requires a primary checkout; the parent of the git common directory is not the primary worktree');
+  }
+  return primary;
+}
+
 function requireDirectory(path: string, label: string): void {
   const stat = lstatOrNull(path);
   if (stat === null) return;
@@ -95,7 +132,7 @@ function requireDirectory(path: string, label: string): void {
 }
 
 function resolveStoreRootReadOnly(repoRoot: string): StoreLocation | null {
-  const repo = realpathSync(repoRoot);
+  const repo = primaryCheckout(repoRoot);
   const harness = join(repo, '.repo-harness');
   if (lstatOrNull(harness) === null) return null;
   requireDirectory(harness, '.repo-harness');
@@ -110,11 +147,13 @@ function resolveStoreRootReadOnly(repoRoot: string): StoreLocation | null {
 }
 
 function ensureStoreRoot(repoRoot: string): StoreLocation {
-  const repo = realpathSync(repoRoot);
+  const repo = primaryCheckout(repoRoot);
   const harness = join(repo, '.repo-harness');
   const harnessStat = lstatOrNull(harness);
-  if (harnessStat === null) mkdirSync(harness, { mode: 0o700 });
-  else requireDirectory(harness, '.repo-harness');
+  if (harnessStat === null) {
+    try { mkdirSync(harness, { mode: 0o700 }); }
+    catch (error) { throw writeFailure(error, 'cannot create .repo-harness in the primary checkout'); }
+  } else requireDirectory(harness, '.repo-harness');
   const artifacts = join(harness, 'artifacts');
   const artifactsStat = lstatOrNull(artifacts);
   if (artifactsStat !== null) requireDirectory(artifacts, '.repo-harness/artifacts');
@@ -122,7 +161,7 @@ function ensureStoreRoot(repoRoot: string): StoreLocation {
     try {
       ensureSelfIgnoringDirectory(artifacts);
     } catch (error) {
-      throw new PageError('page_store_unsafe', error instanceof Error ? error.message : String(error));
+      throw writeFailure(error, 'cannot create .repo-harness/artifacts in the primary checkout');
     }
   }
   requireDirectory(artifacts, '.repo-harness/artifacts');
@@ -149,8 +188,10 @@ function pageDirectoryReadOnly(store: StoreLocation, name: string): string | nul
 function ensurePageDirectory(store: StoreLocation, name: string): string {
   const directory = join(store.artifacts, name);
   const stat = lstatOrNull(directory);
-  if (stat === null) mkdirSync(directory, { mode: 0o700 });
-  else {
+  if (stat === null) {
+    try { mkdirSync(directory, { mode: 0o700 }); }
+    catch (error) { throw writeFailure(error, `cannot create page directory ${name} in the primary checkout`); }
+  } else {
     if (stat.isSymbolicLink()) throw new PageError('page_store_unsafe', `page directory ${name} is a symbolic link`);
     if (!stat.isDirectory()) throw new PageError('page_store_unsafe', `page directory ${name} is not a directory`);
   }
@@ -184,7 +225,7 @@ function writeExclusive(path: string, bytes: Uint8Array): void {
   try {
     fd = openSync(path, 'wx', 0o600);
     created = true;
-    writeSync(fd, bytes);
+    writeFileSync(fd, bytes);
     fsyncSync(fd);
     closeSync(fd);
     fd = undefined;
@@ -195,7 +236,7 @@ function writeExclusive(path: string, bytes: Uint8Array): void {
       throw new PageError('page_store_invalid', 'target page file already exists; rh page never overwrites a file it did not write');
     }
     if (error instanceof PageError) throw error;
-    throw new PageError('page_store_invalid', error instanceof Error ? error.message : String(error));
+    throw writeFailure(error, 'cannot write a page version');
   }
 }
 
@@ -361,6 +402,18 @@ function gitText(repoRoot: string, args: readonly string[], env?: NodeJS.Process
   }
 }
 
+function gitBlobText(repoRoot: string, args: readonly string[], env?: NodeJS.ProcessEnv): string {
+  try {
+    return gitExecFileSync(['-C', repoRoot, ...args], {
+      encoding: 'utf8',
+      ...(env === undefined ? {} : { env }),
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new PageError('page_publish_failed', `git ${args[0] ?? ''} failed: ${detail}`);
+  }
+}
+
 function gitBlobSync(repoRoot: string, content: string | Buffer): string {
   try {
     const output = gitExecFileSync(['-C', repoRoot, 'hash-object', '-w', '--stdin'], {
@@ -373,91 +426,111 @@ function gitBlobSync(repoRoot: string, content: string | Buffer): string {
   }
 }
 
-interface ModelNode {
-  readonly path: string;
-  readonly id: string;
-  readonly content: string;
-  readonly includes: readonly string[];
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function parseSourceInclude(content: string): { lines: string[]; includeIndex: number; indent: number; patterns: string[]; lastItemIndex: number } | null {
-  const lines = content.replace(/\r\n/g, '\n').split('\n');
+interface OwnershipNode {
+  readonly path: string;
+  readonly content: string;
+  readonly doc: Record<string, unknown>;
+  readonly id: string;
+  readonly source: Record<string, unknown> | null;
+  readonly include: readonly string[];
+}
+
+function parseOwnershipNode(path: string, content: string): OwnershipNode {
+  let raw: unknown;
+  try {
+    raw = Bun.YAML.parse(content);
+  } catch (error) {
+    throw new PageError('page_publish_invalid', `ownership node ${path} is not valid YAML: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  if (!isRecord(raw)) throw new PageError('page_publish_invalid', `ownership node ${path} is not a YAML mapping`);
+  const id = typeof raw.id === 'string' ? raw.id : '';
+  let source: Record<string, unknown> | null = null;
+  let include: string[] = [];
+  if (raw.source !== undefined) {
+    if (!isRecord(raw.source)) throw new PageError('page_publish_invalid', `ownership node ${path} source is not a mapping`);
+    source = raw.source;
+    if (source.include !== undefined) {
+      if (!Array.isArray(source.include) || source.include.some(item => typeof item !== 'string')) {
+        throw new PageError('page_publish_invalid', `ownership node ${path} source.include is not a string list`);
+      }
+      include = source.include as string[];
+    }
+  }
+  return { path, content, doc: raw, id, source, include };
+}
+
+function insertIncludeLine(node: OwnershipNode, pattern: string): string {
+  const newline = node.content.includes('\r\n') ? '\r\n' : '\n';
+  const lines = node.content.replace(/\r\n/g, '\n').split('\n');
   const sourceIndex = lines.findIndex(line => /^source:\s*$/u.test(line));
-  if (sourceIndex === -1) return null;
+  if (sourceIndex < 0) throw new PageError('page_publish_invalid', `ownership node ${node.path} has no block source mapping`);
   let includeIndex = -1;
   let includeIndent = 0;
   for (let index = sourceIndex + 1; index < lines.length; index++) {
     const line = lines[index]!;
     if (line.trim() !== '' && !/^\s/u.test(line)) break;
-    const match = /^(\s*)include:\s*(.*)$/u.exec(line);
+    const match = /^(\s*)include:\s*$/u.exec(line);
     if (match !== null) {
-      if (match[2]!.trim() !== '') return null;
       includeIndex = index;
       includeIndent = match[1]!.length;
       break;
     }
   }
-  if (includeIndex === -1) return null;
-  const patterns: string[] = [];
-  let itemIndent = includeIndent + 2;
-  let lastItemIndex = includeIndex;
+  if (includeIndex === -1) throw new PageError('page_publish_invalid', `ownership node ${node.path} has no block source.include list`);
+  let lastItemIndex = -1;
+  let itemIndent = '';
   for (let index = includeIndex + 1; index < lines.length; index++) {
     const line = lines[index]!;
     if (line.trim() === '') continue;
-    const lineIndent = line.match(/^\s*/u)![0].length;
-    if (lineIndent <= includeIndent) break;
-    const item = /^(\s*)-\s+["']?([^"'#]+?)["']?\s*(?:#.*)?$/u.exec(line);
-    if (item !== null) {
-      itemIndent = item[1]!.length;
-      lastItemIndex = index;
-      patterns.push(item[2]!.trim());
-      continue;
-    }
-    const key = /^\s*[A-Za-z0-9_.-]+:\s*/u.exec(line);
-    if (key !== null && lineIndent <= itemIndent) break;
+    const indent = line.match(/^\s*/u)![0].length;
+    if (indent <= includeIndent) break;
+    const item = /^(\s*)-\s+/u.exec(line);
+    if (item === null) break;
+    lastItemIndex = index;
+    itemIndent = item[1]!;
   }
-  return { lines, includeIndex, indent: includeIndent, patterns, lastItemIndex };
+  if (lastItemIndex === -1) throw new PageError('page_publish_invalid', `ownership node ${node.path} has no source.include item to follow`);
+  const updated = [...lines];
+  updated.splice(lastItemIndex + 1, 0, `${itemIndent}- ${pattern}`);
+  return updated.join(newline);
 }
 
-function addIncludePattern(content: string, pattern: string): string {
-  const parsed = parseSourceInclude(content);
-  if (parsed === null) throw new PageError('page_publish_invalid', 'ownership node has no block source.include list');
-  if (parsed.patterns.includes(pattern)) return content;
-  const newline = content.includes('\r\n') ? '\r\n' : '\n';
-  const itemIndentText = parsed.lastItemIndex === parsed.includeIndex
-    ? ' '.repeat(parsed.indent + 2)
-    : parsed.lines[parsed.lastItemIndex]!.match(/^\s*/u)![0];
-  const lines = [...parsed.lines];
-  lines.splice(parsed.lastItemIndex + 1, 0, `${itemIndentText}- ${pattern}`);
-  return lines.join(newline);
+function addOwnershipPattern(node: OwnershipNode, pattern: string): string {
+  const content = insertIncludeLine(node, pattern);
+  const reparsed = parseOwnershipNode(node.path, content);
+  const expected = {
+    ...node.doc,
+    source: { ...(node.source ?? {}), include: [...node.include, pattern] },
+  };
+  if (!Bun.deepEquals(reparsed.doc, expected)) {
+    throw new PageError('page_publish_invalid', `ownership node ${node.path} changed beyond adding ${pattern}`);
+  }
+  return content;
 }
 
-function planOwnershipUpdate(repoRoot: string, ownerInput?: string): { nodePath: string; ownerId: string; content: string } | null {
-  let nodePaths: string[];
-  try {
-    nodePaths = gitText(repoRoot, ['ls-tree', '-r', '--name-only', 'HEAD', '--', '.archcontext/model/nodes'])
-      .split('\n')
-      .filter(path => path.endsWith('.yaml') || path.endsWith('.yml'));
-  } catch (error) {
-    if (error instanceof PageError && /git ls-tree failed/u.test(error.message)) {
-      // A repository without an architecture model has no ownership registry to update.
-      return null;
-    }
-    throw error;
-  }
+interface OwnershipUpdate {
+  readonly nodePath: string;
+  readonly ownerId: string;
+  readonly content: string | null;
+}
+
+function planOwnershipUpdate(repoRoot: string, base: string, ownerInput?: string): OwnershipUpdate | null {
+  const nodePaths = gitText(repoRoot, ['ls-tree', '-r', '--name-only', base, '--', '.archcontext/model/nodes'])
+    .split('\n')
+    .filter(path => path.endsWith('.yaml') || path.endsWith('.yml'));
   if (nodePaths.length === 0) return null;
-  const nodes: ModelNode[] = nodePaths.sort().map(path => {
-    const content = gitText(repoRoot, ['cat-file', 'blob', `HEAD:${path}`]);
-    const idMatch = /^id:\s*"?([^"\n]+)"?\s*$/mu.exec(content);
-    const parsed = parseSourceInclude(content);
-    return {
-      path,
-      id: idMatch?.[1]?.trim() ?? '',
-      content,
-      includes: parsed?.patterns ?? [],
-    };
-  });
-  if (nodes.some(node => node.includes.includes('docs/artifacts/**'))) return null;
+  const nodes = nodePaths.sort().map(path => parseOwnershipNode(
+    path,
+    gitBlobText(repoRoot, ['cat-file', 'blob', `${base}:${path}`]),
+  ));
+  const existing = nodes.find(node => node.include.includes('docs/artifacts/**'));
+  if (existing !== undefined) {
+    return { nodePath: existing.path, ownerId: existing.id || existing.path, content: null };
+  }
   const ownerId = ownerInput ?? 'capability.runtime-harness.operator';
   const target = nodes.find(node => node.id === ownerId);
   if (target === undefined) {
@@ -465,8 +538,8 @@ function planOwnershipUpdate(repoRoot: string, ownerInput?: string): { nodePath:
   }
   return {
     nodePath: target.path,
-    ownerId,
-    content: addIncludePattern(target.content, 'docs/artifacts/**'),
+    ownerId: target.id,
+    content: addOwnershipPattern(target, 'docs/artifacts/**'),
   };
 }
 
@@ -479,10 +552,38 @@ function validateBranchName(repoRoot: string, branch: string): void {
   }
 }
 
+function tryResolveCommit(repoRoot: string, ref: string): string | null {
+  try {
+    const output = gitExecFileSync(
+      ['-C', repoRoot, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`],
+      { encoding: 'utf8' },
+    );
+    const sha = output.trim();
+    return /^[a-f0-9]{40,64}$/u.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolvePublishBase(repoRoot: string, baseInput?: string): string {
+  if (baseInput !== undefined) {
+    const ref = baseInput.trim();
+    if (ref === '') throw new PageError('page_publish_base_missing', 'base ref is required when --base is given');
+    const sha = tryResolveCommit(repoRoot, ref);
+    if (sha === null) throw new PageError('page_publish_base_missing', `base ref ${ref} resolves to no commit`);
+    return sha;
+  }
+  const remoteHead = tryResolveCommit(repoRoot, 'refs/remotes/origin/HEAD');
+  if (remoteHead === null) {
+    throw new PageError('page_publish_base_missing', 'refs/remotes/origin/HEAD resolves to no commit; pass --base <ref>');
+  }
+  return remoteHead;
+}
+
 export function publishPage(repoRoot: string, input: PublishPageInputV1): PublishedPageV1 {
   const name = parsePageName(input.name);
   const stored = readPageVersion(repoRoot, name, input.version);
-  const base = gitText(repoRoot, ['rev-parse', '--verify', 'HEAD^{commit}']);
+  const base = resolvePublishBase(repoRoot, input.base);
   const targetPath = pagePublishedPath(name);
   const branch = input.branch ?? `artifacts/${name}-v${stored.page.version}`;
   validateBranchName(repoRoot, branch);
@@ -492,24 +593,14 @@ export function publishPage(repoRoot: string, input: PublishPageInputV1): Publis
   if (existingRef !== null && existingRef !== '') {
     throw new PageError('page_publish_branch_exists', `branch ${branch} already exists; pass --branch with a new name`);
   }
-  const existingTreeEntry = gitText(repoRoot, ['ls-tree', '--name-only', 'HEAD', '--', targetPath]);
+  const existingTreeEntry = gitText(repoRoot, ['ls-tree', '--name-only', base, '--', targetPath]);
   if (existingTreeEntry !== '') {
-    const existing = gitText(repoRoot, ['cat-file', 'blob', `HEAD:${targetPath}`]);
+    const existing = gitBlobText(repoRoot, ['cat-file', 'blob', `${base}:${targetPath}`]);
     if (!existing.includes(PAGE_GENERATOR_META)) {
       throw new PageError('page_publish_foreign', `${targetPath} exists and was not written by rh page`);
     }
   }
-  const worktreeTarget = join(repoRoot, targetPath);
-  const worktreeStat = lstatOrNull(worktreeTarget);
-  if (worktreeStat !== null) {
-    if (worktreeStat.isSymbolicLink() || !worktreeStat.isFile()) {
-      throw new PageError('page_publish_foreign', `${targetPath} in the worktree is not a file written by rh page`);
-    }
-    if (!readFileSync(worktreeTarget, 'utf8').includes(PAGE_GENERATOR_META)) {
-      throw new PageError('page_publish_foreign', `${targetPath} in the worktree was not written by rh page`);
-    }
-  }
-  const ownership = planOwnershipUpdate(repoRoot, input.owner);
+  const ownership = planOwnershipUpdate(repoRoot, base, input.owner);
   const tempDir = mkdtempSync(join(tmpdir(), 'rh-page-publish-'));
   const indexFile = join(tempDir, 'index');
   const gitEnv = { ...process.env, GIT_INDEX_FILE: indexFile };
@@ -517,7 +608,7 @@ export function publishPage(repoRoot: string, input: PublishPageInputV1): Publis
     gitText(repoRoot, ['read-tree', base], gitEnv);
     const pageBlob = gitBlobSync(repoRoot, stored.html);
     gitText(repoRoot, ['update-index', '--add', '--cacheinfo', `100644,${pageBlob},${targetPath}`], gitEnv);
-    if (ownership !== null) {
+    if (ownership?.content != null) {
       const modelBlob = gitBlobSync(repoRoot, ownership.content);
       gitText(repoRoot, ['update-index', '--add', '--cacheinfo', `100644,${modelBlob},${ownership.nodePath}`], gitEnv);
     }
