@@ -1,9 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ContractDriftFindingV1, ContractDriftPacketV1 } from 'archctx-contracts';
-import { claudeRuntime, type Session, type SessionOptions } from '@botiverse/oar';
-import { initialSessionView, promptAndWait, reduceSessionView } from '@botiverse/oar/observe';
 import {
-  ARCHITECTURE_REPAIR_USER_CONFIGURATION,
   ARCHITECTURE_REPAIR_VIEW_KIND,
   ARCHITECTURE_STEWARD_PROTOCOL,
   architectureRepairClaudeLaunchArgs,
@@ -16,6 +13,7 @@ import {
   type ArchitectureRepairViewV1,
 } from '../../core/operator/architecture-steward';
 import { publicDevActivityText } from '../../core/public-projections/public-text';
+import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 
 export type ArchitectureStewardHostFailure =
   | 'repair_not_found'
@@ -33,10 +31,9 @@ export class ArchitectureStewardHostError extends Error {
 }
 
 export interface ArchitectureStewardRuntimePort {
-  readonly open: (runtime: ArchitectureRepairRuntimeId, options: SessionOptions) => Promise<Session>;
+  readonly open: (runtime: ArchitectureRepairRuntimeId, options: ClaudeSessionOptions) => Promise<ClaudeSession>;
 }
 
-const OPEN_TIMEOUT_MS = 30_000;
 const DISPOSE_TIMEOUT_MS = 10_000;
 export const ARCHITECTURE_REPAIR_TURN_TIMEOUT_MS = 10 * 60_000;
 const MAX_RETAINED_REPAIRS = 32;
@@ -44,9 +41,7 @@ const MAX_RETAINED_REPAIRS = 32;
 export const claudeArchitectureStewardRuntime: ArchitectureStewardRuntimePort = {
   async open(runtime, options) {
     if (runtime !== 'claude') throw new ArchitectureStewardHostError('runtime_not_supported');
-    const installation = await claudeRuntime.installation!({ timeoutMs: OPEN_TIMEOUT_MS });
-    if (installation.kind !== 'available') throw new ArchitectureStewardHostError('runtime_unavailable');
-    return claudeRuntime.session(installation, options);
+    return openRestrictedClaudeSession(options);
   },
 };
 
@@ -105,7 +100,7 @@ function redactSummary(raw: string): string {
 }
 
 /** A runtime whose dispose hangs must not keep its repository locked to one repair. */
-async function disposeBounded(session: Session): Promise<void> {
+async function disposeBounded(session: ClaudeSession): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
     session.dispose().catch(() => {}),
@@ -114,29 +109,10 @@ async function disposeBounded(session: Session): Promise<void> {
   clearTimeout(timer);
 }
 
-function foldAssistantReply(session: Session, fromIndex: number): string {
-  let view = initialSessionView();
-  for (const record of session.records().slice(fromIndex)) {
-    view = reduceSessionView(view, record);
-  }
-  const chunks: string[] = [];
-  for (const message of view.messages) {
-    if (message.kind !== 'turn' && message.kind !== 'activity') continue;
-    for (const section of message.sections) {
-      for (const part of section.parts) {
-        if (part.kind === 'text' && section.agentPath.length === 0) {
-          chunks.push(part.text);
-        }
-      }
-    }
-  }
-  return chunks.join(' ').trim();
-}
-
 export function createArchitectureStewardHost(options: ArchitectureStewardHostOptions): ArchitectureStewardHost {
   const repairs = new Map<string, RepairRecord>();
   const activeByRepo = new Map<string, { readonly repair_id: string; readonly controller: AbortController }>();
-  const liveSessions = new Set<Session>();
+  const liveSessions = new Set<ClaudeSession>();
   const pendingWork = new Set<Promise<void>>();
   let closed = false;
 
@@ -168,7 +144,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
       };
 
       let finding: ContractDriftFindingV1 | null;
-      let session: Session;
+      let session: ClaudeSession;
       try {
         let initialPacket: ContractDriftPacketV1;
         try {
@@ -187,7 +163,7 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
           const opened = await options.runtime.open(input.runtime, {
             cwd: input.repository_path,
             launchArgs: architectureRepairClaudeLaunchArgs(),
-            userConfiguration: ARCHITECTURE_REPAIR_USER_CONFIGURATION,
+            excludeUserSettings: false,
             appendSystemPrompt: SYSTEM_PROMPT,
           });
           if (closed) {
@@ -212,7 +188,6 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
       const repairId = claim.repair_id;
       const { controller } = claim;
       const prompt = renderArchitectureOarRepairPrompt(input.repository_id, finding);
-      const recordFrom = session.records().length;
       const record: RepairRecord = {
         repair_id: repairId,
         repository_id: input.repository_id,
@@ -225,22 +200,21 @@ export function createArchitectureStewardHost(options: ArchitectureStewardHostOp
       repairs.set(repairId, record);
       trimHistory();
 
-      const timeoutMs = options.turn_timeout_ms ?? ARCHITECTURE_REPAIR_TURN_TIMEOUT_MS;
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-
       const job = (async () => {
         try {
-          const outcome = await promptAndWait(session, prompt, { signal: controller.signal });
-          const completed = outcome.kind === 'ended' && outcome.outcome.kind === 'completed';
-          record.state = completed ? 'completed' : 'failed';
-          const reply = foldAssistantReply(session, recordFrom);
+          const outcome = await session.prompt(prompt, {
+            inputId: repairId,
+            signal: controller.signal,
+            timeoutMs: options.turn_timeout_ms ?? ARCHITECTURE_REPAIR_TURN_TIMEOUT_MS,
+          });
+          record.state = outcome.state === 'completed' ? 'completed' : 'failed';
+          const reply = outcome.text.join(' ').trim();
           if (reply.length > 0) {
             record.summary = redactSummary(reply);
           }
         } catch {
           record.state = 'failed';
         } finally {
-          clearTimeout(timer);
           try {
             liveSessions.delete(session);
             await disposeBounded(session);
