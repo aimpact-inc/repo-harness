@@ -113,13 +113,24 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 function run(env: Record<string, string>, args: string[], cwd?: string) {
   const { CLAUDE_CONFIG_DIR: _inherited, PI_CODING_AGENT_DIR: _piDirectory, ...base } = process.env;
   const result = spawnSync(process.execPath, [CLI, "seats", "argv", ...args], { env: { ...base, ...env, BUN_INSTALL: join(env.HOME!, '.bun'), PATH: `${join(env.HOME!, '.quota-bin')}${delimiter}${env.PATH ?? base.PATH ?? ''}` }, encoding: "utf8", cwd });
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  return { status: result.status, signal: result.signal, error: result.error, stdout: result.stdout, stderr: result.stderr };
 }
 
 const argv = (home: string, ...args: string[]) => run({ HOME: home }, args);
 const clearQuotaCache = (home: string) => rmSync(join(home, ".repo-harness", "quota", "report.json"), { force: true });
 
-const launch = (home: string, seat: string) => JSON.parse(argv(home, seat, "--json").stdout);
+const launch = (home: string, seat: string) => {
+  const result = argv(home, seat, "--json");
+  const details = `exit status ${result.status}, signal ${result.signal ?? "none"}, spawn error ${result.error?.message ?? "none"}, stderr ${JSON.stringify(result.stderr)}`;
+  if (result.status !== 0 || result.signal !== null || result.error !== undefined) {
+    throw new Error(`seats argv ${seat} --json failed before JSON output: ${details}`);
+  }
+  try {
+    return JSON.parse(result.stdout);
+  } catch (error) {
+    throw new Error(`seats argv ${seat} --json gave no complete JSON (${(error as Error).message}): ${details}, stdout bytes ${Buffer.byteLength(result.stdout ?? "", "utf8")}`);
+  }
+};
 /** The values of `flag`, up to the next flag; empty when `flag` is absent. */
 function values(args: string[], flag: string): string[] {
   const start = args.indexOf(flag);
@@ -290,7 +301,7 @@ console.log(JSON.stringify({ tab: 'tb1', terminal: 't9', args }));
 `, { mode: 0o755 });
     const run = (args: string[], extra: Record<string, string> = {}) => {
       const result = spawnSync(process.execPath, [CLI, "seats", ...args], { cwd, env: { ...setup, ...extra }, encoding: "utf8", timeout: 40_000 });
-      return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+      return { status: result.status, signal: result.signal, error: result.error, stdout: result.stdout, stderr: result.stderr };
     };
     callback({ home, cwd, agy, agyLog, hooks, bundle, tab, env: setup, run, configure, catalog, agyInvocations, agyAutoUpdateValues });
   }));
