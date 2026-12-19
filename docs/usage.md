@@ -446,9 +446,13 @@ rh mail ack <message-id>
 rh mail mcp
 ```
 
-`rh mail send` and the `mail_send` MCP tool use the single orchestrator thread
-when the recipient role is `orchestrator`; they refuse a supplied thread for
-that role. The MCP server exposes `mail_read`, `mail_send` and `mail_ack`.
+A worker's mailbox thread is `issue:<issue>` or, when the worker launched with
+`--qualifier <word>`, `issue:<issue>:<qualifier>`. The orchestrator learns that
+address from the issue and qualifier it dispatched and passes it as `--thread-id`
+with `--role worker` to `rh mail send`. `rh mail send` and the `mail_send` MCP
+tool use the single orchestrator thread when the recipient role is
+`orchestrator`; they refuse a supplied thread for that role. The MCP server
+exposes `mail_read`, `mail_send` and `mail_ack`.
 
 ## Reviewing work
 

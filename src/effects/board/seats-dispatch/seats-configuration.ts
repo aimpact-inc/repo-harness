@@ -50,6 +50,7 @@ import {
 import { readAgyInstallation, readNativeAgyCatalog } from '../host-catalog-reader';
 import { checkPoolDirectories, readPoolFile, seatPoolPath, storeSeatPool } from './seats-pool-store';
 import { RUNTIME_RANGES, SEAT_RANGES, changedKeys, seatRangeFor } from './seats-settings-ranges';
+import { withoutSeatMailboxKey } from '../../../core/board/seats-dispatch/seat-reset';
 
 export type SeatsConfigurationErrorCode =
   | 'busy'
@@ -471,7 +472,7 @@ export function collectSeatPoolSnapshot(env: NodeJS.ProcessEnv = process.env, in
   try {
     const answer = runProcess(process.execPath, [fileURLToPath(import.meta.url), ...commands, ...(includeAgy ? ['agy'] : [])], {
       cwd, timeoutMs: SEAT_POOL_CHILD_MS, processGroup: true,
-      inheritEnv: false, env,
+      inheritEnv: false, env: withoutSeatMailboxKey(env),
     });
     if (answer.ok) {
       const parsed: unknown = JSON.parse(answer.stdout);

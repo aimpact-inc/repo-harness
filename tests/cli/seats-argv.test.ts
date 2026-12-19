@@ -4835,7 +4835,7 @@ else require("node:readline").createInterface({ input: process.stdin }).on("line
     ["antigravity", "checkout changed"], ["antigravity", "executable missing"],
   ] as const)("a %s requester switches to Claude only when the destination is %s", (host, outcome) => withReset(async ({ home, handoff, reset, state, sends, log, relaunchPath, requestedAt }) => {
     const { repo, executable, env: baseEnv } = resetLaunchFixture(home);
-    const env = { ...baseEnv, REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: "134201" };
+    const env = { ...baseEnv, REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: "134201", REPO_HARNESS_SEAT_MAILBOX_KEY: "caller-mailbox-key" };
     const seatDirectory = dirname(handoff);
     const probePath = join(home, "startup-probe.json");
     const response = { type: "system", subtype: "hook_response", hook_event: "SessionStart", hook_name: "SessionStart:startup",
@@ -4849,7 +4849,7 @@ const args = process.argv.slice(2);
 if (args.includes("--include-hook-events")) {
   const fs = require("node:fs");
   const identity = [process.env.REPO_HARNESS_SEAT, process.env.REPO_HARNESS_SEAT_REPOSITORY];
-  fs.writeFileSync(${JSON.stringify(probePath)}, JSON.stringify({ args, identity, cwd: process.cwd() }));
+  fs.writeFileSync(${JSON.stringify(probePath)}, JSON.stringify({ args, identity, mailboxKey: process.env.REPO_HARNESS_SEAT_MAILBOX_KEY ?? null, cwd: process.cwd() }));
   if (identity.some(Boolean)) fs.writeFileSync(${JSON.stringify(join(seatDirectory, "session.json"))}, "unexpected probe write");
   process.stdout.write(${JSON.stringify(`${JSON.stringify(response)}\n`)});
 } else {
@@ -4877,6 +4877,7 @@ ${prelude}
       const probe = JSON.parse(readFileSync(probePath, "utf8"));
       expect(probe.cwd).toBe(repo);
       expect(probe.identity).toEqual([null, null]);
+      expect(probe.mailboxKey).toBeNull();
       expect(probe.args.slice(-8)).toEqual(["--print", "--input-format", "stream-json", "--output-format", "stream-json",
         "--verbose", "--include-hook-events", "--no-session-persistence"]);
     }
