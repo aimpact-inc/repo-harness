@@ -135,7 +135,7 @@ function requireText(value: string, field: string): string {
 
 function freezeChoices(choices: readonly QuestionChoiceV1[]): readonly QuestionChoiceV1[] {
   const seen = new Set<string>();
-  capThirdParty(choices);
+  assertChoiceLimit(choices);
   return Object.freeze(choices.map((choice) => {
     const id = requireIdentifier(choice.id, 'choice id');
     const label = requireText(choice.label, 'choice label');
@@ -145,7 +145,7 @@ function freezeChoices(choices: readonly QuestionChoiceV1[]): readonly QuestionC
   }));
 }
 
-function capThirdParty(choices: readonly QuestionChoiceV1[]): void {
+function assertChoiceLimit(choices: readonly QuestionChoiceV1[]): void {
   if (choices.length > 20) throw new AskQuestionError('ask_question_invalid', 'a card has at most 20 choices');
 }
 

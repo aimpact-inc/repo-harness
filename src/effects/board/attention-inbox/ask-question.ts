@@ -434,7 +434,7 @@ export interface AskQuestionAnswerOutcomeV1 {
 
 export interface OpenAskQuestionInputV1 {
   readonly question: string;
-  readonly boundary?: QuestionBoundaryV1;
+  readonly boundary: QuestionBoundaryV1;
   readonly choices?: readonly QuestionChoiceV1[];
   readonly issue?: number | null;
   readonly repository_id: string;
@@ -458,7 +458,7 @@ export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
     thread_id: input.thread_id,
     issue: input.issue ?? null,
     question: input.question,
-    boundary: input.boundary ?? 'ordinary',
+    boundary: input.boundary,
     choices: input.choices ?? [],
     created_at: now(),
   });

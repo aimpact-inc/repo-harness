@@ -209,6 +209,25 @@ describe('durable ask question store', () => {
     expect(parsed.card.question_id).toBe(parsed.question.question_id);
     expect(mailbox.sends).toHaveLength(1);
     expect(buildProgram().commands.some(child => child.name() === 'ask')).toBe(true);
+
+    let stderr = '';
+    const missingBoundary = buildAskCommand({
+      env,
+      mailbox,
+      stdout: () => { throw new Error('missing boundary must not print a question'); },
+      stderr: line => { stderr = line; },
+    });
+    await missingBoundary.parseAsync([
+      'Missing boundary?',
+      '--choice', 'left=Left path',
+      '--issue', '9',
+      '--thread', 'issue:9',
+    ], { from: 'user' });
+    expect(stderr).toContain('--boundary is required');
+    expect(stderr).toContain('ordinary, i1, i2, wider_scope, release, deployment');
+    expect(readAskQuestionStore(env).store.questions).toHaveLength(1);
+    expect(mailbox.sends).toHaveLength(1);
+    process.exitCode = 0;
   });
 
   test('worker-pane answer marks by id, voids the mailbox request, and first answer wins', () => {
@@ -216,6 +235,7 @@ describe('durable ask question store', () => {
     const mailbox = fakeMailbox();
     openAskQuestion({
       question_id: 'q-pane',
+      boundary: 'ordinary',
       question: 'Ship this?',
       choices: CHOICES,
       repository_id: '42',
@@ -282,6 +302,7 @@ describe('durable ask question store', () => {
     const mailbox = fakeMailbox();
     openAskQuestion({
       question_id: 'q-card',
+      boundary: 'ordinary',
       question: 'Ship this?',
       choices: CHOICES,
       repository_id: '42',
@@ -305,6 +326,7 @@ describe('ask question crash recovery', () => {
     mailbox.sendResult = { status: 'unknown', error: 'mailbox_client_timeout' };
     expect(() => openAskQuestion({
       question_id: 'q-crash-send',
+      boundary: 'ordinary',
       question: 'Which path?',
       choices: CHOICES,
       repository_id: '42',
@@ -334,6 +356,7 @@ describe('ask question crash recovery', () => {
     mailbox.sendResult = { status: 'unknown', error: 'mailbox_client_timeout' };
     expect(() => openAskQuestion({
       question_id: 'q-crash-present',
+      boundary: 'ordinary',
       question: 'Which path?',
       choices: CHOICES,
       repository_id: '42',
@@ -406,6 +429,7 @@ describe('ask question crash recovery', () => {
     const mailbox = fakeMailbox();
     openAskQuestion({
       question_id: 'q-cleanup',
+      boundary: 'ordinary',
       question: 'Ship this?',
       choices: CHOICES,
       repository_id: '42',
@@ -428,6 +452,7 @@ describe('ask question crash recovery', () => {
     const mailbox = fakeMailbox();
     openAskQuestion({
       question_id: 'q-void',
+      boundary: 'ordinary',
       question: 'Ship this?',
       choices: CHOICES,
       repository_id: '42',
@@ -470,6 +495,7 @@ describe('ask question crash recovery', () => {
     const mailbox = fakeMailbox();
     openAskQuestion({
       question_id: 'q-wake',
+      boundary: 'ordinary',
       question: 'Ship this?',
       choices: CHOICES,
       repository_id: '42',
