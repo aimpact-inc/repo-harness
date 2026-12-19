@@ -3,8 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Runtime, SessionOptions } from '@botiverse/oar';
-import { scriptedRuntime, type ScriptedTurn } from '@botiverse/oar/testing';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 
 import {
   checkEnvironmentDocContent,
@@ -29,10 +29,12 @@ import { CLI_PORTS } from '../../src/cli/index';
 import { buildManagedHooks } from '../../src/cli/installer/managed-entries';
 import { decodeSetupSnapshot, unavailableSetupSnapshot } from '../../src/core/setup/decode';
 import type { SetupCheck, SetupSnapshotV2 } from '../../src/core/setup/types';
-import type { EnvironmentChatRuntimePort } from '../../src/effects/operator/environment-chat-host';
+import { createEnvironmentChatHost, type EnvironmentChatRuntimePort } from '../../src/effects/operator/environment-chat-host';
 import { environmentChatTools, slashPath, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from '../../src/effects/operator/environment-chat-tools';
+import { openRestrictedClaudeSession, type ClaudeMcpServer, type ClaudeSessionOptions } from '../../src/effects/operator/restricted-claude-session';
 import { startOperatorServer, type OperatorServerHandle } from '../../src/effects/operator/server';
 import { operatorAuditPath } from '../../src/effects/operator/write-audit';
+import { processExists } from '../../src/effects/process-group-termination';
 import { seedGlobalPackageFixture } from '../helpers/install-ownership';
 
 const cleanups: (() => Promise<void> | void)[] = [];
@@ -339,13 +341,30 @@ describe('environment chat served tools', () => {
 });
 
 interface ChatHarness {
-  readonly server: OperatorServerHandle;
+  server: OperatorServerHandle;
   readonly home: string;
   readonly harnessHome: string;
-  readonly opened: SessionOptions[];
+  readonly opened: ClaudeSessionOptions[];
   readonly ran: (readonly string[])[];
   setup: SetupSnapshotV2;
   recheck: (() => readonly SetupCheck[]) | null;
+}
+
+interface ScriptedTurn {
+  readonly input: string;
+  readonly pid: number;
+  readonly childPid: number | null;
+  readonly say: (text: string, model?: string | null) => void;
+  readonly tool: (name: string, input: string, run: () => string | Promise<string>) => Promise<void>;
+}
+
+interface FakeLaunch {
+  readonly args: string[];
+  readonly mcpServers: Record<string, unknown>;
+  readonly home: string;
+  readonly config: string;
+  readonly autoMemory: string;
+  readonly connectorDiscovery: string;
 }
 
 type Script = (turn: ScriptedTurn) => void | Promise<void>;
@@ -353,24 +372,112 @@ type Script = (turn: ScriptedTurn) => void | Promise<void>;
 /** Ports that replace the default fake check and rh runner; the factory gets the temporary HOME. */
 type PortOverrides = (home: string) => Partial<Pick<EnvironmentChatToolPorts, 'check' | 'run_rh'>>;
 
+function fakeClaude(directory: string, script: Script) {
+  const peer = Bun.serve({
+    hostname: '127.0.0.1', port: 0, idleTimeout: 0,
+    async fetch(request) {
+      const { input, pid, childPid } = await request.json() as Pick<ScriptedTurn, 'input' | 'pid' | 'childPid'>;
+      const frames: object[] = [];
+      const emitAssistant = (content: object[], model = 'fake-reported-model' as string | null) =>
+        frames.push({ type: 'assistant', message: { ...(model === null ? {} : { model }), content } });
+      await script({
+        input, pid, childPid,
+        say: (text, model) => emitAssistant([{ type: 'text', text }], model),
+        tool: async (name, input, run) => {
+          const id = randomUUID();
+          emitAssistant([{ type: 'tool_use', name, id, input: JSON.parse(input) }]);
+          try {
+            const content = await run();
+            frames.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, content }] } });
+          } catch (error) {
+            frames.push({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id, is_error: true }] } });
+            throw error;
+          }
+        },
+      });
+      return Response.json(frames);
+    },
+  });
+  cleanups.push(async () => { await peer.stop(true); });
+  const path = join(directory, 'claude.ts');
+  const launchLog = join(directory, 'launches.jsonl');
+  writeFileSync(path, `
+import { createInterface } from 'node:readline';
+import { spawn } from 'node:child_process';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+const args = process.argv.slice(2);
+const id = args.find(arg => arg.startsWith('--session-id=') || arg.startsWith('--resume=')).split('=')[1];
+const history = join(process.env.HOME, id + '.history');
+const resumed = args.includes('--resume=' + id);
+const mcp = args.indexOf('--mcp-config');
+const mcpServers = mcp < 0 ? {} : JSON.parse(readFileSync(args[mcp + 1], 'utf8')).mcpServers;
+appendFileSync(${JSON.stringify(launchLog)}, JSON.stringify({
+  args, mcpServers: Object.fromEntries(Object.keys(mcpServers).map(name => [name, mcpServers[name].type])),
+  home: process.env.HOME, config: process.env.CLAUDE_CONFIG_DIR,
+  autoMemory: process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY, connectorDiscovery: process.env.ENABLE_CLAUDEAI_MCP_SERVERS,
+}) + '\\n');
+const emit = value => console.log(JSON.stringify({ session_id: id, ...value }));
+for await (const line of createInterface({ input: process.stdin })) {
+  const frame = JSON.parse(line);
+  if (frame.type === 'control_request') {
+    if (resumed && !existsSync(history)) {
+      emit({ type: 'result', subtype: 'error_during_execution', is_error: true });
+      break;
+    }
+    emit({ type: 'control_response', response: {
+      request_id: frame.request_id, subtype: 'success',
+      response: { sections: [{ rows: [{ label: 'Session ID', value: id }] }] },
+    } });
+    continue;
+  }
+  const input = frame.message.content[0].text;
+  const child = input === 'hold process tree'
+    ? spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+    : null;
+  if (child && process.platform !== 'win32') {
+    process.once('SIGTERM', () => {
+      if (child.exitCode !== null || child.signalCode !== null) process.exit(0);
+      child.once('exit', () => process.exit(0));
+    });
+  }
+  const response = await fetch(${JSON.stringify(peer.url.href)}, {
+    method: 'POST', body: JSON.stringify({ input, pid: process.pid, childPid: child?.pid ?? null }),
+  });
+  if (!response.ok) {
+    emit({ type: 'result', subtype: 'error_during_execution', is_error: true });
+    continue;
+  }
+  for (const record of await response.json()) emit(record);
+  appendFileSync(history, input + '\\n');
+  emit({ type: 'result', subtype: 'success', is_error: false });
+}
+`);
+  return {
+    command: process.execPath, args: [path],
+    launches: (): FakeLaunch[] => existsSync(launchLog)
+      ? readFileSync(launchLog, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [],
+  };
+}
+
 async function startChat(script: Script, enabled: readonly string[] = ['claude'], overrides: PortOverrides = () => ({})): Promise<ChatHarness> {
   const home = temporary('rh-envchat-home-');
   const harnessHome = temporary('rh-envchat-state-');
   mkdirSync(join(home, '.repo-harness'), { recursive: true });
   writeFileSync(join(home, '.repo-harness', 'config.json'), JSON.stringify({ agents: { enabled, uses: { review: [] } } }));
-  const opened: SessionOptions[] = [];
+  const opened: ClaudeSessionOptions[] = [];
   const ran: (readonly string[])[] = [];
-  const runtime: Runtime = scriptedRuntime({ id: 'claude', model: 'scripted', turn: script });
+  const fake = fakeClaude(harnessHome, script);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, 'custom-claude'), REPO_HARNESS_HOME: harnessHome };
   const port: EnvironmentChatRuntimePort = {
     open: async (_runtime, options) => {
       opened.push(options);
-      // The scripted runtime runs no claude process; it takes the managed options a real open would.
-      return runtime.session({ kind: 'available', via: 'bundled' }, { cwd: options.cwd, ...(options.resume ? { resume: options.resume } : {}) });
+      return openRestrictedClaudeSession({ ...options, env }, fake);
     },
   };
   const harness = { home, harnessHome, opened, ran, setup: snapshot([REPAIR, WARN]), recheck: null } as unknown as ChatHarness;
   const ports = overrides(home);
-  const server = await startOperatorServer({
+  harness.server = await startOperatorServer({
     port: 0,
     env: { HOME: home, REPO_HARNESS_HOME: harnessHome },
     read_setup: () => harness.setup,
@@ -384,9 +491,28 @@ async function startChat(script: Script, enabled: readonly string[] = ['claude']
       },
     },
   });
-  cleanups.push(() => server.close());
-  Object.assign(harness, { server });
+  cleanups.push(() => harness.server.close());
   return harness;
+}
+
+function directChat(script: Script, timeoutMs?: number) {
+  const home = temporary('rh-envchat-direct-');
+  const fake = fakeClaude(home, script);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, 'custom-claude'), REPO_HARNESS_HOME: home };
+  const opened: ClaudeSessionOptions[] = [];
+  const host = () => {
+    const chat = createEnvironmentChatHost({
+      env, turn_timeout_ms: timeoutMs,
+      runtime: { open: (_runtime, options) => {
+        opened.push(options);
+        return openRestrictedClaudeSession({ ...options, env }, fake);
+      } },
+      tools: { check: async () => ({ ok: true, snapshot: snapshot([]) }), run_rh: async () => false, code_roots: () => [] },
+    });
+    cleanups.push(chat.close);
+    return chat;
+  };
+  return { host, launches: fake.launches, opened, home };
 }
 
 function send(h: ChatHarness, path: string, body: Record<string, unknown>, requestId = randomUUID()): Promise<Response> {
@@ -440,9 +566,6 @@ describe('environment chat routes', () => {
 
     const [options] = h.opened;
     expect(options!.launchArgs).toEqual(environmentChatClaudeLaunchArgs());
-    expect(options!.userConfiguration).toBe('exclude');
-    expect(options!.mcpServers).toHaveLength(1);
-    expect(options!.mcpServers![0]!.name).toBe('rh_environment');
     expect(options!.cwd.startsWith(join(h.harnessHome, 'operator', 'environment-chat'))).toBe(true);
 
     const audit = readFileSync(operatorAuditPath({ HOME: h.home, REPO_HARNESS_HOME: h.harnessHome }), 'utf8').trim().split('\n').map(line => JSON.parse(line));
@@ -450,22 +573,130 @@ describe('environment chat routes', () => {
   });
 
   test('one session runs one turn: a second message answers 409 turn_active; abort ends the turn aborted and keeps the session', async () => {
-    let started = (): void => {};
-    const running = new Promise<void>(resolve => { started = resolve; });
-    const h = await startChat(async ({ signal, say }) => {
-      started();
-      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+    const running = Promise.withResolvers<Pick<ScriptedTurn, 'pid' | 'childPid'>>();
+    const gate = Promise.withResolvers<void>();
+    const h = await startChat(async ({ input, pid, childPid, say }) => {
+      if (input === 'hold process tree') { running.resolve({ pid, childPid }); await gate.promise; }
       say('stopped');
     });
-    const accepted = decodeEnvironmentChatAccepted(await (await send(h, MESSAGES, { runtime: 'claude', text: 'first', source: 'typed' })).json());
-    await running;
-    expect(await errorCode(await send(h, MESSAGES, { session_id: accepted.session_id, text: 'second', source: 'typed' }))).toEqual([409, 'turn_active']);
-    const abort = await send(h, `/api/v1/environment/chat/${accepted.session_id}/abort`, {});
-    expect(abort.status).toBe(202);
-    expect(decodeEnvironmentChatAccepted(await abort.json()).turn_id).toBe(accepted.turn_id);
-    const ended = await until(() => view(h, accepted.session_id), value => value.active_turn === null);
-    expect(ended.turns.map(turn => turn.state)).toEqual(['aborted']);
-    expect(await errorCode(await send(h, `/api/v1/environment/chat/${accepted.session_id}/abort`, {}))).toEqual([409, 'no_active_turn']);
+    try {
+      const start = async (body: Record<string, unknown>) => decodeEnvironmentChatAccepted(await (await send(h, MESSAGES, { source: 'typed', ...body })).json());
+      const first = await start({ runtime: 'claude', text: 'first' });
+      await until(() => view(h, first.session_id), value => value.active_turn === null);
+      const accepted = await start({ session_id: first.session_id, text: 'hold process tree' });
+      const { pid, childPid } = await running.promise;
+      expect(childPid).not.toBeNull();
+      expect(await errorCode(await send(h, MESSAGES, { session_id: accepted.session_id, text: 'second', source: 'typed' }))).toEqual([409, 'turn_active']);
+      const abort = await send(h, `/api/v1/environment/chat/${accepted.session_id}/abort`, {});
+      expect(abort.status).toBe(202);
+      expect(decodeEnvironmentChatAccepted(await abort.json()).turn_id).toBe(accepted.turn_id);
+      const ended = await until(() => view(h, accepted.session_id), value => value.active_turn === null);
+      expect(ended.turns.map(turn => turn.state)).toEqual(['completed', 'aborted']);
+      expect(processExists(pid)).toBe(false);
+      expect(processExists(childPid!)).toBe(false);
+      expect(await errorCode(await send(h, `/api/v1/environment/chat/${accepted.session_id}/abort`, {}))).toEqual([409, 'no_active_turn']);
+      await start({ session_id: first.session_id, text: 'after abort' });
+      const resumed = await until(() => view(h, first.session_id), value => value.active_turn === null);
+      expect(resumed.turns.at(-1)?.state).toBe('completed');
+      expect(h.opened[1]?.resume).toBeDefined();
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  test('applies the restricted launch, serves only rh tools, and resumes one native session after restart', async () => {
+    const h = directChat(({ input, say }) => say(input));
+    let chat = h.host();
+    const start = async (session_id: string | null, text: string) => {
+      const accepted = await chat.start({ session_id, text, runtime: session_id === null ? 'claude' : null, source: 'typed', action_id: null });
+      await chat.settled();
+      return chat.view(accepted.session_id)!;
+    };
+    const first = await start(null, 'one');
+    const [launch] = h.launches();
+    const args = launch!.args;
+    expect(args.slice(args.indexOf('--tools'), args.indexOf('--tools') + 2)).toEqual(['--tools', '']);
+    expect(args.slice(args.indexOf('--setting-sources'), args.indexOf('--setting-sources') + 2)).toEqual(['--setting-sources', 'project,local']);
+    expect(args).toContain('--strict-mcp-config');
+    expect(args).not.toContain('--bare');
+    expect(launch).toMatchObject({
+      home: h.home, config: join(h.home, 'custom-claude'),
+      autoMemory: '1', connectorDiscovery: 'false', mcpServers: { rh_environment: 'http' },
+    });
+    const slash = (value: string) => value.replaceAll('\\', '/');
+    expect(JSON.parse(args[args.indexOf('--settings') + 1]!)).toEqual({ claudeMdExcludes: [
+      slash(join(h.home, '.claude', '**')), slash(join(h.home, 'custom-claude', '**')),
+      slash(join(h.home, 'CLAUDE.md')), slash(join(h.home, 'CLAUDE.local.md')),
+    ] });
+    const client = await connectServed(h.opened[0]!.mcpServer!);
+    expect((await client.listTools()).tools.map(tool => tool.name).sort()).toEqual([
+      'read_config_file', 'run_repair_action', 'setup_check', 'update_config_keys', 'write_config_file',
+    ]);
+    expect(await client.callTool({ name: 'Bash', arguments: {} })).toMatchObject({ isError: true });
+    expect(JSON.parse(await callServed(h.opened[0]!.mcpServer, 'setup_check', {}))).toMatchObject({ checks: [] });
+    await start(first.session_id, 'two');
+    expect(h.launches()).toHaveLength(1);
+    const nativeId = args.find(arg => arg.startsWith('--session-id='))!.split('=')[1];
+    await chat.close();
+    chat = h.host();
+    const third = await start(first.session_id, 'three');
+    expect(third.turns.map(turn => [turn.reply, turn.state])).toEqual([
+      ['one', 'completed'], ['two', 'completed'], ['three', 'completed'],
+    ]);
+    expect(h.launches()[1]?.args).toContain(`--resume=${nativeId}`);
+  });
+
+  test.each([['abort', 'aborted'], ['timeout', 'failed']] as const)('%s ends the turn and terminates the process tree', async (operation, state) => {
+    const running = Promise.withResolvers<Pick<ScriptedTurn, 'pid' | 'childPid'>>();
+    const gate = Promise.withResolvers<void>();
+    const { host } = directChat(async ({ pid, childPid }) => {
+      running.resolve({ pid, childPid });
+      await gate.promise;
+    }, operation === 'timeout' ? 1000 : undefined);
+    const chat = host();
+    try {
+      const accepted = await chat.start({ runtime: 'claude', text: 'hold process tree', source: 'typed', session_id: null, action_id: null });
+      const { pid, childPid } = await running.promise;
+      if (operation === 'abort') chat.abort(accepted.session_id);
+      await chat.settled();
+      expect(chat.view(accepted.session_id)?.turns[0]?.state).toBe(state);
+      expect(childPid).not.toBeNull();
+      expect(processExists(pid)).toBe(false);
+      expect(processExists(childPid!)).toBe(false);
+    } finally {
+      gate.resolve();
+    }
+  });
+
+  test('Claude turn evidence uses the reported model and resets to null on the next unreported turn', async () => {
+    const home = temporary('rh-claude-evidence-');
+    const fake = fakeClaude(home, ({ input, say }) => say(input, input === 'reported' ? 'fake-actual-model' : null));
+    const session = await openRestrictedClaudeSession({
+      cwd: home, launchArgs: environmentChatClaudeLaunchArgs(), excludeUserSettings: true, appendSystemPrompt: 'fixture',
+      env: { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, '.claude') },
+    }, fake);
+    try {
+      const turn = (text: string) => session.prompt(text, { inputId: randomUUID(), signal: new AbortController().signal, timeoutMs: 1000 });
+      expect(await turn('reported')).toMatchObject({ state: 'completed', model: 'fake-actual-model' });
+      expect(await turn('unreported')).toMatchObject({ state: 'completed', model: null });
+    } finally {
+      await session.dispose();
+    }
+  });
+
+  test('refuses a project .claude alias to the user configuration before launch', async () => {
+    const home = temporary('rh-claude-alias-');
+    const project = join(home, 'project');
+    const userConfig = join(home, 'custom-claude');
+    mkdirSync(project);
+    mkdirSync(userConfig);
+    symlinkSync(userConfig, join(project, '.claude'), process.platform === 'win32' ? 'junction' : 'dir');
+    const fake = fakeClaude(home, () => {});
+    await expect(openRestrictedClaudeSession({
+      cwd: project, launchArgs: environmentChatClaudeLaunchArgs(), excludeUserSettings: true, appendSystemPrompt: 'fixture',
+      env: { HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: userConfig },
+    }, fake)).rejects.toThrow('aliased ancestor');
+    expect(fake.launches()).toEqual([]);
   });
 
   test('refuses a runtime that is not enabled, a runtime that cannot be restricted, a long text and an unknown session', async () => {
@@ -520,7 +751,20 @@ describe('environment chat routes', () => {
 const CLI_ENTRY = join(import.meta.dir, '..', '..', 'src', 'cli', 'index.ts');
 const CLAUDE_ADAPTER = 'status.adapter.claude';
 const SETTINGS = '~/.claude/settings.json';
-type ServedServer = NonNullable<SessionOptions['mcpServers']>[number];
+const servedClients = new WeakMap<ClaudeMcpServer, Promise<Client>>();
+
+function connectServed(server: ClaudeMcpServer): Promise<Client> {
+  const existing = servedClients.get(server);
+  if (existing) return existing;
+  const connected = (async () => {
+    const client = new Client({ name: 'fake-claude', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: server.headers } }));
+    cleanups.push(() => client.close());
+    return client;
+  })();
+  servedClients.set(server, connected);
+  return connected;
+}
 
 /** The environment of the real setup check and the real rh CLI in a temporary HOME, with the global package fixture seeded. */
 function realSetupEnvironment(home: string): NodeJS.ProcessEnv {
@@ -554,17 +798,14 @@ function realRh(env: NodeJS.ProcessEnv): EnvironmentChatToolPorts['run_rh'] {
 }
 
 /** Calls one served rh tool through the session's MCP server, as the runtime's MCP client does. A refused call throws. */
-async function callServed(server: ServedServer | undefined, name: string, args: Record<string, unknown>): Promise<string> {
-  if (server === undefined || !('url' in server)) throw new Error('the session has no served rh tools');
-  const response = await fetch(server.url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', ...server.headers },
-    body: JSON.stringify({ jsonrpc: '2.0', id: randomUUID(), method: 'tools/call', params: { name, arguments: args } }),
-  });
-  const body = await response.json() as { result?: { content: { text: string }[]; isError?: boolean } };
-  if (body.result === undefined) throw new Error(`${name} answered no result`);
-  if (body.result.isError === true) throw new Error(body.result.content[0]!.text);
-  return body.result.content[0]!.text;
+async function callServed(server: ClaudeMcpServer | undefined, name: string, args: Record<string, unknown>): Promise<string> {
+  if (server === undefined) throw new Error('the session has no served rh tools');
+  const client = await connectServed(server);
+  const result = await client.callTool({ name, arguments: args });
+  const [content] = Array.isArray(result.content) ? result.content : [];
+  if (content?.type !== 'text') throw new Error(`${name} answered no text`);
+  if (result.isError === true) throw new Error(content.text);
+  return content.text;
 }
 
 describe('environment chat repair acceptance', () => {
@@ -581,7 +822,7 @@ describe('environment chat repair acceptance', () => {
       return { check: realSetupCheck(real.env), run_rh: realRh(real.env) };
     });
     const env = real.env!;
-    served = (name, args) => callServed(h.opened.at(-1)?.mcpServers?.[0], name, args);
+    served = (name, args) => callServed(h.opened.at(-1)?.mcpServer, name, args);
     const managed = buildManagedHooks('claude', env);
     const [firstEvent] = Object.keys(managed);
     const drifted = { ...managed, [firstEvent!]: managed[firstEvent!]!.slice(1) };

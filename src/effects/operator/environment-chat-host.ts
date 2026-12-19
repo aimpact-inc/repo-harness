@@ -3,12 +3,8 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-import { claudeRuntime, serveMcpTools, type RawEvent, type Session, type SessionOptions } from '@botiverse/oar';
-import { initialSessionView, promptAndWait, reduceSessionView } from '@botiverse/oar/observe';
-
 import {
   decodeEnvironmentChatView,
-  ENVIRONMENT_CHAT_MCP_SERVER,
   ENVIRONMENT_CHAT_PROTOCOL,
   ENVIRONMENT_CHAT_VIEW_KIND,
   environmentChatClaudeLaunchArgs,
@@ -25,14 +21,13 @@ import {
   type EnvironmentChatViewV1,
 } from '../../core/operator/environment-chat';
 import { publishFileByRename } from '../atomic-append';
-import { environmentChatTools, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from './environment-chat-tools';
+import { serveEnvironmentChatTools, type EnvironmentChatToolPorts, type EnvironmentChatTurnLedger } from './environment-chat-tools';
+import { openRestrictedClaudeSession, type ClaudeSession, type ClaudeSessionOptions } from './restricted-claude-session';
 import { operatorStateDir } from './write-audit';
 
 /**
- * The environment chat host (G40). It keeps the open OAR sessions of the
- * Environment page, runs at most one turn per session, folds each turn with
- * `@botiverse/oar/observe` into the public view, and reruns the setup check
- * of a repair turn when the turn ends. The session record and the public turns
+ * The Environment page runs one turn at a time per Claude session and
+ * reruns the setup check when a repair turn ends. The session record and the public turns
  * live in `~/.repo-harness/operator/environment-chat/<sid>/`, so a session
  * continues with `resume` after a restart.
  */
@@ -46,19 +41,14 @@ export class EnvironmentChatHostError extends Error {
   }
 }
 
-/** Opens one session. Production opens claude; tests open OAR's scripted runtime. */
 export interface EnvironmentChatRuntimePort {
-  readonly open: (runtime: EnvironmentChatRuntimeId, options: SessionOptions) => Promise<Session>;
+  readonly open: (runtime: EnvironmentChatRuntimeId, options: ClaudeSessionOptions) => Promise<ClaudeSession>;
 }
-
-const OPEN_TIMEOUT_MS = 30_000;
 
 export const claudeEnvironmentChatRuntime: EnvironmentChatRuntimePort = {
   async open(runtime, options) {
     if (runtime !== 'claude') throw new EnvironmentChatHostError('runtime_not_restrictable');
-    const installation = await claudeRuntime.installation!({ timeoutMs: OPEN_TIMEOUT_MS });
-    if (installation.kind !== 'available') throw new EnvironmentChatHostError('runtime_unavailable');
-    return claudeRuntime.session(installation, options);
+    return openRestrictedClaudeSession(options);
   },
 };
 
@@ -90,8 +80,6 @@ interface TurnEntry {
   reply: string;
   readonly tools: EnvironmentChatToolV1[];
   recheck: EnvironmentChatTurnV1['recheck'];
-  /** The index of the first native record of the turn, while it runs. */
-  readonly record_from: number;
   readonly controller: AbortController;
 }
 
@@ -100,9 +88,10 @@ interface SessionEntry {
   readonly runtime: EnvironmentChatRuntimeId;
   readonly directory: string;
   readonly turns: TurnEntry[];
-  native: Session | null;
+  native: ClaudeSession | null;
   served: { readonly close: () => Promise<void> } | null;
   active: TurnEntry | null;
+  opening: boolean;
   last_used: number;
 }
 
@@ -135,26 +124,13 @@ export interface EnvironmentChatHost {
   readonly close: () => Promise<void>;
 }
 
-/** The reply text and the unexpected tools of one turn, folded from its native records. */
-function foldTurn(records: readonly RawEvent[], home: string): { readonly reply: string; readonly tools: readonly EnvironmentChatToolV1[] } {
-  let view = initialSessionView();
-  for (const record of records) view = reduceSessionView(view, record);
-  const text: string[] = [];
-  const tools: EnvironmentChatToolV1[] = [];
-  for (const message of view.messages) {
-    if (message.kind !== 'turn' && message.kind !== 'activity') continue;
-    for (const section of message.sections) {
-      for (const part of section.parts) {
-        if (part.kind === 'text' && section.agentPath.length === 0) text.push(part.text);
-        if (part.kind !== 'tool') continue;
-        const tool = environmentChatToolName(part.tool);
-        // The served rh tools report through the ledger; any other tool is shown by name only.
-        if (tool.category !== 'other') continue;
-        tools.push(Object.freeze({ name: tool.name, category: 'other', state: part.result === 'running' ? 'running' : part.result === 'ok' ? 'ok' : 'failed', file: null, refusal: null }));
-      }
-    }
-  }
-  return { reply: publicEnvironmentChatText(text.join(''), home), tools };
+function projectTurn(view: NonNullable<ReturnType<ClaudeSession['view']>>, home: string): { readonly reply: string; readonly tools: readonly EnvironmentChatToolV1[] } {
+  // The served rh tools already report through the ledger.
+  const tools = view.tools.flatMap(use => {
+    const tool = environmentChatToolName(use.name);
+    return tool.category === 'other' ? [{ name: tool.name, category: 'other' as const, state: use.state, file: null, refusal: null }] : [];
+  });
+  return { reply: publicEnvironmentChatText(view.text.join(''), home), tools };
 }
 
 function publicTurn(turn: TurnEntry): EnvironmentChatTurnV1 {
@@ -170,19 +146,13 @@ function publicTurn(turn: TurnEntry): EnvironmentChatTurnV1 {
   });
 }
 
-function turnState(run: Awaited<ReturnType<typeof promptAndWait>> | null, aborted: boolean): EnvironmentChatTurnState {
-  if (run === null) return aborted ? 'aborted' : 'failed';
-  if (run.kind === 'ended') return run.outcome.kind === 'completed' ? 'completed' : run.outcome.kind === 'aborted' ? 'aborted' : 'failed';
-  if (run.kind === 'interrupted') return run.by === 'signal' ? 'aborted' : 'failed';
-  return 'failed';
-}
-
 export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): EnvironmentChatHost {
   const env = options.env ?? process.env;
   const home = options.home ?? env.HOME ?? homedir();
   const root = join(operatorStateDir(env), 'environment-chat');
   const sessions = new Map<string, SessionEntry>();
   const work = new Set<Promise<void>>();
+  const openings = new Set<Promise<void>>();
   const closing = new AbortController();
   let closed = false;
 
@@ -198,8 +168,9 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     runtime: entry.runtime,
     active_turn: entry.active?.turn_id ?? null,
     turns: entry.turns.map((turn) => {
-      if (turn !== entry.active || entry.native === null) return publicTurn(turn);
-      const live = foldTurn(entry.native.records().slice(turn.record_from), home);
+      const view = turn === entry.active ? entry.native?.view() : null;
+      if (!view) return publicTurn(turn);
+      const live = projectTurn(view, home);
       return publicTurn({ ...turn, reply: live.reply, tools: [...turn.tools, ...live.tools] });
     }),
   });
@@ -219,7 +190,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
   const makeRoom = async () => {
     const live = [...sessions.values()].filter(entry => entry.native !== null);
     if (live.length < ENVIRONMENT_CHAT_LIVE_SESSIONS) return;
-    const idle = live.filter(entry => entry.active === null).sort((left, right) => left.last_used - right.last_used)[0];
+    const idle = live.filter(entry => entry.active === null && !entry.opening).sort((left, right) => left.last_used - right.last_used)[0];
     if (idle === undefined) throw new EnvironmentChatHostError('runtime_unavailable');
     await detach(idle);
   };
@@ -233,23 +204,20 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     await served?.close().catch(() => {});
   };
 
-  /** Serves the rh tools and opens the native session; `resume` continues a recorded one. */
-  const attach = async (entry: SessionEntry, resume: string | null): Promise<void> => {
+  const attachProcess = async (entry: SessionEntry, resume: string | null): Promise<void> => {
     await makeRoom();
     const workspace = join(entry.directory, 'workspace');
     mkdirSync(workspace, { recursive: true, mode: 0o700 });
-    const served = await serveMcpTools({
-      name: ENVIRONMENT_CHAT_MCP_SERVER,
-      tools: environmentChatTools({ home, backup_dir: join(entry.directory, 'backups'), ports: options.tools, turn: ledgerOf(entry) }),
-      instructions: SYSTEM_PROMPT,
-    });
-    let native: Session;
+    const served = await serveEnvironmentChatTools({
+      home, backup_dir: join(entry.directory, 'backups'), ports: options.tools, turn: ledgerOf(entry),
+    }, SYSTEM_PROMPT);
+    let native: ClaudeSession;
     try {
       native = await options.runtime.open(entry.runtime, {
         cwd: workspace,
-        mcpServers: [served.server],
+        mcpServer: served.server,
         launchArgs: environmentChatClaudeLaunchArgs(),
-        userConfiguration: 'exclude',
+        excludeUserSettings: true,
         appendSystemPrompt: SYSTEM_PROMPT,
         ...(resume === null ? {} : { resume }),
       });
@@ -259,6 +227,28 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
     }
     entry.native = native;
     entry.served = served;
+  };
+
+  /** Claim the session through startup so two follow-ups cannot resume it at once. */
+  const attach = async (entry: SessionEntry, resume: string | null): Promise<void> => {
+    entry.opening = true;
+    const opening = (async () => {
+      if (entry.native !== null) await detach(entry);
+      await attachProcess(entry, resume);
+      if (closed) {
+        await detach(entry);
+        throw new EnvironmentChatHostError('runtime_unavailable');
+      }
+    })();
+    openings.add(opening);
+    try {
+      await opening;
+    } catch (error) {
+      throw error instanceof EnvironmentChatHostError ? error : new EnvironmentChatHostError('runtime_unavailable');
+    } finally {
+      openings.delete(opening);
+      entry.opening = false;
+    }
   };
 
   /** Loads a recorded session; a running turn at the restart ends as failed. */
@@ -275,9 +265,9 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
       const view = decodeEnvironmentChatView({ protocol: ENVIRONMENT_CHAT_PROTOCOL, kind: ENVIRONMENT_CHAT_VIEW_KIND, session_id: sessionId, runtime: record.runtime, active_turn: null, turns: ended });
       const entry: SessionEntry = {
         session_id: sessionId, runtime: record.runtime, directory,
-        turns: view.turns.map(turn => ({ ...turn, tools: [...turn.tools], record_from: 0, controller: new AbortController(),
+        turns: view.turns.map(turn => ({ ...turn, tools: [...turn.tools], controller: new AbortController(),
           recheck: turn.recheck?.state === 'running' ? { action_id: turn.recheck.action_id, state: 'unavailable' } : turn.recheck })),
-        native: null, served: null, active: null, last_used: Date.now(),
+        native: null, served: null, active: null, opening: false, last_used: Date.now(),
       };
       sessions.set(sessionId, entry);
       return entry;
@@ -305,16 +295,19 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
   };
 
   /** The model gets the text the user sent; the view keeps only its public form. */
-  const runTurn = async (entry: SessionEntry, turn: TurnEntry, native: Session, text: string) => {
-    const run = await promptAndWait(native, text, {
+  const runTurn = async (entry: SessionEntry, turn: TurnEntry, native: ClaudeSession, text: string) => {
+    const run = await native.prompt(text, {
       inputId: turn.turn_id,
       timeoutMs: options.turn_timeout_ms ?? ENVIRONMENT_CHAT_TURN_TIMEOUT_MS,
       signal: turn.controller.signal,
     }).catch(() => null);
-    const folded = foldTurn(native.records().slice(turn.record_from), home);
-    turn.reply = folded.reply;
-    turn.tools.push(...folded.tools);
-    turn.state = turnState(run, turn.controller.signal.aborted);
+    if (run !== null) {
+      const folded = projectTurn(run, home);
+      turn.reply = folded.reply;
+      turn.tools.push(...folded.tools);
+    }
+    if (native.closed) await detach(entry);
+    turn.state = run?.state ?? 'failed';
     entry.active = null;
     entry.last_used = Date.now();
     persistTurns(entry);
@@ -329,9 +322,9 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
         if (!isEnvironmentChatSessionId(input.session_id)) throw new EnvironmentChatHostError('session_not_found');
         const found = sessions.get(input.session_id) ?? load(input.session_id);
         if (found === null) throw new EnvironmentChatHostError('session_not_found');
-        if (found.active !== null) throw new EnvironmentChatHostError('turn_active');
+        if (found.active !== null || found.opening) throw new EnvironmentChatHostError('turn_active');
         entry = found;
-        if (entry.native === null) {
+        if (entry.native === null || entry.native.closed) {
           const nativeId = nativeIdOf(entry);
           if (nativeId === null) throw new EnvironmentChatHostError('session_not_found');
           await attach(entry, nativeId);
@@ -341,22 +334,38 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
         const sessionId = randomUUID();
         const directory = join(root, sessionId);
         mkdirSync(directory, { recursive: true, mode: 0o700 });
-        entry = { session_id: sessionId, runtime: input.runtime, directory, turns: [], native: null, served: null, active: null, last_used: Date.now() };
+        entry = { session_id: sessionId, runtime: input.runtime, directory, turns: [], native: null, served: null, active: null, opening: false, last_used: Date.now() };
         await attach(entry, null);
+        if (closed) {
+          await detach(entry);
+          throw new EnvironmentChatHostError('runtime_unavailable');
+        }
         const record: SessionRecordV1 = { protocol: ENVIRONMENT_CHAT_PROTOCOL, session_id: sessionId, runtime: input.runtime, native_session_id: entry.native!.id };
-        publishFileByRename(join(directory, 'session.json'), Buffer.from(JSON.stringify(record)), join(directory, `.session-${randomUUID()}.tmp`));
+        try {
+          publishFileByRename(join(directory, 'session.json'), Buffer.from(JSON.stringify(record)), join(directory, `.session-${randomUUID()}.tmp`));
+        } catch (error) {
+          await detach(entry);
+          throw error;
+        }
         sessions.set(sessionId, entry);
       }
+      if (closed) throw new EnvironmentChatHostError('runtime_unavailable');
       const native = entry.native!;
       const turn: TurnEntry = {
         turn_id: randomUUID(), source: input.source, action_id: input.action_id,
         prompt: publicEnvironmentChatText(input.text, home), state: 'running', reply: '', tools: [], recheck: null,
-        record_from: native.records().length, controller: new AbortController(),
+        controller: new AbortController(),
       };
       entry.turns.push(turn);
       entry.active = turn;
       entry.last_used = Date.now();
-      persistTurns(entry);
+      try {
+        persistTurns(entry);
+      } catch (error) {
+        entry.active = null;
+        entry.turns.pop();
+        throw error;
+      }
       track(runTurn(entry, turn, native, input.text).catch(() => {
         turn.state = 'failed';
         if (entry.active === turn) entry.active = null;
@@ -387,6 +396,7 @@ export function createEnvironmentChatHost(options: EnvironmentChatHostOptions): 
       closed = true;
       closing.abort();
       for (const entry of sessions.values()) entry.active?.controller.abort();
+      await Promise.allSettled([...openings]);
       await Promise.all([...work]);
       await Promise.all([...sessions.values()].map(detach));
     },

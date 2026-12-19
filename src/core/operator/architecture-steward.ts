@@ -469,15 +469,9 @@ const ARCHITECTURE_REPAIR_DENIED_RULES = Object.freeze([
  * I1: the checkout's `.claude/settings.json` and `.claude/settings.local.json`
  * can add allow rules and `permissions.additionalDirectories` that widen the
  * repair session's reach beyond the checkout, and a user's settings can do the
- * same. The session therefore loads no settings source (`--setting-sources ""`),
- * and OAR excludes only MCP servers and instructions: an OAR `settings`
- * exclusion would launch claude with `--setting-sources project,local` and
- * refuse this flag.
+ * same. The session therefore loads no settings source (`--setting-sources ""`).
+ * The session adapter excludes MCP servers and user instructions.
  */
-export const ARCHITECTURE_REPAIR_USER_CONFIGURATION = Object.freeze({
-  exclude: Object.freeze(['mcp', 'instructions'] as const),
-});
-
 export function architectureRepairClaudeLaunchArgs(): readonly string[] {
   return restrictedClaudeLaunchArgs({
     settingSources: [],

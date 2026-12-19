@@ -1,15 +1,13 @@
 export type ClaudeSettingSource = 'user' | 'project' | 'local';
 
 /**
- * The one builder of claude launch arguments for operator-opened OAR sessions.
+ * The one builder of tool restrictions for operator-opened Claude sessions.
  * `--setting-sources` names the settings files claude loads (an empty list
  * loads none), `--tools` keeps only the named built-in tools,
  * `--permission-mode dontAsk` denies every tool call that is not pre-approved,
  * `--allowed-tools` pre-approves only the named rules, and `--disallowed-tools`
  * denies the named rules before any allow rule applies. No argument grants a
- * permission bypass. Callers must also open the session with an OAR
- * `userConfiguration` exclusion, which drops user hooks, plugins, skills and
- * MCP servers.
+ * permission bypass.
  */
 export function restrictedClaudeLaunchArgs(input: {
   readonly settingSources?: readonly ClaudeSettingSource[];
@@ -25,4 +23,16 @@ export function restrictedClaudeLaunchArgs(input: {
     '--allowed-tools', input.allowedTools.join(','),
     ...(denied.length > 0 ? ['--disallowed-tools', denied.join(',')] : []),
   ]);
+}
+
+/** Exclude user configuration while leaving Claude's native login and history in place. */
+export function restrictedClaudeConfigurationArgs(
+  excludeUserSettings: boolean,
+  claudeMdExcludes: readonly string[],
+): readonly string[] {
+  return [
+    ...(excludeUserSettings ? ['--setting-sources', 'project,local'] : []),
+    '--strict-mcp-config',
+    '--settings', JSON.stringify({ claudeMdExcludes }),
+  ];
 }
