@@ -1,6 +1,7 @@
 import { Command, InvalidArgumentError } from 'commander';
 import {
   AskQuestionError,
+  QUESTION_BOUNDARIES,
   isQuestionBoundary,
   questionCard,
   type QuestionBoundaryV1,
@@ -26,9 +27,8 @@ export interface AskCommandDeps {
 
 interface AskOptions {
   readonly choice?: readonly QuestionChoiceV1[];
-  readonly boundary?: string;
+  readonly boundary?: QuestionBoundaryV1;
   readonly issue?: string;
-  readonly thread?: string;
   readonly repository?: string;
   readonly json?: boolean;
 }
@@ -48,9 +48,11 @@ function parseIssue(value: string): number {
   return Number(value);
 }
 
+const BOUNDARY_VALUES = QUESTION_BOUNDARIES.join(', ');
+
 function parseBoundary(value: string): QuestionBoundaryV1 {
   if (!isQuestionBoundary(value)) {
-    throw new InvalidArgumentError('boundary must be ordinary, i1, i2, wider_scope, release or deployment');
+    throw new InvalidArgumentError(`boundary must be one of: ${BOUNDARY_VALUES}`);
   }
   return value;
 }
@@ -63,30 +65,27 @@ export function buildAskCommand(deps: AskCommandDeps = {}): Command {
     .description('Record an open question, mail the orchestrator, and end the worker turn')
     .argument('<question>', 'question for the owner')
     .option('--choice <id=label>', 'card choice; repeat for more choices', (value: string, previous: QuestionChoiceV1[]) => [...previous, parseChoice(value)], [])
-    .option('--boundary <kind>', 'ordinary, i1, i2, wider_scope, release or deployment', parseBoundary, 'ordinary' as QuestionBoundaryV1)
+    .option('--boundary <kind>', `required; one of: ${BOUNDARY_VALUES}`, parseBoundary)
     .option('--issue <number>', 'issue number for the question', parseIssue)
-    .option('--thread <thread_id>', 'orchestrator mailbox thread (default issue:<issue>)')
     .option('--repository <repository_id>', 'repository id (default REPO_HARNESS_SEAT_REPOSITORY)')
     .option('--json', 'Print the question and card as JSON')
     .action((questionText: string, options: AskOptions) => {
       try {
+        if (options.boundary === undefined) {
+          throw new AskQuestionError('ask_question_invalid', `--boundary is required; use one of: ${BOUNDARY_VALUES}`);
+        }
         const repositoryId = options.repository ?? env[SEAT_REPOSITORY_ENV];
         if (repositoryId === undefined || repositoryId.trim() === '') {
           throw new AskQuestionError('ask_question_invalid', 'repository id is missing; set REPO_HARNESS_SEAT_REPOSITORY or pass --repository');
-        }
-        const threadId = options.thread ?? (options.issue === undefined ? undefined : `issue:${options.issue}`);
-        if (threadId === undefined || threadId.trim() === '') {
-          throw new AskQuestionError('ask_question_invalid', 'orchestrator thread is missing; pass --thread or --issue');
         }
         const mailbox = deps.mailbox ?? mailboxClientAskQuestionPort(env);
         const open = deps.openQuestion ?? openAskQuestion;
         const question = open({
           question: questionText,
-          boundary: options.boundary as QuestionBoundaryV1,
+          boundary: options.boundary,
           choices: options.choice ?? [],
           issue: options.issue === undefined ? null : Number(options.issue),
           repository_id: repositoryId,
-          thread_id: threadId,
           env,
           mailbox,
         });

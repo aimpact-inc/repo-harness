@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import {
   AskQuestionError,
   QUESTION_BOUNDARIES,
@@ -15,7 +19,8 @@ import {
   type QuestionBoundaryV1,
   type QuestionChoiceV1,
 } from '../src/core/board/attention-inbox/ask-question';
-import type { MailboxMessageState } from '../src/core/board/mailbox';
+import { ORCHESTRATOR_THREAD_ID, type MailboxMessageState } from '../src/core/board/mailbox';
+import { mailboxServicePaths } from '../src/effects/board/mailbox-paths';
 import { buildAskCommand } from '../src/cli/commands/board/ask';
 import { buildProgram } from '../src/cli/index';
 import {
@@ -31,10 +36,112 @@ import {
 } from '../src/effects/board/attention-inbox/ask-question';
 
 const cleanupPaths: string[] = [];
+const activeDaemons: MailboxDaemon[] = [];
 
-afterEach(() => {
+afterEach(async () => {
+  for (const daemon of activeDaemons.splice(0)) {
+    await daemon.stop();
+    rmSync(daemon.home, { recursive: true, force: true });
+  }
   for (const path of cleanupPaths.splice(0)) rmSync(path, { recursive: true, force: true });
 });
+
+const MAILBOX_DAEMON_SCRIPT = join(resolve(import.meta.dir, '..'), 'src/effects/board/mailbox-daemon.ts');
+
+class MailboxDaemon {
+  readonly home: string;
+  readonly env: NodeJS.ProcessEnv;
+  private child: ChildProcess | null = null;
+  output = '';
+
+  constructor(home: string) {
+    this.home = home;
+    this.env = { ...process.env, HOME: home, USERPROFILE: home };
+    delete this.env.REPO_HARNESS_HOME;
+  }
+
+  async start(): Promise<void> {
+    const child = spawn(process.execPath, [MAILBOX_DAEMON_SCRIPT], { env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
+    this.child = child;
+    child.stdout?.setEncoding('utf8');
+    child.stderr?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => { this.output += chunk; });
+    child.stderr?.on('data', (chunk: string) => { this.output += chunk; });
+    const paths = mailboxServicePaths(this.env);
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      if (child.exitCode !== null) throw new Error(`mailbox daemon exited with ${child.exitCode}: ${this.output}`);
+      if (existsSync(paths.socketPath) && existsSync(paths.supervisorKeyPath)
+        && (statSync(paths.socketPath).mode & 0o777) === 0o600) {
+        try {
+          const socket = createConnection(paths.socketPath);
+          await once(socket, 'connect');
+          socket.destroy();
+          return;
+        } catch {
+          // The daemon is still starting.
+        }
+      }
+      if (Date.now() > deadline) throw new Error(`mailbox daemon not ready: ${this.output}`);
+      await Bun.sleep(20);
+    }
+  }
+
+  async stop(): Promise<void> {
+    const child = this.child;
+    this.child = null;
+    if (child === null || child.exitCode !== null) return;
+    await new Promise<void>((done) => {
+      const timer = setTimeout(() => child.kill('SIGKILL'), 3_000);
+      child.once('close', () => {
+        clearTimeout(timer);
+        done();
+      });
+      child.kill('SIGTERM');
+    });
+  }
+}
+
+function makeDaemon(): MailboxDaemon {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'rh-ask-mailbox-')));
+  const daemon = new MailboxDaemon(home);
+  activeDaemons.push(daemon);
+  return daemon;
+}
+
+interface WireResponse {
+  readonly ok: boolean;
+  readonly result?: unknown;
+  readonly error?: string;
+}
+
+async function rpc(socketPath: string, key: string, request: Readonly<Record<string, unknown>>): Promise<WireResponse> {
+  const socket = createConnection(socketPath);
+  await once(socket, 'connect');
+  const reader = createInterface({ input: socket, crlfDelay: Infinity });
+  const lines = reader[Symbol.asyncIterator]();
+  const read = async (): Promise<WireResponse> => {
+    const next = await lines.next();
+    if (next.done) throw new Error('mailbox socket closed');
+    return JSON.parse(next.value) as WireResponse;
+  };
+  try {
+    socket.write(`${JSON.stringify({ op: 'authenticate', key })}\n`);
+    const auth = await read();
+    expect(auth.ok).toBe(true);
+    socket.write(`${JSON.stringify({ id: 1, ...request })}\n`);
+    return await read();
+  } finally {
+    reader.close();
+    socket.destroy();
+  }
+}
+
+async function rpcOk(socketPath: string, key: string, request: Readonly<Record<string, unknown>>): Promise<Record<string, unknown>> {
+  const response = await rpc(socketPath, key, request);
+  expect(response.ok).toBe(true);
+  return response.result as Record<string, unknown>;
+}
 
 function tempEnv(): NodeJS.ProcessEnv {
   const root = mkdtempSync(join(tmpdir(), 'rh-ask-question-'));
@@ -56,7 +163,6 @@ function baseQuestion(boundary: QuestionBoundaryV1 = 'ordinary'): AskQuestionV1 
   return createAskQuestion({
     question_id: 'q-base',
     repository_id: '42',
-    thread_id: 'issue:9',
     issue: 9,
     question: 'Ship this?',
     boundary,
@@ -160,7 +266,6 @@ describe('durable ask question store', () => {
       choices: CHOICES,
       issue: 9,
       repository_id: '42',
-      thread_id: 'issue:9',
       env,
       mailbox,
       now: () => '2026-12-19T00:00:00.000Z',
@@ -196,7 +301,6 @@ describe('durable ask question store', () => {
       '--choice', 'right=Right path',
       '--boundary', 'ordinary',
       '--issue', '9',
-      '--thread', 'issue:9',
       '--json',
     ], { from: 'user' });
     const parsed = JSON.parse(output) as { question: AskQuestionV1; card: { question_id: string; choices: QuestionChoiceV1[] } };
@@ -209,6 +313,24 @@ describe('durable ask question store', () => {
     expect(parsed.card.question_id).toBe(parsed.question.question_id);
     expect(mailbox.sends).toHaveLength(1);
     expect(buildProgram().commands.some(child => child.name() === 'ask')).toBe(true);
+
+    let stderr = '';
+    const missingBoundary = buildAskCommand({
+      env,
+      mailbox,
+      stdout: () => { throw new Error('missing boundary must not print a question'); },
+      stderr: line => { stderr = line; },
+    });
+    await missingBoundary.parseAsync([
+      'Missing boundary?',
+      '--choice', 'left=Left path',
+      '--issue', '9',
+    ], { from: 'user' });
+    expect(stderr).toContain('--boundary is required');
+    expect(stderr).toContain('ordinary, i1, i2, wider_scope, release, deployment');
+    expect(readAskQuestionStore(env).store.questions).toHaveLength(1);
+    expect(mailbox.sends).toHaveLength(1);
+    process.exitCode = 0;
   });
 
   test('worker-pane answer marks by id, voids the mailbox request, and first answer wins', () => {
@@ -216,10 +338,10 @@ describe('durable ask question store', () => {
     const mailbox = fakeMailbox();
     openAskQuestion({
       question_id: 'q-pane',
+      boundary: 'ordinary',
       question: 'Ship this?',
       choices: CHOICES,
       repository_id: '42',
-      thread_id: 'issue:9',
       env,
       mailbox,
       now: () => '2026-12-19T00:00:00.000Z',
@@ -260,7 +382,6 @@ describe('durable ask question store', () => {
       boundary: 'release',
       choices: CHOICES,
       repository_id: '42',
-      thread_id: 'issue:9',
       env,
       mailbox,
     });
@@ -282,10 +403,10 @@ describe('durable ask question store', () => {
     const mailbox = fakeMailbox();
     openAskQuestion({
       question_id: 'q-card',
+      boundary: 'ordinary',
       question: 'Ship this?',
       choices: CHOICES,
       repository_id: '42',
-      thread_id: 'issue:9',
       env,
       mailbox,
     });
@@ -305,10 +426,10 @@ describe('ask question crash recovery', () => {
     mailbox.sendResult = { status: 'unknown', error: 'mailbox_client_timeout' };
     expect(() => openAskQuestion({
       question_id: 'q-crash-send',
+      boundary: 'ordinary',
       question: 'Which path?',
       choices: CHOICES,
       repository_id: '42',
-      thread_id: 'issue:9',
       env,
       mailbox,
     })).toThrow(AskQuestionError);
@@ -334,10 +455,10 @@ describe('ask question crash recovery', () => {
     mailbox.sendResult = { status: 'unknown', error: 'mailbox_client_timeout' };
     expect(() => openAskQuestion({
       question_id: 'q-crash-present',
+      boundary: 'ordinary',
       question: 'Which path?',
       choices: CHOICES,
       repository_id: '42',
-      thread_id: 'issue:9',
       env,
       mailbox,
     })).toThrow(AskQuestionError);
@@ -355,7 +476,6 @@ describe('ask question crash recovery', () => {
     const question = createAskQuestion({
       question_id: 'q-evidence',
       repository_id: '42',
-      thread_id: 'issue:9',
       issue: 9,
       question: 'Ship this?',
       boundary: 'ordinary',
@@ -406,10 +526,10 @@ describe('ask question crash recovery', () => {
     const mailbox = fakeMailbox();
     openAskQuestion({
       question_id: 'q-cleanup',
+      boundary: 'ordinary',
       question: 'Ship this?',
       choices: CHOICES,
       repository_id: '42',
-      thread_id: 'issue:9',
       env,
       mailbox,
     });
@@ -428,10 +548,10 @@ describe('ask question crash recovery', () => {
     const mailbox = fakeMailbox();
     openAskQuestion({
       question_id: 'q-void',
+      boundary: 'ordinary',
       question: 'Ship this?',
       choices: CHOICES,
       repository_id: '42',
-      thread_id: 'issue:9',
       env,
       mailbox,
     });
@@ -470,10 +590,10 @@ describe('ask question crash recovery', () => {
     const mailbox = fakeMailbox();
     openAskQuestion({
       question_id: 'q-wake',
+      boundary: 'ordinary',
       question: 'Ship this?',
       choices: CHOICES,
       repository_id: '42',
-      thread_id: 'issue:9',
       env,
       mailbox,
     });
@@ -498,5 +618,121 @@ describe('production mailbox port', () => {
     const response = port.send({ question, message_id: 'ask:q-base', body: 'body' });
     expect(response.status).toBe('explicit_failure');
     expect(response.status === 'explicit_failure' ? response.error : '').toBe('mail_caller_unbound');
+  });
+
+  test('sends, inspects, and voids a question through the real mailbox daemon', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const paths = mailboxServicePaths(daemon.env);
+    const supervisor = readFileSync(paths.supervisorKeyPath, 'utf8').trim();
+    const orchestrator = await rpcOk(paths.socketPath, supervisor, {
+      op: 'register_assignment',
+      repository_id: 'repo',
+      thread_id: ORCHESTRATOR_THREAD_ID,
+      role: 'orchestrator',
+      session_id: 'orchestrator-session',
+    });
+    const worker = await rpcOk(paths.socketPath, supervisor, {
+      op: 'register_assignment',
+      repository_id: 'repo',
+      thread_id: 'thread',
+      role: 'worker',
+      session_id: 'worker-session',
+    });
+    const workerEnv: NodeJS.ProcessEnv = {
+      ...daemon.env,
+      REPO_HARNESS_SEAT_MAILBOX_KEY: String(worker.key),
+    };
+    const port = mailboxClientAskQuestionPort(workerEnv);
+    const question = openAskQuestion({
+      question_id: 'q-real',
+      boundary: 'ordinary',
+      question: 'Ship this?',
+      choices: CHOICES,
+      issue: 9,
+      repository_id: 'repo',
+      env: workerEnv,
+      mailbox: port,
+    });
+    expect(port.inspect({ question, message_id: 'ask:q-real' })).toEqual({ status: 'observed', state: 'queued' });
+
+    const acknowledged = await rpcOk(paths.socketPath, String(orchestrator.key), {
+      op: 'acknowledge',
+      message_id: 'ask:q-real',
+    });
+    expect(acknowledged.state).toBe('acknowledged');
+
+    const answered = answerAskQuestionInPane({
+      question_id: 'q-real',
+      answer: 'ship it',
+      env: workerEnv,
+      mailbox: port,
+    });
+    expect(answered.outcome).toBe('answered');
+    expect(answered.voided).toBe(true);
+    expect(port.inspect({ question, message_id: 'ask:q-real' })).toEqual({ status: 'observed', state: 'superseded' });
+    expect(port.inspect({ question, message_id: 'ask:unknown' })).toEqual({ status: 'absent' });
+  });
+
+  test('a new worker assignment cannot void the old assignment message and settles the question answered', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const paths = mailboxServicePaths(daemon.env);
+    const supervisor = readFileSync(paths.supervisorKeyPath, 'utf8').trim();
+    await rpcOk(paths.socketPath, supervisor, {
+      op: 'register_assignment',
+      repository_id: 'repo',
+      thread_id: ORCHESTRATOR_THREAD_ID,
+      role: 'orchestrator',
+      session_id: 'orchestrator-session',
+    });
+    const oldWorker = await rpcOk(paths.socketPath, supervisor, {
+      op: 'register_assignment',
+      repository_id: 'repo',
+      thread_id: 'thread',
+      role: 'worker',
+      session_id: 'old-worker-session',
+    });
+    const oldEnv: NodeJS.ProcessEnv = { ...daemon.env, REPO_HARNESS_SEAT_MAILBOX_KEY: String(oldWorker.key) };
+    openAskQuestion({
+      question_id: 'q-restart',
+      boundary: 'ordinary',
+      question: 'Ship this?',
+      choices: CHOICES,
+      repository_id: 'repo',
+      env: oldEnv,
+      mailbox: mailboxClientAskQuestionPort(oldEnv),
+    });
+    const newWorker = await rpcOk(paths.socketPath, supervisor, {
+      op: 'register_assignment',
+      repository_id: 'repo',
+      thread_id: 'thread',
+      role: 'worker',
+      session_id: 'new-worker-session',
+    });
+    const newEnv: NodeJS.ProcessEnv = { ...daemon.env, REPO_HARNESS_SEAT_MAILBOX_KEY: String(newWorker.key) };
+    const port = mailboxClientAskQuestionPort(newEnv);
+    const answered = answerAskQuestionInPane({
+      question_id: 'q-restart',
+      answer: 'ship it',
+      env: newEnv,
+      mailbox: port,
+    });
+    expect(answered.outcome).toBe('answered');
+    expect(answered.voided).toBe(false);
+    expect(answered.question.void_refusal).toBe('mail_scope_denied');
+    expect(answered.question.layers.actions.some(action => action.kind === 'void_request')).toBe(false);
+
+    const wake = fakeWake();
+    wake.wake = { status: 'observed', state: 'sent' };
+    const recovered = recoverAskQuestions({ env: newEnv, mailbox: port, wake });
+    expect(recovered[0]?.applied).toHaveLength(0);
+    const stored = readAskQuestionStore(newEnv).store.questions.find(question => question.question_id === 'q-restart');
+    expect(stored?.state).toBe('answered');
+    expect(stored?.void_refusal).toBe('mail_scope_denied');
+    expect(mailboxClientAskQuestionPort(newEnv).inspect({
+      question: stored!,
+      message_id: stored!.layers.message.message_id,
+    })).toEqual({ status: 'unknown' });
   });
 });

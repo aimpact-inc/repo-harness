@@ -29,6 +29,7 @@ import {
   type QuestionChoiceV1,
 } from '../../../core/board/attention-inbox/ask-question';
 import {
+  ORCHESTRATOR_THREAD_ID,
   nextMailboxActionState,
   type MailboxActionState,
   type MailboxMessageState,
@@ -135,13 +136,13 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
     || value.kind !== ASK_QUESTION_KIND
     || typeof value.question_id !== 'string'
     || typeof value.repository_id !== 'string'
-    || typeof value.thread_id !== 'string'
     || (value.issue !== null && !Number.isSafeInteger(value.issue))
     || typeof value.question !== 'string'
     || !isQuestionBoundary(value.boundary)
     || !Array.isArray(value.choices)
     || (value.state !== 'open' && value.state !== 'answered')
-    || typeof value.created_at !== 'string') {
+    || typeof value.created_at !== 'string'
+    || (value.void_refusal !== null && typeof value.void_refusal !== 'string')) {
     throw new AskQuestionError('ask_store_invalid', 'question store holds an invalid question');
   }
   let answer: AskQuestionV1['answer'] = null;
@@ -166,7 +167,6 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
     kind: ASK_QUESTION_KIND,
     question_id: value.question_id,
     repository_id: value.repository_id,
-    thread_id: value.thread_id,
     issue: value.issue as number | null,
     question: value.question,
     boundary: value.boundary as QuestionBoundaryV1,
@@ -174,6 +174,7 @@ function decodeQuestion(value: unknown): AskQuestionV1 {
     state: value.state,
     created_at: value.created_at,
     answer,
+    void_refusal: value.void_refusal as string | null,
     layers: decodeLayers(value.layers),
   });
 }
@@ -398,6 +399,18 @@ function executeSendEffect(
   return updateQuestionById(env, questionId, question => settleActionAfterCall(question, actionId, result, 'queued'));
 }
 
+function refuseVoid(question: AskQuestionV1, error: string): AskQuestionV1 {
+  const voidActionId = question.layers.actions.find(action => action.kind === 'void_request')?.action_id;
+  return Object.freeze({
+    ...question,
+    void_refusal: error,
+    layers: Object.freeze({
+      ...question.layers,
+      actions: Object.freeze(question.layers.actions.filter(action => action.action_id !== voidActionId)),
+    }),
+  });
+}
+
 function executeVoidEffect(
   env: NodeJS.ProcessEnv,
   questionId: string,
@@ -412,7 +425,12 @@ function executeVoidEffect(
     question: running,
     message_id: running.layers.message.message_id,
   }));
-  return updateQuestionById(env, questionId, question => settleActionAfterCall(question, actionId, result, 'superseded'));
+  return updateQuestionById(env, questionId, question => {
+    if (result.status === 'explicit_failure' && result.error === 'mail_scope_denied') {
+      return refuseVoid(question, result.error);
+    }
+    return settleActionAfterCall(question, actionId, result, 'superseded');
+  });
 }
 
 function voidAnsweredQuestion(
@@ -434,11 +452,10 @@ export interface AskQuestionAnswerOutcomeV1 {
 
 export interface OpenAskQuestionInputV1 {
   readonly question: string;
-  readonly boundary?: QuestionBoundaryV1;
+  readonly boundary: QuestionBoundaryV1;
   readonly choices?: readonly QuestionChoiceV1[];
   readonly issue?: number | null;
   readonly repository_id: string;
-  readonly thread_id: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly mailbox: AskQuestionMailboxPortV1;
   readonly now?: () => string;
@@ -455,10 +472,9 @@ export function openAskQuestion(input: OpenAskQuestionInputV1): AskQuestionV1 {
   const question = createAskQuestion({
     question_id: input.question_id ?? `q-${randomUUID()}`,
     repository_id: input.repository_id,
-    thread_id: input.thread_id,
     issue: input.issue ?? null,
     question: input.question,
-    boundary: input.boundary ?? 'ordinary',
+    boundary: input.boundary,
     choices: input.choices ?? [],
     created_at: now(),
   });
@@ -688,7 +704,7 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
         message_id,
         recipient: {
           repository_id: question.repository_id,
-          thread_id: question.thread_id,
+          thread_id: ORCHESTRATOR_THREAD_ID,
           role: 'orchestrator',
         },
         purpose: 'report',
@@ -703,7 +719,8 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
       const response = mailboxClientRequest(env, key, { op: 'inspect_message', message_id });
       if (!response.ok) return { status: 'unknown' };
       const result = isRecord(response.result) ? response.result : {};
-      if (result.present === false) return { status: 'absent' };
+      if (result.exists === false) return { status: 'absent' };
+      if (result.exists !== true) return { status: 'unknown' };
       return isMessageState(result.state) ? { status: 'observed', state: result.state } : { status: 'unknown' };
     },
   };

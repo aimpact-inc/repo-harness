@@ -4,6 +4,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
 import { selfLabelingArgv } from '../../src/cli/commands/seats-labels';
@@ -312,7 +313,7 @@ describe('seat launch mailbox binding', () => {
     const repository = String(9_460_000_000 + process.pid);
     const worker = registerWorkerForHook(env, daemon.supervisorKey(), repository);
     const orchestrator = mailboxClientRequest(env, daemon.supervisorKey(), {
-      op: 'register_assignment', repository_id: repository, thread_id: 'issue:45', role: 'orchestrator', session_id: 'orch-session',
+      op: 'register_assignment', repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orch-session',
     });
     expect(orchestrator.ok).toBe(true);
     if (!orchestrator.ok) throw new Error('orchestrator registration failed');
@@ -439,7 +440,7 @@ describe('seat launch mailbox binding', () => {
     const env = baseEnv(home);
     const repository = String(9_450_000_000 + process.pid);
     const registered = mailboxClientRequest(env, daemon.supervisorKey(), {
-      op: 'register_assignment', repository_id: repository, thread_id: 'issue:45', role: 'orchestrator',
+      op: 'register_assignment', repository_id: repository, thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator',
     });
     expect(registered.ok).toBe(true);
     if (!registered.ok) throw new Error('registration failed');

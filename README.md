@@ -251,6 +251,7 @@ sequenceDiagram
 | Read a parent issue board | `rh board --parent <n> --json` · `rh board parents --json` |
 | Dispatch and review on the local machine | `rh board dispatch --parent <n>` · `rh board review` |
 | Clean up after a merge | `rh board closeout --pr <n>` |
+| Ask the owner without blocking | `rh ask "<question>" --boundary ordinary` |
 | Seats and quota | `rh seats pool` · `rh seats argv <seat>` · `rh quota` |
 | Capacity snapshot for the cloud | `rh capacity publish` (local) · `rh capacity show` |
 | Local auto-pilot | `rh autopilot start\|stop\|status` |

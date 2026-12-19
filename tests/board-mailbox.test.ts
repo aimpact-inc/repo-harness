@@ -6,6 +6,7 @@ import {
   canTransitionMailboxMessage,
   canTransitionMailboxWake,
   nextMailboxActionState,
+  ORCHESTRATOR_THREAD_ID,
   type MailboxAuthority,
   type MailboxSeatBinding,
 } from '../src/core/board/mailbox';
@@ -14,7 +15,7 @@ const worker = {
   repository_id: '100', thread_id: 'bundle:21', role: 'worker', assignment_id: 'dispatch-1', session_id: 'worker-session',
 } as const satisfies MailboxSeatBinding;
 const orchestrator = {
-  repository_id: '100', thread_id: 'issue:10', role: 'orchestrator', assignment_id: 'dispatch-2', session_id: 'coordinator-session',
+  repository_id: '100', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', assignment_id: 'dispatch-2', session_id: 'coordinator-session',
 } as const satisfies MailboxSeatBinding;
 const gatekeeper = {
   repository_id: '100', thread_id: 'pr:22', role: 'gatekeeper', assignment_id: 'dispatch-3', session_id: 'review-session',
@@ -78,6 +79,15 @@ describe('mailbox caller binding', () => {
     expect(authorizeMailboxOperation(authority, { kind: 'send', purpose: 'coordinate', recipient: orchestrator })).toBe('mail_scope_denied');
   });
 
+  test('allows a sender seat or the Supervisor to supersede and inspect that message', () => {
+    expect(authorizeMailboxOperation(seatAuthority(worker), { kind: 'supersede_message', sender: worker })).toBeNull();
+    expect(authorizeMailboxOperation(seatAuthority(worker), { kind: 'inspect_message', sender: worker })).toBeNull();
+    expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'supersede_message', sender: worker })).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'inspect_message', sender: worker })).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation({ binding: { kind: 'supervisor' } }, { kind: 'supersede_message', sender: worker })).toBeNull();
+    expect(authorizeMailboxOperation({ binding: { kind: 'supervisor' } }, { kind: 'inspect_message', sender: worker })).toBeNull();
+  });
+
   test('reserves assignment and delivery administration for the Supervisor', () => {
     const authority: MailboxAuthority = { binding: { kind: 'supervisor' } };
     expect(authorizeMailboxOperation(authority, { kind: 'manage_assignments' })).toBeNull();
@@ -92,6 +102,8 @@ describe('mailbox state', () => {
     expect(canTransitionMailboxMessage('queued', 'acknowledged')).toBe(true);
     expect(canTransitionMailboxMessage('acknowledged', 'processed')).toBe(true);
     expect(canTransitionMailboxMessage('queued', 'superseded')).toBe(true);
+    expect(canTransitionMailboxMessage('acknowledged', 'superseded')).toBe(true);
+    expect(canTransitionMailboxMessage('processed', 'superseded')).toBe(false);
     expect(canTransitionMailboxMessage('superseded', 'acknowledged')).toBe(false);
   });
 

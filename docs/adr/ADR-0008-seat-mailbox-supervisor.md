@@ -54,10 +54,14 @@ network access off returned `EPERM`.
 | `assignment_id` | The Supervisor's dispatch generation. Each dispatch gets a fresh ID. |
 | `session_id` | One concrete session under an assignment. An in-place session change records a new `session_id` under the same binding. |
 
-A logical seat address is `repository_id`, `thread_id` and role. When the
-Supervisor accepts a message for that seat, it pins the recipient to the
-current `assignment_id`. The session is a lease. The Supervisor records it on
-delivery evidence and uses the bound host-native ID for wakes. The launch path
+A logical seat address is `repository_id`, `thread_id` and role. The
+orchestrator role has the one thread `orchestrator` (`ORCHESTRATOR_THREAD_ID`);
+the service refuses an orchestrator on another thread, a recipient with role
+orchestrator and another thread, and any other role on that thread, so each
+repository has one orchestrator. When the Supervisor accepts a message for that
+seat, it pins the recipient to the current `assignment_id`. The session is a
+lease. The Supervisor records it on delivery evidence and uses the bound
+host-native ID for wakes. The launch path
 binds Codex `thread_id` and agy `conversation_id` as native IDs, separate from
 the logical mailbox thread.
 
@@ -93,17 +97,17 @@ files.
 
 | Caller | Allowed |
 | --- | --- |
-| Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. |
-| Orchestrator | Read and acknowledge its assignment's messages. Coordinate current assignments in its repository. |
-| Gatekeeper | Read and acknowledge its review or cosign assignment's messages. Submit its result to the orchestrator in its repository. |
+| Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. Void or inspect messages it sent. |
+| Orchestrator | Read and acknowledge its assignment's messages. Coordinate current assignments in its repository. Void or inspect messages it sent. |
+| Gatekeeper | Read and acknowledge its review or cosign assignment's messages. Submit its result to the orchestrator in its repository. Void or inspect messages it sent. |
 | Desktop | Read projections within its grant. Submit ordinary feedback to an orchestrator within that grant. |
-| Supervisor | Register, replace and expire assignments. Maintain delivery state. |
+| Supervisor | Register, replace and expire assignments. Maintain delivery state. Void or inspect messages. |
 
 ### Delivery state and recovery
 
 | State layer | States and rules |
 | --- | --- |
-| Message | `queued` after the insert. An explicit receiver ACK moves it to `acknowledged`. Confirmed handling moves it to `processed`. Invalidation moves queued mail to `superseded`. |
+| Message | `queued` after the insert. An explicit receiver ACK moves it to `acknowledged`. Confirmed handling moves it to `processed`. The sender seat or the Supervisor voids a `queued` or `acknowledged` message to `superseded`; `processed` stays final, and a repeated void returns the same result. |
 | Wake | `pending` until admitted, `held` while blocked and `unavailable` when the wake route is unavailable. `sent` records confirmed submission. Recheck held or unavailable work before making it pending again. |
 | Business action | `pending`, `running`, `completed`, `outcome_unknown`. Unconfirmed execution goes to `outcome_unknown`. Check the canonical result in GitHub, the worktree or run state. Complete a proven action and retry only after evidence shows the action did not run. |
 
@@ -114,7 +118,9 @@ the same request uses the existing action state.
 A message insert proves creation. A body served to an authorized session proves
 service delivery for its assignment. The receiver's explicit ACK proves receipt.
 `processed` records confirmed handling. Wake submission, an MCP ping and an
-inbox hook invocation provide wake or host evidence only.
+inbox hook invocation provide wake or host evidence only. The sender seat or
+the Supervisor may inspect whether a message exists and its state without
+reading the body; another caller gets `mail_scope_denied`.
 
 Acquire and persist an execution-slot lease before sending a wake. Tie it to
 the wake, assignment and session. Each seat session holds at most one slot, and
