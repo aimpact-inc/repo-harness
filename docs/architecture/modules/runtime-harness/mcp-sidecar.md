@@ -169,8 +169,8 @@ sequenceDiagram
 
 | 组件 | footprint | 文件 / 行 | 职责 |
 | --- | --- | --- | --- |
-| `component.mcp-sidecar.primary`（Server and Tool Dispatch） | `server.ts`、`tools.ts`、`state-tools.ts`、`fleet-tools.ts`、`instructions.ts`、`version.ts` | 6 / 1396 | 读配置，按 profile 建工具清单，把调用分派到 workflow、state、publication readiness 与 reader 工具块 |
-| `component.mcp-sidecar.transport-auth`（Stdio Transport） | `transports/**` | 1 / 8 | stdio transport |
+| `component.mcp-sidecar.primary`（Server and Tool Dispatch） | `server.ts`、`tools.ts`、`state-tools.ts`、`fleet-tools.ts`、`instructions.ts`、`version.ts`、`mailbox-server.ts` | 7 / 1249 | 读配置，按 profile 建工具清单，把调用分派到 workflow、state、publication readiness、reader 与 mailbox 工具块 |
+| `component.mcp-sidecar.transport-auth`（Stdio Transport） | `transports/**`、`mailbox-stdio.ts` | 2 / 16 | workflow 与 mailbox stdio transport |
 | `component.mcp-sidecar.repo-policy-registry` | `auth.ts`、`types.ts`、`policy.ts`、`paths.ts`、`repo.ts`、`redaction.ts`、`guarded-write.ts`、`workspaces.ts`、`audit.ts`、`log-paths.ts` | 10 / 1110 | 用户级配置、路径策略、脱敏、审计 |
 | `component.mcp-sidecar.host-setup`（CLI Actions and Doctor） | `cli-actions.ts`、`doctor.ts` | 2 / 210 | mcp serve 与 doctor 动作，静态 doctor |
 
@@ -181,6 +181,13 @@ sequenceDiagram
 - `auth.ts` 放进 repo-policy-registry。它是配置存储。`server.ts` 与 `doctor.ts` 都读它。
 - `types.ts` 和 `audit.ts` 放进 repo-policy-registry。`types.ts` 只定义 `McpPolicy`、`McpPathDecision`、`McpAuditEntry` 等策略类型。`audit.ts` 只被工具处理器调用。
 - `cli-actions.ts` 放进 host-setup。这个动作启动 transport。放进 primary 会形成 primary → transport-auth → primary 的环。
+
+`mailbox-server.ts` serves the seat mailbox MCP tools `mail_read`, `mail_send` and
+`mail_ack` over the Supervisor socket. Claude seats load it through `--mcp-config`:
+a seat without the `mcp` tool also passes `--strict-mcp-config`, while a seat with
+`mcp` keeps its configured servers and adds only this server. The MCP process is
+started with the pinned seat runtime and CLI entry, and it receives the binding
+key through the inherited `REPO_HARNESS_SEAT_MAILBOX_KEY` environment variable.
 
 以下文件留在 capability include 上，不进任何组件：`reader-tools.ts`（general-repo-access 的声明入口）、`general-repo-access.ts` 与 `general-repo-access/**`（与 general-repo-access 重复归属）和一份 research 文档。
 

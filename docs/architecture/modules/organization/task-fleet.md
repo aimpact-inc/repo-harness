@@ -106,7 +106,7 @@ sequenceDiagram
 
 - Task messages remain immutable communication records. Per-recipient delivery receipts do not change a provider claim or PR state.
 - Admitted messages name the admission digest and the exact claim reference and revision. The manual inbox path checks that recipient before delivery or acknowledgement.
-- Message bodies remain untrusted data. The UserPromptSubmit inbox adapter is a no-op and prints no message context.
+- Message bodies remain untrusted data. The UserPromptSubmit inbox adapter injects only mailbox metadata lines and never message bodies.
 - Inbox layout migration retains canonical recipient keys and checks record bytes. It refuses retired reply records and deletes nothing. The operator reader performs no migration.
 - Global fleet offers and acquire, Engineer steer APIs and WorkEnvelope issuance are retired. `rh board` (capability `organization.board`) is the one board read model (#1507).
 - A provider issue or PR owns current task identity, claim, status and dependency. A local board, Sprint row or lease record is a bounded observation. It cannot grant admission, transfer a claim or complete an issue.

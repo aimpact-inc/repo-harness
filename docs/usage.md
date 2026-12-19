@@ -15,6 +15,7 @@ review, hooks, the operator console, MCP, skills and maintainer notes.
 - [Hooks](#hooks)
 - [Local operator console](#local-operator-console)
 - [MCP connector](#mcp-connector)
+- [Seat mailbox](#seat-mailbox)
 - [Reviewing work](#reviewing-work)
 - [Skills](#skills)
 - [Maintainer reference](#maintainer-reference)
@@ -441,6 +442,22 @@ Without the plugin, each command exits 1 and prints this repair.
 
 General repo reader/writer tools, snapshot and index consistency, and server profiles:
 [`general-repo-mcp.md`](reference-configs/general-repo-mcp.md).
+
+## Seat mailbox
+
+Seat processes read, send and acknowledge Supervisor mailbox messages through
+`rh mail`. The binding key arrives in the process environment.
+
+```bash
+rh mail read --state queued --json
+rh mail send --repository-id <id> --thread-id <thread> --role worker --purpose coordinate --body "Update" --message-id <id>
+rh mail ack <message-id>
+rh mail mcp
+```
+
+`rh mail send` and the `mail_send` MCP tool use the single orchestrator thread
+when the recipient role is `orchestrator`; they refuse a supplied thread for
+that role. The MCP server exposes `mail_read`, `mail_send` and `mail_ack`.
 
 ## Reviewing work
 

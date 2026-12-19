@@ -30,6 +30,7 @@ import { buildCapabilityCommand } from './commands/capability';
 import { buildDocsCommand } from './commands/docs';
 import { buildConfigCommand } from './commands/config';
 import { buildMcpCommand } from './commands/mcp';
+import { buildMailCommand } from './commands/board/mail';
 import { buildRunCommand } from './commands/run';
 import { buildVerifyCommand } from './commands/verify';
 import { buildStateCommand } from './commands/state';
@@ -539,6 +540,14 @@ export function buildProgram(): Command {
     pluginCommand(command, 'mcp', `mcp ${name}`);
   }
   program.addCommand(mcp);
+  const mail = buildMailCommand();
+  mail.command('mcp')
+    .description('Run the repo-harness mailbox MCP server')
+    .action(async () => {
+      const { startMailboxMcpStdio } = await import('./mcp/mailbox-stdio');
+      await startMailboxMcpStdio(process.env);
+    });
+  program.addCommand(mail);
   program.addCommand(buildRunCommand());
   program.addCommand(buildVerifyCommand());
   program.addCommand(buildStateCommand());
