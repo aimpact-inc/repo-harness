@@ -1,0 +1,127 @@
+import { describe, expect, test } from 'bun:test';
+import {
+  acquireMailboxExecutionSlot,
+  authorizeMailboxOperation,
+  canReleaseMailboxExecutionSlot,
+  canTransitionMailboxMessage,
+  canTransitionMailboxWake,
+  nextMailboxActionState,
+  type MailboxAuthority,
+  type MailboxSeatBinding,
+} from '../src/core/board/mailbox';
+
+const worker = {
+  repository_id: '100', thread_id: 'bundle:21', role: 'worker', assignment_id: 'dispatch-1', session_id: 'worker-session',
+} as const satisfies MailboxSeatBinding;
+const orchestrator = {
+  repository_id: '100', thread_id: 'issue:10', role: 'orchestrator', assignment_id: 'dispatch-2', session_id: 'coordinator-session',
+} as const satisfies MailboxSeatBinding;
+const gatekeeper = {
+  repository_id: '100', thread_id: 'pr:22', role: 'gatekeeper', assignment_id: 'dispatch-3', session_id: 'review-session',
+} as const satisfies MailboxSeatBinding;
+
+function seatAuthority(seat: MailboxSeatBinding): MailboxAuthority {
+  return { binding: { kind: 'seat', seat }, currentCallerAssignment: seat };
+}
+
+describe('mailbox caller binding', () => {
+  test('refuses an unbound caller that supplies a real assignment', () => {
+    expect(authorizeMailboxOperation({ binding: null }, { kind: 'read', recipient: worker })).toBe('mail_caller_unbound');
+  });
+
+  test.each([
+    ['redispatch', { ...worker, assignment_id: 'dispatch-4', session_id: 'worker-replacement' }],
+    ['session replacement', { ...worker, session_id: 'worker-replacement' }],
+  ])('%s voids the old session binding', (_change, replacement) => {
+    expect(authorizeMailboxOperation({ ...seatAuthority(worker), currentCallerAssignment: replacement }, {
+      kind: 'read', recipient: replacement,
+    })).toBe('mail_caller_unbound');
+    expect(authorizeMailboxOperation(seatAuthority(replacement), { kind: 'read', recipient: replacement })).toBeNull();
+  });
+
+  test('reads and acknowledges within the current assignment', () => {
+    expect(authorizeMailboxOperation(seatAuthority(worker), { kind: 'read', recipient: worker })).toBeNull();
+    expect(authorizeMailboxOperation(seatAuthority(worker), { kind: 'read', recipient: gatekeeper })).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation(seatAuthority(gatekeeper), { kind: 'acknowledge', recipient: gatekeeper })).toBeNull();
+    expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'acknowledge', recipient: worker })).toBe('mail_scope_denied');
+  });
+
+  test('restricts a worker report and a gatekeeper result to their orchestrator', () => {
+    expect(authorizeMailboxOperation({ ...seatAuthority(worker), currentRecipientAssignment: orchestrator }, {
+      kind: 'send', purpose: 'report', recipient: orchestrator,
+    })).toBeNull();
+    expect(authorizeMailboxOperation({ ...seatAuthority(worker), currentRecipientAssignment: gatekeeper }, {
+      kind: 'send', purpose: 'report', recipient: gatekeeper,
+    })).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation({ ...seatAuthority(gatekeeper), currentRecipientAssignment: orchestrator }, {
+      kind: 'send', purpose: 'review_result', recipient: orchestrator,
+    })).toBeNull();
+  });
+
+  test('restricts coordination to current assignments in the bound repository', () => {
+    const authority = seatAuthority(orchestrator);
+    const redispatched = { ...worker, assignment_id: 'dispatch-4' };
+    const anotherRepo = { ...worker, repository_id: '101' };
+    const send = { kind: 'send', purpose: 'coordinate', recipient: worker } as const;
+    expect(authorizeMailboxOperation({ ...authority, currentRecipientAssignment: worker }, send)).toBeNull();
+    expect(authorizeMailboxOperation({ ...authority, currentRecipientAssignment: redispatched }, send)).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation({ ...authority, currentRecipientAssignment: anotherRepo }, { ...send, recipient: anotherRepo }))
+      .toBe('mail_scope_denied');
+  });
+
+  test('limits desktop projection reads and feedback to its repository grant', () => {
+    const authority: MailboxAuthority = { binding: { kind: 'desktop', repository_ids: ['100'] }, currentRecipientAssignment: orchestrator };
+    expect(authorizeMailboxOperation(authority, { kind: 'read_projection', repository_id: '100' })).toBeNull();
+    expect(authorizeMailboxOperation(authority, { kind: 'read_projection', repository_id: '101' })).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation(authority, { kind: 'read', recipient: orchestrator })).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation(authority, { kind: 'send', purpose: 'feedback', recipient: orchestrator })).toBeNull();
+    expect(authorizeMailboxOperation(authority, { kind: 'send', purpose: 'coordinate', recipient: orchestrator })).toBe('mail_scope_denied');
+  });
+
+  test('reserves assignment and delivery administration for the Supervisor', () => {
+    const authority: MailboxAuthority = { binding: { kind: 'supervisor' } };
+    expect(authorizeMailboxOperation(authority, { kind: 'manage_assignments' })).toBeNull();
+    expect(authorizeMailboxOperation(authority, { kind: 'manage_delivery' })).toBeNull();
+    expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'manage_assignments' })).toBe('mail_scope_denied');
+  });
+});
+
+describe('mailbox state', () => {
+  test('records acknowledgement before processing and excludes superseded mail', () => {
+    expect(canTransitionMailboxMessage('queued', 'processed')).toBe(false);
+    expect(canTransitionMailboxMessage('queued', 'acknowledged')).toBe(true);
+    expect(canTransitionMailboxMessage('acknowledged', 'processed')).toBe(true);
+    expect(canTransitionMailboxMessage('queued', 'superseded')).toBe(true);
+    expect(canTransitionMailboxMessage('superseded', 'acknowledged')).toBe(false);
+  });
+
+  test('reopens held wakes and keeps confirmed submission terminal', () => {
+    expect(canTransitionMailboxWake('pending', 'held')).toBe(true);
+    expect(canTransitionMailboxWake('held', 'pending')).toBe(true);
+    expect(canTransitionMailboxWake('pending', 'sent')).toBe(true);
+    expect(canTransitionMailboxWake('sent', 'pending')).toBe(false);
+  });
+
+  test('requires authoritative recovery evidence for an uncertain action', () => {
+    expect(nextMailboxActionState('pending', 'start')).toBe('running');
+    expect(nextMailboxActionState('running', 'unconfirmed')).toBe('outcome_unknown');
+    expect(nextMailboxActionState('outcome_unknown', 'start')).toBeNull();
+    expect(nextMailboxActionState('outcome_unknown', 'verified_not_run')).toBe('pending');
+    expect(nextMailboxActionState('outcome_unknown', 'verified_completed')).toBe('completed');
+    expect(nextMailboxActionState('completed', 'start')).toBeNull();
+  });
+
+  test('holds the slot until the same wake and session have a confirmed turn end', () => {
+    const slot = acquireMailboxExecutionSlot(null, worker, 'wake-1');
+    expect(slot).toEqual({ ...worker, wake_id: 'wake-1' });
+    if (slot === null) throw new Error('expected the first wake to acquire the slot');
+
+    expect(canTransitionMailboxMessage('queued', 'acknowledged')).toBe(true);
+    expect(canReleaseMailboxExecutionSlot(slot, null)).toBe(false);
+    const replacement = { ...worker, session_id: 'worker-replacement' };
+    expect(acquireMailboxExecutionSlot(slot, replacement, 'wake-2')).toBeNull();
+    expect(canReleaseMailboxExecutionSlot(slot, { ...slot, session_id: replacement.session_id })).toBe(false);
+    expect(canReleaseMailboxExecutionSlot(slot, { ...slot, wake_id: 'wake-2' })).toBe(false);
+    expect(canReleaseMailboxExecutionSlot(slot, slot)).toBe(true);
+  });
+});

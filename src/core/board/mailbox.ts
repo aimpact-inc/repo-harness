@@ -1,0 +1,157 @@
+export type MailboxSeatRole = 'worker' | 'orchestrator' | 'gatekeeper';
+
+export interface MailboxAddress {
+  readonly repository_id: string;
+  readonly thread_id: string;
+  readonly role: MailboxSeatRole;
+}
+
+export interface MailboxAssignmentRef extends MailboxAddress {
+  readonly assignment_id: string;
+}
+
+export interface MailboxAssignment extends MailboxAssignmentRef {
+  readonly session_id: string | null;
+}
+
+export interface MailboxSeatBinding extends MailboxAssignmentRef {
+  readonly session_id: string;
+}
+
+export type MailboxCallerBinding =
+  | { readonly kind: 'seat'; readonly seat: MailboxSeatBinding }
+  | { readonly kind: 'desktop'; readonly repository_ids: readonly string[] }
+  | { readonly kind: 'supervisor' };
+
+export type MailboxPurpose = 'report' | 'coordinate' | 'review_result' | 'feedback';
+
+export type MailboxOperation =
+  | { readonly kind: 'read' | 'acknowledge'; readonly recipient: MailboxAssignmentRef }
+  | { readonly kind: 'send'; readonly recipient: MailboxAssignmentRef; readonly purpose: MailboxPurpose }
+  | { readonly kind: 'read_projection'; readonly repository_id: string }
+  | { readonly kind: 'manage_assignments' | 'manage_delivery' };
+
+export type MailboxAuthorizationError = 'mail_caller_unbound' | 'mail_scope_denied';
+
+export interface MailboxAuthority {
+  readonly binding: MailboxCallerBinding | null;
+  readonly currentCallerAssignment?: MailboxAssignment | null;
+  readonly currentRecipientAssignment?: MailboxAssignment | null;
+}
+
+function sameAssignment(expected: MailboxAssignmentRef, current: MailboxAssignmentRef | null | undefined): boolean {
+  return current != null
+    && current.repository_id === expected.repository_id
+    && current.thread_id === expected.thread_id
+    && current.role === expected.role
+    && current.assignment_id === expected.assignment_id;
+}
+
+/** Supply the binding and current assignments from Supervisor state. For an ACK, use the stored message recipient. */
+export function authorizeMailboxOperation(authority: MailboxAuthority, operation: MailboxOperation): MailboxAuthorizationError | null {
+  const { binding, currentCallerAssignment, currentRecipientAssignment } = authority;
+  if (binding === null) return 'mail_caller_unbound';
+
+  if (binding.kind === 'seat' && (
+    !sameAssignment(binding.seat, currentCallerAssignment)
+    || binding.seat.session_id !== currentCallerAssignment?.session_id
+  )) return 'mail_caller_unbound';
+
+  switch (operation.kind) {
+    case 'manage_assignments':
+    case 'manage_delivery':
+      return binding.kind === 'supervisor' ? null : 'mail_scope_denied';
+    case 'read':
+    case 'acknowledge':
+      return binding.kind === 'seat' && sameAssignment(binding.seat, operation.recipient)
+        ? null : 'mail_scope_denied';
+    case 'read_projection':
+      return binding.kind === 'desktop' && binding.repository_ids.includes(operation.repository_id)
+        ? null : 'mail_scope_denied';
+    case 'send':
+      return sameAssignment(operation.recipient, currentRecipientAssignment) && canSendMailboxMessage(binding, operation)
+        ? null : 'mail_scope_denied';
+  }
+}
+
+function canSendMailboxMessage(
+  binding: MailboxCallerBinding,
+  { recipient, purpose }: Extract<MailboxOperation, { kind: 'send' }>,
+): boolean {
+  if (binding.kind === 'supervisor') return false;
+  if (binding.kind === 'desktop') {
+    return purpose === 'feedback'
+      && recipient.role === 'orchestrator'
+      && binding.repository_ids.includes(recipient.repository_id);
+  }
+  if (binding.seat.repository_id !== recipient.repository_id) return false;
+  switch (binding.seat.role) {
+    case 'worker':
+      return purpose === 'report' && recipient.role === 'orchestrator';
+    case 'orchestrator':
+      return purpose === 'coordinate';
+    case 'gatekeeper':
+      return purpose === 'review_result' && recipient.role === 'orchestrator';
+  }
+}
+
+export type MailboxMessageState = 'queued' | 'acknowledged' | 'processed' | 'superseded';
+export type MailboxWakeState = 'pending' | 'sent' | 'held' | 'unavailable';
+export type MailboxActionState = 'pending' | 'running' | 'completed' | 'outcome_unknown';
+
+const messageTransitions: Record<MailboxMessageState, readonly MailboxMessageState[]> = {
+  queued: ['acknowledged', 'superseded'],
+  acknowledged: ['processed'],
+  processed: [],
+  superseded: [],
+};
+
+const wakeTransitions: Record<MailboxWakeState, readonly MailboxWakeState[]> = {
+  pending: ['sent', 'held', 'unavailable'],
+  sent: [],
+  held: ['pending', 'unavailable'],
+  unavailable: ['pending'],
+};
+
+export function canTransitionMailboxMessage(from: MailboxMessageState, to: MailboxMessageState): boolean {
+  return messageTransitions[from].includes(to);
+}
+
+export function canTransitionMailboxWake(from: MailboxWakeState, to: MailboxWakeState): boolean {
+  return wakeTransitions[from].includes(to);
+}
+
+export type MailboxActionEvent = 'start' | 'completed' | 'unconfirmed' | 'verified_completed' | 'verified_not_run';
+
+const actionTransitions: Record<MailboxActionState, Partial<Record<MailboxActionEvent, MailboxActionState>>> = {
+  pending: { start: 'running' },
+  running: { completed: 'completed', unconfirmed: 'outcome_unknown' },
+  completed: {},
+  outcome_unknown: { verified_completed: 'completed', verified_not_run: 'pending' },
+};
+
+export function nextMailboxActionState(state: MailboxActionState, event: MailboxActionEvent): MailboxActionState | null {
+  return actionTransitions[state][event] ?? null;
+}
+
+export interface MailboxExecutionSlot extends MailboxSeatBinding {
+  readonly wake_id: string;
+}
+
+export type MailboxTurnEnd = Pick<MailboxExecutionSlot, 'wake_id' | 'assignment_id' | 'session_id'>;
+
+export function acquireMailboxExecutionSlot(
+  occupied: MailboxExecutionSlot | null,
+  seat: MailboxSeatBinding,
+  wakeId: string,
+): MailboxExecutionSlot | null {
+  return occupied === null ? { ...seat, wake_id: wakeId } : null;
+}
+
+/** The Supervisor supplies verified end evidence for the wake. A persisted slot stays busy while evidence is absent. */
+export function canReleaseMailboxExecutionSlot(slot: MailboxExecutionSlot, confirmedEnd: MailboxTurnEnd | null): boolean {
+  return confirmedEnd !== null
+    && slot.wake_id === confirmedEnd.wake_id
+    && slot.assignment_id === confirmedEnd.assignment_id
+    && slot.session_id === confirmedEnd.session_id;
+}
