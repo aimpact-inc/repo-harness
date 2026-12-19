@@ -24,7 +24,7 @@ const SKILLS_ROOT = join(ROOT, "assets", "skills");
 const MANIFEST_PATH = join(ROOT, "assets", "skill-commands", "manifest.json");
 const PACKAGE_DIR = "repo-harness-cross-review";
 const ROUTER_BODY_BYTE_LIMIT = 2048;
-const REFERENCES = ["generic-review.md"] as const;
+const REFERENCES: readonly string[] = [];
 
 function readSkill(): string {
   return readFileSync(join(SKILLS_ROOT, PACKAGE_DIR, "SKILL.md"), "utf-8");
@@ -83,10 +83,8 @@ describe("repo-harness-cross-review package: every reference file is reachable f
     }
   });
 
-  test("references/ contains no undeclared files", () => {
-    const referencesDir = join(SKILLS_ROOT, PACKAGE_DIR, "references");
-    const actual = readdirSync(referencesDir).sort();
-    expect(actual).toEqual([...REFERENCES].sort());
+  test("the package carries no reference files", () => {
+    expect(existsSync(join(SKILLS_ROOT, PACKAGE_DIR, "references"))).toBe(false);
   });
 });
 

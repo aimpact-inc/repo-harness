@@ -1,6 +1,6 @@
 # workflow-engine/workflow-state 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:577367fc2db3451358ad9ea4d6cfca78c97764521f7110f0fd9c1b2a188cb4b4" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:6229f2bc5b0d99d15f03a1614b8581f74e361f12a0de552d38799c888c5c2cce" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.workflow-state`(kind `capability`)
 > **Matched Prefixes**:`src/core/state/**`、`src/effects/state/**`、`src/core/workflow/**`、`interfaces/**`、`src/core/worktree-location.mjs`、`src/core/worktree-location.d.mts`、`src/cli/commands/state.ts`、`src/cli/commands/project-profile.ts`
@@ -71,7 +71,7 @@ flowchart LR
 
 入向關係:
 
-- `reads` ← `component.acceptance-review.primary` — Observe Git and files read-only and resolve the workflow profile for the review subject
+- `reads` ← `component.acceptance-review.primary` — Resolve the workflow profile and policy for change assessment and review publication
 - `depends-on` ← `capability.public-surface.adoption` — Resolve worktree locations during adoption planning.
 - `depends-on` ← `capability.organization.board` — Read coordination worktree topology during closeout.
 - `calls` ← `component.contract-assets.contract-worktree-lifecycle` — Create and remove task worktrees and sweep merged managed worktrees at start under the worktree topology lock
@@ -87,7 +87,6 @@ flowchart LR
 - `depends-on` ← `component.operator.console-collectors` — Reuse inspectWorktree and the sweep merge predicates for the read-only worktree inventory.
 - `depends-on` ← `capability.runtime-harness.operator` — Read state types and artifacts for Operator projections.
 - `reads` ← `component.strategy-reflection.primary` — Resolve effective state read-only for strategy context
-- `depends-on` ← `capability.runtime-harness.task-agent-host` — Read admitted sessions and task session lists through the shared core selector and session types
 - `reads` ← `component.task-fleet.primary` — Read provider issue and admitted session board observations without Sprint or lease authority
 
 組件出向關係:

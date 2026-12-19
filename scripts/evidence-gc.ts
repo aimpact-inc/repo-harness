@@ -10,11 +10,10 @@
  * space back now rather than at the next Stop.
  *
  * Two one-release cleanups follow the hook wave that retired Stop run
- * summaries and the circuit kinds `guard`, `review`, `subagent`,
- * `cross-model-consult` and `minimal-change`. Both are deleted one release
- * later: nothing writes those records any more.
+ * summaries and the circuit breaker. Both are deleted one release later:
+ * nothing writes those records any more.
  */
-import { readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "fs";
+import { existsSync, readdirSync, realpathSync, unlinkSync } from "fs";
 import { basename, dirname, join, resolve } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
@@ -43,9 +42,7 @@ function usage(): string {
     "One-release cleanups (removed in the next release):",
     "  - deletes the run summaries nothing writes now; acceptance snapshots",
     "    and verification execution records are left to their owners;",
-    "  - removes circuit-breaker entries of the retired kinds guard, review,",
-    "    subagent, cross-model-consult and minimal-change, and deletes a",
-    "    protocol-1 circuit-breaker state file.",
+    "  - deletes the circuit-breaker state file that nothing writes now.",
   ].join("\n");
 }
 
@@ -101,62 +98,22 @@ function supersededCheckpoints(
 }
 
 const CIRCUIT_STATE_PATH = ".ai/harness/state/circuit-breaker.json";
-/** The circuit breaker's own lock, so a hook write cannot interleave with this rewrite. */
+/** The circuit breaker's former lock path, so a stale hook write cannot interleave with this deletion. */
 const CIRCUIT_LOCK_PATH = `${CIRCUIT_STATE_PATH}.lock`;
-const LIVE_CIRCUIT_KINDS: ReadonlySet<string> = new Set(["semantic-review"]);
-const RETIRED_CIRCUIT_KINDS: ReadonlySet<string> = new Set(["guard", "review", "subagent", "cross-model-consult", "minimal-change", "repair"]);
 
 interface CircuitCleanup {
-  readonly action: "none" | "removed-retired-kinds" | "deleted-protocol-1";
-  readonly removed_kinds: readonly string[];
-}
-
-/**
- * Reads the circuit-breaker JSON shape directly. An entry kind that is neither
- * live nor retired, or an envelope this cleanup does not know, stops the
- * cleanup with an error and leaves the file unchanged.
- */
-function planCircuitCleanup(statePath: string): { cleanup: CircuitCleanup; next: Record<string, unknown> | null } {
-  let raw: string;
-  try {
-    raw = readFileSync(statePath, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { cleanup: { action: "none", removed_kinds: [] }, next: null };
-    throw error;
-  }
-  const parsed: unknown = JSON.parse(raw);
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("invalid state envelope");
-  const envelope = parsed as Record<string, unknown>;
-  if (envelope.protocol === 1) return { cleanup: { action: "deleted-protocol-1", removed_kinds: [] }, next: null };
-  if (envelope.protocol !== 2) throw new Error(`unsupported state protocol: ${String(envelope.protocol)}`);
-  const entries = envelope.entries;
-  if (!entries || typeof entries !== "object" || Array.isArray(entries)) throw new Error("invalid protocol-2 entries");
-  const kept: Record<string, unknown> = {};
-  const removed: string[] = [];
-  for (const [kind, entry] of Object.entries(entries)) {
-    if (RETIRED_CIRCUIT_KINDS.has(kind)) removed.push(kind);
-    else if (LIVE_CIRCUIT_KINDS.has(kind)) kept[kind] = entry;
-    else throw new Error(`unknown circuit kind: ${kind}`);
-  }
-  if (removed.length === 0) return { cleanup: { action: "none", removed_kinds: [] }, next: null };
-  return { cleanup: { action: "removed-retired-kinds", removed_kinds: removed.sort() }, next: { ...envelope, entries: kept } };
+  readonly action: "none" | "deleted";
 }
 
 function cleanCircuitState(repo: string, dryRun: boolean, locking: ExclusiveDirectoryLockModule): CircuitCleanup {
   const root = realpathSync(repo);
   const statePath = join(root, CIRCUIT_STATE_PATH);
-  const planned = planCircuitCleanup(statePath).cleanup;
-  if (dryRun || planned.action === "none") return planned;
-  // Plan again under the lock: a hook may have written the file in between.
+  if (!existsSync(statePath)) return { action: "none" };
+  if (dryRun) return { action: "deleted" };
   return locking.withExclusiveDirectoryLock(root, CIRCUIT_LOCK_PATH, () => {
-    const { cleanup, next } = planCircuitCleanup(statePath);
-    if (cleanup.action === "deleted-protocol-1") unlinkSync(statePath);
-    if (cleanup.action === "removed-retired-kinds") {
-      const temporary = `${statePath}.tmp-${process.pid}-${Date.now()}`;
-      writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-      renameSync(temporary, statePath);
-    }
-    return cleanup;
+    if (!existsSync(statePath)) return { action: "none" };
+    unlinkSync(statePath);
+    return { action: "deleted" };
   });
 }
 
@@ -172,9 +129,7 @@ function human(bytes: number): string {
 function circuitLine(circuit: CircuitCleanup | null, dryRun: boolean): string {
   if (!circuit) return "not cleaned";
   const prefix = dryRun ? "would " : "";
-  if (circuit.action === "deleted-protocol-1") return `${prefix}delete the protocol-1 state file`;
-  if (circuit.action === "removed-retired-kinds") return `${prefix}remove retired kinds ${circuit.removed_kinds.join(", ")}`;
-  return "no retired state";
+  return circuit.action === "deleted" ? `${prefix}delete the circuit-breaker state file` : "no circuit-breaker state";
 }
 
 async function main(argv: readonly string[]): Promise<number> {

@@ -235,7 +235,6 @@ function writeManagedHostSurfaces(
     'scripts/ship-worktrees.sh',
   ]) writePath(join(source, relative), '# managed\n');
   writePath(join(source, 'src/core/workflow/profile.ts'), '// managed\n');
-  writePath(join(source, 'src/effects/review-runner/task-oar-host.ts'), '// managed\n');
   // Owner-marked copies of facades that the canonical source ships, as an install leaves them.
   const markedFacade = (dest: string) => {
     writePath(join(source, FACADE_SOURCES.get(basename(dest))!, 'SKILL.md'), '# managed\n');
@@ -2434,7 +2433,7 @@ describe('install selection', () => {
       }
       return current;
     };
-    for (const path of ['seats council', 'board dispatch', 'board advisor-timer start', 'autopilot status', 'review round', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
+    for (const path of ['seats council', 'board dispatch', 'board advisor-timer start', 'autopilot status', 'review collect', 'quota', 'herdr notify start', 'worktrees runtime', 'worktrees notify-merged', 'operator serve']) {
       const command = resolveCommand(path);
       expect(() => assertCommandRunsInEnvironment('cloud', command), path).toThrow(RemoteOnlyCommandError);
       expect(() => assertCommandRunsInEnvironment('local', command), path).not.toThrow();

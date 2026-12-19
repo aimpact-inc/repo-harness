@@ -21,7 +21,7 @@ through `ownerForInstallPath`.
 | `cross-review` | `repo-harness-cross-review`. |
 | `mcp` | The guarded commands `mcp serve` and `mcp doctor`. No host file. |
 | `operator` | The guarded commands `operator`, `worktrees` and `catch-up`. No host file. |
-| `peer-runtime` | The guarded commands `review round\|status\|close\|cancel`, `herdr` and `events`. Available on every target. `repo-harness-herdr-portal` installs on Claude only. No owner probe row. |
+| `peer-runtime` | The guarded commands `herdr` and `events`. Available on every target. `repo-harness-herdr-portal` installs on Claude only. No owner probe row. |
 | `pi` | The Pi package registration and the Pi skill root (`~/.pi/agent/skills/`), for `--target both` only. |
 | `platform` | `windows-python-first`. |
 | `product` | `repo-harness-product`. |
@@ -152,7 +152,7 @@ that adapter when configured and reports `na` when it is absent.
 
 A council with Claude seats only is not a cloud substitute: `seats council`
 runs on the local host, which keeps the cross-vendor seats (owner decision,
-#3875). Codex cross-review and `rh review round` also stay on the local host.
+#3875). Codex cross-review and `rh review collect` also stay on the local host.
 
 ### Claude Code on the Web
 

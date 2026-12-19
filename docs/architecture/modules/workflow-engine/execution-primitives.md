@@ -1,6 +1,6 @@
 # workflow-engine/execution-primitives 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:67a542fd2c7368b2348270063ad8b22d3876fc7bda8f519ed9155da22e38f071" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:8525d70497c21e9cc0c2197cd22db531d1c7890bcffb075290de649678e4782c" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.execution-primitives`(kind `capability`)
 > **Matched Prefixes**:`src/effects/process-runner.ts`、`src/effects/process-supervisor.ts`、`src/effects/process-group-launcher.ts`、`src/effects/process-group-termination.ts`、`src/effects/process-group-registry.ts`、`src/effects/expensive-run-lock.ts`、`src/effects/readonly-observation.ts`、`src/effects/atomic-append.ts`、`src/effects/locking/**`、`src/effects/git/**`
@@ -82,7 +82,7 @@ flowchart LR
 入向關係:
 
 - `depends-on` ← `component.acceptance-review.primary-cli` — Supply native Antigravity session access to the review collector at the CLI boundary.
-- `calls` ← `component.acceptance-review.primary` — Hold an exclusive directory lock around one generic review run, and read and write immutable session artifacts and the reviewer process identity
+- `calls` ← `component.acceptance-review.primary` — Read hc board ports for review collection and hold publication directory locks
 - `depends-on` ← `capability.public-surface.adoption` — Run bounded processes for adoption and file transactions.
 - `depends-on` ← `capability.organization.board` — Build the seat launch from the pane prefix, the hc terminal labels, the repository registry and the Git common directory. Read the Git runner, the hc pin, the repo-harness home and the secret token rules for the board.
 - `calls` ← `component.contract-assets.contract-worktree-lifecycle` — Resolve the configured Git binary for worktree lifecycle commands
@@ -94,7 +94,6 @@ flowchart LR
 - `calls` ← `component.global-runtime-reconciliation.global-configuration` — Hold the global runtime transaction lock and sync the configuration directory durably
 - `calls` ← `component.global-runtime-reconciliation.primary` — Run processes and read lock owners during runtime reconciliation
 - `calls` ← `component.global-runtime-reconciliation.release-packaging` — Run installed binaries to read back runtime evidence
-- `calls` ← `component.hook-adapters.edit-guards` — Lock the circuit breaker records
 - `calls` ← `component.hook-adapters.host-config-effects` — Take the runtime transaction lock before it applies a host file change
 - `calls` ← `component.hook-adapters.host-installer` — Hold the runtime host transaction lock and resolve the Pi opt-in repository through the bounded shared Git runner
 - `calls` ← `component.hook-adapters.primary` — Run the process supervisor and group launcher entries, and write host output through the shared blocking writer
@@ -106,8 +105,7 @@ flowchart LR
 - `calls` ← `component.publication.primary` — Read the worktree topology and the Git common directory
 - `depends-on` ← `capability.public-surface.root-router` — Declare CLI command runtime environments through the shared command-environment primitive.
 - `depends-on` ← `capability.public-surface.strategy-reflection` — Read strategy context through shared Git and runtime observations.
-- `calls` ← `component.task-agent-host.primary` — Resolve the task repository and record task worktrees through the Git primitives. Hold task session locks, read and write immutable session artifacts, run hc through the hc client, read the notify secret key names, read the notify config, the delivery record and the notify file paths through the notify read contract, and build the next delivery record with its channel names, record types and empty record
-- `calls` ← `component.task-agent-host.review-runner` — Read and write immutable session artifacts, including the accepted-input proof, and read the host process identity
+- `calls` ← `component.task-agent-host.primary` — Read the notify config and secret key names, build delivery records, and run hc through the hc client
 - `calls` ← `component.task-fleet.task-inbox` — Hold exclusive directory locks under the Git common directory for the task inbox, and validate the shared task message claim and message fields
 - `calls` ← `component.workflow-state.coordination-plane` — Take task and backlog locks, read the worktree topology, and write coordination records durably
 - `calls` ← `component.workflow-state.primary` — Take the state lock and commit the version owner under the Git common dir
@@ -290,7 +288,7 @@ sequenceDiagram
 
 ### 2026-11-03 Native session record, process proof and session directory scan moved in (#1594)
 
-- `NativeTaskSessionBinding`（原在 `src/effects/terminal/native-task-session.ts`）、`assertProcessProof` 与 `processProofAlive`（原在 `src/effects/terminal/task-session.ts`）原样移到 `src/effects/terminal/task-session-record.ts`。operator 的会话目录扫描移到同一文件，名为 `taskSessionDirectories`。它与 `taskSessionDirectory` 共用一个 `.ai/harness/runs/task-agents` 路径常量，上限仍是 200 个目录。[src/core/sessions/task-sessions.ts](https://github.com/Ancienttwo/repo-harness/blob/65e8c8c6cee08416c6ebd16c4c0ff8bf766b50dc/src/core/sessions/task-sessions.ts) 已删除。
+- `NativeTaskSessionBinding`（原在已删除的 [native-task-session.ts](https://github.com/Ancienttwo/repo-harness/blob/65e8c8c6cee08416c6ebd16c4c0ff8bf766b50dc/src/effects/terminal/native-task-session.ts)）、`assertProcessProof` 与 `processProofAlive`（原在已删除的 [task-session.ts](https://github.com/Ancienttwo/repo-harness/blob/65e8c8c6cee08416c6ebd16c4c0ff8bf766b50dc/src/effects/terminal/task-session.ts)）原样移到 `src/effects/terminal/task-session-record.ts`。operator 的会话目录扫描移到同一文件，名为 `taskSessionDirectories`。它与 `taskSessionDirectory` 共用一个 `.ai/harness/runs/task-agents` 路径常量，上限仍是 200 个目录。[src/core/sessions/task-sessions.ts](https://github.com/Ancienttwo/repo-harness/blob/65e8c8c6cee08416c6ebd16c4c0ff8bf766b50dc/src/core/sessions/task-sessions.ts) 已删除。
 - 原因：#1353 S4 决定（[decision](https://github.com/Ancienttwo/repo-harness/issues/1353#issuecomment-6602539432)）。operator 的 task execution state 只经过本 capability 读取会话记录，不再导入 task-agent-host 的内部文件（ADR-0002 规则 5）。写入方 `bindNativeTaskSession` 留在 task-agent-host。
 
 ### 2026-11-25 Account home resolver moved to primary (#3513)
@@ -299,6 +297,11 @@ sequenceDiagram
 - 两条 account home 依赖关系同时改到新 owner：`relation.execution-primitives.bot-registry.repository-registry` 与 `relation.execution-primitives.notify-read.repository-registry` 改成 `relation.execution-primitives.{bot-registry,notify-read}.primary`，文件名也随之改名。两者描述的都是 account home 解析，不是注册仓库记录。
 - 原因：目录锁与 process-group registry 导入这个零依赖文件，`repo-registry.ts` 又导入锁、`atomic-append` 与 `git/runner`，两个组件之间因此有 3 对 3 的文件级环。该文件只导入 `node:path`，属于原语层。
 - `rh arch refactor recommendations` 的 `recommendation.4a074a288f81d9ad` 不再出现。
+
+### 2026-12-20 Acceptance review round writer and OAR host retired (#4359)
+
+- Removed the task-session writer, native-session writer, OAR observation and review runner that wrote session records. Persisted task-session, native-session and workspace records keep their types and readers in this capability.
+- The session artifact I/O module no longer exposes the monotonic session round counter (`nextSessionRound`); only the record and artifact readers remain.
 
 ## Optimization Backlog
 
