@@ -66,7 +66,7 @@ Each review records `model_relation` in its receipt.
   clean and unowned worktrees.
 - Dispatch: run peers in herdr-core (`hc`) terminals that Herdr.app shows
   as panes. Receipt-bearing acceptance
-  uses `rh review round`; its OAR host runs the reviewer. See
+  uses `rh board review`; a read-only seat runs the reviewer. See
   [Herdr dispatch and notify](herdr-notify.md).
 - Review: an acceptor returns one `AcceptanceReviewResult`. The session
   that runs the round publishes it with

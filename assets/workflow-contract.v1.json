@@ -2564,7 +2564,10 @@
             ".agents/skills/repo-harness-cross-review/references/claude-mode.md",
             ".claude/skills/repo-harness-cross-review/references/codex-plugin-mode.md",
             ".codex/skills/repo-harness-cross-review/references/codex-plugin-mode.md",
-            ".agents/skills/repo-harness-cross-review/references/codex-plugin-mode.md"
+            ".agents/skills/repo-harness-cross-review/references/codex-plugin-mode.md",
+            ".claude/skills/repo-harness-cross-review/references/generic-review.md",
+            ".codex/skills/repo-harness-cross-review/references/generic-review.md",
+            ".agents/skills/repo-harness-cross-review/references/generic-review.md"
           ],
           "retiredBy": "1433393d cc1fc8ee",
           "historicalFingerprints": {
@@ -2606,6 +2609,54 @@
             ".agents/skills/repo-harness-cross-review/references/codex-plugin-mode.md": [
               "sha256:0da255bf7457da08cf6fc5a51f055bcd24d704f22a041ddea94d60b15754d4e0",
               "sha256:888eb9dbe996dcd9f9f09715671ff83f5d1ea97aabf98b8477ccec3f01266e4f"
+            ],
+            ".claude/skills/repo-harness-cross-review/references/generic-review.md": [
+              "sha256:0b97d84db048ae0f29fbeba50e5e4625979740eb2282790af4ddd6ffc9d7896a",
+              "sha256:0e2ff61fb985795e4669bc2e032fe49613bd0e8dad6a468d491655371ce4be33",
+              "sha256:15b8414c4888ca7588975d2fcda1f55db6e492068f457b3e27929067f713ea53",
+              "sha256:24ca77afe54a9910b4a1871b85a4a3dfc9946424514947b5036daa5407efa7ab",
+              "sha256:531c4020361815cb7b341f0fd3377808b0049b3e91177f5f5fece27b077e2a29",
+              "sha256:54346b9fdf37016d35e86ae675d129c36da305ee69ff44219df4fa0371d9e898",
+              "sha256:565d182e1d3ca5ce26f1878f01205bbb4c1e876fc102973c71c330803cdae9f0",
+              "sha256:6f0a13f89b00e0b1033eff8b15660d3ae6f3ddeeef74b2eadde3d6592a458b5b",
+              "sha256:8b89a9732e9b7a7a3aaa126ab265b8e7f29880243cc8710d8d75151837a05b28",
+              "sha256:a8a7b76725973e77dc5b0b17d060feef2ca66236a97bf618dff875ca40a78083",
+              "sha256:d6cfbe9a92c6c0708c7c0a617dfb9d306a0a722a40410721f2bb6e5d27b9f664",
+              "sha256:e741b920e376788a08a4e3431496042afe27fa6533161a1e1d4ab0f34ee33866",
+              "sha256:eccd5be53fffb2aba63ea1bed810cb962793f2181955d44a828eaa77fa534c0a",
+              "sha256:f72445712fd19ef2cd76a1625e6d747585fadaf735b8a050f1f83d3d587717e2"
+            ],
+            ".codex/skills/repo-harness-cross-review/references/generic-review.md": [
+              "sha256:0b97d84db048ae0f29fbeba50e5e4625979740eb2282790af4ddd6ffc9d7896a",
+              "sha256:0e2ff61fb985795e4669bc2e032fe49613bd0e8dad6a468d491655371ce4be33",
+              "sha256:15b8414c4888ca7588975d2fcda1f55db6e492068f457b3e27929067f713ea53",
+              "sha256:24ca77afe54a9910b4a1871b85a4a3dfc9946424514947b5036daa5407efa7ab",
+              "sha256:531c4020361815cb7b341f0fd3377808b0049b3e91177f5f5fece27b077e2a29",
+              "sha256:54346b9fdf37016d35e86ae675d129c36da305ee69ff44219df4fa0371d9e898",
+              "sha256:565d182e1d3ca5ce26f1878f01205bbb4c1e876fc102973c71c330803cdae9f0",
+              "sha256:6f0a13f89b00e0b1033eff8b15660d3ae6f3ddeeef74b2eadde3d6592a458b5b",
+              "sha256:8b89a9732e9b7a7a3aaa126ab265b8e7f29880243cc8710d8d75151837a05b28",
+              "sha256:a8a7b76725973e77dc5b0b17d060feef2ca66236a97bf618dff875ca40a78083",
+              "sha256:d6cfbe9a92c6c0708c7c0a617dfb9d306a0a722a40410721f2bb6e5d27b9f664",
+              "sha256:e741b920e376788a08a4e3431496042afe27fa6533161a1e1d4ab0f34ee33866",
+              "sha256:eccd5be53fffb2aba63ea1bed810cb962793f2181955d44a828eaa77fa534c0a",
+              "sha256:f72445712fd19ef2cd76a1625e6d747585fadaf735b8a050f1f83d3d587717e2"
+            ],
+            ".agents/skills/repo-harness-cross-review/references/generic-review.md": [
+              "sha256:0b97d84db048ae0f29fbeba50e5e4625979740eb2282790af4ddd6ffc9d7896a",
+              "sha256:0e2ff61fb985795e4669bc2e032fe49613bd0e8dad6a468d491655371ce4be33",
+              "sha256:15b8414c4888ca7588975d2fcda1f55db6e492068f457b3e27929067f713ea53",
+              "sha256:24ca77afe54a9910b4a1871b85a4a3dfc9946424514947b5036daa5407efa7ab",
+              "sha256:531c4020361815cb7b341f0fd3377808b0049b3e91177f5f5fece27b077e2a29",
+              "sha256:54346b9fdf37016d35e86ae675d129c36da305ee69ff44219df4fa0371d9e898",
+              "sha256:565d182e1d3ca5ce26f1878f01205bbb4c1e876fc102973c71c330803cdae9f0",
+              "sha256:6f0a13f89b00e0b1033eff8b15660d3ae6f3ddeeef74b2eadde3d6592a458b5b",
+              "sha256:8b89a9732e9b7a7a3aaa126ab265b8e7f29880243cc8710d8d75151837a05b28",
+              "sha256:a8a7b76725973e77dc5b0b17d060feef2ca66236a97bf618dff875ca40a78083",
+              "sha256:d6cfbe9a92c6c0708c7c0a617dfb9d306a0a722a40410721f2bb6e5d27b9f664",
+              "sha256:e741b920e376788a08a4e3431496042afe27fa6533161a1e1d4ab0f34ee33866",
+              "sha256:eccd5be53fffb2aba63ea1bed810cb962793f2181955d44a828eaa77fa534c0a",
+              "sha256:f72445712fd19ef2cd76a1625e6d747585fadaf735b8a050f1f83d3d587717e2"
             ]
           },
           "summary": "Remove unchanged retired references from the active cross-review skill."
@@ -3014,7 +3065,6 @@
     "scripts/",
     "src/",
     "docs/",
-    "dist/hook-entry.js",
-    "dist/oar-review-host.js"
+    "dist/hook-entry.js"
   ]
 }

@@ -4,7 +4,7 @@ import { seedReviewAdmissionFixture } from './review-admission-fixture';
 import { tmpWorkspace, initGitRepo, commitAll } from './repo-fixture';
 import { taskSessionDirectory } from '../../src/effects/terminal/task-session-record';
 import type { TaskClaimReference } from '../../src/core/review/runner-port';
-import { startOfflineTaskAgent } from './engineer-runtime-fixture';
+import { writeOfflineTaskAgent } from './engineer-runtime-fixture';
 import { buildTaskMessageEvent } from '../../src/core/fleet/admitted-task-message';
 
 /** Offline transport injection exercises public admission and binding persistence.
@@ -20,7 +20,7 @@ export async function admittedInboxFixture(task = '1'.repeat(64), options: Param
   const source = { authority: { source: approved.source, claim }, session: { task, role: spec.role } };
   async function bind(claim: TaskClaimReference, role = spec.role) {
     const authority = { source: source.authority.source, claim };
-    const binding = await startOfflineTaskAgent(root, { ...spec, role,
+    const binding = await writeOfflineTaskAgent(root, { ...spec, role,
       endpoint: { socket: '/tmp/fixture-hc/hc.sock', home: '/tmp' },
       args: [], max_requests: 3 }, authority);
     source.authority = authority;

@@ -113,8 +113,8 @@ breakdown, dispatch, follow-up and evidence-based reports. Coding agents own
 source edits, tests and repairs. Follow the shared PM boundary in the
 `repo-harness` Skill for the permitted tool surface and reporting duties.
 Keep direct development sessions and explicitly assigned coding workers outside
-that PM restriction. OAR owns coding-agent execution. herdr-core (`hc`) owns
-terminals, and Herdr.app owns panes and visibility. A new Bot host adapts to that path; it does not add a new coding
+that PM restriction. Each host owns coding-agent execution through its harness.
+herdr-core (`hc`) owns terminals, and Herdr.app owns panes and visibility. A new Bot host adapts to that path; it does not add a new coding
 runtime or task authority.
 
 The orchestrator seat is the long-lived coordinator and integrator seat of
@@ -170,7 +170,7 @@ The board rule R5 reads only the rows with `path_visible: true`: a changed path 
 
 Review depth, seats, rounds, carry and the finding bar live in [references/acceptor.md §1](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#1-who-accepts), [§2.2](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#22-rounds) and [§3](../../assets/skills/repo-harness-issue-flow/references/acceptor.md#3-findings). The Acceptor SOP owns the round, findings and publish steps.
 
-Low accept-seat skip: a Low PR (ordinary features, refactors, fixes, tests, and docs of any line count outside High/Spec/ADR/I1/I2/I3) whose `Required / CI` is SUCCESS on the PR head takes no accept seat and no acceptance record — both inside and outside auto-pilot (unless `low_tier_skip` is explicitly set to `false`). Do not dispatch a Codex, Herdr or OAR accept seat for it. `Required / CI`, author checks, and answered review-bot comments are the proof surface (`Rollback:` defaults to `git revert --no-edit <squash-commit>`). Medium and High keep the Acceptor SOP (1 cross-family review off I1/I2/I3; 2 parallel reviews for I1/I2/I3 dual heads).
+Low accept-seat skip: a Low PR (ordinary features, refactors, fixes, tests, and docs of any line count outside High/Spec/ADR/I1/I2/I3) whose `Required / CI` is SUCCESS on the PR head takes no accept seat and no acceptance record — both inside and outside auto-pilot (unless `low_tier_skip` is explicitly set to `false`). Do not dispatch a Codex or Herdr accept seat for it. `Required / CI`, author checks, and answered review-bot comments are the proof surface (`Rollback:` defaults to `git revert --no-edit <squash-commit>`). Medium and High keep the Acceptor SOP (1 cross-family review off I1/I2/I3; 2 parallel reviews for I1/I2/I3 dual heads).
 
 Worked example (docs-only Low path): the PR edits `docs/bot-onboarding.md` only. The author runs one check command and records the command and its outcome (exit 0) in the PR body. `Required / CI` is SUCCESS on the PR head. The PR needs no reviewer, and it is eligible to merge with no accept seat and no acceptance record.
 

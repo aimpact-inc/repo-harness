@@ -1,110 +1,56 @@
 schemaVersion: "archcontext.node/v2"
 id: "capability.runtime-harness.task-agent-host"
 kind: "capability"
-name: "Task Agent Host"
+name: "Herdr Notify Relay and Events"
 status: "active"
 layer: "effects"
-summary: "Hosts persistent task-agent participants in hc terminals with role profiles, request send, request-bound result collection and OAR runtime observation, and installs the notify relay."
+summary: "Installs and runs the notify relay in hc terminals and owns the peer-runtime guarded herdr and events command bodies and assets/herdr event bridge."
 responsibilities:
-  - "Start one persistent task agent per repository, task and role, binding immutable source root, live review admission and exact current claim."
-  - "Save each request before delivery and treat a lost response as unknown delivery that is never replayed."
-  - "Collect only a request-bound TaskResult validated by the owner and keep history as observation only."
-  - "Fold OAR records in the owned hosts with the SDK reducer and expose bounded request-bound snapshots without task acceptance."
-  - "Use core runtime closeout to end recorded task sessions without removing Git checkouts."
-  - "Install and start the notify relay."
-  - "Send the blocked and done turns of terminals labeled for notify from hc events to the configured channels through the notify relay."
-  - "Treat terminal and request state as runtime evidence; it never determines canonical GitHub issue status or task acceptance."
-  - "Bind native host session attribution to the exact immutable task binding; native attribution never grants admission."
-  - "Provide the one reviewer runner for acceptance review and its OAR review host. Apply the review isolation policy that review passes as data, and refuse a session that the host cannot isolate."
-  - "Reserve bounded pre-prompt inbox companions without delivery. The Node-safe host consumer validates and reads context; only exact accepted OAR proof permits the owner to commit existing inbox delivery receipts."
+  - "Install, start, relay and uninstall the notify relay in an hc terminal with that terminal's labels."
+  - "Deliver terminal completion events to the configured channels and publish the GitHub events deployment."
 source:
   include:
-    - src/effects/terminal/task-session.ts
-    - src/effects/terminal/task-runtime-observation.ts
-    - assets/herdr/**
-    - src/effects/terminal/native-task-session.ts
-    - src/effects/review-runner/**
+    - "assets/herdr/**"
+    - "src/effects/terminal/herdr-notify-install.ts"
+    - "src/effects/terminal/notify-relay.ts"
+    - "src/cli/commands/herdr-actions.ts"
+    - "src/cli/commands/events-actions.ts"
   exclude:
-    - assets/herdr/github-events/bot-event.mjs
-    - assets/herdr/github-events/bot-event.d.mts
+    - "assets/herdr/github-events/bot-event.mjs"
+    - "assets/herdr/github-events/bot-event.d.mts"
   entrypoints:
-    - id: "entrypoint.task-agent-host.session"
-      path: "src/effects/terminal/task-session.ts"
+    - id: "entrypoint.task-agent-host.notify-install"
+      path: "src/cli/commands/herdr-actions.ts"
       symbols:
-        - name: "startTaskApplicationHost"
+        - name: "startRelay"
           sinks:
-            - id: "sink.task-agent-host.start"
-              path: "src/effects/terminal/task-session.ts"
-              symbol: "startTaskAgent"
-        - name: "sendTaskRequest"
-          sinks:
-            - id: "sink.task-agent-host.send"
-              path: "src/effects/terminal/task-session-io.ts"
-              symbol: "nextSessionRound"
-        - name: "collectTaskResult"
-          sinks:
-            - id: "sink.task-agent-host.collect"
-              path: "src/effects/terminal/runtime-closeout.ts"
-              symbol: "readTaskRequestResult"
-    - id: "entrypoint.task-agent-host.native-session"
-      path: "src/effects/terminal/native-task-session.ts"
+            - id: "sink.task-agent-host.relay-start"
+              path: "src/effects/terminal/herdr-core.ts"
+              symbol: "hcRun"
+            - id: "sink.task-agent-host.install-record"
+              path: "src/effects/terminal/herdr-notify-install.ts"
+              symbol: "writeNotifyInstallRecord"
+    - id: "entrypoint.task-agent-host.notify-relay"
+      path: "src/effects/terminal/notify-relay.ts"
       symbols:
-        - name: "bindNativeTaskSession"
+        - name: "runNotifyRelay"
           sinks:
-            - id: "sink.task-agent-host.native-session-record"
-              path: "src/effects/terminal/task-session-io.ts"
-              symbol: "writeSessionArtifact"
-    - id: "entrypoint.task-agent-host.review-runner"
-      path: "src/effects/review-runner/task-review-runner.ts"
+            - id: "sink.task-agent-host.create-relay"
+              path: "src/effects/terminal/notify-relay.ts"
+              symbol: "createNotifyRelay"
+        - name: "createNotifyRelay"
+          sinks:
+            - id: "sink.task-agent-host.deliver-event"
+              path: "src/effects/terminal/notify-relay.ts"
+              symbol: "sendTargetBodies"
+    - id: "entrypoint.task-agent-host.notify-relay-cli"
+      path: "src/cli/commands/herdr-actions.ts"
       symbols:
-        - name: "send"
+        - name: "relayNotify"
           sinks:
-            - id: "sink.task-agent-host.reserve-inbox"
-              path: "src/effects/review-runner/task-pre-prompt-inbox.ts"
-              symbol: "preparePrePromptInbox"
-        - name: "settleCompanion"
-          sinks:
-            - id: "sink.task-agent-host.commit-inbox"
-              path: "src/effects/review-runner/task-pre-prompt-inbox.ts"
-              symbol: "commitPrePromptInbox"
-        - name: "recoverCompanions"
-          sinks:
-            - id: "sink.task-agent-host.recover-inbox"
-              path: "src/effects/review-runner/task-pre-prompt-inbox.ts"
-              symbol: "commitPrePromptInbox"
-    - id: "entrypoint.task-agent-host.inbox-host"
-      path: "src/effects/review-runner/task-oar-host.ts"
-      symbols:
-        - name: "runHostFileRequest"
-          sinks:
-            - id: "sink.task-agent-host.consume-inbox"
-              path: "src/effects/review-runner/task-pre-prompt-inbox-consumer.ts"
-              symbol: "consumePrePromptInbox"
-            - id: "sink.task-agent-host.accepted-inbox"
-              path: "src/effects/review-runner/task-pre-prompt-inbox-consumer.ts"
-              symbol: "recordPrePromptInboxAccepted"
-    - id: "entrypoint.task-agent-host.inbox-proof"
-      path: "src/effects/review-runner/task-pre-prompt-inbox-consumer.ts"
-      symbols:
-        - name: "recordPrePromptInboxAccepted"
-          sinks:
-            - id: "sink.task-agent-host.persist-inbox-proof"
-              path: "src/effects/terminal/task-session-io.ts"
-              symbol: "writeSessionArtifact"
-    - id: "entrypoint.task-agent-host.inbox-commit"
-      path: "src/effects/review-runner/task-pre-prompt-inbox.ts"
-      symbols:
-        - name: "commitPrePromptInbox"
-          sinks:
-            - id: "sink.task-agent-host.inbox-session"
-              path: "src/effects/terminal/task-session-record.ts"
-              symbol: "readTaskAgent"
-            - id: "sink.task-agent-host.inbox-oar-proof"
-              path: "src/effects/terminal/task-runtime-observation.ts"
-              symbol: "readOarObservation"
-            - id: "sink.task-agent-host.deliver-inbox"
-              path: "src/effects/fleet/task-inbox.ts"
-              symbol: "deliverTaskInbox"
+            - id: "sink.task-agent-host.run-relay"
+              path: "src/effects/terminal/notify-relay.ts"
+              symbol: "runNotifyRelay"
 extensions:
   harnessTier: "plugin"
   harnessContract: "Review"
@@ -113,5 +59,5 @@ extensions:
     claude: "CLAUDE.md"
   lspProfile: "typescript-lsp"
   verification:
-    - "bun run test:files tests/effects/herdr-core-transport.test.ts tests/herdr-task-lifecycle.test.ts tests/effects/native-task-session.test.ts tests/effects/oar-host-node-import.test.ts --timeout 60000 --max-concurrency 1"
+    - "bun run test:files tests/herdr-runtime-pin.test.ts tests/effects/notify-relay.test.ts tests/effects/task-worktree-closeout-notify.test.ts --timeout 60000 --max-concurrency 1"
     - "bun run check:type"

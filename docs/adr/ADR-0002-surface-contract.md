@@ -47,9 +47,8 @@ datum has one authority, one reader, and one projection.
 | Check and assessment records | no surface reader yet | to define in a later decision (#1353 S3) |
 | Acceptance receipts | the Review contract (#1287 step 1c) | through that contract |
 
-Task-session records and Herdr terminal observations are core runtime evidence.
-The task-agent-host plugin owns task launch, request delivery, and result
-collection. The architecture map and history, Dev Activity, and collected CI
+Task-session records are core runtime evidence. The task-agent-host plugin
+owns task launch, request delivery, and result collection. The architecture map and history, Dev Activity, and collected CI
 test artifacts remain plugin state. A surface reads plugin state only through
 the contract of the plugin that owns it.
 
@@ -109,8 +108,7 @@ the core worktree command, not raw git. #1287 step 1e checks this.
   `component.execution-primitives.task-session-record`
   (`src/effects/terminal/task-session-record.ts`), which owns
   `NativeTaskSessionBinding`, `assertProcessProof`, `processProofAlive`, and
-  the bounded scan of task session directories (`bindNativeTaskSession` remains
-  in `task-agent-host`, #1594). Core-tier
+  the bounded scan of task session directories (#1594). Core-tier
   `component.execution-primitives.hc-client`
   (`src/effects/terminal/herdr-core.ts`, #1626) and the execution-primitives
   notify read contract (#1627) cover the remaining terminal reads, leaving no

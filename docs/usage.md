@@ -219,7 +219,7 @@ resumed Goal session never reinterprets the original chat. See
 ## Work across sessions
 
 Keep the issue, branch, verification result and next action in the handoff.
-Re-read the issue and PR before continuing. Use the approved OAR and Herdr host
+Re-read the issue and PR before continuing. Use the approved Herdr host
 paths for an assigned agent. repo-harness has no PM or Engineer scheduling API.
 
 ### Board of a parent issue
@@ -327,23 +327,28 @@ decision; waiver eligibility in an admission does not grant one.
 See [the control Bot boundary](control-bot-boundary.md) for the integration contract.
 
 ```bash
-rh review round --repository-id <repository-id> --issue-id <issue-id> --campaign-id <campaign-id> --grant-sha256 <approved-grant-sha256> --policy-sha256 <policy-sha256> --actor <actor-id> --reviewer-repo <linked-checkout> --herdr-endpoint <address.json> --verification <native-report> --claim-ref <claim-reference> --claim-revision <claim-sha256>
-rh review status --repository-id <repository-id> --issue-id <issue-id> --campaign-id <campaign-id> --grant-sha256 <approved-grant-sha256> --policy-sha256 <policy-sha256> --actor <actor-id>
-rh review close --repository-id <repository-id> --issue-id <issue-id> --campaign-id <campaign-id> --grant-sha256 <approved-grant-sha256> --policy-sha256 <policy-sha256> --actor <actor-id>
+rh board review --parent <number> --pr <number>
+rh review publish --pr <number> --receipt <file> --seat gatekeeper
+rh review collect --pr <number> --seat <terminal>
+rh review revoke --repo <execution-checkout> --request <revocation-request.json>
 ```
 
-`review round`, `status`, `close` and `cancel` need the `peer-runtime` plugin,
-including `--launch app-terminal`. Without it, they exit 1 before loading the
-runner and print `install_plugin_unavailable` with the repair command.
-For selection `all`, run `rh update`. For an explicit list, add
-`peer-runtime` with `rh install --plugins <your plugins>,peer-runtime`.
-No migration changes your selection. `review admit`, `revoke` and `publish`
-stay in core.
+`rh board review` starts the gatekeeper seat for the PR head. A review seat
+prints `RECEIPT-JSON` blocks; `rh review collect` publishes the last block from
+the seat session record, and `rh review publish` publishes a receipt written
+outside the seat flow. Both record the acceptance claim, one COMMENT PR review,
+and an acceptance record through the same path. `rh review admit` and
+`rh review revoke` bind and revoke the active admission; `rh herdr` and
+`events` need the `peer-runtime` plugin. For selection `all`, run `rh update`.
+For an explicit list, add `peer-runtime` with
+`rh install --plugins <your plugins>,peer-runtime`. No migration changes your
+selection. `rh review` commands stay in core.
 
-In the Claude desktop app without Herdr, add `--launch app-terminal` and omit `--herdr-endpoint`. The first call prints the fixed host command. Claude runs it once in an app Terminal tab, then repeats the round. OAR, Seatbelt and the Receipt stay the same.
-
-A dedicated linked checkout hosts one fleet `deep-reasoner` task-agent in the addressed Herdr session for at most three repair rounds. Default selection uses the owner’s opposite harness; `--harness` explicitly selects Claude or Codex. Only a missing executable before start allows a reported fallback. File Results pass domain binding/finding checks and the generic-review Receipt writer/verifier before close. Terminal history is observation. Claude uses an exact result-file allowlist plus mutation fingerprints; production OS write isolation and complete large-packet ingestion remain unverified.
-
+`rh review collect` reads the seat session log for the review turn and records
+the observed model in the receipt. When the log names no model or more than one
+model for that turn, the receipt records `null`. A different model that the
+reviewer reported is replaced by the log value, and the output reports the
+change.
 
 ## Bot merge
 
@@ -473,9 +478,13 @@ rh mail ack <message-id>
 rh mail mcp
 ```
 
-`rh mail send` and the `mail_send` MCP tool use the single orchestrator thread
-when the recipient role is `orchestrator`; they refuse a supplied thread for
-that role. The MCP server exposes `mail_read`, `mail_send` and `mail_ack`.
+A worker's mailbox thread is `issue:<issue>` or, when the worker launched with
+`--qualifier <word>`, `issue:<issue>:<qualifier>`. The orchestrator learns that
+address from the issue and qualifier it dispatched and passes it as `--thread-id`
+with `--role worker` to `rh mail send`. `rh mail send` and the `mail_send` MCP
+tool use the single orchestrator thread when the recipient role is
+`orchestrator`; they refuse a supplied thread for that role. The MCP server
+exposes `mail_read`, `mail_send` and `mail_ack`.
 
 ## Reviewing work
 

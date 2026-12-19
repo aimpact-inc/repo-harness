@@ -1,5 +1,5 @@
 # runtime-harness/hook-adapters 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:5510ac0b72e55ae51f02b5c0f3e0b0953ee419ed5c40f7837c506814a5b8af50" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:38431deae69706a1be7cb2ffbe57e06fc256671bc3b76ce131c513aa9ce106b3" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.hook-adapters`(kind `capability`)
 > **Matched Prefixes**:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/cli/hook-entry.ts`、`src/effects/loop/**`、`src/effects/segmented-log.ts`、`src/effects/run-summary-retention.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
@@ -112,7 +112,7 @@ flowchart LR
 
 入向關係:
 
-- `calls` ← `capability.verification.acceptance-review` — Admit at most one persistent semantic review session per work package through the circuit breaker
+- `calls` ← `capability.verification.acceptance-review` — Declare the review command environment and its local or both-host execution scope
 - `depends-on` ← `capability.public-surface.adoption` — Use installer setup during repository migration.
 - `depends-on` ← `capability.organization.board` — Project the selected skill surface for seat launch.
 - `calls` ← `external.claude-code` — Claude Code runs the installed repo-harness hook command for each hook event.
@@ -130,7 +130,6 @@ flowchart LR
 - `calls` ← `external.pi` — Pi loads the native extension, which sends mapped session, prompt and tool events to the same-package Bun hook process.
 - `depends-on` ← `capability.organization.publication` — Read the recorded host install profile before publication readiness and merge execution.
 - `depends-on` ← `capability.public-surface.strategy-reflection` — Project and uninstall the explicit strategy skill through the host-config gate and recorded host targets.
-- `depends-on` ← `capability.runtime-harness.task-agent-host` — Resolve the Pi executable for task review sessions.
 
 組件出向關係:
 
@@ -138,7 +137,6 @@ flowchart LR
   - 無。
 - `component.hook-adapters.edit-guards`:
   - `depends-on` → `component.hook-adapters.contracts` — Read hook input and use the typed permission and denial results
-  - `calls` → `capability.workflow-engine.execution-primitives` — Lock the circuit breaker records
   - `calls` → `capability.workflow-engine.workflow-state` — Canonicalize edit paths and resolve the owners of edited paths
 - `component.hook-adapters.hook-root`:
   - `calls` → `component.contract-assets.architecture-contracts` — Register the architecture providers after the contract version check
@@ -304,7 +302,7 @@ sequenceDiagram
 | --- | --- | --- |
 | `component.hook-adapters.primary`（Hook Route Runtime） | `hook/{runtime,handler-registry,event-telemetry}.ts` | 选择 route、绑定 handler、检查 opt-in、编排 host 输出和遥测 |
 | `component.hook-adapters.contracts`（Hook Contracts） | `hook/{route-registry,handler-contract,hook-input,hook-protocol,session-context-budget,guard-denial,mutation-protected-dirs}.ts` | 定义 route、payload、identity、handler、host 输出、上下文预算、拒绝结构和受保护目录 |
-| `component.hook-adapters.edit-guards`（Edit Guard Handlers） | `hook/{mutation-guard,mutation-bash,safety-hook,shell-words,circuit-breaker}.ts` | 检查 edit 和 Bash 路径及凭据访问，维护 semantic-review circuit breaker |
+| `component.hook-adapters.edit-guards`（Edit Guard Handlers） | `hook/{mutation-guard,mutation-bash,safety-hook,shell-words}.ts` | 检查 edit 和 Bash 路径及凭据访问 |
 | `component.hook-adapters.session-lifecycle`（Session Lifecycle Handlers） | `hook/{session-context,stop-handler,return-channel,subagent-context,state-snapshot,mailbox-inbox,mailbox-format}.ts` | SessionStart、Stop 恢复视图、subagent route、Task Inbox 与 `UserPromptSubmit.inbox` 邮件增量 |
 | `component.hook-adapters.host-installer`（Host Adapter Installer） | `src/cli/installer/**`、`src/pi/**`、`commands/{install,status,security}.ts` | 构建 managed entries，选择插件，注册 Pi，检查安装与安全状态 |
 
@@ -664,7 +662,7 @@ The event route registry remains the host adapter authority. Ordinary edits and 
 ## Optimization Backlog
 
 - `install-profile.ts` 有 1,576 行，是本 capability 最大的文件。它同时承担插件选择计划、事务、ownership 记录和 install state 读写（`planInstallSelection`、`beginInstallHostTransaction`、`recordVerifiedAgentFleetOwnership`）。拆分顺序需要改动频率证据，目前没有。
-- host-installer 与 edit-guards → acceptance-review 没有声明。`relation.acceptance-review.hook-adapters` 已经声明反向（review 命令调用 circuit breaker）。本方向有 5 条边，反向有 2 条。集成不新增反向关系。是否翻转方向是开放问题。
+- host-installer 与 edit-guards → acceptance-review 没有声明。`relation.acceptance-review.hook-adapters` 已经声明反向（review 命令声明其执行环境与本地或双端作用域）。本方向有 5 条边，反向有 2 条。集成不新增反向关系。是否翻转方向是开放问题。
 
 ### Controlled native-session inbox delivery
 

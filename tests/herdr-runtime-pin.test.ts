@@ -76,16 +76,13 @@ describe("herdr runtime pin has one source of truth", () => {
     const workflow = Bun.YAML.parse(readFileSync(CI_PATH, 'utf8')) as {
       jobs: Record<string, { steps: Array<{ name?: string; uses?: string; if?: string; run?: string }> }>;
     };
-    for (const job of ['native-oar', 'verify', 'test']) {
+    for (const job of ['verify', 'test']) {
       const steps = workflow.jobs[job]!.steps;
       const core = steps.findIndex(step => step.name === 'Install pinned herdr-core runtime'
         && step.uses === './.github/actions/install-pinned-herdr-core');
       expect(core, job).toBeGreaterThan(-1);
       expect(steps[core]!.if, job).toBeUndefined();
     }
-    const nativeSteps = workflow.jobs['native-oar']!.steps;
-    const install = nativeSteps.findIndex(step => step.uses === './.github/actions/install-pinned-herdr-core');
-    expect(install).toBeLessThan(nativeSteps.findIndex(step => step.name === 'Run native OAR acceptance tests'));
     const step = herdrInstallStep();
     expect(step).toContain(`pin='${PIN_FILE}'`);
     expect(step).toContain("'.min_version'");

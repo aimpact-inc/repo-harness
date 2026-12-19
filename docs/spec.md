@@ -52,7 +52,7 @@ flowchart LR
 4. **Risk-tiered independent review.** Ready PRs merge on green `Required / CI` according to effective risk tier: `Low` skips review seats; `Medium` (including `docs/spec.md` and `docs/adr/**`) and `High` off `I1/I2/I3` require one cross-family independent review; `Dual High` on `I1/I2/I3` requires two parallel reviews (`gatekeeper` + `reviewer`).
 5. **Typed read-only surfaces (`ADR-0002`, `ADR-0003`).** `RH.app` (protocol 4), CLI JSON projections, and MCP tools decode versioned core snapshots without re-deriving business verdicts. Visual artifacts (`docs/architecture/archimap.html`, `RH.app` views) expose the commit SHA they were read from so stale projections remain immediately visible.
 6. **Global architecture projection.** `~/.repo-harness/config.json#architecture` is the sole user-level authority for `archctx` automatic projection preferences, while `.archcontext/model/` owns repository module boundaries and `docs/architecture/archimap.html` serves as the single human-facing architecture map.
-7. **Bounded generic acceptance review (`rh review`).** When domain workflows invoke persistent generic review (`rh review round/status/close/cancel`), an OS-sandboxed reviewer runs in a dedicated linked checkout under an OAR-hosted journal, validating policy-base-bound `Change Assessment` selection packets before minting an immutable `AcceptanceReceipt`.
+7. **Bounded acceptance review (`rh board review`, `rh review`).** Domain workflows start read-only review seats with `rh board review`; `rh review admit`, `publish`, `collect` and `revoke` bind policy-scoped admissions and publish receipts that validate policy-base-bound `Change Assessment` evidence before minting an immutable `AcceptanceReceipt`.
 
 ## Canonical Terms
 
