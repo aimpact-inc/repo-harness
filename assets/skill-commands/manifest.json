@@ -367,7 +367,7 @@
       "discoverability": "cross-model",
       "requires": [],
       "mutatesRepoByDefault": false,
-      "summary": "Persistent fleet deep-reasoner acceptance review in Herdr through the existing OAR host, request-bound file Result and generic-review Receipt; direct advisory runtime retired.",
+      "summary": "Route cross-model acceptance review to rh board review for an issue-flow PR, or publish a review a seat already did through rh review publish or collect.",
       "retirementCandidate": null,
       "audience": "bot"
     },

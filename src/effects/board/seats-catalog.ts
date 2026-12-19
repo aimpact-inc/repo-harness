@@ -8,6 +8,7 @@ import { seatModelShapeValid, type AgyCatalogModel } from '../../core/board/seat
 import { isRecord } from '../../core/evidence/is-record';
 import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
 import { catalogRpc, runHostProbe, SEAT_POOL_MEMBER_MS, withCatalogChannel, type AgyProbe } from './host-catalog-reader';
+import { withoutSeatMailboxKey } from '../../core/board/seats-dispatch/seat-reset';
 
 export type { AgyProbe } from './host-catalog-reader';
 
@@ -199,7 +200,7 @@ export function isAgyCatalogModel(row: unknown): row is AgyCatalogModel {
 /** The launch probe in a worker thread, so a slow catalog does not stop the operator's other routes. */
 export function readAgyCatalogOffThread(env: NodeJS.ProcessEnv): Promise<AgyProbe> {
   return new Promise((resolve) => {
-    const worker = new Worker(new URL('./seats-dispatch/agy-catalog-thread.ts', import.meta.url), { workerData: { env: { ...env } } });
+    const worker = new Worker(new URL('./seats-dispatch/agy-catalog-thread.ts', import.meta.url), { workerData: { env: { ...withoutSeatMailboxKey(env) } } });
     worker.once('message', resolve);
     worker.once('error', () => resolve({ kind: 'unknown' }));
     worker.once('exit', () => resolve({ kind: 'unknown' }));
@@ -218,7 +219,7 @@ export function collectSeatPoolSnapshotOffThread(env: NodeJS.ProcessEnv, include
   };
   return new Promise((resolve) => {
     const worker = new Worker(new URL('./seats-dispatch/seat-pool-thread.ts', import.meta.url), {
-      workerData: { env: { ...env }, includeAgy },
+      workerData: { env: { ...withoutSeatMailboxKey(env) }, includeAgy },
     });
     worker.once('message', resolve);
     worker.once('error', () => resolve(fallback));
@@ -227,7 +228,7 @@ export function collectSeatPoolSnapshotOffThread(env: NodeJS.ProcessEnv, include
 }
 
 function claudeCatalogEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env = { ...withoutSeatMailboxKey(process.env) };
   for (const key of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ATTENDED',
     'CLAUDE_CODE_CHROME_MCP_ORG_DENIED', 'CLAUDE_CODE_EVAL_INTERVIEW_SESSION', 'CLAUDE_CODE_BRIDGE_SESSION_ID',
     'CLAUDE_CODE_HOST_WORKTREE', 'CLAUDE_CODE_HOST_WORKTREE_FENCE', 'CLAUDE_CODE_ENTRYPOINT',
@@ -313,7 +314,7 @@ async function readSeatSignIn(id: typeof CATALOG_RUNTIMES[number], command: stri
 export async function probeSeatCatalog(id: typeof CATALOG_RUNTIMES[number], command: string): Promise<SeatPoolProbe> {
   if (command === '') return emptySeatPoolProbe(id, 'not_installed');
   let probe = emptySeatPoolProbe(id, 'unknown');
-  const env = id === 'claude' ? claudeCatalogEnv() : process.env;
+  const env = id === 'claude' ? claudeCatalogEnv() : withoutSeatMailboxKey(process.env);
   try {
     if (id === 'codex') {
       const help = await runHostProbe(command, ['app-server', '--help'], { env }, SEAT_POOL_MEMBER_MS);

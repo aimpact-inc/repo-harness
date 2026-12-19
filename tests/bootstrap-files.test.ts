@@ -1254,13 +1254,11 @@ print(json.dumps({
   // diff, exact-base binding) moved to code
   // Shared subject capture and current generic review remain the runtime owners;
   // retired advisory code is not reimplemented as Skill Markdown.
-  test("repo-harness-cross-review routes to merged Herdr review", () => {
+  test("repo-harness-cross-review routes to live review commands", () => {
     const skill = read("assets/skills/repo-harness-cross-review/SKILL.md");
-    const generic = read("assets/skills/repo-harness-cross-review/references/generic-review.md");
-    expect(skill).toContain("references/generic-review.md");
-    expect(skill).toContain("deep-reasoner");
-    expect(generic).toContain("rh review round");
-    expect(generic).toContain("generic-review");
+    expect(skill).toContain("rh board review");
+    expect(skill).toContain("rh review publish");
+    expect(skill).toContain("rh review collect");
   });
 
   test("hook docs and scripts should use ToolUse event names", () => {

@@ -1,6 +1,6 @@
 # runtime-harness/global-runtime-reconciliation 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:304324dbb4ad43283f6df7745ad3f37ce482eb3b4d5d82bd545a0d1d5b7ff1b2" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-global-runtime-reconciliation" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:e8d2ca39adb149df6d6ac8b411e3fe0c3ae187e5d30565ab29221d9e8c376c8d" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.global-runtime-reconciliation`(kind `capability`)
 > **Matched Prefixes**:`package.json`、`bun.lock`、`scripts/check-managed-runtime.ts`、`scripts/sync-codex-installed-copies.sh`、`assets/reference-configs/external-tooling.md`、`docs/reference-configs/external-tooling.md`、`docs/reference-configs/install-profiles.md`、`src/effects/upgrade/**`、`src/effects/runtime/node-candidates.ts`、`src/effects/runtime/protected-helper-platform.ts`、`src/effects/skill-tree-integrity.ts`、`src/effects/configuration/**`、`src/core/release/**`、`src/effects/release/**`、`scripts/check-npm-release.sh`、`scripts/check-release-published.sh`、`scripts/check-tarball-install-smoke.sh`、`scripts/check-release-upgrade-rehearsal.sh`、`scripts/check-pi-package-smoke.ts`、`scripts/runtime-evidence-receipt.ts`、`install.sh`、`install.ps1`、`tsconfig.json`、`src/effects/runtime/node-runtime.ts`
@@ -139,7 +139,7 @@ flowchart LR
   - `calls` → `capability.public-surface.root-router` — Register the docs command
   - `calls` → `component.action-commands.skill-surface-catalog` — Parse the skill surface catalog for CLI commands
   - `calls` → `capability.public-surface.strategy-reflection` — Register the strategy command
-  - `calls` → `capability.runtime-harness.task-agent-host` — Load the herdr and events action bodies and the review runner after the peer-runtime selection guards
+  - `calls` → `capability.runtime-harness.task-agent-host` — Load the herdr and events action bodies after the peer-runtime selection gates
   - `calls` → `capability.organization.task-fleet` — Register the fleet command and pass the task inbox root to retention
   - `calls` → `capability.workflow-engine.workflow-state` — Register the state command
 - `component.global-runtime-reconciliation.global-configuration`:

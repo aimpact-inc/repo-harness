@@ -1,10 +1,11 @@
 import { Command } from 'commander';
 import { readFileSync } from 'fs';
 import { delimiter, dirname, resolve } from 'path';
-import { SeatPaneNameError } from '../../core/board/seats-dispatch/seat-pane-name';
+import { SeatPaneNameError, isPaneQualifier } from '../../core/board/seats-dispatch/seat-pane-name';
 import { LAUNCH_SEAT_IDS, isCouncilSeat, isLaunchSeatId, isReviewSeat, isWorkerSeat, type LaunchSeatId } from '../../core/board/seats-settings';
 import { ORCHESTRATOR_THREAD_ID, type MailboxSeatRole } from '../../core/board/mailbox';
 import { seatCliArgv } from '../../core/board/seats-dispatch/seat-cli';
+import { shellQuote } from '../../core/shell-quote';
 import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { githubRemoteRepository } from '../../core/board/source';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
@@ -84,6 +85,9 @@ export function seatLabels(seat: LaunchSeatId, input: SeatLabelInput): HcLabels 
   for (const [name, value] of Object.entries({ repositoryId, ...dispatch })) {
     if (value !== undefined && !POSITIVE.test(value)) throw new SeatsCommandError('label_value_invalid', `--${name === 'repositoryId' ? 'repository-id' : name} must be a positive decimal integer.`);
   }
+  if (qualifier !== undefined && !isPaneQualifier(qualifier)) {
+    throw new SeatPaneNameError(`Pane name: qualifier ${JSON.stringify(qualifier)} must match /^[a-z][a-z0-9]*$/u.`);
+  }
   if (isReviewSeat(seat) && (input.pr === undefined || input.issue !== undefined || release !== undefined)) {
     throw new SeatPaneNameError(`The ${seat} seat needs --pr and takes no --issue or --release.`);
   }
@@ -122,7 +126,11 @@ export function seatId(seat: string): LaunchSeatId {
  * and hc directories in caller PATH order before the launcher's Bun directory fallback for smaller-PATH panes.
  */
 export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agent: readonly string[], env: NodeJS.ProcessEnv): string[] {
-  const flags = ([['--repository-id', input.repositoryId], ['--issue', input.issue], ['--pr', input.pr], ['--parent', input.parent]] as const)
+  if (input.qualifier !== undefined && !isPaneQualifier(input.qualifier)) {
+    throw new SeatPaneNameError(`Pane name: qualifier ${JSON.stringify(input.qualifier)} must match /^[a-z][a-z0-9]*$/u.`);
+  }
+  const flags = ([['--repository-id', input.repositoryId], ['--issue', input.issue], ['--pr', input.pr], ['--parent', input.parent],
+    ['--qualifier', input.qualifier === undefined ? undefined : shellQuote(input.qualifier)]] as const)
     .flatMap(([flag, value]) => value === undefined ? [] : [flag, value]);
   const pathOrder = new Map<string, number>();
   for (const [index, entry] of (env.PATH ?? '').split(delimiter).entries()) {
@@ -169,7 +177,7 @@ function launchMailboxThread(seat: LaunchSeatId, input: SeatLabelInput): string 
     return input.pr === undefined ? null : `pr:${input.pr}:${seat}`;
   }
   if (seat === 'orchestrator') return ORCHESTRATOR_THREAD_ID;
-  if (input.issue !== undefined) return `issue:${input.issue}`;
+  if (input.issue !== undefined) return input.qualifier === undefined ? `issue:${input.issue}` : `issue:${input.issue}:${input.qualifier}`;
   if (input.pr !== undefined) return `pr:${input.pr}`;
   return null;
 }

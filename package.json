@@ -21,7 +21,6 @@
     "agents/",
     "assets/",
     "dist/hook-entry.js",
-    "dist/oar-review-host.js",
     "docs/images/repo-harness-hook-carrot.png",
     "docs/images/operator-console/console-home.png",
     "install.sh",
@@ -107,10 +106,9 @@
     "check:context-files": "rh run check-context-files",
     "check:deploy-sql": "rh run check-deploy-sql-order",
     "build:hook-bundle": "bun build src/cli/hook-entry.ts --target=bun --outfile dist/hook-entry.js --define REPO_HARNESS_SINGLE_FILE_BUNDLE=true && bun -e \"const t=await Bun.file('dist/hook-entry.js').text();if(!/^#!\\/usr\\/bin\\/env bun\\r?\\n/.test(t)||t.includes('REPO_HARNESS_SINGLE_FILE_BUNDLE'))process.exit(1)\"",
-    "prepack": "bun run build:hook-bundle 1>&2 && bun run build:oar-review-host 1>&2",
+    "prepack": "bun run build:hook-bundle 1>&2",
     "prepublishOnly": "bash scripts/check-npm-release.sh --prepublish",
-    "sync:codex-installed": "bash scripts/sync-codex-installed-copies.sh",
-    "build:oar-review-host": "bun build src/effects/review-runner/task-oar-host.ts --target=node --format=esm --packages=external --outfile=dist/oar-review-host.js"
+    "sync:codex-installed": "bash scripts/sync-codex-installed-copies.sh"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.9.0",

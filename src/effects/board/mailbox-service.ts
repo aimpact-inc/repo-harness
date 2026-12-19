@@ -388,7 +388,10 @@ function messageSenderRef(store: MailboxStore, message: MailboxMessageRecord) {
 function supersedeMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
   const messageId = stringField(request, 'message_id');
   const message = store.findMessage(messageId);
-  if (message === null) throw new MailboxServiceError('mail_message_not_found');
+  if (message === null) {
+    if (binding.kind === 'supervisor') throw new MailboxServiceError('mail_message_not_found');
+    throw new MailboxServiceError('mail_scope_denied');
+  }
   authorize(store, binding, { kind: 'supersede_message', sender: messageSenderRef(store, message) });
   if (message.state === 'superseded') return message;
   if (!canTransitionMailboxMessage(message.state, 'superseded')) {
@@ -400,7 +403,10 @@ function supersedeMessage(store: MailboxStore, binding: MailboxCallerBinding, re
 function inspectMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
   const messageId = stringField(request, 'message_id');
   const message = store.findMessage(messageId);
-  if (message === null) return { exists: false, state: null };
+  if (message === null) {
+    if (binding.kind === 'supervisor') return { exists: false, state: null };
+    throw new MailboxServiceError('mail_scope_denied');
+  }
   authorize(store, binding, { kind: 'inspect_message', sender: messageSenderRef(store, message) });
   return { exists: true, state: message.state };
 }

@@ -1,0 +1,84 @@
+schemaVersion: archcontext.flow/v1
+id: flow.task-agent-host.notify-relay
+capabilityId: capability.runtime-harness.task-agent-host
+name: Start the notify relay and deliver one terminal event
+applicability: required
+participants:
+  - id: capability
+    nodeId: capability.runtime-harness.task-agent-host
+  - id: relay
+    nodeId: component.task-agent-host.primary
+  - id: hc
+    nodeId: external.herdr-core
+steps:
+  - id: start-relay
+    from: capability
+    to: hc
+    label: Start the labeled notify relay in an hc terminal with hc run
+    evidence:
+      entrypointId: entrypoint.task-agent-host.notify-install
+      sourceSymbol: startRelay
+      sinkId: sink.task-agent-host.relay-start
+  - id: record-install
+    from: capability
+    to: relay
+    label: Write the notify install record for the running relay
+    evidence:
+      entrypointId: entrypoint.task-agent-host.notify-install
+      sourceSymbol: startRelay
+      sinkId: sink.task-agent-host.install-record
+  - id: run-relay
+    from: capability
+    to: relay
+    label: Run the relay command in the notify terminal
+    evidence:
+      entrypointId: entrypoint.task-agent-host.notify-relay-cli
+      sourceSymbol: relayNotify
+      sinkId: sink.task-agent-host.run-relay
+  - id: create-relay
+    from: capability
+    to: relay
+    label: Create the relay state machine that receives hc terminal events
+    evidence:
+      entrypointId: entrypoint.task-agent-host.notify-relay
+      sourceSymbol: runNotifyRelay
+      sinkId: sink.task-agent-host.create-relay
+  - id: deliver-event
+    from: capability
+    to: relay
+    label: Send one blocked or done terminal event to each configured channel
+    evidence:
+      entrypointId: entrypoint.task-agent-host.notify-relay
+      sourceSymbol: createNotifyRelay
+      sinkId: sink.task-agent-host.deliver-event
+outcomes:
+  - id: success
+    kind: success
+    label: The relay delivers one terminal event to the configured channels
+    steps:
+      - id: deliver-success
+        from: capability
+        to: relay
+        label: Post the event bodies to the selected channel targets
+        evidence:
+          entrypointId: entrypoint.task-agent-host.notify-relay
+          sourceSymbol: createNotifyRelay
+          sinkId: sink.task-agent-host.deliver-event
+    terminal:
+      participant: capability
+      label: Record the delivery attempt and keep following hc events
+  - id: error
+    kind: error
+    label: The relay command reports an invalid home or an ended hc event stream
+    steps:
+      - id: report-relay-error
+        from: capability
+        to: relay
+        label: Exit with status 1 when the home is not absolute or the hc event stream ends
+        evidence:
+          entrypointId: entrypoint.task-agent-host.notify-relay-cli
+          sourceSymbol: relayNotify
+          sinkId: sink.task-agent-host.run-relay
+    terminal:
+      participant: capability
+      label: Report the error and stop the relay without restarting it
