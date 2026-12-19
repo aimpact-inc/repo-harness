@@ -58,8 +58,6 @@ const INSTALL_MARK: Readonly<Record<AgentRuntimeSettingsEntryV1["installation"][
   available: { icon: "circle-check", class: "text-success-text" },
   not_found: MUTED_MARK,
   unsupported: MUTED_MARK,
-  dependency_missing: { icon: "triangle-alert", class: "text-warning-text" },
-  host_setup_required: { icon: "triangle-alert", class: "text-warning-text" },
   probe_failed: { icon: "circle-x", class: "text-danger-text" },
 };
 
@@ -71,17 +69,11 @@ function installText(entry: AgentRuntimeSettingsEntryV1): string {
   const { installation } = entry;
   switch (installation.kind) {
     case "available": {
-      const base = t(
-        installation.via === "bundled"
-          ? "settings.install.bundled"
-          : "settings.install.executable",
-      );
+      const base = t("settings.install.executable");
       return installation.version !== null ? `${base} · ${installation.version}` : base;
     }
     case "unsupported":
       return t("settings.install.unsupported", { reason: installation.reason });
-    case "dependency_missing":
-      return `${t("settings.install.dependency_missing")} ${installation.package}`;
     default:
       return t(`settings.install.${installation.kind}`);
   }
@@ -341,19 +333,14 @@ export function AgentSettings(props: {
 
   const rows = computed(() => {
     const settings = readySettings();
-    if (!settings) return { main: [], extra: [], missing: [] };
+    if (!settings) return { main: [], missing: [] };
     const shown = new Set(
       props.hostRows.filter((id) => runtimeRowOf(props.form, id) !== null),
     );
     const entries = settings.runtimes.entries.filter((entry) => !shown.has(entry.id));
     const listed = new Set(settings.runtimes.entries.map((entry) => entry.id));
     return {
-      main: entries
-        .filter((entry) => entry.group === "default")
-        .map((entry) => ({ id: entry.id, entry })),
-      extra: entries
-        .filter((entry) => entry.group !== "default")
-        .map((entry) => ({ id: entry.id, entry })),
+      main: entries.map((entry) => ({ id: entry.id, entry })),
       missing: settings.config.enabled
         .filter((id) => !listed.has(id))
         .map((id) => ({ id, entry: null })),
@@ -378,16 +365,6 @@ export function AgentSettings(props: {
       <If when={readySettings()}>
         {(settings) => (
           <View class="gap-4">
-            <If when={settings().runtimes.entries[0]}>
-              {(first) => (
-                <Text class="text-xs text-muted-foreground">
-                  {`${t(`settings.capability.stop.${first().capabilities.stop}`)} · ${t(
-                    `settings.capability.steer.${first().capabilities.steer}`,
-                  )} · ${t(`settings.capability.withdraw.${first().capabilities.withdraw}`)}`}
-                </Text>
-              )}
-            </If>
-
             <If
               when={
                 settings().runtimes.status === "unavailable" &&
@@ -423,13 +400,6 @@ export function AgentSettings(props: {
                 <RuntimeGroup
                   title={t("settings.group.default")}
                   rows={rows().main}
-                  draft={draft()!}
-                  locked={formLocked(props.form)}
-                  onEdit={props.form.edit}
-                />
-                <RuntimeGroup
-                  title={t("settings.group.extra")}
-                  rows={rows().extra}
                   draft={draft()!}
                   locked={formLocked(props.form)}
                   onEdit={props.form.edit}
