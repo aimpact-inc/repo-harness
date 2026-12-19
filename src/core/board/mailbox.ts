@@ -140,6 +140,7 @@ export interface MailboxExecutionSlot extends MailboxSeatBinding {
 
 export type MailboxTurnEnd = Pick<MailboxExecutionSlot, 'wake_id' | 'assignment_id' | 'session_id'>;
 
+/** `occupied` is the slot of this seat session. Two seat sessions hold their slots independently. */
 export function acquireMailboxExecutionSlot(
   occupied: MailboxExecutionSlot | null,
   seat: MailboxSeatBinding,

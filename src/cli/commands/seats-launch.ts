@@ -324,7 +324,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   const effectiveStartedAtMs = startedAtMs ?? (checkAvailability ? Date.now() : undefined);
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
     paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
-    outerSeatbelt, sandboxEnv, codexReviewCwd, startedAtMs: effectiveStartedAtMs,
+    outerSeatbelt, sandboxEnv, codexReviewCwd, startedAtMs: effectiveStartedAtMs, unsetMailboxKey: labelSet === undefined,
   });
   const argv = [...launch.argv];
   if (nativeEnv !== env) argv.splice(1, 0, '-u', NATIVE_PI_AGENT_DIR_ENV);

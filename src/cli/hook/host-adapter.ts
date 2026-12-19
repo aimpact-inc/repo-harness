@@ -257,7 +257,7 @@ function renderAntigravity(outcome: HookOutcome): ReturnType<HostAdapter['render
 
 export const HOST_ADAPTERS: Readonly<Record<RouteHost, HostAdapter>> = Object.freeze({
   claude: legacyAdapter('claude', { handoff: 'clear', sessionRecord: true, ask: true }),
-  codex: legacyAdapter('codex', {}),
+  codex: legacyAdapter('codex', { sessionRecord: true }),
   pi: legacyAdapter('pi', { handoff: 'clear', sessionRecord: true }),
   antigravity: {
     decode: decodeAntigravity,

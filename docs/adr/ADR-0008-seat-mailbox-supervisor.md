@@ -52,7 +52,7 @@ network access off returned `EPERM`.
 | `repository_id` | The stable repository identity used by Board, independent of the worktree. |
 | `thread_id` | The logical thread for an issue, PR or bundle. A bundle can contain several issues in one worker assignment. |
 | `assignment_id` | The Supervisor's dispatch generation. Each dispatch gets a fresh ID. |
-| `session_id` | One concrete session under an assignment. A session replacement gets a fresh binding. |
+| `session_id` | One concrete session under an assignment. An in-place session change records a new `session_id` under the same binding. |
 
 A logical seat address is `repository_id`, `thread_id` and role. When the
 Supervisor accepts a message for that seat, it pins the recipient to the
@@ -63,8 +63,10 @@ the logical mailbox thread.
 
 Redispatch revokes the prior assignment's session and supersedes its queued
 messages. The new assignment receives messages addressed to its generation.
-A session replacement within the same assignment preserves queued mail. In
-both cases, the old session loses caller rights as soon as the binding changes.
+An in-place session change within the same assignment records the new
+`session_id`, keeps the queued mail and keeps the binding key, because the same
+process holds both sessions and cannot receive a new environment; a relaunch is
+a new registration and gets a new key.
 Acknowledgements and processed receipts remain part of the audit history.
 
 The service resolves the caller from the binding established at launch or from
@@ -115,14 +117,19 @@ service delivery for its assignment. The receiver's explicit ACK proves receipt.
 inbox hook invocation provide wake or host evidence only.
 
 Acquire and persist an execution-slot lease before sending a wake. Tie it to
-the wake, assignment and session. ACK stops redelivery of the message. The
-slot stays busy until the Supervisor confirms the matching turn ended. A
-redispatch, a session replacement or a restart leaves that lease in place until
+the wake, assignment and session. Each seat session holds at most one slot, and
+two seat sessions hold their slots independently. ACK stops redelivery of the
+message. The slot stays busy until the Supervisor confirms the matching turn ended. A
+redispatch, an in-place session change or a restart leaves that lease in place until
 it is resolved. On restart, recover open messages and recheck every unreleased
 slot from SQLite. Use a timer only to trigger inspection. After confirmed
 submission, wait for the host's turn evidence. Retry an explicitly failed
 submission and inspect session and turn state first when the submission
-outcome is unknown. A missing session starts recovery.
+outcome is unknown. A missing session starts recovery. With proof that a wake
+was not submitted, the Supervisor may submit that wake again under the same
+lease, or settle the lease and queue the mail again in one transaction; while
+the outcome is unknown the lease stays, and ACK, a timeout or a new session is
+no proof.
 
 ## Consequences
 

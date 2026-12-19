@@ -225,6 +225,7 @@ function agyLaunch(
   extraUnsetEnv?: readonly string[],
   sandboxEnv?: readonly string[],
   startedAtMs?: number,
+  unsetMailboxKey = true,
 ): RuntimeLaunch {
   const model = config.model;
   if (model === null) throw new Error('agy requires an explicit model.');
@@ -266,7 +267,7 @@ function agyLaunch(
   const limits = agySeatLimits(seat, config);
   return {
     argv: [
-      ...seatEnv(env, PI_EXTRA_AGENT_DIRS_ENV, extraUnsetEnv), input.executable, '--dangerously-skip-permissions', '--model', model,
+      ...seatEnv(env, PI_EXTRA_AGENT_DIRS_ENV, extraUnsetEnv, unsetMailboxKey), input.executable, '--dangerously-skip-permissions', '--model', model,
       ...(config.effort === null ? [] : ['--effort', config.effort]),
       '--settings', settings,
     ],
@@ -289,18 +290,19 @@ export interface SeatLaunchOptions {
   readonly codexReviewCwd?: string;
   readonly sandboxEnv?: readonly string[];
   readonly startedAtMs?: number;
+  readonly unsetMailboxKey?: boolean;
 }
 
 function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, config: SeatConfigV1, claudeAgentTypes: readonly string[], options: SeatLaunchOptions): RuntimeLaunch {
   switch (runtime) {
-    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs);
+    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false);
     case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV, {
-      outerSeatbelt: options.outerSeatbelt, sandboxEnv: options.sandboxEnv, reviewCwd: options.codexReviewCwd,
+      outerSeatbelt: options.outerSeatbelt, sandboxEnv: options.sandboxEnv, reviewCwd: options.codexReviewCwd, unsetMailboxKey: options.unsetMailboxKey,
     });
-    case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension, options.piSubagentsExtension, options.sandboxEnv, options.startedAtMs);
+    case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension, options.piSubagentsExtension, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false);
     case 'agy': {
       if (options.agy === undefined) throw new Error('agy requires verified launch inputs.');
-      return agyLaunch(seat, config, options.repositoryId, options.agy, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs);
+      return agyLaunch(seat, config, options.repositoryId, options.agy, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false);
     }
     default: throw new Error(`Unsupported seat runtime ${runtime satisfies never}.`);
   }

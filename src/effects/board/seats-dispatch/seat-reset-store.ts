@@ -6,7 +6,7 @@ import {
   SEAT_RESET_REQUEST_TTL_MS, isSeatResetAction, isSeatResetRequestExpired, isSeatSessionSource, missingHandoffSections, seatHandoffPath,
   seatResetAckPath, seatResetClaimPath, seatResetIdentity, seatResetLogPath, seatResetRequestPath,
   seatResetSessionStartedPath, seatSessionPath,
-  type InteractiveResetHost, type ResetSeat, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity, type SeatSessionSource,
+  type InteractiveResetHost, type ResetSeat, type SeatLaunchModel, type SeatResetAction, type SeatResetIdentity, type SeatSessionHost, type SeatSessionSource,
 } from '../../../core/board/seats-dispatch/seat-reset';
 import { createFileExclusiveDurably, publishFileByRename, syncDirectoryDurably } from '../../atomic-append';
 import { exclusiveDirectoryLockOwnerLiveness, readExclusiveDirectoryLockOwner } from '../../locking/exclusive-directory-lock';
@@ -25,6 +25,8 @@ export function readTranscriptBytes(path: string): number {
 
 const RESET_HOSTS: ReadonlySet<unknown> = new Set<InteractiveResetHost>(['claude', 'pi', 'antigravity']);
 const isResetHost = (host: unknown): host is InteractiveResetHost => RESET_HOSTS.has(host);
+const SESSION_HOSTS: ReadonlySet<unknown> = new Set<SeatSessionHost>(['claude', 'pi', 'antigravity', 'codex']);
+const isSessionHost = (host: unknown): host is SeatSessionHost => SESSION_HOSTS.has(host);
 
 export interface SeatResetRequestRecord {
   readonly host?: InteractiveResetHost;
@@ -122,7 +124,7 @@ export function seatResetRequestState(identity: SeatResetIdentity, expected: str
  * reset command sends the resume prompt only after a new transcript signal, and any newer segment closes an open
  * request. The launch model of the session lets a reset see a mode change (#2633).
  */
-export function recordSeatSession(identity: SeatResetIdentity, session: SeatLaunchModel & { readonly sessionId: string | null; readonly transcriptPath: string; readonly source: SeatSessionSource; readonly host?: InteractiveResetHost }, now: Date): void {
+export function recordSeatSession(identity: SeatResetIdentity, session: SeatLaunchModel & { readonly sessionId: string | null; readonly transcriptPath: string; readonly source: SeatSessionSource; readonly host?: SeatSessionHost }, now: Date): void {
   const path = seatSessionPath(identity);
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   writeFileSync(path, `${JSON.stringify({ session_id: session.sessionId, transcript_path: session.transcriptPath, source: session.source, started_at: now.toISOString(),
@@ -130,7 +132,7 @@ export function recordSeatSession(identity: SeatResetIdentity, session: SeatLaun
 }
 
 export interface SeatSessionRecord extends SeatLaunchModel {
-  readonly host: InteractiveResetHost;
+  readonly host: SeatSessionHost;
   readonly sessionId: string | null;
   readonly transcriptPath: string;
   readonly source: SeatSessionSource;
@@ -146,7 +148,7 @@ export function readSeatSession(identity: SeatResetIdentity): SeatSessionRecord 
   try { value = JSON.parse(readFileSync(seatSessionPath(identity), 'utf8')); } catch { return null; }
   if (typeof value !== 'object' || value === null) return null;
   const { session_id: sessionId, transcript_path: transcriptPath, source, started_at: startedAt, model = null, effort = null, host = 'claude' } = value as Record<string, unknown>;
-  const valid = isResetHost(host) && (sessionId === null || typeof sessionId === 'string') && typeof transcriptPath === 'string' && transcriptPath !== ''
+  const valid = isSessionHost(host) && (sessionId === null || typeof sessionId === 'string') && typeof transcriptPath === 'string' && transcriptPath !== ''
     && isSeatSessionSource(source) && typeof startedAt === 'string' && isoInstant(startedAt)
     && (model === null || typeof model === 'string') && (effort === null || typeof effort === 'string');
   return valid ? { sessionId, transcriptPath, source, startedAt, model, effort, host } : null;
