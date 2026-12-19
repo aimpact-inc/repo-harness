@@ -1823,8 +1823,10 @@ describe("rh seats argv", () => {
     const nativeRecord = JSON.stringify({ "google-ai-ultra": { refresh: "synthetic-refresh-secret" } });
     writeFileSync(nativeStore, nativeRecord);
     symlinkSync(nativeStore, join(native, "auth.json"));
-    for (const dir of [join(native, "npm", "node_modules", "demo"), join(native, "bin"), join(native, "skills", "in-root"), join(home, "local-pkg"), join(home, "outside-skill")]) mkdirSync(dir, { recursive: true });
+    for (const dir of [join(native, "npm", "node_modules", "demo"), join(native, "bin"), join(native, "skills", "in-root"), join(home, "local-pkg"), join(home, "real-skill")]) mkdirSync(dir, { recursive: true });
+    symlinkSync(join(home, "real-skill"), join(home, "outside-skill"));
     writeFileSync(join(native, "AGENTS.md"), "global context\n");
+    writeFileSync(join(home, "local-pkg", ".env"), "SYNTHETIC=1\n");
     writeFileSync(join(native, "mcp-auth.json"), "{}\n");
     const packages = ["../../local-pkg", "npm:demo", { source: "../../filtered-pkg", extensions: [] }];
     const skills = ["../../outside-skill", "skills/in-root", "~/home-skill", "!skills/in-root/old"];
@@ -1896,7 +1898,7 @@ fi
           expect(statSync(stagedSettings).mode & 0o777).toBe(0o400);
           expect(JSON.parse(readFileSync(stagedSettings, "utf8"))).toEqual({ theme: "dark",
             packages: [join(home, "local-pkg"), "npm:demo", { source: join(home, "filtered-pkg"), extensions: [] }],
-            skills: [join(home, "outside-skill"), ...skills.slice(1)] });
+            skills: [join(home, "real-skill"), ...skills.slice(1)] });
           const emptyAuth = join(agent, "auth.json");
           expect(statSync(emptyAuth).size).toBe(3);
           expect(statSync(emptyAuth).mode & 0o777).toBe(0o400);
@@ -1914,7 +1916,7 @@ fi
             expect(deniedWrites).toContain(`(subpath "${dirname(bearer)}")`);
             const [deniedReads, allowedReads] = reads!.split("(allow file-read-data");
             expect(deniedReads).toContain(`(literal "${nativeStore}")`);
-            expect(allowedReads).not.toContain(`(subpath "${native}")`);
+            expect(allowedReads).not.toContain(native);
             expect(allowedReads).toContain(`(literal "${bearer}")`);
           } else {
             expect(command).toBe("bwrap");
@@ -1922,7 +1924,8 @@ fi
             expect(mounts).toContain(`--ro-bind\n/dev/null\n${nativeStore}`);
             expect(mounts).toContain(`--ro-bind\n${dirname(bearer)}\n${dirname(bearer)}`);
             expect(mounts).toContain(`--ro-bind-try\n${emptyAuth}\n${emptyAuth}`);
-            for (const grant of ["local-pkg", "outside-skill"]) expect(mounts).toContain(`${join(home, grant)}\n${join(home, grant)}`);
+            expect(mounts).toContain(`--ro-bind\n/dev/null\n${join(home, "local-pkg", ".env")}`);
+            for (const grant of ["local-pkg", "real-skill"]) expect(mounts).toContain(`${join(home, grant)}\n${join(home, grant)}`);
           }
           return spawn("/bin/sh", ["-c", 'while [ ! -s "$1" ] && [ ! -f "$2" ]; do sleep .01; done', "sh", blockedRefresh ?? finished, finished]);
         },
@@ -1960,13 +1963,19 @@ fi
   }, 10_000);
 
   test.each([
-    ["a resource path that names the native directory", { skills: [".."] }],
-    ["a pattern that leaves the agent directory", { prompts: ["!../shared/*.md"] }],
-  ])("Google AI Ultra launcher refuses %s in the Pi settings", async (_case, settings) => {
+    ["a resource path that names the native directory", { skills: [".."] }, undefined],
+    ["a pattern that leaves the agent directory", { prompts: ["!../shared/*.md"] }, undefined],
+    ["a resource path that names HOME", { skills: ["../.."] }, undefined],
+    ["a resource path that names another host's directory", { skills: ["../../.codex"] }, undefined],
+    ["a resource path that holds the real MCP auth store", { skills: ["../../vault"] }, ["mcp-auth.json", "vault/store"]],
+    ["a linked agent entry that names another host's directory", {}, ["skills", ".codex"]],
+  ] as const)("Google AI Ultra launcher refuses %s", async (_case, settings, link) => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "seats-pi-ultra-settings-")));
     const home = join(root, "home");
     const native = join(home, ".pi", "agent");
     for (const path of [native, join(root, "scratch"), join(root, "repo"), join(home, ".repo-harness", "pi-seats")]) mkdirSync(path, { recursive: true, mode: 0o700 });
+    for (const dir of [".codex", "vault/store"]) mkdirSync(join(home, dir), { recursive: true });
+    if (link !== undefined) symlinkSync(join(home, link[1]), join(native, link[0]));
     writeFileSync(join(native, "settings.json"), JSON.stringify(settings));
     const pi = join(root, "pi");
     writeFileSync(pi, "#!/bin/sh\nexit 1\n", { mode: 0o700 });

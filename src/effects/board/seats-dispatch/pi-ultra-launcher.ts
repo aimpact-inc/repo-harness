@@ -13,7 +13,7 @@ import { realPathOrResolved } from '../../path-identity';
 import { resolvePiLaunchTarget, resolvePiPathTarget } from '../../pi-executable';
 import { hasInheritedZaiKey, piUserPackages, runPiAsync } from '../../pi-host-probe';
 import { repoHarnessHome } from '../../repo-harness-home';
-import { prepareSeatSandboxWrapper, resolveCanonicalSandboxPath, type PrepareSeatSandboxWrapperInput } from '../../runtime/seat-sandbox';
+import { prepareSeatSandboxWrapper, resolveCanonicalSandboxPath, seatCredentialStores, type PrepareSeatSandboxWrapperInput } from '../../runtime/seat-sandbox';
 
 const REFRESH_INTERVAL_MS = 5 * 60_000;
 const MINIMUM_TOKEN_LIFETIME_MS = 15 * 60_000;
@@ -115,13 +115,32 @@ const SHARED_AGENT_RESOURCES: ReadonlySet<string> = new Set([
   'AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD', 'SYSTEM.md', 'APPEND_SYSTEM.md',
 ]);
 
-function scopedAgentFiles(agent: string, native: string): { readonly resources: string[]; readonly sessions: string } {
+/** Private paths that no seat read grant may equal, contain or lie in: credential stores, launcher state and Pi's unshared files. */
+function privatePaths(native: string, homeDir: string, stateHome: string, nativeAuthFiles: readonly string[]): readonly string[] {
+  // Pi names its private files. Every native entry that the seat does not share or stage counts as one.
+  const unshared = existsSync(native)
+    ? readdirSync(native).filter(name => !SHARED_AGENT_RESOURCES.has(name) && name !== 'sessions' && name !== 'settings.json')
+    : [];
+  return [...seatCredentialStores(realPathOrResolved(homeDir)), realPathOrResolved(stateHome), ...nativeAuthFiles,
+    ...unshared.map(name => realPathOrResolved(join(native, name)))];
+}
+
+/** Returns the real path that the sandbox mounts, so the staged directory names the mounted path. */
+function seatReadablePath(path: string, label: string, hidden: readonly string[]): string {
+  const real = realPathOrResolved(path);
+  if (hidden.some(entry => containsPath(real, entry) || containsPath(entry, real))) {
+    throw new Error(`pi_ultra_unsafe_settings_path: ${label} ${path}, which would expose the native Pi directory or a credential store to the seat.`);
+  }
+  return real;
+}
+
+function scopedAgentFiles(agent: string, native: string, hidden: readonly string[]): { readonly resources: string[]; readonly sessions: string } {
   // Directory entries give the exact names, so a case-insensitive file system links each file once.
   const names = existsSync(native) ? readdirSync(native).filter(name => SHARED_AGENT_RESOURCES.has(name)) : [];
   const resources = names.flatMap(name => {
     const source = join(native, name);
     if (!existsSync(source)) return [];
-    const path = realpathSync(source);
+    const path = seatReadablePath(source, 'The Pi agent directory links', hidden);
     symlinkSync(path, join(agent, name));
     return [path];
   });
@@ -133,25 +152,16 @@ function scopedAgentFiles(agent: string, native: string): { readonly resources: 
 
 const SETTINGS_RESOURCE_KEYS = ['extensions', 'skills', 'prompts', 'themes'] as const;
 
-/** A pinned path becomes a seat read grant, so it must not expose the native directory or an auth store. */
-function seatReadablePath(path: string, native: string, nativeAuthFiles: readonly string[]): string {
-  const real = realPathOrResolved(path);
-  if (containsPath(native, real) || containsPath(real, native) || nativeAuthFiles.some(file => containsPath(real, file))) {
-    throw new Error(`pi_ultra_unsafe_settings_path: The Pi settings name ${path}, which would expose the native Pi directory or its credentials to the seat.`);
-  }
-  return real;
-}
-
 /**
  * Pi resolves a relative path in its settings against the agent directory: a local package source
  * (`resolvePathFromBase`) and a plain entry of the top-level resource arrays (`resolveLocalEntries`).
  * The staged directory therefore gets its own settings. Pi lists each package against the native
- * directory, and a package outside the linked npm and git roots keeps the path that Pi resolved. A
- * plain array entry that stays relative after Pi's normalization (trim, `~`, `file://`) resolves
- * against the native directory; outside the linked entries it becomes absolute. Patterns match
+ * directory, and a package outside the linked npm and git roots gets the real path that the sandbox
+ * mounts. So does a plain array entry outside the linked entries that stays relative after Pi's
+ * normalization (trim, `~`, `file://`) and resolves against the native directory. Patterns match
  * paths relative to the agent directory, so a relative pattern that leaves it cannot keep its meaning.
  */
-async function stageSettings(agent: string, native: string, nativeAuthFiles: readonly string[],
+async function stageSettings(agent: string, native: string, hidden: readonly string[],
   listPackages: () => Promise<string>): Promise<readonly string[]> {
   const nativeSettings = join(native, 'settings.json');
   if (!existsSync(nativeSettings)) return [];
@@ -162,6 +172,11 @@ async function stageSettings(agent: string, native: string, nativeAuthFiles: rea
     return [];
   }
   const grants: string[] = [];
+  const grant = (path: string): string => {
+    const real = seatReadablePath(path, 'The Pi settings name', [native, ...hidden]);
+    grants.push(real);
+    return real;
+  };
   const staged: Record<string, unknown> = { ...settings };
   let changed = false;
   const packages = settings.packages;
@@ -180,8 +195,8 @@ async function stageSettings(agent: string, native: string, nativeAuthFiles: rea
         : entry !== null && typeof entry === 'object' ? (entry as { source?: unknown }).source : undefined;
       const path = typeof source === 'string' ? pinned.get(source) : undefined;
       if (path === undefined) return entry;
-      grants.push(seatReadablePath(path, native, nativeAuthFiles));
-      return typeof entry === 'string' ? path : { ...(entry as object), source: path };
+      const real = grant(path);
+      return typeof entry === 'string' ? real : { ...(entry as object), source: real };
     };
     staged.packages = packages.map(pin);
     changed = true;
@@ -203,9 +218,8 @@ async function stageSettings(agent: string, native: string, nativeAuthFiles: rea
       const resolved = resolve(native, path);
       const [first] = relative(native, resolved).split(sep);
       if (first !== undefined && first !== '..' && SHARED_AGENT_RESOURCES.has(first) && existsSync(join(agent, first))) return entry;
-      grants.push(seatReadablePath(resolved, native, nativeAuthFiles));
       changed = true;
-      return resolved;
+      return grant(resolved);
     });
   }
   writeFileSync(join(agent, 'settings.json'), changed ? `${JSON.stringify(staged, null, 2)}\n` : text, { flag: 'wx', mode: 0o400 });
@@ -255,8 +269,9 @@ export async function runPiUltraSeat(plan: PiUltraLaunchPlan, argv: readonly str
     mkdirSync(bearerDirectory, { mode: 0o700 });
     const pending = join(bearerDirectory, 'pending');
     mkdirSync(pending, { mode: 0o700 });
-    const { resources, sessions } = scopedAgentFiles(agent, native);
-    const settingsGrants = await stageSettings(agent, native, preAuthFiles,
+    const hidden = privatePaths(native, sandbox.homeDir, dirname(dirname(root)), preAuthFiles);
+    const { resources, sessions } = scopedAgentFiles(agent, native, hidden);
+    const settingsGrants = await stageSettings(agent, native, hidden,
       () => runPiAsync(['list'], { ...env, PI_CODING_AGENT_DIR: native, PI_OFFLINE: '1' },
         { target: pi, cwd: native, timeoutMs: 30_000, maxBuffer: 256 * 1024, signal: lifecycle.signal }));
     writeFileSync(join(agent, 'auth.json'), '{}\n', { flag: 'wx', mode: 0o400 });
