@@ -382,7 +382,8 @@ function recordWake(store: MailboxStore, binding: MailboxCallerBinding, request:
       thread_id: message.recipient.thread_id,
       role: message.recipient.role,
       assignment_id: message.recipient.assignment_id,
-      session_id: message.recipient_session_id,
+      // Queued mail outlives an in-place session change, so a new wake goes to the session that is bound now.
+      session_id: store.findActiveSeatByAssignmentId(message.recipient.assignment_id)?.session_id ?? message.recipient_session_id,
     },
     state: 'pending',
     created_at: new Date().toISOString(),

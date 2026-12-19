@@ -334,6 +334,10 @@ describe('seat launch mailbox binding', () => {
     expect(assignmentSessionId(daemon.paths.databasePath, worker.assignmentId)).toBe('seat-session-2');
     const read = mailboxClientRequest(env, worker.key, { op: 'read', message_id: 'mail-in-place' });
     expect(read.ok).toBe(true);
+    const supervisor = daemon.supervisorKey();
+    expect(mailboxClientRequest(env, supervisor, { op: 'record_wake', wake_id: 'wake-in-place', message_id: 'mail-in-place' }).ok).toBe(true);
+    expect(mailboxClientRequest(env, supervisor, { op: 'acquire_slot', wake_id: 'wake-in-place' }))
+      .toMatchObject({ ok: true, result: { assignment_id: worker.assignmentId, session_id: 'seat-session-2' } });
   });
 
   test('a nested startup, resume or compact cannot replace the first bound session id and stays silent', async () => {
