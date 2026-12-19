@@ -304,7 +304,7 @@ are:
 
 ### 2026-12-20 Acceptance review round writer and OAR host retired (#4359)
 
-- Removed the task-session writer, native-session writer, OAR observation and review runner that wrote session records. Persisted task-session, native-session and workspace records keep their types and readers in this capability.
+- Removed the task-session writer, native-session writer, OAR observation and review runner that wrote session records. Persisted task-session and workspace records keep their types and closeout readers in this capability; the native-session type and task execution view are removed.
 - The session artifact I/O module no longer exposes the monotonic session round counter (`nextSessionRound`); only the record and artifact readers remain.
 - The operator task execution state and Task Inbox readers are removed. Their task message claim primitives and task session directory scan are deleted; the session artifact I/O and task-session/workspace record types remain for worktree closeout.
 

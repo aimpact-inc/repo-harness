@@ -123,6 +123,7 @@ const required = [
   "src/effects/evidence/verification-execution.ts",
   "assets/operator/windows-job-controller.ps1",
 ];
+// Retired package paths that must never reappear in the tarball.
 const retired = [
   "assets/initializer-question-pack.v1.json",
   "assets/initializer-question-pack.v1.schema.json",
