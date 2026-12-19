@@ -127,6 +127,17 @@ function pathLevel(group: SeatGroup, direct: SeatLimitLevel, sidePathOpen: boole
 const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
   (['edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const).filter(group => !config.tools.includes(group) && (group !== 'schedule' || config.runtime === 'claude'));
 
+/** Claude seats load only rh's mailbox MCP server, so a worker cannot reach a third-party server. */
+export const MAILBOX_MCP_SERVER_NAME = 'repo-harness-mailbox';
+
+export function mailboxMcpConfig(): string {
+  return JSON.stringify({
+    mcpServers: {
+      [MAILBOX_MCP_SERVER_NAME]: { command: 'rh', args: ['mail', 'mcp'] },
+    },
+  });
+}
+
 /**
  * Clear inherited seat context, Pi role directories, agy's auto-update switch,
  * and Claude/Antigravity gateway overrides before assigning the new seat's environment.
@@ -210,7 +221,8 @@ export function claudeLaunch(
       ...(config.advisor_model === null ? [] : ['--advisor', config.advisor_model]),
       ...(config.effort === null ? [] : ['--effort', config.effort]),
       '--tools', ...tools,
-      ...(on('mcp') ? [] : ['--strict-mcp-config']),
+      '--strict-mcp-config',
+      '--mcp-config', mailboxMcpConfig(),
       ...(denied.length === 0 ? [] : ['--disallowedTools', ...denied]),
       '--append-system-prompt', text,
     ],

@@ -2426,7 +2426,10 @@ process.stdout.write(${JSON.stringify(list)});
         const ca = launch(claudeHome, "advisor");
         expect(tools(ca.argv)).toEqual(["ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "WebFetch", "WebSearch", "Read", "Glob", "Grep",
           "Bash", "Monitor", "TaskStop", "Agent", "Skill"]);
-        expect(ca.argv).not.toContain("--strict-mcp-config");
+        expect(ca.argv).toContain("--strict-mcp-config");
+        expect(JSON.parse(ca.argv[ca.argv.indexOf("--mcp-config") + 1]!)).toEqual({
+          mcpServers: { "repo-harness-mailbox": { command: "rh", args: ["mail", "mcp"] } },
+        });
         expect(denied(ca.argv)).toEqual(expect.arrayContaining(["Agent(fast-worker)", "Agent(general-purpose)", "Agent(fork)",
           "Agent(nested-auditor)", "Agent(demo:helper)", "Agent(demo:review:security)", "Bash(gh pr create *)"]));
         expect(denied(ca.argv)).not.toContain("Agent(explorer)");
@@ -2441,6 +2444,9 @@ process.stdout.write(${JSON.stringify(list)});
     withHome(DEFAULT_SEATS_CONFIG, home => {
       const worker = launch(home, "worker-opus");
       expect(worker.argv).toContain("--strict-mcp-config");
+      expect(JSON.parse(worker.argv[worker.argv.indexOf("--mcp-config") + 1]!)).toEqual({
+        mcpServers: { "repo-harness-mailbox": { command: "rh", args: ["mail", "mcp"] } },
+      });
       expect(tools(worker.argv)).toEqual(["Edit", "Write", "NotebookEdit", "WebFetch", "WebSearch", "Read", "Glob", "Grep", "Bash", "Monitor", "TaskStop", "Agent"]);
       expect(denied(worker.argv)).toEqual(expect.arrayContaining([
         "Agent(deep-reasoner)", "Agent(deep-worker)", "Agent(fast-worker)", "Agent(gatekeeper)", "Agent(harness-evaluator)", "Agent(root-cause-prover)",
@@ -2483,7 +2489,10 @@ process.stdout.write(${JSON.stringify(list)});
         "Bash", "Monitor", "TaskStop", "TaskCreate", "TaskGet", "TaskList", "TaskUpdate", "Agent", "Skill"]);
       expect(denied(orchestrator)).not.toContain("Agent(explorer)");
       expect(denied(orchestrator)).toContain("Agent(deep-reasoner)");
-      expect(orchestrator).not.toContain("--strict-mcp-config");
+      expect(orchestrator).toContain("--strict-mcp-config");
+      expect(JSON.parse(orchestrator[orchestrator.indexOf("--mcp-config") + 1]!)).toEqual({
+        mcpServers: { "repo-harness-mailbox": { command: "rh", args: ["mail", "mcp"] } },
+      });
     });
   });
 
@@ -2656,7 +2665,7 @@ process.stdout.write(${JSON.stringify(list)});
     });
   });
 
-  test("on Claude, an mcp-off seat loads no MCP server, and edit is enforced only when the shell and MCP groups are both off", () => {
+  test("on Claude, every seat loads only rh's mailbox MCP server, and edit is enforced only when the shell and MCP groups are both off", () => {
     const seats = {
       ...DEFAULT_SEATS_CONFIG,
       advisor: { runtime: "claude", model: null, effort: null, tools: ["read"], fleet: [] },
@@ -2665,13 +2674,18 @@ process.stdout.write(${JSON.stringify(list)});
     withHome(seats, (home) => {
       const worker = launch(home, "worker");
       expect(tools(worker.argv)).toEqual(["ToolSearch", "ListMcpResourcesTool", "ReadMcpResourceTool", "Read", "Glob", "Grep"]);
-      expect(worker.argv).not.toContain("--strict-mcp-config");
+      expect(worker.argv).toContain("--strict-mcp-config");
+      expect(JSON.parse(worker.argv[worker.argv.indexOf("--mcp-config") + 1]!)).toEqual({
+        mcpServers: { "repo-harness-mailbox": { command: "rh", args: ["mail", "mcp"] } },
+      });
       expect(worker.limits).toContainEqual({ subject: "edit", level: "common_commands" });
       expect(worker.brief).toContain("Keep them yourself. Do not edit files.");
       const advisor = launch(home, "advisor");
       expect(tools(advisor.argv)).toEqual(["Read", "Glob", "Grep"]);
       expect(advisor.argv).toContain("--strict-mcp-config");
-      expect(advisor.argv).not.toContain("--mcp-config");
+      expect(JSON.parse(advisor.argv[advisor.argv.indexOf("--mcp-config") + 1]!)).toEqual({
+        mcpServers: { "repo-harness-mailbox": { command: "rh", args: ["mail", "mcp"] } },
+      });
       expect(advisor.argv).not.toContain("--disallowedTools");
       expect(advisor.limits).toContainEqual({ subject: "edit", level: "enforced" });
       expect(advisor.limits).toContainEqual({ subject: "net", level: "enforced" });
