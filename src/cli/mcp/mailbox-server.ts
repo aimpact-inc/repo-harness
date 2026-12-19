@@ -1,21 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../core/board/mailbox';
 import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../effects/board/mailbox-client';
-import { mailboxClientRequestAsync } from '../hook/mailbox-client-async';
-import { orchestratorThreadId } from '../hook/mailbox-orchestrator';
-import { MAILBOX_WAKE_MESSAGE } from '../hook/mailbox-wake';
 import { repoHarnessPackageVersion } from './version';
-
-const ROLES = ['worker', 'orchestrator', 'gatekeeper'] as const;
-const PURPOSES = ['report', 'coordinate', 'review_result', 'feedback'] as const;
-const MESSAGE_STATES = ['queued', 'acknowledged', 'processed', 'superseded'] as const;
-const CHANNEL_METHOD = 'notifications/claude/channel';
 
 export interface MailboxMcpOptions {
   readonly env?: NodeJS.ProcessEnv;
-  readonly channelPollMs?: number;
 }
 
 interface ToolResult {
@@ -40,7 +32,7 @@ const TOOLS = [
   },
   {
     name: 'mail_send',
-    description: 'Send one mailbox message to a recipient seat address.',
+    description: 'Send one mailbox message to a recipient seat address. The orchestrator role always uses its one thread and refuses a thread argument.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -86,7 +78,7 @@ function toolResult(response: MailboxClientResponse): ToolResult {
   return { content: [{ type: 'text', text: JSON.stringify({ ok: true, result: response.result }) }] };
 }
 
-async function callTool(env: NodeJS.ProcessEnv, name: string, rawArgs: Record<string, unknown>): Promise<ToolResult> {
+function callTool(env: NodeJS.ProcessEnv, name: string, rawArgs: Record<string, unknown>): ToolResult {
   if (name === 'mail_ack') {
     const messageId = stringArg(rawArgs, 'message_id');
     if (messageId === null) return toolResult({ ok: false, error: 'mail_request_invalid' });
@@ -97,11 +89,15 @@ async function callTool(env: NodeJS.ProcessEnv, name: string, rawArgs: Record<st
     const role = stringArg(rawArgs, 'role');
     const purpose = stringArg(rawArgs, 'purpose');
     const body = stringArg(rawArgs, 'body');
-    const threadId = role === 'orchestrator' ? orchestratorThreadId() : stringArg(rawArgs, 'thread_id');
-    if (repositoryId === null || threadId === null || role === null || purpose === null || body === null
+    if (repositoryId === null || role === null || purpose === null || body === null
       || !(ROLES as readonly string[]).includes(role) || !(PURPOSES as readonly string[]).includes(purpose)) {
       return toolResult({ ok: false, error: 'mail_request_invalid' });
     }
+    const threadArg = Object.hasOwn(rawArgs, 'thread_id');
+    const threadId = role === 'orchestrator'
+      ? (threadArg ? null : ORCHESTRATOR_THREAD_ID)
+      : stringArg(rawArgs, 'thread_id');
+    if (threadId === null) return toolResult({ ok: false, error: 'mail_request_invalid' });
     const messageId = stringArg(rawArgs, 'message_id') ?? randomUUID();
     return toolResult(callService(env, {
       op: 'send',
@@ -126,92 +122,19 @@ async function callTool(env: NodeJS.ProcessEnv, name: string, rawArgs: Record<st
   return toolResult({ ok: false, error: 'mail_request_invalid' });
 }
 
-interface ListedMessages { readonly messages: readonly unknown[]; readonly cursor: number }
-
-function parseListed(value: unknown): ListedMessages | null {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
-  const record = value as Record<string, unknown>;
-  if (!Array.isArray(record.messages)) return null;
-  return {
-    messages: record.messages,
-    cursor: typeof record.cursor === 'number' && Number.isSafeInteger(record.cursor) ? record.cursor : 0,
-  };
-}
-
-export function claudeChannelNotification(count: number): { method: string; params: Record<string, unknown> } {
-  return {
-    method: CHANNEL_METHOD,
-    params: {
-      content: MAILBOX_WAKE_MESSAGE,
-      meta: { messages: String(count) },
-    },
-  };
-}
-
-/** Poll queued mail while the Claude Channel server is connected and emit one wake reminder per new batch. */
-function startClaudeChannel(server: Server, env: NodeJS.ProcessEnv, pollMs: number): () => void {
-  if (keyOf(env).length === 0) return () => {};
-  let cursor = 0;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  let stopped = false;
-  const schedule = () => {
-    if (stopped) return;
-    timer = setTimeout(() => { void poll(); }, pollMs);
-    timer.unref?.();
-  };
-  const poll = async () => {
-    if (stopped) return;
-    const response = await mailboxClientRequestAsync(env, keyOf(env), { op: 'list_messages', state: 'queued', cursor });
-    if (response.ok) {
-      const listed = parseListed(response.result);
-      if (listed !== null) {
-        if (listed.messages.length > 0) {
-          const next = listed.cursor >= cursor ? listed.cursor : cursor;
-          cursor = next;
-          try {
-            await server.notification(claudeChannelNotification(listed.messages.length) as never);
-          } catch {
-            // A closed or uninitialized client cannot receive the wake reminder.
-          }
-        } else if (listed.cursor > cursor) {
-          cursor = listed.cursor;
-        }
-      }
-    }
-    schedule();
-  };
-  schedule();
-  return () => {
-    stopped = true;
-    if (timer !== null) clearTimeout(timer);
-  };
-}
-
 export function createMailboxMcpServer(options: MailboxMcpOptions = {}): Server {
   const env = options.env ?? process.env;
-  const pollMs = options.channelPollMs ?? 750;
   const server = new Server(
     { name: 'repo-harness-mailbox', version: repoHarnessPackageVersion() },
     {
-      capabilities: {
-        tools: {},
-        experimental: { 'claude/channel': {} },
-      } as never,
+      capabilities: { tools: {} },
       instructions: 'Manage Supervisor seat mailbox messages. A wake reminder is not a receipt; acknowledge each handled message with mail_ack.',
     },
   );
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
-    return (await callTool(env, request.params.name, args)) as never;
+    return callTool(env, request.params.name, args) as never;
   });
-  let stopChannel: (() => void) | null = null;
-  server.oninitialized = () => {
-    if (stopChannel === null) stopChannel = startClaudeChannel(server, env, pollMs);
-  };
-  server.onclose = () => {
-    stopChannel?.();
-    stopChannel = null;
-  };
   return server;
 }

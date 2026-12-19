@@ -1,6 +1,7 @@
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, seatTakesFleet, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
 import { SEAT_EFFORT_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_MODEL_ENV, SEAT_REPOSITORY_ENV, SEAT_STARTED_AT_ENV, isResetSeat } from './seat-reset';
 import { brief, type RoleName } from './seat-launch-brief';
+import { seatCliArgv } from './seat-cli';
 import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_SANDBOX_SCRUB_ENV_KEYS } from '../../security/seat-sandbox';
 import type { SeatLaunchV1, SeatLimitLevel, SeatLimitV1 } from './seat-launch';
 
@@ -127,13 +128,14 @@ function pathLevel(group: SeatGroup, direct: SeatLimitLevel, sidePathOpen: boole
 const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
   (['edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const).filter(group => !config.tools.includes(group) && (group !== 'schedule' || config.runtime === 'claude'));
 
-/** Claude seats load only rh's mailbox MCP server, so a worker cannot reach a third-party server. */
 export const MAILBOX_MCP_SERVER_NAME = 'repo-harness-mailbox';
 
+/** The seat's pinned runtime and CLI entry start the mailbox MCP server. */
 export function mailboxMcpConfig(): string {
+  const [command, entry] = seatCliArgv();
   return JSON.stringify({
     mcpServers: {
-      [MAILBOX_MCP_SERVER_NAME]: { command: 'rh', args: ['mail', 'mcp'] },
+      [MAILBOX_MCP_SERVER_NAME]: { command, args: [entry, 'mail', 'mcp'] },
     },
   });
 }
@@ -221,7 +223,7 @@ export function claudeLaunch(
       ...(config.advisor_model === null ? [] : ['--advisor', config.advisor_model]),
       ...(config.effort === null ? [] : ['--effort', config.effort]),
       '--tools', ...tools,
-      '--strict-mcp-config',
+      ...(on('mcp') ? [] : ['--strict-mcp-config']),
       '--mcp-config', mailboxMcpConfig(),
       ...(denied.length === 0 ? [] : ['--disallowedTools', ...denied]),
       '--append-system-prompt', text,

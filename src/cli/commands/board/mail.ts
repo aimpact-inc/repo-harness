@@ -1,14 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { Command, InvalidArgumentError } from 'commander';
+import { MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
 import { SEAT_MAILBOX_KEY_ENV } from '../../../core/board/seats-dispatch/seat-reset';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
 import { declareCommandEnvironment } from '../../installer/command-environment';
 import { formatMailboxMessage, type MailboxMessageView } from '../../hook/mailbox-format';
-import { orchestratorThreadId } from '../../hook/mailbox-orchestrator';
 
-const ROLES = ['worker', 'orchestrator', 'gatekeeper'] as const;
-const PURPOSES = ['report', 'coordinate', 'review_result', 'feedback'] as const;
-const MESSAGE_STATES = ['queued', 'acknowledged', 'processed', 'superseded'] as const;
 
 function parseNonNegativeInteger(value: string): number {
   if (!/^(0|[1-9][0-9]*)$/u.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -96,18 +93,22 @@ export function buildMailCommand(): Command {
   declareCommandEnvironment(mail.command('send'), 'local')
     .description('Send one mailbox message to a recipient seat address')
     .requiredOption('--repository-id <id>', 'Recipient repository ID')
-    .option('--thread-id <id>', 'Recipient thread ID; the orchestrator role always uses its one thread')
+    .option('--thread-id <id>', 'Recipient thread ID; must be omitted for the orchestrator role')
     .requiredOption('--role <role>', `Recipient role (${ROLES.join(', ')})`, parseChoice(ROLES, 'role'))
     .requiredOption('--purpose <purpose>', `Message purpose (${PURPOSES.join(', ')})`, parseChoice(PURPOSES, 'purpose'))
     .requiredOption('--body <text>', 'Message body')
     .option('--message-id <id>', 'Idempotency message ID; defaults to a fresh UUID')
     .option('--json', 'Print the service result as one JSON line')
-    .action(async (options: {
+    .action((options: {
       repositoryId: string; threadId?: string; role: string; purpose: string; body: string; messageId?: string; json?: boolean;
     }) => {
-      const threadId = options.role === 'orchestrator' ? orchestratorThreadId() : (options.threadId ?? null);
-      if (threadId === null || threadId.length === 0) {
-        fail(options.role === 'orchestrator' ? 'mail_request_invalid' : 'thread_id_required');
+      if (options.role === 'orchestrator' && options.threadId !== undefined) {
+        fail('mail_request_invalid');
+        return;
+      }
+      const threadId = options.role === 'orchestrator' ? ORCHESTRATOR_THREAD_ID : options.threadId;
+      if (threadId === undefined || threadId.length === 0) {
+        fail('thread_id_required');
         return;
       }
       respond(request(process.env, {

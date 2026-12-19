@@ -1,5 +1,7 @@
 export type MailboxSeatRole = 'worker' | 'orchestrator' | 'gatekeeper';
 
+export const ROLES: readonly MailboxSeatRole[] = ['worker', 'orchestrator', 'gatekeeper'];
+
 /** The only mailbox thread id of the orchestrator role. */
 export const ORCHESTRATOR_THREAD_ID = 'orchestrator';
 
@@ -27,6 +29,8 @@ export type MailboxCallerBinding =
   | { readonly kind: 'supervisor' };
 
 export type MailboxPurpose = 'report' | 'coordinate' | 'review_result' | 'feedback';
+
+export const PURPOSES: readonly MailboxPurpose[] = ['report', 'coordinate', 'review_result', 'feedback'];
 
 export type MailboxOperation =
   | { readonly kind: 'read' | 'acknowledge'; readonly recipient: MailboxAssignmentRef }
@@ -105,6 +109,8 @@ function canSendMailboxMessage(
 }
 
 export type MailboxMessageState = 'queued' | 'acknowledged' | 'processed' | 'superseded';
+
+export const MESSAGE_STATES: readonly MailboxMessageState[] = ['queued', 'acknowledged', 'processed', 'superseded'];
 export type MailboxWakeState = 'pending' | 'sent' | 'held' | 'unavailable';
 export type MailboxActionState = 'pending' | 'running' | 'completed' | 'outcome_unknown';
 
