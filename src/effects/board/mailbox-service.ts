@@ -18,6 +18,7 @@ import {
   canTransitionMailboxMessage,
   canTransitionMailboxWake,
   nextMailboxActionState,
+  ORCHESTRATOR_THREAD_ID,
   type MailboxActionEvent,
   type MailboxActionState,
   type MailboxAssignment,
@@ -111,13 +112,22 @@ function enumField<T extends string>(record: Record<string, unknown>, field: str
   return value as T;
 }
 
+function assertRoleThread(threadId: string, role: MailboxSeatRole): void {
+  if ((role === 'orchestrator') !== (threadId === ORCHESTRATOR_THREAD_ID)) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
+}
+
 function recipientField(record: Record<string, unknown>): { repository_id: string; thread_id: string; role: MailboxSeatRole } {
   const value = record.recipient;
   if (!isRecord(value)) throw new MailboxServiceError('mail_request_invalid');
+  const threadId = stringField(value, 'thread_id');
+  const role = enumField(value, 'role', ROLES);
+  assertRoleThread(threadId, role);
   return {
     repository_id: stringField(value, 'repository_id'),
-    thread_id: stringField(value, 'thread_id'),
-    role: enumField(value, 'role', ROLES),
+    thread_id: threadId,
+    role,
   };
 }
 
@@ -199,6 +209,7 @@ function registerAssignment(store: MailboxStore, binding: MailboxCallerBinding, 
   const repositoryId = stringField(request, 'repository_id');
   const threadId = stringField(request, 'thread_id');
   const role = enumField(request, 'role', ROLES);
+  assertRoleThread(threadId, role);
   const sessionId = request.session_id === undefined ? `launch:${randomUUID()}` : stringField(request, 'session_id');
   const assignmentId = randomUUID();
   const bindingKey = createBindingKey();

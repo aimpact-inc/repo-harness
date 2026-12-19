@@ -6,6 +6,7 @@ import {
   canTransitionMailboxMessage,
   canTransitionMailboxWake,
   nextMailboxActionState,
+  ORCHESTRATOR_THREAD_ID,
   type MailboxAuthority,
   type MailboxSeatBinding,
 } from '../src/core/board/mailbox';
@@ -14,7 +15,7 @@ const worker = {
   repository_id: '100', thread_id: 'bundle:21', role: 'worker', assignment_id: 'dispatch-1', session_id: 'worker-session',
 } as const satisfies MailboxSeatBinding;
 const orchestrator = {
-  repository_id: '100', thread_id: 'issue:10', role: 'orchestrator', assignment_id: 'dispatch-2', session_id: 'coordinator-session',
+  repository_id: '100', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', assignment_id: 'dispatch-2', session_id: 'coordinator-session',
 } as const satisfies MailboxSeatBinding;
 const gatekeeper = {
   repository_id: '100', thread_id: 'pr:22', role: 'gatekeeper', assignment_id: 'dispatch-3', session_id: 'review-session',

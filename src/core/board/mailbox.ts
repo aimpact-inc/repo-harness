@@ -1,5 +1,8 @@
 export type MailboxSeatRole = 'worker' | 'orchestrator' | 'gatekeeper';
 
+/** The only mailbox thread id of the orchestrator role. */
+export const ORCHESTRATOR_THREAD_ID = 'orchestrator';
+
 export interface MailboxAddress {
   readonly repository_id: string;
   readonly thread_id: string;

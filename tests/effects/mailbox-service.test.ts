@@ -8,6 +8,7 @@ import { createConnection, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
+import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -289,7 +290,7 @@ describe('mailbox Supervisor daemon', () => {
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
     const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: 'thread', role: 'orchestrator', session_id: 'orchestrator-session',
+      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
@@ -309,7 +310,7 @@ describe('mailbox Supervisor daemon', () => {
     const sent = await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
       op: 'send',
       message_id: 'message-scope',
-      recipient: { repository_id: 'repo', thread_id: 'thread', role: 'orchestrator' },
+      recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
       purpose: 'report',
       body: 'evidence',
     });
@@ -340,7 +341,7 @@ describe('mailbox Supervisor daemon', () => {
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
     const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: 'thread', role: 'orchestrator', session_id: 'orchestrator-session',
+      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
     });
     const oldWorker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'old-worker-session',
@@ -447,7 +448,7 @@ describe('mailbox Supervisor daemon', () => {
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
     const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: 'thread', role: 'orchestrator', session_id: 'orchestrator-session',
+      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
@@ -458,7 +459,7 @@ describe('mailbox Supervisor daemon', () => {
     const request = {
       op: 'send',
       message_id: 'message-once',
-      recipient: { repository_id: 'repo', thread_id: 'thread', role: 'orchestrator' },
+      recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
       purpose: 'report',
       body: 'same body',
     };
@@ -507,7 +508,7 @@ describe('mailbox Supervisor daemon', () => {
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
     const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: 'thread', role: 'orchestrator', session_id: 'orchestrator-session',
+      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'thread', role: 'worker', session_id: 'worker-session',
@@ -518,7 +519,7 @@ describe('mailbox Supervisor daemon', () => {
     await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
       op: 'send',
       message_id: 'message-state',
-      recipient: { repository_id: 'repo', thread_id: 'thread', role: 'orchestrator' },
+      recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
       purpose: 'report',
       body: 'status',
     });
@@ -602,7 +603,7 @@ describe('mailbox Supervisor daemon', () => {
     await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
       op: 'send',
       message_id: 'message-next',
-      recipient: { repository_id: 'repo', thread_id: 'thread', role: 'orchestrator' },
+      recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
       purpose: 'report',
       body: 'next status',
     });
@@ -644,13 +645,13 @@ describe('mailbox Supervisor daemon', () => {
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
     const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator', session_id: 'orchestrator-session',
+      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
     });
     const send = (messageId: string) => rpcOk<MessageRecord>(paths.socketPath, worker.key, {
-      op: 'send', message_id: messageId, recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator' },
+      op: 'send', message_id: messageId, recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
       purpose: 'report', body: `body ${messageId}`,
     });
     await send('message-queued');
@@ -690,7 +691,7 @@ describe('mailbox Supervisor daemon', () => {
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
     const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator', session_id: 'orchestrator-session',
+      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
@@ -700,7 +701,7 @@ describe('mailbox Supervisor daemon', () => {
     });
     expect(missing).toEqual({ exists: false, state: null });
     await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
-      op: 'send', message_id: 'message-inspect', recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator' },
+      op: 'send', message_id: 'message-inspect', recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
       purpose: 'report', body: 'secret body',
     });
     const inspected = await rpcOk<Record<string, unknown>>(paths.socketPath, worker.key, {
@@ -721,13 +722,13 @@ describe('mailbox Supervisor daemon', () => {
     const paths = mailboxServicePaths(daemon.env);
     const supervisor = daemon.supervisorKey();
     const orchestrator = await register(paths.socketPath, supervisor, {
-      repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator', session_id: 'orchestrator-session',
+      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
     });
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
     });
     await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
-      op: 'send', message_id: 'message-private', recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator' },
+      op: 'send', message_id: 'message-private', recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
       purpose: 'report', body: 'worker body',
     });
     const inspect = await rpc(paths.socketPath, orchestrator.key, { op: 'inspect_message', message_id: 'message-private' });
@@ -740,5 +741,37 @@ describe('mailbox Supervisor daemon', () => {
       op: 'inspect_message', message_id: 'message-private',
     });
     expect(stillQueued).toEqual({ exists: true, state: 'queued' });
+  });
+  test('refuses orchestrator addressing outside its fixed thread and other roles on that thread', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const paths = mailboxServicePaths(daemon.env);
+    const supervisor = daemon.supervisorKey();
+    const orchestrator = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator', session_id: 'orchestrator-session',
+    });
+    const worker = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
+    });
+    const badOrchestratorRegister = await rpc(paths.socketPath, supervisor, {
+      op: 'register_assignment', repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator', session_id: 'session',
+    });
+    expect(badOrchestratorRegister).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+    const badWorkerRegister = await rpc(paths.socketPath, supervisor, {
+      op: 'register_assignment', repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'worker', session_id: 'session',
+    });
+    expect(badWorkerRegister).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+    const badOrchestratorRecipient = await rpc(paths.socketPath, worker.key, {
+      op: 'send', message_id: 'message-bad-orchestrator-thread',
+      recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator' },
+      purpose: 'report', body: 'bad recipient thread',
+    });
+    expect(badOrchestratorRecipient).toMatchObject({ ok: false, error: 'mail_request_invalid' });
+    const badOtherRoleRecipient = await rpc(paths.socketPath, orchestrator.key, {
+      op: 'send', message_id: 'message-bad-role-thread',
+      recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'worker' },
+      purpose: 'coordinate', body: 'bad recipient role thread',
+    });
+    expect(badOtherRoleRecipient).toMatchObject({ ok: false, error: 'mail_request_invalid' });
   });
 });

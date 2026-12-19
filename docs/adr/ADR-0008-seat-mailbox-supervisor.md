@@ -54,10 +54,14 @@ network access off returned `EPERM`.
 | `assignment_id` | The Supervisor's dispatch generation. Each dispatch gets a fresh ID. |
 | `session_id` | One concrete session under an assignment. An in-place session change records a new `session_id` under the same binding. |
 
-A logical seat address is `repository_id`, `thread_id` and role. When the
-Supervisor accepts a message for that seat, it pins the recipient to the
-current `assignment_id`. The session is a lease. The Supervisor records it on
-delivery evidence and uses the bound host-native ID for wakes. The launch path
+A logical seat address is `repository_id`, `thread_id` and role. The
+orchestrator role has the one thread `orchestrator` (`ORCHESTRATOR_THREAD_ID`);
+the service refuses an orchestrator on another thread, a recipient with role
+orchestrator and another thread, and any other role on that thread, so each
+repository has one orchestrator. When the Supervisor accepts a message for that
+seat, it pins the recipient to the current `assignment_id`. The session is a
+lease. The Supervisor records it on delivery evidence and uses the bound
+host-native ID for wakes. The launch path
 binds Codex `thread_id` and agy `conversation_id` as native IDs, separate from
 the logical mailbox thread.
 
