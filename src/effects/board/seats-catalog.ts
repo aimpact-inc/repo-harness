@@ -1,6 +1,5 @@
-import type { ExecutableInstallation } from '@botiverse/oar/browser';
-import type { antigravityRuntime } from '@botiverse/oar/runtimes/antigravity';
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { Worker } from 'node:worker_threads';
 import { AGY_DISABLE_AUTO_UPDATE_ENV, AGY_GATEWAY_ENV_PREFIX, AGY_GATEWAY_ENV_VARS } from '../../core/board/seats-dispatch/seat-launch-runtimes';
@@ -8,17 +7,15 @@ import { catalogProbeModelIds, emptySeatPoolProbe, type SeatPoolProbe } from '..
 import { seatModelShapeValid, type AgyCatalogModel } from '../../core/board/seats-settings';
 import { isRecord } from '../../core/evidence/is-record';
 import { resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
+import { catalogRpc, runHostProbe, SEAT_POOL_MEMBER_MS, withCatalogChannel, type AgyProbe } from './host-catalog-reader';
 
-export const SEAT_POOL_MEMBER_MS = 15_000;
-// Codex installation can run both a readiness and a version check. Leave time for OAR to close its processes.
+export type { AgyProbe } from './host-catalog-reader';
+
+// Codex installation runs both a readiness and a version check before its catalog query.
 export const SEAT_POOL_CHILD_MS = 120_000;
 export const AGY_CATALOG_CHILD_MS = 60_000;
 export const AGY_CATALOG_CHILD_ARG = '--agy-catalog';
 export const CATALOG_RUNTIMES = ['claude', 'codex'] as const;
-
-export type AgyProbe =
-  | { readonly kind: 'available'; readonly installation: ExecutableInstallation; readonly models: readonly AgyCatalogModel[] }
-  | { readonly kind: 'not_installed' | 'unsupported' | 'signed_out' | 'catalog_unknown' | 'unknown' };
 
 export interface SeatPoolSnapshot {
   readonly probes: readonly SeatPoolProbe[];
@@ -63,7 +60,11 @@ function noProxyHosts(value: string): string | undefined {
 export function agyProbeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return {
     HOME: env.HOME ?? homedir(), USERPROFILE: env.USERPROFILE, LOCALAPPDATA: env.LOCALAPPDATA, PATH: env.PATH ?? '',
-    TMPDIR: env.TMPDIR, OAR_ANTIGRAVITY_BIN: env.OAR_ANTIGRAVITY_BIN, OAR_CHILD_STDERR: 'ignore', NO_COLOR: '1', TERM: 'dumb',
+    TMPDIR: env.TMPDIR, OAR_ANTIGRAVITY_BIN: env.OAR_ANTIGRAVITY_BIN, NO_COLOR: '1', TERM: 'dumb',
+    ...(process.platform === 'win32' ? {
+      PATH: env.PATH ?? env.Path ?? '', PATHEXT: env.PATHEXT, APPDATA: env.APPDATA,
+      SYSTEMROOT: env.SYSTEMROOT ?? env.SystemRoot, WINDIR: env.WINDIR, TEMP: env.TEMP, TMP: env.TMP,
+    } : {}),
     // An inherited `false` re-enables agy's detached background updater, which then races the probe.
     [AGY_DISABLE_AUTO_UPDATE_ENV]: 'true',
     ...routingEnv(env),
@@ -111,16 +112,9 @@ export function agyProbeEnvOverlay(
   };
 }
 
-/**
- * OAR merges this overlay into the inherited session and drops every `null`. The explicit nulls keep
- * vendor keys and every `AGY_LLM_GATEWAY_*` override out even when the caller passes one that `process.env` does not hold.
- */
-export function agyEnvironment(env: NodeJS.ProcessEnv): Record<string, string | null> {
-  return {
-    ...Object.fromEntries(Object.keys(process.env).map(key => [key, null])),
-    ...Object.fromEntries(Object.entries(agyProbeEnv(env)).map(([key, value]) => [key, value ?? null])),
-    ...agyProbeEnvOverlay(env),
-  };
+/** Complete environment for native agy spawns, including from the shared seat-pool child. */
+export function agyEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(agyProbeEnv(env)).filter(([, value]) => value !== undefined));
 }
 
 const HOST_CLI_VERSION_TIMEOUT_MS = 5_000;
@@ -232,47 +226,108 @@ export function collectSeatPoolSnapshotOffThread(env: NodeJS.ProcessEnv, include
   });
 }
 
-export function projectAgyCatalog(catalog: Extract<Awaited<ReturnType<typeof antigravityRuntime.listModels>>, { readonly kind: 'ok' }>): Map<string, AgyCatalogModel> {
-  const models = new Map<string, AgyCatalogModel>();
-  for (const { id, disabled, effortLevels = [], effortUnavailableReason } of catalog.models) {
-    if (disabled === undefined && seatModelShapeValid('agy', id)) {
-      // A null menu: agy lists the model but could not report its efforts.
-      models.set(id, { id, efforts: effortUnavailableReason === undefined ? effortLevels.filter(effort => seatModelShapeValid('agy', effort)) : null });
+function claudeCatalogEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ATTENDED',
+    'CLAUDE_CODE_CHROME_MCP_ORG_DENIED', 'CLAUDE_CODE_EVAL_INTERVIEW_SESSION', 'CLAUDE_CODE_BRIDGE_SESSION_ID',
+    'CLAUDE_CODE_HOST_WORKTREE', 'CLAUDE_CODE_HOST_WORKTREE_FENCE', 'CLAUDE_CODE_ENTRYPOINT',
+    'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN']) delete env[key];
+  return env;
+}
+
+type NativeSeatCatalog = Pick<SeatPoolProbe, 'models' | 'listed'>;
+
+function decodeListedModels(
+  rows: unknown,
+  runtime: typeof CATALOG_RUNTIMES[number],
+  field: 'value' | 'model',
+): SeatPoolProbe['listed'] {
+  const wanted = catalogProbeModelIds(runtime);
+  if (!Array.isArray(rows)) throw new Error('Host catalog did not return a model list');
+  return rows.flatMap(row => {
+    if (!isRecord(row) || typeof row[field] !== 'string' || row[field].trim() === '') throw new Error('Invalid host model entry');
+    const id = row[field].trim();
+    if (!wanted.has(id) || (runtime === 'codex' && row.hidden === true)) return [];
+    return [{ id, disabled: runtime === 'claude' && row.disabled === true }];
+  });
+}
+
+async function readClaudeCatalog(command: string, env: NodeJS.ProcessEnv): Promise<NativeSeatCatalog | undefined> {
+  const requestId = randomUUID();
+  const { value } = await withCatalogChannel<NativeSeatCatalog>(command, [
+    '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
+    '--settings', '{"disableAllHooks":true}', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+  ], { env }, Date.now() + SEAT_POOL_MEMBER_MS, async channel => {
+    // The control channel answers before a turn. Hooks and configured MCP servers stay disabled.
+    const message = await channel.request({
+      type: 'control_request', request_id: requestId, request: { subtype: 'list_models' },
+    }, row => row.type === 'control_response' && isRecord(row.response) && row.response.request_id === requestId);
+    const response = message.response;
+    if (!isRecord(response)) return { models: 'unknown', listed: [] };
+    if (response.subtype === 'success' && isRecord(response.response)) {
+      return { models: 'ok', listed: decodeListedModels(response.response.models, 'claude', 'value') };
     }
+    const detail = response.error ?? response.message;
+    return { models: typeof detail === 'string' && /log(?:ged)? ?in|auth|api key/iu.test(detail) ? 'unauthenticated' : 'unknown', listed: [] };
+  });
+  return value;
+}
+
+async function readCodexCatalog(command: string, env: NodeJS.ProcessEnv): Promise<NativeSeatCatalog | undefined> {
+  const { value } = await withCatalogChannel<NativeSeatCatalog>(command, ['app-server', '--listen', 'stdio://'],
+    { env }, Date.now() + SEAT_POOL_MEMBER_MS, async channel => {
+      const rpc = catalogRpc(channel, false);
+      await rpc.request('initialize', { clientInfo: { name: 'repo-harness', version: '1.0.0' }, capabilities: { experimentalApi: true } });
+      rpc.notify('initialized', {});
+      const listed: SeatPoolProbe['listed'][number][] = [];
+      const seen = new Set<string>();
+      let cursor: string | null = null;
+      do {
+        const page = await rpc.request('model/list', cursor === null ? {} : { cursor });
+        listed.push(...decodeListedModels(page.data, 'codex', 'model'));
+        const next = page.nextCursor;
+        if (next !== null && next !== undefined && (typeof next !== 'string' || next === '' || seen.has(next))) {
+          throw new Error('Invalid Codex catalog cursor');
+        }
+        cursor = next ?? null;
+        if (cursor !== null) seen.add(cursor);
+      } while (cursor !== null);
+      return { models: 'ok', listed };
+    });
+  return value;
+}
+
+async function readSeatSignIn(id: typeof CATALOG_RUNTIMES[number], command: string, env: NodeJS.ProcessEnv): Promise<SeatPoolProbe['sign_in']> {
+  const auth = await runHostProbe(command, id === 'claude' ? ['auth', 'status', '--json'] : ['login', 'status'], { env }, SEAT_POOL_MEMBER_MS);
+  if (id === 'claude') {
+    if (auth.status !== 0 && auth.status !== 1) return 'unknown';
+    const status: unknown = JSON.parse(auth.stdout);
+    if (!isRecord(status)) return 'unknown';
+    return status.loggedIn === true && auth.status === 0 ? 'logged_in'
+      : status.loggedIn === false && auth.status === 1 ? 'logged_out' : 'unknown';
   }
-  // OAR's ACP catalog exposes base IDs plus effort menus. The interactive CLI also takes suffixed IDs.
-  const nativeIds = new Set(catalog.models.map(model => model.id));
-  for (const { id, efforts } of [...models.values()]) {
-    for (const effort of efforts ?? []) {
-      const variant = `${id}-${effort}`;
-      if (!nativeIds.has(variant) && seatModelShapeValid('agy', variant)) models.set(variant, { id: variant, efforts: [effort] });
-    }
-  }
-  return models;
+  if (auth.status === 0) return 'logged_in';
+  return auth.status === 1 && /^Not logged in\b/mu.test(`${auth.stdout}\n${auth.stderr}`) ? 'logged_out' : 'unknown';
 }
 
 export async function probeSeatCatalog(id: typeof CATALOG_RUNTIMES[number], command: string): Promise<SeatPoolProbe> {
   if (command === '') return emptySeatPoolProbe(id, 'not_installed');
   let probe = emptySeatPoolProbe(id, 'unknown');
+  const env = id === 'claude' ? claudeCatalogEnv() : process.env;
   try {
-    const runtime = id === 'claude' ? (await import('@botiverse/oar/runtimes/claude')).claudeRuntime
-      : (await import('@botiverse/oar/runtimes/codex')).codexRuntime;
-    const { installation, authStatus, listModels } = runtime;
-    if (installation === undefined || authStatus === undefined || listModels === undefined) return probe;
-    const env = { [id === 'claude' ? 'OAR_CLAUDE_BIN' : 'OAR_CODEX_BIN']: command };
-    const installed = await installation({ env });
-    if (installed.kind === 'not_found') return emptySeatPoolProbe(id, 'not_installed');
-    if (installed.kind !== 'available') return probe;
+    if (id === 'codex') {
+      const help = await runHostProbe(command, ['app-server', '--help'], { env }, SEAT_POOL_MEMBER_MS);
+      if (help.status !== 0 || !/\bUsage:\s+codex(?:\.exe)?\s+app-server\b/iu.test(`${help.stdout}\n${help.stderr}`)) return probe;
+    }
+    const version = await runHostProbe(command, ['--version'], { env }, SEAT_POOL_MEMBER_MS);
+    const identity = id === 'claude' ? /\(Claude Code\)/iu : /^codex(?:-cli)?\s+\d+\.\d+\.\d+/iu;
+    if (version.status !== 0 || !identity.test(version.stdout.trim())) return probe;
     probe = { ...probe, installation: 'available', sign_in: 'unknown' };
-    const { kind: signIn } = await authStatus(installed, { timeoutMs: SEAT_POOL_MEMBER_MS });
+    const signIn = await readSeatSignIn(id, command, env);
     if (signIn !== 'logged_in') return { ...probe, sign_in: signIn };
     probe = { ...probe, sign_in: 'logged_in', models: 'unknown' };
-    const catalog = await listModels(installed, { cwd: process.cwd(), timeoutMs: SEAT_POOL_MEMBER_MS });
-    if (catalog.kind === 'unauthenticated') return { ...probe, models: 'unauthenticated' };
-    if (catalog.kind !== 'ok') return probe;
-    const wanted = catalogProbeModelIds(id);
-    return { ...probe, models: 'ok', listed: catalog.models.filter(model => wanted.has(model.id))
-      .map(model => ({ id: model.id, disabled: model.disabled !== undefined })) };
+    const catalog = await (id === 'claude' ? readClaudeCatalog : readCodexCatalog)(command, env);
+    return catalog === undefined ? probe : { ...probe, ...catalog };
   } catch {
     return probe;
   }

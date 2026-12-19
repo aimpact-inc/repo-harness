@@ -1108,11 +1108,18 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', (l
     ] } } }); break;
     case 'initialize': out({ id: message.id, result: {} }); break;
     case 'initialized': break;
-    case 'model/list': out({ id: message.id, result: { data: [
-      { model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra', hidden: true },
-      ...(mode === 'terra_listed' ? [{ model: 'gpt-6.1-terra' }] : []),
-    ], nextCursor: null } }); break;
-    case 'config/read': out({ id: message.id, result: { config: { model: 'private-free-id' } } }); break;
+    case 'model/list': {
+      if (mode === 'catalog_malformed') return out({ id: message.id, result: { data: [{ model: 'gpt-6.2-sol' }, {}] } });
+      if (mode === 'paginated' && message.params.cursor === undefined) {
+        return out({ id: message.id, result: { data: [{ model: 'gpt-6.3-astra', hidden: true }], nextCursor: 'next' } });
+      }
+      if (mode === 'paginated' && message.params.cursor !== 'next') process.exit(9);
+      out({ id: message.id, result: { data: [
+        { model: 'gpt-6.2-sol' }, { model: 'gpt-6.3-astra', hidden: true },
+        ...(mode === 'terra_listed' ? [{ model: 'gpt-6.1-terra' }] : []),
+      ], nextCursor: null } });
+      break;
+    }
     default: process.exit(9);
   }
 });
@@ -1229,13 +1236,13 @@ process.exit(1);
     }, 30_000,
   );
 
-  test('Claude and Codex use only OAR installation, sign-in and catalogs and keep table order', () => {
+  test('Claude and Codex use native status and catalog reads and keep table order', () => {
     const f = poolFixture('claude', 'codex');
     const seats = { ...DEFAULT_SEATS_CONFIG, worker: { ...DEFAULT_SEATS_CONFIG.worker, runtime: 'codex' as const, model: 'private-free-id' } };
     const config = JSON.stringify({ seats });
     const configPath = join(f.home, '.repo-harness', 'config.json');
     writeFileSync(configPath, config);
-    const result = f.run();
+    const result = f.run(['--json'], { SEAT_POOL_CODEX: 'paginated' });
     expect(result.status, result.stderr).toBe(0);
     const report = decodeSeatPool(JSON.parse(result.stdout));
     const row = report.seats.find(entry => entry.seat === 'worker')!;
@@ -1261,7 +1268,7 @@ process.exit(1);
     expect(calls.map(({ id, call }) => `${id} ${call.startsWith('-p ') ? '-p' : call}`)).toEqual([
       'claude --version', 'claude auth status --json', 'claude -p', 'claude list_models',
       'codex app-server --help', 'codex --version', 'codex login status', 'codex app-server --listen stdio://',
-      'codex initialize', 'codex initialized', 'codex model/list', 'codex config/read',
+      'codex initialize', 'codex initialized', 'codex model/list', 'codex model/list',
     ]);
     expect(new Set(calls.map(({ cwd }) => cwd)).size).toBe(1);
     expect(calls[0].cwd).toContain(`${sep}rh-seat-pool-`);
@@ -1275,7 +1282,7 @@ process.exit(1);
     expect(readFileSync(configPath, 'utf8')).toBe(config);
   });
 
-  test('a new probe replaces a stale signed-out result and maps a failed catalog to unknown', () => {
+  test.each(['catalog_error', 'catalog_malformed'])('a new probe replaces a stale signed-out result and maps %s to unknown', mode => {
     const f = poolFixture('claude', 'codex');
     const negative = f.run(['--json'], { SEAT_POOL_CLAUDE: 'signed_out', SEAT_POOL_CODEX: 'signed_out' });
     expect(negative.status, negative.stderr).toBe(0);
@@ -1285,7 +1292,7 @@ process.exit(1);
     expect(oldRow.excluded[0]).toMatchObject({ model: 'opus', status: 'signed_out', hint: 'Run claude auth login.' });
     expect(readFileSync(f.env.SEAT_POOL_LOG, 'utf8')).not.toMatch(/list_models|model\/list/u);
     writeFileSync(f.cache, JSON.stringify({ ...old, collected_at: '2026-11-01T00:00:00.000Z' }));
-    const fresh = f.run(['--json'], { SEAT_POOL_CODEX: 'catalog_error' });
+    const fresh = f.run(['--json'], { SEAT_POOL_CODEX: mode });
     expect(fresh.status, fresh.stderr).toBe(0);
     const current = decodeSeatPool(JSON.parse(fresh.stdout));
     expect(current.seats.find(row => row.seat === 'orchestrator')?.configured).toMatchObject({ table_entry: true, in_pool: true, reason: 'available' });
