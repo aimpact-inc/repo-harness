@@ -165,7 +165,7 @@ const EXPECTED_CODEX_EDIT_SANDBOX = IS_DARWIN ? "danger-full-access" : "workspac
 const EXPECTED_CODEX_RO_SANDBOX = IS_DARWIN ? "danger-full-access" : "read-only";
 const CLAUDE_TMP_ONLY_TEMP_ARGS = IS_DARWIN ? [`CLAUDE_CODE_TMPDIR=${realpathSync(tmpdir())}`] : [];
 /** `bare` checks and drops the OS sandbox wrapper, shared unset options, and sandbox env markers. */
-const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT",
+const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MAILBOX_KEY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT",
   "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
   "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS",
   "-u", "AGY_CLI_DISABLE_AUTO_UPDATE", "-u", "ANTHROPIC_BASE_URL", "-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY",
@@ -2374,8 +2374,10 @@ process.stdout.write(${JSON.stringify(list)});
       const reviewer = (...args: string[]) => run(registryEnv(home), ["reviewer", "--repository-id", "1", "--pr", "2769", ...args, "--json"], repo);
       const error = (result: ReturnType<typeof run>) => [result.status, result.stdout, JSON.parse(result.stderr).error];
       const accepted = JSON.parse(reviewer("--owner-exception", url).stdout);
-      expect([accepted.ownerException, accepted.labels.at(-1), accepted.argv.slice(6, 11)]).toEqual([url, `repo-harness.owner-exception=${url}`,
-        [expect.stringContaining('"$0" "$1" seats label reviewer --repository-id 1 --pr 2769 --owner-exception "$3" && shift 3 && exec "$@"'), process.execPath, CLI, expect.any(String), url]]);
+      expect([accepted.ownerException, accepted.labels.at(-1), accepted.argv.slice(7, 11)]).toEqual([url, `repo-harness.owner-exception=${url}`,
+        [process.execPath, CLI, expect.any(String), url]]);
+      expect(accepted.argv[6]).toContain('_RH_KEY=$("$0" "$1" seats label reviewer --repository-id 1 --pr 2769 --owner-exception "$3")');
+      expect(accepted.argv[6]).toContain('shift 3 && _rh_exec "$@"');
       expect(accepted.argv[6]).not.toContain(url);
       for (const bad of ["https://github.com/other/repo/issues/1", "https://github.com/aimpact-inc/repo-harness/issues/1 ; true", "http://github.com/aimpact-inc/repo-harness/pull/1"]) {
         expect(error(reviewer("--owner-exception", bad))).toEqual([1, "", "owner_exception_invalid"]);

@@ -117,6 +117,9 @@ export function seatHandoff(env: NodeJS.ProcessEnv = process.env, now = new Date
   const session = readSeatSession(identity);
   if (session === null) throw new SeatsCommandError('seat_session_unknown', `The SessionStart record of the ${identity.seat} seat is missing or not valid, so the session transcript is unknown.`);
   const { host, sessionId, transcriptPath: transcript } = session;
+  if (host === 'codex') {
+    throw new SeatsCommandError('seat_context_unknown', 'Codex seats have no in-pane reset; continue without a reset.');
+  }
   if (markdown !== undefined) {
     if (seatResetRequestState(identity, transcript, session).state !== 'open') {
       throw new SeatsCommandError('seat_handoff_request_unavailable', 'This session has no open reset request. Run rh seats handoff to record a request.');
@@ -745,7 +748,9 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .option('--owner-exception <url>', 'Owner decision URL that lifted the quota reservation for this launch')
     .action((seat: string, options: SeatLabelInput) => {
       try {
-        labelOwnTerminal(seat, { repositoryId: options.repositoryId, issue: options.issue, pr: options.pr, parent: options.parent, ownerException: options.ownerException });
+        const result = labelOwnTerminal(seat, { repositoryId: options.repositoryId, issue: options.issue, pr: options.pr, parent: options.parent, ownerException: options.ownerException });
+        for (const notice of result.notices) process.stderr.write(notice);
+        if (result.mailboxKey !== null) process.stdout.write(`${result.mailboxKey}\n`);
       } catch (error) {
         if (!(error instanceof SeatsCommandError || error instanceof SeatPaneNameError || error instanceof HerdrCoreError)) throw error;
         const code = error instanceof HerdrCoreError ? 'label_failed' : error.code;

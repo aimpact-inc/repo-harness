@@ -199,7 +199,7 @@ function registerAssignment(store: MailboxStore, binding: MailboxCallerBinding, 
   const repositoryId = stringField(request, 'repository_id');
   const threadId = stringField(request, 'thread_id');
   const role = enumField(request, 'role', ROLES);
-  const sessionId = stringField(request, 'session_id');
+  const sessionId = request.session_id === undefined ? `launch:${randomUUID()}` : stringField(request, 'session_id');
   const assignmentId = randomUUID();
   const bindingKey = createBindingKey();
   const assignment = store.registerAssignment({
@@ -211,6 +211,26 @@ function registerAssignment(store: MailboxStore, binding: MailboxCallerBinding, 
     created_at: new Date().toISOString(),
   }, bindingKey.digest);
   return { assignment, key: bindingKey.key };
+}
+
+function bindSession(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  const sessionId = stringField(request, 'session_id');
+  if (binding.kind !== 'seat') {
+    authorize(store, binding, {
+      kind: 'read',
+      recipient: { repository_id: '', thread_id: '', role: 'worker', assignment_id: '' },
+    });
+    throw new MailboxServiceError('mail_scope_denied');
+  }
+  authorize(store, binding, { kind: 'read', recipient: binding.seat });
+  const current = store.findActiveSeatByAssignmentId(binding.seat.assignment_id);
+  if (current === null) throw new MailboxServiceError('mail_caller_unbound');
+  if (current.session_id === sessionId) return { assignment: current };
+  if (current.session_id.startsWith('launch:')) {
+    return { assignment: store.bindSession(current.assignment_id, sessionId, null) };
+  }
+  const key = createBindingKey();
+  return { assignment: store.bindSession(current.assignment_id, sessionId, key.digest), key: key.key };
 }
 
 function sameMessageContent(
@@ -393,6 +413,8 @@ function executeRequest(store: MailboxStore, binding: MailboxCallerBinding, requ
   switch (op) {
     case 'register_assignment':
       return registerAssignment(store, binding, request);
+    case 'bind_session':
+      return bindSession(store, binding, request);
     case 'send':
       return sendMessage(store, binding, request);
     case 'read':

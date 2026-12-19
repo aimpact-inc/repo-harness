@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -428,6 +429,13 @@ describe('mailbox Supervisor daemon', () => {
       expect(dbBytes.includes(Buffer.from(key))).toBe(false);
     }
     await daemon.stop();
+    const database = new Database(paths.databasePath, { readonly: true });
+    try {
+      const row = database.query<{ state: string }, [string]>('SELECT state FROM messages WHERE message_id = ?').get('message-old');
+      expect(row?.state).toBe('superseded');
+    } finally {
+      database.close();
+    }
     for (const key of [supervisor, supervisorAfter, orchestrator.key, oldWorker.key, newWorker.key]) {
       expect(daemon.output).not.toContain(key);
     }
@@ -628,5 +636,38 @@ describe('mailbox Supervisor daemon', () => {
     const reacquired = await rpcOk<SlotRecord>(paths.socketPath, supervisorAfter, { op: 'acquire_slot', wake_id: 'wake-next' });
     expect(reacquired.wake_id).toBe('wake-next');
     expect(reacquired.assignment_id).toBe(orchestrator.assignment.assignment_id);
+  });
+
+  test('a session replacement inside one assignment rotates the key and keeps queued mail', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const paths = mailboxServicePaths(daemon.env);
+    const supervisor = daemon.supervisorKey();
+    const orchestrator = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:45', role: 'orchestrator', session_id: 'orchestrator-session',
+    });
+    const worker = await register(paths.socketPath, supervisor, {
+      repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'old-session',
+    });
+    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+      op: 'send',
+      message_id: 'message-kept',
+      recipient: { repository_id: 'repo', thread_id: 'issue:45', role: 'worker' },
+      purpose: 'coordinate',
+      body: 'queued before replacement',
+    });
+    const bound = await rpcOk<{ assignment: Registered['assignment']; key: string }>(paths.socketPath, worker.key, {
+      op: 'bind_session', session_id: 'codex-thread-new',
+    });
+    expect(bound.assignment.assignment_id).toBe(worker.assignment.assignment_id);
+    expect(bound.assignment.session_id).toBe('codex-thread-new');
+    expect(bound.key).not.toBe(worker.key);
+
+    const oldKey = await rpc(paths.socketPath, worker.key, { op: 'read', message_id: 'message-kept' });
+    expect(oldKey.ok).toBe(false);
+    expect(oldKey.error).toBe('mail_caller_unbound');
+    const newKey = await rpcOk<MessageRecord>(paths.socketPath, bound.key, { op: 'read', message_id: 'message-kept' });
+    expect(newKey.message_id).toBe('message-kept');
+    expect(newKey.state).toBe('queued');
   });
 });

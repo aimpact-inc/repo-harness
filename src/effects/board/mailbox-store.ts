@@ -303,6 +303,25 @@ export class MailboxStore {
     return row ? seatFromAssignment(row) : null;
   }
 
+  findActiveSeatByAssignmentId(assignmentId: string): MailboxSeatBinding | null {
+    const row = this.db.query<AssignmentRow, [string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status
+       FROM assignments
+       WHERE assignment_id = ? AND status = 'active'
+       LIMIT 1`,
+    ).get(assignmentId);
+    return row ? seatFromAssignment(row) : null;
+  }
+
+  bindSession(assignmentId: string, sessionId: string, bindingKeyDigest: string | null): MailboxSeatBinding {
+    this.db.query<null, [string, string | null, string]>(
+      `UPDATE assignments
+       SET session_id = ?, binding_key_digest = COALESCE(?, binding_key_digest)
+       WHERE assignment_id = ? AND status = 'active'`,
+    ).run(sessionId, bindingKeyDigest, assignmentId);
+    return this.findActiveSeatByAssignmentId(assignmentId)!;
+  }
+
   insertMessage(input: InsertMessageInput): MailboxMessageRecord {
     this.db.query<null, [string, string, string, string, string, string, string, string, string, string, string]>(
       `INSERT INTO messages
