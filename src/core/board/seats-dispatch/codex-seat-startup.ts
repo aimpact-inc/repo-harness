@@ -69,11 +69,7 @@ function unwrapCodexArgv(argv: readonly string[]): readonly string[] | null {
     && argv[index + 2]!.includes('seats label')
   ) {
     const script = argv[index + 2]!;
-    if (script.includes('_rh_exec')) {
-      if (script.includes('shift 3 && _rh_exec "$@"') && index + 7 <= argv.length) index += 7;
-      else if (script.includes('shift 2 && _rh_exec "$@"') && index + 6 <= argv.length) index += 6;
-      else return null;
-    } else if (script.includes('shift 3 && exec "$@"') && index + 7 <= argv.length) index += 7;
+    if (script.includes('shift 3 && exec "$@"') && index + 7 <= argv.length) index += 7;
     else if (script.includes('shift 2 && exec "$@"') && index + 6 <= argv.length) index += 6;
     else return null;
   }

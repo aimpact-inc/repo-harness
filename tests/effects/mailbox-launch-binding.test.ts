@@ -127,7 +127,7 @@ function agentArgs(): string[] {
   return ['/bin/sh', '-c', `if [ -n "$${SEAT_MAILBOX_KEY_ENV}" ]; then printf '%s' "$${SEAT_MAILBOX_KEY_ENV}" > "$KEY_OUT"; else : > "$KEY_OUT"; fi; printf 'agent-ran\\n'`];
 }
 
-function launchWrapper(seat: 'worker' | 'reviewer' | 'orchestrator', input: { repositoryId: string; issue?: string; pr?: string }, env: NodeJS.ProcessEnv, agent: readonly string[]) {
+function launchWrapper(seat: 'worker' | 'reviewer' | 'gatekeeper' | 'gatekeeper-light' | 'orchestrator', input: { repositoryId: string; issue?: string; pr?: string }, env: NodeJS.ProcessEnv, agent: readonly string[]) {
   const wrapper = selfLabelingArgv(seat, input, agent, env);
   return spawnSync(wrapper[0]!, wrapper.slice(1), { env, encoding: 'utf8', cwd: env.PWD ?? ROOT });
 }
@@ -163,6 +163,61 @@ function prepareRepoLaunchEnv(home: string, bin: string): { readonly repo: strin
   };
 }
 
+function prepareHookRepo(home: string): string {
+  const repo = join(home, 'hook-repo');
+  mkdirSync(join(repo, '.ai/harness'), { recursive: true });
+  const git = (...args: string[]) => spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: repo, encoding: 'utf8' });
+  expect(git('init', '-q', '-b', 'main').status).toBe(0);
+  writeFileSync(join(repo, '.ai/harness/workflow-contract.json'), '{}\n');
+  writeFileSync(join(repo, '.ai/harness/policy.json'), '{}\n');
+  expect(git('add', '-A').status).toBe(0);
+  expect(git('commit', '-q', '-m', 'fixture').status).toBe(0);
+  return repo;
+}
+
+function hookEnvironment(home: string, repo: string, repository: string, key: string, extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return {
+    ...baseEnv(home),
+    HOME: home,
+    REPO_HARNESS_HOME: join(home, '.repo-harness'),
+    HOOK_REPO_ROOT: repo,
+    HOOK_HOST: 'codex',
+    REPO_HARNESS_SEAT: 'worker',
+    REPO_HARNESS_SEAT_REPOSITORY: repository,
+    REPO_HARNESS_WORKFLOW_PROFILE: 'routine',
+    [SEAT_MAILBOX_KEY_ENV]: key,
+    ...extra,
+  };
+}
+
+function runCodexSessionStart(repo: string, env: NodeJS.ProcessEnv, payload: { session_id: string; source: string }) {
+  return spawnSync(process.execPath, [HOOK_ENTRY, 'SessionStart', '--route', 'default'], {
+    cwd: repo, env, encoding: 'utf8', input: JSON.stringify({
+      cwd: repo, hook_event_name: 'SessionStart', model: 'gpt-6.2-sol', permission_mode: 'default',
+      session_id: payload.session_id, source: payload.source, transcript_path: null,
+    }),
+  });
+}
+
+function assignmentSessionId(databasePath: string, assignmentId: string): string | null {
+  const database = new Database(databasePath, { readonly: true });
+  try {
+    return database.query<{ session_id: string }, [string]>('SELECT session_id FROM assignments WHERE assignment_id = ?').get(assignmentId)?.session_id ?? null;
+  } finally {
+    database.close();
+  }
+}
+
+function registerWorkerForHook(env: NodeJS.ProcessEnv, supervisorKey: string, repository: string): { readonly assignmentId: string; readonly key: string } {
+  const registered = mailboxClientRequest(env, supervisorKey, {
+    op: 'register_assignment', repository_id: repository, thread_id: 'issue:45', role: 'worker',
+  });
+  expect(registered.ok).toBe(true);
+  if (!registered.ok) throw new Error('registration failed');
+  const result = registered.result as { assignment: { assignment_id: string }; key: string };
+  return { assignmentId: result.assignment.assignment_id, key: result.key };
+}
+
 describe('seat launch mailbox binding', () => {
   test('the launch wrapper registers the seat, passes the key only in the environment, and keeps it out of argv and output', async () => {
     const daemon = makeDaemon();
@@ -172,7 +227,7 @@ describe('seat launch mailbox binding', () => {
     const keyOut = join(home, 'key.out');
     const inherited = 'inherited-other-seat-key';
     const env = wrapperEnv(home, bin, keyOut, { [SEAT_MAILBOX_KEY_ENV]: inherited });
-    const result = launchWrapper('worker', { repositoryId: '123', issue: '45' }, env, ['env', '-u', SEAT_MAILBOX_KEY_ENV, ...agentArgs()]);
+    const result = launchWrapper('worker', { repositoryId: '123', issue: '45' }, env, agentArgs());
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toBe('agent-ran\n');
     const key = readFileSync(keyOut, 'utf8');
@@ -181,10 +236,12 @@ describe('seat launch mailbox binding', () => {
     expect(result.stdout).not.toContain(key);
     expect(result.stderr).not.toContain(key);
     expect(readFileSync(log, 'utf8')).not.toContain(key);
-    const wrapper = selfLabelingArgv('worker', { repositoryId: '123', issue: '45' }, ['env', '-u', SEAT_MAILBOX_KEY_ENV, ...agentArgs()], env);
+    const wrapper = selfLabelingArgv('worker', { repositoryId: '123', issue: '45' }, agentArgs(), env);
     expect(JSON.stringify(wrapper)).not.toContain(key);
     expect(wrapper.join(' ')).toContain(`unset ${SEAT_MAILBOX_KEY_ENV}`);
-    expect(wrapper.join(' ')).toContain(`-u ${SEAT_MAILBOX_KEY_ENV}`);
+    expect(wrapper.join(' ')).toContain('--mailbox-binding');
+    expect(wrapper.join(' ')).toContain('shift 2 && exec "$@"');
+    expect(wrapper.join(' ')).not.toContain('_rh_exec');
 
     const prepared = prepareRepoLaunchEnv(home, bin);
     const cli = spawnSync(process.execPath, [CLI, 'seats', 'argv', 'worker', '--repository-id', '123', '--issue', '45', '--json'], {
@@ -197,6 +254,12 @@ describe('seat launch mailbox binding', () => {
     expect(parsed.argv.join(' ')).not.toContain(key);
     expect(parsed.labels.join(' ')).not.toContain(key);
     expect(parsed.argv.join(' ')).toContain(SEAT_MAILBOX_KEY_ENV);
+    expect(parsed.argv.join(' ')).not.toContain(`-u ${SEAT_MAILBOX_KEY_ENV}`);
+    const unlabeledCli = spawnSync(process.execPath, [CLI, 'seats', 'argv', 'worker', '--json'], {
+      env: prepared.env, cwd: prepared.repo, encoding: 'utf8',
+    });
+    expect(unlabeledCli.status, unlabeledCli.stderr).toBe(0);
+    expect((JSON.parse(unlabeledCli.stdout) as { argv: string[] }).argv.join(' ')).toContain(`-u ${SEAT_MAILBOX_KEY_ENV}`);
     const cliText = spawnSync(process.execPath, [CLI, 'seats', 'argv', 'worker', '--repository-id', '123', '--issue', '45'], {
       env: prepared.env, cwd: prepared.repo, encoding: 'utf8',
     });
@@ -217,19 +280,139 @@ describe('seat launch mailbox binding', () => {
     }
   });
 
-  test('without a daemon the seat still starts, gets no key, drops an inherited key, and the launch says once that the mailbox does not run', async () => {
+  test('without a key file a launch is silent; a stale key file reports once that the mailbox does not answer', async () => {
     const home = makeHome();
     const { bin } = installFakeHc(home);
     const keyOut = join(home, 'key.out');
     const inherited = 'inherited-key-from-another-seat';
     const env = wrapperEnv(home, bin, keyOut, { [SEAT_MAILBOX_KEY_ENV]: inherited });
-    const result = launchWrapper('worker', { repositoryId: '123', issue: '45' }, env, agentArgs());
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toBe('agent-ran\n');
+    const first = launchWrapper('worker', { repositoryId: '123', issue: '45' }, env, agentArgs());
+    expect(first.status, first.stderr).toBe(0);
+    expect(first.stdout).toBe('agent-ran\n');
     expect(readFileSync(keyOut, 'utf8')).toBe('');
-    expect((result.stderr.match(/mailbox service is not running/g) ?? []).length).toBe(1);
-    expect(result.stderr).not.toContain(inherited);
-    expect(result.stdout).not.toContain(inherited);
+    expect(first.stderr).toBe('');
+    expect(first.stderr).not.toContain(inherited);
+
+    mkdirSync(join(home, '.repo-harness', 'mailbox'), { recursive: true });
+    writeFileSync(join(home, '.repo-harness', 'mailbox', 'supervisor.key'), 'stale-key\n', { mode: 0o600 });
+    const stale = launchWrapper('worker', { repositoryId: '123', issue: '45' }, env, agentArgs());
+    expect(stale.status, stale.stderr).toBe(0);
+    expect(stale.stdout).toBe('agent-ran\n');
+    expect(readFileSync(keyOut, 'utf8')).toBe('');
+    expect((stale.stderr.match(/mailbox service is not running/g) ?? []).length).toBe(1);
+    expect(stale.stderr).not.toContain('stale-key');
+    expect(stale.stderr).not.toContain(inherited);
+  });
+
+  test('an in-place clear keeps the binding key and queued mail under the new session id', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const home = daemon.home;
+    const env = baseEnv(home);
+    const repository = String(9_460_000_000 + process.pid);
+    const worker = registerWorkerForHook(env, daemon.supervisorKey(), repository);
+    const orchestrator = mailboxClientRequest(env, daemon.supervisorKey(), {
+      op: 'register_assignment', repository_id: repository, thread_id: 'issue:45', role: 'orchestrator', session_id: 'orch-session',
+    });
+    expect(orchestrator.ok).toBe(true);
+    if (!orchestrator.ok) throw new Error('orchestrator registration failed');
+    const orchKey = (orchestrator.result as { key: string }).key;
+    const repo = prepareHookRepo(home);
+    const hookEnv = hookEnvironment(home, repo, repository, worker.key);
+    const first = runCodexSessionStart(repo, hookEnv, { session_id: 'seat-session-1', source: 'startup' });
+    expect(first.status, first.stderr).toBe(0);
+    expect(assignmentSessionId(daemon.paths.databasePath, worker.assignmentId)).toBe('seat-session-1');
+    const sent = mailboxClientRequest(env, orchKey, {
+      op: 'send', message_id: 'mail-in-place', recipient: { repository_id: repository, thread_id: 'issue:45', role: 'worker' },
+      purpose: 'coordinate', body: 'waiting through clear',
+    });
+    expect(sent.ok).toBe(true);
+    const cleared = runCodexSessionStart(repo, hookEnv, { session_id: 'seat-session-2', source: 'clear' });
+    expect(cleared.status, cleared.stderr).toBe(0);
+    expect(cleared.stderr).not.toContain('mailbox session not recorded');
+    expect(assignmentSessionId(daemon.paths.databasePath, worker.assignmentId)).toBe('seat-session-2');
+    const read = mailboxClientRequest(env, worker.key, { op: 'read', message_id: 'mail-in-place' });
+    expect(read.ok).toBe(true);
+  });
+
+  test('a nested startup, resume or compact cannot replace the first bound session id and stays silent', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const home = daemon.home;
+    const env = baseEnv(home);
+    const repository = String(9_465_000_000 + process.pid);
+    const worker = registerWorkerForHook(env, daemon.supervisorKey(), repository);
+    const repo = prepareHookRepo(home);
+    const hookEnv = hookEnvironment(home, repo, repository, worker.key);
+    const first = runCodexSessionStart(repo, hookEnv, { session_id: 'seat-session-1', source: 'startup' });
+    expect(first.status, first.stderr).toBe(0);
+    const nested = runCodexSessionStart(repo, hookEnv, { session_id: 'nested-session', source: 'startup' });
+    expect(nested.status, nested.stderr).toBe(0);
+    expect(nested.stderr).toBe('');
+    expect(assignmentSessionId(daemon.paths.databasePath, worker.assignmentId)).toBe('seat-session-1');
+    for (const [source, sessionId] of [['resume', 'resume-session'], ['compact', 'compact-session'], ['fork', 'fork-session']] as const) {
+      const bound = mailboxClientRequest(env, worker.key, { op: 'bind_session', session_id: sessionId, source });
+      expect(bound.ok).toBe(true);
+      if (!bound.ok) throw new Error('bind failed');
+      expect((bound.result as { assignment: { assignment_id: string; session_id: string } }).assignment)
+        .toMatchObject({ assignment_id: worker.assignmentId, session_id: 'seat-session-1' });
+    }
+    expect(assignmentSessionId(daemon.paths.databasePath, worker.assignmentId)).toBe('seat-session-1');
+  });
+
+  test('gatekeeper, gatekeeper-light and reviewer hold distinct review threads on one PR', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const home = daemon.home;
+    const { bin } = installFakeHc(home);
+    const env = baseEnv(home);
+    const seats = ['gatekeeper', 'gatekeeper-light', 'reviewer'] as const;
+    const keys: string[] = [];
+    for (const seat of seats) {
+      const keyOut = join(home, `key-${seat}.out`);
+      const result = launchWrapper(seat, { repositoryId: '123', pr: '45' }, wrapperEnv(home, bin, keyOut), agentArgs());
+      expect(result.status, result.stderr).toBe(0);
+      const key = readFileSync(keyOut, 'utf8');
+      expect(key.length).toBeGreaterThan(0);
+      keys.push(key);
+    }
+    for (const key of keys) {
+      expect(mailboxClientRequest(env, key, { op: 'list_messages' }).ok).toBe(true);
+    }
+    await daemon.stop();
+    const database = new Database(daemon.paths.databasePath, { readonly: true });
+    try {
+      const rows = database.query<{ thread_id: string; role: string; status: string }, []>(
+        `SELECT thread_id, role, status FROM assignments ORDER BY thread_id`,
+      ).all();
+      expect(rows).toEqual([
+        { thread_id: 'pr:45:gatekeeper', role: 'gatekeeper', status: 'active' },
+        { thread_id: 'pr:45:gatekeeper-light', role: 'gatekeeper', status: 'active' },
+        { thread_id: 'pr:45:reviewer', role: 'gatekeeper', status: 'active' },
+      ]);
+    } finally {
+      database.close();
+    }
+  });
+
+  test('manual seats label without the wrapper option registers nothing and prints nothing', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const home = daemon.home;
+    const { bin } = installFakeHc(home);
+    const env = wrapperEnv(home, bin, join(home, 'key.out'));
+    const manual = spawnSync(process.execPath, [CLI, 'seats', 'label', 'worker', '--repository-id', '123', '--issue', '45'], {
+      env, cwd: ROOT, encoding: 'utf8',
+    });
+    expect(manual.status, manual.stderr).toBe(0);
+    expect(manual.stdout).toBe('');
+    expect(manual.stderr).toBe('');
+    const database = new Database(daemon.paths.databasePath, { readonly: true });
+    try {
+      expect(database.query<{ count: number }, []>('SELECT count(*) AS count FROM assignments').get()?.count).toBe(0);
+    } finally {
+      database.close();
+    }
   });
 
   test('another registration error is visible and does not stop the seat either', async () => {

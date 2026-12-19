@@ -215,6 +215,7 @@ function registerAssignment(store: MailboxStore, binding: MailboxCallerBinding, 
 
 function bindSession(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
   const sessionId = stringField(request, 'session_id');
+  const source = typeof request.source === 'string' ? request.source : '';
   if (binding.kind !== 'seat') {
     authorize(store, binding, {
       kind: 'read',
@@ -226,11 +227,8 @@ function bindSession(store: MailboxStore, binding: MailboxCallerBinding, request
   const current = store.findActiveSeatByAssignmentId(binding.seat.assignment_id);
   if (current === null) throw new MailboxServiceError('mail_caller_unbound');
   if (current.session_id === sessionId) return { assignment: current };
-  if (current.session_id.startsWith('launch:')) {
-    return { assignment: store.bindSession(current.assignment_id, sessionId, null) };
-  }
-  const key = createBindingKey();
-  return { assignment: store.bindSession(current.assignment_id, sessionId, key.digest), key: key.key };
+  if (!current.session_id.startsWith('launch:') && source !== 'clear') return { assignment: current };
+  return { assignment: store.bindSession(current.assignment_id, sessionId) };
 }
 
 function sameMessageContent(

@@ -171,6 +171,12 @@ const UNSET_SEAT = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_R
   "-u", "AGY_CLI_DISABLE_AUTO_UPDATE", "-u", "ANTHROPIC_BASE_URL", "-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY",
   "-u", "WEBHOOK_URL", "-u", "WEBHOOK_KEY", "-u", "SLACK_WEBHOOK_URL", "-u", "DISCORD_WEBHOOK_URL",
   "-u", "TELEGRAM_BOT_TOKEN", "-u", "TELEGRAM_CHAT_ID", "-u", "CLOUDFLARE_ACCOUNT_ID", "-u", "CLOUDFLARE_API_TOKEN", "-u", "OSC7577_TOKEN"];
+const UNSET_SEAT_WRAPPED = ["env", "-u", "REPO_HARNESS_SEAT", "-u", "REPO_HARNESS_SEAT_REPOSITORY", "-u", "REPO_HARNESS_SEAT_MODEL", "-u", "REPO_HARNESS_SEAT_EFFORT", "-u", "REPO_HARNESS_SEAT_STARTED_AT",
+  "-u", "REPO_HARNESS_SEAT_TOOLS", "-u", "REPO_HARNESS_SEAT_EDIT_SCOPE", "-u", "REPO_HARNESS_SEAT_SANDBOX", "-u", "REPO_HARNESS_SEAT_SANDBOX_POLICY",
+  "-u", "PI_SUBAGENT_EXTRA_AGENT_DIRS",
+  "-u", "AGY_CLI_DISABLE_AUTO_UPDATE", "-u", "ANTHROPIC_BASE_URL", "-u", "AGY_LLM_GATEWAY_URL", "-u", "AGY_LLM_GATEWAY_API_KEY",
+  "-u", "WEBHOOK_URL", "-u", "WEBHOOK_KEY", "-u", "SLACK_WEBHOOK_URL", "-u", "DISCORD_WEBHOOK_URL",
+  "-u", "TELEGRAM_BOT_TOKEN", "-u", "TELEGRAM_CHAT_ID", "-u", "CLOUDFLARE_ACCOUNT_ID", "-u", "CLOUDFLARE_API_TOKEN", "-u", "OSC7577_TOKEN"];
 /** Every native `agy` launch pins its own switch, so an exported `false` cannot leave the background updater running (#3705). */
 const AGY_NO_AUTO_UPDATE = "AGY_CLI_DISABLE_AUTO_UPDATE=true";
 function unwrapSandboxPrefix(args: string[]): { readonly inner: string[]; readonly policyPath?: string } {
@@ -192,8 +198,9 @@ function stripSandboxEnv(args: string[]): string[] {
 }
 function bare(args: string[]): unknown[] {
   const { inner, policyPath } = unwrapSandboxPrefix(args);
-  expect(inner.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
-  const rest = inner.slice(UNSET_SEAT.length);
+  const expectedUnset = inner.includes("REPO_HARNESS_SEAT_MAILBOX_KEY") ? UNSET_SEAT : UNSET_SEAT_WRAPPED;
+  expect(inner.slice(0, expectedUnset.length)).toEqual(expectedUnset);
+  const rest = inner.slice(expectedUnset.length);
   if (policyPath !== undefined) {
     expect(rest).toContain("REPO_HARNESS_SEAT_SANDBOX=darwin");
     expect(rest).toContain(`REPO_HARNESS_SEAT_SANDBOX_POLICY=${policyPath}`);
@@ -419,7 +426,7 @@ describe.skipIf(process.platform === "win32")("agy multi-seat launch", () => {
     const executable = [f.agy, "--dangerously-skip-permissions", "--model", "gemini-4-neon-high",
       "--settings", JSON.stringify(settings)];
     const seatEnv = ["REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=edit,gh,mcp,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only"];
-    expect(stripSandboxEnv(agent(labeled))).toEqual([...UNSET_SEAT, ...seatEnv, "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
+    expect(stripSandboxEnv(agent(labeled))).toEqual([...UNSET_SEAT_WRAPPED, ...seatEnv, "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
       "REPO_HARNESS_SEAT_MODEL=gemini-4-neon-high", AGY_NO_AUTO_UPDATE, ...executable]);
     expect(labeled.brief).toContain("Edit only your own temporary scratch files under /tmp/rh-triage/");
     expect(labeled.brief).not.toContain("/tmp/repo-harness-advisor/plans/");
@@ -741,8 +748,8 @@ console.log(JSON.stringify(await seatResetLaunch({ seat: "advisor", repository: 
     expect(raw.status, raw.stderr).toBe(0);
     const worker = JSON.parse(raw.stdout);
     const workerAgentArgs = stripSandboxEnv(agent(worker));
-    expect(workerAgentArgs.slice(0, UNSET_SEAT.length)).toEqual(UNSET_SEAT);
-    expect(workerAgentArgs.slice(UNSET_SEAT.length, UNSET_SEAT.length + 6)).toEqual([
+    expect(workerAgentArgs.slice(0, UNSET_SEAT_WRAPPED.length)).toEqual(UNSET_SEAT_WRAPPED);
+    expect(workerAgentArgs.slice(UNSET_SEAT_WRAPPED.length, UNSET_SEAT_WRAPPED.length + 6)).toEqual([
       "REPO_HARNESS_SEAT=worker-neon", "REPO_HARNESS_SEAT_TOOLS=edit,gh,net,read,shell", "REPO_HARNESS_SEAT_EDIT_SCOPE=workspace", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", AGY_NO_AUTO_UPDATE, f.agy,
     ]);
     expect(worker.argv).toContain("--dangerously-skip-permissions");
@@ -2376,8 +2383,8 @@ process.stdout.write(${JSON.stringify(list)});
       const accepted = JSON.parse(reviewer("--owner-exception", url).stdout);
       expect([accepted.ownerException, accepted.labels.at(-1), accepted.argv.slice(7, 11)]).toEqual([url, `repo-harness.owner-exception=${url}`,
         [process.execPath, CLI, expect.any(String), url]]);
-      expect(accepted.argv[6]).toContain('_RH_KEY=$("$0" "$1" seats label reviewer --repository-id 1 --pr 2769 --owner-exception "$3")');
-      expect(accepted.argv[6]).toContain('shift 3 && _rh_exec "$@"');
+      expect(accepted.argv[6]).toContain('_RH_KEY=$("$0" "$1" seats label reviewer --repository-id 1 --pr 2769 --owner-exception "$3" --mailbox-binding)');
+      expect(accepted.argv[6]).toContain('shift 3 && exec "$@"');
       expect(accepted.argv[6]).not.toContain(url);
       for (const bad of ["https://github.com/other/repo/issues/1", "https://github.com/aimpact-inc/repo-harness/issues/1 ; true", "http://github.com/aimpact-inc/repo-harness/pull/1"]) {
         expect(error(reviewer("--owner-exception", bad))).toEqual([1, "", "owner_exception_invalid"]);
@@ -2846,11 +2853,11 @@ process.stdout.write(${JSON.stringify(list)});
         const named = (cwd: string, ...args: string[]) => JSON.parse(run(registryEnv(home), [...args, "--repository-id", "1186405141", "--json"], cwd).stdout);
         const orchestrator = named(repo, "orchestrator");
         expect([orchestrator.name, orchestrator.tab]).toEqual(["rh-orch", "orch"]);
-        expect(stripSandboxEnv(agent(orchestrator)).slice(0, UNSET_SEAT.length + 9)).toEqual([...UNSET_SEAT, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
+        expect(stripSandboxEnv(agent(orchestrator)).slice(0, UNSET_SEAT_WRAPPED.length + 9)).toEqual([...UNSET_SEAT_WRAPPED, "CLAUDE_CODE_TASK_LIST_ID=repo-harness-orchestrator",
           "REPO_HARNESS_SEAT_EDIT_SCOPE=none", "REPO_HARNESS_SEAT=orchestrator", "REPO_HARNESS_SEAT_REPOSITORY=1186405141", "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", "claude", "-n", "rh-orch"]);
         const advisor = named(repo, "advisor", "--parent", "1000");
         expect([advisor.name, advisor.tab]).toEqual(["rh-adv", "orch"]);
-        const advisorPrefix = [...UNSET_SEAT, "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=mcp,net,read,shell", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
+        const advisorPrefix = [...UNSET_SEAT_WRAPPED, "REPO_HARNESS_SEAT_EDIT_SCOPE=tmp_only", "REPO_HARNESS_SEAT=advisor", "REPO_HARNESS_SEAT_TOOLS=mcp,net,read,shell", "REPO_HARNESS_SEAT_REPOSITORY=1186405141",
           "REPO_HARNESS_SEAT_MODEL=opus", "REPO_HARNESS_SEAT_EFFORT=high", ...CLAUDE_TMP_ONLY_TEMP_ARGS, "claude", "-n", "rh-adv"];
         expect(stripSandboxEnv(agent(advisor)).slice(0, advisorPrefix.length)).toEqual(advisorPrefix);
         // A linked worktree resolves to its primary checkout; the Codex worker has no session name flag.
@@ -6393,7 +6400,7 @@ describe("WorkerMeter seat env propagation and optional startedAtMs", () => {
           expect(parsedFirst.argv).toContain("REPO_HARNESS_SEAT=worker-opus");
           expect(parsedFirst.argv).toContain("REPO_HARNESS_SEAT_REPOSITORY=1186405141");
           expect((parsedFirst.argv as string[]).some(arg => arg.startsWith("REPO_HARNESS_SEAT_STARTED_AT="))).toBe(false);
-          expect(parsedFirst.argv.slice(parsedFirst.argv.indexOf("env"), parsedFirst.argv.indexOf("env") + UNSET_SEAT.length)).toEqual(UNSET_SEAT);
+          expect(parsedFirst.argv.slice(parsedFirst.argv.indexOf("env"), parsedFirst.argv.indexOf("env") + UNSET_SEAT_WRAPPED.length)).toEqual(UNSET_SEAT_WRAPPED);
           void repo;
         });
       });

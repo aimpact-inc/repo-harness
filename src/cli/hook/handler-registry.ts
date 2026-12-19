@@ -45,7 +45,9 @@ function seatMailboxDiagnostic(context: HookHandlerContext): string {
   const key = context.env[SEAT_MAILBOX_KEY_ENV];
   const sessionId = context.identity.sessionId;
   if (key === undefined || key.length === 0 || sessionId === null) return '';
-  const result = mailboxClientRequest(context.env, key, { op: 'bind_session', session_id: sessionId });
+  const result = mailboxClientRequest(context.env, key, {
+    op: 'bind_session', session_id: sessionId, source: payloadString(context.payload, 'source'),
+  });
   return result.ok ? '' : `repo-harness: mailbox session not recorded: ${result.error}\n`;
 }
 

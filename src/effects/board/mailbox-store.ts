@@ -313,12 +313,12 @@ export class MailboxStore {
     return row ? seatFromAssignment(row) : null;
   }
 
-  bindSession(assignmentId: string, sessionId: string, bindingKeyDigest: string | null): MailboxSeatBinding {
-    this.db.query<null, [string, string | null, string]>(
+  bindSession(assignmentId: string, sessionId: string): MailboxSeatBinding {
+    this.db.query<null, [string, string]>(
       `UPDATE assignments
-       SET session_id = ?, binding_key_digest = COALESCE(?, binding_key_digest)
+       SET session_id = ?
        WHERE assignment_id = ? AND status = 'active'`,
-    ).run(sessionId, bindingKeyDigest, assignmentId);
+    ).run(sessionId, assignmentId);
     return this.findActiveSeatByAssignmentId(assignmentId)!;
   }
 

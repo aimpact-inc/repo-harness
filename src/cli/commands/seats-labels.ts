@@ -138,19 +138,20 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
     (pathOrder.get(resolve(left)) ?? Number.MAX_SAFE_INTEGER) - (pathOrder.get(resolve(right)) ?? Number.MAX_SAFE_INTEGER),
   );
   const pathSetup = 'export PATH="${PATH:+$PATH:}${2:+$2:}${0%/*}"';
-  const label = `"$0" "$1" seats label ${[seat, ...flags].join(' ')}`;
+  const label = (extra: string) => `"$0" "$1" seats label ${[seat, ...flags, ...(extra === '' ? [] : [extra]), '--mailbox-binding'].join(' ')}`;
   const args = [process.execPath, CLI_ENTRY, toolDirs.join(delimiter)];
-  const stripInherited = `_rh_exec() { n=$#; while [ "$n" -gt 0 ]; do if [ "$1" = -u ] && [ "$2" = ${SEAT_MAILBOX_KEY_ENV} ]; then shift 2; n=$((n-2)); else set -- "$@" "$1"; shift; n=$((n-1)); fi; done; exec "$@"; }`;
-  const capture = `unset ${SEAT_MAILBOX_KEY_ENV} _RH_KEY; _RH_KEY=$(${label}) || exit $?; if [ -n "$_RH_KEY" ]; then export ${SEAT_MAILBOX_KEY_ENV}="$_RH_KEY"; fi`;
+  const unsetKey = `unset ${SEAT_MAILBOX_KEY_ENV} _RH_KEY`;
+  const exportKey = `if [ -n "$_RH_KEY" ]; then export ${SEAT_MAILBOX_KEY_ENV}="$_RH_KEY"; fi`;
   if (input.agyReview !== undefined) {
     const { label: binding, startup } = input.agyReview;
-    const bind = `if ! _RH_KEY=$(${AGY_REVIEW_BINDING_ENV}="$3" ${label}); then /bin/mkdir "$4/failed"; exit 1; fi; if [ -n "$_RH_KEY" ]; then export ${SEAT_MAILBOX_KEY_ENV}="$_RH_KEY"; fi`;
-    return ['/bin/sh', '-c', `${pathSetup}; ${stripInherited}; unset ${SEAT_MAILBOX_KEY_ENV} _RH_KEY; ${bind}; /bin/mkdir "$4/bound" && shift 4 && _rh_exec "$@"`, ...args, binding, startup, ...agent];
+    const bind = `if ! _RH_KEY=$(${AGY_REVIEW_BINDING_ENV}="$3" ${label('')}); then /bin/mkdir "$4/failed"; exit 1; fi; ${exportKey}`;
+    return ['/bin/sh', '-c', `${pathSetup}; ${unsetKey}; ${bind}; /bin/mkdir "$4/bound" && shift 4 && exec "$@"`, ...args, binding, startup, ...agent];
   }
   // The owner exception URL is positional, so only checked seat and dispatch values enter the script.
-  return input.ownerException === undefined
-    ? ['/bin/sh', '-c', `${pathSetup}; ${stripInherited}; ${capture}; shift 2 && _rh_exec "$@"`, ...args, ...agent]
-    : ['/bin/sh', '-c', `${pathSetup}; ${stripInherited}; ${capture.replace(label, `${label} --owner-exception "$3"`)}; shift 3 && _rh_exec "$@"`, ...args, input.ownerException, ...agent];
+  const command = input.ownerException === undefined
+    ? `${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('')}) || exit $?; ${exportKey}; shift 2 && exec "$@"`
+    : `${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('--owner-exception "$3"')}) || exit $?; ${exportKey}; shift 3 && exec "$@"`;
+  return ['/bin/sh', '-c', command, ...args, ...(input.ownerException === undefined ? [] : [input.ownerException]), ...agent];
 }
 
 export interface SeatLabelResult {
@@ -165,7 +166,10 @@ function launchMailboxRole(seat: LaunchSeatId): MailboxSeatRole | null {
   return null;
 }
 
-function launchMailboxThread(input: SeatLabelInput): string | null {
+function launchMailboxThread(seat: LaunchSeatId, input: SeatLabelInput): string | null {
+  if (isReviewSeat(seat)) {
+    return input.pr === undefined ? null : `pr:${input.pr}:${seat}`;
+  }
   if (input.issue !== undefined) return `issue:${input.issue}`;
   if (input.pr !== undefined) return `pr:${input.pr}`;
   return null;
@@ -173,19 +177,17 @@ function launchMailboxThread(input: SeatLabelInput): string | null {
 
 function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabelInput, env: NodeJS.ProcessEnv): SeatLabelResult {
   const role = launchMailboxRole(seat);
-  const threadId = launchMailboxThread(input);
+  const threadId = launchMailboxThread(seat, input);
   if (input.repositoryId === undefined || threadId === null || role === null) return { mailboxKey: null, notices: [] };
   let supervisorKey: string;
   try {
     supervisorKey = readFileSync(mailboxServicePaths(env).supervisorKeyPath, 'utf8').trim();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return { mailboxKey: null, notices: ['repo-harness: mailbox service is not running; the seat starts without a mailbox binding.\n'] };
-    }
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { mailboxKey: null, notices: [] };
     return { mailboxKey: null, notices: ['repo-harness: mailbox registration failed: supervisor_key_unreadable; the seat starts without a mailbox binding.\n'] };
   }
   if (supervisorKey === '') {
-    return { mailboxKey: null, notices: ['repo-harness: mailbox service is not running; the seat starts without a mailbox binding.\n'] };
+    return { mailboxKey: null, notices: ['repo-harness: mailbox registration failed: supervisor_key_empty; the seat starts without a mailbox binding.\n'] };
   }
   const response = mailboxClientRequest(env, supervisorKey, {
     op: 'register_assignment',
@@ -210,7 +212,7 @@ function registerLaunchMailboxBinding(seat: LaunchSeatId, input: SeatLabelInput,
 }
 
 /** `seats label`: set the seat labels on the calling hc terminal. The seat argv runs it before the agent starts. */
-export function labelOwnTerminal(seat: string, input: SeatLabelInput, env: NodeJS.ProcessEnv = process.env): SeatLabelResult {
+export function labelOwnTerminal(seat: string, input: SeatLabelInput, env: NodeJS.ProcessEnv = process.env, mailboxBinding = false): SeatLabelResult {
   const id = seatId(seat);
   const labels = seatLabels(id, input);
   if (labels === undefined) throw new SeatsCommandError('repository_id_required', 'seats label needs --repository-id.');
@@ -219,7 +221,7 @@ export function labelOwnTerminal(seat: string, input: SeatLabelInput, env: NodeJ
   const { [AGY_REVIEW_BINDING_ENV]: binding, [AGY_REVIEW_LAUNCH_ENV]: _launchId, ...hcEnv } = env;
   const boundLabels = isReviewSeat(id) && binding !== undefined ? { ...labels, [RH_LABEL.agyReview]: binding } : labels;
   hcLabel(terminal, boundLabels, { env: hcEnv });
-  return registerLaunchMailboxBinding(id, input, env);
+  return mailboxBinding ? registerLaunchMailboxBinding(id, input, env) : { mailboxKey: null, notices: [] };
 }
 
 /** The registry entry of the primary checkout of `cwd` holds the pane prefix; a linked worktree resolves to its primary root. */

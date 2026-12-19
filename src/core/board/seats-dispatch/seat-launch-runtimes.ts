@@ -132,9 +132,9 @@ const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
  * and Claude/Antigravity gateway overrides before assigning the new seat's environment.
  * Only an `agy` launch sets the auto-update switch back, so a `claude`, `codex` or `pi` seat never inherits it.
  */
-export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string, extraUnset: readonly string[] = []): string[] {
+export function seatEnv(assignments: readonly string[], piExtraAgentDirsEnv: string, extraUnset: readonly string[] = [], unsetMailboxKey = true): string[] {
   const unsets = [
-    SEAT_ENV, SEAT_REPOSITORY_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_MODEL_ENV, SEAT_EFFORT_ENV, SEAT_STARTED_AT_ENV,
+    SEAT_ENV, SEAT_REPOSITORY_ENV, ...(unsetMailboxKey ? [SEAT_MAILBOX_KEY_ENV] : []), SEAT_MODEL_ENV, SEAT_EFFORT_ENV, SEAT_STARTED_AT_ENV,
     SEAT_TOOLS_ENV, 'REPO_HARNESS_SEAT_EDIT_SCOPE', SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV,
     piExtraAgentDirsEnv, AGY_DISABLE_AUTO_UPDATE_ENV,
     ...NATIVE_ROUTE_UNSET_ENV,
@@ -158,6 +158,7 @@ export function claudeLaunch(
   extraUnsetEnv?: readonly string[],
   sandboxEnv?: readonly string[],
   startedAtMs?: number,
+  unsetMailboxKey = true,
 ): RuntimeLaunch {
   const on = (group: SeatTool) => config.tools.includes(group);
   // `--tools` cannot name agent types (`Agent(<type>)` there removes the Agent tool), so a fleet keeps the Agent
@@ -202,7 +203,7 @@ export function claudeLaunch(
   ];
   return {
     argv: [
-      ...seatEnv(env, piExtraAgentDirsEnv, extraUnsetEnv),
+      ...seatEnv(env, piExtraAgentDirsEnv, extraUnsetEnv, unsetMailboxKey),
       'claude',
       ...(name === undefined ? [] : ['-n', name]),
       ...(config.model === null ? [] : ['--model', config.model]),
@@ -222,7 +223,7 @@ export function codexLaunch(
   seat: LaunchSeatId,
   config: SeatConfigV1,
   piExtraAgentDirsEnv: string,
-  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[]; readonly reviewCwd?: string } = {},
+  options: { readonly outerSeatbelt?: boolean; readonly sandboxEnv?: readonly string[]; readonly reviewCwd?: string; readonly unsetMailboxKey?: boolean } = {},
 ): RuntimeLaunch {
   const off = OFF_GROUPS(config);
   const writable = config.tools.includes('edit');
@@ -243,7 +244,7 @@ export function codexLaunch(
   const text = brief(seat, config, config.fleet, limits);
   return {
     argv: [
-      ...seatEnv([...seatEditScopeEnv(seat), ...advisorGuardEnv(seat, config), ...reviewSeatEnv(seat), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv),
+      ...seatEnv([...seatEditScopeEnv(seat), ...advisorGuardEnv(seat, config), ...reviewSeatEnv(seat), ...(options.sandboxEnv ?? [])], piExtraAgentDirsEnv, [], options.unsetMailboxKey !== false),
       'codex',
       ...(config.model === null ? [] : ['-m', config.model]),
       ...(config.effort === null ? [] : ['-c', `model_reasoning_effort=${JSON.stringify(config.effort)}`]),
@@ -280,6 +281,7 @@ export function piLaunch(
   subagentsExtension?: string,
   sandboxEnv?: readonly string[],
   startedAtMs?: number,
+  unsetMailboxKey = true,
 ): RuntimeLaunch {
   const review = isReviewSeat(seat);
   const explicitExtensions = usesExplicitPiExtensions(seat);
@@ -316,7 +318,7 @@ export function piLaunch(
     ...(sandboxEnv ?? []),
   ];
   return {
-    argv: [...seatEnv(env, piExtraAgentDirsEnv), 'pi', ...(config.model === null ? [] : ['--provider', config.model.slice(0, slash), '--model', config.model.slice(slash + 1)]),
+    argv: [...seatEnv(env, piExtraAgentDirsEnv, [], unsetMailboxKey), 'pi', ...(config.model === null ? [] : ['--provider', config.model.slice(0, slash), '--model', config.model.slice(slash + 1)]),
       ...(config.effort === null ? [] : ['--thinking', config.effort]),
       ...(excludedTools.length > 0 ? ['--exclude-tools', excludedTools.join(',')] : []),
       ...(explicitExtensions ? [
