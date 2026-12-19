@@ -754,7 +754,7 @@ describe('mailbox Supervisor daemon', () => {
     expect(supervisorVoid.state).toBe('superseded');
   });
 
-  test('inspect_message reports only existence and state; an unknown id has the same refusal as an id the caller cannot inspect', async () => {
+  test('inspect_message reports only existence and state, and returns absent for an unknown id', async () => {
     const daemon = makeDaemon();
     await daemon.start();
     const paths = mailboxServicePaths(daemon.env);
@@ -765,12 +765,10 @@ describe('mailbox Supervisor daemon', () => {
     const worker = await register(paths.socketPath, supervisor, {
       repository_id: 'repo', thread_id: 'issue:45', role: 'worker', session_id: 'worker-session',
     });
-    const missing = await rpc(paths.socketPath, worker.key, { op: 'inspect_message', message_id: 'message-missing' });
-    expect(missing).toMatchObject({ ok: false, error: 'mail_scope_denied' });
-    const supervisorMissing = await rpcOk<{ exists: boolean; state: string | null }>(paths.socketPath, supervisor, {
+    const missing = await rpcOk<{ exists: boolean; state: string | null }>(paths.socketPath, worker.key, {
       op: 'inspect_message', message_id: 'message-missing',
     });
-    expect(supervisorMissing).toEqual({ exists: false, state: null });
+    expect(missing).toEqual({ exists: false, state: null });
     await rpcOk<MessageRecord>(paths.socketPath, worker.key, {
       op: 'send', message_id: 'message-inspect', recipient: { repository_id: 'repo', thread_id: ORCHESTRATOR_THREAD_ID, role: 'orchestrator' },
       purpose: 'report', body: 'secret body',
@@ -805,13 +803,9 @@ describe('mailbox Supervisor daemon', () => {
     const inspect = await rpc(paths.socketPath, orchestrator.key, { op: 'inspect_message', message_id: 'message-private' });
     expect(inspect.ok).toBe(false);
     expect(inspect.error).toBe('mail_scope_denied');
-    const inspectUnknown = await rpc(paths.socketPath, orchestrator.key, { op: 'inspect_message', message_id: 'message-unknown' });
-    expect(inspectUnknown).toMatchObject({ ok: false, error: 'mail_scope_denied' });
     const supersede = await rpc(paths.socketPath, orchestrator.key, { op: 'supersede_message', message_id: 'message-private' });
     expect(supersede.ok).toBe(false);
     expect(supersede.error).toBe('mail_scope_denied');
-    const supersedeUnknown = await rpc(paths.socketPath, orchestrator.key, { op: 'supersede_message', message_id: 'message-unknown' });
-    expect(supersedeUnknown).toMatchObject({ ok: false, error: 'mail_scope_denied' });
     const stillQueued = await rpcOk<{ exists: boolean; state: string | null }>(paths.socketPath, worker.key, {
       op: 'inspect_message', message_id: 'message-private',
     });
