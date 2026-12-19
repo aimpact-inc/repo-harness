@@ -265,6 +265,8 @@ export function discoverLinuxMaskedCredentialFiles(
       entries = readdirSync(dir, { withFileTypes: true });
     } catch (error) {
       if (error instanceof SeatSandboxError) throw error;
+      // Another process can remove a directory during the walk: a worktree in the shared `/tmp`, or a package cache.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw new SeatSandboxError('seat_sandbox_linux_scan_incomplete', `Failed to scan directory ${dir}: ${(error as Error).message}`);
     }
 
