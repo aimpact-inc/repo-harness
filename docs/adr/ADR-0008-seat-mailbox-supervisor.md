@@ -75,6 +75,20 @@ before reading or writing. An absent or revoked binding returns
 returns `mail_scope_denied`. For a receipt on one message, check the stored
 recipient assignment.
 
+A connection proves its binding with a binding key. The Supervisor makes one
+random 256-bit key for each seat binding or Desktop grant, returns it one time
+to the launcher and stores only its SHA-256 digest. The launcher gives the key
+to the seat through the process environment. The key does not go into process
+arguments, logs, messages or GitHub. The client sends the key when it connects,
+and the service finds the binding by the digest. A missing, unknown or revoked
+key returns `mail_caller_unbound`. A change of the binding revokes its key.
+
+The launcher proves its right to manage assignments with a Supervisor key. The
+daemon makes this key at each start and keeps it in a file with mode 0600 in
+the private runtime directory. Both keys prevent a wrong or stale binding. They
+do not stop a hostile process of the same user, which can read that user's
+files.
+
 | Caller | Allowed |
 | --- | --- |
 | Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. |
