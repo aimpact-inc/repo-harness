@@ -96,7 +96,7 @@ export interface StartedMailboxService {
 
 const DAEMON_LOCK_WAIT_MS = 250;
 const UNBOUND_CODE: MailboxServiceErrorCode = 'mail_caller_unbound';
-const WAKE_STATES: readonly MailboxWakeState[] = ['pending', 'sent', 'held', 'unavailable'];
+const WAKE_STATES: readonly (MailboxWakeState | 'closed')[] = ['pending', 'sent', 'held', 'unavailable', 'closed'];
 const ACTION_EVENTS: readonly MailboxActionEvent[] = ['start', 'completed', 'unconfirmed', 'verified_completed', 'verified_not_run'];
 const HOSTS: readonly MailboxHost[] = ['claude', 'codex', 'pi', 'antigravity'];
 const WAKE_MODES: readonly MailboxWakeMode[] = ['native', 'herdr_fallback', 'unavailable'];
@@ -454,10 +454,12 @@ function transitionWake(store: MailboxStore, binding: MailboxCallerBinding, requ
   const state = enumField(request, 'state', WAKE_STATES);
   const wake = store.findWake(wakeId);
   if (wake === null) throw new MailboxServiceError('mail_wake_not_found');
+  if (state === 'closed') return wake.state === 'closed' ? wake : store.setWakeState(wakeId, 'closed');
   if (wake.state === 'closed' || !canTransitionMailboxWake(wake.state, state)) {
     throw new MailboxServiceError('mail_state_transition_refused');
   }
   if (state === 'sent') {
+    if (!store.wakeIsQueued(wake)) throw new MailboxServiceError('mail_state_transition_refused');
     if (!wakeHoldsSlot(store, wake)) throw new MailboxServiceError('mail_slot_not_held');
     if (!assignmentIsCurrent(store, wake.seat)) throw new MailboxServiceError('mail_assignment_not_current');
   }
@@ -481,6 +483,7 @@ function acquireSlot(store: MailboxStore, binding: MailboxCallerBinding, request
   if (wake === null) throw new MailboxServiceError('mail_wake_not_found');
   if (wake.state !== 'pending') throw new MailboxServiceError('mail_wake_not_pending');
   if (!assignmentIsCurrent(store, wake.seat)) throw new MailboxServiceError('mail_assignment_not_current');
+  if (!store.wakeIsQueued(wake)) throw new MailboxServiceError('mail_state_transition_refused');
   const occupied = store.findSlot(wake.seat.assignment_id, wake.seat.session_id);
   const slot = acquireMailboxExecutionSlot(occupied, wake.seat, wakeId);
   if (slot === null) throw new MailboxServiceError('mail_slot_busy');
@@ -525,6 +528,7 @@ function claimWake(store: MailboxStore, binding: MailboxCallerBinding) {
     const current = batch.max_seq > wake.seq || wake.message_id !== batch.message_id
       ? store.setWakeBatch(wake.wake_id, batch.message_id, batch.max_seq)
       : wake;
+    if (!store.wakeIsQueued(current)) continue;
     const slot = store.findSlotByWake(current.wake_id);
     if (slot === null || !canReleaseMailboxExecutionSlot(slot, {
       wake_id: current.wake_id, assignment_id: current.seat.assignment_id, session_id: current.seat.session_id,
@@ -708,7 +712,14 @@ function attachConnection(
           return;
         }
         const key = typeof parsed.key === 'string' ? parsed.key : null;
-        const matched = authenticate(store, supervisorDigest, key);
+        let matched: MailboxCallerBinding | null;
+        try {
+          matched = authenticate(store, supervisorDigest, key);
+        } catch {
+          write({ ok: false, error: 'mail_service_error' });
+          socket.end();
+          return;
+        }
         if (matched === null) {
           rejectUnbound();
           return;

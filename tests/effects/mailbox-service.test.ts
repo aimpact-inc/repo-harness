@@ -110,6 +110,10 @@ class MailboxDaemon {
     return readFileSync(this.paths.supervisorKeyPath, 'utf8').trim();
   }
 
+  pid(): number | null {
+    return this.child?.pid ?? null;
+  }
+
   async start(): Promise<void> {
     if (this.child !== null && this.child.exitCode === null) return;
     const child = spawn(process.execPath, this.argv, { env: this.env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -647,6 +651,47 @@ describe('mailbox Supervisor daemon', () => {
     const reacquired = await rpcOk<SlotRecord>(paths.socketPath, supervisorAfter, { op: 'acquire_slot', wake_id: 'wake-next' });
     expect(reacquired.wake_id).toBe('wake-next');
     expect(reacquired.assignment_id).toBe(orchestrator.assignment.assignment_id);
+
+    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+      op: 'send', message_id: 'message-ack-slot',
+      recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
+      purpose: 'coordinate', body: 'ack after slot',
+    });
+    await rpcOk<WakeRecord>(paths.socketPath, supervisorAfter, {
+      op: 'record_wake', wake_id: 'wake-ack-slot', message_id: 'message-ack-slot',
+    });
+    await rpcOk<SlotRecord>(paths.socketPath, supervisorAfter, { op: 'acquire_slot', wake_id: 'wake-ack-slot' });
+    await rpcOk<MessageRecord>(paths.socketPath, worker.key, { op: 'acknowledge', message_id: 'message-ack-slot' });
+    const refusedSentAfterAck = await rpc(paths.socketPath, supervisorAfter, {
+      op: 'transition_wake', wake_id: 'wake-ack-slot', state: 'sent',
+    });
+    expect(refusedSentAfterAck).toMatchObject({ ok: false, error: 'mail_state_transition_refused' });
+    const closedAfterAck = await rpcOk<WakeRecord>(paths.socketPath, supervisorAfter, {
+      op: 'transition_wake', wake_id: 'wake-ack-slot', state: 'closed',
+    });
+    expect(closedAfterAck.state).toBe('closed');
+
+    await rpcOk<MessageRecord>(paths.socketPath, orchestrator.key, {
+      op: 'send', message_id: 'message-ack-before',
+      recipient: { repository_id: 'repo', thread_id: 'thread', role: 'worker' },
+      purpose: 'coordinate', body: 'ack before wake',
+    });
+    await rpcOk<MessageRecord>(paths.socketPath, worker.key, { op: 'acknowledge', message_id: 'message-ack-before' });
+    await rpcOk<WakeRecord>(paths.socketPath, supervisorAfter, {
+      op: 'record_wake', wake_id: 'wake-ack-before', message_id: 'message-ack-before',
+    });
+    const refusedAcquireAfterAck = await rpc(paths.socketPath, supervisorAfter, {
+      op: 'acquire_slot', wake_id: 'wake-ack-before',
+    });
+    expect(refusedAcquireAfterAck).toMatchObject({ ok: false, error: 'mail_state_transition_refused' });
+    const refusedSentUnslotted = await rpc(paths.socketPath, supervisorAfter, {
+      op: 'transition_wake', wake_id: 'wake-ack-before', state: 'sent',
+    });
+    expect(refusedSentUnslotted).toMatchObject({ ok: false, error: 'mail_state_transition_refused' });
+    const closedBeforeWake = await rpcOk<WakeRecord>(paths.socketPath, supervisorAfter, {
+      op: 'transition_wake', wake_id: 'wake-ack-before', state: 'closed',
+    });
+    expect(closedBeforeWake.state).toBe('closed');
   });
 
   test('supersede_message voids queued and acknowledged mail, keeps processed final, and is idempotent', async () => {
@@ -908,6 +953,7 @@ if (args[0] === 'events') {
       process.exit(1);
     }
     if (cfg.getExit !== undefined) process.exit(cfg.getExit);
+    if (cfg.getDelayMs) { const until = Date.now() + cfg.getDelayMs; while (Date.now() < until) {} }
     const t = cfg.terminal;
     process.stdout.write(JSON.stringify({
       address: t.address ?? 't1', state: t.state === 'exited' ? 'finished' : (t.state ?? 'live'), turn: t.turn ?? 0,
@@ -1418,21 +1464,29 @@ describe('mailbox Supervisor wake dispatcher', () => {
     expect(delivery.wakes.every(wake => wake.state !== 'sent')).toBe(true);
   });
 
-  test('retries a locked database write and shows the last dispatcher error in read_delivery', async () => {
+  test('retries a locked write, refuses locked auth on that socket, and keeps serving old and new connections', async () => {
     const daemon = makeDaemon();
     const fakes = installWakeFakes(daemon);
     writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle') });
     configureWake(daemon, { mailDebounceMs: 200, heldBackupMs: 80, submittedBackupMs: 500 });
     await daemon.start();
+    const pidBefore = daemon.pid();
     const lock = new Database(daemon.paths.databasePath);
     lock.exec('PRAGMA busy_timeout = 100;');
     const claude = { session_id: 'claude-lock', host: 'claude', hc_address: 't1' };
-    const { paths } = await registerWakeSeats(daemon, claude, 'lock-mail');
+    const { paths, worker } = await registerWakeSeats(daemon, claude, 'lock-mail');
+    const oldConnection = await openConnection(paths.socketPath);
+    oldConnection.socket.write(`${JSON.stringify({ op: 'authenticate', key: worker.key })}\n`);
+    expect(await readResponse(oldConnection.lines)).toEqual({ ok: true });
+
     lock.exec('BEGIN EXCLUSIVE');
-    await Bun.sleep(MAILBOX_BUSY_TIMEOUT_MS + 1_000);
+    const lockedConnection = await openConnection(paths.socketPath);
+    lockedConnection.socket.write(`${JSON.stringify({ op: 'authenticate', key: worker.key })}\n`);
+    expect(await readResponse(lockedConnection.lines)).toEqual({ ok: false, error: 'mail_service_error' });
+    await Bun.sleep(MAILBOX_BUSY_TIMEOUT_MS + 500);
     lock.exec('ROLLBACK');
     lock.close();
-    const sent = await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'sent'), 4_000);
+    const sent = await waitForValue(() => wakeSnapshot(daemon).wakes.find(wake => wake.state === 'sent'), 5_000);
     expect(sent).toMatchObject({ message_id: 'lock-mail', submission: 'submitted' });
     expect(countHc(fakes.hcLog, 'send')).toBe(1);
     const delivery = await rpcOk<{ readonly last_dispatcher_error: { readonly code: string; readonly at: string } | null }>(
@@ -1440,6 +1494,18 @@ describe('mailbox Supervisor wake dispatcher', () => {
     );
     expect(delivery.last_dispatcher_error?.code).toBe('SQLITE_BUSY');
     expect(Number.isFinite(Date.parse(delivery.last_dispatcher_error!.at))).toBe(true);
+
+    oldConnection.socket.write(`${JSON.stringify({ id: 1, op: 'list_messages', cursor: 0 })}\n`);
+    expect((await readResponse(oldConnection.lines)).ok).toBe(true);
+    const newConnection = await openConnection(paths.socketPath);
+    newConnection.socket.write(`${JSON.stringify({ op: 'authenticate', key: worker.key })}\n`);
+    expect(await readResponse(newConnection.lines)).toEqual({ ok: true });
+    newConnection.socket.write(`${JSON.stringify({ id: 1, op: 'list_messages', cursor: 0 })}\n`);
+    expect((await readResponse(newConnection.lines)).ok).toBe(true);
+    expect(daemon.pid()).toBe(pidBefore);
+    oldConnection.close();
+    lockedConnection.close();
+    newConnection.close();
   }, 20_000);
 
   test('G releases the lease when the pane exits or is missing but keeps it while hc is unreachable', async () => {
@@ -1582,6 +1648,24 @@ describe('mailbox Supervisor wake dispatcher', () => {
     expect(countHc(fakes.hcLog, 'send')).toBe(1);
     expect(countHc(fakes.hcLog, 'get')).toBeGreaterThan(gets);
   }, 12_000);
+
+  test('closes a pending wake when ACK arrives during the submit check', async () => {
+    const daemon = makeDaemon();
+    const fakes = installWakeFakes(daemon);
+    writeHcConfig(fakes.hcConfig, { terminal: terminalConfig(0, 'idle'), getDelayMs: 300 });
+    configureWake(daemon, { mailDebounceMs: 50 });
+    await daemon.start();
+    const claude = { session_id: 'claude-gap', host: 'claude', hc_address: 't1' };
+    const { paths, worker } = await registerWakeSeats(daemon, claude, 'gap-mail');
+    await waitForValue(() => countHc(fakes.hcLog, 'get') > 0, 3_000);
+    const acked = await rpc(paths.socketPath, worker.key, { op: 'acknowledge', message_id: 'gap-mail' });
+    expect(acked.ok).toBe(true);
+    await waitForValue(() => {
+      const snapshot = wakeSnapshot(daemon);
+      return snapshot.wakes[0]?.state === 'closed' && snapshot.slots.length === 0 ? snapshot : null;
+    }, 3_000);
+    expect(countHc(fakes.hcLog, 'send')).toBe(0);
+  }, 10_000);
 
   test('accepts a restarted sender at the same logical seat address for supersede and inspect', async () => {
     const daemon = makeDaemon();

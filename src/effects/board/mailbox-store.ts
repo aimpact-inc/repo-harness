@@ -477,6 +477,12 @@ export class MailboxStore {
     return rows.map(row => ({ ...targetFromRow(row), message_id: row.message_id, max_seq: row.max_seq }));
   }
 
+  /** The wake represents mail that is still queued; an ACK stops any new wake delivery for it. */
+  wakeIsQueued(wake: MailboxWakeRecord): boolean {
+    const message = this.findMessage(wake.message_id);
+    return message !== null && message.state === 'queued';
+  }
+
   queuedSeatBatch(assignmentId: string): MailboxQueuedBatch | null {
     const row = this.db.query<{ readonly message_id: string | null; readonly max_seq: number | null }, [string, string]>(
       `SELECT (SELECT message_id FROM messages

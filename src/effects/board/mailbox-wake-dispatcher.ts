@@ -283,6 +283,18 @@ export function startMailboxWakeDispatcher(
 
     const seat = await checkSeat(route, target);
     if (closed) return;
+    const latest = store.queuedSeatBatch(current.seat.assignment_id);
+    if (latest === null) {
+      closeWake(store, current);
+      return;
+    }
+    const refreshed = latest.max_seq > current.seq || current.message_id !== latest.message_id
+      ? store.setWakeBatch(current.wake_id, latest.message_id, latest.max_seq)
+      : current;
+    if (!store.wakeIsQueued(refreshed)) {
+      closeWake(store, refreshed);
+      return;
+    }
     if (seat.kind === 'blocked') {
       toHeld(store, current);
       return;
