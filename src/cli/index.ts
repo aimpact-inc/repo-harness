@@ -541,7 +541,7 @@ export function buildProgram(): Command {
   program.addCommand(mcp);
   const mail = buildMailCommand();
   mail.command('mcp')
-    .description('Run the repo-harness mailbox MCP server with the Claude Channel capability')
+    .description('Run the repo-harness mailbox MCP server')
     .action(async () => {
       const { startMailboxMcpStdio } = await import('./mcp/mailbox-stdio');
       await startMailboxMcpStdio(process.env);

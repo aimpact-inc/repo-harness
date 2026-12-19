@@ -54,7 +54,7 @@ export type HookHandlerId =
   | 'question-guard'
   | 'antigravity-seat-tools'
   | 'subagent-context'
-  | 'noop'
+  | 'inbox'
   | 'stop';
 
 export interface Route {
@@ -152,7 +152,7 @@ export const ROUTES: readonly Route[] = Object.freeze([
     event: 'UserPromptSubmit' as const,
     routeId: 'inbox' as const,
     // Preserve the installed tuple and adapter order.
-    handler: 'noop',
+    handler: 'inbox',
     hosts: ['claude', 'codex', 'pi', 'antigravity'] as const,
     docMatcher: 'all prompts (Antigravity: `PreInvocation`)',
     responsibility:

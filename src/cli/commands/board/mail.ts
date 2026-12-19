@@ -6,7 +6,6 @@ import { mailboxClientRequest, type MailboxClientResponse } from '../../../effec
 import { declareCommandEnvironment } from '../../installer/command-environment';
 import { formatMailboxMessage, type MailboxMessageView } from '../../hook/mailbox-format';
 
-
 function parseNonNegativeInteger(value: string): number {
   if (!/^(0|[1-9][0-9]*)$/u.test(value) || !Number.isSafeInteger(Number(value))) {
     throw new InvalidArgumentError('cursor must be a non-negative integer');

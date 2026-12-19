@@ -189,8 +189,8 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
     }),
   },
   // The inbox route stays installed: removing it changes the Codex adapter entry order, which asks for trust again.
-  // Claude/Codex/Pi do no work here; Antigravity PreInvocation delivers any pending soft-watermark Stop advisory once.
-  noop: { id: 'noop', run: runMailboxInbox },
+  // It injects the new mailbox message delta with a cursor and delivers any pending Antigravity soft-watermark Stop advisory once.
+  inbox: { id: 'inbox', run: runMailboxInbox },
   stop: {
     id: 'stop',
     run: (context: HookHandlerContext) => textResult(runStopHandler({
