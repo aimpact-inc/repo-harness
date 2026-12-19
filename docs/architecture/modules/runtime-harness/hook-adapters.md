@@ -1,5 +1,5 @@
 # runtime-harness/hook-adapters 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:4d186ee20ef901192c5ff1936b5eb50202ca58c28296a85c5da5fa9466a45a13" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-runtime-harness-hook-adapters" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:5510ac0b72e55ae51f02b5c0f3e0b0953ee419ed5c40f7837c506814a5b8af50" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.runtime-harness.hook-adapters`(kind `capability`)
 > **Matched Prefixes**:`src/cli/hook/**`、`src/cli/installer/**`、`src/pi/**`、`src/effects/managed-tree.ts`、`src/cli/hook-entry.ts`、`src/effects/loop/**`、`src/effects/segmented-log.ts`、`src/effects/run-summary-retention.ts`、`src/cli/commands/install.ts`、`src/cli/commands/status.ts`、`src/cli/commands/security.ts`
@@ -187,7 +187,7 @@ flowchart LR
 | `component.hook-adapters.contracts` | Hook Contracts | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
 | `component.hook-adapters.edit-guards` | Edit Guard Handlers | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.hook-adapters.hook-root` | Hook Composition Root | `1–2` 個文件 / `100–200` 行 | 未宣告 |
-| `component.hook-adapters.host-config` | Host Config Write Gate | `5–10` 個文件 / `1000–2000` 行 | 未宣告 |
+| `component.hook-adapters.host-config` | Host Config Write Gate | `10–20` 個文件 / `1000–2000` 行 | 未宣告 |
 | `component.hook-adapters.host-config-effects` | Host Config Write Gate (effects) | `10–20` 個文件 / `5000–10000` 行 | 未宣告 |
 | `component.hook-adapters.host-installer` | Host Adapter Installer | `20–50` 個文件 / `5000–10000` 行 | `entrypoint.hook-adapters.managed-entries`、`entrypoint.hook-adapters.pi-extension`、`entrypoint.hook-adapters.skill-projection`、`entrypoint.hook-adapters.install-command`、`entrypoint.hook-adapters.config-command`、`entrypoint.hook-adapters.status-command`、`entrypoint.hook-adapters.security-command`、`entrypoint.hook-adapters.architecture-selection`、`entrypoint.hook-adapters.codex-config-migration`、`entrypoint.hook-adapters.configuration-ownership`、`entrypoint.hook-adapters.global-context`、`entrypoint.hook-adapters.install-profile`、`entrypoint.hook-adapters.install-state-migration`、`entrypoint.hook-adapters.install-state`、`entrypoint.hook-adapters.json-config-migration`、`entrypoint.hook-adapters.pi-package`、`entrypoint.hook-adapters.repository-excludes`、`entrypoint.hook-adapters.selection-lines`、`entrypoint.hook-adapters.installer-shared`、`entrypoint.hook-adapters.skill-sync`、`entrypoint.hook-adapters.antigravity-target`、`entrypoint.hook-adapters.target-registry`、`entrypoint.hook-adapters.uninstall` |
 | `component.hook-adapters.host-installer-effects` | Host Adapter Installer (effects) | `5–10` 個文件 / `500–1000` 行 | 未宣告 |
