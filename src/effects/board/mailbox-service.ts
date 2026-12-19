@@ -59,6 +59,7 @@ import {
 import {
   startMailboxWakeDispatcher,
   type MailboxWakeDispatcher,
+  type MailboxWakeDispatcherOptions,
 } from './mailbox-wake-dispatcher';
 
 export type MailboxServiceErrorCode =
@@ -729,7 +730,14 @@ function attachConnection(
   });
 }
 
-export async function startMailboxService(env: NodeJS.ProcessEnv = process.env): Promise<StartedMailboxService> {
+export interface MailboxServiceOptions {
+  readonly wake?: MailboxWakeDispatcherOptions;
+}
+
+export async function startMailboxService(
+  env: NodeJS.ProcessEnv = process.env,
+  options: MailboxServiceOptions = {},
+): Promise<StartedMailboxService> {
   process.umask(0o077);
   const paths = mailboxServicePaths(env);
   const home = repoHarnessHome(env);
@@ -780,7 +788,10 @@ export async function startMailboxService(env: NodeJS.ProcessEnv = process.env):
     });
     activeServer.on('error', () => {});
     chmodSync(paths.socketPath, 0o600);
-    dispatcher = startMailboxWakeDispatcher(activeStore, { env });
+    dispatcher = startMailboxWakeDispatcher(activeStore, {
+      ...(options.wake ?? {}),
+      env: options.wake?.env ?? env,
+    });
   } catch (error) {
     if (server !== null) {
       await new Promise<void>(resolve => server!.close(() => resolve()));

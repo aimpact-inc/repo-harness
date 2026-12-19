@@ -78,7 +78,7 @@ export async function inspectHerdrSeat(
 }
 
 export interface WakeSeatObservation {
-  readonly turn: number;
+  readonly turn: number | null;
   readonly statusState: string | null;
   readonly matched: boolean;
   readonly live: boolean;
@@ -107,7 +107,10 @@ export async function observeSeatTurn(
   try {
     const terminal = await hcGetAsync(address, { env: options.env, timeoutMs: options.timeoutMs });
     return observeTerminal(seat, address, terminal);
-  } catch {
+  } catch (error) {
+    if (error instanceof HerdrCoreError && error.kind === 'not_found') {
+      return { turn: null, statusState: null, matched: true, live: false };
+    }
     return null;
   }
 }

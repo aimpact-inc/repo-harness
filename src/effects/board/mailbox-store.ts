@@ -70,11 +70,17 @@ export interface MailboxActionRecord {
   readonly state: MailboxActionState;
 }
 
+export interface MailboxDispatcherErrorRecord {
+  readonly code: string;
+  readonly at: string;
+}
+
 export interface MailboxDeliverySnapshot {
   readonly wakes: readonly MailboxWakeRecord[];
   readonly actions: readonly MailboxActionRecord[];
   readonly slots: readonly MailboxExecutionSlot[];
   readonly messages: readonly MailboxMessageRecord[];
+  readonly last_dispatcher_error: MailboxDispatcherErrorRecord | null;
 }
 
 interface AssignmentRow {
@@ -139,6 +145,7 @@ interface SlotRow {
 }
 
 export const MAILBOX_SCHEMA_VERSION = 1;
+export const MAILBOX_BUSY_TIMEOUT_MS = 2_000;
 
 export class MailboxStoreError extends Error {
   readonly code = 'mailbox_database_version_unsupported';
@@ -315,11 +322,12 @@ export interface InsertMessageInput {
 
 export class MailboxStore {
   private readonly db: Database;
+  private dispatcherError: MailboxDispatcherErrorRecord | null = null;
 
   constructor(databasePath: string) {
     this.db = new Database(databasePath);
     try {
-      this.db.exec('PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;');
+      this.db.exec(`PRAGMA busy_timeout = ${MAILBOX_BUSY_TIMEOUT_MS}; PRAGMA journal_mode = DELETE; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;`);
       const version = this.db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version ?? 0;
       const tables = this.db.query<{ count: number }, []>(
         "SELECT count(*) AS count FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
@@ -440,6 +448,14 @@ export class MailboxStore {
        WHERE assignment_id = ? AND session_id = ? AND status = 'active'
        LIMIT 1`,
     ).get(assignmentId, sessionId);
+    return row ? targetFromRow(row) : null;
+  }
+
+  findTargetByAssignmentId(assignmentId: string): MailboxAssignmentTarget | null {
+    const row = this.db.query<AssignmentRow, [string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
+       FROM assignments WHERE assignment_id = ? LIMIT 1`,
+    ).get(assignmentId);
     return row ? targetFromRow(row) : null;
   }
 
@@ -724,6 +740,14 @@ export class MailboxStore {
     ).run(assignmentId, sessionId);
   }
 
+  setDispatcherError(code: string, at: string): void {
+    this.dispatcherError = { code, at };
+  }
+
+  lastDispatcherError(): MailboxDispatcherErrorRecord | null {
+    return this.dispatcherError;
+  }
+
   listAllMessages(): readonly MailboxMessageRecord[] {
     const rows = this.db.query<MessageRow, []>(
       `SELECT seq, message_id, sender_assignment_id, sender_session_id,
@@ -740,6 +764,7 @@ export class MailboxStore {
       actions: this.listActions(),
       slots: this.listSlots(),
       messages: this.listAllMessages(),
+      last_dispatcher_error: this.lastDispatcherError(),
     };
   }
 }

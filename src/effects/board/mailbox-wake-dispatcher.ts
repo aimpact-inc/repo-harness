@@ -38,6 +38,11 @@ export interface MailboxWakeDispatcherOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly adapter?: WakeAdapterOptions;
   readonly now?: () => number;
+  readonly mailDebounceMs?: number;
+  readonly heldBackupMs?: number;
+  readonly submittedBackupMs?: number;
+  readonly streamReconnectBaseMs?: number;
+  readonly streamReconnectCapMs?: number;
 }
 
 export interface MailboxWakeDispatcher {
@@ -125,10 +130,16 @@ export function startMailboxWakeDispatcher(
     ...(options.adapter?.timeoutMs === undefined ? {} : { timeoutMs: options.adapter.timeoutMs }),
   };
   const now = options.now ?? (() => Date.now());
+  const mailDebounceMs = options.mailDebounceMs ?? MAIL_DEBOUNCE_MS;
+  const heldBackupMs = options.heldBackupMs ?? HELD_BACKUP_MS;
+  const submittedBackupMs = options.submittedBackupMs ?? SUBMITTED_BACKUP_MS;
+  const streamReconnectBaseMs = options.streamReconnectBaseMs ?? STREAM_RECONNECT_BASE_MS;
+  const streamReconnectCapMs = options.streamReconnectCapMs ?? STREAM_RECONNECT_CAP_MS;
   let closed = false;
   let checking = false;
   let pendingCheck = false;
   let releasedDuringCheck = false;
+  let checkFailed = false;
   let mailTimer: ReturnType<typeof setTimeout> | null = null;
   let wakeTimer: ReturnType<typeof setTimeout> | null = null;
   let eventTimer: ReturnType<typeof setTimeout> | null = null;
@@ -160,24 +171,38 @@ export function startMailboxWakeDispatcher(
     return { kind: 'ready', baselineTurn: null };
   };
 
-  const ended = (wake: MailboxWakeRecord, observed: WakeSeatObservation): boolean =>
-    wake.turn_base !== null
-    && observed.matched
-    && observed.live
-    && observed.turn > wake.turn_base
-    && !isBusyWorkerStatus(observed.statusState);
+  const dispatcherErrorCode = (error: unknown): string => {
+    if (error !== null && typeof error === 'object') {
+      const code = (error as { code?: unknown }).code;
+      if (typeof code === 'string' && code.length > 0) return code;
+    }
+    if (error instanceof Error && error.name.length > 0) return error.name;
+    return 'mailbox_dispatcher_error';
+  };
+
+  const recordError = (error: unknown): void => {
+    checkFailed = true;
+    store.setDispatcherError(dispatcherErrorCode(error), new Date(now()).toISOString());
+  };
+
+  const ended = (wake: MailboxWakeRecord, observed: WakeSeatObservation): boolean => {
+    if (!observed.matched) return false;
+    if (!observed.live) return true;
+    if (wake.turn_base === null || observed.turn === null) return false;
+    return observed.turn > wake.turn_base && !isBusyWorkerStatus(observed.statusState);
+  };
 
   const confirmSentEnd = async (wake: MailboxWakeRecord, target: MailboxAssignmentTarget): Promise<void> => {
     if (store.findSlotByWake(wake.wake_id) === null) return;
     if (wake.submission !== 'submitted' && wake.submission !== 'submitting' && wake.submission !== 'unknown') return;
-    if (target.hc_address === null || wake.turn_base === null) return;
+    if (target.hc_address === null) return;
     const observed = await observeSeatTurn(wake.seat, target.hc_address, adapter);
     if (closed || observed === null || !ended(wake, observed)) return;
     if (releaseWakeSlot(store, wake)) releasedDuringCheck = true;
   };
 
   const recoverUnknown = async (wake: MailboxWakeRecord, target: MailboxAssignmentTarget): Promise<void> => {
-    if (target.hc_address === null || wake.turn_base === null) return;
+    if (target.hc_address === null) return;
     const observed = await observeSeatTurn(wake.seat, target.hc_address, adapter);
     if (closed || observed === null || !ended(wake, observed)) return;
     if (wake.state === 'pending') transitionWake(store, wake, 'sent');
@@ -187,11 +212,13 @@ export function startMailboxWakeDispatcher(
   const processWake = async (wakeId: string): Promise<void> => {
     let wake = store.findWake(wakeId);
     if (wake === null || wake.state === 'closed') return;
-    const target = store.findActiveTarget(wake.seat.assignment_id, wake.seat.session_id);
-    if (target === null || target.host === null) return;
+    const active = store.findActiveTarget(wake.seat.assignment_id, wake.seat.session_id);
+    if (active !== null && active.host === null) return;
 
     if (wake.state === 'sent') {
-      await confirmSentEnd(wake, target);
+      if (wake.submission !== 'submitted' && wake.submission !== 'submitting' && wake.submission !== 'unknown') return;
+      const stored = active ?? store.findTargetByAssignmentId(wake.seat.assignment_id);
+      if (stored !== null) await confirmSentEnd(wake, stored);
       return;
     }
     if (wake.submission === 'submitting' || wake.submission === 'unknown') {
@@ -199,14 +226,23 @@ export function startMailboxWakeDispatcher(
         store.setWakeSubmission(wake.wake_id, 'unknown');
         wake = store.findWake(wakeId)!;
       }
-      await recoverUnknown(wake, target);
+      const stored = active ?? store.findTargetByAssignmentId(wake.seat.assignment_id);
+      if (stored !== null) await recoverUnknown(wake, stored);
       return;
     }
     if (wake.submission === 'submitted') return;
 
+    if (active === null) {
+      const stored = store.findTargetByAssignmentId(wake.seat.assignment_id);
+      if (stored === null || stored.host === null) return;
+      closeWake(store, wake);
+      return;
+    }
+    const target = active;
+
     const batch = store.queuedSeatBatch(wake.seat.assignment_id);
     if (batch === null) {
-      if (closeWake(store, wake)) releasedDuringCheck = true;
+      closeWake(store, wake);
       return;
     }
     if (batch.max_seq > wake.seq || wake.message_id !== batch.message_id) {
@@ -220,7 +256,7 @@ export function startMailboxWakeDispatcher(
     });
     persistRoute(store, wake, route);
     if (route.mode === 'unavailable') {
-      if (releaseWakeSlot(store, wake)) releasedDuringCheck = true;
+      releaseWakeSlot(store, wake);
       if (wake.state === 'pending' || wake.state === 'held') transitionWake(store, wake, 'unavailable');
       return;
     }
@@ -256,7 +292,7 @@ export function startMailboxWakeDispatcher(
       persistRoute(store, current, route);
       persistUnavailable(store, current, reason);
       if (current.state === 'pending' || current.state === 'held') transitionWake(store, current, 'unavailable');
-      if (releaseWakeSlot(store, current)) releasedDuringCheck = true;
+      releaseWakeSlot(store, current);
       return;
     }
     if (seat.baselineTurn !== null) store.setWakeTurnBase(wakeId, seat.baselineTurn);
@@ -337,6 +373,7 @@ export function startMailboxWakeDispatcher(
 
   const handleStreamItem = (item: HcStreamItem): void => {
     if (closed) return;
+    for (const slot of streams.values()) slot.delay = streamReconnectBaseMs;
     if (item.type === 'snapshot' || item.type === 'missed') {
       applySnapshot(item.terminals);
       return;
@@ -370,7 +407,7 @@ export function startMailboxWakeDispatcher(
     try {
       stream = hcEvents({ [RH_LABEL.repository]: repositoryId }, handleStreamItem, { env });
     } catch {
-      slot.delay = Math.min(STREAM_RECONNECT_CAP_MS, slot.delay * 2);
+      slot.delay = Math.min(streamReconnectCapMs, slot.delay * 2);
       scheduleStreamConnect(repositoryId, slot, slot.delay);
       return;
     }
@@ -379,7 +416,7 @@ export function startMailboxWakeDispatcher(
       if (slot.stream !== stream) return;
       slot.stream = null;
       if (closed) return;
-      slot.delay = Math.min(STREAM_RECONNECT_CAP_MS, slot.delay * 2);
+      slot.delay = Math.min(streamReconnectCapMs, slot.delay * 2);
       scheduleStreamConnect(repositoryId, slot, slot.delay);
     };
     stream.done.then(onDone, onDone);
@@ -391,13 +428,13 @@ export function startMailboxWakeDispatcher(
       const target = store.findActiveTarget(wake.seat.assignment_id, wake.seat.session_id);
       if (target === null || target.hc_address === null) continue;
       if (streams.has(wake.seat.repository_id)) continue;
-      const slot: StreamSlot = { stream: null, reconnectTimer: null, delay: STREAM_RECONNECT_BASE_MS };
+      const slot: StreamSlot = { stream: null, reconnectTimer: null, delay: streamReconnectBaseMs };
       streams.set(wake.seat.repository_id, slot);
       connectStream(wake.seat.repository_id, slot);
     }
   };
 
-  const armNext = (): void => {
+  const armNext = (errorDelayMs?: number): void => {
     if (wakeTimer !== null) {
       clearTimeout(wakeTimer);
       wakeTimer = null;
@@ -405,15 +442,24 @@ export function startMailboxWakeDispatcher(
     if (closed) return;
     const nowMs = now();
     let due = Number.POSITIVE_INFINITY;
-    for (const wake of store.listWakes()) {
-      if (wake.state === 'closed') continue;
-      if (wake.state === 'sent') {
-        if (store.findSlotByWake(wake.wake_id) !== null) due = Math.min(due, nowMs + SUBMITTED_BACKUP_MS);
-        continue;
+    try {
+      for (const wake of store.listWakes()) {
+        if (wake.state === 'closed') continue;
+        if (wake.state === 'sent') {
+          if (store.findSlotByWake(wake.wake_id) !== null) due = Math.min(due, nowMs + submittedBackupMs);
+          continue;
+        }
+        if (wake.state === 'unavailable') due = Math.min(due, nowMs + submittedBackupMs);
+        else if (wake.retry_at !== null) due = Math.min(due, wake.retry_at);
+        else if (wake.submission === 'submitted' || wake.submission === 'submitting' || wake.submission === 'unknown') {
+          due = Math.min(due, nowMs + submittedBackupMs);
+        } else due = Math.min(due, nowMs + heldBackupMs);
       }
-      if (wake.retry_at !== null) due = Math.min(due, wake.retry_at);
-      else due = Math.min(due, nowMs + HELD_BACKUP_MS);
+    } catch (error) {
+      recordError(error);
+      due = Math.min(due, nowMs + (errorDelayMs ?? heldBackupMs));
     }
+    if (errorDelayMs !== undefined) due = Math.min(due, nowMs + errorDelayMs);
     if (!Number.isFinite(due)) return;
     const delay = Math.max(25, due - nowMs);
     wakeTimer = setTimeout(() => {
@@ -431,7 +477,7 @@ export function startMailboxWakeDispatcher(
       syncStreams(wakes);
       for (const wake of wakes) {
         if (closed) return;
-        try { await processWake(wake.wake_id); } catch { /* keep the daemon serving other seats */ }
+        try { await processWake(wake.wake_id); } catch (error) { recordError(error); }
       }
       for (const queued of store.listQueuedSeats()) {
         if (closed) return;
@@ -461,7 +507,7 @@ export function startMailboxWakeDispatcher(
           turn_base: null,
           created_at: new Date(now()).toISOString(),
         });
-        try { await processWake(wake.wake_id); } catch { /* keep the daemon serving other seats */ }
+        try { await processWake(wake.wake_id); } catch (error) { recordError(error); }
       }
       syncStreams(store.listWakes());
       if (!releasedDuringCheck) break;
@@ -475,26 +521,26 @@ export function startMailboxWakeDispatcher(
       return;
     }
     checking = true;
+    checkFailed = false;
     try {
       do {
         pendingCheck = false;
         await executeCheck();
       } while (pendingCheck && !closed);
-    } catch {
-      /* keep the daemon serving even if a check is interrupted by shutdown */
+    } catch (error) {
+      recordError(error);
     } finally {
       checking = false;
-      armNext();
+      armNext(checkFailed ? heldBackupMs : undefined);
     }
   }
 
   const notify = (): void => {
-    if (closed) return;
-    if (mailTimer !== null) clearTimeout(mailTimer);
+    if (closed || mailTimer !== null) return;
     mailTimer = setTimeout(() => {
       mailTimer = null;
       void requestCheck();
-    }, MAIL_DEBOUNCE_MS);
+    }, mailDebounceMs);
     mailTimer.unref?.();
   };
 
