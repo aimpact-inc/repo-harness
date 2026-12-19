@@ -57,58 +57,30 @@ describe('evidence-gc one-release cleanups', () => {
     expect(readdirSync(join(root, '.ai/harness/runs'))).toEqual(['run-20260829T025442-29360-board.json']);
   });
 
-  test('removes retired circuit kinds and keeps the live ones', () => {
+  test('deletes the circuit-breaker state file whatever protocol or kind it holds', () => {
     const root = fixture();
-    writeState(root, {
-      protocol: 2,
-      entries: { guard: entry('g'), repair: entry('r'), 'minimal-change': entry('m'), 'semantic-review': entry('s') },
-      updated_at: '2026-10-01T00:00:00.000Z',
-    });
-
-    const result = gc(root);
-
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.report.circuit_breaker).toEqual({ action: 'removed-retired-kinds', removed_kinds: ['guard', 'minimal-change', 'repair'] });
-    const state = JSON.parse(readFileSync(join(root, STATE), 'utf8'));
-    expect(state).toEqual({
-      protocol: 2,
-      entries: { 'semantic-review': entry('s') },
-      updated_at: '2026-10-01T00:00:00.000Z',
-    });
-    expect(readdirSync(join(root, '.ai/harness/state')).filter((name) => name.includes('.tmp-'))).toEqual([]);
+    for (const state of [
+      { protocol: 2, entries: { 'semantic-review': entry('s') }, updated_at: '2026-10-01T00:00:00.000Z' },
+      { protocol: 2, entries: { guard: entry('g'), mystery: entry('x') }, updated_at: '2026-10-01T00:00:00.000Z' },
+      { protocol: 1, entries: { ['a'.repeat(64)]: { count: 1, token: 't' } }, updated_at: '2026-01-01T00:00:00.000Z' },
+    ]) {
+      writeState(root, state);
+      const result = gc(root);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.report.circuit_breaker).toEqual({ action: 'deleted' });
+      expect(existsSync(join(root, STATE))).toBe(false);
+      expect(readdirSync(join(root, '.ai/harness/state')).filter((name) => name.includes('.lock') || name.includes('.tmp-'))).toEqual([]);
+    }
   });
 
   test('a dry run reports the circuit cleanup and changes nothing', () => {
     const root = fixture();
-    const before = writeState(root, { protocol: 2, entries: { review: entry('v') }, updated_at: '2026-10-01T00:00:00.000Z' });
+    const before = writeState(root, { protocol: 2, entries: { 'semantic-review': entry('s') }, updated_at: '2026-10-01T00:00:00.000Z' });
 
     const result = gc(root, '--dry-run');
 
     expect(result.status, result.stderr).toBe(0);
-    expect(result.report.circuit_breaker).toEqual({ action: 'removed-retired-kinds', removed_kinds: ['review'] });
-    expect(readFileSync(join(root, STATE), 'utf8')).toBe(before);
-  });
-
-  test('deletes a protocol-1 circuit state file', () => {
-    const root = fixture();
-    writeState(root, { protocol: 1, entries: { ['a'.repeat(64)]: { count: 1, token: 't' } }, updated_at: '2026-01-01T00:00:00.000Z' });
-
-    const result = gc(root);
-
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.report.circuit_breaker).toEqual({ action: 'deleted-protocol-1', removed_kinds: [] });
-    expect(existsSync(join(root, STATE))).toBe(false);
-  });
-
-  test('an unknown circuit kind fails the cleanup and leaves the file unchanged', () => {
-    const root = fixture();
-    const before = writeState(root, { protocol: 2, entries: { guard: entry('g'), mystery: entry('x') }, updated_at: '2026-10-01T00:00:00.000Z' });
-
-    const result = gc(root);
-
-    expect(result.status).toBe(1);
-    expect(result.report.circuit_breaker).toBeNull();
-    expect(result.report.errors.join('\n')).toContain('unknown circuit kind: mystery');
+    expect(result.report.circuit_breaker).toEqual({ action: 'deleted' });
     expect(readFileSync(join(root, STATE), 'utf8')).toBe(before);
   });
 
@@ -116,7 +88,7 @@ describe('evidence-gc one-release cleanups', () => {
     const root = fixture();
     const result = gc(root);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.report.circuit_breaker).toEqual({ action: 'none', removed_kinds: [] });
+    expect(result.report.circuit_breaker).toEqual({ action: 'none' });
     expect(existsSync(join(root, STATE))).toBe(false);
   });
 });

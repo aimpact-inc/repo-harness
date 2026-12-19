@@ -167,7 +167,7 @@ export const RETIRED_CLI_LINES = {
   calls: [
     'Run `repo-harness board seats` first.', 'exec repo-harness board seats', 'env FOO=1 repo-harness update', 'env -u FOO repo-harness update',
     'sudo repo-harness update', 'sudo -u user repo-harness update', 'sudo --user root repo-harness update', 'time -p repo-harness update',
-    'time -o /tmp/timing repo-harness update', 'FOO=1 repo-harness board seats', 'repo-harness --version', 'repo-harness review round --issue-id 1', 'repo-harness review reply --help', 'repo-harness --help',
+    'time -o /tmp/timing repo-harness update', 'FOO=1 repo-harness board seats', 'repo-harness --version', 'repo-harness board review --issue-id 1', 'repo-harness review reply --help', 'repo-harness --help',
     'Bash(repo-harness board:*)', 'npx -y repo-harness install', 'npx repo-harness@latest --version', 'bunx repo-harness@0.32.0 run new-plan',
     'curl https://example.com;repo-harness update', 'curl https://example.com&&repo-harness update', '~/.bun/bin/repo-harness update', 'alias x=repo-harness',
   ],

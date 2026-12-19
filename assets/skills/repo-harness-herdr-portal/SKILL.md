@@ -23,7 +23,7 @@ an @mention of `portal-<slug>`.
 - Spawn or reuse, gates, record and error codes: `references/spawn.md`.
 - Find the worker, send work, repair a missing row: `references/messaging.md`.
 - Not for review or acceptance: use `repo-harness-cross-review` or
-  `rh review round --launch app-terminal`.
+  `rh board review`.
 - Already in an hc terminal (`HC_TERMINAL_ID` set): use `hc` and `herdr-app`
   directly ([Herdr Dispatch](https://github.com/aimpact-inc/repo-harness/blob/main/docs/reference-configs/herdr-notify.md#herdr-dispatch)).
 - Not for Codex or any second-model terminal in v2.

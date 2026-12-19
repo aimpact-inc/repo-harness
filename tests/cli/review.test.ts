@@ -5,8 +5,7 @@ import * as fs from 'node:fs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { taskReviewRunner } from '../../src/effects/review-runner/task-review-runner';
-import { buildReviewCommand, pullRequestSelectionFromOptions } from '../../src/cli/commands/review';
+import { buildReviewCommand } from '../../src/cli/commands/review';
 import { renderAcceptanceClaim, renderAcceptanceRecord, validateReviewPublishReceipt } from '../../src/core/review/review-publish';
 import { claimedRows, mediumRuleMet } from '../../src/core/board/acceptance-gate/review-acceptance-predicates';
 import { acceptance, reviewForRule, reviewRecords, secondReview } from '../../src/core/board/acceptance-gate/review-rules';
@@ -37,7 +36,7 @@ function peerGateFixture() {
   const root = tmpWorkspace('peer-gate'), home = join(root, 'home'); roots.push(root);
   const env = { ...process.env, HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness'), BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0' };
   const probe = join(root, 'probe.ts');
-  writeFileSync(probe, String.raw`process.on('exit', () => process.stderr.write('peer-modules:' + JSON.stringify(Object.keys(require.cache).filter(path => /[\\/]src[\\/](?:effects[\\/](?:review-runner[\\/]|terminal[\\/](?:task-session|task-runtime-observation|native-task-session|herdr-notify-install|notify-relay)\.ts)|cli[\\/]commands[\\/](?:herdr|events)-actions\.ts)|[\\/]@botiverse[\\/]oar[\\/]|[\\/]assets[\\/]herdr[\\/]/.test(path))) + '\n'));`);
+  writeFileSync(probe, String.raw`process.on('exit', () => process.stderr.write('peer-modules:' + JSON.stringify(Object.keys(require.cache).filter(path => /[\\/]src[\\/](?:effects[\\/]terminal[\\/](?:herdr-notify-install|notify-relay)\.ts|cli[\\/]commands[\\/](?:herdr|events)-actions\.ts)|[\\/]@botiverse[\\/]oar[\\/]|[\\/]assets[\\/]herdr[\\/]/.test(path))) + '\n'));`);
   const select = (plugins: readonly PluginId[], selection: PluginSelection = plugins) => recordPluginSelection(env, plugins, selection);
   const run = (args: string[]) => {
     const result = spawnSync(process.execPath, ['--preload', probe, join(import.meta.dir, '../../src/cli/index.ts'), ...args],
@@ -45,15 +44,12 @@ function peerGateFixture() {
     const loaded = JSON.parse(/peer-modules:(\[[^\n]*\])/.exec(result.stderr)?.[1] ?? 'null');
     return { ...result, loaded };
   };
-  const selectors = ['--repository-id', 'R', '--issue-id', 'I', '--campaign-id', 'C', '--grant-sha256', hash('grant'), '--policy-sha256', hash('policy'), '--actor', 'U'];
-  return { root, env, select, run, selectors };
+  return { root, env, select, run };
 }
 
 test('peer-runtime guards refuse before loading actions and preserve the recorded selection repair', () => {
   const f = peerGateFixture();
-  const round = ['--reviewer-repo', f.root, '--claim-ref', 'claim', '--claim-revision', hash('claim'), '--verification', 'missing.json'];
   const commands = [
-    ...['round', 'status', 'close', 'cancel'].map(op => ['review', op, ...f.selectors, ...(op === 'round' ? round : [])]),
     ['herdr', 'notify', 'install'], ['herdr', 'notify', 'start'], ['herdr', 'notify', 'uninstall'],
     ['herdr', 'notify', 'relay', '--home', f.root], ['events', 'install'],
   ];
@@ -76,7 +72,7 @@ test('core commands and help load no peer-runtime modules; a selected action loa
     ['status', '--json'], ['doctor', '--json'], ['seats', 'argv', 'worker', '--json'],
     ['review', 'admit', '--request', 'missing.json'], ['review', 'revoke', '--request', 'missing.json'],
     ['review', 'publish', '--pr', '1', '--receipt', 'missing.json', '--seat', 'gatekeeper'],
-    ['review', 'round', '--help'], ['herdr', 'notify', 'install', '--help'], ['events', 'install', '--help'],
+    ['herdr', 'notify', 'install', '--help'], ['events', 'install', '--help'],
   ]) {
     const result = f.run(args);
     expect(result.error).toBeUndefined();
@@ -118,7 +114,7 @@ async function runReview(home: string, args: readonly string[]) {
   const err = spyOn(console, 'error').mockImplementation((value: unknown) => { stderr += `${String(value)}\n`; });
   try {
     process.exitCode = 0;
-    await buildReviewCommand(() => taskReviewRunner).parseAsync([...args], { from: 'user' });
+    await buildReviewCommand().parseAsync([...args], { from: 'user' });
     return { status: Number(process.exitCode ?? 0), stdout, stderr };
   } finally {
     homeSpy.mockRestore(); out.mockRestore(); err.mockRestore(); process.exitCode = exitCode;
@@ -742,47 +738,6 @@ test('head movement between the review and the record stops before the record', 
   expect(fixture.gh.inputs().filter((entry) => entry.input.includes('repo-harness acceptance record'))).toHaveLength(0);
 });
 
-
-test('review round registers one admission repository id and parses the optional PR selection', () => {
-  const command = buildReviewCommand(() => taskReviewRunner);
-  const round = command.commands.find((child) => child.name() === 'round');
-  if (!round) throw new Error('review round is missing');
-  const longs = round.options.map((option) => option.long).filter((value): value is string => value !== undefined);
-  expect(longs.filter((value) => value === '--repository-id')).toHaveLength(1);
-  expect(longs).toEqual(expect.arrayContaining(['--repository', '--pr', '--base']));
-  // Parse the flags without running the action.
-  round.parseOptions(['--repository-id', '1001', '--repository', 'example/repo-harness', '--pr', '42', '--base', 'b'.repeat(40)]);
-  expect(round.opts()).toMatchObject({ repositoryId: '1001', repository: 'example/repo-harness', pr: '42', base: 'b'.repeat(40) });
-});
-
-test('review round refuses the classic --launch herdr value before it reads the admission', async () => {
-  const home = publishHome();
-  const required = ['--repository-id', '1001', '--issue-id', 'I_1', '--campaign-id', 'review', '--grant-sha256', hash('grant'),
-    '--policy-sha256', hash('policy'), '--actor', 'U_owner', '--reviewer-repo', home, '--claim-ref', 'claim', '--claim-revision', hash('claim'),
-    '--verification', 'report.json', '--repo', home];
-  const classic = await runReview(home, ['round', ...required, '--launch', 'herdr', '--herdr-endpoint', join(home, 'endpoint.json')]);
-  expect(classic.status).toBe(1);
-  expect(classic.stderr).toContain('review: review_launch_unsupported');
-  const unaddressed = await runReview(home, ['round', ...required]);
-  expect(unaddressed.status).toBe(1);
-  expect(unaddressed.stderr).toContain('review_launch_addressing_invalid; --herdr-endpoint is required for herdr-app');
-});
-
-test('the optional PR selection is all-or-none and admission identity alone is not a selection', () => {
-  const admission = { repositoryId: '1001' };
-  expect(pullRequestSelectionFromOptions(admission)).toBeUndefined();
-  for (const partial of [
-    { repository: 'example/repo-harness' },
-    { pr: '42' },
-    { base: 'b'.repeat(40) },
-    { repository: 'example/repo-harness', pr: '42' },
-  ]) {
-    expect(() => pullRequestSelectionFromOptions({ ...admission, ...partial }))
-      .toThrow('--repository, --pr and --base must be given together');
-  }
-  expect(pullRequestSelectionFromOptions({ ...admission, repository: 'example/repo-harness', pr: '42', base: 'b'.repeat(40) }))
-    .toEqual({ repository: 'example/repo-harness', provider_repository_id: '1001', pr_number: 42, expected_base_sha: 'b'.repeat(40) });
-});
 
 const seatPacket = (seat = 'gatekeeper', head = PUBLISH_HEAD, round = 1) => `Task: review PR #${PUBLISH_PR} at head ${head} (tier high, round ${round}), as the ${seat} of repo-harness-issue-flow. Review.`;
 const seatLaunchPrompt = (seat?: string, head?: string) => `${seatPacket(seat, head)}\nReview launch: 92f69bad-a7d6-4f41-9e02-7d8825f7dbb0`;

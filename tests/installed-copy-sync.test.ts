@@ -1196,7 +1196,7 @@ describe('installed copy file projection', () => {
       symlinkSync('space and\nnewline.md', join(source, 'references/link.md'));
       put(join(facade, 'SKILL.md'), 'facade\n');
       put(join(facade, 'references/guide.md'), 'guide\n');
-      for (const path of ['dist/hook-entry.js', 'dist/oar-review-host.js']) {
+      for (const path of ['dist/hook-entry.js']) {
         put(join(source, path), `shipped runtime ${path}\n`);
       }
       const residues = ['.ai/harness/state/effective.json', '.ai/harness/security/scan.json',
@@ -1238,7 +1238,7 @@ describe('installed copy file projection', () => {
       for (const path of residues) expect(existsSync(join(tmp, 'codex/repo-harness', path))).toBe(false);
       expect(readFileSync(join(tmp, 'codex/repo-harness/LICENSE'))).toEqual(readFileSync(join(ROOT, 'LICENSE')));
       expect(existsSync(join(tmp, 'codex/repo-harness/references/link.md'))).toBe(true);
-      for (const path of ['dist/hook-entry.js', 'dist/oar-review-host.js']) {
+      for (const path of ['dist/hook-entry.js']) {
         expect(existsSync(join(tmp, 'codex/repo-harness', path))).toBe(true);
       }
       expect(() => installedCopyTreeOptions('canonical-skill', { installedCopyExcludes: [] })).toThrow('includes');

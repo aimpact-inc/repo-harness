@@ -1,6 +1,5 @@
 import { Database } from 'bun:sqlite';
 import {
-  canTransitionMailboxMessage,
   type MailboxActionState,
   type MailboxAssignment,
   type MailboxAssignmentRef,
@@ -253,7 +252,7 @@ export class MailboxStore {
           `SELECT message_id, state FROM messages WHERE recipient_assignment_id = ?`,
         ).all(old.assignment_id);
         for (const message of oldMessages) {
-          if (!canTransitionMailboxMessage(message.state, 'superseded')) continue;
+          if (message.state !== 'queued') continue;
           this.db.query<null, [string]>(
             `UPDATE messages SET state = 'superseded' WHERE message_id = ?`,
           ).run(message.message_id);

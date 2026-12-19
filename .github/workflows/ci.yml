@@ -29,7 +29,6 @@ jobs:
     outputs:
       mode: ${{ steps.select.outputs.mode }}
       sha: ${{ steps.select.outputs.sha }}
-      native_oar: ${{ steps.select.outputs.native_oar }}
       home_isolation: ${{ steps.select.outputs.home_isolation }}
     steps:
       - uses: actions/checkout@v4
@@ -229,67 +228,6 @@ jobs:
             tests/cli/setup-check.test.ts
           "
           run_bun_tests
-
-  native-oar:
-    name: Native OAR acceptance (macOS)
-    needs: selection
-    if: needs.selection.outputs.mode == 'daily' || (needs.selection.outputs.mode == 'affected' && github.event.pull_request.draft != true && needs.selection.outputs.native_oar != 'false')
-    runs-on: macos-15-intel
-    # Slow macos-15-intel hosts take 2.4 to 2.8 times as long for setup
-    # and tests (#3152).
-    # Under the 20-minute (1200 s) budget from #3152, the four files fit in
-    # two balanced legs (#3899): generic-review + generic-review-oar-seam
-    # (slow daily: 331 + 365 + 106 s setup = 802 s) and acceptance-receipt +
-    # herdr-task-lifecycle (slow daily: 549 + 64 + 106 s setup = 719 s; #2983
-    # slow Intel PR was 471 + 70 + 106 = 647 s). One leg would exceed 1200 s
-    # on slow daily hosts (~1415 s).
-    # --timeout 60000 sets the unchanged Bun default of 60 s per case.
-    # A case override in the test file still wins, so a hung case fails at
-    # its own case timeout, not at 60 s.
-    # A leg's failure must not cancel the other legs' evidence (#1296).
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        test:
-          - tests/generic-review.test.ts tests/generic-review-oar-seam.test.ts
-          - tests/acceptance-receipt.test.ts tests/herdr-task-lifecycle.test.ts
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.selection.outputs.sha }}
-          persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.4
-      - name: Install pinned herdr-core runtime
-        uses: ./.github/actions/install-pinned-herdr-core
-      - name: Run native OAR acceptance tests
-        shell: bash
-        env:
-          EXPECTED_SHA: ${{ needs.selection.outputs.sha }}
-          MODE: ${{ needs.selection.outputs.mode }}
-          TEST_FILES: ${{ matrix.test }}
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
-          bun -e 'if (process.platform !== "darwin") process.exit(1)'
-          node -e 'if (process.platform !== "darwin" || process.versions.bun || !process.versions.node.startsWith("24.")) process.exit(1)'
-          test -x /usr/bin/sandbox-exec
-          bun install --frozen-lockfile
-          test ! -e dist/oar-review-host.js
-          bun run build:oar-review-host
-          test -s dist/oar-review-host.js
-          case "$MODE" in
-            affected) set -- -t 'darwin: ' ;;
-            daily) set -- ;;
-            *) echo "Unknown coverage mode: $MODE" >&2; exit 1 ;;
-          esac
-          read -r -a files <<< "$TEST_FILES"
-          bun run test:files "${files[@]}" "$@" --timeout 60000 --max-concurrency 1
 
   verify:
     name: Affected tests (shard ${{ matrix.shard }}/4)
@@ -601,7 +539,7 @@ jobs:
   required:
     name: Required / CI
     if: always() && github.event_name == 'pull_request'
-    needs: [selection, state-boundaries, typecheck, verify, home-isolation, native-oar, architecture-advisory, ledger-enforcement]
+    needs: [selection, state-boundaries, typecheck, verify, home-isolation, architecture-advisory, ledger-enforcement]
     runs-on: ubuntu-latest
     steps:
       - name: Consume the single candidate verification
@@ -614,8 +552,6 @@ jobs:
           VERIFY_RESULT: ${{ needs.verify.result }}
           HOME_ISOLATION_RESULT: ${{ needs.home-isolation.result }}
           HOME_ISOLATION: ${{ needs.selection.outputs.home_isolation }}
-          NATIVE_OAR_RESULT: ${{ needs.native-oar.result }}
-          NATIVE_OAR: ${{ needs.selection.outputs.native_oar }}
           ARCHITECTURE_RESULT: ${{ needs.architecture-advisory.result }}
           LEDGER_RESULT: ${{ needs.ledger-enforcement.result }}
         run: |
@@ -628,6 +564,5 @@ jobs:
             && { [ "$TYPECHECK_RESULT" = success ] || { [ "$COVERAGE_MODE" = documentation ] && [ "$TYPECHECK_RESULT" = skipped ]; }; } \
             && { { [ "$COVERAGE_MODE" = affected ] && [ "$VERIFY_RESULT" = success ]; } || { [ "$COVERAGE_MODE" = documentation ] && [ "$VERIFY_RESULT" = skipped ]; }; } \
             && { [ "$HOME_ISOLATION_RESULT" = success ] || { [ "$HOME_ISOLATION" = false ] && [ "$HOME_ISOLATION_RESULT" = skipped ]; }; } \
-            && { [ "$NATIVE_OAR_RESULT" = success ] || { [ "$NATIVE_OAR" = false ] && [ "$NATIVE_OAR_RESULT" = skipped ]; }; } \
             && { [ "$ARCHITECTURE_RESULT" = success ] || { [ "$COVERAGE_MODE" = documentation ] && [ "$ARCHITECTURE_RESULT" = skipped ]; }; } \
             && [ "$LEDGER_RESULT" = success ]

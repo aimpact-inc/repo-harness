@@ -217,11 +217,10 @@ grant requires a new `review admit` request.
 
 Acceptance receipts and review contexts bind `grant_sha256`. Every protected
 read checks the approval expiry again. An expired approval therefore stops
-verification, review rounds and acceptance for the campaign. A renewal creates a
+verification, review passes and acceptance for the campaign. A renewal creates a
 new grant with a new digest. Receipts, verification reuse and contexts for the
 old grant become stale, and the next review starts a new round. A campaign has
-at most `REVIEW_MAX_ROUNDS` (3) rounds, so a renewal after a PASS can spend the
-last round. The Bot must set `expires_at` in the approval and the parent scope
+at most three rounds, so a renewal after a PASS can spend the last round. The Bot must set `expires_at` in the approval and the parent scope
 to cover the full campaign through merge.
 
 ## Accepted residual risk: no caller authentication

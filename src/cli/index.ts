@@ -504,14 +504,7 @@ export function buildProgram(): Command {
       process.exit(report.summary.fail > 0 ? 1 : 0);
     });
 
-  const loadReviewRunner = async () => (await import('../effects/review-runner/task-review-runner')).taskReviewRunner;
-  const review = buildReviewCommand(loadReviewRunner);
-  for (const name of ['round', 'status', 'close', 'cancel']) {
-    const command = review.commands.find(candidate => candidate.name() === name);
-    if (!command) throw new Error(`review ${name} is not defined`);
-    pluginCommand(command, 'peer-runtime', `review ${name}`);
-  }
-  program.addCommand(review);
+  program.addCommand(buildReviewCommand());
   program.addCommand(buildSetupCommand(CLI_PORTS.doctor));
   program.addCommand(buildUpgradeCommand());
 

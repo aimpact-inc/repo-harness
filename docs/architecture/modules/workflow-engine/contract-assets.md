@@ -1,5 +1,5 @@
 # workflow-engine/contract-assets 架构文档
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-contract-assets" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:17fcca1ec9e78f6bdaa16b67ba26c555292248c094d4d9c80a66ae1ae6caf432" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-contract-assets" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:946f4514540068b7c87e2bc56887503687164b1f757b695f758be894e42e2080" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.contract-assets`(kind `capability`)
 > **Matched Prefixes**:`agents/fleet/**`、`.codex/agents/**`、`scripts/install-agent-fleet.sh`、`assets/workflow-contract.v1.json`、`assets/released-managed-values.v1.json`、`scripts/check-released-managed-values.ts`、`.ai/context/**`、`.archcontext/model/nodes/**`、`scripts/capability-resolver.ts`、`scripts/capability-config.ts`、`scripts/contract-worktree.sh`、`scripts/merge-gate.ts`、`scripts/ship-worktrees.sh`、`assets/templates/**`、`assets/reference-configs/**`、`docs/reference-configs/**`、`assets/AGENTS.md`、`assets/CLAUDE.md`、`.archcontext/**`、`docs/adr/**`、`src/core/capabilities/**`、`assets/project-structures/**`、`assets/plan-map.json`、`assets/versions.json`、`.claude/templates/**`、`scripts/workflow-contract.ts`、`scripts/check-context-map.ts`、`scripts/check-context-files.sh`、`scripts/select-agent-context-blocks.sh`、`scripts/sync-reference-configs.ts`、`scripts/contract-worktree-runtime.ts`、`scripts/cutover-closure.ts`、`scripts/new-spec.sh`、`scripts/summarize-failures.sh`、`scripts/check-deploy-sql-order.sh`
@@ -88,7 +88,6 @@ flowchart LR
 
 入向關係:
 
-- `depends-on` ← `capability.verification.acceptance-review` — Read task role profiles for review endpoints.
 - `depends-on` ← `capability.public-surface.action-commands` — Read the workflow contract during skill version checks.
 - `depends-on` ← `capability.public-surface.adoption` — Read the workflow contract asset for adoption.
 - `reads` ← `component.architecture.model-reader` — Plugin → core: decode the capability registry from the native context and resolve changed paths to capability owners
@@ -100,7 +99,6 @@ flowchart LR
 - `reads` ← `component.inspection-migration.primary` — Read directory and legacy path inventory from the package workflow contract
 - `calls` ← `capability.organization.publication` — Read integration proof through the packaged worktree merge helper
 - `depends-on` ← `capability.runtime-harness.refactor-program` — Type the archctx provider options with the core architecture contract
-- `reads` ← `component.task-agent-host.review-runner` — Plugin → core: read the fleet role profile frontmatter rules and target overrides for the review host
 - `calls` ← `component.workflow-state.primary` — Match changed paths to capability ids through the pure capability registry
 
 組件出向關係:

@@ -3,4 +3,4 @@ id: relation.global-runtime-reconciliation.cli-root.task-agent-host
 kind: calls
 source: component.global-runtime-reconciliation.cli-root
 target: capability.runtime-harness.task-agent-host
-intent: "Load the herdr and events action bodies and the review runner after the peer-runtime selection guards"
+intent: "Load the herdr and events action bodies after the peer-runtime selection gates"

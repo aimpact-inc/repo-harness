@@ -8,6 +8,7 @@ import { seatModelShapeValid, type AgyCatalogModel } from '../../core/board/seat
 import { isRecord } from '../../core/evidence/is-record';
 import { signalProcessGroup } from '../process-group-termination';
 import { resolveWindowsLaunchTarget, resolveWindowsPathCommand } from '../process-windows-launcher.mjs';
+import { withoutSeatMailboxKey } from '../../core/board/seats-dispatch/seat-reset';
 
 export const SEAT_POOL_MEMBER_MS = 15_000;
 const MAX_CATALOG_BYTES = 4 * 1024 * 1024;
@@ -46,10 +47,11 @@ export function runHostProbe(path: string, args: readonly string[], context: Hos
   readonly stdout: string;
   readonly stderr: string;
 }> {
-  const target = launchTarget(path, context.env);
+  const cleanContext = { ...context, env: withoutSeatMailboxKey(context.env) };
+  const target = launchTarget(path, cleanContext.env);
   return new Promise(resolve => {
     execFile(target.command, [...target.args, ...args], {
-      ...context, windowsHide: true, timeout: timeoutMs, killSignal: 'SIGKILL',
+      ...cleanContext, windowsHide: true, timeout: timeoutMs, killSignal: 'SIGKILL',
     }, (error, stdout, stderr) => {
       const status = error === null ? 0 : typeof error.code === 'number' ? error.code : null;
       resolve({ status, stdout, stderr });
@@ -70,9 +72,10 @@ export async function withCatalogChannel<T>(
   deadline: number,
   query: (channel: CatalogChannel) => Promise<T>,
 ): Promise<{ readonly value: T | undefined; readonly closed: boolean }> {
-  const target = launchTarget(path, context.env);
+  const cleanContext = { ...context, env: withoutSeatMailboxKey(context.env) };
+  const target = launchTarget(path, cleanContext.env);
   const child = spawn(target.command, [...target.args, ...args], {
-    ...context, stdio: ['pipe', 'pipe', 'ignore'], detached: true, windowsHide: true,
+    ...cleanContext, stdio: ['pipe', 'pipe', 'ignore'], detached: true, windowsHide: true,
   });
   const interrupted = Promise.withResolvers<never>();
   const stop = () => interrupted.reject(new Error('Host catalog reply unavailable'));

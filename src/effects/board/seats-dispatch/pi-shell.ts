@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { withoutSeatMailboxKey } from '../../../core/board/seats-dispatch/seat-reset';
 
 const PROBE_SCRIPT = [
   'x="$(cat <<\'EOF\'',
@@ -59,7 +60,7 @@ function piShell(env: NodeJS.ProcessEnv, cwd: string, defaultShell: string): str
 export async function assertPiShell(env: NodeJS.ProcessEnv, cwd: string, defaultShell = '/bin/bash'): Promise<void> {
   const shell = piShell(env, cwd, defaultShell);
   const output = await new Promise<string>((resolve, reject) => {
-    execFile(shell, ['-c', PROBE_SCRIPT], { timeout: PROBE_TIMEOUT_MS, encoding: 'utf8' }, (error, stdout) => {
+    execFile(shell, ['-c', PROBE_SCRIPT], { env: withoutSeatMailboxKey(env), timeout: PROBE_TIMEOUT_MS, encoding: 'utf8' }, (error, stdout) => {
       if (error === null || typeof (error as NodeJS.ErrnoException).code === 'number') return resolve(stdout);
       reject(new PiShellError('pi_shell_probe_failed', `The shell probe of ${shell} did not finish: ${error.message}`));
     });

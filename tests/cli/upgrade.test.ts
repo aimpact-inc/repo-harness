@@ -2255,7 +2255,7 @@ function projectionSandbox(run: (opts: { cwd: string; home: string; packageRoot:
       cpSync(join(ROOT, path), join(packageRoot, path), { recursive: true, verbatimSymlinks: true });
     }
     put(join(packageRoot, '.ai/harness/state/effective.json'), '{"revision":1}\n');
-    put(join(packageRoot, 'dist/oar-review-host.js'), 'shipped runtime bundle\n');
+    put(join(packageRoot, 'dist/hook-entry.js'), 'shipped runtime bundle\n');
     put(join(packageRoot, 'dist/unshipped-build.js'), 'build residue\n');
     put(join(packageRoot, 'plans/untracked.md'), 'untracked plan\n');
     run({ ...opts, packageRoot }, join(opts.home, '.codex/skills/repo-harness'));
@@ -2284,7 +2284,7 @@ describe('upgrade copy projection fences', () => {
     expect(runUpgrade({ ...opts, scope: 'global' }).items.some(item => item.path === router)).toBe(false);
   }));
 
-  for (const projected of ['SKILL.md', 'dist/oar-review-host.js']) test(`a projected ${projected} edit during staging aborts and preserves the installed bytes`, () => projectionSandbox((opts, router) => {
+  for (const projected of ['SKILL.md', 'dist/hook-entry.js']) test(`a projected ${projected} edit during staging aborts and preserves the installed bytes`, () => projectionSandbox((opts, router) => {
     const before = tree(router);
     let staged = false;
     const result = runUpgrade({ ...opts, scope: 'global', apply: true }, {
