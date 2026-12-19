@@ -672,8 +672,8 @@ describe('seat settings contract without transport', () => {
             ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-neon-${effort}` })),
             neon,
             { runtime: 'pi', model: 'zai/glm-5.3-flash' }, { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
-            ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
-            { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen' },
+            ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-helium-${effort}` })),
+            { runtime: 'pi', model: 'google-ai-ultra/gemini-helium' },
             ...(id === 'worker' ? [
               { runtime: 'codex' as const, model: 'gpt-6.3-astra', effort: 'medium' },
               { runtime: 'pi' as const, model: 'magpie/codex/gpt-6.3-astra', effort: 'medium' },
@@ -846,8 +846,8 @@ describe('seat settings contract without transport', () => {
           : [{ runtime: 'codex' as const, model: 'gpt-6.2-sol' }, { runtime: 'pi' as const, model: 'magpie/codex/gpt-6.2-sol' }]),
         { runtime: 'claude', model: 'opus' }, { runtime: 'pi', model: 'zai/glm-5.3-flash' },
         { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
-        ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-4-hydrogen-${effort}` })),
-        { runtime: 'pi', model: 'google-ai-ultra/gemini-4-hydrogen' },
+        ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-helium-${effort}` })),
+        { runtime: 'pi', model: 'google-ai-ultra/gemini-helium' },
         ...(id === 'gatekeeper' ? [{ runtime: 'agy' as const, model: 'gemini-4-carbon-high' }] : []),
         ...(id === 'reviewer' ? [{ runtime: 'pi' as const, model: 'magpie/zcode/GLM-5.4' }] : []),
       ] });
@@ -1157,7 +1157,7 @@ describe('seat settings routes', () => {
 
   test('saves agy on orchestrator, advisor, council, all workers (with gh on/off), gatekeeper, and gatekeeper-fallback, and refuses to disable its host while in use', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
-    installAgy(harness.home, [{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-4-hydrogen', efforts: ['high'] }]);
+    installAgy(harness.home, [{ id: 'gemini-4-neon', efforts: ['high'] }, { id: 'gemini-helium', efforts: ['high', 'xhigh'] }]);
     const advisor = { runtime: 'agy', model: 'gemini-4-neon-high', effort: 'high', advisor_model: null, fleet: [], tools: ['edit', 'gh', 'mcp', 'net', 'read', 'shell'] } as const;
     expect((await seats(harness)).ranges.runtimes.find(range => range.id === 'agy')).toMatchObject({ enabled: true, effort: true, fleet: false });
     expect((await seats(harness)).ranges.seats.advisor.tools).toEqual(['read', 'edit', 'shell', 'net', 'mcp', 'gh']);
@@ -1177,8 +1177,8 @@ describe('seat settings routes', () => {
     const orchestrator = { runtime: 'agy', model: 'gemini-4-neon-high', effort: null, advisor_model: null, fleet: [], tools: ['gh', 'mcp', 'net', 'read', 'shell', 'tasks'] } as const;
     const council = { runtime: 'agy', model: 'gemini-4-carbon-high', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
     const workerGhOn = { runtime: 'agy', model: 'gemini-4-neon-high', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'gh', 'net', 'read', 'shell'] } as const;
-    const workerGhOff = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: 'high', advisor_model: null, fleet: [], tools: ['edit', 'net', 'read', 'shell'] } as const;
-    const fallback = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
+    const workerGhOff = { runtime: 'agy', model: 'gemini-helium-xhigh', effort: 'xhigh', advisor_model: null, fleet: [], tools: ['edit', 'net', 'read', 'shell'] } as const;
+    const fallback = { runtime: 'agy', model: 'gemini-helium-xhigh', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
     const gatekeeper = { ...fallback, model: 'gemini-4-neon-xhigh' } as const;
     {
       const { revision, ...section } = (await seats(harness)).config;
@@ -1284,12 +1284,12 @@ describe('seat settings routes', () => {
 
   test('an agy seat effort must be on the catalog menu of its model, and the ranges carry that menu', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
-    installAgy(harness.home, [{ id: 'gemini-4-hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gemini-4-carbon', efforts: 'unavailable' }]);
+    installAgy(harness.home, [{ id: 'gemini-helium', efforts: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gemini-4-carbon', efforts: 'unavailable' }]);
     const read = await seats(harness);
-    expect(read.ranges.agy_models).toContainEqual({ id: 'gemini-4-hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] });
+    expect(read.ranges.agy_models).toContainEqual({ id: 'gemini-helium', efforts: ['low', 'medium', 'high', 'xhigh'] });
     expect(read.ranges.agy_models).toContainEqual({ id: 'gemini-4-carbon', efforts: null });
     const { revision, ...section } = read.config;
-    const advisor = { runtime: 'agy', model: 'gemini-4-hydrogen', effort: 'max', advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
+    const advisor = { runtime: 'agy', model: 'gemini-helium', effort: 'max', advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
     const refused = await post(harness, { expected_revision: revision, seats: { ...section, advisor } }, 'seats');
     expect([refused.status, (await refused.json()).error.code]).toEqual([422, 'seat_effort_invalid']);
     expect(sha256(harness.configPath)).toBe(revision);
@@ -1302,7 +1302,7 @@ describe('seat settings routes', () => {
 
   test('an agy catalog refusal names the seat field and keeps the submitted model out of the body and the audit', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
-    installAgy(harness.home, [{ id: 'gemini-4-hydrogen', efforts: ['high'] }]);
+    installAgy(harness.home, [{ id: 'gemini-helium', efforts: ['high'] }]);
     const token = '0123456789abcdef0123456789abcdef01234567';
     const { revision, ...section } = (await seats(harness)).config;
     const advisor = { runtime: 'agy', model: token, effort: 'high', advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
@@ -1377,7 +1377,7 @@ describe('seat settings routes', () => {
   test('a held agy catalog read leaves the other operator routes answering', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
     const release = join(harness.home, 'release-catalog');
-    installAgy(harness.home, [{ id: 'gemini-4-hydrogen', efforts: ['high'] }], release);
+    installAgy(harness.home, [{ id: 'gemini-helium', efforts: ['high'] }], release);
     const pending = fetch(`${harness.server.url}/api/v1/settings/seats`);
     for (const deadline = Date.now() + 30_000; !existsSync(`${release}.held`);) {
       if (Date.now() > deadline) throw new Error('the catalog read did not start');
@@ -1387,7 +1387,7 @@ describe('seat settings routes', () => {
     writeFileSync(release, '');
     const read = await pending;
     expect(read.status).toBe(200);
-    expect(decodeSeatsSettings(await read.json()).ranges.agy_models).toContainEqual({ id: 'gemini-4-hydrogen', efforts: ['high'] });
+    expect(decodeSeatsSettings(await read.json()).ranges.agy_models).toContainEqual({ id: 'gemini-helium', efforts: ['high'] });
   });
 
   test('a catalog probe forces the auto-updater off and forwards only credential-free session values', async () => {
@@ -1404,7 +1404,7 @@ require('node:fs').appendFileSync(${JSON.stringify(record)}, JSON.stringify({
   routed: ${JSON.stringify(PROBE_ROUTED)}.flatMap(entry => process.env[entry] === undefined ? [] : [[entry, process.env[entry]]]),
   credentials: ${JSON.stringify(PROBE_CREDENTIALS)}.filter(entry => process.env[entry] !== undefined),
 }) + '\\n');
-${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 0o755 });
+${agyCatalogScript([{ id: 'gemini-helium', efforts: ['high'] }])}`, { mode: 0o755 });
       const env = { HOME: dir, PATH: process.env.PATH ?? '', OAR_ANTIGRAVITY_BIN: agy, AGY_CLI_DISABLE_AUTO_UPDATE: 'false', ...shell };
       // The worker thread, the catalog child, and OAR's own installation read each reach the same stub.
       expect((await readAgyCatalogOffThread(env)).kind).toBe('available');
@@ -1482,7 +1482,7 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
   });
 
   test('an unreadable agy catalog keeps a stored agy effort, refuses a changed one and accepts the Default', async () => {
-    const advisor = { runtime: 'agy', model: 'gemini-4-hydrogen', effort: 'high', advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
+    const advisor = { runtime: 'agy', model: 'gemini-helium', effort: 'high', advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] }, seats: { ...DEFAULT_SEATS_CONFIG, advisor } });
     installAgy(harness.home, 'signed_out');
     const read = await seats(harness);
@@ -1512,11 +1512,11 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
 
   test('saves agy on worker-light and on review seats with their role tools', async () => {
     const harness = await startHarness({ agents: { ...PANE_AGENTS, enabled: ['antigravity', ...PANE_AGENTS.enabled] } });
-    const workerHydrogen = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'gh', 'net', 'read', 'shell'] } as const;
-    const fallbackHydrogen = { runtime: 'agy', model: 'gemini-4-hydrogen-high', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
+    const workerHelium = { runtime: 'agy', model: 'gemini-helium-xhigh', effort: null, advisor_model: null, fleet: [], tools: ['edit', 'gh', 'net', 'read', 'shell'] } as const;
+    const fallbackHelium = { runtime: 'agy', model: 'gemini-helium-xhigh', effort: null, advisor_model: null, fleet: [], tools: ['net', 'read', 'shell'] } as const;
     for (const [id, entry] of [
-      ['worker-light', workerHydrogen], ['gatekeeper-fallback', fallbackHydrogen],
-      ['gatekeeper', { ...fallbackHydrogen, model: 'gemini-4-carbon-high' }], ['reviewer', fallbackHydrogen],
+      ['worker-light', workerHelium], ['gatekeeper-fallback', fallbackHelium],
+      ['gatekeeper', { ...fallbackHelium, model: 'gemini-4-carbon-high' }], ['reviewer', fallbackHelium],
     ] as const) {
       const { revision, ...section } = (await seats(harness)).config;
       const response = await post(harness, { expected_revision: revision, seats: { ...section, [id]: entry } }, 'seats');
@@ -1659,10 +1659,10 @@ ${agyCatalogScript([{ id: 'gemini-4-hydrogen', efforts: ['high'] }])}`, { mode: 
     expect(stored.routing.frontend).toEqual(['worker-opus', 'worker-neon']);
   });
 
-  test('GLM 5.4 can be saved on worker-light and the default stays on native agy hydrogen', async () => {
+  test('GLM 5.4 can be saved on worker-light and the default stays on native agy helium', async () => {
     const harness = await startHarness({ agents: ALL_PANE_AGENTS });
     const { config: { revision, ...section }, defaults, ranges } = await seats(harness);
-    expect(defaults['worker-light']?.model).toBe('gemini-4-hydrogen-high');
+    expect(defaults['worker-light']?.model).toBe('gemini-helium-xhigh');
     const glm = { runtime: 'pi', model: 'magpie/zcode/GLM-5.4' } as const;
     expect(ranges.seats['worker-light'].models).toContainEqual(glm);
     const workerLight = { ...section['worker-light']!, ...glm };
