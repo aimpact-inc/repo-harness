@@ -1,10 +1,10 @@
 # A0 seat mailbox capability matrix
 
-Measured on 2026-12-19 and 2026-12-20 on macOS 26.5 arm64 with `rh` 0.43.0 and `hc` 0.1.23. The reach and wake runs used checkout `560214929cc7b4235cba0a7932c798a02f3e5ee0` with the probe added. The Claude and Pi startup observations ran on 2026-12-20. The first run recorded the Claude and agy versions. The reach rerun started neither host. [A0 profile measurement decision](https://github.com/aimpact-inc/repo-harness/issues/4350#issuecomment-7869387365)
+Measured on 2026-12-19 and 2026-12-20 on macOS 26.5 arm64 with `rh` 0.43.0 and `hc` 0.1.23. The original reach and wake runs used checkout `560214929cc7b4235cba0a7932c798a02f3e5ee0` with the probe added. The Claude and Pi startup observations ran on 2026-12-20. The first run recorded the Claude and agy versions. The reach rerun started neither host. [A0 profile measurement decision](https://github.com/aimpact-inc/repo-harness/issues/4350#issuecomment-7869387365)
 
 **Native** means the named check used the real seat path and has run evidence below. For Codex and Pi reach, the client replaced the host command after the generated Seatbelt wrapper and environment arguments. A **profile measurement** runs the client under a worker policy generated directly by the production Seatbelt builder. **Unavailable** means the measured configuration refused the operation. **Open** means A0 still needs a qualifying run. No Herdr fallback was exercised.
 
-| Check | Claude 2.1.353 | Codex 0.177.3 | Pi 1.10.0 | agy 1.6.1 |
+| Check | Claude 2.1.353 | Codex 0.177.3 unless noted | Pi 1.10.0 | agy 1.6.1 |
 |---|---|---|---|---|
 | Native wake in a real seat | **Open.** Default-permission startup stopped at the development Channel confirmation. | **Native.** `codex queue` woke an initialized thread and returned both test acknowledgments. | **Native.** `sendMessage` with `triggerTurn: true` woke the idle seat through the probe extension. Pi recorded a custom-message start. | **Open.** Owner spike used shared mode. The shared server was inactive on 2026-12-20. |
 | Real `rh` seat launch | **Open** for live readiness. The generated `worker-opus` command reached the Channel confirmation, where the probe stopped. | **Native.** The generated `worker` Seatbelt launch ran in owned Herdr terminals. | **Native.** The generated `worker-light` Seatbelt launch ran in owned Herdr terminals with an extra probe extension. | **Open.** The real worker command includes a permission-bypass flag. The probe checked the binary and shared server status. Current quota was unknown. |
@@ -12,7 +12,7 @@ Measured on 2026-12-19 and 2026-12-20 on macOS 26.5 arm64 with `rh` 0.43.0 and `
 | Reach under Linux `bwrap` | **Profile measurement.** Ubuntu 26.04 baseline: `/var/tmp` and TCP `read_once`; mailbox and `/tmp` `ENOENT`. #4382 launcher comparison: mailbox `--tmpfs` then `--bind`; `unix_mailbox`, `/var/tmp` and TCP `read_once`, `/tmp` `ENOENT`. [Linux evidence](seat-mailbox-a0-linux.md). | **Profile measurement.** Ubuntu 26.04 baseline: `/var/tmp` and TCP `read_once`; mailbox and `/tmp` `ENOENT`. #4382 launcher comparison: mailbox `--tmpfs` then `--bind`; `unix_mailbox`, `/var/tmp` and TCP `read_once`, `/tmp` `ENOENT`. [Linux evidence](seat-mailbox-a0-linux.md). | **Profile measurement.** Ubuntu 26.04 baseline: `/var/tmp` and TCP `read_once`; mailbox and `/tmp` `ENOENT`. #4382 launcher comparison: mailbox `--tmpfs` then `--bind`; `unix_mailbox`, `/var/tmp` and TCP `read_once`, `/tmp` `ENOENT`. [Linux evidence](seat-mailbox-a0-linux.md). | **Profile measurement.** Ubuntu 26.04 baseline: `/var/tmp` and TCP `read_once`; mailbox and `/tmp` `ENOENT`. #4382 launcher comparison: mailbox `--tmpfs` then `--bind`; `unix_mailbox`, `/var/tmp` and TCP `read_once`, `/tmp` `ENOENT`. [Linux evidence](seat-mailbox-a0-linux.md). |
 | Reach under Codex `workspace-write` | **Unavailable.** Codex-only mode. | **Unavailable** with `network_access=false`. Both socket operations returned `EPERM` under the standalone Codex sandbox. | **Unavailable.** Codex-only mode. | **Unavailable.** Codex-only mode. |
 | MCP tool isolation | **Open.** The strict MCP worker command named only the inert fixture, which had yet to start at the Channel confirmation. | **Unavailable** on the observed `worker` route. The live `/mcp` view showed servers with tools. The config listed 13 servers, 11 enabled. | **Native** with `--no-mcp`. The `worker-light` probe reached idle with zero MCP tools registered or active. With `builtin:mcp` enabled, the earlier run had registered five. | **Open.** No agy seat startup to observe tools. |
-| Process and sandbox ownership of tools and hooks | **Open.** No tool or hook ran. | **Open** for hook process ownership. The shell payload ran as a direct child of the Codex foreground with the Seatbelt marker. The inbox hook log has no PID. | **Native.** The Bash pre-tool hook and the shell payload were direct children of the Pi foreground. The payload inherited the Seatbelt marker. | **Open.** Shared-server tool and hook PIDs were unobserved. This leaves the condition for the private-server check unresolved. |
+| Process and sandbox ownership of tools and hooks | **Open.** No tool or hook ran. | **Native.** The 0.177.3 shell payload ran as a direct child of the Codex foreground with the Seatbelt marker. On [0.179.0](#codex-01790-process-evidence), timing linked the queued inbox hook to a direct child of Codex. The tool shell reported the marker. Hook permissions remain unmeasured. | **Native.** The Bash pre-tool hook and the shell payload were direct children of the Pi foreground. The payload inherited the Seatbelt marker. | **Open.** Shared-server tool and hook PIDs were unobserved. This leaves the condition for the private-server check unresolved. |
 | Native wake triggers the inbox hook | **Open.** The Channel confirmation stopped startup before a native wake. | **Native.** Both native queue submissions ran `UserPromptSubmit.inbox` and returned exit `0`. | **Native.** The custom-message wakes ran `UserPromptSubmit.inbox` and returned exit `0`. | **Open.** The reach client did not exercise interactive shared mode or an inbox hook. |
 | Busy state during a native wake | **Open.** No Channel turn sampled. | **Native.** `hc get` reported `idle → working → done → working → done`, then `idle` later in the observation window. | **Native.** `hc get` reported `idle → working → done`. `done` releases the Board busy slot. A final literal `idle` was unobserved during the 35-second sample. | **Open.** No `idle → working → idle` trace around `agy --server -i`. |
 | Back-to-back messages start no second run | **Open.** Channel delivery was unmeasured. | **Unavailable** with two independent `codex queue` submissions. Both were accepted in one second and ran as two Herdr turns with separate inbox and Stop hooks. | **Native** at the agent-run level. Two `followUp` messages made one `agent_start`, one settle and one Herdr turn. Pi emitted three model-turn events including tool continuation and the follow-up. | **Open.** Shared-server delivery was unmeasured. |
@@ -109,6 +109,41 @@ The replacement `t79r` printed session ID `01a28eea-f2ba-7162-913c-0c41640e6cc4`
 | 15:26:38.840 | The replacement settled and printed `A0-PI-REPLACED`. Herdr reported `done`, turn 1. |
 
 At cleanup, `hc get` reported all four probe terminals as `finished`. The final Herdr turn counts were Pi 1 and 1, and Codex 3 and 2 including one setup turn in each Codex terminal.
+
+## Codex 0.179.0 process evidence
+
+Both runs on 2026-12-20 used isolated `worker-deep` seats on macOS arm64 with `hc` 0.1.23, installed `rh` 0.43.0, Bun 1.5.0 and `codex-cli` 0.179.0. Each `rh` launch record showed one `/usr/bin/sandbox-exec` wrapper.
+
+### Herdr input
+
+At 12:02:26 UTC, a controlled `hc send` follow-up produced one new direct child of the Codex foreground and one Codex `UserPromptSubmit.inbox` event in the isolated worktree. Herdr reported foreground PID `9470`. The worker confirmed that its shell had the Seatbelt marker.
+
+| UTC | Observation |
+|---|---|
+| 12:02:26.376–26.411 | Direct child `39072` ran `zsh`. |
+| 12:02:26.413–26.469 | The same PID ran the installed Bun executable. |
+| 12:02:26.467–26.468 | The inbox hook started and finished with exit `0` during the Bun sample interval. |
+
+### Native queue input
+
+At 12:06:36 UTC, the observer submitted only `[rh-wake]` once with `codex queue` to the initialized, idle test thread. The observer did not resume the thread. The CLI returned exit `0`. The Codex foreground PID stayed at `45082`.
+
+| UTC | Observation |
+|---|---|
+| 12:06:42.241–42.261 | New direct child `51736` ran `zsh`. |
+| 12:06:42.263–42.304 | The same PID ran the installed Bun executable. |
+| 12:06:42.303 | Exactly one new `UserPromptSubmit.inbox` event matched the native session. It returned exit `0` with `elapsed_ms` of `0.24`. |
+
+Herdr reported `idle` on turn 1 before submission, `working` on turn 1 during the wake and `done` on turn 2 afterward. The worker returned `sandbox_marker_present` from its tool shell.
+
+In both runs, the inbox event fell within the Bun interval of a direct child of Codex. The hook log has no PID, so the parentage finding relies on timing. The wrapper count and the shell marker do not measure the kernel permissions of the hook itself. These host checks establish neither native MCP isolation nor a live Supervisor mail and ACK exchange. Four-host acceptance remains open.
+
+### Repeat on an owned diagnostic seat
+
+1. Use only a `worker-deep` seat you own in an isolated worktree. Keep the installed hooks and host settings unchanged. Record the wrapper count from the `rh` launch record and the Codex foreground PID from Herdr.
+2. Start with an initialized, idle thread. Use `proc_listchildpids` on its Codex foreground PID only. Exclude all existing children. Use `proc_pidpath` to classify only new direct children during the turn.
+3. For the native run, send only `[rh-wake]` once through `codex queue` to that thread without a resume. For the separate Herdr run, send one controlled follow-up through `hc send`.
+4. Check the session match locally. Compare the new inbox event time with the child samples and record the Herdr turn states. Have the worker report only whether `REPO_HARNESS_SEAT_SANDBOX` is present in its shell. Omit session identifiers, keys and user text from the record. Do not collect command arguments, transcripts or process environments.
 
 ## Isolated Pi CLI wake
 
