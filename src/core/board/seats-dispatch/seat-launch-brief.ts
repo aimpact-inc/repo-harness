@@ -16,6 +16,21 @@ const GROUP_TEXT: Readonly<Record<SeatGroup, string>> = {
 export type RoleName = (role: string) => string;
 const roleList = (fleet: readonly string[], name: RoleName) => fleet.map(role => `\`${name(role)}\``).join(', ');
 
+export type SeatReportPurpose = 'report' | 'review_result';
+
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/**
+ * The one mailbox report command for worker and review seats. Bind the trusted
+ * repository id here; without one the command reads the bound seat repository.
+ */
+export function seatReportCommand(purpose: SeatReportPurpose, repositoryId?: string): string {
+  const repository = repositoryId === undefined ? '"$REPO_HARNESS_SEAT_REPOSITORY"' : shellQuote(repositoryId);
+  return `rh mail send --repository-id ${repository} --role orchestrator --purpose ${purpose} --body '<message>'`;
+}
+
 function advisorParagraphs(config: SeatConfigV1, fleet: readonly string[], name: RoleName): string[] {
   const evidence = fleet.length === 0
     ? 'You have no sub-agents. Collect evidence yourself.'
@@ -53,7 +68,7 @@ function advisorParagraphs(config: SeatConfigV1, fleet: readonly string[], name:
   ];
 }
 
-function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], name: RoleName): string[] {
+function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], name: RoleName, repositoryId?: string): string[] {
   if (seat === 'orchestrator') {
     const queue = config.tools.includes('tasks')
       ? [config.runtime === 'agy'
@@ -85,27 +100,30 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
   }
   if (isReviewSeat(seat)) {
     // The coordinator publishes the round with `rh review collect` from the receipt the seat prints (#2838).
+    const pointerRule = config.tools.includes('shell')
+      ? `Keep the review read-only and end with the original RECEIPT-JSON from the review packet as your last line. You may send a short pointer to the orchestrator with shell \`${seatReportCommand('review_result', repositoryId)}\`; it is optional and not a substitute for the verdict. Use \`--role orchestrator\` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the review evidence visible; do not fall back to a pane message.`
+      : 'Keep the review read-only and end with the original RECEIPT-JSON from the review packet as your last line.';
     return [
-      `You are the ${seat} seat. Perform a read-only review of the assigned PR. Do not edit files, commit, push, or write to GitHub. Report the verdict first, then the findings and evidence.`,
+      `You are the ${seat} seat. Perform a read-only review of the assigned PR. Do not edit files, commit, push, or write to GitHub. Report the verdict first, then the findings and evidence. ${pointerRule}`,
       'Stay strictly inside the PR worktree: never run recursive searches (grep -r, rg, find, fd) over /tmp, /private/tmp, $HOME, ~/Library, or sibling worktrees. Run shell commands only when evidence is missing, stale, or failed, or to prove one specific suspected defect; never rerun passing CI checks or write large fuzz suites.',
       fleet.length === 0 ? 'You have no sub-agents.' : `You may call these sub-agents: ${roleList(fleet, name)}. Call no other agent type.`,
     ];
   }
-  const reportRule = config.tools.includes('shell')
+  const workerReport = config.tools.includes('shell')
     ? [
-      'Report completion or a blocker to the orchestrator with shell `hc send` (find the orchestrator terminal with `hc ls` if needed).',
-      ...(config.runtime === 'agy' ? ['Do not call the native `send_message` tool; run `hc send` through `run_command`.'] : []),
+      `Report completion or a blocker to the orchestrator with shell \`${seatReportCommand('report', repositoryId)}\`. Use \`--role orchestrator\` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the report evidence visible; do not fall back to a pane message.`,
+      ...(config.runtime === 'agy' ? ['Do not call the native `send_message` tool; run `rh mail send` through `run_command`.'] : []),
     ].join(' ')
     : 'Report completion or a blocker to the orchestrator.';
   const verifyRule = config.tools.includes('shell')
     ? 'Before push or handoff, run the required local checks once in your own worktree: for code without declared checks, use the project typecheck, build, and affected tests where available; for prose only, check the changed documents. Leave full suites and repository-declared host-sensitive checks to CI unless required locally. Report actual commands, outcomes, and gaps.'
     : 'Report the checks that need a shell to the orchestrator. Never claim unrun checks passed.';
   return [
-    `You are a worker seat. You deliver one issue or PR. ${reportRule}`,
+    `You are a worker seat. You deliver one issue or PR. ${workerReport}`,
     verifyRule,
     fleet.length === 0 ? 'You have no sub-agents.' : `You may call these sub-agents: ${roleList(fleet, name)}. Call no other agent type.`,
     ...(config.runtime === 'codex' ? [
-      'As a Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run `git fetch`, `git commit` or `git push`. In your last message, give the commit subject and body, the PR title and body, and the check results. The orchestrator commits your worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator.',
+      `As a native Codex worker seat in a linked contract worktree, edit files and run checks only. Do not run \`git fetch\`, \`git commit\` or \`git push\`, and do not open a PR. Write the result under \`.repo-harness/\` in this worktree as one local file, bound to this assignment and a file digest. The file holds the commit subject and body draft, the PR title and body draft, the explicit file list, and the check evidence. Report only the relative path and SHA-256 digest through the authenticated assignment-bound report \`${seatReportCommand('report', repositoryId)}\`. The orchestrator verifies the digest and assignment before using the explicit paths, commits the worktree diff with that message and explicit paths only, pushes the branch and opens the PR. It is the head owner of record and pushes each fix round; no other agent pushes to that PR. You remain the content author and answer review threads through the orchestrator. Retain the local result until the orchestrator confirms receipt. Keep this no-git and no-PR boundary with no extra tool or authority.`,
     ] : []),
   ];
 }
@@ -119,14 +137,14 @@ const KEEP_YOURSELF = {
  * `fleet` is the list that the brief names.
  * The council brief already defines its file write rule.
  */
-export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], limits: readonly SeatLimitV1[], name: RoleName = role => role): string {
+export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], limits: readonly SeatLimitV1[], name: RoleName = role => role, repositoryId?: string): string {
   const kept = (Object.keys(KEEP_YOURSELF) as (keyof typeof KEEP_YOURSELF)[]).flatMap((level) => {
     const groups = limits.flatMap(limit => (limit.level === level && limit.subject !== 'fleet' && limit.subject !== 'hook'
       && !((isCouncilSeat(seat) || (seat === 'orchestrator' && config.runtime === 'agy')) && limit.subject === 'edit') ? [GROUP_TEXT[limit.subject]] : []));
     return groups.length === 0 ? [] : [`${KEEP_YOURSELF[level]} ${groups.join(' ')}`];
   });
   return [
-    ...roleParagraphs(seat, config, fleet, name),
+    ...roleParagraphs(seat, config, fleet, name, repositoryId),
     ...(isWorkerSeat(seat) || isCouncilSeat(seat)
       ? ['Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.'] : []),
     ...kept,

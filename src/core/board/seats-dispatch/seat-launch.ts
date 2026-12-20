@@ -192,10 +192,10 @@ export function agySeatLimits(_seat: LaunchSeatId, config: SeatConfigV1): readon
   ];
 }
 
-export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1): string {
+export function agySeatBrief(seat: LaunchSeatId, config: SeatConfigV1, repositoryId?: string): string {
   const limits = agySeatLimits(seat, config);
   return [
-    brief(seat, config, [], limits),
+    brief(seat, config, [], limits, undefined, repositoryId),
     'Never read auth or credential files.',
     ...(seat === 'orchestrator' ? [
       'Write only your own scratch files under /tmp and outside every repository and worktree. Never edit repository files.',
@@ -272,7 +272,7 @@ function agyLaunch(
       ...(config.effort === null ? [] : ['--effort', config.effort]),
       '--settings', settings,
     ],
-    brief: agySeatBrief(seat, config),
+    brief: agySeatBrief(seat, config, repositoryId),
     limits,
   };
 }
@@ -301,6 +301,7 @@ function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, con
     case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.mailboxCliArgv);
     case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV, {
       outerSeatbelt: options.outerSeatbelt, sandboxEnv: options.sandboxEnv, reviewCwd: options.codexReviewCwd, unsetMailboxKey: options.unsetMailboxKey,
+      repositoryId: options.repositoryId,
     });
     case 'pi': return piLaunch(seat, config, options.piRoleDirectory, options.piHookExtension, options.repositoryId, PI_EXTRA_AGENT_DIRS_ENV, piRoleName, options.piProviderExtension, options.piSubagentsExtension, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false);
     case 'agy': {
