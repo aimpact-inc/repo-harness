@@ -14,6 +14,7 @@ import { HOOK_COMMAND_NAME, runHook } from './hook/runtime';
 import type { HookEvent, RouteId } from './hook/route-registry';
 import { parseHookPayload } from './hook/hook-input';
 import { writeAllSync } from '../effects/write-all-sync';
+import { takeSeatMailboxKey } from '../effects/seat-mailbox-key';
 import { PROCESS_GROUP_LAUNCHER_FLAG, runProcessGroupLauncherCli } from '../effects/process-group-launcher';
 import { PROCESS_SUPERVISOR_FLAG, runProcessSupervisorCli } from '../effects/process-supervisor';
 import { readRecordedSelection, registerSelectedArchitecturePorts } from './installer/architecture-selection';
@@ -21,6 +22,8 @@ import { createdPaths } from '../effects/host-config/path-records';
 // The installer registers the install surfaces that a path record may name; without them no record counts as rh-created.
 import './installer/install-profile';
 import { registerInstallLedger } from './hook/safety-hook';
+
+if (import.meta.main) takeSeatMailboxKey(process.env);
 
 const antigravity = process.env.HOOK_HOST === 'antigravity';
 if (antigravity) {

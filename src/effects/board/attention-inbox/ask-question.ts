@@ -36,11 +36,11 @@ import {
   type MailboxMessageState,
   type MailboxWakeState,
 } from '../../../core/board/mailbox';
-import { SEAT_MAILBOX_KEY_ENV } from '../../../core/board/seats-dispatch/seat-reset';
 import { publishFileByRename } from '../../atomic-append';
 import { mailboxClientRequest } from '../mailbox-client';
 import { acquireExclusiveDirectoryLock } from '../../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../../repo-harness-home';
+import { seatMailboxKey } from '../../seat-mailbox-key';
 
 const STORE_FILENAME = 'ask-questions.json';
 const LOCK_FILENAME = 'ask-questions.json.lock';
@@ -744,11 +744,12 @@ function isMessageState(value: unknown): value is MailboxMessageState {
  * Production mailbox port for the A1 client.
  * It uses the worker seat mailbox key from the environment and addresses the orchestrator seat.
  */
-export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.env): AskQuestionMailboxPortV1 {
-  const key = env[SEAT_MAILBOX_KEY_ENV] ?? '';
+export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.env, options: { readonly timeoutMs?: number } = {}): AskQuestionMailboxPortV1 {
+  const key = seatMailboxKey() ?? '';
+  const requestOptions = options.timeoutMs === undefined ? undefined : { timeoutMs: options.timeoutMs };
   const call = (request: Readonly<Record<string, unknown>>): AskMailboxCallResultV1 => {
     if (key === '') return { status: 'explicit_failure', error: 'mail_caller_unbound' };
-    const response = mailboxClientRequest(env, key, request);
+    const response = mailboxClientRequest(env, key, request, requestOptions);
     if (response.ok) {
       const result = isRecord(response.result) ? response.result : {};
       const state = isMessageState(result.state) ? result.state : undefined;
@@ -780,7 +781,7 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
     },
     acknowledgeRequest({ message_id }) {
       if (key === '') return { status: 'explicit_failure', error: 'mail_caller_unbound' };
-      const read = mailboxClientRequest(env, key, { op: 'read', message_id });
+      const read = mailboxClientRequest(env, key, { op: 'read', message_id }, requestOptions);
       if (!read.ok) {
         return read.error === 'mailbox_daemon_unavailable' || read.error === 'mailbox_client_timeout' || read.error === 'mailbox_client_failed'
           ? { status: 'unknown', error: read.error }
@@ -789,7 +790,7 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
       const current = isRecord(read.result) && isMessageState(read.result.state) ? read.result.state : null;
       if (current === null) return { status: 'unknown', error: 'mail_response_invalid' };
       if (current !== 'queued') return { status: 'ok', message_state: current };
-      const response = mailboxClientRequest(env, key, { op: 'acknowledge', message_id });
+      const response = mailboxClientRequest(env, key, { op: 'acknowledge', message_id }, requestOptions);
       if (!response.ok) {
         return response.error === 'mailbox_daemon_unavailable' || response.error === 'mailbox_client_timeout' || response.error === 'mailbox_client_failed'
           ? { status: 'unknown', error: response.error }
@@ -799,7 +800,7 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
     },
     callerThread() {
       if (key === '') return { status: 'explicit_failure', error: 'mail_caller_unbound' };
-      const response = mailboxClientRequest(env, key, { op: 'caller_assignment' });
+      const response = mailboxClientRequest(env, key, { op: 'caller_assignment' }, requestOptions);
       if (!response.ok) {
         return response.error === 'mailbox_daemon_unavailable' || response.error === 'mailbox_client_timeout' || response.error === 'mailbox_client_failed'
           ? { status: 'unknown', error: response.error }
@@ -813,7 +814,7 @@ export function mailboxClientAskQuestionPort(env: NodeJS.ProcessEnv = process.en
     },
     inspect({ message_id }) {
       if (key === '') return { status: 'unknown' };
-      const response = mailboxClientRequest(env, key, { op: 'inspect_message', message_id });
+      const response = mailboxClientRequest(env, key, { op: 'inspect_message', message_id }, requestOptions);
       if (!response.ok) return { status: 'unknown' };
       const result = isRecord(response.result) ? response.result : {};
       if (result.exists === false) return { status: 'absent' };

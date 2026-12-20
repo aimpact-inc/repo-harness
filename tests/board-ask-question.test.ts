@@ -20,7 +20,9 @@ import {
   type QuestionChoiceV1,
 } from '../src/core/board/attention-inbox/ask-question';
 import { ORCHESTRATOR_THREAD_ID, type MailboxMessageState } from '../src/core/board/mailbox';
+import { SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
 import { mailboxServicePaths } from '../src/effects/board/mailbox-paths';
+import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
 import { buildAskCommand } from '../src/cli/commands/board/ask';
 import { buildProgram } from '../src/cli/index';
 import {
@@ -636,7 +638,8 @@ describe('ask question crash recovery', () => {
 
 describe('production mailbox port', () => {
   test('uses the worker mailbox key and refuses to call without one', () => {
-    const port = mailboxClientAskQuestionPort({ ...process.env, REPO_HARNESS_SEAT_MAILBOX_KEY: '' });
+    takeSeatMailboxKey({});
+    const port = mailboxClientAskQuestionPort({ ...process.env });
     const question = baseQuestion();
     const response = port.send({ question, message_id: 'ask:q-base', body: 'body' });
     expect(response.status).toBe('explicit_failure');
@@ -666,6 +669,7 @@ describe('production mailbox port', () => {
       ...daemon.env,
       REPO_HARNESS_SEAT_MAILBOX_KEY: String(worker.key),
     };
+    takeSeatMailboxKey({ ...workerEnv, [SEAT_MAILBOX_KEY_ENV]: String(worker.key) });
     const port = mailboxClientAskQuestionPort(workerEnv);
     const question = openAskQuestion({
       question_id: 'q-real',
@@ -719,6 +723,7 @@ describe('production mailbox port', () => {
       session_id: 'old-worker-session',
     });
     const oldEnv: NodeJS.ProcessEnv = { ...daemon.env, REPO_HARNESS_SEAT_MAILBOX_KEY: String(oldWorker.key) };
+    takeSeatMailboxKey({ ...oldEnv });
     openAskQuestion({
       question_id: 'q-restart',
       boundary: 'ordinary',
@@ -735,7 +740,8 @@ describe('production mailbox port', () => {
       role: 'worker',
       session_id: 'new-worker-session',
     });
-    const newEnv: NodeJS.ProcessEnv = { ...daemon.env, REPO_HARNESS_SEAT_MAILBOX_KEY: String(newWorker.key) };
+    const newEnv: NodeJS.ProcessEnv = { ...daemon.env };
+    takeSeatMailboxKey({ ...newEnv, [SEAT_MAILBOX_KEY_ENV]: String(newWorker.key) });
     const port = mailboxClientAskQuestionPort(newEnv);
     const answered = answerAskQuestionInPane({
       question_id: 'q-restart',

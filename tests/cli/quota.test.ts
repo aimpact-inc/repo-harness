@@ -2307,6 +2307,20 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     expect(lines.slice(4).map(line => line.split(':')[0])).toEqual(['route important_deep', 'route important_fast', 'route simple_deep', 'route simple_fast', 'route frontend', 'explorer', 'gatekeeper', 'gatekeeper-light', 'reviewer', 'advisor']);
   });
 
+  test('rh quota removes the seat mailbox key before spawning host probes', () => {
+    const f = fixture('90-left');
+    const probeKeyLog = join(f.home, 'probe-key.txt');
+    const probeCodex = FAKE_CODEX.replace(
+      "const args = process.argv.slice(2).join(' ');",
+      "const args = process.argv.slice(2).join(' ');\nrequire('node:fs').appendFileSync(process.env.PROBE_KEY_LOG, String(process.env.REPO_HARNESS_SEAT_MAILBOX_KEY ?? ''));",
+    );
+    writeFixtureCommand(f.bin, 'codex', probeCodex);
+    const result = quota(['--json'], { ...f.env, PROBE_KEY_LOG: probeKeyLog, REPO_HARNESS_SEAT_MAILBOX_KEY: 'fake-boundary-key' });
+    expect(result.status, result.stderr).toBe(0);
+    expect(existsSync(probeKeyLog)).toBe(true);
+    expect(readFileSync(probeKeyLog, 'utf8')).toBe('');
+  });
+
   test('the stored all credit mode reports ChatGPT normal above the primary window threshold', () => {
     const f = fixture('primary-exhausted');
     const magpieLog = fixtureMagpie(f.env, JSON.stringify([magpieSubscription(Date.now())]));

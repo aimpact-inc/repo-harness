@@ -177,6 +177,7 @@ setInterval(() => {}, 1000);
     const binding = await writeOfflineTaskAgent(root, { ...spec, role }, undefined, { intentId, terminalId, terminalName, providerPid: pid });
     return { role, root, dir: api.taskSessionDirectory(root, spec.task, role), binding, terminalId, terminalName, pid, intentId };
   };
+  let terminalHostPid = 0;
   try {
     const parent = await parentTerminal(fixture);
     const parentPid = JSON.parse(hc(['get', '--json', parent])).pid as number;
@@ -298,12 +299,61 @@ setInterval(() => {}, 1000);
     }
     expect(live(reusedPid)).toBe(true);
 
+    // A terminal-runtime record belongs to an operator terminal: cancel reports it without signaling.
+    const terminalRole = 'terminal-role';
+    const terminalHostScript = join(fixture, 'terminal-host.mjs');
+    writeFileSync(terminalHostScript, 'setInterval(() => {}, 1000);\n');
+    const terminalCommand = [process.execPath, terminalHostScript];
+    const terminalHost = spawn(terminalCommand[0]!, terminalCommand.slice(1), { stdio: 'ignore' });
+    terminalHostPid = terminalHost.pid ?? 0;
+    if (terminalHostPid === 0) throw new Error('terminal_host_pid_missing');
+    await until(() => live(terminalHostPid));
+    const terminalIntentId = randomUUID();
+    const terminalOwnership = { disposition: 'created' as const, intent_id: terminalIntentId };
+    const terminalDir = api.taskSessionDirectory(fixture, spec.task, terminalRole);
+    api.ensureSessionDirectory(fixture, terminalDir);
+    api.writeSessionArtifact(join(terminalDir, 'intent.json'), {
+      protocol: 2, runtime: 'terminal', repository: taskRepository(fixture), intent_id: terminalIntentId,
+      spec: { ...spec, role: terminalRole }, command: terminalCommand,
+    });
+    const terminalBinding = {
+      protocol: 2, repository_id: taskRepository(fixture).repository_id, execution_root: fixture,
+      runtime: 'terminal', task: spec.task, role: terminalRole, harness_kind: spec.harness_kind, command: terminalCommand,
+      ownership: terminalOwnership,
+      provider: { pid: terminalHostPid, identity: processIdentity(terminalHostPid), ownership: terminalOwnership },
+      max_requests: 1,
+    };
+    api.writeSessionArtifact(join(terminalDir, 'provider-created.json'), terminalBinding);
+    api.writeSessionArtifact(join(terminalDir, 'binding.json'), terminalBinding);
+    expect(await api.cancelTaskAgent(fixture, spec.task, terminalRole)).toEqual({ status: 'cleanup_pending', pids: [terminalHostPid], reason: 'terminal_host_alive' });
+    expect(live(terminalHostPid)).toBe(true);
+
     // cleanupTaskWorktree on a linked checkout: dry run reports the open role, the real run closes it.
     const checkout = join(fixture, 'linked-closeout');
     run('git', ['worktree', 'add', '-qb', 'codex/linked-closeout', checkout], fixture, env);
     const linked = await startAgent('linked-role', checkout);
     expect(await api.cleanupTaskWorktree(fixture, checkout, true)).toEqual({ status: 'cleanup_pending', reason: 'active_roles', pids: [linked.pid] });
     expect(live(linked.pid)).toBe(true);
+    const linkedOutbox = api.requestOutbox(linked.binding, linked.dir);
+    mkdirSync(linkedOutbox, { recursive: true });
+    api.writeSessionArtifact(join(linked.dir, 'request-1.json'), {
+      protocol: 2 as const, task: spec.task, role: 'linked-role', round: 1, request_id: randomUUID(),
+      context_ref: join(linkedOutbox, 'context-1.txt'), source_ref: 'fixture-source', context_sha256: `sha256:${'2'.repeat(64)}`,
+      result_ref: join(linkedOutbox, 'result-1.json'), result_contract: { required_fields: ['value'], atomic_write: 'temp_rename' as const },
+    });
+    copyHelpers(fixture);
+    mkdirSync(join(fixture, '.ai/harness/worktrees'), { recursive: true });
+    writeFileSync(join(fixture, '.ai/harness/worktrees/linked-closeout.json'), `${JSON.stringify({ slug: 'linked-closeout', branch: 'codex/linked-closeout' })}\n`);
+    const { writeControlledWorktreeProcessesConfig } = await import('./helpers/controlled-worktree-processes');
+    writeControlledWorktreeProcessesConfig(fixture);
+    const contractHelper = join(fixture, 'scripts/contract-worktree.sh');
+    const helperEnv = { ...env, REPO_HARNESS_TARGET_REPO_ROOT: fixture };
+    const blocked = spawnSync('bash', [contractHelper, 'cleanup', '--slug', 'linked-closeout'], { cwd: fixture, env: helperEnv, encoding: 'utf8', timeout: 15000 });
+    expect(blocked.status).toBe(1);
+    expect(blocked.stderr + blocked.stdout).toContain('pending_request');
+    expect(existsSync(checkout)).toBe(true);
+    expect(live(linked.pid)).toBe(true);
+    rmSync(join(linked.dir, 'request-1.json'));
     expect(await api.cleanupTaskWorktree(fixture, checkout)).toEqual({ status: 'closed', pids: [] });
     expect([live(linked.pid), gone(linked.terminalId)]).toEqual([false, true]);
   } finally {
@@ -314,6 +364,7 @@ setInterval(() => {}, 1000);
       const childPid = existsSync(childFile) ? Number(readFileSync(childFile, 'utf8')) : 0;
       if (childPid > 0) { try { process.kill(childPid, 'SIGKILL'); } catch { /* Already absent. */ } }
     }
+    if (terminalHostPid > 0) { try { process.kill(terminalHostPid, 'SIGKILL'); } catch { /* Already absent. */ } }
   }
 }), 60_000);
 

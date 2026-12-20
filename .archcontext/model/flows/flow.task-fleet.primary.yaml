@@ -1,0 +1,65 @@
+schemaVersion: "archcontext.flow/v1"
+id: "flow.task-fleet.primary"
+capabilityId: "capability.organization.task-fleet"
+name: "Register or prune repository registry rows"
+applicability: "required"
+participants:
+  - id: "command"
+    nodeId: "component.task-fleet.primary"
+  - id: "registry"
+    nodeId: "component.execution-primitives.repository-registry"
+steps:
+  - id: "register-checkouts"
+    from: "command"
+    to: "registry"
+    label: "Register each explicit primary checkout by its derived repository id"
+    evidence:
+      entrypointId: "entrypoint.task-fleet.command"
+      sourceSymbol: "buildFleetCommand"
+      sinkId: "sink.task-fleet.register"
+outcomes:
+  - id: "success"
+    kind: "success"
+    label: "The registry lists the accepted repository rows and refuses rejected paths"
+    steps:
+      - id: "write-rows"
+        from: "command"
+        to: "registry"
+        label: "Write accepted repository rows under the registry mutation lock"
+        evidence:
+          entrypointId: "entrypoint.task-fleet.command"
+          sourceSymbol: "buildFleetCommand"
+          sinkId: "sink.task-fleet.register"
+    terminal:
+      participant: "registry"
+      label: "Leave rejected paths and repository directories unchanged"
+  - id: "prune"
+    kind: "success"
+    label: "An explicit prune or remove request changes the named registry rows only"
+    steps:
+      - id: "prune-rows"
+        from: "command"
+        to: "registry"
+        label: "Apply the previewed prune or remove under its exact expected revision"
+        evidence:
+          entrypointId: "entrypoint.task-fleet.command"
+          sourceSymbol: "buildFleetCommand"
+          sinkId: "sink.task-fleet.prune"
+    terminal:
+      participant: "registry"
+      label: "Keep registered repository directories and unlisted rows unchanged"
+  - id: "refused"
+    kind: "error"
+    label: "A path, repository id or expected revision is invalid"
+    steps:
+      - id: "refuse-change"
+        from: "command"
+        to: "registry"
+        label: "Refuse the request before any registry row is written"
+        evidence:
+          entrypointId: "entrypoint.task-fleet.command"
+          sourceSymbol: "buildFleetCommand"
+          sinkId: "sink.task-fleet.register"
+    terminal:
+      participant: "command"
+      label: "Return a typed refusal without changing registry rows"

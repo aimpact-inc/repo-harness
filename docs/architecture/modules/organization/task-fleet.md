@@ -103,19 +103,14 @@ sequenceDiagram
 
 ## 3. P3: Retained fleet observations
 
-- Task messages remain immutable communication records. Per-recipient delivery receipts do not change a provider claim or PR state.
-- Admitted messages name the admission digest and the exact claim reference and revision. The manual inbox path checks that recipient before delivery or acknowledgement.
-- Message bodies remain untrusted data. The UserPromptSubmit inbox adapter injects only mailbox metadata lines and never message bodies.
-- Inbox layout migration retains canonical recipient keys and checks record bytes. It refuses retired reply records and deletes nothing. The operator reader performs no migration.
+- The fleet command group registers explicit primary checkouts by their derived repository id and previews, prunes or removes repository registry rows. It scans no directory and changes no provider issue, PR, claim or lease state.
+- Registry rows live in the account-level `registered-repos.json`. The registry effects own their lock, normalization and exact expected revision checks; a rejected path or removed row leaves repository directories untouched.
 - Global fleet offers and acquire, Engineer steer APIs and WorkEnvelope issuance are retired. `rh board` (capability `organization.board`) is the one board read model (#1507).
 - A provider issue or PR owns current task identity, claim, status and dependency. A local board, Sprint row or lease record is a bounded observation. It cannot grant admission, transfer a claim or complete an issue.
-- Protected admission binds an approved goal and scope to an exact execution session and claim. A matching actor name grants no admission.
-- Admitted inbox delivery binds the admission SHA and the exact claim reference and revision. Owner preparation reserves a bounded pre-prompt companion without marking messages delivered. The host consumer checks native/request attribution, local approval and expiry before it reads the companion. Only exact input-scoped accepted OAR proof lets the owner commit delivery receipts. Missing or unknown acceptance leaves delivery pending; recovery repeats the ledger commit without resending the prompt. Native host attribution grants no admission.
-- The task mutex stays at `<git-common-dir>/repo-harness/coordination/v1/locks/tasks/<64hex>.lock`. Moving its implementation out of the retired lease reader created no new lock namespace.
-- Worktree safety keeps exact worktree identity and merge-proof checks. Dirty, locked, marked or unknown worktrees stay protected. `ship-worktrees` journals operation progress, not task authority. PR readiness reobserves canonical provider identity, expected head/base, checks, reviews and threads before it reports readiness. Historical Sprint documents, owner bytes and message codecs remain for explicit history reads; they cannot replace current approval or provider evidence.
+- Worktree safety keeps exact worktree identity and merge-proof checks. Dirty, locked, marked or unknown worktrees stay protected. `ship-worktrees` journals operation progress, not task authority.
+- The Task Inbox, its stored task messages, the `rh fleet message` and `rh fleet inbox` subcommands, the operator task message route and the Desktop inbox and follow-up sections are removed (#4359). Historical user files remain untouched; no reader or writer remains.
 - Shared neutral source directories reuse implementations. They do not create another task state store.
-- The task inbox validates claims with `src/core/messages/task-message-claim.ts`.
-  The publication feedback store is outside the task message path.
+- The publication feedback store is outside the fleet registry path.
 
 ## 4. 歷史決策記錄(append-only)
 
@@ -130,6 +125,11 @@ sequenceDiagram
 - P1：[src/core/fleet/board.ts](https://github.com/Ancienttwo/repo-harness/blob/a525f8716ecbda4dd1f0426ca0b2047a768ced58/src/core/fleet/board.ts) 与 [src/effects/fleet/board.ts](https://github.com/Ancienttwo/repo-harness/blob/a525f8716ecbda4dd1f0426ca0b2047a768ced58/src/effects/fleet/board.ts) 是旧 fleet 看板子命令（`board`、`watch`）的读模型。PR #1541 合并后，operator 不再导入它们。`summarizeTaskInboxForFleet` 与 `projectFleetFeedback` 只有这个看板读取。
 - P2：两个文件、fleet 的 `board`、`watch`、`ready` 子命令和两个只给看板用的 helper 一起删除。两个只装看板文件的 layer component（`primary-core`、`primary-effects`）和 operator → task-fleet 的两条关系也删除，因为 operator 已没有对应的 import。
 - P3：`rh board`（`capability.organization.board`）是唯一的看板读模型。task-fleet 保留 task inbox、`fleet register` 与 `fleet prune`。
+
+### 2026-12-20 Task Inbox and task execution readers retired (#4359)
+
+- Removed `rh fleet message` and `rh fleet inbox`, the Task Inbox store and layout migration, the task message core codecs and claim primitives, the operator task message route and the Desktop task inbox and follow-up sections. Task-fleet now keeps only repository registry registration, pruning and removal.
+- Removed the per-task lock primitive and its retention projection because no live inbox or feedback writer used it. Historical Task Inbox files on disk are untouched.
 
 ## Optimization Backlog
 

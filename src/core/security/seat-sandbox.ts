@@ -618,7 +618,6 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     '(regex #"^/dev/ttys[0-9]+$")',
     ...profile.writableDirs.map(dir => `(subpath ${sbplString(dir)})`),
     ...seatbeltWritableFilePredicates(profile),
-    ...profile.runtimeSocketPaths.map(sock => `(literal ${sbplString(sock)})`),
   ];
 
   const denyWritePredicates: string[] = [
@@ -652,7 +651,6 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     '(regex #"/\\.[Ee][Nn][Vv]\\.[Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee]$")',
     '(regex #"/\\.[Ss][Ss][Hh]/[Ii][Dd]_[^/]+\\.[Pp][Uu][Bb]$")',
     ...profile.allowedAuthFiles.map(file => `(literal ${sbplString(file)})`),
-    ...profile.runtimeSocketPaths.map(sock => `(literal ${sbplString(sock)})`),
     ...(profile.piCredentials === undefined ? [] : [`(literal ${sbplString(`${profile.piCredentials.bearerDirectory}/${PI_SEAT_BEARER_FILE}`)})`]),
   ];
 
@@ -772,12 +770,14 @@ export function buildBwrapArgv(
     }
   }
 
-  for (const hiddenDir of profile.hiddenOverlayDirs) {
+  // After every bind, so that a REPO_HARNESS_HOME inside a writable root does not expose the mailbox key or database.
+  const hiddenDirs = [...profile.hiddenOverlayDirs, profile.mailboxDirectory];
+  for (const hiddenDir of hiddenDirs) {
     args.push('--tmpfs', hiddenDir);
   }
   for (const sock of profile.runtimeSocketPaths) {
     const coveredByWritable = topWritableDirs.some(dir => isUnderOrEqual(sock, dir));
-    const shadowedByHidden = profile.hiddenOverlayDirs.some(dir => isUnderOrEqual(sock, dir));
+    const shadowedByHidden = hiddenDirs.some(dir => isUnderOrEqual(sock, dir));
     if (!coveredByWritable || shadowedByHidden) {
       args.push('--bind', sock, sock);
     }

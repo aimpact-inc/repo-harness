@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../core/board/mailbox';
-import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../effects/board/mailbox-client';
+import { seatMailboxKey } from '../../effects/seat-mailbox-key';
 import { repoHarnessPackageVersion } from './version';
 
 export interface MailboxMcpOptions {
@@ -59,9 +59,8 @@ const TOOLS = [
   },
 ] as const;
 
-function keyOf(env: NodeJS.ProcessEnv): string {
-  const key = env[SEAT_MAILBOX_KEY_ENV];
-  return typeof key === 'string' ? key : '';
+function keyOf(): string {
+  return seatMailboxKey() ?? '';
 }
 
 function stringArg(args: Record<string, unknown>, name: string): string | null {
@@ -70,7 +69,7 @@ function stringArg(args: Record<string, unknown>, name: string): string | null {
 }
 
 function callService(env: NodeJS.ProcessEnv, request: Readonly<Record<string, unknown>>): MailboxClientResponse {
-  return mailboxClientRequest(env, keyOf(env), request);
+  return mailboxClientRequest(env, keyOf(), request);
 }
 
 function toolResult(response: MailboxClientResponse): ToolResult {

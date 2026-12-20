@@ -1,4 +1,3 @@
-import { bindTaskRuntimeFixture } from './helpers/engineer-runtime-fixture';
 import { describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'child_process';
 import {
@@ -21,8 +20,6 @@ import { ANTIGRAVITY_SEAT_TOOL_DENIAL, ANTIGRAVITY_SEND_MESSAGE_DENIAL } from '.
 import { ANTIGRAVITY_GUARD_DENIAL, HOST_ADAPTERS } from '../src/cli/hook/host-adapter';
 import { runHook } from '../src/cli/hook/runtime';
 import { agySeatBrief } from '../src/core/board/seats-dispatch/seat-launch';
-import { buildTaskMessageEvent } from '../src/core/fleet/admitted-task-message';
-import { sendTaskMessage } from '../src/effects/fleet/task-inbox';
 
 const RUNTIME_MODULE = join(import.meta.dir, '../src/cli/hook/runtime.ts');
 const GUARD_MODULE = join(import.meta.dir, '../src/cli/hook/mutation-guard.ts');
@@ -656,26 +653,16 @@ process.exit(child.status ?? 1);
     } finally { rmSync(root, { recursive: true, force: true }); }
   }, 60_000);
 
-  test('Codex UserPromptSubmit.inbox stays installed and does not deliver admitted messages without an explicit session source', async () => {
+  test('Codex UserPromptSubmit.inbox stays installed and renders nothing without an explicit session source', () => {
     const root = owedFixture();
-    const authorityHome = realpathSync(mkdtempSync(join(tmpdir(), 'hook-inbox-authority-')));
     try {
-      const bound = await bindTaskRuntimeFixture(realpathSync(root), { authorityHome });
-      const admitted = bound.admission;
-      sendTaskMessage({ repo_root: root, source: bound.source,
-        event: buildTaskMessageEvent({ message_id: '66666666-6666-4666-8666-666666666666', task_id: bound.source.session.task,
-          task_identity: { repository_id: admitted.identity.repository_id, issue_id: admitted.identity.issue_id, campaign_id: admitted.identity.campaign_id },
-          admission_sha256: admitted.approval.admission_sha256, scope: 'claim', target_claim: admitted.identity.claim,
-          sender_kind: 'operator', sender_id: 'inbox-test', sender_trust: 'local_operator', audience: 'owner',
-          body: 'peer body for the owner', created_at: '2026-10-13T01:00:00.000Z', in_reply_to: null }) });
-
       const inbox = host(root, 'codex', 'UserPromptSubmit', 'inbox', { prompt: 'continue' });
       expect(inbox.status).toBe(0);
       expect(inbox.stdout).toBe('');
       expect(host(root, 'codex', 'UserPromptSubmit', 'inbox', { prompt: 'continue' }).stdout).toBe('');
       expect(host(root, 'claude', 'UserPromptSubmit', 'inbox', { prompt: 'continue' }).stdout).toBe('');
       expect(inbox.stderr).toBe('');
-    } finally { rmSync(root, { recursive: true, force: true }); rmSync(authorityHome, { recursive: true, force: true }); }
+    } finally { rmSync(root, { recursive: true, force: true }); }
   }, 60_000);
 
   test('Stop writes no architecture notice; SessionStart delivers one envelope per id set', () => {

@@ -282,7 +282,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     const hostConfigDir = resolveHostConfigDirOverride(host, canonicalHome, nativeEnv);
     const linuxGhConfigDir = platform === 'linux' ? discoverLinuxGhConfigReadOnlyPath(canonicalHome, env) : null;
     const linuxHerdrSocket = platform === 'linux' ? discoverLinuxHerdrSocketPath(canonicalHome, env) : null;
-    const mailboxSocket = discoverMailboxSocketPath(env);
+    const mailboxSocket = platform === 'linux' ? discoverMailboxSocketPath(env) : null;
     const runtimeSocketPaths = [...new Set([linuxHerdrSocket, mailboxSocket].filter((path): path is string => path !== null))];
     const linuxPiRolePaths = platform === 'linux' && piRoleDirectory !== undefined ? [piRoleDirectory] : [];
     const protectedDirs = [

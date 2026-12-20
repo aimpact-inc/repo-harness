@@ -13,3 +13,4 @@ source:
   include:
     - src/effects/host-skill-roots.ts
     - src/effects/pi-agent-dir.ts
+    - src/effects/seat-mailbox-key.ts
