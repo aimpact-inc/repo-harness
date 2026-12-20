@@ -456,6 +456,16 @@ export class MailboxStore {
     return row ? seatFromAssignment(row) : null;
   }
 
+  /** Every current assignment at one pane address. No index makes the address unique, so the caller decides on several rows. */
+  listActiveAssignmentsAtAddress(repositoryId: string, hcAddress: string): readonly MailboxSeatBinding[] {
+    const rows = this.db.query<AssignmentRow, [string, string]>(
+      `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
+       FROM assignments
+       WHERE repository_id = ? AND hc_address = ? AND status = 'active'`,
+    ).all(repositoryId, hcAddress);
+    return rows.map(seatFromAssignment);
+  }
+
   findSeatByAssignmentId(assignmentId: string): MailboxSeatBinding | null {
     const row = this.db.query<AssignmentRow, [string]>(
       `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address

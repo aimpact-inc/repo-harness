@@ -5,6 +5,7 @@ import type { AutopilotMergeGateV1, AutopilotStateV1 } from './autopilot';
 import type { BoardExternalBlockerV1, BoardMergeHoldParkV1, BoardMergeHoldV1 } from './merge-hold';
 import type { PlanBlockV3 } from './plan-block';
 import type { BoardForeignSubIssueV1 } from './source';
+import type { ExecutionSlotState } from './seats-dispatch/execution-slots';
 import type { SeatId } from './seats-settings';
 import {
   parseRefs,
@@ -228,6 +229,8 @@ export type BoardTerminalV1 = {
   readonly where: string | null;
   /** The current branch of the terminal's working directory; null for a detached HEAD, a missing directory or a failed read. */
   readonly branch: string | null;
+  /** The mailbox lease of this terminal, separate from its pane status. Absent when the host read has no slot reader. */
+  readonly execution_slot?: ExecutionSlotState;
 } & (
   | { readonly seat_status: 'observed'; readonly seat: string; readonly issue: number | null; readonly pr: number | null }
   /** The terminal carries the parent label but no seat label. The board does not guess its seat. */
@@ -256,6 +259,8 @@ export interface BoardSeatTerminalReadV1 {
   readonly where: string | null;
   /** The agent's pid: hc's foreground process, else the terminal program (a seat argv can wrap the agent in a login shell); null when hc reports neither. Only the liveness probe reads it. */
   readonly agent_pid: number | null;
+  /** The mailbox lease of this terminal, separate from its pane status. Absent when the host read has no slot reader. */
+  readonly execution_slot?: ExecutionSlotState;
   readonly labels: { readonly seat?: string; readonly issue?: string; readonly pr?: string; readonly parent?: string };
 }
 
