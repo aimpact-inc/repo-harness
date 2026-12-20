@@ -1,13 +1,13 @@
 # workflow-engine/execution-primitives 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:8525d70497c21e9cc0c2197cd22db531d1c7890bcffb075290de649678e4782c" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-execution-primitives" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:be2a60fd54775a5e6336de2bbcc5a7e667da1a2cdac817f77d634b850541ca15" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.execution-primitives`(kind `capability`)
 > **Matched Prefixes**:`src/effects/process-runner.ts`、`src/effects/process-supervisor.ts`、`src/effects/process-group-launcher.ts`、`src/effects/process-group-termination.ts`、`src/effects/process-group-registry.ts`、`src/effects/expensive-run-lock.ts`、`src/effects/readonly-observation.ts`、`src/effects/atomic-append.ts`、`src/effects/locking/**`、`src/effects/git/**`
 > **Local Contracts**:`AGENTS.md`、`CLAUDE.md`
 > **事實優先級**:倉庫當前狀態 > 本文檔機器區 > 本文檔人工區。機器區(引言、§1、§2)由 ArchContext 從架構模型與源碼度量投影生成,手改會在下次投影被覆蓋。本文檔不記錄出處;本次投影所驗證的 commit 見 `docs/architecture/.projection-manifest.json`。
 
-Runs bounded child processes and provides the canonical directory lock and Git common-dir and worktree topology reads. It also holds the shared repository registry, the account home root, the secret patterns, the task message claim primitives and the immutable session artifact I/O that core and plugins read. It holds no workflow policy.
+Runs bounded child processes and provides the canonical directory lock and Git common-dir and worktree topology reads. It also holds the shared repository registry, the account home root, the secret patterns and the immutable session artifact I/O that core and plugins read. It holds no workflow policy.
 
 ## 1. P1:能力架構地圖
 
@@ -35,7 +35,6 @@ flowchart LR
   p1_component_execution_primitives_secret_patterns_075f309a["Secret Patterns"]:::component
   p1_component_execution_primitives_session_artifact_io_f1f01a74["Immutable Session Artifact I/O"]:::component
   p1_component_execution_primitives_shell_quote_07bf827e["POSIX Shell Quoting"]:::component
-  p1_component_execution_primitives_task_message_claim_dbe6af55["Task Message Claim Primitives"]:::component
   p1_component_execution_primitives_task_session_record_e7a96008["Task Session Record"]:::component
   p1_component_execution_primitives_terminal_core_39d5e0ae["Terminal Pin and Pane Prefix"]:::component
   p1_component_execution_primitives_bot_registry_5584811f -->|"Resolve the account home of the Bot records"| p1_component_execution_primitives_primary_800678c8
@@ -49,8 +48,8 @@ flowchart LR
   classDef external fill:#7c2d12,color:#ffffff,stroke:#fed7aa,stroke-width:2px
 ```
 
-- Proof: `proven` (`sha256:5c70586650882aea09a8e69f11d6cba4caf4431f7bfba4f6ae375e14f6595767`).
-- Semantic nodes: `23`; declared relations: `5`.
+- Proof: `proven` (`sha256:3d46a5d3dbd397279caa81bad9ced81381a5681d50335bd9fad34ee427064b55`).
+- Semantic nodes: `22`; declared relations: `5`.
 
 ### 1.2 模組職責表
 
@@ -100,13 +99,12 @@ flowchart LR
 - `calls` ← `component.hook-adapters.session-lifecycle` — Hold the native role evidence lock
 - `calls` ← `component.mcp-sidecar.primary` — Read the registered repository roots for the server scope
 - `calls` ← `component.mcp-sidecar.repo-policy-registry` — Run Git for repository roots, lock guarded writes and read the MCP audit log path
-- `depends-on` ← `capability.runtime-harness.operator` — Read Git topology for task diffs and development activity. Read the task session records, the native session record and the process proof for task execution state. Use the hc client for hc server status, hc ls, hc events, the terminal labels, the herdr-app command and its error type. Read the notify install record, the notify config and the relay delivery record through the notify read contract, and use its relay channel names and record types in the notify status and the MCP and notifications block of the environment page.
+- `depends-on` ← `capability.runtime-harness.operator` — Read Git topology for development activity and worktree cleanup. Use the hc client for hc server status, hc ls, hc events, the terminal labels and its error type. Read the notify install record, the notify config and the relay delivery record through the notify read contract, and use its relay channel names and record types in the notify status and the MCP and notifications block of the environment page.
 - `depends-on` ← `capability.organization.publication` — Run Git through the shared runner for new remote refs, and use the bounded GitHub CLI runner for draft pull requests
 - `calls` ← `component.publication.primary` — Read the worktree topology and the Git common directory
 - `depends-on` ← `capability.public-surface.root-router` — Declare CLI command runtime environments through the shared command-environment primitive.
 - `depends-on` ← `capability.public-surface.strategy-reflection` — Read strategy context through shared Git and runtime observations.
 - `calls` ← `component.task-agent-host.primary` — Read the notify config and secret key names, build delivery records, and run hc through the hc client
-- `calls` ← `component.task-fleet.task-inbox` — Hold exclusive directory locks under the Git common directory for the task inbox, and validate the shared task message claim and message fields
 - `calls` ← `component.workflow-state.coordination-plane` — Take task and backlog locks, read the worktree topology, and write coordination records durably
 - `calls` ← `component.workflow-state.primary` — Take the state lock and commit the version owner under the Git common dir
 
@@ -153,8 +151,6 @@ flowchart LR
   - 無。
 - `component.execution-primitives.shell-quote`:
   - 無。
-- `component.execution-primitives.task-message-claim`:
-  - `depends-on` → `capability.runtime-harness.evidence-ledger` — Canonicalize task message claim digests with the shared canonical JSON
 - `component.execution-primitives.task-session-record`:
   - `reads` → `capability.verification.acceptance-review` — Type the task session record fields with the review runner port types: process proof, task agent spec and task session admission
 - `component.execution-primitives.terminal-core`:
@@ -183,13 +179,12 @@ flowchart LR
 | `component.execution-primitives.secret-patterns` | Secret Patterns | `5–10` 個文件 / `2000–5000` 行 | 未宣告 |
 | `component.execution-primitives.session-artifact-io` | Immutable Session Artifact I/O | `1–2` 個文件 / `50–100` 行 | 未宣告 |
 | `component.execution-primitives.shell-quote` | POSIX Shell Quoting | `1–2` 個文件 / `2–5` 行 | 未宣告 |
-| `component.execution-primitives.task-message-claim` | Task Message Claim Primitives | `2–5` 個文件 / `100–200` 行 | 未宣告 |
-| `component.execution-primitives.task-session-record` | Task Session Record | `1–2` 個文件 / `200–500` 行 | 未宣告 |
+| `component.execution-primitives.task-session-record` | Task Session Record | `1–2` 個文件 / `100–200` 行 | 未宣告 |
 | `component.execution-primitives.terminal-core` | Terminal Pin and Pane Prefix | `5–10` 個文件 / `200–500` 行 | 未宣告 |
 
 ## 2. P2:端到端數據流
 
-> **Proof**: `proven` (`sha256:5c70586650882aea09a8e69f11d6cba4caf4431f7bfba4f6ae375e14f6595767`); selectors `5/5`.
+> **Proof**: `proven` (`sha256:3d46a5d3dbd397279caa81bad9ced81381a5681d50335bd9fad34ee427064b55`); selectors `5/5`.
 
 ```mermaid
 %%{init: {"theme":"base","themeVariables":{"background":"#0d1117","actorBkg":"#312e81","actorBorder":"#c4b5fd","actorTextColor":"#ffffff","signalColor":"#e5e7eb","signalTextColor":"#e5e7eb","labelBoxBkgColor":"#4c1d95","labelBoxBorderColor":"#c4b5fd","labelTextColor":"#ffffff","noteBkgColor":"#78350f","noteBorderColor":"#fcd34d","noteTextColor":"#ffffff","sequenceNumberColor":"#ffffff"}}}%%

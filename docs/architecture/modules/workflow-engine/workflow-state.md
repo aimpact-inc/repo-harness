@@ -1,6 +1,6 @@
 # workflow-engine/workflow-state 架構文檔
 
-<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:6229f2bc5b0d99d15f03a1614b8581f74e361f12a0de552d38799c888c5c2cce" -->
+<!-- BEGIN ARCHCONTEXT:generated target="projection_target.entity.capability-workflow-engine-workflow-state" rendererVersion="archcontext.docs-renderer/v6" outputDigest="sha256:96de65a5026e1c1a8481b04ed0564667d79c96b302c29535bb3e1783cc00c7c5" -->
 > **狀態**:`active`
 > **Capability ID**:`capability.workflow-engine.workflow-state`(kind `capability`)
 > **Matched Prefixes**:`src/core/state/**`、`src/effects/state/**`、`src/core/workflow/**`、`interfaces/**`、`src/core/worktree-location.mjs`、`src/core/worktree-location.d.mts`、`src/cli/commands/state.ts`、`src/cli/commands/project-profile.ts`
@@ -87,7 +87,6 @@ flowchart LR
 - `depends-on` ← `component.operator.console-collectors` — Reuse inspectWorktree and the sweep merge predicates for the read-only worktree inventory.
 - `depends-on` ← `capability.runtime-harness.operator` — Read state types and artifacts for Operator projections.
 - `reads` ← `component.strategy-reflection.primary` — Resolve effective state read-only for strategy context
-- `reads` ← `component.task-fleet.primary` — Read provider issue and admitted session board observations without Sprint or lease authority
 
 組件出向關係:
 
