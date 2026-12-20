@@ -19,15 +19,6 @@ import {
   type BoardParentsReadFailure,
   type BoardReadFailure,
 } from "@rh/core/operator/board-read";
-import type { ExecutionStateUnavailableReason } from "@rh/core/operator/execution-state";
-import {
-  decodeTaskMessagesView,
-  type TaskMessagesFailure,
-  type TaskMessagesRefusal,
-  type TaskMessagesRequest,
-  type TaskMessagesViewV1,
-} from "@rh/core/operator/task-messages";
-
 export type BoardReason = BoardReadFailure | "unreachable";
 export type BoardRead =
   | { readonly state: "ok"; readonly board: BoardV1 }
@@ -149,56 +140,6 @@ export async function fetchBoardSeats(
     return { state: "ok", seats: decodeBoardSeats(answer.data) };
   } catch {
     return { state: "unavailable", reason: "parents_invalid" };
-  }
-}
-
-export type TaskMessagesReason =
-  | ExecutionStateUnavailableReason
-  | TaskMessagesFailure
-  | TaskMessagesRefusal
-  | "task_messages_invalid"
-  | "unreachable";
-
-export type TaskMessagesRead =
-  | { readonly state: "ok"; readonly view: TaskMessagesViewV1 }
-  | { readonly state: "unavailable"; readonly reason: TaskMessagesReason };
-export type TaskMessagesResult = TaskMessagesRead & { readonly task_id: string };
-
-const TASK_MESSAGES_REASONS = new Set<string>([
-  "execution_state_pending",
-  "registry_unavailable",
-  "repository_not_found",
-  "unavailable",
-  "busy",
-  "timeout",
-  "task_not_found",
-  "task_unverified",
-  "task_messages_invalid",
-]);
-
-export async function fetchTaskMessages(
-  origin: string,
-  request: TaskMessagesRequest,
-  signalAbort?: AbortSignal,
-): Promise<TaskMessagesRead> {
-  const answer = await getJson<unknown>(
-    origin,
-    `/api/v1/repositories/${encodeURIComponent(request.repository_id)}/tasks/${encodeURIComponent(request.task_id)}/messages`,
-    undefined,
-    signalAbort,
-  );
-  if (!answer.ok) {
-    return {
-      state: "unavailable",
-      reason: TASK_MESSAGES_REASONS.has(answer.code)
-        ? (answer.code as TaskMessagesReason)
-        : "unreachable",
-    };
-  }
-  try {
-    return { state: "ok", view: decodeTaskMessagesView(answer.data, request) };
-  } catch {
-    return { state: "unavailable", reason: "task_messages_invalid" };
   }
 }
 

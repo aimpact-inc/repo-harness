@@ -7,6 +7,7 @@
  */
 
 import { buildStrategyCommand } from './commands/strategy';
+import { takeSeatMailboxKey } from '../effects/seat-mailbox-key';
 import { CLI_NAME } from '../core/skill-surface/cli-name';
 import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
 import { hostConfigPaths } from '../effects/host-config/store';
@@ -67,7 +68,6 @@ import { buildModuleCommand } from './commands/module';
 import { buildRefactorCommand } from './commands/refactor';
 import { buildRetentionCommand, type RetentionPorts } from './commands/retention';
 import { MCP_AUDIT_LOG_RELATIVE_PATH } from '../core/public-projections/mcp-audit-log';
-import { TASK_INBOX_V2_RELATIVE_PATH } from '../core/fleet/task-inbox-layout';
 import { formatSecurityScan, runSecurityScan } from './commands/security';
 import { MIN_BUN_VERSION, bunVersionIsSupported, installAntigravityRuntime, updateLeftoverSummary, updateRegisteredUpgradeSummary } from './commands/global-runtime';
 import { parseReportLanguageFlag, REPORT_LANGUAGE_FLAG_VALUES, type ReportLanguageFlag } from './installer/global-context';
@@ -114,7 +114,6 @@ export const CLI_PORTS: {
   },
   retention: {
     rotatingLogs: selectedMcpLogs(),
-    commonProtocolRoots: [TASK_INBOX_V2_RELATIVE_PATH],
   },
 };
 
@@ -654,6 +653,7 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
 }
 
 if (import.meta.main) {
+  takeSeatMailboxKey(process.env);
   try {
     await runCli(process.argv);
   } catch (err) {

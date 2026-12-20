@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { Command, InvalidArgumentError } from 'commander';
 import { MESSAGE_STATES, ORCHESTRATOR_THREAD_ID, PURPOSES, ROLES } from '../../../core/board/mailbox';
-import { SEAT_MAILBOX_KEY_ENV } from '../../../core/board/seats-dispatch/seat-reset';
 import { mailboxClientRequest, type MailboxClientResponse } from '../../../effects/board/mailbox-client';
 import { declareCommandEnvironment } from '../../installer/command-environment';
 import { formatMailboxMessage, type MailboxMessageView } from '../../hook/mailbox-format';
+import { seatMailboxKey } from '../../../effects/seat-mailbox-key';
 
 function parseNonNegativeInteger(value: string): number {
   if (!/^(0|[1-9][0-9]*)$/u.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -35,8 +35,7 @@ function respond(response: MailboxClientResponse, json: boolean | undefined, for
 }
 
 function request(env: NodeJS.ProcessEnv, payload: Readonly<Record<string, unknown>>): MailboxClientResponse {
-  const key = env[SEAT_MAILBOX_KEY_ENV];
-  return mailboxClientRequest(env, typeof key === 'string' ? key : '', payload);
+  return mailboxClientRequest(env, seatMailboxKey() ?? '', payload);
 }
 
 function messageList(value: unknown): { messages: readonly MailboxMessageView[]; cursor: number } | null {

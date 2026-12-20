@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 
 import { OPERATOR_ARCHITECTURE_MAP_ROUTE } from '../../src/core/operator/architecture-map';
+import { executionChildEnvironment } from '../../src/effects/operator/supervised-read-process';
 import {
   OPERATOR_API_PATH_PREFIX,
   OPERATOR_ARCHITECTURE_MODULES_ROUTE,
@@ -10,8 +11,6 @@ import {
   OPERATOR_BOARD_SEATS_ROUTE,
   OPERATOR_BOARD_PARENTS_ROUTE,
   OPERATOR_BOARD_ROUTE,
-  OPERATOR_EXECUTION_STATE_ROUTE,
-  OPERATOR_TASK_MESSAGES_ROUTE,
   OPERATOR_DEV_ACTIVITY_PATH,
   OPERATOR_REPOSITORIES_PATH,
   OPERATOR_SETUP_PATH,
@@ -46,6 +45,11 @@ function writeRouteIds(routes: readonly OperatorRouteV1[]): readonly string[] {
 }
 
 describe('operator structural write boundary', () => {
+  test('execution child environment removes repository-selecting Git variables', () => {
+    expect(executionChildEnvironment({ PATH: '/bin', GIT_DIR: '/x', GIT_WORK_TREE: '/y', GIT_COMMON_DIR: '/z' })).toEqual({
+      PATH: '/bin', GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0',
+    });
+  });
   test('declares only the admitted write routes and rejects every mutation verb even when mislabeled read-only', () => {
     const admittedWrites = [
       'environment_chat_messages', 'environment_chat_abort',
@@ -94,8 +98,6 @@ describe('operator structural write boundary', () => {
       'advisor_seat_messages',
       'advisor_boss_commands',
       'advisor_seat_transcript',
-      'execution_state',
-      'task_messages',
       'docs_tree',
       'docs_file',
       'settings_agents',
@@ -140,8 +142,6 @@ describe('operator structural write boundary', () => {
     expect(OPERATOR_ROUTES.find(route => route.id === 'advisor_seat_messages')).toEqual({ id: 'advisor_seat_messages', method: 'POST', pattern: OPERATOR_ADVISOR_MESSAGES_ROUTE.source, write: true });
     expect(OPERATOR_ROUTES.find(route => route.id === 'advisor_boss_commands')).toEqual({ id: 'advisor_boss_commands', method: 'POST', pattern: OPERATOR_ADVISOR_BOSS_COMMANDS_ROUTE.source, write: true });
     expect(OPERATOR_ROUTES.find(route => route.id === 'advisor_seat_transcript')).toEqual({ id: 'advisor_seat_transcript', method: 'GET', pattern: OPERATOR_ADVISOR_TRANSCRIPT_PATH, write: false });
-    expect(OPERATOR_ROUTES.find(route => route.id === 'execution_state')).toEqual({ id: 'execution_state', method: 'GET', pattern: OPERATOR_EXECUTION_STATE_ROUTE.source, write: false });
-    expect(OPERATOR_ROUTES.find(route => route.id === 'task_messages')).toEqual({ id: 'task_messages', method: 'GET', pattern: OPERATOR_TASK_MESSAGES_ROUTE.source, write: false });
     expect(patterns.get('docs_tree')).toBe(OPERATOR_DOCS_TREE_ROUTE.source);
     expect(patterns.get('docs_file')).toBe(OPERATOR_DOCS_FILE_ROUTE.source);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('docs_')).every(route => route.method === 'GET' && !route.write)).toBe(true);

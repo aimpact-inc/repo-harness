@@ -3,10 +3,11 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { AskQuestionError, type AskQuestionV1 } from '../../core/board/attention-inbox/ask-question';
-import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
+import { SEAT_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { isWorkerSeat } from '../../core/board/seats-settings';
 import { mailboxClientRequest } from '../../effects/board/mailbox-client';
 import { answerAskQuestionInPane, mailboxClientAskQuestionPort, readAskQuestionStore, recoverAskQuestions } from '../../effects/board/attention-inbox/ask-question';
+import { seatMailboxKey } from '../../effects/seat-mailbox-key';
 import type { HookHandlerContext, HookHandlerResult } from './handler-contract';
 import { formatMailboxInboxDelta, type MailboxMessageView } from './mailbox-format';
 import { consumeAntigravitySoftWarnAdvisory } from './stop-handler';
@@ -49,38 +50,41 @@ function writeCursor(path: string, cursor: number): void {
   }
 }
 
-function listResult(value: unknown): { messages: readonly MailboxMessageView[]; cursor: number } | null {
+const INBOX_PAGE_LIMIT = 50;
+const INBOX_TIMEOUT_MS = 300;
+
+function listResult(value: unknown): { messages: readonly MailboxMessageView[]; cursor: number; hasMore: boolean } | null {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   if (!Array.isArray(record.messages)) return null;
   const messages = record.messages.filter((entry): entry is MailboxMessageView =>
     entry !== null && typeof entry === 'object' && !Array.isArray(entry)
     && typeof (entry as MailboxMessageView).message_id === 'string'
-    && typeof (entry as MailboxMessageView).body === 'string'
     && typeof (entry as MailboxMessageView).purpose === 'string'
     && typeof (entry as MailboxMessageView).state === 'string');
   const cursor = typeof record.cursor === 'number' && Number.isSafeInteger(record.cursor) && record.cursor >= 0
     ? record.cursor
     : 0;
-  return { messages, cursor };
+  return { messages, cursor, hasMore: record.has_more === true };
 }
 
 /** Read the queued delta after the persisted cursor and advance it once delivered. */
 export function mailboxInboxAdditionalContext(context: HookHandlerContext): string | null {
-  const key = context.env[SEAT_MAILBOX_KEY_ENV];
-  if (typeof key !== 'string' || key.length === 0) return null;
+  const key = seatMailboxKey();
+  if (key === null) return null;
   const path = cursorPath(context);
   const cursor = readCursor(path);
-  const response = mailboxClientRequest(context.env, key, { op: 'list_messages', state: 'queued', cursor });
+  const response = mailboxClientRequest(context.env, key, {
+    op: 'list_inbox', cursor, limit: INBOX_PAGE_LIMIT,
+  }, { timeoutMs: INBOX_TIMEOUT_MS });
   if (!response.ok) return null;
   const parsed = listResult(response.result);
   if (parsed === null) return null;
   if (parsed.messages.length > 0) {
     const next = parsed.cursor >= cursor ? parsed.cursor : cursor;
     writeCursor(path, next);
-    return formatMailboxInboxDelta(parsed.messages);
+    return formatMailboxInboxDelta(parsed.messages, parsed.hasMore);
   }
-  if (parsed.cursor > cursor) writeCursor(path, parsed.cursor);
   return null;
 }
 
@@ -115,7 +119,7 @@ function seatQuestionContext(context: HookHandlerContext): string | null {
     .filter(question => question.repository_id === repository);
   try {
     if (!questions().some(unfinishedQuestion)) return null;
-    const mailbox = mailboxClientAskQuestionPort(env);
+    const mailbox = mailboxClientAskQuestionPort(env, { timeoutMs: INBOX_TIMEOUT_MS });
     const caller = mailbox.callerThread();
     if (caller.status !== 'ok') throw new AskQuestionError('ask_mailbox_failed', `question thread unavailable: ${caller.error}`);
     const scope = role === 'orchestrator'

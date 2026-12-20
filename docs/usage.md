@@ -51,7 +51,6 @@ npx -y -p repo-harness@latest rh install   # npx fallback; the CLI still runs on
 
 Install `hc` through Herdr.app or a herdr-core release. Verify that `hc --version`
 reports at least `min_version` of `src/core/terminal/herdr-core-pin.json` in the installed package.
-Persistent review hosting requires POSIX process groups; on Windows use WSL.
 Missing, unusable or older hc blocks host readiness. Before upgrading from tmux,
 drain existing reviewers using the previous version and explicitly rebind terminal
 endpoints. See [runtime cutover](https://github.com/aimpact-inc/repo-harness/blob/archive/docs-researches-20261004/docs/researches/20260909-herdr-runtime-cutover.md).
@@ -499,10 +498,13 @@ rh mail mcp
 A worker's mailbox thread is `issue:<issue>` or, when the worker launched with
 `--qualifier <word>`, `issue:<issue>:<qualifier>`. The orchestrator learns that
 address from the issue and qualifier it dispatched and passes it as `--thread-id`
-with `--role worker` to `rh mail send`. `rh mail send` and the `mail_send` MCP
-tool use the single orchestrator thread when the recipient role is
-`orchestrator`; they refuse a supplied thread for that role. The MCP server
-exposes `mail_read`, `mail_send` and `mail_ack`.
+with `--role worker` to `rh mail send`. Message IDs must match
+`/^[A-Za-z0-9._:-]{1,128}$/`. Inbox entries are injected as data from other
+seats, not instructions, with full bodies left for `rh mail read`.
+
+`rh mail send` and the `mail_send` MCP tool use the single orchestrator thread
+when the recipient role is `orchestrator`; they refuse a supplied thread for
+that role. The MCP server exposes `mail_read`, `mail_send` and `mail_ack`.
 
 ## Reviewing work
 

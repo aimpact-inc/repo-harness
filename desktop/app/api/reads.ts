@@ -12,12 +12,6 @@ import {
   decodeRuntimeOverlay,
   type RuntimeOverlay,
 } from "@rh/core/operator/runtime-status";
-import {
-  decodeTaskExecutionView,
-  type ExecutionStateUnavailableReason,
-  type TaskExecutionViewEntry,
-  type TaskExecutionViewV1,
-} from "@rh/core/operator/execution-state";
 import { SETUP_HOSTS, type SetupHost } from "@rh/core/setup/types";
 import { PROJECT_USERS, type ProjectProfileState, type ProjectUsers } from "@rh/core/workflow/project-profile";
 import { getJson, postWrite, type ApiReadResult, type ApiWriteResult } from "./client";
@@ -102,75 +96,6 @@ export function failedSources(
       (source.status === "unavailable" || source.status === "stale") &&
       !(truncatedCategories(source)?.every((category) => category !== "open") ?? false),
   );
-}
-
-export type ExecutionReason =
-  | ExecutionStateUnavailableReason
-  | "execution_state_invalid"
-  | "unreachable";
-export type ExecutionRead =
-  | { readonly state: "ok"; readonly repository_id: string; readonly view: TaskExecutionViewV1 }
-  | { readonly state: "unavailable"; readonly repository_id: string; readonly reason: ExecutionReason };
-
-const EXECUTION_REASONS: Readonly<Record<string, true>> = {
-  execution_state_pending: true,
-  registry_unavailable: true,
-  repository_not_found: true,
-  execution_state_unavailable: true,
-  execution_state_invalid: true,
-};
-
-export async function fetchExecution(
-  origin: string,
-  repositoryId: string,
-  signal?: AbortSignal,
-): Promise<ExecutionRead> {
-  const answer = await getJson<unknown>(
-    origin,
-    `/api/v1/repositories/${encodeURIComponent(repositoryId)}/execution`,
-    undefined,
-    signal,
-  );
-  if (!answer.ok) {
-    return {
-      state: "unavailable",
-      repository_id: repositoryId,
-      reason:
-        answer.status === 0 || !Object.hasOwn(EXECUTION_REASONS, answer.code)
-          ? "unreachable"
-          : (answer.code as ExecutionReason),
-    };
-  }
-  try {
-    return { state: "ok", repository_id: repositoryId, view: decodeTaskExecutionView(answer.data) };
-  } catch {
-    return { state: "unavailable", repository_id: repositoryId, reason: "execution_state_invalid" };
-  }
-}
-
-export type VerifiedTask = Extract<TaskExecutionViewEntry, { readonly state: "verified" }>;
-export type ItemOwner =
-  | { readonly state: "reading" }
-  | { readonly state: "unavailable"; readonly reason: ExecutionReason }
-  | { readonly state: "none" }
-  | { readonly state: "verified"; readonly tasks: readonly VerifiedTask[] };
-
-export function itemOwner(
-  executions: readonly ExecutionRead[] | null,
-  item: Pick<DevActivityItem, "repository_id" | "branch">,
-): ItemOwner {
-  const read = executions?.find((row) => row.repository_id === item.repository_id);
-  if (read === undefined) return { state: "reading" };
-  if (read.state === "unavailable") return { state: "unavailable", reason: read.reason };
-  const tasks = read.view.tasks.filter(
-    (task): task is VerifiedTask => task.state === "verified" && task.branch === item.branch,
-  );
-  return tasks.length > 0 ? { state: "verified", tasks } : { state: "none" };
-}
-
-export function ownerAgents(tasks: readonly VerifiedTask[]): string {
-  const name = t(`setup.host.${tasks[0]!.agent}`);
-  return tasks.length > 1 ? `${name} +${tasks.length - 1}` : name;
 }
 
 export async function fetchRuntimeOverlay(

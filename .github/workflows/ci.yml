@@ -497,17 +497,6 @@ jobs:
           tests/cli/windows-protected-helper-runtime-smoke.test.ts tests/evidence-checkpoint.test.ts \
           tests/unit/windows-protected-helper-platform-contract.test.ts \
           tests/unit/exclusive-directory-lock-owner-identity.test.ts
-      # Admitted task sessions start only in a Herdr pane, which is POSIX-only.
-      - name: Run the POSIX task-session path tests
-        if: matrix.os != 'windows-latest'
-        shell: bash
-        env:
-          BUN_TEST_MAX_CONCURRENCY: '1'
-        run: |
-          source scripts/lib/ci-run-tests.sh
-          BUN_TEST_ISOLATE_FILES=0 run_bun_tests \
-          tests/effects/task-inbox.test.ts \
-          tests/effects/task-inbox-layout-migration.test.ts
       - name: Run smoke with each installed internal Git first on PATH
         if: matrix.os == 'windows-latest'
         shell: bash

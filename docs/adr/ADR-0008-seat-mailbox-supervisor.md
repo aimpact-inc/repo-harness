@@ -38,8 +38,11 @@ loop leaves resources in use by other loops available.
 Use a Unix-domain socket in a private per-user runtime directory. Keep this
 directory outside the write scope of every seat sandbox, so that a seat can
 connect but cannot replace the socket. Resolve its address through one function
-shared by the service and clients. Socket access
-allows a connection. Caller rights still require the Supervisor's seat binding.
+shared by the service and clients. Caller rights still require the Supervisor's
+seat binding. On Linux, `bwrap` binds only the socket literal after hiding the
+mailbox directory with a tmpfs, including when `REPO_HARNESS_HOME` is outside
+`HOME`. On macOS, Seatbelt denies reading the mailbox directory and grants no
+file-write rule on the socket: a measured live probe connects without one.
 [A0](../verification/seat-mailbox-a0.md) measured socket reach under macOS
 Seatbelt for all four hosts, with profile measurements for Claude and agy.
 Linux `bwrap` reach remains open. Standalone Codex `workspace-write` with
@@ -148,8 +151,8 @@ no proof.
 
 - Batch A keeps the Board production report path through `hc send`. The
   cutover is a later batch.
-- Task-inbox v2 keeps its admitted review message and controlled-delivery
-  contract from [ADR-0005](ADR-0005-operator-task-message-binding.md).
+- Task-inbox v2 is retired (#4359). This seat mailbox is the only local
+  message store.
 - The pure Board contract defines identity, caller rights, state transitions
   and lease release. The service supplies trusted bindings, persists state and
   reconciles host observations. Repository scheduling, wake adapters and

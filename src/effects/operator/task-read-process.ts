@@ -1,8 +1,6 @@
 import { Worker } from 'node:worker_threads';
 import { isArchitectureRequest } from '../../core/operator/architecture';
 import { createInterface } from 'node:readline';
-import { isTaskMessagesRequest } from '../../core/operator/task-messages';
-import { readOperatorTaskMessages, TaskMessagesReadError } from './task-messages';
 
 // Stay inert until the supervisor has assigned this process to its ownership boundary.
 function run(): void {
@@ -37,11 +35,9 @@ function run(): void {
         worker.once('message', finish);
         worker.once('error', () => finish({ ok: false, code: 'unavailable' }));
         worker.once('exit', () => { if (!settled) finish({ ok: false, code: 'unavailable' }); });
-      } else if (message.kind === 'task_messages' && isTaskMessagesRequest(message.request)) {
-        finish({ok:true,snapshot:readOperatorTaskMessages(message.request,env ?? process.env)});
       } else throw new Error('invalid reader');
-    } catch (error) {
-      finish({ok:false,code:error instanceof TaskMessagesReadError ? error.code : 'unavailable'});
+    } catch {
+      finish({ok:false,code:'unavailable'});
     }
   });
 }

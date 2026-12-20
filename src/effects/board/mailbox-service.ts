@@ -53,6 +53,8 @@ import {
 export type MailboxServiceErrorCode =
   | MailboxAuthorizationError
   | 'mail_request_invalid'
+  | 'mail_message_id_invalid'
+  | 'mail_thread_id_invalid'
   | 'mail_message_conflict'
   | 'mail_message_not_found'
   | 'mail_state_transition_refused'
@@ -84,6 +86,10 @@ export interface StartedMailboxService {
 
 const DAEMON_LOCK_WAIT_MS = 250;
 const UNBOUND_CODE: MailboxServiceErrorCode = 'mail_caller_unbound';
+const MESSAGE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u;
+const THREAD_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u;
+const INBOX_DEFAULT_LIMIT = 50;
+const INBOX_MAX_LIMIT = 200;
 const WAKE_STATES: readonly MailboxWakeState[] = ['pending', 'sent', 'held', 'unavailable'];
 const ACTION_EVENTS: readonly MailboxActionEvent[] = ['start', 'completed', 'unconfirmed', 'verified_completed', 'verified_not_run'];
 
@@ -106,6 +112,12 @@ function stringField(record: Record<string, unknown>, field: string): string {
   return value;
 }
 
+function threadIdField(record: Record<string, unknown>, field: string): string {
+  const value = stringField(record, field);
+  if (!THREAD_ID_PATTERN.test(value)) throw new MailboxServiceError('mail_thread_id_invalid');
+  return value;
+}
+
 function enumField<T extends string>(record: Record<string, unknown>, field: string, values: readonly T[]): T {
   const value = record[field];
   if (typeof value !== 'string' || !values.includes(value as T)) throw new MailboxServiceError('mail_request_invalid');
@@ -121,7 +133,7 @@ function assertRoleThread(threadId: string, role: MailboxSeatRole): void {
 function recipientField(record: Record<string, unknown>): { repository_id: string; thread_id: string; role: MailboxSeatRole } {
   const value = record.recipient;
   if (!isRecord(value)) throw new MailboxServiceError('mail_request_invalid');
-  const threadId = stringField(value, 'thread_id');
+  const threadId = threadIdField(value, 'thread_id');
   const role = enumField(value, 'role', ROLES);
   assertRoleThread(threadId, role);
   return {
@@ -207,7 +219,7 @@ function wakeHoldsSlot(store: MailboxStore, wake: MailboxWakeRecord): boolean {
 function registerAssignment(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
   authorize(store, binding, { kind: 'manage_assignments' });
   const repositoryId = stringField(request, 'repository_id');
-  const threadId = stringField(request, 'thread_id');
+  const threadId = threadIdField(request, 'thread_id');
   const role = enumField(request, 'role', ROLES);
   assertRoleThread(threadId, role);
   const sessionId = request.session_id === undefined ? `launch:${randomUUID()}` : stringField(request, 'session_id');
@@ -259,6 +271,7 @@ function sameMessageContent(
 
 function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
   const messageId = stringField(request, 'message_id');
+  if (!MESSAGE_ID_PATTERN.test(messageId)) throw new MailboxServiceError('mail_message_id_invalid');
   const recipient = recipientField(request);
   const purpose = enumField(request, 'purpose', PURPOSES);
   const body = stringField(request, 'body');
@@ -307,6 +320,24 @@ function acknowledgeMessage(store: MailboxStore, binding: MailboxCallerBinding, 
     throw new MailboxServiceError('mail_state_transition_refused');
   }
   return store.setMessageState(messageId, 'acknowledged');
+}
+
+function listInbox(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
+  const cursor = optionalCursor(request);
+  const rawLimit = request.limit;
+  if (rawLimit !== undefined && (typeof rawLimit !== 'number' || !Number.isSafeInteger(rawLimit) || rawLimit < 1 || rawLimit > INBOX_MAX_LIMIT)) {
+    throw new MailboxServiceError('mail_request_invalid');
+  }
+  const limit = rawLimit === undefined ? INBOX_DEFAULT_LIMIT : rawLimit;
+  if (binding.kind !== 'seat') {
+    authorize(store, binding, {
+      kind: 'read',
+      recipient: { repository_id: '', thread_id: '', role: 'worker', assignment_id: '' },
+    });
+    throw new MailboxServiceError('mail_scope_denied');
+  }
+  authorize(store, binding, { kind: 'read', recipient: binding.seat });
+  return store.listInboxMessages(binding.seat.assignment_id, cursor, limit);
 }
 
 function listMessages(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>) {
@@ -472,6 +503,8 @@ function executeRequest(store: MailboxStore, binding: MailboxCallerBinding, requ
       return readMessage(store, binding, request);
     case 'list_messages':
       return listMessages(store, binding, request);
+    case 'list_inbox':
+      return listInbox(store, binding, request);
     case 'acknowledge':
       return acknowledgeMessage(store, binding, request);
     case 'supersede_message':

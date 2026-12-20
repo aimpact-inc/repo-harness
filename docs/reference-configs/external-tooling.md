@@ -292,7 +292,7 @@ boundary explicit:
 
 | Capability | Owner | Required for |
 |---|---|---|
-| `herdr_core` (`hc`) | user tool; `rh install` and `update` install a missing hc from the pin | required, at least the version pinned in the package file `src/core/terminal/herdr-core-pin.json`; persistent agent terminals, task sessions, review hosting and the notify relay |
+| `herdr_core` (`hc`) | user tool; `rh install` and `update` install a missing hc from the pin | required, at least the version pinned in the package file `src/core/terminal/herdr-core-pin.json`; persistent agent terminals, task sessions and the notify relay |
 | `bun` | repo-harness | repo-harness-owned global installs, local dependency install, tests, and runtime execution |
 | `bash` | repo-harness | helper scripts, migration, setup checks, and contract verification wrappers; Git-for-Windows Bash is the Windows platform contract |
 | `npm` | npm registry | registry readbacks, publish gates, and opt-in update checks; not repo-harness-owned global install repair |
@@ -376,7 +376,7 @@ Path matching selects a location; it does not transfer another agent's task.
 Use explicit hc terminal addresses for control after discovery.
 The persistent reviewer still requires POSIX process groups: use macOS/Linux or
 WSL. Native Windows review lifecycle support is not implied by Herdr support.
-Admitted task sessions start only in an hc terminal, so they and their Task Inbox and operator diff consumers are POSIX-only.
+Task-session closeout reads require POSIX process groups; use macOS, Linux or WSL.
 Drain old tmux reviewers with the previous repo-harness version before upgrading.
 No runtime or collaboration path automatically falls back to tmux.
 
