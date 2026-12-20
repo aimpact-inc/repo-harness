@@ -163,9 +163,9 @@ sequenceDiagram
 同一次 PR 评审使用同一页评论解析出的验收记录、处理意见和席位启动标记。读取新一页评论后重新解析。缺失、截断和无法解析的证据仍然分别判定。
 
 `rh board supervisor` runs the Supervisor mailbox service in the foreground. A
-real trusted unbound local launcher requires it before a bound seat launch and
-starts it if absent. Seat context cannot start it or read its key. `rh mail
-read`, `rh mail send` and `rh mail ack` are thin clients of that local service.
+trusted local launcher outside all seats starts it if a bound launch or a
+labelled attention watcher needs it. A seat cannot start the service or read
+its key. `rh mail read`, `rh mail send` and `rh mail ack` use that service.
 The send command and the `mail_send` MCP tool use the A1
 `ORCHESTRATOR_THREAD_ID` for the orchestrator role and refuse a caller supplied
 thread for that role. `rh mail mcp` runs the mailbox MCP server. The Linux seat
@@ -183,6 +183,53 @@ existing advisor control path. A trusted attention client outside seats uses
 the existing Supervisor key only for labelled watcher registration. The
 `rh doctor` warning for repeated advisor reset, busy and unknown-status skips
 continues until the resident advisor is removed.
+
+### 3.1 Supervisor and BBS
+
+One Supervisor process per repo-harness home owns the mailbox service and the
+attention schedule (`src/effects/board/mailbox-daemon.ts#startSupervisor`). Each
+repository has one queue, and each parent keeps its own window. The BBS contracts
+belong to this process. They add no second scheduler, daemon or SQLite writer.
+
+The BBS is a projection. GitHub, the mailbox and the question store stay the
+sources. These rules hold:
+
+1. **One pure projection.** `src/core/board/bbs.ts` derives the home view, the
+   context page and the tag suggestions from one journal per repository. Each
+   view has one strict decoder, which the CLI and the Operator use.
+2. **One store.** `src/effects/board/bbs-cache.ts#openBbsCache` writes
+   `bbs.json` only while the process owns the daemon lock. Restored rows are
+   stale. Access needs a current registration and a verified checkout. A new
+   registration starts a new epoch, so an old cursor expires.
+3. **Bounded context.** `rh board context` returns at most 19 records and one line
+   with an opaque cursor, so a page has at most 20 lines. `--since` continues from
+   that cursor. An expired cursor is an error; the reader starts again with a
+   snapshot.
+4. **Exact tags only.** `rh mail match` compares the given tags with the tags of
+   the issue body. It returns issue suggestions with `judgment_required`. It
+   selects no recipient and sends no mail.
+5. **Scope comes from the binding.** Context and match serve only the current
+   orchestrator, for its own repository. A Desktop grant lasts at most five
+   minutes and permits only the home read and its own revocation. A change of the
+   registry authorization or of a granted registration ends it
+   (`src/effects/board/mailbox-bbs-access.ts#MailboxBbsAccess`).
+
+The mailbox service reads the BBS only through the `MailboxBbsPort` that its
+starter supplies. It refuses BBS reads when no port is supplied.
+
+### 3.2 Orchestrator input and external restart
+
+The UserPromptSubmit inbox route records a sequence and a session for each
+orchestrator prompt. It does not store the prompt text. The orchestrator reads its
+own pane, then confirms the newest sequence with `rh seats input-checked`. The
+command needs the live, working orchestrator terminal. A new prompt clears the
+earlier check.
+
+`src/core/board/seats-dispatch/orchestrator-restart.ts#decideOrchestratorRestart`
+is the only restart rule. Session size starts a restart; idle time does not. An
+unknown fact, a running turn, a held execution slot, queued mail or an unchecked
+input holds it. A Codex orchestrator always holds. The effect uses the shared seat
+reset and checks the live facts again before it types.
 
 ## 4. 歷史決策記錄(append-only)
 

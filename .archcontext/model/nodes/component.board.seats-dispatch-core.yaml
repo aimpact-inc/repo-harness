@@ -8,6 +8,7 @@ layer: core
 summary: Worker routing and seat eligibility.
 responsibilities:
   - Select eligible seats and construct launch instructions, capacity decisions and dispatch inputs.
+  - Decide an external orchestrator restart from session size, turn end, execution slot, queued mail and the checked input sequence; hold on an unknown fact.
 source:
   include:
     - src/core/board/seats-dispatch/**

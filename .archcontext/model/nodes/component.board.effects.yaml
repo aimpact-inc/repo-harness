@@ -8,6 +8,9 @@ layer: "effects"
 summary: Coordinates shared Board reads and host operations.
 responsibilities:
   - Assemble board observations and provide the common GitHub and terminal operations.
+  - Run the mailbox service and the attention schedule of each repository in one Supervisor process.
+  - Keep the BBS journals in one file that is written only under the daemon lock, and serve them only for checkouts verified against the strict registry.
+  - Limit BBS reads to the current orchestrator of the repository and to temporary Desktop read grants that end with their scope.
 source:
   include:
     - "src/effects/board/*.ts"

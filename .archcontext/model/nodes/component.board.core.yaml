@@ -8,6 +8,8 @@ layer: "core"
 summary: Defines the shared types, provider input decoders and cross-domain policies used by Board.
 responsibilities:
   - Keep shared board protocols and provider input parsing independent of host I/O.
+  - Project board observations into one bounded BBS journal per repository, and derive the home view, the replayable context cursor and the exact-tag suggestions from it with one strict decoder for each view.
 source:
   include:
     - "src/core/board/*.ts"
+    - "src/core/board/bbs/**"
