@@ -42,8 +42,8 @@ function expectSandboxError(fn: () => unknown, code: SeatSandboxErrorCode): void
 }
 
 describe('seat sandbox pure profile and platform renderers (#4049)', () => {
-  test('binds the mailbox socket while denying the supervisor key and SQLite files in the mailbox directory', () => {
-    const profile = buildSeatSandboxProfile({
+  test('denies the mailbox directory on macOS and binds the Linux socket after hiding that directory', () => {
+    const macProfile = buildSeatSandboxProfile({
       host: 'claude',
       editScope: 'workspace',
       homeDir: '/home/dev',
@@ -51,25 +51,75 @@ describe('seat sandbox pure profile and platform renderers (#4049)', () => {
       repoRoot: '/work/repo',
       runtimeSocketPaths: ['/home/dev/.repo-harness/mailbox/m.sock'],
     });
-    expect(profile.mailboxDirectory).toBe('/home/dev/.repo-harness/mailbox');
-    const sbpl = renderSeatbeltProfile(profile);
+    expect(macProfile.mailboxDirectory).toBe('/home/dev/.repo-harness/mailbox');
+    const sbpl = renderSeatbeltProfile(macProfile);
     const denyStart = sbpl.indexOf('(deny file-read-data');
     const allowStart = sbpl.indexOf('(allow file-read-data');
     expect(denyStart).toBeGreaterThan(-1);
     expect(allowStart).toBeGreaterThan(denyStart);
     expect(sbpl.slice(denyStart, allowStart)).toContain('(subpath "/home/dev/.repo-harness/mailbox")');
-    expect(sbpl.slice(allowStart)).toContain('(literal "/home/dev/.repo-harness/mailbox/m.sock")');
-    expect(profile.hostReadOnlyPaths).not.toContain('/home/dev/.repo-harness/mailbox');
-    expect(profile.writableDirs).not.toContain('/home/dev/.repo-harness/mailbox');
-    const bwrap = buildBwrapArgv(profile, ['/bin/true']);
-    expect(bwrap.join(' ')).not.toContain('/home/dev/.repo-harness/mailbox ');
+    expect(sbpl).not.toContain('/home/dev/.repo-harness/mailbox/m.sock');
+    expect(macProfile.hostReadOnlyPaths).not.toContain('/home/dev/.repo-harness/mailbox');
+    expect(macProfile.writableDirs).not.toContain('/home/dev/.repo-harness/mailbox');
+
+    const linuxProfile = buildSeatSandboxProfile({
+      host: 'claude',
+      editScope: 'workspace',
+      homeDir: '/home/dev',
+      tmpDir: '/tmp/seat-tmp',
+      repoRoot: '/work/repo',
+      runtimeSocketPaths: ['/home/dev/.repo-harness/mailbox/m.sock'],
+    });
+    const bwrap = buildBwrapArgv(linuxProfile, ['/bin/true']);
+    const mailboxMounts = bwrap.flatMap((arg, index) => arg === '/home/dev/.repo-harness/mailbox' ? [bwrap[index - 1]] : []);
+    expect(mailboxMounts).toEqual(['--tmpfs']);
     expect(bwrap.join(' ')).not.toContain('supervisor.key');
     expect(bwrap.join(' ')).not.toContain('mailbox.sqlite');
     expect(bwrap.slice(-5)).toEqual(['--bind', '/home/dev/.repo-harness/mailbox/m.sock', '/home/dev/.repo-harness/mailbox/m.sock', '--', '/bin/true']);
-    const landlock = buildLandlockRuleset(profile);
+    const landlock = buildLandlockRuleset(linuxProfile);
     expect(landlock.deniedReadPaths).toContain('/home/dev/.repo-harness/mailbox');
     expect(landlock.readWritePaths).toContain('/home/dev/.repo-harness/mailbox/m.sock');
     expect(landlock.readOnlyPaths).not.toContain('/home/dev/.repo-harness/mailbox');
+  });
+
+  test('Linux preparation creates the outside-HOME mailbox mount point before tmpfs hides it', () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'rh-mailbox-mount-')));
+    try {
+      const home = join(root, 'home');
+      const scratch = join(root, 'tmp');
+      const rhHome = join(root, 'outside-rh-home');
+      mkdirSync(home, { recursive: true });
+      mkdirSync(scratch, { recursive: true });
+      const wrapper = prepareSeatSandboxWrapper({
+        host: 'claude', editScope: 'tmp_only', homeDir: home, tmpDir: scratch, repoRoot: null,
+        repoHarnessHomeDir: rhHome, platform: 'linux', dryRun: false,
+      });
+      expect(wrapper.platform).toBe('linux');
+      expect(existsSync(join(rhHome, 'mailbox'))).toBe(true);
+      const argv = wrapper.wrapArgv(['/bin/true']);
+      expect(argv).toEqual(expect.arrayContaining(['--tmpfs', join(rhHome, 'mailbox')]));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test('hides a REPO_HARNESS_HOME mailbox directory inside a writable root after that root is bound', () => {
+    const profile = buildSeatSandboxProfile({
+      host: 'claude',
+      editScope: 'workspace',
+      homeDir: '/home/dev',
+      tmpDir: '/tmp/seat-tmp',
+      repoRoot: '/work/repo',
+      repoHarnessHomeDir: '/work/repo/rh-home',
+      runtimeSocketPaths: ['/work/repo/rh-home/mailbox/m.sock'],
+    });
+    const bwrap = buildBwrapArgv(profile, ['/bin/true']);
+    const repoBind = bwrap.findIndex((arg, index) => arg === '--bind' && bwrap[index + 1] === '/work/repo');
+    const mailboxTmpfs = bwrap.findIndex((arg, index) => arg === '--tmpfs' && bwrap[index + 1] === '/work/repo/rh-home/mailbox');
+    const socketBind = bwrap.findIndex((arg, index) => arg === '--bind' && bwrap[index + 1] === '/work/repo/rh-home/mailbox/m.sock');
+    expect(repoBind).toBeGreaterThan(0);
+    expect(mailboxTmpfs).toBeGreaterThan(repoBind);
+    expect(socketBind).toBeGreaterThan(mailboxTmpfs);
   });
 
   test('validates inputs fail-closed and rejects unsupported platforms', () => {

@@ -165,8 +165,10 @@ sequenceDiagram
 Supervisor mailbox service. The send command and the `mail_send` MCP tool use
 the A1 `ORCHESTRATOR_THREAD_ID` for the orchestrator role and refuse a caller
 supplied thread for that role. `rh mail mcp` runs the mailbox MCP server. The
-seat sandbox binds only the mailbox socket; the mailbox directory key and
-SQLite files stay denied to the seat.
+Linux seat sandbox binds only the mailbox socket after hiding the mailbox
+directory with a tmpfs; macOS denies reading the mailbox directory and grants
+no file-write rule on the socket. The mailbox key and SQLite files stay denied
+to the seat.
 
 ## 4. 歷史決策記錄(append-only)
 

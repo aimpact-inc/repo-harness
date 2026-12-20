@@ -7,6 +7,7 @@
  */
 
 import { buildStrategyCommand } from './commands/strategy';
+import { takeSeatMailboxKey } from '../effects/seat-mailbox-key';
 import { CLI_NAME } from '../core/skill-surface/cli-name';
 import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
 import { hostConfigPaths } from '../effects/host-config/store';
@@ -650,6 +651,7 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
 }
 
 if (import.meta.main) {
+  takeSeatMailboxKey(process.env);
   try {
     await runCli(process.argv);
   } catch (err) {

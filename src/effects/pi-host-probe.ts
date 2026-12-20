@@ -7,7 +7,6 @@ import { parseJsonText } from '../core/evidence/file-syntax';
 import { piVersionSupported, type PiCapability, type PiHostUnavailableCode } from '../pi/compat';
 import { resolvePiLaunchTarget, resolvePiPathTarget, type PiResolutionOptions } from './pi-executable';
 import type { WindowsLaunchTarget } from './process-windows-launcher.mjs';
-import { withoutSeatMailboxKey } from '../core/board/seats-dispatch/seat-reset';
 
 export interface InstalledPi { version: string; state: PiCapability['state']; code?: PiHostUnavailableCode }
 
@@ -101,7 +100,7 @@ export function piReviewLaunchBlocker(
 
 function cleanPiEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = {};
-  for (const [key, value] of Object.entries(withoutSeatMailboxKey(env))) {
+  for (const [key, value] of Object.entries(env)) {
     if (value !== undefined) clean[key] = value;
   }
   clean.NO_COLOR = '1';

@@ -7,7 +7,7 @@ export type MailboxClientResponse =
   | { readonly ok: false; readonly error: string };
 
 const CLIENT_TIMEOUT_MS = 3_000;
-const SPAWN_TIMEOUT_MS = 4_000;
+const SPAWN_TIMEOUT_GRACE_MS = 1_000;
 
 const CLIENT_RUNNER = `
 const fs = require('node:fs');
@@ -22,7 +22,8 @@ let settled = false;
 const finish = (value) => { if (settled) return; settled = true; try { fs.writeSync(1, JSON.stringify(value)); } finally { process.exit(0); } };
 let socket;
 try { socket = net.createConnection(payload.socketPath); } catch { finish({ ok: false, error: 'mailbox_daemon_unavailable' }); }
-socket.setTimeout(${CLIENT_TIMEOUT_MS}, () => finish({ ok: false, error: 'mailbox_client_timeout' }));
+socket.setEncoding('utf8');
+socket.setTimeout(typeof payload.timeoutMs === 'number' && payload.timeoutMs > 0 ? payload.timeoutMs : ${CLIENT_TIMEOUT_MS}, () => finish({ ok: false, error: 'mailbox_client_timeout' }));
 socket.on('error', (error) => {
   const code = error && typeof error.code === 'string' ? error.code : '';
   finish({ ok: false, error: code === 'ENOENT' || code === 'ECONNREFUSED' || code === 'ENOTSOCK' ? 'mailbox_daemon_unavailable' : 'mailbox_client_failed' });
@@ -33,7 +34,7 @@ socket.on('connect', () => {
   socket.write(JSON.stringify({ op: 'authenticate', key: payload.key }) + '\\n');
 });
 socket.on('data', (chunk) => {
-  buffer += chunk.toString('utf8');
+  buffer += chunk;
   for (;;) {
     const newline = buffer.indexOf('\\n');
     if (newline < 0) return;
@@ -58,19 +59,26 @@ socket.on('data', (chunk) => {
 socket.on('close', () => { if (!settled) finish({ ok: false, error: 'mailbox_client_failed' }); });
 `;
 
+export interface MailboxClientOptions {
+  readonly timeoutMs?: number;
+}
+
 /** One synchronous mailbox client used by the launch wrapper and the SessionStart hook. */
 export function mailboxClientRequest(
   env: NodeJS.ProcessEnv,
   key: string,
   request: Readonly<Record<string, unknown>>,
+  options: MailboxClientOptions = {},
 ): MailboxClientResponse {
+  const timeoutMs = options.timeoutMs ?? CLIENT_TIMEOUT_MS;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) throw new RangeError('mailbox_client_timeout_invalid');
   const childEnv = { ...env };
   delete childEnv[SEAT_MAILBOX_KEY_ENV];
   const result = spawnSync(process.execPath, ['-e', CLIENT_RUNNER], {
     env: childEnv,
-    input: JSON.stringify({ socketPath: mailboxServicePaths(env).socketPath, key, request }),
+    input: JSON.stringify({ socketPath: mailboxServicePaths(env).socketPath, key, request, timeoutMs }),
     encoding: 'utf8',
-    timeout: SPAWN_TIMEOUT_MS,
+    timeout: timeoutMs + SPAWN_TIMEOUT_GRACE_MS,
     maxBuffer: 1024 * 1024,
   });
   if (result.error !== undefined || result.status !== 0) {

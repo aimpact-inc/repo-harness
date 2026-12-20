@@ -12,13 +12,6 @@ export const SEAT_REPOSITORY_ENV = 'REPO_HARNESS_SEAT_REPOSITORY';
 /** The mailbox binding key of this seat process, given only through the environment. */
 export const SEAT_MAILBOX_KEY_ENV = 'REPO_HARNESS_SEAT_MAILBOX_KEY';
 
-/** A probe or another seat's startup must never read the caller seat's mailbox key. */
-export function withoutSeatMailboxKey(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  if (env[SEAT_MAILBOX_KEY_ENV] === undefined) return env;
-  const clean = { ...env };
-  delete clean[SEAT_MAILBOX_KEY_ENV];
-  return clean;
-}
 /** The effective model and effort of the reset seat launch (#2633); the SessionStart hook records them in `session.json`. */
 export const SEAT_MODEL_ENV = 'REPO_HARNESS_SEAT_MODEL';
 export const SEAT_EFFORT_ENV = 'REPO_HARNESS_SEAT_EFFORT';
