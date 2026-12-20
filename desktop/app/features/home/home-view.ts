@@ -58,8 +58,12 @@ export interface HomeWorker {
   readonly running: boolean;
 }
 
-/** `unknown`: the source has not measured this repository's waits or work. `idle` needs both measured as zero. */
-export type HomeRepositoryState = "waits" | "running" | "stuck" | "idle" | "stale" | "unknown";
+/**
+ * `running` counts workers; `active` counts every active seat, the orchestrator included.
+ * `unknown`: the source has not measured this repository's waits or seats. `idle` needs both measured as zero.
+ * `stale` and `unobserved` follow the observation's freshness.
+ */
+export type HomeRepositoryState = "waits" | "running" | "active" | "stuck" | "idle" | "stale" | "unobserved" | "unknown";
 
 export interface HomeRepository {
   readonly id: string;
