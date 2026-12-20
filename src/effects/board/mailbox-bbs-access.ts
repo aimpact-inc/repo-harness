@@ -43,7 +43,8 @@ function registrations(rows: readonly MailboxBbsRepository[]): Map<string, strin
   return result;
 }
 
-function activeScope({ authorizationRevision, registered, observed }: MailboxBbsScope): ActiveScope {
+/** The one rule for a readable repository: its current registration is the registration of its observation. */
+export function activeScope({ authorizationRevision, registered, observed }: MailboxBbsScope): ActiveScope {
   if (!Number.isSafeInteger(authorizationRevision) || authorizationRevision < 0) throw new Error('bbs_revision_invalid');
   const repositories = registrations(observed);
   const current = registrations(registered);

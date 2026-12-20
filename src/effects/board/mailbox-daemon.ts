@@ -1,7 +1,7 @@
 import { observeMailboxQuestions } from './attention-inbox/ask-recovery';
 import type { ExecutionSlotReader } from '../../core/board/seats-dispatch/execution-slots';
 import { BbsCacheError, openBbsCache, type BbsCache } from './bbs-cache';
-import { MailboxBbsAccess } from './mailbox-bbs-access';
+import { activeScope } from './mailbox-bbs-access';
 import { startMailboxService, type MailboxServiceOptions, type StartedMailboxService } from './mailbox-service';
 import type { MailboxWakeDispatcherOptions } from './mailbox-wake-dispatcher';
 import {
@@ -79,11 +79,10 @@ export async function startSupervisor(env: NodeJS.ProcessEnv, options: MailboxSe
     await refresh();
     if (!board) return;
     const cache = service.bbsCache;
-    const access = new MailboxBbsAccess(cache ?? undefined);
     const restart = await board.compose.createRestart?.({
       env: local, service,
       readContext(repositoryId, since) {
-        if (shutdown.signal.aborted || !cache || !access.scope().repositories.has(repositoryId)) {
+        if (shutdown.signal.aborted || !cache || !activeScope(cache.readScope()).repositories.has(repositoryId)) {
           throw new BbsCacheError('bbs_identity_unverified');
         }
         return cache.context(repositoryId, since);
