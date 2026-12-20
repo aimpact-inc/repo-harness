@@ -2,6 +2,8 @@ import { Database } from 'bun:sqlite';
 import type { BbsCountsV1 } from '../../core/board/bbs';
 import {
   MAILBOX_SUPERVISOR_SENDER,
+  nextMailboxActionState,
+  type MailboxActionEvent,
   type MailboxActionState,
   type MailboxAssignment,
   type MailboxAssignmentRef,
@@ -91,6 +93,17 @@ export interface MailboxActionRecord {
   readonly action_id: string;
   readonly state: MailboxActionState;
 }
+
+/**
+ * The relaunch of one assignment as a business action. An active record refuses new mail for the assignment, because the
+ * registration of its successor would supersede that mail. `cancel` needs proof that the exit command was not typed. It
+ * keeps a reservation of an earlier attempt, whose outcome stays unknown.
+ */
+export type MailboxRelaunchReservation =
+  | { readonly status: 'reserved'; readonly cancel: () => void }
+  | { readonly status: 'refused'; readonly reason: string };
+
+const relaunchActionId = (assignmentId: string): string => `relaunch:${assignmentId}`;
 
 export interface MailboxDispatcherErrorRecord {
   readonly code: string;
@@ -425,6 +438,30 @@ export class MailboxStore {
     ).get(assignmentId) !== null;
   }
 
+  isRelaunchReserved(assignmentId: string): boolean {
+    const state = this.findAction(relaunchActionId(assignmentId))?.state;
+    return state === 'running' || state === 'outcome_unknown';
+  }
+
+  /** The caller types the exit command in the same synchronous step. Only the service writes, so no mail can land in between. */
+  reserveRelaunch(assignmentId: string): MailboxRelaunchReservation {
+    if (this.findActiveSeatByAssignmentId(assignmentId) === null) return { status: 'refused', reason: 'mail_assignment_not_current' };
+    if (this.hasUnprocessedMail(assignmentId)) return { status: 'refused', reason: 'mail_queued' };
+    if (this.isRelaunchReserved(assignmentId)) return { status: 'reserved', cancel: () => {} };
+    if (!this.advanceRelaunch(assignmentId, ['start'])) return { status: 'refused', reason: 'mail_state_transition_refused' };
+    // A redispatch can register the successor while the exit command waits. No event moves that completed relaunch.
+    return { status: 'reserved', cancel: () => { this.advanceRelaunch(assignmentId, ['unconfirmed', 'verified_not_run']); } };
+  }
+
+  /** Applies each event that the current state accepts, and reports whether the state changed. */
+  private advanceRelaunch(assignmentId: string, events: readonly MailboxActionEvent[]): boolean {
+    const actionId = relaunchActionId(assignmentId);
+    const current = this.findAction(actionId)?.state ?? 'pending';
+    const next = events.reduce<MailboxActionState>((state, event) => nextMailboxActionState(state, event) ?? state, current);
+    if (next !== current) this.setActionState(actionId, next);
+    return next !== current;
+  }
+
   registerAssignment(input: RegisterAssignmentInput, bindingKeyDigest: string): MailboxAssignment {
     const run = this.db.transaction(() => {
       const replaced = this.db.query<AssignmentRow, [string, string, string]>(
@@ -436,6 +473,7 @@ export class MailboxStore {
         this.db.query<null, [string]>(
           `UPDATE assignments SET status = 'replaced', binding_key_digest = NULL WHERE assignment_id = ?`,
         ).run(old.assignment_id);
+        this.advanceRelaunch(old.assignment_id, ['completed', 'verified_completed']);
         const oldMessages = this.db.query<{ message_id: string; state: MailboxMessageState }, [string]>(
           `SELECT message_id, state FROM messages WHERE recipient_assignment_id = ?`,
         ).all(old.assignment_id);

@@ -50,10 +50,12 @@ import { MailboxBbsAccess, type MailboxBbsPort } from './mailbox-bbs-access';
 import { mailboxServicePaths, type MailboxServicePaths } from './mailbox-paths';
 import {
   MailboxStore,
+  type InsertMessageInput,
   type MailboxActionRecord,
   type MailboxDeliverySnapshot,
   type MailboxMessageRecord,
   type MailboxReadMessageRecord,
+  type MailboxRelaunchReservation,
   type MailboxWakeRecord,
   type MailboxWorkerThread,
 } from './mailbox-store';
@@ -83,6 +85,8 @@ export type MailboxServiceErrorCode =
   | 'mail_thread_id_invalid'
   | 'mail_message_conflict'
   | 'mail_message_not_found'
+  /** Nothing was stored. Send the same message ID again after the recipient's successor registers. */
+  | 'mail_recipient_relaunching'
   | 'mail_state_transition_refused'
   | 'mail_wake_conflict'
   | 'mail_wake_not_found'
@@ -148,6 +152,11 @@ export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort
   readOrchestratorBinding(repositoryId: string):
     | { readonly status: 'observed'; readonly binding: MailboxOrchestratorBinding | null }
     | { readonly status: 'unavailable'; readonly reason: string };
+  /**
+   * Refuse new mail for this assignment from now until its successor registers, or until `cancel`. The reservation is
+   * durable. Call it in the same synchronous step as the exit command. No socket request maps to it.
+   */
+  reserveOrchestratorRelaunch(assignmentId: string): MailboxRelaunchReservation;
   /** The unreleased execution slots of one repository. A synchronous store read, so the Supervisor never calls its own socket. */
   readonly readExecutionSlots: ExecutionSlotReader;
   close(): Promise<void>;
@@ -380,6 +389,12 @@ function sameMessageContent(
     && stored.body === body;
 }
 
+/** The one admission of new mail, from a seat or from the Supervisor. */
+function admitMessage(store: MailboxStore, input: InsertMessageInput): MailboxMessageRecord {
+  if (store.isRelaunchReserved(input.recipient.assignment_id)) throw new MailboxServiceError('mail_recipient_relaunching');
+  return store.insertMessage(input);
+}
+
 function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request: Record<string, unknown>): MailboxMessageRecord {
   const messageId = stringField(request, 'message_id');
   if (!MESSAGE_ID_PATTERN.test(messageId)) throw new MailboxServiceError('mail_message_id_invalid');
@@ -402,7 +417,7 @@ function sendMessage(store: MailboxStore, binding: MailboxCallerBinding, request
     }
     return existing;
   }
-  return store.insertMessage({
+  return admitMessage(store, {
     message_id: messageId,
     sender_assignment_id: binding.seat.assignment_id,
     sender_session_id: binding.seat.session_id,
@@ -445,7 +460,7 @@ function queueBoardNotice(
   // The same text that still waits for its first wake is one delivery. After a submitted wake, a repeat is a new reminder.
   const waiting = store.listMessages(recipient.assignment_id, store.lastSubmittedWakeSeq(recipient.assignment_id) ?? 0, 'queued');
   if (waiting.some(message => message.sender_assignment_id === MAILBOX_SUPERVISOR_SENDER && message.body === text)) return { status: 'sent' };
-  store.insertMessage({
+  admitMessage(store, {
     message_id: `notice:${randomUUID()}`,
     sender_assignment_id: MAILBOX_SUPERVISOR_SENDER,
     sender_session_id: MAILBOX_SUPERVISOR_SENDER,
@@ -1156,6 +1171,14 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
         };
       } catch (error) {
         return { status: 'unavailable', reason: serviceErrorCode(error) };
+      }
+    },
+    reserveOrchestratorRelaunch(assignmentId) {
+      if (closed) return { status: 'refused', reason: 'mail_service_closed' };
+      try {
+        return openStore.reserveRelaunch(assignmentId);
+      } catch (error) {
+        return { status: 'refused', reason: serviceErrorCode(error) };
       }
     },
     readExecutionSlots,

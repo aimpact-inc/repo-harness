@@ -10,7 +10,7 @@ import { recordSeatReset, seatResetLaunch, seatResetTarget } from '../seats';
 export interface SupervisorRestartOptions {
   /** The Supervisor environment, never a seat environment. */
   readonly env: NodeJS.ProcessEnv;
-  readonly service: Pick<StartedMailboxService, 'readOrchestratorBinding' | 'readExecutionSlots'>;
+  readonly service: Pick<StartedMailboxService, 'readOrchestratorBinding' | 'readExecutionSlots' | 'reserveOrchestratorRelaunch'>;
   /** In-process read of one registered repository. It throws when the repository is out of scope or not ready. */
   readonly readContext: (repositoryId: string, since?: string) => BbsContextV1;
   readonly notify?: SeatResetNotify;
@@ -47,6 +47,7 @@ export function createSupervisorRestart({ env, service, readContext, notify }: S
     env, notify, readOwner,
     executionSlots: service.readExecutionSlots,
     readBinding: service.readOrchestratorBinding,
+    reserveRelaunch: service.reserveOrchestratorRelaunch,
     composeHandoff: async binding => composeOrchestratorHandoff(binding, readContext),
     resolveLaunch: identity => seatResetTarget(identity, env),
     relaunch: (identity, checkout, crossRuntime) => seatResetLaunch(identity, env, checkout, crossRuntime),

@@ -14,6 +14,7 @@ import { HerdrCoreError, hcGetAsync, type HcTerminal } from '../../terminal/herd
 import { RH_LABEL } from '../../terminal/herdr-labels';
 import { readAntigravityTranscriptBytes } from '../antigravity-transcript';
 import { readAskQuestionStore } from '../attention-inbox/ask-question';
+import type { MailboxRelaunchReservation } from '../mailbox-store';
 import { runSeatReset, SeatResetError, type SeatResetOptions, type SeatResetOutcome } from './seat-reset';
 import {
   hasLiveSeatResetClaimLock, readRequest, readSeatSession, readTranscriptBytes, readValidHandoff, seatResetRequestState,
@@ -21,14 +22,15 @@ import {
 } from './seat-reset-store';
 
 /**
- * The Supervisor supplies every port. `readBinding`, `readOwner` and `executionSlots` are synchronous, so that the last
- * check and the start of each send run in one step.
+ * The Supervisor supplies every port. `readBinding`, `readOwner`, `executionSlots` and `reserveRelaunch` are synchronous,
+ * so that the last check, the reservation and the start of each send run in one step.
  */
 export interface OrchestratorRestartPorts extends Pick<SeatResetOptions, 'resolveLaunch' | 'relaunch' | 'notify' | 'timeouts'> {
   readonly env: NodeJS.ProcessEnv;
   readonly executionSlots: ExecutionSlotReader;
   readonly readBinding: (repositoryId: string) => OrchestratorBindingRead;
   readonly readOwner: (binding: OrchestratorBinding) => OrchestratorOwnerRead;
+  readonly reserveRelaunch: (assignmentId: string) => MailboxRelaunchReservation;
   /** The handoff Markdown with every `HANDOFF_SECTIONS` heading, or null when rh cannot assemble it. */
   readonly composeHandoff: (binding: OrchestratorBinding) => Promise<string | null>;
 }
@@ -150,6 +152,7 @@ export function createOrchestratorRestart(ports: OrchestratorRestartPorts) {
         supervisor: {
           terminal: terminal.address,
           turn: terminal.turn,
+          reserveRelaunch: () => ports.reserveRelaunch(binding.assignment_id),
           hold: current => {
             if (stopping) return 'supervisor_stopping';
             const evidence = liveEvidence(identity.repository, current);
