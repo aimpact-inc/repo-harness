@@ -302,7 +302,7 @@ sequenceDiagram
 | `component.hook-adapters.primary`（Hook Route Runtime） | `hook/{runtime,handler-registry,event-telemetry}.ts` | 选择 route、绑定 handler、检查 opt-in、编排 host 输出和遥测 |
 | `component.hook-adapters.contracts`（Hook Contracts） | `hook/{route-registry,handler-contract,hook-input,hook-protocol,session-context-budget,guard-denial,mutation-protected-dirs}.ts` | 定义 route、payload、identity、handler、host 输出、上下文预算、拒绝结构和受保护目录 |
 | `component.hook-adapters.edit-guards`（Edit Guard Handlers） | `hook/{mutation-guard,mutation-bash,safety-hook,shell-words}.ts` | 检查 edit 和 Bash 路径及凭据访问 |
-| `component.hook-adapters.session-lifecycle`（Session Lifecycle Handlers） | `hook/{session-context,stop-handler,return-channel,subagent-context,state-snapshot}.ts` | SessionStart、Stop 恢复视图、subagent route |
+| `component.hook-adapters.session-lifecycle`（Session Lifecycle Handlers） | `hook/{session-context,stop-handler,return-channel,subagent-context,state-snapshot,mailbox-inbox,mailbox-format}.ts` | SessionStart、Stop 恢复视图、subagent route 与 `UserPromptSubmit.inbox` 邮件增量 |
 | `component.hook-adapters.host-installer`（Host Adapter Installer） | `src/cli/installer/**`、`src/pi/**`、`commands/{install,status,security}.ts` | 构建 managed entries，选择插件，注册 Pi，检查安装与安全状态 |
 
 组件之间的关系：
@@ -564,8 +564,10 @@ host that loads the extension; the installer calls that host's package CLI.
 `src/pi/extension.ts` maps Pi events into the existing route runtime. It calls
 SessionStart once per session and delivers the cached context at the first
 `before_agent_start` as a hidden custom message. The same prompt event calls
-`UserPromptSubmit.inbox`; `handler-registry.ts` uses the shared notice collector
-for both Codex and Pi. Edit and write map Pi's resolved `input.path` to
+`UserPromptSubmit.inbox`; `mailbox-inbox.ts` injects one line per new mailbox
+message after a per-session cursor and keeps the Antigravity soft-watermark Stop
+advisory in the same output. `handler-registry.ts` uses the shared notice
+collector for both Codex and Pi. Edit and write map Pi's resolved `input.path` to
 `tool_input.file_path`. Bash maps `input.command`. Direct and codemode nested
 calls use the same `tool_call` boundary. `agent_settled`, including an aborted
 run, calls Stop. Pi does not use either subagent route.

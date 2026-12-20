@@ -127,6 +127,18 @@ function pathLevel(group: SeatGroup, direct: SeatLimitLevel, sidePathOpen: boole
 const OFF_GROUPS = (config: SeatConfigV1): SeatGroup[] =>
   (['edit', 'shell', 'net', 'tasks', 'schedule', 'mcp', 'gh'] as const).filter(group => !config.tools.includes(group) && (group !== 'schedule' || config.runtime === 'claude'));
 
+export const MAILBOX_MCP_SERVER_NAME = 'repo-harness-mailbox';
+
+/** The seat's pinned runtime and CLI entry start the mailbox MCP server. */
+function mailboxMcpConfig(cliArgv: readonly string[]): string {
+  const [command, ...args] = cliArgv;
+  return JSON.stringify({
+    mcpServers: {
+      [MAILBOX_MCP_SERVER_NAME]: { command, args: [...args, 'mail', 'mcp'] },
+    },
+  });
+}
+
 /**
  * Clear inherited seat context, Pi role directories, agy's auto-update switch,
  * and Claude/Antigravity gateway overrides before assigning the new seat's environment.
@@ -159,6 +171,7 @@ export function claudeLaunch(
   sandboxEnv?: readonly string[],
   startedAtMs?: number,
   unsetMailboxKey = true,
+  mailboxCliArgv?: readonly string[],
 ): RuntimeLaunch {
   const on = (group: SeatTool) => config.tools.includes(group);
   // `--tools` cannot name agent types (`Agent(<type>)` there removes the Agent tool), so a fleet keeps the Agent
@@ -211,6 +224,7 @@ export function claudeLaunch(
       ...(config.effort === null ? [] : ['--effort', config.effort]),
       '--tools', ...tools,
       ...(on('mcp') ? [] : ['--strict-mcp-config']),
+      ...(mailboxCliArgv === undefined ? [] : ['--mcp-config', mailboxMcpConfig(mailboxCliArgv)]),
       ...(denied.length === 0 ? [] : ['--disallowedTools', ...denied]),
       '--append-system-prompt', text,
     ],

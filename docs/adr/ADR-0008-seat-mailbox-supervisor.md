@@ -38,8 +38,11 @@ loop leaves resources in use by other loops available.
 Use a Unix-domain socket in a private per-user runtime directory. Keep this
 directory outside the write scope of every seat sandbox, so that a seat can
 connect but cannot replace the socket. Resolve its address through one function
-shared by the service and clients. Socket access
-allows a connection. Caller rights still require the Supervisor's seat binding.
+shared by the service and clients. Caller rights still require the Supervisor's
+seat binding. On Linux, `bwrap` binds only the socket literal after hiding the
+mailbox directory with a tmpfs, including when `REPO_HARNESS_HOME` is outside
+`HOME`. On macOS, Seatbelt denies reading the mailbox directory and grants no
+file-write rule on the socket: a measured live probe connects without one.
 [A0](../verification/seat-mailbox-a0.md) measured socket reach under macOS
 Seatbelt for all four hosts, with profile measurements for Claude and agy.
 Linux `bwrap` reach remains open. Standalone Codex `workspace-write` with
@@ -52,13 +55,17 @@ network access off returned `EPERM`.
 | `repository_id` | The stable repository identity used by Board, independent of the worktree. |
 | `thread_id` | The logical thread for an issue, PR or bundle. A bundle can contain several issues in one worker assignment. |
 | `assignment_id` | The Supervisor's dispatch generation. Each dispatch gets a fresh ID. |
-| `session_id` | One concrete session under an assignment. An in-place session change records a new `session_id` under the same binding. |
+| `session_id` | One concrete session under an assignment. The first SessionStart after launch records the concrete session id, and a `clear` source records a new one under the same binding; `resume`, `compact` and a nested `startup` keep the bound session. |
 
-A logical seat address is `repository_id`, `thread_id` and role. The
-orchestrator role has the one thread `orchestrator` (`ORCHESTRATOR_THREAD_ID`);
-the service refuses an orchestrator on another thread, a recipient with role
-orchestrator and another thread, and any other role on that thread, so each
-repository has one orchestrator. When the Supervisor accepts a message for that
+A logical seat address is `repository_id`, `thread_id` and role. Worker threads
+are `issue:<n>` or `issue:<n>:<qualifier>` when the launch has a `--qualifier`;
+two workers of one issue with different qualifiers are separate assignments and
+keep separate keys. A review thread is `pr:<pr>:<seat>`. The orchestrator role
+has the one thread `orchestrator` (`ORCHESTRATOR_THREAD_ID`); the service
+refuses an orchestrator on another thread, a recipient with role orchestrator
+and another thread, and any other role on that thread, so each repository has
+one orchestrator. The orchestrator learns a worker's thread from the issue and
+qualifier it used to launch that worker. When the Supervisor accepts a message for that
 seat, it pins the recipient to the current `assignment_id`. The session is a
 lease. The Supervisor records it on delivery evidence and uses the bound
 host-native ID for wakes. The launch path
@@ -67,10 +74,13 @@ the logical mailbox thread.
 
 Redispatch revokes the prior assignment's session and supersedes its queued
 messages. The new assignment receives messages addressed to its generation.
-An in-place session change within the same assignment records the new
-`session_id`, keeps the queued mail and keeps the binding key, because the same
-process holds both sessions and cannot receive a new environment; a relaunch is
-a new registration and gets a new key.
+The first SessionStart after launch records the concrete `session_id` in place
+of the launch placeholder, and a `clear` source records a new `session_id` under
+the same assignment; both keep the queued mail and keep the binding key,
+because the same process holds both sessions and cannot receive a new
+environment. `resume`, `compact` and a nested `startup` keep the bound session
+id so a nested session cannot take the binding; a relaunch is a new registration
+and gets a new key.
 Acknowledgements and processed receipts remain part of the audit history.
 
 The service resolves the caller from the binding established at launch or from

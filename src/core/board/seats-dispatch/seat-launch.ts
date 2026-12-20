@@ -60,6 +60,7 @@ const AGY_ORCHESTRATOR_COMMAND_PREFIXES: readonly string[] = [
   'rh seats argv', 'rh seats launch', 'rh seats add', 'rh seats set', 'rh seats remove', 'rh seats council', 'rh seats pool', 'rh seats use', 'rh seats reset', 'rh seats handoff',
   'rh publication readiness', 'rh publication merge', 'rh review collect', 'rh review publish',
   'rh worktrees start', 'rh worktrees list', 'rh worktrees clean',
+  'rh mail', 'rh ask',
   'rh arch projection status', 'rh arch projection slice', 'rh arch projection publish', 'rh quota', 'rh doctor',
   'hc ls', 'hc get', 'hc read', 'hc wait', 'hc send', 'hc label', 'hc file read', 'herdr-app ls', 'herdr-app do',
   'gh issue view', 'gh issue list', 'gh issue create', 'gh issue comment', 'gh issue edit', 'gh issue close', 'gh issue reopen',
@@ -87,7 +88,7 @@ export const AGY_READONLY_COMMAND_PREFIXES: readonly string[] = [
   'gh pr view', 'gh pr list', 'gh pr checks', 'gh pr diff',
   'gh issue view', 'gh issue list', 'gh run view', 'gh run list',
   'rh board read', 'rh board attention --parent', 'rh board parents', 'rh board cluster', 'rh board seats', 'rh board retro',
-  'rh doctor', 'rh quota', 'rh seats pool',
+  'rh doctor', 'rh quota', 'rh seats pool', 'rh mail', 'rh ask',
   'rh arch projection status', 'rh arch debt',
   'rh arch refactor recommendations', 'rh arch refactor list', 'rh arch refactor show',
   'rh arch module list', 'rh arch module review-prompt',
@@ -112,7 +113,7 @@ export const AGY_WORKER_COMMAND_PREFIXES: readonly string[] = [
   'gh issue view', 'gh issue list', 'gh run view', 'gh run list',
   'rh arch projection status', 'rh arch projection slice', 'rh arch prepare', 'rh arch checkpoint',
   'rh arch complete', 'rh arch verify', 'rh arch debt', 'rh arch refactor verify', 'rh arch refactor resolve',
-  'rh capability resolve', 'rh state', 'rh doctor', 'rh quota', 'rh seats pool', 'rh run',
+  'rh capability resolve', 'rh state', 'rh doctor', 'rh quota', 'rh seats pool', 'rh mail', 'rh ask', 'rh run',
   'bash scripts/check-ci.sh', 'bun', 'node', 'npm',
   'rg', 'ls', 'cat',
 ];
@@ -291,11 +292,13 @@ export interface SeatLaunchOptions {
   readonly sandboxEnv?: readonly string[];
   readonly startedAtMs?: number;
   readonly unsetMailboxKey?: boolean;
+  /** The rh runtime and CLI entry of a real launch. A caller that reads only the limits gives none. */
+  readonly mailboxCliArgv?: readonly string[];
 }
 
 function runtimeLaunch(runtime: SeatConfigV1['runtime'], seat: LaunchSeatId, config: SeatConfigV1, claudeAgentTypes: readonly string[], options: SeatLaunchOptions): RuntimeLaunch {
   switch (runtime) {
-    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false);
+    case 'claude': return claudeLaunch(seat, config, claudeAgentTypes, options.paneName, options.repositoryId, options.claudeSaving ?? false, ORCHESTRATOR_TASK_LIST_ID, PI_EXTRA_AGENT_DIRS_ENV, options.extraUnsetEnv, options.sandboxEnv, options.startedAtMs, options.unsetMailboxKey !== false, options.mailboxCliArgv);
     case 'codex': return codexLaunch(seat, config, PI_EXTRA_AGENT_DIRS_ENV, {
       outerSeatbelt: options.outerSeatbelt, sandboxEnv: options.sandboxEnv, reviewCwd: options.codexReviewCwd, unsetMailboxKey: options.unsetMailboxKey,
     });

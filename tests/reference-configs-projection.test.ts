@@ -207,7 +207,7 @@ describe("hook route table projection", () => {
     const doc = readFileSync(join(PROJECTION_DIR, HOOK_DOC), "utf-8");
     const driftSection = section(doc, "## Architecture Drift and Parity");
     expect(driftSection).toContain("Only\n`SessionStart.default` calls `collectArchitectureNotice(..., 'session-start')`");
-    expect(driftSection).toContain("`Stop.default` and\n`UserPromptSubmit.inbox` (`noop`) make no ownership lookup");
+    expect(driftSection).toContain("`Stop.default` and\n`UserPromptSubmit.inbox` (`inbox`) make no ownership lookup");
     expect(driftSection).not.toContain("Claude Stop and Codex UserPromptSubmit make one");
     expect(driftSection).not.toContain("each Codex prompt and each Claude Stop pays one");
   });

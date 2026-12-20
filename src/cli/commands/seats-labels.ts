@@ -2,9 +2,10 @@ import { Command } from 'commander';
 import { readFileSync } from 'fs';
 import { delimiter, dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
-import { SeatPaneNameError } from '../../core/board/seats-dispatch/seat-pane-name';
+import { SeatPaneNameError, isPaneQualifier } from '../../core/board/seats-dispatch/seat-pane-name';
 import { LAUNCH_SEAT_IDS, isCouncilSeat, isLaunchSeatId, isReviewSeat, isWorkerSeat, type LaunchSeatId } from '../../core/board/seats-settings';
 import { ORCHESTRATOR_THREAD_ID, type MailboxSeatRole } from '../../core/board/mailbox';
+import { shellQuote } from '../../core/shell-quote';
 import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { githubRemoteRepository } from '../../core/board/source';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
@@ -17,6 +18,11 @@ import { hcLabel } from '../../effects/terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../../effects/terminal/herdr-labels';
 
 const CLI_ENTRY = fileURLToPath(new URL('../index.ts', import.meta.url));
+
+/** The pinned runtime and CLI entry that the launch wrapper and the mailbox MCP server of a seat run. */
+export function seatCliArgv(): readonly string[] {
+  return [process.execPath, CLI_ENTRY];
+}
 
 export class SeatsCommandError extends Error {
   constructor(readonly code: 'seat_unknown' | 'seat_not_configured' | 'seat_quota_exhausted' | 'seat_quota_reserved' | 'seat_provider_unavailable' | 'owner_exception_invalid' | 'config_invalid' | 'label_value_invalid' | 'repository_id_required' | 'terminal_unknown' | 'seat_identity_missing' | 'seat_session_unknown' | 'seat_context_unknown' | 'pi_extension_missing' | 'seat_space_missing' | 'seat_tab_failed' | 'seat_tab_unknown' | 'seat_startup_failed'
@@ -86,6 +92,9 @@ export function seatLabels(seat: LaunchSeatId, input: SeatLabelInput): HcLabels 
   for (const [name, value] of Object.entries({ repositoryId, ...dispatch })) {
     if (value !== undefined && !POSITIVE.test(value)) throw new SeatsCommandError('label_value_invalid', `--${name === 'repositoryId' ? 'repository-id' : name} must be a positive decimal integer.`);
   }
+  if (qualifier !== undefined && !isPaneQualifier(qualifier)) {
+    throw new SeatPaneNameError(`Pane name: qualifier ${JSON.stringify(qualifier)} must match /^[a-z][a-z0-9]*$/u.`);
+  }
   if (isReviewSeat(seat) && (input.pr === undefined || input.issue !== undefined || release !== undefined)) {
     throw new SeatPaneNameError(`The ${seat} seat needs --pr and takes no --issue or --release.`);
   }
@@ -124,7 +133,11 @@ export function seatId(seat: string): LaunchSeatId {
  * and hc directories in caller PATH order before the launcher's Bun directory fallback for smaller-PATH panes.
  */
 export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agent: readonly string[], env: NodeJS.ProcessEnv): string[] {
-  const flags = ([['--repository-id', input.repositoryId], ['--issue', input.issue], ['--pr', input.pr], ['--parent', input.parent]] as const)
+  if (input.qualifier !== undefined && !isPaneQualifier(input.qualifier)) {
+    throw new SeatPaneNameError(`Pane name: qualifier ${JSON.stringify(input.qualifier)} must match /^[a-z][a-z0-9]*$/u.`);
+  }
+  const flags = ([['--repository-id', input.repositoryId], ['--issue', input.issue], ['--pr', input.pr], ['--parent', input.parent],
+    ['--qualifier', input.qualifier === undefined ? undefined : shellQuote(input.qualifier)]] as const)
     .flatMap(([flag, value]) => value === undefined ? [] : [flag, value]);
   const pathOrder = new Map<string, number>();
   for (const [index, entry] of (env.PATH ?? '').split(delimiter).entries()) {
@@ -139,13 +152,13 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
   );
   const pathSetup = 'export PATH="${PATH:+$PATH:}${2:+$2:}${0%/*}"';
   const label = (extra: string) => `"$0" "$1" seats label ${[seat, ...flags, ...(extra === '' ? [] : [extra]), '--mailbox-binding'].join(' ')}`;
-  const args = [process.execPath, CLI_ENTRY, toolDirs.join(delimiter)];
+  const args = [...seatCliArgv(), toolDirs.join(delimiter)];
   const unsetKey = `unset ${SEAT_MAILBOX_KEY_ENV} _RH_KEY`;
   const exportKey = `if [ -n "$_RH_KEY" ]; then export ${SEAT_MAILBOX_KEY_ENV}="$_RH_KEY"; fi`;
   if (input.agyReview !== undefined) {
     const { label: binding, startup } = input.agyReview;
-    const bind = `if ! _RH_KEY=$(${AGY_REVIEW_BINDING_ENV}="$3" ${label('')}); then /bin/mkdir "$4/failed"; exit 1; fi; ${exportKey}`;
-    return ['/bin/sh', '-c', `${pathSetup}; ${unsetKey}; ${bind}; /bin/mkdir "$4/bound" && shift 4 && exec "$@"`, ...args, binding, startup, ...agent];
+    const bind = `if ! _RH_KEY=$(${AGY_REVIEW_BINDING_ENV}="$3" ${label('')}); then /bin/mkdir "$4/failed"; exit 1; fi`;
+    return ['/bin/sh', '-c', `${pathSetup}; ${unsetKey}; ${bind}; /bin/mkdir "$4/bound" || exit $?; ${exportKey}; shift 4 && exec "$@"`, ...args, binding, startup, ...agent];
   }
   // The owner exception URL is positional, so only checked seat and dispatch values enter the script.
   const command = input.ownerException === undefined
@@ -171,7 +184,7 @@ function launchMailboxThread(seat: LaunchSeatId, input: SeatLabelInput): string 
     return input.pr === undefined ? null : `pr:${input.pr}:${seat}`;
   }
   if (seat === 'orchestrator') return ORCHESTRATOR_THREAD_ID;
-  if (input.issue !== undefined) return `issue:${input.issue}`;
+  if (input.issue !== undefined) return input.qualifier === undefined ? `issue:${input.issue}` : `issue:${input.issue}:${input.qualifier}`;
   if (input.pr !== undefined) return `pr:${input.pr}`;
   return null;
 }

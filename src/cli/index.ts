@@ -7,6 +7,7 @@
  */
 
 import { buildStrategyCommand } from './commands/strategy';
+import { takeSeatMailboxKey } from '../effects/seat-mailbox-key';
 import { CLI_NAME } from '../core/skill-surface/cli-name';
 import { globalRuntimeScope, withRuntimeTransactionLock, type RuntimeTransactionContext } from '../effects/locking/runtime-transaction-lock';
 import { hostConfigPaths } from '../effects/host-config/store';
@@ -30,6 +31,7 @@ import { buildCapabilityCommand } from './commands/capability';
 import { buildDocsCommand } from './commands/docs';
 import { buildConfigCommand } from './commands/config';
 import { buildMcpCommand } from './commands/mcp';
+import { buildMailCommand } from './commands/board/mail';
 import { buildRunCommand } from './commands/run';
 import { buildVerifyCommand } from './commands/verify';
 import { buildStateCommand } from './commands/state';
@@ -529,6 +531,14 @@ export function buildProgram(): Command {
     pluginCommand(command, 'mcp', `mcp ${name}`);
   }
   program.addCommand(mcp);
+  const mail = buildMailCommand();
+  mail.command('mcp')
+    .description('Run the repo-harness mailbox MCP server')
+    .action(async () => {
+      const { startMailboxMcpStdio } = await import('./mcp/mailbox-stdio');
+      await startMailboxMcpStdio(process.env);
+    });
+  program.addCommand(mail);
   program.addCommand(buildRunCommand());
   program.addCommand(buildVerifyCommand());
   program.addCommand(buildStateCommand());
@@ -639,6 +649,7 @@ export async function runCli(argv: string[] = process.argv): Promise<void> {
 }
 
 if (import.meta.main) {
+  takeSeatMailboxKey(process.env);
   try {
     await runCli(process.argv);
   } catch (err) {

@@ -121,6 +121,8 @@ export interface SeatSandboxProfileV1 {
   readonly piCredentials?: PiSeatCredentialPaths;
   /** Repo-harness notify secret env files denied for `file-read-data` / masked on Linux. */
   readonly deniedNotifyEnvFiles: readonly string[];
+  /** Supervisor mailbox directory: only the bound socket is reachable, never its key or database. */
+  readonly mailboxDirectory: string;
   /** Keychain directories/files denied on macOS (empty for user Keychains per A1; System.keychain stays denied). */
   readonly deniedKeychainDirs: readonly string[];
   readonly deniedKeychainFiles: readonly string[];
@@ -522,6 +524,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
   );
 
   const deniedNotifyEnvFiles = Object.freeze([`${repoHarnessHomeDir}/herdr/notify.env`]);
+  const mailboxDirectory = `${repoHarnessHomeDir}/mailbox`;
   const maskedReadFiles = dedupe(discoveredMaskedFiles.filter(path => !allowedAuthSet.has(path)));
   const sshDir = joinHome(homeDir, '.ssh');
   const sshPublicKeys = dedupe(discoveredSshPublicKeys.filter(path => isUnderOrEqual(path, sshDir)));
@@ -550,6 +553,7 @@ export function buildSeatSandboxProfile(input: SeatSandboxProfileInput): SeatSan
     deniedAuthFiles,
     ...(bearerDirectory === undefined ? {} : { piCredentials: { bearerDirectory, nativeAuthFiles } }),
     deniedNotifyEnvFiles,
+    mailboxDirectory,
     deniedKeychainDirs: Object.freeze([]),
     deniedKeychainFiles: Object.freeze(['/Library/Keychains/System.keychain']),
     maskedReadFiles,
@@ -619,12 +623,12 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     '(regex #"^/dev/ttys[0-9]+$")',
     ...profile.writableDirs.map(dir => `(subpath ${sbplString(dir)})`),
     ...seatbeltWritableFilePredicates(profile),
-    ...profile.runtimeSocketPaths.map(sock => `(literal ${sbplString(sock)})`),
   ];
 
   const denyWritePredicates: string[] = [
     ...profile.protectedWriteDirs.map(dir => `(subpath ${sbplString(dir)})`),
     ...profile.protectedWriteFiles.map(file => `(literal ${sbplString(file)})`),
+    `(subpath ${sbplString(profile.mailboxDirectory)})`,
   ];
 
   const allHostAuthLiterals = dedupe([...profile.allowedAuthFiles, ...profile.deniedAuthFiles]);
@@ -642,6 +646,7 @@ export function renderSeatbeltProfile(profile: SeatSandboxProfileV1): string {
     ...allHostAuthLiterals.map(file => `(literal ${sbplString(file)})`),
     ...(profile.piCredentials?.nativeAuthFiles ?? []).map(file => `(literal ${sbplString(file)})`),
     ...profile.deniedNotifyEnvFiles.map(file => `(literal ${sbplString(file)})`),
+    `(subpath ${sbplString(profile.mailboxDirectory)})`,
     ...profile.deniedKeychainDirs.map(dir => `(subpath ${sbplString(dir)})`),
     ...profile.deniedKeychainFiles.map(file => `(literal ${sbplString(file)})`),
   ];
@@ -771,12 +776,14 @@ export function buildBwrapArgv(
     }
   }
 
-  for (const hiddenDir of profile.hiddenOverlayDirs) {
+  // After every bind, so that a REPO_HARNESS_HOME inside a writable root does not expose the mailbox key or database.
+  const hiddenDirs = [...profile.hiddenOverlayDirs, profile.mailboxDirectory];
+  for (const hiddenDir of hiddenDirs) {
     args.push('--tmpfs', hiddenDir);
   }
   for (const sock of profile.runtimeSocketPaths) {
     const coveredByWritable = topWritableDirs.some(dir => isUnderOrEqual(sock, dir));
-    const shadowedByHidden = profile.hiddenOverlayDirs.some(dir => isUnderOrEqual(sock, dir));
+    const shadowedByHidden = hiddenDirs.some(dir => isUnderOrEqual(sock, dir));
     if (!coveredByWritable || shadowedByHidden) {
       args.push('--bind', sock, sock);
     }
@@ -835,6 +842,7 @@ export function buildLandlockRuleset(profile: SeatSandboxProfileV1): SeatLandloc
       ...profile.deniedAuthFiles,
       ...(profile.piCredentials?.nativeAuthFiles ?? []),
       ...profile.deniedNotifyEnvFiles,
+      profile.mailboxDirectory,
       ...profile.maskedReadFiles,
     ]),
     allowedAuthPaths: profile.allowedAuthFiles,

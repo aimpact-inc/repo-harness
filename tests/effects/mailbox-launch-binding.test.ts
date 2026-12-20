@@ -4,6 +4,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { ORCHESTRATOR_THREAD_ID } from '../../src/core/board/mailbox';
 import { DEFAULT_SEATS_CONFIG } from '../../src/core/board/seats-settings';
 import { SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
@@ -128,7 +129,7 @@ function agentArgs(): string[] {
   return ['/bin/sh', '-c', `if [ -n "$${SEAT_MAILBOX_KEY_ENV}" ]; then printf '%s' "$${SEAT_MAILBOX_KEY_ENV}" > "$KEY_OUT"; else : > "$KEY_OUT"; fi; printf 'agent-ran\\n'`];
 }
 
-function launchWrapper(seat: 'worker' | 'reviewer' | 'gatekeeper' | 'gatekeeper-light' | 'orchestrator', input: { repositoryId: string; issue?: string; pr?: string }, env: NodeJS.ProcessEnv, agent: readonly string[]) {
+function launchWrapper(seat: 'worker' | 'reviewer' | 'gatekeeper' | 'gatekeeper-light' | 'orchestrator', input: { repositoryId: string; issue?: string; pr?: string; qualifier?: string }, env: NodeJS.ProcessEnv, agent: readonly string[]) {
   const wrapper = selfLabelingArgv(seat, input, agent, env);
   return spawnSync(wrapper[0]!, wrapper.slice(1), { env, encoding: 'utf8', cwd: env.PWD ?? ROOT });
 }
@@ -243,6 +244,7 @@ describe('seat launch mailbox binding', () => {
     expect(wrapper.join(' ')).toContain('--mailbox-binding');
     expect(wrapper.join(' ')).toContain('shift 2 && exec "$@"');
     expect(wrapper.join(' ')).not.toContain('_rh_exec');
+    expect(wrapper.join(' ')).toContain(`export ${SEAT_MAILBOX_KEY_ENV}="$_RH_KEY"`);
 
     const prepared = prepareRepoLaunchEnv(home, bin);
     const cli = spawnSync(process.execPath, [CLI, 'seats', 'argv', 'worker', '--repository-id', '123', '--issue', '45', '--json'], {
@@ -256,6 +258,16 @@ describe('seat launch mailbox binding', () => {
     expect(parsed.labels.join(' ')).not.toContain(key);
     expect(parsed.argv.join(' ')).toContain(SEAT_MAILBOX_KEY_ENV);
     expect(parsed.argv.join(' ')).not.toContain(`-u ${SEAT_MAILBOX_KEY_ENV}`);
+    const mcpConfig = JSON.parse(parsed.argv[parsed.argv.indexOf('--mcp-config') + 1]!) as {
+      mcpServers: Record<string, { command: string; args: string[]; env?: Record<string, string> }>;
+    };
+    const mailboxServer = mcpConfig.mcpServers['repo-harness-mailbox']!;
+    const wrapperForConfig = selfLabelingArgv('worker', { repositoryId: '123', issue: '45' }, [], prepared.env);
+    expect(mailboxServer.command).toBe(wrapperForConfig[3]);
+    expect(mailboxServer.args).toEqual([wrapperForConfig[4], 'mail', 'mcp']);
+    expect(mailboxServer.env).toBeUndefined();
+    expect(JSON.stringify(mailboxServer)).not.toContain(key);
+    expect(mailboxServer.args[0]).toBe(fileURLToPath(new URL('../../src/cli/index.ts', import.meta.url)));
     const unlabeledCli = spawnSync(process.execPath, [CLI, 'seats', 'argv', 'worker', '--json'], {
       env: prepared.env, cwd: prepared.repo, encoding: 'utf8',
     });
@@ -397,6 +409,70 @@ describe('seat launch mailbox binding', () => {
       ]);
     } finally {
       database.close();
+    }
+  });
+
+  test('two workers of one issue with different qualifiers keep separate bindings, and relaunch with one qualifier replaces only that binding', async () => {
+    const daemon = makeDaemon();
+    await daemon.start();
+    const home = daemon.home;
+    const { bin } = installFakeHc(home);
+    const env = baseEnv(home);
+    const launch = (qualifier: string, keyOut: string) =>
+      launchWrapper('worker', { repositoryId: '123', issue: '45', qualifier }, wrapperEnv(home, bin, keyOut), agentArgs());
+    const docsKeyOut = join(home, 'key-docs-1.out');
+    const testsKeyOut = join(home, 'key-tests.out');
+    expect(launch('docs', docsKeyOut).status).toBe(0);
+    expect(launch('tests', testsKeyOut).status).toBe(0);
+    const docsKey = readFileSync(docsKeyOut, 'utf8');
+    const testsKey = readFileSync(testsKeyOut, 'utf8');
+    expect(docsKey.length).toBeGreaterThan(0);
+    expect(testsKey.length).toBeGreaterThan(0);
+    expect(docsKey).not.toBe(testsKey);
+    expect(mailboxClientRequest(env, docsKey, { op: 'list_messages' }).ok).toBe(true);
+    expect(mailboxClientRequest(env, testsKey, { op: 'list_messages' }).ok).toBe(true);
+
+    const wrapper = selfLabelingArgv('worker', { repositoryId: '123', issue: '45', qualifier: 'docs' }, [], env);
+    expect(wrapper.join(' ')).toContain("--qualifier 'docs'");
+    expect(() => selfLabelingArgv('worker', { repositoryId: '123', issue: '45', qualifier: 'Bad!' }, [], env)).toThrow(expect.objectContaining({ code: 'pane_name_invalid' }));
+
+    await daemon.stop();
+    const before = new Database(daemon.paths.databasePath, { readonly: true });
+    let firstDocsAssignment: string;
+    try {
+      const rows = before.query<{ assignment_id: string; thread_id: string; status: string }, []>(
+        `SELECT assignment_id, thread_id, status FROM assignments WHERE role = 'worker' ORDER BY thread_id`,
+      ).all();
+      expect(rows).toEqual([
+        { assignment_id: expect.any(String), thread_id: 'issue:45:docs', status: 'active' },
+        { assignment_id: expect.any(String), thread_id: 'issue:45:tests', status: 'active' },
+      ]);
+      firstDocsAssignment = rows[0]!.assignment_id;
+    } finally {
+      before.close();
+    }
+
+    await daemon.start();
+    const relaunchedKeyOut = join(home, 'key-docs-2.out');
+    expect(launch('docs', relaunchedKeyOut).status).toBe(0);
+    const relaunchedKey = readFileSync(relaunchedKeyOut, 'utf8');
+    expect(relaunchedKey).not.toBe(docsKey);
+    expect(mailboxClientRequest(env, docsKey, { op: 'list_messages' })).toMatchObject({ ok: false, error: 'mail_caller_unbound' });
+    expect(mailboxClientRequest(env, relaunchedKey, { op: 'list_messages' }).ok).toBe(true);
+    expect(mailboxClientRequest(env, testsKey, { op: 'list_messages' }).ok).toBe(true);
+    await daemon.stop();
+    const after = new Database(daemon.paths.databasePath, { readonly: true });
+    try {
+      const rows = after.query<{ assignment_id: string; thread_id: string; status: string }, []>(
+        `SELECT assignment_id, thread_id, status FROM assignments WHERE role = 'worker' ORDER BY thread_id, status`,
+      ).all();
+      expect(rows).toEqual([
+        { assignment_id: expect.any(String), thread_id: 'issue:45:docs', status: 'active' },
+        { assignment_id: firstDocsAssignment, thread_id: 'issue:45:docs', status: 'replaced' },
+        { assignment_id: expect.any(String), thread_id: 'issue:45:tests', status: 'active' },
+      ]);
+    } finally {
+      after.close();
     }
   });
 

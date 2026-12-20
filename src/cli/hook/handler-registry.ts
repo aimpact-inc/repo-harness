@@ -1,7 +1,8 @@
 import { buildSessionStartSections, EDIT_GUARD_SCOPE_SECTION } from './session-context';
 import { runMutationGuard } from './mutation-guard';
 import { runBashMutationGuard } from './mutation-bash';
-import { consumeAntigravitySoftWarnAdvisory, runStopHandler } from './stop-handler';
+import { runMailboxInbox } from './mailbox-inbox';
+import { runStopHandler } from './stop-handler';
 import { HOST_ADAPTERS } from './host-adapter';
 import { runReturnChannel } from './return-channel';
 import { runQuestionGuard } from './question-guard';
@@ -11,12 +12,13 @@ import type { HookHandlerContext, HookHandlerResult, HookPermission, TypedHookHa
 import type { SessionContextSection } from './session-context-budget';
 import { collectArchitectureNotice } from './hook-protocol';
 import { payloadString, payloadValue } from './hook-input';
-import { isSeatSessionSource, SEAT_ENV, SEAT_MAILBOX_KEY_ENV, seatLaunchModel, seatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
+import { isSeatSessionSource, SEAT_ENV, seatLaunchModel, seatResetIdentity, type SeatSessionHost } from '../../core/board/seats-dispatch/seat-reset';
 import { agySeatBrief } from '../../core/board/seats-dispatch/seat-launch';
 import { SEAT_TOOLS, isLaunchSeatId, isWorkerSeat, type SeatTool } from '../../core/board/seats-settings';
 import { recordSeatResetSessionStarted, recordSeatSession } from '../../effects/board/seats-dispatch/seat-reset';
 import { AGY_REVIEW_LAUNCH_ENV, recordAgyReviewSession } from '../../effects/board/agy-review-session';
 import { mailboxClientRequest } from '../../effects/board/mailbox-client';
+import { seatMailboxKey } from '../../effects/seat-mailbox-key';
 
 /**
  * A text handler's result. Successful stdout is the model-facing advisory, so
@@ -42,9 +44,9 @@ function textResult(value: { readonly exitCode: number; readonly stdout: string;
  * diagnostic and leaves the context unchanged. Sessions without the seat env write nothing.
  */
 function seatMailboxDiagnostic(context: HookHandlerContext): string {
-  const key = context.env[SEAT_MAILBOX_KEY_ENV];
+  const key = seatMailboxKey();
   const sessionId = context.identity.sessionId;
-  if (key === undefined || key.length === 0 || sessionId === null) return '';
+  if (key === null || sessionId === null) return '';
   const result = mailboxClientRequest(context.env, key, {
     op: 'bind_session', session_id: sessionId, source: payloadString(context.payload, 'source'),
   });
@@ -188,8 +190,8 @@ const handlers: Readonly<Record<HookHandlerId, TypedHookHandler>> = Object.freez
     }),
   },
   // The inbox route stays installed: removing it changes the Codex adapter entry order, which asks for trust again.
-  // Claude/Codex/Pi do no work here; Antigravity PreInvocation delivers any pending soft-watermark Stop advisory once.
-  noop: { id: 'noop', run: (context: HookHandlerContext) => consumeAntigravitySoftWarnAdvisory(context) },
+  // It injects the new mailbox message delta with a cursor and delivers any pending Antigravity soft-watermark Stop advisory once.
+  inbox: { id: 'inbox', run: runMailboxInbox },
   stop: {
     id: 'stop',
     run: (context: HookHandlerContext) => textResult(runStopHandler({

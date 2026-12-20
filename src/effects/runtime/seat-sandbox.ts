@@ -387,6 +387,21 @@ function ensureDirectoryChain(anchor: string, targetDir: string): void {
   }
 }
 
+function prepareLinuxMailboxDirectory(dir: string): void {
+  const existing = lstatSync(dir, { throwIfNoEntry: false });
+  if (existing !== undefined) {
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Mailbox directory is not a regular directory: ${dir}`);
+    }
+    return;
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const stat = lstatSync(dir);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new SeatSandboxError('seat_sandbox_symlink_rejected', `Mailbox directory is not a regular directory: ${dir}`);
+  }
+}
+
 export function prepareLinuxWritablePaths(profile: SeatSandboxProfileV1): void {
   for (const dir of profile.requiredWritableDirs) {
     if (!profile.sharedHostTmp && dir === profile.systemTmpDir) continue;
@@ -1196,6 +1211,7 @@ export function prepareSeatSandboxWrapper(input: PrepareSeatSandboxWrapperInput)
   }
 
   if (input.dryRun !== true) {
+    prepareLinuxMailboxDirectory(profile.mailboxDirectory);
     prepareLinuxWritablePaths(profile);
   }
   const landlock = buildLandlockRuleset(profile);

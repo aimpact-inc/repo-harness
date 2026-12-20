@@ -745,11 +745,12 @@ export function buildSeatsCommand(loadNotify?: () => Promise<SeatResetNotify>): 
     .option('--issue <n>', 'Issue number')
     .option('--pr <n>', 'PR number')
     .option('--parent <n>', 'Parent issue number')
+    .option('--qualifier <word>', 'Slice word of a worker pane and its mailbox thread')
     .option('--owner-exception <url>', 'Owner decision URL that lifted the quota reservation for this launch')
     .option('--mailbox-binding', 'Register this launch assignment and print its mailbox binding key (used by the launch wrapper)')
     .action((seat: string, options: SeatLabelInput & { mailboxBinding?: boolean }) => {
       try {
-        const result = labelOwnTerminal(seat, { repositoryId: options.repositoryId, issue: options.issue, pr: options.pr, parent: options.parent, ownerException: options.ownerException }, process.env, options.mailboxBinding === true);
+        const result = labelOwnTerminal(seat, { repositoryId: options.repositoryId, issue: options.issue, pr: options.pr, parent: options.parent, qualifier: options.qualifier, ownerException: options.ownerException }, process.env, options.mailboxBinding === true);
         for (const notice of result.notices) process.stderr.write(notice);
         if (result.mailboxKey !== null) process.stdout.write(`${result.mailboxKey}\n`);
       } catch (error) {

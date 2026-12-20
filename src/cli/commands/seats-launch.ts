@@ -1,6 +1,6 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { parseJsonText } from '../../core/evidence/file-syntax';
 import { CLAUDE_BUILTIN_AGENT_TYPES, buildSeatLaunch, type SeatLaunchV1 } from '../../core/board/seats-dispatch/seat-launch';
 import { PI_GOOGLE_AI_ULTRA_PREFIX } from '../../core/board/google-ai-ultra-models';
@@ -27,6 +27,7 @@ import { ClaudeAgentTypesError, claudeHostAgentTypes } from '../../effects/board
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
 import { NATIVE_PI_AGENT_DIR_ENV, nativePiAgentEnv, piAgentDir } from '../../effects/pi-agent-dir';
 import { hasInheritedZaiKey, runPiAsync } from '../../effects/pi-host-probe';
+import { mailboxServicePaths } from '../../effects/board/mailbox-paths';
 import { repoHarnessHome } from '../../effects/repo-harness-home';
 import { RepoHarnessRegistryStrictError, repoCheckoutProbeEnv } from '../../effects/repo-registry';
 import {
@@ -59,9 +60,22 @@ import { waitForPiSeatStartup, type PiSeatStartupOptions } from '../../effects/b
 import { type AgyProbe } from '../../effects/board/seats-catalog';
 import { collectSeatPoolSnapshot, enabledRuntimesOf, SeatsConfigurationError } from '../../effects/board/seats-dispatch/seats-configuration';
 import { AntigravityHooksPathError } from '../../effects/host-config/gate';
-import { SeatsCommandError, checkOwnerException, panePrefix, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
+import { SeatsCommandError, checkOwnerException, panePrefix, seatCliArgv, seatId, seatLabels, selfLabelingArgv, type SeatLabelInput } from './seats-labels';
 import { checkAgyLaunchTarget, checkAgySeatConfig, checkedAgyRuntime, configuredSeats, installedPiExtension, installedPiProviderExtension, plannedGatekeeper, quotaCheckedSeat } from './seats-runtime';
 import { confirmCodexRestrictedFolderStartup, type CodexSeatStartupOptions } from '../../effects/board/seats-dispatch/codex-seat-startup';
+
+/** A seat connects to the mailbox service without receiving write access to its directory. */
+export function discoverMailboxSocketPath(env: NodeJS.ProcessEnv): string | null {
+  const socketPath = mailboxServicePaths(env).socketPath;
+  if (!isAbsolute(socketPath) || socketPath.includes('\0') || socketPath.includes('\n') || socketPath.includes('\r')) return null;
+  const stat = lstatSync(socketPath, { throwIfNoEntry: false });
+  if (stat === undefined || stat.isSymbolicLink() || !stat.isSocket()) return null;
+  try {
+    return join(realpathSync(dirname(socketPath)), basename(socketPath));
+  } catch {
+    return null;
+  }
+}
 
 export type { SeatLaunchOverrideV1 };
 
@@ -268,6 +282,8 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
     const hostConfigDir = resolveHostConfigDirOverride(host, canonicalHome, nativeEnv);
     const linuxGhConfigDir = platform === 'linux' ? discoverLinuxGhConfigReadOnlyPath(canonicalHome, env) : null;
     const linuxHerdrSocket = platform === 'linux' ? discoverLinuxHerdrSocketPath(canonicalHome, env) : null;
+    const mailboxSocket = platform === 'linux' ? discoverMailboxSocketPath(env) : null;
+    const runtimeSocketPaths = [...new Set([linuxHerdrSocket, mailboxSocket].filter((path): path is string => path !== null))];
     const linuxPiRolePaths = platform === 'linux' && piRoleDirectory !== undefined ? [piRoleDirectory] : [];
     const protectedDirs = [
       ...(!needsWritableGitCommonDir && gitCommonDir !== null ? [gitCommonDir] : []),
@@ -297,7 +313,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
       extraWritableDirs: seatExtraWritableDirs,
       extraProtectedWriteDirs,
       extraReadOnlyPaths,
-      runtimeSocketPaths: linuxHerdrSocket === null ? undefined : [linuxHerdrSocket],
+      runtimeSocketPaths: runtimeSocketPaths.length === 0 ? undefined : runtimeSocketPaths,
       repoHarnessHomeDir: rhHomeDir,
       hostConfigDir,
       platform,
@@ -324,7 +340,7 @@ export async function effectiveSeatLaunch(seat: string, labels: SeatLabelInput, 
   const effectiveStartedAtMs = startedAtMs ?? (checkAvailability ? Date.now() : undefined);
   const launch = buildSeatLaunch(id, effective, config.seats === undefined ? 'defaults' : 'seats', agentTypes, {
     paneName: name ?? undefined, repositoryId: labels.repositoryId, piRoleDirectory, piHookExtension, piProviderExtension, piSubagentsExtension, claudeSaving, agy, extraUnsetEnv,
-    outerSeatbelt, sandboxEnv, codexReviewCwd, startedAtMs: effectiveStartedAtMs, unsetMailboxKey: labelSet === undefined,
+    outerSeatbelt, sandboxEnv, codexReviewCwd, startedAtMs: effectiveStartedAtMs, unsetMailboxKey: labelSet === undefined, mailboxCliArgv: seatCliArgv(),
   });
   const argv = [...launch.argv];
   if (nativeEnv !== env) argv.splice(1, 0, '-u', NATIVE_PI_AGENT_DIR_ENV);

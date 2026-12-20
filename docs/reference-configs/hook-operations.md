@@ -40,7 +40,7 @@ This table is the one route inventory. It lists the 9 entries of `ROUTES` in `sr
 | `PreToolUse.bash` | `Bash` (Antigravity: `run_command`) | Claude, Pi, Antigravity | `bash-mutation-guard` | Safety hook: deny a credential read (I1), a removal or overwrite of an existing user file outside the worktree and temp roots (I2), and whole-repository recursion (`git clean -x`, `find -delete`, `rm -r` of the root). |
 | `PreToolUse.question` | `AskUserQuestion` (Pi: `ask_user_question`, Antigravity: `ask_question`) | Claude, Pi, Antigravity | `question-guard` | Deny blocking question modals (`AskUserQuestion`, `ask_user_question`, `ask_question`) only when `REPO_HARNESS_SEAT=orchestrator`, so the orchestrator asks the owner in plain text instead of blocking asynchronous notices. |
 | `PreToolUse.seat-tools` | `^(?:invoke_subagent\|define_subagent\|manage_subagents\|send_message\|run_workflow\|swarm\|schedule)$` | Antigravity | `antigravity-seat-tools` | Enforce Antigravity native seat tool scope when `REPO_HARNESS_SEAT` is set: permit only research `invoke_subagent` with unset or `inherit` workspace on advisor, orchestrator, and non-light worker seats, and deny all other matched delegation and `schedule` tools. |
-| `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `noop` | No work. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
+| `UserPromptSubmit.inbox` | all prompts (Antigravity: `PreInvocation`) | Claude, Codex, Pi, Antigravity | `inbox` | Prepend the new mailbox message delta for this seat with a cursor and keep the Antigravity soft-watermark Stop advisory in the same context output. The tuple stays installed: removing it changes the Codex adapter order, which asks for trust again. |
 | `SubagentStart.context` | subagent start | Codex | `subagent-context` | Record the native role and model observation. Add the bounded child context and standing orders. |
 | `Stop.default` | session stop | Claude, Codex, Pi, Antigravity | `stop` | Publish the evidence checkpoint, request a seat handoff reset when a reset seat reaches the transcript size bound, and report protected path changes. |
 <!-- hook-routes:table:end -->
@@ -123,7 +123,7 @@ sweep. It writes no run identity and never spawns a process (no detached
 The hook identity is the payload `session_id`, `run_id` and `turn_id`. A missing
 value stays null. No hook mints or stores an id.
 
-`UserPromptSubmit.inbox` runs `noop` and emits no output. `PreToolUse.edit`
+`UserPromptSubmit.inbox` runs `inbox` and prepends the new mailbox message delta for the seat with a cursor; it keeps the Antigravity soft-watermark Stop advisory in the same output. `PreToolUse.edit`
 blocks invalid edit targets and enforces seat edit scope. `PreToolUse.bash`
 blocks credential reads and known protected write targets. `PreToolUse.question`
 denies blocking question modals (`AskUserQuestion`, `ask_user_question`,
@@ -360,7 +360,7 @@ ids that the caller declared.
 `SessionStart.default` calls `collectArchitectureNotice(..., 'session-start')`,
 on every host (`Claude`, `Codex`, `Pi`, `Antigravity`). It reuses Effective State
 `capability_ownership` when state resolution succeeds. `Stop.default` and
-`UserPromptSubmit.inbox` (`noop`) make no ownership lookup, checkpoint call, or
+`UserPromptSubmit.inbox` (`inbox`) make no ownership lookup, checkpoint call, or
 architecture notice.
 
 Notice queries use the hook environment. Automatic `checkpoint` and `prepare`
@@ -445,7 +445,7 @@ the repository's `.git/info/exclude`.
 | --- | --- | --- |
 | `SessionStart.default` | Claude, Codex, Pi, Antigravity | Runs `collectArchitectureNotice(..., 'session-start')` once per session using Effective State ownership; emits `[ArchitectureDebt]`, `[Archimap]`, or status notices under the 800-byte notice cap and 1,500-token session budget, including worker sessions |
 | `PreToolUse.edit` | Claude, Codex | Emits `[CapabilityOwner]` on allowed edits; makes no debt or checkpoint call |
-| `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `noop`; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
+| `UserPromptSubmit.inbox` | Claude, Codex, Pi, Antigravity | Bound to `inbox`; injects mailbox message lines and the Antigravity soft-watermark advisory; makes no ownership lookup, checkpoint, or notice output (the installed tuple stays in place to keep Codex adapter entry order stable) |
 | `Stop.default` | Claude, Codex, Pi, Antigravity | Makes no ownership lookup, checkpoint, or architecture notice call |
 
 Claude receives one human `systemMessage` from the same `SessionStart` notice:
