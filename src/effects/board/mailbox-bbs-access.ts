@@ -1,4 +1,4 @@
-import type { BbsContextV1, BbsHomeV1, BbsMatchV1 } from '../../core/board/bbs';
+import { BbsError, type BbsContextV1, type BbsHomeV1, type BbsMatchV1 } from '../../core/board/bbs';
 
 export interface MailboxBbsRepository {
   readonly repository_id: string;
@@ -65,10 +65,10 @@ function stillActive(grant: HomeGrant, current: ActiveScope): boolean {
 export class MailboxBbsAccess {
   private readonly grants = new Map<string, HomeGrant>();
 
-  constructor(private readonly source: MailboxBbsPort | undefined) {}
+  constructor(private readonly source: MailboxBbsPort | null) {}
 
   get port(): MailboxBbsPort {
-    if (!this.source) throw new Error('bbs_port_unavailable');
+    if (!this.source) throw new BbsError('bbs_not_ready');
     return this.source;
   }
 

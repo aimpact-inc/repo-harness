@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import { createServer, type Server, type Socket } from 'node:net';
 import type { AttentionHostPortsV1 } from '../../core/board/attention-inbox/attention-delivery';
-import type { BbsError } from '../../core/board/bbs';
+import type { BbsCountsV1, BbsError } from '../../core/board/bbs';
 import {
   acquireMailboxExecutionSlot,
   authorizeMailboxOperation,
@@ -127,11 +127,15 @@ export interface MailboxOrchestratorBinding {
   readonly session_id: string;
   readonly host: MailboxHost | null;
   readonly hc_address: string | null;
+  /** Hold restart for unprocessed mail. Relaunch supersedes queued mail and revokes access to the old assignment. */
   readonly queued_mail: boolean;
 }
 
-export interface StartedMailboxService {
+export interface StartedMailboxService<T extends MailboxBbsPort = MailboxBbsPort> {
   readonly paths: MailboxServicePaths;
+  /** The producer handle lives only in the Supervisor process while the service owns the lock. */
+  readonly bbsCache: T | null;
+  readBbsCounts(repositoryId: string): BbsCountsV1 | null;
   /**
    * Queue a Board program notice for the one current orchestrator or worker assignment at this pane address.
    * `sent` proves the stored message, not its receipt; the dispatcher owns the wake and the receiver owns the ACK.
@@ -990,8 +994,13 @@ function attachConnection(
 
 export type SupersedeMailboxMessage = (messageId: string) => MailboxMessageRecord;
 
-export interface MailboxServiceOptions {
+export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort> {
   readonly bbs?: MailboxBbsPort;
+  /** The explicit read port skips cache creation. Otherwise the daemon supplies its cache factory. */
+  readonly openBbsCache?: (input: {
+    env: NodeJS.ProcessEnv;
+    lock: Pick<ExclusiveDirectoryLockHandle, 'assertOwned'>;
+  }) => T;
   readonly wake?: Omit<MailboxWakeDispatcherOptions, 'observeDelivery'>;
   /** Runs after each dispatcher check. `supersede` acts with the Supervisor binding. */
   readonly reconcileDelivery?: (delivery: MailboxDeliveryReader, supersede: SupersedeMailboxMessage) => void;
@@ -1006,10 +1015,10 @@ export interface MailboxServiceOptions {
   ) => Promise<void>;
 }
 
-export async function startMailboxService(
+export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsPort>(
   env: NodeJS.ProcessEnv = process.env,
-  options: MailboxServiceOptions = {},
-): Promise<StartedMailboxService> {
+  options: MailboxServiceOptions<T> = {},
+): Promise<StartedMailboxService<T>> {
   process.umask(0o077);
   const paths = mailboxServicePaths(env);
   const home = repoHarnessHome(env);
@@ -1021,7 +1030,8 @@ export async function startMailboxService(
   let server: Server | null = null;
   let dispatcher: MailboxWakeDispatcher | null = null;
   const sockets = new Set<Socket>();
-  const access = new MailboxBbsAccess(options.bbs);
+  let bbsCache: T | null = null;
+  let access: MailboxBbsAccess;
   let closed = false;
   const closing = new AbortController();
   let readExecutionSlots: ExecutionSlotReader;
@@ -1043,6 +1053,16 @@ export async function startMailboxService(
 
     store = new MailboxStore(paths.databasePath);
     chmodSync(paths.databasePath, 0o600);
+
+    if (!options.bbs && options.openBbsCache) {
+      try {
+        bbsCache = options.openBbsCache({ env, lock: { assertOwned: lock.assertOwned } });
+      } catch {
+        // Keep the journal intact. Projection reads report bbs_not_ready while mail stays available.
+        bbsCache = null;
+      }
+    }
+    access = new MailboxBbsAccess(options.bbs ?? bbsCache);
 
     const supervisorKey = createBindingKey();
     writePrivateFile(paths.supervisorKeyPath, Buffer.from(`${supervisorKey.key}\n`, 'utf8'));
@@ -1094,6 +1114,15 @@ export async function startMailboxService(
   const openStore = store;
   return {
     paths,
+    get bbsCache() { return closed ? null : bbsCache; },
+    readBbsCounts(repositoryId) {
+      if (closed) return null;
+      try {
+        return openStore.readBbsCounts(repositoryId);
+      } catch {
+        return null;
+      }
+    },
     sendBoardNotice(repositoryId, terminal, text, intent) {
       if (closed) return refusedNotice('mail_service_closed', 'the mailbox service is closed');
       try {
@@ -1122,7 +1151,7 @@ export async function startMailboxService(
           status: 'observed',
           binding: {
             repository_id, assignment_id, session_id, host: target.host, hc_address: target.hc_address,
-            queued_mail: openStore.queuedSeatBatch(assignment_id) !== null,
+            queued_mail: openStore.hasUnprocessedMail(assignment_id),
           },
         };
       } catch (error) {

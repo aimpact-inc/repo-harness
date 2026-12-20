@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite';
+import type { BbsCountsV1 } from '../../core/board/bbs';
 import {
   MAILBOX_SUPERVISOR_SENDER,
   type MailboxActionState,
@@ -405,6 +406,23 @@ export class MailboxStore {
 
   close(): void {
     this.db.close();
+  }
+
+  /** Count every outstanding lease, including those of replaced assignments. */
+  readBbsCounts(repositoryId: string): BbsCountsV1 | null {
+    return this.db.query<BbsCountsV1, [string]>(
+      `SELECT (SELECT COUNT(*) FROM messages WHERE recipient_repository_id = ?1 AND state = 'queued') AS unread,
+              (SELECT COUNT(*) FROM assignments WHERE repository_id = ?1 AND status = 'active') AS active_assignments,
+              (SELECT COUNT(*) FROM execution_slots WHERE repository_id = ?1) AS held_slots`,
+    ).get(repositoryId);
+  }
+
+  /** In-place session changes keep the assignment. An ACK ends redelivery but does not confirm handling. */
+  hasUnprocessedMail(assignmentId: string): boolean {
+    return this.db.query<{ pending: number }, [string]>(
+      `SELECT 1 AS pending FROM messages
+       WHERE recipient_assignment_id = ? AND state IN ('queued', 'acknowledged') LIMIT 1`,
+    ).get(assignmentId) !== null;
   }
 
   registerAssignment(input: RegisterAssignmentInput, bindingKeyDigest: string): MailboxAssignment {
