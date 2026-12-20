@@ -19,7 +19,7 @@ The PRD and the owner's decisions are above this brief. This brief makes them co
 | rh-app PRD | https://claude.ai/artifact/6nK8dssBnBGMEB74CnvZHa | Focus: local agent environment configuration and architecture tracking |
 | Operator console PRD | [`20261026-2310-operator-console-uiux.prd.md`](20261026-2310-operator-console-uiux.prd.md) | Write API, privacy rules, architecture and docs pages |
 | Design system | [`docs/design/operator-console/design-system/`](../design/operator-console/design-system/README.md); Desktop roles in [`desktop/DESIGN.md`](../../desktop/DESIGN.md) | Tokens, type, radii, Paper and Ink themes |
-| Pixel art sources | Canvas files `project/ds/rhconsole/px/*.svg`; Desktop copies in `desktop/assets/office/` | Office building, room and cast |
+| Pixel art sources | Canvas files `project/ds/rhconsole/px/*.svg`; Desktop pictures in `desktop/assets/office/*.png`, packed into `desktop/app/theme/office-art.ts` by `desktop/scripts/build-office-art.py` | Office building, room and cast |
 | Code baseline | `main@6bc1aa6` | B1 #4354 and B2 #4355 are merged. Home reads `BbsHomeV1`. Cards render through `desktop/app/features/cards/CardView.tsx` |
 
 ## 2. Purpose and audience
@@ -139,7 +139,7 @@ Characters are original drawings. They do not copy any vendor logo or mascot.
 | Claude | A brown potato with spud spots, big eyes with a highlight, pink blush, stubby hands. The orchestrator wears a headset |
 | Codex | A robot with a screen head that shows `>_` |
 | Pi | Stacked colour blocks: salmon head, blue and yellow body |
-| Antigravity (agy) | A violet and blue cat, seated at a desk; standing with the stamp as gatekeeper |
+| Antigravity (agy) | A cream tabby cat with big eyes and pink blush, seated at a desk; standing with the stamp as gatekeeper |
 | Owner | The carrot-head boss in a suit |
 | Postman | `buddy-reading` |
 
@@ -161,8 +161,8 @@ Cards come from rh data; the agent gives data only (PRD «Cards»). The card dat
 | `InlineTextDiff` | Conversation, worker thread | The changed lines only. The full diff opens on the PR |
 | `ArtifactCard` | Conversation, 作品 list | Title, version, 「打开」, 「经 PR 发布」 |
 | `StatCards` | Home numbers | Four numbers at most |
-| `ApprovalQueue` | Home 等你 | Oldest first, one action per row |
-| `ParallelAgents` | Home repository card, thread list | One row per worker: state and 「最近在做」 |
+| `ApprovalQueue` pattern | Home 等你 | Oldest first, one action per row |
+| `ParallelAgents` pattern | Home repository card, thread list | One row per worker: state and 「最近在做」 |
 | `Thinking`, `ToolCall`, `StatusPill` | Conversation | Thinking and tool calls folded by default |
 
 ## 9. Environment
@@ -196,6 +196,8 @@ The static views in this change render from small view models. Each live source 
 | Conversation | #4358 | Host session logs and mailbox | All; not in this change |
 
 `homeViewFromBbs` maps what the BBS gives today and leaves the rest empty. An empty field is not drawn. It is never filled with a guess.
+
+The building picture in this change is drawn for the sample (six floors). A live building needs floors drawn from data; until then the room scene and the queue carry the live facts.
 
 ## 11. Visual system
 
