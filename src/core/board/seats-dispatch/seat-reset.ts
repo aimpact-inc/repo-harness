@@ -43,6 +43,8 @@ const MIB = 1024 * 1024;
  */
 const SEAT_RESET_TRANSCRIPT_BYTES: Readonly<Record<InteractiveResetHost, number>> = { claude: 32 * MIB, pi: 32 * MIB, antigravity: 4 * MIB };
 export const seatResetTranscriptBytes = (host: InteractiveResetHost): number => SEAT_RESET_TRANSCRIPT_BYTES[host];
+/** The Supervisor may restart an idle orchestrator from 62.5 percent of the bound: 20 MiB for Claude and Pi, 2.5 MiB for Antigravity. */
+export const seatSoftRestartBytes = (host: InteractiveResetHost): number => seatResetTranscriptBytes(host) * 5 / 8;
 
 /** The one action that the Stop hook records in the request and `seats reset` carries out. */
 export type SeatResetAction = 'reset';

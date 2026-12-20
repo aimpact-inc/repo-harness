@@ -247,6 +247,14 @@ export function handoffProblem(path: string, sha256: string, request: SeatReques
   return missing.length === 0 ? null : { code: 'handoff_sections_missing', message: `${path} has no section ${missing.map(section => `"## ${section}"`).join(', ')}.` };
 }
 
+/** The bytes of the seat's handoff when it passes every check for this request, else null. */
+export function readValidHandoff(identity: SeatResetIdentity, request: SeatRequest): Buffer | null {
+  const path = seatHandoffPath(identity);
+  let bytes: Buffer;
+  try { bytes = readFileSync(path); } catch { return null; }
+  return handoffProblem(path, sha256Hex(bytes), request) === null ? bytes : null;
+}
+
 export const SEAT_RESET_PROTOCOL = 1 as const;
 
 export interface SeatResetSessionStartedRecord {
