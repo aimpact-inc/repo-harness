@@ -19,6 +19,8 @@ Measured on 2026-12-19 and 2026-12-20 on macOS 26.5 arm64 with `rh` 0.43.0 and `
 | Unattended cold start | **Unavailable** for the local development Channel in default permission mode. Startup required interactive confirmation before launching the MCP client. | **Unavailable** for a zero-turn thread. The fresh TUI reached `idle` with a session ID, but `codex queue` returned “no rollout found” before its first turn. | **Native** with the probe extension. It delivered a pending test letter and obtained a reply on the first run of a new seat without keyboard input. | **Open.** Cold wake and private-server startup were unmeasured. |
 | Mail after session replacement | **Open.** Session replacement was unmeasured. | **Native** after initialization. After the previous terminal closed, a queue to the replacement thread failed cold and succeeded after one seed turn. | **Native** with the probe extension. A letter posted after the original terminal closed was read by a new process and session. | **Open.** Session replacement was unmeasured. |
 
+The [isolated Pi CLI wake](#isolated-pi-cli-wake) records the 2026-12-20 scripted-provider measurement.
+
 All four profiles kept the old inode (`ECONNREFUSED`) after socket replacement until a fresh wrapper launch reached the new inode ([Linux evidence](seat-mailbox-a0-linux.md#socket-replacement-comparison)).
 
 The fixture adapts the owner probe's MCP initialization and read-once test letter to a Unix socket in a private directory under `/private/tmp` and a TCP listener on `127.0.0.1`. Each client verifies the same reply sequence. The fixture runs in the Herdr core's process tree. The client runs in a child under the generated seat policy. The probe uses cached quota readings and the config reader and sandbox builder from the same installed `rh`. This measures two candidate transports for A1. A1 owns the production address, protocol and caller rights.
@@ -107,6 +109,26 @@ The replacement `t79r` printed session ID `01a28eea-f2ba-7162-913c-0c41640e6cc4`
 | 15:26:38.840 | The replacement settled and printed `A0-PI-REPLACED`. Herdr reported `done`, turn 1. |
 
 At cleanup, `hc get` reported all four probe terminals as `finished`. The final Herdr turn counts were Pi 1 and 1, and Codex 3 and 2 including one setup turn in each Codex terminal.
+
+## Isolated Pi CLI wake
+
+On 2026-12-20 at 09:47 UTC, an isolated fixture on Mac arm64 with Bun 1.5.0 ran checkout `9efc6ced90a648a9a45b5dc6c4c7779dc8b6dfbb` for #4394. The fixture used the actual isolated `hc` core 0.1.23 and terminal, `selfLabelingArgv`, the candidate hook bundle in a temporary `BUN_INSTALL`, a foreground Supervisor, the mailbox CLI, and interactive Pi CLI 1.9.0 with `--offline` and a scripted provider. The orchestrator was a synthetic service-bound caller. All 32 checks passed and 0 failed.
+
+The mailbox alone started one native Pi turn. The provider received the marker and the inbox line. Pi read and acknowledged the message, sent a report, and the orchestrator read and acknowledged it. One slot stayed held during the turn and none remained after. No new wake occurred. One submitted native wake had `turn_base` 0 and `attempts` 1. Both the extension report and the `hc` observation can release the slot. This run cannot distinguish which did.
+
+The table records elapsed milliseconds from fixture start.
+
+| Elapsed ms | Fixture observation |
+|---|---|
+| 4579 | `idle`, turn 0. |
+| 5736 | `working`, turn 0. |
+| 10183 | Message acknowledged. |
+| 10531 | `done`, turn 1. |
+| 10940 | Report acknowledged. |
+| 10973 | Slot free. |
+| 11162 | Terminal finished. |
+
+Cleanup left the private inventory empty, removed the socket, and ended the private processes. The existing host core remained unchanged. This run did not exercise live credentials or models, Herdr.app, the seat sandbox, a login shell, or an actual seats launch. The [coordinator report](https://github.com/aimpact-inc/repo-harness/issues/4350#issuecomment-7884481377) and [earlier separate report](https://github.com/aimpact-inc/repo-harness/issues/4350#issuecomment-7884248657) supplied the source evidence.
 
 ## Claude Channel confirmation and Pi MCP isolation
 
