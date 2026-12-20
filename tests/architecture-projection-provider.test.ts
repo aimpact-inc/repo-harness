@@ -138,6 +138,7 @@ function runFixtureScript(f: { repoRoot: string }, script: string, timeoutMs: nu
  * explicit because Bun 1.4.4 accepts `maxRetries` and `retryDelay` in `rmSync` and `fs.promises.rm`
  * but ignores both: it throws the first EBUSY. The codes and the linear delay are those of
  * Node `fs.rm` with `maxRetries: 5, retryDelay: 100`; the last error still fails the test.
+ * Remove this function when the pinned Bun passes the held-root test below with those options.
  */
 async function removeFixtureRoot(root: string): Promise<void> {
   for (let attempt = 1; ; attempt += 1) {
