@@ -101,7 +101,29 @@ the board. It holds no state of its own, so it cannot drift from the board.
   | P3 | ready for review, `agent.done`, `done`, `info` |
   | P1 / P3 | `[rh-notice] advisor-plan`: **P1** when `Ready to dispatch` is non-empty and busy workers < target (sign off proposed standalone intake with `rh board post decision` + `rh board triage-apply`, then run `rh board dispatch` for the listed units in that same turn); **P3** otherwise |
 
-- **Rebuild & pushed events:** At session start or after seat reset, run `rh board read --parent <n> --json`, `rh board attention --parent <n>`, and `rh board review --parent <n> --dry-run`. Where the GitHub Events Worker runs (`events.md`), forward issue events to `rh board advisor-timer event` (otherwise read GitHub directly before decisions). Record owner batch answers (`rh owner inbox`) locally on the board.
+- **Rebuild & pushed events:** At session start, run `rh board read --parent <n> --json`, `rh board attention --parent <n>`, and `rh board review --parent <n> --dry-run`. Where the GitHub Events Worker runs (`events.md`), forward issue events to `rh board advisor-timer event` (otherwise read GitHub directly before decisions). Record owner batch answers (`rh owner inbox`) locally on the board.
+
+### 8.2 Seat handoff and reset
+
+- **No peer reset:** The orchestrator continues in its session under native context
+  management. On Claude, Pi and Antigravity, the Stop hook records a nonblocking
+  open request once at the transcript cap (32 MiB for Claude and Pi, 4 MiB for
+  Antigravity) and prints no peer steps. At half the bound (16 MiB, 2 MiB), Stop
+  gives one non-blocking `[ContextMeter]` advisory per session segment and records
+  no request. The orchestrator uses no peer reset or `RESET-REQUEST`. The advisor
+  keeps its own peer handoff self-recovery and its own handoff to the orchestrator
+  still works. Do not ask the advisor for a peer reset or send `RESET-REQUEST` to
+  it.
+- **On-demand handoff:** `rh seats handoff` records a reset request and prints the
+  steps to save `handoff.md`. `rh seats handoff --write` reads the Markdown from
+  stdin, checks the required sections, replaces `handoff.md`, and prints
+  `HANDOFF-WRITTEN <path> <sha256>`. Send that line to no peer. The request lowers
+  no size threshold. No automatic restart follows. Continue on the next prompt or
+  wake.
+- **Advisor reset:** After a mailbox ran in this home, an unbound advisor cannot
+  check execution slots: `rh seats reset` from the advisor toward the orchestrator,
+  including `--no-reset`, is refused with `requester_held` and `nothing_sent`
+  before any side effect.
 
 ## 9. Merge and integrate
 

@@ -166,8 +166,8 @@ digest. The orchestrator verifies the assignment and digest before committing
 only the named files, and acknowledges the report before any cleanup.
 
 Only worker reports switch to the mailbox. Program control to a verified
-advisor and host-specific reset interaction continue until the resident advisor
-is removed. Neither falls back to a worker report. The resident advisor timer and
+advisor and the advisor's own peer handoff recovery continue until the resident
+advisor is removed. Neither falls back to a worker report. The resident advisor timer and
 its `rh doctor` warning for repeated `advisor_in_reset`, `advisor_busy` and
 `advisor_status_unknown` skips also continue until then.
 
@@ -189,6 +189,25 @@ was not submitted, the Supervisor may submit that wake again under the same
 lease, or settle the lease and queue the mail again in one transaction; while
 the outcome is unknown the lease stays, and ACK, a timeout or a new session is
 no proof.
+
+### Seat reset and handoff
+
+The advisor keeps its peer handoff self-recovery. The orchestrator uses no peer
+reset and sends no `RESET-REQUEST` to the advisor. On Claude, Pi and Antigravity,
+the orchestrator Stop hook records a nonblocking open request once at the
+transcript cap (32 MiB for Claude and Pi, 4 MiB for Antigravity) and prints no
+peer steps. At half the bound (16 MiB, 2 MiB), Stop gives one non-blocking
+`[ContextMeter]` advisory per session segment and records no request. The
+orchestrator continues in its session under native context management. No
+automatic restart follows. `rh seats handoff` on the orchestrator records a
+request and prints the steps to save its handoff. `rh seats handoff --write`
+writes the handoff and prints `HANDOFF-WRITTEN <path> <sha256>`. Send that line
+to no peer. The request lowers no size threshold. After a mailbox ran in
+this home, `rh seats reset` from the advisor refuses a reset or a release of the
+orchestrator with `requester_held` and `nothing_sent` before any side effect.
+The refusal comes from the execution-slot read, which serves only the Supervisor
+and the current orchestrator of the repository. The advisor's own handoff to
+the orchestrator still works.
 
 ## Consequences
 

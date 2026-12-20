@@ -625,8 +625,8 @@ old session's send, read or acknowledge returns `mail_caller_unbound`. Do not
 retry the old report through a pane. Use the new launch's assignment.
 
 Only worker reports switch to the mailbox. Program control to a verified
-advisor and host-specific reset interaction continue until the resident advisor
-is removed. Neither falls back to a worker report. The resident advisor timer
+advisor and the advisor's own peer handoff recovery continue until the resident
+advisor is removed. Neither falls back to a worker report. The resident advisor timer
 and its `rh doctor` warning for repeated `advisor_in_reset`, `advisor_busy` and
 `advisor_status_unknown` skips also continue until then.
 
@@ -646,6 +646,32 @@ authorized session proves delivery for its assignment; an explicit ACK proves
 receipt; `processed` records confirmed handling. Wake submission, an MCP ping
 and an inbox hook invocation provide wake or host evidence only. An ACK of a
 report proves receipt, not acceptance. Acceptance keeps its review receipt.
+
+### Seat handoff and reset
+
+On Claude, Pi and Antigravity, the orchestrator Stop hook records a nonblocking
+open reset request once at the transcript cap. The cap is 32 MiB for Claude and
+Pi and 4 MiB for Antigravity. At half the bound (16 MiB, 2 MiB), Stop gives one
+non-blocking `[ContextMeter]` advisory per session segment and records no
+request. The orchestrator continues in its session under native context
+management. No automatic restart follows.
+
+`rh seats handoff` records a reset request for the current session and prints the
+steps of the calling seat. `rh seats handoff --write` reads the Markdown from
+stdin, checks the required sections and replaces `handoff.md`.
+
+- **Orchestrator.** The printed steps instruct it to save its handoff. `--write`
+  prints `HANDOFF-WRITTEN <path> <sha256>`. Send this line to no peer. The request
+  lowers no size threshold. No automatic restart follows. Continue on the next
+  prompt or wake.
+- **Advisor.** `--write` prints `RESET-REQUEST <path> <sha256>`. The advisor sends
+  it to the orchestrator, which runs `rh seats reset`.
+
+The orchestrator uses no peer reset or `RESET-REQUEST`. The advisor keeps its
+own peer handoff self-recovery, and its own handoff to the orchestrator still
+works. After a mailbox ran in this home, an unbound advisor cannot check slots:
+`rh seats reset` from the advisor refuses to reset the orchestrator or release
+its request, with `requester_held` and `nothing_sent` before any side effect.
 
 ## Reviewing work
 
