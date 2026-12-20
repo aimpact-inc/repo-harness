@@ -761,11 +761,15 @@ describe('seat settings contract without transport', () => {
   });
 
   test.each([
-    ['worker', 'pi', 'magpie/codex/gpt-6.3-astra'],
-    ['gatekeeper', 'pi', 'magpie/codex/gpt-6.3-astra'],
-  ] as const)('accepts a %s on %s/%s at save', (seat, runtime, model) => {
-    const config = { ...PI_GEMINI_SEATS[seat]!, runtime, model, effort: 'medium', fleet: [] };
-    expect(seatsSettingsWriteRoute().decode({ expected_revision: 'absent', seats: { ...PI_GEMINI_SEATS, [seat]: config } }, []).operation).toBe('settings_seats');
+    ['codex', 'gpt-6.3-astra'],
+    ['pi', 'magpie/codex/gpt-6.3-astra'],
+  ] as const)('accepts Astra on %s/%s for the worker and all review seats at save', (runtime, model) => {
+    for (const seat of ['worker', 'gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const) {
+      const config = { ...(PI_GEMINI_SEATS[seat] ?? PI_GEMINI_SEATS.gatekeeper), runtime, model, effort: 'medium', fleet: [] };
+      const seats = { ...PI_GEMINI_SEATS, [seat]: config };
+      expect(seatsSettingsWriteRoute().decode({ expected_revision: 'absent', seats }, []).operation).toBe('settings_seats');
+      expect(decodeSeatsConfig(seats)[seat]).toEqual(config);
+    }
   });
 
   test('saves both scaffold roles for a Neon advisor and persists independent Pi role model overrides', async () => {
@@ -838,9 +842,7 @@ describe('seat settings contract without transport', () => {
       frontend_seats: ['worker-opus', 'worker-neon'] });
     for (const id of ['gatekeeper', 'gatekeeper-fallback', 'gatekeeper-light', 'reviewer'] as const) expect(settings.ranges.seats[id]).toEqual({ tools: ['net', 'read', 'shell'], fleet: [],
       models: [
-        ...(id === 'gatekeeper'
-          ? [{ runtime: 'codex' as const, model: 'gpt-6.3-astra' }, { runtime: 'pi' as const, model: 'magpie/codex/gpt-6.3-astra' }]
-          : [{ runtime: 'codex' as const, model: 'gpt-6.2-sol' }, { runtime: 'pi' as const, model: 'magpie/codex/gpt-6.2-sol' }]),
+        { runtime: 'codex', model: 'gpt-6.3-astra' }, { runtime: 'pi', model: 'magpie/codex/gpt-6.3-astra' },
         { runtime: 'claude', model: 'opus' }, { runtime: 'pi', model: 'zai/glm-5.3-flash' },
         { runtime: 'pi', model: 'magpie/group/deepseek-v4.1-flash' },
         ...['low', 'medium', 'high', 'xhigh'].map(effort => ({ runtime: 'agy' as const, model: `gemini-helium-${effort}` })),

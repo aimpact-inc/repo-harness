@@ -22,7 +22,6 @@ import { SeatResetAckError, SeatResetError, ackSeatReset, readSeatResetAck, read
 import { assertBoardPostSeat } from "../../src/cli/commands/board";
 import { seatHandoff, seatResetLaunch, seatResetTarget } from "../../src/cli/commands/seats";
 import { resolveCouncilMemberSeat } from "../../src/cli/commands/seats-runtime";
-import { MODEL_CATALOG } from "../../src/core/board/model-catalog";
 import { SEAT_RECOMMENDED_MODELS } from "../../src/core/board/recommended-models";
 import { AGY_ADVISOR_ALLOWED_SEAT_TOOLS, AGY_ADVISOR_SEAT_TOOLS, AGY_WORKER_SEAT_TOOLS, DEFAULT_SEATS_CONFIG, LAUNCH_SEAT_IDS, NATIVE_SEATS_PRESET, PI_SUB_AGENT_DEFAULTS, SEAT_IDS, WORKER_SEAT_IDS, decodeSeatsConfig, defaultSeatsConfig, isCouncilSeat, isReviewSeat, isWorkerSeat } from "../../src/core/board/seats-settings";
 import { decodeEffectiveSeats } from "../../src/core/board/seats-dispatch/seat-overrides";
@@ -2247,7 +2246,7 @@ process.stdout.write(${JSON.stringify(list)});
       expect(explorer).toContain("name: rh-explorer\n");
       expect(explorer).toContain(`model: ${JSON.stringify(PI_SUB_AGENT_DEFAULTS.explorer.model)}\nthinking: high\ntools: read, grep, find, ls, bash\n`);
       const reasoner = readFileSync(join(directory, "rh-deep-reasoner.md"), "utf8");
-      expect(reasoner).toContain('model: "magpie/codex/gpt-6.2-sol"\nthinking: high\ntools: read, grep, find, ls, bash\n');
+      expect(reasoner).toContain('model: "magpie/codex/gpt-6.3-astra"\nthinking: high\ntools: read, grep, find, ls, bash\n');
       expect(neon.brief).toContain("Collect evidence through your sub-agents: `rh-deep-reasoner`, `rh-explorer`.");
       expect(neon.limits).toContainEqual({ subject: "fleet", level: "instructions_only" });
 
@@ -5537,6 +5536,11 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     const both = [codexOk, piMagpieOnly];
     const nativeAstra = { runtime: "codex", model: "gpt-6.3-astra", effort: "high" } as const;
     const piAstra = { runtime: "pi", model: "magpie/codex/gpt-6.3-astra", effort: "high" } as const;
+    const pool = buildSeatPool(DEFAULT_SEATS_CONFIG, both, new Date().toISOString());
+    for (const seat of ["gatekeeper", "gatekeeper-fallback", "gatekeeper-light", "reviewer"]) {
+      expect(pool.seats.find(row => row.seat === seat)!.pool.filter(entry => entry.account === "chatgpt")
+        .map(entry => [entry.runtime, entry.model])).toEqual([["codex", nativeAstra.model], ["pi", piAstra.model]]);
+    }
     expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: both })).toMatchObject(piAstra);
     expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: both, astraRuntime: "codex" })).toMatchObject(nativeAstra);
     expect(resolveCouncilMemberSeat("astra", DEFAULT_SEATS_CONFIG, {}, { probes: [codexOk, piUltraOnly] })).toMatchObject(nativeAstra);
@@ -5590,7 +5594,6 @@ console.log(JSON.stringify({ terminals: [{ address: "t42", name: "rh-w-3958", st
     }
 
     // Stored worker-deep configured with gpt-6.2-sol decodes cleanly and is marked outside_recommendations in the seat pool (#4181).
-    expect(MODEL_CATALOG.sol.planes).toEqual(["deep-reasoner", "harness-evaluator"]);
     expect(SEAT_RECOMMENDED_MODELS["worker-deep"]).toEqual([
       { runtime: "claude", model: "opus" },
       { runtime: "agy", model: "gemini-4-neon-xhigh" },
