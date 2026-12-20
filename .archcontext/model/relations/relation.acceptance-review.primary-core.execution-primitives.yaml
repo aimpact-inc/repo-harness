@@ -1,0 +1,6 @@
+schemaVersion: archcontext.relation/v1
+id: relation.acceptance-review.primary-core.execution-primitives
+kind: depends-on
+source: component.acceptance-review.primary-core
+target: capability.workflow-engine.execution-primitives
+intent: "Refuse secrets and private text in a cosign document with the shared review input redaction and public text checks."

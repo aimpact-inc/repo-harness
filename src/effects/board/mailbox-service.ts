@@ -45,20 +45,24 @@ import {
   type MailboxTurnEnd,
   type MailboxWakeState,
 } from '../../core/board/mailbox';
-import type { ExecutionSlotLease, ExecutionSlotReader } from '../../core/board/seats-dispatch/execution-slots';
+import { executionSlotState, type ExecutionSlotLease, type ExecutionSlotReader } from '../../core/board/seats-dispatch/execution-slots';
+import { isReviewRuntimeId } from '../../core/review/review-runtimes';
 import {
   acquireExclusiveDirectoryLock,
   ExclusiveLockContentionError,
   type ExclusiveDirectoryLockHandle,
 } from '../locking/exclusive-directory-lock';
 import { repoHarnessHome } from '../repo-harness-home';
+import { isHcAddress } from '../terminal/herdr-labels';
 import { MailboxBbsAccess, type MailboxBbsPort } from './mailbox-bbs-access';
 import { createConversationReader, type ConversationReader } from './mailbox-conversation';
+import { mailboxCosignReply, readMailboxCosignRequest, type MailboxCosignPort } from './mailbox-cosign';
 import { mailboxServicePaths, type MailboxServicePaths } from './mailbox-paths';
 import {
   MailboxStore,
   type InsertMessageInput,
   type MailboxActionRecord,
+  type MailboxAssignmentTarget,
   type MailboxDeliverySnapshot,
   type MailboxMessageRecord,
   type MailboxReadMessageRecord,
@@ -308,16 +312,17 @@ function authorize(
   binding: MailboxCallerBinding,
   operation: MailboxOperation,
   currentRecipientAssignment?: MailboxAssignment | null,
-): void {
-  const currentCallerAssignment = binding.kind === 'seat'
-    ? store.findActiveAssignment(binding.seat.repository_id, binding.seat.thread_id, binding.seat.role)
-    : undefined;
+): MailboxAssignmentTarget | null {
+  const target = binding.kind === 'seat'
+    ? store.findActiveAssignmentTarget(binding.seat.repository_id, binding.seat.thread_id, binding.seat.role)
+    : null;
   const error = authorizeMailboxOperation({
     binding,
-    ...(binding.kind === 'seat' ? { currentCallerAssignment } : {}),
+    currentCallerAssignment: target?.seat,
     ...(currentRecipientAssignment !== undefined ? { currentRecipientAssignment } : {}),
   }, operation);
   if (error !== null) throw new MailboxServiceError(error);
+  return target;
 }
 
 function requireCallerSeat(store: MailboxStore, binding: MailboxCallerBinding, recipient?: MailboxSeatBinding): MailboxSeatBinding {
@@ -811,7 +816,54 @@ function callerAssignment(store: MailboxStore, binding: MailboxCallerBinding) {
   return { repository_id: current.repository_id, thread_id: current.thread_id, role: current.role };
 }
 
-type SocketBinding = Exclude<MailboxCallerBinding, { kind: 'desktop' | 'conversation' }> | { readonly kind: 'desktop'; readonly digest: string };
+type SocketBinding =
+  | { readonly kind: 'supervisor' }
+  | { readonly kind: 'desktop'; readonly digest: string }
+  | { readonly kind: 'seat'; readonly seat: MailboxSeatBinding; readonly target: MailboxAssignmentTarget | null };
+
+async function boardCosign(
+  store: MailboxStore, binding: SocketBinding, wire: Record<string, unknown>, signal: AbortSignal,
+  readExecutionSlots: ExecutionSlotReader, port?: MailboxCosignPort,
+) {
+  if (binding.kind !== 'seat' || !port) throw new MailboxServiceError('mail_scope_denied');
+  const { repository_id, assignment_id, session_id } = binding.seat;
+  const { host, hc_address } = binding.target ?? {};
+  const assertCurrent = () => {
+    signal.throwIfAborted();
+    const current = authorize(store, binding, { kind: 'board_cosign', repository_id });
+    if (!current || current.host !== host || current.hc_address !== hc_address || current.native_session_id !== session_id
+      || store.isRelaunchReserved(assignment_id)) throw new MailboxServiceError(UNBOUND_CODE);
+  };
+  assertCurrent();
+  if (!host || !isReviewRuntimeId(host) || !hc_address || !isHcAddress(hc_address)
+    || !/^[1-9][0-9]{0,19}$/u.test(repository_id) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(session_id)) {
+    throw new MailboxServiceError(UNBOUND_CODE);
+  }
+  assertExactFields(wire, 'action', 'parent', 'pr', 'decision_url', 'head_sha', 'subject_sha256', 'terminal');
+  const request = readMailboxCosignRequest(wire);
+  if (!request) throw new MailboxServiceError('mail_request_invalid');
+  const caller = Object.freeze({ repository_id, assignment_id, session_id, host, hc_address });
+  let active = true;
+  const canClose = () => {
+    if (!active || request.action !== 'collect') return false;
+    try {
+      assertCurrent();
+      return executionSlotState(readExecutionSlots(repository_id), repository_id, request.terminal) === 'free';
+    } catch {
+      return false;
+    }
+  };
+  try {
+    const reply = mailboxCosignReply(request, caller, await port(request, caller, assertCurrent, signal, canClose));
+    if (reply) return reply;
+  } catch {
+    // Port exceptions are private, including any attached error code.
+  } finally {
+    active = false;
+    assertCurrent();
+  }
+  throw new MailboxServiceError('mail_service_error');
+}
 
 async function readBbs(
   store: MailboxStore, access: MailboxBbsAccess, binding: MailboxCallerBinding,
@@ -921,13 +973,15 @@ async function desktopRequest(
 
 function executeRequest(
   store: MailboxStore, access: MailboxBbsAccess, binding: SocketBinding, request: Record<string, unknown>, signal: AbortSignal,
-  readTargets: ConversationReader,
+  readTargets: ConversationReader, readExecutionSlots: ExecutionSlotReader, cosign?: MailboxCosignPort,
 ): unknown {
   // Some message handlers locate a record before authorizing its sender. A grant must never reach them.
   if (binding.kind === 'desktop') return desktopRequest(store, access, binding.digest, request, signal, readTargets);
   const op = request.op;
   if (typeof op !== 'string') throw new MailboxServiceError('mail_request_invalid');
   switch (op) {
+    case 'board_cosign':
+      return boardCosign(store, binding, request, signal, readExecutionSlots, cosign);
     case 'grant_bbs_home':
     case 'grant_conversation': {
       authorize(store, binding, { kind: op });
@@ -1013,7 +1067,10 @@ function authenticate(
   if (digest === supervisorDigest) return { kind: 'supervisor' };
   if (access.grant(digest)) return { kind: 'desktop', digest };
   const seat = store.findActiveSeatByBindingDigest(digest);
-  return seat === null ? null : { kind: 'seat', seat };
+  if (seat === null) return null;
+  // bind_session can update a target without changing the assignment or the session on an open socket.
+  const target = seat.role === 'orchestrator' ? store.findActiveTarget(seat.assignment_id, seat.session_id) : null;
+  return { kind: 'seat', seat, target };
 }
 
 function attachConnection(
@@ -1023,7 +1080,7 @@ function attachConnection(
   supervisorDigest: string,
   sockets: Set<Socket>,
   notify: (op: string) => void,
-  watchAttention: MailboxServiceOptions['watchAttention'],
+  { watchAttention, cosign }: Pick<MailboxServiceOptions, 'watchAttention' | 'cosign'>,
   readExecutionSlots: ExecutionSlotReader,
   serviceClosing: AbortSignal,
   readTargets: ConversationReader,
@@ -1103,7 +1160,8 @@ function attachConnection(
           startWatch(session, parsed);
           continue;
         }
-        const result = executeRequest(store, access, session, parsed, signal, readTargets);
+        if (parsed.op === 'board_cosign' && Buffer.byteLength(line) > 1024) throw new MailboxServiceError('mail_request_invalid');
+        const result = executeRequest(store, access, session, parsed, signal, readTargets, readExecutionSlots, cosign);
         if (result instanceof Promise) {
           void result.then(
             value => {
@@ -1127,6 +1185,8 @@ export type SupersedeMailboxMessage = (messageId: string) => MailboxMessageRecor
 
 export interface MailboxServiceOptions<T extends MailboxBbsPort = MailboxBbsPort> {
   readonly bbs?: MailboxBbsPort;
+  /** Only the local Supervisor supplies this port. Disconnect and service close abort the call without waiting for it. */
+  readonly cosign?: MailboxCosignPort;
   /** The explicit read port skips cache creation. Otherwise the daemon supplies its cache factory. */
   readonly openBbsCache?: (input: {
     env: NodeJS.ProcessEnv;
@@ -1215,7 +1275,7 @@ export async function startMailboxService<T extends MailboxBbsPort = MailboxBbsP
     const activeServer = createServer((socket) => {
       attachConnection(socket, activeStore, access, supervisorKey.digest, activeSockets, op => {
         if (WAKE_CHECK_OPS.has(op)) dispatcher?.notify();
-      }, options.watchAttention, readExecutionSlots, closing.signal, readTargets);
+      }, options, readExecutionSlots, closing.signal, readTargets);
     });
     server = activeServer;
     await new Promise<void>((resolve, reject) => {

@@ -8,6 +8,7 @@ layer: effects
 summary: Watcher scheduling and inbox delivery.
 responsibilities:
   - Deliver notices, run the advisor timer and apply eligible watcher actions.
+  - Read the target PR head and complete evidence thread before posting a cosign proposal to that repository. The post starts no seat.
 source:
   include:
     - src/effects/board/attention-inbox/**

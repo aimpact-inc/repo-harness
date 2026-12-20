@@ -18,6 +18,8 @@ import {
 } from '../../src/effects/terminal/herdr-core';
 import { RH_LABEL, RH_NOTIFY_LABELS, RH_NOTIFY_RELAY, type HcLabels } from '../../src/effects/terminal/herdr-labels';
 import { NOTIFY_SECRET_KEYS } from '../../src/core/decision/notify-secret-keys';
+import { evaluateReapSeat } from '../../src/core/board/attention-inbox/reap';
+import { REVIEW_SEATS } from '../../src/core/board/seats-dispatch/desk';
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -243,6 +245,28 @@ posixTest('boardSeatTerminals and boardHostPorts expose foreground_cwd separatel
   const observed = boardHostPorts({ env: host.env }).seatTerminals('1186405141');
   expect(observed.status === 'observed' && observed.terminals.map(row => ({ address: row.address, cwd: row.cwd, foreground_cwd: row.foreground_cwd })))
     .toEqual([{ address: 't4', cwd: '/Users/dev', foreground_cwd: '/private/tmp/repo-harness-wt-3738-reap' }]);
+});
+
+test('a standalone cosign is no review seat on the board and keeps its row, PR and raw labels', () => {
+  const review = { [RH_LABEL.repository]: '42', [RH_LABEL.seat]: 'gatekeeper', [RH_LABEL.pr]: '45' };
+  const cosign = { ...review, [RH_LABEL.cosign]: '0a7b1f60-52c4-4d0e-9a51-6f2f5f0f9c01' };
+  const terminals = [review, { ...review, [RH_LABEL.parent]: '9' }, cosign].map((labels, index) =>
+    ({ ...TERMINAL, state: 'live' as const, address: `t${index + 1}`, labels, status_ms: 0, agent: 'claude' }));
+  const rows = boardSeatTerminals(terminals);
+  expect(rows.map(row => row.labels)).toEqual([
+    { seat: 'gatekeeper', issue: undefined, pr: '45', parent: undefined },
+    { seat: 'gatekeeper', issue: undefined, pr: '45', parent: '9' },
+    { seat: 'cosign', issue: undefined, pr: '45', parent: undefined },
+  ]);
+  expect(terminals[2]!.labels).toEqual(cosign);
+  // A19 selects by this set. The reap input is complete, so only the seat keeps the cosign pane.
+  expect(rows.map(row => REVIEW_SEATS.has(row.labels.seat!))).toEqual([true, true, false]);
+  expect(rows.map(terminal => evaluateReapSeat({
+    terminal, now_ms: 86_400_000, caller_terminal: null,
+    worktrees: { status: 'observed', primary: '/w', linked: [], slugs: [] },
+    foreground: { status: 'outside_managed_worktree' }, launch_cwd: { status: 'unknown' },
+    merged_pr: { status: 'merged', pr: 45, checkout_safe: true }, children: { status: 'observed', has_live_child: false },
+  }).reason)).toEqual([null, null, 'seat_not_reapable']);
 });
 
 posixTest('capacity keeps the terminal and repository for local workers only', () => {

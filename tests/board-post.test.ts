@@ -3,13 +3,16 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Command } from 'commander';
+import { resolveCosignProposal, serializeCosignProposal } from '../src/core/board/acceptance-gate/cosign-proposal';
+import { createCosignRequest } from '../src/core/review/cosign';
+import { renderCosignInput } from '../src/core/review/cosign-packet';
 import {
-  BoardPostFieldsError, BoardPostSupersedesError, advisorPlanCommentUrls, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, BOARD_POST_KINDS,
+  BoardPostFieldsError, BoardPostRoundtripError, BoardPostSupersedesError, advisorPlanCommentUrls, checkPlanAdopts, checkPlanSupersedes, checkPostBody, decodePostFields, renderPostBody, BOARD_POST_KINDS,
 } from '../src/core/board/attention-inbox/post';
 import { decodePlanBlock, PLAN_COMMENT_HEADER } from '../src/core/board/plan-block';
 import { isAutopilotParkReleased, MERGE_HOLD_HEADER, MERGE_HOLD_RELEASED_HEADER, parseHoldDurationMs, parseMergeHoldRelease, readMergeHold, renderMergeHoldComment } from '../src/core/board/merge-hold';
 import { RELEASE_SET_GO_HEADER } from '../src/core/board/attention-inbox/owner-inbox';
-import { protocolComments } from '../src/core/board/protocol-comments';
+import { issueClaim, parseAcceptanceRecord, protocolComments } from '../src/core/board/protocol-comments';
 import {
   ACCEPTANCE_DISPOSITION_HEADER,
   ADVISOR_PLAN_HEADER,
@@ -27,7 +30,7 @@ import * as collectModule from '../src/effects/board/collect';
 import { BoardCollectError } from '../src/effects/board/collect-gh';
 import type { BoardV1 } from '../src/core/board/board-contract';
 import { BOARD_PARENTS_KIND, BOARD_PARENTS_PROTOCOL } from '../src/core/board/board-snapshot/parents';
-import { gitHubPostPorts, runBoardPost, type BoardPostPorts } from '../src/effects/board/attention-inbox/post';
+import { gitHubPostPorts, readCosignTarget, runBoardPost, type BoardPostPorts } from '../src/effects/board/attention-inbox/post';
 import { TRIAGE_MANIFEST_SCHEMA_VERSION } from '../src/core/board/attention-inbox/triage-apply';
 import type { TriageApplyPorts } from '../src/effects/board/attention-inbox/triage-apply';
 import { assertBoardPostSeat, assertBoardWriteSeat, BoardWriteSeatError, buildAdvisorPlanPostContext, buildBoardCommand } from '../src/cli/commands/board';
@@ -39,6 +42,17 @@ const SHA = 'a'.repeat(40);
 const COORDINATOR = 'https://github.com/o/r/issues/100#issuecomment-1';
 const PLAN_URL = 'https://github.com/o/r/issues/100#issuecomment-2';
 const RECORD = 'https://github.com/o/r/pull/9#issuecomment-3';
+const COSIGN_FIELDS = {
+  head_sha: SHA, kind: 'scope_growth', decision: 'Include the files.\nKeep the same review requirements.',
+  scope: ['src/z.ts', 'src/a.ts'], evidence: [RECORD],
+} as const;
+const evidence = {
+  url: RECORD, created_at: '2026-12-20T00:00:00Z', author_association: 'MEMBER',
+  performed_via_github_app: null, body: 'Joint decision (orchestrator + advisor): The change needs both files.',
+};
+const cosignTarget = {
+  repository: 'o/r', repository_id: '101', pr: 9, head_sha: SHA, page: { truncated: false, comments: [evidence] },
+};
 const DECISION = 'https://github.com/o/r/issues/100#issuecomment-4';
 const BLOCK = { protocol: 3, kind: 'repo-harness.plan', merge_order: [[2862, 2863], 2864], holds: [{ issue: 2863, reason: 'owner first' }], seat_limits: { worker: 3 } } as const;
 const PLAN_FIELDS = { coordinator: COORDINATOR, baseline: 'main@abc1234', block: BLOCK };
@@ -76,8 +90,8 @@ const page = (comments: readonly { url: string; body: string; created_at?: strin
 const planBody = () => renderPostBody(decodePostFields('plan', PLAN_FIELDS));
 
 describe('each kind renders one comment that its own parser reads back with the same values', () => {
-  test('the eight kinds are the ones the board parses', () => {
-    expect([...BOARD_POST_KINDS]).toEqual(['plan', 'hold', 'release', 'disposition', 'question', 'decision', 'advisor-plan', 'release-set-go']);
+  test('the board parses each supported post kind', () => {
+    expect([...BOARD_POST_KINDS]).toEqual(['plan', 'hold', 'release', 'disposition', 'question', 'decision', 'advisor-plan', 'release-set-go', 'cosign-proposal']);
   });
 
   test('plan: the block decodes to the same merge order, holds and seat limit', () => {
@@ -325,7 +339,7 @@ describe('a field that the template does not name, a missing field and a wrong t
     expect(refusal('hold', { park: 'deployment_request', reason: 'release v0.39.0', deadline: '2026-12-05T12:00:00Z' })).toBe('board_post_fields_invalid: deadline: allowed only with park=owner_question');
     expect(refusal('hold', { park: 'owner_question', reason: 'decide', default_action: 'proceed', deadline: '2026-12-05T12:00:00Z', after: '24h' })).toBe('board_post_fields_invalid: after: cannot combine deadline and after');
     expect(refusal('release-set-go', { reason: 'ship v0.39.0', default: 'auto-ship' })).toBe('board_post_fields_invalid: default: not a field of this kind');
-    expect(refusal('nope', {})).toBe('board_post_fields_invalid: kind: not one of plan, hold, release, disposition, question, decision, advisor-plan, release-set-go');
+    expect(refusal('nope', {})).toBe('board_post_fields_invalid: kind: not one of plan, hold, release, disposition, question, decision, advisor-plan, release-set-go, cosign-proposal');
   });
 
   test('a plan block with an unknown key is refused with the block decoder reason', () => {
@@ -442,6 +456,111 @@ describe('runBoardPost posts through the port, and a dry run writes nothing', ()
     expect(run.calls).toEqual(['is_pull_request 100']);
   });
 
+  test('proposal preflight binds the selected repository and requires a ready PR with a complete thread', () => {
+    const repo = { id: 101, full_name: 'o/r', default_branch: 'main' };
+    const pull = {
+      number: 9, html_url: 'https://github.com/o/r/pull/9', state: 'open', merged: false, draft: false, body: null,
+      base: { repo, ref: 'main', sha: 'b'.repeat(40) }, head: { repo, ref: 'topic', sha: SHA },
+      comments: 1, changed_files: 2, mergeable: null,
+    };
+    const read = (change: object | null) => readCosignTarget({
+      repo_root: '.', gh_runner: args => {
+        const ok = (value: unknown) => ({ status: 0, stdout: JSON.stringify(value) });
+        switch (args[3]) {
+          case 'repos/{owner}/{repo}': return ok(repo);
+          case 'repos/o/r/issues/9/comments?per_page=20&page=1': return ok([{ ...evidence, html_url: RECORD }]);
+          case 'repos/o/r/pulls/9': return change === null ? { status: 1, stdout: '', stderr: 'HTTP 404' } : ok({ ...pull, ...change });
+          default: throw new Error('unexpected read');
+        }
+      },
+    }, 9);
+    expect(read({})).toEqual(cosignTarget);
+    for (const change of [null, { state: 'closed' }, { draft: true }, { comments: 2 }, { base: { ...pull.base, repo: { ...repo, id: 102 } } }]) {
+      expect(() => read(change)).toThrow(BoardCollectError);
+    }
+  });
+
+  test('a proposal posts only the checked JSON to the observed repository, without a seat footer', () => {
+    const writes: unknown[] = [];
+    const input = { kind: 'cosign-proposal', target: 9, fields: COSIGN_FIELDS, dry_run: false };
+    const url = 'https://github.com/o/r/pull/9#issuecomment-11';
+    const result = runBoardPost(input, {
+      ...ports().base, cosign_target: () => cosignTarget,
+      comment: (...args) => { writes.push(args); return url; },
+    }, { REPO_HARNESS_SEAT: 'orchestrator', HC_TERMINAL_ID: 'private-terminal' });
+    const body = serializeCosignProposal(COSIGN_FIELDS);
+    expect(writes).toEqual([[9, body, 'o/r']]);
+    expect(result).toEqual({ kind: input.kind, body, url });
+    const post = decodePostFields(input.kind, COSIGN_FIELDS, cosignTarget);
+    for (const changed of [body + '\n', body.replace('scope_growth', 'review_row_skip')]) {
+      expect(() => checkPostBody(post, changed)).toThrow(BoardPostRoundtripError);
+    }
+  });
+
+  test('proposal authoring refuses invalid fields, private data and unbound evidence before any write', () => {
+    const run = ports();
+    const input = { kind: 'cosign-proposal', target: 9, fields: COSIGN_FIELDS, dry_run: false };
+    const base = { ...run.base, cosign_target: () => cosignTarget };
+    for (const change of [
+      { session_id: 'local' }, { kind: 'COSIGNED' }, { head_sha: 'b'.repeat(40) }, { decision: ' padded' },
+      { decision: 'token=synthetic-secret' }, { scope: ['password=synthetic'] }, { decision: 'Read /home/example/private' },
+      { scope: ['C:\\Users\\example\\private'] }, { scope: ['a', 'a'] }, { evidence: [RECORD, RECORD] },
+      { evidence: [RECORD.replace('/o/r/', '/o/other/')] }, { evidence: [RECORD.replace('/9#', '/10#')] },
+      { evidence: [RECORD.replace('/pull/', '/issues/')] }, { evidence: [RECORD + '0'] },
+    ]) {
+      expect(() => runBoardPost({ ...input, fields: { ...COSIGN_FIELDS, ...change } }, base, {})).toThrow(BoardPostFieldsError);
+    }
+    const existing = { ...evidence, url: RECORD + '1', body: serializeCosignProposal(COSIGN_FIELDS) };
+    for (const thread of [
+      { truncated: true, comments: [evidence] }, { truncated: false, comments: [evidence, existing] },
+      { truncated: false, comments: [{ ...evidence, author_association: 'CONTRIBUTOR' }] },
+      { truncated: false, comments: [{ ...evidence, performed_via_github_app: { slug: 'claude' } }] },
+    ]) {
+      expect(() => runBoardPost(input, { ...base, cosign_target: () => ({ ...cosignTarget, page: thread }) }, {}))
+        .toThrow(BoardPostFieldsError);
+    }
+    expect(() => runBoardPost(input, run.base, {})).toThrow(BoardCollectError);
+    expect(() => runBoardPost({ ...input, target: 10 }, base, {})).toThrow(BoardCollectError);
+    expect(run.calls).toEqual([]);
+  });
+
+  test('a post and a dry run refuse private or missing joint evidence without returning its text', () => {
+    const run = ports();
+    for (const [body, reason] of [
+      ['Checks passed.', 'joint_decision_required'],
+      [evidence.body + '\n\n{"demo_secret_token":"TEST_PLACEHOLDER"}', 'proposal contains private text'],
+    ] as const) {
+      const cosign_target = () => ({ ...cosignTarget, page: { truncated: false, comments: [{ ...evidence, body }] } });
+      for (const dry_run of [false, true]) {
+        const input = { kind: 'cosign-proposal', target: 9, fields: COSIGN_FIELDS, dry_run };
+        expect(() => runBoardPost(input, { ...run.base, cosign_target }, {})).toThrow(new BoardPostFieldsError(input.kind, reason));
+      }
+    }
+    expect(run.calls).toEqual([]);
+  });
+
+  test('preflight budgets the escaped signer document with the longest future comment id', () => {
+    const run = ports();
+    const input = { kind: 'cosign-proposal', target: 9, fields: COSIGN_FIELDS, dry_run: false };
+    const target = (body: string) => ({ ...cosignTarget, page: { truncated: false, comments: [{ ...evidence, body }] } });
+    const render = (body: string) => {
+      const decision = { ...evidence, url: RECORD + '0'.repeat(19), body: serializeCosignProposal(COSIGN_FIELDS) };
+      const proposal = resolveCosignProposal({ ...cosignTarget, decision_url: decision.url,
+        page: { truncated: false, comments: [decision, ...target(body).page.comments] } });
+      return renderCosignInput(createCosignRequest({
+        request_id: 'fixture', subject: proposal.subject, review: { mode: 'standalone' },
+        initiator: { session_id: 'orch', harness: 'codex', actual_model: 'gpt-6' },
+      }), proposal);
+    };
+    const sample = evidence.body + '\n' + '證\u2028`'.repeat(4000);
+    const exact = sample + 'x'.repeat(64 * 1024 - Buffer.byteLength(render(sample)));
+    expect(Buffer.byteLength(render(exact))).toBe(64 * 1024);
+    const post = (body: string, dry_run: boolean) => runBoardPost({ ...input, dry_run }, { ...run.base, cosign_target: () => target(body) }, {});
+    expect(post(exact, true).body).toBe(serializeCosignProposal(COSIGN_FIELDS));
+    for (const dry of [true, false]) expect(() => post(exact + 'x', dry)).toThrow(BoardPostFieldsError);
+    expect(run.calls).toEqual([]);
+  });
+
   test('the seat trace line is added and the posted text still parses', () => {
     const bodies: string[] = [];
     const run = ports();
@@ -503,6 +622,25 @@ describe('rh board post', () => {
     expect(qualified.exitCode).toBe(0);
     expect(qualified.stdout).toBe(`${MERGE_HOLD_HEADER}\nIssues: aimpact-inc/gen-ui#2\nReason: hold gen-ui only\n`);
     expect(fake.writes).toEqual([]);
+  });
+
+  test('cosign-proposal dry run produces inert data the live reader can bind to a separate evidence comment', async () => {
+    const fake = fakePorts();
+    const result = await run([
+      'board', 'post', 'cosign-proposal', '--target', '9', '--fields-file', fieldsFile(COSIGN_FIELDS), '--dry-run',
+    ], { ...fake.ports, cosign_target: () => cosignTarget });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(fake.writes).toEqual([]);
+    const proposal = { ...evidence, url: RECORD + '1', body: result.stdout.slice(0, -1) };
+    const thread = { truncated: false, comments: [evidence, proposal] };
+    const resolved = resolveCosignProposal({ ...cosignTarget, decision_url: proposal.url, page: thread });
+    expect(resolved.decision_text).toBe(COSIGN_FIELDS.decision);
+    expect(resolved.evidence_text).toEqual([{ url: RECORD, body: evidence.body }]);
+    expect(parseDecisionComment(proposal)).toBeNull();
+    expect(parseAcceptanceRecord(proposal)).toBeNull();
+    expect(issueClaim(thread, 9)).toEqual({ status: 'none' });
+    expect(() => assertBoardPostSeat('cosign-proposal', { REPO_HARNESS_SEAT: 'advisor', REPO_HARNESS_SEAT_TOOLS: 'gh' }))
+      .toThrow(BoardWriteSeatError);
   });
 
   test('park flags write one typed hold for the target', async () => {

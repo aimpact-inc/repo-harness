@@ -1,5 +1,6 @@
 import { isCouncilSeat, isReviewSeat, isWorkerSeat, type LaunchSeatId, type SeatConfigV1, type SeatTool } from '../seats-settings';
 import { ORCHESTRATOR_MERGE_RULE } from '../orchestrator-card';
+import type { CosignReviewV1 } from '../../review/cosign-mode';
 import type { SeatLimitV1 } from './seat-launch';
 
 type SeatGroup = Exclude<SeatTool, 'read'>;
@@ -31,6 +32,28 @@ export function seatReportCommand(purpose: SeatReportPurpose, repositoryId?: str
   const repository = repositoryId === undefined ? '"$REPO_HARNESS_SEAT_REPOSITORY"' : shellQuote(repositoryId);
   return `rh mail send --repository-id ${repository} --role orchestrator --purpose ${purpose} --body '<message>'`;
 }
+
+/**
+ * The task and the final reply of a review seat. `readCosignAnswer` refuses any text around the cosign blocks, so a
+ * cosign launch must not also ask for a verdict, findings or evidence in prose.
+ */
+const REVIEW_TEXT: Readonly<Record<'review' | CosignReviewV1['mode'], { readonly task: string; readonly reply: string; readonly sendFailure: string }>> = {
+  review: {
+    task: 'Perform a read-only review of the assigned PR.',
+    reply: 'Report the verdict first, then the findings and evidence. Keep the review read-only and end with the original RECEIPT-JSON from the review packet as your last line.',
+    sendFailure: 'keep its error output and the review evidence visible',
+  },
+  standalone: {
+    task: 'Decide one cosign for the assigned PR. Work read-only and do not conduct a code review.',
+    reply: 'Your final reply is only the COSIGN-JSON block from the task: the marker line, then one compact JSON line. Add no other text, findings or receipt.',
+    sendFailure: 'keep the error out of the final reply',
+  },
+  combined: {
+    task: 'Perform a read-only review of the assigned PR and decide one cosign. Keep the two decisions independent.',
+    reply: 'Your final reply is only two blocks: first the COSIGN-JSON block from the task, then the original RECEIPT-JSON block from the review packet. Each block is the marker line, then one compact JSON line. Put the review verdict and findings in the receipt only. Add no other text.',
+    sendFailure: 'keep the error out of the final reply',
+  },
+};
 
 function advisorParagraphs(config: SeatConfigV1, fleet: readonly string[], name: RoleName): string[] {
   const evidence = fleet.length === 0
@@ -69,7 +92,7 @@ function advisorParagraphs(config: SeatConfigV1, fleet: readonly string[], name:
   ];
 }
 
-function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], name: RoleName, repositoryId?: string, withCard = false): string[] {
+function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], name: RoleName, repositoryId?: string, withCard = false, cosign?: CosignReviewV1['mode']): string[] {
   if (seat === 'orchestrator') {
     // Text that `ORCHESTRATOR_CARD` also states. A session that gets the card drops it; every other brief keeps it.
     const onCard = (text: string): string[] => (withCard ? [] : [text]);
@@ -112,11 +135,12 @@ function roleParagraphs(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonl
   }
   if (isReviewSeat(seat)) {
     // The coordinator publishes the round with `rh review collect` from the receipt the seat prints (#2838).
+    const { task, reply, sendFailure } = REVIEW_TEXT[cosign ?? 'review'];
     const pointerRule = config.tools.includes('shell')
-      ? `Keep the review read-only and end with the original RECEIPT-JSON from the review packet as your last line. You may send a short pointer to the orchestrator with shell \`${seatReportCommand('review_result', repositoryId)}\`; it is optional and not a substitute for the verdict. Use \`--role orchestrator\` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, keep its error output and the review evidence visible; do not fall back to a pane message.`
-      : 'Keep the review read-only and end with the original RECEIPT-JSON from the review packet as your last line.';
+      ? ` You may send a short pointer to the orchestrator with shell \`${seatReportCommand('review_result', repositoryId)}\`; it is optional and not a substitute for the verdict. Use \`--role orchestrator\` with no thread argument. Pass the body as one shell-quoted argument as data, never by interpolating untrusted text into the command. If the send fails, ${sendFailure}; do not fall back to a pane message.`
+      : '';
     return [
-      `You are the ${seat} seat. Perform a read-only review of the assigned PR. Do not edit files, commit, push, or write to GitHub. Report the verdict first, then the findings and evidence. ${pointerRule}`,
+      `You are the ${seat} seat. ${task} Do not edit files, commit, push, or write to GitHub. ${reply}${pointerRule}`,
       'Stay strictly inside the PR worktree: never run recursive searches (grep -r, rg, find, fd) over /tmp, /private/tmp, $HOME, ~/Library, or sibling worktrees. Run shell commands only when evidence is missing, stale, or failed, or to prove one specific suspected defect; never rerun passing CI checks or write large fuzz suites.',
       fleet.length === 0 ? 'You have no sub-agents.' : `You may call these sub-agents: ${roleList(fleet, name)}. Call no other agent type.`,
     ];
@@ -149,15 +173,16 @@ const KEEP_YOURSELF = {
  * `fleet` is the list that the brief names.
  * The council brief already defines its file write rule.
  * `withCard`: the same session also gets `ORCHESTRATOR_CARD`.
+ * `cosign`: the launch asks this review seat for a cosign, alone or with its review.
  */
-export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], limits: readonly SeatLimitV1[], name: RoleName = role => role, repositoryId?: string, withCard = false): string {
+export function brief(seat: LaunchSeatId, config: SeatConfigV1, fleet: readonly string[], limits: readonly SeatLimitV1[], name: RoleName = role => role, repositoryId?: string, withCard = false, cosign?: CosignReviewV1['mode']): string {
   const kept = (Object.keys(KEEP_YOURSELF) as (keyof typeof KEEP_YOURSELF)[]).flatMap((level) => {
     const groups = limits.flatMap(limit => (limit.level === level && limit.subject !== 'fleet' && limit.subject !== 'hook'
       && !((isCouncilSeat(seat) || (seat === 'orchestrator' && config.runtime === 'agy')) && limit.subject === 'edit') ? [GROUP_TEXT[limit.subject]] : []));
     return groups.length === 0 ? [] : [`${KEEP_YOURSELF[level]} ${groups.join(' ')}`];
   });
   return [
-    ...roleParagraphs(seat, config, fleet, name, repositoryId, withCard),
+    ...roleParagraphs(seat, config, fleet, name, repositoryId, withCard, cosign),
     ...(isWorkerSeat(seat) || isCouncilSeat(seat)
       ? ['Batch independent read-only shell probes into one compound command and avoid re-reading outputs already in context.'] : []),
     ...kept,

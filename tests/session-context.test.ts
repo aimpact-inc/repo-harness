@@ -2,14 +2,14 @@ import { agentNoticeFixture, handlerNoticeAttempt, NOTICE_CAPABILITY, repeatUnde
 import { fixtureWrite, fixtureGit, fixtureCommit } from './helpers/module-repository';
 import { describe, expect, spyOn, test } from "bun:test";
 import * as childProcess from "child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { delimiter, dirname, join } from "path";
 import { buildSessionStartSections } from "../src/cli/hook/session-context";
 import { budgetSessionContext, SESSION_CONTEXT_TOKEN_BUDGET } from "../src/cli/hook/session-context-budget";
 import { ORCHESTRATOR_CARD, ORCHESTRATOR_MERGE_RULE } from "../src/core/board/orchestrator-card";
 import { agySeatBrief, buildSeatLaunch } from "../src/core/board/seats-dispatch/seat-launch";
-import { SEAT_MAILBOX_KEY_ENV } from "../src/core/board/seats-dispatch/seat-reset";
+import { SEAT_MAILBOX_KEY_ENV, seatSessionPath } from "../src/core/board/seats-dispatch/seat-reset";
 import { launchMailboxAddress } from "../src/cli/commands/seats-labels";
 import * as mailbox from "../src/effects/board/mailbox-client";
 import * as seatKey from "../src/effects/seat-mailbox-key";
@@ -354,6 +354,7 @@ describe("orchestrator card", () => {
   const label = { REPO_HARNESS_SEAT: "orchestrator", REPO_HARNESS_SEAT_REPOSITORY: repository };
   const address = launchMailboxAddress("orchestrator", { repositoryId: repository })!;
   const assignment = { ...address, assignment_id: "a1", session_id: "card" };
+  const sessionPath = seatSessionPath({ seat: "orchestrator", repository });
   const bytes = (text: string) => Buffer.byteLength(text, "utf-8");
   const noticeSection = (length: number) => ({ id: "architecture-debt", priority: 2, mandatory: true, content: "n".repeat(length), source: "rh arch debt --json" });
 
@@ -385,19 +386,21 @@ describe("orchestrator card", () => {
     });
     const codex = argv.indexOf("codex");
     expect(codex).toBeGreaterThan(0);
-    return (session_id: string, source: string) => spawnSync(argv[0]!, [
+    return (session_id: string, source: string, transcript_path: string | null = null) => spawnSync(argv[0]!, [
       ...argv.slice(1, codex), process.execPath, HOOK_ENTRY, "SessionStart", "--route", "default",
     ], {
-      cwd: f.root, encoding: "utf8", input: JSON.stringify({ session_id, source, cwd: f.root, transcript_path: null }),
+      cwd: f.root, encoding: "utf8", input: JSON.stringify({ session_id, source, cwd: f.root, transcript_path,
+        hook_event_name: "SessionStart", permission_mode: "default", model: "unverified-launch-model" }),
       env: { ...daemon.env, HC_TERMINAL_ID: "t1", HOOK_REPO_ROOT: f.root, HOOK_HOST: "codex", [SEAT_MAILBOX_KEY_ENV]: key },
     });
   }
 
-  function codexSections(f: Fixture, seat: NodeJS.ProcessEnv, response: mailbox.MailboxClientResponse, guidance?: string) {
+  function codexSections(f: Fixture, seat: NodeJS.ProcessEnv, response: mailbox.MailboxClientResponse, guidance?: string,
+    payload: Record<string, unknown> = { source: "resume" }) {
     const key = spyOn(seatKey, "seatMailboxKey").mockReturnValue("fixture");
     const bind = spyOn(mailbox, "mailboxClientRequest").mockReturnValue(response);
     try {
-      const found = sections(f, "codex", seat, { source: "resume" }, guidance);
+      const found = sections(f, "codex", seat, payload, guidance);
       expect(key).toHaveBeenCalledTimes(1);
       expect(bind).toHaveBeenCalledTimes(1);
       expect(bind.mock.calls[0]![2]).toMatchObject({ op: "bind_session", session_id: "card", host: "codex" });
@@ -429,14 +432,18 @@ describe("orchestrator card", () => {
     try {
       await daemon.start();
       const runCodex = codexHook(f, daemon);
+      const id = "019b3804-1a01-7830-b520-7db00cf1fe3d";
+      const rollout = join(f.home, ".codex/sessions/2026/01/01", `rollout-2026-01-01T00-00-00-${id}.jsonl`);
+      const before = Date.now();
       for (const host of HOSTS) {
         const agy = host === "antigravity";
-        const result = host === "codex" ? runCodex("card", "startup") : spawnSync(process.execPath, [HOOK_ENTRY, "SessionStart", "--route", "default"], {
+        const result = host === "codex" ? runCodex(id, "startup", rollout) : spawnSync(process.execPath, [HOOK_ENTRY, "SessionStart", "--route", "default"], {
           cwd: f.root, encoding: "utf8",
           input: JSON.stringify(agy ? { cwd: f.root, conversationId: "card" } : { session_id: "card", source: "resume" }),
           env: seatEnv(f.home, { ...label, HOOK_REPO_ROOT: f.root, HOOK_HOST: host, ...(agy ? { REPO_HARNESS_SEAT_TOOLS: AGY_TOOLS.join(",") } : {}) }),
         });
         expect(result.status, result.stderr).toBe(0);
+        expect(result.stdout + result.stderr).not.toContain(rollout);
         const envelope = JSON.parse(result.stdout);
         const context: string = agy ? envelope.injectSteps[0].systemMessage.systemMessage
           : host === "pi" ? envelope.additional_context : envelope.hookSpecificOutput.additionalContext;
@@ -445,10 +452,17 @@ describe("orchestrator card", () => {
         const rest = agy ? `\n${agySeatBrief("orchestrator", agyConfig, undefined, true)}` : "";
         expect(context, host).toBe(`${state}\n${EDIT_GUARD_SCOPE}\n${ORCHESTRATOR_CARD}${rest}`);
       }
-      const nested = runCodex("child", "startup");
+      const record = JSON.parse(readFileSync(sessionPath, "utf8"));
+      expect(record).toEqual({ host: "codex", source: "startup", session_id: id, transcript_path: rollout,
+        started_at: expect.any(String), model: null, effort: null });
+      expect(Date.parse(record.started_at)).toBeGreaterThanOrEqual(before);
+      expect(Date.parse(record.started_at)).toBeLessThanOrEqual(Date.now());
+      if (process.platform !== "win32") expect(lstatSync(sessionPath).mode & 0o777).toBe(0o600);
+      const nested = runCodex("child", "startup", join(f.home, "child.jsonl"));
       expect(nested.status, nested.stderr).toBe(0);
       expect(sessionStartContextOf(nested).split("\n").slice(1)).toEqual([EDIT_GUARD_SCOPE]);
-      expect(sessionStartContextOf(runCodex("card", "resume"))).toContain(ORCHESTRATOR_CARD);
+      expect(sessionStartContextOf(runCodex(id, "resume"))).toContain(ORCHESTRATOR_CARD);
+      expect(JSON.parse(readFileSync(sessionPath, "utf8"))).toEqual(record);
     } finally {
       await daemon.stop();
       rmSync(join("/tmp/repo-harness-seats", repository), { recursive: true, force: true });
@@ -503,19 +517,68 @@ describe("orchestrator card", () => {
     const f = fixture("session-card-binding");
     try {
       const expected = ["effective-state", "edit-guard-scope"];
-      expect(sections(f, "codex", label).map(({ id }) => id)).toEqual(expected);
+      const payload = { source: "startup", transcript_path: join(f.home, "card.jsonl") };
+      expect(sections(f, "codex", label, payload).map(({ id }) => id)).toEqual(expected);
       const ids = (seat: NodeJS.ProcessEnv, response: mailbox.MailboxClientResponse) =>
-        codexSections(f, seat, response).map(({ id }) => id);
+        codexSections(f, seat, response, undefined, payload).map(({ id }) => id);
       expect(ids(label, { ok: false, error: "mail_caller_unbound" })).toEqual(expected);
       expect(ids(label, { ok: true, result: null })).toEqual(expected);
       for (const fields of [{ role: "worker" }, { thread_id: "issue:45" }, { repository_id: "0" }, { session_id: "parent" }]) {
         expect(ids({}, { ok: true, result: { assignment: { ...assignment, ...fields } } })).toEqual(expected);
+        expect(ids(label, { ok: true, result: { assignment: { ...assignment, ...fields } } })).toEqual(expected);
       }
-      for (const conflict of [{ REPO_HARNESS_SEAT: "worker" }, { REPO_HARNESS_SEAT_REPOSITORY: "123" }]) {
+      for (const conflict of [{ REPO_HARNESS_SEAT: "worker" }, { REPO_HARNESS_SEAT_REPOSITORY: repository + "1" }]) {
         expect(ids({ ...label, ...conflict }, { ok: true, result: { assignment } })).toEqual(expected);
       }
-    } finally { f.cleanup(); }
+      for (const transcript_path of [null, "raw message", payload.transcript_path + "\nraw message"]) {
+        codexSections(f, {}, { ok: true, result: { assignment } }, undefined, { ...payload, transcript_path });
+      }
+      expect(existsSync(sessionPath)).toBe(false);
+      expect(ids({}, { ok: true, result: { assignment } })).toContain("orchestrator-card");
+      const saved = readFileSync(sessionPath, "utf8");
+      for (const fields of [{ role: "worker" }, { session_id: "parent" }]) {
+        codexSections(f, label, { ok: true, result: { assignment: { ...assignment, ...fields } } }, undefined,
+          { ...payload, transcript_path: join(f.home, "foreign.jsonl") });
+        expect(readFileSync(sessionPath, "utf8")).toBe(saved);
+      }
+    } finally {
+      rmSync(dirname(dirname(sessionPath)), { recursive: true, force: true });
+      f.cleanup();
+    }
   });
+
+  test.skipIf(process.platform === "win32")("Codex refuses linked session files and directories without exposing either path", async () => {
+    const f = fixture("session-card-links");
+    const daemon = new MailboxDaemon(f.home);
+    const directory = dirname(sessionPath);
+    try {
+      await daemon.start();
+      const runCodex = codexHook(f, daemon);
+      const target = join(f.home, "session.json");
+      writeFileSync(target, "untouched");
+      for (const kind of ["hardlink", "symlink", "directory"]) {
+        if (kind === "directory") symlinkSync(f.home, directory);
+        else {
+          mkdirSync(directory, { recursive: true, mode: 0o700 });
+          if (kind === "hardlink") linkSync(target, sessionPath);
+          else symlinkSync(target, sessionPath);
+        }
+        const result = runCodex("card", "startup", join(f.home, "card.jsonl"));
+        expect(result.status).toBe(0);
+        expect(sessionStartContextOf(result)).toContain(ORCHESTRATOR_CARD);
+        expect(result.stdout + result.stderr).not.toContain(f.home);
+        expect(result.stdout + result.stderr).not.toContain(directory);
+        expect(readFileSync(target, "utf8")).toBe("untouched");
+        if (kind === "hardlink") expect(lstatSync(sessionPath).nlink).toBe(2);
+        else expect(lstatSync(kind === "directory" ? directory : sessionPath).isSymbolicLink()).toBe(true);
+        rmSync(directory, { recursive: true });
+      }
+    } finally {
+      await daemon.stop();
+      rmSync(dirname(directory), { recursive: true, force: true });
+      f.cleanup();
+    }
+  }, 30_000);
 
   test("an oversized state keeps every notice, and only a host with the full launch brief reduces the card to a pointer", () => {
     const f = fixture("session-orchestrator-oversized");

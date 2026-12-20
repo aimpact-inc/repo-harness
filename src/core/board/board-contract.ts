@@ -458,3 +458,9 @@ export function bodyLinks(repository: string, body: string): { readonly closes: 
     .map(reference => Number(reference.slice(prefix.length)));
   return { closes, refs: parseRefs(body) };
 }
+
+/** Whether a pull request body closes or refs one of `items`, the sub-issue numbers of a parent in `repository`. */
+export function linksBoardItem(repository: string, body: string, items: ReadonlySet<number>): boolean {
+  const { closes, refs } = bodyLinks(repository, body);
+  return [...closes, ...refs].some(number => items.has(number));
+}

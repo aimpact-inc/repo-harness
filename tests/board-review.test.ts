@@ -1,12 +1,13 @@
-import { expect, test } from 'bun:test';
+import { expect, mock, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { existsSync, linkSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { parseReviewPacket, parseReviewWriterFamily, planReview, reviewPacket, type ReviewDecisionV1, type ReviewSeat } from '../src/core/board/acceptance-gate/review';
-import { reviewGateSkip } from '../src/core/board/acceptance-gate/review-gate';
+import { CosignProposalError, resolveCosignProposal, serializeCosignProposal, type CosignProposalSourceV1 } from '../src/core/board/acceptance-gate/cosign-proposal';
+import { reviewGateSkip, type VerifiedScopeCosign } from '../src/core/board/acceptance-gate/review-gate';
 import { extractOpenReviewPublishThreads, renderReviewInputDocument, reviewInputRelativePath, type ReviewOpenThreadsStateV1 } from '../src/core/board/acceptance-gate/review-input';
-import { redactReviewInputText } from '../src/core/board/redaction';
+import { redactReviewInputText } from '../src/core/security/review-input-redaction';
 import { delegateLockedReview, ensureReviewInputExclude, ensureWorktreeReviewInputFile, executeReview, matchingWorkerTerminals, OPEN_REVIEW_THREADS_PAGE_CAP, planReviewSeatPool, readGhIssueBody, readGhPullRequestBody, readOpenReviewThreads, runDelegatedReview, runReview, withReviewLock, type ReviewPorts } from '../src/effects/board/acceptance-gate/review';
 import { recordPluginSelection } from './helpers/install-ownership';
 import { shellQuote } from '../src/core/shell-quote';
@@ -25,6 +26,11 @@ import { labeledSeatArgv, SeatProviderUnavailableError } from '../src/cli/comman
 import type { SeatRouteV1 } from '../src/core/board/seats-dispatch/seat-routing';
 import { DEFAULT_SEATS_CONFIG, type SeatConfigV1, type SeatId } from '../src/core/board/seats-settings';
 import { acceptance, carriedPassContext, confinedCarriedPasses, effectiveTier, gatekeeperReview, isRound3FixCheckConfined, reviewForRule, reviewRule, round3FixCheckContext, secondReview, type FixDeltaInputV1 } from '../src/core/board/acceptance-gate/review-rules';
+import { attestCosign, cosignBodyDigest, cosignSubjectDigest, createCosignRequest } from '../src/core/review/cosign';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../src/core/board/seats-dispatch/seat-reset';
+import * as mailbox from '../src/effects/board/mailbox-client';
+import { readScopeCosign } from '../src/effects/review/cosign-scope';
+import { takeSeatMailboxKey } from '../src/effects/seat-mailbox-key';
 import { renderAcceptanceClaim, renderAcceptanceRecord, type ReviewPublishReceipt } from '../src/core/review/review-publish';
 import { redactAdvisorLine } from '../src/core/board/seats-dispatch/advisor-seat-redaction';
 import {
@@ -2650,6 +2656,7 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
   const makeScopeBoard = (
     prs: BoardPullRequestV1[],
     extra: {
+      readonly repository?: string;
       readonly items?: readonly { readonly number: number; readonly labels: readonly string[]; readonly merge_hold: { readonly status: 'none' } }[];
       readonly owners?: readonly ReturnType<typeof owner>[];
       readonly path_owners?: BoardV1['path_owners'];
@@ -2660,6 +2667,7 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
     } = {},
   ): BoardV1 => ({
     ...board(prs),
+    repository: extra.repository ?? 'o/r',
     items: extra.items ?? [itemWithLabels(10, ['module:capability.organization.board', 'tier:medium'])],
     path_owners: extra.path_owners ?? { status: 'observed', owners: extra.owners ?? [] },
     review_scope_line_limit: extra.review_scope_line_limit === undefined ? 1500 : extra.review_scope_line_limit,
@@ -2671,12 +2679,17 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
     prExtra: Partial<BoardPullRequestV1>,
     boardExtra: Parameters<typeof makeScopeBoard>[1] = {},
     prComments: BoardCommentPageV1 = page(),
-  ) => planReview({
-    board: makeScopeBoard([pr(1, { closes: [10], tier: 'medium', writer_family: 'anthropic', ...prExtra })], boardExtra),
-    comments: new Map([[1, prComments]]),
-    gatekeeper: GATEKEEPER,
-    reviewer: DEFAULT_SEATS_CONFIG.reviewer,
-  })[0]!;
+    receipt?: VerifiedScopeCosign,
+  ) => {
+    const current = pr(prExtra.number ?? 1, { closes: [10], tier: 'medium', writer_family: 'anthropic', ...prExtra });
+    return planReview({
+      board: makeScopeBoard([current], boardExtra),
+      comments: new Map([[current.number, prComments]]),
+      scope_cosigns: receipt && new Map([[current.number, receipt]]),
+      gatekeeper: GATEKEEPER,
+      reviewer: DEFAULT_SEATS_CONFIG.reviewer,
+    })[0]!;
+  };
 
   // Ordinary cross-module edits, large diffs, missing file_additions, unavailable path_owners, and invalid scope_line_limit all pass without scope_growth.
   expect(runPlan({
@@ -2749,8 +2762,9 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
     },
   })).toMatchObject({ action: 'start' });
 
-  // Joint decision (orchestrator + advisor) from write-access user naming the high-risk path clears scope_growth; cloud, non-write, partial, negated, or suffix-mismatched comments do not.
+  // Even a write-access author's affirmative comment cannot sign a scope change.
   const scopeFailPr: Partial<BoardPullRequestV1> = {
+    number: 42,
     files: ['src/effects/terminal/runtime-closeout.ts', 'src/core/security/secret-patterns.ts'],
     file_additions: { 'src/effects/terminal/runtime-closeout.ts': 1000, 'src/core/security/secret-patterns.ts': 700 },
   };
@@ -2763,7 +2777,7 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
   const validJoint = comment(
     'Joint decision (orchestrator + advisor): include src/core/security/secret-patterns.ts.',
   );
-  expect(runPlan(scopeFailPr, scopeFailBoard, page(validJoint))).toMatchObject({ action: 'start' });
+  expect(runPlan(scopeFailPr, scopeFailBoard, page(validJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
 
   const cloudJoint = { ...validJoint, performed_via_github_app: { slug: 'claude' } };
   expect(runPlan(scopeFailPr, scopeFailBoard, page(cloudJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
@@ -2776,6 +2790,46 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
 
   const suffixMismatchJoint = comment('Joint decision (orchestrator + advisor): approve src/core/security/secret-patterns.ts.bak');
   expect(runPlan(scopeFailPr, scopeFailBoard, page(suffixMismatchJoint))).toMatchObject({ action: 'skip', reason: 'scope_growth' });
+
+  const path = 'src/core/security/secret-patterns.ts';
+  const sourcePath = 'deploy/sql/.gitkeep';
+  const cosign = (
+    scope: readonly string[],
+    kind: Parameters<typeof serializeCosignProposal>[0]['kind'] = 'scope_growth',
+    verdict: 'COSIGNED' | 'REJECTED' = 'COSIGNED',
+  ) => {
+    const body = serializeCosignProposal({ ...cosignFields, decision: 'Include the listed paths.', kind, scope });
+    const { subject } = resolveCosignProposal(cosignSource({ page: page(cosignComment(1, body), ...cosignEvidence) }));
+    const request = createCosignRequest({
+      request_id: 'scope-1', subject, review: { mode: 'standalone' },
+      initiator: { session_id: 'orch', harness: 'codex', actual_model: 'gpt-6.3-astra' },
+    });
+    return attestCosign(request, subject, {
+      signer: { session_id: 'gate', harness: 'claude', actual_model: 'claude-opus-4-6' }, matching_prompts: 1,
+      answer: { protocol: 1, kind: 'repo-harness-cosign-answer', request_id: request.request_id, subject_sha256: request.subject_sha256, verdict, reason: 'Reviewed the scope.' },
+    });
+  };
+  const signed = cosign([path]);
+  expect(runPlan(scopeFailPr, scopeFailBoard, page(), signed)).toMatchObject({ action: 'start' });
+  const projection = { request: { subject: signed.request.subject }, answer: { verdict: signed.answer.verdict } };
+  expect(runPlan(scopeFailPr, scopeFailBoard, page(), projection)).toMatchObject({ action: 'start' });
+  const blocked = { action: 'skip', reason: 'scope_growth' };
+  for (const receipt of [
+    cosign([path], 'scope_growth', 'REJECTED'),
+    cosign([path], 'review_row_skip'),
+    cosign([path], 'invariant_residual'),
+    cosign(['src/core/security/**']),
+    cosign([path + '.bak']),
+  ]) expect(runPlan(scopeFailPr, scopeFailBoard, page(), receipt)).toMatchObject(blocked);
+  expect(runPlan({ ...scopeFailPr, head_sha: OLD }, scopeFailBoard, page(), signed)).toMatchObject(blocked);
+  expect(runPlan({ ...scopeFailPr, number: 43 }, scopeFailBoard, page(), signed)).toMatchObject(blocked);
+  expect(runPlan(scopeFailPr, { repository: 'o/other' }, page(), signed)).toMatchObject(blocked);
+  expect(runPlan(scopeFailPr, { issue_bodies: { '10': { status: 'unavailable', reason: 'read failed' } } }, page(), signed)).toMatchObject(blocked);
+  expect(runPlan(scopeFailPr, { review_i3_paths: null }, page(), signed)).toMatchObject(blocked);
+
+  const renamed = { ...scopeFailPr, rename_sources: [sourcePath], tier: 'high', second_review: 'pending' } as const;
+  expect(runPlan(renamed, scopeFailBoard, page(), signed)).toMatchObject(blocked);
+  expect(seatsOf(runPlan(renamed, scopeFailBoard, page(), cosign([path, sourcePath])))).toEqual(['gatekeeper', 'reviewer']);
 
   // Incomplete files, rename_sources, or review_i3_paths fail closed with scope_growth.
   expect(runPlan({ files: null })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
@@ -2818,7 +2872,7 @@ test('planReview flags scope_growth only for unlisted high-risk paths and incomp
     })).toMatchObject({ action: 'skip', reason: 'scope_growth' });
   }
 
-  // Negation clause rejects high-risk path approval; renamed high-risk source still triggers scope_growth.
+  // A negated comment and a rename of an unlisted high-risk source both leave growth blocked.
   expect(runPlan({
     files: ['src/effects/terminal/runtime-closeout.ts', 'deploy/sql/.gitkeep'],
     file_additions: { 'src/effects/terminal/runtime-closeout.ts': 10, 'deploy/sql/.gitkeep': 1 },
@@ -3100,4 +3154,157 @@ test('redactReviewInputText and renderReviewInputDocument enforce narrowed #4213
     expect(redactReviewInputText(inlineLine)).not.toContain('hunter2');
     expect(redactAdvisorLine(inlineLine, 4000, '[WITHHELD]')).toBe('[WITHHELD]');
   }
+});
+
+const cosignUrl = (id: number) => `https://github.com/o/r/pull/42#issuecomment-${id}`;
+const cosignComment = (id: number, body: string, extra: Partial<BoardCommentV1> = {}): BoardCommentV1 =>
+  ({ ...comment(body, cosignUrl(id)), performed_via_github_app: null, ...extra });
+const cosignFields = { head_sha: SHA, kind: 'scope_growth', decision: 'Include both paths.\nKeep the gate.', scope: ['src/b.ts', 'src/a.ts'], evidence: [cosignUrl(3), cosignUrl(2)] } as const;
+const cosignProposalBody = serializeCosignProposal(cosignFields);
+const jointDecision = 'Joint decision (orchestrator + advisor)';
+const cosignEvidence = [cosignComment(2, jointDecision + '\r\nReason: The type check needs both paths.'), cosignComment(3, 'Tests\r\npassed.')];
+const cosignSource = (extra: Partial<CosignProposalSourceV1> = {}): CosignProposalSourceV1 => ({
+  repository: 'o/r', repository_id: '101', pr: 42, head_sha: SHA, decision_url: cosignUrl(1),
+  page: page(cosignComment(1, cosignProposalBody), ...cosignEvidence, cosignComment(4, 'Unrelated.', { author_association: 'NONE' })), ...extra,
+});
+function cosignRefusal(source: CosignProposalSourceV1): string {
+  try { resolveCosignProposal(source); } catch (error) {
+    if (!(error instanceof CosignProposalError)) throw error;
+    expect(error.message).toBe(`cosign proposal refused: ${error.code}`);
+    expect(error.cause).toBeUndefined();
+    return error.code;
+  }
+  return 'resolved';
+}
+
+test('seat scope replay accepts only the authenticated digest of the current proposal and never reads local evidence', () => {
+  const { decision_url, ...source } = cosignSource();
+  const { subject } = resolveCosignProposal({ ...source, decision_url });
+  const subject_sha256 = cosignSubjectDigest(subject);
+  const env = { HOME: process.env.HOME };
+  const worktree = mock(() => ({ refusal: 'seat cannot replay locally' }));
+  const input = { ...source, env, parent: 7, worktree };
+  const result = { kind: 'scope', subject_sha256 };
+  const client = spyOn(mailbox, 'mailboxClientRequest').mockReturnValue({ ok: true, result });
+  try {
+    expect(readScopeCosign({ ...input, env: { ...env, [SEAT_ENV]: 'orchestrator' } })).toBeUndefined();
+    expect(client).not.toHaveBeenCalled();
+    takeSeatMailboxKey({ [SEAT_MAILBOX_KEY_ENV]: 'fixture-binding' });
+    expect(readScopeCosign(input)).toEqual({ request: { subject }, answer: { verdict: 'COSIGNED' } });
+    expect(client).toHaveBeenCalledExactlyOnceWith(env, 'fixture-binding', {
+      op: 'board_cosign', action: 'scope', parent: 7, pr: 42, decision_url, head_sha: SHA, subject_sha256,
+    }, { timeoutMs: expect.any(Number) });
+
+    const changed = page(cosignComment(1, cosignProposalBody), cosignEvidence[0]!, cosignComment(3, 'Updated.'));
+    expect(readScopeCosign({ ...input, page: changed })).toBeUndefined();
+    expect(client).toHaveBeenCalledTimes(2);
+    for (const reply of [{ kind: 'unknown', subject_sha256 }, { ...result, extra: true }]) {
+      client.mockReturnValue({ ok: true, result: reply });
+      expect(readScopeCosign(input)).toBeUndefined();
+    }
+    client.mockReturnValue({ ok: false, error: 'mailbox_client_timeout' });
+    expect(readScopeCosign(input)).toBeUndefined();
+    expect(worktree).not.toHaveBeenCalled();
+  } finally {
+    takeSeatMailboxKey({});
+    client.mockRestore();
+  }
+});
+
+test('cosign proposal binds the whole proposal and evidence bodies, and any live drift voids the request', () => {
+  const resolved = resolveCosignProposal(cosignSource());
+  expect(resolved).toEqual({
+    subject: {
+      repository_id: '101', pr: 42, head_sha: SHA, kind: 'scope_growth', scope: ['src/a.ts', 'src/b.ts'],
+      decision: { url: cosignUrl(1), body_sha256: cosignBodyDigest(cosignProposalBody) },
+      evidence: cosignEvidence.map(({ url, body }) => ({ url, body_sha256: cosignBodyDigest(body) })),
+    },
+    decision_text: cosignFields.decision,
+    evidence_text: cosignEvidence.map(({ url, body }) => ({ url, body })),
+  });
+  expect(resolveCosignProposal(cosignSource({ page: page(cosignComment(1, cosignProposalBody.replace('\n', '\r\n')), ...cosignEvidence) })).subject).toEqual(resolved.subject);
+
+  const request = createCosignRequest({
+    request_id: 'request-1', subject: resolved.subject, review: { mode: 'standalone' },
+    initiator: { session_id: 'orch', harness: 'codex', actual_model: 'gpt-6.3-astra' },
+  });
+  const attest = (source: CosignProposalSourceV1) => attestCosign(request, resolveCosignProposal(source).subject, {
+    signer: { session_id: 'gate', harness: 'claude', actual_model: 'claude-opus-4-6' }, matching_prompts: 1,
+    answer: { protocol: 1, kind: 'repo-harness-cosign-answer', request_id: 'request-1', subject_sha256: request.subject_sha256, verdict: 'COSIGNED', reason: 'In scope.' },
+  });
+  expect(attest(cosignSource()).answer.verdict).toBe('COSIGNED');
+  const edited = (change: Partial<Parameters<typeof serializeCosignProposal>[0]>, evidence = cosignEvidence, head_sha = SHA) =>
+    cosignSource({ head_sha, page: page(cosignComment(1, serializeCosignProposal({ ...cosignFields, ...change })), ...evidence) });
+  for (const [source, field] of [
+    [edited({ decision: 'Include one path.' }), 'decision'],
+    [edited({ scope: ['src/a.ts'] }), 'decision'],
+    [edited({ kind: 'review_row_skip' }), 'kind'],
+    [edited({ head_sha: OLD }, cosignEvidence, OLD), 'head_sha'],
+    [edited({}, [cosignComment(2, jointDecision + ': The tests need both paths.'), cosignEvidence[1]!]), 'evidence'],
+    [edited({}, [cosignEvidence[0]!, cosignComment(3, 'Tests failed.')]), 'evidence'],
+  ] as const) expect(() => attest(source)).toThrow(`live subject changed at ${field}`);
+});
+
+test('only a cited joint decision with a reason satisfies the record requirement for each kind', () => {
+  for (const kind of ['scope_growth', 'review_row_skip', 'invariant_residual'] as const) {
+    const proposal = cosignComment(1, serializeCosignProposal({ ...cosignFields, kind, evidence: [cosignUrl(3)] }));
+    for (const body of [
+      'Tests passed.', jointDecision, jointDecision + ':  ', jointDecision + '\nReason:  \nSeat: orchestrator t1',
+      'Please post ' + jointDecision + ': the tests need both paths.',
+    ]) {
+      const source = cosignSource({ page: page(proposal, cosignEvidence[0]!, cosignComment(3, body)) });
+      expect(cosignRefusal(source)).toBe('joint_decision_required');
+    }
+  }
+});
+
+test('cosign proposal refuses drifted, deleted, ambiguous or unproven live comments with a fixed code', () => {
+  const [typeCheck, tests] = cosignEvidence as [BoardCommentV1, BoardCommentV1];
+  const proposal = cosignComment(1, cosignProposalBody);
+  const thread = (...comments: BoardCommentV1[]) => cosignSource({ page: page(...comments) });
+  for (const [name, source, code] of [
+    ['truncated page', cosignSource({ page: { ...cosignSource().page, truncated: true } }), 'page_truncated'],
+    ['moved head', cosignSource({ head_sha: OLD }), 'head_drift'],
+    ['missing live head', cosignSource({ head_sha: undefined as unknown as string }), 'head_drift'],
+    ['deleted proposal', thread(typeCheck, tests), 'comment_missing'],
+    ['deleted evidence', thread(proposal, typeCheck), 'comment_missing'],
+    ['joint decision posted later', thread(proposal, { ...typeCheck, created_at: '2026-11-10T00:00:00Z' }, tests), 'joint_decision_required'],
+    ['repeated evidence entry', thread(proposal, typeCheck, tests, { ...tests, url: tests.url.replace('/pull/', '/issues/') }), 'comment_ambiguous'],
+    ['second proposal on the head', thread(proposal, typeCheck, tests, cosignComment(5, cosignProposalBody)), 'proposal_ambiguous'],
+    ['second proposal on an old head', thread(proposal, typeCheck, tests, cosignComment(5, serializeCosignProposal({ ...cosignFields, head_sha: OLD }))), 'resolved'],
+    ['second proposal without write access', thread(proposal, typeCheck, tests, cosignComment(5, cosignProposalBody, { author_association: 'CONTRIBUTOR' })), 'resolved'],
+    ['second proposal from the cloud', thread(proposal, typeCheck, tests, cosignComment(5, cosignProposalBody, { performed_via_github_app: { slug: 'claude' } })), 'resolved'],
+    ['another repository', cosignSource({ repository: 'o/other' }), 'comment_reference_invalid'],
+    ['another pull request', cosignSource({ pr: 43 }), 'comment_reference_invalid'],
+    ['alias URL', cosignSource({ decision_url: proposal.url.replace('/pull/', '/issues/') }), 'comment_reference_invalid'],
+    ['invalid repository ID', cosignSource({ repository_id: 'o/r' }), 'subject_invalid'],
+    ['ordinary comment', cosignSource({ decision_url: typeCheck.url }), 'proposal_malformed'],
+  ] as const) expect(cosignRefusal(source), name).toBe(code);
+  for (const [extra, code] of [
+    [{ author_association: 'CONTRIBUTOR' }, 'comment_write_access'],
+    [{ performed_via_github_app: undefined }, 'comment_provenance_unobserved'],
+    [{ performed_via_github_app: { slug: 'claude' } }, 'comment_cloud_origin'],
+  ] as const) {
+    expect(cosignRefusal(thread({ ...proposal, ...extra }, typeCheck, tests))).toBe(code);
+    expect(cosignRefusal(thread(proposal, { ...typeCheck, ...extra }, tests))).toBe(code);
+    expect(cosignRefusal(thread(proposal, typeCheck, { ...tests, ...extra }))).toBe(code);
+  }
+});
+
+test('cosign proposal accepts only one strict JSON object and leaves subject rules to the core validator', () => {
+  const refusal = (body: string) => cosignRefusal(cosignSource({ page: page(cosignComment(1, body), ...cosignEvidence) }));
+  const header = 'repo-harness cosign proposal\n';
+  const json = JSON.stringify(cosignFields);
+  const { head_sha: _head, ...withoutHead } = cosignFields;
+  const changed = (change: object) => header + JSON.stringify({ ...cosignFields, ...change });
+  for (const body of [
+    json, ` ${header}${json}`, `repo-harness cosign proposal \n${json}`, `${header}${json}\nApproved.`, `${header}{"secret`, `${header}null`,
+    `${header}${json.replace('{', `{"head_sha":"${OLD}",`)}`, header + JSON.stringify(withoutHead), changed({ approved: true }),
+    changed({ decision: '' }), changed({ decision: ' padded' }), changed({ decision: 'nul\0' }), changed({ decision: 'x'.repeat(4097) }), changed({ evidence: cosignUrl(2) }),
+  ]) expect(refusal(body), body.slice(0, 80)).toBe('proposal_malformed');
+  for (const change of [{ kind: 'approval' }, { scope: [] }, { scope: ['src/a.ts', 'src/a.ts'] }, { evidence: [] }, { evidence: [cosignUrl(2), cosignUrl(2)] }, { evidence: [cosignUrl(1)] }]) {
+    expect(refusal(changed(change)), JSON.stringify(change)).toBe('subject_invalid');
+  }
+  expect(refusal(changed({ evidence: ['https://github.com/o/r/pull/42'] }))).toBe('comment_reference_invalid');
+  expect(() => serializeCosignProposal({ ...cosignFields, decision: ' ' })).toThrow(CosignProposalError);
 });

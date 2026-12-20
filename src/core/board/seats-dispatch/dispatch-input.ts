@@ -4,7 +4,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown';
 import { sha256Hex } from '../../evidence/sha256';
 import { A12_NO_PR_MS } from '../attention-constants';
 import { planOrderUnits, type PlanBlockV3 } from '../plan-block';
-import { redactReviewInputText } from '../redaction';
+import { redactReviewInputText } from '../../security/review-input-redaction';
 import type { BoardTier } from '../tier';
 import type { RoutingClass } from '../seats-settings';
 import {

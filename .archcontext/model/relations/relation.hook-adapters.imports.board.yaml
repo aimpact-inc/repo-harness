@@ -4,5 +4,5 @@
   "kind": "depends-on",
   "source": "capability.runtime-harness.hook-adapters",
   "target": "capability.organization.board",
-  "intent": "Read seat reset state in lifecycle hook handlers, and record the input sequence of each orchestrator prompt."
+  "intent": "Read seat reset state and record the orchestrator input sequence. Pass the bound Codex session and transcript path to the Board session store for cosign verification."
 }

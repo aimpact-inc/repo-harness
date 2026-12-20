@@ -20,7 +20,7 @@ import {
   renderDispatchInputDocument,
   withDispatchInputOwnershipMarker,
 } from '../src/core/board/seats-dispatch/dispatch-input';
-import { redactReviewInputText } from '../src/core/board/redaction';
+import { redactReviewInputText } from '../src/core/security/review-input-redaction';
 import { ADVISOR_PLAN_HEADER, decodeIssueComments } from '../src/core/board/source';
 import { HC_MIN_VERSION } from '../src/core/terminal/herdr-pin';
 import { ISSUE_FLOW_LIVE_WORKER_LIMIT, ISSUE_FLOW_WORKER_LIMIT } from '../src/core/board/seats-dispatch/desk';
