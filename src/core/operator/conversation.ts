@@ -1,0 +1,595 @@
+/**
+ * The one Desktop contract of a repository conversation: the current
+ * orchestrator thread and its worker threads. The Operator service projects a
+ * parsed session log, or pane text, to this shape; the Desktop decodes it. Raw
+ * log values, tool input, tool results, thinking text, paths and links never
+ * enter it.
+ */
+import { decodeReaders } from '../evidence/decode-readers';
+import { isRecord } from '../evidence/is-record';
+import { sha256Hex } from '../evidence/sha256';
+import { SESSION_LOG_HOSTS, type SessionLog, type SessionLogHost, type SessionLogMessage, type SessionLogPart } from '../review/session-log';
+import {
+  isPublicConversationText, maskPrivateLiterals, privateLiterals, publicConversationField, withholdWrappedLines,
+} from './conversation-text';
+
+export const OPERATOR_CONVERSATION_PROTOCOL = 1 as const;
+export const OPERATOR_CONVERSATION_KIND = 'operator_conversation' as const;
+
+export const CONVERSATION_MAX_BYTES = 1024 * 1024;
+export const CONVERSATION_MAX_WORKERS = 32;
+export const CONVERSATION_MAX_MESSAGES = 200;
+export const CONVERSATION_MAX_PARTS = 64;
+export const CONVERSATION_MAX_TEXT_CHARS = 12_000;
+export const CONVERSATION_MAX_IMAGE_CHARS = 256 * 1024;
+export const CONVERSATION_MAX_ACTIVITY = 8;
+export const CONVERSATION_MAX_PLAN_STEPS = 20;
+const MAX_PLAN_STEP_CHARS = 160;
+
+export type ConversationHost = SessionLogHost;
+
+export const CONVERSATION_UNAVAILABLE_REASONS = ['session_unbound', 'source_unavailable', 'source_too_large'] as const;
+export type ConversationUnavailableReason = typeof CONVERSATION_UNAVAILABLE_REASONS[number];
+
+export type ConversationAvailabilityV1 =
+  | { readonly state: 'available'; readonly source: 'log' | 'pane' }
+  | { readonly state: 'unavailable'; readonly reason: ConversationUnavailableReason };
+
+const TOOL_SUMMARIES = ['read', 'search', 'edit', 'run', 'web', 'agent', 'plan', 'message', 'other'] as const;
+export type ConversationToolSummary = typeof TOOL_SUMMARIES[number];
+
+const IMAGE_PLACEHOLDER_REASONS = ['remote', 'unsupported', 'too_large'] as const;
+const OMITTED_REASONS = ['sensitive', 'too_large'] as const;
+const PLAN_STATUSES = ['pending', 'in_progress', 'completed'] as const;
+const ROLES = ['user', 'assistant', 'terminal'] as const;
+
+export type ConversationPartV1 =
+  | { readonly kind: 'text'; readonly text: string; readonly truncated: boolean }
+  /** The log records thinking. Its text can be private reasoning, so it never crosses. */
+  | { readonly kind: 'thinking'; readonly status: 'recorded' }
+  | { readonly kind: 'tool_call'; readonly name: string; readonly summary: ConversationToolSummary }
+  | { readonly kind: 'image'; readonly media_type: 'image/png'; readonly data: string }
+  | { readonly kind: 'image_placeholder'; readonly reason: typeof IMAGE_PLACEHOLDER_REASONS[number] }
+  | {
+    readonly kind: 'code_change';
+    readonly tool: string;
+    /** The base name only. */
+    readonly file: string | null;
+    /** Lines with a `+`, `-` or space prefix; null with both counts when the log part records no change body. */
+    readonly diff: string | null;
+    readonly additions: number | null;
+    readonly deletions: number | null;
+    readonly truncated: boolean;
+  }
+  | { readonly kind: 'omitted'; readonly reason: typeof OMITTED_REASONS[number] };
+
+export interface ConversationMessageV1 {
+  /** `m<ordinal>` of the source entry. It is stable only under one thread binding. */
+  readonly id: string;
+  /** `terminal` is pane text: its speaker is unknown. */
+  readonly role: typeof ROLES[number];
+  readonly parts: readonly ConversationPartV1[];
+}
+
+/** One recorded tool use. It states no progress, result or decision. */
+export interface ConversationActivityV1 {
+  readonly message_id: string;
+  readonly tool: string;
+  readonly summary: ConversationToolSummary;
+  readonly file: string | null;
+}
+
+/** The newest plan record that the host's own plan tool wrote. */
+export interface ConversationPlanV1 {
+  readonly message_id: string;
+  readonly steps: readonly { readonly text: string; readonly status: typeof PLAN_STATUSES[number] }[];
+  readonly omitted_steps: number;
+}
+
+export interface ConversationProjectionV1 {
+  readonly messages: readonly ConversationMessageV1[];
+  /** Older user and assistant entries that a cap left out. */
+  readonly omitted_messages: number;
+  readonly activity: readonly ConversationActivityV1[];
+  readonly plan: ConversationPlanV1 | null;
+}
+
+export interface ConversationThreadV1 extends ConversationProjectionV1 {
+  readonly thread_id: string;
+  readonly binding: string;
+  readonly issue: number | null;
+  readonly host: ConversationHost;
+  readonly availability: ConversationAvailabilityV1;
+}
+
+export interface OperatorConversationV1 {
+  readonly protocol: typeof OPERATOR_CONVERSATION_PROTOCOL;
+  readonly kind: typeof OPERATOR_CONVERSATION_KIND;
+  /** The public registry id, never the numeric GitHub id. */
+  readonly repository_id: string;
+  readonly orchestrator: ConversationThreadV1 | null;
+  readonly workers: readonly ConversationThreadV1[];
+}
+
+/** The text is fixed: an error never quotes the refused payload. */
+export class OperatorConversationInvalidError extends Error {
+  constructor() { super('operator conversation is invalid'); this.name = 'OperatorConversationInvalidError'; }
+}
+
+function invalid(): never {
+  throw new OperatorConversationInvalidError();
+}
+
+const REPOSITORY_ID = /^repo_[0-9a-f]{16}$/u;
+const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/u;
+const FILE_NAME = /^[^/\\\p{Cc}]{1,128}$/u;
+const PNG_BASE64 = /^iVBORw0KGgo[A-Za-z0-9+/]+={0,2}$/u;
+const bytesOf = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value)).length;
+
+// ---------------------------------------------------------------------------
+// Identity
+
+/** Opaque and stable for one mailbox thread. */
+export function conversationThreadId(repositoryId: string, mailboxThreadId: string): string {
+  return `thread_${sha256Hex(JSON.stringify(['thread', repositoryId, mailboxThreadId])).slice(0, 32)}`;
+}
+
+/** Opaque. `registration` is the service's revision of the repository registration. */
+export function conversationBinding(input: {
+  readonly repository_id: string;
+  readonly registration: string;
+  readonly assignment_id: string;
+  readonly session_id: string | null;
+}): string {
+  return `binding_${sha256Hex(JSON.stringify(['binding', input.repository_id, input.registration, input.assignment_id, input.session_id]))}`;
+}
+
+// ---------------------------------------------------------------------------
+// Projection
+
+const TOOL_KINDS: Readonly<Record<string, ConversationToolSummary>> = {
+  read: 'read', view_file: 'read', list_dir: 'read', view_image: 'read', ls: 'read',
+  grep: 'search', glob: 'search', find: 'search', grep_search: 'search', toolsearch: 'search',
+  edit: 'edit', write: 'edit', multiedit: 'edit', notebookedit: 'edit', apply_patch: 'edit', write_file: 'edit', edit_file: 'edit',
+  bash: 'run', shell: 'run', exec_command: 'run', write_stdin: 'run', run_command: 'run',
+  webfetch: 'web', websearch: 'web', web_search: 'web',
+  task: 'agent', agent: 'agent', spawn_agent: 'agent', invoke_subagent: 'agent',
+  todowrite: 'plan', update_plan: 'plan', taskcreate: 'plan', taskupdate: 'plan', tasklist: 'plan', taskget: 'plan',
+  sendmessage: 'message', send_message: 'message',
+};
+
+/** A name crosses complete or not at all. */
+const isPublicName = (name: string, literals: readonly string[]): boolean =>
+  isPublicConversationText(name) && maskPrivateLiterals(name, literals) === name;
+
+function toolOf(name: string, literals: readonly string[]): { readonly name: string; readonly summary: ConversationToolSummary } {
+  const key = name.toLowerCase();
+  // The fixed vocabulary names no seat or host, so a literal never hides it.
+  if (TOOL_NAME.test(name) && Object.hasOwn(TOOL_KINDS, key)) return { name, summary: TOOL_KINDS[key]! };
+  return { name: TOOL_NAME.test(name) && isPublicName(name, literals) ? name : 'other', summary: 'other' };
+}
+
+function fileOf(path: string | null, literals: readonly string[]): string | null {
+  const name = path?.split(/[\\/]/u).at(-1) ?? '';
+  return FILE_NAME.test(name) && isPublicName(name, literals) ? name : null;
+}
+
+/** A file whose whole purpose is a credential: no text filter can prove its body public. */
+function isCredentialFile(path: string | null): boolean {
+  const name = path?.split(/[\\/]/u).at(-1) ?? '';
+  return /^\.(?:env|netrc|npmrc|pgpass)|^id_(?!.*\.pub$)|^auth\.json$|credentials|\.(?:pem|key|p12|pfx)$/iu.test(name)
+    || /(?:^|[\\/])\.(?:ssh|aws|gnupg)[\\/]/iu.test(path ?? '');
+}
+
+/** Host-written input that a host stores with the user role. */
+const HOST_INPUT = /^(?:<[A-Za-z]|\[rh-|# AGENTS\.md instructions|Caveat: The messages below|Base directory for this skill:|This session is being continued from a previous conversation|Stop hook feedback:)/u;
+const REMINDER = /<system-reminder>[\s\S]*?(?:<\/system-reminder>|$)/gu;
+/** A pane line that shows an envelope of another seat or of the host. */
+const PANE_ENVELOPE = /<\/?(?:hc|fb-inbox)\b|\[rh-/u;
+
+function textPart(text: string, literals: readonly string[]): ConversationPartV1 | null {
+  if (text.trim() === '') return null;
+  const field = publicConversationField(text, CONVERSATION_MAX_TEXT_CHARS, literals);
+  if (!field.ok) return { kind: 'omitted', reason: field.reason };
+  return field.text.trim() === '' ? null : { kind: 'text', text: field.text, truncated: field.truncated };
+}
+
+const PNG_SIGNATURE = '\x89PNG\r\n\x1a\n';
+const PNG_CHUNKS: readonly string[] = ['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND'];
+/** A small file can decode to many pixels; the renderer holds four bytes for each. */
+const PNG_MAX_PIXELS = 16 * 1024 * 1024;
+
+/** Rebuild a PNG from its pixel chunks, so text, EXIF, animation and trailing bytes do not cross. Null: not a complete PNG. */
+function inertPng(data: string): string | null {
+  if (!PNG_BASE64.test(data) || data.length % 4 !== 0) return null;
+  const bytes = atob(data);
+  const uint32 = (at: number) => [0, 1, 2, 3].reduce((sum, index) => sum * 256 + bytes.charCodeAt(at + index), 0);
+  if (!bytes.startsWith(PNG_SIGNATURE)) return null;
+  let out = PNG_SIGNATURE, pixels = false;
+  for (let at = PNG_SIGNATURE.length; at + 12 <= bytes.length;) {
+    const end = at + 12 + uint32(at), type = bytes.slice(at + 4, at + 8);
+    if (end > bytes.length || (type === 'IHDR') !== (at === PNG_SIGNATURE.length)) return null;
+    if (type === 'IHDR') {
+      const pixelCount = uint32(at + 8) * uint32(at + 12);
+      if (pixelCount === 0 || pixelCount > PNG_MAX_PIXELS) return null;
+    }
+    if (PNG_CHUNKS.includes(type)) out += bytes.slice(at, end);
+    if (type === 'IDAT') pixels = true;
+    if (type === 'IEND') return pixels ? btoa(out) : null;
+    at = end;
+  }
+  return null;
+}
+
+function imagePart(part: Extract<SessionLogPart, { kind: 'image' }>): ConversationPartV1 {
+  const placeholder = (reason: typeof IMAGE_PLACEHOLDER_REASONS[number]): ConversationPartV1 => ({ kind: 'image_placeholder', reason });
+  const inline = 'data:image/png;base64,';
+  if (part.url !== null && /^https?:/iu.test(part.url)) return placeholder('remote');
+  const data = part.url === null ? (part.mediaType === 'image/png' ? part.data : null)
+    : part.url.startsWith(inline) ? part.url.slice(inline.length) : null;
+  if (data === null) return placeholder('unsupported');
+  if (data.length > CONVERSATION_MAX_IMAGE_CHARS) return placeholder('too_large');
+  const png = inertPng(data);
+  return png === null ? placeholder('unsupported') : { kind: 'image', media_type: 'image/png', data: png };
+}
+
+interface FileChange { readonly path: string | null; readonly lines: readonly string[] | null }
+
+const linesOf = (text: string): string[] => {
+  const lines = text.replace(/\r\n?/gu, '\n').split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+};
+
+/** The files of one Codex `apply_patch` text. */
+function patchChanges(patch: string): FileChange[] {
+  const files: { path: string | null; lines: string[] }[] = [];
+  for (const line of linesOf(patch)) {
+    const header = /^\*\*\* (?:Add|Update|Delete) File: (.+)$/u.exec(line);
+    const move = /^\*\*\* Move to: (.+)$/u.exec(line);
+    const file = files.at(-1);
+    if (header) files.push({ path: header[1]!, lines: [] });
+    else if (move && file) file.path = move[1]!;
+    else if (file && !line.startsWith('*** ')) file.lines.push(line);
+  }
+  return files.length > 0 ? files : [{ path: null, lines: null }];
+}
+
+function replacementLines(before: string | null, after: string | null): string[] | null {
+  if (before === null && after === null) return null;
+  const old = linesOf(before ?? ''), next = linesOf(after ?? '');
+  let head = 0, tail = 0;
+  while (head < old.length && head < next.length && old[head] === next[head]) head += 1;
+  while (tail < old.length - head && tail < next.length - head && old.at(-1 - tail) === next.at(-1 - tail)) tail += 1;
+  return [
+    ...old.slice(0, head).map(line => ` ${line}`),
+    ...old.slice(head, old.length - tail).map(line => `-${line}`),
+    ...next.slice(head, next.length - tail).map(line => `+${line}`),
+    ...old.slice(old.length - tail).map(line => ` ${line}`),
+  ];
+}
+
+function codeParts(part: Extract<SessionLogPart, { kind: 'code_change' }>, literals: readonly string[]): ConversationPartV1[] {
+  const changes = part.patch === null ? [{ path: part.path, lines: replacementLines(part.before, part.after) }] : patchChanges(part.patch);
+  const tool = toolOf(part.tool, literals).name;
+  return changes.map((change): ConversationPartV1 => {
+    if (isCredentialFile(change.path)) return { kind: 'omitted', reason: 'sensitive' };
+    const base = { kind: 'code_change', tool, file: fileOf(change.path, literals) } as const;
+    if (change.lines === null) return { ...base, diff: null, additions: null, deletions: null, truncated: false };
+    const field = publicConversationField(change.lines.join('\n'), CONVERSATION_MAX_TEXT_CHARS, literals);
+    if (!field.ok) return { kind: 'omitted', reason: field.reason };
+    const count = (mark: string) => change.lines!.filter(line => line.startsWith(mark)).length;
+    return { ...base, diff: field.text, additions: count('+'), deletions: count('-'), truncated: field.truncated };
+  });
+}
+
+/** Undefined: the call is not a plan record. Null: it is one, and it does not decode. */
+function planOf(part: SessionLogPart, messageId: string, literals: readonly string[]): ConversationPlanV1 | null | undefined {
+  if (part.kind !== 'tool_call' || (part.name !== 'update_plan' && part.name !== 'TodoWrite')) return undefined;
+  let input = part.input;
+  if (typeof input === 'string') {
+    try { input = JSON.parse(input); } catch { return null; }
+  }
+  if (!isRecord(input)) return null;
+  const rows = part.name === 'update_plan' ? input.plan : input.todos;
+  if (!Array.isArray(rows) || rows.length === 0) return null;
+  const steps: ConversationPlanV1['steps'][number][] = [];
+  for (const row of rows as unknown[]) {
+    if (!isRecord(row)) return null;
+    const text = part.name === 'update_plan' ? row.step : row.content;
+    const status = PLAN_STATUSES.find(value => value === row.status);
+    if (typeof text !== 'string' || status === undefined) return null;
+    if (steps.length === CONVERSATION_MAX_PLAN_STEPS) continue;
+    const field = publicConversationField(text.replace(/\s+/gu, ' ').trim(), MAX_PLAN_STEP_CHARS, literals);
+    steps.push({ text: field.ok && field.text !== '' ? field.text : '[withheld]', status });
+  }
+  return { message_id: messageId, steps, omitted_steps: rows.length - steps.length };
+}
+
+/** The bytes that one thread can use: half of the page for the orchestrator, the other half for all workers. */
+export function conversationThreadBytes(role: 'orchestrator' | 'worker', workers: number): number {
+  const half = (CONVERSATION_MAX_BYTES - 1024) / 2;
+  return Math.floor(role === 'orchestrator' ? half : half / Math.max(1, workers));
+}
+
+/** Keep the newest messages that fit. The newest message stays, without its parts when it alone is too large. */
+function fit<T extends ConversationProjectionV1>(thread: T, maxBytes: number): T {
+  const kept: ConversationMessageV1[] = [];
+  let left = maxBytes - bytesOf({ ...thread, messages: [] });
+  for (const message of [...thread.messages].reverse()) {
+    let shown = message, size = bytesOf(shown) + 1;
+    if (size > left && kept.length === 0) {
+      shown = { ...message, parts: [{ kind: 'omitted', reason: 'too_large' }] };
+      size = bytesOf(shown) + 1;
+    }
+    if (size > left) break;
+    kept.push(shown);
+    left -= size;
+  }
+  return { ...thread, messages: kept.reverse(), omitted_messages: thread.omitted_messages + thread.messages.length - kept.length };
+}
+
+function messageParts(entry: SessionLogMessage, literals: readonly string[]): ConversationPartV1[] {
+  const parts = entry.parts.flatMap((part): readonly (ConversationPartV1 | null)[] => {
+    switch (part.kind) {
+      case 'text': {
+        if (entry.role !== 'user') return [textPart(part.text, literals)];
+        const text = part.text.replace(REMINDER, '').trimStart();
+        return HOST_INPUT.test(text) ? [] : [textPart(text, literals)];
+      }
+      case 'thinking': return [{ kind: 'thinking', status: 'recorded' }];
+      case 'tool_call': return [{ kind: 'tool_call', ...toolOf(part.name, literals) }];
+      case 'image': return [imagePart(part)];
+      case 'code_change': return codeParts(part, literals);
+      case 'unknown': return [];
+    }
+  }).filter(part => part !== null);
+  return parts.length <= CONVERSATION_MAX_PARTS ? parts
+    : [...parts.slice(0, CONVERSATION_MAX_PARTS - 1), { kind: 'omitted', reason: 'too_large' }];
+}
+
+function messageActivity(entry: SessionLogMessage, message_id: string, literals: readonly string[]): ConversationActivityV1[] {
+  return entry.parts.flatMap((part): ConversationActivityV1[] => {
+    if (part.kind === 'tool_call') {
+      const tool = toolOf(part.name, literals);
+      return [{ message_id, tool: tool.name, summary: tool.summary, file: null }];
+    }
+    if (part.kind !== 'code_change') return [];
+    const paths = part.patch === null ? [part.path] : patchChanges(part.patch).map(change => change.path);
+    return paths.map(path => ({ message_id, tool: toolOf(part.tool, literals).name, summary: 'edit', file: fileOf(path, literals) }));
+  });
+}
+
+/**
+ * Project one source to display messages. Tool results, system entries,
+ * unmapped records and host-written input do not cross. `privateValues` are
+ * nonsecret literals to mask, such as the current native ids and the home and
+ * repository root; a caller never collects secrets for it. Pass the
+ * `conversationThreadBytes` of the thread as `maxBytes`, so older messages
+ * skip the text filter.
+ */
+export function projectConversationMessages(
+  input: { readonly source: 'log'; readonly log: SessionLog } | { readonly source: 'pane'; readonly text: string },
+  privateValues: readonly string[] = [],
+  maxBytes: number = conversationThreadBytes('orchestrator', 0),
+): ConversationProjectionV1 {
+  const literals = privateLiterals(privateValues);
+  if (input.source === 'pane') {
+    const shown = input.text.replace(REMINDER, '').split('\n').filter(line => !PANE_ENVELOPE.test(line)).join('\n');
+    const part = textPart(shown, literals);
+    const shownPart = part?.kind === 'text' ? { ...part, text: withholdWrappedLines(part.text) } : part;
+    const messages: ConversationMessageV1[] = shownPart === null ? [] : [{ id: 'm0', role: 'terminal', parts: [shownPart] }];
+    return fit({ messages, omitted_messages: 0, activity: [], plan: null }, maxBytes);
+  }
+  const messages: ConversationMessageV1[] = [];
+  const activity: ConversationActivityV1[] = [];
+  let plan: ConversationPlanV1 | null | undefined, omitted = 0, bytes = 0;
+  // Newest first: a long log runs the text filter only on the messages that the page can show.
+  for (let ordinal = input.log.entries.length - 1; ordinal >= 0; ordinal -= 1) {
+    const entry = input.log.entries[ordinal]!;
+    if (entry.kind !== 'message' || (entry.role !== 'user' && entry.role !== 'assistant')) continue;
+    const id = `m${ordinal}`;
+    if (activity.length < CONVERSATION_MAX_ACTIVITY) activity.unshift(...messageActivity(entry, id, literals));
+    if (plan === undefined) plan = entry.parts.map(part => planOf(part, id, literals)).filter(found => found !== undefined).at(-1);
+    if (messages.length === CONVERSATION_MAX_MESSAGES || bytes > maxBytes) {
+      omitted += 1;
+      continue;
+    }
+    const parts = messageParts(entry, literals);
+    if (parts.length === 0) continue;
+    const message: ConversationMessageV1 = { id, role: entry.role, parts };
+    messages.unshift(message);
+    bytes += bytesOf(message);
+  }
+  return fit({
+    messages, omitted_messages: omitted, activity: activity.slice(-CONVERSATION_MAX_ACTIVITY), plan: plan ?? null,
+  }, maxBytes);
+}
+
+/** Share the page between the threads, then prove the page with the wire decoder. */
+export function buildOperatorConversation(
+  input: Pick<OperatorConversationV1, 'repository_id' | 'orchestrator' | 'workers'>,
+): OperatorConversationV1 {
+  return decodeOperatorConversation({
+    protocol: OPERATOR_CONVERSATION_PROTOCOL,
+    kind: OPERATOR_CONVERSATION_KIND,
+    repository_id: input.repository_id,
+    orchestrator: input.orchestrator && fit(input.orchestrator, conversationThreadBytes('orchestrator', 0)),
+    workers: input.workers.map(thread => fit(thread, conversationThreadBytes('worker', input.workers.length))),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Wire decoder
+
+const d = decodeReaders(invalid);
+const messageId = (value: unknown) => d.match(value, /^m(?:0|[1-9][0-9]{0,8})$/u, 'message id');
+const list = (value: unknown, max: number): readonly unknown[] => {
+  const rows = d.array(value, 'list');
+  return rows.length <= max ? rows : invalid();
+};
+const publicText = (value: unknown, max: number): string =>
+  typeof value === 'string' && value !== '' && value.length <= max && isPublicConversationText(value) ? value : invalid();
+const toolName = (value: unknown) => publicText(d.match(value, TOOL_NAME, 'tool'), 64);
+const fileName = (value: unknown) => d.nullable(value, name => publicText(d.match(name, FILE_NAME, 'file'), 128));
+
+function checkPart(value: unknown): void {
+  const kind = isRecord(value) ? value.kind : invalid();
+  const fields = (...keys: string[]) => d.obj(value, ['kind', ...keys], 'part');
+  switch (kind) {
+    case 'text': {
+      const part = fields('text', 'truncated');
+      publicText(part.text, CONVERSATION_MAX_TEXT_CHARS);
+      d.bool(part.truncated, 'truncated');
+      return;
+    }
+    case 'thinking':
+      d.oneOf(fields('status').status, ['recorded'], 'status');
+      return;
+    case 'tool_call': {
+      const part = fields('name', 'summary');
+      toolName(part.name);
+      d.oneOf(part.summary, TOOL_SUMMARIES, 'summary');
+      return;
+    }
+    case 'image': {
+      const part = fields('media_type', 'data');
+      d.oneOf(part.media_type, ['image/png'], 'media type');
+      const data = d.match(part.data, PNG_BASE64, 'image');
+      if (data.length > CONVERSATION_MAX_IMAGE_CHARS || data.length % 4 !== 0) invalid();
+      return;
+    }
+    case 'image_placeholder':
+      d.oneOf(fields('reason').reason, IMAGE_PLACEHOLDER_REASONS, 'reason');
+      return;
+    case 'code_change': {
+      const part = fields('tool', 'file', 'diff', 'additions', 'deletions', 'truncated');
+      toolName(part.tool);
+      fileName(part.file);
+      const counts = [part.additions, part.deletions];
+      if (part.diff === null ? counts.some(count => count !== null) : typeof part.diff !== 'string') invalid();
+      if (part.diff !== null) {
+        if (part.diff !== '') publicText(part.diff, CONVERSATION_MAX_TEXT_CHARS);
+        counts.forEach(count => d.count(count, 'count'));
+      }
+      d.bool(part.truncated, 'truncated');
+      return;
+    }
+    case 'omitted':
+      d.oneOf(fields('reason').reason, OMITTED_REASONS, 'reason');
+      return;
+    default:
+      invalid();
+  }
+}
+
+function checkThread(value: unknown, worker: boolean): string {
+  const thread = d.obj(value, [
+    'thread_id', 'binding', 'issue', 'host', 'availability', 'messages', 'omitted_messages', 'activity', 'plan',
+  ], 'thread');
+  d.match(thread.binding, /^binding_[0-9a-f]{64}$/u, 'binding');
+  if (thread.issue !== null && (!worker || d.count(thread.issue, 'issue') === 0)) invalid();
+  d.oneOf(thread.host, SESSION_LOG_HOSTS, 'host');
+  const available = isRecord(thread.availability) && thread.availability.state === 'available';
+  const availability = d.obj(thread.availability, ['state', available ? 'source' : 'reason'], 'availability');
+  if (available) d.oneOf(availability.source, ['log', 'pane'], 'source');
+  else {
+    d.oneOf(availability.state, ['unavailable'], 'state');
+    d.oneOf(availability.reason, CONVERSATION_UNAVAILABLE_REASONS, 'reason');
+  }
+
+  const messages = list(thread.messages, available ? CONVERSATION_MAX_MESSAGES : 0);
+  let previous = -1;
+  for (const item of messages) {
+    const message = d.obj(item, ['id', 'role', 'parts'], 'message');
+    const ordinal = Number(messageId(message.id).slice(1));
+    if (ordinal <= previous) invalid();
+    previous = ordinal;
+    // The source decides the speaker: pane text has none, and a log message always has one.
+    if ((d.oneOf(message.role, ROLES, 'role') === 'terminal') !== (availability.source === 'pane')) invalid();
+    const parts = list(message.parts, CONVERSATION_MAX_PARTS);
+    if (parts.length === 0) invalid();
+    parts.forEach(checkPart);
+  }
+  const omitted = d.count(thread.omitted_messages, 'omitted messages');
+  if (!available && omitted !== 0) invalid();
+
+  const recorded = availability.source === 'log';
+  for (const item of list(thread.activity, recorded ? CONVERSATION_MAX_ACTIVITY : 0)) {
+    const row = d.obj(item, ['message_id', 'tool', 'summary', 'file'], 'activity');
+    messageId(row.message_id);
+    toolName(row.tool);
+    d.oneOf(row.summary, TOOL_SUMMARIES, 'summary');
+    fileName(row.file);
+  }
+  if (thread.plan !== null) {
+    const plan = d.obj(thread.plan, ['message_id', 'steps', 'omitted_steps'], 'plan');
+    const steps = list(plan.steps, recorded ? CONVERSATION_MAX_PLAN_STEPS : 0);
+    if (steps.length === 0) invalid();
+    messageId(plan.message_id);
+    d.count(plan.omitted_steps, 'omitted steps');
+    for (const item of steps) {
+      const step = d.obj(item, ['text', 'status'], 'step');
+      publicText(step.text, MAX_PLAN_STEP_CHARS);
+      d.oneOf(step.status, PLAN_STATUSES, 'step status');
+    }
+  }
+  return d.match(thread.thread_id, /^thread_[0-9a-f]{32}$/u, 'thread id');
+}
+
+/** Refuse a page with any other field, identity, unfiltered text or size. */
+export function decodeOperatorConversation(value: unknown): OperatorConversationV1 {
+  const page = d.obj(value, ['protocol', 'kind', 'repository_id', 'orchestrator', 'workers'], 'conversation');
+  if (page.protocol !== OPERATOR_CONVERSATION_PROTOCOL || page.kind !== OPERATOR_CONVERSATION_KIND) invalid();
+  d.match(page.repository_id, REPOSITORY_ID, 'repository');
+  if (bytesOf(page) > CONVERSATION_MAX_BYTES) invalid();
+  const ids = list(page.workers, CONVERSATION_MAX_WORKERS).map(thread => checkThread(thread, true));
+  if (page.orchestrator !== null) ids.push(checkThread(page.orchestrator, false));
+  if (new Set(ids).size !== ids.length) invalid();
+  return value as OperatorConversationV1;
+}
+
+// ---------------------------------------------------------------------------
+// Stale responses
+
+export interface ConversationRequestV1 {
+  readonly repository_id: string;
+  readonly sequence: number;
+}
+
+/** What one Desktop view shows. A settle replaces the page whole, so messages of two bindings never mix. */
+export interface ConversationViewV1 {
+  readonly repository_id: string;
+  readonly sequence: number;
+  /** A request at or below this sequence is stale. */
+  readonly settled: number;
+  readonly conversation: OperatorConversationV1 | null;
+}
+
+export function createConversationView(repositoryId: string): ConversationViewV1 {
+  return { repository_id: repositoryId, sequence: 0, settled: 0, conversation: null };
+}
+
+/** Select or select again: the content goes, and every pending request becomes stale. */
+export function selectConversationRepository(view: ConversationViewV1, repositoryId: string): ConversationViewV1 {
+  return { repository_id: repositoryId, sequence: view.sequence, settled: view.sequence, conversation: null };
+}
+
+export function beginConversationRequest(view: ConversationViewV1): { readonly view: ConversationViewV1; readonly request: ConversationRequestV1 } {
+  const sequence = view.sequence + 1;
+  return { view: { ...view, sequence }, request: { repository_id: view.repository_id, sequence } };
+}
+
+/** A stale request changes nothing. Null, or a page of another repository, clears the content. */
+export function settleConversationRequest(
+  view: ConversationViewV1,
+  request: ConversationRequestV1,
+  conversation: OperatorConversationV1 | null,
+): ConversationViewV1 {
+  if (request.repository_id !== view.repository_id || request.sequence <= view.settled) return view;
+  return {
+    ...view,
+    settled: request.sequence,
+    conversation: conversation?.repository_id === view.repository_id ? conversation : null,
+  };
+}

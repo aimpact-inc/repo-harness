@@ -44,7 +44,6 @@ import {
   type BadgeVariant,
   type StatusTone,
 } from "../../ui";
-import { OfficeAdvisorDialog, type AdvisorMessageWriter, type AdvisorTranscriptRead, type AdvisorTranscriptReader } from "./OfficeAdvisorDialog";
 import { OfficeSetupChecklist, officeSetupRows, officeToolingFails, type OfficeSetupReads } from "./OfficeSetupChecklist";
 import { BossIconCanvas, PixelSceneCanvas } from "./PixelSceneCanvas";
 import type { BoardRepositoryOption } from "./board-api";
@@ -815,14 +814,12 @@ export interface BoardOfficeRoomProps {
   readonly room: OfficeRoom;
   readonly reading: boolean;
   readonly place: BoardPlace | null;
-  readonly origin: string | null;
   readonly setupRows?: readonly ReturnType<typeof officeSetupRows>[number][];
   readonly showSetup?: boolean;
   readonly onOpen: (next: WorkspaceLocation) => void;
+  /** Shows the conversation of this repository. */
+  readonly onOpenConversation?: () => void;
   readonly writeBoss?: BossCommandWriter;
-  readonly readAdvisor?: AdvisorTranscriptReader;
-  readonly writeAdvisor?: AdvisorMessageWriter;
-  readonly initialAdvisorTranscript?: AdvisorTranscriptRead;
 }
 
 export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
@@ -835,9 +832,8 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
   const picked = signal<string | null>(null);
   const legendOpen = signal(false);
   const confirmCmd = signal<AdvisorBossCommand | null>(null);
-  const chatOpen = signal(false);
 
-  const canChat = () => props.room.advisor !== null && props.parent !== null;
+  const canCommand = () => props.room.advisor !== null && props.parent !== null;
   const lit = () => officeLit(props.room);
   const night = () => !lit();
   const idle = () => !lit() && props.parent === null;
@@ -944,7 +940,6 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
           : "advisor"
         : key,
     );
-    if (key === "advisor" && canChat()) chatOpen.set(true);
   };
 
   const openIssue = (issue: number) => {
@@ -1014,7 +1009,7 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
       <View class="flex-row flex-wrap items-center justify-between gap-3">
         <SeatMeter room={props.room} idle={idle()} />
         <View class="flex-row flex-wrap items-center gap-2">
-          <If when={canChat()}>
+          <If when={canCommand()}>
             {ADVISOR_BOSS_COMMANDS.map((cmd) => {
               const left = () => Math.max((boss.cooldowns()[cmd] ?? 0) - now(), 0);
               const locked = () => turn() !== "over" || boss.sending() || left() > 0;
@@ -1221,9 +1216,20 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
               {(cmd) => <CommandLine command={cmd()} copyLabel={t("copy.commandLabel")} />}
             </If>
 
-            <If when={canChat() && selected() === "advisor"}>
-              <Button testID="office-advisor-chat" size="sm" class="self-start" onPress={() => chatOpen.set(true)}>
-                {t("board.office.advisor.chat")}
+            <If
+              when={
+                selected() === "orchestrator" &&
+                props.room.orchestrator !== null &&
+                props.onOpenConversation !== undefined
+              }
+            >
+              <Button
+                testID="office-open-conversation"
+                size="sm"
+                class="self-start"
+                onPress={() => props.onOpenConversation?.()}
+              >
+                {t("conversation.open")}
               </Button>
             </If>
           </Card>
@@ -1283,21 +1289,6 @@ export function BoardOfficeRoom(props: BoardOfficeRoomProps) {
           boss.send(cmd);
         }}
       />
-
-      <If when={chatOpen() && canChat()}>
-        <OfficeAdvisorDialog
-          open={chatOpen()}
-          origin={props.origin}
-          repositoryId={props.repositoryId}
-          parent={props.parent!}
-          agentRaw={props.room.advisor!.agent}
-          agentLabel={agentName(props.room.advisor!.agent)}
-          initialTranscript={props.initialAdvisorTranscript}
-          read={props.readAdvisor}
-          write={props.writeAdvisor}
-          onClose={() => chatOpen.set(false)}
-        />
-      </If>
     </View>
   );
 }

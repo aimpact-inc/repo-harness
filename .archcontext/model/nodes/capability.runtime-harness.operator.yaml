@@ -8,6 +8,7 @@ summary: "Provides bounded read-only HTTP views of the registered repositories a
 responsibilities:
   - "Serve public observations through GET and HEAD routes."
   - "Serve the BBS home board as one authenticated POST read to the native desktop channel; it changes no state and is not a write route."
+  - "Serve the conversation of one registered repository to the native desktop channel under its own temporary grant: show its current orchestrator and worker sessions, send ordinary feedback to that orchestrator's mailbox and focus its pane. It carries no approval, answer, dispatch or merge."
   - "Read architecture facts through the shared model reader in a bounded worker."
   - "Collect setup, development activity, Bot access, notify status, docs and daily test results in bounded background collectors; GET reads only their cache, except that a docs file GET asks the resident cat-file worker of the docs collector for one object."
   - "Keep commands in the Bot and CLI channel."

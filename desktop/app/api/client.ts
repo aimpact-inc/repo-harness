@@ -9,6 +9,7 @@ import {
   type OperatorRepositoryV1,
 } from "@rh/core/operator/repositories";
 import {
+  CONVERSATION_LOCATION,
   DEFAULT_LOCATION,
   parseWorkspaceLocation,
   type WorkspaceLocation,
@@ -181,6 +182,11 @@ export async function postWrite<T = unknown>(
 export interface OperatorStore {
   readonly location: Accessor<WorkspaceLocation>;
   readonly selectedRepoId: Accessor<string | null>;
+  /**
+   * The repository whose conversation the user opened: the selected one, while the conversation shows. A selection that
+   * the registry changed, or an address, does not set it. Null: nothing may ask for a conversation grant.
+   */
+  readonly conversationRepoId: Accessor<string | null>;
   readonly recentRepoIds: Accessor<readonly string[]>;
   readonly repositories: Accessor<readonly OperatorRepositoryV1[]>;
   readonly staleRegistrations: Accessor<number>;
@@ -192,7 +198,11 @@ export interface OperatorStore {
   readonly lastRefreshedAt: Accessor<string | null>;
   readonly navigate: (next: WorkspaceLocation) => void;
   readonly navigateFragment: (fragment: string) => void;
-  readonly selectRepo: (repoId: string | null) => void;
+  /** The user's choice in the repository switch. */
+  readonly selectRepo: (repoId: string) => void;
+  /** For a user action only. Without a registered repository it shows the page and opens nothing. */
+  readonly openConversation: (repoId: string | null) => void;
+  readonly closeConversation: () => void;
   readonly refresh: (origin: string) => Promise<void>;
   readonly hydrate: () => Promise<void>;
 }
@@ -200,6 +210,7 @@ export interface OperatorStore {
 export function createOperatorStore(): OperatorStore {
   const location = signal<WorkspaceLocation>(DEFAULT_LOCATION);
   const selectedRepoId = signal<string | null>(null);
+  const conversationRepoId = signal<string | null>(null);
   const recentRepoIds = signal<readonly string[]>([]);
   const repositories = signal<readonly OperatorRepositoryV1[]>([]);
   const staleRegistrations = signal<number>(0);
@@ -211,27 +222,39 @@ export function createOperatorStore(): OperatorStore {
   const lastRefreshedAt = signal<string | null>(null);
 
   const navigate = (next: WorkspaceLocation) => {
-    location.set(next);
+    batch(() => {
+      if (next.workspace !== "chat") conversationRepoId.set(null);
+      location.set(next);
+    });
   };
 
   const navigateFragment = (fragment: string) => {
-    location.set(parseWorkspaceLocation(fragment));
+    navigate(parseWorkspaceLocation(fragment));
   };
 
-  const selectRepo = (repoId: string | null) => {
-    selectedRepoId.set(repoId);
-    if (repoId !== null) {
-      const updated = [repoId, ...recentRepoIds().filter((id) => id !== repoId)].slice(
-        0,
-        RECENT_LIMIT,
-      );
+  const selectRepo = (repoId: string) => {
+    const updated = [repoId, ...recentRepoIds().filter((id) => id !== repoId)].slice(0, RECENT_LIMIT);
+    batch(() => {
+      selectedRepoId.set(repoId);
+      if (location().workspace === "chat") conversationRepoId.set(repoId);
       recentRepoIds.set(updated);
-      void Storage.setItem(
-        OPERATOR_RECENT_REPOSITORIES_STORAGE_KEY,
-        JSON.stringify(updated),
-      ).catch(() => {});
-    }
+    });
+    void Storage.setItem(
+      OPERATOR_RECENT_REPOSITORIES_STORAGE_KEY,
+      JSON.stringify(updated),
+    ).catch(() => {});
   };
+
+  const openConversation = (repoId: string | null) => {
+    batch(() => {
+      navigate(CONVERSATION_LOCATION);
+      if (repoId === null || !repositories().some((row) => row.repository_id === repoId)) return;
+      if (repoId !== selectedRepoId()) selectRepo(repoId);
+      conversationRepoId.set(repoId);
+    });
+  };
+
+  const closeConversation = () => conversationRepoId.set(null);
 
   const hydrate = async () => {
     try {
@@ -275,6 +298,8 @@ export function createOperatorStore(): OperatorStore {
             currentSelected !== null &&
             !reposResult.data.repositories.some((r) => r.repository_id === currentSelected)
           ) {
+            // The next selection is not the user's choice, so it opens no conversation.
+            conversationRepoId.set(null);
             selectedRepoId.set(reposResult.data.repositories[0]?.repository_id ?? null);
           } else if (
             currentSelected === null &&
@@ -304,6 +329,7 @@ export function createOperatorStore(): OperatorStore {
   return {
     location,
     selectedRepoId,
+    conversationRepoId,
     recentRepoIds,
     repositories,
     staleRegistrations,
@@ -316,6 +342,8 @@ export function createOperatorStore(): OperatorStore {
     navigate,
     navigateFragment,
     selectRepo,
+    openConversation,
+    closeConversation,
     refresh,
     hydrate,
   };

@@ -3,14 +3,21 @@ export const CAPABILITY_ID = /^capability\.[a-z0-9-]+(\.[a-z0-9-]+)+$/u;
 /** The sidebar's six pages, in sidebar order, without groups. */
 export const WORKSPACES = [
   { id: "home" },
+  { id: "chat" },
   { id: "board" },
   { id: "architecture" },
   { id: "docs" },
-  { id: "pages" },
   { id: "environment" },
 ] as const;
 
-export type Workspace = (typeof WORKSPACES)[number]["id"];
+export type SidebarWorkspace = (typeof WORKSPACES)[number]["id"];
+
+/** Pages has an address but no sidebar entry: it opens from the conversation. */
+export type Workspace = SidebarWorkspace | "pages";
+
+export function sidebarWorkspace(workspace: Workspace): SidebarWorkspace {
+  return workspace === "pages" ? "chat" : workspace;
+}
 
 export interface WorkspaceLocation {
   readonly workspace: Workspace;
@@ -167,6 +174,9 @@ export function workspaceFragment({ workspace, module, item }: WorkspaceLocation
   if (workspace === "pages" && item !== null) return `pages/${encodeURIComponent(item)}`;
   return workspace;
 }
+
+/** The conversation of the selected repository. The address names none, so a link cannot choose one. */
+export const CONVERSATION_LOCATION: WorkspaceLocation = { workspace: "chat", module: null, item: null };
 
 export function workspaceHash(location: WorkspaceLocation): string {
   return `#${workspaceFragment(location)}`;

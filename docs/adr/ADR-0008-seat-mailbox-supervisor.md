@@ -126,7 +126,7 @@ a hostile process of the same user, which can read that user's files.
 | Worker | Read and acknowledge its assignment's messages. Report to the orchestrator in its repository. Void or inspect messages it sent. No execution-slot read. |
 | Orchestrator | Read and acknowledge its assignment's messages. Mark its own received message on its current assignment `processed` after acknowledging and handling it. Coordinate current assignments in its repository. Read the execution slots of its own repository. Void or inspect messages it sent. |
 | Gatekeeper | Read and acknowledge its review or cosign assignment's messages. Submit its result to the orchestrator in its repository. Void or inspect messages it sent. |
-| Desktop | Read projections within its grant. Submit ordinary feedback to an orchestrator within that grant. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. |
+| Desktop | Hold two separate grants. The BBS home grant is local, temporary, summary-only and read-only for registered observed repositories. The conversation grant is local, temporary and for one registered repository. It can list the live orchestrator and worker bindings of that repository and submit ordinary feedback to the displayed current orchestrator. Neither grant has the rights of the other. |
 | Supervisor | Register, replace and expire assignments. Maintain delivery state. Read execution slots. Queue orchestrator and worker notices in process. No socket request sends as the Supervisor. Void or inspect messages. |
 | Attention client | A local trusted labelled non-seat client uses the existing Supervisor key only for validated registered-repository and parent watcher registration. It is not a seat and has no seat binding. |
 
@@ -247,6 +247,53 @@ enters JavaScript or a seat. The route reads the board again for each request,
 returns no cached summary, and maps missing or unusable Supervisor access to a
 fixed, truthful unavailable refusal with no key, path or service error. Seats
 are refused.
+
+### Desktop conversation
+
+The owner approved two rights for the native Desktop. The first shows the
+visible messages of the current orchestrator and worker sessions of one
+registered repository. The second sends ordinary feedback, started by the user,
+to the current orchestrator of that repository. No seat gets a new right.
+
+The Operator exchanges the Supervisor key for a conversation grant, separate
+from the home grant. The grant lasts at most five minutes and names one
+repository. The service stores only the key digest, and the key stays in the
+Operator process. The service checks the registration, the checkout remotes and
+the authorization revision for each request. Expiry, revocation, Operator close
+or a change of the registration ends the grant. A new orchestrator or worker
+assignment or session in that repository also ends it. A seat cannot get one.
+
+Each read states its mode. Only a user action sends `open`, which can acquire a
+grant. The user enters the conversation, selects a repository or connects again.
+The periodic read sends `refresh`, which requires the live grant of the same
+repository. Without that grant, the Operator refuses the refresh. It acquires no
+grant and does not switch the repository. The split is deliberate. A timer is
+not a user action, so it cannot restore access after a close, an expiry, a
+failed first read or an Operator restart.
+
+The service lists only live panes whose labels match one active orchestrator or
+worker assignment with a recorded session. Gatekeepers are not listed. The
+Operator takes role, host, session and pane from this list. The Desktop request
+supplies none of them.
+
+The Operator reads the host log of each listed session. The Supervisor gets no
+log text. The Operator reads the visible pane only when that log is absent or
+empty. A log that fails a check is unavailable and does not permit a pane read.
+The Operator filters the text before it replies. Raw records, tool results, thinking text,
+full paths, secrets that the filter recognizes, and host or session ids do not
+reach the renderer. The filter uses patterns and known values. It cannot prove
+that free prose holds no secret, so the read stays local, has a size limit and
+is not cached.
+
+Feedback names the assignment and session that the user saw. The service
+refuses it when either is no longer current. The stored message has the sender
+`desktop-feedback` and the purpose `feedback`. Only the Supervisor can void or
+inspect it as a non-recipient. Feedback is data for the orchestrator. It is not
+an owner decision, an answer to a question, a confirmation, a dispatch or a
+merge instruction. After an unknown outcome, nothing sends it again.
+
+When a step needs the owner's authority, Desktop focuses the orchestrator pane
+and types nothing. The owner gives the authority in that pane.
 
 ### Orchestrator input evidence and restart authority
 

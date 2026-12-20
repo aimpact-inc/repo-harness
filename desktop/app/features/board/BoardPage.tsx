@@ -76,11 +76,6 @@ import {
 import { BoardOfficeOverview, BoardOfficeRoom } from "./BoardOffice";
 import { activeParent, officeLit, officeRoom, type OfficeRepositoryView } from "./office-model";
 import type { BossCommandWriter } from "./office-boss";
-import type {
-  AdvisorMessageWriter,
-  AdvisorTranscriptRead,
-  AdvisorTranscriptReader,
-} from "./OfficeAdvisorDialog";
 import {
   OfficeSetupChecklist,
   officeSetupRows,
@@ -146,6 +141,28 @@ function SeatsUnavailableBanner(props: { readonly reason: BoardParentsReason }) 
   );
 }
 
+function BoardHeader(props: {
+  readonly layout: BoardLayout;
+  readonly onLayoutChange: (next: BoardLayout) => void;
+}) {
+  return (
+    <View class="gap-4">
+      <View class="flex-row flex-wrap items-center gap-3">
+        <Text class="text-xl font-semibold text-foreground" style={{ fontFamily: FONT_DISPLAY }}>
+          {t("nav.board")}
+        </Text>
+        <Tabs value={props.layout} onValueChange={(next) => props.onLayoutChange(next as BoardLayout)}>
+          <TabsList>
+            <TabsTrigger value="office">{t("board.office.layout.office")}</TabsTrigger>
+            <TabsTrigger value="list">{t("board.office.layout.list")}</TabsTrigger>
+          </TabsList>
+        </Tabs>
+      </View>
+      <ItemSeparator />
+    </View>
+  );
+}
+
 export interface BoardPageProps {
   readonly locationItem: string | null;
   readonly repositories: readonly OperatorRepositoryV1[];
@@ -156,15 +173,14 @@ export interface BoardPageProps {
   readonly origin: string | null;
   readonly refreshTick: number;
   readonly onOpen: (next: WorkspaceLocation) => void;
+  /** Opens the conversation of a room's repository, which can differ from the selected one. */
+  readonly onOpenConversation?: (repositoryId: string) => void;
   readonly initialParents?: BoardParentsRead;
   readonly initialSeats?: BoardSeatsRead;
   readonly initialBoard?: BoardRead;
   readonly initialBotAccess?: BotAccessSnapshotV1;
   readonly initialOfficeViews?: ReadonlyMap<string, OfficeRepositoryView>;
-  readonly initialAdvisorTranscript?: AdvisorTranscriptRead;
   readonly writeBoss?: BossCommandWriter;
-  readonly readAdvisor?: AdvisorTranscriptReader;
-  readonly writeAdvisor?: AdvisorMessageWriter;
 }
 
 export function BoardPage(props: BoardPageProps) {
@@ -343,7 +359,8 @@ export function BoardPage(props: BoardPageProps) {
   });
 
   const now = () => Date.now();
-  const handleLayoutSwitch = (next: BoardLayout) => {
+  const handleLayoutChange = (next: BoardLayout) => {
+    if (next === layout()) return;
     const p = place();
     if (p) {
       props.onOpen(boardLocation({ ...p, layout: next }));
@@ -354,20 +371,7 @@ export function BoardPage(props: BoardPageProps) {
 
   return (
     <Scroll testID="board-page" class="flex-1 bg-background" contentClass="px-8 pt-6 pb-12 gap-6 max-w-6xl">
-      <View class="gap-4">
-        <View class="flex-row flex-wrap items-center gap-3">
-          <Text class="text-xl font-semibold text-foreground" style={{ fontFamily: FONT_DISPLAY }}>
-            {t("nav.board")}
-          </Text>
-          <Tabs value={layout()} onValueChange={(next) => handleLayoutSwitch(next as BoardLayout)}>
-            <TabsList>
-              <TabsTrigger value="office">{t("board.office.layout.office")}</TabsTrigger>
-              <TabsTrigger value="list">{t("board.office.layout.list")}</TabsTrigger>
-            </TabsList>
-          </Tabs>
-        </View>
-        <ItemSeparator />
-      </View>
+      <BoardHeader layout={layout()} onLayoutChange={handleLayoutChange} />
 
       <QuestionsSection origin={props.origin} repositoryId={activeRepoId()} refreshTick={props.refreshTick} />
 
@@ -396,6 +400,11 @@ export function BoardPage(props: BoardPageProps) {
             const roomRepo = () =>
               props.repositories.find((r) => r.repository_id === roomRepoId());
             const repoName = () => roomRepo()?.display_name || roomRepoId();
+            // A link can name a room of a repository that is not registered. It has no conversation to open.
+            const openConversation = () => {
+              const open = props.onOpenConversation;
+              return open === undefined || roomRepo() === undefined ? undefined : () => open(roomRepoId());
+            };
             const devRepo = () =>
               props.devActivity?.repositories.find(
                 (r) => r.repository_id === roomRepoId(),
@@ -466,14 +475,11 @@ export function BoardPage(props: BoardPageProps) {
                       room={roomModel()}
                       reading={reading()}
                       place={place()}
-                      origin={props.origin}
                       setupRows={setupRowsList()}
                       showSetup={!officeLit(roomModel()) || officeToolingFails(setupRowsList())}
                       onOpen={props.onOpen}
                       writeBoss={props.writeBoss}
-                      readAdvisor={props.readAdvisor}
-                      writeAdvisor={props.writeAdvisor}
-                      initialAdvisorTranscript={props.initialAdvisorTranscript}
+                      onOpenConversation={openConversation()}
                     />
                   }
                 >

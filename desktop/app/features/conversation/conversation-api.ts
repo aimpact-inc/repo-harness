@@ -1,0 +1,138 @@
+import { OperatorHost } from "repo-harness-native";
+import { MAILBOX_FEEDBACK_MAX_BYTES } from "@rh/core/board/mailbox";
+import { decodeOperatorConversation, type OperatorConversationV1 } from "@rh/core/operator/conversation";
+
+export interface ConversationRefusal {
+  readonly code: string;
+  readonly message: string;
+  readonly next_action: string;
+}
+
+export type ConversationRead =
+  | { readonly state: "ok"; readonly conversation: OperatorConversationV1 }
+  /** The grant is gone. Only the user can ask for a new one. */
+  | { readonly state: "ended"; readonly refusal: ConversationRefusal | null }
+  | { readonly state: "refused"; readonly refusal: ConversationRefusal }
+  | { readonly state: "unreachable" }
+  | { readonly state: "unreadable" };
+
+export type ConversationActionResult =
+  | { readonly state: "done" }
+  /** The service proved that nothing happened. `access_ended`: because the grant is gone. */
+  | { readonly state: "refused"; readonly refusal: ConversationRefusal; readonly access_ended: boolean }
+  /** The action may have run. Nothing sends it again. */
+  | { readonly state: "unknown" };
+
+/** The orchestrator that the user saw when they pressed the button. */
+export interface ConversationTarget {
+  readonly repository_id: string;
+  readonly binding: string;
+}
+
+interface Reply {
+  readonly status: number;
+  readonly value: unknown;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function post(route: "read" | "feedback" | "focus" | "close", body: object): Promise<Reply> {
+  try {
+    const reply = await OperatorHost.postWrite(`/api/v1/conversation/${route}`, JSON.stringify(body));
+    let value: unknown;
+    try {
+      value = JSON.parse(reply.body);
+    } catch {
+      value = undefined;
+    }
+    return { status: reply.status, value };
+  } catch {
+    return { status: 0, value: undefined };
+  }
+}
+
+function refusalOf(value: unknown): ConversationRefusal | null {
+  const error = isRecord(value) ? value.error : undefined;
+  if (!isRecord(error) || typeof error.code !== "string" || typeof error.message !== "string") return null;
+  return {
+    code: error.code,
+    message: error.message,
+    next_action: typeof error.next_action === "string" ? error.next_action : "",
+  };
+}
+
+/** The native bridge answers this before it opens a connection, so the request never left the app. */
+const NOT_CONNECTED = "server_unavailable";
+const BRIDGE_FAILED = "write_request_failed";
+
+const accessEnded = (status: number) => status === 401 || status === 403;
+
+const lanes = new Map<string, Promise<unknown>>();
+
+/**
+ * Reads and closes of one repository run in order. A close that overtakes a read would leave a lease that the late read
+ * opened; a read that overtakes a close would lose its new lease.
+ */
+function inOrder(repositoryId: string, run: () => Promise<Reply>): Promise<Reply> {
+  const reply = (lanes.get(repositoryId) ?? Promise.resolve()).then(run);
+  lanes.set(repositoryId, reply);
+  return reply;
+}
+
+export type ConversationReadMode = "open" | "refresh";
+
+export async function readConversation(repositoryId: string, mode: ConversationReadMode): Promise<ConversationRead> {
+  const { status, value } = await inOrder(repositoryId, () => post("read", { repository_id: repositoryId, mode }));
+  if (status === 200) {
+    try {
+      const conversation = decodeOperatorConversation(value);
+      return conversation.repository_id === repositoryId
+        ? { state: "ok", conversation }
+        : { state: "unreadable" };
+    } catch {
+      return { state: "unreadable" };
+    }
+  }
+  const refusal = refusalOf(value);
+  if (accessEnded(status)) return { state: "ended", refusal };
+  if (refusal === null || refusal.code === NOT_CONNECTED || refusal.code === BRIDGE_FAILED) {
+    return { state: "unreachable" };
+  }
+  return { state: "refused", refusal };
+}
+
+/** Ends the lease of one repository in the operator service. */
+export async function closeConversation(repositoryId: string): Promise<void> {
+  await inOrder(repositoryId, () => post("close", { repository_id: repositoryId }));
+}
+
+async function act(route: "feedback" | "focus", body: object, done: string): Promise<ConversationActionResult> {
+  const { status, value } = await post(route, body);
+  if (status === 200 && isRecord(value) && Object.keys(value).length === 1 && value.status === done) {
+    return { state: "done" };
+  }
+  const refusal = refusalOf(value);
+  const nothingRan =
+    refusal !== null &&
+    (refusal.code === NOT_CONNECTED || (status >= 400 && status < 500 && refusal.code !== "reconcile_required"));
+  return nothingRan ? { state: "refused", refusal, access_ended: accessEnded(status) } : { state: "unknown" };
+}
+
+/** One press, one request id, one request. */
+export function sendFeedback(target: ConversationTarget, body: string): Promise<ConversationActionResult> {
+  return act("feedback", { ...target, request_id: OperatorHost.randomUuid(), body }, "sent");
+}
+
+export function focusOrchestrator(target: ConversationTarget): Promise<ConversationActionResult> {
+  return act("focus", { ...target, request_id: OperatorHost.randomUuid() }, "focused");
+}
+
+export type FeedbackProblem = "blank" | "nul" | "too_long";
+
+export function feedbackProblem(text: string): FeedbackProblem | null {
+  if (text.trim() === "") return "blank";
+  if (text.includes("\0")) return "nul";
+  return new TextEncoder().encode(text).length > MAILBOX_FEEDBACK_MAX_BYTES ? "too_long" : null;
+}

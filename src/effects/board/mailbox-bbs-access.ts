@@ -1,4 +1,5 @@
 import { BbsError, type BbsContextV1, type BbsHomeV1, type BbsMatchV1 } from '../../core/board/bbs';
+import { repository } from '../../core/board/bbs/contract';
 
 export interface MailboxBbsRepository {
   readonly repository_id: string;
@@ -26,11 +27,12 @@ interface ActiveScope {
   readonly repositories: ReadonlyMap<string, string>;
 }
 
-interface HomeGrant extends ActiveScope {
-  readonly expires_at: number;
-}
+type DesktopGrant = ActiveScope & { readonly expires_at: number } & (
+  | { readonly kind: 'home' }
+  | { readonly kind: 'conversation'; readonly repository_id: string; readonly operator_repository_id: string }
+);
 
-const HOME_GRANT_MS = 5 * 60_000;
+const GRANT_MS = 5 * 60_000;
 
 function registrations(rows: readonly MailboxBbsRepository[]): Map<string, string> {
   const result = new Map<string, string>();
@@ -54,7 +56,7 @@ export function activeScope({ authorizationRevision, registered, observed }: Mai
   return { authorizationRevision, repositories };
 }
 
-function stillActive(grant: HomeGrant, current: ActiveScope, checked?: ReadonlySet<string>): boolean {
+function stillActive(grant: DesktopGrant, current: ActiveScope, checked?: ReadonlySet<string>): boolean {
   if (grant.authorizationRevision !== current.authorizationRevision || grant.expires_at <= Date.now()) return false;
   for (const [id, registration] of grant.repositories) {
     if (checked && !checked.has(id)) continue;
@@ -65,7 +67,7 @@ function stillActive(grant: HomeGrant, current: ActiveScope, checked?: ReadonlyS
 
 /** One instance per mailbox service. A socket retains only its grant digest. */
 export class MailboxBbsAccess {
-  private readonly grants = new Map<string, HomeGrant>();
+  private readonly grants = new Map<string, DesktopGrant>();
 
   constructor(private readonly source: MailboxBbsPort | null) {}
 
@@ -117,41 +119,78 @@ export class MailboxBbsAccess {
     return { authorizationRevision: current.authorizationRevision, repositories };
   }
 
-  async issue(digest: string, signal: AbortSignal): Promise<number | null> {
+  async issueHome(digest: string, signal: AbortSignal) {
     const scope = await this.verifiedScope(signal);
     signal.throwIfAborted();
     if (!scope.repositories.size) return null;
-    const expires_at = Date.now() + HOME_GRANT_MS;
-    this.grants.set(digest, { ...scope, expires_at });
-    return expires_at;
+    const expires_at = Date.now() + GRANT_MS;
+    this.grants.set(digest, { ...scope, kind: 'home', expires_at });
+    return { expires_at };
   }
 
-  has(digest: string): boolean {
+  private resolveConversation(ids: readonly string[], operatorId: string): string | null {
+    try {
+      const matches = this.port.home(ids).repositories.filter(card => card.operator_repository_id === operatorId);
+      const match = matches[0];
+      return matches.length === 1 && match && ids.includes(match.repository_id) ? repository(match.repository_id) : null;
+    } catch (error) {
+      // The BBS rejects duplicate navigation ids before it returns its cards.
+      if (error instanceof BbsError && error.code === 'bbs_invalid') return null;
+      throw error;
+    }
+  }
+
+  async issueConversation(digest: string, operator_repository_id: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const { authorizationRevision, repositories } = this.scope();
+    const repository_id = this.resolveConversation([...repositories.keys()], operator_repository_id);
+    if (repository_id === null) return null;
+    const registration = repositories.get(repository_id);
+    if (!registration) return null;
+    const expires_at = Date.now() + GRANT_MS;
+    // Stage the digest before the probe so a revoke during issuance also invalidates this request.
+    this.grants.set(digest, {
+      kind: 'conversation', repository_id, operator_repository_id, authorizationRevision, expires_at,
+      repositories: new Map([[repository_id, registration]]),
+    });
+    if (!await this.verifiedGrantScope(digest, signal)) return null;
+    return { repository_id, expires_at };
+  }
+
+  grant(digest: string): DesktopGrant | null {
     const grant = this.grants.get(digest);
-    if (!grant) return false;
-    if (grant.expires_at > Date.now()) return true;
+    if (!grant) return null;
+    if (grant.expires_at > Date.now()) return grant;
     this.revoke(digest);
-    return false;
+    return null;
   }
 
-  homeScope(digest: string): readonly string[] | null {
-    const grant = this.grants.get(digest);
+  grantScope(digest: string): readonly string[] | null {
+    const grant = this.grant(digest);
     if (!grant) return null;
     const ids = [...grant.repositories.keys()];
     this.scope(ids);
+    if (this.grants.has(digest) && grant.kind === 'conversation'
+      && this.resolveConversation(ids, grant.operator_repository_id) !== grant.repository_id) this.revoke(digest);
     return this.grants.has(digest) ? ids : null;
   }
 
-  async verifiedHomeScope(digest: string, signal: AbortSignal): Promise<readonly string[] | null> {
-    const ids = this.homeScope(digest);
+  async verifiedGrantScope(digest: string, signal: AbortSignal): Promise<readonly string[] | null> {
+    const ids = this.grantScope(digest);
     if (!ids) return null;
     try {
       const verified = await this.verify(ids, signal);
       if (ids.some(id => !verified.has(id))) this.revoke(digest);
-      return this.homeScope(digest);
+      return this.grantScope(digest);
     } catch (error) {
       this.revoke(digest);
       throw error;
+    }
+  }
+
+  revokeConversations(repositoryId: string): void {
+    for (const [digest, grant] of this.grants) {
+      if (grant.kind === 'conversation' && grant.repository_id === repositoryId) this.revoke(digest);
     }
   }
 

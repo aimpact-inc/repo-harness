@@ -10,7 +10,8 @@ responsibilities:
   - Assemble board observations and provide the common GitHub and terminal operations.
   - Run the mailbox service and the attention schedule of each repository in one Supervisor process.
   - Keep the BBS journals in one file that is written only under the daemon lock, and serve them only for checkouts verified against the strict registry.
-  - Limit BBS reads to the current orchestrator of the repository and to temporary Desktop read grants that end with their scope.
+  - Limit BBS reads to the current orchestrator of the repository and to temporary Desktop home grants that end with their scope.
+  - Issue a separate temporary conversation grant for one registered repository. It reads no BBS view. It permits only the live orchestrator and worker roster and ordinary feedback to the current orchestrator, and it ends with its scope or with a change of those bindings.
 source:
   include:
     - "src/effects/board/*.ts"

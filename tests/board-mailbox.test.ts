@@ -99,6 +99,31 @@ describe('mailbox caller binding', () => {
     expect(authorizeMailboxOperation(authority, { kind: 'grant_bbs_home' })).toBe('mail_scope_denied');
   });
 
+  test('a conversation may see its roster and give feedback only to its exact current orchestrator session', () => {
+    const binding = { kind: 'conversation', repository_id: '100' } as const;
+    const authority = { binding, currentRecipientAssignment: orchestrator };
+    const feedback = { kind: 'conversation_feedback', recipient: orchestrator } as const;
+    const roster = { kind: 'conversation_roster', repository_id: '100' } as const;
+    expect(authorizeMailboxOperation(authority, roster)).toBeNull();
+    expect(authorizeMailboxOperation(authority, { ...roster, repository_id: '101' })).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation(authority, feedback)).toBeNull();
+    for (const recipient of [worker, gatekeeper, { ...orchestrator, repository_id: '101' }, { ...orchestrator, thread_id: 'other' }]) {
+      expect(authorizeMailboxOperation({ binding, currentRecipientAssignment: recipient }, { ...feedback, recipient }))
+        .toBe('mail_scope_denied');
+    }
+    for (const change of [{ assignment_id: 'next' }, { session_id: 'next' }]) {
+      expect(authorizeMailboxOperation({ binding, currentRecipientAssignment: { ...orchestrator, ...change } }, feedback))
+        .toBe('mail_scope_denied');
+    }
+    expect(authorizeMailboxOperation(authority, { kind: 'read_projection', repository_id: '100' })).toBe('mail_scope_denied');
+    expect(authorizeMailboxOperation(authority, { kind: 'send', purpose: 'feedback', recipient: orchestrator })).toBe('mail_scope_denied');
+    for (const other of [{ kind: 'supervisor' }, { kind: 'desktop', repository_ids: ['100'] }, { kind: 'seat', seat: worker }] as const) {
+      const caller = { ...authority, binding: other, currentCallerAssignment: worker };
+      expect(authorizeMailboxOperation(caller, roster)).toBe('mail_scope_denied');
+      expect(authorizeMailboxOperation(caller, feedback)).toBe('mail_scope_denied');
+    }
+  });
+
   test.each(['bbs_context', 'bbs_match'] as const)('%s requires the current orchestrator of that repository', kind => {
     const read = { kind, repository_id: '100' };
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), read)).toBeNull();
@@ -153,6 +178,8 @@ describe('mailbox caller binding', () => {
     expect(authorizeMailboxOperation(authority, { kind: 'manage_assignments' })).toBeNull();
     expect(authorizeMailboxOperation(authority, { kind: 'manage_delivery' })).toBeNull();
     expect(authorizeMailboxOperation(authority, { kind: 'grant_bbs_home' })).toBeNull();
+    expect(authorizeMailboxOperation(authority, { kind: 'grant_conversation' })).toBeNull();
+    expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'grant_conversation' })).toBe('mail_scope_denied');
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'grant_bbs_home' })).toBe('mail_scope_denied');
     expect(authorizeMailboxOperation(seatAuthority(orchestrator), { kind: 'manage_assignments' })).toBe('mail_scope_denied');
   });

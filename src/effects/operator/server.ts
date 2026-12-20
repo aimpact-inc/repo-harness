@@ -54,6 +54,10 @@ import { createPageRead, OPERATOR_PAGES_ROUTE, OPERATOR_PAGE_VERSION_ROUTE } fro
 export { OPERATOR_PAGES_ROUTE, OPERATOR_PAGE_VERSION_ROUTE };
 import { createOperatorQuestions } from './question-cards';
 import { createOperatorBbsHome, OPERATOR_HOME_BBS_PATH } from './bbs-home';
+import {
+  createOperatorConversationRoute, OPERATOR_CONVERSATION_CLOSE_PATH, OPERATOR_CONVERSATION_FEEDBACK_ROUTE,
+  OPERATOR_CONVERSATION_FOCUS_ROUTE, OPERATOR_CONVERSATION_READ_PATH,
+} from './conversation-route';
 import { OPERATOR_QUESTION_ANSWERS_ROUTE, OPERATOR_QUESTIONS_ROUTE } from '../../core/operator/questions';
 export { OPERATOR_ARCHITECTURE_HISTORY_ROUTE, OPERATOR_ARCHITECTURE_MODULES_ROUTE, OPERATOR_ARCHITECTURE_MODULE_ROUTE, OPERATOR_ARCHITECTURE_REFACTOR_ROUTE } from '../../core/operator/architecture';
 export { architectureStatus, OperatorServerError, OPERATOR_SERVICE_NAME } from './http-helpers';
@@ -81,6 +85,10 @@ export const OPERATOR_ROUTES: readonly OperatorRouteV1[] = Object.freeze([
   Object.freeze({ id: 'repositories', method: 'GET', pattern: OPERATOR_REPOSITORIES_PATH, write: false }),
   // A read on POST: the native write token proves the caller, and the body is exactly {}.
   Object.freeze({ id: 'home_bbs', method: 'POST', pattern: OPERATOR_HOME_BBS_PATH, write: false }),
+  Object.freeze({ id: 'conversation_read', method: 'POST', pattern: OPERATOR_CONVERSATION_READ_PATH, write: false }),
+  Object.freeze({ id: 'conversation_close', method: 'POST', pattern: OPERATOR_CONVERSATION_CLOSE_PATH, write: false }),
+  Object.freeze({ id: 'conversation_feedback', method: 'POST', pattern: OPERATOR_CONVERSATION_FEEDBACK_ROUTE.source, write: true }),
+  Object.freeze({ id: 'conversation_focus', method: 'POST', pattern: OPERATOR_CONVERSATION_FOCUS_ROUTE.source, write: true }),
   Object.freeze({ id: 'setup', method: 'GET', pattern: OPERATOR_SETUP_PATH, write: false }),
   // The environment chat (G40): one OAR session that repairs the local agent environment with the served rh tools only.
   Object.freeze({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true }),
@@ -248,7 +256,7 @@ export interface OperatorErrorResponseV1 {
   };
 }
 
-/** The methods a read resource implements; a write route and the home board implement POST only. */
+/** Native-only reads and write routes implement POST only. */
 const OPERATOR_ALLOWED_METHODS = 'GET, HEAD' as const;
 const OPERATOR_WRITE_ALLOWED_METHODS = 'POST' as const;
 
@@ -288,6 +296,9 @@ export async function startOperatorServer(
 
   const writeToken = createOperatorWriteToken();
   const bbsHome = createOperatorBbsHome({ env: options.env, token: writeToken, max_concurrency: maxConcurrency });
+  const conversation = createOperatorConversationRoute({
+    env: options.env, token: writeToken, max_concurrency: maxConcurrency, timeout_ms: timeoutMs,
+  });
   const readAgentRuntimes = (): AgentRuntimesCacheV1 =>
     (options.read_agent_runtimes ?? setup?.read_agent_runtimes ?? (() => ({ status: 'unavailable', reason: 'collection_pending' } as const)))();
   // An injected route (tests only; the serve CLI strips write_routes) replaces
@@ -333,6 +344,7 @@ export async function startOperatorServer(
     return architectureSteward;
   };
   const writeRoutes = [
+    ...conversation.writeRoutes,
     agentsSettingsWriteRoute(readAgentRuntimes, options.env),
     environmentChatMessagesWriteRoute({
       host: environmentChatHost,
@@ -426,6 +438,14 @@ export async function startOperatorServer(
       return;
     }
     const writeMatch = matchWriteRoute(pathname);
+    if (pathname === OPERATOR_CONVERSATION_READ_PATH || pathname === OPERATOR_CONVERSATION_CLOSE_PATH
+      || (writeMatch && conversation.writeRoutes.includes(writeMatch.route))) {
+      if (write) await conversation.handle({ request, response, url, headOnly }, writeMatch?.route);
+      else sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only POST is supported.'), headOnly, {
+        Allow: OPERATOR_WRITE_ALLOWED_METHODS,
+      });
+      return;
+    }
     if (write) {
       if (writeMatch === null) {
         sendRefusal(request, response, 405, errorBody('method_not_allowed', 'Only GET and HEAD are supported.'), false, {
@@ -600,8 +620,9 @@ export async function startOperatorServer(
     questions.close();
     runtimeService?.close();
     const bbsHomeClosed = bbsHome.close();
+    const conversationClosed = conversation.close();
     closeCompletion = Promise.resolve().then(async () => {
-      await Promise.all([bbsHomeClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close()])]);
+      await Promise.all([bbsHomeClosed, conversationClosed, boardObserver?.close(), devActivity?.close(), setup?.close(), botAccess?.close(), notify?.close(), docs?.close(), tests?.close(), architectureMap?.close(), Promise.all([environmentChat?.close(), architectureSteward?.close()])]);
       // Close admission and cancel every owner before waiting for any one of
       // them: a retiring read must not leave other queues launching work.
       for (const cancel of activeTaskReadCancellers) cancel();

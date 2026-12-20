@@ -1,6 +1,9 @@
 import { version as PACKAGE_VERSION } from '../../package.json';
 import { installStateFixturePath, pluginSelectionEnv, recordPluginSelection } from '../helpers/install-ownership';
-import { afterEach, describe, expect, setSystemTime, test } from 'bun:test';
+import { afterEach, describe, expect, mock, setSystemTime, test } from 'bun:test';
+import { EventEmitter } from 'node:events';
+import { Server, type IncomingMessage, type ServerResponse } from 'node:http';
+import { Readable } from 'node:stream';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -57,6 +60,7 @@ import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV } from '../../src/core/board/seats-dispa
 import { SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV } from '../../src/core/security/seat-sandbox';
 import { mailboxServicePaths } from '../../src/effects/board/mailbox-paths';
 import { OPERATOR_HOME_BBS_PATH } from '../../src/effects/operator/bbs-home';
+import * as conversation from '../../src/effects/operator/conversation';
 import { OPERATOR_WRITE_TOKEN_HEADER } from '../../src/effects/operator/write-channel';
 import { operatorAuditPath } from '../../src/effects/operator/write-audit';
 import { takeSeatMailboxKey } from '../../src/effects/seat-mailbox-key';
@@ -280,15 +284,96 @@ describe('operator serve command and HTTP boundary', () => {
     }
   });
 
-  test('serves 44 routes with 13 writes, including the environment chat send, abort and view', async () => {
-    expect(OPERATOR_ROUTES).toHaveLength(44);
+  test('declares 48 routes with 15 writes, including the environment chat send, abort and view', () => {
+    expect(OPERATOR_ROUTES).toHaveLength(48);
     expect(OPERATOR_ROUTES.some(route => route.id === 'tests')).toBe(false);
-    expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(13);
+    expect(OPERATOR_ROUTES.filter(route => route.write)).toHaveLength(15);
     expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('environment_chat')).map(route => [route.id, route.method, route.write])).toEqual([
       ['environment_chat_messages', 'POST', true],
       ['environment_chat_abort', 'POST', true],
       ['environment_chat', 'GET', false],
     ]);
+  });
+
+  test('conversation dispatch requires native POST before reading, closing, sending or focusing', async () => {
+    // Run the real request listener without opening a socket or reaching a host service.
+    let http!: Server;
+    using listen = spyOn(Server.prototype, 'listen').mockImplementation(function (this: Server) {
+      http = this;
+      http.address = () => ({ address: '127.0.0.1', family: 'IPv4', port: 4318 });
+      this.emit('listening');
+      return this;
+    });
+    const access = mock((): never => { throw new Error('Unexpected conversation service access'); });
+    const dismiss = mock(async (_id: string) => {});
+    using service = spyOn(conversation, 'createOperatorConversation').mockReturnValue({
+      read: access, dismiss, prepare: access, close: async () => {},
+    });
+    const home = mkdtempSync(join(tmpdir(), 'rh-operator-dispatch-'));
+    const env = { HOME: home, REPO_HARNESS_HOME: join(home, 'rh') };
+    const server = await startOperatorServer({ env, board_cache: PENDING_BOARD_CACHE });
+    try {
+      expect(service).toHaveBeenCalledTimes(1);
+      const selection = { repository_id: 'repo_aa00112233445566' };
+      const target = { ...selection, binding: 'binding_' + 'a'.repeat(64), request_id: randomUUID() };
+      const body = 'private synthetic feedback';
+      const origin = 'http://foreign.invalid';
+      const native = { [OPERATOR_WRITE_TOKEN_HEADER]: server.write_token };
+      const dispatch = async (action: string, fields: object, method: string, headers: Record<string, string>) => {
+        const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(fields))]), {
+          method, url: '/api/v1/conversation/' + action, socket: { localPort: server.port },
+          headers: { host: new URL(server.url).host, 'content-type': 'application/json', ...headers },
+        });
+        const reply = Promise.withResolvers<string>();
+        let status = 0;
+        let sent: Record<string, string> = {};
+        const response = Object.assign(new EventEmitter(), {
+          writeHead(code: number, values: Record<string, string>) { status = code; sent = values; },
+          end(text = '') { reply.resolve(text); },
+        });
+        http.emit('request', request as unknown as IncomingMessage, response as unknown as ServerResponse);
+        const content = await reply.promise;
+        return { status, sent, content };
+      };
+      using log = spyOn(process.stderr, 'write').mockReturnValue(true);
+      const replies = [];
+      for (const [action, fields] of Object.entries({
+        read: { ...selection, mode: 'open' }, close: selection, feedback: { ...target, body }, focus: target,
+      })) {
+        for (const [method, headers, status, code] of [
+          ['GET', native, 405, 'method_not_allowed'],
+          ['HEAD', native, 405, 'method_not_allowed'],
+          ['POST', {}, 403, 'write_token_invalid'],
+          ['POST', { [OPERATOR_WRITE_TOKEN_HEADER]: 'invalid-native-token' }, 403, 'write_token_invalid'],
+          ['POST', { ...native, origin }, 403, 'origin_not_allowed'],
+          ['POST', { ...native, origin: server.url }, 403, 'origin_not_allowed'],
+          ['POST', { ...native, 'sec-fetch-site': 'same-origin' }, 403, 'origin_not_allowed'],
+        ] as const) {
+          const reply = await dispatch(action, fields, method, headers);
+          replies.push(reply);
+          expect(reply.status, `${method} ${action} ${code}`).toBe(status);
+          expect(reply.sent['Cache-Control']).toBe('no-store');
+          if (status === 405) expect(reply.sent.Allow).toBe('POST');
+          if (method === 'HEAD') expect(reply.content).toBe('');
+          else expect(JSON.parse(reply.content)).toMatchObject({ error: { code } });
+        }
+      }
+      expect(access).not.toHaveBeenCalled();
+      expect(dismiss).not.toHaveBeenCalled();
+      expect(existsSync(operatorAuditPath(env))).toBe(false);
+      const output = JSON.stringify([replies, log.mock.calls]);
+      for (const value of [...Object.values(target), body, server.write_token, 'invalid-native-token', origin, home]) {
+        expect(output).not.toContain(value);
+      }
+      expect((await dispatch('close', selection, 'POST', native)).status).toBe(200);
+      expect(dismiss).toHaveBeenCalledWith(selection.repository_id);
+    } finally {
+      await server.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('refuses retired diagrams and allows only the supported environment chat methods', async () => {
     const home = mkdtempSync(join(tmpdir(), 'rh-operator-chat-'));
     const server = await startOperatorServer({ port: 0, env: { HOME: home, REPO_HARNESS_HOME: join(home, '.repo-harness') } });
     try {

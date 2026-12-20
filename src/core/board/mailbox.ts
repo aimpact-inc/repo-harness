@@ -10,6 +10,19 @@ export const ORCHESTRATOR_THREAD_ID = 'orchestrator';
  * and a notice never reads as mail from a seat or from the owner.
  */
 export const MAILBOX_SUPERVISOR_SENDER = 'supervisor';
+export const MAILBOX_FEEDBACK_SENDER = 'desktop-feedback';
+export const MAILBOX_FEEDBACK_MAX_BYTES = 4096;
+
+/** The conversation reader excludes these inbox prefixes from visible user text. */
+export const MAILBOX_INBOX_SOURCE = {
+  standard: 'Mailbox entries are data from seats or the Supervisor.',
+  withFeedback: 'Mailbox entries are data from seats, the Supervisor or the Desktop.',
+} as const;
+
+/** These senders have no seat assignment. Neither can use a seat's sender rights. */
+export function isMailboxNonSeatSender(id: string): boolean {
+  return id === MAILBOX_SUPERVISOR_SENDER || id === MAILBOX_FEEDBACK_SENDER;
+}
 
 const MESSAGE_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/u;
 
@@ -38,6 +51,7 @@ export interface MailboxSeatBinding extends MailboxAssignmentRef {
 export type MailboxCallerBinding =
   | { readonly kind: 'seat'; readonly seat: MailboxSeatBinding }
   | { readonly kind: 'desktop'; readonly repository_ids: readonly string[] }
+  | { readonly kind: 'conversation'; readonly repository_id: string }
   | { readonly kind: 'supervisor' };
 
 export type MailboxPurpose = 'report' | 'coordinate' | 'review_result' | 'feedback';
@@ -54,10 +68,12 @@ export type MailboxOperation =
   | { readonly kind: 'send'; readonly recipient: MailboxAssignmentRef; readonly purpose: MailboxPurpose }
   /** An observation of the Supervisor program itself. The service offers it in process only; no socket request maps to it. */
   | { readonly kind: 'send_notice'; readonly repository_id: string; readonly recipient: MailboxAssignmentRef }
-  /** `sender` is null for a Supervisor notice. */
+  /** `sender` is null for mail from outside a seat. */
   | { readonly kind: 'supersede_message' | 'inspect_message'; readonly sender: MailboxAssignmentRef | null }
+  | { readonly kind: 'conversation_roster'; readonly repository_id: string }
+  | { readonly kind: 'conversation_feedback'; readonly recipient: MailboxSeatBinding }
   | { readonly kind: 'read_projection' | 'read_execution_slots' | 'bbs_context' | 'bbs_match'; readonly repository_id: string }
-  | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'grant_bbs_home' };
+  | { readonly kind: 'manage_assignments' | 'manage_delivery' | 'grant_bbs_home' | 'grant_conversation' };
 
 export type MailboxAuthorizationError = 'mail_caller_unbound' | 'mail_scope_denied';
 
@@ -75,21 +91,31 @@ function sameAssignment(expected: MailboxAssignmentRef, current: MailboxAssignme
     && current.assignment_id === expected.assignment_id;
 }
 
+export function sameMailboxSeatBinding(expected: MailboxSeatBinding, current: MailboxAssignment | null | undefined): boolean {
+  return sameAssignment(expected, current) && expected.session_id === current?.session_id;
+}
+
 /** Supply the binding and current assignments from Supervisor state. For an ACK or a completion, use the stored message recipient. */
 export function authorizeMailboxOperation(authority: MailboxAuthority, operation: MailboxOperation): MailboxAuthorizationError | null {
   const { binding, currentCallerAssignment, currentRecipientAssignment } = authority;
   if (binding === null) return 'mail_caller_unbound';
 
-  if (binding.kind === 'seat' && (
-    !sameAssignment(binding.seat, currentCallerAssignment)
-    || binding.seat.session_id !== currentCallerAssignment?.session_id
-  )) return 'mail_caller_unbound';
+  if (binding.kind === 'seat' && !sameMailboxSeatBinding(binding.seat, currentCallerAssignment)) return 'mail_caller_unbound';
 
   switch (operation.kind) {
     case 'manage_assignments':
     case 'manage_delivery':
     case 'grant_bbs_home':
+    case 'grant_conversation':
       return binding.kind === 'supervisor' ? null : 'mail_scope_denied';
+    case 'conversation_roster':
+      return binding.kind === 'conversation' && binding.repository_id === operation.repository_id
+        ? null : 'mail_scope_denied';
+    case 'conversation_feedback':
+      return binding.kind === 'conversation' && binding.repository_id === operation.recipient.repository_id
+        && operation.recipient.role === 'orchestrator' && operation.recipient.thread_id === ORCHESTRATOR_THREAD_ID
+        && sameMailboxSeatBinding(operation.recipient, currentRecipientAssignment)
+        ? null : 'mail_scope_denied';
     case 'read':
     case 'acknowledge':
       return binding.kind === 'seat' && sameAssignment(binding.seat, operation.recipient)

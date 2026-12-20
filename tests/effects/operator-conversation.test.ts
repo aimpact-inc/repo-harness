@@ -1,0 +1,446 @@
+import { afterEach, expect, spyOn, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable } from 'node:stream';
+import { SEAT_ENV } from '../../src/core/board/seats-dispatch/seat-reset';
+import { decodeOperatorConversation } from '../../src/core/operator/conversation';
+import type { MailboxClientResponse } from '../../src/effects/board/mailbox-client';
+import { createConversationReader } from '../../src/effects/board/mailbox-conversation';
+import { MailboxStore, type MailboxAssignmentTarget } from '../../src/effects/board/mailbox-store';
+import type { ConversationPorts } from '../../src/effects/operator/conversation';
+import { createOperatorConversationRoute } from '../../src/effects/operator/conversation-route';
+import { operatorAuditPath, readOperatorAuditRecords } from '../../src/effects/operator/write-audit';
+import { OPERATOR_WRITE_BODY_MAX_BYTES, OPERATOR_WRITE_TOKEN_HEADER } from '../../src/effects/operator/write-channel';
+import * as herdr from '../../src/effects/terminal/herdr-core';
+import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
+
+const repo = 'repo_aa00112233445566';
+const other = 'repo_bb00112233445566';
+const selected = { repository_id: repo };
+const openRead = { ...selected, mode: 'open' };
+const refreshRead = { ...selected, mode: 'refresh' };
+const token = 'synthetic-native-token';
+const supervisor = 'synthetic-supervisor';
+const key = 'k'.repeat(43);
+const target: MailboxAssignmentTarget = {
+  seat: { repository_id: '92341', role: 'orchestrator', thread_id: 'orchestrator',
+    assignment_id: 'assigned-generation', session_id: 'current-session' },
+  host: 'claude', native_session_id: 'native-session', hc_address: 't7k',
+};
+const worker: MailboxAssignmentTarget = {
+  seat: { repository_id: '92341', role: 'worker', thread_id: 'issue:4358:one',
+    assignment_id: 'worker-generation', session_id: 'worker-session' },
+  host: 'antigravity', native_session_id: 'worker-native', hc_address: 't5',
+};
+const ok = (result: unknown): MailboxClientResponse => ({ ok: true, result });
+const grant = (ttlMs = 60_000) => ok({ repository_id: '92341', key, expires_at: Date.now() + ttlMs });
+const cleanup: (() => Promise<void>)[] = [];
+afterEach(async () => {
+  for (const dispose of cleanup.splice(0)) await dispose();
+});
+
+function fixture(maxConcurrency = 2, timeoutMs = 3000) {
+  const home = mkdtempSync(join(tmpdir(), 'd1-operator-'));
+  const env: NodeJS.ProcessEnv = { HOME: home, REPO_HARNESS_HOME: join(home, 'rh') };
+  const root = join(home, 'private-checkout');
+  const state = {
+    registration: { root, generation: 'one' } as ReturnType<ConversationPorts['registration']>,
+    targets: [target], keyReads: 0, sessions: 0, terminalReads: 0, grantTtlMs: 60_000,
+    async roster(): Promise<MailboxAssignmentTarget[]> { return this.targets; },
+    calls: [] as { key: string; request: Readonly<Record<string, unknown>> }[],
+    focus: [] as (readonly string[])[],
+  };
+  const ports: ConversationPorts = {
+    registration: (_, id) => id === repo || id === other ? state.registration : null,
+    supervisorKey: () => { state.keyReads++; return supervisor; },
+    request: async (_, auth, request) => {
+      state.calls.push({ key: auth, request });
+      switch (request.op) {
+        case 'grant_conversation': return grant(state.grantTtlMs);
+        case 'conversation_roster': return ok({ targets: await state.roster() });
+        case 'revoke_conversation': return ok(null);
+        case 'conversation_feedback': return ok({ message_id: request.message_id, state: 'queued' });
+        default: throw new Error('Unexpected mailbox operation');
+      }
+    },
+    readSession: async input => {
+      state.sessions++;
+      if (input.repositoryId !== target.seat.repository_id || input.repoRoot !== root) {
+        throw new Error('Invalid session selection');
+      }
+      // The reader checks before worker startup, before opening the source and before returning its result.
+      for (let i = 0; i < 3; i++) if (!await input.isCurrent()) return { source: 'unavailable' };
+      if (input.target.seat.role === 'worker') return { source: 'pane', text: 'worker update' };
+      return { source: 'log', log: { host: 'claude', turns: [], entries: [
+        { kind: 'message', role: 'system', host: 'claude', turn: 'turn:1', parts: [{ kind: 'text', text: 'hidden system row' }] },
+        { kind: 'message', role: 'tool', host: 'claude', turn: 'turn:1', parts: [{ kind: 'text', text: 'hidden tool row' }] },
+        { kind: 'message', role: 'assistant', host: 'claude', turn: 'turn:1', parts: [
+          { kind: 'text', text: 'visible update' }, { kind: 'thinking', text: 'private reasoning' },
+          { kind: 'text', text: root + ' native-session current-session t7k' },
+        ] },
+      ] } };
+    },
+    terminal: async address => {
+      state.terminalReads++;
+      return { address, name: null, state: 'live', labels: {
+        [RH_LABEL.seat]: 'orchestrator', [RH_LABEL.repository]: target.seat.repository_id,
+      }, turn: 1, pid: 22, foreground: { pid: 22, name: 'claude', argv: ['claude'], cwd: root },
+      reason: null, status: { state: 'working', app: 'claude-code' } };
+    },
+    app: args => { state.focus.push(args); return { terminal: target.hc_address }; },
+  };
+  const route = createOperatorConversationRoute({ env, token, ports, max_concurrency: maxConcurrency, timeout_ms: timeoutMs });
+  cleanup.push(async () => { await route.close(); rmSync(home, { recursive: true, force: true }); });
+
+  async function post(action: string, fields: unknown = selected, headers: Record<string, string> = {}) {
+    const url = new URL('/api/v1/conversation/' + action, 'http://127.0.0.1');
+    const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(fields))]), {
+      headers: { 'content-type': 'application/json', [OPERATOR_WRITE_TOKEN_HEADER]: token, ...headers },
+      method: 'POST', url: url.pathname,
+    }) as unknown as IncomingMessage;
+    let status = 0;
+    let content = '';
+    const response = Object.assign(new EventEmitter(), {
+      writeHead(code: number) { status = code; },
+      end(text: string) { content = text; },
+    }) as unknown as ServerResponse;
+    await route.handle({ request, response, url, headOnly: false }, route.writeRoutes.find(r => r.path.test(url.pathname)));
+    return { status, data: JSON.parse(content), content };
+  }
+
+  async function display() {
+    const response = await post('read', openRead);
+    expect(response.status).toBe(200);
+    return decodeOperatorConversation(response.data).orchestrator!.binding;
+  }
+
+  const audit = () => readOperatorAuditRecords(operatorAuditPath(env));
+  const calls = (op: string) => state.calls.filter(c => c.request.op === op);
+  return { env, state, ports, route, post, display, audit, calls };
+}
+
+test('native admission rejects browser headers, forged scope, malformed actions and oversized bodies before any grant', async () => {
+  const { post, state, env } = fixture();
+  expect((await post('read', openRead, { origin: 'http://127.0.0.1' })).status).toBe(403);
+  expect((await post('read', openRead, { 'sec-fetch-site': 'same-origin' })).status).toBe(403);
+  expect((await post('read', openRead, { [OPERATOR_WRITE_TOKEN_HEADER]: 'wrong' })).status).toBe(403);
+  expect((await post('read?grant=1', openRead)).status).toBe(400);
+  expect((await post('read', selected)).status).toBe(400);
+  expect((await post('read', { ...selected, mode: 'renew' })).status).toBe(400);
+  expect((await post('close', openRead)).status).toBe(400);
+  expect((await post('read', refreshRead)).status).toBe(403);
+  expect((await post('read', { ...openRead, repository_id: '92341' })).status).toBe(400);
+  expect((await post('read', { ...openRead, role: 'orchestrator', key, path: '/fake' })).status).toBe(400);
+  expect((await post('read', { x: 'a'.repeat(OPERATOR_WRITE_BODY_MAX_BYTES) })).status).toBe(413);
+  const fields = { ...selected, request_id: randomUUID(), binding: 'binding_' + '1'.repeat(64) };
+  expect((await post('focus', { ...fields, terminal: 't5' })).status).toBe(400);
+  expect((await post('focus', { ...fields, request_id: 'bad' })).status).toBe(400);
+  for (const body of ['  ', 'a\0b', '🐝'.repeat(1025)]) expect((await post('feedback', { ...fields, body })).status).toBe(400);
+  expect((await post('feedback', { ...fields, body: 'message' })).status).toBe(403);
+  env[SEAT_ENV] = 'worker';
+  expect((await post('read', openRead)).status).toBe(403);
+  expect(state.keyReads).toBe(0);
+  expect(state.calls).toEqual([]);
+});
+
+test('the authenticated read projects only the pinned log and visible pane and holds one private grant', async () => {
+  const { post, state, env, calls } = fixture();
+  state.targets = [worker, target];
+  const reply = await post('read', openRead);
+  const page = decodeOperatorConversation(reply.data);
+  expect(page.repository_id).toBe(repo);
+  expect(page.orchestrator?.availability).toEqual({ state: 'available', source: 'log' });
+  expect(page.workers[0]).toMatchObject({ issue: 4358, host: 'agy', availability: { state: 'available', source: 'pane' } });
+  expect(reply.content).toContain('visible update');
+  expect(reply.content).toContain('worker update');
+  for (const raw of [env.HOME!, 'hidden system row', 'hidden tool row', 'private reasoning', key, supervisor,
+    'native-session', 'current-session', 't7k']) {
+    expect(reply.content).not.toContain(raw);
+  }
+  expect((await post('read', refreshRead)).data.orchestrator.binding).toBe(page.orchestrator!.binding);
+  expect(calls('grant_conversation')).toEqual([{ key: supervisor, request: { op: 'grant_conversation', operator_repository_id: repo } }]);
+  expect(calls('conversation_roster').every(call => call.key === key)).toBe(true);
+  expect((await post('close')).data).toEqual({ status: 'closed' });
+  expect((await post('read', refreshRead)).status).toBe(403);
+  expect(state.keyReads).toBe(1);
+  expect(calls('revoke_conversation')).toEqual([{ key, request: { op: 'revoke_conversation' } }]);
+});
+
+test('four parallel sessions share a live proof and get a separate post-read proof on each refresh', async () => {
+  const { env, state, post, calls, ports } = fixture(4, 1000);
+  const store = new MailboxStore(':memory:');
+  cleanup.push(async () => store.close());
+  const seats = [target, ...(['codex', 'pi', 'antigravity'] as const).map((host, i) => ({
+    ...worker, host, hc_address: 't' + (i + 1), native_session_id: 'native-' + i,
+    seat: { ...worker.seat, thread_id: 'issue:' + (i + 1), assignment_id: 'assigned-' + i, session_id: 'session-' + i },
+  }))];
+  for (const { seat, ...pane } of seats) {
+    store.registerAssignment({ ...seat, ...pane, created_at: new Date().toISOString() }, 'digest-' + seat.assignment_id);
+  }
+  const live = seats.map(t => ({ address: t.hc_address!, name: null, state: 'live' as const, agent: t.host }));
+  using list = spyOn(herdr, 'hcListAsync').mockResolvedValue(live);
+  using get = spyOn(herdr, 'hcGetAsync').mockImplementation(async address => {
+    const { seat } = seats.find(t => t.hc_address === address)!;
+    return { ...await ports.terminal(address), labels: {
+      [RH_LABEL.repository]: seat.repository_id, [RH_LABEL.seat]: seat.role, [RH_LABEL.issue]: seat.thread_id.split(':')[1] ?? '',
+    } };
+  });
+  const readTargets = createConversationReader(store, { ...env, PATH: env.HOME });
+  state.roster = () => readTargets(target.seat.repository_id, false, new AbortController().signal);
+  for (let refresh = 1; refresh <= 2; refresh++) {
+    const reply = await post('read', refresh === 1 ? openRead : refreshRead);
+    expect(reply.status).toBe(200);
+    expect(reply.data.workers).toHaveLength(3);
+    expect(decodeOperatorConversation(reply.data).workers.map(t => t.host)).toEqual(['codex', 'pi', 'agy']);
+    expect(state.sessions).toBe(4 * refresh);
+    expect(calls('conversation_roster')).toHaveLength(5 * refresh);
+    expect(calls('grant_conversation')).toHaveLength(1);
+  }
+  const missing = live.pop()!;
+  expect((await post('read', refreshRead)).status).toBe(403);
+  live.push(missing);
+  expect((await post('read', refreshRead)).status).toBe(403);
+  expect(state.sessions).toBe(8);
+  expect(calls('revoke_conversation')).toHaveLength(1);
+  expect(state.keyReads).toBe(1);
+});
+
+test('expiry between polls stops the view until an explicit reconnect', async () => {
+  const { state, display, post, calls } = fixture();
+  state.grantTtlMs = 250;
+  const binding = await display();
+  await Bun.sleep(1_000);
+  expect(calls('revoke_conversation')).toHaveLength(1);
+  const poll = await post('read', refreshRead);
+  expect(poll).toMatchObject({ status: 403, data: { error: { code: 'conversation_access_ended' } } });
+  expect(poll.data).not.toHaveProperty('orchestrator');
+  expect(calls('grant_conversation')).toHaveLength(1);
+  expect(state.sessions).toBe(1);
+  expect((await post('close')).data).toEqual({ status: 'closed' });
+  expect(await display()).not.toBe(binding);
+  expect(calls('grant_conversation')).toHaveLength(2);
+});
+
+test('a stalled session loses the grant at the deadline even when the reader has not returned', async () => {
+  const { ports, post, calls } = fixture(4, 100);
+  const finish = Promise.withResolvers<void>();
+  let aborted = false;
+  const readSession: ConversationPorts['readSession'] = async input => {
+    input.signal!.addEventListener('abort', () => { aborted = true; }, { once: true });
+    await finish.promise;
+    return { source: 'pane', text: 'late' };
+  };
+  Object.assign(ports, { readSession });
+  const reply = await post('read', openRead);
+  finish.resolve();
+  expect(reply.status).not.toBe(200);
+  expect(aborted).toBe(true);
+  expect((await post('read', refreshRead)).status).toBe(403);
+  expect(calls('grant_conversation')).toHaveLength(1);
+  expect(calls('revoke_conversation')).toHaveLength(1);
+});
+
+test('rejects a foreign, ambiguous or out-of-scope roster before any host read', async () => {
+  const { state, post } = fixture();
+  for (const targets of [
+    [{ ...target, seat: { ...target.seat, repository_id: '12345' } }],
+    [{ ...worker, seat: { ...worker.seat, role: 'gatekeeper' as const } }],
+    [target, { ...worker, hc_address: target.hc_address }],
+  ]) {
+    state.targets = targets;
+    expect((await post('read', openRead)).status).toBe(403);
+  }
+  expect(state.sessions).toBe(0);
+});
+
+test('assignment, native session, terminal and registration changes during a read discard the page and revoke the lease', async () => {
+  const { state, ports, post, calls } = fixture();
+  const mutations = [
+    () => { state.targets = [{ ...target, seat: { ...target.seat, assignment_id: 'replacement' } }]; },
+    () => { state.targets = [{ ...target, native_session_id: 'replacement' }]; },
+    () => { state.targets = [{ ...target, hc_address: 't6' }]; },
+    () => { state.registration = null; },
+  ];
+  for (const mutate of mutations) {
+    state.targets = [target];
+    Object.assign(ports, { readSession: async () => { mutate(); return { source: 'pane', text: 'stale content' }; } });
+    const reply = await post('read', openRead);
+    expect(reply.status).toBe(403);
+    expect(reply.content).not.toContain('stale content');
+    expect((await post('read', refreshRead)).status).toBe(403);
+  }
+  expect(state.keyReads).toBe(mutations.length);
+  expect(calls('revoke_conversation')).toHaveLength(mutations.length);
+});
+
+test('a repository switch aborts the old reader and its late response cannot replace the new recipient', async () => {
+  const { ports, post, calls } = fixture();
+  const started = Promise.withResolvers<AbortSignal>();
+  const finish = Promise.withResolvers<void>();
+  const read: ConversationPorts['readSession'] = async input => {
+    started.resolve(input.signal!);
+    await finish.promise;
+    return { source: 'pane', text: 'retired read' };
+  };
+  const original = ports.readSession;
+  Object.assign(ports, { readSession: read });
+  const first = post('read', openRead);
+  const signal = await started.promise;
+  Object.assign(ports, { readSession: original });
+  const second = await post('read', { ...openRead, repository_id: other });
+  expect(signal.aborted).toBe(true);
+  finish.resolve();
+  expect((await first).status).not.toBe(200);
+  expect(second.data.repository_id).toBe(other);
+  expect((await post('read', refreshRead)).status).toBe(403);
+  const next = await post('read', { ...refreshRead, repository_id: other });
+  expect(next.data.orchestrator.binding).toBe(second.data.orchestrator.binding);
+  expect(calls('grant_conversation')).toHaveLength(2);
+  expect(calls('revoke_conversation')).toHaveLength(1);
+});
+
+test('shutdown waits for a late grant and revokes it without using it', async () => {
+  const { ports, post, route, calls } = fixture();
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<MailboxClientResponse>();
+  const original = ports.request;
+  const request: ConversationPorts['request'] = async (...args) => {
+    if (args[2].op !== 'grant_conversation') return original(...args);
+    started.resolve();
+    return finish.promise;
+  };
+  Object.assign(ports, { request });
+  const opening = post('read', openRead);
+  await started.promise;
+  const closing = route.close();
+  finish.resolve(grant());
+  await closing;
+  expect((await opening).status).toBe(403);
+  expect(calls('revoke_conversation')).toHaveLength(1);
+  expect(calls('conversation_roster')).toEqual([]);
+});
+
+test('an expired grant cannot open a roster and a lost grant cannot authorize feedback', async () => {
+  const { ports, post, display, calls } = fixture();
+  const original = ports.request;
+  let expired = true;
+  let denied = false;
+  const request: ConversationPorts['request'] = async (...args) => {
+    if (args[2].op === 'grant_conversation' && expired) return ok({ key, repository_id: '92341', expires_at: Date.now() });
+    if (args[2].op === 'conversation_roster' && denied) return { ok: false, error: 'mail_caller_unbound' };
+    return original(...args);
+  };
+  Object.assign(ports, { request });
+  expect((await post('read', openRead)).status).toBe(403);
+  expect(calls('conversation_roster')).toEqual([]);
+  expired = false;
+  expect((await post('read', refreshRead)).status).toBe(403);
+  const binding = await display();
+  denied = true;
+  expect((await post('read', refreshRead)).status).toBe(403);
+  denied = false;
+  expect((await post('read', refreshRead)).status).toBe(403);
+  expect((await post('feedback', { ...selected, binding, request_id: randomUUID(), body: 'note' })).status).toBe(403);
+  expect(calls('conversation_feedback')).toEqual([]);
+  expect(calls('revoke_conversation')).toHaveLength(2);
+});
+
+test('feedback uses the displayed recipient once and focus uses only its verified live terminal', async () => {
+  const { display, post, state, calls, audit, route } = fixture();
+  const binding = await display();
+  const body = '🐝'.repeat(1024);
+  const request = { ...selected, binding, request_id: randomUUID(), body };
+  expect((await post('feedback', request)).data).toEqual({ status: 'sent' });
+  expect((await post('feedback', request)).data).toEqual({ status: 'sent' });
+  expect((await post('feedback', { ...request, body: 'altered' })).status).toBe(409);
+  expect(calls('conversation_feedback')).toEqual([{ key, request: {
+    op: 'conversation_feedback', body, expected_assignment_id: target.seat.assignment_id,
+    expected_session_id: target.seat.session_id, message_id: expect.any(String),
+  } }]);
+  expect(calls('conversation_feedback')[0]!.request.message_id).not.toBe(request.request_id);
+  expect(state.terminalReads).toBe(0);
+  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).data).toEqual({ status: 'focused' });
+  expect(state.focus).toEqual([['do', 'pane.focus', JSON.stringify({ terminal: 't7k' })]]);
+  const operation = route.writeRoutes[0]!.decode({ ...selected, binding, body }, []);
+  for (const raw of ['🐝', 't7k', target.seat.session_id, target.seat.assignment_id, key]) {
+    expect(JSON.stringify([operation.input, audit()])).not.toContain(raw);
+  }
+});
+
+test('a relaunch refusal records a definite failure and never resubmits the request', async () => {
+  const { ports, display, post, audit } = fixture();
+  const binding = await display();
+  const original = ports.request;
+  let submissions = 0;
+  const request: ConversationPorts['request'] = async (...args) => {
+    if (args[2].op !== 'conversation_feedback') return original(...args);
+    submissions++;
+    return { ok: false, error: 'mail_recipient_relaunching' };
+  };
+  Object.assign(ports, { request });
+  const fields = { ...selected, binding, request_id: randomUUID(), body: 'Keep this draft' };
+  const refusal = await post('feedback', fields);
+  expect(refusal).toMatchObject({ status: 409, data: { error: { code: 'mail_recipient_relaunching' } } });
+  expect(await post('feedback', fields)).toEqual(refusal);
+  expect((await post('feedback', { ...fields, body: 'different' })).data.error.code).toBe('request_mismatch');
+  expect(submissions).toBe(1);
+  expect(audit().map(record => record.phase)).toEqual(['intent', 'result']);
+  expect(JSON.stringify(audit())).not.toContain(fields.body);
+});
+
+test('no retry or private error after an uncertain mailbox submission', async () => {
+  const { ports, display, post, audit } = fixture();
+  const binding = await display();
+  const original = ports.request;
+  let submitted = 0;
+  const request: ConversationPorts['request'] = async (...args) => {
+    if (args[2].op !== 'conversation_feedback') return original(...args);
+    submitted++;
+    return { ok: false, error: 'private-body t7k' };
+  };
+  Object.assign(ports, { request });
+  const fields = { ...selected, binding, request_id: randomUUID(), body: 'private-body' };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const reply = await post('feedback', fields);
+    expect(reply.data.error.code).toBe('reconcile_required');
+    expect(reply.content).not.toContain('private-body');
+    expect(reply.content).not.toContain('t7k');
+  }
+  expect(submitted).toBe(1);
+  expect(audit().map(record => record.phase)).toEqual(['intent']);
+});
+
+test('stale feedback and focus never buy a fresh grant or follow a replaced orchestrator', async () => {
+  const { post, display, state, calls } = fixture();
+  const binding = await display();
+  const focus = { ...selected, binding, request_id: randomUUID() };
+  expect((await post('focus', { ...focus, repository_id: other })).status).toBe(403);
+  state.targets = [{ ...target, seat: { ...target.seat, session_id: 'next' } }];
+  expect((await post('feedback', { ...focus, body: 'feedback' })).status).toBe(403);
+  expect((await post('focus', focus)).status).toBe(403);
+  expect((await post('read', refreshRead)).status).toBe(403);
+  expect(calls('grant_conversation')).toHaveLength(1);
+  expect(calls('conversation_feedback')).toEqual([]);
+  expect(state.focus).toEqual([]);
+});
+
+test('focus refuses a relabeled terminal and a binding from a closed view', async () => {
+  const { ports, display, post, state } = fixture();
+  const old = await display();
+  await post('close');
+  const binding = await display();
+  expect(binding).not.toBe(old);
+  expect((await post('focus', { ...selected, binding: old, request_id: randomUUID() })).status).toBe(403);
+  const original = ports.terminal;
+  const terminal: ConversationPorts['terminal'] = async (...args) => ({
+    ...await original(...args), labels: { [RH_LABEL.seat]: 'worker', [RH_LABEL.repository]: '92341' },
+  });
+  Object.assign(ports, { terminal });
+  expect((await post('focus', { ...selected, binding, request_id: randomUUID() })).status).toBe(403);
+  expect(state.terminalReads).toBe(1);
+  expect(state.focus).toEqual([]);
+});

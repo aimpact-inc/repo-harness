@@ -1,0 +1,589 @@
+import { describe, expect, open, test } from "nsh/test";
+import {
+  decodeOperatorConversation,
+  type ConversationMessageV1,
+  type ConversationThreadV1,
+  type OperatorConversationV1,
+} from "@rh/core/operator/conversation";
+import type { BoardSeatsV1 } from "@rh/core/board/board-snapshot/parents";
+import { translate } from "../../i18n";
+import type { FixtureReply } from "./Conversation.fixture";
+
+const FIRST = "repo_0123456789abcdef";
+const SECOND = "repo_fedcba9876543210";
+const REPOSITORIES = [
+  { repository_id: FIRST, display_name: "repo-harness", access_mode: "read_write" },
+  { repository_id: SECOND, display_name: "repo-harness-page", access_mode: "read_write" },
+] as const;
+const API = "http://127.0.0.1:43210/api/v1/repositories";
+const CONVERSATION_ROUTE = "/api/v1/conversation/";
+const SEATS: BoardSeatsV1 = {
+  protocol: 1,
+  kind: "repo-harness.board-seats",
+  observed_at: "2026-12-21T00:00:00.000Z",
+  repository_id: "123456",
+  seats: [{
+    address: "t1", name: null, agent: "claude-code", state: "live", status: "waiting", status_kind: "waiting",
+    status_msg: null, status_ms: 1_000, turn: 1, where: null, branch: null,
+    seat_status: "observed", seat: "orchestrator", issue: null, pr: null, parent: null,
+  }],
+};
+const binding = (digit: string) => `binding_${digit.repeat(64)}`;
+const threadId = (digit: string) => `thread_${digit.repeat(32)}`;
+const en = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate("en", key, values);
+
+const text = (id: string, body: string, role: ConversationMessageV1["role"] = "assistant"): ConversationMessageV1 => ({
+  id,
+  role,
+  parts: [{ kind: "text", text: body, truncated: false }],
+});
+
+const thread = (digit: string, changes: Partial<ConversationThreadV1> = {}): ConversationThreadV1 => ({
+  thread_id: threadId(digit),
+  binding: binding(digit),
+  issue: null,
+  host: "claude",
+  availability: { state: "available", source: "log" },
+  messages: [],
+  omitted_messages: 0,
+  activity: [],
+  plan: null,
+  ...changes,
+});
+
+const page = (repository_id: string, changes: Partial<OperatorConversationV1> = {}): OperatorConversationV1 =>
+  decodeOperatorConversation({
+    protocol: 1,
+    kind: "operator_conversation",
+    repository_id,
+    orchestrator: thread("a", { messages: [text("m1", "Plan the next wave.")] }),
+    workers: [],
+    ...changes,
+  });
+
+const ok = (value: unknown): FixtureReply => ({ status: 200, body: JSON.stringify(value) });
+const refuse = (status: number, code: string, message = "Refused for a test."): FixtureReply => ({
+  status,
+  body: JSON.stringify({ error: { code, message, next_action: "Try later." } }),
+});
+
+async function openConsole(
+  routes: Partial<Record<"read" | "feedback" | "focus" | "close", (body: Record<string, string>) => FixtureReply>>,
+  height = 900,
+) {
+  const calls: { readonly route: string; readonly body: Record<string, string> }[] = [];
+  const registry: { rows: readonly (typeof REPOSITORIES)[number][]; reads: number } = { rows: REPOSITORIES, reads: 0 };
+  const app = await open("./Conversation.fixture.tsx", {
+    platform: "macos",
+    width: 920,
+    height,
+    colorScheme: "light",
+    clock: { time: Date.UTC(2026, 11, 21) },
+    network: {
+      [API]: () => {
+        registry.reads += 1;
+        return { body: { protocol: 1, kind: "operator_repositories", repositories: registry.rows, stale_registrations: 0 } };
+      },
+      [`${API}/*/board/seats`]: { body: SEATS },
+    },
+    modules: {
+      "repo-harness-native": {
+        "OperatorHost.randomUuid": "00000000-0000-4000-8000-000000000001",
+        "OperatorHost.postWrite": (path: string, raw: string) => {
+          if (!path.startsWith(CONVERSATION_ROUTE)) return refuse(503, "unavailable");
+          const route = path.slice(CONVERSATION_ROUTE.length);
+          const body = JSON.parse(raw) as Record<string, string>;
+          calls.push({ route, body });
+          const answer = routes[route as keyof typeof routes];
+          return answer === undefined ? ok({ status: "closed" }) : answer(body);
+        },
+      },
+    },
+  });
+  /** Reads the registry again through the title bar, as the user does. */
+  const refreshRegistry = async (rows = registry.rows) => {
+    const reads = registry.reads;
+    registry.rows = rows;
+    await app.press("id:header-refresh");
+    await app.waitUntil(() => registry.reads > reads);
+  };
+  const chooseRepository = async (id: string) => {
+    await app.press("id:header-repo-switcher");
+    await app.waitFor(`id:repo-option-${id}`);
+    await app.press(`id:repo-option-${id}`);
+    await app.waitFor(`id:repo-option-${id}`, { state: "gone" });
+  };
+  const openLink = (fragment: string) => app.openWithUrl(`repo-harness://console/#${fragment}`);
+  await refreshRegistry();
+  await app.waitUntil(() => !app.texts().includes(en("repository.select")));
+  const bodies = (route: string) => calls.filter((call) => call.route === route).map((call) => call.body);
+  return { app, clock: app.clock!, calls, bodies, refreshRegistry, chooseRepository, openLink };
+}
+
+async function openConversation(routes: Parameters<typeof openConsole>[0]) {
+  const opened = await openConsole(routes);
+  await opened.app.press("id:nav-item-chat");
+  return opened;
+}
+
+describe("Repository conversation", () => {
+  test("shows the orchestrator beside the chosen worker and renders only recorded content", async () => {
+    const { app, bodies } = await openConversation({
+      read: () =>
+        ok(
+          page(FIRST, {
+            orchestrator: thread("a", {
+              omitted_messages: 7,
+              messages: [
+                text("m1", "Ship the panes", "user"),
+                {
+                  id: "m2",
+                  role: "assistant",
+                  parts: [
+                    { kind: "thinking", status: "recorded" },
+                    { kind: "tool_call", name: "Bash", summary: "run" },
+                    { kind: "omitted", reason: "sensitive" },
+                    { kind: "image_placeholder", reason: "remote" },
+                    {
+                      kind: "code_change",
+                      tool: "Edit",
+                      file: "BoardPage.tsx",
+                      diff: "-old line\n+new line",
+                      additions: 1,
+                      deletions: 1,
+                      truncated: false,
+                    },
+                  ],
+                },
+              ],
+              activity: [{ message_id: "m2", tool: "Edit", summary: "edit", file: "BoardPage.tsx" }],
+              plan: {
+                message_id: "m2",
+                steps: [
+                  { text: "Read the contract", status: "completed" },
+                  { text: "Build the panes", status: "in_progress" },
+                ],
+                omitted_steps: 0,
+              },
+            }),
+            workers: [
+              thread("b", { issue: 501, host: "codex", messages: [text("m1", "First worker reply")] }),
+              thread("c", {
+                issue: 502,
+                host: "pi",
+                availability: { state: "available", source: "pane" },
+                messages: [text("m0", "pane output", "terminal")],
+              }),
+              thread("d", { host: "agy", availability: { state: "unavailable", reason: "session_unbound" } }),
+            ],
+          }),
+        ),
+    });
+    await app.waitFor("text:Ship the panes");
+    expect(bodies("read")[0]).toEqual({ repository_id: FIRST, mode: "open" });
+
+    const shown = app.texts().join("\n");
+    for (const expected of [
+      en("conversation.omitted", { count: 7 }),
+      en("conversation.thinking"),
+      "Bash",
+      en("conversation.hidden.sensitive"),
+      en("conversation.image.remote"),
+      "new line",
+      en("conversation.plan", { done: 1, total: 2 }),
+      "Build the panes",
+      "First worker reply",
+    ]) {
+      expect(shown).toContain(expected);
+    }
+
+    const panes = [app.layout("id:conversation-orchestrator"), app.layout("id:conversation-workers")];
+    expect(panes[0]!.x + panes[0]!.width).toBeLessThanOrEqual(panes[1]!.x + 1);
+    expect(panes[1]!.x + panes[1]!.width).toBeLessThanOrEqual(920);
+
+    await app.press(`id:conversation-worker-${threadId("c")}`);
+    expect(app.texts()).toContain("pane output");
+    expect(app.texts()).toContain(en("conversation.source.pane"));
+    expect(app.texts().join("\n")).not.toContain("First worker reply");
+    await app.press(`id:conversation-worker-${threadId("d")}`);
+    expect(app.texts()).toContain(en("conversation.unavailable.session_unbound"));
+  });
+
+  test("sends one message for a double press and clears it only after the mailbox accepts it", async () => {
+    const { app, clock, bodies } = await openConversation({
+      read: () => ok(page(FIRST)),
+      feedback: () => ({ ...ok({ status: "sent" }), delayMs: 4_000 }),
+    });
+    await app.waitFor("text:Plan the next wave.");
+    expect(app.enabled("id:conversation-send")).toBe(false);
+    await app.type("id:conversation-input", "Check the small window too.");
+    await app.press("id:conversation-send");
+    expect(app.enabled("id:conversation-send")).toBe(false);
+    await expect(app.press("id:conversation-send")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+    await clock.runFor(3_000);
+    expect(app.value("id:conversation-input")).toBe("Check the small window too.");
+    expect(app.shows("id:conversation-sent")).toBe(false);
+    expect(bodies("feedback")).toEqual([
+      {
+        repository_id: FIRST,
+        binding: binding("a"),
+        request_id: "00000000-0000-4000-8000-000000000001",
+        body: "Check the small window too.",
+      },
+    ]);
+    await app.waitFor("id:conversation-sent");
+    expect(app.value("id:conversation-input")).toBe("");
+    expect(bodies("feedback")).toHaveLength(1);
+  });
+
+  test("keeps a refused draft, and never sends a message with an unknown result again", async () => {
+    const answers = [refuse(409, "conversation_binding_stale"), refuse(502, "write_request_failed")];
+    const { app, clock, bodies } = await openConversation({
+      read: () => ok(page(FIRST)),
+      feedback: () => answers.shift() ?? ok({ status: "sent" }),
+    });
+    await app.waitFor("text:Plan the next wave.");
+    await app.type("id:conversation-input", "One message");
+    await app.press("id:conversation-send");
+    await app.waitFor("id:conversation-send-refused");
+    expect(app.texts()).not.toContain("Plan the next wave.");
+    expect(app.value("id:conversation-input")).toBe("One message");
+    await app.waitFor("text:Plan the next wave.");
+
+    await app.press("id:conversation-send");
+    await app.waitFor("id:conversation-send-unknown");
+    expect(app.enabled("id:conversation-send")).toBe(false);
+    await app.press("id:nav-item-board");
+    expect(app.shows("id:conversation-view")).toBe(false);
+    await app.press("id:nav-item-chat");
+    await clock.runFor(5_000);
+    expect(app.shows("id:conversation-send-unknown")).toBe(true);
+    expect(app.enabled("id:conversation-send")).toBe(false);
+    expect(bodies("feedback")).toHaveLength(2);
+
+    await app.press("id:conversation-send-clear");
+    expect(app.value("id:conversation-input")).toBe("");
+    expect(bodies("feedback")).toHaveLength(2);
+  });
+
+  test("keeps feedback unsent after a relaunch refusal while the view refreshes", async () => {
+    const { app, clock, bodies } = await openConversation({
+      read: () => ok(page(FIRST)),
+      feedback: () => refuse(409, "mail_recipient_relaunching"),
+    });
+    await app.waitFor("text:Plan the next wave.");
+    await app.type("id:conversation-input", "Keep this draft");
+    await app.press("id:conversation-send");
+    await app.waitFor("id:conversation-send-refused");
+    await clock.runFor(5_000);
+    expect(app.value("id:conversation-input")).toBe("Keep this draft");
+    expect(app.enabled("id:conversation-send")).toBe(true);
+    expect(bodies("feedback")).toHaveLength(1);
+    expect(bodies("read").length).toBeGreaterThan(1);
+    expect(bodies("read").slice(1).every((body) => body.mode === "refresh")).toBe(true);
+  });
+
+  test("holds a draft when the orchestrator session changes until the user keeps it", async () => {
+    let session = "a";
+    const { app, bodies } = await openConversation({
+      read: () =>
+        ok(
+          page(FIRST, {
+            orchestrator: thread("a", { binding: binding(session), messages: [text("m1", `Session ${session}`)] }),
+          }),
+        ),
+      feedback: () => ok({ status: "sent" }),
+    });
+    await app.waitFor("text:Session a");
+    await app.type("id:conversation-input", "For the first session");
+    session = "e";
+    await app.waitFor("id:conversation-draft-moved");
+    expect(app.texts()).not.toContain("Session a");
+    expect(app.enabled("id:conversation-send")).toBe(false);
+
+    await app.press("id:conversation-draft-keep");
+    await app.press("id:conversation-send");
+    await app.waitFor("id:conversation-sent");
+    expect(bodies("feedback").map((body) => body.binding)).toEqual([binding("e")]);
+  });
+
+  test("drops a late answer of the earlier repository and ends its lease once", async () => {
+    const { app, clock, calls, bodies, refreshRegistry, chooseRepository } = await openConversation({
+      read: ({ repository_id }) =>
+        repository_id === FIRST
+          ? { ...ok(page(FIRST)), delayMs: 6_000 }
+          : ok(page(SECOND, { orchestrator: thread("f", { messages: [text("m1", "Second repository")] }) })),
+    });
+    expect(bodies("read")).toEqual([{ repository_id: FIRST, mode: "open" }]);
+    await refreshRegistry();
+    await chooseRepository(SECOND);
+    await app.waitFor("text:Second repository");
+    expect(bodies("read")[1]).toEqual({ repository_id: SECOND, mode: "open" });
+    expect(app.texts()).toContain("repo-harness-page");
+    // The close waits for the read that can still open a lease.
+    await clock.runFor(2_000);
+    expect(bodies("close")).toEqual([]);
+    await app.waitUntil(() => bodies("close").length > 0);
+    expect(app.texts()).toContain("Second repository");
+    expect(app.texts()).not.toContain("Plan the next wave.");
+    await clock.runFor(2_000);
+    expect(app.texts()).toContain("Second repository");
+    expect(app.texts()).not.toContain("Plan the next wave.");
+    expect(bodies("close")).toEqual([{ repository_id: FIRST }]);
+    expect(calls.filter((call) => call.route === "read" && call.body.repository_id === FIRST)).toHaveLength(1);
+
+    await app.press("id:nav-item-board");
+    expect(app.shows("id:conversation-view")).toBe(false);
+    await app.waitUntil(() => bodies("close").length === 2);
+    expect(bodies("close")).toEqual([{ repository_id: FIRST }, { repository_id: SECOND }]);
+    const reads = bodies("read").length;
+    await clock.runFor(5_000);
+    expect(bodies("read")).toHaveLength(reads);
+  });
+
+  test("closes when a refresh replaces the removed repository, and opens the next one only on request", async () => {
+    let delayMs: number | undefined;
+    const { app, clock, calls, bodies, refreshRegistry } = await openConversation({
+      read: ({ repository_id }) => ({ ...ok(page(repository_id!)), delayMs }),
+    });
+    await app.waitFor("text:Plan the next wave.");
+    delayMs = 4_000;
+    const before = bodies("read").length;
+    await app.waitUntil(() => bodies("read").length > before);
+
+    // The registry goes from the first repository to the second one. No selection is empty between them.
+    await refreshRegistry([REPOSITORIES[1]]);
+    await app.waitFor("id:conversation-connect-panel");
+    expect(app.texts()).toContain(en("conversation.connect.title", { repository: "repo-harness-page" }));
+    expect(app.shows("id:conversation-view")).toBe(false);
+    const reads = bodies("read").length;
+    await clock.runFor(10_000);
+    expect(app.shows("id:conversation-connect-panel")).toBe(true);
+    expect(app.texts()).not.toContain("Plan the next wave.");
+    expect(bodies("read")).toHaveLength(reads);
+    expect(bodies("read").every((body) => body.repository_id === FIRST)).toBe(true);
+    expect(bodies("close")).toEqual([{ repository_id: FIRST }]);
+
+    delayMs = undefined;
+    await app.press("id:conversation-connect");
+    await app.waitFor("text:Plan the next wave.");
+    expect(calls.filter((call) => call.body.repository_id === SECOND)[0]).toEqual({
+      route: "read",
+      body: { repository_id: SECOND, mode: "open" },
+    });
+
+    await refreshRegistry([]);
+    await app.waitFor("id:conversation-no-repository");
+    await app.waitUntil(() => bodies("close").length === 2);
+    const closed = bodies("read").length;
+    await refreshRegistry(REPOSITORIES);
+    await app.waitFor("id:conversation-connect-panel");
+    await clock.runFor(5_000);
+    expect(bodies("read")).toHaveLength(closed);
+  });
+
+  test("a link, a switch on another page and a host restart ask for no access", async () => {
+    const { app, clock, calls, bodies, chooseRepository, openLink } = await openConsole({
+      read: ({ repository_id }) => ok(page(repository_id!)),
+    });
+    await openLink("chat");
+    await app.waitFor("id:conversation-connect-panel");
+    await clock.runFor(5_000);
+    expect(calls).toEqual([]);
+
+    // The title bar switch on this page is the user's own choice of a conversation.
+    await chooseRepository(SECOND);
+    await app.waitFor("text:Plan the next wave.");
+    expect(bodies("read")[0]).toEqual({ repository_id: SECOND, mode: "open" });
+
+    await openLink("docs");
+    await app.waitUntil(() => bodies("close").length === 1);
+    await chooseRepository(FIRST);
+    await openLink("chat");
+    await app.waitFor("id:conversation-connect-panel");
+    await clock.runFor(5_000);
+    expect(bodies("read").every((body) => body.repository_id === SECOND)).toBe(true);
+
+    await app.press("id:conversation-connect");
+    await app.waitFor("text:Plan the next wave.");
+    await app.press("id:host-stop");
+    await app.waitUntil(() => bodies("close").length === 2);
+    const reads = bodies("read").length;
+    await app.press("id:host-ready");
+    await app.waitFor("id:conversation-connect-panel");
+    await clock.runFor(5_000);
+    expect(bodies("read")).toHaveLength(reads);
+  });
+
+  test("opens Pages from the right pane only on a press, and the lease ends once", async () => {
+    let granted = true;
+    const { app, clock, bodies } = await openConversation({
+      read: () => (granted ? ok(page(FIRST)) : refuse(403, "conversation_access_ended")),
+    });
+    await app.waitFor("text:Plan the next wave.");
+    expect(app.shows("id:pages-page")).toBe(false);
+    await app.press("id:conversation-workers >> id:conversation-open-pages");
+    expect(app.shows("id:pages-page")).toBe(true);
+    expect(app.shows("id:conversation-view")).toBe(false);
+    await app.waitUntil(() => bodies("close").length > 0);
+    const reads = bodies("read").length;
+    await clock.runFor(5_000);
+    expect(bodies("read")).toHaveLength(reads);
+    expect(bodies("close")).toEqual([{ repository_id: FIRST }]);
+
+    // Pages needs no conversation grant, so its entry stays when the access ends.
+    granted = false;
+    await app.press("id:nav-item-chat");
+    await app.waitFor("id:conversation-problem-ended");
+    await app.press("id:conversation-workers >> id:conversation-open-pages");
+    expect(app.shows("id:pages-page")).toBe(true);
+  });
+
+  test("clears the content and stops when the grant ends, and reads again only on request", async () => {
+    let granted = true;
+    const { app, clock, bodies, calls } = await openConversation({
+      read: () => (granted ? ok(page(FIRST)) : refuse(403, "conversation_access_ended")),
+    });
+    await app.waitFor("text:Plan the next wave.");
+    granted = false;
+    await app.waitFor("id:conversation-problem-ended");
+    expect(app.texts()).not.toContain("Plan the next wave.");
+    expect(app.enabled("id:conversation-open-pane")).toBe(false);
+    expect(bodies("read").at(-1)).toEqual({ repository_id: FIRST, mode: "refresh" });
+    const reads = bodies("read").length;
+    await clock.runFor(10_000);
+    expect(bodies("read")).toHaveLength(reads);
+
+    granted = true;
+    await app.press("id:conversation-reconnect");
+    await app.waitFor("text:Plan the next wave.");
+    expect(bodies("close")).toEqual([{ repository_id: FIRST }]);
+    expect(calls.slice(-2)).toEqual([
+      { route: "close", body: { repository_id: FIRST } },
+      { route: "read", body: { repository_id: FIRST, mode: "open" } },
+    ]);
+  });
+
+  test("ends the page when an action finds that the grant is gone", async () => {
+    const { app, clock, bodies } = await openConversation({
+      read: () => ok(page(FIRST)),
+      feedback: () => refuse(403, "conversation_access_ended"),
+    });
+    await app.waitFor("text:Plan the next wave.");
+    await app.type("id:conversation-input", "Too late");
+    await app.press("id:conversation-send");
+    await app.waitFor("id:conversation-problem-ended");
+    expect(app.texts()).not.toContain("Plan the next wave.");
+    expect(app.value("id:conversation-input")).toBe("Too late");
+    const reads = bodies("read").length;
+    await clock.runFor(10_000);
+    expect(bodies("read")).toHaveLength(reads);
+    expect(bodies("feedback")).toHaveLength(1);
+  });
+
+  test("a late feedback refusal cannot replace the ended view or restart reads", async () => {
+    let ended = false;
+    const { app, clock, bodies } = await openConversation({
+      read: () => (ended ? refuse(403, "conversation_access_ended") : ok(page(FIRST))),
+      feedback: () => ({ ...refuse(409, "mail_recipient_relaunching"), delayMs: 4_000 }),
+    });
+    await app.waitFor("text:Plan the next wave.");
+    await app.type("id:conversation-input", "Still unsent");
+    await app.press("id:conversation-send");
+    ended = true;
+    await app.waitFor("id:conversation-problem-ended");
+    const reads = bodies("read").length;
+    await clock.runFor(5_000);
+    expect(app.shows("id:conversation-send-refused")).toBe(true);
+    expect(app.shows("id:conversation-reconnect")).toBe(true);
+    expect(app.value("id:conversation-input")).toBe("Still unsent");
+    expect(bodies("feedback")).toHaveLength(1);
+    expect(bodies("read")).toHaveLength(reads);
+  });
+
+  test("takes the page away on every failed answer and keeps the draft unsent", async () => {
+    let answer = ok(page(FIRST));
+    const { app, clock, bodies } = await openConversation({ read: () => answer });
+    await app.waitFor("text:Plan the next wave.");
+    await app.type("id:conversation-input", "Wait for the service");
+    expect(app.enabled("id:conversation-send")).toBe(true);
+
+    for (const [problem, failed] of [
+      ["unreachable", refuse(502, "write_request_failed")],
+      ["unreadable", ok({ ...page(FIRST), extra: true })],
+      ["refused", refuse(503, "conversation_unavailable")],
+    ] as const) {
+      answer = failed;
+      await app.waitFor(`id:conversation-problem-${problem}`);
+      expect(app.texts()).not.toContain("Plan the next wave.");
+      expect(app.enabled("id:conversation-send")).toBe(false);
+      expect(app.enabled("id:conversation-open-pane")).toBe(false);
+      expect(app.value("id:conversation-input")).toBe("Wait for the service");
+      answer = ok(page(FIRST));
+      await app.waitFor("text:Plan the next wave.");
+    }
+    expect(app.enabled("id:conversation-send")).toBe(true);
+
+    // A read that still runs has not failed: the page stays, but nothing can be sent.
+    answer = { ...refuse(502, "write_request_failed"), delayMs: 9_000 };
+    await clock.runFor(8_000);
+    expect(app.shows("id:conversation-stale")).toBe(true);
+    expect(app.texts()).toContain("Plan the next wave.");
+    expect(app.enabled("id:conversation-send")).toBe(false);
+    expect(app.enabled("id:conversation-open-pane")).toBe(false);
+    await expect(app.press("id:conversation-send")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+    await expect(app.press("id:conversation-open-pane")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
+    await app.waitFor("id:conversation-problem-unreachable");
+    expect(app.texts()).not.toContain("Plan the next wave.");
+    expect(app.value("id:conversation-input")).toBe("Wait for the service");
+    expect(bodies("feedback")).toEqual([]);
+    expect(bodies("focus")).toEqual([]);
+  });
+
+  test("asks for the recipient of a draft that was started while no orchestrator showed", async () => {
+    let online = false;
+    const { app, bodies } = await openConversation({
+      read: () => (online ? ok(page(FIRST)) : refuse(502, "write_request_failed")),
+      feedback: () => ok({ status: "sent" }),
+    });
+    await app.waitFor("id:conversation-problem-unreachable");
+    await app.type("id:conversation-input", "Started without a page");
+    online = true;
+    await app.waitFor("id:conversation-draft-moved");
+    expect(app.enabled("id:conversation-send")).toBe(false);
+    expect(bodies("read").at(-1)).toEqual({ repository_id: FIRST, mode: "refresh" });
+    await app.press("id:conversation-draft-keep");
+    expect(bodies("feedback")).toEqual([]);
+    await app.press("id:conversation-send");
+    await app.waitFor("id:conversation-sent");
+    expect(bodies("feedback").map((body) => body.binding)).toEqual([binding("a")]);
+  });
+
+  test("opens a room's repository while another one is selected, and focuses that orchestrator's Herdr pane", async () => {
+    const { app, bodies, openLink } = await openConsole(
+      { read: ({ repository_id }) => ok(page(repository_id!)), focus: () => ok({ status: "focused" }) },
+      1_600,
+    );
+    // The overview lists every repository, so only the title bar tells which one is selected.
+    expect(app.shows("id:header-repo-switcher >> text:repo-harness")).toBe(true);
+    await openLink(`board/office/${SECOND}`);
+    await app.waitFor("id:office-hit-orchestrator");
+    await app.press("id:office-hit-orchestrator");
+    await app.press("id:office-open-conversation");
+    await app.waitFor("text:Plan the next wave.");
+    expect(app.shows("id:header-repo-switcher >> text:repo-harness-page")).toBe(true);
+    expect(bodies("read")[0]).toEqual({ repository_id: SECOND, mode: "open" });
+    await app.press("id:conversation-open-pane");
+    await app.waitFor(`text:${en("conversation.pane.done")}`);
+    expect(bodies("focus")).toEqual([
+      { repository_id: SECOND, binding: binding("a"), request_id: "00000000-0000-4000-8000-000000000001" },
+    ]);
+    expect(bodies("feedback")).toEqual([]);
+    expect(bodies("read").every((body) => body.repository_id === SECOND)).toBe(true);
+
+    await openLink("board/office/repo_aaaaaaaaaaaaaaaa");
+    await app.waitFor("id:office-hit-orchestrator");
+    await app.press("id:office-hit-orchestrator");
+    expect(app.shows("id:office-open-conversation")).toBe(false);
+  });
+});

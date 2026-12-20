@@ -25,6 +25,12 @@ import {
   type OperatorRouteV1,
 } from '../../src/effects/operator/server';
 import { OPERATOR_HOME_BBS_PATH } from '../../src/effects/operator/bbs-home';
+import {
+  OPERATOR_CONVERSATION_CLOSE_PATH,
+  OPERATOR_CONVERSATION_FEEDBACK_ROUTE,
+  OPERATOR_CONVERSATION_FOCUS_ROUTE,
+  OPERATOR_CONVERSATION_READ_PATH,
+} from '../../src/effects/operator/conversation-route';
 import { OPERATOR_SETTINGS_AGENTS_PATH, OPERATOR_SETTINGS_AGENTS_ROUTE } from '../../src/effects/operator/agents-settings-route';
 import {
   OPERATOR_SETTINGS_SEATS_PATH,
@@ -39,9 +45,8 @@ import { OPERATOR_ENVIRONMENT_CHAT_ABORT_ROUTE, OPERATOR_ENVIRONMENT_CHAT_MESSAG
 import { OPERATOR_ARCHITECTURE_DRIFT_ROUTE, OPERATOR_ARCHITECTURE_REPAIR_VIEW_ROUTE, OPERATOR_ARCHITECTURE_REPAIRS_ROUTE } from '../../src/effects/operator/architecture-steward-route';
 
 /**
- * The inventory claim under test is "zero browser writes". Probing a
- * running server proves how the routes that exist behave, never which routes
- * exist, so the gate is applied to the declared inventory as a value.
+ * Scan the declared inventory independently of the write flag. A native
+ * read on POST needs an explicit exemption from the write list.
  */
 function writeRouteIds(routes: readonly OperatorRouteV1[]): readonly string[] {
   return routes.filter((route) => route.write || !['GET', 'HEAD'].includes(route.method)).map((route) => route.id);
@@ -55,17 +60,17 @@ describe('operator structural write boundary', () => {
   });
   test('declares only the admitted write routes and rejects every mutation verb even when mislabeled read-only', () => {
     const admittedWrites = [
+      'conversation_feedback', 'conversation_focus',
       'environment_chat_messages', 'environment_chat_abort',
       'advisor_seat_messages', 'advisor_boss_commands', 'question_answers', 'settings_report_language_write',
       'repository_documentation_language_write', 'repository_project_profile_write', 'settings_agents_write', 'settings_seats_write',
       'settings_seat_overrides_write', 'settings_seat_overrides_revoke',
       'architecture_repairs',
     ];
-    // The home board is the one read on POST: it carries the native token and changes nothing.
-    const postRoutes = ['home_bbs', ...admittedWrites];
+    const postRoutes = ['home_bbs', 'conversation_read', 'conversation_close', ...admittedWrites];
     expect(writeRouteIds(OPERATOR_ROUTES)).toEqual(postRoutes);
     expect(OPERATOR_ROUTES.filter(route => route.write).map(route => route.id)).toEqual(admittedWrites);
-    expect(admittedWrites).toHaveLength(13);
+    expect(admittedWrites).toHaveLength(15);
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE'] as const) {
       const mutation: OperatorRouteV1 = { id: 'fake_write', method, pattern: '/api/v1/fleet/tasks/anything', write: false };
       expect(writeRouteIds([...OPERATOR_ROUTES, mutation])).toEqual([...postRoutes, 'fake_write']);
@@ -73,16 +78,18 @@ describe('operator structural write boundary', () => {
     expect(writeRouteIds([...OPERATOR_ROUTES, { id: 'get_write', method: 'GET', pattern: '/api/write', write: true }])).toEqual([...postRoutes, 'get_write']);
   });
 
-  test('the dispatcher admits only GET, HEAD and, for a write route, POST', async () => {
+  test('the dispatcher admits only GET, HEAD and POST for native or matched write routes', async () => {
     const source = await Bun.file(new URL('../../src/effects/operator/server.ts', import.meta.url)).text();
     // Scan executable method comparisons as well as the declared inventory.
     // This catches a mutation branch omitted from OPERATOR_ROUTES.
     const methods = [...source.matchAll(/\bmethod\s*(?:!==|===|!=|==)\s*['"]([A-Z]+)['"]/gu)].map(match => match[1]);
     expect(methods.length).toBeGreaterThan(0);
     expect([...new Set(methods)].sort()).toEqual(['GET', 'HEAD', 'POST']);
-    // POST reaches the home board at its exact path, or one branch that admits only a matched write route.
+    expect(source).toMatch(/const write = method === 'POST'/u);
     expect(source.match(/bbsHome\.handle\(/gu)).toHaveLength(1);
     expect(source).toMatch(/if \(pathname === OPERATOR_HOME_BBS_PATH\) \{\n\s+if \(write\) await bbsHome\.handle\(/u);
+    expect(source.match(/conversation\.handle\(/gu)).toHaveLength(1);
+    expect(source).toMatch(/if \(pathname === OPERATOR_CONVERSATION_READ_PATH \|\| pathname === OPERATOR_CONVERSATION_CLOSE_PATH\s+\|\| \(writeMatch && conversation\.writeRoutes\.includes\(writeMatch\.route\)\)\) \{\s+if \(write\) await conversation\.handle\(/u);
     expect(source.match(/handleOperatorWrite\(/gu)).toHaveLength(1);
     expect(source).toMatch(/if \(write\) \{\n\s+if \(writeMatch === null\) \{/u);
   });
@@ -96,6 +103,10 @@ describe('operator structural write boundary', () => {
       'dev_activity',
       'repositories',
       'home_bbs',
+      'conversation_read',
+      'conversation_close',
+      'conversation_feedback',
+      'conversation_focus',
       'setup',
       'environment_chat_messages',
       'environment_chat_abort',
@@ -143,6 +154,16 @@ describe('operator structural write boundary', () => {
     expect(patterns.get('repositories')).toBe(OPERATOR_REPOSITORIES_PATH);
     expect(OPERATOR_ROUTES.find(route => route.id === 'repositories')).toEqual({ id: 'repositories', method: 'GET', pattern: '/api/v1/repositories', write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'home_bbs')).toEqual({ id: 'home_bbs', method: 'POST', pattern: OPERATOR_HOME_BBS_PATH, write: false });
+    expect(OPERATOR_CONVERSATION_READ_PATH).toBe('/api/v1/conversation/read');
+    expect(OPERATOR_CONVERSATION_CLOSE_PATH).toBe('/api/v1/conversation/close');
+    expect(OPERATOR_CONVERSATION_FEEDBACK_ROUTE).toEqual(/^\/api\/v1\/conversation\/feedback$/u);
+    expect(OPERATOR_CONVERSATION_FOCUS_ROUTE).toEqual(/^\/api\/v1\/conversation\/focus$/u);
+    expect(OPERATOR_ROUTES.filter(route => route.id.startsWith('conversation_'))).toEqual([
+      { id: 'conversation_read', method: 'POST', pattern: OPERATOR_CONVERSATION_READ_PATH, write: false },
+      { id: 'conversation_close', method: 'POST', pattern: OPERATOR_CONVERSATION_CLOSE_PATH, write: false },
+      { id: 'conversation_feedback', method: 'POST', pattern: OPERATOR_CONVERSATION_FEEDBACK_ROUTE.source, write: true },
+      { id: 'conversation_focus', method: 'POST', pattern: OPERATOR_CONVERSATION_FOCUS_ROUTE.source, write: true },
+    ]);
     expect(patterns.get('setup')).toBe(OPERATOR_SETUP_PATH);
     expect(OPERATOR_ROUTES.find(route => route.id === 'setup')).toEqual({ id: 'setup', method: 'GET', pattern: '/api/v1/setup', write: false });
     expect(OPERATOR_ROUTES.find(route => route.id === 'environment_chat_messages')).toEqual({ id: 'environment_chat_messages', method: 'POST', pattern: OPERATOR_ENVIRONMENT_CHAT_MESSAGES_ROUTE.source, write: true });

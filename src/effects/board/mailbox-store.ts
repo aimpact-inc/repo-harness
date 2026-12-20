@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite';
 import type { BbsCountsV1 } from '../../core/board/bbs';
 import {
-  MAILBOX_SUPERVISOR_SENDER,
+  isMailboxNonSeatSender,
   nextMailboxActionState,
   type MailboxActionEvent,
   type MailboxActionState,
@@ -307,14 +307,14 @@ function messageFromRow(row: MessageRow): MailboxMessageRecord {
   };
 }
 
-// Redispatch keeps the original sender row. Only a Supervisor notice has no sender assignment.
+// Redispatch keeps the original sender row. Notices and ordinary feedback have no seat assignment.
 const RECIPIENT_FIELDS = `m.seq, m.message_id, m.sender_assignment_id, s.role AS sender_role, s.thread_id AS sender_thread_id,
   m.recipient_repository_id, m.recipient_thread_id, m.recipient_role, m.recipient_assignment_id, m.purpose, m.state, m.created_at`;
 const WITH_SENDER = `FROM messages m LEFT JOIN assignments s ON s.assignment_id = m.sender_assignment_id`;
 const READ_MESSAGE = `SELECT ${RECIPIENT_FIELDS}, m.sender_session_id, m.recipient_session_id, m.body ${WITH_SENDER}`;
 
 function senderAddress(row: InboxMessageRow) {
-  if (row.sender_assignment_id !== MAILBOX_SUPERVISOR_SENDER && row.sender_role === null) {
+  if (!isMailboxNonSeatSender(row.sender_assignment_id) && row.sender_role === null) {
     throw new Error('mail_sender_assignment_missing');
   }
   return { sender_role: row.sender_role, sender_thread_id: row.sender_thread_id };
@@ -533,13 +533,13 @@ export class MailboxStore {
   }
 
   /** Every current assignment at one pane address. No index makes the address unique, so the caller decides on several rows. */
-  listActiveAssignmentsAtAddress(hcAddress: string): readonly MailboxSeatBinding[] {
+  listActiveTargetsAtAddress(hcAddress: string): readonly MailboxAssignmentTarget[] {
     const rows = this.db.query<AssignmentRow, [string]>(
       `SELECT assignment_id, repository_id, thread_id, role, session_id, status, host, native_session_id, hc_address
        FROM assignments
        WHERE hc_address = ? AND status = 'active'`,
     ).all(hcAddress);
-    return rows.map(seatFromAssignment);
+    return rows.map(targetFromRow);
   }
 
   listWorkerThreads(repositoryId: string): readonly MailboxWorkerThread[] {

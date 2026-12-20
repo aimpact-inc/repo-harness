@@ -1,0 +1,339 @@
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import * as reset from '../../src/core/board/seats-dispatch/seat-reset';
+import type { MailboxHost } from '../../src/core/board/mailbox-wake';
+import { projectConversationMessages } from '../../src/core/operator/conversation';
+import { readConversationSession, type ConversationSessionInput } from '../../src/effects/operator/conversation-session';
+import { RH_LABEL } from '../../src/effects/terminal/herdr-labels';
+
+const homes: string[] = [];
+const native = 'native-7';
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+const unavailable = { source: 'unavailable' } as const;
+const pane = { source: 'pane', text: 'visible screen' } as const;
+const recordPath = spyOn(reset, 'seatSessionPath');
+const bin = realpathSync(mkdtempSync(join(tmpdir(), 'conversation-bin-')));
+beforeAll(() => {
+  const executable = join(bin, 'hc');
+  writeFileSync(executable, `#!${process.execPath}
+const fs = require('node:fs');
+const dir = process.env.HOME + '/';
+const args = process.argv.slice(2).join(' ');
+if (args === '--fixture-ready') process.exit(0);
+fs.appendFileSync(dir + 'calls', args + '\\n');
+if (args === 'get --json -- t8') process.stdout.write(fs.readFileSync(dir + 'terminal'));
+else if (args === 'read --json --lines 0 -- t8') {
+  process.stdout.write(fs.readFileSync(dir + 'pane'));
+  if (fs.existsSync(dir + 'changed')) fs.copyFileSync(dir + 'changed', dir + 'terminal');
+} else process.exit(1);
+`, { mode: 0o700 });
+  // The OS can spend longer than the reader's deadline checking a newly written executable.
+  expect(spawnSync(executable, ['--fixture-ready'], { env: { HOME: bin, PATH: bin }, timeout: 10_000 }).status).toBe(0);
+});
+afterAll(() => {
+  recordPath.mockRestore();
+  rmSync(bin, { recursive: true, force: true });
+});
+afterEach(() => {
+  recordPath.mockReset();
+  for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true });
+});
+
+function put(path: string, value: string) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, value);
+}
+
+function jsonl(...rows: unknown[]): string {
+  return rows.map(row => JSON.stringify(row) + '\n').join('');
+}
+
+function fixture(host: MailboxHost, role: 'worker' | 'orchestrator' = 'worker', linked = false) {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'conversation-')));
+  homes.push(home);
+  const repoRoot = join(home, 'primary');
+  const cwd = linked ? join(home, 'linked') : repoRoot;
+  mkdirSync(join(repoRoot, '.git'), { recursive: true });
+  const admin = join(repoRoot, '.git', 'worktrees', 'linked');
+  if (linked) {
+    put(join(cwd, '.git'), 'gitdir: ' + admin + '\n');
+    put(join(admin, 'commondir'), '../..\n');
+    put(join(admin, 'gitdir'), join(cwd, '.git') + '\n');
+  }
+  const runtime = host === 'antigravity' ? 'agy' : host;
+  const worker = role === 'worker';
+  const terminal = {
+    state: 'live', address: 't8', name: worker ? 'rh-w-11-red' : 'rh-orch', turn: 18, cwd, pid: 200,
+    labels: { [RH_LABEL.repository]: '42', [RH_LABEL.seat]: worker && host === 'claude' ? 'worker-opus' : role,
+      ...(worker ? { [RH_LABEL.issue]: '11' } : {}) },
+    status: { state: 'working', app: host === 'claude' ? 'claude-code' : host },
+    foreground: { pid: 201, name: host === 'pi' ? 'node' : runtime, argv: ['/bin/' + runtime], cwd },
+  };
+  const record = join(home, 'seat', 'session.json');
+  recordPath.mockReturnValue(record);
+  const input: ConversationSessionInput = {
+    repoRoot, repositoryId: '42', isCurrent: () => true,
+    env: { HOME: home, PATH: bin },
+    target: { host, native_session_id: native, hc_address: 't8',
+      seat: { repository_id: '42', thread_id: worker ? 'issue:11:red' : 'orchestrator', role,
+        assignment_id: 'assigned-9', session_id: 'session-12' } },
+  };
+  const calls = join(home, 'calls');
+  const get = join(home, 'terminal');
+  put(get, JSON.stringify(terminal));
+  put(join(home, 'pane'), JSON.stringify({ text: pane.text, complete: false, why: 'working' }));
+  const path = {
+    claude: join(home, '.claude/projects', cwd.replace(/[^A-Za-z0-9]/g, '-'), native + '.jsonl'),
+    pi: join(home, '.pi/agent/sessions', '--' + cwd.slice(1).replaceAll('/', '-') + '--', '2026-12-19T12-13-14-000Z_' + native + '.jsonl'),
+    codex: join(home, '.codex/sessions/2026/12/19', 'rollout-2026-12-19T12-13-14-' + native + '.jsonl'),
+    antigravity: join(home, '.gemini/antigravity-cli/brain', native, '.system_generated/logs/transcript.jsonl'),
+  }[host];
+  const session = { host, session_id: native, transcript_path: path, started_at: '2026-12-19T12:13:14.000Z', source: 'startup' };
+  if (!worker) put(record, jsonl(session));
+  return { input, home, cwd, path, admin, get, terminal, record, session,
+    calls: () => existsSync(calls) ? readFileSync(calls, 'utf8') : '' };
+}
+
+function codexLog(cwd: string, id = native) {
+  return jsonl({ type: 'session_meta', payload: { cwd, id } },
+    { type: 'response_item', payload: { type: 'reasoning', summary: [{ type: 'summary_text', text: 'private' }] } },
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', channel: 'analysis', content: 'private' } },
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'visible' }] } });
+}
+
+for (const host of ['claude', 'pi', 'codex', 'antigravity'] as const) {
+  test(`reads only the active ${host} worker in its linked checkout`, async () => {
+    const f = fixture(host, 'worker', true);
+    const content = [{ type: 'thinking', thinking: 'private' }, { type: 'text', text: 'visible' },
+      { type: 'text', hidden: true, text: 'private' }, { type: 'unmapped', data: 'private' }];
+    const cwd = f.cwd;
+    if (host === 'claude') {
+      const user = { type: 'user', sessionId: native, cwd, message: { role: 'user', content: 'private' } };
+      put(f.path, jsonl({ ...user, isMeta: true }, { ...user, isCompactSummary: true }, { ...user, isSidechain: true },
+        { ...user, message: { role: 'user', content: [{ type: 'tool_result', content: 'private' }] } },
+        { type: 'assistant', sessionId: native, cwd, message: { role: 'assistant', content: [...content,
+          { type: 'tool_use', name: 'TodoWrite', input: { todos: [{ content: 'Check work', status: 'in_progress' }] } },
+          { type: 'tool_use', name: 'Edit', input: { file_path: 'src/view.ts', old_string: 'old', new_string: 'new' } },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: png } },
+        ] } }));
+    } else if (host === 'pi') {
+      put(f.path, jsonl({ type: 'session', id: native, cwd },
+        { type: 'message', message: { role: 'toolResult', content: 'private' } },
+        { type: 'message', message: { role: 'assistant', content: [...content,
+          { type: 'toolCall', name: 'read', arguments: { path: 'src/view.ts' } },
+          { type: 'toolCall', name: 'edit', arguments: { path: 'src/view.ts', edits: [{ oldText: 'old', newText: 'new' }] } },
+          { type: 'image', mimeType: 'image/png', data: png },
+        ] } }));
+    } else if (host === 'codex') {
+      const item = (payload: unknown) => ({ type: 'response_item', payload });
+      put(f.path, codexLog(cwd) + jsonl(
+        item({ type: 'message', role: 'user', content: '<environment_context>private</environment_context>' }),
+        item({ type: 'reasoning', content: [{ type: 'reasoning_text', text: 'private' }] }),
+        item({ type: 'function_call', name: 'update_plan', arguments: JSON.stringify({ plan: [{ step: 'Check work', status: 'in_progress' }] }) }),
+        item({ type: 'custom_tool_call', name: 'apply_patch', input: '*** Begin Patch\n*** Update File: src/view.ts\n-old\n+new\n*** End Patch' }),
+        item({ type: 'function_call_output', output: 'private' }),
+        item({ type: 'message', role: 'user', content: [{ type: 'input_image', image_url: 'data:image/png;base64,' + png }] })));
+      const other = f.path.replace(native, 'other-' + native);
+      mkdirSync(other);
+    } else {
+      put(f.path, jsonl({ type: 'USER_INPUT', content: 'compacted' }));
+      put(join(dirname(f.path), 'transcript_full.jsonl'),
+        jsonl({ type: 'PLANNER_RESPONSE', thinking: 'private', content: 'visible', tool_calls: [{ args: 'private' },
+          { name: 'view_file', args: { Path: 'src/view.ts' } }, { name: 'write_file', args: { Path: 'src/view.ts' } }] },
+        { type: 'TOOL_RESULT', content: 'private' }));
+    }
+    const result = await readConversationSession(f.input);
+    expect(f.calls()).toEqual('get --json -- t8\nget --json -- t8\n');
+    expect(result.source).toBe('log');
+    if (result.source !== 'log') throw new Error('missing log');
+    const parts = result.log.entries.flatMap(entry => entry.kind === 'message' ? entry.parts : []);
+    expect(parts.filter(part => part.kind === 'text' || part.kind === 'thinking')).toEqual([
+      { kind: 'thinking', text: '' }, { kind: 'text', text: 'visible' },
+    ]);
+    expect(JSON.stringify(result)).not.toContain('private');
+    const projected = projectConversationMessages(result, [cwd, native]);
+    const plan = host === 'claude' || host === 'codex';
+    const shown = projected.messages.flatMap(message => message.parts);
+    expect(projected.messages.map(message => message.role)).toEqual(host === 'codex'
+      ? ['assistant', 'assistant', 'assistant', 'assistant', 'user'] : ['assistant']);
+    expect(shown).toEqual([
+      { kind: 'thinking', status: 'recorded' }, { kind: 'text', text: 'visible', truncated: false },
+      expect.objectContaining({ kind: 'tool_call', summary: plan ? 'plan' : 'read' }),
+      expect.objectContaining({ kind: 'code_change', file: 'view.ts', diff: host === 'antigravity' ? null : '-old\n+new' }),
+      ...(host === 'antigravity' ? [] : [{ kind: 'image', media_type: 'image/png', data: png }]),
+    ]);
+    expect(projected.activity.map(activity => activity.summary)).toEqual([plan ? 'plan' : 'read', 'edit']);
+    expect(projected.plan?.steps ?? null).toEqual(plan ? [{ text: 'Check work', status: 'in_progress' }] : null);
+  });
+}
+
+test('checks the orchestrator hook evidence against the native id and the exact host location', async () => {
+  const f = fixture('codex', 'orchestrator');
+  put(f.path, codexLog(f.cwd));
+  expect((await readConversationSession(f.input)).source).toBe('log');
+  for (const patch of [{ session_id: 'session-12' }, { host: 'pi' }, { transcript_path: join(f.home, 'foreign.jsonl') }]) {
+    put(f.record, jsonl({ ...f.session, ...patch }));
+    expect(await readConversationSession(f.input)).toEqual(unavailable);
+  }
+  expect(f.calls()).not.toContain('read ');
+});
+
+test('a missing log permits only the visible screen, and a changed foreground discards the result', async () => {
+  const f = fixture('pi');
+  expect(await readConversationSession(f.input)).toEqual(pane);
+  expect(f.calls()).toContain('read --json --lines 0 -- t8');
+  put(join(f.home, 'changed'), JSON.stringify({ ...f.terminal, foreground: { ...f.terminal.foreground, pid: 203 } }));
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+});
+
+test('a managed Opus worker requires the Claude Code app and the exact unqualified terminal name', async () => {
+  const f = fixture('claude');
+  const input = { ...f.input, target: { ...f.input.target, seat: { ...f.input.target.seat, thread_id: 'issue:11' } } };
+  const worker = { ...f.terminal, name: 'rh-w-11' };
+  for (const terminal of [f.terminal, { ...worker, status: { state: 'working', app: 'claude' } },
+    { ...worker, status: { state: 'working', app: 'codex' } }, { ...worker, status: null }]) {
+    put(f.get, JSON.stringify(terminal));
+    expect(await readConversationSession(input)).toEqual(unavailable);
+  }
+  expect(f.calls()).not.toContain('read ');
+  put(f.get, JSON.stringify(worker));
+  expect(await readConversationSession(input)).toEqual(pane);
+});
+
+test('visible pane lines preserve breaks and withhold unsafe frames including wrapped values', async () => {
+  const f = fixture('pi');
+  const screen = async (text: string) => {
+    put(join(f.home, 'pane'), JSON.stringify({ text, complete: true }));
+    return readConversationSession(f.input);
+  };
+  expect(await screen('One\r\nTwo')).toEqual({ source: 'pane', text: 'One\nTwo' });
+  for (const text of ['header\nAPI_KE\n Y=synthetic-value', 'word\n/\n tmp/mock', 'native-\n  7',
+    '│ API_KE │\n│ Y=synthetic-value │', '│ Think │\n│ ing: private │', '<analysis>private', 'user@exam\nple.invalid',
+    'first\x1b[2Jsecond', 'rewritten\rtext', 'direction\u202echange', 'x'.repeat(65_537)]) {
+    expect(await screen(text)).toEqual(unavailable);
+  }
+});
+
+test('refuses client paths, other grants, roles, placeholders and remote addresses before any terminal lookup', async () => {
+  const f = fixture('claude');
+  const target = f.input.target;
+  for (const patch of [
+    { transcriptPath: f.path }, { target: { ...target, path: f.path } }, { repositoryId: '43' }, { isCurrent: () => false },
+    { target: { ...target, hc_address: 'host/t8' } }, { target: { ...target, native_session_id: '../other' } },
+    { target: { ...target, seat: { ...target.seat, role: 'gatekeeper' as const } } },
+    { target: { ...target, seat: { ...target.seat, session_id: 'launch:pending' } } },
+  ]) expect(await readConversationSession({ ...f.input, ...patch })).toEqual(unavailable);
+  expect(f.calls()).toBe('');
+});
+
+test('the bound pane must match the repository, issue qualifier, live host and reciprocal worktree link', async () => {
+  const f = fixture('codex', 'worker', true);
+  for (const patch of [
+    { labels: { ...f.terminal.labels, [RH_LABEL.repository]: '43' } }, { name: 'rh-w-11-blue' },
+    { state: 'finished' }, { foreground: { ...f.terminal.foreground, argv: ['claude'] } },
+  ]) {
+    put(f.get, JSON.stringify({ ...f.terminal, ...patch }));
+    expect(await readConversationSession(f.input)).toEqual(unavailable);
+  }
+  put(f.get, JSON.stringify(f.terminal));
+  put(join(f.admin, 'gitdir'), join(f.home, 'elsewhere', '.git'));
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+  expect(f.calls()).not.toContain('read ');
+});
+
+test('rejects native id collisions, foreign headers and changed session metadata without a pane read', async () => {
+  const f = fixture('codex');
+  for (const log of [codexLog(f.cwd, 'other'), codexLog(f.home), codexLog(f.cwd) + codexLog(f.cwd, 'other')]) {
+    put(f.path, log);
+    expect(await readConversationSession(f.input)).toEqual(unavailable);
+  }
+  put(f.path, codexLog(f.cwd));
+  put(f.path.replace('12-13-14', '12-13-15'), codexLog(f.cwd));
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+  expect(f.calls()).not.toContain('read ');
+});
+
+test('a matching native id in a malformed rollout path is not a missing log', async () => {
+  const f = fixture('codex');
+  put(f.path.replace('12-13-14', '29-99-99'), codexLog(f.cwd));
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+  expect(f.calls()).not.toContain('read ');
+});
+
+test('reads the bounded tail of a large rollout only after verifying its original session header', async () => {
+  const f = fixture('codex');
+  const history = jsonl({ type: 'response_item', payload: { type: 'message', role: 'user', content: 'old' } },
+    { type: 'event_msg', payload: { padding: 'x'.repeat(300_000) } },
+    { type: 'response_item', payload: { type: 'message', role: 'assistant', content: 'current' } });
+  put(f.path, codexLog(f.cwd) + history);
+  const result = await readConversationSession(f.input);
+  expect(result).toMatchObject({ source: 'log', log: { entries: [{ parts: [{ kind: 'text', text: 'current' }] }] } });
+  put(f.path, codexLog(f.cwd, 'foreign') + history);
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+  expect(f.calls()).not.toContain('read ');
+});
+
+test('a replaced hook session cannot publish the log observed before the lease check', async () => {
+  const f = fixture('pi', 'orchestrator');
+  put(f.path, jsonl({ type: 'session', id: native, cwd: f.cwd },
+    { type: 'message', message: { role: 'user', content: 'superseded' } }));
+  let checks = 0;
+  const isCurrent = () => {
+    if (++checks === 2) put(f.record, jsonl({ ...f.session, session_id: 'replacement' }));
+    return true;
+  };
+  expect(await readConversationSession({ ...f.input, isCurrent })).toEqual(unavailable);
+  expect(checks).toBe(2);
+  expect(f.calls()).not.toContain('read ');
+});
+
+test('denies unsafe transcript links and mixed Claude sessions', async () => {
+  const f = fixture('claude');
+  put(f.path, jsonl({ type: 'user', sessionId: 'other', cwd: f.cwd, message: { role: 'user', content: 'foreign' } }));
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+  const other = join(f.home, 'other');
+  put(other, 'private');
+  rmSync(f.path);
+  linkSync(other, f.path);
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+  rmSync(f.path);
+  symlinkSync(other, f.path);
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+  expect(f.calls()).not.toContain('read ');
+});
+
+test('a dangling host directory or invalid full transcript cannot select the visible pane or compact log', async () => {
+  const f = fixture('antigravity');
+  const brain = join(f.home, '.gemini');
+  symlinkSync(join(f.home, 'missing'), brain);
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+  rmSync(brain);
+  put(f.path, jsonl({ type: 'USER_INPUT', content: 'compacted' }));
+  symlinkSync(f.path, join(dirname(f.path), 'transcript_full.jsonl'));
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+  expect(f.calls()).not.toContain('read ');
+});
+
+test('checks revocation before reading the pane and again before publishing', async () => {
+  const f = fixture('pi');
+  for (const revokedAt of [2, 3]) {
+    let n = 0;
+    const isCurrent = async () => ++n < revokedAt;
+    expect(await readConversationSession({ ...f.input, isCurrent })).toEqual(unavailable);
+    expect(f.calls().includes('read ')).toBe(revokedAt === 3);
+  }
+});
+
+test('cancellation releases the in-flight slot without retaining a stale response', async () => {
+  const f = fixture('pi');
+  const controller = new AbortController();
+  const pending = readConversationSession({ ...f.input, signal: controller.signal, isCurrent: () => new Promise<boolean>(() => {}) });
+  expect(await readConversationSession(f.input)).toEqual(unavailable);
+  controller.abort();
+  expect(await pending).toEqual(unavailable);
+  expect(f.calls()).toBe('');
+  expect(await readConversationSession(f.input)).toEqual(pane);
+});

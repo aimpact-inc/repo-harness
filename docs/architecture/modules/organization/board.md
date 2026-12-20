@@ -213,9 +213,14 @@ sources. These rules hold:
    selects no recipient and sends no mail.
 5. **Scope comes from the binding.** Context and match serve only the current
    orchestrator, for its own repository. A Desktop grant lasts at most five
-   minutes and permits only the home read and its own revocation. A change of the
-   registry authorization or of a granted registration ends it
-   (`src/effects/board/mailbox-bbs-access.ts#MailboxBbsAccess`).
+   minutes. A change of the registry authorization or of a granted registration
+   ends it (`src/effects/board/mailbox-bbs-access.ts#MailboxBbsAccess`). The home
+   grant permits only the home read and its own revocation. The conversation
+   grant is separate and reads no BBS view. It permits only the live orchestrator
+   and worker roster of one repository
+   (`src/effects/board/mailbox-conversation.ts#createConversationReader`),
+   ordinary feedback to the current orchestrator and its own revocation.
+   Feedback carries no authority.
 
 The mailbox service reads the BBS only through the `MailboxBbsPort` that its
 starter supplies. It refuses BBS reads when no port is supplied.

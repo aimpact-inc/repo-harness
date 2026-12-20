@@ -1,0 +1,247 @@
+import { batch, computed, effect, signal, untracked, type Accessor } from "nsh";
+import {
+  beginConversationRequest,
+  createConversationView,
+  selectConversationRepository,
+  settleConversationRequest,
+  type ConversationRequestV1,
+  type ConversationViewV1,
+  type OperatorConversationV1,
+} from "@rh/core/operator/conversation";
+import {
+  closeConversation,
+  feedbackProblem,
+  focusOrchestrator,
+  readConversation,
+  sendFeedback,
+  type ConversationActionResult,
+  type ConversationRead,
+  type ConversationReadMode,
+  type ConversationTarget,
+} from "./conversation-api";
+
+/** The wait between an answer and the next read. Reads never overlap. */
+const REFRESH_MS = 1_000;
+/** A read that still runs after this time marks the shown content as old. Only its answer can keep the content. */
+const READ_LAG_MS = 5_000;
+
+export type ActionState =
+  | { readonly state: "idle" }
+  | { readonly state: "running" }
+  | ConversationActionResult;
+
+/** The message that the user writes to one repository's orchestrator. */
+export interface Composer {
+  /** The binding that the orchestrator had when the text was started. Null: no orchestrator showed then. */
+  readonly binding: string | null;
+  readonly text: string;
+  readonly send: ActionState;
+}
+
+const IDLE: ActionState = { state: "idle" };
+const RUNNING: ActionState = { state: "running" };
+const EMPTY: Composer = { binding: null, text: "", send: IDLE };
+
+/**
+ * Kept for the life of the app, so a page change during a send cannot lose an unknown result and offer the same text
+ * again.
+ */
+const composers = signal<Readonly<Record<string, Composer>>>({});
+
+const writeComposer = (repositoryId: string, next: Composer) =>
+  composers.update((all) => ({ ...all, [repositoryId]: next }));
+
+export type ConversationProblem = Exclude<ConversationRead, { readonly state: "ok" }>;
+
+export interface ConversationController {
+  readonly conversation: Accessor<OperatorConversationV1 | null>;
+  readonly problem: Accessor<ConversationProblem | null>;
+  /** A read runs for too long. Nothing can be sent until it answers. */
+  readonly stale: Accessor<boolean>;
+  readonly workerId: Accessor<string | null>;
+  readonly pickWorker: (threadId: string) => void;
+  readonly reconnect: () => void;
+  readonly composer: Accessor<Composer>;
+  /** The text was written under an earlier binding: a new session, or the same session in a conversation opened again. */
+  readonly draftMoved: Accessor<boolean>;
+  readonly canSend: Accessor<boolean>;
+  readonly setDraft: (text: string) => void;
+  readonly adoptDraft: () => void;
+  readonly clearDraft: () => void;
+  readonly send: () => void;
+  readonly focus: Accessor<ActionState>;
+  readonly canFocus: Accessor<boolean>;
+  readonly openPane: () => void;
+}
+
+export function createConversation(selected: Accessor<string | null>): ConversationController {
+  // A refresh of the repository list gives new objects. Only a new id may end the lease.
+  const repositoryId = computed(selected);
+  const view = signal<ConversationViewV1 | null>(null);
+  const problem = signal<ConversationProblem | null>(null);
+  const stale = signal(false);
+  const connection = signal(0);
+  const picked = signal<string | null>(null);
+  const focused = signal<{ readonly target: ConversationTarget; readonly action: ActionState } | null>(null);
+
+  /** Takes the page away after a failed action. The page that the user acted on is the only one that it can touch. */
+  let actionFailed: (result: ConversationActionResult) => void = () => {};
+  let registrationMissing = false;
+
+  effect(() => {
+    const id = repositoryId();
+    void connection();
+    // A registry refresh can restore the missing selection without a user action.
+    const restored = registrationMissing && id !== null;
+    registrationMissing = id === null;
+    let live = true;
+    let next: ReturnType<typeof setTimeout> | undefined;
+    let lag: ReturnType<typeof setTimeout> | undefined;
+
+    const settle = (request: ConversationRequestV1, answer: ConversationRead) => {
+      // Only a valid page confirms the access, so every other answer takes the earlier page away.
+      view.set(settleConversationRequest(view()!, request, answer.state === "ok" ? answer.conversation : null));
+      problem.set(answer.state === "ok" ? null : answer);
+      stale.set(false);
+    };
+
+    const read = (repository: string, mode: ConversationReadMode) => {
+      const started = beginConversationRequest(view()!);
+      view.set(started.view);
+      lag = setTimeout(() => stale.set(true), READ_LAG_MS);
+      void readConversation(repository, mode).then((answer) => {
+        if (!live) return;
+        clearTimeout(lag);
+        if (answer.state === "ended") live = false;
+        batch(() => settle(started.request, answer));
+        if (live) next = setTimeout(() => read(repository, "refresh"), REFRESH_MS);
+      });
+    };
+
+    actionFailed = (result) => {
+      if (!live || id === null || result.state === "done") return;
+      const ended = result.state === "refused" && result.access_ended;
+      if (ended) {
+        live = false;
+        clearTimeout(next);
+        clearTimeout(lag);
+      }
+      batch(() => {
+        view.set(selectConversationRepository(view()!, id));
+        problem.set(ended ? { state: "ended", refusal: result.refusal } : null);
+        stale.set(false);
+      });
+    };
+
+    untracked(() =>
+      batch(() => {
+        problem.set(restored ? { state: "ended", refusal: null } : null);
+        stale.set(false);
+        const shown = view();
+        view.set(
+          id === null ? null : shown === null ? createConversationView(id) : selectConversationRepository(shown, id),
+        );
+        if (id !== null && !restored) read(id, "open");
+      }),
+    );
+
+    return () => {
+      live = false;
+      clearTimeout(next);
+      clearTimeout(lag);
+      if (id !== null) void closeConversation(id);
+    };
+  });
+
+  // A repository change reaches this accessor before the effect above runs, so old content cannot show under the new one.
+  const conversation = computed(() => {
+    const shown = view();
+    return shown !== null && shown.repository_id === repositoryId() ? shown.conversation : null;
+  });
+  const target = computed<ConversationTarget | null>(() => {
+    const id = repositoryId();
+    const orchestrator = conversation()?.orchestrator ?? null;
+    return id === null || orchestrator === null ? null : { repository_id: id, binding: orchestrator.binding };
+  });
+
+  const composer = computed(() => composers()[repositoryId() ?? ""] ?? EMPTY);
+  const locked = () => composer().send.state === "running" || composer().send.state === "unknown";
+  const draftMoved = computed(
+    () =>
+      !locked() &&
+      composer().text !== "" &&
+      target() !== null &&
+      composer().binding !== target()!.binding,
+  );
+  const canSend = computed(
+    () => target() !== null && !stale() && !locked() && !draftMoved() && feedbackProblem(composer().text) === null,
+  );
+
+  const focus = computed<ActionState>(() => {
+    const last = focused();
+    if (last === null || last.target.repository_id !== repositoryId()) return IDLE;
+    // A failure takes the page away, so its note does not depend on the binding that shows next.
+    const failed = last.action.state === "refused" || last.action.state === "unknown";
+    return failed || last.target.binding === target()?.binding ? last.action : IDLE;
+  });
+  const canFocus = computed(() => target() !== null && !stale() && focus().state !== "running");
+
+  return {
+    conversation,
+    problem,
+    stale,
+    workerId: picked,
+    pickWorker: (threadId) => picked.set(threadId),
+    reconnect: () => connection.update((n) => n + 1),
+    composer,
+    draftMoved,
+    canSend,
+    setDraft: (text) => {
+      const id = repositoryId();
+      if (id === null || locked()) return;
+      const draft = composer();
+      // Text keeps the binding that it was started under. More typing does not move it to a new one.
+      // Text that was started while no orchestrator showed has none, so the user must confirm its recipient.
+      const binding = draft.text === "" ? (target()?.binding ?? null) : draft.binding;
+      writeComposer(id, { binding, text, send: IDLE });
+    },
+    adoptDraft: () => {
+      const now = target();
+      if (now !== null && draftMoved()) {
+        writeComposer(now.repository_id, { binding: now.binding, text: composer().text, send: IDLE });
+      }
+    },
+    clearDraft: () => {
+      const id = repositoryId();
+      if (id !== null && composer().send.state !== "running") writeComposer(id, EMPTY);
+    },
+    send: () => {
+      const now = target();
+      if (now === null || !canSend()) return;
+      const draft: Composer = { binding: now.binding, text: composer().text, send: RUNNING };
+      const failed = actionFailed;
+      writeComposer(now.repository_id, draft);
+      void sendFeedback(now, draft.text).then((result) => {
+        writeComposer(now.repository_id, {
+          ...draft,
+          text: result.state === "done" ? "" : draft.text,
+          send: result,
+        });
+        failed(result);
+      });
+    },
+    focus,
+    canFocus,
+    openPane: () => {
+      const now = target();
+      if (now === null || !canFocus()) return;
+      const failed = actionFailed;
+      const request = { target: now, action: RUNNING };
+      focused.set(request);
+      void focusOrchestrator(now).then((action) => {
+        if (focused() === request) focused.set({ target: now, action });
+        failed(action);
+      });
+    },
+  };
+}

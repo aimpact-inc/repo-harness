@@ -179,6 +179,7 @@ describe("workspace location round-trip and validation", () => {
     expect(parseWorkspaceLocation("#architecture/bad_id")).toEqual(DEFAULT_LOCATION);
     expect(parseWorkspaceLocation("#board/office/not-a-repo/abc")).toEqual(DEFAULT_LOCATION);
     expect(parseWorkspaceLocation("#tools/missing-tool-id")).toEqual(DEFAULT_LOCATION);
+    expect(parseWorkspaceLocation(`#chat/${REPO_ID}`)).toEqual(DEFAULT_LOCATION);
   });
 
   test("falls back to DEFAULT_LOCATION for the removed CLI, Tools and Rules workspaces", () => {
@@ -240,7 +241,7 @@ describe("workspace location round-trip and validation", () => {
   });
 
   test("lists exactly the six sidebar pages in sidebar order", () => {
-    expect(WORKSPACES.map((entry) => entry.id)).toEqual(["home", "board", "architecture", "docs", "pages", "environment"]);
+    expect(WORKSPACES.map((entry) => entry.id)).toEqual(["home", "chat", "board", "architecture", "docs", "environment"]);
   });
 
   test("falls back to DEFAULT_LOCATION for the removed Worktrees workspace", () => {
@@ -372,9 +373,12 @@ describe("NSH desktop shell rendering", () => {
     expect(app.shows("id:nav-item-repositories")).toBe(false);
     expect(app.shows("id:header-repo-switcher")).toBe(true);
     expect(app.shows("id:nav-repo-selector")).toBe(false);
-    for (const page of ["home", "board", "architecture", "docs", "pages", "environment"]) {
+    for (const page of ["home", "chat", "board", "architecture", "docs", "environment"]) {
       expect(app.shows(`id:nav-item-${page}`)).toBe(true);
     }
+    expect(app.shows("id:nav-item-pages")).toBe(false);
+    await app.press("id:nav-item-chat");
+    expect(app.shows("id:conversation-no-repository")).toBe(true);
 
     await app.press("id:locale-toggle");
     expect(app.texts()).toContain("文档");
@@ -1629,7 +1633,7 @@ describe("Batch 3C headless native views", () => {
     expect(isBaselineStale(COMMIT_B.slice(0, 8), COMMIT_B)).toBe(false);
   });
 
-  test("BoardOfficeOverview and BoardOfficeRoom render scenes, boss confirmation, and advisor dialog", async () => {
+  test("BoardOfficeOverview and BoardOfficeRoom render scenes, boss confirmation, and advisor details", async () => {
     const app = await open("./test-entries/Batch3CEntry.tsx", { width: 1440, height: 900 });
     await app.press("id:switch-office-overview");
     expect(app.shows("id:board-office-overview")).toBe(true);
@@ -1644,14 +1648,8 @@ describe("Batch 3C headless native views", () => {
     await app.press("id:boss-confirm-send");
     expect(app.shows("id:boss-confirm-rage")).toBe(false);
 
-    // Picking the advisor opens the chat; the dialog is modal, so the panel's chat button is reached after closing it.
     await app.press("id:office-hit-advisor");
-    expect(app.shows("id:advisor-dialog")).toBe(true);
-    await app.press("id:advisor-dialog-close");
-    expect(app.shows("id:advisor-dialog")).toBe(false);
-    await app.press("id:office-advisor-chat");
-    expect(app.shows("id:advisor-dialog")).toBe(true);
-    expect(app.texts().join(" ")).toContain("Ready for review.");
+    expect(app.accessibility("id:office-hit-advisor")?.selected).toBe(true);
   });
 
   test("ArchitectureWorkspace navigates the map, its decision layer, history and the module drawer", async () => {
