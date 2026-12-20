@@ -193,6 +193,7 @@ class SeatResetRun {
   private caller = '';
   private prompt = '';
   private attemptedKeys = false;
+  private reservation: Extract<MailboxRelaunchReservation, { status: 'reserved' }> | null = null;
 
   constructor(private readonly identity: SeatResetIdentity, private readonly path: string, private readonly options: SeatResetOptions) {
     this.env = options.env ?? process.env;
@@ -263,6 +264,10 @@ class SeatResetRun {
         this.checkHandoff(sha256);
         const turn = await this.turnEnd();
         return await this.resetAndResume(turn, sha256);
+      } catch (error) {
+        // No later step of this run can confirm the relaunch. A cancelled or completed reservation does not change.
+        this.reservation?.unconfirmed();
+        throw error;
       } finally {
         active.release();
       }
@@ -317,6 +322,7 @@ class SeatResetRun {
       unclaim();
       throw this.refuse('requester_held', this.keyOutcome, `The mailbox did not reserve the relaunch of ${this.requester}: ${reservation.reason}.`);
     }
+    this.reservation ??= reservation;
     try {
       await hcSendToVerifiedAsync(this.requester, line, { ...this.options, timeoutMs: SUPERVISOR_SEND_MS }, onlyIdle);
     } catch (error) {
