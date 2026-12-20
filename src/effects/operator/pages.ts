@@ -615,7 +615,12 @@ function openPagePullRequest(
 ): string {
   const { repository, baseBranch } = target;
   try {
-    gitText(repoRoot, ['push', '--no-follow-tags', '--recurse-submodules=no', 'origin', `${commit}:refs/heads/${branch}`]);
+    // The empty lease requires an absent ref at push time. Without it, a branch created from the base
+    // after the preflight read would accept this commit as a fast-forward.
+    gitText(repoRoot, [
+      'push', '--no-follow-tags', '--recurse-submodules=no', `--force-with-lease=refs/heads/${branch}:`,
+      'origin', `${commit}:refs/heads/${branch}`,
+    ]);
   } catch {
     throw new PageError('page_publish_push_failed',
       `Push unconfirmed. Local branch ${branch} holds ${commit}. Check ${repository} for that branch before retrying with --branch <new-name>.`);
