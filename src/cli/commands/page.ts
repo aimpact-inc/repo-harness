@@ -1,13 +1,12 @@
 import { Command, InvalidArgumentError } from 'commander';
-import { readFileSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { extname, resolve } from 'node:path';
 import { declareCommandEnvironment } from '../installer/command-environment';
 import type {
   PageSummaryV1,
   PageWithHtmlV1,
   PublishedPageV1,
   PublishPageInputV1,
-  SavedPageV1,
 } from '../../effects/operator/pages';
 
 type PageEffectsModule = typeof import('../../effects/operator/pages');
@@ -20,7 +19,7 @@ export interface PageCommandDeps {
   readonly stdout?: (line: string) => void;
   readonly stderr?: (line: string) => void;
   readonly readFile?: (path: string) => string;
-  readonly save?: (repoRoot: string, input: { name: string; html: string; title?: string }) => SavedPageV1;
+  readonly save?: PageEffectsModule['savePage'];
   readonly list?: (repoRoot: string) => readonly PageSummaryV1[];
   readonly read?: (repoRoot: string, name: string, version?: number) => PageWithHtmlV1;
   readonly publish?: (repoRoot: string, input: PublishPageInputV1) => PublishedPageV1;
@@ -28,6 +27,7 @@ export interface PageCommandDeps {
 
 interface SaveOptions {
   readonly file: string;
+  readonly claudeArtifactResult?: boolean;
   readonly title?: string;
   readonly json?: boolean;
 }
@@ -68,18 +68,37 @@ function resolveRepoRoot(cwd: string, gitToplevel: GitRunnerModule['gitToplevel'
   return realpathSync(gitToplevel(cwd) ?? cwd);
 }
 
-function readHtmlFile(path: string, cwd: string, readFile: (path: string) => string, PageErrorClass: CorePagesModule['PageError']): string {
+function isLocalHtmlPath(path: string): boolean {
+  return extname(path).toLowerCase() === '.html' && !/^(?:[a-z][a-z\d+.-]*:\/\/|[\\/]{2})|[\0]|[\\/]$/iu.test(path);
+}
+
+function readPageInput(options: SaveOptions, cwd: string, readFile: PageCommandDeps['readFile'], core: CorePagesModule) {
+  const file = options.file === '-' ? '-' : resolve(cwd, options.file);
+  const read = readFile ?? ((path: string) => defaultReadFile(path, options.claudeArtifactResult));
   try {
-    if (path === '-') return readFile('-');
-    return readFile(resolve(cwd, path));
+    if (!options.claudeArtifactResult) return { html: read(file) };
+    if (!isLocalHtmlPath(options.file)) {
+      throw new core.PageError('page_artifact_invalid', '--claude-artifact-result requires --file <local.html>');
+    }
+    if (!readFile && process.stdin.isTTY) {
+      throw new core.PageError('page_artifact_invalid', 'provide Claude Artifact stream-json on stdin');
+    }
+    const source = core.parseClaudeArtifactFrames(read('-'), path => isLocalHtmlPath(path) && resolve(cwd, path) === file);
+    const stat = lstatSync(file);
+    if (!stat.isFile()) throw new core.PageError('page_content_unreadable', 'select a regular HTML file');
+    if (stat.size > core.PAGE_MAX_BYTES) throw new core.PageError('page_content_too_large', 'HTML input exceeds the page size bound');
+    const html = read(file);
+    if (!html.trim() || html.includes('\0')) throw new core.PageError('page_content_unreadable', 'expected a nonempty HTML file');
+    return { html, claude_artifact: source };
   } catch (error) {
-    throw new PageErrorClass('page_content_unreadable', `cannot read HTML input: ${error instanceof Error ? error.message : String(error)}`);
+    if (error instanceof core.PageError) throw error;
+    throw new core.PageError('page_content_unreadable', 'cannot read page input');
   }
 }
 
-function defaultReadFile(path: string): string {
+function defaultReadFile(path: string, strict = false): string {
   const bytes = readFileSync(path === '-' ? 0 : path);
-  return bytes.toString('utf8');
+  return strict ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) : bytes.toString('utf8');
 }
 
 function writeJson(stdout: (line: string) => void, value: unknown): void {
@@ -120,7 +139,6 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
   const stdout = deps.stdout ?? ((line: string) => console.log(line));
   const writeHtml = deps.stdout ?? ((html: string) => process.stdout.write(html));
   const stderr = deps.stderr ?? ((line: string) => console.error(line));
-  const readFile = deps.readFile ?? defaultReadFile;
   const page = declareCommandEnvironment(new Command('page'), 'local')
     .description('Store HTML pages locally with a CSP shell and publish them through pull requests');
 
@@ -129,8 +147,9 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     try {
       action(runtime, resolveRepoRoot(cwd, runtime.git.gitToplevel));
     } catch (error) {
-      if (!(error instanceof runtime.core.PageError)) throw error;
-      stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
+      if (error instanceof runtime.core.PageError) stderr(`rh page ${subcommand}: ${error.code}: ${error.message}`);
+      else if (subcommand === 'save') stderr('rh page save: page_store_invalid: cannot save the page in the primary checkout');
+      else throw error;
       process.exitCode = 1;
     }
   }
@@ -140,12 +159,13 @@ export function buildPageCommand(deps: PageCommandDeps = {}): Command {
     .description('Store one new page version in .repo-harness/artifacts/ in the primary checkout')
     .argument('<name>', 'page name (one safe path segment)')
     .option('--file <path>', 'HTML file to store, or - for stdin', '-')
+    .option('--claude-artifact-result', 'Read native Claude stream-json on stdin and save the final Artifact metadata with --file <local.html>')
     .option('--title <title>', 'page title (defaults to the page name)')
     .option('--json', 'Print the page version and ArtifactCard as JSON')
     .action((name: string, options: SaveOptions) => run('save', (runtime, repoRoot) => {
       const save = deps.save ?? runtime.pageEffects.savePage;
-      const html = readHtmlFile(options.file, cwd, readFile, runtime.core.PageError);
-      const result = save(repoRoot, { name, html, ...(options.title === undefined ? {} : { title: options.title }) });
+      const input = readPageInput(options, cwd, deps.readFile, runtime.core);
+      const result = save(repoRoot, { name, ...input, ...(options.title === undefined ? {} : { title: options.title }) });
       if (options.json === true) writeJson(stdout, { page: result.page, card: result.card });
       else stdout(runtime.cards.renderCardText(result.card));
     }));

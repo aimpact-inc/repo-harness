@@ -20,6 +20,17 @@ import { repoHarnessRepoIdFor } from '../../src/effects/repo-registry';
 import { MailboxDaemon, mailboxFixtureEnv, mailboxServiceOwner, removeLaunchHomes } from '../helpers/mailbox-service-fixture';
 
 const ROOT = realpathSync(join(import.meta.dir, '../..'));
+// The real daemon, service and store without the automatic wake dispatcher, so the Supervisor client is the only wake writer.
+const MANUAL_WAKE_DAEMON = `
+import { mock } from 'bun:test';
+let isolated = false;
+mock.module(${JSON.stringify(join(ROOT, 'src/effects/board/mailbox-wake-dispatcher.ts'))}, () => ({
+  startMailboxWakeDispatcher() { isolated = true; return { notify() {}, close() {} }; },
+}));
+const { runMailboxDaemon } = await import(${JSON.stringify(join(ROOT, 'src/effects/board/mailbox-daemon.ts'))});
+await runMailboxDaemon(process.env);
+if (!isolated) throw new Error('automatic wake dispatcher is not isolated');
+`;
 const CLI = join(ROOT, 'src/cli/index.ts');
 const HOOK_ENTRY = join(ROOT, 'src/cli/hook-entry.ts');
 
@@ -32,8 +43,8 @@ function makeHome(): string {
   return home;
 }
 
-function makeDaemon(): MailboxDaemon {
-  const daemon = new MailboxDaemon(makeHome());
+function makeDaemon(argv?: readonly string[]): MailboxDaemon {
+  const daemon = new MailboxDaemon(makeHome(), argv);
   daemons.push(daemon);
   return daemon;
 }
@@ -338,7 +349,7 @@ setInterval(() => {}, 1000);
   });
 
   test('an in-place clear keeps the binding key and queued mail under the new session id', async () => {
-    const daemon = makeDaemon();
+    const daemon = makeDaemon(['-e', MANUAL_WAKE_DAEMON]);
     await daemon.start();
     const home = daemon.home;
     const env = mailboxFixtureEnv(home);

@@ -286,6 +286,7 @@ do not use `rh ask`.
 
 ```bash
 rh page save <name> --file <path> [--title <title>] [--json]
+rh page save <name> --file <local.html> --claude-artifact-result [--title <title>] [--json] < exchange.jsonl
 rh page list [--json]
 rh page show <name> [--version <number>] [--json]
 rh page publish <name> [--version <number>] [--branch <name>] [--base <ref>] [--owner <node-id>] [--json]
@@ -298,6 +299,30 @@ Each version is one HTML file in a CSP shell with `script-src 'none'`.
 The limits are 512 KiB per version and 50 versions per page. Save refuses
 another version at the limit. `rh page show` writes the exact HTML bytes.
 Use `--json` to read the metadata and card instead.
+
+To record an existing Claude Code Artifact offline, pass its native
+`stream-json` frames on stdin, one JSON object per line. Each assistant
+`Artifact` call needs a successful user `tool_result` with the same ID
+and a top-level `tool_use_result`. Both `file_path` and the result `path`
+must resolve to the regular `.html` file you select with `--file`.
+Relative paths use the directory where you run `rh`. Save reads HTML only
+from `--file`. It checks the `file_path` of each `Write` and `Edit` call.
+After a successful change to the selected file, the stream must confirm
+an `Artifact` publish for that file. Changes to other files have no effect.
+
+One invocation saves the current file once with the last confirmed result.
+Sequential updates must use the same file and Artifact URL. Repeated
+`version` or `seq` values must agree on all shared metadata. Save rejects
+overlapping publishes, unmatched calls, lists, templates and multi-file
+results. It does not contact Claude or verify the remote bytes.
+
+The local `claude_artifact` field holds the source URL and any returned
+`title`, `version`, `seq`, `updated` and `audience` values. Save accepts a
+text title and preserves the other values as bounded JSON scalars.
+Use `show --json` or `list --json` to read them. Save again under the same page name for
+another local version, even if the URL stays the same. The shell uses
+`--title` or the page name. Source metadata stays out of the shell and
+the Git commit. Review the HTML itself before publishing.
 
 Only `rh page publish` sends a page to GitHub. It pushes a new branch to
 `origin` and opens a pull request for `docs/artifacts/<name>.html`. It prints
@@ -525,8 +550,8 @@ The seat mailbox service is one local Supervisor process for each
 per-home service before a bound seat launch and starts it if absent. Seat
 context cannot start the service or read its key. `rh seats argv` and dry runs
 start no service. If a participating seat cannot bind, the launch stops. After
-the service replaces the socket on Linux, a running seat loses its connection;
-relaunch the affected seat.
+the service replaces the socket on Linux, a running seat loses its connection.
+Relaunch the affected seat.
 
 An operator can also start the service in the foreground outside a seat:
 
@@ -539,12 +564,14 @@ The command prints the socket path when the service is ready. Ctrl+C or
 same home exits 1 with `mailbox_daemon_running`. The daemon runs the existing
 attention watcher and review composition per parent repository in one process.
 It keeps the review lock and each part's conditions. Stopping one repository
-loop leaves shared host resources available to other loops. Program-only Board
-notices stay inside the daemon; no socket request can send as the Supervisor.
-A local trusted labelled non-seat attention client presents the existing
-Supervisor credential only for validated registered-repository and parent
-watcher admission. It has no other Supervisor right. Owner authority, advisor
-control and review acceptance keep their current owners.
+loop leaves shared host resources available to other loops. Supervisor notices
+for orchestrator and worker assignments stay in process. No socket request can
+send as the Supervisor. A notice to a verified advisor uses the existing advisor
+control path. A local trusted attention client runs outside seats and uses the
+existing local Supervisor key only for validated labelled watcher registration.
+The key is the Supervisor credential, not a separate key. The key keeps its
+Supervisor rights. Owner authority and review acceptance keep their current
+owners.
 
 The service also wakes a bound seat that has queued mail. It runs `hc` and
 `codex` from its own `PATH`. It records the wake mode, and a reason for each
@@ -593,17 +620,26 @@ opens the PR. It acknowledges the report message with `rh mail ack <message-id>`
 before any cleanup of the result or worktree.
 
 Mail binding is per assignment generation. After a redispatch, the replaced
-assignment and its key are revoked and its queued mail becomes `superseded`; an
+assignment and its key are revoked and its queued mail becomes `superseded`. An
 old session's send, read or acknowledge returns `mail_caller_unbound`. Do not
-retry the old report through a pane; use the new launch's assignment.
+retry the old report through a pane. Use the new launch's assignment.
+
+Only worker reports switch to the mailbox. Program control to a verified
+advisor and host-specific reset interaction continue until the resident advisor
+is removed. Neither falls back to a worker report. The resident advisor timer
+and its `rh doctor` warning for repeated `advisor_in_reset`, `advisor_busy` and
+`advisor_status_unknown` skips also continue until then.
 
 The Supervisor and the current orchestrator of a repository can request
 `list_execution_slots` for that repository. The service refuses workers and
 requests for another repository. The result carries lease metadata only, with
 no message body or key, and no caller can release a seat slot through it. A
-seat slot stays busy until the Supervisor confirms the matching turn ended. If
-the lease read fails, the board marks the slot `unknown` and keeps the seat;
-unknown is not free.
+seat slot stays busy until the Supervisor confirms the matching turn ended. A
+stale lease from an earlier session or assignment keeps its terminal busy until
+release. Closeout and reap keep a seat with a held or unknown slot. Seat reset
+refuses that requester when its slot is held or unknown. If the lease read
+fails, the board marks the slot `unknown` and keeps the seat. Unknown is not
+free.
 
 Evidence stays layered. A stored message proves creation; a body served to an
 authorized session proves delivery for its assignment; an explicit ACK proves

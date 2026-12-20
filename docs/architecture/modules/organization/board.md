@@ -162,15 +162,27 @@ sequenceDiagram
 
 同一次 PR 评审使用同一页评论解析出的验收记录、处理意见和席位启动标记。读取新一页评论后重新解析。缺失、截断和无法解析的证据仍然分别判定。
 
-`rh board supervisor` runs the Supervisor mailbox service in the foreground; no
-other command starts it. `rh mail read`, `rh mail send` and `rh mail ack` are thin
-clients of that local service. The send command and the `mail_send` MCP tool use
-the A1 `ORCHESTRATOR_THREAD_ID` for the orchestrator role and refuse a caller
-supplied thread for that role. `rh mail mcp` runs the mailbox MCP server. The
-Linux seat sandbox binds only the mailbox socket after hiding the mailbox
-directory with a tmpfs; macOS denies reading the mailbox directory and grants
-no file-write rule on the socket. The mailbox key and SQLite files stay denied
-to the seat.
+`rh board supervisor` runs the Supervisor mailbox service in the foreground. A
+real trusted unbound local launcher requires it before a bound seat launch and
+starts it if absent. Seat context cannot start it or read its key. `rh mail
+read`, `rh mail send` and `rh mail ack` are thin clients of that local service.
+The send command and the `mail_send` MCP tool use the A1
+`ORCHESTRATOR_THREAD_ID` for the orchestrator role and refuse a caller supplied
+thread for that role. `rh mail mcp` runs the mailbox MCP server. The Linux seat
+sandbox binds only the mailbox socket after hiding the mailbox directory with a
+tmpfs. macOS denies reading the mailbox directory and grants no file-write rule
+on the socket. The mailbox key and SQLite files stay denied to the seat.
+Execution-slot leases gate closeout, reap, capacity and seat reset. A stale
+lease from an earlier session or assignment keeps its terminal busy until
+release. A failed lease read yields `unknown` and keeps the seat. Only worker reports
+switch to the mailbox. Program control to a verified advisor and
+host-specific reset interaction continue until the resident advisor is removed.
+Neither falls back to a worker report. Supervisor notices for orchestrator and
+worker assignments stay in process. A notice to a verified advisor uses the
+existing advisor control path. A trusted attention client outside seats uses
+the existing Supervisor key only for labelled watcher registration. The
+`rh doctor` warning for repeated advisor reset, busy and unknown-status skips
+continues until the resident advisor is removed.
 
 ## 4. 歷史決策記錄(append-only)
 
