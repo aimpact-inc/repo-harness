@@ -499,7 +499,9 @@ describe("Batch 3A workspaces headless UI", () => {
     await app.waitFor("id:home-bbs");
     await app.press("id:preview-zh");
     const text = app.texts().join("\n");
-    expect(text).toContain("2 个仓库 · 已知 2 项待你处理");
+    const summary = "2 个仓库 · 已知待办 2 项";
+    expect(text).toContain(summary);
+    expect(app.layout(`text:${summary}`)!.height).toBeLessThan(2 * app.spanStyle(`text:${summary}`).fontSize);
     expect(text).toContain(`PR #125 · ${translate("zh", "board.parent", { number: 120 })} · 部署请求`);
     expect(text).toContain(translate("zh", "home.bbs.pane"));
     expect(text).toContain(translate("zh", "home.bbs.questions"));
@@ -514,12 +516,24 @@ describe("Batch 3A workspaces headless UI", () => {
     expect(second.x + second.width).toBeLessThanOrEqual(664);
     expect(app.shows("id:bbs-open-42")).toBe(false);
     expect(app.shows("role:button[查看 repo-harness-page 的进度]")).toBe(true);
+    const questions = "role:button[在「进度」中查看 repo-harness-page 的问题]";
+    expect(app.shows(`id:bbs-waits >> ${questions}`)).toBe(true);
+    expect(app.count("id:bbs-waits >> role:button")).toBe(1);
+    expect(app.count("id:bbs-waits >> role:link")).toBe(0);
+    expect(app.layout(questions)?.clipped).toBe(false);
+    expect(app.layout(questions)!.height).toBeGreaterThanOrEqual(32);
+    await app.keyboard.press("tab");
+    expect(app.viewStyle(questions)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0)).toBe(true);
+    await app.keyboard.press("enter");
+    await app.waitFor("text:#board/office/repo_fedcba9876543210");
     const target = `id:bbs-open-${REPO_ID}`;
     const resting = app.viewStyle(target)!;
     await app.hover(target);
     expect(app.viewStyle(target)?.backgroundColor).not.toBe(resting.backgroundColor);
     await app.keyboard.press("tab");
     expect(app.viewStyle(target)?.boxShadow?.some(layer => !layer.inset && layer.spread > 0)).toBe(true);
+    await app.keyboard.press("enter");
+    await app.waitFor(`text:#board/office/${REPO_ID}`);
     await app.keyboard.press("tab");
     await app.keyboard.press("enter");
     await app.waitFor("text:#board/office/repo_fedcba9876543210");
@@ -542,37 +556,62 @@ describe("Batch 3A workspaces headless UI", () => {
     await app.waitFor("id:home-bbs");
     expect(app.shows("id:home-summary-environment")).toBe(true);
     expect(app.texts()).toContain(translate("en", "board.unavailable.title"));
+    const questions = "role:button[View questions for repo-harness-page in Progress]";
+    await app.press(questions);
+    await app.waitFor("text:#board/office/repo_fedcba9876543210");
     await app.press("id:delay-bbs");
     await app.waitFor(`text:${translate("en", "home.bbs.loading")}`);
     expect(app.shows("id:home-bbs")).toBe(false);
+    expect(app.shows(questions)).toBe(false);
     await app.press("id:refresh-bbs");
     await app.waitFor(`text:${translate("en", "home.bbs.denied")}`);
     await app.press("id:release-bbs");
     await app.press("id:toggle-setup-timeout");
     await app.waitFor(`text:${translate("en", "setup.failed.title")}`);
     expect(app.shows("id:home-bbs")).toBe(false);
+    expect(app.shows(questions)).toBe(false);
     expect(app.texts()).toContain(translate("en", "home.bbs.denied"));
     expect(app.texts().join("\n")).not.toContain("private failure detail");
     expect(calls).toEqual(Array(3).fill(["/api/v1/home/bbs", "{}"]));
   });
 
   test("HomePage removes unregistered cards, waits, times and merges and clears the board on registry failure", async () => {
+    const question = HOME_BOARD.owner_waits[1]!;
+    const home: typeof HOME_BOARD = {
+      ...HOME_BOARD,
+      status: "2 repositories, 4 known owner waits",
+      repositories: [{ ...HOME_BOARD.repositories[0]!, owner_waits: 2 }, HOME_BOARD.repositories[1]!],
+      owner_waits: [
+        ...HOME_BOARD.owner_waits,
+        { ...question, repository_id: "42", target_number: 126, id: "c".repeat(64) },
+        { ...question, category: "release", target_number: 214, id: "d".repeat(64) },
+      ],
+    };
     const app = await open("./test-entries/Batch3AEntry.tsx", {
       width: 1120, height: 900,
       modules: { "repo-harness-native": {
-        "OperatorHost.postWrite": () => ({ status: 200, body: JSON.stringify(HOME_BOARD) }),
+        "OperatorHost.postWrite": () => ({ status: 200, body: JSON.stringify(home) }),
       } },
     });
     await app.press("id:switch-home-bridge");
     await app.waitFor(`id:bbs-open-${REPO_ID}`);
+    const removed = "role:button[View questions for repo-harness in Progress]";
+    const retained = "role:button[View questions for repo-harness-page in Progress]";
+    expect(app.shows(removed)).toBe(true);
     await app.press("id:remove-repo");
     await app.waitFor(`text:${translate("en", "home.bbs.changed")}`);
     expect(app.shows(`id:bbs-open-${REPO_ID}`)).toBe(false);
     expect(app.shows("id:bbs-open-repo_fedcba9876543210")).toBe(true);
-    for (const hidden of ["PR #125", "PR #123", "2027-01-01"]) expect(app.texts().join("\n")).not.toContain(hidden);
+    expect(app.shows(removed)).toBe(false);
+    for (const hidden of ["PR #125", "Issue #126", "PR #123", "2027-01-01"]) expect(app.texts().join("\n")).not.toContain(hidden);
+    expect(app.texts()).toContain("Issue #214 · Release");
+    expect(app.texts()).toContain(translate("en", "home.bbs.pane"));
+    expect(app.count("id:bbs-waits >> role:button")).toBe(1);
+    expect(app.shows(retained)).toBe(true);
     await app.press("id:registry-error");
     await app.waitFor(`text:${translate("en", "board.reason.registry_unavailable")}`);
     expect(app.shows("id:home-bbs")).toBe(false);
+    expect(app.shows(retained)).toBe(false);
     expect(app.shows("id:home-summary-environment")).toBe(true);
   });
 

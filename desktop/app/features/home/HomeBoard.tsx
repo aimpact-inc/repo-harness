@@ -149,14 +149,17 @@ function BoardSnapshot(props: {
     const registered = new Set(props.repositories.map(repo => repo.repository_id));
     return props.home.repositories.filter(card => registered.has(card.operator_repository_id));
   });
-  // Waits and merges carry the GitHub ID. Only their card can resolve it to a registry entry.
-  const labels = computed(() => new Map(cards().map(card => {
+  // A stale observation can still point to Progress. Only a card in the current registry and grant can supply its ID.
+  const byGitHubId = computed(() => new Map(cards().map(card => {
     const name = registeredLabel(props.repositories, card.operator_repository_id);
     const context = card.freshness === "fresh" ? name : `${name} · ${t(`home.bbs.${card.freshness}`)}`;
-    return [card.repository_id, { name, context }] as const;
+    return [card.repository_id, { operatorId: card.operator_repository_id, name, context }] as const;
   })));
-  const waits = computed(() => props.home.owner_waits.filter(row => labels().has(row.repository_id)));
-  const merges = computed(() => props.home.recent_merges.filter(row => labels().has(row.repository_id)));
+  const waits = computed(() => props.home.owner_waits.flatMap(row => {
+    const repository = byGitHubId().get(row.repository_id);
+    return repository ? [{ ...row, repository }] : [];
+  }));
+  const merges = computed(() => props.home.recent_merges.filter(row => byGitHubId().has(row.repository_id)));
   const mismatch = () => cards().length !== props.home.repositories.length;
   const partial = () => cards().some(card => card.freshness !== "fresh" || card.owner_waits === null);
   const summary = () => {
@@ -190,7 +193,7 @@ function BoardSnapshot(props: {
         </Alert>
       </If>
       <If when={waits().length > 0}>
-        <Card size="sm" class="gap-2">
+        <Card testID="bbs-waits" size="sm" class="gap-2">
           <CardTitle>{t("home.bbs.waits")}</CardTitle>
           <Each of={waiting.rows()} key={row => `${row.repository_id}:${row.parent}:${row.id}`}>
             {(row) => (
@@ -198,12 +201,21 @@ function BoardSnapshot(props: {
                 <Separator />
                 <View class="flex-row flex-wrap items-center gap-2">
                   <View class="flex-1 min-w-60 gap-1">
-                    <Text class="text-sm font-medium text-strong">{labels().get(row().repository_id)!.context}</Text>
+                    <Text class="text-sm font-medium text-strong">{row().repository.context}</Text>
                     <Text class="text-sm text-muted-foreground">{waitTarget(row())}</Text>
                   </View>
-                  <Text class="text-sm text-brand-text">
-                    {t(row().category === "ordinary" ? "home.bbs.questions" : "home.bbs.pane")}
-                  </Text>
+                  <If
+                    when={row().target_kind === "question" && row().category === "ordinary"}
+                    else={<Text class="text-sm text-muted-foreground">{t("home.bbs.pane")}</Text>}
+                  >
+                    <Button
+                      size="sm" variant="outline"
+                      accessibilityLabel={t("home.bbs.openQuestions", { name: row().repository.name })}
+                      onPress={() => props.onOpen(row().repository.operatorId)}
+                    >
+                      {t("home.bbs.questions")}
+                    </Button>
+                  </If>
                 </View>
               </View>
             )}
@@ -216,7 +228,7 @@ function BoardSnapshot(props: {
           <Text role="header" class="text-base font-semibold text-strong">{t("home.bbs.repositories")}</Text>
           <View class="flex-row flex-wrap gap-3">
             <Each of={repos.rows()} key={card => card.operator_repository_id}>
-              {(card) => <RepositoryCard card={card()} name={labels().get(card().repository_id)!.name} onOpen={props.onOpen} />}
+              {(card) => <RepositoryCard card={card()} name={byGitHubId().get(card().repository_id)!.name} onOpen={props.onOpen} />}
             </Each>
           </View>
           <Pager pages={repos} section="home.bbs.repositories" />
@@ -232,7 +244,7 @@ function BoardSnapshot(props: {
                 <Separator />
                 <View class="flex-row flex-wrap items-center gap-2">
                   <Text class="flex-1 min-w-60 text-sm text-strong">
-                    {`${labels().get(row().repository_id)!.name} · PR #${row().pr} · ${t("board.parent", { number: row().parent })}`}
+                    {`${byGitHubId().get(row().repository_id)!.name} · PR #${row().pr} · ${t("board.parent", { number: row().parent })}`}
                   </Text>
                   <Text class="text-xs text-muted-foreground">{clock(row().merged_at)}</Text>
                 </View>

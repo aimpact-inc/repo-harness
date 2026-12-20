@@ -180,14 +180,14 @@ The environment chat (G40) is a right-side panel (`w-96`) of the page, not a mod
 
 Screens: `app/features/home/HomePage.tsx`, and on the Environment page `app/features/environment/ProjectProfileControl.tsx`, `app/features/environment/DocumentationLanguageControl.tsx` and `app/features/bots/BotAccessSection.tsx`.
 
-Home uses one `Scroll`. The BBS summary and next scheduled check lead into owner waits, registered repository cards and recent merges. Waits name the repository, target and destination. Only the repository card opens Progress. The cards wrap within the page width. Each collection shows a bounded page so the next section stays within reach.
+Home uses one `Scroll`. The BBS summary and next scheduled check lead into owner waits, registered repository cards and recent merges. Repository cards and ordinary questions open the repository's Progress page. A stale observation keeps its label and can still open Progress while the repository remains registered in the current grant. A removed repository loses its rows and actions. Owner-only waits show a plain instruction to use the Herdr orchestrator pane. Home cannot answer or approve a request. The cards wrap within the page width. Each collection shows a bounded page so the next section stays within reach.
 
 The setup and architecture rows stay available when Dev Activity fails. Dev Activity supplies the progress row, Needs you (oldest first), Continue, stage counts and Today. Today shows merged PRs since local midnight and open PRs with failed checks. Both rows read `Unavailable` when every GitHub source failed.
 
 | State change | Tool and tokens | Reduced motion |
 |---|---|---|
 | Home board refresh or registry change | Replace the previous board with a labelled `Spinner` immediately. Swap in the next snapshot, empty state or live refusal `Alert` with no exit delay. | The spinner stops turning |
-| Repository and page buttons | Kit `Button` uses `motion.press`, `motion.color` and its keyboard focus ring. Page numbers and rows change together. | Scale stays at `1`, no transition. Focus stays visible. |
+| Ordinary question, repository and page buttons | Kit `Button` uses `motion.press`, `motion.color` and its keyboard focus ring. Page numbers and rows change together. Herdr instructions stay still. | Scale stays at `1`, no transition. Focus stays visible. |
 | Row and card buttons (Progress, summary page buttons, Show more / Show less, Details, Recheck, Install, Log in, Save, Copy) | `Button` `motion.press` and `motion.color` | Scale clamps to `1`, no transition |
 | Recheck, Install / Repair, Log in and the two Save buttons while their request runs | `Button` `loading`: a `Spinner` before the label, the button disabled | The spinner stops turning |
 | First read of a page or a section (Home, Bot access, ACP) | `Spinner` with its label | The spinner stops turning |
