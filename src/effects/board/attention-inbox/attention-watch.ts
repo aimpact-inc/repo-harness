@@ -364,6 +364,8 @@ export interface AttentionWindowInput {
   readonly run_owner_question_defaults?: (board: BoardV1, nowIso: string) => readonly OwnerQuestionDefaultOutcomeV1[];
   /** Optional auto-pilot engine tick runner (#3901), invoked only when `deliver` is true and local auto-pilot is on. */
   readonly run_engine?: AttentionEngineRunner;
+  /** The deadline this window will use, after quota, defaults, engine and outstanding deliveries. */
+  readonly on_deadline?: (nextCheckMs: number | null) => void | Promise<void>;
   readonly observe_quota?: ReturnType<typeof attentionQuotaWatcher>;
   readonly log_path: string;
   /** The `sent` slots that the window before returned; empty for the first window. */
@@ -817,6 +819,10 @@ export async function runAttentionWindow(input: AttentionWindowInput): Promise<A
   const end = hasDeferredWork && carry?.deadline_ms != null
     ? Math.min(naturalEnd, carry.deadline_ms)
     : naturalEnd;
+  if (input.on_deadline) {
+    await input.on_deadline(engine === null ? null : end);
+    if (input.signal?.aborted) return prior;
+  }
   if (!input.deliver) {
     memory.carry = undefined;
     const wake = await waitForAttentionWindow({

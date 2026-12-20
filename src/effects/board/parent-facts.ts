@@ -1,21 +1,17 @@
-import { projectOwnerInbox, type OwnerInboxItemV1 } from '../../core/board/attention-inbox/owner-inbox';
+import { projectOwnerInbox } from '../../core/board/attention-inbox/owner-inbox';
+import { BbsError, projectBbsTags, type BbsParentFactsV1 } from '../../core/board/bbs';
 import type { BoardV1 } from '../../core/board/board-contract';
 import type { BoardCommentPageV1, BoardParentReadV1, BoardPullRequestReadV1 } from '../../core/board/source';
 
-/** Facts of one parent read. They hold no issue, comment or pull request text. */
-export interface BbsParentFactsV1 {
-  /** The open sub-issues. A missing row or null tags are unknown; an empty list is an issue without tags. */
-  readonly issues: readonly { readonly issue: number; readonly tags: readonly string[] | null }[];
-  readonly owner_waits: readonly Pick<OwnerInboxItemV1, 'parent' | 'target_kind' | 'target_number' | 'category' | 'url'>[];
-  /** False when an unread comment or plan can hold another wait. */
-  readonly waits_complete: boolean;
-  /** Whether `items` of the board holds every sub-issue. */
-  readonly issues_complete: boolean;
-  /** Whether `pull_requests` of the board holds the pull requests of every sub-issue. */
-  readonly merges_complete: boolean;
+function issueTags(body: string | undefined): readonly string[] | null {
+  if (body === undefined) return null;
+  try {
+    return projectBbsTags(body);
+  } catch (error) {
+    if (error instanceof BbsError && error.code === 'bbs_limit') return null;
+    throw error;
+  }
 }
-
-export type ProjectBbsTags = (body: string) => readonly string[];
 
 /**
  * Projects the facts of one completed board read. That read fails on a missing sub-issue, timeline or pull request
@@ -28,7 +24,7 @@ export function projectParentFacts(read: {
   /** The bodies of the sub-issues, by number. */
   readonly bodies: ReadonlyMap<number, string>;
   readonly pull_requests: readonly BoardPullRequestReadV1[];
-}, projectTags: ProjectBbsTags): BbsParentFactsV1 | null {
+}): BbsParentFactsV1 | null {
   const { board, parent, bodies } = read;
   if (parent.parent_repository !== undefined) return null;
   const openIssues = parent.sub_issues.filter(issue => issue.state === 'open');
@@ -41,10 +37,7 @@ export function projectParentFacts(read: {
   const inbox = projectOwnerInbox({ observed_at: board.observed_at, repository: board.repository, boards: [{ board, comments }] });
   const complete = parent.foreign_sub_issues === undefined;
   return {
-    issues: openIssues.map(({ number }) => {
-      const body = bodies.get(number);
-      return { issue: number, tags: body === undefined ? null : projectTags(body) };
-    }),
+    issues: openIssues.map(({ number }) => ({ issue: number, tags: issueTags(bodies.get(number)) })),
     owner_waits: inbox.items.map(item => ({
       parent: item.parent, target_kind: item.target_kind, target_number: item.target_number, category: item.category, url: item.url,
     })),
