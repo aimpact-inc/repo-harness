@@ -34,7 +34,7 @@ core.
 - The parent agent owns task management, conflict resolution, build and post-merge integration verification. Reuse checks that cover the integrated result. Run required checks and verify changed inputs or interactions once.
 - After integration, the parent removes each sub-agent worktree and branch whose commits are in the task branch and whose checkout is clean. It also removes the intermediate build output and temporary files that the work created. Other deletion still needs the user.
 - Follow the [orchestrator seat rules](agentic-development-flow.md#bot-and-worker) for issue-flow roles. Use the read-only roles `explorer` and `deep-reasoner` only where the active seat permits them.
-- Use in-process sub-agents for read-only concurrency and cost control, such as an `explorer` fan-out. Use the lightweight model in the harness family (`haiku` or `sonnet` on Claude, `gpt-6-luna` or `gpt-6.2-sol` on Codex, `gemini-4-carbon` or `gemini-4-neon` on agy) or the configured Pi setting. Run code writes, cross-family planning and formal acceptance reviews in Herdr seats.
+- Use in-process sub-agents for read-only concurrency and cost control, such as an `explorer` fan-out. Use `haiku` or `sonnet` on Claude and `gemini-4-carbon` or `gemini-4-neon` on agy. Codex runs `explorer` on `gpt-6-luna` and `deep-reasoner` on `gpt-6.3-astra`, both at high effort. Pi uses the configured role model and defaults to `magpie/codex/gpt-6.3-astra` for `deep-reasoner` at high effort. Run code writes, cross-family planning and formal acceptance reviews in Herdr seats.
 
 ## Herdr Dispatch
 
@@ -106,7 +106,10 @@ Before each dispatch wave, run `rh quota`. For a manual dispatch, check the rout
 | `worker-light` | `agy`, `gemini-4-hydrogen-high`, no effort; `edit`, `gh`, `net`, `read`, `shell`; `[]` | Pi, `zai/glm-5.3-flash` (also `magpie/group/deepseek-v4.1-flash` and `magpie/zcode/GLM-5.4`) |
 | `gatekeeper` | Codex, `gpt-6.3-astra`, high; read, shell, network; `[]` | Pi, `magpie/codex/gpt-6.3-astra`, high |
 | `gatekeeper-fallback` | `null` (or `agy`, `gemini-4-hydrogen-high`); read, shell, network; `[]` | `null` (or Pi, `zai/glm-5.3-flash`) |
+| `gatekeeper-light` | Pi, `magpie/group/deepseek-v4.1-flash`, high, read, shell, network, `[]` | Same |
 | `reviewer` | Claude, `opus`, high; read, shell, network; `[]` | Claude, `opus`, high |
+
+All four review seats offer native Codex `gpt-6.3-astra` and Pi `magpie/codex/gpt-6.3-astra` in their model pools. The recommendations leave saved model IDs and effort levels unchanged.
 
 All worker seats (the 6 built-in worker seats and any custom worker seats under `seats.custom`) use worker briefs, labels and pane names. Custom worker seat ids match `^worker-[a-z0-9][a-z0-9-]{0,30}$`, never collide with a built-in seat id, and validate through the same `SeatConfigV1` rules as built-in worker seats (enabled runtime, model catalog, effort range, tools, and fleet). Custom worker seats work wherever built-in worker seats work: `rh seats launch <seat>`, `rh seats argv <seat>`, `seats.routing`, `rh board dispatch`, `rh quota` account rows and routes, seat labels, and `<prefix>-w-<item>` pane names. Review seats stay the fixed set (`gatekeeper`, `gatekeeper-fallback`, `gatekeeper-light`, `reviewer`).
 

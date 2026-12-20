@@ -5,9 +5,14 @@ import { pathToFileURL } from 'node:url';
 
 const SEATS = { claude: 'worker-opus', codex: 'worker', pi: 'worker-light', agy: 'worker-neon' };
 const runtime = process.argv[2];
+const options = process.argv.slice(3);
 if (process.platform !== 'darwin' || !Object.hasOwn(SEATS, runtime)) {
   throw new Error('This probe requires macOS and one of claude, codex, pi or agy.');
 }
+if (options.length > 0 && !(runtime === 'claude' && options.length === 1 && options[0] === '--startup')) {
+  throw new Error('Usage: seat-mailbox-a0-argv.mjs <claude|codex|pi|agy> [--startup for claude]');
+}
+const claudeStartup = runtime === 'claude' && options[0] === '--startup';
 
 // Use the installed rh's matching config reader and sandbox builder as one unit.
 const rh = Bun.which('rh');
@@ -37,12 +42,19 @@ const seat = SEATS[runtime];
 // Live quota collection can start agy even for a Codex or Pi argv request.
 const configuration = configuredSeats(env, []);
 const report = readQuotaCache(env);
-const quota = seatAccountQuotas(report?.accounts ?? [], configuration.seats.routing);
+const routing = configuration.seats.routing;
+let accounts = report?.accounts ?? [];
+if (claudeStartup) {
+  const { readClaudeQuota } = await load('effects/board/quota.ts');
+  const { buildQuotaReport } = await load('core/board/seats-dispatch/quota.ts');
+  accounts = buildQuotaReport([readClaudeQuota(env)], Date.now(), routing.exhausted_at_or_above_used).accounts;
+}
+const quota = seatAccountQuotas(accounts, routing);
 const configured = effectiveSeatConfig(seat, configuration.seats, quota, configuration.overrides);
 if (configured === null) throw new Error(`The ${seat} seat is not configured.`);
 if (configured.runtime !== runtime) throw new Error(`The configured ${seat} runtime is ${configured.runtime}.`);
 
-if (runtime === 'codex' || runtime === 'pi') {
+if (runtime === 'codex' || runtime === 'pi' || claudeStartup) {
   const { launch } = await effectiveSeatLaunch(seat, {}, env, cwd, {
     preflight: { probes: [], quota },
     providerUnavailable: message => new Error(message),
