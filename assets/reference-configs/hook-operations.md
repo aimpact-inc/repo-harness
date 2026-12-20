@@ -132,6 +132,55 @@ denies blocking question modals (`AskUserQuestion`, `ask_user_question`,
 tools in seat sessions. No policy mode changes them. Stop never spawns an LLM
 or a long-running worker.
 
+### Orchestrator judgment card
+
+`SessionStart.default` adds one `[OrchestratorCard]` section for an orchestrator
+seat. Every host gets the same text. The proof of the seat depends on the host.
+
+- Claude, Pi and Antigravity use the seat label. The label is
+  `REPO_HARNESS_SEAT=orchestrator` together with a positive integer in
+  `REPO_HARNESS_SEAT_REPOSITORY`. An Antigravity child conversation inherits the
+  label and gets no card.
+- Codex clears the launch labels, so it uses the result of the `bind_session`
+  request that SessionStart already sends to the mailbox service. The returned
+  assignment must name the orchestrator role, the orchestrator thread, a valid
+  repository id and the current session id. An absent, failed or stale binding
+  gives no card. This includes a nested startup that gets the session id of its
+  parent. Codex never falls back to the labels. A label that is present and does
+  not match the assignment also stops the card.
+
+Every other session gets no card. This covers a session without its proof and
+the advisor, worker, council, gatekeeper and reviewer seats.
+
+The state section, or its unavailable notice, comes first. The edit guard scope
+comes second and the card comes third. On Antigravity the seat brief follows and
+omits the text that the card states. The architecture notice comes last.
+
+The card is short and counts toward the one SessionStart budget. The mandatory
+sections count first, so the card never removes a guard or a notice.
+
+- On Claude, Codex and Pi the card is optional. If it does not fit, the session
+  gets `[ContextRef:orchestrator-card] repo-harness-issue-flow references/orchestrator.md`.
+  The launch arguments of these hosts already hold the full seat brief.
+- On Antigravity the card is mandatory and stays verbatim, because the launch
+  arguments hold no seat brief.
+
+The card names rules and commands. It computes no verdict and grants no
+authority. `rh board can-merge` answers for one PR and `rh board next` names the
+next unit of the approved plan. Section 8.2 of `references/orchestrator.md` in
+the `repo-harness-issue-flow` skill describes both reads.
+
+`ORCHESTRATOR_CARD` in `src/core/board/orchestrator-card.ts` is the only source of
+the card text. `ORCHESTRATOR_MERGE_RULE` in the same file is the merge rule that
+the card and every orchestrator launch brief show. Change the text there and do
+not copy it into a document.
+
+The card asks for `rh seats input-checked <sequence>` only when rh issued an input
+sequence in that turn. Codex has no automatic restart.
+
+The hook tests check the hook output. They do not prove that a live host shows the
+card to its model.
+
 ### Worker question answers
 
 `UserPromptSubmit.inbox` answers an open question in the worker or orchestrator
