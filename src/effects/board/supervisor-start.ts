@@ -40,9 +40,12 @@ const READY_POLL_MS = 50;
 /** The label helper and resident processes run before a sandbox can exclude checkout preloads. */
 export const SUPERVISOR_BUN_FLAGS = ['--no-env-file', `--config=${devNull}`] as const;
 
+/** A terminal with any of these markers must keep its seat identity during launch. */
+export const SEAT_BINDING_ENV = [SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_MAILBOX_KEY_ENV] as const;
+
 /** The CLI takes the binding out of the environment before it dispatches a command. */
 export function isSeatContext(env: NodeJS.ProcessEnv): boolean {
-  return seatMailboxKey() !== null || [SEAT_SANDBOX_ENV, SEAT_SANDBOX_POLICY_ENV, SEAT_ENV, SEAT_MAILBOX_KEY_ENV]
+  return seatMailboxKey() !== null || [SEAT_ENV, ...SEAT_BINDING_ENV]
     .some(name => env[name] !== undefined || process.env[name] !== undefined);
 }
 

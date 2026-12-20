@@ -5,7 +5,7 @@ import { SeatPaneNameError, isPaneQualifier } from '../../core/board/seats-dispa
 import { LAUNCH_SEAT_IDS, isCouncilSeat, isLaunchSeatId, isReviewSeat, isWorkerSeat, type LaunchSeatId } from '../../core/board/seats-settings';
 import { ORCHESTRATOR_THREAD_ID, type MailboxSeatRole } from '../../core/board/mailbox';
 import { shellQuote } from '../../core/shell-quote';
-import { SEAT_MAILBOX_KEY_ENV } from '../../core/board/seats-dispatch/seat-reset';
+import { SEAT_ENV, SEAT_MAILBOX_KEY_ENV, SEAT_REPOSITORY_ENV } from '../../core/board/seats-dispatch/seat-reset';
 import { githubRemoteRepository } from '../../core/board/source';
 import { SECRET_DENYLIST_ENV_KEYS } from '../../core/evidence/redaction';
 import { resolveGitCommonDirectory } from '../../effects/git/common-directory';
@@ -13,7 +13,7 @@ import { gitExecFileSync } from '../../effects/git/runner';
 import { AGY_REVIEW_BINDING_ENV, AGY_REVIEW_LAUNCH_ENV, type AgyReviewBinding } from '../../effects/board/agy-review-session';
 import { canonicalRepoPath, readRepoHarnessRegistryStrictSnapshot, repoCheckoutProbeEnv } from '../../effects/repo-registry';
 import { mailboxClientRequestAsync } from '../../effects/board/mailbox-client';
-import { SUPERVISOR_BUN_FLAGS, SupervisorStartError, readSupervisorKey } from '../../effects/board/supervisor-start';
+import { SEAT_BINDING_ENV, SUPERVISOR_BUN_FLAGS, SupervisorStartError, readSupervisorKey } from '../../effects/board/supervisor-start';
 import { hcLabel } from '../../effects/terminal/herdr-core';
 import { RH_LABEL, type HcLabels } from '../../effects/terminal/herdr-labels';
 
@@ -162,18 +162,25 @@ export function selfLabelingArgv(seat: LaunchSeatId, input: SeatLabelInput, agen
   const helper = `/usr/bin/env ${LABEL_HELPER_SECRETS.map(name => `-u ${name}`).join(' ')} "$0" ${SUPERVISOR_BUN_FLAGS.map(shellQuote).join(' ')} "$1"`;
   const label = (extra: string) => `${helper} seats label ${[seat, ...flags, ...(extra === '' ? [] : [extra]), '--mailbox-binding'].join(' ')}`;
   const args = [...seatCliArgv(), toolDirs.join(delimiter)];
-  const unsetKey = `unset ${SEAT_MAILBOX_KEY_ENV} _RH_KEY`;
+  // A fresh terminal can inherit the previous orchestrator's identity. Check the terminal's
+  // environment at execution time, before dropping an inherited key or entering the new sandbox.
+  const bindingMarkers = SEAT_BINDING_ENV.map(name => `\${${name}+x}`).join('');
+  const address = launchMailboxAddress(seat, input);
+  const resetIdentity = address === null ? '' :
+    `if [ -z "${bindingMarkers}" ] && [ "$${SEAT_ENV}" = orchestrator ] && [ "$${SEAT_REPOSITORY_ENV}" = ${shellQuote(address.repository_id)} ]; `
+    + `then unset ${SEAT_ENV} ${SEAT_REPOSITORY_ENV}; fi; `;
+  const prepareLabel = `${pathSetup}; ${resetIdentity}unset ${SEAT_MAILBOX_KEY_ENV} _RH_KEY`;
   const exportKey = `if [ -n "$_RH_KEY" ]; then export ${SEAT_MAILBOX_KEY_ENV}="$_RH_KEY"; fi`;
   if (input.agyReview !== undefined) {
     const { label: binding, startup } = input.agyReview;
     const bind = `if ! _RH_KEY=$(${AGY_REVIEW_BINDING_ENV}="$3" ${label('')}); then /bin/mkdir "$4/failed"; exit 1; fi`;
-    return ['/bin/sh', '-c', `${pathSetup}; ${unsetKey}; ${bind}; /bin/mkdir "$4/bound" || exit $?; ${exportKey}; shift 4 && exec "$@"`, ...args, binding, startup, ...agent];
+    return ['/bin/sh', '-c', `${prepareLabel}; ${bind}; /bin/mkdir "$4/bound" || exit $?; ${exportKey}; shift 4 && exec "$@"`, ...args, binding, startup, ...agent];
   }
   // The owner exception URL is positional, so only checked seat and dispatch values enter the script.
   const refuse = mailboxSocketMissing ? `printf '%s\\n' ${shellQuote(SOCKET_MISSING_REFUSAL)} >&2; exit 1; ` : '';
   const command = input.ownerException === undefined
-    ? `${refuse}${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('')}) || exit $?; ${exportKey}; shift 2 && exec "$@"`
-    : `${refuse}${pathSetup}; ${unsetKey}; _RH_KEY=$(${label('--owner-exception "$3"')}) || exit $?; ${exportKey}; shift 3 && exec "$@"`;
+    ? `${refuse}${prepareLabel}; _RH_KEY=$(${label('')}) || exit $?; ${exportKey}; shift 2 && exec "$@"`
+    : `${refuse}${prepareLabel}; _RH_KEY=$(${label('--owner-exception "$3"')}) || exit $?; ${exportKey}; shift 3 && exec "$@"`;
   return ['/bin/sh', '-c', command, ...args, ...(input.ownerException === undefined ? [] : [input.ownerException]), ...agent];
 }
 
